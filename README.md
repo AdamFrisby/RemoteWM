@@ -25,8 +25,8 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
 
 - Linux controller only; one shell window (no per-display windows yet); `libs/layout` and `libs/input`'s router are
   tested libraries not yet fully driving the shell.
-- No RDP audio, multi-monitor, gateway, rich clipboard or file transfer; no sleep/resume handling; controller lock
-  is not yet wired to logind; relay wake is not wired into core; virtual-desktop projection exists as a library and
+- No RDP audio, multi-monitor, gateway, rich clipboard or file transfer; controller lock/sleep
+  is wired to logind/ScreenSaver D-Bus signals but live delivery is unverified; relay wake is not wired into core; virtual-desktop projection exists as a library and
   an Xvnc provider but is not exposed through core.
 - Secrets are delivered to workers inline over the per-user socket (one-shot fd channel not wired); see
   [`docs/security/review-2026-12-05.md`](docs/security/review-2026-12-05.md) for open findings.

@@ -45,6 +45,7 @@ struct Options {
     std::string passphrase;                       // passphrase-stdin: read by main before start()
     int wakeProbeIntervalMs = 2000;
     int defaultWakeTimeoutS = 120;
+    bool watchDesktopLock = true;                 // subscribe to logind / ScreenSaver signals when built with QtDBus
     int attemptTimeoutMs = 40000;                 // connect attempt watchdog (worker gets 15 s itself)
 };
 
@@ -124,6 +125,12 @@ public:
     Status start();
     void stop();
     QString socketPath() const { return socketPath_; }
+
+    // Desktop lock / sleep events (D-Bus watcher, or tests calling directly). Same path as ReportLockState.
+    void handleControllerLock(bool locked);
+    // sleeping=true: shield before suspend. false (resume): retry dropped sessions now; the
+    // shield and the input target (none) are left for the user / the Unlock signal.
+    void handlePrepareForSleep(bool sleeping);
 
 private:
     using Args = std::map<std::string, std::string>;

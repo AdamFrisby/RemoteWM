@@ -12,6 +12,9 @@
 #include <QThreadPool>
 
 #include "dev_sealer.h"
+#ifdef RWS_CORE_HAVE_DBUS
+#include "lock_watcher.h"
+#endif
 #include "persist.h"
 #include "rws/base/log.h"
 #include "rws/ipc/auth.h"
@@ -77,6 +80,15 @@ Status Core::start() {
         log::warn(kLog, "client.rejected_uid", {{"uid", uid}});
     });
     if (auto s = server_->listen(socketPath_); !s) return s;
+#ifdef RWS_CORE_HAVE_DBUS
+    if (options_.watchDesktopLock) {
+        auto* watcher = new LockWatcher({[this](bool locked) { handleControllerLock(locked); },
+                                         [this](bool sleeping) { handlePrepareForSleep(sleeping); }},
+                                        this);
+        const QString sources = watcher->start();
+        log::info(kLog, "lock_watcher.started", {{"sources", sources.isEmpty() ? std::string("none") : sources.toStdString()}});
+    }
+#endif
     log::info(kLog, "core.started",
               {{"socket", socketPath_.toStdString()},
                {"data_dir", dataDir_.toStdString()},
@@ -176,6 +188,27 @@ Status Core::reloadFromStore() {
     topologies_.clear();
     for (auto& t : *tops) topologies_[t.id()] = std::move(t);
     return {};
+}
+
+void Core::handleControllerLock(bool locked) {
+    if (stopped_) return;
+    count(locked ? "desktop_lock_signals" : "desktop_unlock_signals");
+    setShield(shieldManual_, locked);
+}
+
+void Core::handlePrepareForSleep(bool sleeping) {
+    if (stopped_) return;
+    if (sleeping) {
+        count("desktop_sleep_signals");
+        setShield(true, controllerLocked_);  // manual-style shield: the user lifts it after resume
+        return;
+    }
+    count("desktop_resume_signals");
+    for (auto& [k, s] : sessions_) {  // reconnect pass: do not wait out a long backoff after resume
+        if (s->sm.state() != SessionState::Reconnecting || s->userStopped) continue;
+        s->sched.reset();
+        s->reconnectTimer->start(250);
+    }
 }
 
 // ---------------- events ----------------

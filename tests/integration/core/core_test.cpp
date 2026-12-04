@@ -184,6 +184,7 @@ protected:
         core::Options opt;
         opt.dataDir = data_;
         opt.vaultSealer = "insecure-dev-file";
+        opt.watchDesktopLock = false;  // tests drive the lock handlers directly
         core_ = std::make_unique<core::Core>(opt);
         auto st = core_->start();
         ASSERT_TRUE(st.has_value()) << (st ? "" : st.error().message);
@@ -400,6 +401,56 @@ TEST_F(CoreTest, LifecycleFramesInputCrashRecoveryShield) {
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
     pump(1200);
     EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_OFFLINE);
+}
+
+TEST_F(CoreTest, DesktopLockAndSleepSignalsShield) {
+    subscribe(false);
+    auto ep = addEndpoint("zeta", {});
+    const std::string sid = connect(ep);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    focus(sid);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_FOCUSED));
+    auto status = [&] {
+        v1::ClientToCore req;
+        req.mutable_get_status();
+        return client_->request(req).get_status();
+    };
+
+    core_->handleControllerLock(true);  // what the logind Lock / ScreenSaver signal invokes
+    EXPECT_TRUE(status().controller_locked());
+    EXPECT_TRUE(status().shield_active());
+    EXPECT_TRUE(client_->waitEvent([](const v1::StateEvent& e) {
+        return e.has_shield_changed() && e.shield_changed().controller_locked();
+    }).has_value());
+    const auto dropped = client_->counter("input_dropped");
+    sendKey(sid, true);
+    ASSERT_TRUE(waitFor([&] { return client_->counter("input_dropped") == dropped + 1; }));
+    EXPECT_EQ(client_->invoke("security.unshield").error().code(), v1::ERROR_CODE_LOCKED) << "cannot unshield while locked";
+
+    core_->handleControllerLock(false);
+    EXPECT_FALSE(status().shield_active());
+    EXPECT_TRUE(status().focus().session_id().empty()) << "input target stays none after unlock";
+    EXPECT_FALSE(client_->session(sid)->input_enabled());
+
+    core_->handlePrepareForSleep(true);
+    EXPECT_TRUE(status().shield_active());
+    EXPECT_FALSE(status().controller_locked());
+    core_->handlePrepareForSleep(false);  // resume: still shielded, nothing focused
+    EXPECT_TRUE(status().shield_active());
+    EXPECT_TRUE(status().focus().session_id().empty());
+    EXPECT_EQ(client_->invoke("security.unshield").error().code(), v1::ERROR_CODE_OK);
+    EXPECT_FALSE(status().shield_active());
+
+    // Relay wake stays an explicit, reasoned refusal.
+    v1::ClientToCore up;
+    *up.mutable_upsert_endpoint()->mutable_endpoint() = ep;
+    up.mutable_upsert_endpoint()->mutable_endpoint()->mutable_wake_on_lan()->set_mac_address("aa:bb:cc:dd:ee:ff");
+    up.mutable_upsert_endpoint()->mutable_endpoint()->mutable_wake_on_lan()->set_relay_address("127.0.0.1:47810");
+    ASSERT_EQ(client_->request(up).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", "zeta"}}).error().code(), v1::ERROR_CODE_OK);
+    auto wake = client_->invoke("session.wake", {{"endpoint", "zeta"}});
+    EXPECT_EQ(wake.error().code(), v1::ERROR_CODE_UNSUPPORTED);
+    EXPECT_NE(wake.error().message().find("relay"), std::string::npos);
 }
 
 TEST_F(CoreTest, WrongCredentialStopsInAuthRequired) {

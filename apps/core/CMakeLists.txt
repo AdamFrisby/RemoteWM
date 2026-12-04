@@ -14,6 +14,17 @@ target_link_libraries(rws_core_lib
          rws::wol rws::network rws::clipboard rws::seamless rws::frame Qt6::Core Qt6::Network
   PRIVATE rws::build_flags)
 
+# Optional: desktop lock / sleep signals over D-Bus (compiled out when Qt6DBus is absent).
+find_package(Qt6 QUIET COMPONENTS DBus)
+if(Qt6DBus_FOUND)
+  target_sources(rws_core_lib PRIVATE src/lock_watcher.cpp src/lock_watcher.h)
+  set_target_properties(rws_core_lib PROPERTIES AUTOMOC ON)
+  target_link_libraries(rws_core_lib PRIVATE Qt6::DBus)
+  target_compile_definitions(rws_core_lib PRIVATE RWS_CORE_HAVE_DBUS=1)
+else()
+  message(STATUS "Qt6DBus not found: rws-core builds without logind/screensaver lock signals")
+endif()
+
 add_executable(rws-core src/main.cpp)
 target_link_libraries(rws-core PRIVATE rws::core_lib rws::build_flags)
 

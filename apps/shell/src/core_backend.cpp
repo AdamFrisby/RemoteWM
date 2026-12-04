@@ -11,6 +11,8 @@
 #include "rws/ipc/auth.h"
 #include "rws/ipc/framing.h"
 #include "rws/ipc/paths.h"
+#include "rws/layout/focus.h"
+#include "rws/layout/zones.h"
 #include "rws/render/frame_source_registry.h"
 
 namespace v1 = rws::v1;
@@ -512,8 +514,24 @@ void CoreBackend::rebuild() {
         if (shown.size() > 9) shown.resize(9);
         const int n = static_cast<int>(shown.size());
         const int cols = n <= 1 ? 1 : n <= 2 ? 2 : n <= 6 ? 3 : 3, rowsN = n == 0 ? 1 : (n + cols - 1) / cols;
+        // Up to three endpoints use rws::layout templates chosen for the primary display's aspect (ultrawide gets
+        // a main + side split instead of equal halves); larger sets keep the grid whose last row stretches.
+        std::vector<rws::layout::Zone> zonesT;
+        if (n >= 1 && n <= 3) {
+            const QScreen* ps = QGuiApplication::primaryScreen();
+            const double aspect = ps && ps->geometry().height() > 0 ? static_cast<double>(ps->geometry().width()) / ps->geometry().height() : 16.0 / 9.0;
+            const bool ultrawide = aspect >= 21.0 / 9.0 - 0.02;
+            const char* name = n == 1 ? "full" : n == 2 ? (ultrawide ? "66/34" : "50/50") : (ultrawide ? "33/34/33" : "main+two-stacked-right");
+            if (auto z = rws::layout::makeTemplate(name, "primary", aspect); z && static_cast<int>(z->size()) >= n) zonesT = std::move(*z);
+        }
         for (int i = 0; i < n; ++i) {
             const QString ep = hexId(shown[i]->id());
+            if (!zonesT.empty()) {
+                const rws::layout::NormRect& r = zonesT[static_cast<std::size_t>(i)].rect;
+                tiles.push_back(QVariantMap{{S("id"), S("auto:") + ep}, {S("endpointId"), ep}, {S("surfaceId"), endpoint(ep).value(S("surfaceId"))}, {S("displayId"), S("display-1")},
+                                            {S("zoneIndex"), i}, {S("x"), r.x}, {S("y"), r.y}, {S("w"), r.w}, {S("h"), r.h}, {S("fitMode"), S("contain")}});
+                continue;
+            }
             const int inRow = (i / cols == rowsN - 1) ? n - cols * (rowsN - 1) : cols;  // last row stretches
             tiles.push_back(QVariantMap{{S("id"), S("auto:") + ep}, {S("endpointId"), ep}, {S("surfaceId"), endpoint(ep).value(S("surfaceId"))}, {S("displayId"), S("display-1")},
                                         {S("zoneIndex"), i}, {S("x"), static_cast<double>(i % cols) / inRow}, {S("y"), static_cast<double>(i / cols) / rowsN},
@@ -748,19 +766,26 @@ bool CoreBackend::focusDirectionLocal(const QString& dir) {
         setLocalFocus(m_tiles.get(0).value(S("id")).toString());
         return true;
     }
-    auto num = [](const QVariantMap& m, const char* k) { return m.value(QString::fromLatin1(k)).toDouble(); };
-    const double cx = num(cur, "x") + num(cur, "w") / 2, cy = num(cur, "y") + num(cur, "h") / 2;
-    const double dx = dir == S("left") ? -1 : dir == S("right") ? 1 : 0, dy = dir == S("up") ? -1 : dir == S("down") ? 1 : 0;
-    QString best;
-    double bestScore = 1e9;
+    // §11.6 via rws::layout: candidates in workspace logical units (normalised rects scaled by the display aspect).
+    const QScreen* ps = QGuiApplication::primaryScreen();
+    const double aspect = ps && ps->geometry().height() > 0 ? static_cast<double>(ps->geometry().width()) / ps->geometry().height() : 16.0 / 9.0;
+    std::vector<rws::layout::FocusCandidate> candidates;
+    std::vector<QString> ids;
+    rws::TileId current{};
     for (const QVariantMap& t : m_tiles.rows()) {
-        if (t.value(S("id")) == cur.value(S("id"))) continue;
-        const double ox = num(t, "x") + num(t, "w") / 2 - cx, oy = num(t, "y") + num(t, "h") / 2 - cy;
-        const double along = ox * dx + oy * dy, across = std::abs(ox * dy) + std::abs(oy * dx);
-        if (along <= 1e-6) continue;
-        const double score = along + across * 2;
-        if (score < bestScore) { bestScore = score; best = t.value(S("id")).toString(); }
+        rws::layout::FocusCandidate c;
+        c.id = rws::TileId::generate();
+        c.rect = {t.value(S("x")).toDouble() * aspect * 1000, t.value(S("y")).toDouble() * 1000, t.value(S("w")).toDouble() * aspect * 1000, t.value(S("h")).toDouble() * 1000};
+        if (t.value(S("id")).toString() == m_prevId) c.lastFocusSeq = 1;
+        if (t.value(S("id")) == cur.value(S("id"))) current = c.id;
+        ids.push_back(t.value(S("id")).toString());
+        candidates.push_back(c);
     }
+    const auto d = dir == S("left") ? rws::layout::Direction::Left : dir == S("right") ? rws::layout::Direction::Right : dir == S("up") ? rws::layout::Direction::Up : rws::layout::Direction::Down;
+    QString best;
+    if (const auto hit = rws::layout::directionalFocus(candidates, current, d))
+        for (std::size_t k = 0; k < candidates.size(); ++k)
+            if (candidates[k].id == *hit) best = ids[k];
     if (best.isEmpty()) return false;
     setLocalFocus(best);
     return true;

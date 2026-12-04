@@ -1217,7 +1217,12 @@ Status Core::wake(const v1::Endpoint& e, ResultMap* result) {
         return fail(ErrorCode::InvalidArgument, "endpoint has no Wake-on-LAN configuration");
     const auto& w = e.wake_on_lan();
     if (!w.relay_id().empty() || !w.relay_address().empty())
-        return fail(ErrorCode::Unsupported, "relay-mediated wake is not integrated in rws-core yet");
+        // rws::companion_client needs an enrolled controller identity (certificate + key in the vault
+        // and the relay's pinned fingerprint). Core has no enrolment API/storage for that yet, so this
+        // stays an explicit refusal rather than a half-wired path.
+        return fail(ErrorCode::Unsupported,
+                    "relay wake needs an enrolled relay identity; rws-core has no relay enrolment data yet "
+                    "(configure direct Wake-on-LAN or wake via the companion tooling)");
     auto mac = wol::MacAddress::parse(w.mac_address());
     if (!mac) return std::unexpected(mac.error());
     auto sr = ensureSession(e);

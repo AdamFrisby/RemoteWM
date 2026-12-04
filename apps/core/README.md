@@ -43,7 +43,9 @@ Unsupported requests: `ListVirtualDesktops`, `UpsertProjection`, `DeleteProjecti
 - Visibility: `ReportTileGeometry{tile_id (tile, session or endpoint id), visibility}`.
 - Input: `ClientToCore.input`; dropped unless the session is focused, `CONNECTED_FOCUSED` and unshielded
   (`Session.input_enabled`).
-- Lock: `ReportLockState{controller_locked}` (logind signals are not wired).
+- Lock: `ReportLockState{controller_locked}`; when built with Qt6DBus core also listens to logind
+  `Session.Lock/Unlock` (own session), `Manager.PrepareForSleep` (sleep = shield; resume = immediate reconnect
+  pass, shield and input target unchanged) and `org.freedesktop.ScreenSaver.ActiveChanged`.
 - Credentials: `credential_prompt_requested` -> `SetCredential{for_session_id, auth_request_id, secret, remember}`.
 - Identity: `identity_decision_requested` -> `CertificateDecisionRequest`.
   - first-seen: `observed.changed_from_pinned=false`, `pinned_fingerprint_sha256=""`,

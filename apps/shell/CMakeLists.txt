@@ -17,7 +17,7 @@ add_library(rws_shell_logic STATIC
   src/core_backend.cpp src/core_backend.h
   src/shell_controller.cpp src/shell_controller.h)
 target_include_directories(rws_shell_logic PUBLIC src)
-target_link_libraries(rws_shell_logic PUBLIC rws::base rws::render rws::proto rws::ipc rws::input Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick PRIVATE rws::build_flags)
+target_link_libraries(rws_shell_logic PUBLIC rws::base rws::render rws::proto rws::ipc rws::input rws::layout Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick PRIVATE rws::build_flags)
 
 add_executable(rws-shell src/main.cpp)
 target_link_libraries(rws-shell PRIVATE rws_shell_logic rws::build_flags)
