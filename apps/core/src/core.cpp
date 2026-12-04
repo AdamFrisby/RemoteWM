@@ -361,11 +361,28 @@ Result<v1::Endpoint> Core::upsertEndpoint(v1::Endpoint e) {
     if (!create && e.last_fingerprint_sha256().empty())
         e.set_last_fingerprint_sha256(endpoints_[e.id()].last_fingerprint_sha256());
     if (auto s = persist::saveEndpoint(*store_, e); !s) return std::unexpected(s.error());
+    for (const auto& p : e.profiles())
+        if (!p.credential_id().empty()) bindCredential(p.credential_id(), e.id());
     endpoints_[e.id()] = e;
     if (auto* s = sessionForEndpoint(e.id()); s && s->sm.state() == SessionState::Offline) (void)ensureSession(e);
     count(create ? "endpoints_created" : "endpoints_updated");
     publishEndpoint(e.id());
     return decorated(e);
+}
+
+// Persists "this credential may be released to this endpoint". Linking a credential to an
+// endpoint's profile through the authenticated API is the user's explicit binding.
+void Core::bindCredential(const std::string& credentialKey, const std::string& endpointKey) {
+    auto creds = persist::loadCredentials(*store_);
+    if (!creds) return;
+    for (auto& c : *creds) {
+        if (c.id() != credentialKey) continue;
+        for (const auto& a : c.allowed_endpoint_ids())
+            if (a == endpointKey) return;
+        c.add_allowed_endpoint_ids(endpointKey);
+        (void)persist::saveCredential(*store_, c);
+        audit(storage::AuditEventType::PolicyChange, "credential.bound_to_endpoint", endpointKey, {});
+    }
 }
 
 Status Core::deleteEndpoint(const std::string& key) {
@@ -432,6 +449,11 @@ Result<v1::CredentialInfo> Core::setCredential(const v1::SetCredentialRequest& r
     if (store) {
         if (persist::idFromBytes<CredentialId>(info.id()).isNil()) info.set_id(CredentialId::generate().value.toBytes());
         if (info.name().empty()) return fail(ErrorCode::InvalidArgument, "credential name is required");
+        if (target) {  // stored while answering a session's prompt: bind it to that endpoint
+            bool have = false;
+            for (const auto& a : info.allowed_endpoint_ids()) have = have || a == target->endpointKey;
+            if (!have) info.add_allowed_endpoint_ids(target->endpointKey);
+        }
         if (auto s = persist::saveCredential(*store_, info); !s) return std::unexpected(s.error());
         if (hasSecret) {
             auto buf = vault::SecureBuffer::copyFromText(req.secret().secret());
@@ -459,6 +481,7 @@ Result<v1::CredentialInfo> Core::setCredential(const v1::SetCredentialRequest& r
         s.lastError.Clear();
         s.userStopped = false;
         applyEvent(s, session::SessionEvent::UserResolvedAuth);
+        s.attemptWatchdog->start(options_.attemptTimeoutMs);
         if (s.worker && s.helloOk && s.pendingAuth.request_id() != 0) {
             v1::CoreToWorker m;
             auto* pc = m.mutable_provide_credential();
@@ -935,6 +958,11 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
         }
         case R::kSetCredential: {
             auto ci = setCredential(msg.set_credential());
+            // The parsed request is a short-lived local of the IPC layer; wipe its secret bytes now.
+            if (msg.set_credential().has_secret()) {
+                auto& sec = const_cast<std::string&>(msg.set_credential().secret().secret());
+                vault::secureZero(sec.data(), sec.size());
+            }
             if (!ci) return sendError(c, id, ci.error());
             *r.mutable_set_credential()->mutable_credential() = *ci;
             break;
@@ -962,6 +990,10 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             if (!msg.unlock_vault().passphrase().sensitive() || msg.unlock_vault().passphrase().secret().size() > 1024)
                 return sendError(c, id, Error{ErrorCode::InvalidArgument, "passphrase entry must be marked sensitive"});
             *passphrase_ = msg.unlock_vault().passphrase().secret();
+            {
+                auto& sec = const_cast<std::string&>(msg.unlock_vault().passphrase().secret());
+                vault::secureZero(sec.data(), sec.size());
+            }
             auto st = vault_->isUnlocked() ? Status{} : (vault_->fileExists() ? vault_->unlock() : vault_->create());
             vault::secureZero(passphrase_->data(), passphrase_->size());
             passphrase_->clear();
@@ -1007,6 +1039,7 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
                 fillSnapshot(ev->mutable_snapshot());
                 (void)c.conn->send(out);
             }
+            sendPendingPrompts(c);
             return;
         }
         case R::kUnsubscribe:

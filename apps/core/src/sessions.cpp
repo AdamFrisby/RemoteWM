@@ -33,6 +33,17 @@ std::string hexOf(const std::string& raw) {
     }
     return out;
 }
+// Worker-supplied text is untrusted: strip control characters and cap the length before it is
+// stored, logged or relayed to clients.
+std::string clean(const std::string& in, std::size_t max = 256) {
+    std::string out;
+    out.reserve(std::min(in.size(), max));
+    for (unsigned char c : in) {
+        if (out.size() >= max) break;
+        if (c >= 0x20 && c != 0x7f) out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
 std::string lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
@@ -100,6 +111,7 @@ bool Core::applyEvent(SessionRt& s, SessionEvent e) {
 }
 
 void Core::forceOffline(SessionRt& s) {
+    s.acceptedFingerprint.clear();  // "accept for this session" ends with the session
     static const SessionEvent order[] = {SessionEvent::Disconnected,      SessionEvent::DisconnectRequested,
                                          SessionEvent::TransportLost,     SessionEvent::ReconnectExhausted,
                                          SessionEvent::ProbeTimeout,      SessionEvent::WorkerCrashed};
@@ -132,7 +144,9 @@ Result<SessionRt*> Core::ensureSession(const v1::Endpoint& e) {
     s->reconnectTimer = new QTimer(this);
     s->reconnectTimer->setSingleShot(true);
     connect(s->reconnectTimer, &QTimer::timeout, this, [this, key] {
-        if (auto* sp = sessionByKey(key); sp && sp->sm.state() == SessionState::Reconnecting && !sp->userStopped) {
+        if (auto* sp = sessionByKey(key);
+            sp && !sp->userStopped &&
+            (sp->sm.state() == SessionState::Reconnecting || (sp->sm.state() == SessionState::Probing && !sp->workerLive))) {
             count("reconnect_attempts");
             beginAttempt(*sp);
         }
@@ -140,6 +154,25 @@ Result<SessionRt*> Core::ensureSession(const v1::Endpoint& e) {
     s->wakeTimer = new QTimer(this);
     connect(s->wakeTimer, &QTimer::timeout, this, [this, key] {
         if (auto* sp = sessionByKey(key)) probeTick(*sp);
+    });
+    s->attemptWatchdog = new QTimer(this);
+    s->attemptWatchdog->setSingleShot(true);
+    connect(s->attemptWatchdog, &QTimer::timeout, this, [this, key] {
+        auto* sp = sessionByKey(key);
+        if (!sp) return;
+        const auto st = sp->sm.state();
+        if (st != SessionState::Probing && st != SessionState::Authenticating && st != SessionState::Connecting &&
+            st != SessionState::Reconnecting)
+            return;
+        if (st == SessionState::Probing && sp->wakeTimer->isActive()) return;  // wake has its own deadline
+        log::warn(kLog, "session.attempt_timeout", {{"session", sp->id.toString()}, {"state", session::toString(st)}});
+        count("attempt_timeouts");
+        teardownWorker(*sp, false);
+        dropSurfaces(*sp);
+        v1::Error err;
+        err.set_code(v1::ERROR_CODE_TIMEOUT);
+        err.set_message("connection attempt timed out");
+        onTransportDown(*sp, err, true, false);
     });
     auto* raw = s.get();
     sessions_[key] = std::move(s);
@@ -159,6 +192,21 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool /*wakeFirst*/) {
     auto sr = ensureSession(e);
     if (!sr) return std::unexpected(sr.error());
     SessionRt& s = **sr;
+    if (s.sm.state() == SessionState::IdentityBlocked && s.identityPending) {
+        if (s.identityChanged || !(s.worker && s.helloOk)) {
+            // Worker is gone (it fails closed): relaunch so the identity is observed afresh and
+            // the shell gets a new IdentityDecisionRequested.
+            teardownWorker(s, false);
+            forceOffline(s);
+        } else {
+            broadcast(identityRequestEvent(s));  // worker still waiting: just ask again
+            return {};
+        }
+    }
+    if (s.sm.state() == SessionState::AuthRequired && s.pendingAuth.request_id() != 0) {
+        broadcast(credentialPromptEvent(s));
+        return {};
+    }
     if (s.sm.state() != SessionState::Offline) return {};  // already active: idempotent
     s.userStopped = false;
     s.sched.reset();
@@ -173,6 +221,7 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool /*wakeFirst*/) {
 }
 
 void Core::beginAttempt(SessionRt& s) {
+    s.attemptWatchdog->start(options_.attemptTimeoutMs);
     if (s.worker && s.helloOk && s.workerLive) {
         sendConnect(s);
         return;
@@ -311,6 +360,9 @@ void Core::sendConnect(SessionRt& s) {
     c->set_gateway_host(p.gateway_host());
     c->set_gateway_port(p.gateway_port());
     c->set_seamless_windows(p.seamless_windows());
+    s.attemptFingerprint.clear();
+    s.attemptIdentityTrusted = false;
+    s.credentialReleased = false;
     sendToWorker(s, m);
 }
 
@@ -422,10 +474,15 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
                     break;
                 case v1::WORKER_CONNECTION_STATE_DISCONNECTED:
                 case v1::WORKER_CONNECTION_STATE_FAILED: {
+                    // The worker gave up this attempt (e.g. its own timeout while the user was still
+                    // reviewing the identity): it no longer waits for a CertificateDecision, so a later
+                    // accept must start a fresh attempt instead of answering a dead request.
+                    s.workerAwaitsIdentity = false;
                     v1::Error err = c.error();
+                    err.set_message(clean(err.message()));
                     if (err.code() == v1::ERROR_CODE_OK) {
                         err.set_code(v1::ERROR_CODE_UNAVAILABLE);
-                        err.set_message(c.detail().empty() ? "transport closed" : c.detail().substr(0, 256));
+                        err.set_message(c.detail().empty() ? "transport closed" : clean(c.detail()));
                     }
                     onTransportDown(s, err, c.state() == v1::WORKER_CONNECTION_STATE_DISCONNECTED || c.retryable(), false);
                     break;
@@ -521,6 +578,7 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
             break;
         case W::kFatalProtocolError:
             s.lastError = msg.fatal_protocol_error().error();
+            s.lastError.set_message(clean(s.lastError.message()));
             count("worker_fatal_errors");
             log::error(kLog, "worker.fatal_protocol_error",
                        {{"session", s.id.toString()},
@@ -538,7 +596,9 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
         case W::kWindowChanged: {
             v1::RemoteWindow w = msg.event_case() == W::kWindowAdded ? msg.window_added().window()
                                                                       : msg.window_changed().window();
-            if (w.title().size() > 512 || (s.windows.size() >= 1024 && !s.windows.count(w.window_id()))) break;
+            if (s.windows.size() >= 1024 && !s.windows.count(w.window_id())) break;
+            w.set_title(clean(w.title(), 512));
+            w.set_app_id(clean(w.app_id(), 256));
             w.set_session_id(s.key);
             const bool isNew = !s.windows.count(w.window_id());
             s.windows[w.window_id()] = w;
@@ -574,6 +634,7 @@ void Core::onTransportConnected(SessionRt& s) {
         log::warn(kLog, "session.unexpected_connected", {{"session", s.id.toString()}});
         return;
     }
+    s.attemptWatchdog->stop();
     s.reconnectTimer->stop();
     s.wakeTimer->stop();
     s.sched.onConnected(session::Millis{uptime_.elapsed()});
@@ -600,6 +661,7 @@ void Core::onTransportConnected(SessionRt& s) {
 
 void Core::enterAuthRequired(SessionRt& s) {
     s.reconnectTimer->stop();
+    s.attemptWatchdog->stop();  // waiting for the user is not a hang
     if (s.sm.state() == SessionState::Probing || s.sm.state() == SessionState::Reconnecting)
         applyEvent(s, SessionEvent::EndpointReachable);
     if (s.sm.state() == SessionState::Authenticating) applyEvent(s, SessionEvent::AuthNeeded);
@@ -608,6 +670,7 @@ void Core::enterAuthRequired(SessionRt& s) {
 
 void Core::enterIdentityBlocked(SessionRt& s) {
     s.reconnectTimer->stop();
+    s.attemptWatchdog->stop();  // waiting for the user is not a hang
     if (s.sm.state() == SessionState::Probing || s.sm.state() == SessionState::Reconnecting)
         applyEvent(s, SessionEvent::EndpointReachable);
     if (s.sm.state() == SessionState::Authenticating) applyEvent(s, SessionEvent::IdentityMismatch);
@@ -652,8 +715,23 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
         s.connectedSinceMs = 0;
     }
     if (s.sm.state() != SessionState::Reconnecting) {
-        // Never-connected attempt failed: no automatic retry (the user sees the reason).
+        // Never-connected attempt failed. Transient failures (Unavailable / Timeout) are retried
+        // with the same bounded backoff, at most kInitialRetries times; everything else stops.
+        constexpr int kInitialRetries = 5;
+        const bool transient = (cat == FailureCategory::NetworkUnavailable || cat == FailureCategory::WorkerCrashed) &&
+                               (err.code() == v1::ERROR_CODE_UNAVAILABLE || err.code() == v1::ERROR_CODE_TIMEOUT);
+        if (transient && s.reconnectTimer->isActive()) return;
         forceOffline(s);
+        if (transient) {
+            auto d = s.sched.onFailure(cat, session::Millis{uptime_.elapsed()});
+            if (session::isRetry(d.action) && d.attempt <= kInitialRetries) {
+                applyEvent(s, SessionEvent::ConnectRequested);  // back to Probing while waiting
+                s.reconnectAttempt = static_cast<std::uint32_t>(d.attempt);
+                s.reconnectTimer->start(static_cast<int>(d.delay.count()));
+                log::info(kLog, "session.connect_retry_scheduled",
+                          {{"session", s.id.toString()}, {"attempt", d.attempt}, {"delay_ms", d.delay.count()}});
+            }
+        }
         publishSession(s);
         publishEndpoint(s.endpointKey);
         return;
@@ -675,19 +753,16 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
     publishEndpoint(s.endpointKey);
 }
 
-void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& req) {
-    if (req.prompt().size() > 256) return;
+void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqIn) {
+    v1::AuthenticationRequested req = reqIn;
+    req.set_prompt(clean(req.prompt()));
+    req.set_username_hint(clean(req.username_hint()));
+    req.set_domain_hint(clean(req.domain_hint()));
     if (s.sm.state() == SessionState::Probing) applyEvent(s, SessionEvent::EndpointReachable);
     auto prompt = [&] {
         s.pendingAuth = req;
         enterAuthRequired(s);
-        v1::StateEvent ev;
-        auto* p = ev.mutable_credential_prompt_requested();
-        p->set_session_id(s.key);
-        p->set_endpoint_id(s.endpointKey);
-        *p->mutable_request() = req;
-        p->set_credential_id(s.profile.credential_id());
-        broadcast(std::move(ev));
+        broadcast(credentialPromptEvent(s));
         publishSession(s);
     };
     if (req.previous_attempt_failed()) {  // never resend a rejected secret
@@ -695,6 +770,20 @@ void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& req)
         s.lastError.set_message("credential rejected by remote");
         audit(storage::AuditEventType::AuthenticationFailure, "session.auth_failed", s.endpointKey, s.key);
         prompt();
+        return;
+    }
+    // Release gate: only mid-attempt, never while an identity decision is open or after a user
+    // stop, only to a peer whose observed identity is pinned/accepted, and once per attempt.
+    const auto st = s.sm.state();
+    const bool stateOk = st == SessionState::Authenticating || st == SessionState::Connecting ||
+                         st == SessionState::Reconnecting;  // reconnects stay in Reconnecting until CONNECTED
+    const bool identityOk = s.attemptFingerprint.empty() || s.attemptIdentityTrusted;
+    if (!stateOk || s.identityPending || s.userStopped || !identityOk || s.credentialReleased) {
+        count("credentials_withheld");
+        log::warn(kLog, "credential.withheld",
+                  {{"session", s.id.toString()}, {"state", session::toString(st)}, {"identity_ok", identityOk},
+                   {"already_released", s.credentialReleased}});
+        if (s.credentialReleased && stateOk && !s.identityPending && identityOk) prompt();
         return;
     }
     const auto cred = persist::idFromBytes<CredentialId>(s.profile.credential_id());
@@ -713,13 +802,23 @@ void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& req)
             if (domain.empty()) domain = c.domain();
         }
     }
-    // A profile that references the credential is the user's binding of it to this endpoint.
-    if (allowed.empty()) allowed.push_back(endpoint);
-    vault::AccessRequest access{endpoint, allowed, true, false};
+    // Vault rule: an empty allow-list means nobody. The binding is persisted when the credential
+    // is linked to the endpoint (UpsertEndpoint / SetCredential for a session), never implied here.
+    // Production-zone endpoints never get a credential replayed while the controller is locked.
+    const bool production = zoneOf(s.endpointKey) == clipboard::TrustZone::Production;
+    if (production && controllerLocked_) {
+        count("credentials_withheld");
+        prompt();
+        return;
+    }
+    vault::AccessRequest access{endpoint, allowed, !production, false};
     const auto kind = req.kind() == v1::CREDENTIAL_KIND_VNC_PASSWORD ? vault::SecretKind::VncPassword
                                                                      : vault::SecretKind::Password;
     auto secret = vault_->get(cred, kind, access);
-    if (!secret && secret.error().code == ErrorCode::NotFound && kind != vault::SecretKind::Password)
+    // The account password may stand in for a VNC password only over a transport the worker
+    // reported as encrypted.
+    if (!secret && secret.error().code == ErrorCode::NotFound && kind != vault::SecretKind::Password &&
+        s.haveIdentity && s.identity.encrypted_transport())
         secret = vault_->get(cred, vault::SecretKind::Password, access);
     if (!secret) {
         log::warn(kLog, "credential.unavailable", {{"session", s.id.toString()}, {"reason", secret.error().message}});
@@ -735,6 +834,7 @@ void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& req)
     pc->set_inline_secret(secret->data(), secret->size());  // P0 delivery over the 0600 same-uid socket
     sendToWorker(s, m);
     vault::secureZero(pc->mutable_inline_secret()->data(), pc->inline_secret().size());
+    s.credentialReleased = true;
     count("credentials_delivered");
 }
 
@@ -742,7 +842,12 @@ void Core::onIdentityObserved(SessionRt& s, const v1::PeerIdentityObserved& obs)
     const std::string fp = lower(obs.identity().fingerprint_sha256());
     if (fp.empty() || fp.size() > 128) return;
     s.identity = obs.identity();
+    s.identity.set_fingerprint_sha256(fp);
+    s.identity.set_subject(clean(s.identity.subject()));
+    s.identity.set_issuer(clean(s.identity.issuer()));
     s.haveIdentity = true;
+    s.attemptFingerprint = fp;
+    s.attemptIdentityTrusted = false;
     std::string pin = lower(s.profile.security().pinned_fingerprint_sha256());
     if (pin.empty()) pin = lower(persist::pinnedFingerprint(*store_, persist::idFromBytes<ConnectionProfileId>(s.profile.id())));
     if (!s.acceptedFingerprint.empty()) pin = s.acceptedFingerprint;
@@ -757,26 +862,26 @@ void Core::onIdentityObserved(SessionRt& s, const v1::PeerIdentityObserved& obs)
     };
     auto block = [&](bool changed) {
         s.pendingIdentity = obs;
+        *s.pendingIdentity.mutable_identity() = s.identity;  // sanitised copy
+        s.pendingIdentity.set_changed_from_pinned(changed);
+        s.pendingIdentity.set_matches_pinned(false);
         s.identityPending = true;
+        s.identityChanged = changed;
+        s.identityPin = pin;
+        // The two cases are distinguishable everywhere the session is published (never both "changed").
+        s.lastError.set_code(changed ? v1::ERROR_CODE_IDENTITY_MISMATCH : v1::ERROR_CODE_PERMISSION_DENIED);
+        s.lastError.set_message(changed ? "changed: pinned fingerprint mismatch"
+                                        : "unverified: first connection, awaiting review");
         enterIdentityBlocked(s);
-        v1::StateEvent ev;
-        auto* r = ev.mutable_identity_decision_requested();
-        r->set_session_id(s.key);
-        r->set_endpoint_id(s.endpointKey);
-        *r->mutable_observed() = obs;
-        r->mutable_observed()->set_changed_from_pinned(changed);
-        r->mutable_observed()->set_matches_pinned(false);
-        r->set_pinned_fingerprint_sha256(pin);
-        broadcast(std::move(ev));
+        broadcast(identityRequestEvent(s));
         publishSession(s);
     };
     if (!pin.empty() && pin == fp) {  // already trusted
+        s.attemptIdentityTrusted = true;
         decide(true);
         return;
     }
     if (!pin.empty()) {  // UC-017: changed identity, fail closed, never auto-accept
-        s.lastError.set_code(v1::ERROR_CODE_IDENTITY_MISMATCH);
-        s.lastError.set_message("peer identity changed from the pinned fingerprint");
         audit(storage::AuditEventType::IdentityChanged, "identity.changed", s.endpointKey, s.key,
               {{"previous_fingerprint", pin}, {"fingerprint", fp}});
         count("identity_mismatches");
@@ -799,8 +904,16 @@ Status Core::decideIdentity(const v1::CertificateDecisionRequest& req) {
     if (s.sm.state() != SessionState::IdentityBlocked || !s.identityPending)
         return fail(ErrorCode::InvalidArgument, "session has no pending identity decision");
     const std::string fp = lower(s.pendingIdentity.identity().fingerprint_sha256());
+    if (req.decision().accept() && lower(req.decision().fingerprint_sha256()) != fp)
+        return fail(ErrorCode::InvalidArgument, "accepting requires fingerprint_sha256 equal to the observed fingerprint");
     if (!req.decision().fingerprint_sha256().empty() && lower(req.decision().fingerprint_sha256()) != fp)
         return fail(ErrorCode::InvalidArgument, "decision does not match the observed fingerprint");
+    // A CHANGED identity is never replaced implicitly: the decision must be an explicit
+    // "replace pin" = accept + pin + the new fingerprint spelled out.
+    if (req.decision().accept() && s.identityChanged &&
+        (!req.decision().pin() || lower(req.decision().fingerprint_sha256()) != fp))
+        return fail(ErrorCode::PermissionDenied,
+                    "changed identity: replacing the pin requires accept=true, pin=true and fingerprint_sha256 set to the new fingerprint");
     v1::CoreToWorker m;
     auto* d = m.mutable_certificate_decision();
     d->set_request_id(s.pendingIdentity.request_id());
@@ -830,12 +943,14 @@ Status Core::decideIdentity(const v1::CertificateDecisionRequest& req) {
         s.profile.mutable_security()->clear_pinned_fingerprint_sha256();
     }
     s.acceptedFingerprint = fp;
+    s.attemptIdentityTrusted = s.attemptFingerprint == fp;
     audit(storage::AuditEventType::IdentityAccepted, "identity.accepted", s.endpointKey, s.key,
           {{"fingerprint", fp}, {"mode", req.decision().pin() ? "pinned" : "this_session"}});
     s.lastError.Clear();
     s.userStopped = false;
     s.sched.reset();
     applyEvent(s, SessionEvent::UserAcceptedIdentity);
+    s.attemptWatchdog->start(options_.attemptTimeoutMs);
     if (waiting) sendToWorker(s, m);
     else beginAttempt(s);
     publishSession(s);
@@ -844,7 +959,9 @@ Status Core::decideIdentity(const v1::CertificateDecisionRequest& req) {
 
 Status Core::disconnectSession(SessionRt& s, v1::DisconnectReason reason) {
     s.userStopped = true;
+    s.acceptedFingerprint.clear();
     s.reconnectTimer->stop();
+    s.attemptWatchdog->stop();
     s.wakeTimer->stop();
     if (focused_ == s.key) releaseInput(s);
     const bool wasConnected = session::isConnected(s.sm.state());
@@ -882,8 +999,44 @@ void Core::removeSession(const std::string& key) {
     }
     s.reconnectTimer->deleteLater();
     s.wakeTimer->deleteLater();
+    s.attemptWatchdog->deleteLater();
     if (s.agentTimer) s.agentTimer->deleteLater();
     sessions_.erase(it);
+}
+
+v1::StateEvent Core::identityRequestEvent(const SessionRt& s) const {
+    v1::StateEvent ev;
+    auto* r = ev.mutable_identity_decision_requested();
+    r->set_session_id(s.key);
+    r->set_endpoint_id(s.endpointKey);
+    *r->mutable_observed() = s.pendingIdentity;  // identity (fingerprint, subject, ...) + changed_from_pinned
+    r->set_pinned_fingerprint_sha256(s.identityPin);
+    return ev;
+}
+
+v1::StateEvent Core::credentialPromptEvent(const SessionRt& s) const {
+    v1::StateEvent ev;
+    auto* p = ev.mutable_credential_prompt_requested();
+    p->set_session_id(s.key);
+    p->set_endpoint_id(s.endpointKey);
+    *p->mutable_request() = s.pendingAuth;
+    p->set_credential_id(s.profile.credential_id());
+    return ev;
+}
+
+// A client that subscribes late still learns about sessions waiting for a decision.
+void Core::sendPendingPrompts(ClientState& c) {
+    for (const auto& [k, s] : sessions_) {
+        v1::StateEvent ev;
+        if (s->sm.state() == SessionState::IdentityBlocked && s->identityPending) ev = identityRequestEvent(*s);
+        else if (s->sm.state() == SessionState::AuthRequired && s->pendingAuth.request_id() != 0) ev = credentialPromptEvent(*s);
+        else continue;
+        ev.set_sequence(++eventSeq_);
+        ev.set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
+        v1::CoreToClient out;
+        *out.mutable_event() = std::move(ev);
+        (void)c.conn->send(out);
+    }
 }
 
 // ---------------- visibility, audio, focus, input, shield ----------------
@@ -1001,6 +1154,8 @@ void Core::setShield(bool manual, bool controllerLocked) {
     controllerLocked_ = controllerLocked;
     const bool now = shieldActive();
     if (lockChanged) {
+        if (controllerLocked)
+            for (auto& [k, s] : sessions_) s->acceptedFingerprint.clear();
         if (vault_) {
             if (controllerLocked) (void)vault_->onControllerLocked(vault::ControllerLockPolicy::ShieldedPersistence);
             else vault_->onControllerUnlocked();

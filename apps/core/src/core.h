@@ -45,6 +45,7 @@ struct Options {
     std::string passphrase;                       // passphrase-stdin: read by main before start()
     int wakeProbeIntervalMs = 2000;
     int defaultWakeTimeoutS = 120;
+    int attemptTimeoutMs = 40000;                 // connect attempt watchdog (worker gets 15 s itself)
 };
 
 struct ClientState {
@@ -75,6 +76,7 @@ struct SessionRt {
     std::uint64_t rxSeq = 0;
     QTimer* reconnectTimer = nullptr;
     QTimer* wakeTimer = nullptr;
+    QTimer* attemptWatchdog = nullptr;  // bounds every connect attempt (no silent hang in Authenticating)
     qint64 wakeDeadlineMs = 0;
     bool probeInFlight = false;
 
@@ -99,8 +101,13 @@ struct SessionRt {
     v1::AuthenticationRequested pendingAuth;      // request_id != 0 while AUTH_REQUIRED
     v1::PeerIdentityObserved pendingIdentity;     // request_id/identity while IDENTITY_BLOCKED
     bool identityPending = false;
+    bool identityChanged = false;                 // true: pinned fingerprint mismatch; false: first-seen, unverified
+    std::string identityPin;                      // pin the observation was compared against ("" = none)
     bool workerAwaitsIdentity = false;
     std::string acceptedFingerprint;              // accepted for this run without pinning
+    std::string attemptFingerprint;               // identity observed during the current connect attempt
+    bool attemptIdentityTrusted = false;          // ...and it matched the pin / was explicitly accepted
+    bool credentialReleased = false;              // at most one vault release per connect attempt
 
     std::shared_ptr<seamless::AgentClient> agent;  // optional seamless-window agent (seamless_agent.cpp)
     QTimer* agentTimer = nullptr;
@@ -144,6 +151,7 @@ private:
     Status openVault();
     Result<v1::Endpoint> upsertEndpoint(v1::Endpoint e);
     Status deleteEndpoint(const std::string& key);
+    void bindCredential(const std::string& credentialKey, const std::string& endpointKey);
     Result<v1::Workspace> upsertWorkspace(v1::Workspace w);
     Result<v1::CredentialInfo> setCredential(const v1::SetCredentialRequest& req);
     const v1::Endpoint* resolveEndpoint(const std::string& ref) const;
@@ -174,6 +182,9 @@ private:
     void onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& req);
     void onIdentityObserved(SessionRt& s, const v1::PeerIdentityObserved& obs);
     Status decideIdentity(const v1::CertificateDecisionRequest& req);
+    v1::StateEvent identityRequestEvent(const SessionRt& s) const;
+    v1::StateEvent credentialPromptEvent(const SessionRt& s) const;
+    void sendPendingPrompts(ClientState& c);
     void enterAuthRequired(SessionRt& s);
     void enterIdentityBlocked(SessionRt& s);
     void dropSurfaces(SessionRt& s);
