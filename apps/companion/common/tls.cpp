@@ -4,6 +4,7 @@
 #include <csignal>
 #include <cstring>
 #include <mutex>
+#include <optional>
 
 #include <fcntl.h>
 #include <netdb.h>
@@ -310,6 +311,127 @@ Status Connection::readExact(std::span<std::uint8_t> out) {
         off += static_cast<std::size_t>(n);
     }
     return {};
+}
+
+void Connection::setIoTimeout(std::chrono::milliseconds timeout) { setTimeouts(fd_, timeout); }
+
+RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldStop) {
+    RelayResult result;
+    auto nonBlocking = [](int fd) {
+        const int flags = ::fcntl(fd, F_GETFL);
+        return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+    };
+    if (plainFd < 0 || !ssl_ || !nonBlocking(fd_) || !nonBlocking(plainFd)) return result;
+
+    constexpr std::size_t kBuf = 64 * 1024;
+    std::vector<std::uint8_t> toPlain(kBuf), toTls(kBuf);
+    std::size_t toPlainLen = 0, toPlainOff = 0;  // decrypted bytes waiting for plainFd
+    std::size_t toTlsLen = 0, toTlsOff = 0;      // plain bytes waiting for SSL_write
+    bool tlsEof = false, plainEof = false, failed = false;
+    using Clock = std::chrono::steady_clock;
+    std::optional<Clock::time_point> drainDeadline;  // set once one side is gone
+
+    for (;;) {
+        bool progress = false;
+        bool tlsIn = false, tlsOut = false, plainIn = false, plainOut = false;
+
+        if (!tlsEof && toPlainLen == 0) {
+            ERR_clear_error();
+            const int n = SSL_read(ssl_, toPlain.data(), static_cast<int>(toPlain.size()));
+            if (n > 0) {
+                toPlainLen = static_cast<std::size_t>(n);
+                toPlainOff = 0;
+                progress = true;
+            } else {
+                const int e = SSL_get_error(ssl_, n);
+                if (e == SSL_ERROR_WANT_READ) tlsIn = true;
+                else if (e == SSL_ERROR_WANT_WRITE) tlsOut = true;
+                else {
+                    tlsEof = true;  // close_notify, reset, or a protocol error: the stream is over
+                    failed = failed || e == SSL_ERROR_SSL;
+                    progress = true;
+                }
+            }
+        }
+        if (toPlainLen > 0) {
+            const ssize_t n = ::send(plainFd, toPlain.data() + toPlainOff, toPlainLen - toPlainOff, MSG_NOSIGNAL);
+            if (n > 0) {
+                toPlainOff += static_cast<std::size_t>(n);
+                result.tlsToPlain += static_cast<std::uint64_t>(n);
+                if (toPlainOff == toPlainLen) toPlainLen = toPlainOff = 0;
+                progress = true;
+            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                plainOut = true;
+            } else {
+                plainEof = true;  // receiver is gone: nothing more can be delivered
+                toPlainLen = toPlainOff = 0;
+                toTlsLen = toTlsOff = 0;
+                progress = true;
+            }
+        }
+        if (!plainEof && toTlsLen == 0) {
+            const ssize_t n = ::recv(plainFd, toTls.data(), toTls.size(), 0);
+            if (n > 0) {
+                toTlsLen = static_cast<std::size_t>(n);
+                toTlsOff = 0;
+                progress = true;
+            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                plainIn = true;
+            } else {
+                plainEof = true;
+                progress = true;
+            }
+        }
+        if (toTlsLen > 0 && !tlsEof) {
+            ERR_clear_error();
+            // The buffer is stable across retries, as OpenSSL requires for a repeated SSL_write.
+            const int n = SSL_write(ssl_, toTls.data() + toTlsOff, static_cast<int>(toTlsLen - toTlsOff));
+            if (n > 0) {
+                toTlsOff += static_cast<std::size_t>(n);
+                result.plainToTls += static_cast<std::uint64_t>(n);
+                if (toTlsOff == toTlsLen) toTlsLen = toTlsOff = 0;
+                progress = true;
+            } else {
+                const int e = SSL_get_error(ssl_, n);
+                if (e == SSL_ERROR_WANT_WRITE) tlsOut = true;
+                else if (e == SSL_ERROR_WANT_READ) tlsIn = true;
+                else {
+                    tlsEof = true;
+                    failed = failed || e == SSL_ERROR_SSL;
+                    progress = true;
+                }
+            }
+        }
+
+        // One side gone: finish once what it sent has been delivered (or cannot be).
+        if (tlsEof && (toPlainLen == 0 || plainEof)) {
+            result.end = failed ? RelayResult::End::Error : RelayResult::End::TlsPeerClosed;
+            return result;
+        }
+        if (plainEof && toTlsLen == 0) {
+            result.end = RelayResult::End::PlainClosed;
+            return result;
+        }
+        if (tlsEof || plainEof) {
+            if (!drainDeadline) drainDeadline = Clock::now() + std::chrono::seconds(2);
+            else if (Clock::now() >= *drainDeadline) {
+                result.end = tlsEof ? RelayResult::End::TlsPeerClosed : RelayResult::End::PlainClosed;
+                return result;
+            }
+        }
+        if (shouldStop && shouldStop()) {
+            result.end = RelayResult::End::Stopped;
+            return result;
+        }
+        if (progress) continue;
+
+        pollfd fds[2] = {{fd_, 0, 0}, {plainFd, 0, 0}};
+        if (tlsIn) fds[0].events |= POLLIN;
+        if (tlsOut) fds[0].events |= POLLOUT;
+        if (plainIn) fds[1].events |= POLLIN;
+        if (plainOut) fds[1].events |= POLLOUT;
+        (void)::poll(fds, 2, 100);
+    }
 }
 
 Status writeFrame(Connection& c, const std::string& payload) {

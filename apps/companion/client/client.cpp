@@ -1,6 +1,19 @@
 #include "rws/companion_client/client.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstring>
+#include <mutex>
+#include <thread>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "companion.pb.h"
 #include "tls.h"
@@ -23,6 +36,10 @@ std::unexpected<Error> fromWire(const pb::Response& r) {
         case pb::STATUS_EXPIRED: code = ErrorCode::InvalidArgument; break;
         case pb::STATUS_RATE_LIMITED: code = ErrorCode::ResourceExhausted; break;
         case pb::STATUS_EMISSION_FAILED: code = ErrorCode::IoError; break;
+        case pb::STATUS_NOT_FOUND: code = ErrorCode::NotFound; break;
+        case pb::STATUS_ALREADY_EXISTS: code = ErrorCode::AlreadyExists; break;
+        case pb::STATUS_UNAVAILABLE: code = ErrorCode::Unavailable; break;
+        case pb::STATUS_CONFIRMATION_REQUIRED: code = ErrorCode::PermissionDenied; break;
         default: break;
     }
     std::string msg = pb::StatusCode_Name(r.status());
@@ -33,7 +50,7 @@ std::unexpected<Error> fromWire(const pb::Response& r) {
 std::vector<Scope> scopes(const google::protobuf::RepeatedField<int>& in) {
     std::vector<Scope> out;
     for (int i = 0; i < in.size() && i < 32; ++i)
-        if (in.Get(i) >= 1 && in.Get(i) <= 11) out.push_back(static_cast<Scope>(in.Get(i)));
+        if (in.Get(i) >= 1 && in.Get(i) <= 12) out.push_back(static_cast<Scope>(in.Get(i)));
     return out;
 }
 
@@ -70,8 +87,70 @@ const char* toString(Scope s) noexcept {
         case Scope::VirtualDesktopEnumerate: return "vdesktop.enumerate";
         case Scope::VirtualDesktopProject: return "vdesktop.project";
         case Scope::VirtualOutputManage: return "voutput.manage";
+        case Scope::SeamlessWindows: return "seamless";
     }
     return "unknown";
+}
+
+std::optional<Scope> scopeFromString(std::string_view name) noexcept {
+    for (int i = 1; i <= 12; ++i)
+        if (name == toString(static_cast<Scope>(i))) return static_cast<Scope>(i);
+    return std::nullopt;
+}
+
+bool isPermissionRequired(const Error& e) noexcept {
+    return e.code == ErrorCode::PermissionDenied && e.message.starts_with("STATUS_PERMISSION_DENIED: permission required");
+}
+bool isConfirmationRequired(const Error& e) noexcept {
+    return e.code == ErrorCode::PermissionDenied && e.message.starts_with("STATUS_CONFIRMATION_REQUIRED");
+}
+
+SensitiveBytes& SensitiveBytes::operator=(SensitiveBytes&& o) noexcept {
+    if (this != &o) {
+        wipe();
+        bytes_ = std::move(o.bytes_);
+        o.wipe();
+    }
+    return *this;
+}
+void SensitiveBytes::wipe() noexcept {
+    if (!bytes_.empty()) ::explicit_bzero(bytes_.data(), bytes_.size());
+    bytes_.clear();
+}
+
+const char* toString(ProjectionLifecycle s) noexcept {
+    switch (s) {
+        case ProjectionLifecycle::Live: return "Live";
+        case ProjectionLifecycle::Stopped: return "Stopped";
+        case ProjectionLifecycle::Destroyed: return "Destroyed";
+        case ProjectionLifecycle::PermissionRequired: return "PermissionRequired";
+        case ProjectionLifecycle::Error: return "Error";
+        case ProjectionLifecycle::Unknown: break;
+    }
+    return "Unknown";
+}
+const char* toString(ProjectionEventKind k) noexcept {
+    switch (k) {
+        case ProjectionEventKind::Started: return "Started";
+        case ProjectionEventKind::Stopped: return "Stopped";
+        case ProjectionEventKind::Destroyed: return "Destroyed";
+        case ProjectionEventKind::TunnelOpened: return "TunnelOpened";
+        case ProjectionEventKind::TunnelClosed: return "TunnelClosed";
+        case ProjectionEventKind::PermissionRevoked: return "PermissionRevoked";
+        case ProjectionEventKind::TransportFailed: return "TransportFailed";
+        case ProjectionEventKind::Unknown: break;
+    }
+    return "Unknown";
+}
+const char* toString(TunnelClosed::Reason r) noexcept {
+    switch (r) {
+        case TunnelClosed::Reason::LocalClosed: return "LocalClosed";
+        case TunnelClosed::Reason::RemoteClosed: return "RemoteClosed";
+        case TunnelClosed::Reason::AcceptTimeout: return "AcceptTimeout";
+        case TunnelClosed::Reason::Cancelled: return "Cancelled";
+        case TunnelClosed::Reason::Error: break;
+    }
+    return "Error";
 }
 
 Result<Identity> generateIdentity(std::string_view controllerName) {
@@ -185,6 +264,301 @@ Status Client::requestScope(Scope scope) {
     if (!resp) return std::unexpected(resp.error());
     if (resp->status() != pb::STATUS_OK) return fromWire(*resp);
     return {};
+}
+
+// ---------------------------------------------------------------------------------------------
+// Projection
+
+namespace {
+namespace pj = rws::projection;
+
+// Everything from the wire is clamped to the enum's range: a hostile companion cannot inject
+// out-of-range values into controller state.
+pj::DesktopProjectionMode modeFromWire(int m) {
+    return m >= 1 && m <= 3 ? static_cast<pj::DesktopProjectionMode>(m) : pj::DesktopProjectionMode::Unsupported;
+}
+pj::PermissionState permissionFromWire(int p) {
+    return p >= 0 && p <= 3 ? static_cast<pj::PermissionState>(p) : pj::PermissionState::Unknown;
+}
+pj::IdentityStability stabilityFromWire(std::uint32_t v) {
+    return v <= 3 ? static_cast<pj::IdentityStability>(v) : pj::IdentityStability::None;
+}
+pj::PixelSize sizeFromWire(const pb::Size& s) {
+    return {std::min(s.width(), pj::kMaxProjectionDimension), std::min(s.height(), pj::kMaxProjectionDimension)};
+}
+
+// One request/response on a fresh pinned connection.
+Result<pb::Response> call(const CompanionAddress& a, const Identity& id, const std::string& pin, const pb::Request& req,
+                          std::chrono::milliseconds minTimeout = {}) {
+    auto conn = openPinned(a, id, pin);
+    if (!conn) return std::unexpected(conn.error());
+    if (minTimeout > a.timeout) (*conn)->setIoTimeout(minTimeout);
+    auto resp = roundTrip(**conn, req);
+    if (!resp) return std::unexpected(resp.error());
+    if (resp->status() != pb::STATUS_OK) return fromWire(*resp);
+    return resp;
+}
+}  // namespace
+
+Result<ProjectionCapabilityReport> Client::projectionCapabilities() {
+    pb::Request req;
+    req.set_protocol_version(1);
+    req.mutable_projection_capabilities();
+    auto resp = call(address_, identity_, pin_, req);
+    if (!resp) return std::unexpected(resp.error());
+    if (!resp->has_projection_capabilities()) return fail(ErrorCode::ProtocolError, "missing capabilities response");
+    const auto& m = resp->projection_capabilities();
+    ProjectionCapabilityReport out;
+    auto& c = out.capabilities;
+    c.bestMode = modeFromWire(m.best_mode());
+    c.unsupportedReason = m.unsupported_reason().substr(0, 512);
+    c.canEnumerate = m.can_enumerate();
+    c.canCreate = m.can_create();
+    c.canDelete = m.can_delete();
+    c.canRename = m.can_rename();
+    c.identityQuality = stabilityFromWire(m.identity_quality());
+    c.simultaneousProjectionLimit = std::min<std::uint32_t>(m.simultaneous_projection_limit(), 64);
+    c.inputIsolation = m.input_isolation();
+    c.changesPhysicalConsole = m.changes_physical_console();
+    for (int i = 0; i < m.supported_sizes_size() && i < 64; ++i) c.supportedSizes.push_back(sizeFromWire(m.supported_sizes(i)));
+    for (int i = 0; i < m.supported_scales_size() && i < 16; ++i) c.supportedScales.push_back(m.supported_scales(i));
+    c.capturePermission = permissionFromWire(m.capture_permission());
+    c.controlPermission = permissionFromWire(m.control_permission());
+    c.survivesEndpointLock = m.survives_endpoint_lock();
+    c.survivesReorder = m.survives_reorder();
+    c.survivesReconnect = m.survives_reconnect();
+    c.survivesLogout = m.survives_logout();
+    c.survivesReboot = m.survives_reboot();
+    // Whatever the endpoint uses internally, the controller only ever reaches it through the tunnel.
+    c.transport = c.bestMode == pj::DesktopProjectionMode::Unsupported ? pj::ProjectionTransportKind::None
+                                                                        : pj::ProjectionTransportKind::CompanionTunnelledRfb;
+    out.provider = m.provider().substr(0, 64);
+    out.enumeratePermission = permissionFromWire(m.enumerate_permission());
+    out.projectPermission = permissionFromWire(m.project_permission());
+    out.managePermission = permissionFromWire(m.manage_permission());
+    return out;
+}
+
+Result<std::vector<pj::VirtualDesktopDescriptor>> Client::listDesktops() {
+    pb::Request req;
+    req.set_protocol_version(1);
+    req.mutable_list_desktops();
+    auto resp = call(address_, identity_, pin_, req);
+    if (!resp) return std::unexpected(resp.error());
+    if (!resp->has_list_desktops()) return fail(ErrorCode::ProtocolError, "missing desktop list");
+    std::vector<pj::VirtualDesktopDescriptor> out;
+    for (int i = 0; i < resp->list_desktops().desktops_size() && i < 64; ++i) {
+        const auto& m = resp->list_desktops().desktops(i);
+        auto id = VirtualDesktopId::parse(m.id());
+        if (!id || id->isNil()) return fail(ErrorCode::ProtocolError, "desktop descriptor without a valid id");
+        pj::VirtualDesktopDescriptor d;
+        d.id = *id;
+        d.providerStableId = m.provider_stable_id().substr(0, 256);
+        d.companionMarker = m.companion_marker().substr(0, 256);
+        d.displayName = m.display_name().substr(0, 256);
+        d.provider = m.provider().substr(0, 64);
+        d.providerType = m.provider_type() <= 4 ? static_cast<pj::ProviderType>(m.provider_type()) : pj::ProviderType::Other;
+        d.ordinalHint = m.ordinal_hint();
+        d.mode = modeFromWire(m.mode());
+        if (m.active_known()) d.active = m.active();
+        d.changesPhysicalConsole = m.changes_physical_console();
+        d.supportsMultipleProjections = m.supports_multiple_projections();
+        d.permission = permissionFromWire(m.permission());
+        d.identityStability = stabilityFromWire(m.identity_stability());
+        d.stableAcrossReboot = m.stable_across_reboot();
+        d.graphicalSession = m.graphical_session().substr(0, 256);
+        d.lastObserved = std::chrono::system_clock::time_point(std::chrono::milliseconds(m.last_observed_unix_ms()));
+        out.push_back(std::move(d));
+    }
+    return out;
+}
+
+Result<StartedProjection> Client::startProjection(const StartProjectionRequest& request) {
+    if (request.source.isNil()) return fail(ErrorCode::InvalidArgument, "projection source is not set");
+    if (!pj::isValidCanonicalSize(request.canonicalSize)) return fail(ErrorCode::InvalidArgument, "invalid canonical size");
+    pb::Request req;
+    req.set_protocol_version(1);
+    auto* m = req.mutable_start_projection();
+    if (!request.projection.isNil()) m->set_projection_id(request.projection.toString());
+    m->set_source_id(request.source.toString());
+    m->mutable_canonical_size()->set_width(request.canonicalSize.width);
+    m->mutable_canonical_size()->set_height(request.canonicalSize.height);
+    m->set_requested_mode(static_cast<pb::ProjectionMode>(request.requestedMode));
+    m->set_confirm_console_impact(request.confirmConsoleImpact);
+    m->set_view_only(request.viewOnly);
+    auto resp = call(address_, identity_, pin_, req, std::chrono::seconds(20));
+    if (!resp) return std::unexpected(resp.error());
+    if (!resp->has_start_projection()) return fail(ErrorCode::ProtocolError, "missing start response");
+    auto* r = resp->mutable_start_projection();
+    auto id = ProjectionId::parse(r->projection_id());
+    StartedProjection out;
+    out.rfbPassword = SensitiveBytes(std::move(*r->mutable_rfb_password()));
+    if (!id || id->isNil() || (!request.projection.isNil() && *id != request.projection) || out.rfbPassword.size() > 64)
+        return fail(ErrorCode::ProtocolError, "malformed start response");
+    out.projection = *id;
+    out.negotiatedMode = modeFromWire(r->negotiated_mode());
+    out.size = sizeFromWire(r->actual_size());
+    out.changesPhysicalConsole = r->changes_physical_console();
+    // Never accept another mode than the one asked for (a weaker one would be a silent downgrade).
+    if (out.negotiatedMode == pj::DesktopProjectionMode::Unsupported ||
+        (request.requestedMode != pj::DesktopProjectionMode::Unsupported && out.negotiatedMode != request.requestedMode)) {
+        (void)stopProjection(out.projection);
+        return fail(ErrorCode::ProtocolError, "companion negotiated a different projection mode");
+    }
+    return out;
+}
+
+Status Client::stopProjection(ProjectionId projection, const StopProjectionOptions& options) {
+    if (projection.isNil()) return fail(ErrorCode::InvalidArgument, "projection id is not set");
+    pb::Request req;
+    req.set_protocol_version(1);
+    req.mutable_stop_projection()->set_projection_id(projection.toString());
+    req.mutable_stop_projection()->set_destroy_virtual_output(options.destroyVirtualOutput);
+    auto resp = call(address_, identity_, pin_, req, std::chrono::seconds(20));
+    if (!resp) return std::unexpected(resp.error());
+    return {};
+}
+
+Result<ProjectionStatus> Client::projectionStatus(std::uint64_t afterSeq) {
+    pb::Request req;
+    req.set_protocol_version(1);
+    req.mutable_projection_status()->set_after_seq(afterSeq);
+    auto resp = call(address_, identity_, pin_, req);
+    if (!resp) return std::unexpected(resp.error());
+    if (!resp->has_projection_status()) return fail(ErrorCode::ProtocolError, "missing status response");
+    const auto& m = resp->projection_status();
+    ProjectionStatus out;
+    for (int i = 0; i < m.projections_size() && i < 64; ++i) {
+        const auto& p = m.projections(i);
+        ProjectionInfo info;
+        auto id = ProjectionId::parse(p.projection_id());
+        auto src = VirtualDesktopId::parse(p.source_id());
+        if (!id) continue;
+        info.projection = *id;
+        if (src) info.source = *src;
+        info.state = p.state() >= 1 && p.state() <= 5 ? static_cast<ProjectionLifecycle>(p.state()) : ProjectionLifecycle::Unknown;
+        info.reason = p.reason().substr(0, 256);
+        info.mode = modeFromWire(p.mode());
+        info.size = sizeFromWire(p.size());
+        info.openTunnels = p.open_tunnels();
+        out.projections.push_back(std::move(info));
+    }
+    for (int i = 0; i < m.events_size() && i < 256; ++i) {
+        const auto& e = m.events(i);
+        ProjectionEvent ev;
+        auto id = ProjectionId::parse(e.projection_id());
+        if (!id) continue;
+        ev.seq = e.seq();
+        ev.unixMs = e.unix_ms();
+        ev.projection = *id;
+        ev.kind = e.kind() >= 1 && e.kind() <= 7 ? static_cast<ProjectionEventKind>(e.kind()) : ProjectionEventKind::Unknown;
+        ev.reason = e.reason().substr(0, 256);
+        out.events.push_back(std::move(ev));
+    }
+    out.lastSeq = m.last_seq();
+    return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tunnel
+
+struct Tunnel::Impl {
+    std::unique_ptr<tls::Connection> conn;
+    int listenFd = -1;
+    std::uint16_t port = 0;
+    std::string id;
+    TunnelOptions options;
+    std::atomic<bool> stop{false}, open{true};
+    std::mutex joinMutex;
+    std::thread thread;
+
+    void run() {
+        using Clock = std::chrono::steady_clock;
+        TunnelClosed closed;
+        int client = -1;
+        const auto deadline = Clock::now() + options.acceptTimeout;
+        for (;;) {
+            if (stop) { closed.reason = TunnelClosed::Reason::Cancelled; break; }
+            if (Clock::now() >= deadline) { closed.reason = TunnelClosed::Reason::AcceptTimeout; break; }
+            pollfd p{listenFd, POLLIN, 0};
+            if (::poll(&p, 1, 100) <= 0) continue;
+            client = ::accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC);
+            if (client >= 0) break;
+            if (errno != EINTR && errno != EAGAIN && errno != ECONNABORTED) { closed.reason = TunnelClosed::Reason::Error; break; }
+        }
+        ::close(listenFd);  // single accept: nobody else can ever attach to this stream
+        listenFd = -1;
+        if (client >= 0) {
+            int one = 1;
+            ::setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+            const auto r = conn->relay(client, [this] { return stop.load(); });
+            ::close(client);
+            closed.bytesToCompanion = r.plainToTls;
+            closed.bytesFromCompanion = r.tlsToPlain;
+            switch (r.end) {
+                case tls::RelayResult::End::TlsPeerClosed: closed.reason = TunnelClosed::Reason::RemoteClosed; break;
+                case tls::RelayResult::End::PlainClosed: closed.reason = TunnelClosed::Reason::LocalClosed; break;
+                case tls::RelayResult::End::Stopped: closed.reason = TunnelClosed::Reason::Cancelled; break;
+                case tls::RelayResult::End::Error: closed.reason = TunnelClosed::Reason::Error; break;
+            }
+        }
+        conn.reset();  // closes the TLS stream: the companion drops its side too
+        open = false;
+        if (options.onClosed) options.onClosed(closed);
+    }
+};
+
+Tunnel::Tunnel(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+Tunnel::~Tunnel() { close(); }
+std::uint16_t Tunnel::localPort() const noexcept { return impl_->port; }
+bool Tunnel::isOpen() const noexcept { return impl_->open.load(); }
+const std::string& Tunnel::tunnelId() const noexcept { return impl_->id; }
+void Tunnel::close() {
+    impl_->stop = true;
+    std::lock_guard lock(impl_->joinMutex);
+    if (impl_->thread.joinable() && impl_->thread.get_id() != std::this_thread::get_id()) impl_->thread.join();
+}
+
+Result<std::unique_ptr<Tunnel>> Client::openTunnel(const TunnelTarget& target, TunnelOptions options) {
+    using namespace std::chrono_literals;
+    if (options.acceptTimeout < 100ms || options.acceptTimeout > 10min)
+        return fail(ErrorCode::InvalidArgument, "tunnel accept timeout out of range");
+    pb::Request req;
+    req.set_protocol_version(1);
+    if (target.kind == TunnelTarget::Kind::ProjectionRfb) {
+        if (target.projection.isNil()) return fail(ErrorCode::InvalidArgument, "tunnel target projection is not set");
+        req.mutable_open_tunnel()->set_projection_id(target.projection.toString());
+    } else {
+        req.mutable_open_tunnel()->set_seamless_agent(true);
+    }
+    auto conn = openPinned(address_, identity_, pin_);
+    if (!conn) return std::unexpected(conn.error());
+    auto resp = roundTrip(**conn, req);
+    if (!resp) return std::unexpected(resp.error());
+    if (resp->status() != pb::STATUS_OK) return fromWire(*resp);
+    if (!resp->has_open_tunnel()) return fail(ErrorCode::ProtocolError, "missing tunnel response");
+
+    // From here on the TLS connection is the byte stream. Expose it on a loopback-only,
+    // ephemeral, single-accept listener for the unmodified worker / agent client.
+    auto impl = std::make_unique<Tunnel::Impl>();
+    impl->id = resp->open_tunnel().tunnel_id().substr(0, 64);
+    impl->options = std::move(options);
+    impl->listenFd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof a;
+    if (impl->listenFd < 0 || ::bind(impl->listenFd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 ||
+        ::listen(impl->listenFd, 1) != 0 || ::getsockname(impl->listenFd, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
+        const std::string why = std::strerror(errno);
+        if (impl->listenFd >= 0) ::close(impl->listenFd);
+        return fail(ErrorCode::IoError, "cannot create the local tunnel listener: " + why);
+    }
+    impl->port = ntohs(a.sin_port);
+    impl->conn = std::move(*conn);
+    Tunnel::Impl* raw = impl.get();
+    raw->thread = std::thread([raw] { raw->run(); });
+    return std::unique_ptr<Tunnel>(new Tunnel(std::move(impl)));
 }
 
 }  // namespace rws::companion_client

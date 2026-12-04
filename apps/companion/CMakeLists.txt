@@ -1,4 +1,9 @@
-# apps/companion: rws-companion relay (design §18.3, §31, Epic 2.6) + controller client library.
+# apps/companion: rws-companion (WoL relay, projection host, authenticated stream tunnel; design §8.12,
+# §18.3, §31, Epics 2.6/4.8) + controller client library. Needs libs/base, libs/wol, libs/projection.
+if(NOT TARGET rws::projection OR NOT TARGET rws::wol)
+  message(STATUS "apps/companion: skipped (needs libs/wol and libs/projection in RWS_MODULES)")
+  return()
+endif()
 find_package(Protobuf CONFIG QUIET)
 if(NOT Protobuf_FOUND)
   find_package(Protobuf REQUIRED)
@@ -28,16 +33,16 @@ target_include_directories(rws_companion_common PUBLIC ${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(rws_companion_common PUBLIC rws::base PRIVATE OpenSSL::SSL OpenSSL::Crypto rws::build_flags)
 
 # Controller-side client that rws-core links: rws::companion_client (Qt-free).
-add_library(rws_companion_client STATIC client/client.cpp)
+add_library(rws_companion_client STATIC client/client.cpp client/store.cpp)
 add_library(rws::companion_client ALIAS rws_companion_client)
 target_include_directories(rws_companion_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/client/include)
-target_link_libraries(rws_companion_client PUBLIC rws::base rws::wol
-                      PRIVATE rws_companion_proto rws_companion_common rws::build_flags)
+target_link_libraries(rws_companion_client PUBLIC rws::base rws::wol rws::projection
+                      PRIVATE rws_companion_proto rws_companion_state_proto rws_companion_common Threads::Threads rws::build_flags)
 
 # Relay implementation (library so tests can run it in-process) + executable.
-add_library(rws_companion_server STATIC server/config.cpp server/state.cpp server/server.cpp)
+add_library(rws_companion_server STATIC server/config.cpp server/state.cpp server/server.cpp server/projection_service.cpp)
 target_include_directories(rws_companion_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/server)
-target_link_libraries(rws_companion_server PUBLIC rws::base rws::wol rws_companion_common Threads::Threads
+target_link_libraries(rws_companion_server PUBLIC rws::base rws::wol rws::projection rws_companion_common Threads::Threads
                       PRIVATE rws_companion_proto rws_companion_state_proto rws::build_flags)
 
 add_executable(rws-companion src/main.cpp)
@@ -45,3 +50,32 @@ target_link_libraries(rws-companion PRIVATE rws_companion_server rws::build_flag
 
 rws_add_test(rws_companion_tests SOURCES tests/companion_test.cpp
              DEPS rws_companion_server rws::companion_client LABELS integration)
+
+# Endpoint-feature integration tests: real Xvnc projection + RFB through the tunnel, and the real
+# rws-seamless-agent under Xvfb/openbox (each part skips itself when its programs are missing).
+rws_add_test(rws_companion_endpoint_tests SOURCES tests/endpoint_features_test.cpp
+             DEPS rws_companion_server rws::companion_client rws_companion_proto LABELS integration)
+if(TARGET rws_companion_endpoint_tests)
+  set_tests_properties(rws_companion_endpoint_tests PROPERTIES TIMEOUT 240)
+  # VncAuth needs DES. Use the in-house RFB engine's implementation (read-only test dependency):
+  # link rws::rfb when workers/vnc is configured, otherwise compile just its self-contained des.cpp.
+  if(TARGET rws::rfb)
+    target_link_libraries(rws_companion_endpoint_tests PRIVATE rws::rfb)
+  else()
+    target_sources(rws_companion_endpoint_tests PRIVATE ${CMAKE_SOURCE_DIR}/workers/vnc/engine/src/des.cpp)
+    target_include_directories(rws_companion_endpoint_tests PRIVATE ${CMAKE_SOURCE_DIR}/workers/vnc/engine/include)
+  endif()
+  # The seamless agent lives in tools/, which is configured after this module.
+  target_compile_definitions(rws_companion_endpoint_tests PRIVATE
+    RWS_AGENT_PATH="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rws-seamless-agent")
+  if(TARGET rws::seamless)
+    target_link_libraries(rws_companion_endpoint_tests PRIVATE rws::seamless)
+    target_compile_definitions(rws_companion_endpoint_tests PRIVATE RWS_HAVE_SEAMLESS=1)
+    function(_rws_companion_agent_dependency)
+      if(TARGET rws-seamless-agent)
+        add_dependencies(rws_companion_endpoint_tests rws-seamless-agent)
+      endif()
+    endfunction()
+    cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL _rws_companion_agent_dependency)
+  endif()
+endif()

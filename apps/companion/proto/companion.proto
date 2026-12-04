@@ -5,8 +5,9 @@
 syntax = "proto3";
 package rws.companion.v1;
 
-// Independent permission scopes (design §31.3). Only HEALTH_READ and RELAY_WAKE are
-// implemented by this relay; every other scope answers STATUS_UNSUPPORTED.
+// Independent permission scopes (design §31.3, VDESK-009). Implemented: HEALTH_READ, RELAY_WAKE,
+// VIRTUAL_DESKTOP_ENUMERATE, VIRTUAL_DESKTOP_PROJECT, VIRTUAL_OUTPUT_MANAGE, SEAMLESS_WINDOWS.
+// Every other scope answers STATUS_UNSUPPORTED.
 enum Scope {
   SCOPE_UNSPECIFIED = 0;
   SCOPE_HEALTH_READ = 1;
@@ -20,6 +21,7 @@ enum Scope {
   SCOPE_VIRTUAL_DESKTOP_ENUMERATE = 9;
   SCOPE_VIRTUAL_DESKTOP_PROJECT = 10;
   SCOPE_VIRTUAL_OUTPUT_MANAGE = 11;
+  SCOPE_SEAMLESS_WINDOWS = 12;  // tunnel to the local rws-seamless-agent (ADR 0009)
 }
 
 enum StatusCode {
@@ -34,6 +36,10 @@ enum StatusCode {
   STATUS_MAC_NOT_ALLOWED = 8;     // MAC is not on the relay allow-list
   STATUS_EMISSION_FAILED = 9;     // no magic packet could be sent
   STATUS_INTERNAL = 10;
+  STATUS_NOT_FOUND = 11;             // unknown desktop / projection / tunnel target
+  STATUS_ALREADY_EXISTS = 12;        // source already has a projection attached
+  STATUS_UNAVAILABLE = 13;           // provider or tunnel target not reachable right now
+  STATUS_CONFIRMATION_REQUIRED = 14; // start would change the physical console (VDESK-006)
 }
 
 message EnrolRequest {
@@ -80,6 +86,176 @@ message ScopedRequest {
   Scope scope = 1;
 }
 
+// ---- Virtual desktop projection (design §5.15, §8.13, §9.7; libs/projection types) ----
+
+enum ProjectionMode {  // numeric values match rws::projection::DesktopProjectionMode
+  PROJECTION_MODE_UNSUPPORTED = 0;
+  PROJECTION_MODE_ACTIVE_ONLY = 1;
+  PROJECTION_MODE_INDEPENDENT = 2;
+  PROJECTION_MODE_DEDICATED_VIRTUAL_OUTPUT = 3;
+}
+
+enum Permission {  // numeric values match rws::projection::PermissionState
+  PERMISSION_GRANTED = 0;
+  PERMISSION_REQUIRED = 1;
+  PERMISSION_DENIED = 2;
+  PERMISSION_UNKNOWN = 3;
+}
+
+message Size {
+  uint32 width = 1;
+  uint32 height = 2;
+}
+
+// Needs no projection scope: a controller without SCOPE_VIRTUAL_DESKTOP_ENUMERATE gets only
+// the three *_permission fields (PERMISSION_REQUIRED) and nothing about the endpoint.
+message ProjectionCapabilitiesRequest {}
+
+message ProjectionCapabilitiesResponse {
+  ProjectionMode best_mode = 1;
+  string unsupported_reason = 2;  // honest explanation when best_mode is UNSUPPORTED
+  bool can_enumerate = 3;
+  bool can_create = 4;
+  bool can_delete = 5;
+  bool can_rename = 6;
+  uint32 identity_quality = 7;    // rws::projection::IdentityStability
+  uint32 simultaneous_projection_limit = 8;
+  bool input_isolation = 9;
+  bool changes_physical_console = 10;
+  repeated Size supported_sizes = 11;
+  repeated float supported_scales = 12;
+  Permission capture_permission = 13;
+  Permission control_permission = 14;
+  bool survives_endpoint_lock = 15;
+  bool survives_reorder = 16;
+  bool survives_reconnect = 17;
+  bool survives_logout = 18;
+  bool survives_reboot = 19;
+  string provider = 20;
+  // Scope state of the CALLING controller.
+  Permission enumerate_permission = 30;
+  Permission project_permission = 31;
+  Permission manage_permission = 32;
+}
+
+message ListDesktopsRequest {}
+
+message DesktopDescriptor {
+  string id = 1;                  // enumeration handle (UUID); NOT an identity proof
+  string provider_stable_id = 2;
+  string companion_marker = 3;
+  string display_name = 4;
+  string provider = 5;
+  uint32 provider_type = 6;       // rws::projection::ProviderType
+  int32 ordinal_hint = 7;
+  ProjectionMode mode = 8;
+  bool active_known = 9;
+  bool active = 10;
+  bool changes_physical_console = 11;
+  bool supports_multiple_projections = 12;
+  Permission permission = 13;
+  uint32 identity_stability = 14; // rws::projection::IdentityStability
+  bool stable_across_reboot = 15;
+  string graphical_session = 16;
+  int64 last_observed_unix_ms = 17;
+}
+
+message ListDesktopsResponse {
+  repeated DesktopDescriptor desktops = 1;
+}
+
+message StartProjectionRequest {
+  string projection_id = 1;       // controller-chosen UUID; re-using it re-attaches (new password)
+  string source_id = 2;           // DesktopDescriptor.id
+  Size canonical_size = 3;
+  ProjectionMode requested_mode = 4;  // must equal the descriptor's mode; never silently downgraded
+  bool confirm_console_impact = 5;    // REQUIRED when the source changes the physical console
+  bool view_only = 6;
+}
+
+message StartProjectionResponse {
+  string projection_id = 1;
+  ProjectionMode negotiated_mode = 2;
+  Size actual_size = 3;
+  // SENSITIVE: one-time VNC password of the projection's loopback-only RFB service. Only ever
+  // sent inside this authenticated channel; never logged or audited by either side.
+  bytes rfb_password = 4;
+  bool changes_physical_console = 5;
+}
+
+message StopProjectionRequest {
+  string projection_id = 1;
+  // false (default): close the transport only; the output and its applications keep running.
+  // true: also destroy the virtual output (needs SCOPE_VIRTUAL_OUTPUT_MANAGE).
+  bool destroy_virtual_output = 2;
+}
+
+message StopProjectionResponse {}
+
+enum ProjectionLifecycle {
+  PROJECTION_LIFECYCLE_UNSPECIFIED = 0;
+  PROJECTION_LIFECYCLE_LIVE = 1;       // attached; tunnels may be opened
+  PROJECTION_LIFECYCLE_STOPPED = 2;    // transport closed; output may still be running
+  PROJECTION_LIFECYCLE_DESTROYED = 3;  // virtual output removed
+  PROJECTION_LIFECYCLE_PERMISSION_REQUIRED = 4;  // scope revoked while live
+  PROJECTION_LIFECYCLE_ERROR = 5;      // transport target vanished
+}
+
+enum ProjectionEventKind {
+  PROJECTION_EVENT_UNSPECIFIED = 0;
+  PROJECTION_EVENT_STARTED = 1;
+  PROJECTION_EVENT_STOPPED = 2;
+  PROJECTION_EVENT_DESTROYED = 3;
+  PROJECTION_EVENT_TUNNEL_OPENED = 4;
+  PROJECTION_EVENT_TUNNEL_CLOSED = 5;
+  PROJECTION_EVENT_PERMISSION_REVOKED = 6;
+  PROJECTION_EVENT_TRANSPORT_FAILED = 7;
+}
+
+message ProjectionInfo {
+  string projection_id = 1;
+  string source_id = 2;
+  ProjectionLifecycle state = 3;
+  string reason = 4;
+  ProjectionMode mode = 5;
+  Size size = 6;
+  uint32 open_tunnels = 7;
+}
+
+message ProjectionEvent {
+  uint64 seq = 1;
+  int64 unix_ms = 2;
+  string projection_id = 3;
+  ProjectionEventKind kind = 4;
+  string reason = 5;
+}
+
+// Poll-based lifecycle feed: only the caller's own projections and events with seq > after_seq.
+message ProjectionStatusRequest {
+  uint64 after_seq = 1;
+}
+
+message ProjectionStatusResponse {
+  repeated ProjectionInfo projections = 1;
+  repeated ProjectionEvent events = 2;
+  uint64 last_seq = 3;
+}
+
+// ---- Authenticated stream tunnel ----
+// Sent as the ONLY request on a fresh mTLS connection. After a STATUS_OK response frame the
+// connection stops carrying frames and becomes an opaque byte stream to the target. A target
+// is always something the companion itself owns; there is deliberately no host/port field.
+message OpenTunnelRequest {
+  oneof target {
+    string projection_id = 1;  // the caller's LIVE projection: its loopback RFB service
+    bool seamless_agent = 2;   // the configured local rws-seamless-agent socket
+  }
+}
+
+message OpenTunnelResponse {
+  string tunnel_id = 1;  // audit correlation only
+}
+
 message Request {
   uint32 protocol_version = 1;  // 1
   oneof body {
@@ -87,6 +263,12 @@ message Request {
     HealthRequest health = 11;
     WakeRequest wake = 12;
     ScopedRequest scoped = 13;
+    ProjectionCapabilitiesRequest projection_capabilities = 14;
+    ListDesktopsRequest list_desktops = 15;
+    StartProjectionRequest start_projection = 16;
+    StopProjectionRequest stop_projection = 17;
+    ProjectionStatusRequest projection_status = 18;
+    OpenTunnelRequest open_tunnel = 19;
   }
 }
 
@@ -97,5 +279,11 @@ message Response {
     EnrolResponse enrol = 10;
     HealthResponse health = 11;
     WakeResponse wake = 12;
+    ProjectionCapabilitiesResponse projection_capabilities = 14;
+    ListDesktopsResponse list_desktops = 15;
+    StartProjectionResponse start_projection = 16;
+    StopProjectionResponse stop_projection = 17;
+    ProjectionStatusResponse projection_status = 18;
+    OpenTunnelResponse open_tunnel = 19;
   }
 }

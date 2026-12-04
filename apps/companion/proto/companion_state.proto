@@ -22,7 +22,29 @@ message LimitsSection {
   uint32 wakes_per_minute_per_controller = 1;  // default 6
   uint32 wakes_per_minute_global = 2;          // default 30
   uint32 freshness_window_ms = 3;              // default 30000
-  uint32 max_connections = 4;                  // default 16
+  uint32 max_connections = 4;                  // default 32 (tunnels are connections too)
+  uint32 max_tunnels = 5;                      // default 8 concurrent stream tunnels
+  uint32 projection_starts_per_minute = 6;     // default 20, per controller
+}
+
+// A dedicated virtual output this endpoint offers for projection (Linux: one Xvnc each).
+message ProjectionOutputEntry {
+  string name = 1;                      // user-visible; identity marker "xvnc:<name>"
+  repeated string session_command = 2;  // optional argv started on the output (e.g. a window manager)
+}
+
+message ProjectionSection {
+  repeated ProjectionOutputEntry outputs = 1;  // empty: projection is reported Unsupported
+  string xvnc_path = 2;
+  string vncpasswd_path = 3;
+  string vncconfig_path = 4;
+  string runtime_dir = 5;
+}
+
+// Where the local rws-seamless-agent listens. At most one of the two; both empty: Unsupported.
+message SeamlessSection {
+  string agent_unix_socket = 1;  // absolute path of the agent's 0600 unix socket (preferred)
+  uint32 agent_tcp_port = 2;     // agent --listen-tcp PORT; always dialled on 127.0.0.1
 }
 
 // $XDG_CONFIG_HOME/rws-companion/config.json
@@ -33,6 +55,8 @@ message ConfigFile {
   repeated AllowedEndpointEntry allowed_endpoints = 4;
   WakeSection wake = 5;
   LimitsSection limits = 6;
+  ProjectionSection projection = 7;
+  SeamlessSection seamless = 8;
 }
 
 message ControllerRecord {
@@ -55,4 +79,18 @@ message PendingEnrolment {
 // $XDG_STATE_HOME/rws-companion/pending_enrolments.json
 message PendingFile {
   repeated PendingEnrolment pending = 1;
+}
+
+// Controller side (rws::companion_client::CompanionStore): <dir>/companions.json
+message EnrolledCompanion {
+  string companion_id = 1;
+  string name = 2;
+  string host = 3;
+  uint32 port = 4;
+  string fingerprint = 5;      // pinned SHA-256 of the companion certificate
+  repeated string scopes = 6;  // granted at enrolment
+  int64 enrolled_at_unix_ms = 7;
+}
+message EnrolledCompanionsFile {
+  repeated EnrolledCompanion companions = 1;
 }

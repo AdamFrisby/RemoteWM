@@ -20,19 +20,41 @@ std::filesystem::path xdg(const char* var, const char* fallback) {
 }
 const char* const kScopeNames[] = {"",              "health",        "relay.wake",   "notification.read", "audio.capture",
                                    "file.transfer", "power",         "process.job",  "session.state",     "vdesktop.enumerate",
-                                   "vdesktop.project", "voutput.manage"};
+                                   "vdesktop.project", "voutput.manage", "seamless"};
 }  // namespace
 
 std::filesystem::path defaultConfigPath() { return xdg("XDG_CONFIG_HOME", ".config") / "rws-companion" / "config.json"; }
 std::filesystem::path defaultStateDir() { return xdg("XDG_STATE_HOME", ".local/state") / "rws-companion"; }
 
-const char* scopeName(int scope) noexcept { return scope >= 1 && scope <= 11 ? kScopeNames[scope] : "unknown"; }
+const char* scopeName(int scope) noexcept { return scope >= 1 && scope <= kScopeCount ? kScopeNames[scope] : "unknown"; }
 int scopeFromName(std::string_view name) noexcept {
-    for (int i = 1; i <= 11; ++i)
+    for (int i = 1; i <= kScopeCount; ++i)
         if (name == kScopeNames[i]) return i;
     return 0;
 }
-bool scopeImplemented(int scope) noexcept { return scope == 1 || scope == 2; }
+// health, relay.wake, vdesktop.enumerate, vdesktop.project, voutput.manage, seamless.
+bool scopeImplemented(int scope) noexcept { return scope == 1 || scope == 2 || (scope >= 9 && scope <= 12); }
+
+Result<std::vector<int>> parseScopeList(std::string_view list) {
+    std::vector<int> out;
+    auto add = [&](int s) {
+        if (std::ranges::find(out, s) == out.end()) out.push_back(s);
+    };
+    while (!list.empty()) {
+        const auto comma = list.find(',');
+        const std::string_view item = list.substr(0, comma);
+        list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1);
+        if (item.empty()) continue;
+        if (item == "projection") {
+            for (int s : {9, 10, 11}) add(s);
+        } else if (int s = scopeFromName(item)) {
+            add(s);
+        } else {
+            return fail(ErrorCode::InvalidArgument, "unknown scope: " + std::string(item));
+        }
+    }
+    return out;
+}
 
 Status RelayConfig::validate() const {
     using namespace std::chrono_literals;
@@ -45,6 +67,24 @@ Status RelayConfig::validate() const {
     if (freshnessWindow < 1s || freshnessWindow > 10min) return fail(ErrorCode::InvalidArgument, "freshness window out of range");
     if (ioTimeout < 100ms || ioTimeout > 60s) return fail(ErrorCode::InvalidArgument, "io timeout out of range");
     if (maxConnections < 1 || maxConnections > 256) return fail(ErrorCode::InvalidArgument, "max connections out of range");
+    if (maxTunnels < 0 || maxTunnels > maxConnections) return fail(ErrorCode::InvalidArgument, "max tunnels out of range");
+    if (maxProjectionStartsPerMinute < 1 || maxProjectionStartsPerMinute > 600)
+        return fail(ErrorCode::InvalidArgument, "projection start rate limit out of range");
+    if (projectionOutputs.size() > 8) return fail(ErrorCode::ResourceExhausted, "too many projection outputs (max 8)");
+    for (std::size_t i = 0; i < projectionOutputs.size(); ++i) {
+        const auto& o = projectionOutputs[i];
+        const bool nameOk = !o.name.empty() && o.name.size() <= 32 && std::ranges::all_of(o.name, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ' ';
+        });
+        if (!nameOk) return fail(ErrorCode::InvalidArgument, "projection output names must be 1..32 chars of [A-Za-z0-9 _-]");
+        for (std::size_t j = 0; j < i; ++j)
+            if (projectionOutputs[j].name == o.name) return fail(ErrorCode::InvalidArgument, "duplicate projection output name");
+        if (o.sessionCommand.size() > 32) return fail(ErrorCode::InvalidArgument, "projection session command too long");
+    }
+    if (!seamlessAgentUnixSocket.empty() && seamlessAgentTcpPort != 0)
+        return fail(ErrorCode::InvalidArgument, "configure either seamless.agent_unix_socket or seamless.agent_tcp_port, not both");
+    if (!seamlessAgentUnixSocket.empty() && (seamlessAgentUnixSocket[0] != '/' || seamlessAgentUnixSocket.size() > 100))
+        return fail(ErrorCode::InvalidArgument, "seamless.agent_unix_socket must be an absolute path of at most 100 chars");
     if (auto s = burst.validate(); !s) return s;
     return {};
 }
@@ -85,6 +125,18 @@ Result<RelayConfig> RelayConfig::fromJson(const std::string& text) {
     if (l.wakes_per_minute_global()) c.maxWakesPerMinuteGlobal = bounded(l.wakes_per_minute_global());
     if (l.freshness_window_ms()) c.freshnessWindow = std::chrono::milliseconds(bounded(l.freshness_window_ms()));
     if (l.max_connections()) c.maxConnections = bounded(l.max_connections());
+    if (l.max_tunnels()) c.maxTunnels = bounded(l.max_tunnels());
+    if (l.projection_starts_per_minute()) c.maxProjectionStartsPerMinute = bounded(l.projection_starts_per_minute());
+    const auto& pr = f.projection();
+    for (const auto& o : pr.outputs())
+        c.projectionOutputs.push_back({o.name(), {o.session_command().begin(), o.session_command().end()}});
+    if (!pr.xvnc_path().empty()) c.xvncPath = pr.xvnc_path();
+    if (!pr.vncpasswd_path().empty()) c.vncpasswdPath = pr.vncpasswd_path();
+    if (!pr.vncconfig_path().empty()) c.vncconfigPath = pr.vncconfig_path();
+    c.projectionRuntimeDir = pr.runtime_dir();
+    c.seamlessAgentUnixSocket = f.seamless().agent_unix_socket();
+    if (f.seamless().agent_tcp_port() > 65535) return fail(ErrorCode::InvalidArgument, "config: seamless agent port out of range");
+    c.seamlessAgentTcpPort = static_cast<std::uint16_t>(f.seamless().agent_tcp_port());
     if (auto s = c.validate(); !s) return std::unexpected(s.error());
     return c;
 }
@@ -118,7 +170,17 @@ std::string RelayConfig::exampleJson() {
     "wakes_per_minute_per_controller": 6,
     "wakes_per_minute_global": 30,
     "freshness_window_ms": 30000,
-    "max_connections": 16
+    "max_connections": 32,
+    "max_tunnels": 8,
+    "projection_starts_per_minute": 20
+  },
+  "projection": {
+    "outputs": [
+      { "name": "build", "session_command": ["openbox-session"] }
+    ]
+  },
+  "seamless": {
+    "agent_unix_socket": ""
   }
 }
 )";

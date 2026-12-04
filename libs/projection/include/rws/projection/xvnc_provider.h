@@ -42,7 +42,8 @@ public:
     Result<ProjectionHandle> startProjection(const ProjectionRequest&) override;
     // Default: detach only — rotate the password to an undisclosed value and disconnect
     // viewers; Xvnc and the session command keep running. destroyVirtualOutput=true
-    // terminates the session command and Xvnc.
+    // terminates the session command and Xvnc; it also works after a detach, for the projection
+    // that was attached last.
     Status stopProjection(ProjectionId, const StopOptions& = {}) override;
     Status activateForActiveOnly(VirtualDesktopId) override;   // Unsupported: not an active-only provider
     ProjectionCapabilities capabilities() const override;

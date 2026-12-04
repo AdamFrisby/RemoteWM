@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -46,6 +47,12 @@ private:
     ssl_ctx_st* ctx_ = nullptr;
 };
 
+// Outcome of Connection::relay(). Byte counts are metadata (safe to audit).
+struct RelayResult {
+    enum class End { TlsPeerClosed, PlainClosed, Stopped, Error } end = End::Error;
+    std::uint64_t tlsToPlain = 0, plainToTls = 0;
+};
+
 class Connection {
 public:
     static Result<std::unique_ptr<Connection>> connect(Context& ctx, const std::string& host, std::uint16_t port,
@@ -59,6 +66,15 @@ public:
     Status writeAll(std::span<const std::uint8_t> data);
     // Unavailable + "eof" if the peer closed before the first byte.
     Status readExact(std::span<std::uint8_t> out);
+    // Replaces the send/receive timeout chosen at connect/accept (blocking frame I/O only).
+    void setIoTimeout(std::chrono::milliseconds timeout);
+
+    // Turns this connection into an opaque byte pipe to `plainFd` (a connected stream socket,
+    // NOT owned) until either side closes, an error occurs, or shouldStop() returns true (polled
+    // at least every 100 ms). Single-threaded and non-blocking with bounded buffers, so a slow
+    // side back-pressures the other. Data already buffered towards the surviving side is flushed
+    // (bounded) before returning. The connection must not be used for frames afterwards.
+    RelayResult relay(int plainFd, const std::function<bool()>& shouldStop);
 
 private:
     Connection() = default;

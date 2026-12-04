@@ -1,9 +1,9 @@
-// rws-companion: minimum Wake-on-LAN relay companion (design §18.3, §31, Epic 2.6).
+// rws-companion: endpoint companion — Wake-on-LAN relay, virtual desktop projection host and
+// authenticated stream tunnel (design §8.12, §18.3, §31, Epics 2.6 / 4.8).
 #include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -20,7 +20,9 @@ int usage(FILE* out) {
         "Usage: rws-companion <command> [options]\n"
         "  run                      run the relay (foreground; see packaging/rws-companion.service)\n"
         "  enrol-code               create a one-time enrolment code for a controller\n"
-        "      --scopes LIST        comma separated; default 'health' (use 'health,relay.wake' for a relay)\n"
+        "      --scopes LIST        comma separated; default 'health'. Scopes: health, relay.wake,\n"
+        "                           vdesktop.enumerate, vdesktop.project, voutput.manage, seamless;\n"
+        "                           'projection' = the three vdesktop/voutput scopes\n"
         "      --ttl SECONDS        30..3600, default 600\n"
         "  list-controllers         show enrolled controllers and their scopes\n"
         "  revoke FINGERPRINT       remove an enrolled controller (>= 8 hex chars prefix)\n"
@@ -71,7 +73,7 @@ int main(int argc, char** argv) {
     if (auto c = RelayConfig::loadFile(configPath)) config = std::move(*c);
     else if (c.error().code != ErrorCode::NotFound || cmd == "check-config") return die(c.error());
     else if (cmd == "run")
-        std::fprintf(stderr, "rws-companion: no config at %s; running with defaults (no MAC is approved, every wake is rejected)\n",
+        std::fprintf(stderr, "rws-companion: no config at %s; running with defaults (no MAC approved, no projection output, no seamless agent)\n",
                      configPath.c_str());
     if (cmd == "check-config") { std::printf("ok: %zu allowed endpoint(s)\n", config.allowed.size()); return 0; }
 
@@ -80,17 +82,14 @@ int main(int argc, char** argv) {
 
     if (cmd == "fingerprint") { std::printf("%s\n", store.fingerprint().c_str()); return 0; }
     if (cmd == "enrol-code") {
-        std::vector<int> scopes;
-        std::stringstream ss(scopesArg);
-        for (std::string item; std::getline(ss, item, ',');) {
-            int s = scopeFromName(item);
-            if (!s) return die(Error{ErrorCode::InvalidArgument, "unknown scope: " + item});
-            scopes.push_back(s);
-        }
-        auto code = store.createEnrolmentCode(scopes, std::chrono::seconds(ttl), nowMs());
+        auto scopes = parseScopeList(scopesArg);
+        if (!scopes) return die(scopes.error());
+        auto code = store.createEnrolmentCode(*scopes, std::chrono::seconds(ttl), nowMs());
         if (!code) return die(code.error());
+        std::string granted;
+        for (int s : *scopes) granted += (granted.empty() ? "" : ",") + std::string(scopeName(s));
         std::printf("Enrolment code (one-time, valid %ld s): %s\nCompanion fingerprint: %s\nScopes: %s\n", ttl, code->c_str(),
-                    store.fingerprint().c_str(), scopesArg.c_str());
+                    store.fingerprint().c_str(), granted.c_str());
         return 0;
     }
     if (cmd == "list-controllers") {

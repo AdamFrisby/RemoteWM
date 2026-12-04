@@ -81,6 +81,33 @@ std::vector<char*> toArgv(std::vector<std::string>& args) {
     return v;
 }
 
+// Environment for a child, built BEFORE fork(): the companion is multi-threaded, so nothing that
+// allocates (setenv) may run between fork and exec.
+struct ChildEnv {
+    std::vector<std::string> storage;
+    std::vector<char*> envp;
+    ChildEnv(const std::vector<std::pair<std::string, std::string>>& set, const std::vector<std::string>& unset) {
+        for (char** e = environ; e && *e; ++e) {
+            const std::string_view entry(*e);
+            const std::string_view key = entry.substr(0, entry.find('='));
+            const bool replaced = std::ranges::any_of(set, [&](const auto& kv) { return kv.first == key; }) ||
+                                  std::ranges::find(unset, key) != unset.end();
+            if (!replaced) storage.emplace_back(entry);
+        }
+        for (const auto& [k, v] : set) storage.push_back(k + "=" + v);
+        for (auto& e : storage) envp.push_back(e.data());
+        envp.push_back(nullptr);
+    }
+};
+
+// Children must not inherit the service's blocked signals (it blocks SIGINT/SIGTERM for sigwait):
+// a session started with SIGTERM blocked could never be terminated politely.
+void resetChildSignals() {
+    sigset_t none;
+    sigemptyset(&none);
+    ::sigprocmask(SIG_SETMASK, &none, nullptr);
+}
+
 // Runs a short helper, feeding `input` on stdin and capturing up to 4 KiB of stdout.
 Result<std::string> runHelper(std::vector<std::string> args, std::string_view input,
                               const std::vector<std::pair<std::string, std::string>>& env,
@@ -89,18 +116,19 @@ Result<std::string> runHelper(std::vector<std::string> args, std::string_view in
     if (::pipe2(in, O_CLOEXEC) != 0) return fail(ErrorCode::IoError, "pipe failed");
     if (::pipe2(out, O_CLOEXEC) != 0) { ::close(in[0]); ::close(in[1]); return fail(ErrorCode::IoError, "pipe failed"); }
     auto argv = toArgv(args);
+    ChildEnv childEnv(env, {});
     const pid_t pid = ::fork();
     if (pid < 0) {
         for (int fd : {in[0], in[1], out[0], out[1]}) ::close(fd);
         return fail(ErrorCode::IoError, "fork failed");
     }
     if (pid == 0) {
+        resetChildSignals();
         ::dup2(in[0], STDIN_FILENO);
         ::dup2(out[1], STDOUT_FILENO);
         const int devnull = ::open("/dev/null", O_WRONLY);
         if (devnull >= 0) ::dup2(devnull, STDERR_FILENO);
-        for (const auto& [k, v] : env) ::setenv(k.c_str(), v.c_str(), 1);
-        ::execvp(argv[0], argv.data());
+        ::execvpe(argv[0], argv.data(), childEnv.envp.data());
         ::_exit(127);
     }
     ::close(in[0]);
@@ -210,6 +238,7 @@ struct XvncVirtualOutputProvider::Output {
     std::string passwdFile, xauthFile, logFile;
     PixelSize size;
     std::optional<ProjectionId> attached;
+    std::optional<ProjectionId> lastAttached;  // survives detach: lets its projection destroy the output later
 };
 
 XvncVirtualOutputProvider::XvncVirtualOutputProvider(XvncProviderConfig config) : config_(std::move(config)) {
@@ -352,6 +381,7 @@ Status XvncVirtualOutputProvider::spawn(Output& o, PixelSize size) {
     const pid_t pid = ::fork();
     if (pid < 0) { ::close(dfd[0]); ::close(dfd[1]); return fail(ErrorCode::IoError, "fork failed"); }
     if (pid == 0) {
+        resetChildSignals();
         ::setpgid(0, 0);
         const int lf = ::open(o.logFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
         const int dn = ::open("/dev/null", O_RDONLY);
@@ -414,15 +444,14 @@ Status XvncVirtualOutputProvider::spawn(Output& o, PixelSize size) {
         std::vector<std::string> cmd = o.spec.sessionCommand;
         auto cargv = toArgv(cmd);
         const std::string display = ":" + std::to_string(o.displayNum);
+        ChildEnv childEnv({{"DISPLAY", display}, {"XAUTHORITY", o.xauthFile}}, {"WAYLAND_DISPLAY"});
         const pid_t sp = ::fork();
         if (sp == 0) {
+            resetChildSignals();
             ::setpgid(0, 0);
-            ::setenv("DISPLAY", display.c_str(), 1);
-            ::setenv("XAUTHORITY", o.xauthFile.c_str(), 1);
-            ::unsetenv("WAYLAND_DISPLAY");
             const int dn = ::open("/dev/null", O_RDWR);
             if (dn >= 0) { ::dup2(dn, STDIN_FILENO); ::dup2(dn, STDOUT_FILENO); ::dup2(dn, STDERR_FILENO); }
-            ::execvp(cargv[0], cargv.data());
+            ::execvpe(cargv[0], cargv.data(), childEnv.envp.data());
             ::_exit(127);
         }
         if (sp > 0) { ::setpgid(sp, sp); o.session = sp; }
@@ -472,6 +501,7 @@ Result<ProjectionHandle> XvncVirtualOutputProvider::startProjection(const Projec
         }
     }
     o->attached = req.projection;
+    o->lastAttached = req.projection;
 
     ProjectionHandle h;
     h.projection = req.projection;
@@ -492,9 +522,14 @@ Result<ProjectionHandle> XvncVirtualOutputProvider::startProjection(const Projec
 Status XvncVirtualOutputProvider::stopProjection(ProjectionId id, const StopOptions& opts) {
     Output* o = nullptr;
     for (Output* c : outputs_) if (c->attached && *c->attached == id) o = c;
+    // An explicit destroy also reaches an output this projection detached from earlier, as long
+    // as nobody else has attached since ("stop, later remove" without re-attaching first).
+    if (!o && opts.destroyVirtualOutput)
+        for (Output* c : outputs_) if (!c->attached && c->lastAttached && *c->lastAttached == id) o = c;
     if (!o) return fail(ErrorCode::NotFound, "no virtual output is attached to this projection");
     if (opts.destroyVirtualOutput) {   // explicit request only
         destroy(*o);
+        o->lastAttached.reset();
         return {};
     }
     // Detach: invalidate the issued password and drop viewers; the X server and its
