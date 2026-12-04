@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Run a command inside the rws-dev toolchain container with the repo mounted at
+# the SAME absolute path as on the host (so build trees work in both places).
+#   scripts/dev.sh <command...>            e.g. scripts/dev.sh cmake --build build/dev
+#   RWS_DOCKER_ARGS="--network host" scripts/dev.sh ...
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+IMAGE="${RWS_DEV_IMAGE:-rws-dev}"
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  docker build -t "$IMAGE" -f "$ROOT/docker/dev.Dockerfile" "$ROOT/docker"
+fi
+mkdir -p "$ROOT/.cache/ccache" "$ROOT/.cache/home"
+TTY=(); [ -t 0 ] && TTY=(-it)
+exec docker run --rm "${TTY[@]}" \
+  -u "$(id -u):$(id -g)" \
+  -e HOME="$ROOT/.cache/home" -e CCACHE_DIR="$ROOT/.cache/ccache" \
+  -e QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}" \
+  -v "$ROOT:$ROOT" -w "${RWS_WORKDIR:-$ROOT}" \
+  ${RWS_DOCKER_ARGS:-} \
+  "$IMAGE" "$@"
