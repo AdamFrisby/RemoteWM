@@ -3,7 +3,7 @@
 Computers are tiles. RWS treats every remote machine (over RDP or VNC) as a live, keyboard-addressable surface on a
 spatial workspace that survives dock/undock, sleep, and endpoint reboots, so your whole fleet feels like one desk.
 
-**Status: early implementation (first vertical slice works on Linux).** The design contract is
+**Status: early implementation; the Linux controller works end to end against Linux endpoints.** The design contract is
 [`docs/product/remote-workspace-shell-design.md`](docs/product/remote-workspace-shell-design.md); per-requirement
 status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceability.md) (147 requirements:
 60 tested, 14 implemented-untested, 50 partial, 23 not implemented — derived by static inspection on 2026-12-05).
@@ -12,30 +12,47 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
 
 ### What works today
 
-- `rws-core` daemon: endpoint/workspace state in SQLite, encrypted credential vault, process-per-session worker
-  supervision with crash recovery, identity pinning with trust-on-first-use review, focus/input gating, shield.
-- `rws-vnc-worker`: in-house RFB 3.8 client (Raw/CopyRect/RRE/Hextile/ZRLE/Tight, VncAuth, VeNCrypt TLS/X509),
-  verified against TigerVNC.
-- `rws-rdp-worker`: FreeRDP 3 (NLA/TLS, certificate pinning, input, text clipboard), verified against FreeRDP shadow.
-- `rws-shell`: Qt Quick workspace with live tiles from shared-memory frame rings, Leader keyboard model, overview,
-  command palette, zone editor, identity review, shield curtain, and experimental seamless application windows.
-- `rws` CLI, Wake-on-LAN + reachability, mTLS relay companion, X11 seamless-window agent.
+- `rws-core` daemon: endpoint, workspace and per-display variant state in SQLite; encrypted credential vault;
+  process-per-session worker supervision with crash recovery; identity pinning with trust-on-first-use review;
+  focus/input gating; lock and sleep shielding (logind / ScreenSaver); session persistence and visibility policies;
+  audio and clipboard policy; Wake-on-LAN directly or through an enrolled relay; redacted diagnostics.
+- Transport: frames in sealed memfd rings passed by file descriptor; credentials delivered to workers over a
+  one-shot descriptor.
+- `rws-vnc-worker`: in-house RFB 3.8 client (Raw/CopyRect/RRE/Hextile/ZRLE/Tight incl. JPEG, VncAuth, VeNCrypt
+  TLS/X509, UTF-8 clipboard, resize), verified against TigerVNC.
+- `rws-rdp-worker`: FreeRDP 3 (NLA/TLS, certificate pinning, input, clipboard, audio playback, multi-monitor,
+  dynamic resolution), verified against xrdp and FreeRDP shadow. See `workers/rdp/README.md` for the matrix.
+- `rws-shell`: Qt Quick workspace; geometry solved by the layout engine with one window per display and hot-plug;
+  input through the tested router (Leader, slots, directional focus, safe focus transitions); overview, command
+  palette, zone editor, identity review, shield curtain; Wayland shortcut inhibition and pointer lock.
+- Virtual desktop projection: publish an endpoint virtual output as a screen through the companion's authenticated
+  tunnel (Linux, Xvnc dedicated-virtual-output provider).
+- Seamless application windows (ADR 0009): each remote X11 window as its own local window with a host-coloured
+  frame, streamed per window so overlapping remote windows do not bleed through, with input injection.
+- `rws` CLI, mTLS companion (relay wake, projection, tunnels), X11 seamless-window agent.
 
 ### Known gaps (not exhaustive)
 
-- Linux controller only; one shell window (no per-display windows yet); `libs/layout` and `libs/input`'s router are
-  tested libraries not yet fully driving the shell.
-- No RDP audio, multi-monitor, gateway, rich clipboard or file transfer; controller lock/sleep
-  is wired to logind/ScreenSaver D-Bus signals but live delivery is unverified; relay wake is not wired into core; virtual-desktop projection exists as a library and
-  an Xvnc provider but is not exposed through core.
-- Secrets are delivered to workers inline over the per-user socket (one-shot fd channel not wired); see
-  [`docs/security/review-2026-12-05.md`](docs/security/review-2026-12-05.md) for open findings.
-- Not yet tested against real Windows or macOS endpoints.
+- Linux controller only. Nothing has been tested against a real Windows or macOS endpoint; all endpoint
+  verification so far is against Linux servers (TigerVNC, xrdp, FreeRDP shadow) in containers.
+- The shell has been verified headlessly and under Xvfb/weston/headless KWin with synthetic and `xdotool` input,
+  not by a person on a live desktop session. Wayland shortcut inhibition needs `--fullscreen` or
+  `--inhibit-shortcuts`; a global Leader while the shell is unfocused (portal) is not implemented.
+- RDP gateway is implemented but has never met a real gateway; HTML clipboard is unit-tested only; drive
+  redirection negotiates but file I/O is unverified.
+- Projection providers: only the Linux dedicated-virtual-output provider exists; active-only/independent
+  projection of existing desktops, Windows and macOS providers are not implemented. Seamless agents exist for X11
+  only (no Wayland, Windows or macOS agent; no RDP RemoteApp).
+- Client-to-core secrets still travel inline on the per-user socket (wiped after use). The newer companion,
+  seamless and RDP channel code has not had a security review; see
+  [`docs/security/review-2026-12-05.md`](docs/security/review-2026-12-05.md).
+- No native GPU frame sharing, profile sync or controller handoff (design milestones 4–5).
 
 ### Try it
 
     scripts/demo.sh up      # builds in the dev container, starts 5 dockerised RDP/VNC test endpoints + rws-core
     scripts/demo.sh shell   # opens the shell (Leader = Ctrl+Space; 1-5 focus, E review identity, X seamless windows)
+                            # add --fullscreen to let Alt+Tab, Meta etc. reach the focused remote on Wayland
     scripts/demo.sh down
 
 The demo uses isolated state and an unprotected development vault key; it never touches your real keyring.
