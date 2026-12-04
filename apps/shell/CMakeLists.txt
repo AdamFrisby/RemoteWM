@@ -1,4 +1,4 @@
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Network)
 set(CMAKE_AUTOMOC ON)
 if(COMMAND qt_policy)
   qt_policy(SET QTP0001 NEW)
@@ -14,9 +14,10 @@ add_library(rws_shell_logic STATIC
   src/fuzzy.cpp src/fuzzy.h
   src/shell_backend.cpp src/shell_backend.h
   src/demo_backend.cpp src/demo_backend.h
+  src/core_backend.cpp src/core_backend.h
   src/shell_controller.cpp src/shell_controller.h)
 target_include_directories(rws_shell_logic PUBLIC src)
-target_link_libraries(rws_shell_logic PUBLIC rws::base rws::render Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick PRIVATE rws::build_flags)
+target_link_libraries(rws_shell_logic PUBLIC rws::base rws::render rws::proto rws::ipc rws::input Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick PRIVATE rws::build_flags)
 
 add_executable(rws-shell src/main.cpp)
 target_link_libraries(rws-shell PRIVATE rws_shell_logic rws::build_flags)
@@ -24,7 +25,7 @@ target_link_libraries(rws-shell PRIVATE rws_shell_logic rws::build_flags)
 set(RWS_SHELL_QML
   Theme.qml Main.qml Tile.qml StateOverlay.qml Chip.qml Hatch.qml TopRail.qml OverviewView.qml CommandPalette.qml
   LeaderHud.qml ZoneEditor.qml InspectorPanel.qml ShieldCurtain.qml Toasts.qml AddEndpointDialog.qml
-  WorkspaceSwitcher.qml SeamlessWindow.qml SeamlessDock.qml PillButton.qml Field.qml KeyCap.qml)
+  WorkspaceSwitcher.qml SeamlessWindow.qml SeamlessDock.qml PillButton.qml Field.qml KeyCap.qml IdentityDialog.qml)
 set(qml_paths)
 foreach(f IN LISTS RWS_SHELL_QML)
   set_source_files_properties(qml/${f} PROPERTIES QT_RESOURCE_ALIAS ${f})

@@ -17,10 +17,16 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
 fi
 mkdir -p "$ROOT/.cache/ccache" "$ROOT/.cache/home"
 TTY=(); [ -t 0 ] && TTY=(-it)
+# build/ may be a symlink to a roomier filesystem (e.g. tmpfs); mount its target at the same path.
+EXTRA=()
+if [ -L "$ROOT/build" ]; then
+  BUILD_TARGET="$(readlink -f "$ROOT/build")"; mkdir -p "$BUILD_TARGET"
+  EXTRA+=(-v "$BUILD_TARGET:$BUILD_TARGET")
+fi
 exec docker run --rm "${TTY[@]}" \
   -u "$(id -u):$(id -g)" \
   -e HOME="$ROOT/.cache/home" -e CCACHE_DIR="$ROOT/.cache/ccache" \
   -e QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}" \
-  -v "$ROOT:$ROOT" -w "${RWS_WORKDIR:-$ROOT}" \
+  -v "$ROOT:$ROOT" "${EXTRA[@]}" -w "${RWS_WORKDIR:-$ROOT}" \
   ${RWS_DOCKER_ARGS:-} \
   "$IMAGE" "$@"

@@ -74,6 +74,14 @@ Rectangle {
             Accessible.role: Accessible.StaticText
             Accessible.name: "Audio source: " + text
         }
+        Chip {
+            visible: backend.coreState === "connecting" || backend.coreState === "lost"
+            text: backend.coreState === "lost" ? "\u25A0 CORE LOST \u00b7 reconnecting" : "\u25CB CONNECTING TO RWS-CORE"
+            bold: true; fg: Theme.textOnAccent; bg: backend.coreState === "lost" ? Theme.danger : Theme.warn
+            anchors.verticalCenter: parent.verticalCenter
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: text
+        }
         Chip { visible: backend.coreState === "demo"; text: "DEMO BACKEND"; fg: Theme.warn; stroke: Theme.alpha(Theme.warn, 0.5); anchors.verticalCenter: parent.verticalCenter }
         Row {
             spacing: 4; anchors.verticalCenter: parent.verticalCenter

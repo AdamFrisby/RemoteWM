@@ -392,7 +392,10 @@ Session::Step Session::stepVersion() {
     return Step::Progress;
 }
 
-bool Session::plaintextAllowed() const noexcept { return encrypted_ || loopback_ || cfg_.policy.trustedTunnel; }
+bool Session::plaintextAllowed() const noexcept {
+    if (encrypted_) return true;
+    return !cfg_.policy.requireEncryption && (loopback_ || cfg_.policy.trustedTunnel);
+}
 
 Session::Step Session::stepSecurityTypes() {
     RWS_READER();
@@ -418,7 +421,7 @@ Session::Step Session::stepSecurityTypes() {
     std::uint8_t chosen = 0;
     if (has19 && pol.allowVeNCrypt) chosen = 19;
     else if (has2 && pol.allowVncAuth && plaintextAllowed()) chosen = 2;
-    else if (has1 && pol.allowNone && (loopback_ || encrypted_)) chosen = 1;
+    else if (has1 && pol.allowNone && (encrypted_ || (loopback_ && !pol.requireEncryption))) chosen = 1;
     if (chosen == 0) {
         if (has2 && pol.allowVncAuth)
             return failWith(FailureKind::InsecureTransportRefused, ErrorCode::PermissionDenied,
@@ -444,7 +447,7 @@ Session::Step Session::stepSecurityType33() {
         return Step::Progress;
     }
     if (type == 1) {
-        if (!(pol.allowNone && (loopback_ || encrypted_)))
+        if (!(pol.allowNone && (encrypted_ || (loopback_ && !pol.requireEncryption))))
             return failWith(FailureKind::InsecureTransportRefused, ErrorCode::PermissionDenied, "security type None is not permitted by policy");
         return beginSecurity(1);
     }
@@ -587,7 +590,7 @@ Session::Step Session::stepVeNCryptSubtypes() {
             case kTlsNone: ok = pol.allowAnonymousTls && pol.allowNoAuthOverTls; break;
             case 2: ok = pol.allowVncAuth && plaintextAllowed(); break;
             case kVeNCryptPlain: ok = plaintextAllowed(); break;
-            case 1: ok = pol.allowNone && (loopback_ || encrypted_); break;
+            case 1: ok = pol.allowNone && (encrypted_ || (loopback_ && !pol.requireEncryption)); break;
             default: break;
         }
         if (ok) {

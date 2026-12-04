@@ -82,6 +82,7 @@ struct SecurityPolicy {
     bool allowVeNCrypt = true;
     bool allowAnonymousTls = false;    // TLS* subtypes: encrypted but server identity unverifiable
     bool allowNoAuthOverTls = false;   // TLSNone/X509None
+    bool requireEncryption = false;    // refuse every plaintext scheme, even on loopback / trusted tunnel
 };
 
 // Hostile-input limits (design §26.10).

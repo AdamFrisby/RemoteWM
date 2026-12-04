@@ -64,3 +64,8 @@ void ShellBackend::setCoreState(const QString& s) {
     m_coreState = s;
     emit coreStateChanged();
 }
+void ShellBackend::setIdentityPrompt(const QVariantMap& p) {
+    if (p == m_identityPrompt) return;
+    m_identityPrompt = p;
+    emit identityPromptChanged();
+}

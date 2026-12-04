@@ -18,3 +18,16 @@ endif()
 if(EXISTS ${CMAKE_SOURCE_DIR}/tests/fuzz/rfb/CMakeLists.txt)
   add_subdirectory(${CMAKE_SOURCE_DIR}/tests/fuzz/rfb ${CMAKE_BINARY_DIR}/tests/fuzz/rfb)
 endif()
+
+add_subdirectory(worker)
+if(RWS_BUILD_TESTS AND TARGET rws-vnc-worker)
+  # Worker-level integration test: the test plays rws-core (rws::ipc::Server) for rws-vnc-worker
+  # against the synthetic RFB server and a real Xvnc.
+  find_package(Qt6 REQUIRED COMPONENTS Core Network)
+  add_executable(rws_vnc_worker_integration_tests tests/worker_integration_test.cpp)
+  target_link_libraries(rws_vnc_worker_integration_tests PRIVATE rws::rfb rws::rfb_testserver rws::ipc rws::frame
+                        Qt6::Core Qt6::Network GTest::gtest rws::build_flags)
+  add_test(NAME rws_vnc_worker_integration COMMAND rws_vnc_worker_integration_tests)
+  set_tests_properties(rws_vnc_worker_integration PROPERTIES
+    ENVIRONMENT "RWS_VNC_WORKER_BIN=$<TARGET_FILE:rws-vnc-worker>" LABELS "integration" TIMEOUT 180)
+endif()

@@ -28,7 +28,8 @@ struct FrameView {
     PixelFormat format = PixelFormat::Bgrx8888;
     std::uint64_t sequence = 0;      // monotonically increasing per presented frame
     std::int64_t timestampUs = 0;    // producer capture time, steady clock microseconds
-    std::span<const DirtyRect> dirty;  // regions changed since sequence-1; empty => whole frame
+    std::span<const DirtyRect> dirty;  // regions changed since the base sequence; empty => whole frame
+    std::uint64_t dirtyBaseSequence = 0;  // sequence `dirty` is relative to; 0 => sequence-1
 };
 
 struct CursorState {

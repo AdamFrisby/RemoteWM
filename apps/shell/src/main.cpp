@@ -10,8 +10,12 @@
 #include <QQuickWindow>
 #include <QTimer>
 #include <cstdio>
+#include <memory>
 
+#include "core_backend.h"
 #include "demo_backend.h"
+#include "rws/render/frame_source_registry.h"
+#include "rws/render/shm_frame_source.h"
 #include "rws/base/log.h"
 #include "rws/render/remote_surface_item.h"
 #include "shell_controller.h"
@@ -118,16 +122,29 @@ int main(int argc, char** argv) {
     QCommandLineOption scriptOpt(QStringLiteral("script"), QStringLiteral("Steps separated by ';': leader | key <seq> | text <chars> | cmd <id> [k=v] | wait <ms>."), QStringLiteral("script"));
     QCommandLineOption sizeOpt(QStringLiteral("size"), QStringLiteral("Window size WxH (default 2560x1080 for screenshots)."), QStringLiteral("WxH"));
     QCommandLineOption leaderOpt(QStringLiteral("leader"), QStringLiteral("Leader chord, e.g. Ctrl+Space (default) or F13."), QStringLiteral("chord"));
-    cli.addOptions({demoOpt, shotOpt, afterOpt, scriptOpt, sizeOpt, leaderOpt});
+    QCommandLineOption socketOpt(QStringLiteral("socket"), QStringLiteral("rws-core socket path (default: $RWS_CORE_SOCKET or the runtime dir)."), QStringLiteral("path"));
+    QCommandLineOption ringOpt(QStringLiteral("demo-ring"), QStringLiteral("With --demo: show this shared-memory frame ring in the first tile (renderer test)."), QStringLiteral("shm-name"));
+    cli.addOptions({demoOpt, shotOpt, afterOpt, scriptOpt, sizeOpt, leaderOpt, socketOpt, ringOpt});
     cli.process(app);
 
-    if (!cli.isSet(demoOpt)) {
-        std::fprintf(stderr, "rws-shell: the rws-core backend is not integrated in this build yet; run with --demo.\n");
-        return 2;
-    }
-
     rws::render::registerQmlTypes();
-    DemoBackend backend;
+    std::unique_ptr<ShellBackend> backendOwner;
+    if (cli.isSet(demoOpt)) backendOwner = std::make_unique<DemoBackend>();
+    else backendOwner = std::make_unique<CoreBackend>(cli.value(socketOpt));
+    ShellBackend& backend = *backendOwner;
+    std::shared_ptr<rws::render::ShmFrameSource> demoRing;
+    QTimer demoRingPoll;
+    if (cli.isSet(demoOpt) && cli.isSet(ringOpt)) {
+        std::string err;
+        demoRing = rws::render::ShmFrameSource::open(cli.value(ringOpt).toStdString(), &err);
+        if (!demoRing) {
+            std::fprintf(stderr, "rws-shell: cannot open ring: %s\n", err.c_str());
+            return 2;
+        }
+        rws::render::FrameSourceRegistry::instance()->add(QStringLiteral("surface:ep-forge"), demoRing);
+        QObject::connect(&demoRingPoll, &QTimer::timeout, [&] { demoRing->notifyFrameReady(); });
+        demoRingPoll.start(16);
+    }
     ShellController shell(&backend);
     if (cli.isSet(leaderOpt)) {
         const QKeySequence seq = QKeySequence::fromString(cli.value(leaderOpt), QKeySequence::PortableText);

@@ -35,6 +35,7 @@ Rectangle {
             return
         }
         if (key === Qt.Key_Escape || key === Qt.Key_E) shell.closeTransient()
+        else if (key === Qt.Key_I) shell.invoke("view.identity.review")
         else if (key === Qt.Key_W) act("endpoint.wake")
         else if (key === Qt.Key_R) act("endpoint.connect")
         else if (key === Qt.Key_D) act("endpoint.disconnect")
@@ -76,6 +77,12 @@ Rectangle {
             Chip { text: (panel.ep.state || "").toUpperCase(); bold: true; fg: Theme.stateColor(panel.ep.state); stroke: Theme.alpha(Theme.stateColor(panel.ep.state), 0.6) }
             Chip { text: "Trust zone: " + Theme.zoneLabel(panel.ep.trustZone || ""); fg: panel.ep.protectedZone ? Theme.protectedZone : Theme.textDim; stroke: panel.ep.protectedZone ? Theme.protectedZone : "transparent" }
             Chip { visible: panel.ep.state === "Identity changed"; text: "IDENTITY NOT VERIFIED"; bold: true; fg: Theme.textOnAccent; bg: Theme.danger }
+        }
+        Row {
+            visible: backend.identityPrompt.active === true && backend.identityPrompt.endpointId === panel.ep.id
+            spacing: 6
+            KeyCap { text: "I"; accent: true }
+            Text { text: "review the presented server identity"; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fSm; anchors.verticalCenter: parent.verticalCenter }
         }
         Text { visible: (panel.ep.stateDetail || "") !== ""; width: parent.width; wrapMode: Text.WordWrap; text: panel.ep.stateDetail || ""; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fSm }
 

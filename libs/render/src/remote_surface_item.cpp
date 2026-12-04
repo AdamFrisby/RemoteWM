@@ -157,7 +157,8 @@ void RemoteSurfaceItem::pullFrame() {
         m_source->release();
         return;
     }
-    const bool incremental = !sizeChanged && hadFrame && view->sequence == m_sequence + 1 && !view->dirty.empty() &&
+    const std::uint64_t base = view->dirtyBaseSequence ? view->dirtyBaseSequence : view->sequence - 1;
+    const bool incremental = !sizeChanged && hadFrame && base == m_sequence && !view->dirty.empty() &&
                              view->dirty.size() <= 256;
     auto copyRect = [&](const DirtyRect& r) {
         const std::size_t bytes = static_cast<std::size_t>(r.w) * 4u;

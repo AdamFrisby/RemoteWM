@@ -20,6 +20,7 @@ class ShellController : public QObject {
     Q_PROPERTY(bool zoneEditOpen READ zoneEditOpen NOTIFY uiChanged)
     Q_PROPERTY(bool workspacesOpen READ workspacesOpen NOTIFY uiChanged)
     Q_PROPERTY(bool addEndpointOpen READ addEndpointOpen NOTIFY uiChanged)
+    Q_PROPERTY(bool identityOpen READ identityOpen NOTIFY uiChanged)
     Q_PROPERTY(bool localUiActive READ localUiActive NOTIFY uiChanged)
     Q_PROPERTY(bool leaderPending READ leaderPending NOTIFY leaderChanged)
     Q_PROPERTY(bool hudVisible READ hudVisible NOTIFY leaderChanged)
@@ -40,7 +41,8 @@ public:
     bool zoneEditOpen() const { return m_zoneEdit; }
     bool workspacesOpen() const { return m_workspaces; }
     bool addEndpointOpen() const { return m_addEndpoint; }
-    bool localUiActive() const { return m_view != QLatin1String("workspace") || m_palette || m_inspector || m_zoneEdit || m_workspaces || m_addEndpoint; }
+    bool identityOpen() const { return m_identity; }
+    bool localUiActive() const { return m_view != QLatin1String("workspace") || m_palette || m_inspector || m_zoneEdit || m_workspaces || m_addEndpoint || m_identity; }
     bool leaderPending() const { return m_leader.pending(); }
     bool hudVisible() const { return m_hud; }
     QString leaderLabel() const { return m_leader.leaderLabel(); }
@@ -92,7 +94,7 @@ private:
     int m_hudDelayMs = 350;
     bool m_hud = false, m_wasPending = false;
     QString m_view = QStringLiteral("workspace");
-    bool m_palette = false, m_inspector = false, m_zoneEdit = false, m_workspaces = false, m_addEndpoint = false, m_textEntry = false;
+    bool m_palette = false, m_inspector = false, m_zoneEdit = false, m_workspaces = false, m_addEndpoint = false, m_textEntry = false, m_identity = false;
     QString m_inspectorEndpoint;
     QString m_inputOwner = QStringLiteral("NoTarget");
     QString m_ownerTile;

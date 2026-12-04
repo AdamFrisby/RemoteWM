@@ -48,6 +48,9 @@ class ShellBackend : public QObject {
     Q_PROPERTY(QVariantMap clipboardOffer READ clipboardOffer NOTIFY clipboardOfferChanged)
     // audio: followFocus, pinnedEndpointId, mutedAll, sourceEndpointId, sourceName
     Q_PROPERTY(QVariantMap audio READ audio NOTIFY audioChanged)
+    // identityPrompt: active, sessionId, endpointId, endpointName, fingerprint, pinnedFingerprint, subject,
+    //   changed (true = differs from the pinned identity: fail closed until explicitly reviewed)
+    Q_PROPERTY(QVariantMap identityPrompt READ identityPrompt NOTIFY identityPromptChanged)
     // "demo" | "connecting" | "connected" | "lost"
     Q_PROPERTY(QString coreState READ coreState NOTIFY coreStateChanged)
 
@@ -72,6 +75,9 @@ public:
     QVariantMap clipboardOffer() const { return m_clipboardOffer; }
     QVariantMap audio() const { return m_audio; }
     QString coreState() const { return m_coreState; }
+    QVariantMap identityPrompt() const { return m_identityPrompt; }
+    // Answer to identityPrompt. accept=false keeps the session blocked/disconnected. pin remembers the fingerprint.
+    Q_INVOKABLE virtual void decideIdentity(const QString& sessionId, bool accept, bool pin) { Q_UNUSED(sessionId); Q_UNUSED(accept); Q_UNUSED(pin); }
 
     Q_INVOKABLE QVariantMap endpoint(const QString& id) const { return m_endpointsById.value(id).toMap(); }
     // Endpoint shown by the focused tile ({} when none).
@@ -110,6 +116,9 @@ signals:
     void clipboardOfferChanged();
     void audioChanged();
     void coreStateChanged();
+    void identityPromptChanged();
+    // Core asked the shell to run a UI-only command (view.*); ShellController executes it.
+    void uiCommandRequested(const QString& id, const QVariantMap& args);
     // level: info | success | warn | error
     void notification(const QString& level, const QString& title, const QString& body);
 
@@ -123,11 +132,12 @@ protected:
     void setClipboardOffer(const QVariantMap& o);
     void setAudio(const QVariantMap& a);
     void setCoreState(const QString& s);
+    void setIdentityPrompt(const QVariantMap& p);
 
     VariantListModel m_endpoints, m_workspaces, m_displays, m_tiles, m_zones, m_projections, m_commands, m_remoteWindows;
 
 private:
-    QVariantMap m_endpointsById, m_activeWorkspace, m_clipboardOffer, m_audio;
+    QVariantMap m_endpointsById, m_activeWorkspace, m_clipboardOffer, m_audio, m_identityPrompt;
     QString m_focusedTileId, m_previousTileId, m_maximisedTileId, m_coreState;
     bool m_shielded = false, m_seamless = false;
 };

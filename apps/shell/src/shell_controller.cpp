@@ -31,6 +31,17 @@ ShellController::ShellController(ShellBackend* backend, QObject* parent) : QObje
     });
     connect(backend, &ShellBackend::endpointsChanged, this, &ShellController::updateInputOwner);
     connect(this, &ShellController::uiChanged, this, &ShellController::updateInputOwner);
+    connect(backend, &ShellBackend::uiCommandRequested, this, [this](const QString& id, const QVariantMap& args) {
+        static const QHash<QString, QString> alias{{QStringLiteral("workspace.overview"), QStringLiteral("view.overview.toggle")}, {QStringLiteral("palette.show"), QStringLiteral("view.palette.open")}, {QStringLiteral("session.inspect"), QStringLiteral("view.inspector.toggle")}};
+        const QString local = alias.value(id, id);
+        if (local.startsWith(QStringLiteral("view."))) invoke(local, args);  // only UI commands; never loops back to core
+    });
+    connect(backend, &ShellBackend::identityPromptChanged, this, [this] {
+        const QVariantMap p = m_backend->identityPrompt();
+        // Trust-on-first-use asks immediately; a CHANGED identity stays blocked until the user asks to review it.
+        if (!p.value(S("active")).toBool()) setFlag(m_identity, false);
+        else if (!p.value(S("changed")).toBool() && !m_backend->shielded()) { closeAllExcept(&m_identity); setFlag(m_identity, true); }
+    });
     updateInputOwner();
 }
 
@@ -64,14 +75,14 @@ void ShellController::setFlag(bool& flag, bool value) {
 
 void ShellController::closeAllExcept(bool* keep) {
     bool changed = false;
-    for (bool* f : {&m_palette, &m_inspector, &m_zoneEdit, &m_workspaces, &m_addEndpoint})
+    for (bool* f : {&m_palette, &m_inspector, &m_zoneEdit, &m_workspaces, &m_addEndpoint, &m_identity})
         if (f != keep && *f) { *f = false; changed = true; }
     if (!m_addEndpoint && m_textEntry) { m_textEntry = false; changed = true; }
     if (changed) emit uiChanged();
 }
 
 void ShellController::closeTransient() {
-    const bool any = m_palette || m_inspector || m_zoneEdit || m_workspaces || m_addEndpoint;
+    const bool any = m_palette || m_inspector || m_zoneEdit || m_workspaces || m_addEndpoint || m_identity;
     closeAllExcept(nullptr);
     if (!any && m_view != S("workspace")) { m_view = S("workspace"); emit uiChanged(); }
 }
@@ -107,6 +118,12 @@ bool ShellController::invoke(const QString& id, const QVariantMap& args) {
         if (epId.isEmpty() && m_backend->endpoints()->count() > 0) epId = m_backend->endpoints()->get(0).value(S("id")).toString();
         if (epId.isEmpty()) return false;
         openInspector(epId);
+        return true;
+    }
+    if (id == S("view.identity.review")) {
+        if (!m_backend->identityPrompt().value(S("active")).toBool()) return false;
+        closeAllExcept(&m_identity);
+        setFlag(m_identity, true);
         return true;
     }
     if (id == S("input.escape")) {

@@ -15,6 +15,7 @@ Window {
         target: shell
         function onLocalKey(key, mods, text) {
             if (backend.shielded) curtain.handleKey(key, mods, text)
+            else if (shell.identityOpen) identityDialog.handleKey(key, mods, text)
             else if (shell.paletteOpen) palette.handleKey(key, mods, text)
             else if (shell.addEndpointOpen) { if (key === Qt.Key_Escape) shell.closeTransient() }
             else if (shell.workspacesOpen) switcher.handleKey(key, mods, text)
@@ -76,7 +77,7 @@ Window {
             Text {
                 visible: backend.tiles.count === 0
                 anchors.centerIn: parent
-                text: "This workspace has no tiles yet"
+                text: backend.coreState === "connecting" ? "Waiting for rws-core\u2026 (start it, or run rws-shell --demo)" : backend.coreState === "lost" ? "Connection to rws-core lost \u00b7 reconnecting" : "This workspace has no tiles yet"
                 color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fLg
             }
         }
@@ -92,6 +93,7 @@ Window {
     WorkspaceSwitcher { id: switcher; anchors.fill: parent; z: 9 }
     CommandPalette { id: palette; anchors.fill: parent; z: 10 }
     AddEndpointDialog { id: addEndpoint; anchors.fill: parent; z: 10 }
+    IdentityDialog { id: identityDialog; anchors.fill: parent; z: 12 }
     Toasts { id: toastHost; anchors.right: parent.right; anchors.rightMargin: Theme.s4 + (inspector.visible ? inspector.width : 0); y: rail.height + banner.height + Theme.s4; z: 11; visible: !backend.shielded }
     ShieldCurtain { id: curtain; anchors.fill: parent; z: 20 }
 
