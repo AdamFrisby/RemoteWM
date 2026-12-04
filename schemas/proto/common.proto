@@ -252,6 +252,8 @@ message Capabilities {
   SecurityCapabilities identity = 10;
   bool seamless_windows = 11;  // remote application windows can be enumerated/projected
   reserved 12 to 31;
+  bool drive_redirection = 200;  // RDP: the broker directory is redirected (rdpdr negotiated, 16.6)
+  bool drive_redirection_read_only = 201;
 }
 
 // Observed peer identity (TLS certificate / SSH-style host key fingerprint).
@@ -281,6 +283,8 @@ message ClipboardPolicy {
   bool explicit_paste_only = 3;
   bool allow_text = 4;
   reserved 5 to 15;
+  bool allow_html = 200;    // rich clipboard (16.5): HTML fragments (CLIPBOARD_FORMAT_HTML)
+  bool allow_images = 201;  // rich clipboard (16.5): images (CLIPBOARD_FORMAT_IMAGE_PNG)
 }
 
 enum AudioMode {

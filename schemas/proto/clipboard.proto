@@ -36,6 +36,7 @@ message ClipboardRequest {
   bytes offer_id = 1;
   ClipboardFormat format = 2;
   uint64 max_bytes = 3;
+  bool confirmed = 280;     // core API only: the user approved a cross-zone transfer (core work stream)
 }
 
 message ClipboardData {

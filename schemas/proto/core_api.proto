@@ -112,6 +112,25 @@ message Session {
   uint64 pending_identity_request_id = 17;  // non-zero in IDENTITY_BLOCKED
   repeated RemoteWindow windows = 18;
   reserved 19 to 39;
+  // core work stream (280-299)
+  string freshness = 280;           // live|quiet_live|suppressed|reconnecting|offline|identity_blocked|shielded|no_frame (design 10.3)
+  uint64 last_frame_age_ms = 281;   // age of the last relayed frame; 0 = no frame yet
+  uint32 reconnect_count = 282;     // successful reconnects since the session object was created
+  SessionAudioState audio = 283;    // directive currently applied by the audio policy coordinator
+  bool hidden_by_workspace = 284;   // endpoint has no tile in the active workspace
+  uint32 target_fps = 285;          // frame-rate target sent to the worker for the current tier (0 = suppressed)
+  PersistencePolicy persistence_policy = 286;  // effective policy (UNSPECIFIED resolved to the default)
+  bool stale = 287;                 // cached pixels must not be presented as live
+}
+
+// Honest per-session audio state (design 17.1 UI distinctions).
+message SessionAudioState {
+  string action = 1;     // play | mute | unavailable
+  string reason = 2;     // focused|pinned|mixed|ducked|background|user_muted|mute_all|controller_locked|unsupported
+  string support = 3;    // unsupported | protocol_audio | companion_audio
+  bool pinned = 4;
+  float volume = 5;
+  string detail = 6;     // e.g. "Audio unavailable in this connection mode."
 }
 
 enum FitMode {
@@ -300,6 +319,11 @@ message GetStatusResponse {
   uint32 connected_session_count = 9;
   int64 uptime_ms = 10;
   bool shell_attached = 11;
+  // core work stream (280-299)
+  string audio_mode = 280;        // follow_focus | mix | mute_all
+  string lock_policy = 281;       // shielded_persistence | disconnect_sensitive | disconnect_all
+  bool sleeping = 282;            // between PrepareForSleep(true) and resume
+  string end_of_day_policy = 283; // keep | disconnect_all | disconnect_sensitive
 }
 
 message ListEndpointsRequest {}
@@ -326,14 +350,36 @@ message ListVirtualDesktopsResponse {
 }
 message ListCredentialsRequest {}
 message ListCredentialsResponse { repeated CredentialInfo credentials = 1; }
-message GetDiagnosticsRequest { bool include_audit = 1; uint32 audit_limit = 2; }
+message GetDiagnosticsRequest {
+  bool include_audit = 1;
+  uint32 audit_limit = 2;
+  bool include_logs = 280;        // recent structured core log lines, redacted
+  bool include_names = 281;       // export policy: keep endpoint display names (default: stable aliases only)
+}
 message GetDiagnosticsResponse {
   map<string, int64> counters = 1;
   repeated SessionMetrics session_metrics = 2;
   repeated AuditEvent audit = 3;
   string json = 4;                // redacted free-form diagnostic document
 }
-message SessionMetrics { bytes session_id = 1; MetricsUpdated metrics = 2; }
+message SessionMetrics {
+  bytes session_id = 1;
+  MetricsUpdated metrics = 2;     // as last reported by the worker
+  // core-side counters (design 34.1), core work stream (280-299)
+  uint32 reconnect_count = 280;
+  uint64 frames_relayed = 281;
+  uint32 relay_fps_x10 = 282;     // FrameReady notifications per second seen by core (x10)
+  uint64 input_forwarded = 283;
+  uint64 input_dropped = 284;
+  uint32 input_route_latency_us_avg = 285;  // client timestamp -> forwarded to the worker socket
+  uint32 input_route_latency_us_max = 286;
+  uint32 worker_restarts = 287;
+  uint64 state_duration_ms = 288;
+  VisibilityTier visibility = 289;
+  SessionState state = 290;
+  uint64 frames_dropped = 291;    // worker-reported
+  bytes endpoint_id = 292;
+}
 
 message UpsertEndpointRequest { Endpoint endpoint = 1; }   // nil id = create
 message UpsertEndpointResponse { Endpoint endpoint = 1; }
@@ -421,6 +467,46 @@ message ReportTileGeometry {      // lets core derive visibility tiers / resolut
 
 message Empty {}
 
+// ---- Relay / companion enrolment (design 18.3, 31.2); core work stream ----
+message RelayInfo {
+  bytes id = 1;
+  string name = 2;                  // user-chosen, unique; `rws endpoint add --relay <name>`
+  string address = 3;               // host:port
+  string fingerprint_sha256 = 4;    // pinned companion certificate
+  string companion_id = 5;
+  string companion_name = 6;
+  repeated string scopes = 7;       // granted at enrolment
+  int64 enrolled_unix_ms = 8;
+}
+// The one-time enrolment code is sensitive: never logged, never persisted.
+message RelayEnrolRequest {
+  string name = 1;
+  string address = 2;               // host[:port], default port 47810
+  SecretEntry code = 3;
+  uint32 timeout_ms = 4;            // 0 = 5000
+}
+message RelayEnrolResponse { RelayInfo relay = 1; }
+message ListRelaysRequest {}
+message ListRelaysResponse {
+  repeated RelayInfo relays = 1;
+  string controller_fingerprint_sha256 = 2;  // this controller's relay identity ("" = none yet)
+}
+message DeleteRelayRequest { bytes id = 1; string name = 2; }   // either selector
+message DeleteTopologyRequest { bytes id = 1; }
+
+// Cross-trust-zone paste needs the user's approval (design 16.2/16.3). Content-free.
+message ClipboardConfirmationRequested {
+  uint64 request_id = 1;            // pass to command clipboard.confirm {request=<id>, allow=true|false}
+  bytes target_session_id = 2;      // empty = controller-local clipboard
+  bytes target_endpoint_id = 3;
+  bytes origin_endpoint_id = 4;     // empty = controller-local clipboard
+  string origin_zone = 5;
+  string target_zone = 6;
+  uint64 size_bytes = 7;
+  string reason = 8;
+  uint32 expires_in_ms = 9;
+}
+
 message ClientToCore {
   uint64 request_id = 1;          // 0 only for fire-and-forget (input, reports)
   oneof request {
@@ -463,6 +549,11 @@ message ClientToCore {
     ClipboardOffer clipboard_offer = 75;  // controller-local clipboard changed
     ClipboardRequest clipboard_request = 76;
     ClipboardData clipboard_data = 77;
+    // core work stream (280-299)
+    RelayEnrolRequest relay_enrol = 280;
+    ListRelaysRequest list_relays = 281;
+    DeleteRelayRequest delete_relay = 282;
+    DeleteTopologyRequest delete_topology = 283;
   }
   reserved 78 to 127;
 }
@@ -492,6 +583,9 @@ message Response {
     ExportResponse export_data = 54;
     ImportResponse import_data = 55;
     ClipboardData clipboard_data = 77;
+    // core work stream (280-299)
+    RelayEnrolResponse relay_enrol = 280;
+    ListRelaysResponse list_relays = 281;
   }
   reserved 78 to 127;
 }
@@ -556,6 +650,8 @@ message StateEvent {
     Notification notification = 28;
     ClipboardRequest clipboard_request = 29;  // core asks shell for controller clipboard data
     InvokeCommandRequest ui_command = 30;     // core asks shell to run a UI-only command
+    // core work stream (280-299)
+    ClipboardConfirmationRequested clipboard_confirmation = 280;  // answer with command clipboard.confirm
   }
   reserved 31 to 63;
 }

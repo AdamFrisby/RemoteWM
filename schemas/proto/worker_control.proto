@@ -128,6 +128,18 @@ message DisplayRequest {
   uint32 scale_percent = 3;  // 100 = 1x
   uint32 color_depth = 4;    // 0 = default
   repeated Rect monitors = 5;
+  // Multi-monitor (25.5). `monitors` are rects in remote desktop coordinates (any origin; the worker
+  // normalises so the primary is at 0,0). With more than one monitor, width/height are ignored.
+  uint32 primary_monitor_index = 200;           // index into `monitors`
+  repeated uint32 monitor_scale_percent = 201;  // parallel to `monitors`; missing/0 = scale_percent
+}
+
+// One explicit broker directory redirected into the remote session as an RDP drive (16.6).
+message RdpDriveRedirection {
+  bool enabled = 1;
+  string directory = 2;   // absolute local path chosen by core; must exist and be a directory
+  string name = 3;        // drive label shown remotely; empty = "RWS"
+  bool read_only = 4;     // worker rejects every write/create/delete/rename request
 }
 
 message Connect {            // non-secret settings only
@@ -150,6 +162,12 @@ message Connect {            // non-secret settings only
   uint32 gateway_port = 17;
   bool seamless_windows = 18;
   reserved 19 to 31;
+  // RDP Gateway (UC-110). The gateway secret is requested with CREDENTIAL_KIND_GATEWAY_PASSWORD and its
+  // certificate is reported in PeerIdentityObserved{gateway=true}, pinned separately from the target's.
+  string gateway_username = 200;
+  string gateway_domain = 201;
+  string gateway_pinned_fingerprint_sha256 = 202;  // lowercase hex; empty = ask core (TOFU)
+  RdpDriveRedirection drive_redirection = 203;     // file transfer (16.6); absent/disabled = off
 }
 
 enum CredentialKind {
@@ -195,7 +213,12 @@ enum DisconnectReason {
 
 message Disconnect { DisconnectReason reason = 1; }
 message SetVisibility { VisibilityTier tier = 1; uint32 target_fps = 2; }
-message RequestResolution { DisplayRequest display = 1; }
+message RequestResolution {
+  DisplayRequest display = 1;
+  // true = driven by tile geometry: subject to the 25.4 guard (>= 15 % area change, >= 5 s since the
+  // previous request). false = explicit user action: only "one outstanding request" applies.
+  bool automatic = 200;
+}
 message RequestFullRefresh {}
 message SendSpecialKey { SpecialKey key = 1; }
 message SetClipboardPolicy { ClipboardPolicy policy = 1; }
@@ -279,6 +302,7 @@ message PeerIdentityObserved {
   PeerIdentity identity = 2;
   bool matches_pinned = 3;
   bool changed_from_pinned = 4;  // fail closed unless user accepts (IdentityBlocked)
+  bool gateway = 200;            // identity of the RDP Gateway, not of the target host
 }
 
 message AuthenticationRequested {
@@ -292,6 +316,15 @@ message AuthenticationRequested {
 
 message CapabilitiesChanged { Capabilities capabilities = 1; }
 
+enum AudioOutputState {
+  AUDIO_OUTPUT_STATE_UNSPECIFIED = 0;
+  AUDIO_OUTPUT_STATE_IDLE = 1;             // channel negotiated, remote is not playing
+  AUDIO_OUTPUT_STATE_PLAYING = 2;          // PCM is being written to the local audio server
+  AUDIO_OUTPUT_STATE_MUTED = 3;            // remote is playing, discarded by policy
+  AUDIO_OUTPUT_STATE_NO_AUDIO_SERVER = 4;  // non-fatal: no PulseAudio/PipeWire server reachable
+  AUDIO_OUTPUT_STATE_NOT_BUILT = 5;        // worker built without an audio backend
+}
+
 message AudioFormatChanged {
   uint32 sample_rate = 1;
   uint32 channels = 2;
@@ -299,6 +332,12 @@ message AudioFormatChanged {
   string codec = 4;            // "pcm_s16le" in P0
   string shm_name = 5;         // audio ring, if any
   bool playback_active = 6;
+  AudioOutputState output_state = 200;
+  bool muted = 201;            // policy mute (SetAudioPolicy / Shielded visibility)
+  float volume = 202;          // applied per-session gain 0..1
+  string detail = 203;         // non-secret diagnostic (e.g. why the audio server is unreachable)
+  uint64 frames_played = 204;  // PCM frames handed to the audio server so far
+  uint64 frames_dropped = 205; // PCM frames discarded (muted, no server, queue overflow)
 }
 
 message MetricsUpdated {
@@ -359,6 +398,30 @@ message WindowAdded { RemoteWindow window = 1; }
 message WindowChanged { RemoteWindow window = 1; }
 message WindowRemoved { bytes session_id = 1; uint64 window_id = 2; }
 
+// Multi-monitor (25.5): the layout in effect on the single desktop surface.
+message RemoteMonitor {
+  Rect rect = 1;              // remote desktop pixels, primary at 0,0
+  bool primary = 2;
+  uint32 scale_percent = 3;
+}
+
+message RemoteMonitorLayoutChanged {
+  bytes surface_id = 1;
+  repeated RemoteMonitor monitors = 2;
+  uint32 desktop_width = 3;
+  uint32 desktop_height = 4;
+  bool matches_request = 5;   // server desktop size equals the bounding box of the requested layout
+  uint32 max_monitors = 6;    // Display Control limit announced by the server (0 = channel absent)
+}
+
+// Outcome of a RequestResolution (25.4): sent once per request.
+message DisplayRequestResult {
+  bool applied = 1;           // the server resized the desktop to the requested size
+  Error error = 2;            // set when not applied (unsupported, rate limited, timeout, ...)
+  uint32 width = 3;           // desktop size after the request settled
+  uint32 height = 4;
+}
+
 message WorkerToCore {
   uint32 schema_version = 1;
   bytes session_id = 2;
@@ -387,6 +450,8 @@ message WorkerToCore {
     WindowAdded window_added = 28;
     WindowChanged window_changed = 29;
     WindowRemoved window_removed = 30;
+    RemoteMonitorLayoutChanged remote_monitor_layout_changed = 200;
+    DisplayRequestResult display_request_result = 201;
   }
   reserved 31 to 63;
 }

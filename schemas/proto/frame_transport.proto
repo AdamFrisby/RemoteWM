@@ -7,7 +7,7 @@ import "common.proto";
 
 message FrameSurfaceCreated {
   bytes surface_id = 1;
-  string shm_name = 2;      // POSIX shm name (or memfd passed by fd when empty)
+  string shm_name = 2;      // legacy named POSIX shm (tests/tools); empty when ring_fd_attached
   uint32 width = 3;
   uint32 height = 4;
   uint32 stride = 5;        // bytes per row
@@ -17,6 +17,12 @@ message FrameSurfaceCreated {
   uint64 generation = 9;    // increments whenever the surface is recreated (resize)
   uint64 window_id = 10;    // non-zero when surface backs a seamless RemoteWindow
   reserved 11 to 19;
+  // True when the sealed memfd holding the ring travels with THIS message as its single attached
+  // file descriptor (rws::ipc::Connection::sendWithFds; docs/protocol/worker-launch.md "Frames").
+  // shm_name is then empty. A FrameSurfaceCreated copied into a message that carries no descriptor
+  // (e.g. a Snapshot) must have this cleared: the receiver then waits for the SurfaceChanged that
+  // does carry it. Receivers verify the descriptor count against this flag.
+  bool ring_fd_attached = 260;
 }
 
 message FrameSurfaceDestroyed {
