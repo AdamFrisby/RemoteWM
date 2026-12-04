@@ -1,10 +1,12 @@
-// Shell-local preferences and the per-topology workspace variants that rws-core has no place for (its API has
-// no variant relation between workspaces; design §36 accessibility options, DISP-005 variants). One JSON file under the XDG config dir; an empty path
+// Shell-local preferences (design §36 accessibility options, input presets). Per-topology workspace variants
+// (DISP-005) live in rws-core (`Workspace.variant_of`); the ones older shells wrote here are only read, handed to
+// core once by WorkspaceController and then removed. One JSON file under the XDG config dir; an empty path
 // keeps everything in memory (demo, screenshots, tests).
 #pragma once
 #include <QHash>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <optional>
 
 #include "rws/layout/solver.h"
@@ -48,15 +50,14 @@ public:
     }
     void setModifierPreset(const QString& endpointId, const QString& preset);
 
-    // Workspace layout saved for a topology other than the workspace's home topology.
-    std::optional<rws::layout::WorkspaceLayout> variant(const QString& workspaceId, const QString& profileId) const;
-    void setVariant(const QString& workspaceId, const QString& profileId, const rws::layout::WorkspaceLayout& layout);
-    void removeVariant(const QString& workspaceId, const QString& profileId);
-    int variantCount() const { return static_cast<int>(m_variants.size()); }
+    // Legacy `workspace_variants` ("<workspace id>|<topology profile id>" -> layout) awaiting their one-time
+    // import into the backend. Nothing is ever added here; the key leaves the file with its last entry.
+    QStringList legacyVariantKeys() const { return m_variants.keys(); }
+    std::optional<rws::layout::WorkspaceLayout> legacyVariant(const QString& key) const;
+    void removeLegacyVariant(const QString& key);
 
 signals:
     void changed();
-    void variantsChanged();
 
 private:
     void load();
@@ -67,5 +68,5 @@ private:
          m_followRemote = false, m_localClipboardOffers = true;
     double m_textScale = 1.0;
     QHash<QString, QString> m_modifierPresets;
-    QHash<QString, QByteArray> m_variants;  // "<workspace>|<profile>" -> layout JSON
+    QHash<QString, QByteArray> m_variants;  // legacy, read-only: "<workspace>|<profile>" -> layout JSON
 };

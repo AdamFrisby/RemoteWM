@@ -1,5 +1,7 @@
 #include "shell_backend.h"
 
+#include <algorithm>
+
 ShellBackend::ShellBackend(QObject* parent) : QObject(parent) {}
 
 void ShellBackend::syncEndpoints(const QVariantList& rows) {
@@ -16,9 +18,57 @@ void ShellBackend::syncEndpoints(const QVariantList& rows) {
 }
 
 void ShellBackend::setWorkspaces(std::vector<WorkspaceInfo> infos, const QString& activeId) {
+    // Variants kept in memory follow their base workspace: gone when it is.
+    std::erase_if(m_memoryVariants, [&](const WorkspaceInfo& v) {
+        return std::none_of(infos.begin(), infos.end(), [&](const WorkspaceInfo& w) {
+            return w.variantOf.isEmpty() && QString::fromStdString(w.layout.id.toString()) == v.variantOf;
+        });
+    });
+    infos.insert(infos.end(), m_memoryVariants.begin(), m_memoryVariants.end());
     m_workspaceInfos = std::move(infos);
     m_activeWorkspaceId = activeId;
     emit workspacesChanged();
+}
+
+void ShellBackend::saveWorkspaceVariant(const rws::layout::WorkspaceLayout& layout, const QString& baseId,
+                                        std::function<void(bool)> done) {
+    std::vector<WorkspaceInfo> infos;
+    bool baseKnown = false;
+    for (const WorkspaceInfo& w : m_workspaceInfos)
+        if (w.variantOf.isEmpty()) {
+            baseKnown = baseKnown || QString::fromStdString(w.layout.id.toString()) == baseId;
+            infos.push_back(w);
+        }
+    if (!baseKnown || !layout.preferredTopology) {
+        if (done)
+            done(false);
+        return;
+    }
+    std::erase_if(m_memoryVariants, [&](const WorkspaceInfo& v) {
+        return v.layout.id == layout.id ||
+               (v.variantOf == baseId && v.layout.preferredTopology == layout.preferredTopology);
+    });
+    WorkspaceInfo v;
+    v.layout = layout;
+    v.layout.directSlot.reset();
+    v.variantOf = baseId;
+    m_memoryVariants.push_back(std::move(v));
+    setWorkspaces(std::move(infos), m_activeWorkspaceId);
+    if (done)
+        done(true);
+}
+
+void ShellBackend::deleteWorkspace(const QString& workspaceId) {
+    const auto n = std::erase_if(m_memoryVariants, [&](const WorkspaceInfo& v) {
+        return QString::fromStdString(v.layout.id.toString()) == workspaceId;
+    });
+    if (n == 0)
+        return;
+    std::vector<WorkspaceInfo> infos;
+    for (const WorkspaceInfo& w : m_workspaceInfos)
+        if (w.variantOf.isEmpty())
+            infos.push_back(w);
+    setWorkspaces(std::move(infos), m_activeWorkspaceId);
 }
 
 void ShellBackend::setTopologyProfiles(std::vector<rws::layout::TopologyProfile> profiles) {

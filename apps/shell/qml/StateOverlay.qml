@@ -65,6 +65,28 @@ Item {
                 font.pixelSize: Theme.fSm
                 text: overlay.ep.stateDetail || ""
             }
+            // Automatic re-attach round of a stale projection: one pip per attempt, the running one outlined.
+            Row {
+                id: reattach
+                objectName: "reattachProgress"
+                readonly property int attempt: overlay.ep.reattachAttempt || 0
+                readonly property int max: overlay.ep.reattachMax || 0
+                visible: overlay.ep.kind === "projection" && attempt > 0 && max > 0 && max <= 12
+                spacing: 5
+                anchors.horizontalCenter: parent.horizontalCenter
+                Accessible.role: Accessible.ProgressBar
+                Accessible.name: "Re-attach attempt " + attempt + " of " + max
+                Repeater {
+                    model: reattach.visible ? reattach.max : 0
+                    Rectangle {
+                        required property int index
+                        width: overlay.compact ? 10 : 16; height: 4; radius: 2
+                        color: index < reattach.attempt - 1 ? overlay.tone : "transparent"
+                        border.width: 1
+                        border.color: index < reattach.attempt ? overlay.tone : Theme.line
+                    }
+                }
+            }
             Row {
                 visible: !overlay.compact && hint.text !== ""
                 spacing: 6
@@ -80,7 +102,7 @@ Item {
                     text: overlay.ep.state === "Sleeping" ? (overlay.ep.canWake ? "wake" : "")
                         : (overlay.ep.identityState || "") !== "" || overlay.ep.state === "Identity changed" ? "or click: review identity"
                         : overlay.freshness === "suppressed" ? "resume output"
-                        : overlay.ep.kind === "projection" ? (overlay.ep.state === "Stale" || overlay.ep.state === "Stopped" ? "publish again" : overlay.ep.state === "Starting" ? "" : "inspect " + (overlay.ep.sourceEndpointName || ""))
+                        : overlay.ep.kind === "projection" ? (overlay.ep.needsConfirmation === true ? "inspect and confirm" : overlay.ep.state === "Stale" && overlay.ep.reattachAttempt > 0 ? "publish again now" : overlay.ep.state === "Stale" || overlay.ep.state === "Stopped" ? "publish again" : overlay.ep.state === "Starting" ? "" : "inspect " + (overlay.ep.sourceEndpointName || ""))
                         : overlay.ep.state === "Offline" ? "connect"
                         : overlay.ep.state === "Reconnecting" ? "retry now" : ""
                 }

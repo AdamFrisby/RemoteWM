@@ -835,6 +835,30 @@ const v1::Workspace* CoreBackend::activeWorkspace() const {
 }
 
 namespace {
+// EndpointStatus.seamless_detail = "<why>; input=owner|observer|unavailable[: reason]". The trailing part is the
+// seamless input role core holds on the endpoint's agent; anything else after "input=" is not a role.
+struct SeamlessDetail {
+    QString detail, input, reason;
+};
+SeamlessDetail parseSeamlessDetail(const std::string& raw) {
+    SeamlessDetail out;
+    const QString text = Q(raw).left(400);
+    const int at = text.lastIndexOf(S("; input="));
+    out.detail = (at < 0 ? text : text.left(at)).left(160);
+    if (at < 0)
+        return out;
+    const QString tail = text.mid(at + 8);
+    const int colon = tail.indexOf(QLatin1Char(':'));
+    const QString role = (colon < 0 ? tail : tail.left(colon)).trimmed();
+    if (role != S("owner") && role != S("observer") && role != S("unavailable")) {
+        out.detail = text.left(160);
+        return out;
+    }
+    out.input = role;
+    out.reason = colon < 0 ? QString() : tail.mid(colon + 1).trimmed().left(160);
+    return out;
+}
+
 // Session.freshness (design §10.3) -> the shell's freshness vocabulary. `hasSurface`: a ring is mapped.
 QString freshnessOf(const v1::Session& s, bool hasSurface) {
     QString f;
@@ -1029,7 +1053,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
             S("Needs a companion on the endpoint (enrol one from this inspector)"));
         const QString seamless = Q(s->seamless_mode());
         cap("seamless", "Seamless application windows", !seamless.isEmpty() && seamless != S("unsupported"),
-            Q(e.status().seamless_detail()).left(160));
+            parseSeamlessDetail(e.status().seamless_detail()).detail);
     }
     const QString os = e.os_family() == v1::OS_FAMILY_WINDOWS ? S("windows")
                        : e.os_family() == v1::OS_FAMILY_MACOS ? S("macos")
@@ -1113,7 +1137,10 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
                     {S("virtualDesktops"), desktops},
                     {S("desktopsStatus"), desktopsStatus},
                     {S("seamlessMode"), s ? Q(s->seamless_mode()) : Q(e.status().seamless_mode())},
-                    {S("seamlessDetail"), Q(e.status().seamless_detail()).left(160)},
+                    {S("seamlessDetail"), parseSeamlessDetail(e.status().seamless_detail()).detail},
+                    // owner | observer (another controller owns input: view only) | unavailable | "" (not said)
+                    {S("seamlessInput"), parseSeamlessDetail(e.status().seamless_detail()).input},
+                    {S("seamlessInputReason"), parseSeamlessDetail(e.status().seamless_detail()).reason},
                     {S("driveDirectory"), s ? Q(s->drive_directory()).left(400) : QString()},
                     {S("driveReadOnly"), s && s->drive_read_only()},
                     {S("driveMode"), !profile ? S("off")
@@ -1219,6 +1246,15 @@ QVariantMap CoreBackend::projectionRow(const v1::Projection& p, int slot) const 
     QString detail = Q(p.state_detail()).left(200);
     if (p.last_error().code() != v1::ERROR_CODE_OK && p.state() != v1::PROJECTION_STATE_LIVE)
         detail = errorText(p.last_error());
+    // READY after the transport was lost, the source proven again, but attaching would change the endpoint's
+    // own console (§14.8 ReadyButInactive): nothing attaches until the user confirms explicitly.
+    const bool needsConfirm = p.state() == v1::PROJECTION_STATE_READY && p.ready_but_inactive();
+    // Automatic re-attach round (core: bounded, backing off). 0 of 0 = core is not trying.
+    const int reattach = static_cast<int>(std::min<quint32>(p.reattach_attempt(), 999));
+    const int reattachMax = static_cast<int>(std::min<quint32>(p.reattach_max_attempts(), 999));
+    const QString progress = reattach <= 0     ? QString()
+                             : reattachMax > 0 ? S("re-attaching · attempt %1 of %2").arg(reattach).arg(reattachMax)
+                                               : S("re-attaching · attempt %1").arg(reattach);
     switch (p.state()) {
         case v1::PROJECTION_STATE_LIVE:
             fresh = s ? freshnessOf(*s, !surface.isEmpty()) : S("none");
@@ -1227,15 +1263,28 @@ QVariantMap CoreBackend::projectionRow(const v1::Projection& p, int slot) const 
             break;
         case v1::PROJECTION_STATE_STALE:
             fresh = surface.isEmpty() ? S("none") : S("stale");
-            overlay = surface.isEmpty() ? S("Transport lost · no image · publish again to resume")
-                                        : S("Transport lost · last frame only · publish again to resume");
+            overlay = (surface.isEmpty() ? S("Transport lost · no image · ") : S("Transport lost · last frame only · ")) +
+                      (!progress.isEmpty() ? progress
+                       : reattachMax > 0   ? S("automatic re-attach gave up · publish again to resume")
+                                           : S("publish again to resume"));
             break;
         case v1::PROJECTION_STATE_SUSPENDED:
             fresh = S("blocked");
             overlay = S("The endpoint is locked · projected pixels are hidden · no input");
             break;
         case v1::PROJECTION_STATE_STARTING:
-            overlay = S("Starting the projection…");
+            overlay = progress.isEmpty() ? S("Starting the projection…") : S("Starting the projection · ") + progress;
+            break;
+        case v1::PROJECTION_STATE_READY:
+            fresh = S("blocked");
+            overlay = needsConfirm ? S("The desktop was found again, but attaching switches the desktop shown on the "
+                                       "endpoint's own console. Nothing is attached until you confirm.")
+                                   : S("Defined, not published");
+            if (needsConfirm) {
+                state = S("Needs confirmation");
+                if (detail.startsWith(S("ready_but_inactive:")))
+                    detail = detail.mid(19).trimmed();
+            }
             break;
         case v1::PROJECTION_STATE_UNBOUND:
             fresh = S("blocked");
@@ -1279,7 +1328,10 @@ QVariantMap CoreBackend::projectionRow(const v1::Projection& p, int slot) const 
     const bool live = p.state() == v1::PROJECTION_STATE_LIVE && s && isLive(s->state());
     const bool afterPublish = projectionActive(p.state()) || p.state() == v1::PROJECTION_STATE_UNBOUND ||
                               p.state() == v1::PROJECTION_STATE_PERMISSION_REQUIRED ||
-                              p.state() == v1::PROJECTION_STATE_ERROR;
+                              p.state() == v1::PROJECTION_STATE_ERROR || needsConfirm;
+    // Whatever pixels are still mapped, only a LIVE projection on a live transport is ever presented as live.
+    if (!live && (fresh == S("live") || fresh == S("quiet")))
+        fresh = S("stale");
     QVariantMap row{{S("id"), hexId(p.id())},
                     {S("kind"), S("projection")},
                     {S("name"), name},
@@ -1296,7 +1348,13 @@ QVariantMap CoreBackend::projectionRow(const v1::Projection& p, int slot) const 
                     {S("stateDetail"), detail},
                     {S("overlayText"), overlay},
                     {S("freshness"), fresh},
-                    {S("stale"), s && s->stale()},
+                    {S("stale"), (s && s->stale()) || (!live && !surface.isEmpty())},
+                    {S("needsConfirmation"), needsConfirm},
+                    {S("reattachAttempt"), p.state() == v1::PROJECTION_STATE_STALE ||
+                                                   p.state() == v1::PROJECTION_STATE_STARTING
+                                               ? reattach
+                                               : 0},
+                    {S("reattachMax"), reattachMax},
                     {S("acceptsInput"), connected && live && !p.view_only() && !shielded()},
                     {S("trustZone"), zoneName(zone, e ? e->trust_zone_name() : std::string())},
                     {S("protectedZone"), zone == v1::TRUST_ZONE_RESTRICTED},
@@ -1399,6 +1457,8 @@ void CoreBackend::rebuild() {
                 restricted ? S("RESTRICTED ZONE · clipboard and file transfer into this zone require confirmation")
                            : QString();
             info.layoutProtected = w->protected_layout();
+            if (!w->variant_of().empty())
+                info.variantOf = hexId(w->variant_of());
             infos.push_back(std::move(info));
         }
         const v1::Workspace* active = activeWorkspace();
@@ -1483,6 +1543,9 @@ void CoreBackend::rebuild() {
             }
         }
         const int rw = static_cast<int>(w.rect().width()), rh = static_cast<int>(w.rect().height());
+        QString inputRole;  // the seamless input role core holds on this endpoint's agent
+        if (const auto eit = m_epMap.find(sit->second.endpoint_id()); eit != m_epMap.end())
+            inputRole = parseSeamlessDetail(eit->second.status().seamless_detail()).input;
         wins.push_back(QVariantMap{
             {S("id"), rowId(w)},
             {S("endpointId"), hexId(sit->second.endpoint_id())},
@@ -1492,6 +1555,8 @@ void CoreBackend::rebuild() {
             {S("app"), Q(w.app_id()).left(80)},
             {S("state"), (w.state_flags() & v1::WINDOW_STATE_FLAG_MINIMIZED) ? S("minimised") : S("normal")},
             {S("pixelSource"), dedicated ? S("surface") : S("crop")},
+            {S("inputRole"), inputRole},
+            {S("viewOnly"), inputRole == S("observer")},
             {S("surfaceId"), surface},
             {S("popup"), popup},
             {S("parentId"), parent},
@@ -1818,10 +1883,50 @@ void CoreBackend::setSeamlessActive(bool active) {
 // ---------------- persistence ----------------
 
 void CoreBackend::saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool activate) {
-    if (!m_ready) {
-        emit notification(S("error"), S("rws-core is not connected"), S("The layout was not saved"));
+    upsertWorkspace(layout, {}, activate, {});
+}
+
+// A variant is a workspace of its own in core: `variant_of` names the base, `topology_profile_id` the topology
+// it is for. Core keeps one per base and topology, forces its slot to 0 and activates it by itself whenever
+// that topology is the reported one.
+void CoreBackend::saveWorkspaceVariant(const rws::layout::WorkspaceLayout& layout, const QString& baseId,
+                                       std::function<void(bool)> done) {
+    const std::string base = bytesId(baseId);
+    const auto bit = m_wsMap.find(base);
+    if (!m_ready || bit == m_wsMap.end() || !bit->second.variant_of().empty() || !layout.preferredTopology ||
+        !m_topologies.count(layout.preferredTopology->value.toBytes())) {
+        if (m_ready)
+            emit notification(S("error"), S("Layout was not saved"),
+                              S("The workspace or the display arrangement is not known to rws-core"));
+        else
+            emit notification(S("error"), S("rws-core is not connected"), S("The layout was not saved"));
+        if (done)
+            done(false);
         return;
     }
+    upsertWorkspace(layout, base, false, std::move(done));
+}
+
+void CoreBackend::deleteWorkspace(const QString& workspaceId) {
+    if (!m_ready || !m_wsMap.count(bytesId(workspaceId)))
+        return;
+    v1::ClientToCore msg;
+    msg.mutable_delete_workspace()->set_id(bytesId(workspaceId));
+    request(msg, [this](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK)
+            emit notification(S("error"), S("Layout was not removed"), errorText(r.error()));
+    });
+}
+
+void CoreBackend::upsertWorkspace(const rws::layout::WorkspaceLayout& layout, const std::string& variantOf,
+                                  bool activate, std::function<void(bool)> done) {
+    if (!m_ready) {
+        emit notification(S("error"), S("rws-core is not connected"), S("The layout was not saved"));
+        if (done)
+            done(false);
+        return;
+    }
+    const bool isVariant = !variantOf.empty();
     v1::ClientToCore msg;
     v1::Workspace* w = msg.mutable_upsert_workspace()->mutable_workspace();
     const std::string id = layout.id.value.toBytes();
@@ -1829,8 +1934,14 @@ void CoreBackend::saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool
     if (existing != m_wsMap.end())
         *w = existing->second;  // keep the policy fields the shell does not edit
     w->set_id(id);
-    w->set_name(layout.name.empty() ? "Workspace" : layout.name);
-    if (layout.directSlot)
+    if (isVariant) {
+        w->set_variant_of(variantOf);
+        w->set_name(layout.name);  // empty: core names it "<base> @ <topology>"
+        w->set_slot(0);
+    } else
+        w->set_name(layout.name.empty() ? "Workspace" : layout.name);
+    if (isVariant) {
+    } else if (layout.directSlot)
         w->set_slot(static_cast<quint32>(*layout.directSlot));
     else if (existing == m_wsMap.end()) {
         quint32 slot = 1;
@@ -1889,11 +2000,15 @@ void CoreBackend::saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool
     w->clear_active();
     const std::string name = w->name();
     const quint32 slot = w->slot();
-    request(msg, [this, activate, name, slot](const v1::Response& r) {
+    request(msg, [this, activate, name, slot, done = std::move(done)](const v1::Response& r) {
         if (r.error().code() != v1::ERROR_CODE_OK) {
             emit notification(S("error"), S("Layout was not saved"), errorText(r.error()));
+            if (done)
+                done(false);
             return;
         }
+        if (done)
+            done(true);
         if (activate)
             coreCommand("workspace.activate",
                         slot ? std::map<std::string, std::string>{{"slot", std::to_string(slot)}}
@@ -2000,8 +2115,26 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
             else
                 a["name"] = it->second.name();
         }
+        if (args.value(S("exact")).toBool())
+            a["exact"] = "true";  // exactly the named workspace: no variant selection
         // Core connects (and wakes) what the workspace's tiles need and leaves the input focus at none (§11.1).
-        return coreCommand("workspace.activate", a, S("Activate workspace"));
+        // It answers with the family member it chose for the active topology (`workspace_id`: the variant, or
+        // the base): follow that at once instead of waiting for workspace_changed.
+        return coreCommand("workspace.activate", a, S("Activate workspace"), [this](const v1::Response& r) {
+            if (r.error().code() != v1::ERROR_CODE_OK || !r.has_invoke_command())
+                return;
+            const auto& res = r.invoke_command().result();
+            const auto it = res.find("workspace_id");
+            if (it == res.end())
+                return;
+            const std::string chosen = bytesId(Q(it->second).left(64));
+            if (!m_wsMap.count(chosen) || chosen == m_activeWorkspace)
+                return;
+            m_activeWorkspace = chosen;
+            for (auto& [wid, w] : m_wsMap)
+                w.set_active(wid == m_activeWorkspace);
+            scheduleRebuild();
+        });
     }
     if (id == S("session.wake") || id == S("session.connect") || id == S("session.reconnect") ||
         id == S("session.disconnect") || id == S("session.output.toggle")) {
@@ -2092,6 +2225,16 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
         const QString existing = args.value(S("projectionId")).toString();
         if (!existing.isEmpty()) {
             a["projection"] = existing.toStdString();
+            // Ready but inactive: attaching changes the endpoint's console. Never sent on a plain "publish
+            // again" / reconnect; the inspector asks first and comes back with confirmed=true.
+            const auto pit = m_projectionsById.find(bytesId(existing));
+            if (pit != m_projectionsById.end() && pit->second.state() == v1::PROJECTION_STATE_READY &&
+                pit->second.ready_but_inactive() && !args.value(S("confirmed")).toBool()) {
+                emit notification(S("warn"), S("Confirmation needed"),
+                                  S("Attaching this projection switches the desktop on the endpoint's own console. "
+                                    "Open its inspector and confirm."));
+                return false;
+            }
         } else {
             if (rowId.isEmpty() || args.value(S("desktopId")).toString().isEmpty())
                 return false;
@@ -2518,7 +2661,10 @@ void CoreBackend::sendKey(const rws::SessionId& session, const rws::input::KeyEv
     k->set_monotonic_time_ns(rws::frame::monotonicNowNs());  // CLOCK_MONOTONIC: core's routing-latency metric
     k->set_physical_usage(ev.usage);
     k->set_platform_scancode(ev.platformScancode);
-    if (ev.unicode >= 0x20 && ev.unicode != 0x7f && ev.unicode <= 0x10FFFF)
+    // A modifier is a key event of its own (its HID usage, press and release), never text; what it does to the
+    // following keys is `active_modifiers` on them.
+    const bool modifierKey = ev.usage >= rws::input::key::LeftCtrl && ev.usage <= rws::input::key::RightGui;
+    if (!modifierKey && ev.unicode >= 0x20 && ev.unicode != 0x7f && ev.unicode <= 0x10FFFF)
         k->set_unicode_scalar(ev.unicode);
     k->set_pressed(ev.pressed);
     k->set_repeat(ev.repeat);
@@ -2592,16 +2738,9 @@ void CoreBackend::sendPointer(const rws::SessionId& session, const rws::input::P
     p->set_window_id(windowId);
     if (!surfaceId.isEmpty() && surfaceId.startsWith(S("surface:"))) {
         const std::string surface = bytesId(surfaceId.mid(8));
-        const auto sess = m_sessions.find(sid);
-        const auto win = m_windows.find(sid + ':' + std::to_string(windowId));
-        if (windowId != 0 && sess != m_sessions.end() && !sess->second.seamless_input() && win != m_windows.end() &&
-            !p->relative()) {
-            // The window has its own surface but the agent cannot inject (Session.seamless_input is false): the
-            // event goes to the session's worker, which wants desktop coordinates.
-            p->set_x(std::clamp(ev.x + win->second.rect().x(), 0, 65535));
-            p->set_y(std::clamp(ev.y + win->second.rect().y(), 0, 65535));
-        } else
-            p->set_surface_id(surface);  // surface-local pixels
+        // Surface-local pixels, always. Window input is never rerouted to the session's desktop from here: when
+        // the agent cannot inject (observer: another controller owns input) core drops it and says so.
+        p->set_surface_id(surface);
     }
     fire(msg);
 }

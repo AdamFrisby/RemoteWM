@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QObject>
 #include <QRectF>
+#include <QSet>
 #include <QTimer>
 #include <QVariantList>
 #include <map>
@@ -96,6 +97,8 @@ public:
     const rws::layout::WorkspaceLayout& effectiveLayout() const { return m_layout; }
     bool layoutIsAutomatic() const { return m_auto; }
     bool layoutIsVariant() const { return m_variant; }
+    // Id of the stored workspace whose layout is shown: the active workspace, or its variant for this topology.
+    QString effectiveWorkspaceId() const;
 
     // ---- focus (which tile; input ownership is ShellController's) ----
     Q_INVOKABLE bool focusTile(const QString& tileId);
@@ -191,6 +194,9 @@ private:
     // Effective layout of a saved workspace under the current profile; sets *solveProfile / *match accordingly.
     rws::layout::WorkspaceLayout effectiveFor(const WorkspaceInfo& info, rws::layout::TopologyProfile* solveProfile,
                                               rws::layout::MatchResult* match, bool* variant) const;
+    static rws::WorkspaceId variantIdFor(const QString& baseId, const QString& profileId);
+    const WorkspaceInfo* variantInfo(const QString& baseId, const rws::TopologyProfileId& profile) const;
+    void importLegacyVariants();
     void publishWorkspaces();
     void publishDisplays();
     void applyTemp(rws::layout::TemporaryState& t) const;
@@ -237,6 +243,7 @@ private:
     bool m_auto = false, m_variant = false, m_remapped = false, m_overview = false;
     QString m_remapSummary;
     QHash<QString, rws::layout::WorkspaceLayout> m_optimistic;  // saved but not yet echoed by the backend
+    QSet<QString> m_importing;                                  // legacy shell.json variants being handed over
 
     QString m_focused, m_previous, m_maximised, m_peek;
     QStringList m_pip;

@@ -26,6 +26,10 @@ public:
     QString persistenceLabel() const override { return QStringLiteral("rws-core"); }
     void saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool activate) override;
     void saveTopologyProfile(const rws::layout::TopologyProfile& profile) override;
+    void saveWorkspaceVariant(const rws::layout::WorkspaceLayout& layout, const QString& baseId,
+                              std::function<void(bool)> done = {}) override;
+    void deleteWorkspace(const QString& workspaceId) override;
+    bool variantsDurable() const override { return true; }
     bool setWorkspaceProtected(const QString& workspaceId, bool protect) override;
     bool invokeCommand(const QString& id, const QVariantMap& args = {}) override;
     void sendKey(const rws::SessionId& session, const rws::input::KeyEvent& ev, quint64 windowId) override;
@@ -92,6 +96,8 @@ private:
     void fire(rws::v1::ClientToCore& msg);
     bool coreCommand(const std::string& id, const std::map<std::string, std::string>& args, const QString& what,
                      Reply extra = {});
+    void upsertWorkspace(const rws::layout::WorkspaceLayout& layout, const std::string& variantOf, bool activate,
+                         std::function<void(bool)> done);
     void scheduleRebuild();
     void rebuild();
     // `fds`: descriptors that arrived with the message carrying `s` (nullptr: a copy inside a snapshot / session).

@@ -26,6 +26,7 @@ Window {
     readonly property bool inputTarget: shell.targetWindowId === item.id && (shell.inputOwner === "RemoteFocused" || shell.inputOwner === "RemoteExclusive")
     readonly property bool follow: settings.followRemoteGeometry
     readonly property bool ownSurface: item.pixelSource === "surface"
+    readonly property bool viewOnly: item.viewOnly === true
     flags: popup ? (Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus) : (Qt.Window | Qt.FramelessWindowHint)
     color: hostColour
     // Taskbar / window-list title: "<window title> — <host>".
@@ -129,7 +130,7 @@ Window {
         x: 0; y: 0; width: parent.width; height: win.strip + win.frame
         color: win.hostColour
         Accessible.role: Accessible.TitleBar
-        Accessible.name: win.item.title + ", on " + (win.ep.name || "") + ", " + Theme.zoneLabel(win.ep.trustZone || "") + " trust zone, " + (win.ep.state || "") + (win.inputTarget ? ", keyboard input target" : "")
+        Accessible.name: win.item.title + ", on " + (win.ep.name || "") + ", " + Theme.zoneLabel(win.ep.trustZone || "") + " trust zone, " + (win.ep.state || "") + (win.viewOnly ? ", view only: another controller owns input" : win.inputTarget ? ", keyboard input target" : "")
         MouseArea { anchors.fill: parent; onPressed: win.startSystemMove(); onDoubleClicked: win.matchRemoteToLocal() }
         Row {
             // Provenance (host, zone, title) never runs under the buttons: it is clipped to what is left of them.
@@ -161,10 +162,12 @@ Window {
             id: stripButtons
             anchors.right: parent.right; anchors.rightMargin: win.frame + 2; anchors.verticalCenter: parent.verticalCenter; spacing: 5
             Rectangle {
-                visible: win.inputTarget
+                visible: win.inputTarget && !win.viewOnly
                 height: 18; width: inputText.implicitWidth + 10; radius: 3; color: Theme.highContrast ? Theme.focusMarker : Theme.textOnAccent
                 Text { id: inputText; anchors.centerIn: parent; text: "⌨ INPUT"; color: Theme.highContrast ? Theme.focusMarkerInk : win.hostColour; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
             }
+            // Observer: another controller owns the endpoint's seamless input; core drops what is sent to this window.
+            Text { objectName: "viewOnlyLabel"; visible: win.viewOnly; text: "◉ view only (another controller owns input)"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true; anchors.verticalCenter: parent.verticalCenter; Accessible.name: text }
             Text { visible: !win.isLive; text: (win.ep.state || "").toUpperCase() + " · NOT LIVE"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
             Text { visible: win.ownSurface && win.width >= 520; text: "▣ own surface"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
             Text { visible: win.follow; text: "⇄ follows remote"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }

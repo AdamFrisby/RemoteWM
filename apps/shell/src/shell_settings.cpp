@@ -69,15 +69,16 @@ void ShellSettings::save() const {
     QJsonObject variants;
     for (auto it = m_variants.begin(); it != m_variants.end(); ++it)
         variants.insert(it.key(), QJsonDocument::fromJson(it.value()).object());
-    const QJsonObject root{
+    QJsonObject root{
         {S("accessibility"), QJsonObject{{S("high_contrast"), m_highContrast},
                                          {S("reduced_motion"), m_reducedMotion},
                                          {S("large_target_overlay"), m_largeTarget},
                                          {S("text_scale"), m_textScale}}},
         {S("input"), QJsonObject{{S("hover_focus"), m_hoverFocus}, {S("modifier_presets"), presets}}},
         {S("seamless"), QJsonObject{{S("follow_remote_geometry"), m_followRemote}}},
-        {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers}}},
-        {S("workspace_variants"), variants}};
+        {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers}}}};
+    if (!variants.isEmpty())  // legacy entries not imported into rws-core yet
+        root.insert(S("workspace_variants"), variants);
     QDir().mkpath(QFileInfo(m_path).absolutePath());
     QSaveFile f(m_path);
     if (!f.open(QIODevice::WriteOnly) || f.write(QJsonDocument(root).toJson()) < 0 || !f.commit())
@@ -117,9 +118,8 @@ void ShellSettings::setModifierPreset(const QString& endpointId, const QString& 
     emit changed();
 }
 
-std::optional<rws::layout::WorkspaceLayout> ShellSettings::variant(const QString& workspaceId,
-                                                                   const QString& profileId) const {
-    const auto it = m_variants.find(workspaceId + QLatin1Char('|') + profileId);
+std::optional<rws::layout::WorkspaceLayout> ShellSettings::legacyVariant(const QString& key) const {
+    const auto it = m_variants.find(key);
     if (it == m_variants.end())
         return std::nullopt;
     auto parsed = rws::layout::workspaceFromJson(it->toStdString());
@@ -128,17 +128,8 @@ std::optional<rws::layout::WorkspaceLayout> ShellSettings::variant(const QString
     return *parsed;
 }
 
-void ShellSettings::setVariant(const QString& workspaceId, const QString& profileId,
-                               const rws::layout::WorkspaceLayout& layout) {
-    m_variants.insert(workspaceId + QLatin1Char('|') + profileId,
-                      QByteArray::fromStdString(rws::layout::workspaceToJson(layout, -1)));
-    save();
-    emit variantsChanged();
-}
-
-void ShellSettings::removeVariant(const QString& workspaceId, const QString& profileId) {
-    if (m_variants.remove(workspaceId + QLatin1Char('|') + profileId) == 0)
+void ShellSettings::removeLegacyVariant(const QString& key) {
+    if (m_variants.remove(key) == 0)
         return;
     save();
-    emit variantsChanged();
 }

@@ -66,7 +66,10 @@ WorkspaceController::WorkspaceController(ShellBackend* backend, ShellSettings* s
     connect(&m_animationTimer, &QTimer::timeout, this, [this] { feedGovernors(false); });
     connect(backend, &ShellBackend::endpointsChanged, this, &WorkspaceController::scheduleRebuild);
     connect(backend, &ShellBackend::workspacesChanged, this, [this] {
-        m_optimistic.clear();  // the backend's answer is the truth from here on
+        // The backend's answer is the truth from here on. It also arrives unasked: rws-core activates the
+        // variant for the topology it was just told about (dock / undock), or the base when there is none.
+        m_optimistic.clear();
+        importLegacyVariants();
         scheduleRebuild();
     });
     connect(backend, &ShellBackend::topologyProfilesChanged, this, [this] {
@@ -74,6 +77,7 @@ WorkspaceController::WorkspaceController(ShellBackend* backend, ShellSettings* s
             return;
         selectProfile();
         publishDisplays();
+        importLegacyVariants();
         scheduleRebuild();
     });
     connect(backend, &ShellBackend::coreStateChanged, this, [this] {
@@ -82,8 +86,68 @@ WorkspaceController::WorkspaceController(ShellBackend* backend, ShellSettings* s
             m_backend->reportTopology(m_topology);
         scheduleRebuild();
     });
-    if (settings)
-        connect(settings, &ShellSettings::variantsChanged, this, &WorkspaceController::scheduleRebuild);
+    importLegacyVariants();
+}
+
+// ---------------- per-topology variants (DISP-005 / DISP-006) ----------------
+
+rws::WorkspaceId WorkspaceController::variantIdFor(const QString& baseId, const QString& profileId) {
+    return rws::WorkspaceId{L::deterministicUuid("variant:" + baseId.toStdString() + ":" + profileId.toStdString())};
+}
+
+const WorkspaceInfo* WorkspaceController::variantInfo(const QString& baseId, const rws::TopologyProfileId& profile) const {
+    for (const WorkspaceInfo& w : m_backend->workspaceInfos())
+        if (w.variantOf == baseId && w.layout.preferredTopology && *w.layout.preferredTopology == profile)
+            return &w;
+    return nullptr;
+}
+
+QString WorkspaceController::effectiveWorkspaceId() const {
+    return m_auto || m_layout.id.isNil() ? m_activeId : idString(m_layout.id);
+}
+
+// Variants an older shell kept in shell.json are handed to the backend once and leave the file when it has
+// stored them. Entries whose workspace or topology the backend does not know (yet) stay in the file untouched.
+void WorkspaceController::importLegacyVariants() {
+    if (!m_settings || !m_backend->variantsDurable())
+        return;
+    for (const QString& key : m_settings->legacyVariantKeys()) {
+        if (m_importing.contains(key))
+            continue;
+        const QString base = key.section(QLatin1Char('|'), 0, 0), pid = key.section(QLatin1Char('|'), 1, 1);
+        const auto& infos = m_backend->workspaceInfos();
+        const auto& profiles = m_backend->topologyProfiles();
+        const auto bit = std::find_if(infos.begin(), infos.end(), [&](const WorkspaceInfo& w) {
+            return w.variantOf.isEmpty() && idString(w.layout.id) == base;
+        });
+        const auto pit = std::find_if(profiles.begin(), profiles.end(),
+                                      [&](const L::TopologyProfile& p) { return idString(p.id) == pid; });
+        if (bit == infos.end() || pit == profiles.end())
+            continue;
+        if (variantInfo(base, pit->id)) {  // already in the backend (an earlier import, another controller)
+            m_settings->removeLegacyVariant(key);
+            continue;
+        }
+        auto layout = m_settings->legacyVariant(key);
+        if (!layout) {
+            m_settings->removeLegacyVariant(key);
+            continue;
+        }
+        layout->id = variantIdFor(base, pid);
+        layout->name.clear();  // the backend names it "<base> @ <topology>"
+        layout->directSlot.reset();
+        layout->preferredTopology = pit->id;
+        for (auto& t : layout->tiles)
+            t.id = {};  // tile and zone ids are primary keys: the variant gets its own
+        normaliseIds(*layout);
+        m_importing.insert(key);
+        rws::log::info("shell.layout", "variant_import", {{"workspace", base.toStdString()}, {"topology", pid.toStdString()}});
+        m_backend->saveWorkspaceVariant(*layout, base, [this, key](bool ok) {
+            m_importing.remove(key);
+            if (ok && m_settings)
+                m_settings->removeLegacyVariant(key);
+        });
+    }
 }
 
 void WorkspaceController::scheduleRebuild() {
@@ -374,15 +438,22 @@ L::WorkspaceLayout WorkspaceController::effectiveFor(const WorkspaceInfo& info, 
                 z.display = alias;
     };
     if (base.preferredTopology && *base.preferredTopology != m_profile.id) {
-        if (m_settings)
-            if (auto v = m_settings->variant(ws, pid)) {  // DISP-005: independent layout for this topology
-                *variant = true;
-                v->id = base.id;
-                v->name = base.name;
-                v->directSlot = base.directSlot;
-                fill(*v, primaryAlias(m_profile));
-                return *v;
-            }
+        // DISP-005: an independent layout for this topology, stored by the backend as a workspace of its own
+        // (`variantOf`). Chosen by the topology the shell is on, which is also the rule rws-core activates by.
+        const WorkspaceInfo* stored = variantInfo(ws, m_profile.id);
+        const QString vid = stored ? idString(stored->layout.id) : idString(variantIdFor(ws, pid));
+        std::optional<L::WorkspaceLayout> v;
+        if (m_optimistic.contains(vid))
+            v = m_optimistic.value(vid);
+        else if (stored)
+            v = stored->layout;
+        if (v) {
+            *variant = true;
+            v->name = base.name;  // shown as its family; the stored name is restored on save
+            v->directSlot = base.directSlot;
+            fill(*v, primaryAlias(m_profile));
+            return *v;
+        }
         for (const auto& p : m_backend->topologyProfiles())
             if (p.id == *base.preferredTopology) {  // show the home (desk) layout remapped onto what is connected
                 *solveProfile = p;
@@ -401,8 +472,16 @@ void WorkspaceController::resolveActive() {
     for (const auto& w : infos)
         if (idString(w.layout.id) == m_backend->activeWorkspaceId())
             m_activeInfo = &w;
-    if (!m_activeInfo && !infos.empty())
-        m_activeInfo = &infos.front();
+    if (m_activeInfo && !m_activeInfo->variantOf.isEmpty()) {  // the backend activated a variant: show its family
+        const QString base = m_activeInfo->variantOf;
+        m_activeInfo = nullptr;
+        for (const auto& w : infos)
+            if (w.variantOf.isEmpty() && idString(w.layout.id) == base)
+                m_activeInfo = &w;
+    }
+    for (auto it = infos.begin(); !m_activeInfo && it != infos.end(); ++it)
+        if (it->variantOf.isEmpty())
+            m_activeInfo = &*it;
     m_activeId = m_activeInfo ? idString(m_activeInfo->layout.id) : QString();
 }
 
@@ -652,6 +731,8 @@ void WorkspaceController::publishWorkspaces() {
     const QVariantMap before = m_activeRow;
     m_activeRow.clear();
     for (const WorkspaceInfo& info : m_backend->workspaceInfos()) {
+        if (!info.variantOf.isEmpty())
+            continue;  // a family is one row: its base
         const QString id = idString(info.layout.id);
         const bool active = id == m_activeId;
         QVariantList tiles;
@@ -1009,7 +1090,11 @@ bool WorkspaceController::commit(L::WorkspaceLayout layout, const QString& what)
     }
     if (layout.id.isNil() || (m_auto && m_activeId.isEmpty()))
         layout.id = rws::WorkspaceId::generate();
-    if (m_auto) {
+    const bool home = m_auto || (!m_variant && (!layout.preferredTopology || *layout.preferredTopology == m_profile.id));
+    const bool newVariant = !home && !m_variant;
+    if (newVariant)  // tile and zone ids are primary keys in the store: a variant never shares the base's
+        layout.id = variantIdFor(m_activeId, idString(m_profile.id));
+    if (m_auto || newVariant) {
         for (auto& t : layout.tiles)
             t.id = {};
         if (m_focused.isEmpty())
@@ -1019,17 +1104,22 @@ bool WorkspaceController::commit(L::WorkspaceLayout layout, const QString& what)
                 m_tiles.byId(m_focused).value(S("endpointId")).toString();  // tile ids change once saved
     }
     normaliseIds(layout);
-    const QString ws = idString(layout.id), pid = idString(m_profile.id);
-    const bool home = m_auto || !layout.preferredTopology || *layout.preferredTopology == m_profile.id;
+    const QString ws = idString(layout.id);
     if (!home) {
-        // DISP-006: a layout edited on another topology (laptop) never overwrites the home (desk) layout.
-        if (!m_settings)
-            return false;
-        m_settings->setVariant(ws, pid, layout);
+        // DISP-006: a layout edited on another topology (laptop) never overwrites the home (desk) layout. It is
+        // the family's variant for this topology, stored by the backend beside the base.
+        const WorkspaceInfo* stored = variantInfo(m_activeId, m_profile.id);
+        layout.name = stored ? stored->layout.name : std::string();  // empty: named "<base> @ <topology>"
+        layout.directSlot.reset();
+        layout.preferredTopology = m_profile.id;
+        m_optimistic.insert(ws, layout);
+        m_backend->saveWorkspaceVariant(layout, m_activeId, [this, what](bool ok) {
+            if (!ok)
+                emit notification(S("error"), what, S("The variant for this display arrangement was not saved."));
+        });
         emit notification(S("success"), what,
-                          S("Saved for “%1” only%2. The home layout is unchanged.")
-                              .arg(Q(m_profile.name),
-                                   m_settings->path().isEmpty() ? S(" (kept in memory)") : S(" (shell settings)")));
+                          S("Saved to %2 for “%1” only. The home layout is unchanged.")
+                              .arg(Q(m_profile.name), m_backend->persistenceLabel()));
     } else {
         layout.preferredTopology = m_profile.id;
         m_optimistic.insert(ws, layout);
@@ -1145,8 +1235,10 @@ bool WorkspaceController::revertLayout() {
     m_pip.clear();
     m_swap.reset();
     emit temporaryChanged();
-    if (hadVariant && m_settings)
-        m_settings->removeVariant(m_activeId, idString(m_profile.id));
+    if (hadVariant) {
+        m_optimistic.remove(idString(m_layout.id));
+        m_backend->deleteWorkspace(idString(m_layout.id));  // the backend activates the base
+    }
     rebuild();
     emit notification(S("info"), S("Layout reverted"),
                       hadVariant
@@ -1273,7 +1365,7 @@ void WorkspaceController::reportTiers() {
             continue;
         m_reportedTier.insert(id, stamp);
         const int di = s.displayIndex;
-        m_backend->reportTileGeometry(TileReport{id, idString(m_layout.tiles[i].endpoint), !m_auto && !m_variant,
+        m_backend->reportTileGeometry(TileReport{id, idString(m_layout.tiles[i].endpoint), !m_auto,
                                                  QSize(s.physical.w, s.physical.h), s.tier,
                                                  di >= 0 && di < static_cast<int>(m_topology.displays.size())
                                                      ? m_topology.displays[static_cast<std::size_t>(di)].scale

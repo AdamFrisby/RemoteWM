@@ -12,6 +12,8 @@
 #include <optional>
 #include <vector>
 
+#include <functional>
+
 #include "rws/base/ids.h"
 #include "rws/input/types.h"
 #include "rws/layout/solver.h"
@@ -25,6 +27,9 @@ struct WorkspaceInfo {
     bool protectedZone = false;
     QString bannerText;
     bool layoutProtected = false;  // edits refused (Workspace.protected_layout)
+    // Non-empty: this is the variant of workspace `variantOf` for the topology `layout.preferredTopology`
+    // (DISP-005). Variants are never listed on their own: the family is shown as its base workspace.
+    QString variantOf;
 };
 
 struct FocusReport {
@@ -115,6 +120,15 @@ public:
     // notification(). `activate` makes it the active workspace once stored.
     virtual void saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool activate = false) = 0;
     virtual void saveTopologyProfile(const rws::layout::TopologyProfile& profile) = 0;
+    // Upsert the variant of workspace `baseId` for the topology `layout.preferredTopology` (one per base and
+    // topology; `layout.id` is the variant's own id). `done(ok)` runs once the backend has answered. The default
+    // keeps variants in memory beside whatever the backend publishes (demo, tests).
+    virtual void saveWorkspaceVariant(const rws::layout::WorkspaceLayout& layout, const QString& baseId,
+                                      std::function<void(bool)> done = {});
+    // Delete a stored workspace (used for variants: the base layout is shown again).
+    virtual void deleteWorkspace(const QString& workspaceId);
+    // True when variants given to saveWorkspaceVariant() survive a restart (rws-core's store).
+    virtual bool variantsDurable() const { return false; }
     // Lock / unlock a saved workspace's layout against edits. Returns false when it cannot be changed.
     virtual bool setWorkspaceProtected(const QString& workspaceId, bool protect) {
         Q_UNUSED(workspaceId);
@@ -232,6 +246,7 @@ protected:
     QString m_activeWorkspaceId;
 
 private:
+    std::vector<WorkspaceInfo> m_memoryVariants;  // default saveWorkspaceVariant() storage
     QVariantMap m_endpointsById, m_clipboardOffer, m_audio, m_identityPrompt, m_enrolState;
     QVariantList m_companions;
     QString m_coreState;

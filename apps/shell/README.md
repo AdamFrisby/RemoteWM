@@ -66,8 +66,7 @@ The contract is the "Shell contract" section of `apps/core/README.md`; `src/core
   follows an explicit choice (`<Leader> 1…9`, a click, the palette) or a focus core reports.
 - **Input.** Envelopes are stamped with `CLOCK_MONOTONIC` (`monotonic_time_ns`). An event for a seamless window
   that has its own surface carries `window_id`, the window's `surface_id` and surface-local coordinates (keys: a
-  keysym for the symbol the key produces, the same one on release); when `Session.seamless_input` is false the same event is sent with
-  desktop coordinates instead.
+  keysym for the symbol the key produces, the same one on release, beside the physical HID usage). There is no desktop-coordinate fallback.
 - **Displays.** One-off resize = `session.resize`; its outcome is the `display_request_result` event (toast, and
   "Last resize" in the inspector). `monitor_layout_changed` fills "Remote monitors".
 - **Audio.** `audio.follow_focus`, `audio.pin.toggle`, `audio.mute_all`; each tile, the rail and the inspector show
@@ -79,8 +78,18 @@ The contract is the "Shell contract" section of `apps/core/README.md`; `src/core
   (`<Leader> V`) and the controller's item is the newest one. `clipboard_confirmation` opens the confirmation
   card; the answer is `clipboard.confirm`. Remote → this computer happens only through
   `clipboard.copy_to_local` and is confirmed the same way when zones differ.
-- **Per-topology workspace variants** stay in the shell settings file: core's API has no relation between a
-  workspace and its variant for another topology (`TopologyProfile.workspace_mapping` only names workspaces).
+- **Seamless input role.** `EndpointStatus.seamless_detail` ends in `; input=owner|observer|unavailable[: reason]`
+  (rows: `seamlessInput`, `seamlessInputReason`; window rows: `inputRole`, `viewOnly`). An observer's windows are
+  titled "view only (another controller owns input)". Window input always leaves window-targeted and
+  surface-local; the shell never reroutes it to the session's desktop (core drops it in observer state). Keys
+  carry `physical_usage` and `active_modifiers`; a modifier is its own key event and never carries text.
+- **Per-topology workspace variants** live in core: a variant is a `Workspace` with `variant_of` = the base
+  workspace's id and `topology_profile_id` = the topology it is for (own id, own zone / tile ids, slot 0). The
+  shell shows a family as one row and solves the member for the topology it is on; core activates the same member
+  (`workspace.activate` result `workspace_id`, and the unsolicited `workspace_changed{activated}` after a
+  dock / undock), which the shell follows for focus and tile reports. `exact=true` is passed through.
+  `workspace_variants` left in `shell.json` by older shells are upserted into core once and removed from the file
+  as core acknowledges them; entries whose workspace or topology core does not know stay in the file.
 
 ## Displays and layout
 
@@ -96,8 +105,8 @@ The contract is the "Shell contract" section of `apps/core/README.md`; `src/core
   all displays); it becomes a saved workspace when you edit or save it.
 - **Home topology and variants.** A workspace is bound to the topology it was saved on. On another topology it is
   shown remapped by the solver (primary endpoint in the main area, others in a compact strip or overview only); the
-  saved layout is never rewritten. Editing zones there stores a *variant for that topology* in the shell settings
-  file (rws-core's API cannot express a variant).
+  saved layout is never rewritten. Editing zones there stores a *variant for that topology* in the backend
+  (rws-core; memory only with `--demo`); "Revert layout" on a variant deletes it.
 - **Projections are tiles.** A published Desktop Projection is a row of the endpoint model (`kind = projection`):
   it gets a tile in the automatic layout, the first direct-focus slot the endpoints left free, an overview card
   and, in a saved workspace that has no tile for it yet, a floating tile until `Save layout` adopts it
@@ -262,7 +271,11 @@ explicit `Y`, and for as long as it is published its tile and the rail carry a c
 
 The projection then is an ordinary tile tagged `⧉ PROJECTION OF <endpoint>`, with the lifecycle shown as core
 reports it: Starting, Live, Suspended (endpoint locked: pixels hidden), Stale (transport lost: last frame at most,
-never live), Unbound, Permission required, Stopped, Error. Its pixels only ever come from the surface of its own
+never live; core's automatic re-attach round is shown as "attempt n of m" with one pip per attempt,
+`core-projection-reattach.png`), Needs confirmation (`READY` + `ready_but_inactive`: nothing attaches until `R`
+then `Y` in its inspector, which sends `projection.publish confirm=true`; a plain reconnect is refused locally,
+`core-projection-confirm.png`), Unbound, Permission required, Stopped, Error. Both screenshots come from
+`RWS_SHELL_SHOT_DIR=<dir> rws_shell_tests --gtest_filter='CoreBackendProjection.Stale*'` (scripted core). Its pixels only ever come from the surface of its own
 transport session; when that is gone the tile says so and never shows the endpoint's console (or any other
 desktop) in its place. `D` in its inspector, `projection.stop` or `G` on the published desktop stop it: the
 transport closes, the desktop and its applications keep running. `R` publishes it again; `X` removes the
@@ -306,7 +319,7 @@ and raises chrome contrast; `--reduced-motion` removes geometry animation and th
 | `src/platform/native_capture.*` | Interface of a native capture backend and its factory (returns nothing when compiled out) |
 | `src/platform/wayland_capture.*` | Wayland protocol core without Qt: inhibitor, pointer lock / confinement, relative pointer |
 | `src/platform/wayland_capture_backend.cpp` | Qt glue: `wl_display` / seat / surface from Qt, surface lifetime, focus |
-| `src/shell_settings.*` | Accessibility, input and clipboard preferences, per-topology workspace variants |
+| `src/shell_settings.*` | Accessibility, input and clipboard preferences; legacy workspace variants (read-only, imported into core) |
 | `qml/` | UI (`DisplayWindow.qml` per display, `SeamlessWindow.qml` per remote window or popup, `InspectorPanel.qml`, `AddEndpointDialog.qml`, `EnrolDialog.qml`, `Theme.qml` design tokens) |
 | `tests/` | Topology → solve integration, input-router wiring against a recording backend, multi-window model sharing, `core_backend_test.cpp` (CoreBackend against a scripted core on a real IPC socket: ring descriptors incl. 50 surface replacements with `/proc/self/fd` and mapping counts, projections, per-window surfaces and input, freshness, audio, clipboard, endpoint edit, enrolment), Wayland capture (mock compositor, weston, KWin) |
 | `../../libs/render` | `RemoteSurface` item, frame sources (`ShmFrameSource::openFd` for sealed memfd rings, `open` for named ones), fit adapter over `rws::layout` |

@@ -1103,9 +1103,9 @@ void ShellController::syncTarget() {
 
 void ShellController::reportFocus() {
     FocusReport r;
-    r.workspaceId = m_workspace->activeWorkspace().value(S("id")).toString();
+    r.workspaceId = m_workspace->effectiveWorkspaceId();
     r.tileId = m_activeWindow.isEmpty() ? m_workspace->focusedTileId() : QString();
-    r.tilePersisted = m_workspace->tilePersisted(r.tileId) && !m_workspace->layoutIsVariant();
+    r.tilePersisted = m_workspace->tilePersisted(r.tileId);
     r.sessionId = m_router.requestedTarget() ? idString(*m_router.requestedTarget()) : QString();
     r.windowId = windowNumber(m_activeWindow);
     r.leaderActive = m_router.leader().pending();

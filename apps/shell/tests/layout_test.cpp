@@ -362,7 +362,12 @@ TEST(Layout, EditingOnAnotherTopologySavesAVariantNotTheDeskLayout) {
     ASSERT_TRUE(ws.editApplyTemplate("50/50"));
     ASSERT_TRUE(ws.editApply());
     spin(20);
-    EXPECT_EQ(settings.variantCount(), 1);
+    const auto variants = [&] {
+        return std::count_if(backend.workspaceInfos().begin(), backend.workspaceInfos().end(),
+                             [](const WorkspaceInfo& w) { return !w.variantOf.isEmpty(); });
+    };
+    EXPECT_EQ(variants(), 1);  // a workspace of its own beside the base, kept by the backend
+    EXPECT_TRUE(settings.legacyVariantKeys().isEmpty());
     EXPECT_TRUE(ws.layoutIsVariant());
     EXPECT_EQ(L::workspaceToJson(backend.workspaceInfos().front().layout), deskLayout);   // DISP-005/006
     EXPECT_NEAR(rectOf(tileOf(ws, DemoBackend::endpointId("forge"))).width(), 720, 0.5);  // 50% of the 1440-DIP panel
@@ -376,7 +381,8 @@ TEST(Layout, EditingOnAnotherTopologySavesAVariantNotTheDeskLayout) {
     spin(120);
     EXPECT_TRUE(ws.layoutIsVariant());
     ASSERT_TRUE(ws.revertLayout());
-    EXPECT_EQ(settings.variantCount(), 0);
+    EXPECT_EQ(variants(), 0);
+    EXPECT_FALSE(ws.layoutIsVariant());
 }
 
 TEST(Layout, KnownProfileIsReusedWhenTheDockRenamesConnectors) {

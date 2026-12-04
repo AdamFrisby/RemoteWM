@@ -8,6 +8,7 @@ import QtQuick
 // Keys arrive through handleKey (never QML focus). While the publish form is open every key belongs to it.
 Rectangle {
     id: panel
+    objectName: "inspectorPanel"
     property var ep: backend.endpointsById[shell.inspectorEndpointId] || ({})
     readonly property bool isProjection: ep.kind === "projection"
     property string page: "overview"          // "overview" | "desktops"
@@ -17,6 +18,9 @@ Rectangle {
     // ---- publish form ----
     property bool publishing: false
     property bool confirming: false           // second step for a source that changes the endpoint's console
+    // A projection core holds "ready but inactive" (§14.8): attaching again changes the endpoint's console, so
+    // R only opens this question and nothing is sent to core before the explicit Y.
+    property bool attachConfirming: false
     property string pubName: ""
     property int pubSize: 2
     property bool pubViewOnly: false
@@ -27,8 +31,15 @@ Rectangle {
     color: Theme.surface1
     Accessible.role: Accessible.Pane
     Accessible.name: "Endpoint inspector: " + (ep.name || "")
-    onVisibleChanged: { selectedDesktop = 0; publishing = false; confirming = false; page = "overview"; if (visible) load() }
-    onEpChanged: if (selectedDesktop >= desktops.length) selectedDesktop = Math.max(0, desktops.length - 1)
+    onVisibleChanged: { selectedDesktop = 0; publishing = false; confirming = false; attachConfirming = false; page = "overview"; if (visible) load() }
+    onEpChanged: {
+        if (selectedDesktop >= desktops.length) selectedDesktop = Math.max(0, desktops.length - 1)
+        if (attachConfirming && ep.needsConfirmation !== true) attachConfirming = false
+    }
+    function reconnect() {
+        if (isProjection && ep.needsConfirmation === true) { attachConfirming = true; return }
+        act("session.reconnect")
+    }
     Connections { target: shell; function onUiChanged() { if (panel.visible) panel.load() } }
 
     function load() { if (ep.id && !isProjection) backend.refreshVirtualDesktops(ep.id, false) }
@@ -57,6 +68,11 @@ Rectangle {
         publishing = false; confirming = false
     }
     function handleKey(key, mods, text) {
+        if (attachConfirming) {
+            attachConfirming = false
+            if (key === Qt.Key_Y) shell.invoke("projection.publish", { projectionId: ep.id, confirmed: true })
+            return
+        }
         if (confirming) {
             if (key === Qt.Key_Y) submitPublish(true)
             else confirming = false
@@ -80,7 +96,7 @@ Rectangle {
         else if (key === Qt.Key_Tab) page = page === "overview" && !isProjection ? "desktops" : "overview"
         else if (key === Qt.Key_I) shell.invoke("identity.review", { endpointId: ep.id })
         else if (key === Qt.Key_W) act("session.wake")
-        else if (key === Qt.Key_R) act("session.reconnect")
+        else if (key === Qt.Key_R) reconnect()
         else if (key === Qt.Key_D) act("session.disconnect")
         else if (key === Qt.Key_A) act("audio.pin.toggle")
         else if (key === Qt.Key_M && !isProjection) act("endpoint.edit")
@@ -160,6 +176,20 @@ Rectangle {
             Chip { visible: panel.ep.state === "Identity changed"; text: "IDENTITY NOT VERIFIED"; bold: true; fg: Theme.textOnAccent; bg: Theme.danger }
             Chip { visible: panel.isProjection && panel.ep.consoleImpact === true; text: "▲ CHANGES LOCAL CONSOLE"; bold: true; fg: Theme.textOnAccent; bg: Theme.warn }
         }
+        Text { visible: panel.isProjection && (panel.ep.overlayText || "") !== "" && panel.ep.state !== "Live"; width: parent.width; wrapMode: Text.WordWrap; text: panel.ep.overlayText || ""; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fSm }
+        Rectangle {
+            visible: panel.attachConfirming
+            width: parent.width; height: acol.implicitHeight + 16; radius: Theme.radius
+            color: "#2A1F08"; border.width: 1; border.color: Theme.warn
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: "Confirm attaching the projection"
+            Column {
+                id: acol
+                x: 10; y: 8; width: parent.width - 20; spacing: 4
+                Text { width: parent.width; wrapMode: Text.WordWrap; text: "Attaching again switches the desktop shown on the endpoint's own console. Anyone at that machine will see the change. Nothing has been attached automatically."; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fSm }
+                Row { spacing: 6; KeyCap { text: "Y"; accent: true } Text { text: "confirm and attach"; color: Theme.textDim; font.pixelSize: Theme.fSm; anchors.verticalCenter: parent.verticalCenter } KeyCap { text: "any other key" } Text { text: "cancel"; color: Theme.textDim; font.pixelSize: Theme.fSm; anchors.verticalCenter: parent.verticalCenter } }
+            }
+        }
         Text { visible: (panel.ep.stateDetail || "") !== ""; width: parent.width; wrapMode: Text.WordWrap; text: panel.ep.stateDetail || ""; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fSm }
         Row {
             visible: !panel.isProjection
@@ -212,7 +242,7 @@ Rectangle {
             v: panel.ep.hasCompanion ? (panel.ep.companionName || "enrolled") + ((panel.ep.companionScopes || []).length ? " · " + panel.ep.companionScopes.join(", ") : " · no scopes granted") : "none — projection and tunnelled seamless windows need one"
             tone: panel.ep.hasCompanion ? Theme.text : Theme.textDim
         }
-        KV { visible: !panel.isProjection && (panel.ep.seamlessMode || "") !== ""; k: "Seamless windows"; v: (panel.ep.seamlessMode || "").replace(/_/g, " ") + (panel.ep.seamlessDetail ? " · " + panel.ep.seamlessDetail : "") }
+        KV { visible: !panel.isProjection && (panel.ep.seamlessMode || "") !== ""; k: "Seamless windows"; v: (panel.ep.seamlessMode || "").replace(/_/g, " ") + (panel.ep.seamlessDetail ? " · " + panel.ep.seamlessDetail : "") + (panel.ep.seamlessInput === "observer" ? " · view only (another controller owns input)" : panel.ep.seamlessInput === "unavailable" ? " · input unavailable" + (panel.ep.seamlessInputReason ? ": " + panel.ep.seamlessInputReason : "") : "") }
 
         SectionTitle { visible: !panel.isProjection; text: "CAPABILITIES" }
         Repeater {
@@ -387,7 +417,7 @@ Rectangle {
     Row {
         x: Theme.s5; anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s4; spacing: 8
         PillButton { visible: !panel.isProjection; text: "Wake"; keyHint: "W"; enabledLook: panel.ep.canWake === true && (panel.ep.state === "Sleeping" || panel.ep.state === "Offline"); onActivated: panel.act("session.wake") }
-        PillButton { text: panel.isProjection ? "Publish again" : "Connect"; keyHint: "R"; enabledLook: panel.isProjection ? panel.ep.state !== "Live" && panel.ep.state !== "Starting" : panel.ep.state !== "Live" && panel.ep.state !== "Sleeping" && panel.ep.state !== "Identity changed"; onActivated: panel.act("session.reconnect") }
+        PillButton { text: panel.isProjection ? (panel.ep.needsConfirmation === true ? "Confirm and attach…" : "Publish again") : "Connect"; keyHint: "R"; enabledLook: panel.isProjection ? panel.ep.state !== "Live" && panel.ep.state !== "Starting" : panel.ep.state !== "Live" && panel.ep.state !== "Sleeping" && panel.ep.state !== "Identity changed"; onActivated: panel.reconnect() }
         PillButton { text: panel.isProjection ? "Stop projection" : "Disconnect"; keyHint: "D"; enabledLook: panel.isProjection ? panel.ep.state === "Live" || panel.ep.state === "Starting" || panel.ep.state === "Suspended" || panel.ep.state === "Stale" : panel.ep.state === "Live" || panel.ep.state === "Reconnecting"; onActivated: panel.act("session.disconnect") }
         PillButton { text: "Close"; keyHint: "Esc"; onActivated: shell.closeTransient() }
     }

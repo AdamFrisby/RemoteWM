@@ -67,7 +67,7 @@ QtObject {
         case "Live": return live
         case "Background": case "Output paused": return info
         case "Waking": case "Probing": case "Authenticating": case "Connecting": case "Reconnecting": case "Authentication required": case "Identity not trusted": return warn
-        case "Starting": case "Stale": case "Suspended": case "Permission required": case "Unbound": return warn   // projection lifecycle
+        case "Starting": case "Stale": case "Suspended": case "Permission required": case "Unbound": case "Needs confirmation": return warn   // projection lifecycle
         case "Identity changed": case "Error": return danger
         default: return idle   // Sleeping, Offline
         }
