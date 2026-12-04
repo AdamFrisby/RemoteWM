@@ -93,7 +93,9 @@ struct RdpEngine::Impl {
     ResizeDebouncer debouncer;
     std::mutex abortMu;
     rdpContext* abortCtx = nullptr;  // guarded by abortMu
-    std::mutex paintMu;  // paint may be driven from a channel thread on some builds
+    // Recursive: gdi_resize() re-enters EndPaint from inside DesktopResize (deadlocked with a plain mutex
+    // whenever the server-dictated size differed from the requested one).
+    std::recursive_mutex paintMu;
 
     Impl(IFrameSink& s, RdpCallbacks c) : sink(s), cb(std::move(c)) {}
 

@@ -124,20 +124,25 @@ struct FakeCore {
             send(r);
         }
     }
+    pb::SecurityLevel level = pb::SECURITY_LEVEL_TRUST_ON_FIRST_USE;
+    pb::VisibilityTier tier = pb::VISIBILITY_TIER_FOCUSED;
+    bool zeroDisplay = false;
     void connect(const std::string& pin = {}) {
         pb::CoreToWorker m;
         auto* c = m.mutable_connect();
         c->set_host(env("RWS_RDP_TEST_HOST"));
         c->set_port(static_cast<std::uint32_t>(std::atoi(env("RWS_RDP_TEST_PORT").c_str())));
         c->set_username(env("RWS_RDP_TEST_USER"));
-        c->mutable_security()->set_level(pb::SECURITY_LEVEL_TRUST_ON_FIRST_USE);
+        c->mutable_security()->set_level(level);
         c->mutable_security()->set_require_nla(true);
         c->mutable_security()->set_pinned_fingerprint_sha256(pin);
-        c->mutable_display()->set_width(1024);
-        c->mutable_display()->set_height(768);
+        if (!zeroDisplay) {
+            c->mutable_display()->set_width(1024);
+            c->mutable_display()->set_height(768);
+        }
         c->mutable_clipboard_policy()->set_direction(pb::CLIPBOARD_DIRECTION_BIDIRECTIONAL);
         c->mutable_clipboard_policy()->set_allow_text(true);
-        c->set_initial_visibility(pb::VISIBILITY_TIER_FOCUSED);
+        c->set_initial_visibility(tier);
         c->set_connect_timeout_ms(5000);
         send(m);
     }
@@ -380,6 +385,62 @@ TEST_F(RdpWorker, D_Kill9AffectsOnlyOneSession) {
     EXPECT_TRUE(frame::unlinkRing(nameA).has_value());
     EXPECT_FALSE(frame::FrameRingReader::open(nameA).has_value());
     sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+}
+
+// Replays rws-core's real message order (apps/core/src/sessions.cpp): first Connect without pin
+// and without a TOFU level fails closed with the observed fingerprint; after the user trusts it
+// core sends a second Connect with the pin, and after CONNECTED: SetVisibility + RequestFullRefresh.
+TEST_F(RdpWorker, E_CoreOrderReconnectWithPinPublishesFrames) {
+    for (const auto tier : {pb::VISIBILITY_TIER_UNSPECIFIED, pb::VISIBILITY_TIER_VISIBLE, pb::VISIBILITY_TIER_THUMBNAIL,
+                            pb::VISIBILITY_TIER_HIDDEN_PERSISTENT, pb::VISIBILITY_TIER_DISCONNECTED}) {
+        SCOPED_TRACE(testing::Message() << "tier " << tier);
+        FakeCore core;
+        core.level = pb::SECURITY_LEVEL_UNSPECIFIED;
+        core.tier = tier;
+        core.zeroDisplay = true;  // core sends 0x0: worker default (1920x1080) != server size (1024x768)
+        core.launch();
+        core.connect();
+        ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
+        const auto* id = core.find([](const auto& e) { return e.has_peer_identity_observed(); });
+        ASSERT_NE(id, nullptr);
+        const std::string fp = id->peer_identity_observed().identity().fingerprint_sha256();
+        core.events.clear();
+        core.connect(fp);
+        ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
+        ASSERT_TRUE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED)) << core.dump();
+        {
+            pb::CoreToWorker v;
+            v.mutable_set_visibility()->set_tier(tier);
+            core.send(v);
+            pb::CoreToWorker r;
+            r.mutable_request_full_refresh();
+            core.send(r);
+        }
+        ASSERT_TRUE(pump([&] { return core.surface() != nullptr; })) << core.dump();
+        pump([] { return false; }, 300ms);
+        auto reader = frame::FrameRingReader::open(core.surface()->shm_name());
+        ASSERT_TRUE(reader.has_value());
+        EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x33, 0x66, 0xcc); }, 10s)) << core.dump();
+        EXPECT_TRUE(pump([&] {
+            for (const auto& e : core.events) if (e.has_metrics_updated() && e.metrics_updated().frames_published() > 0) return true;
+            return false;
+        }, 5s)) << core.dump();
+        const auto* fr = core.find([](const auto& e) { return e.has_frame_ready(); });
+        ASSERT_NE(fr, nullptr);
+        EXPECT_TRUE(fr->frame_ready().full()) << "first FrameReady of a surface must be full";
+        EXPECT_EQ(core.surface()->width(), 1024u);  // server-dictated size, not the requested default
+        if (tier == pb::VISIBILITY_TIER_HIDDEN_PERSISTENT) {  // hidden got its initial frame; now becomes visible again
+            pump([] { return false; }, 500ms);
+            sh(env("RWS_X11_SOLID_ROOT") + " 884400");
+            pump([] { return false; }, 500ms);
+            pb::CoreToWorker v;
+            v.mutable_set_visibility()->set_tier(pb::VISIBILITY_TIER_VISIBLE);
+            core.send(v);
+            EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x88, 0x44, 0x00); }, 10s)) << core.dump();
+            sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+            pump([] { return false; }, 300ms);
+        }
+    }
 }
 
 int main(int argc, char** argv) {

@@ -238,7 +238,7 @@ private:
             shutdown(4, "malformed message from core", false);
             return;
         }
-        const pb::CoreToWorker& c = *parsed;
+        pb::CoreToWorker& c = *parsed;
         if (!helloAccepted_) {
             if (!c.has_hello_reply() || !c.hello_reply().accepted()) {
                 shutdown(5, "hello rejected", false);
@@ -258,7 +258,7 @@ private:
         }
         switch (c.command_case()) {
             case pb::CoreToWorker::kConnect: onConnect(c.connect()); break;
-            case pb::CoreToWorker::kProvideCredential: onCredential(c.provide_credential()); break;
+            case pb::CoreToWorker::kProvideCredential: onCredential(*c.mutable_provide_credential()); break;
             case pb::CoreToWorker::kCertificateDecision: {
                 const auto& d = c.certificate_decision();
                 certWaiter_.answer(d.request_id(), std::pair<bool, std::string>{d.accept(), d.fingerprint_sha256()});
@@ -303,8 +303,12 @@ private:
         p.multiMonitor = c.display().monitors_size() > 1;
         p.security = c.security().require_nla() ? rdp::SecurityPolicy::NlaRequired : rdp::SecurityPolicy::NlaOrTls;
         if (auto it = c.protocol_options().find("rdp.security"); it != c.protocol_options().end()) {
-            if (it->second == "tls") p.security = rdp::SecurityPolicy::TlsOnly;
-            else if (it->second == "nla") p.security = rdp::SecurityPolicy::NlaRequired;
+            if (it->second == "nla") p.security = rdp::SecurityPolicy::NlaRequired;
+            else if (it->second == "tls") {
+                if (c.security().require_nla())
+                    log::warn(kLog, "worker.option_ignored", {{"option", "rdp.security=tls"}, {"reason", "profile requires NLA"}});
+                else p.security = rdp::SecurityPolicy::TlsOnly;
+            }
         }
         p.pinnedCertSha256 = c.security().pinned_fingerprint_sha256();
         p.gatewayHost = c.gateway_host();
@@ -315,7 +319,10 @@ private:
         p.audioPlayback = false;
         securityLevel_ = c.security().level();
         viewOnly_ = c.view_only();
-        initialTier_ = c.initial_visibility();
+        wantHidden_ = c.initial_visibility() == pb::VISIBILITY_TIER_HIDDEN_PERSISTENT ||
+                      c.initial_visibility() == pb::VISIBILITY_TIER_SHIELDED;
+        suppressed_ = false;
+        publishedAtConnect_ = sink_.published.load();
         usernameHint_ = c.username();
         if (c.seamless_windows()) log::info(kLog, "worker.seamless_unsupported");
 
@@ -423,14 +430,15 @@ private:
         return cb;
     }
 
-    void onCredential(const pb::ProvideCredential& c) {
+    void onCredential(pb::ProvideCredential& c) {
         if (c.secret_case() == pb::ProvideCredential::kInlineSecret) {
             rdp::Credentials cr;
             cr.username = c.username().empty() ? usernameHint_ : c.username();
             cr.domain = c.domain();
-            cr.password = rdp::SecureString(c.inline_secret());
+            std::string* secret = c.mutable_inline_secret();  // in-place access: no intermediate copy
+            cr.password = rdp::SecureString(std::string_view(*secret));
+            wipe(*secret);  // zeroise the protobuf-owned bytes before the message is destroyed
             credWaiter_.answer(c.request_id(), std::move(cr));
-            // (the protobuf-owned copy is freed with the message; it cannot be wiped in place)
         } else {
             if (c.secret_case() == pb::ProvideCredential::kCredentialFdPassed)
                 log::warn(kLog, "worker.credential_fd_unsupported");
@@ -444,7 +452,7 @@ private:
             case rdp::ConnectionState::Connecting: sendState(pb::WORKER_CONNECTION_STATE_CONNECTING); break;
             case rdp::ConnectionState::Connected:
                 sendState(pb::WORKER_CONNECTION_STATE_CONNECTED);
-                if (initialTier_ != pb::VISIBILITY_TIER_UNSPECIFIED) onVisibility(initialTier_);
+                applyVisibility(false);
                 break;
             case rdp::ConnectionState::Disconnecting: sendState(pb::WORKER_CONNECTION_STATE_DISCONNECTING); break;
             case rdp::ConnectionState::Disconnected: {
@@ -557,8 +565,10 @@ private:
             if (pendingGen_ != announcedGeneration_) return;  // stale (surface replaced/destroyed)
             f->set_frame_sequence(pendingSeq_);
             f->set_generation(pendingGen_);
-            f->set_full(pendingFull_);
-            for (const auto& r : pendingRects_) {
+            const bool first = firstFrameGeneration_ != pendingGen_;
+            firstFrameGeneration_ = pendingGen_;
+            f->set_full(pendingFull_ || first);
+            if (!first) for (const auto& r : pendingRects_) {
                 auto* pr = f->add_dirty_rects();
                 pr->set_x(static_cast<std::int32_t>(r.x));
                 pr->set_y(static_cast<std::int32_t>(r.y));
@@ -569,6 +579,7 @@ private:
         f->set_surface_id(surfaceId_.value.toBytes());
         f->set_capture_time_ns(nowNs());
         send(m);
+        if (wantHidden_ && !suppressed_) applyVisibility(false);  // deferred suppression after the first frame
     }
 
     // ---- input ----
@@ -644,15 +655,27 @@ private:
             default: break;
         }
     }
+    // Only Hidden/Shielded suppress output; every other tier (incl. unspecified) is output-enabled.
+    // Suppression is deferred until the first frame of this connection has been published, so a
+    // surface always carries an initial full frame; returning to an enabled tier un-suppresses and
+    // requests a full refresh.
     void onVisibility(pb::VisibilityTier tier) {
-        initialTier_ = tier;
+        wantHidden_ = tier == pb::VISIBILITY_TIER_HIDDEN_PERSISTENT || tier == pb::VISIBILITY_TIER_SHIELDED;
+        applyVisibility(true);
+    }
+    void applyVisibility(bool tierChanged) {
         if (!engine_ || engine_->state() != rdp::ConnectionState::Connected) return;
-        const bool hide = tier == pb::VISIBILITY_TIER_HIDDEN_PERSISTENT || tier == pb::VISIBILITY_TIER_SHIELDED ||
-                          tier == pb::VISIBILITY_TIER_DISCONNECTED;
-        if (hide == suppressed_) return;
-        if (auto st = engine_->setOutputSuppressed(hide); st) {
-            suppressed_ = hide;
-            if (!hide) (void)engine_->requestRefresh();
+        const bool haveFrame = sink_.published.load() > publishedAtConnect_;
+        if (wantHidden_) {
+            if (!suppressed_ && haveFrame && engine_->setOutputSuppressed(true)) suppressed_ = true;
+        } else {
+            if (suppressed_) {
+                (void)engine_->setOutputSuppressed(false);
+                suppressed_ = false;
+                (void)engine_->requestRefresh();
+            } else if (tierChanged && !haveFrame) {
+                (void)engine_->requestRefresh();
+            }
         }
     }
 
@@ -776,11 +799,12 @@ private:
     Waiter<rdp::Credentials> credWaiter_;
     Waiter<std::pair<bool, std::string>> certWaiter_;
     QTimer metricsTimer_;
-    std::uint64_t lastDroppedRects_ = 0;
+    std::uint64_t lastDroppedRects_ = 0, firstFrameGeneration_ = 0;
     std::uint64_t sequence_ = 0, lastPublished_ = 0, announcedGeneration_ = 0;
     bool helloAccepted_ = false, exiting_ = false, viewOnly_ = false, suppressed_ = false;
     std::atomic<int> securityLevel_{pb::SECURITY_LEVEL_UNSPECIFIED};
-    pb::VisibilityTier initialTier_ = pb::VISIBILITY_TIER_UNSPECIFIED;
+    bool wantHidden_ = false;
+    std::uint64_t publishedAtConnect_ = 0;
     pb::ClipboardPolicy clipPolicy_;
     std::string usernameHint_, remoteClip_, remoteOfferId_, coreOfferId_;
     rdp::RdpCapabilities caps_;
