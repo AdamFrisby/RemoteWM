@@ -1,0 +1,1533 @@
+#include "cli.h"
+
+#include <algorithm>
+#include <deque>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <sstream>
+
+#include <termios.h>
+#include <unistd.h>
+
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSet>
+
+#include "core_api.pb.h"
+#include "rws/base/ids.h"
+#include "rws/ipc/client.h"
+#include "rws/ipc/paths.h"
+#include "zip_writer.h"
+
+namespace rws::cli {
+namespace {
+
+constexpr const char* kCliVersion = "0.1.0";
+
+// ---------------------------------------------------------------- failures
+
+struct Failure {
+    int exit = kExitFailure;
+    std::string code;  // stable machine identifier
+    std::string message;
+};
+template <typename T>
+using R = std::expected<T, Failure>;
+
+std::unexpected<Failure> bad(int exit, std::string code, std::string message) {
+    return std::unexpected(Failure{exit, std::move(code), std::move(message)});
+}
+std::unexpected<Failure> usageError(std::string message) {
+    return bad(kExitUsage, "usage", std::move(message));
+}
+
+std::string lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+// "SESSION_STATE_CONNECTED_FOCUSED" -> "connected-focused"
+std::string enumStr(const std::string& protoName, const std::string& prefix) {
+    std::string s = protoName.starts_with(prefix) ? protoName.substr(prefix.size()) : protoName;
+    s = lower(s);
+    std::replace(s.begin(), s.end(), '_', '-');
+    return s;
+}
+std::string str(v1::Protocol v) { return enumStr(v1::Protocol_Name(v), "PROTOCOL_"); }
+std::string str(v1::OsFamily v) { return enumStr(v1::OsFamily_Name(v), "OS_FAMILY_"); }
+std::string str(v1::TrustZone v) { return enumStr(v1::TrustZone_Name(v), "TRUST_ZONE_"); }
+std::string str(v1::SessionMode v) { return enumStr(v1::SessionMode_Name(v), "SESSION_MODE_"); }
+std::string str(v1::SessionState v) { return enumStr(v1::SessionState_Name(v), "SESSION_STATE_"); }
+std::string str(v1::Reachability v) { return enumStr(v1::Reachability_Name(v), "REACHABILITY_"); }
+std::string str(v1::ProjectionState v) { return enumStr(v1::ProjectionState_Name(v), "PROJECTION_STATE_"); }
+std::string str(v1::DesktopProjectionMode v) {
+    return enumStr(v1::DesktopProjectionMode_Name(v), "DESKTOP_PROJECTION_MODE_");
+}
+std::string str(v1::ErrorCode v) { return enumStr(v1::ErrorCode_Name(v), "ERROR_CODE_"); }
+std::string str(v1::CredentialKind v) { return enumStr(v1::CredentialKind_Name(v), "CREDENTIAL_KIND_"); }
+
+std::string idStr(const std::string& bytes) {
+    if (auto u = Uuid::fromBytes(bytes); u && !u->isNil()) return u->toString();
+    return {};
+}
+std::string shortId(const std::string& bytes) { return idStr(bytes).substr(0, 8); }
+
+int exitForCode(v1::ErrorCode code) {
+    switch (code) {
+        case v1::ERROR_CODE_UNSUPPORTED: return kExitUnsupported;
+        case v1::ERROR_CODE_TIMEOUT: return kExitTimeout;
+        case v1::ERROR_CODE_NOT_FOUND: return kExitNotFound;
+        default: return kExitRejected;
+    }
+}
+Failure fromProtoError(const v1::Error& e, const std::string& context) {
+    std::string msg = context + ": " + (e.message().empty() ? str(e.code()) : e.message());
+    return Failure{exitForCode(e.code()), str(e.code()), std::move(msg)};
+}
+
+// ---------------------------------------------------------------- JSON helpers
+
+QString qs(const std::string& s) { return QString::fromStdString(s); }
+QJsonValue jid(const std::string& bytes) {
+    auto s = idStr(bytes);
+    return s.empty() ? QJsonValue() : QJsonValue(qs(s));
+}
+QJsonValue jerr(const v1::Error& e) {
+    if (e.code() == v1::ERROR_CODE_OK) return QJsonValue();
+    return QJsonObject{{"code", qs(str(e.code()))}, {"message", qs(e.message())}};
+}
+template <typename C, typename F>
+QJsonArray jarr(const C& c, F f) {
+    QJsonArray a;
+    for (const auto& x : c) a.append(f(x));
+    return a;
+}
+
+QJsonObject toJson(const v1::ConnectionProfile& p) {
+    // credential_id is a reference only; no secret material exists on this API.
+    return QJsonObject{{"id", jid(p.id())},
+                       {"name", qs(p.name())},
+                       {"protocol", qs(str(p.protocol()))},
+                       {"host", qs(p.host())},
+                       {"port", static_cast<int>(p.port())},
+                       {"session_mode", qs(str(p.session_mode()))},
+                       {"username", qs(p.username())},
+                       {"domain", qs(p.domain())},
+                       {"credential_id", jid(p.credential_id())},
+                       {"require_encryption", p.security().require_encryption()},
+                       {"is_default", p.is_default()}};
+}
+QJsonObject toJson(const v1::Endpoint& e) {
+    return QJsonObject{
+        {"id", jid(e.id())},
+        {"name", qs(e.display_name())},
+        {"alias", qs(e.alias())},
+        {"os", qs(str(e.os_family()))},
+        {"trust_zone", qs(e.trust_zone() == v1::TRUST_ZONE_CUSTOM ? e.trust_zone_name() : str(e.trust_zone()))},
+        {"slot", static_cast<int>(e.slot())},
+        {"colour", qs(e.colour())},
+        {"addresses", jarr(e.addresses(), [](const std::string& a) { return QJsonValue(qs(a)); })},
+        {"tags", jarr(e.tags(), [](const std::string& a) { return QJsonValue(qs(a)); })},
+        {"wake_on_lan", QJsonObject{{"mac", qs(e.wake_on_lan().mac_address())},
+                                    {"relay", qs(e.wake_on_lan().relay_address())}}},
+        {"profiles", jarr(e.profiles(), [](const v1::ConnectionProfile& p) { return QJsonValue(toJson(p)); })},
+        {"reachability", qs(str(e.status().reachability()))},
+        {"last_seen_unix_ms", static_cast<double>(e.status().last_seen_unix_ms())},
+        {"session_ids", jarr(e.status().session_ids(), [](const std::string& s) { return jid(s); })},
+        {"last_error", jerr(e.status().last_error())}};
+}
+QJsonObject toJson(const v1::Session& s) {
+    return QJsonObject{{"id", jid(s.id())},
+                       {"endpoint_id", jid(s.endpoint_id())},
+                       {"profile_id", jid(s.connection_profile_id())},
+                       {"state", qs(str(s.state()))},
+                       {"remote_locked", s.remote_locked()},
+                       {"input_enabled", s.input_enabled()},
+                       {"reconnect_attempt", static_cast<int>(s.reconnect_attempt())},
+                       {"connected_since_unix_ms", static_cast<double>(s.connected_since_unix_ms())},
+                       {"surface_count", s.surfaces_size()},
+                       {"last_error", jerr(s.last_error())}};
+}
+QJsonObject toJson(const v1::Workspace& w) {
+    return QJsonObject{{"id", jid(w.id())},
+                       {"name", qs(w.name())},
+                       {"slot", static_cast<int>(w.slot())},
+                       {"active", w.active()},
+                       {"topology_profile_id", jid(w.topology_profile_id())},
+                       {"topology_class", qs(w.topology_class())},
+                       {"zone_count", w.zones_size()},
+                       {"tile_count", w.tiles_size()},
+                       {"privacy_mode", w.privacy_mode()},
+                       {"protected_layout", w.protected_layout()}};
+}
+QJsonObject toJson(const v1::DisplayInfo& d) {
+    return QJsonObject{{"key", qs(d.key())},
+                       {"name", qs(d.name())},
+                       {"x", d.geometry().x()},
+                       {"y", d.geometry().y()},
+                       {"width", static_cast<double>(d.geometry().width())},
+                       {"height", static_cast<double>(d.geometry().height())},
+                       {"scale", d.scale()},
+                       {"primary", d.primary()},
+                       {"rotation_degrees", static_cast<int>(d.rotation_degrees())}};
+}
+QJsonObject toJson(const v1::TopologyProfile& t) {
+    return QJsonObject{
+        {"id", jid(t.id())},
+        {"name", qs(t.name())},
+        {"fingerprint", qs(t.fingerprint())},
+        {"active", t.active()},
+        {"zone_count", t.zones_size()},
+        {"displays", jarr(t.topology().displays(), [](const v1::DisplayInfo& d) { return QJsonValue(toJson(d)); })}};
+}
+QJsonObject toJson(const v1::Projection& p) {
+    return QJsonObject{{"id", jid(p.id())},
+                       {"alias", qs(p.alias())},
+                       {"endpoint_id", jid(p.endpoint_id())},
+                       {"provider_id", qs(p.provider_id())},
+                       {"virtual_desktop_id", jid(p.virtual_desktop_id())},
+                       {"requested_mode", qs(str(p.requested_mode()))},
+                       {"negotiated_mode", qs(str(p.negotiated_mode()))},
+                       {"state", qs(str(p.state()))},
+                       {"session_id", jid(p.session_id())},
+                       {"transport", qs(str(p.transport()))},
+                       {"last_error", jerr(p.last_error())}};
+}
+QJsonObject toJson(const v1::VirtualDesktop& d) {
+    return QJsonObject{{"id", jid(d.id())},
+                       {"endpoint_id", jid(d.endpoint_id())},
+                       {"provider_id", qs(d.provider_id())},
+                       {"name", qs(d.display_name())},
+                       {"provider", qs(d.provider())},
+                       {"ordinal_hint", d.ordinal_hint()},
+                       {"active", d.active()},
+                       {"mode", qs(str(d.mode()))},
+                       {"changes_physical_console", d.changes_physical_console()},
+                       {"multiple_simultaneous", d.multiple_simultaneous()},
+                       {"permission_state", qs(d.permission_state())}};
+}
+QJsonObject toJson(const v1::FocusState& f) {
+    return QJsonObject{{"workspace_id", jid(f.workspace_id())},
+                       {"tile_id", jid(f.tile_id())},
+                       {"session_id", jid(f.session_id())},
+                       {"leader_active", f.leader_active()},
+                       {"input_captured", f.input_captured()}};
+}
+QJsonObject toJson(const v1::GetStatusResponse& s) {
+    return QJsonObject{{"core_version", qs(s.core_version())},
+                       {"vault_locked", s.vault_locked()},
+                       {"controller_locked", s.controller_locked()},
+                       {"shield_active", s.shield_active()},
+                       {"active_workspace_id", jid(s.active_workspace_id())},
+                       {"active_topology_profile_id", jid(s.active_topology_profile_id())},
+                       {"focus", toJson(s.focus())},
+                       {"endpoint_count", static_cast<int>(s.endpoint_count())},
+                       {"connected_session_count", static_cast<int>(s.connected_session_count())},
+                       {"uptime_ms", static_cast<double>(s.uptime_ms())},
+                       {"shell_attached", s.shell_attached()}};
+}
+QJsonObject toJson(const v1::CredentialInfo& c) {
+    return QJsonObject{{"id", jid(c.id())},
+                       {"name", qs(c.name())},
+                       {"username", qs(c.username())},
+                       {"domain", qs(c.domain())},
+                       {"kind", qs(str(c.kind()))},
+                       {"has_secret", c.has_secret()}};
+}
+QJsonObject toJson(const v1::AuditEvent& a) {
+    return QJsonObject{{"id", static_cast<double>(a.id())},
+                       {"unix_ms", static_cast<double>(a.unix_ms())},
+                       {"category", qs(a.category())},
+                       {"action", qs(a.action())},
+                       {"endpoint_id", jid(a.endpoint_id())},
+                       {"session_id", jid(a.session_id())},
+                       {"detail", qs(a.detail())}};
+}
+
+std::string dump(const QJsonValue& v, bool compact = false) {
+    const auto fmt = compact ? QJsonDocument::Compact : QJsonDocument::Indented;
+    QByteArray b = v.isArray() ? QJsonDocument(v.toArray()).toJson(fmt) : QJsonDocument(v.toObject()).toJson(fmt);
+    std::string s = b.toStdString();
+    while (!s.empty() && s.back() == '\n') s.pop_back();
+    return s;
+}
+
+// ---------------------------------------------------------------- tables
+
+std::string table(const std::vector<std::string>& headers, const std::vector<std::vector<std::string>>& rows) {
+    std::vector<std::size_t> w(headers.size());
+    auto width = [](const std::string& s) { return static_cast<std::size_t>(qs(s).size()); };
+    for (std::size_t i = 0; i < headers.size(); ++i) w[i] = width(headers[i]);
+    for (const auto& r : rows)
+        for (std::size_t i = 0; i < r.size() && i < w.size(); ++i) w[i] = std::max(w[i], width(r[i]));
+    std::ostringstream o;
+    auto line = [&](const std::vector<std::string>& r) {
+        for (std::size_t i = 0; i < w.size(); ++i) {
+            const std::string cell = i < r.size() ? (r[i].empty() ? "-" : r[i]) : "-";
+            o << cell;
+            if (i + 1 < w.size()) o << std::string(w[i] - std::min(w[i], width(cell)) + 2, ' ');
+        }
+        o << '\n';
+    };
+    line(headers);
+    for (const auto& r : rows) line(r);
+    return o.str();
+}
+std::string yn(bool b) { return b ? "yes" : "no"; }
+
+// ---------------------------------------------------------------- core connection
+
+class Core {
+public:
+    Core(QString path, int rpcTimeoutMs) : client_(std::move(path)), rpcTimeoutMs_(rpcTimeoutMs) {
+        client_.setAutoReconnect(false);
+        QObject::connect(&client_, &ipc::Client::messageReceived, &client_, [this](const QByteArray& payload) {
+            if (auto m = ipc::parseMessage<v1::CoreToClient>(payload); m && m->has_event())
+                events_.push_back(std::move(*m->mutable_event()));
+        });
+    }
+
+    R<void> connect() {
+        const QString path = client_.path();
+        const std::string hint = "rws-core is not running (no core answering on " + path.toStdString() +
+                                 ").\nStart it with `rws-core` (or launch `rws-shell`, which starts it), or point "
+                                 "--socket / RWS_CORE_SOCKET at the right socket.";
+        if (!QFileInfo::exists(path)) return bad(kExitCoreNotRunning, "core-not-running", hint);
+        if (auto s = client_.connectBlocking(1500); !s) {
+            if (s.error().code == ErrorCode::PermissionDenied)
+                return bad(kExitCoreNotRunning, "core-not-running",
+                           "refusing to talk to " + path.toStdString() + ": " + s.error().message);
+            return bad(kExitCoreNotRunning, "core-not-running", hint);
+        }
+        v1::ClientToCore req;
+        auto* h = req.mutable_hello();
+        h->set_schema_version(v1::SCHEMA_VERSION_CURRENT);
+        h->set_min_schema_version(v1::SCHEMA_VERSION_CURRENT);
+        h->set_client_kind(v1::CLIENT_KIND_CLI);
+        h->set_client_version(kCliVersion);
+        auto resp = call(req, "handshake");
+        if (!resp) return std::unexpected(resp.error());
+        if (!resp->has_hello() || resp->hello().schema_version() != v1::SCHEMA_VERSION_CURRENT)
+            return bad(kExitFailure, "version-mismatch",
+                       "rws-core speaks an incompatible API version; upgrade rws and rws-core together");
+        return {};
+    }
+
+    // Sends the request and returns the matching Response; core errors become failures.
+    R<v1::Response> call(v1::ClientToCore& req, const std::string& context, int timeoutMs = 0) {
+        const std::uint64_t id = ++nextId_;
+        req.set_request_id(id);
+        auto r = client_.call<v1::CoreToClient>(req, timeoutMs > 0 ? timeoutMs : rpcTimeoutMs_,
+                                                [id](const v1::CoreToClient& m) {
+                                                    return m.has_response() && m.response().request_id() == id;
+                                                });
+        if (!r) {
+            if (r.error().code == ErrorCode::Timeout)
+                return bad(kExitTimeout, "timeout", context + ": rws-core did not answer in time");
+            return bad(kExitCoreNotRunning, "core-not-running",
+                       context + ": lost connection to rws-core (" + r.error().message + ")");
+        }
+        const auto& resp = r->response();
+        if (resp.has_error() && resp.error().code() != v1::ERROR_CODE_OK)
+            return std::unexpected(fromProtoError(resp.error(), context));
+        return resp;
+    }
+
+    // Next state event, or nullopt on timeout. Failure when the connection is lost.
+    R<std::optional<v1::StateEvent>> nextEvent(int timeoutMs) {
+        QElapsedTimer t;
+        t.start();
+        for (;;) {
+            if (!events_.empty()) {
+                auto e = std::move(events_.front());
+                events_.pop_front();
+                return std::optional<v1::StateEvent>(std::move(e));
+            }
+            const int left = timeoutMs - static_cast<int>(t.elapsed());
+            if (left <= 0) return std::optional<v1::StateEvent>();
+            auto* c = client_.connection();
+            if (!c || !c->isOpen()) return bad(kExitCoreNotRunning, "core-not-running", "lost connection to rws-core");
+            auto payload = c->waitForMessage(left);
+            if (!payload) {
+                if (payload.error().code == ErrorCode::Timeout) return std::optional<v1::StateEvent>();
+                return bad(kExitCoreNotRunning, "core-not-running", "lost connection to rws-core");
+            }
+            auto m = ipc::parseMessage<v1::CoreToClient>(*payload);
+            if (!m) return bad(kExitFailure, "protocol-error", "malformed message from rws-core");
+            if (m->has_event()) events_.push_back(std::move(*m->mutable_event()));
+        }
+    }
+
+private:
+    ipc::Client client_;
+    int rpcTimeoutMs_;
+    std::uint64_t nextId_ = 0;
+    std::deque<v1::StateEvent> events_;
+};
+
+// ---------------------------------------------------------------- context
+
+struct Ctx {
+    const ParsedArgs& a;
+    Io& io;
+    bool json;
+    std::unique_ptr<Core> core;
+    std::ostream& out() const { return *io.out; }
+    std::ostream& err() const { return *io.err; }
+    QString operand(int i) const { return a.positionals.value(i); }
+
+    R<void> ensureCore() {
+        if (core) return {};
+        QString path = a.opt("socket");
+        if (path.isEmpty()) path = io.envSocket;
+        if (path.isEmpty()) path = ipc::coreSocketPath();
+        auto c = std::make_unique<Core>(path, 5000);
+        if (auto s = c->connect(); !s) return std::unexpected(s.error());
+        core = std::move(c);
+        return {};
+    }
+    // Emits either the JSON value or the human text.
+    void emitResult(const QJsonValue& j, const std::string& human) const {
+        if (json) out() << dump(j) << '\n';
+        else out() << human << (human.empty() || human.back() == '\n' ? "" : "\n");
+    }
+    R<int> waitTimeoutMs() const {
+        if (!a.options.contains("timeout")) return 30000;
+        bool ok = false;
+        const double s = a.opt("timeout").toDouble(&ok);
+        if (!ok || s <= 0 || s > 86400) return usageError("--timeout expects a positive number of seconds");
+        return static_cast<int>(s * 1000);
+    }
+};
+
+#define RWS_TRY(var, expr)                              \
+    auto var = (expr);                                  \
+    if (!var) return std::unexpected(var.error())
+#define RWS_CHECK(expr)                                           \
+    if (auto _s = (expr); !_s) return std::unexpected(_s.error())
+
+R<std::vector<v1::Endpoint>> listEndpoints(Ctx& c) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    req.mutable_list_endpoints();
+    RWS_TRY(resp, c.core->call(req, "list endpoints"));
+    return std::vector<v1::Endpoint>(resp->list_endpoints().endpoints().begin(),
+                                     resp->list_endpoints().endpoints().end());
+}
+
+template <typename T>
+R<T> pick(const std::vector<T>& items, const std::vector<RefCandidate>& cands, const QString& ref,
+          const std::string& what) {
+    auto idx = resolveRef(cands, ref.toStdString(), what);
+    if (!idx) {
+        if (idx.error().code == ErrorCode::NotFound) return bad(kExitNotFound, "not-found", idx.error().message);
+        return bad(kExitAmbiguous, "ambiguous", idx.error().message);
+    }
+    return items[*idx];
+}
+
+R<v1::Endpoint> resolveEndpoint(Ctx& c, const QString& ref) {
+    RWS_TRY(eps, listEndpoints(c));
+    std::vector<RefCandidate> cands;
+    for (const auto& e : *eps) cands.push_back({e.id(), e.alias(), e.display_name(), e.slot()});
+    return pick(*eps, cands, ref, "endpoint");
+}
+
+R<v1::InvokeCommandResponse> invoke(Ctx& c, const std::string& id, const std::map<std::string, std::string>& args,
+                                    bool wait = false, int timeoutMs = 0) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    auto* inv = req.mutable_invoke_command();
+    inv->set_command_id(id);
+    for (const auto& [k, v] : args) (*inv->mutable_args())[k] = v;
+    inv->set_wait(wait);
+    RWS_TRY(resp, c.core->call(req, id, timeoutMs));
+    if (!resp->has_invoke_command() || !resp->invoke_command().accepted())
+        return bad(kExitRejected, "rejected", id + ": command was not accepted by rws-core");
+    return resp->invoke_command();
+}
+
+QJsonObject invokeJson(const std::string& id, const v1::InvokeCommandResponse& r) {
+    QJsonObject res;
+    for (const auto& [k, v] : r.result()) res.insert(qs(k), qs(v));
+    return QJsonObject{{"command", qs(id)}, {"accepted", r.accepted()}, {"result", res}};
+}
+
+// Plain command invocation; with --wait core answers after completion.
+R<void> simpleInvoke(Ctx& c, const std::string& id, const std::map<std::string, std::string>& args,
+                     const std::string& humanOk) {
+    int timeout = 0;
+    const bool wait = c.a.has("wait");
+    if (wait) {
+        RWS_TRY(t, c.waitTimeoutMs());
+        timeout = *t;
+    }
+    RWS_TRY(r, invoke(c, id, args, wait, timeout));
+    std::string human = humanOk;
+    for (const auto& [k, v] : r->result()) human += "\n  " + k + ": " + v;
+    c.emitResult(invokeJson(id, *r), human);
+    return {};
+}
+
+// ---------------------------------------------------------------- commands
+
+R<void> cmdStatus(Ctx& c) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    req.mutable_get_status();
+    RWS_TRY(resp, c.core->call(req, "status"));
+    const auto& s = resp->get_status();
+    std::ostringstream h;
+    h << "core version:        " << s.core_version() << '\n'
+      << "uptime:              " << s.uptime_ms() / 1000 << " s\n"
+      << "shell attached:      " << yn(s.shell_attached()) << '\n'
+      << "endpoints:           " << s.endpoint_count() << '\n'
+      << "connected sessions:  " << s.connected_session_count() << '\n'
+      << "vault locked:        " << yn(s.vault_locked()) << '\n'
+      << "controller locked:   " << yn(s.controller_locked()) << '\n'
+      << "shield active:       " << yn(s.shield_active()) << '\n'
+      << "active workspace:    " << (idStr(s.active_workspace_id()).empty() ? "-" : idStr(s.active_workspace_id())) << '\n'
+      << "focused session:     "
+      << (idStr(s.focus().session_id()).empty() ? "(controller)" : idStr(s.focus().session_id())) << '\n';
+    c.emitResult(toJson(s), h.str());
+    return {};
+}
+
+const v1::ConnectionProfile* defaultProfile(const v1::Endpoint& e) {
+    for (const auto& p : e.profiles())
+        if (p.is_default()) return &p;
+    return e.profiles_size() ? &e.profiles(0) : nullptr;
+}
+
+R<void> cmdEndpointList(Ctx& c) {
+    RWS_TRY(eps, listEndpoints(c));
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& e : *eps) {
+        const auto* p = defaultProfile(e);
+        rows.push_back({e.slot() ? std::to_string(e.slot()) : "", e.alias(), e.display_name(),
+                        p ? str(p->protocol()) : "", p && !p->host().empty() ? p->host()
+                                                     : (e.addresses_size() ? e.addresses(0) : ""),
+                        str(e.status().reachability()), std::to_string(e.status().session_ids_size()),
+                        shortId(e.id())});
+    }
+    c.emitResult(jarr(*eps, [](const v1::Endpoint& e) { return QJsonValue(toJson(e)); }),
+                 rows.empty() ? "No endpoints configured. Add one with `rws endpoint add`.\n"
+                              : table({"SLOT", "ALIAS", "NAME", "PROTO", "HOST", "REACH", "SESSIONS", "ID"}, rows));
+    return {};
+}
+
+R<void> cmdEndpointShow(Ctx& c) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    std::ostringstream h;
+    h << "id:          " << idStr(e->id()) << '\n'
+      << "name:        " << e->display_name() << '\n'
+      << "alias:       " << (e->alias().empty() ? "-" : e->alias()) << '\n'
+      << "os:          " << str(e->os_family()) << '\n'
+      << "trust zone:  " << (e->trust_zone() == v1::TRUST_ZONE_CUSTOM ? e->trust_zone_name() : str(e->trust_zone()))
+      << '\n'
+      << "slot:        " << (e->slot() ? std::to_string(e->slot()) : "-") << '\n'
+      << "colour:      " << (e->colour().empty() ? "-" : e->colour()) << '\n'
+      << "reachable:   " << str(e->status().reachability()) << '\n'
+      << "sessions:    " << e->status().session_ids_size() << '\n';
+    if (!e->wake_on_lan().mac_address().empty()) h << "wake-on-lan: " << e->wake_on_lan().mac_address() << '\n';
+    if (e->status().last_error().code() != v1::ERROR_CODE_OK)
+        h << "last error:  " << str(e->status().last_error().code()) << ": " << e->status().last_error().message()
+          << '\n';
+    for (const auto& p : e->profiles())
+        h << "profile:     " << p.name() << "  " << str(p.protocol()) << "://" << p.host()
+          << (p.port() ? ":" + std::to_string(p.port()) : "") << "  mode=" << str(p.session_mode())
+          << (p.username().empty() ? "" : "  user=" + p.username())
+          << (p.security().require_encryption() ? "" : "  UNENCRYPTED-ALLOWED") << (p.is_default() ? "  (default)" : "")
+          << '\n';
+    c.emitResult(toJson(*e), h.str());
+    return {};
+}
+
+R<unsigned> parseUInt(const ParsedArgs& a, const QString& name, unsigned lo, unsigned hi) {
+    bool ok = false;
+    const unsigned v = a.opt(name).toUInt(&ok);
+    if (!ok || v < lo || v > hi)
+        return usageError("--" + name.toStdString() + " expects an integer in " + std::to_string(lo) + ".." +
+                          std::to_string(hi));
+    return v;
+}
+
+R<void> cmdEndpointAdd(Ctx& c) {
+    const auto& a = c.a;
+    if (!a.options.contains("protocol")) return usageError("endpoint add: --protocol rdp|vnc is required");
+    if (a.opt("host").isEmpty()) return usageError("endpoint add: --host is required");
+    v1::Endpoint e;
+    v1::Protocol proto;
+    const QString protoText = a.opt("protocol").toLower();
+    if (protoText == "rdp") proto = v1::PROTOCOL_RDP;
+    else if (protoText == "vnc") proto = v1::PROTOCOL_VNC;
+    else return usageError("endpoint add: --protocol must be rdp or vnc");
+    const bool allowUnencrypted = a.has("allow-unencrypted");
+    if (allowUnencrypted && proto != v1::PROTOCOL_VNC)
+        return usageError("endpoint add: --allow-unencrypted is only valid with --protocol vnc "
+                          "(VNC over an already trusted tunnel)");
+
+    e.set_display_name(a.opt("name", a.opt("host")).toStdString());
+    e.set_alias(a.opt("alias").toStdString());
+    e.add_addresses(a.opt("host").toStdString());
+    if (a.options.contains("os")) {
+        static const QMap<QString, v1::OsFamily> os{{"windows", v1::OS_FAMILY_WINDOWS}, {"linux", v1::OS_FAMILY_LINUX},
+                                                    {"macos", v1::OS_FAMILY_MACOS}, {"other", v1::OS_FAMILY_OTHER}};
+        if (!os.contains(a.opt("os").toLower())) return usageError("endpoint add: --os must be windows|linux|macos|other");
+        e.set_os_family(os.value(a.opt("os").toLower()));
+    }
+    if (a.options.contains("trust-zone")) {
+        static const QMap<QString, v1::TrustZone> tz{{"personal", v1::TRUST_ZONE_PERSONAL}, {"work", v1::TRUST_ZONE_WORK},
+                                                     {"restricted", v1::TRUST_ZONE_RESTRICTED},
+                                                     {"untrusted", v1::TRUST_ZONE_UNTRUSTED}};
+        const QString z = a.opt("trust-zone");
+        if (z.isEmpty()) return usageError("endpoint add: --trust-zone must not be empty");
+        if (tz.contains(z.toLower())) e.set_trust_zone(tz.value(z.toLower()));
+        else {
+            e.set_trust_zone(v1::TRUST_ZONE_CUSTOM);
+            e.set_trust_zone_name(z.toStdString());
+        }
+    }
+    if (a.options.contains("slot")) {
+        RWS_TRY(slot, parseUInt(a, "slot", 1, 9));
+        e.set_slot(*slot);
+    }
+    if (a.options.contains("color")) {
+        static const QRegularExpression re("^#[0-9a-fA-F]{6}$");
+        if (!re.match(a.opt("color")).hasMatch()) return usageError("endpoint add: --color expects #rrggbb");
+        e.set_colour(a.opt("color").toLower().toStdString());
+    }
+    if (a.options.contains("mac")) {
+        static const QRegularExpression re("^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$");
+        if (!re.match(a.opt("mac")).hasMatch()) return usageError("endpoint add: --mac expects aa:bb:cc:dd:ee:ff");
+        e.mutable_wake_on_lan()->set_mac_address(a.opt("mac").toLower().replace('-', ':').toStdString());
+    }
+    if (a.options.contains("relay")) {
+        if (!a.options.contains("mac")) return usageError("endpoint add: --relay requires --mac");
+        e.mutable_wake_on_lan()->set_relay_address(a.opt("relay").toStdString());
+    }
+    auto* p = e.add_profiles();
+    p->set_name("default");
+    p->set_is_default(true);
+    p->set_protocol(proto);
+    p->set_host(a.opt("host").toStdString());
+    if (a.options.contains("port")) {
+        RWS_TRY(port, parseUInt(a, "port", 1, 65535));
+        p->set_port(*port);
+    }
+    p->set_username(a.opt("username").toStdString());
+    p->set_domain(a.opt("domain").toStdString());
+    const QString mode = a.opt("mode", proto == v1::PROTOCOL_RDP ? "session" : "console-mirror").toLower();
+    if (mode == "session") p->set_session_mode(v1::SESSION_MODE_SESSION);
+    else if (mode == "console-mirror") p->set_session_mode(v1::SESSION_MODE_CONSOLE_MIRROR);
+    else if (mode == "current-session-share") p->set_session_mode(v1::SESSION_MODE_CURRENT_SESSION_SHARE);
+    else return usageError("endpoint add: --mode must be session|console-mirror|current-session-share");
+    // Encryption is required unless the user explicitly opted out for VNC on a trusted tunnel.
+    p->mutable_security()->set_require_encryption(!allowUnencrypted);
+    if (allowUnencrypted) {
+        p->mutable_security()->set_allow_legacy_vnc_auth(true);
+        (*p->mutable_protocol_options())["allow_unencrypted"] = "true";
+    }
+
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    *req.mutable_upsert_endpoint()->mutable_endpoint() = e;
+    RWS_TRY(resp, c.core->call(req, "endpoint add"));
+    const auto& created = resp->upsert_endpoint().endpoint();
+    std::string human = "Added endpoint " + created.display_name() + " (" + idStr(created.id()) + ")";
+    if (allowUnencrypted) human += "\nWARNING: unencrypted VNC allowed for this endpoint; use only over a trusted tunnel.";
+    c.emitResult(toJson(created), human);
+    return {};
+}
+
+R<void> cmdEndpointRemove(Ctx& c) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    v1::ClientToCore req;
+    req.mutable_delete_endpoint()->set_id(e->id());
+    RWS_TRY(resp, c.core->call(req, "endpoint remove"));
+    c.emitResult(QJsonObject{{"removed", jid(e->id())}}, "Removed endpoint " + e->display_name());
+    return {};
+}
+
+bool isConnectedState(v1::SessionState s) {
+    return s == v1::SESSION_STATE_CONNECTED_FOCUSED || s == v1::SESSION_STATE_CONNECTED_BACKGROUND ||
+           s == v1::SESSION_STATE_OUTPUT_SUPPRESSED;
+}
+
+enum class WaitFor { Connected, Awake };
+
+// Subscribes, invokes the command, then follows state events until the endpoint reaches
+// the wanted state, fails, or the timeout expires.
+R<void> invokeAndWait(Ctx& c, const std::string& commandId, const v1::Endpoint& ep, WaitFor goal) {
+    RWS_TRY(timeout, c.waitTimeoutMs());
+    {
+        v1::ClientToCore sub;
+        sub.mutable_subscribe()->set_include_snapshot(true);
+        RWS_TRY(r, c.core->call(sub, "subscribe"));
+    }
+    RWS_TRY(inv, invoke(c, commandId, {{"endpoint", idStr(ep.id())}}));
+    if (!c.json) c.err() << commandId << " accepted; waiting for " << ep.display_name() << "...\n";
+
+    QElapsedTimer t;
+    t.start();
+    std::string lastState;
+    auto done = [&](const std::string& state) -> R<void> {
+        c.emitResult(QJsonObject{{"command", qs(commandId)}, {"accepted", true}, {"endpoint_id", jid(ep.id())},
+                                 {"state", qs(state)}, {"waited_ms", static_cast<double>(t.elapsed())}},
+                     ep.display_name() + ": " + state);
+        return {};
+    };
+    auto sessionOutcome = [&](const v1::Session& s, bool live, bool removed) -> std::optional<R<void>> {
+        if (s.endpoint_id() != ep.id()) return std::nullopt;
+        if (!removed && isConnectedState(s.state())) return done(goal == WaitFor::Awake ? "reachable" : str(s.state()));
+        if (!live) return std::nullopt;  // snapshot failures may predate our command
+        lastState = str(s.state());
+        if (s.state() == v1::SESSION_STATE_AUTH_REQUIRED)
+            return bad(kExitRejected, "auth-required",
+                       ep.display_name() + ": authentication required (run `rws credential set " +
+                           (ep.alias().empty() ? idStr(ep.id()) : ep.alias()) + "` or answer the prompt in the shell)");
+        if (s.state() == v1::SESSION_STATE_IDENTITY_BLOCKED)
+            return bad(kExitRejected, "identity-blocked",
+                       ep.display_name() + ": server identity changed or is untrusted; review it in the shell");
+        if ((removed || s.state() == v1::SESSION_STATE_OFFLINE) && s.last_error().code() != v1::ERROR_CODE_OK)
+            return std::unexpected(fromProtoError(s.last_error(), ep.display_name()));
+        return std::nullopt;
+    };
+    auto endpointOutcome = [&](const v1::Endpoint& e, bool live) -> std::optional<R<void>> {
+        if (e.id() != ep.id()) return std::nullopt;
+        if (goal == WaitFor::Awake) {
+            if (e.status().reachability() == v1::REACHABILITY_REACHABLE) return done("reachable");
+            if (live && e.status().reachability() == v1::REACHABILITY_OFFLINE &&
+                e.status().last_error().code() != v1::ERROR_CODE_OK)
+                return std::unexpected(fromProtoError(e.status().last_error(), ep.display_name()));
+        }
+        return std::nullopt;
+    };
+
+    for (;;) {
+        const int left = *timeout - static_cast<int>(t.elapsed());
+        if (left <= 0) break;
+        RWS_TRY(ev, c.core->nextEvent(left));
+        if (!ev->has_value()) break;
+        const auto& e = **ev;
+        std::optional<R<void>> outcome;
+        if (e.has_snapshot()) {
+            for (const auto& s : e.snapshot().sessions())
+                if (!outcome) outcome = sessionOutcome(s, false, false);
+            for (const auto& x : e.snapshot().endpoints())
+                if (!outcome) outcome = endpointOutcome(x, false);
+        } else if (e.has_session_changed()) {
+            outcome = sessionOutcome(e.session_changed().session(), true, e.session_changed().removed());
+        } else if (e.has_endpoint_changed() && !e.endpoint_changed().removed()) {
+            outcome = endpointOutcome(e.endpoint_changed().endpoint(), true);
+        }
+        if (outcome) return *outcome;
+    }
+    return bad(kExitTimeout, "timeout",
+               commandId + ": timed out after " + std::to_string(*timeout / 1000) + " s waiting for " +
+                   ep.display_name() + (lastState.empty() ? "" : " (last state: " + lastState + ")"));
+}
+
+R<void> cmdEndpointAction(Ctx& c, const std::string& commandId, const std::string& verbPast, bool waitable,
+                          WaitFor goal = WaitFor::Connected) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    if (waitable && c.a.has("wait")) return invokeAndWait(c, commandId, *e, goal);
+    return simpleInvoke(c, commandId, {{"endpoint", idStr(e->id())}}, verbPast + " " + e->display_name());
+}
+
+R<void> cmdEndpointFocus(Ctx& c) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    if (e->slot() >= 1 && e->slot() <= 9)
+        return simpleInvoke(c, "tile.focus.slot", {{"slot", std::to_string(e->slot())}}, "Focus requested for " + e->display_name());
+    return simpleInvoke(c, "tile.focus.endpoint", {{"endpoint", idStr(e->id())}}, "Focus requested for " + e->display_name());
+}
+
+R<std::vector<v1::VirtualDesktop>> listDesktops(Ctx& c, const v1::Endpoint& e, bool refresh,
+                                                 v1::VirtualDesktopCapabilities* caps = nullptr) {
+    v1::ClientToCore req;
+    req.mutable_list_virtual_desktops()->set_endpoint_id(e.id());
+    req.mutable_list_virtual_desktops()->set_refresh(refresh);
+    RWS_TRY(resp, c.core->call(req, "list virtual desktops", 15000));
+    const auto& r = resp->list_virtual_desktops();
+    if (caps) *caps = r.capabilities();
+    return std::vector<v1::VirtualDesktop>(r.desktops().begin(), r.desktops().end());
+}
+
+R<void> cmdEndpointDesktops(Ctx& c) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    v1::VirtualDesktopCapabilities caps;
+    RWS_TRY(ds, listDesktops(c, *e, c.a.has("refresh"), &caps));
+    if (!caps.enumerate() && ds->empty())
+        return bad(kExitUnsupported, "unsupported",
+                   e->display_name() + ": this endpoint cannot enumerate virtual desktops" +
+                       (caps.requires_companion() ? " (a companion is required)" : ""));
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& d : *ds)
+        rows.push_back({d.provider_id(), d.display_name(), d.provider(), str(d.mode()), yn(d.active()),
+                        yn(d.changes_physical_console()), d.permission_state()});
+    QJsonObject j{{"endpoint_id", jid(e->id())},
+                  {"capabilities", QJsonObject{{"enumerate", caps.enumerate()},
+                                               {"multiple_simultaneous", caps.multiple_simultaneous()},
+                                               {"requires_companion", caps.requires_companion()},
+                                               {"changes_physical_console", caps.changes_physical_console()},
+                                               {"input_isolation", caps.input_isolation()}}},
+                  {"desktops", jarr(*ds, [](const v1::VirtualDesktop& d) { return QJsonValue(toJson(d)); })}};
+    c.emitResult(j, rows.empty() ? "No virtual desktops reported.\n"
+                                 : table({"DESKTOP-ID", "NAME", "PROVIDER", "MODE", "ACTIVE", "MOVES-CONSOLE", "PERMISSION"}, rows));
+    return {};
+}
+
+R<std::vector<v1::Projection>> listProjections(Ctx& c) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    req.mutable_list_projections();
+    RWS_TRY(resp, c.core->call(req, "list projections"));
+    return std::vector<v1::Projection>(resp->list_projections().projections().begin(),
+                                       resp->list_projections().projections().end());
+}
+
+R<void> cmdProjectionList(Ctx& c) {
+    RWS_TRY(ps, listProjections(c));
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& p : *ps)
+        rows.push_back({p.alias(), str(p.state()), str(p.negotiated_mode()), shortId(p.endpoint_id()), p.provider_id(),
+                        shortId(p.id())});
+    c.emitResult(jarr(*ps, [](const v1::Projection& p) { return QJsonValue(toJson(p)); }),
+                 rows.empty() ? "No projections.\n" : table({"ALIAS", "STATE", "MODE", "ENDPOINT", "DESKTOP-ID", "ID"}, rows));
+    return {};
+}
+
+R<void> cmdProjectionPublish(Ctx& c) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    RWS_TRY(ds, listDesktops(c, *e, true));
+    // Bind by provider id / name / UUID only; never by ordinal (design 8.13).
+    std::vector<RefCandidate> cands;
+    for (const auto& d : *ds) cands.push_back({d.id(), d.provider_id(), d.display_name(), 0});
+    RWS_TRY(d, pick(*ds, cands, c.operand(3), "virtual desktop"));
+    v1::ClientToCore req;
+    auto* p = req.mutable_upsert_projection()->mutable_projection();
+    p->set_alias(c.a.opt("name", qs(d->display_name())).toStdString());
+    p->set_endpoint_id(e->id());
+    p->set_provider_id(d->provider_id());
+    p->set_virtual_desktop_id(d->id());
+    p->set_requested_mode(d->mode());
+    RWS_TRY(resp, c.core->call(req, "projection publish"));
+    const auto& created = resp->upsert_projection().projection();
+    c.emitResult(toJson(created), "Published projection " + created.alias() + " (" + idStr(created.id()) + "), state " +
+                                      str(created.state()));
+    return {};
+}
+
+R<void> cmdProjectionAction(Ctx& c, const std::string& commandId, const std::string& verb) {
+    RWS_TRY(ps, listProjections(c));
+    std::vector<RefCandidate> cands;
+    for (const auto& p : *ps) cands.push_back({p.id(), p.alias(), "", 0});
+    RWS_TRY(p, pick(*ps, cands, c.operand(2), "projection"));
+    return simpleInvoke(c, commandId, {{"projection", idStr(p->id())}}, verb + " projection " + p->alias());
+}
+
+R<std::vector<v1::Workspace>> listWorkspaces(Ctx& c) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    req.mutable_list_workspaces();
+    RWS_TRY(resp, c.core->call(req, "list workspaces"));
+    return std::vector<v1::Workspace>(resp->list_workspaces().workspaces().begin(),
+                                      resp->list_workspaces().workspaces().end());
+}
+R<v1::Workspace> resolveWorkspace(Ctx& c, const QString& ref) {
+    RWS_TRY(ws, listWorkspaces(c));
+    std::vector<RefCandidate> cands;
+    for (const auto& w : *ws) cands.push_back({w.id(), "", w.name(), w.slot()});
+    return pick(*ws, cands, ref, "workspace");
+}
+
+R<void> cmdWorkspaceList(Ctx& c) {
+    RWS_TRY(ws, listWorkspaces(c));
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& w : *ws)
+        rows.push_back({w.slot() ? std::to_string(w.slot()) : "", w.name(), w.active() ? "*" : "",
+                        std::to_string(w.tiles_size()), std::to_string(w.zones_size()), shortId(w.id())});
+    c.emitResult(jarr(*ws, [](const v1::Workspace& w) { return QJsonValue(toJson(w)); }),
+                 rows.empty() ? "No workspaces.\n" : table({"SLOT", "NAME", "ACTIVE", "TILES", "ZONES", "ID"}, rows));
+    return {};
+}
+
+R<void> cmdWorkspaceActivate(Ctx& c) {
+    RWS_TRY(w, resolveWorkspace(c, c.operand(2)));
+    return simpleInvoke(c, "workspace.activate", {{"name", w->name()}}, "Activating workspace " + w->name());
+}
+
+R<void> writeFile(const QString& path, const std::string& data, bool binary = false) {
+    std::ofstream f(path.toStdString(), binary ? std::ios::binary | std::ios::trunc : std::ios::trunc);
+    f.write(data.data(), static_cast<std::streamsize>(data.size()));
+    f.close();
+    if (!f) return bad(kExitFailure, "io-error", "cannot write " + path.toStdString());
+    return {};
+}
+
+R<void> cmdWorkspaceExport(Ctx& c) {
+    RWS_TRY(w, resolveWorkspace(c, c.operand(2)));
+    v1::ClientToCore req;
+    req.mutable_export_data()->set_workspace_id(w->id());
+    req.mutable_export_data()->set_include_endpoints(c.a.has("include-endpoints"));
+    RWS_TRY(resp, c.core->call(req, "workspace export", 15000));
+    const std::string& json = resp->export_data().json();
+    const QString outPath = c.a.opt("output");
+    if (outPath.isEmpty() || outPath == "-") {
+        c.out() << json << (json.empty() || json.back() != '\n' ? "\n" : "");
+        return {};
+    }
+    RWS_CHECK(writeFile(outPath, json));
+    c.emitResult(QJsonObject{{"workspace_id", jid(w->id())}, {"output", outPath}, {"bytes", static_cast<double>(json.size())}},
+                 "Exported workspace " + w->name() + " to " + outPath.toStdString());
+    return {};
+}
+
+R<void> cmdTopologyList(Ctx& c) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    req.mutable_list_topologies();
+    RWS_TRY(resp, c.core->call(req, "list topologies"));
+    const auto& ts = resp->list_topologies().topologies();
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& t : ts) {
+        std::string displays;
+        for (const auto& d : t.topology().displays())
+            displays += (displays.empty() ? "" : ", ") + (d.name().empty() ? d.key() : d.name()) + " " +
+                        std::to_string(d.geometry().width()) + "x" + std::to_string(d.geometry().height());
+        rows.push_back({t.name(), t.active() ? "*" : "", std::to_string(t.topology().displays_size()), displays,
+                        shortId(t.id())});
+    }
+    c.emitResult(jarr(ts, [](const v1::TopologyProfile& t) { return QJsonValue(toJson(t)); }),
+                 rows.empty() ? "No topology profiles.\n" : table({"NAME", "ACTIVE", "DISPLAYS", "LAYOUT", "ID"}, rows));
+    return {};
+}
+
+// Static mirror of the §23.4 / §12.2 command ids (core_api has no registry listing call).
+const std::vector<std::pair<const char*, const char*>>& knownCommands() {
+    static const std::vector<std::pair<const char*, const char*>> k{
+        {"workspace.activate", "slot=<1-9> | name=<workspace>"}, {"workspace.overview", ""},
+        {"workspace.edit.toggle", ""}, {"workspace.layout.save", ""},
+        {"tile.focus.slot", "slot=<1-9>"}, {"tile.focus.direction", "direction=left|down|up|right"},
+        {"tile.focus.previous", ""}, {"tile.focus.cycle_recent", ""}, {"tile.focus.clear", ""},
+        {"tile.zoom.toggle", ""}, {"tile.peek", ""}, {"tile.move", "direction=... zone=..."},
+        {"tile.swap.direction", "direction=..."}, {"tile.resize", "direction=..."},
+        {"tile.pip.toggle", ""}, {"tile.fit.toggle", ""},
+        {"session.wake", "endpoint=<id>"}, {"session.connect", "endpoint=<id>"},
+        {"session.reconnect", "endpoint=<id>"}, {"session.disconnect", "endpoint=<id>"},
+        {"session.inspect", ""}, {"session.output.toggle", ""}, {"session.persistence.toggle", ""},
+        {"session.special_key.send", "key=ctrl_alt_del|print_screen|super|alt_tab|ctrl_alt_backspace"},
+        {"projection.inspect", ""}, {"audio.follow_focus", ""}, {"audio.pin.toggle", ""}, {"audio.mute_all", ""},
+        {"clipboard.history", ""}, {"clipboard.paste", ""}, {"clipboard.clear", ""}, {"file.transfer", ""},
+        {"palette.show", ""}, {"input.capture.escape", ""},
+        {"security.input.release", ""}, {"security.shield", ""},
+        {"endpoint.power.logout", "endpoint=<id>"}, {"endpoint.power.lock", "endpoint=<id>"},
+        {"endpoint.power.sleep", "endpoint=<id>"}, {"endpoint.power.restart", "endpoint=<id>"},
+        {"endpoint.power.shutdown", "endpoint=<id>"}};
+    return k;
+}
+
+R<void> cmdCommandList(Ctx& c) {
+    std::vector<std::vector<std::string>> rows;
+    QJsonArray arr;
+    for (const auto& [id, args] : knownCommands()) {
+        rows.push_back({id, args});
+        arr.append(QJsonObject{{"id", id}, {"args", args}});
+    }
+    c.emitResult(arr, table({"COMMAND", "ARGUMENTS"}, rows));
+    return {};
+}
+
+R<void> cmdCommandInvoke(Ctx& c) {
+    const std::string id = c.operand(2).toStdString();
+    std::map<std::string, std::string> args;
+    for (int i = 3; i < c.a.positionals.size(); ++i) {
+        const QString kv = c.a.positionals[i];
+        const auto eq = kv.indexOf('=');
+        if (eq <= 0) return usageError("command invoke: arguments must be key=value, got '" + kv.toStdString() + "'");
+        const QString key = kv.left(eq).toLower();
+        if (key.contains("password") || key.contains("secret") || key.contains("passphrase"))
+            return usageError("secrets are never accepted on the command line; use `rws credential set`");
+        args[kv.left(eq).toStdString()] = kv.mid(eq + 1).toStdString();
+    }
+    return simpleInvoke(c, id, args, id + " accepted");
+}
+
+void wipe(std::string& s) {
+    volatile char* p = s.data();
+    for (std::size_t i = 0; i < s.size(); ++i) p[i] = 0;
+    s.clear();
+}
+
+R<void> cmdCredentialSet(Ctx& c) {
+    // Validate the secret source before talking to core or reading anything.
+    const bool fromStdin = c.a.has("password-stdin");
+    const bool tty = c.io.stdinIsTty ? c.io.stdinIsTty() : false;
+    if (!fromStdin && !tty)
+        return usageError("credential set: stdin is not a terminal; pass --password-stdin to read the secret from "
+                          "stdin explicitly (secrets are never accepted as arguments)");
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    const auto* profile = defaultProfile(*e);
+
+    v1::ClientToCore list;
+    list.mutable_list_credentials();
+    RWS_TRY(creds, c.core->call(list, "list credentials"));
+
+    v1::ClientToCore req;
+    auto* set = req.mutable_set_credential();
+    auto* info = set->mutable_credential();
+    const std::string name = c.a.opt("name", qs(e->alias().empty() ? e->display_name() : e->alias())).toStdString();
+    for (const auto& existing : creds->list_credentials().credentials()) {
+        const bool linked = profile && !profile->credential_id().empty() && existing.id() == profile->credential_id();
+        if (linked || (!profile && existing.name() == name)) *info = existing;  // update in place
+    }
+    info->set_name(name);
+    if (c.a.options.contains("username")) info->set_username(c.a.opt("username").toStdString());
+    else if (info->username().empty() && profile) info->set_username(profile->username());
+    if (c.a.options.contains("domain")) info->set_domain(c.a.opt("domain").toStdString());
+    else if (info->domain().empty() && profile) info->set_domain(profile->domain());
+    const QString kind = c.a.opt("kind").toLower();
+    if (kind.isEmpty())
+        info->set_kind(profile && profile->protocol() == v1::PROTOCOL_VNC ? v1::CREDENTIAL_KIND_VNC_PASSWORD
+                                                                           : v1::CREDENTIAL_KIND_PASSWORD);
+    else if (kind == "password") info->set_kind(v1::CREDENTIAL_KIND_PASSWORD);
+    else if (kind == "vnc-password") info->set_kind(v1::CREDENTIAL_KIND_VNC_PASSWORD);
+    else if (kind == "gateway-password") info->set_kind(v1::CREDENTIAL_KIND_GATEWAY_PASSWORD);
+    else return usageError("credential set: --kind must be password|vnc-password|gateway-password");
+    bool allowed = false;
+    for (const auto& id : info->allowed_endpoint_ids()) allowed = allowed || id == e->id();
+    if (!allowed) info->add_allowed_endpoint_ids(e->id());
+
+    std::string secret;
+    if (fromStdin) {
+        std::getline(*c.io.in, secret);
+        if (!secret.empty() && secret.back() == '\r') secret.pop_back();
+    } else {
+        if (!c.io.promptSecret) return bad(kExitFailure, "no-tty", "credential set: no secure prompt available");
+        auto s = c.io.promptSecret("Password for " + (info->username().empty() ? name : info->username()) + " on " +
+                                   e->display_name() + ": ");
+        if (!s) return bad(kExitFailure, "no-tty", "credential set: " + s.error().message);
+        secret = std::move(*s);
+    }
+    if (secret.empty()) return usageError("credential set: empty secret refused");
+    set->mutable_secret()->set_secret(secret);
+    set->mutable_secret()->set_sensitive(true);
+    set->set_remember(true);
+    wipe(secret);
+    auto resp = c.core->call(req, "credential set");
+    wipe(*set->mutable_secret()->mutable_secret());
+    if (!resp) return std::unexpected(resp.error());
+    const auto& stored = resp->set_credential().credential();
+
+    // Link the credential reference to the endpoint's default profile when needed.
+    bool linked = profile && profile->credential_id() == stored.id();
+    if (profile && !linked && !stored.id().empty()) {
+        v1::ClientToCore up;
+        auto* ep = up.mutable_upsert_endpoint()->mutable_endpoint();
+        *ep = *e;
+        for (auto& p : *ep->mutable_profiles())
+            if (p.id() == profile->id()) p.set_credential_id(stored.id());
+        RWS_TRY(r, c.core->call(up, "link credential"));
+        linked = true;
+    }
+    c.emitResult(QJsonObject{{"credential", toJson(stored)}, {"endpoint_id", jid(e->id())}, {"linked", linked}},
+                 "Stored credential " + stored.name() + " for " + e->display_name());
+    return {};
+}
+
+QJsonObject eventJson(const v1::StateEvent& e, std::string* human) {
+    QJsonObject j{{"sequence", static_cast<double>(e.sequence())}};
+    auto set = [&](const char* type, const QJsonObject& body, const std::string& text) {
+        j.insert("type", type);
+        j.insert("data", body);
+        *human = std::string(type) + "  " + text;
+    };
+    if (e.has_snapshot()) {
+        const auto& s = e.snapshot();
+        set("snapshot",
+            QJsonObject{{"status", toJson(s.status())},
+                        {"endpoints", jarr(s.endpoints(), [](const v1::Endpoint& x) { return QJsonValue(toJson(x)); })},
+                        {"sessions", jarr(s.sessions(), [](const v1::Session& x) { return QJsonValue(toJson(x)); })},
+                        {"workspaces", jarr(s.workspaces(), [](const v1::Workspace& x) { return QJsonValue(toJson(x)); })},
+                        {"projections", jarr(s.projections(), [](const v1::Projection& x) { return QJsonValue(toJson(x)); })}},
+            std::to_string(s.endpoints_size()) + " endpoints, " + std::to_string(s.sessions_size()) + " sessions, " +
+                std::to_string(s.workspaces_size()) + " workspaces");
+    } else if (e.has_endpoint_changed()) {
+        const auto& x = e.endpoint_changed();
+        auto b = toJson(x.endpoint());
+        b.insert("removed", x.removed());
+        set("endpoint", b, x.endpoint().display_name() + (x.removed() ? " removed" : " " + str(x.endpoint().status().reachability())));
+    } else if (e.has_session_changed()) {
+        const auto& x = e.session_changed();
+        auto b = toJson(x.session());
+        b.insert("removed", x.removed());
+        set("session", b, "endpoint " + shortId(x.session().endpoint_id()) + " " + (x.removed() ? "removed" : str(x.session().state())) +
+                              (x.session().last_error().code() != v1::ERROR_CODE_OK ? " (" + x.session().last_error().message() + ")" : ""));
+    } else if (e.has_workspace_changed()) {
+        const auto& x = e.workspace_changed();
+        auto b = toJson(x.workspace());
+        b.insert("removed", x.removed());
+        b.insert("activated", x.activated());
+        set("workspace", b, x.workspace().name() + (x.removed() ? " removed" : x.activated() ? " activated" : " changed"));
+    } else if (e.has_topology_changed()) {
+        auto b = toJson(e.topology_changed().topology());
+        b.insert("removed", e.topology_changed().removed());
+        set("topology", b, e.topology_changed().topology().name());
+    } else if (e.has_focus_changed()) {
+        const auto& f = e.focus_changed().focus();
+        set("focus", toJson(f), idStr(f.session_id()).empty() ? "controller" : "session " + shortId(f.session_id()));
+    } else if (e.has_shield_changed()) {
+        const auto& s = e.shield_changed();
+        set("shield", QJsonObject{{"shield_active", s.shield_active()}, {"controller_locked", s.controller_locked()}, {"vault_locked", s.vault_locked()}},
+            std::string("shield ") + (s.shield_active() ? "on" : "off"));
+    } else if (e.has_projection_changed()) {
+        auto b = toJson(e.projection_changed().projection());
+        b.insert("removed", e.projection_changed().removed());
+        set("projection", b, e.projection_changed().projection().alias() + " " + str(e.projection_changed().projection().state()));
+    } else if (e.has_audit()) {
+        set("audit", toJson(e.audit()), e.audit().category() + "/" + e.audit().action() + " " + e.audit().detail());
+    } else if (e.has_notification()) {
+        const auto& n = e.notification();
+        set("notification", QJsonObject{{"severity", qs(n.severity())}, {"text", qs(n.text())}, {"endpoint_id", jid(n.endpoint_id())}},
+            n.severity() + ": " + n.text());
+    } else if (e.has_credential_prompt_requested()) {
+        set("credential-prompt", QJsonObject{{"endpoint_id", jid(e.credential_prompt_requested().endpoint_id())},
+                                             {"session_id", jid(e.credential_prompt_requested().session_id())}},
+            "endpoint " + shortId(e.credential_prompt_requested().endpoint_id()));
+    } else if (e.has_identity_decision_requested()) {
+        set("identity-decision", QJsonObject{{"endpoint_id", jid(e.identity_decision_requested().endpoint_id())},
+                                             {"session_id", jid(e.identity_decision_requested().session_id())}},
+            "endpoint " + shortId(e.identity_decision_requested().endpoint_id()));
+    } else {
+        // Clipboard, frame, cursor, window and UI events carry content the CLI must not print.
+        return {};
+    }
+    return j;
+}
+
+R<void> cmdWatch(Ctx& c) {
+    RWS_CHECK(c.ensureCore());
+    int budget = -1;  // forever
+    if (c.a.options.contains("timeout")) {
+        RWS_TRY(t, c.waitTimeoutMs());
+        budget = *t;
+    }
+    long count = -1;
+    if (c.a.options.contains("count")) {
+        RWS_TRY(n, parseUInt(c.a, "count", 1, 1000000));
+        count = *n;
+    }
+    v1::ClientToCore sub;
+    sub.mutable_subscribe()->set_include_snapshot(!c.a.has("no-snapshot"));
+    sub.mutable_subscribe()->set_audit(c.a.has("audit"));
+    RWS_TRY(r, c.core->call(sub, "subscribe"));
+    QElapsedTimer t;
+    t.start();
+    while (count != 0) {
+        int left = 3600 * 1000;
+        if (budget >= 0) {
+            left = budget - static_cast<int>(t.elapsed());
+            if (left <= 0) break;
+        }
+        RWS_TRY(ev, c.core->nextEvent(left));
+        if (!ev->has_value()) continue;
+        std::string human;
+        const QJsonObject j = eventJson(**ev, &human);
+        if (j.isEmpty()) continue;
+        if (c.json) c.out() << dump(j, true) << std::endl;
+        else c.out() << human << std::endl;
+        if (count > 0) --count;
+    }
+    return {};
+}
+
+R<void> cmdDiagnostics(Ctx& c) {
+    const QString outPath = c.a.opt("output");
+    if (outPath.isEmpty()) return usageError("diagnostics collect: --output <bundle.zip> is required");
+    RWS_CHECK(c.ensureCore());
+    auto doc = [](const QJsonValue& v) { return dump(v) + "\n"; };
+    std::vector<std::pair<std::string, std::string>> files;
+
+    v1::ClientToCore st;
+    st.mutable_get_status();
+    RWS_TRY(status, c.core->call(st, "status"));
+    files.emplace_back("status.json", doc(toJson(status->get_status())));
+
+    v1::ClientToCore dg;
+    dg.mutable_get_diagnostics()->set_include_audit(!c.a.has("no-audit"));
+    dg.mutable_get_diagnostics()->set_audit_limit(500);
+    RWS_TRY(diag, c.core->call(dg, "diagnostics", 15000));
+    const auto& d = diag->get_diagnostics();
+    QJsonObject counters;
+    for (const auto& [k, v] : d.counters()) counters.insert(qs(k), static_cast<double>(v));
+    files.emplace_back("counters.json", doc(counters));
+    // Core's own document is already redacted by core (design 34.3).
+    if (!d.json().empty()) files.emplace_back("core-diagnostics.json", d.json());
+    files.emplace_back("session-metrics.json",
+                       doc(jarr(d.session_metrics(), [](const v1::SessionMetrics& m) {
+                           return QJsonValue(QJsonObject{{"session_id", jid(m.session_id())},
+                                                         {"metrics_bytes", static_cast<double>(m.metrics().ByteSizeLong())}});
+                       })));
+    files.emplace_back("audit.json", doc(jarr(d.audit(), [](const v1::AuditEvent& a) { return QJsonValue(toJson(a)); })));
+
+    // Sanitised inventory: no host names, addresses, user names or MAC addresses.
+    RWS_TRY(eps, listEndpoints(c));
+    files.emplace_back("endpoints.json", doc(jarr(*eps, [](const v1::Endpoint& e) {
+        const auto* p = defaultProfile(e);
+        return QJsonValue(QJsonObject{{"id", jid(e.id())},
+                                      {"os", qs(str(e.os_family()))},
+                                      {"trust_zone", qs(str(e.trust_zone()))},
+                                      {"protocol", qs(p ? str(p->protocol()) : "")},
+                                      {"session_mode", qs(p ? str(p->session_mode()) : "")},
+                                      {"reachability", qs(str(e.status().reachability()))},
+                                      {"session_count", e.status().session_ids_size()},
+                                      {"last_error", jerr(e.status().last_error())}});
+    })));
+    v1::ClientToCore ls;
+    ls.mutable_list_sessions();
+    RWS_TRY(sessions, c.core->call(ls, "list sessions"));
+    files.emplace_back("sessions.json", doc(jarr(sessions->list_sessions().sessions(), [](const v1::Session& s) {
+        auto j = toJson(s);
+        const auto& caps = s.capabilities();
+        j.insert("capabilities_bytes", static_cast<double>(caps.ByteSizeLong()));
+        return QJsonValue(j);
+    })));
+    v1::ClientToCore lt;
+    lt.mutable_list_topologies();
+    RWS_TRY(topo, c.core->call(lt, "list topologies"));
+    files.emplace_back("topology.json", doc(jarr(topo->list_topologies().topologies(), [](const v1::TopologyProfile& t) {
+        return QJsonValue(toJson(t));
+    })));
+    QJsonArray names;
+    for (const auto& f : files) names.append(qs(f.first));
+    files.emplace(files.begin(), "manifest.json",
+                  doc(QJsonObject{{"format", "rws-diagnostics-bundle/1"},
+                                  {"cli_version", kCliVersion},
+                                  {"core_version", qs(status->get_status().core_version())},
+                                  {"redaction", "no credentials, host names, addresses, user names or clipboard data"},
+                                  {"files", names}}));
+    const std::string zip = buildStoredZip(files);
+    RWS_CHECK(writeFile(outPath, zip, true));
+    std::string human = "Wrote diagnostics bundle " + outPath.toStdString() + " (" + std::to_string(zip.size()) +
+                        " bytes). Contents (review before sharing):\n";
+    QJsonArray jf;
+    for (const auto& [n, data] : files) {
+        human += "  " + n + "  " + std::to_string(data.size()) + " bytes\n";
+        jf.append(QJsonObject{{"name", qs(n)}, {"bytes", static_cast<double>(data.size())}});
+    }
+    c.emitResult(QJsonObject{{"output", outPath}, {"bytes", static_cast<double>(zip.size())}, {"files", jf}}, human);
+    return {};
+}
+
+R<void> dispatch(Ctx& c, const CommandSpec& spec) {
+    const std::string g = spec.group, v = spec.verb;
+    if (g == "status") return cmdStatus(c);
+    if (g == "watch") return cmdWatch(c);
+    if (g == "endpoint") {
+        if (v == "list") return cmdEndpointList(c);
+        if (v == "show") return cmdEndpointShow(c);
+        if (v == "add") return cmdEndpointAdd(c);
+        if (v == "remove") return cmdEndpointRemove(c);
+        if (v == "test") {
+            RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+            RWS_TRY(t, c.waitTimeoutMs());
+            RWS_TRY(r, invoke(c, "endpoint.test", {{"endpoint", idStr(e->id())}}, true, *t));
+            std::string human = e->display_name() + ": test completed";
+            for (const auto& [k, val] : r->result()) human += "\n  " + k + ": " + val;
+            c.emitResult(invokeJson("endpoint.test", *r), human);
+            return {};
+        }
+        if (v == "wake") return cmdEndpointAction(c, "session.wake", "Wake requested for", true, WaitFor::Awake);
+        if (v == "connect") return cmdEndpointAction(c, "session.connect", "Connect requested for", true);
+        if (v == "disconnect") return cmdEndpointAction(c, "session.disconnect", "Disconnect requested for", false);
+        if (v == "focus") return cmdEndpointFocus(c);
+        if (v == "desktops") return cmdEndpointDesktops(c);
+    }
+    if (g == "projection") {
+        if (v == "list") return cmdProjectionList(c);
+        if (v == "publish") return cmdProjectionPublish(c);
+        if (v == "stop") return cmdProjectionAction(c, "projection.stop", "Stop requested for");
+        if (v == "focus") return cmdProjectionAction(c, "projection.focus", "Focus requested for");
+    }
+    if (g == "workspace") {
+        if (v == "list") return cmdWorkspaceList(c);
+        if (v == "activate") return cmdWorkspaceActivate(c);
+        if (v == "export") return cmdWorkspaceExport(c);
+    }
+    if (g == "topology") return cmdTopologyList(c);
+    if (g == "clipboard") return simpleInvoke(c, "clipboard.clear", {}, "Clipboard cleared");
+    if (g == "audio") return simpleInvoke(c, "audio.mute_all", {}, "All remote audio muted");
+    if (g == "security") {
+        if (v == "shield") return simpleInvoke(c, "security.shield", {}, "Shield engaged");
+        return simpleInvoke(c, "security.unshield", {}, "Shield release requested");
+    }
+    if (g == "diagnostics") return cmdDiagnostics(c);
+    if (g == "command") return v == "list" ? cmdCommandList(c) : cmdCommandInvoke(c);
+    if (g == "credential") return cmdCredentialSet(c);
+    return usageError("unknown command");
+}
+
+const QSet<QString>& valueOptions() {
+    static const QSet<QString> k{"socket", "timeout", "output", "name", "alias", "protocol", "host", "port",
+                                 "username", "domain", "mode", "os", "trust-zone", "slot", "mac", "relay",
+                                 "color", "kind", "count"};
+    return k;
+}
+const QSet<QString>& flagOptions() {
+    static const QSet<QString> k{"json", "wait", "allow-unencrypted", "password-stdin", "help", "version", "refresh",
+                                 "include-endpoints", "audit", "no-audit", "no-snapshot"};
+    return k;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- public
+
+Result<ParsedArgs> parseArgs(const QStringList& args) {
+    ParsedArgs out;
+    bool onlyPositionals = false;
+    for (int i = 0; i < args.size(); ++i) {
+        const QString& a = args[i];
+        if (onlyPositionals || !a.startsWith('-') || a == "-") {
+            out.positionals.push_back(a);
+            continue;
+        }
+        if (a == "--") {
+            onlyPositionals = true;
+            continue;
+        }
+        if (a == "-h") {
+            out.flags.push_back("help");
+            continue;
+        }
+        QString name = a.startsWith("--") ? a.mid(2) : QString();
+        std::optional<QString> value;
+        if (a.startsWith("-o") && !a.startsWith("--")) {
+            name = "output";
+            if (a.size() > 2) value = a.mid(2);
+        }
+        if (const auto eq = name.indexOf('='); eq >= 0) {
+            value = name.mid(eq + 1);
+            name = name.left(eq);
+        }
+        const QString lowerName = name.toLower();
+        const bool secretLike = (lowerName.startsWith("pass") || lowerName.startsWith("secret") || lowerName == "pw" ||
+                                 lowerName == "pwd" || a.startsWith("-p")) && lowerName != "password-stdin";
+        if (secretLike)
+            return fail(ErrorCode::InvalidArgument,
+                        "secrets are never accepted on the command line (they leak via shell history and the process "
+                        "list). Use `rws credential set <endpoint>` (no-echo prompt) or `--password-stdin`.");
+        if (flagOptions().contains(name)) {
+            if (value) return fail(ErrorCode::InvalidArgument, "option --" + name.toStdString() + " takes no value");
+            if (!out.flags.contains(name)) out.flags.push_back(name);
+        } else if (valueOptions().contains(name)) {
+            if (!value) {
+                if (i + 1 >= args.size())
+                    return fail(ErrorCode::InvalidArgument, "option --" + name.toStdString() + " requires a value");
+                value = args[++i];
+            }
+            if (out.options.contains(name))
+                return fail(ErrorCode::InvalidArgument, "option --" + name.toStdString() + " given more than once");
+            out.options.insert(name, *value);
+        } else {
+            return fail(ErrorCode::InvalidArgument, "unknown option '" + a.toStdString() + "'");
+        }
+    }
+    return out;
+}
+
+const std::vector<CommandSpec>& commandTable() {
+    static const std::vector<CommandSpec> k{
+        {"status", "", 0, 0, "rws status"},
+        {"watch", "", 0, 0, "rws watch [--audit] [--no-snapshot] [--count n] [--timeout s]"},
+        {"endpoint", "list", 0, 0, "rws endpoint list"},
+        {"endpoint", "show", 1, 1, "rws endpoint show <alias-or-id>"},
+        {"endpoint", "add", 0, 0,
+         "rws endpoint add --protocol rdp|vnc --host <host> [--name n] [--alias a] [--port p] [--username u] [--domain d]\n"
+         "                 [--mode session|console-mirror|current-session-share] [--os windows|linux|macos|other]\n"
+         "                 [--trust-zone z] [--slot 1-9] [--mac aa:bb:cc:dd:ee:ff] [--relay host:port] [--color #rrggbb]\n"
+         "                 [--allow-unencrypted]"},
+        {"endpoint", "remove", 1, 1, "rws endpoint remove <alias-or-id>"},
+        {"endpoint", "test", 1, 1, "rws endpoint test <alias-or-id> [--timeout s]"},
+        {"endpoint", "wake", 1, 1, "rws endpoint wake <alias-or-id> [--wait [--timeout s]]"},
+        {"endpoint", "connect", 1, 1, "rws endpoint connect <alias-or-id> [--wait [--timeout s]]"},
+        {"endpoint", "disconnect", 1, 1, "rws endpoint disconnect <alias-or-id>"},
+        {"endpoint", "focus", 1, 1, "rws endpoint focus <alias-or-id>"},
+        {"endpoint", "desktops", 1, 1, "rws endpoint desktops <alias-or-id> [--refresh]"},
+        {"projection", "list", 0, 0, "rws projection list"},
+        {"projection", "publish", 2, 2, "rws projection publish <endpoint> <desktop-id> [--name <alias>]"},
+        {"projection", "stop", 1, 1, "rws projection stop <projection-id>"},
+        {"projection", "focus", 1, 1, "rws projection focus <projection-id>"},
+        {"workspace", "list", 0, 0, "rws workspace list"},
+        {"workspace", "activate", 1, 1, "rws workspace activate <name>"},
+        {"workspace", "export", 1, 1, "rws workspace export <name> [--output file] [--include-endpoints]"},
+        {"topology", "list", 0, 0, "rws topology list"},
+        {"clipboard", "clear", 0, 0, "rws clipboard clear"},
+        {"audio", "mute-all", 0, 0, "rws audio mute-all"},
+        {"security", "shield", 0, 0, "rws security shield"},
+        {"security", "unshield", 0, 0, "rws security unshield"},
+        {"diagnostics", "collect", 0, 0, "rws diagnostics collect --output <bundle.zip> [--no-audit]"},
+        {"command", "list", 0, 0, "rws command list"},
+        {"command", "invoke", 1, -1, "rws command invoke <command-id> [key=value ...] [--wait]"},
+        {"credential", "set", 1, 1,
+         "rws credential set <endpoint> [--username u] [--domain d] [--name n] [--kind k] [--password-stdin]"},
+    };
+    return k;
+}
+
+Result<const CommandSpec*> findCommand(const QStringList& positionals) {
+    if (positionals.isEmpty()) return fail(ErrorCode::InvalidArgument, "missing command");
+    const std::string group = positionals[0].toStdString();
+    bool groupKnown = false;
+    for (const auto& spec : commandTable()) {
+        if (group != spec.group) continue;
+        groupKnown = true;
+        const bool single = spec.verb[0] == '\0';
+        if (!single && (positionals.size() < 2 || positionals[1].toStdString() != spec.verb)) continue;
+        const int operands = static_cast<int>(positionals.size()) - (single ? 1 : 2);
+        if (operands < spec.minOperands || (spec.maxOperands >= 0 && operands > spec.maxOperands))
+            return fail(ErrorCode::InvalidArgument,
+                        std::string(operands < spec.minOperands ? "missing argument" : "too many arguments") +
+                            "; usage: " + spec.usage);
+        return &spec;
+    }
+    if (!groupKnown) return fail(ErrorCode::InvalidArgument, "unknown command '" + group + "'");
+    std::string verbs;
+    for (const auto& spec : commandTable())
+        if (group == spec.group) verbs += std::string(verbs.empty() ? "" : ", ") + spec.verb;
+    return fail(ErrorCode::InvalidArgument,
+                (positionals.size() < 2 ? "missing subcommand for '" + group + "'"
+                                        : "unknown subcommand '" + group + " " + positionals[1].toStdString() + "'") +
+                    " (expected one of: " + verbs + ")");
+}
+
+Result<std::size_t> resolveRef(const std::vector<RefCandidate>& candidates, const std::string& ref,
+                               const std::string& what) {
+    if (ref.empty()) return fail(ErrorCode::NotFound, "empty " + what + " reference");
+    const std::string lref = lower(ref);
+    std::string hex;
+    bool hexOnly = true;
+    for (char ch : lref) {
+        if (ch == '-') continue;
+        if (!std::isxdigit(static_cast<unsigned char>(ch))) hexOnly = false;
+        hex.push_back(ch);
+    }
+    unsigned slot = 0;
+    if (lref.size() <= 2 && std::all_of(lref.begin(), lref.end(), [](unsigned char ch) { return std::isdigit(ch); }))
+        slot = static_cast<unsigned>(std::stoul(lref));
+    auto hexOf = [](const std::string& bytes) {
+        std::string s = idStr(bytes);
+        s.erase(std::remove(s.begin(), s.end(), '-'), s.end());
+        return s;
+    };
+    const std::function<bool(const RefCandidate&)> tiers[] = {
+        [&](const RefCandidate& c) { return hexOnly && hex.size() == 32 && hexOf(c.idBytes) == hex; },
+        [&](const RefCandidate& c) { return !c.alias.empty() && lower(c.alias) == lref; },
+        [&](const RefCandidate& c) { return !c.name.empty() && lower(c.name) == lref; },
+        [&](const RefCandidate& c) { return slot != 0 && c.slot == slot; },
+        [&](const RefCandidate& c) { return hexOnly && hex.size() >= 4 && hex.size() < 32 && hexOf(c.idBytes).starts_with(hex); },
+    };
+    for (const auto& tier : tiers) {
+        std::vector<std::size_t> hits;
+        for (std::size_t i = 0; i < candidates.size(); ++i)
+            if (tier(candidates[i])) hits.push_back(i);
+        if (hits.size() == 1) return hits[0];
+        if (hits.size() > 1) {
+            std::string names;
+            for (auto i : hits) {
+                const auto& c = candidates[i];
+                names += (names.empty() ? "" : ", ") + (c.alias.empty() ? c.name : c.alias) + " (" + idStr(c.idBytes).substr(0, 8) + ")";
+            }
+            return fail(ErrorCode::InvalidArgument, what + " reference '" + ref + "' is ambiguous: " + names);
+        }
+    }
+    return fail(ErrorCode::NotFound, "no " + what + " matches '" + ref + "'");
+}
+
+std::string usageText() {
+    std::string s = "Usage: rws [--socket path] [--json] <command> [options]\n\nCommands:\n";
+    for (const auto& spec : commandTable()) s += std::string("  ") + spec.usage + "\n";
+    s += "\nGlobal options:\n"
+         "  --json           stable machine-readable output\n"
+         "  --socket <path>  core socket (default: $RWS_CORE_SOCKET or the per-user runtime dir)\n"
+         "  --wait           wait for completion (connect/wake follow state events)\n"
+         "  --timeout <s>    deadline for --wait / watch (default 30)\n"
+         "\nReferences (<alias-or-id>) match alias, name, slot number, or a UUID prefix.\n"
+         "Secrets are never accepted as arguments; see `rws credential set`.\n"
+         "\nExit codes: 0 ok, 1 failure, 2 usage, 3 core not running, 4 rejected, 5 unsupported,\n"
+         "            6 timeout, 7 not found, 8 ambiguous reference.\n";
+    return s;
+}
+
+Io defaultIo() {
+    Io io;
+    io.out = &std::cout;
+    io.err = &std::cerr;
+    io.in = &std::cin;
+    io.envSocket = qEnvironmentVariable("RWS_CORE_SOCKET");
+    io.stdinIsTty = [] { return ::isatty(STDIN_FILENO) == 1; };
+    io.promptSecret = [](const std::string& prompt) -> Result<std::string> {
+        FILE* tty = std::fopen("/dev/tty", "r+");
+        if (!tty) return fail(ErrorCode::Unavailable, "no controlling terminal for the secure prompt");
+        const int fd = fileno(tty);
+        termios old{};
+        if (tcgetattr(fd, &old) != 0) {
+            std::fclose(tty);
+            return fail(ErrorCode::Unavailable, "cannot configure the terminal");
+        }
+        termios noEcho = old;
+        noEcho.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+        noEcho.c_lflag |= ECHONL;
+        tcsetattr(fd, TCSAFLUSH, &noEcho);
+        std::fputs(prompt.c_str(), tty);
+        std::fflush(tty);
+        std::string secret;
+        for (int ch; (ch = std::fgetc(tty)) != EOF && ch != '\n';) secret.push_back(static_cast<char>(ch));
+        tcsetattr(fd, TCSAFLUSH, &old);
+        std::fclose(tty);
+        return secret;
+    };
+    return io;
+}
+
+int run(const QStringList& args, Io& io) {
+    // Best effort: honour --json for error reporting even when parsing fails.
+    const bool jsonHint = args.contains("--json");
+    auto report = [&](const Failure& f, bool json) {
+        *io.err << "rws: " << f.message << '\n';
+        if (f.exit == kExitUsage) *io.err << "Try `rws --help`.\n";
+        if (json)
+            *io.out << dump(QJsonObject{{"error", QJsonObject{{"code", qs(f.code)}, {"message", qs(f.message)},
+                                                             {"exit_code", f.exit}}}})
+                    << '\n';
+        return f.exit;
+    };
+    auto parsed = parseArgs(args);
+    if (!parsed) return report(Failure{kExitUsage, "usage", parsed.error().message}, jsonHint);
+    if (parsed->has("version")) {
+        *io.out << "rws " << kCliVersion << '\n';
+        return kExitOk;
+    }
+    if (parsed->has("help") || parsed->positionals.value(0) == "help") {
+        *io.out << usageText();
+        return kExitOk;
+    }
+    if (parsed->positionals.isEmpty()) {
+        *io.err << usageText();
+        return kExitUsage;
+    }
+    auto spec = findCommand(parsed->positionals);
+    if (!spec) return report(Failure{kExitUsage, "usage", spec.error().message}, jsonHint);
+    Ctx ctx{*parsed, io, parsed->has("json"), nullptr};
+    auto result = dispatch(ctx, **spec);
+    io.out->flush();
+    if (!result) return report(result.error(), ctx.json);
+    return kExitOk;
+}
+
+}  // namespace rws::cli

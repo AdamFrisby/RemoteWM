@@ -1,0 +1,576 @@
+// rws CLI tests against an in-process fake core built on rws::ipc::Server.
+#include <atomic>
+#include <functional>
+#include <sstream>
+#include <thread>
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <gtest/gtest.h>
+
+#include "cli.h"
+#include "core_api.pb.h"
+#include "rws/base/ids.h"
+#include "rws/ipc/server.h"
+
+using namespace rws;
+using namespace rws::cli;
+
+namespace {
+
+std::string uuidBytes(const char* text) { return Uuid::parse(text)->toBytes(); }
+const char* kMac = "11111111-aaaa-4000-8000-000000000001";
+const char* kWin = "22222222-bbbb-4000-8000-000000000002";
+const char* kWinBook = "2222ffff-cccc-4000-8000-000000000003";
+
+struct FakeCore : QObject {
+    ipc::Server server;
+    std::vector<v1::Endpoint> endpoints;
+    std::vector<v1::ClientToCore> requests;  // everything received, in order
+    std::set<ipc::Connection*> subscribers;
+    bool connectCompletes = true;
+    bool authRequired = false;
+    std::string storedSecret;
+
+    explicit FakeCore(const QString& path) {
+        auto add = [&](const char* id, const char* name, const char* alias, unsigned slot, v1::Protocol proto) {
+            v1::Endpoint e;
+            e.set_id(uuidBytes(id));
+            e.set_display_name(name);
+            e.set_alias(alias);
+            e.set_slot(slot);
+            e.add_addresses(std::string(alias) + ".lan");
+            auto* p = e.add_profiles();
+            p->set_id(Uuid::generate().toBytes());
+            p->set_protocol(proto);
+            p->set_host(std::string(alias) + ".lan");
+            p->set_username("adam");
+            p->set_is_default(true);
+            e.mutable_status()->set_reachability(v1::REACHABILITY_OFFLINE);
+            endpoints.push_back(e);
+        };
+        add(kMac, "Mac Mini", "mac-mini", 1, v1::PROTOCOL_VNC);
+        add(kWin, "Windows Box", "winbox", 2, v1::PROTOCOL_RDP);
+        add(kWinBook, "Windows Book", "winbook", 0, v1::PROTOCOL_RDP);
+        EXPECT_TRUE(server.listen(path));
+        connect(&server, &ipc::Server::newConnection, this, [this](ipc::Connection* c) {
+            connect(c, &ipc::Connection::disconnected, this, [this, c] { subscribers.erase(c); });
+            c->onMessage<v1::ClientToCore>(this, [this, c](const v1::ClientToCore& m) { handle(c, m); });
+        });
+    }
+
+    void sendSession(ipc::Connection* c, const std::string& endpointId, v1::SessionState state) {
+        v1::CoreToClient ev;
+        auto* s = ev.mutable_event()->mutable_session_changed()->mutable_session();
+        s->set_id(uuidBytes("99999999-0000-4000-8000-000000000009"));
+        s->set_endpoint_id(endpointId);
+        s->set_state(state);
+        c->send(ev);
+    }
+
+    void handle(ipc::Connection* c, const v1::ClientToCore& m) {
+        requests.push_back(m);
+        v1::CoreToClient out;
+        auto* r = out.mutable_response();
+        r->set_request_id(m.request_id());
+        auto error = [&](v1::ErrorCode code, const char* text) {
+            r->mutable_error()->set_code(code);
+            r->mutable_error()->set_message(text);
+        };
+        std::function<void()> after;
+        if (m.has_hello()) {
+            r->mutable_hello()->set_schema_version(v1::SCHEMA_VERSION_CURRENT);
+            r->mutable_hello()->set_core_version("fake-1");
+        } else if (m.has_get_status()) {
+            r->mutable_get_status()->set_core_version("fake-1");
+            r->mutable_get_status()->set_endpoint_count(static_cast<unsigned>(endpoints.size()));
+            r->mutable_get_status()->set_shield_active(true);
+        } else if (m.has_list_endpoints()) {
+            for (const auto& e : endpoints) *r->mutable_list_endpoints()->add_endpoints() = e;
+        } else if (m.has_list_credentials()) {
+            r->mutable_list_credentials();
+        } else if (m.has_upsert_endpoint()) {
+            auto e = m.upsert_endpoint().endpoint();
+            if (e.id().empty()) e.set_id(Uuid::generate().toBytes());
+            *r->mutable_upsert_endpoint()->mutable_endpoint() = e;
+        } else if (m.has_set_credential()) {
+            if (!m.set_credential().secret().sensitive()) {
+                error(v1::ERROR_CODE_INVALID_ARGUMENT, "secret not marked sensitive");
+            } else {
+                storedSecret = m.set_credential().secret().secret();
+                auto info = m.set_credential().credential();
+                info.set_id(uuidBytes("77777777-0000-4000-8000-000000000007"));
+                info.set_has_secret(true);
+                *r->mutable_set_credential()->mutable_credential() = info;
+            }
+        } else if (m.has_subscribe()) {
+            subscribers.insert(c);
+            r->mutable_ok();
+            after = [this, c] {
+                v1::CoreToClient ev;
+                auto* snap = ev.mutable_event()->mutable_snapshot();
+                for (const auto& e : endpoints) *snap->add_endpoints() = e;
+                c->send(ev);
+            };
+        } else if (m.has_list_virtual_desktops()) {
+            error(v1::ERROR_CODE_UNSUPPORTED, "virtual desktops need a companion");
+        } else if (m.has_invoke_command()) {
+            const auto& inv = m.invoke_command();
+            if (inv.command_id() == "nope.cmd") {
+                r->mutable_invoke_command()->set_accepted(false);
+            } else if (inv.command_id() == "session.special_key.send") {
+                error(v1::ERROR_CODE_UNSUPPORTED, "not supported by this endpoint");
+            } else if (inv.command_id() == "session.disconnect") {
+                error(v1::ERROR_CODE_PERMISSION_DENIED, "controller is locked");
+            } else {
+                r->mutable_invoke_command()->set_accepted(true);
+                if (inv.command_id() == "session.connect" && subscribers.count(c)) {
+                    const std::string ep = Uuid::parse(inv.args().at("endpoint"))->toBytes();
+                    after = [this, c, ep] {
+                        sendSession(c, ep, v1::SESSION_STATE_CONNECTING);
+                        if (authRequired) sendSession(c, ep, v1::SESSION_STATE_AUTH_REQUIRED);
+                        else if (connectCompletes)
+                            QTimer::singleShot(50, c, [this, c, ep] { sendSession(c, ep, v1::SESSION_STATE_CONNECTED_FOCUSED); });
+                    };
+                }
+            }
+        } else {
+            error(v1::ERROR_CODE_UNSUPPORTED, "not implemented in fake core");
+        }
+        c->send(out);
+        if (after) after();
+    }
+
+    std::vector<v1::InvokeCommandRequest> invocations() const {
+        std::vector<v1::InvokeCommandRequest> v;
+        for (const auto& m : requests)
+            if (m.has_invoke_command()) v.push_back(m.invoke_command());
+        return v;
+    }
+};
+
+struct CliResult {
+    int code = -1;
+    std::string out, err;
+    QJsonDocument json() const { return QJsonDocument::fromJson(QByteArray::fromStdString(out)); }
+};
+
+struct CliTest : ::testing::Test {
+    QTemporaryDir tmp;
+    QString sock() const { return tmp.path() + "/rws/core.sock"; }
+
+    // Runs the CLI in a helper thread (it blocks on the socket) while this thread pumps
+    // the fake core's event loop.
+    CliResult runCli(QStringList args, const std::string& stdinText = {}, bool tty = false, bool useSocketFlag = true) {
+        if (useSocketFlag) args = QStringList{"--socket", sock()} + args;
+        CliResult res;
+        std::ostringstream out, err;
+        std::istringstream in(stdinText);
+        std::atomic<bool> done{false};
+        std::thread th([&] {
+            Io io;
+            io.out = &out;
+            io.err = &err;
+            io.in = &in;
+            io.envSocket = useSocketFlag ? QString() : envSocket;
+            io.stdinIsTty = [tty] { return tty; };
+            io.promptSecret = [this](const std::string&) -> Result<std::string> {
+                ++prompts;
+                return std::string("tty-secret");
+            };
+            res.code = run(args, io);
+            done = true;
+        });
+        QElapsedTimer t;
+        t.start();
+        while (!done && t.elapsed() < 20000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
+        th.join();
+        res.out = out.str();
+        res.err = err.str();
+        return res;
+    }
+    QString envSocket;
+    std::atomic<int> prompts{0};
+};
+
+}  // namespace
+
+// ---------------------------------------------------------------- parsing (no core)
+
+TEST(Parse, ArgumentTable) {
+    struct Case {
+        QStringList args;
+        bool ok;
+        const char* group;
+        const char* verb;
+    };
+    const std::vector<Case> cases{
+        {{"status"}, true, "status", ""},
+        {{"watch"}, true, "watch", ""},
+        {{"endpoint", "list"}, true, "endpoint", "list"},
+        {{"endpoint", "show", "mac"}, true, "endpoint", "show"},
+        {{"endpoint", "show"}, false, "", ""},
+        {{"endpoint", "show", "a", "b"}, false, "", ""},
+        {{"endpoint", "add", "--protocol", "rdp", "--host=h"}, true, "endpoint", "add"},
+        {{"endpoint", "remove", "x"}, true, "endpoint", "remove"},
+        {{"endpoint", "test", "x"}, true, "endpoint", "test"},
+        {{"endpoint", "wake", "x", "--wait", "--timeout", "5"}, true, "endpoint", "wake"},
+        {{"endpoint", "connect", "x"}, true, "endpoint", "connect"},
+        {{"endpoint", "disconnect", "x"}, true, "endpoint", "disconnect"},
+        {{"endpoint", "focus", "x"}, true, "endpoint", "focus"},
+        {{"endpoint", "desktops", "x"}, true, "endpoint", "desktops"},
+        {{"endpoint", "frobnicate"}, false, "", ""},
+        {{"projection", "list"}, true, "projection", "list"},
+        {{"projection", "publish", "ep", "desk", "--name", "p1"}, true, "projection", "publish"},
+        {{"projection", "publish", "ep"}, false, "", ""},
+        {{"projection", "stop", "p"}, true, "projection", "stop"},
+        {{"projection", "focus", "p"}, true, "projection", "focus"},
+        {{"workspace", "list"}, true, "workspace", "list"},
+        {{"workspace", "activate", "Dev"}, true, "workspace", "activate"},
+        {{"workspace", "export", "Dev", "--output", "w.json"}, true, "workspace", "export"},
+        {{"topology", "list"}, true, "topology", "list"},
+        {{"clipboard", "clear"}, true, "clipboard", "clear"},
+        {{"audio", "mute-all"}, true, "audio", "mute-all"},
+        {{"security", "shield"}, true, "security", "shield"},
+        {{"security", "unshield"}, true, "security", "unshield"},
+        {{"diagnostics", "collect", "--output", "b.zip"}, true, "diagnostics", "collect"},
+        {{"command", "list"}, true, "command", "list"},
+        {{"command", "invoke", "tile.focus.slot", "slot=2"}, true, "command", "invoke"},
+        {{"command", "invoke"}, false, "", ""},
+        {{"credential", "set", "mac", "--password-stdin"}, true, "credential", "set"},
+        {{"status", "extra"}, false, "", ""},
+        {{"bogus"}, false, "", ""},
+        {{"endpoint"}, false, "", ""},
+        {{"status", "--no-such-flag"}, false, "", ""},
+        {{"status", "--timeout"}, false, "", ""},
+        {{"status", "--json=1"}, false, "", ""},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.args.join(' ').toStdString());
+        auto parsed = parseArgs(c.args);
+        bool ok = parsed.has_value();
+        const CommandSpec* spec = nullptr;
+        if (ok) {
+            auto found = findCommand(parsed->positionals);
+            ok = found.has_value();
+            if (ok) spec = *found;
+        }
+        EXPECT_EQ(ok, c.ok);
+        if (ok && c.ok) {
+            EXPECT_STREQ(spec->group, c.group);
+            EXPECT_STREQ(spec->verb, c.verb);
+        }
+    }
+}
+
+TEST(Parse, OptionsAndFlags) {
+    auto p = parseArgs({"--json", "endpoint", "add", "--host=h.example", "--port", "3390", "-o", "x", "--", "--weird"});
+    ASSERT_TRUE(p);
+    EXPECT_TRUE(p->has("json"));
+    EXPECT_EQ(p->opt("host"), "h.example");
+    EXPECT_EQ(p->opt("port"), "3390");
+    EXPECT_EQ(p->opt("output"), "x");
+    EXPECT_EQ(p->positionals, (QStringList{"endpoint", "add", "--weird"}));
+    EXPECT_FALSE(parseArgs({"--host", "a", "--host", "b"}));
+}
+
+TEST(Parse, SecretsOnArgvRejected) {
+    for (const QStringList& args : std::vector<QStringList>{{"credential", "set", "mac", "--password=hunter2"},
+                                                            {"credential", "set", "mac", "--password", "hunter2"},
+                                                            {"endpoint", "add", "--pass=x"},
+                                                            {"credential", "set", "mac", "-phunter2"},
+                                                            {"credential", "set", "mac", "--secret=x"},
+                                                            {"credential", "set", "mac", "--passphrase", "x"}}) {
+        auto p = parseArgs(args);
+        ASSERT_FALSE(p) << args.join(' ').toStdString();
+        EXPECT_NE(p.error().message.find("never accepted on the command line"), std::string::npos);
+        EXPECT_EQ(p.error().message.find("hunter2"), std::string::npos);
+    }
+    EXPECT_TRUE(parseArgs({"credential", "set", "mac", "--password-stdin"}));
+}
+
+TEST(Resolve, AliasNameSlotPrefixAndAmbiguity) {
+    const std::vector<RefCandidate> c{{uuidBytes(kMac), "mac-mini", "Mac Mini", 1},
+                                      {uuidBytes(kWin), "winbox", "Windows Box", 2},
+                                      {uuidBytes(kWinBook), "winbook", "Windows Book", 0},
+                                      {uuidBytes("33333333-dddd-4000-8000-000000000004"), "2222", "Two", 0}};
+    EXPECT_EQ(*resolveRef(c, "mac-mini", "endpoint"), 0u);
+    EXPECT_EQ(*resolveRef(c, "MAC-MINI", "endpoint"), 0u);
+    EXPECT_EQ(*resolveRef(c, "windows box", "endpoint"), 1u);
+    EXPECT_EQ(*resolveRef(c, "2", "endpoint"), 1u);                // slot
+    EXPECT_EQ(*resolveRef(c, kWinBook, "endpoint"), 2u);           // full uuid
+    EXPECT_EQ(*resolveRef(c, "1111", "endpoint"), 0u);             // uuid prefix
+    EXPECT_EQ(*resolveRef(c, "22222222-bb", "endpoint"), 1u);      // dashed prefix
+    EXPECT_EQ(*resolveRef(c, "2222", "endpoint"), 3u);             // alias beats ambiguous prefix
+    auto amb = resolveRef(c, "22222", "endpoint");                 // no alias; hmm: only kWin starts 22222
+    EXPECT_EQ(*amb, 1u);
+    const std::vector<RefCandidate> d{c[1], c[2]};
+    auto amb2 = resolveRef(d, "2222", "endpoint");
+    ASSERT_FALSE(amb2);
+    EXPECT_EQ(amb2.error().code, ErrorCode::InvalidArgument);
+    EXPECT_NE(amb2.error().message.find("ambiguous"), std::string::npos);
+    auto none = resolveRef(c, "nothing", "endpoint");
+    ASSERT_FALSE(none);
+    EXPECT_EQ(none.error().code, ErrorCode::NotFound);
+    EXPECT_FALSE(resolveRef(c, "111", "endpoint"));  // prefix too short
+}
+
+// ---------------------------------------------------------------- against the fake core
+
+TEST_F(CliTest, CoreNotRunningIsFriendlyAndDistinct) {
+    auto r = runCli({"status"});
+    EXPECT_EQ(r.code, kExitCoreNotRunning);
+    EXPECT_NE(r.err.find("rws-core is not running"), std::string::npos);
+    EXPECT_NE(r.err.find("RWS_CORE_SOCKET"), std::string::npos);
+    auto j = runCli({"--json", "status"});
+    EXPECT_EQ(j.code, kExitCoreNotRunning);
+    EXPECT_EQ(j.json().object()["error"].toObject()["code"].toString(), "core-not-running");
+}
+
+TEST_F(CliTest, UsageErrorsNeverContactCore) {
+    FakeCore core(sock());
+    EXPECT_EQ(runCli({"endpoint", "show"}).code, kExitUsage);
+    EXPECT_EQ(runCli({"bogus"}).code, kExitUsage);
+    EXPECT_EQ(runCli({}).code, kExitUsage);
+    auto pw = runCli({"credential", "set", "mac-mini", "--password=hunter2"});
+    EXPECT_EQ(pw.code, kExitUsage);
+    EXPECT_NE(pw.err.find("never accepted on the command line"), std::string::npos);
+    EXPECT_EQ(pw.err.find("hunter2"), std::string::npos);
+    EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "h", "--allow-unencrypted"}).code, kExitUsage);
+    EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "ssh", "--host", "h"}).code, kExitUsage);
+    EXPECT_EQ(runCli({"command", "invoke", "x.y", "password=abc"}).code, kExitUsage);
+    EXPECT_TRUE(core.requests.empty());
+    EXPECT_EQ(runCli({"--help"}).code, kExitOk);
+}
+
+TEST_F(CliTest, StatusHumanAndJson) {
+    FakeCore core(sock());
+    auto h = runCli({"status"});
+    EXPECT_EQ(h.code, kExitOk) << h.err;
+    EXPECT_NE(h.out.find("core version:        fake-1"), std::string::npos);
+    auto j = runCli({"status", "--json"});
+    ASSERT_EQ(j.code, kExitOk);
+    const auto o = j.json().object();
+    EXPECT_EQ(o["core_version"].toString(), "fake-1");
+    EXPECT_EQ(o["endpoint_count"].toInt(), 3);
+    EXPECT_TRUE(o["shield_active"].toBool());
+    EXPECT_TRUE(o.contains("focus"));
+    // First message on every connection is the CLI hello.
+    ASSERT_TRUE(core.requests.front().has_hello());
+    EXPECT_EQ(core.requests.front().hello().client_kind(), v1::CLIENT_KIND_CLI);
+}
+
+TEST_F(CliTest, SocketFromEnvironment) {
+    FakeCore core(sock());
+    envSocket = sock();
+    auto r = runCli({"status"}, {}, false, false);
+    EXPECT_EQ(r.code, kExitOk) << r.err;
+}
+
+TEST_F(CliTest, EndpointListJsonShapeAndTable) {
+    FakeCore core(sock());
+    auto j = runCli({"endpoint", "list", "--json"});
+    ASSERT_EQ(j.code, kExitOk);
+    const auto arr = j.json().array();
+    ASSERT_EQ(arr.size(), 3);
+    const auto e = arr[0].toObject();
+    for (const char* key : {"id", "name", "alias", "os", "trust_zone", "slot", "colour", "addresses", "profiles",
+                            "reachability", "session_ids", "last_error", "wake_on_lan", "tags"})
+        EXPECT_TRUE(e.contains(key)) << key;
+    EXPECT_EQ(e["id"].toString(), kMac);
+    EXPECT_EQ(e["alias"].toString(), "mac-mini");
+    EXPECT_EQ(e["reachability"].toString(), "offline");
+    EXPECT_EQ(e["profiles"].toArray()[0].toObject()["protocol"].toString(), "vnc");
+    auto h = runCli({"endpoint", "list"});
+    EXPECT_NE(h.out.find("ALIAS"), std::string::npos);
+    EXPECT_NE(h.out.find("winbox"), std::string::npos);
+    // Listing never controls an endpoint.
+    EXPECT_TRUE(core.invocations().empty());
+}
+
+TEST_F(CliTest, EndpointShowResolvesAndReportsAmbiguity) {
+    FakeCore core(sock());
+    auto s = runCli({"endpoint", "show", "2", "--json"});
+    ASSERT_EQ(s.code, kExitOk);
+    EXPECT_EQ(s.json().object()["alias"].toString(), "winbox");
+    auto amb = runCli({"endpoint", "show", "2222"});
+    EXPECT_EQ(amb.code, kExitAmbiguous);
+    EXPECT_NE(amb.err.find("ambiguous"), std::string::npos);
+    EXPECT_EQ(runCli({"endpoint", "show", "ghost"}).code, kExitNotFound);
+}
+
+TEST_F(CliTest, ConnectIsAsynchronousByDefault) {
+    FakeCore core(sock());
+    auto r = runCli({"endpoint", "connect", "winbox", "--json"});
+    ASSERT_EQ(r.code, kExitOk) << r.err;
+    EXPECT_TRUE(r.json().object()["accepted"].toBool());
+    auto inv = core.invocations();
+    ASSERT_EQ(inv.size(), 1u);
+    EXPECT_EQ(inv[0].command_id(), "session.connect");
+    EXPECT_EQ(inv[0].args().at("endpoint"), kWin);
+    EXPECT_FALSE(inv[0].wait());
+    for (const auto& m : core.requests) EXPECT_FALSE(m.has_subscribe());
+}
+
+TEST_F(CliTest, ConnectWaitFollowsStateEvents) {
+    FakeCore core(sock());
+    auto r = runCli({"endpoint", "connect", "winbox", "--wait", "--timeout", "5", "--json"});
+    ASSERT_EQ(r.code, kExitOk) << r.err;
+    EXPECT_EQ(r.json().object()["state"].toString(), "connected-focused");
+    EXPECT_EQ(r.json().object()["endpoint_id"].toString(), kWin);
+    bool subscribed = false;
+    for (const auto& m : core.requests) subscribed = subscribed || m.has_subscribe();
+    EXPECT_TRUE(subscribed);
+}
+
+TEST_F(CliTest, ConnectWaitTimesOut) {
+    FakeCore core(sock());
+    core.connectCompletes = false;
+    QElapsedTimer t;
+    t.start();
+    auto r = runCli({"endpoint", "connect", "winbox", "--wait", "--timeout", "0.4"});
+    EXPECT_EQ(r.code, kExitTimeout);
+    EXPECT_NE(r.err.find("timed out"), std::string::npos);
+    EXPECT_NE(r.err.find("connecting"), std::string::npos);
+    EXPECT_LT(t.elapsed(), 5000);
+}
+
+TEST_F(CliTest, ConnectWaitReportsAuthRequired) {
+    FakeCore core(sock());
+    core.authRequired = true;
+    auto r = runCli({"endpoint", "connect", "winbox", "--wait", "--timeout", "5"});
+    EXPECT_EQ(r.code, kExitRejected);
+    EXPECT_NE(r.err.find("authentication required"), std::string::npos);
+}
+
+TEST_F(CliTest, ExitCodesForRejectedAndUnsupported) {
+    FakeCore core(sock());
+    EXPECT_EQ(runCli({"command", "invoke", "nope.cmd"}).code, kExitRejected);
+    EXPECT_EQ(runCli({"endpoint", "disconnect", "winbox"}).code, kExitRejected);
+    auto u = runCli({"command", "invoke", "session.special_key.send", "key=super", "--json"});
+    EXPECT_EQ(u.code, kExitUnsupported);
+    EXPECT_EQ(u.json().object()["error"].toObject()["code"].toString(), "unsupported");
+    EXPECT_EQ(runCli({"endpoint", "desktops", "mac-mini"}).code, kExitUnsupported);
+    EXPECT_EQ(runCli({"topology", "list"}).code, kExitUnsupported);  // fake core has no topologies
+    std::set<int> distinct{kExitUsage, kExitCoreNotRunning, kExitRejected, kExitUnsupported, kExitTimeout};
+    EXPECT_EQ(distinct.size(), 5u);
+    EXPECT_EQ(distinct.count(0), 0u);
+}
+
+TEST_F(CliTest, SimpleCommandsMapToRegistryIds) {
+    FakeCore core(sock());
+    EXPECT_EQ(runCli({"clipboard", "clear"}).code, kExitOk);
+    EXPECT_EQ(runCli({"audio", "mute-all"}).code, kExitOk);
+    EXPECT_EQ(runCli({"security", "shield"}).code, kExitOk);
+    EXPECT_EQ(runCli({"endpoint", "focus", "winbox"}).code, kExitOk);
+    EXPECT_EQ(runCli({"endpoint", "wake", "mac-mini"}).code, kExitOk);
+    EXPECT_EQ(runCli({"command", "invoke", "tile.focus.direction", "direction=left"}).code, kExitOk);
+    auto inv = core.invocations();
+    ASSERT_EQ(inv.size(), 6u);
+    EXPECT_EQ(inv[0].command_id(), "clipboard.clear");
+    EXPECT_EQ(inv[1].command_id(), "audio.mute_all");
+    EXPECT_EQ(inv[2].command_id(), "security.shield");
+    EXPECT_EQ(inv[3].command_id(), "tile.focus.slot");
+    EXPECT_EQ(inv[3].args().at("slot"), "2");
+    EXPECT_EQ(inv[4].command_id(), "session.wake");
+    EXPECT_EQ(inv[4].args().at("endpoint"), kMac);
+    EXPECT_EQ(inv[5].args().at("direction"), "left");
+    auto list = runCli({"command", "list", "--json"});
+    ASSERT_EQ(list.code, kExitOk);
+    EXPECT_GT(list.json().array().size(), 20);
+}
+
+TEST_F(CliTest, EndpointAddBuildsEndpoint) {
+    FakeCore core(sock());
+    auto r = runCli({"endpoint", "add", "--name", "Lab VNC", "--protocol", "vnc", "--host", "lab.example", "--port", "5901",
+                     "--username", "u", "--mode", "current-session-share", "--os", "linux", "--trust-zone", "work",
+                     "--slot", "4", "--mac", "AA-BB-CC-DD-EE-FF", "--relay", "relay.lan:9000", "--color", "#FF8800",
+                     "--allow-unencrypted", "--json"});
+    ASSERT_EQ(r.code, kExitOk) << r.err;
+    const v1::Endpoint* sent = nullptr;
+    for (const auto& m : core.requests)
+        if (m.has_upsert_endpoint()) sent = &m.upsert_endpoint().endpoint();
+    ASSERT_NE(sent, nullptr);
+    EXPECT_TRUE(sent->id().empty());
+    EXPECT_EQ(sent->display_name(), "Lab VNC");
+    EXPECT_EQ(sent->os_family(), v1::OS_FAMILY_LINUX);
+    EXPECT_EQ(sent->trust_zone(), v1::TRUST_ZONE_WORK);
+    EXPECT_EQ(sent->slot(), 4u);
+    EXPECT_EQ(sent->colour(), "#ff8800");
+    EXPECT_EQ(sent->wake_on_lan().mac_address(), "aa:bb:cc:dd:ee:ff");
+    EXPECT_EQ(sent->wake_on_lan().relay_address(), "relay.lan:9000");
+    ASSERT_EQ(sent->profiles_size(), 1);
+    const auto& p = sent->profiles(0);
+    EXPECT_EQ(p.protocol(), v1::PROTOCOL_VNC);
+    EXPECT_EQ(p.host(), "lab.example");
+    EXPECT_EQ(p.port(), 5901u);
+    EXPECT_EQ(p.session_mode(), v1::SESSION_MODE_CURRENT_SESSION_SHARE);
+    EXPECT_FALSE(p.security().require_encryption());
+    EXPECT_FALSE(r.json().object()["id"].toString().isEmpty());
+
+    core.requests.clear();
+    ASSERT_EQ(runCli({"endpoint", "add", "--protocol", "vnc", "--host", "h2"}).code, kExitOk);
+    for (const auto& m : core.requests)
+        if (m.has_upsert_endpoint()) {
+            EXPECT_TRUE(m.upsert_endpoint().endpoint().profiles(0).security().require_encryption());
+            EXPECT_EQ(m.upsert_endpoint().endpoint().profiles(0).session_mode(), v1::SESSION_MODE_CONSOLE_MIRROR);
+        }
+}
+
+TEST_F(CliTest, CredentialSetSecretSources) {
+    FakeCore core(sock());
+    // Non-TTY stdin without the explicit flag is refused before anything is read or sent.
+    auto refused = runCli({"credential", "set", "winbox"}, "pipe-secret\n", false);
+    EXPECT_EQ(refused.code, kExitUsage);
+    EXPECT_TRUE(core.requests.empty());
+
+    auto piped = runCli({"credential", "set", "winbox", "--password-stdin", "--json"}, "pipe-secret\n", false);
+    ASSERT_EQ(piped.code, kExitOk) << piped.err;
+    EXPECT_EQ(core.storedSecret, "pipe-secret");
+    EXPECT_EQ(piped.out.find("pipe-secret"), std::string::npos);
+    EXPECT_TRUE(piped.json().object()["linked"].toBool());
+    const v1::SetCredentialRequest* set = nullptr;
+    bool linked = false;
+    for (const auto& m : core.requests) {
+        if (m.has_set_credential()) set = &m.set_credential();
+        if (m.has_upsert_endpoint()) linked = !m.upsert_endpoint().endpoint().profiles(0).credential_id().empty();
+    }
+    ASSERT_NE(set, nullptr);
+    EXPECT_TRUE(set->secret().sensitive());
+    EXPECT_EQ(set->credential().username(), "adam");
+    EXPECT_EQ(set->credential().kind(), v1::CREDENTIAL_KIND_PASSWORD);
+    EXPECT_EQ(set->credential().allowed_endpoint_ids(0), uuidBytes(kWin));
+    EXPECT_TRUE(linked);
+
+    auto prompted = runCli({"credential", "set", "mac-mini"}, "", true);
+    ASSERT_EQ(prompted.code, kExitOk) << prompted.err;
+    EXPECT_EQ(prompts.load(), 1);
+    EXPECT_EQ(core.storedSecret, "tty-secret");
+    EXPECT_EQ(runCli({"credential", "set", "winbox", "--password-stdin"}, "\n").code, kExitUsage);  // empty
+}
+
+TEST_F(CliTest, WatchPrintsEvents) {
+    FakeCore core(sock());
+    auto r = runCli({"watch", "--count", "1", "--json"});
+    ASSERT_EQ(r.code, kExitOk) << r.err;
+    const auto o = r.json().object();
+    EXPECT_EQ(o["type"].toString(), "snapshot");
+    EXPECT_EQ(o["data"].toObject()["endpoints"].toArray().size(), 3);
+    auto t = runCli({"watch", "--no-snapshot", "--timeout", "0.3"});
+    EXPECT_EQ(t.code, kExitOk);
+}
+
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}
