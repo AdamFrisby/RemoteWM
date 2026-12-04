@@ -254,7 +254,15 @@ TEST(Parse, ArgumentTable) {
         {{"endpoint", "frobnicate"}, false, "", ""},
         {{"projection", "list"}, true, "projection", "list"},
         {{"projection", "publish", "ep", "desk", "--name", "p1"}, true, "projection", "publish"},
-        {{"projection", "publish", "ep"}, false, "", ""},
+        {{"projection", "publish", "p1"}, true, "projection", "publish"},
+        {{"projection", "publish"}, false, "", ""},
+        {{"projection", "publish", "ep", "desk", "--size", "800x600", "--view-only", "--confirm", "--wait"}, true, "projection", "publish"},
+        {{"projection", "stop", "p", "--destroy", "--confirm"}, true, "projection", "stop"},
+        {{"projection", "remove", "p"}, true, "projection", "remove"},
+        {{"endpoint", "companion", "ep", "comp"}, true, "endpoint", "companion"},
+        {{"companion", "enrol", "host:47810", "--code-stdin", "--scopes", "health,projection"}, true, "companion", "enrol"},
+        {{"companion", "list"}, true, "companion", "list"},
+        {{"companion", "remove", "comp"}, true, "companion", "remove"},
         {{"projection", "stop", "p"}, true, "projection", "stop"},
         {{"projection", "focus", "p"}, true, "projection", "focus"},
         {{"workspace", "list"}, true, "workspace", "list"},
@@ -369,6 +377,24 @@ TEST_F(CliTest, CoreNotRunningIsFriendlyAndDistinct) {
     EXPECT_EQ(j.json().object()["error"].toObject()["code"].toString(), "core-not-running");
 }
 
+TEST_F(CliTest, EndpointAddCarriesGatewayAndDriveSettings) {
+    FakeCore core(sock());
+    {
+        const std::size_t before = core.requests.size();
+        ASSERT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "h", "--gateway", "gw.example:8443", "--gateway-username", "gwu",
+                          "--gateway-domain", "CORP", "--drive", "ro"}).code, kExitOk);
+        const v1::ConnectionProfile* sent = nullptr;
+        for (std::size_t i = before; i < core.requests.size(); ++i)
+            if (core.requests[i].has_upsert_endpoint()) sent = &core.requests[i].upsert_endpoint().endpoint().profiles(0);
+        ASSERT_NE(sent, nullptr);
+        EXPECT_EQ(sent->gateway_host(), "gw.example");
+        EXPECT_EQ(sent->gateway_port(), 8443u);
+        EXPECT_EQ(sent->gateway_username(), "gwu");
+        EXPECT_EQ(sent->gateway_domain(), "CORP");
+        EXPECT_EQ(sent->drive_redirection(), v1::DRIVE_REDIRECTION_MODE_READ_ONLY);
+    }
+}
+
 TEST_F(CliTest, UsageErrorsNeverContactCore) {
     FakeCore core(sock());
     EXPECT_EQ(runCli({"endpoint", "show"}).code, kExitUsage);
@@ -379,6 +405,10 @@ TEST_F(CliTest, UsageErrorsNeverContactCore) {
     EXPECT_NE(pw.err.find("never accepted on the command line"), std::string::npos);
     EXPECT_EQ(pw.err.find("hunter2"), std::string::npos);
     EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "h", "--allow-unencrypted"}).code, kExitUsage);
+    // RDP Gateway / drive redirection flags: rdp only, validated, never a secret.
+    EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "vnc", "--host", "h", "--gateway", "gw"}).code, kExitUsage);
+    EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "h", "--drive", "maybe"}).code, kExitUsage);
+    EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "h", "--gateway-username", "u"}).code, kExitUsage);
     EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "ssh", "--host", "h"}).code, kExitUsage);
     EXPECT_EQ(runCli({"command", "invoke", "x.y", "password=abc"}).code, kExitUsage);
     EXPECT_TRUE(core.requests.empty());

@@ -30,7 +30,9 @@ TEST_F(CoreTest, LifecycleFramesInputCrashRecoveryShield) {
     ASSERT_TRUE(surfEv.has_value());
     const auto shm = surfEv->surface_changed().surface().shm();
     EXPECT_EQ(shm.width(), 320u);
-    auto reader = frame::FrameRingReader::open(shm.shm_name());
+    EXPECT_EQ(shm.ring_fd_attached(), !legacyTransport());
+    EXPECT_EQ(shm.shm_name().empty(), !legacyTransport()) << "a ring is either a sealed memfd or a named object, never both";
+    auto reader = client_->openRing(surfEv->surface_changed().surface());
     ASSERT_TRUE(reader.has_value()) << reader.error().message;
     std::uint64_t seq1 = 0;
     std::string pixels1;
@@ -89,7 +91,11 @@ TEST_F(CoreTest, LifecycleFramesInputCrashRecoveryShield) {
     ASSERT_TRUE(client_->waitEvent(
         [&](const v1::StateEvent& e) { return e.has_surface_changed() && !e.surface_changed().removed(); }, mark));
     {
-        auto reader2 = frame::FrameRingReader::open(after->surfaces(0).shm().shm_name());
+        // The reader opened before the kill stays valid (no SIGBUS, nothing to unlink for a memfd).
+        EXPECT_TRUE(reader->acquireLatest(frame::AcquireMode::AllowRepeat).has_value());
+        reader->release();
+        EXPECT_FALSE(after->surfaces(0).shm().ring_fd_attached()) << "session copies never claim a descriptor";
+        auto reader2 = client_->openRing(after->surfaces(0));
         ASSERT_TRUE(reader2.has_value()) << reader2.error().message;
         EXPECT_TRUE(waitFor([&] {
             auto v = reader2->acquireLatest(frame::AcquireMode::NewOnly);
@@ -465,7 +471,9 @@ TEST_F(CoreTest, MalformedAndOversizedMessagesAreRejected) {
 }
 
 
-// Real-endpoint smoke test (skipped unless configured). Run with RWS_DOCKER_ARGS="--network host" and e.g.
+// Real-endpoint smoke test (skipped unless configured). xrdp (127.0.0.1:13389) needs RWS_SMOKE_RDP_NLA=0;
+// RWS_SMOKE_RDP_DRIVE=1 also asks for a read-only drive redirection.
+// Run with RWS_DOCKER_ARGS="--network host" and e.g.
 //   RWS_SMOKE_VNC=127.0.0.1:15901 RWS_SMOKE_RDP=127.0.0.1:13390 RWS_SMOKE_PASSWORD=rwstest1 RWS_SMOKE_USER=rws
 //   RWS_SMOKE_VNC_AGENT=tcp:15951   (optional: seamless agent locator for the VNC endpoint)
 // against tests/integration/endpoints, using the real rws-vnc-worker / rws-rdp-worker next to the test binary.
@@ -509,7 +517,9 @@ TEST_F(CoreTest, RealEndpointSmoke) {
             p->mutable_security()->set_allow_legacy_vnc_auth(true);
         } else {
             p->mutable_security()->set_level(v1::SECURITY_LEVEL_TRUST_ON_FIRST_USE);
-            p->mutable_security()->set_require_nla(true);
+            p->mutable_security()->set_require_nla(qgetenv("RWS_SMOKE_RDP_NLA") != "0");  // xrdp: RWS_SMOKE_RDP_NLA=0
+            p->mutable_clipboard_policy()->set_direction(v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL);
+            if (qgetenv("RWS_SMOKE_RDP_DRIVE") == "1") p->set_drive_redirection(v1::DRIVE_REDIRECTION_MODE_READ_ONLY);
             if (const QByteArray size = qgetenv("RWS_SMOKE_RDP_SIZE"); !size.isEmpty()) {  // e.g. 1024x768
                 p->mutable_display()->set_width(size.split('x').value(0).toUInt());
                 p->mutable_display()->set_height(size.split('x').value(1).toUInt());
@@ -560,7 +570,7 @@ TEST_F(CoreTest, RealEndpointSmoke) {
                 const auto& sf = cur->surfaces(surfaces - 1);
                 ringName = sf.shm().shm_name();
                 lastSeq = sf.last_frame_sequence();
-                auto reader = frame::FrameRingReader::open(ringName);
+                auto reader = client_->openRing(sf);
                 if (!reader) return false;
                 auto v = reader->acquireLatest(frame::AcquireMode::AllowRepeat);
                 if (!v) return false;
@@ -586,6 +596,49 @@ TEST_F(CoreTest, RealEndpointSmoke) {
         EXPECT_TRUE(waitFor([&] { return client_->counter("input_forwarded") == fwd + 1; }));
         pump(1500);
         EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_CONNECTED_FOCUSED) << "session must survive input";
+        if (protocol == v1::PROTOCOL_RDP) {
+            // Feature wiring against the real worker: whatever it negotiated must be routed honestly.
+            auto cur = *client_->session(sid);
+            const auto& caps = cur.capabilities();
+            std::printf("[smoke] %s caps: dynamic_resolution=%d multi_monitor=%d audio=%d drive=%d(ro=%d) clip_html=%d clip_images=%d fd_surface=%d\n",
+                        name.c_str(), caps.video().dynamic_resolution(), caps.video().multi_monitor(), caps.audio().playback(),
+                        caps.drive_redirection(), caps.drive_redirection_read_only(), caps.clipboard().html(), caps.clipboard().images(),
+                        static_cast<int>(client_->hasRingFd(cur.surfaces(0).surface_id())));
+            if (qgetenv("RWS_SMOKE_RDP_DRIVE") == "1") {
+                EXPECT_FALSE(cur.drive_directory().empty());
+                EXPECT_TRUE(cur.drive_read_only());
+                EXPECT_EQ(caps.drive_redirection(), caps.drive_redirection_read_only()) << "a read-only request is never negotiated read-write";
+            }
+            if (caps.audio().playback()) {  // focused: the policy coordinator enables playback, the worker reports its output state
+                EXPECT_TRUE(waitFor([&] { return !client_->session(sid)->audio().output_state().empty(); }, 8000));
+                std::printf("[smoke] %s audio: action=%s output_state=%s muted=%d detail=%s\n", name.c_str(),
+                            client_->session(sid)->audio().action().c_str(), client_->session(sid)->audio().output_state().c_str(),
+                            client_->session(sid)->audio().output_muted(), client_->session(sid)->audio().output_detail().c_str());
+                EXPECT_EQ(client_->session(sid)->audio().action(), "play");
+            }
+            const std::size_t rmark = client_->events().size();
+            auto resize = client_->invoke("session.resize", {{"endpoint", name}, {"width", "1280"}, {"height", "800"}});
+            if (caps.video().dynamic_resolution()) {
+                ASSERT_EQ(resize.error().code(), v1::ERROR_CODE_OK) << resize.error().message();
+                auto res = client_->waitEvent(
+                    [&](const v1::StateEvent& ev) { return ev.has_display_request_result() && ev.display_request_result().session_id() == sid; }, rmark, 15000);
+                ASSERT_TRUE(res.has_value()) << "every RequestResolution is answered";
+                const auto& dr = res->display_request_result().result();
+                std::printf("[smoke] %s resize 1280x800: applied=%d size=%ux%u error=%s\n", name.c_str(), dr.applied(), dr.width(), dr.height(),
+                            dr.error().message().c_str());
+                if (dr.applied()) {
+                    EXPECT_TRUE(waitFor([&] {
+                        auto now = client_->session(sid);
+                        return now && now->surfaces_size() > 0 && now->surfaces(now->surfaces_size() - 1).shm().width() == dr.width();
+                    }, 10000)) << "the surface follows the new desktop size";
+                    EXPECT_TRUE(client_->waitEvent([&](const v1::StateEvent& ev) { return ev.has_monitor_layout_changed(); }, rmark, 5000).has_value());
+                }
+            } else {
+                EXPECT_EQ(resize.error().code(), v1::ERROR_CODE_UNSUPPORTED) << "no dynamic resolution: honest refusal";
+            }
+            pump(500);
+            EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_CONNECTED_FOCUSED) << "session must survive the feature requests";
+        }
         if (!agent.empty()) {
             auto win = client_->waitEvent(
                 [&](const v1::StateEvent& ev) { return ev.has_window_added() && ev.window_added().window().session_id() == sid; },

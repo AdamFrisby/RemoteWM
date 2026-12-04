@@ -231,7 +231,7 @@ Status Core::activateWorkspace(const std::string& workspaceKey, bool explicitByU
     // Visibility tiers (step 6): what the workspace does not show becomes HiddenPersistent —
     // suppressed, not disconnected (§38.5). What it shows returns to its reported tier.
     for (auto& [k, s] : sessions_) {
-        const bool hidden = !inActiveWorkspace(s->endpointKey);
+        const bool hidden = hiddenByActiveWorkspace(*s);
         if (explicitByUser) s->endOfDay = false;
         if (hidden == s->hiddenByWorkspace) continue;
         s->hiddenByWorkspace = hidden;

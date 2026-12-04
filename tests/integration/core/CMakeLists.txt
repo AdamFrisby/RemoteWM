@@ -2,8 +2,8 @@
 if(TARGET rws_core_integration_tests OR NOT TARGET rws::core_lib OR NOT TARGET rws-mock-worker)
   return()
 endif()
-add_executable(rws_core_integration_tests core_test.cpp core_features_test.cpp core_fixture.h)
-target_link_libraries(rws_core_integration_tests PRIVATE rws::core_lib rws::frame rws::wol GTest::gtest rws::build_flags)
+add_executable(rws_core_integration_tests core_test.cpp core_features_test.cpp core_transport_test.cpp core_companion_test.cpp core_rdp_features_test.cpp core_fixture.h)
+target_link_libraries(rws_core_integration_tests PRIVATE rws::core_lib rws::frame rws::wol rws::vault_ipc GTest::gtest rws::build_flags)
 add_dependencies(rws_core_integration_tests rws-mock-worker rws-core)
 # Optional collaborators, used when their modules are configured (tests skip otherwise):
 # the real relay for relay-wake tests and the real `rws` CLI for the diagnostics bundle.

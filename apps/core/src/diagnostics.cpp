@@ -164,7 +164,8 @@ void Core::fillDiagnostics(const v1::GetDiagnosticsRequest& req, v1::GetDiagnost
                                {"uptime_ms", static_cast<double>(now)},
                                {"audio_mode", audio::toString(audio_.mode())},
                                {"workspaces", static_cast<int>(workspaces_.size())},
-                               {"relays_enrolled", static_cast<int>(relays_->list().size())},
+                               {"relays_enrolled", static_cast<int>(companionViews().size())},
+                               {"projections", static_cast<int>(projections_.size())},
                                {"active_workspace_set", !activeWorkspace_.empty()}};
     QJsonArray displays;  // topology description without serial numbers
     for (const auto& disp : displayTopology_.displays())
@@ -248,10 +249,14 @@ void Core::fillDiagnostics(const v1::GetDiagnosticsRequest& req, v1::GetDiagnost
             redactions.emplace_back(p.domain(), "domain");
         }
     }
-    for (const auto& r : relays_->list()) {
-        redactions.emplace_back(r.host, "relay-address");
+    for (const auto& r : companionViews()) {
+        redactions.emplace_back(r.record.address.host, "relay-address");
         redactions.emplace_back(r.name, "relay");
-        redactions.emplace_back(r.companionName, "relay");
+        redactions.emplace_back(r.record.name, "relay");
+    }
+    for (const auto& [k, pr] : projections_) {
+        redactions.emplace_back(pr->p.alias(), "projection");
+        redactions.emplace_back(pr->p.source_name(), "desktop");
     }
     if (auto creds = persist::loadCredentials(*store_))
         for (const auto& c : *creds) {

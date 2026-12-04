@@ -1,9 +1,34 @@
-// Seamless-window agent wiring (ADR 0009): when a connection profile carries the
-// protocol option `seamless_agent=tcp:<loopback port>` or `seamless_agent=unix:<path>`, core runs a
-// seamless::AgentClient while the session is live, relays its window events as RemoteWindow
-// StateEvents tagged with the session, and routes WindowCommand to it.
+// Seamless-window agent wiring (ADR 0009).
+//
+// Reaching the agent, per session of an endpoint:
+//   1. profile option `seamless_agent=tcp:<loopback port>` / `unix:<path>` (dev / test), or
+//   2. the endpoint's companion when it granted the `seamless` scope: an authenticated tunnel
+//      (Client::openTunnel(seamlessAgent)) whose local port the AgentClient connects to. A tunnel
+//      is single-use, so a lost tunnel is re-opened with a bounded backoff while the session lives.
+//   `seamless_agent=off` disables both.
+//
+// Windows: the agent's window events become RemoteWindow StateEvents tagged with the session.
+//
+// Per-window streams (PerWindowCapture): WindowRingSink backs every remote window with its own
+// rws::frame ring (one ring per window generation). Core announces each as a surface with
+// shm.window_id set and ties it to the window through RemoteWindow.surface_id; those surfaces
+// only go to clients that subscribed with `window_surfaces`. The ring is a sealed memfd handed
+// to the ring reader; it is a named ring only while the only interested clients cannot take
+// descriptors. Streams are paused while nobody presents them and under the shield.
+//
+// Input: an InputEnvelope whose event names a window that has a live stream is injected by the
+// agent (window-local coordinates / keysyms), under the same gate as session input (focused
+// session, ready, not shielded, not view-only). Everything else goes to the session's worker.
 // agent_client.h declares a member named `emit`; it must precede every Qt header.
 #include "rws/seamless/agent_client.h"
+
+#include "rws/frame/frame_ring.h"
+
+#include <atomic>
+#include <mutex>
+
+#include <QCoreApplication>
+#include <QPointer>
 
 #include "core.h"
 #include "persist.h"
@@ -11,7 +36,10 @@
 
 namespace rws::core {
 
+namespace cc = companion_client;
 namespace {
+const char* kLog = "core.seamless";
+
 v1::RemoteWindow toProtoWindow(const seamless::TrackedWindow& t, const std::string& sessionKey) {
     const auto& w = t.window;
     v1::RemoteWindow out;
@@ -38,36 +66,354 @@ v1::RemoteWindow toProtoWindow(const seamless::TrackedWindow& t, const std::stri
     out.set_pid(w.pid);
     return out;
 }
+
+seamless::StreamTier tierFor(v1::VisibilityTier t) {
+    switch (t) {
+        case v1::VISIBILITY_TIER_FOCUSED: return seamless::StreamTier::Interactive;
+        case v1::VISIBILITY_TIER_VISIBLE: return seamless::StreamTier::Visible;
+        case v1::VISIBILITY_TIER_THUMBNAIL: return seamless::StreamTier::Background;
+        case v1::VISIBILITY_TIER_HIDDEN_PERSISTENT:
+        case v1::VISIBILITY_TIER_SHIELDED:
+        case v1::VISIBILITY_TIER_DISCONNECTED: return seamless::StreamTier::Paused;
+        default: return seamless::StreamTier::Auto;
+    }
+}
 }  // namespace
+
+// IWindowFrameSink on rws::frame rings. Every virtual is called on the AgentClient worker
+// thread; the core loop only drains the event queue (and flips the atomics).
+class WindowRingSink final : public seamless::IWindowFrameSink {
+public:
+    struct Event {
+        enum class Kind { Created, Frame, Closed, Cursor } kind = Kind::Frame;
+        seamless::RemoteWindowId window = 0;
+        std::string surfaceId;
+        // Created
+        std::shared_ptr<vault::UniqueFd> fd;  // duplicate of the sealed memfd (null for a named ring)
+        std::string name;
+        std::uint32_t width = 0, height = 0, stride = 0, buffers = 0;
+        std::uint64_t bytes = 0, generation = 0;
+        bool alpha = false;
+        // Frame
+        std::uint64_t sequence = 0;
+        bool full = false;
+        std::vector<frame::Rect> rects;
+        // Cursor
+        std::shared_ptr<seamless::CursorImage> cursor;
+    };
+
+    WindowRingSink(SessionId session, std::function<void()> wake) : session_(session), wake_(std::move(wake)) {}
+
+    // Core loop: named rings instead of memfds (no descriptor-capable client is interested).
+    void setPreferNamed(bool named) { preferNamed_.store(named, std::memory_order_relaxed); }
+    bool preferNamed() const { return preferNamed_.load(std::memory_order_relaxed); }
+
+    std::vector<Event> drain() {
+        std::lock_guard lock(mutex_);
+        pending_.store(false, std::memory_order_relaxed);
+        std::vector<Event> out;
+        out.swap(queue_);
+        return out;
+    }
+
+    seamless::WindowBuffer resize(seamless::RemoteWindowId window, std::uint32_t width, std::uint32_t height,
+                                  std::uint32_t generation, const seamless::WindowFrameFormat& format) override {
+        auto it = streams_.find(window);
+        if (it == streams_.end()) {
+            if (streams_.size() >= kMaxStreams) return {};  // window stays a crop of the desktop
+            it = streams_.emplace(window, Stream{}).first;
+            it->second.surfaceId = SurfaceId::generate().value.toBytes();
+        }
+        Stream& st = it->second;
+        if (width == 0 || height == 0 || width > 16384 || height > 16384) {
+            drop(window);
+            return {};
+        }
+        const auto fmt = format.premultipliedAlpha ? frame::PixelFormat::Bgra8888 : frame::PixelFormat::Bgrx8888;
+        // Names of core's own rings never collide with the worker's "<session>-<generation>".
+        auto ring = preferNamed() ? frame::FrameRingWriter::create(frame::makeRingName(session_, (std::uint64_t{1} << 40) + ++nameSeq_),
+                                                                   width, height, 3, fmt)
+                                  : frame::FrameRingWriter::createMemfd(width, height, 3, fmt);
+        if (!ring) {
+            log::warn(kLog, "window_ring.create_failed", {{"reason", ring.error().message}});
+            drop(window);
+            return {};
+        }
+        st.writer.emplace(std::move(*ring));  // the previous generation's ring is released here
+        st.rects.clear();
+        st.full = true;
+        Event e;
+        e.kind = Event::Kind::Created;
+        e.window = window;
+        e.surfaceId = st.surfaceId;
+        if (st.writer->isMemfd()) {
+            auto dup = st.writer->dupFd();
+            if (!dup) {
+                drop(window);
+                return {};
+            }
+            e.fd = std::make_shared<vault::UniqueFd>(*dup);
+        } else {
+            e.name = st.writer->name();
+        }
+        e.width = st.writer->width();
+        e.height = st.writer->height();
+        e.stride = st.writer->stride();
+        e.buffers = st.writer->geometry().bufferCount;
+        e.bytes = st.writer->geometry().totalSize;
+        e.generation = generation;
+        e.alpha = format.premultipliedAlpha;
+        st.generation = generation;
+        push(std::move(e), false);
+        return buffer(st, frame::BeginMode::Discard);
+    }
+
+    seamless::WindowBuffer beginFrame(seamless::RemoteWindowId window) override {
+        auto it = streams_.find(window);
+        if (it == streams_.end() || !it->second.writer) return {};
+        return buffer(it->second, frame::BeginMode::PreserveLatest);
+    }
+
+    void damage(seamless::RemoteWindowId window, const seamless::Rect& rect) override {
+        auto it = streams_.find(window);
+        if (it == streams_.end() || rect.empty() || rect.x < 0 || rect.y < 0) return;
+        if (it->second.rects.size() >= 64) it->second.full = true;
+        else it->second.rects.push_back(frame::Rect{static_cast<std::uint32_t>(rect.x), static_cast<std::uint32_t>(rect.y),
+                                                    static_cast<std::uint32_t>(rect.w), static_cast<std::uint32_t>(rect.h)});
+    }
+
+    void frameComplete(seamless::RemoteWindowId window) override {
+        auto it = streams_.find(window);
+        if (it == streams_.end() || !it->second.writer) return;
+        Stream& st = it->second;
+        const bool full = st.full;
+        if (!st.writer->publish(st.rects, full)) {
+            st.rects.clear();
+            return;
+        }
+        Event e;
+        e.kind = Event::Kind::Frame;
+        e.window = window;
+        e.surfaceId = st.surfaceId;
+        e.generation = st.generation;
+        e.sequence = st.writer->publishedFrame();
+        e.full = full;
+        e.rects = std::move(st.rects);
+        st.rects.clear();
+        st.full = false;
+        push(std::move(e), true);
+    }
+
+    void windowClosed(seamless::RemoteWindowId window) override { drop(window); }
+
+    void cursorChanged(const seamless::CursorImage& cursor) override {
+        if (cursor.width > 256 || cursor.height > 256 || cursor.bgra.size() != std::size_t{cursor.width} * cursor.height * 4) return;
+        Event e;
+        e.kind = Event::Kind::Cursor;
+        e.cursor = std::make_shared<seamless::CursorImage>(cursor);
+        push(std::move(e), true);
+    }
+
+private:
+    static constexpr std::size_t kMaxStreams = 256;
+    struct Stream {
+        std::optional<frame::FrameRingWriter> writer;
+        std::string surfaceId;
+        std::uint64_t generation = 0;
+        std::vector<frame::Rect> rects;
+        bool full = true;
+    };
+
+    seamless::WindowBuffer buffer(Stream& st, frame::BeginMode mode) {
+        auto px = st.writer->beginFrame(mode);
+        if (px.empty()) return {};
+        return seamless::WindowBuffer{px.data(), st.writer->stride(), px.size()};
+    }
+
+    void drop(seamless::RemoteWindowId window) {
+        auto it = streams_.find(window);
+        if (it == streams_.end()) return;
+        const bool announced = it->second.writer.has_value();
+        Event e;
+        e.kind = Event::Kind::Closed;
+        e.window = window;
+        e.surfaceId = it->second.surfaceId;
+        streams_.erase(it);  // unlinks a named ring; a memfd lives on in whoever mapped it
+        if (announced) push(std::move(e), false);
+    }
+
+    // `coalesce`: a newer Frame / Cursor event replaces a queued one of the same window (latest wins).
+    void push(Event e, bool coalesce) {
+        bool wake = false;
+        {
+            std::lock_guard lock(mutex_);
+            bool replaced = false;
+            if (coalesce)
+                for (auto it = queue_.rbegin(); it != queue_.rend(); ++it) {
+                    if (it->window != e.window && e.kind != Event::Kind::Cursor) continue;
+                    if (it->kind != e.kind) {
+                        if (it->window == e.window) break;  // keep the order relative to Created / Closed
+                        continue;
+                    }
+                    if (e.kind == Event::Kind::Frame) {
+                        e.full = e.full || it->full;
+                        if (!e.full) {
+                            e.rects.insert(e.rects.end(), it->rects.begin(), it->rects.end());
+                            if (e.rects.size() > 64) {
+                                e.rects.clear();
+                                e.full = true;
+                            }
+                        } else {
+                            e.rects.clear();
+                        }
+                    }
+                    *it = std::move(e);
+                    replaced = true;
+                    break;
+                }
+            if (!replaced) queue_.push_back(std::move(e));
+            wake = !pending_.exchange(true, std::memory_order_relaxed);
+        }
+        if (wake && wake_) wake_();
+    }
+
+    SessionId session_;
+    std::function<void()> wake_;
+    std::atomic<bool> preferNamed_{false};
+    std::atomic<bool> pending_{false};
+    std::mutex mutex_;
+    std::vector<Event> queue_;
+    std::map<seamless::RemoteWindowId, Stream> streams_;  // agent thread only
+    std::uint64_t nameSeq_ = 0;
+};
+
+// ---------------------------------------------------------------- start / stop
 
 void Core::startAgent(SessionRt& s) {
     stopAgent(s);
+    if (!s.projectionKey.empty()) return;  // a projected output is not the session the agent reports on
     auto it = s.profile.protocol_options().find("seamless_agent");
-    if (it == s.profile.protocol_options().end() || it->second.empty()) return;
-    const std::string& loc = it->second;
-    seamless::AgentEndpoint ep;
-    if (loc.rfind("tcp:", 0) == 0) {
-        const long port = std::strtol(loc.c_str() + 4, nullptr, 10);
-        if (port <= 0 || port > 65535) {
-            log::warn("core.seamless", "agent.bad_locator", {{"session", s.id.toString()}});
+    const std::string loc = it == s.profile.protocol_options().end() ? std::string() : it->second;
+    s.seamlessMode = "unsupported";
+    s.seamlessDetail = "no seamless agent (profile option seamless_agent, or a companion that granted the seamless scope)";
+    if (loc == "off") {
+        s.seamlessDetail = "disabled by the connection profile";
+        return;
+    }
+    if (!loc.empty()) {
+        seamless::AgentEndpoint ep;
+        if (loc.rfind("tcp:", 0) == 0) {
+            const long port = std::strtol(loc.c_str() + 4, nullptr, 10);
+            if (port <= 0 || port > 65535) {
+                log::warn(kLog, "agent.bad_locator", {{"session", s.id.toString()}});
+                s.seamlessDetail = "invalid seamless_agent locator";
+                return;
+            }
+            ep = seamless::AgentEndpoint::tcp(static_cast<std::uint16_t>(port));
+        } else if (loc.rfind("unix:", 0) == 0) {
+            ep = seamless::AgentEndpoint::unixSocket(loc.substr(5));
+        } else {
+            log::warn(kLog, "agent.bad_locator", {{"session", s.id.toString()}});
+            s.seamlessDetail = "invalid seamless_agent locator";
             return;
         }
-        ep = seamless::AgentEndpoint::tcp(static_cast<std::uint16_t>(port));
-    } else if (loc.rfind("unix:", 0) == 0) {
-        ep = seamless::AgentEndpoint::unixSocket(loc.substr(5));
-    } else {
-        log::warn("core.seamless", "agent.bad_locator", {{"session", s.id.toString()}});
+        s.seamlessDetail = "connecting to the agent (direct)";
+        launchAgent(s, ep, true);
         return;
     }
-    auto agent = std::make_shared<seamless::AgentClient>(ep, s.id, persist::idFromBytes<EndpointId>(s.endpointKey));
+    const auto comp = companionForEndpoint(s.endpointKey);
+    if (!comp || !companions_) return;
+    if (!comp->record.has(cc::Scope::SeamlessWindows)) {
+        s.seamlessDetail = "the endpoint's companion did not grant the seamless scope";
+        return;
+    }
+    s.agentViaCompanion = true;
+    s.seamlessDetail = "opening the companion tunnel to the agent";
+    openAgentTunnel(s);
+}
+
+// Companion path: authorise + connect on the runner, then point an AgentClient at the tunnel.
+void Core::openAgentTunnel(SessionRt& s) {
+    const auto comp = companionForEndpoint(s.endpointKey);
+    if (!comp || !companions_ || !comp->record.has(cc::Scope::SeamlessWindows)) return;
+    struct Job {
+        cc::Client client;
+        Result<std::unique_ptr<cc::Tunnel>> tunnel = fail(ErrorCode::Cancelled, "not run");
+    };
+    auto job = std::make_shared<Job>(Job{companionClient(*comp, options_.relayTimeoutMs)});
+    const std::string key = s.key;
+    const std::uint64_t epoch = ++s.agentEpoch;
+    QPointer<Core> self(this);
+    auto onClosed = [self, key, epoch](const cc::TunnelClosed& closed) {
+        const std::string reason = cc::toString(closed.reason);
+        QMetaObject::invokeMethod(
+            qApp, [self, key, epoch, reason] {
+                if (!self || self->stopped_) return;
+                if (auto* sp = self->sessionByKey(key); sp && sp->agentEpoch == epoch) self->agentLost(*sp, "companion tunnel closed (" + reason + ")");
+            },
+            Qt::QueuedConnection);
+    };
+    auto st = runAsync(
+        [job, onClosed] {
+            cc::TunnelOptions to;
+            to.acceptTimeout = std::chrono::seconds(15);
+            to.onClosed = onClosed;
+            job->tunnel = job->client.openTunnel(cc::TunnelTarget::seamlessAgent(), std::move(to));
+        },
+        [this, job, key, epoch] {
+            auto* sp = sessionByKey(key);
+            if (!sp || sp->agentEpoch != epoch || !session::isConnected(sp->sm.state())) return;  // job (and its tunnel) just go away
+            if (!job->tunnel) {
+                count("seamless_tunnel_failures");
+                const auto& e = job->tunnel.error();
+                log::warn(kLog, "agent.tunnel_failed", {{"session", sp->id.toString()}, {"code", toString(e.code)}});
+                // Unsupported (no agent configured on the companion) and PermissionDenied do not
+                // get better by retrying.
+                if (e.code == ErrorCode::Unsupported || e.code == ErrorCode::PermissionDenied) {
+                    sp->seamlessMode = "unsupported";
+                    sp->seamlessDetail = "companion: " + e.message.substr(0, 200);
+                    publishSession(*sp);
+                    publishEndpoint(sp->endpointKey);
+                    return;
+                }
+                agentLost(*sp, "companion tunnel unavailable: " + e.message.substr(0, 200));
+                return;
+            }
+            sp->agentTunnel = std::move(*job->tunnel);
+            sp->seamlessDetail = "connecting to the agent through the companion";
+            count("seamless_tunnels_opened");
+            // A tunnel accepts exactly one connection and never reconnects: neither does the client.
+            launchAgent(*sp, seamless::AgentEndpoint::tcp(sp->agentTunnel->localPort()), false);
+        });
+    if (!st) agentLost(s, "core is busy");
+}
+
+void Core::launchAgent(SessionRt& s, const seamless::AgentEndpoint& ep, bool reconnect) {
+    const std::string key = s.key;
+    QPointer<Core> self(this);
+    auto sink = std::make_shared<WindowRingSink>(s.id, [self, key] {
+        QMetaObject::invokeMethod(
+            qApp, [self, key] {
+                if (!self || self->stopped_) return;
+                if (auto* sp = self->sessionByKey(key)) self->pollAgent(*sp);
+            },
+            Qt::QueuedConnection);
+    });
+    sink->setPreferNamed(windowRingsNamed());
+    seamless::AgentClientOptions opts;
+    opts.reconnect = reconnect;
+    auto agent = std::make_shared<seamless::AgentClient>(ep, s.id, persist::idFromBytes<EndpointId>(s.endpointKey), opts);
+    agent->setFrameSink(sink.get());
     if (auto st = agent->start(); !st) {
-        log::warn("core.seamless", "agent.start_failed", {{"session", s.id.toString()}, {"reason", st.error().message}});
+        log::warn(kLog, "agent.start_failed", {{"session", s.id.toString()}, {"reason", st.error().message}});
+        s.seamlessDetail = "agent client did not start: " + st.error().message;
+        s.agentTunnel.reset();
         return;
     }
+    s.windowSink = std::move(sink);
     s.agent = std::move(agent);
     if (!s.agentTimer) {
         s.agentTimer = new QTimer(this);
-        const std::string key = s.key;
         connect(s.agentTimer, &QTimer::timeout, this, [this, key] {
             if (auto* sp = sessionByKey(key)) pollAgent(*sp);
         });
@@ -76,45 +422,389 @@ void Core::startAgent(SessionRt& s) {
     count("seamless_agents_started");
 }
 
+// The agent connection ended while the session is still live. Direct agents reconnect by
+// themselves; the companion path opens a fresh tunnel after a bounded backoff.
+void Core::agentLost(SessionRt& s, const std::string& why) {
+    const bool viaCompanion = s.agentViaCompanion;
+    const int attempt = s.agentRetry;
+    stopAgent(s);
+    s.seamlessMode = "unsupported";
+    s.seamlessDetail = why;
+    publishSession(s);
+    publishEndpoint(s.endpointKey);
+    if (!viaCompanion || !session::isConnected(s.sm.state()) || stopped_) return;
+    s.agentViaCompanion = true;
+    s.agentRetry = std::min(attempt + 1, 6);
+    const std::string key = s.key;
+    const std::uint64_t epoch = ++s.agentEpoch;
+    QTimer::singleShot(std::min(30000, 1000 << std::min(attempt, 5)), this, [this, key, epoch] {
+        auto* sp = sessionByKey(key);
+        if (!sp || sp->agentEpoch != epoch || sp->agent || !session::isConnected(sp->sm.state())) return;
+        openAgentTunnel(*sp);
+    });
+}
+
 void Core::stopAgent(SessionRt& s) {
     if (s.agentTimer) s.agentTimer->stop();
-    if (!s.agent) return;
-    s.agent->stop();
-    s.agent.reset();
+    ++s.agentEpoch;
+    if (s.agent) {
+        s.agent->stop();  // joins the worker thread: the sink is not called after this
+        s.agent.reset();
+    }
+    s.windowSink.reset();  // releases every window ring (unlinks named ones)
+    s.agentTunnel.reset();
+    s.agentViaCompanion = false;
+    s.agentRetry = 0;
+    for (auto& [sid, ws] : s.windowSurfaces) announceSurface(ws.info, ws.fd.valid() ? ws.fd.get() : -1, true);
+    s.windowSurfaces.clear();
+    s.windowSurfaceIds.clear();
+    s.windowTiers.clear();
+    s.agentInputReqs.clear();
+    s.agentKeysDown.clear();
+    s.agentButtons = 0;
+    s.agentPointerWindow = 0;
+    s.agentWheelX = s.agentWheelY = 0;
+    s.seamlessInput = false;
+    s.seamlessMode.clear();
+    s.seamlessDetail.clear();
     if (s.caps.seamless_windows()) s.caps.set_seamless_windows(false);
+}
+
+// ---------------------------------------------------------------- events from the agent
+
+// window_added / window_changed: clients that present window surfaces also learn which surface
+// backs the window; everybody else sees it as a crop of the desktop surface, as before.
+void Core::broadcastWindow(const SessionRt& s, const v1::RemoteWindow& w, bool isNew) {
+    auto build = [&](bool withSurface) {
+        v1::CoreToClient out;
+        auto* ev = out.mutable_event();
+        ev->set_sequence(++eventSeq_);
+        ev->set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
+        auto* win = isNew ? ev->mutable_window_added()->mutable_window() : ev->mutable_window_changed()->mutable_window();
+        *win = w;
+        if (withSurface)
+            if (auto it = s.windowSurfaceIds.find(w.window_id()); it != s.windowSurfaceIds.end()) win->set_surface_id(it->second);
+        return out;
+    };
+    std::optional<v1::CoreToClient> plain, rich;
+    for (auto& [conn, c] : clients_) {
+        if (!c.subscribed) continue;
+        auto& msg = c.windowSurfaces ? rich : plain;
+        if (!msg) msg = build(c.windowSurfaces);
+        (void)conn->send(*msg);
+    }
 }
 
 void Core::pollAgent(SessionRt& s) {
     if (!s.agent) return;
+    bool lost = false;
+    std::string lostWhy;
     for (const auto& ev : s.agent->drainEvents()) {
         if (const auto* c = std::get_if<seamless::ConnectionChanged>(&ev)) {
             const bool up = c->state == seamless::AgentConnectionState::Connected;
-            log::info("core.seamless", "agent.state",
-                      {{"session", s.id.toString()}, {"state", seamless::toString(c->state)}});
+            log::info(kLog, "agent.state", {{"session", s.id.toString()}, {"state", seamless::toString(c->state)}});
+            if (up) s.agentRetry = 0;
             if (s.caps.seamless_windows() != up) {
                 s.caps.set_seamless_windows(up);
                 s.haveCaps = true;
                 publishSession(s);
             }
+            // Through a tunnel the client does not reconnect: a dropped connection ends this attempt.
+            if (s.agentViaCompanion && (c->state == seamless::AgentConnectionState::Stopped || c->state == seamless::AgentConnectionState::Backoff)) {
+                lost = true;
+                lostWhy = c->error.message.empty() ? "agent connection closed" : "agent: " + c->error.message.substr(0, 200);
+            }
+        } else if (const auto* cap = std::get_if<seamless::CapabilitiesChanged>(&ev)) {
+            const auto& caps = cap->capabilities;
+            const std::string mode = seamless::toString(caps.mode);
+            const std::string detail = (caps.agent.empty() ? std::string("agent") : caps.agent.substr(0, 64)) + " (" +
+                                       seamless::toString(caps.provenance) + (s.agentViaCompanion ? ", via companion)" : ", direct)");
+            const bool input = caps.mode == seamless::SeamlessMode::PerWindowCapture && caps.inputInjection;
+            if (mode != s.seamlessMode || detail != s.seamlessDetail || input != s.seamlessInput) {
+                s.seamlessMode = mode;
+                s.seamlessDetail = detail;
+                s.seamlessInput = input;
+                log::info(kLog, "agent.capabilities", {{"session", s.id.toString()}, {"mode", mode}, {"input", input}});
+                publishSession(s);
+                publishEndpoint(s.endpointKey);
+            }
         } else if (const auto* w = std::get_if<seamless::WindowEvent>(&ev)) {
             const std::uint64_t id = w->tracked.window.id;
-            v1::StateEvent out;
             if (w->kind == seamless::WindowEvent::Kind::Removed) {
+                s.windowTiers.erase(id);
                 if (s.windows.erase(id) == 0) continue;
+                v1::StateEvent out;
                 out.mutable_window_removed()->set_session_id(s.key);
                 out.mutable_window_removed()->set_window_id(id);
+                broadcast(std::move(out));
             } else {
                 if (s.windows.size() >= 1024 && !s.windows.count(id)) continue;
                 const bool isNew = !s.windows.count(id);
                 auto pw = toProtoWindow(w->tracked, s.key);
                 s.windows[id] = pw;
-                if (isNew) *out.mutable_window_added()->mutable_window() = pw;
-                else *out.mutable_window_changed()->mutable_window() = pw;
+                if (isNew) applyWindowTier(s, id);
+                broadcastWindow(s, pw, isNew);
             }
             count("seamless_window_events");
-            broadcast(std::move(out));
+        } else if (const auto* done = std::get_if<seamless::RequestCompleted>(&ev)) {
+            if (s.agentInputReqs.erase(done->result.req) == 0) continue;
+            count(done->result.ok ? "seamless_input_acked" : "seamless_input_rejected");
+            if (!done->result.ok) {  // agent-supplied text: bounded, printable only; never the key itself
+                std::string why;
+                for (unsigned char ch : done->result.error.substr(0, 120))
+                    if (ch >= 0x20 && ch != 0x7f) why.push_back(static_cast<char>(ch));
+                log::warn(kLog, "agent.input_rejected", {{"session", s.id.toString()}, {"reason", why}});
+            }
         }
     }
+    if (s.windowSink) {
+        for (auto& e : s.windowSink->drain()) {
+            using K = WindowRingSink::Event::Kind;
+            switch (e.kind) {
+                case K::Created: {
+                    v1::SurfaceInfo info;
+                    info.set_surface_id(e.surfaceId);
+                    info.set_session_id(s.key);
+                    info.set_scale_percent(100);
+                    auto* shm = info.mutable_shm();
+                    shm->set_surface_id(e.surfaceId);
+                    shm->set_shm_name(e.name);
+                    shm->set_width(e.width);
+                    shm->set_height(e.height);
+                    shm->set_stride(e.stride);
+                    shm->set_pixel_format(e.alpha ? v1::PIXEL_FORMAT_BGRA8888 : v1::PIXEL_FORMAT_BGRX8888);
+                    shm->set_buffer_count(e.buffers);
+                    shm->set_shm_size_bytes(e.bytes);
+                    shm->set_generation(e.generation);
+                    shm->set_window_id(e.window);
+                    auto& ws = s.windowSurfaces[e.surfaceId];
+                    ws.info = info;
+                    ws.fd = e.fd ? vault::UniqueFd(e.fd->release()) : vault::UniqueFd();  // replaces the previous generation
+                    const bool firstForWindow = !s.windowSurfaceIds.count(e.window);
+                    s.windowSurfaceIds[e.window] = e.surfaceId;
+                    announceSurface(info, ws.fd.valid() ? ws.fd.get() : -1);
+                    count("seamless_window_surfaces");
+                    if (firstForWindow)
+                        if (auto wit = s.windows.find(e.window); wit != s.windows.end()) broadcastWindow(s, wit->second, false);
+                    break;
+                }
+                case K::Frame: {
+                    auto it = s.windowSurfaces.find(e.surfaceId);
+                    if (it == s.windowSurfaces.end() || it->second.info.shm().generation() != e.generation) break;
+                    it->second.info.set_last_frame_sequence(e.sequence);
+                    count("seamless_window_frames");
+                    v1::CoreToClient out;
+                    auto* ev = out.mutable_event();
+                    ev->set_sequence(++eventSeq_);
+                    ev->set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
+                    ev->mutable_frame_ready()->set_session_id(s.key);
+                    auto* f = ev->mutable_frame_ready()->mutable_frame();
+                    f->set_surface_id(e.surfaceId);
+                    f->set_frame_sequence(e.sequence);
+                    f->set_full(e.full);
+                    f->set_generation(e.generation);
+                    f->set_capture_time_ns(frame::monotonicNowNs());
+                    for (const auto& r : e.rects) {
+                        auto* d = f->add_dirty_rects();
+                        d->set_x(static_cast<std::int32_t>(r.x));
+                        d->set_y(static_cast<std::int32_t>(r.y));
+                        d->set_width(r.width);
+                        d->set_height(r.height);
+                    }
+                    for (auto& [conn, c] : clients_)
+                        if (c.subscribed && c.frames && c.windowSurfaces) (void)conn->send(out);
+                    break;
+                }
+                case K::Closed: {
+                    auto it = s.windowSurfaces.find(e.surfaceId);
+                    if (it == s.windowSurfaces.end()) break;
+                    announceSurface(it->second.info, it->second.fd.valid() ? it->second.fd.get() : -1, true);
+                    s.windowSurfaces.erase(it);
+                    if (auto wit = s.windowSurfaceIds.find(e.window); wit != s.windowSurfaceIds.end() && wit->second == e.surfaceId) {
+                        s.windowSurfaceIds.erase(wit);
+                        if (auto w = s.windows.find(e.window); w != s.windows.end()) broadcastWindow(s, w->second, false);  // back to a desktop crop
+                    }
+                    break;
+                }
+                case K::Cursor: {
+                    if (!e.cursor) break;
+                    // Session-wide cursor of the per-window streams (surface_id empty).
+                    v1::CoreToClient out;
+                    auto* ev = out.mutable_event();
+                    ev->set_sequence(++eventSeq_);
+                    ev->set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
+                    ev->mutable_cursor_changed()->set_session_id(s.key);
+                    auto* shape = ev->mutable_cursor_changed()->mutable_cursor()->mutable_shape();
+                    shape->set_width(e.cursor->width);
+                    shape->set_height(e.cursor->height);
+                    shape->set_hotspot_x(e.cursor->hotX);
+                    shape->set_hotspot_y(e.cursor->hotY);
+                    shape->set_bgra(e.cursor->bgra.data(), e.cursor->bgra.size());
+                    count("seamless_cursor_changes");
+                    for (auto& [conn, c] : clients_)
+                        if (c.subscribed && c.frames && c.windowSurfaces) (void)conn->send(out);
+                    break;
+                }
+            }
+        }
+    }
+    if (lost) agentLost(s, lostWhy);
+}
+
+// ---------------------------------------------------------------- stream demand and tiers
+
+// Named rings only while clients that present window surfaces exist but none can take descriptors.
+bool Core::windowRingsNamed() const {
+    bool wanted = false;
+    for (const auto& [conn, c] : clients_) {
+        if (!c.subscribed || !c.windowSurfaces) continue;
+        if (c.fdRings) return false;
+        wanted = true;
+    }
+    return wanted;
+}
+
+void Core::applyWindowTier(SessionRt& s, std::uint64_t windowId) {
+    if (!s.agent) return;
+    bool demand = false;
+    for (const auto& [conn, c] : clients_) demand = demand || (c.subscribed && c.windowSurfaces);
+    auto tier = seamless::StreamTier::Paused;  // nobody presents window surfaces, or the shield is up
+    if (demand && !shieldActive()) {
+        auto it = s.windowTiers.find(windowId);
+        tier = tierFor(it == s.windowTiers.end() ? v1::VISIBILITY_TIER_UNSPECIFIED : it->second);
+    }
+    (void)s.agent->setStreamTier(windowId, tier);  // Unsupported until the frame channel is negotiated
+}
+
+// Subscriptions or the shield changed: re-derive every window's stream tier; when the kind of
+// ring the clients can open changed, restart the stream set so every window gets a fresh ring.
+void Core::updateWindowStreamDemand() {
+    if (stopped_) return;
+    const bool named = windowRingsNamed();
+    for (auto& [k, s] : sessions_) {
+        if (!s->agent || !s->windowSink) continue;
+        if (s->windowSink->preferNamed() != named && !s->windowSurfaces.empty() && session::isConnected(s->sm.state())) {
+            log::info(kLog, "agent.restart_for_ring_kind", {{"session", s->id.toString()}, {"named", named}});
+            startAgent(*s);
+            continue;
+        }
+        s->windowSink->setPreferNamed(named);
+        for (const auto& [id, w] : s->windows) applyWindowTier(*s, id);
+    }
+}
+
+Status Core::reportWindowVisibility(const v1::ReportWindowVisibility& r) {
+    auto* s = sessionByKey(r.session_id());
+    if (!s || !s->windows.count(r.window_id())) return fail(ErrorCode::NotFound, "no such remote window");
+    if (r.visibility() > v1::VISIBILITY_TIER_HIDDEN_PERSISTENT) return fail(ErrorCode::InvalidArgument, "invalid visibility tier");
+    if (!s->agent) return fail(ErrorCode::Unsupported, "this session has no per-window streams");
+    s->windowTiers[r.window_id()] = r.visibility();
+    applyWindowTier(*s, r.window_id());
+    return {};
+}
+
+// ---------------------------------------------------------------- input
+
+// True when the event was consumed by the agent path (injected, or dropped by its gate).
+bool Core::routeWindowInput(SessionRt& s, const v1::InputEnvelope& input) {
+    const std::uint64_t window = input.has_keyboard() ? input.keyboard().window_id() : input.has_pointer() ? input.pointer().window_id() : 0;
+    if (window == 0 || !s.agent || !s.seamlessInput || !s.windowSurfaceIds.count(window)) return false;  // session path
+    if (!inputEligible(s)) {
+        ++s.inputDropped;
+        count("input_dropped");
+        return true;
+    }
+    bool sent = false;
+    auto track = [&](const Result<std::uint64_t>& r) {
+        if (!r) {
+            count("seamless_input_send_failures");
+            return;
+        }
+        sent = true;
+        if (*r != 0 && s.agentInputReqs.size() < 1024) s.agentInputReqs.insert(*r);
+    };
+    if (input.has_keyboard()) {
+        const auto& k = input.keyboard();
+        std::uint32_t keysym = k.keysym();
+        if (keysym == 0 && k.unicode_scalar() != 0)
+            keysym = k.unicode_scalar() < 0x100 ? k.unicode_scalar() : 0x01000000u + k.unicode_scalar();
+        if (keysym == 0) {  // the agent injects keysyms only
+            ++s.inputDropped;
+            count("input_dropped");
+            return true;
+        }
+        if (k.pressed()) s.agentKeysDown[keysym] = window;
+        else s.agentKeysDown.erase(keysym);
+        track(s.agent->sendKey(window, seamless::KeyInput{keysym, k.pressed(), 0}));
+    } else {
+        const auto& p = input.pointer();
+        if (p.relative()) {  // window-local absolute coordinates only
+            ++s.inputDropped;
+            count("input_dropped");
+            return true;
+        }
+        seamless::PointerInput in;
+        in.x = p.x();
+        in.y = p.y();
+        if (s.agentPointerWindow != window && s.agentButtons != 0) agentReleaseInput(s);  // never drag across windows
+        s.agentPointerWindow = window;
+        s.agentPointerX = p.x();
+        s.agentPointerY = p.y();
+        in.action = seamless::PointerInput::Action::Move;
+        track(s.agent->sendPointer(window, in));
+        static constexpr std::pair<std::uint32_t, std::uint8_t> kButtons[] = {
+            {v1::POINTER_BUTTON_MASK_LEFT, 1}, {v1::POINTER_BUTTON_MASK_MIDDLE, 2}, {v1::POINTER_BUTTON_MASK_RIGHT, 3},
+            {v1::POINTER_BUTTON_MASK_BACK, 8}, {v1::POINTER_BUTTON_MASK_FORWARD, 9}};
+        for (const auto& [mask, button] : kButtons) {
+            const bool was = s.agentButtons & mask, now = p.buttons() & mask;
+            if (was == now) continue;
+            in.action = now ? seamless::PointerInput::Action::ButtonDown : seamless::PointerInput::Action::ButtonUp;
+            in.button = button;
+            track(s.agent->sendPointer(window, in));
+        }
+        s.agentButtons = p.buttons() & 0x1f;
+        // 120 units per notch; positive wheel_delta_y scrolls up, agent steps are positive = down / right.
+        s.agentWheelX += p.wheel_delta_x();
+        s.agentWheelY += p.wheel_delta_y();
+        const int stepsX = s.agentWheelX / 120, stepsY = s.agentWheelY / 120;
+        if (stepsX != 0 || stepsY != 0) {
+            s.agentWheelX -= stepsX * 120;
+            s.agentWheelY -= stepsY * 120;
+            in.action = seamless::PointerInput::Action::Wheel;
+            in.button = 0;
+            in.wheelX = stepsX;
+            in.wheelY = -stepsY;
+            track(s.agent->sendPointer(window, in));
+        }
+    }
+    if (sent) {
+        ++s.inputForwarded;
+        count("input_forwarded");
+        count("seamless_input_injected");
+    }
+    return true;
+}
+
+// Releases whatever the agent path still holds down (focus change, shield, ReleaseAll).
+void Core::agentReleaseInput(SessionRt& s) {
+    if (!s.agent) return;
+    for (const auto& [keysym, window] : s.agentKeysDown) (void)s.agent->sendKey(window, seamless::KeyInput{keysym, false, 0});
+    s.agentKeysDown.clear();
+    if (s.agentButtons != 0 && s.agentPointerWindow != 0) {
+        static constexpr std::pair<std::uint32_t, std::uint8_t> kButtons[] = {
+            {v1::POINTER_BUTTON_MASK_LEFT, 1}, {v1::POINTER_BUTTON_MASK_MIDDLE, 2}, {v1::POINTER_BUTTON_MASK_RIGHT, 3},
+            {v1::POINTER_BUTTON_MASK_BACK, 8}, {v1::POINTER_BUTTON_MASK_FORWARD, 9}};
+        seamless::PointerInput in;
+        in.action = seamless::PointerInput::Action::ButtonUp;
+        in.x = s.agentPointerX;
+        in.y = s.agentPointerY;
+        for (const auto& [mask, button] : kButtons)
+            if (s.agentButtons & mask) {
+                in.button = button;
+                (void)s.agent->sendPointer(s.agentPointerWindow, in);
+            }
+    }
+    s.agentButtons = 0;
 }
 
 Status Core::agentWindowCommand(SessionRt& s, const v1::WindowCommand& cmd) {

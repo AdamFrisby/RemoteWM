@@ -20,10 +20,6 @@ const char* kLog = "core.wake";
 
 v1::ErrorCode protoCode(ErrorCode c) { return static_cast<v1::ErrorCode>(static_cast<int>(c) + 1); }
 
-std::string controllerName() {
-    const std::string host = QSysInfo::machineHostName().toStdString();
-    return host.empty() ? "rws-controller" : "rws@" + host.substr(0, 48);
-}
 }  // namespace
 
 Status Core::runAsync(std::function<void()> work, std::function<void()> done) {
@@ -39,129 +35,6 @@ Status Core::runAsync(std::function<void()> work, std::function<void()> done) {
             },
             Qt::QueuedConnection);
     });
-}
-
-// ---------------- relay enrolment ----------------
-
-v1::RelayInfo Core::toProto(const RelayRecord& r) {
-    v1::RelayInfo out;
-    out.set_id(r.id.value.toBytes());
-    out.set_name(r.name);
-    out.set_address(r.address());
-    out.set_fingerprint_sha256(r.pin);
-    out.set_companion_id(r.companionId);
-    out.set_companion_name(r.companionName);
-    for (const auto& s : r.scopes) out.add_scopes(s);
-    out.set_enrolled_unix_ms(r.enrolledUnixMs);
-    return out;
-}
-
-void Core::fillRelays(v1::ListRelaysResponse* out) const {
-    for (const auto& r : relays_->list()) *out->add_relays() = toProto(r);
-    if (auto id = relays_->identity(false, {}))
-        if (auto fp = companion_client::certificateFingerprint(id->certificatePem)) out->set_controller_fingerprint_sha256(*fp);
-}
-
-void Core::relayEnrol(ClientState& c, std::uint64_t requestId, const v1::RelayEnrolRequest& req) {
-    auto failNow = [&](ErrorCode code, const std::string& msg) { sendError(c, requestId, Error{code, msg}); };
-    if (req.name().empty() || req.name().size() > 64) return failNow(ErrorCode::InvalidArgument, "relay name is required (<= 64 bytes)");
-    for (unsigned char ch : req.name())
-        if (ch < 0x20 || ch == 0x7f) return failNow(ErrorCode::InvalidArgument, "relay name contains control characters");
-    if (!req.code().sensitive() || req.code().secret().empty() || req.code().secret().size() > 256)
-        return failNow(ErrorCode::InvalidArgument, "enrolment code must be supplied as a sensitive entry");
-    auto addr = parseRelayAddress(req.address());
-    if (!addr) return failNow(addr.error().code, addr.error().message);
-    RelayRecord rec;
-    rec.id = RelayId::generate();
-    for (const auto& r : relays_->list())
-        if (r.name == req.name()) rec.id = r.id;  // re-enrolment replaces the record of the same name
-    rec.name = req.name();
-    rec.host = addr->first;
-    rec.port = addr->second;
-    auto identity = relays_->identity(true, controllerName());
-    if (!identity) return failNow(identity.error().code, "cannot create the controller relay identity: " + identity.error().message);
-
-    struct Job {
-        companion_client::CompanionAddress address;
-        companion_client::Identity identity;
-        std::string code;
-        Result<companion_client::EnrolResult> result = fail(ErrorCode::Cancelled, "not run");
-    };
-    auto job = std::make_shared<Job>();
-    job->address.host = rec.host;
-    job->address.port = rec.port;
-    job->address.timeout = std::chrono::milliseconds(
-        req.timeout_ms() ? std::clamp<std::uint32_t>(req.timeout_ms(), 500, 60000) : static_cast<std::uint32_t>(options_.relayTimeoutMs));
-    job->identity = std::move(*identity);
-    job->code = req.code().secret();
-    const std::uint64_t serial = c.serial;
-    auto st = runAsync(
-        [job] {
-            companion_client::Client client(job->address, job->identity);
-            job->result = client.enrol(job->code, controllerName());
-            vault::secureZero(job->code.data(), job->code.size());
-            vault::secureZero(job->identity.privateKeyPem.data(), job->identity.privateKeyPem.size());
-        },
-        [this, job, rec, serial, requestId]() mutable {
-            auto* client = clientBySerial(serial);
-            if (!job->result) {
-                count("relay_enrol_failed");
-                log::warn(kLog, "relay.enrol_failed", {{"relay", rec.name}, {"code", toString(job->result.error().code)}});
-                if (client) sendError(*client, requestId, Error{job->result.error().code, "relay enrolment failed: " + job->result.error().message});
-                return;
-            }
-            rec.pin = job->result->companionFingerprint;
-            rec.companionId = job->result->companionId;
-            rec.companionName = job->result->companionName;
-            for (auto s : job->result->grantedScopes) rec.scopes.emplace_back(companion_client::toString(s));
-            rec.enrolledUnixMs = persist::nowMs();
-            if (auto s = relays_->put(rec); !s) {
-                if (client) sendError(*client, requestId, s.error());
-                return;
-            }
-            count("relays_enrolled");
-            audit(storage::AuditEventType::PolicyChange, "relay.enrolled", {}, {},
-                  {{"relay", rec.name}, {"fingerprint", rec.pin}});
-            log::info(kLog, "relay.enrolled", {{"relay", rec.name}, {"scopes", rec.scopes.size()}});
-            if (!client) return;
-            v1::Response r;
-            r.set_request_id(requestId);
-            *r.mutable_relay_enrol()->mutable_relay() = toProto(rec);
-            sendResponse(*client, std::move(r));
-        });
-    if (!st) failNow(st.error().code, st.error().message);
-}
-
-Status Core::deleteRelay(const v1::DeleteRelayRequest& req) {
-    for (const auto& r : relays_->list()) {
-        const bool match = (!req.id().empty() && r.id.value.toBytes() == req.id()) || (!req.name().empty() && r.name == req.name());
-        if (!match) continue;
-        if (auto s = relays_->remove(r.id); !s) return s;
-        audit(storage::AuditEventType::PolicyChange, "relay.removed", {}, {}, {{"relay", r.name}});
-        return {};
-    }
-    return fail(ErrorCode::NotFound, "no such relay");
-}
-
-// The enrolled relay a wake profile names, by id or by address. `why` explains a miss.
-std::optional<RelayRecord> Core::relayFor(const v1::WakeOnLanConfig& w, std::string* why) const {
-    const auto all = relays_->list();
-    for (const auto& r : all)
-        if (!w.relay_id().empty() && r.id.value.toBytes() == w.relay_id()) return r;
-    if (!w.relay_id().empty()) {
-        *why = "the relay configured for this endpoint is no longer enrolled (see `rws relay list`)";
-        return std::nullopt;
-    }
-    auto addr = parseRelayAddress(w.relay_address());
-    if (!addr) {
-        *why = addr.error().message;
-        return std::nullopt;
-    }
-    for (const auto& r : all)
-        if (r.host == addr->first && r.port == addr->second) return r;
-    *why = "relay " + w.relay_address() + " is not enrolled; run `rws relay enrol <name> " + w.relay_address() +
-           " --code-stdin` first";
-    return std::nullopt;
 }
 
 // ---------------- wake ----------------
@@ -219,22 +92,17 @@ Status Core::wake(const v1::Endpoint& e, ResultMap* result) {
     auto mac = wol::MacAddress::parse(w.mac_address());
     if (!mac) return std::unexpected(mac.error());
     const bool viaRelay = !w.relay_id().empty() || !w.relay_address().empty();
-    RelayRecord relay;
-    companion_client::Identity identity;
+    CompanionView relay;
     if (viaRelay) {
+        if (!companions_) return fail(ErrorCode::Unavailable, "relay wake unavailable: " + companionsError_);
         std::string why;
         const auto r = relayFor(w, &why);
         if (!r) return fail(ErrorCode::NotFound, "relay wake unavailable: " + why);
         relay = *r;
-        bool scope = false;
-        for (const auto& s : relay.scopes) scope = scope || s == companion_client::toString(companion_client::Scope::RelayWake);
-        if (!scope)
+        if (!relay.record.has(companion_client::Scope::RelayWake))
             return fail(ErrorCode::PermissionDenied, "relay '" + relay.name +
                                                          "' did not grant this controller the relay.wake scope; re-enrol with "
                                                          "`rws-companion enrol-code --scopes health,relay.wake`");
-        auto id = relays_->identity(false, {});
-        if (!id) return fail(id.error().code, "relay wake unavailable: " + id.error().message);
-        identity = std::move(*id);
     }
     auto sr = ensureSession(e);
     if (!sr) return std::unexpected(sr.error());
@@ -253,28 +121,20 @@ Status Core::wake(const v1::Endpoint& e, ResultMap* result) {
     Status posted;
     if (viaRelay) {
         struct Job {
-            companion_client::CompanionAddress address;
-            companion_client::Identity identity;
-            std::string pin, endpointId;
+            companion_client::Client client;
+            std::string endpointId;
             wol::MacAddress mac;
             Result<companion_client::WakeEmission> result = fail(ErrorCode::Cancelled, "not run");
         };
-        auto job = std::make_shared<Job>();
-        job->address.host = relay.host;
-        job->address.port = relay.port;
-        job->address.timeout = std::chrono::milliseconds(options_.relayTimeoutMs);
-        job->identity = std::move(identity);
-        job->pin = relay.pin;
+        auto job = std::make_shared<Job>(Job{companionClient(relay, options_.relayTimeoutMs), {}, {}});
         job->mac = *mac;
         job->endpointId = persist::idFromBytes<EndpointId>(e.id()).toString();
         const std::string relayName = relay.name;
         posted = runAsync(
             [job] {
-                companion_client::Client client(job->address, job->identity, job->pin);
                 companion_client::WakeOptions o;
                 o.endpointId = job->endpointId;
-                job->result = client.wake(job->mac, o);
-                vault::secureZero(job->identity.privateKeyPem.data(), job->identity.privateKeyPem.size());
+                job->result = job->client.wake(job->mac, o);
             },
             [this, job, key, relayName, timeoutS] {
                 if (!job->result) {

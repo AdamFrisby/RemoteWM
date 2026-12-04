@@ -19,12 +19,13 @@
 #include <QTimer>
 
 #include "core_api.pb.h"
-#include "relay_store.h"
 #include "rws/audio/policy.h"
 #include "rws/base/ids.h"
 #include "rws/base/result.h"
 #include "rws/clipboard/broker.h"
+#include "rws/companion_client/client.h"
 #include "rws/network/async_runner.h"
+#include "rws/projection/types.h"
 #include "rws/session/policy.h"
 #include "rws/domain/commands.h"
 #include "rws/ipc/server.h"
@@ -32,10 +33,13 @@
 #include "rws/session/reconnect.h"
 #include "rws/session/state_machine.h"
 #include "rws/storage/store.h"
+#include "rws/vault/one_shot_channel.h"
+#include "rws/vault/secure_buffer.h"
 #include "rws/vault/vault.h"
 
 namespace rws::seamless {
 class AgentClient;
+struct AgentEndpoint;
 }
 
 namespace rws::core {
@@ -58,6 +62,8 @@ struct Options {
     int clipboardConfirmTimeoutMs = 60000;        // how long a cross-zone paste waits for the user's answer
 };
 
+class WindowRingSink;  // seamless_agent.cpp: IWindowFrameSink on rws::frame rings
+
 struct ClientState {
     ipc::Connection* conn = nullptr;
     std::uint64_t serial = 0;  // never reused: identifies the client in deferred replies
@@ -65,13 +71,46 @@ struct ClientState {
     bool subscribed = false;
     bool frames = false;
     bool audit = false;
+    bool fdRings = false;         // SubscribeRequest.accepts_fd_rings
+    bool windowSurfaces = false;  // SubscribeRequest.window_surfaces
+    std::uint64_t subscribeOrder = 0;  // larger = subscribed later (ring reader election)
     v1::ClientKind kind = v1::CLIENT_KIND_UNSPECIFIED;
+};
+
+// An enrolled companion as core presents it: the store record plus the user's name for it.
+struct CompanionView {
+    companion_client::CompanionRecord record;
+    std::string name;     // user-chosen ("relay name") or the companion's own name
+    std::string idBytes;  // 16 bytes: RelayInfo.id, Endpoint.companion_id, WakeOnLanConfig.relay_id
+};
+
+// A Desktop Projection (design 8.13): the persisted definition plus its runtime transport.
+struct ProjectionRt {
+    std::string key;                 // projection id bytes
+    v1::Projection p;                // API form; session/surface ids are filled when published
+    std::string sessionKey;          // transport session ("" until the first start)
+    std::unique_ptr<companion_client::Tunnel> tunnel;
+    std::uint64_t epoch = 0;         // bumped by every start / stop: stale async completions are dropped
+    bool remoteStarted = false;      // the companion holds an attached projection for this id
+    bool firstFrame = false;
+};
+struct DesktopCacheEntry {           // last enumeration of one endpoint's companion
+    v1::EndpointVirtualDesktops summary;
+    std::vector<v1::VirtualDesktop> desktops;
+    std::vector<projection::VirtualDesktopDescriptor> descriptors;
+};
+
+// A surface core itself produces (per-window seamless stream) or relays with its descriptor.
+struct SurfaceRt {
+    v1::SurfaceInfo info;   // stored form: shm.ring_fd_attached == false
+    vault::UniqueFd fd;     // sealed ring memfd; invalid for named rings
 };
 
 struct SessionRt {
     SessionId id;
     std::string key;          // id as 16 raw bytes
     std::string endpointKey;  // endpoint id bytes
+    std::string projectionKey;  // non-empty: transport session of that Desktop Projection (projection.cpp)
     v1::ConnectionProfile profile;
     session::SessionStateMachine sm;
     session::ReconnectScheduler sched;
@@ -100,7 +139,12 @@ struct SessionRt {
 
     v1::Capabilities caps;
     bool haveCaps = false;
-    std::map<std::string, v1::SurfaceInfo> surfaces;
+    std::map<std::string, v1::SurfaceInfo> surfaces;       // desktop surfaces announced by the worker
+    std::map<std::string, vault::UniqueFd> surfaceFds;     // sealed ring memfd per surface id (subset of `surfaces`)
+    std::map<std::string, SurfaceRt> windowSurfaces;       // per-window seamless surfaces (by surface id)
+    bool workerFdCredentials = false;  // WorkerHello.accepts_fd_credentials
+    bool workerFdRings = false;        // WorkerHello.publishes_fd_rings
+    bool warnedInlineCredential = false;
     std::map<std::uint64_t, v1::RemoteWindow> windows;
     v1::PeerIdentity identity;
     bool haveIdentity = false;
@@ -129,8 +173,38 @@ struct SessionRt {
     std::string attemptFingerprint;               // identity observed during the current connect attempt
     bool attemptIdentityTrusted = false;          // ...and it matched the pin / was explicitly accepted
     bool credentialReleased = false;              // at most one vault release per connect attempt
+    // RDP Gateway (UC-110): its certificate is reviewed and pinned separately from the target's.
+    bool identityGateway = false;                 // the pending identity decision is about the gateway
+    std::string gatewayFingerprint;               // gateway identity observed during the current attempt
+    bool gatewayTrusted = false;
+    std::string acceptedGatewayFingerprint;       // accepted for this run without pinning
+    bool gatewayCredentialReleased = false;
+    std::string driveDirectory;                   // broker directory redirected into this session ("" = none)
+    bool driveReadOnly = false;
+    v1::AudioFormatChanged audioOutput;           // last worker report (output_state / muted / volume)
+    bool haveAudioOutput = false;
+    v1::RemoteMonitorLayoutChanged monitorLayout;
+    bool haveMonitorLayout = false;
+    v1::DisplayRequestResult displayResult;
+    bool haveDisplayResult = false;
+    std::optional<vault::SecureBuffer> oneTimeSecret;  // projection transport: the one-time RFB password of this attach
+    bool agentViaCompanion = false;               // seamless agent reached through the companion tunnel
 
     std::shared_ptr<seamless::AgentClient> agent;  // optional seamless-window agent (seamless_agent.cpp)
+    std::string seamlessMode;     // effective: unsupported | region_carved | per_window_capture ("" = not probed)
+    std::string seamlessDetail;
+    bool seamlessInput = false;   // window-targeted input is injected by the agent
+    std::shared_ptr<WindowRingSink> windowSink;            // outlives `agent`'s worker thread
+    std::unique_ptr<companion_client::Tunnel> agentTunnel; // companion path
+    std::uint64_t agentEpoch = 0; // invalidates tunnel jobs / retries of an earlier agent attempt
+    int agentRetry = 0;
+    std::map<std::uint64_t, std::string> windowSurfaceIds; // remote window id -> its surface id
+    std::map<std::uint64_t, v1::VisibilityTier> windowTiers;  // reported by the shell (ReportWindowVisibility)
+    std::set<std::uint64_t> agentInputReqs;                // acknowledged input requests in flight
+    std::map<std::uint32_t, std::uint64_t> agentKeysDown;  // keysym -> window it was pressed in
+    std::uint32_t agentButtons = 0;                        // PointerButtonMask held through the agent
+    std::uint64_t agentPointerWindow = 0;
+    std::int32_t agentPointerX = 0, agentPointerY = 0, agentWheelX = 0, agentWheelY = 0;
     QTimer* agentTimer = nullptr;
 
     std::uint64_t inputForwarded = 0;
@@ -181,6 +255,16 @@ private:
     void sendResponse(ClientState& c, v1::Response&& r);
     enum class Audience { All, Frames, Audit };
     void broadcast(v1::StateEvent ev, Audience audience = Audience::All);
+    // ---- surfaces and ring descriptors (surfaces.cpp)
+    enum class SurfaceDelivery { None, Plain, WithFd };
+    SurfaceDelivery surfaceDelivery(const ClientState& c, const v1::SurfaceInfo& info, bool hasFd) const;
+    void sendSurface(ClientState& c, const v1::SurfaceInfo& info, int ringFd, bool removed);
+    void announceSurface(const v1::SurfaceInfo& info, int ringFd, bool removed = false);
+    void sendLiveSurfaces(ClientState& c, bool withFd);
+    void updateWindowStreamDemand();  // seamless_agent.cpp: pause per-window streams nobody presents
+    void retractFdSurfaces(ClientState& c);
+    void electRingReader(ClientState* preferred);
+    void clientUnsubscribed(std::uint64_t serial);
     void fillStatus(v1::GetStatusResponse* out) const;
     void fillSnapshot(v1::Snapshot* out);
     v1::Endpoint decorated(const v1::Endpoint& e) const;
@@ -208,12 +292,48 @@ private:
     // Runs `work` on the network runner and `done` back on the core loop (dropped if core is gone).
     Status runAsync(std::function<void()> work, std::function<void()> done);
 
-    // ---- relay enrolment + relay wake (relay.cpp)
+    // ---- enrolled companions / relays (companions.cpp)
+    void openCompanionStore();
     void relayEnrol(ClientState& c, std::uint64_t requestId, const v1::RelayEnrolRequest& req);
     void fillRelays(v1::ListRelaysResponse* out) const;
     Status deleteRelay(const v1::DeleteRelayRequest& req);
-    std::optional<RelayRecord> relayFor(const v1::WakeOnLanConfig& w, std::string* why) const;
-    static v1::RelayInfo toProto(const RelayRecord& r);
+    std::optional<CompanionView> relayFor(const v1::WakeOnLanConfig& w, std::string* why) const;
+    static v1::RelayInfo toProto(const CompanionView& v);
+    std::vector<CompanionView> companionViews() const;
+    std::optional<CompanionView> companionById(const std::string& idBytes) const;
+    std::optional<CompanionView> companionForEndpoint(const std::string& endpointKey) const;
+    std::optional<CompanionView> resolveCompanion(const std::string& ref) const;  // name, id, companion name or address
+    companion_client::Client companionClient(const CompanionView& v, int timeoutMs = 0) const;
+    std::map<std::string, std::string> companionAliases() const;
+    void saveCompanionAliases(const std::map<std::string, std::string>& aliases);
+    void companionRemovedFromEndpoint(const std::string& endpointKey);
+
+    // ---- virtual desktop projection (projection.cpp)
+    void loadProjections();
+    Status saveProjection(const ProjectionRt& pr);
+    ProjectionRt* projectionByKey(const std::string& key);
+    ProjectionRt* projectionByRef(const std::string& ref);
+    v1::Projection toProto(const ProjectionRt& pr) const;
+    void publishProjection(const ProjectionRt& pr, bool removed = false);
+    void setProjectionState(ProjectionRt& pr, v1::ProjectionState state, const std::string& detail, const Error* error = nullptr);
+    void fillDesktopSummary(const std::string& endpointKey, v1::EndpointVirtualDesktops* out) const;
+    void listVirtualDesktops(ClientState& c, std::uint64_t requestId, const v1::ListVirtualDesktopsRequest& req);
+    void adoptEnumeration(const std::string& endpointKey, const Result<companion_client::ProjectionCapabilityReport>& report,
+                          const Result<std::vector<projection::VirtualDesktopDescriptor>>& desktops);
+    Result<v1::Projection> upsertProjection(v1::Projection p);
+    Status deleteProjection(const std::string& key);
+    Status startProjection(ProjectionRt& pr, bool confirm, ResultMap* result);
+    void projectionAttach(ProjectionRt& pr, companion_client::StartedProjection started, std::unique_ptr<companion_client::Tunnel> tunnel);
+    void projectionAuth(SessionRt& s, const v1::AuthenticationRequested& req);
+    void projectionSessionDown(SessionRt& s, const v1::Error& err);
+    void projectionSessionClosed(SessionRt& s);
+    void projectionFrame(SessionRt& s);
+    void projectionRemoteLock(SessionRt& s);
+    void projectionTunnelClosed(const std::string& key, std::uint64_t epoch, const std::string& reason);
+    void releaseProjectionTransport(ProjectionRt& pr, bool destroyOutput);
+    void stopProjection(ProjectionRt& pr, bool destroyOutput, const std::string& why);
+    void closeProjectionTunnels();
+    void registerProjectionCommands();
 
     // ---- session policy (policy.cpp)
     void loadPolicySettings();
@@ -259,14 +379,19 @@ private:
     bool applyEvent(SessionRt& s, session::SessionEvent e);
     void forceOffline(SessionRt& s);
     Result<SessionRt*> ensureSession(const v1::Endpoint& e);
+    SessionRt* createSession(const std::string& endpointKey, const v1::ConnectionProfile& profile);
+    bool hiddenByActiveWorkspace(const SessionRt& s) const;
     Status connectEndpoint(const v1::Endpoint& e, bool wakeFirst);
     void beginAttempt(SessionRt& s);
     Status launchWorker(SessionRt& s);
     void teardownWorker(SessionRt& s, bool graceful);
     void sendConnect(SessionRt& s);
-    bool sendToWorker(SessionRt& s, v1::CoreToWorker& msg);
+    bool sendToWorker(SessionRt& s, v1::CoreToWorker& msg, bool sensitive = false);  // sensitive: frame wiped once written
     void onWorkerConnection(SessionRt& s, ipc::Connection* conn);
-    void onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg);
+    void onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::ReceivedFds& fds);
+    // Delivers a secret to the session's worker: one-shot descriptor when the worker declared
+    // support, otherwise the deprecated inline path (sendSensitive). Consumes `secret`.
+    bool sendCredentialToWorker(SessionRt& s, v1::CoreToWorker& msg, vault::SecureBuffer secret);
     void onWorkerGone(SessionRt& s, bool crashed);
     void onTransportConnected(SessionRt& s);
     void onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, bool crashed);
@@ -301,6 +426,26 @@ private:
     void stopAgent(SessionRt& s);
     void pollAgent(SessionRt& s);
     Status agentWindowCommand(SessionRt& s, const v1::WindowCommand& cmd);
+    void openAgentTunnel(SessionRt& s);
+    void launchAgent(SessionRt& s, const seamless::AgentEndpoint& ep, bool reconnect);
+    void agentLost(SessionRt& s, const std::string& why);
+    void broadcastWindow(const SessionRt& s, const v1::RemoteWindow& w, bool isNew);
+    bool windowRingsNamed() const;
+    void applyWindowTier(SessionRt& s, std::uint64_t windowId);
+    Status reportWindowVisibility(const v1::ReportWindowVisibility& r);
+    bool routeWindowInput(SessionRt& s, const v1::InputEnvelope& input);
+    void agentReleaseInput(SessionRt& s);
+    // RDP feature wiring (rdp_features.cpp): gateway pins, drive redirection, displays
+    std::string gatewayPin(const std::string& profileId) const;
+    Status setGatewayPin(const std::string& profileId, const std::string& fingerprint);
+    void fillDriveRedirection(SessionRt& s, v1::Connect* c);
+    void applyZoneClipboardPolicy(const SessionRt& s, v1::ClipboardPolicy* policy) const;
+    bool zoneAllowsRichClipboard(const std::string& endpointKey) const;
+    void onMonitorLayout(SessionRt& s, const v1::RemoteMonitorLayoutChanged& layout);
+    void onDisplayResult(SessionRt& s, const v1::DisplayRequestResult& result);
+    void onAudioFormat(SessionRt& s, const v1::AudioFormatChanged& fmt);
+    void registerDisplayCommands();
+    void autoResizeForTile(SessionRt& s, const v1::Tile* tile, const v1::ReportTileGeometry& g);
     // clipboard
     void onWorkerClipboardOffer(SessionRt& s, const v1::ClipboardOffer& offer);
     void onWorkerClipboardData(SessionRt& s, const v1::ClipboardData& data);
@@ -325,6 +470,9 @@ private:
     ipc::Server* server_ = nullptr;
     std::map<ipc::Connection*, ClientState> clients_;
     std::uint64_t eventSeq_ = 0;
+    std::uint64_t ringReader_ = 0;      // serial of the one client that receives ring descriptors (0 = none)
+    std::uint64_t subscribeSeq_ = 0;
+    bool loggedLegacyShell_ = false;
     bool stopped_ = false;
 
     std::unique_ptr<storage::Store> store_;
@@ -351,7 +499,10 @@ private:
     std::string activeTopology_;
 
     std::unique_ptr<network::AsyncRunner> runner_;
-    std::unique_ptr<IRelayStore> relays_;
+    std::unique_ptr<companion_client::CompanionStore> companions_;
+    std::string companionsError_;
+    std::map<std::string, std::unique_ptr<ProjectionRt>> projections_;  // by projection id bytes
+    std::map<std::string, DesktopCacheEntry> desktopCache_;            // by endpoint id bytes
     audio::AudioPolicyCoordinator audio_;
     audio::AudioMode audioModeBeforeMute_ = audio::AudioMode::FollowFocus;
     std::set<std::string> audioMix_;  // session keys in the mix set
@@ -369,9 +520,27 @@ private:
 
     clipboard::ClipboardBroker broker_;
     // sessionKey empty = controller-local clipboard offered by the client with `clientSerial`.
-    struct OfferRef { clipboard::EntryId entry = 0; std::string sessionKey; std::string workerOfferId; std::uint64_t clientSerial = 0; };
+    struct OfferRef {
+        clipboard::EntryId entry = 0;
+        std::string sessionKey;
+        std::string workerOfferId;
+        std::uint64_t clientSerial = 0;
+        bool lazy = false;            // size unknown at offer time: content is fetched only on paste
+        bool hasText = true;
+        std::set<int> richFormats;    // v1::ClipboardFormat values other than text that the origin offers
+    };
     std::map<clipboard::EntryId, OfferRef> offers_;           // broker entry -> origin worker offer
-    struct Delivery { clipboard::SecureText text; std::string targetSession; };
+    struct Delivery {
+        clipboard::SecureText text;
+        std::string targetSession;
+        bool hasText = true;
+        std::string originSession, originOfferId;  // rich formats are fetched from the origin on demand
+        std::set<int> richFormats;
+    };
+    struct PendingPaste { std::string targetSession; bool confirmed = false; };  // waiting for a lazy text fetch
+    std::map<clipboard::EntryId, PendingPaste> pendingPastes_;
+    struct RichFetch { std::string originSession, originOfferId; int format = 0; std::string targetSession, deliveryId; };
+    std::vector<RichFetch> richFetches_;
     std::map<std::string, Delivery> deliveries_;              // offer id (bytes) -> pending text for target worker
     struct PendingConfirm { clipboard::EntryId entry = 0; std::string targetSession; qint64 deadlineMs = 0; };  // "" = controller
     std::map<std::uint64_t, PendingConfirm> confirms_;

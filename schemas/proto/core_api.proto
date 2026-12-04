@@ -46,6 +46,18 @@ message ConnectionProfile {
   bool is_default = 21;
   bool seamless_windows = 22;
   reserved 23 to 39;
+  // core integration (300-329): RDP Gateway (UC-110) and file transfer (16.6)
+  string gateway_username = 300;       // empty = `username`
+  string gateway_domain = 301;
+  bytes gateway_credential_id = 302;   // reference only; separate from credential_id (never "use the same credentials")
+  DriveRedirectionMode drive_redirection = 303;  // RDP: redirect core's per-endpoint broker directory as a drive
+  string drive_name = 304;             // drive label shown remotely; empty = "RWS"
+}
+
+enum DriveRedirectionMode {
+  DRIVE_REDIRECTION_MODE_OFF = 0;
+  DRIVE_REDIRECTION_MODE_READ_ONLY = 1;
+  DRIVE_REDIRECTION_MODE_READ_WRITE = 2;   // forced read-only for endpoints in the restricted (production) trust zone
 }
 
 message Endpoint {
@@ -81,6 +93,10 @@ message EndpointStatus {
   int64 last_seen_unix_ms = 2;
   repeated bytes session_ids = 3;
   Error last_error = 4;
+  // core integration (300-329)
+  string seamless_mode = 300;       // effective seamless capability: unsupported | region_carved | per_window_capture ("" = no session / not probed)
+  string seamless_detail = 301;     // why (agent id, "via companion", or the reason it is unsupported)
+  repeated string companion_scopes = 302;  // scopes granted by the endpoint's companion (Endpoint.companion_id); empty = none enrolled
 }
 
 message SurfaceInfo {             // lets the shell map frames directly
@@ -121,6 +137,14 @@ message Session {
   uint32 target_fps = 285;          // frame-rate target sent to the worker for the current tier (0 = suppressed)
   PersistencePolicy persistence_policy = 286;  // effective policy (UNSPECIFIED resolved to the default)
   bool stale = 287;                 // cached pixels must not be presented as live
+  // core integration (300-329)
+  bytes projection_id = 300;        // non-empty: this session is the transport of a Desktop Projection of endpoint_id (UC-113)
+  string seamless_mode = 301;       // unsupported | region_carved | per_window_capture (effective, verified by core)
+  bool seamless_input = 302;        // window-targeted input is injected by the seamless agent (per-window streams live)
+  string drive_directory = 303;     // local broker directory redirected into this session ("" = no drive redirection)
+  bool drive_read_only = 304;
+  RemoteMonitorLayoutChanged monitor_layout = 305;  // last layout reported by the worker (multi-monitor, 25.5)
+  DisplayRequestResult last_display_result = 306;   // outcome of the last session.resize / session.monitors.set
 }
 
 // Honest per-session audio state (design 17.1 UI distinctions).
@@ -131,6 +155,13 @@ message SessionAudioState {
   bool pinned = 4;
   float volume = 5;
   string detail = 6;     // e.g. "Audio unavailable in this connection mode."
+  // core integration (300-329): what the worker's audio output actually does (AudioFormatChanged)
+  string output_state = 300;   // "" (never reported) | idle | playing | muted | no_audio_server | not_built
+  bool output_muted = 301;     // worker applies the policy mute
+  float output_volume = 302;   // per-session gain applied by the worker
+  string output_detail = 303;  // non-secret diagnostic
+  uint32 sample_rate = 304;
+  uint32 channels = 305;
 }
 
 enum FitMode {
@@ -230,6 +261,8 @@ message VirtualDesktop {          // design 8.13 descriptor
   string permission_state = 11;
   IdentityStability identity_stability = 12;
   int64 last_observed_unix_ms = 13;
+  // core integration (300-329)
+  string mode_label = 300;          // design 5.15 step 3: Independent | Active-only | Dedicated virtual output | Permission required | Unsupported
 }
 
 message Projection {
@@ -250,6 +283,13 @@ message Projection {
   TrustZone trust_zone = 15;
   Error last_error = 16;
   reserved 17 to 31;
+  // core integration (300-329)
+  bool changes_physical_console = 300;  // active-only source: show the persistent local-console-impact indicator
+  string state_detail = 301;            // human-readable reason for `state` (e.g. "ready_but_inactive: awaiting explicit activation")
+  string companion_marker = 302;        // source selector: companion-managed marker ("" = none)
+  string source_name = 303;             // display name of the source at publish time (hint only, never an identity)
+  bool view_only = 304;
+  string provider = 305;                // provider name, e.g. "xvnc-virtual-output"
 }
 
 message CredentialInfo {          // metadata only; never secret material
@@ -346,7 +386,22 @@ message ListProjectionsResponse { repeated Projection projections = 1; }
 message ListVirtualDesktopsRequest { bytes endpoint_id = 1; bool refresh = 2; }
 message ListVirtualDesktopsResponse {
   repeated VirtualDesktop desktops = 1;
+  VirtualDesktopCapabilities capabilities = 2;   // of the single requested endpoint; see `endpoints` otherwise
+  repeated EndpointVirtualDesktops endpoints = 300;  // one entry per endpoint that has an associated companion
+}
+// Per-endpoint projection capability + permission state (design 9.7), cached by core.
+message EndpointVirtualDesktops {
+  bytes endpoint_id = 1;
   VirtualDesktopCapabilities capabilities = 2;
+  string provider = 3;
+  string enumerate_permission = 4;  // granted | required | denied | unknown
+  string project_permission = 5;
+  string manage_permission = 6;
+  int64 observed_unix_ms = 7;       // when the companion last answered (0 = never)
+  bool from_cache = 8;              // true: not refreshed by this request
+  Error error = 9;                  // last enumeration error (companion unreachable, ...); desktops are then the cached ones
+  string unsupported_reason = 10;   // honest explanation when no mode is supported
+  string best_mode_label = 11;
 }
 message ListCredentialsRequest {}
 message ListCredentialsResponse { repeated CredentialInfo credentials = 1; }
@@ -431,6 +486,13 @@ message SubscribeRequest {
   bool include_snapshot = 1;      // first StateEvent is a full Snapshot
   bool frame_notifications = 2;   // FrameReady / CursorChanged (shell only)
   bool audit = 3;
+  // core integration (300-329)
+  // The client opens frame rings from sealed memfds attached to StateEvent.surface_changed
+  // (rws::frame::FrameRingReader::openFd). Without it only named-shm surfaces are announced.
+  bool accepts_fd_rings = 300;
+  // The client presents per-window seamless surfaces (SurfaceInfo.shm.window_id != 0,
+  // RemoteWindow.surface_id set). Without it windows stay crops of the desktop surface.
+  bool window_surfaces = 301;
 }
 message UnsubscribeRequest {}
 
@@ -464,6 +526,14 @@ message ReportTileGeometry {      // lets core derive visibility tiers / resolut
   VisibilityTier visibility = 3;
   double scale = 4;
 }
+// Per-window visibility of a seamless window that has its own surface: drives the agent's
+// stream tier (FOCUSED = interactive, VISIBLE, THUMBNAIL = background, HIDDEN_PERSISTENT = paused,
+// UNSPECIFIED = automatic). Fire-and-forget or with request_id.
+message ReportWindowVisibility {
+  bytes session_id = 1;
+  uint64 window_id = 2;
+  VisibilityTier visibility = 3;
+}
 
 message Empty {}
 
@@ -484,8 +554,12 @@ message RelayEnrolRequest {
   string address = 2;               // host[:port], default port 47810
   SecretEntry code = 3;
   uint32 timeout_ms = 4;            // 0 = 5000
+  repeated string scopes = 300;     // scopes the caller expects the code to grant (the companion decides; see missing_scopes)
 }
-message RelayEnrolResponse { RelayInfo relay = 1; }
+message RelayEnrolResponse {
+  RelayInfo relay = 1;
+  repeated string missing_scopes = 300;  // expected but not granted by the enrolment code
+}
 message ListRelaysRequest {}
 message ListRelaysResponse {
   repeated RelayInfo relays = 1;
@@ -554,6 +628,8 @@ message ClientToCore {
     ListRelaysRequest list_relays = 281;
     DeleteRelayRequest delete_relay = 282;
     DeleteTopologyRequest delete_topology = 283;
+    // core integration (300-329)
+    ReportWindowVisibility report_window_visibility = 300;
   }
   reserved 78 to 127;
 }
@@ -622,6 +698,8 @@ message IdentityDecisionRequested {
   string pinned_fingerprint_sha256 = 4;
 }
 message SessionFrameReady { bytes session_id = 1; FrameReady frame = 2; }
+message SessionMonitorLayoutChanged { bytes session_id = 1; RemoteMonitorLayoutChanged layout = 2; }
+message SessionDisplayRequestResult { bytes session_id = 1; DisplayRequestResult result = 2; }
 message SessionCursorChanged { bytes session_id = 1; CursorChanged cursor = 2; }
 message Notification { string severity = 1; string text = 2; bytes endpoint_id = 3; }
 
@@ -652,6 +730,9 @@ message StateEvent {
     InvokeCommandRequest ui_command = 30;     // core asks shell to run a UI-only command
     // core work stream (280-299)
     ClipboardConfirmationRequested clipboard_confirmation = 280;  // answer with command clipboard.confirm
+    // core integration (300-329)
+    SessionMonitorLayoutChanged monitor_layout_changed = 300;
+    SessionDisplayRequestResult display_request_result = 301;
   }
   reserved 31 to 63;
 }

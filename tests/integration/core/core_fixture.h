@@ -28,8 +28,12 @@
 #include "core_api.pb.h"
 #include "rws/base/log.h"
 #include "rws/ipc/auth.h"
+#include <fcntl.h>
+#include <unistd.h>
+
 #include "rws/ipc/client.h"
 #include "rws/storage/testing.h"
+#include "rws/vault/one_shot_channel.h"
 
 using namespace rws;
 namespace fs = std::filesystem;
@@ -43,6 +47,17 @@ inline std::string g_logs;
 
 inline std::string passwordHash() {
     return QCryptographicHash::hash(QByteArray::fromStdString(kPassword), QCryptographicHash::Sha256).toHex().toStdString();
+}
+
+// RWS_TEST_LEGACY_TRANSPORT=1 runs the whole suite in the pre-migration mode: mock workers use
+// named shm rings + inline credentials and the test client does not accept ring descriptors.
+inline bool legacyTransport() { return qEnvironmentVariableIntValue("RWS_TEST_LEGACY_TRANSPORT") == 1; }
+
+inline int openFdCount() {
+    int n = 0;
+    std::error_code ec;
+    for (auto it = fs::directory_iterator("/proc/self/fd", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) ++n;
+    return n;
 }
 
 inline void pump(int ms) {
@@ -70,10 +85,23 @@ public:
     explicit ApiClient(const QString& path) : client_(path) {
         client_.setAutoReconnect(false);
         QObject::connect(&client_, &ipc::Client::messageReceived, &client_, [this](const QByteArray& payload) {
+            ipc::ReceivedFds fds = client_.takeReceivedFds();
             v1::CoreToClient m;
             if (!m.ParseFromArray(payload.constData(), static_cast<int>(payload.size()))) return;
-            if (m.has_response()) responses_[m.response().request_id()] = m.response();
-            else events_.push_back(m.event());
+            if (m.has_response()) {
+                responses_[m.response().request_id()] = m.response();
+                return;
+            }
+            fdsSeen_ += fds.size();
+            if (m.event().has_surface_changed()) {
+                const auto& sc = m.event().surface_changed();
+                if (sc.surface().shm().ring_fd_attached() && fds.size() == 1) {
+                    rings_[sc.surface().surface_id()] = Ring{sc.surface().shm().generation(), vault::UniqueFd(fds.take(0))};
+                } else if (sc.removed()) {
+                    rings_.erase(sc.surface().surface_id());
+                }
+            }
+            events_.push_back(m.event());
         });
         QObject::connect(&client_, &ipc::Client::disconnected, &client_, [this] { disconnected_ = true; });
     }
@@ -157,12 +185,32 @@ public:
     }
 
     std::deque<v1::StateEvent>& events() { return events_; }
+    // Opens a surface the way a shell does: from the descriptor that came with its
+    // surface_changed event when there is one, by name for legacy named rings.
+    Result<frame::FrameRingReader> openRing(const v1::SurfaceInfo& surface) {
+        auto it = rings_.find(surface.surface_id());
+        if (it != rings_.end() && it->second.generation == surface.shm().generation()) {
+            const int dup = ::fcntl(it->second.fd.get(), F_DUPFD_CLOEXEC, 0);
+            if (dup < 0) return fail(ErrorCode::IoError, "dup failed");
+            return frame::FrameRingReader::openFd(dup);
+        }
+        if (surface.shm().shm_name().empty()) return fail(ErrorCode::NotFound, "no ring descriptor received for this surface generation");
+        return frame::FrameRingReader::open(surface.shm().shm_name());
+    }
+    bool hasRingFd(const std::string& surfaceId) const { return rings_.count(surfaceId) > 0; }
+    std::size_t ringFdCount() const { return rings_.size(); }
+    std::size_t fdsSeen() const { return fdsSeen_; }
+    void dropRings() { rings_.clear(); }
+    ipc::Client& raw() { return client_; }
     bool disconnected() const { return disconnected_; }
 
 private:
     ipc::Client client_;
     std::map<std::uint64_t, v1::Response> responses_;
     std::deque<v1::StateEvent> events_;
+    struct Ring { std::uint64_t generation = 0; vault::UniqueFd fd; };
+    std::map<std::string, Ring> rings_;
+    std::size_t fdsSeen_ = 0;
     std::uint64_t nextId_ = 0;
     bool disconnected_ = false;
 };
@@ -175,6 +223,8 @@ protected:
         data_ = tmp_.path() + "/data";
         qputenv("RWS_RUNTIME_DIR", runtime_.toLocal8Bit());
         qunsetenv("RWS_CORE_SOCKET");
+        if (legacyTransport()) qputenv("RWS_MOCK_WORKER_FLAGS", "--legacy-rings --legacy-credentials");
+        else qunsetenv("RWS_MOCK_WORKER_FLAGS");
         startCore();
     }
     void TearDown() override {
@@ -199,12 +249,17 @@ protected:
         core_.reset();
         pump(100);
     }
-    void subscribe(bool frames = true) {
+    static v1::ClientToCore subscribeRequest(bool frames = true, bool fdRings = !legacyTransport(), bool windows = false) {
         v1::ClientToCore req;
         req.mutable_subscribe()->set_include_snapshot(true);
         req.mutable_subscribe()->set_frame_notifications(frames);
         req.mutable_subscribe()->set_audit(true);
-        auto r = client_->request(req);
+        req.mutable_subscribe()->set_accepts_fd_rings(fdRings);
+        req.mutable_subscribe()->set_window_surfaces(windows);
+        return req;
+    }
+    void subscribe(bool frames = true) {
+        auto r = client_->request(subscribeRequest(frames));
         ASSERT_EQ(r.error().code(), v1::ERROR_CODE_OK);
     }
     v1::Endpoint addEndpoint(const std::string& name, const std::map<std::string, std::string>& options,

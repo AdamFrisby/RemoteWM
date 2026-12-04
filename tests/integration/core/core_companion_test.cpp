@@ -1,0 +1,685 @@
+// Companion-backed features against the REAL rws-companion: virtual desktop projection (UC-113)
+// with the real Xvnc provider and the real rws-vnc-worker, and the seamless agent reached
+// through the companion tunnel. Tests skip when a required program is not available.
+#include "core_fixture.h"
+
+#include <QFile>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QTcpServer>
+#include <QTcpSocket>
+
+using namespace rws_core_test;
+
+namespace {
+
+QString binDir() { return QCoreApplication::applicationDirPath(); }
+bool haveProgram(const char* name) { return !QStandardPaths::findExecutable(QString::fromLatin1(name)).isEmpty(); }
+quint16 freeTcpPort() {
+    QTcpServer s;
+    s.listen(QHostAddress::LocalHost, 0);
+    return s.serverPort();
+}
+bool portOpen(quint16 port) {
+    QTcpSocket s;
+    s.connectToHost(QHostAddress::LocalHost, port);
+    return s.waitForConnected(300);
+}
+
+class CompanionTest : public CoreTest {
+protected:
+    void TearDown() override {
+        stopCompanion();
+        CoreTest::TearDown();
+    }
+    // Runs a helper to completion while the in-process core keeps serving.
+    static std::pair<int, std::string> run(const QString& program, const QStringList& args, const QByteArray& input = {},
+                                           int timeoutMs = 30000) {
+        QProcess p;
+        p.start(program, args);
+        if (!p.waitForStarted(5000)) return {-1, {}};
+        if (!input.isEmpty()) p.write(input);
+        p.closeWriteChannel();
+        waitFor([&] { return p.state() == QProcess::NotRunning; }, timeoutMs);
+        if (p.state() != QProcess::NotRunning) {
+            p.kill();
+            p.waitForFinished(2000);
+            return {-2, {}};
+        }
+        return {p.exitCode(), (p.readAllStandardOutput() + p.readAllStandardError()).toStdString()};
+    }
+    void startCompanion(const std::string& extraJson) {
+        if (port_ == 0) port_ = freeTcpPort();
+        config_ = tmp_.path() + "/companion.json";
+        state_ = tmp_.path() + "/companion-state";
+        std::ofstream(config_.toStdString()) << R"({"name":"endpoint-companion","listen_address":"127.0.0.1","port":)" << port_
+                                             << (extraJson.empty() ? "" : ",") << extraJson << "}";
+        companion_ = std::make_unique<QProcess>();
+        companion_->setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        companion_->start(binDir() + "/rws-companion", {"run", "--config", config_, "--state-dir", state_});
+        ASSERT_TRUE(companion_->waitForStarted(5000));
+        ASSERT_TRUE(waitFor([&] { return portOpen(port_); }, 10000)) << "companion did not start listening";
+    }
+    void stopCompanion() {
+        if (!companion_) return;
+        companion_->terminate();
+        if (!companion_->waitForFinished(8000)) companion_->kill();
+        companion_->waitForFinished(2000);
+        companion_.reset();
+    }
+    std::string enrolCode(const QString& scopes) {
+        auto [rc, out] = run(binDir() + "/rws-companion", {"enrol-code", "--scopes", scopes, "--config", config_, "--state-dir", state_});
+        EXPECT_EQ(rc, 0) << out;
+        const auto m = QRegularExpression(R"(valid \d+ s\): (\S+))").match(QString::fromStdString(out));
+        EXPECT_TRUE(m.hasMatch()) << out;
+        return m.captured(1).toStdString();
+    }
+    // Enrols through the core API; returns the relay / companion id (bytes).
+    std::string enrol(const QString& scopes, const std::vector<std::string>& expect) {
+        v1::ClientToCore req;
+        auto* en = req.mutable_relay_enrol();
+        en->set_name("ws-companion");
+        en->set_address("127.0.0.1:" + std::to_string(port_));
+        en->mutable_code()->set_secret(enrolCode(scopes));
+        en->mutable_code()->set_sensitive(true);
+        for (const auto& s : expect) en->add_scopes(s);
+        auto r = client_->request(req, 20000);
+        EXPECT_EQ(r.error().code(), v1::ERROR_CODE_OK) << r.error().message();
+        EXPECT_EQ(r.relay_enrol().missing_scopes_size(), 0);
+        return r.relay_enrol().relay().id();
+    }
+    std::optional<v1::Projection> projection(const std::string& id) {
+        v1::ClientToCore req;
+        req.mutable_list_projections();
+        for (const auto& p : client_->request(req).list_projections().projections())
+            if (p.id() == id) return p;
+        return std::nullopt;
+    }
+    bool waitProjection(const std::string& id, v1::ProjectionState state, int timeoutMs = 45000) {
+        return waitFor([&] { auto p = projection(id); return p && p->state() == state; }, timeoutMs);
+    }
+    std::string describe(const std::string& id) {
+        auto p = projection(id);
+        if (!p) return "<gone>";
+        return v1::ProjectionState_Name(p->state()) + " detail=" + p->state_detail() + " error=" + p->last_error().message();
+    }
+    static std::string uuid(const std::string& bytes) { return Uuid::fromBytes(bytes)->toString(); }
+
+    quint16 port_ = 0;
+    QString config_, state_;
+    std::unique_ptr<QProcess> companion_;
+};
+
+TEST_F(CompanionTest, PublishVirtualDesktopThroughRealCompanionXvncAndVncWorker) {
+    for (const char* f : {"/rws-companion", "/rws-vnc-worker"})
+        if (!QFile::exists(binDir() + f)) GTEST_SKIP() << f << " not built";
+    for (const char* p : {"Xvnc", "vncpasswd", "xterm"})
+        if (!haveProgram(p)) GTEST_SKIP() << p << " not installed";
+    ASSERT_EQ(client_->request(subscribeRequest(true)).error().code(), v1::ERROR_CODE_OK);
+    const std::string output = "rwsct" + std::to_string(QCoreApplication::applicationPid());
+    const std::string outputs = R"("projection":{"outputs":[{"name":")" + output +
+                                R"(","session_command":["xterm","-bg","white","-fg","black","-geometry","100x30+0+0"]}]})";
+    auto outputAlive = [&] { return std::system(("pgrep -f 'Xvn[c].*RWS " + output + "' >/dev/null 2>&1").c_str()) == 0; };
+    startCompanion(outputs);
+    if (HasFatalFailure()) return;
+
+    // An endpoint without a companion: honest "unsupported", no invented desktops.
+    auto ep = addEndpoint("ws", {});
+    {
+        v1::ClientToCore req;
+        req.mutable_list_virtual_desktops()->set_endpoint_id(ep.id());
+        auto r = client_->request(req, 15000);
+        ASSERT_EQ(r.error().code(), v1::ERROR_CODE_OK) << r.error().message();
+        EXPECT_EQ(r.list_virtual_desktops().desktops_size(), 0);
+        ASSERT_EQ(r.list_virtual_desktops().endpoints_size(), 1);
+        EXPECT_NE(r.list_virtual_desktops().endpoints(0).unsupported_reason().find("no companion"), std::string::npos);
+    }
+    // Enrol and associate through the CLI (`rws companion enrol` is the relay enrolment plus scopes).
+    const bool haveCli = QFile::exists(binDir() + "/rws");
+    const QStringList cli{"--socket", core_->socketPath()};
+    if (haveCli) {
+        // A code that grants less than asked is reported (and still enrolled).
+        auto [shortRc, shortOut] = run(binDir() + "/rws", cli + QStringList{"companion", "enrol", "127.0.0.1:" + QString::number(port_),
+                                                                           "--code-stdin", "--scopes", "health,projection", "--name", "ws-companion"},
+                                       QByteArray::fromStdString(enrolCode("health")) + "\n");
+        EXPECT_NE(shortRc, 0) << shortOut;
+        EXPECT_NE(shortOut.find("vdesktop.project"), std::string::npos) << shortOut;
+        auto [rc, out] = run(binDir() + "/rws", cli + QStringList{"companion", "enrol", "127.0.0.1:" + QString::number(port_), "--code-stdin",
+                                                                  "--scopes", "health,projection", "--name", "ws-companion"},
+                             QByteArray::fromStdString(enrolCode("health,projection")) + "\n");
+        ASSERT_EQ(rc, 0) << out;
+        EXPECT_NE(out.find("Enrolled companion ws-companion"), std::string::npos) << out;
+        auto [arc, aout] = run(binDir() + "/rws", cli + QStringList{"endpoint", "companion", "ws", "ws-companion"});
+        ASSERT_EQ(arc, 0) << aout;
+        EXPECT_NE(aout.find("vdesktop.project"), std::string::npos) << aout;
+        auto [lrc, lout] = run(binDir() + "/rws", cli + QStringList{"relay", "list"});
+        EXPECT_EQ(lrc, 0);
+        EXPECT_NE(lout.find("ws-companion"), std::string::npos) << "the relay commands see the same store: " << lout;
+    } else {
+        const std::string companionId = enrol("health,projection", {"projection"});
+        ASSERT_EQ(companionId.size(), 16u);
+        ep.set_companion_id(companionId);
+        v1::ClientToCore req;
+        *req.mutable_upsert_endpoint()->mutable_endpoint() = ep;
+        ASSERT_EQ(client_->request(req).error().code(), v1::ERROR_CODE_OK);
+    }
+    {
+        v1::ClientToCore req;
+        req.mutable_get_endpoint()->set_id(ep.id());
+        ep = client_->request(req).get_endpoint().endpoint();
+        ASSERT_EQ(ep.companion_id().size(), 16u);
+        const auto& scopes = ep.status().companion_scopes();
+        EXPECT_NE(std::find(scopes.begin(), scopes.end(), "vdesktop.project"), scopes.end());
+    }
+
+    // Enumeration: descriptor, mode label, permission state; then served from the cache.
+    v1::VirtualDesktop desktop;
+    {
+        v1::ClientToCore req;
+        req.mutable_list_virtual_desktops()->set_endpoint_id(ep.id());
+        req.mutable_list_virtual_desktops()->set_refresh(true);
+        auto r = client_->request(req, 20000);
+        ASSERT_EQ(r.error().code(), v1::ERROR_CODE_OK) << r.error().message();
+        const auto& l = r.list_virtual_desktops();
+        ASSERT_EQ(l.desktops_size(), 1) << l.endpoints(0).unsupported_reason() << l.endpoints(0).error().message();
+        desktop = l.desktops(0);
+        EXPECT_EQ(desktop.endpoint_id(), ep.id());
+        EXPECT_EQ(desktop.mode(), v1::DESKTOP_PROJECTION_MODE_DEDICATED_VIRTUAL_OUTPUT);
+        EXPECT_EQ(desktop.mode_label(), "Dedicated virtual output");
+        EXPECT_EQ(desktop.permission_state(), "granted");
+        EXPECT_FALSE(desktop.changes_physical_console());
+        EXPECT_GT(desktop.last_observed_unix_ms(), 0);
+        ASSERT_EQ(l.endpoints_size(), 1);
+        EXPECT_FALSE(l.endpoints(0).from_cache());
+        EXPECT_EQ(l.endpoints(0).project_permission(), "granted");
+        EXPECT_EQ(l.endpoints(0).best_mode_label(), "Dedicated virtual output");
+        EXPECT_TRUE(l.capabilities().requires_companion());
+
+        req.mutable_list_virtual_desktops()->set_refresh(false);
+        auto cached = client_->request(req, 5000);
+        ASSERT_EQ(cached.list_virtual_desktops().desktops_size(), 1);
+        EXPECT_TRUE(cached.list_virtual_desktops().endpoints(0).from_cache());
+        EXPECT_EQ(cached.list_virtual_desktops().desktops(0).last_observed_unix_ms(), desktop.last_observed_unix_ms());
+    }
+    EXPECT_FALSE(outputAlive()) << "enumerating must not start anything on the endpoint";
+    if (haveCli) {
+        auto [rc, out] = run(binDir() + "/rws", cli + QStringList{"endpoint", "desktops", "ws"});
+        EXPECT_EQ(rc, 0) << out;
+        EXPECT_NE(out.find("Dedicated virtual output"), std::string::npos) << out;
+        EXPECT_NE(out.find(desktop.display_name()), std::string::npos) << out;
+    }
+
+    // Active-only needs an explicit confirmation, and a requested mode is never substituted.
+    {
+        v1::ClientToCore up;
+        auto* p = up.mutable_upsert_projection()->mutable_projection();
+        p->set_endpoint_id(ep.id());
+        p->set_virtual_desktop_id(desktop.id());
+        p->set_alias("active-only attempt");
+        p->set_requested_mode(v1::DESKTOP_PROJECTION_MODE_ACTIVE_ONLY);
+        auto created = client_->request(up);
+        ASSERT_EQ(created.error().code(), v1::ERROR_CODE_OK) << created.error().message();
+        const std::string pid = created.upsert_projection().projection().id();
+        EXPECT_EQ(created.upsert_projection().projection().state(), v1::PROJECTION_STATE_READY);
+        auto refused = client_->invoke("projection.publish", {{"projection", uuid(pid)}});
+        EXPECT_EQ(refused.error().code(), v1::ERROR_CODE_PERMISSION_DENIED);
+        EXPECT_NE(refused.error().message().find("confirm=true"), std::string::npos) << refused.error().message();
+        EXPECT_EQ(projection(pid)->state(), v1::PROJECTION_STATE_READY);
+        auto confirmed = client_->invoke("projection.publish", {{"projection", uuid(pid)}, {"confirm", "true"}});
+        ASSERT_EQ(confirmed.error().code(), v1::ERROR_CODE_OK) << confirmed.error().message();
+        ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_ERROR)) << describe(pid);
+        EXPECT_NE(projection(pid)->last_error().message().find("never substituted"), std::string::npos) << describe(pid);
+        EXPECT_TRUE(projection(pid)->session_id().empty());
+        EXPECT_FALSE(outputAlive()) << "a refused mode must not start the output";
+        v1::ClientToCore del;
+        del.mutable_delete_projection()->set_id(pid);
+        ASSERT_EQ(client_->request(del).error().code(), v1::ERROR_CODE_OK);
+    }
+
+    // Publish: enumerate -> prove -> start -> tunnel -> ordinary VNC worker with the one-time password.
+    const std::size_t mark = client_->events().size();
+    std::string pid;
+    if (haveCli) {  // rws projection publish ... --wait: end to end through the CLI
+        auto [rc, out] = run(binDir() + "/rws",
+                             cli + QStringList{"--json", "projection", "publish", "ws", QString::fromStdString(desktop.display_name()), "--name",
+                                               "ws / build", "--size", "800x600", "--wait", "--timeout", "60"},
+                             {}, 70000);
+        ASSERT_EQ(rc, 0) << out;
+        const auto m = QRegularExpression(R"re("id"\s*:\s*"([0-9a-f-]{36})")re").match(QString::fromStdString(out));
+        ASSERT_TRUE(m.hasMatch()) << out;
+        pid = Uuid::parse(m.captured(1).toStdString())->toBytes();
+        auto [lrc, lout] = run(binDir() + "/rws", cli + QStringList{"projection", "list"});
+        EXPECT_EQ(lrc, 0);
+        EXPECT_NE(lout.find("ws / build"), std::string::npos) << lout;
+        EXPECT_NE(lout.find("live"), std::string::npos) << lout;
+    } else {
+        auto pub = client_->invoke("projection.publish", {{"endpoint", "ws"}, {"desktop", desktop.display_name()}, {"alias", "ws / build"},
+                                                           {"width", "800"}, {"height", "600"}});
+        ASSERT_EQ(pub.error().code(), v1::ERROR_CODE_OK) << pub.error().message();
+        EXPECT_EQ(pub.invoke_command().result().at("status"), "starting");
+        pid = Uuid::parse(pub.invoke_command().result().at("projection"))->toBytes();
+    }
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_LIVE)) << describe(pid);
+    auto live = *projection(pid);
+    EXPECT_EQ(live.alias(), "ws / build");
+    EXPECT_EQ(live.negotiated_mode(), v1::DESKTOP_PROJECTION_MODE_DEDICATED_VIRTUAL_OUTPUT);
+    EXPECT_EQ(live.transport(), v1::PROTOCOL_COMPANION_RFB);
+    EXPECT_EQ(live.endpoint_id(), ep.id());
+    EXPECT_FALSE(live.surface_id().empty());
+    ASSERT_FALSE(live.session_id().empty());
+    const std::string sid = live.session_id();
+    auto s = client_->session(sid);
+    ASSERT_TRUE(s.has_value());
+    EXPECT_EQ(s->projection_id(), pid) << "the session is tagged as a projection of the endpoint";
+    EXPECT_EQ(s->endpoint_id(), ep.id());
+    EXPECT_TRUE(s->state() == v1::SESSION_STATE_CONNECTED_BACKGROUND || s->state() == v1::SESSION_STATE_OUTPUT_SUPPRESSED)
+        << v1::SessionState_Name(s->state());
+    EXPECT_TRUE(outputAlive());
+    // Lifecycle states were published as StateEvents.
+    for (auto want : {v1::PROJECTION_STATE_STARTING, v1::PROJECTION_STATE_LIVE})
+        EXPECT_TRUE(client_->waitEvent(
+            [&](const v1::StateEvent& e) {
+                return e.has_projection_changed() && e.projection_changed().projection().id() == pid &&
+                       e.projection_changed().projection().state() == want;
+            },
+            mark, 2000))
+            << v1::ProjectionState_Name(want);
+    // The endpoint's own session is not this one: the endpoint itself is still not connected.
+    {
+        v1::ClientToCore req;
+        req.mutable_get_endpoint()->set_id(ep.id());
+        const auto e = client_->request(req).get_endpoint().endpoint();
+        for (const auto& id : e.status().session_ids()) EXPECT_NE(id, sid);
+    }
+    // Pixels: the surface is tagged with the projection and shows the xterm (white on the root).
+    ASSERT_GE(s->surfaces_size(), 1);
+    EXPECT_EQ(s->surfaces(0).projection_id(), pid);
+    bool nonBlank = false;
+    EXPECT_TRUE(waitFor(
+        [&] {
+            auto cur = client_->session(sid);
+            if (!cur || cur->surfaces_size() == 0) return false;
+            auto reader = client_->openRing(cur->surfaces(cur->surfaces_size() - 1));
+            if (!reader) return false;
+            auto v = reader->acquireLatest(frame::AcquireMode::AllowRepeat);
+            if (!v) return false;
+            const auto first = v->pixels[0];
+            for (std::size_t i = 0; i < v->pixels.size(); i += 1021) nonBlank = nonBlank || v->pixels[i] != first;
+            reader->release();
+            return nonBlank;
+        },
+        20000))
+        << "projection must deliver non-blank frames";
+    // The one-time password went to the worker only: nothing in the vault / credential table.
+    EXPECT_EQ(client_->counter("projection_passwords_delivered"), 1);
+    EXPECT_EQ(client_->counter("credentials_delivered"), 0);
+    EXPECT_EQ(client_->counter("credentials_stored"), 0);
+    {
+        v1::ClientToCore req;
+        req.mutable_list_credentials();
+        EXPECT_EQ(client_->request(req).list_credentials().credentials_size(), 0);
+    }
+
+    // Focus + input like any other tile.
+    if (haveCli) {
+        auto [rc, out] = run(binDir() + "/rws", cli + QStringList{"projection", "focus", "ws / build"});
+        ASSERT_EQ(rc, 0) << out;
+    } else {
+        auto foc = client_->invoke("projection.focus", {{"projection", "ws / build"}});
+        ASSERT_EQ(foc.error().code(), v1::ERROR_CODE_OK) << foc.error().message();
+    }
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_FOCUSED));
+    EXPECT_TRUE(client_->session(sid)->input_enabled());
+    const auto fwd = client_->counter("input_forwarded");
+    {
+        v1::ClientToCore in;
+        auto* ptr = in.mutable_input()->mutable_pointer();
+        ptr->set_session_id(sid);
+        ptr->set_x(100);
+        ptr->set_y(100);
+        client_->fire(in);
+    }
+    EXPECT_TRUE(waitFor([&] { return client_->counter("input_forwarded") == fwd + 1; }));
+
+    // Stop: only the transport closes; the output and its applications survive.
+    if (haveCli) {
+        auto [rc, out] = run(binDir() + "/rws", cli + QStringList{"projection", "stop", "ws / build"});
+        ASSERT_EQ(rc, 0) << out;
+        EXPECT_NE(out.find("output: kept"), std::string::npos) << out;
+    } else {
+        auto stop = client_->invoke("projection.stop", {{"projection", uuid(pid)}});
+        ASSERT_EQ(stop.error().code(), v1::ERROR_CODE_OK) << stop.error().message();
+        EXPECT_EQ(stop.invoke_command().result().at("output"), "kept");
+    }
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_STOPPED, 10000)) << describe(pid);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
+    pump(1500);
+    EXPECT_TRUE(outputAlive()) << "stop must leave the virtual output and its applications running";
+    EXPECT_EQ(std::system(("pgrep -f 'xter[m].*-bg white' >/dev/null 2>&1")), 0) << "applications must survive a stop";
+
+    // Publish again: revalidated and re-attached with a fresh one-time password, same session id.
+    auto again = client_->invoke("projection.publish", {{"projection", "ws / build"}});
+    ASSERT_EQ(again.error().code(), v1::ERROR_CODE_OK) << again.error().message();
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_LIVE)) << describe(pid);
+    EXPECT_EQ(projection(pid)->session_id(), sid);
+    EXPECT_EQ(client_->counter("projection_passwords_delivered"), 2);
+
+    // Destroying the output is a separate, explicitly confirmed request.
+    auto noConfirm = client_->invoke("projection.stop", {{"projection", uuid(pid)}, {"destroy", "true"}});
+    EXPECT_EQ(noConfirm.error().code(), v1::ERROR_CODE_PERMISSION_DENIED);
+    EXPECT_EQ(projection(pid)->state(), v1::PROJECTION_STATE_LIVE);
+    auto destroy = client_->invoke("projection.stop", {{"projection", uuid(pid)}, {"destroy", "true"}, {"confirm", "true"}});
+    ASSERT_EQ(destroy.error().code(), v1::ERROR_CODE_OK) << destroy.error().message();
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_STOPPED, 10000));
+    EXPECT_TRUE(waitFor([&] { return !outputAlive(); }, 15000)) << "destroy must remove the virtual output";
+
+    // The source disappears (the operator renamed the output): Unbound, never a fallback to
+    // whatever desktop exists now.
+    stopCompanion();
+    std::string renamed = outputs;
+    renamed.replace(renamed.find(output), output.size(), output + "x");
+    startCompanion(renamed);
+    if (HasFatalFailure()) return;
+    auto rebind = client_->invoke("projection.publish", {{"projection", uuid(pid)}});
+    ASSERT_EQ(rebind.error().code(), v1::ERROR_CODE_OK) << rebind.error().message();
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_UNBOUND)) << describe(pid);
+    EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_OFFLINE);
+    pump(500);
+    EXPECT_NE(std::system(("pgrep -f 'Xvn[c].*RWS " + output + "x' >/dev/null 2>&1").c_str()), 0)
+        << "an unbound projection must not start some other desktop";
+
+    // Delete: definition and transport session go away.
+    const std::size_t delMark = client_->events().size();
+    v1::ClientToCore del;
+    del.mutable_delete_projection()->set_id(pid);
+    ASSERT_EQ(client_->request(del).error().code(), v1::ERROR_CODE_OK);
+    EXPECT_FALSE(projection(pid).has_value());
+    EXPECT_FALSE(client_->session(sid).has_value());
+    EXPECT_TRUE(client_->waitEvent(
+        [&](const v1::StateEvent& e) { return e.has_projection_changed() && e.projection_changed().removed(); }, delMark));
+}
+
+// ---------------------------------------------------------------- seamless: per-window streams
+
+// Shared body: `sid` is a connected session whose endpoint has a seamless agent that offers
+// per-window capture. Windows must appear with their own surfaces, pixels must change, and
+// input injected into a window must be acknowledged by the agent.
+class SeamlessTest : public CompanionTest {
+protected:
+    struct WindowSurface {
+        v1::RemoteWindow window;
+        v1::SurfaceInfo surface;
+    };
+    static std::string pixelsOf(frame::FrameRingReader& reader) {
+        std::string out;
+        waitFor([&] {
+            auto v = reader.acquireLatest(frame::AcquireMode::AllowRepeat);
+            if (!v) return false;
+            out.assign(reinterpret_cast<const char*>(v->pixels.data()), v->pixels.size());
+            reader.release();
+            return true;
+        }, 5000);
+        return out;
+    }
+    // Latest announced surface per window id, from the events this client received.
+    std::map<std::uint64_t, v1::SurfaceInfo> windowSurfaces(const std::string& sid) {
+        std::map<std::uint64_t, v1::SurfaceInfo> out;
+        for (const auto& e : client_->events()) {
+            if (!e.has_surface_changed() || e.surface_changed().surface().session_id() != sid) continue;
+            const auto& su = e.surface_changed().surface();
+            if (su.shm().window_id() == 0) continue;
+            if (e.surface_changed().removed()) out.erase(su.shm().window_id());
+            else out[su.shm().window_id()] = su;
+        }
+        return out;
+    }
+    static bool isTerminal(const v1::RemoteWindow& w) { return QString::fromStdString(w.app_id()).contains("xterm", Qt::CaseInsensitive); }
+    static std::string seamlessLog() {
+        std::lock_guard lock(g_logMutex);
+        std::string out;
+        std::size_t pos = 0;
+        while (pos < g_logs.size()) {
+            const std::size_t end = g_logs.find('\n', pos);
+            const std::string line = g_logs.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+            if (line.find("core.seamless") != std::string::npos) out += line.substr(0, 300) + "\n";
+            if (end == std::string::npos) break;
+            pos = end + 1;
+        }
+        return out.size() > 6000 ? out.substr(out.size() - 6000) : out;
+    }
+    void exercise(const std::string& sid, const v1::Endpoint& ep, ApiClient& legacy, bool expectCompanion) {
+        // The agents serve one controller at a time; another stream holding it is not a failure of this code.
+        const bool gotWindows = waitFor([&] { return client_->session(sid)->windows_size() >= 2; }, 25000);
+        if (!gotWindows) GTEST_SKIP() << "seamless agent busy or absent (mode: " << client_->session(sid)->seamless_mode() << ")\n" << seamlessLog();
+        ASSERT_TRUE(waitFor([&] { return windowSurfaces(sid).size() >= 2; }, 20000)) << "windows must get their own surfaces";
+        // Prefer a terminal of the test desktop as the input target (xeyes / xclock refuse focus): wait for its stream.
+        waitFor([&] {
+            const auto have = windowSurfaces(sid);
+            for (const auto& w : client_->session(sid)->windows())
+                if (isTerminal(w) && have.count(w.window_id())) return true;
+            return false;
+        }, 8000);
+        ASSERT_TRUE(waitFor([&] { return client_->session(sid)->seamless_mode() == "per_window_capture"; }, 10000))
+            << client_->session(sid)->seamless_mode();
+        EXPECT_TRUE(client_->session(sid)->seamless_input());
+        {   // published per endpoint, too
+            v1::ClientToCore req;
+            req.mutable_get_endpoint()->set_id(ep.id());
+            const auto st = client_->request(req).get_endpoint().endpoint().status();
+            EXPECT_EQ(st.seamless_mode(), "per_window_capture");
+            EXPECT_NE(st.seamless_detail().find(expectCompanion ? "via companion" : "direct"), std::string::npos) << st.seamless_detail();
+        }
+        for (const auto& w : client_->session(sid)->windows())
+            std::printf("[seamless] window %llu app='%s' title='%s' %ux%u flags=%u surface=%d\n", static_cast<unsigned long long>(w.window_id()),
+                        w.app_id().c_str(), w.title().c_str(), w.rect().width(), w.rect().height(), w.state_flags(),
+                        static_cast<int>(windowSurfaces(sid).count(w.window_id())));
+        // Every window surface: descriptor attached, tied to its window both ways, readable.
+        const auto surfaces = windowSurfaces(sid);
+        std::map<std::uint64_t, v1::RemoteWindow> windows;
+        for (const auto& w : client_->session(sid)->windows()) windows[w.window_id()] = w;
+        std::optional<WindowSurface> shell, any;
+        for (const auto& [wid, su] : surfaces) {
+            SCOPED_TRACE(wid);
+            EXPECT_TRUE(su.shm().ring_fd_attached());
+            EXPECT_TRUE(su.shm().shm_name().empty());
+            ASSERT_TRUE(windows.count(wid)) << "surface for an unknown window";
+            EXPECT_TRUE(client_->waitEvent(
+                [&, wid = wid, sidBytes = su.surface_id()](const v1::StateEvent& e) {
+                    const v1::RemoteWindow* w = e.has_window_added() ? &e.window_added().window() : e.has_window_changed() ? &e.window_changed().window() : nullptr;
+                    return w && w->window_id() == wid && w->surface_id() == sidBytes;
+                },
+                0, 5000))
+                << "RemoteWindow.surface_id must name the window's surface";
+            auto reader = client_->openRing(su);
+            ASSERT_TRUE(reader.has_value()) << reader.error().message;
+            EXPECT_GT(reader->geometry().width, 0u);
+            WindowSurface ws{windows[wid], su};
+            if (isTerminal(windows[wid]) && (!shell || windows[wid].title().rfind("rws@", 0) == 0)) shell = ws;  // a window that takes keyboard focus
+            if (!any) any = ws;
+        }
+        // The session's desktop surface list is unchanged by window surfaces.
+        for (const auto& su : client_->session(sid)->surfaces()) EXPECT_EQ(su.shm().window_id(), 0u);
+        // A client that did not ask for window surfaces sees the windows as plain desktop crops.
+        EXPECT_TRUE(legacy.waitEvent([&](const v1::StateEvent& e) { return e.has_window_added() || e.has_snapshot(); }, 0, 5000));
+        for (const auto& e : legacy.events()) {
+            if (e.has_surface_changed()) EXPECT_EQ(e.surface_changed().surface().shm().window_id(), 0u);
+            if (e.has_window_added()) EXPECT_TRUE(e.window_added().window().surface_id().empty());
+            if (e.has_window_changed()) EXPECT_TRUE(e.window_changed().window().surface_id().empty());
+        }
+        EXPECT_EQ(legacy.fdsSeen(), 0u);
+
+        // Input: only once the session is the focused, input-eligible target.
+        const WindowSurface target = shell ? *shell : *any;
+        auto key = [&](std::uint32_t keysym, bool pressed) {
+            v1::ClientToCore in;
+            auto* k = in.mutable_input()->mutable_keyboard();
+            k->set_session_id(sid);
+            k->set_window_id(target.window.window_id());
+            k->set_keysym(keysym);
+            k->set_pressed(pressed);
+            client_->fire(in);
+        };
+        const auto droppedBefore = client_->counter("input_dropped");
+        key('x', true);
+        key('x', false);
+        ASSERT_TRUE(waitFor([&] { return client_->counter("input_dropped") == droppedBefore + 2; })) << "unfocused session: dropped";
+        EXPECT_EQ(client_->counter("seamless_input_injected"), 0);
+
+        focus(sid);
+        ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_FOCUSED));
+        auto reader = client_->openRing(windowSurfaces(sid).at(target.window.window_id()));
+        ASSERT_TRUE(reader.has_value()) << reader.error().message;
+        const std::string before = pixelsOf(*reader);
+        ASSERT_FALSE(before.empty());
+        const auto workerInput = client_->session(sid)->metrics().bytes_sent();
+        {   // pointer: window-local coordinates, click inside the window
+            v1::ClientToCore in;
+            auto* ptr = in.mutable_input()->mutable_pointer();
+            ptr->set_session_id(sid);
+            ptr->set_window_id(target.window.window_id());
+            ptr->set_surface_id(target.surface.surface_id());
+            ptr->set_x(20);
+            ptr->set_y(20);
+            ptr->set_buttons(v1::POINTER_BUTTON_MASK_LEFT);
+            client_->fire(in);
+            ptr->set_buttons(0);
+            client_->fire(in);
+        }
+        ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_input_acked") >= 2; }, 10000))
+            << "click not acknowledged; target='" << target.window.title() << "'\n" << seamlessLog();
+        pump(300);  // the click focuses the window on the endpoint
+        for (char ch : std::string("echo rws")) {
+            key(static_cast<std::uint32_t>(ch), true);
+            key(static_cast<std::uint32_t>(ch), false);
+        }
+        ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_input_acked") >= 16; }, 10000))
+            << "injected=" << client_->counter("seamless_input_injected") << " acked=" << client_->counter("seamless_input_acked")
+            << " rejected=" << client_->counter("seamless_input_rejected") << " target='" << target.window.title() << "' app='" << target.window.app_id() << "'\n" << seamlessLog();
+        EXPECT_EQ(client_->counter("seamless_input_rejected"), 0);
+        EXPECT_GE(client_->counter("seamless_input_injected"), 18);
+        (void)workerInput;
+        // Pixels of the window's own surface change (typed text in the shell window; the clock otherwise).
+        EXPECT_TRUE(waitFor([&] {
+            auto cur = windowSurfaces(sid);
+            auto it = cur.find(target.window.window_id());
+            if (it == cur.end()) return false;
+            auto r = client_->openRing(it->second);
+            return r && pixelsOf(*r) != before;
+        }, 15000)) << "pixels of the window surface must change";
+        EXPECT_TRUE(client_->waitEvent(
+            [&](const v1::StateEvent& e) { return e.has_frame_ready() && e.frame_ready().frame().surface_id() == target.surface.surface_id(); }, 0, 5000))
+            << "frame_ready is relayed for window surfaces";
+
+        // Per-window visibility tiers from the shell.
+        v1::ClientToCore vis;
+        vis.mutable_report_window_visibility()->set_session_id(sid);
+        vis.mutable_report_window_visibility()->set_window_id(target.window.window_id());
+        vis.mutable_report_window_visibility()->set_visibility(v1::VISIBILITY_TIER_HIDDEN_PERSISTENT);
+        EXPECT_EQ(client_->request(vis).error().code(), v1::ERROR_CODE_OK);
+        vis.mutable_report_window_visibility()->set_visibility(v1::VISIBILITY_TIER_FOCUSED);
+        EXPECT_EQ(client_->request(vis).error().code(), v1::ERROR_CODE_OK);
+        vis.mutable_report_window_visibility()->set_window_id(0xdeadbeef);
+        EXPECT_EQ(client_->request(vis).error().code(), v1::ERROR_CODE_NOT_FOUND);
+
+        // Shield: the same gate as session input.
+        ASSERT_EQ(client_->invoke("security.shield").error().code(), v1::ERROR_CODE_OK);
+        const auto injected = client_->counter("seamless_input_injected");
+        key('y', true);
+        pump(300);
+        EXPECT_EQ(client_->counter("seamless_input_injected"), injected) << "no window input under the shield";
+        ASSERT_EQ(client_->invoke("security.unshield").error().code(), v1::ERROR_CODE_OK);
+
+        // Disconnect: window surfaces are withdrawn and their descriptors released.
+        const std::size_t mark = client_->events().size();
+        ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
+        ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
+        EXPECT_TRUE(client_->waitEvent(
+            [&](const v1::StateEvent& e) { return e.has_surface_changed() && e.surface_changed().removed() && e.surface_changed().surface().shm().window_id() != 0; },
+            mark));
+        EXPECT_TRUE(windowSurfaces(sid).empty());
+        EXPECT_EQ(client_->ringFdCount(), 0u);
+    }
+};
+
+// Direct agent (`seamless_agent=tcp:PORT`) next to a real VNC session of the dockerised endpoint.
+// Needs RWS_DOCKER_ARGS="--network host"; override with RWS_SEAMLESS_VNC=host:port, RWS_SEAMLESS_AGENT_PORT (comma list),
+// RWS_SEAMLESS_PASSWORD.
+TEST_F(SeamlessTest, PerWindowStreamsAndInputWithDirectAgent) {
+    const QByteArray vnc = qEnvironmentVariable("RWS_SEAMLESS_VNC", "127.0.0.1:15901").toLatin1();
+    // The test agents serve one controller at a time: take the first one that greets us.
+    quint16 agentPort = 0;
+    for (const QString& p : qEnvironmentVariable("RWS_SEAMLESS_AGENT_PORT", "15951,15953,15960").split(',')) {
+        QTcpSocket probe;
+        probe.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(p.toUInt()));
+        if (probe.waitForConnected(500) && probe.waitForReadyRead(1500)) {
+            agentPort = static_cast<quint16>(p.toUInt());
+            break;
+        }
+    }
+    const quint16 vncPort = static_cast<quint16>(vnc.split(':').value(1).toUInt());
+    if (!QFile::exists(binDir() + "/rws-vnc-worker")) GTEST_SKIP() << "rws-vnc-worker not built";
+    if (!portOpen(vncPort) || agentPort == 0) GTEST_SKIP() << "dockerised endpoint not reachable (run with RWS_DOCKER_ARGS=\"--network host\")";
+    ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
+    auto legacy = std::make_unique<ApiClient>(core_->socketPath());
+    ASSERT_TRUE(legacy->connectAndHello());
+    ASSERT_EQ(legacy->request(subscribeRequest(true, false, false)).error().code(), v1::ERROR_CODE_OK);
+
+    v1::ClientToCore cr;
+    auto* sc = cr.mutable_set_credential();
+    sc->mutable_credential()->set_name("seamless-vnc");
+    sc->mutable_credential()->set_kind(v1::CREDENTIAL_KIND_VNC_PASSWORD);
+    sc->mutable_secret()->set_secret(qEnvironmentVariable("RWS_SEAMLESS_PASSWORD", "rwstest1").toStdString());
+    sc->mutable_secret()->set_sensitive(true);
+    auto cred = client_->request(cr);
+    ASSERT_EQ(cred.error().code(), v1::ERROR_CODE_OK) << cred.error().message();
+    auto ep = addEndpoint("linux-a", {{"seamless_agent", "tcp:" + std::to_string(agentPort)}}, cred.set_credential().credential().id(),
+                          [&](v1::Endpoint& e) {
+                              auto* p = e.mutable_profiles(0);
+                              p->set_protocol(v1::PROTOCOL_VNC);
+                              p->set_host(vnc.split(':').value(0).toStdString());
+                              p->set_port(vncPort);
+                              p->set_username("");
+                              p->mutable_security()->set_level(v1::SECURITY_LEVEL_ALLOW_UNENCRYPTED);
+                              p->mutable_security()->set_allow_legacy_vnc_auth(true);
+                          });
+    const std::string sid = connect(ep);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 30000))
+        << v1::SessionState_Name(client_->session(sid)->state()) << " " << client_->session(sid)->last_error().message();
+    exercise(sid, ep, *legacy, false);
+}
+
+// The same through the endpoint's companion: openTunnel(seamlessAgent) of the real rws-companion,
+// configured to reach the dockerised agent. The session itself is a mock session: the agent
+// path does not depend on the desktop protocol.
+TEST_F(SeamlessTest, PerWindowStreamsAndInputThroughCompanionTunnel) {
+    const quint16 agentPort = static_cast<quint16>(qEnvironmentVariable("RWS_SEAMLESS_COMPANION_AGENT_PORT", "15952").toUInt());
+    if (!QFile::exists(binDir() + "/rws-companion")) GTEST_SKIP() << "rws-companion not built";
+    if (!portOpen(agentPort)) GTEST_SKIP() << "dockerised seamless agent not reachable (run with RWS_DOCKER_ARGS=\"--network host\")";
+    ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
+    auto legacy = std::make_unique<ApiClient>(core_->socketPath());
+    ASSERT_TRUE(legacy->connectAndHello());
+    ASSERT_EQ(legacy->request(subscribeRequest(true, false, false)).error().code(), v1::ERROR_CODE_OK);
+    startCompanion(R"("seamless":{"agent_tcp_port":)" + std::to_string(agentPort) + "}");
+    if (HasFatalFailure()) return;
+
+    // Without the scope: honest, and no tunnel is attempted.
+    const std::string noScope = enrol("health", {});
+    auto ep = addEndpoint("linux-b", {}, {}, [&](v1::Endpoint& e) { e.set_companion_id(noScope); });
+    std::string sid = connect(ep);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    EXPECT_EQ(client_->session(sid)->seamless_mode(), "unsupported");
+    EXPECT_EQ(client_->counter("seamless_tunnels_opened"), 0);
+    ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", "linux-b"}}).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
+
+    // Re-enrol with the seamless scope (same companion, same id).
+    const std::string withScope = enrol("health,seamless", {"seamless"});
+    EXPECT_EQ(withScope, noScope);
+    sid = connect(ep);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_tunnels_opened") >= 1 || client_->counter("seamless_tunnel_failures") >= 1; }, 15000));
+    exercise(sid, ep, *legacy, true);
+}
+
+}  // namespace

@@ -18,6 +18,7 @@
 #include "persist.h"
 #include "rws/base/log.h"
 #include "rws/ipc/auth.h"
+#include "rws/ipc/framing.h"
 #include "rws/ipc/paths.h"
 #include "rws/network/probe.h"
 
@@ -70,8 +71,9 @@ Status Core::start() {
     }
     if (auto s = openVault(); !s) return s;
     if (auto s = reloadFromStore(); !s) return s;
+    loadProjections();
     runner_ = std::make_unique<network::AsyncRunner>(4, 256);
-    relays_ = makeFileRelayStore(std::filesystem::path(dataDir_.toStdString()) / "relay");
+    openCompanionStore();
     registerCommands();
     loadPolicySettings();
 
@@ -109,6 +111,7 @@ void Core::stop() {
     if (stopped_) return;
     stopped_ = true;
     if (runner_) runner_->shutdown();
+    closeProjectionTunnels();  // transports only; the companion keeps the outputs and their applications
     std::vector<std::string> keys;
     for (auto& [k, s] : sessions_) keys.push_back(k);
     for (const auto& k : keys)
@@ -235,7 +238,7 @@ void Core::handlePrepareForSleep(bool sleeping) {
 // persistence policy connect / disconnect accordingly.
 void Core::activeWorkspaceEdited() {
     for (auto& [k, s] : sessions_) {
-        const bool hidden = !activeWorkspace_.empty() && !inActiveWorkspace(s->endpointKey);
+        const bool hidden = hiddenByActiveWorkspace(*s);
         if (hidden == s->hiddenByWorkspace) continue;
         s->hiddenByWorkspace = hidden;
         if (hidden && focused_ == k) setFocus({});
@@ -312,7 +315,9 @@ v1::FocusState Core::focusState() const {
         if (sit != sessions_.end()) {
             for (const auto& [wk, w] : workspaces_)
                 for (const auto& t : w.tiles())
-                    if (t.endpoint_id() == sit->second->endpointKey && (f.tile_id().empty() || wk == activeWorkspace_)) {
+                    if ((sit->second->projectionKey.empty() ? t.endpoint_id() == sit->second->endpointKey && t.projection_id().empty()
+                                                            : t.projection_id() == sit->second->projectionKey) &&
+                        (f.tile_id().empty() || wk == activeWorkspace_)) {
                         f.set_tile_id(t.id());
                         if (f.workspace_id().empty()) f.set_workspace_id(wk);
                     }
@@ -347,8 +352,12 @@ v1::Endpoint Core::decorated(const v1::Endpoint& e) const {
     v1::Endpoint out = e;
     auto* st = out.mutable_status();
     st->Clear();
+    if (const auto comp = companionForEndpoint(e.id()))
+        for (auto sc : comp->record.grantedScopes) st->add_companion_scopes(companion_client::toString(sc));
     for (const auto& [k, s] : sessions_) {
-        if (s->endpointKey != e.id()) continue;
+        if (s->endpointKey != e.id() || !s->projectionKey.empty()) continue;
+        st->set_seamless_mode(s->seamlessMode);
+        st->set_seamless_detail(s->seamlessDetail);
         st->add_session_ids(k);
         if (session::isConnected(s->sm.state())) st->set_reachability(v1::REACHABILITY_REACHABLE);
         else if (s->sm.state() == SessionState::Waking || s->sm.state() == SessionState::Probing)
@@ -364,7 +373,10 @@ v1::Workspace Core::decorated(const v1::Workspace& w) const {
     out.set_active(w.id() == activeWorkspace_);
     for (auto& t : *out.mutable_tiles()) {
         for (const auto& [k, s] : sessions_) {
-            if (s->endpointKey != t.endpoint_id()) continue;
+            // A projection tile (Tile.projection_id) is bound to that projection's transport session.
+            if (t.projection_id().empty() ? (s->endpointKey != t.endpoint_id() || !s->projectionKey.empty())
+                                          : s->projectionKey != t.projection_id())
+                continue;
             t.set_session_id(k);
             t.set_visibility(session::isConnected(s->sm.state()) ? effectiveTier(*s) : v1::VISIBILITY_TIER_DISCONNECTED);
         }
@@ -378,6 +390,7 @@ void Core::fillSnapshot(v1::Snapshot* out) {
     for (const auto& [k, w] : workspaces_) *out->add_workspaces() = decorated(w);
     for (const auto& [k, t] : topologies_) *out->add_topologies() = decorated(t);
     for (const auto& [k, s] : sessions_) *out->add_sessions() = toProto(*s);
+    for (const auto& [k, pr] : projections_) *out->add_projections() = toProto(*pr);
 }
 
 void Core::publishEndpoint(const std::string& endpointKey, bool removed) {
@@ -436,11 +449,19 @@ Result<v1::Endpoint> Core::upsertEndpoint(v1::Endpoint e) {
     } else {
         e.set_colour(colors_.colorFor(id).rgb.toHex());  // stable host colour, persisted on the endpoint
     }
+    if (!e.companion_id().empty() && e.companion_id().size() != 16)
+        return fail(ErrorCode::InvalidArgument, "companion_id must be the 16-byte id of an enrolled companion (ListRelays)");
+    const bool companionChanged = !create && endpoints_[e.id()].companion_id() != e.companion_id();
     if (!create && e.last_fingerprint_sha256().empty())
         e.set_last_fingerprint_sha256(endpoints_[e.id()].last_fingerprint_sha256());
     if (auto s = persist::saveEndpoint(*store_, e); !s) return std::unexpected(s.error());
-    for (const auto& p : e.profiles())
+    for (const auto& p : e.profiles()) {
         if (!p.credential_id().empty()) bindCredential(p.credential_id(), e.id());
+        if (!p.gateway_credential_id().empty()) bindCredential(p.gateway_credential_id(), e.id());
+        if (p.gateway_port() > 65535 || p.gateway_host().size() > 253 || p.gateway_username().size() > 256 || p.drive_name().size() > 32)
+            return fail(ErrorCode::InvalidArgument, "gateway / drive settings out of range");
+    }
+    if (companionChanged) companionRemovedFromEndpoint(e.id());  // projections / tunnels of the old companion end
     endpoints_[e.id()] = e;
     if (auto* s = sessionForEndpoint(e.id()); s && s->sm.state() == SessionState::Offline) (void)ensureSession(e);
     count(create ? "endpoints_created" : "endpoints_updated");
@@ -465,6 +486,11 @@ void Core::bindCredential(const std::string& credentialKey, const std::string& e
 
 Status Core::deleteEndpoint(const std::string& key) {
     if (!endpoints_.count(key)) return fail(ErrorCode::NotFound, "no such endpoint");
+    std::vector<std::string> owned;
+    for (const auto& [pk, pr] : projections_)
+        if (pr->p.endpoint_id() == key) owned.push_back(pk);
+    for (const auto& pk : owned) (void)deleteProjection(pk);
+    desktopCache_.erase(key);
     if (auto* s = sessionForEndpoint(key)) removeSession(s->key);
     const auto id = persist::idFromBytes<EndpointId>(key);
     if (auto s = store_->endpoints.remove(id); !s) return s;
@@ -549,11 +575,16 @@ Result<v1::CredentialInfo> Core::setCredential(const v1::SetCredentialRequest& r
             return fail(ErrorCode::InvalidArgument, "session is not waiting for a credential");
         if (req.auth_request_id() != 0 && req.auth_request_id() != s.pendingAuth.request_id())
             return fail(ErrorCode::InvalidArgument, "stale authentication request id");
-        if (store) {
-            s.profile.set_credential_id(info.id());
+        const bool forGateway = s.pendingAuth.kind() == v1::CREDENTIAL_KIND_GATEWAY_PASSWORD;
+        if (store) {  // remembered: becomes the profile's (gateway) credential
+            if (forGateway) s.profile.set_gateway_credential_id(info.id());
+            else s.profile.set_credential_id(info.id());
             if (auto it = endpoints_.find(s.endpointKey); it != endpoints_.end()) {
-                for (auto& p : *it->second.mutable_profiles())
-                    if (p.id() == s.profile.id()) p.set_credential_id(info.id());
+                for (auto& p : *it->second.mutable_profiles()) {
+                    if (p.id() != s.profile.id()) continue;
+                    if (forGateway) p.set_gateway_credential_id(info.id());
+                    else p.set_credential_id(info.id());
+                }
                 (void)persist::saveEndpoint(*store_, it->second);
             }
         }
@@ -566,11 +597,12 @@ Result<v1::CredentialInfo> Core::setCredential(const v1::SetCredentialRequest& r
             auto* pc = m.mutable_provide_credential();
             pc->set_request_id(s.pendingAuth.request_id());
             pc->set_kind(s.pendingAuth.kind());
-            pc->set_username(info.username().empty() ? s.profile.username() : info.username());
-            pc->set_domain(info.domain().empty() ? s.profile.domain() : info.domain());
-            pc->set_inline_secret(req.secret().secret());
-            sendToWorker(s, m);
-            vault::secureZero(pc->mutable_inline_secret()->data(), pc->inline_secret().size());
+            pc->set_username(!info.username().empty() ? info.username()
+                             : forGateway && !s.profile.gateway_username().empty() ? s.profile.gateway_username()
+                                                                                    : s.profile.username());
+            pc->set_domain(!info.domain().empty() ? info.domain()
+                           : forGateway && !s.profile.gateway_domain().empty() ? s.profile.gateway_domain() : s.profile.domain());
+            if (auto buf = vault::SecureBuffer::copyFromText(req.secret().secret())) (void)sendCredentialToWorker(s, m, std::move(*buf));
         } else if (store) {
             beginAttempt(s);
         } else {
@@ -618,10 +650,10 @@ void Core::registerCommands() {
     };
     extra("endpoint.test", "Test endpoint reachability", domain::CommandCategory::Session, true);
     extra("tile.focus.endpoint", "Focus endpoint", domain::CommandCategory::Tile, true);
-    extra("projection.stop", "Stop projection", domain::CommandCategory::Projection, false);
-    extra("projection.focus", "Focus projection", domain::CommandCategory::Projection, false);
     extra("security.unshield", "Remove shield", domain::CommandCategory::Security, false);
     registerAudioCommands();
+    registerProjectionCommands();
+    registerDisplayCommands();
     registerCommand("session.end_of_day", "End of day: close remote transports per policy", domain::CommandCategory::Session,
                     {"mode"}, [this](const Args& a, ResultMap* r) { return endOfDay(a, r); });
     registerCommand("policy.set", "Change a core policy setting", domain::CommandCategory::Security, {"key", "value"},
@@ -862,9 +894,29 @@ Status Core::invokeCommand(const v1::InvokeCommandRequest& req, v1::InvokeComman
 void Core::onClient(ipc::Connection* conn) {
     clients_[conn] = ClientState{conn, ++clientSerial_};
     count("clients_connected");
-    conn->onMessage<v1::ClientToCore>(this, [this, conn](const v1::ClientToCore& msg) {
+    connect(conn, &ipc::Connection::messageReceived, this, [this, conn](const QByteArray& payload) {
+        auto parsed = ipc::parseMessage<v1::ClientToCore>(payload);
+        if (!parsed) {
+            conn->reject(QStringLiteral("malformed protobuf payload"));
+            return;
+        }
+        const auto kind = parsed->request_case();
+        const bool sensitive = kind == v1::ClientToCore::kSetCredential || kind == v1::ClientToCore::kUnlockVault ||
+                               kind == v1::ClientToCore::kRelayEnrol;
         auto it = clients_.find(conn);
-        if (it != clients_.end()) handleRequest(it->second, msg);
+        if (it != clients_.end()) handleRequest(it->second, *parsed);
+        if (sensitive) {
+            auto wipe = [](std::string* text) { vault::secureZero(text->data(), text->size()); };
+            if (parsed->has_set_credential() && parsed->set_credential().has_secret())
+                wipe(parsed->mutable_set_credential()->mutable_secret()->mutable_secret());
+            if (parsed->has_unlock_vault()) wipe(parsed->mutable_unlock_vault()->mutable_passphrase()->mutable_secret());
+            if (parsed->has_relay_enrol()) wipe(parsed->mutable_relay_enrol()->mutable_code()->mutable_secret());
+            // Client -> core secrets still arrive inline (SetCredential, UnlockVault, enrolment
+            // codes): wipe every copy core holds. handleRequest() zeroised the parsed fields; this
+            // clears the received frame (QByteArray is shared, so the bytes are wiped in place).
+            vault::secureZero(const_cast<char*>(payload.constData()), static_cast<std::size_t>(payload.size()));
+            count("sensitive_requests_wiped");
+        }
     });
     connect(conn, &ipc::Connection::protocolError, this, [this](const QString& reason) {
         count("clients_protocol_errors");
@@ -874,8 +926,10 @@ void Core::onClient(ipc::Connection* conn) {
         auto it = clients_.find(conn);
         if (it == clients_.end()) return;
         const bool wasShell = it->second.kind == v1::CLIENT_KIND_SHELL;
+        const std::uint64_t serial = it->second.serial;
         clients_.erase(it);
         conn->deleteLater();
+        if (!stopped_) clientUnsubscribed(serial);
         bool shellLeft = false;
         for (auto& [c, st] : clients_) shellLeft = shellLeft || st.kind == v1::CLIENT_KIND_SHELL;
         // The input source vanished: fail closed, release everything on the focused target.
@@ -980,12 +1034,19 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             for (const auto& [k, s] : sessions_) *r.mutable_list_sessions()->add_sessions() = toProto(*s);
             break;
         case R::kListProjections:
-            r.mutable_list_projections();  // no projections can exist: publishing is not implemented in core
+            r.mutable_list_projections();
+            for (const auto& [k, pr] : projections_) *r.mutable_list_projections()->add_projections() = toProto(*pr);
             break;
         case R::kListVirtualDesktops:
-        case R::kUpsertProjection:
+            return listVirtualDesktops(c, id, msg.list_virtual_desktops());  // answered once the companions replied
+        case R::kUpsertProjection: {
+            auto p = upsertProjection(msg.upsert_projection().projection());
+            if (!p) return sendError(c, id, p.error());
+            *r.mutable_upsert_projection()->mutable_projection() = *p;
+            break;
+        }
         case R::kDeleteProjection:
-            return sendError(c, id, Error{ErrorCode::Unsupported, "virtual-desktop projection is not integrated in rws-core yet"});
+            return done(deleteProjection(msg.delete_projection().id()));
         case R::kGetDiagnostics:
             fillDiagnostics(msg.get_diagnostics(), r.mutable_get_diagnostics());
             break;
@@ -1127,12 +1188,24 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
                 fillSnapshot(ev->mutable_snapshot());
                 (void)c.conn->send(out);
             }
+            // What the snapshot cannot carry: ring descriptors (one surface_changed per live
+            // fd surface, to the ring reader only) and per-window surfaces.
+            c.fdRings = msg.subscribe().accepts_fd_rings();
+            c.windowSurfaces = msg.subscribe().window_surfaces();
+            c.subscribeOrder = ++subscribeSeq_;
+            if (c.fdRings) electRingReader(&c);
+            else if (c.serial == ringReader_) clientUnsubscribed(c.serial);
+            sendLiveSurfaces(c, false);
+            updateWindowStreamDemand();
             sendPendingPrompts(c);
             return;
         }
-        case R::kUnsubscribe:
-            c.subscribed = c.frames = c.audit = false;
-            return sendOk(c, id);
+        case R::kUnsubscribe: {
+            c.subscribed = c.frames = c.audit = c.fdRings = c.windowSurfaces = false;
+            sendOk(c, id);
+            clientUnsubscribed(c.serial);
+            return;
+        }
         case R::kExportData: {
             Result<std::string> json = msg.export_data().workspace_id().empty()
                                            ? store_->exportJson()
@@ -1157,6 +1230,8 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             for (auto& [k, s] : sessions_) keys.push_back(k);
             for (const auto& k : keys) removeSession(k);
             if (auto st = reloadFromStore(); !st) return sendError(c, id, st.error());
+            desktopCache_.clear();
+            loadProjections();
             if (!workspaces_.count(activeWorkspace_)) activeWorkspace_.clear();
             if (!topologies_.count(activeTopology_)) activeTopology_.clear();
             if (displayTopology_.displays_size() > 0) onDisplayTopology(v1::DisplayTopology(displayTopology_));
@@ -1202,9 +1277,26 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
         case R::kReportTileGeometry: {
             const auto& g = msg.report_tile_geometry();
             std::string endpointKey;
+            const v1::Tile* tile = nullptr;
+            // A projection tile, or the projection's session id, addresses that transport session.
+            SessionRt* projected = nullptr;
+            if (auto* direct = sessionByKey(g.tile_id()); direct && !direct->projectionKey.empty()) projected = direct;
             for (const auto& [wk, w] : workspaces_)
-                for (const auto& t : w.tiles())
-                    if (t.id() == g.tile_id()) endpointKey = t.endpoint_id();
+                for (const auto& t : w.tiles()) {
+                    if (t.id() != g.tile_id()) continue;
+                    endpointKey = t.endpoint_id();
+                    tile = &t;
+                    if (auto* pr = projectionByKey(t.projection_id())) projected = sessionByKey(pr->sessionKey);
+                }
+            if (projected) {
+                if (g.visibility() == v1::VISIBILITY_TIER_UNSPECIFIED || g.visibility() > v1::VISIBILITY_TIER_HIDDEN_PERSISTENT)
+                    return sendError(c, id, Error{ErrorCode::InvalidArgument, "invalid visibility tier"});
+                projected->requestedTier = g.visibility();
+                if (g.visibility() != v1::VISIBILITY_TIER_HIDDEN_PERSISTENT) projected->hiddenByWorkspace = false;
+                applyVisibility(*projected);
+                publishSession(*projected);
+                return sendOk(c, id);
+            }
             // Shells without persisted tiles may address a session (or endpoint) id directly.
             if (endpointKey.empty())
                 if (auto* s = sessionByKey(g.tile_id())) endpointKey = s->endpointKey;
@@ -1219,11 +1311,14 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
                 // "not in the active workspace" default.
                 if (g.visibility() != v1::VISIBILITY_TIER_HIDDEN_PERSISTENT) s->hiddenByWorkspace = false;
                 applyVisibility(*s);
+                autoResizeForTile(*s, tile, g);
                 publishSession(*s);
             }
             evaluatePersistence("tile visibility");  // WhileVisible profiles follow the tile
             return sendOk(c, id);
         }
+        case R::kReportWindowVisibility:
+            return done(reportWindowVisibility(msg.report_window_visibility()));
         case R::kClipboardOffer:
             return controllerClipboardOffer(c, id, msg.clipboard_offer());
         case R::kClipboardRequest:

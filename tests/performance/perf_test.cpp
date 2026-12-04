@@ -120,7 +120,23 @@ bool alive(qint64 pid) {
     const auto close = line.rfind(')');
     return close != std::string::npos && close + 2 < line.size() && line[close + 2] != 'Z';
 }
-// Frame rings in /dev/shm that belong to the given sessions ("rws-<session hex>-<generation>").
+// Transport mode of the mock workers: sealed-memfd rings by default, named shm rings when
+// RWS_MOCK_WORKER_FLAGS contains --legacy-rings (both are measured the same way otherwise).
+bool legacyRings() { return qgetenv("RWS_MOCK_WORKER_FLAGS").contains("--legacy-rings"); }
+
+// Ring descriptors rws-core holds: one sealed memfd ("rws-frame-ring") per live fd surface.
+std::size_t memfdRingsOf(qint64 pid) {
+    std::size_t n = 0;
+    std::error_code ec;
+    for (auto it = fs::directory_iterator("/proc/" + std::to_string(pid) + "/fd", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        std::error_code lec;
+        const std::string target = fs::read_symlink(it->path(), lec).string();
+        if (!lec && target.find("memfd:rws-frame-ring") != std::string::npos) ++n;
+    }
+    return n;
+}
+
+// Named frame rings in /dev/shm that belong to the given sessions ("rws-<session hex>-<generation>").
 std::vector<std::string> ringsOf(const std::set<std::string>& sessionHex) {
     std::vector<std::string> out;
     std::error_code ec;
@@ -233,6 +249,7 @@ protected:
         v1::ClientToCore sub;
         sub.mutable_subscribe()->set_include_snapshot(true);
         sub.mutable_subscribe()->set_frame_notifications(true);  // like the shell
+        sub.mutable_subscribe()->set_accepts_fd_rings(!legacyRings());  // ring descriptors are relayed (and dropped here)
         ASSERT_EQ(api_->request(sub).error().code(), v1::ERROR_CODE_OK);
         v1::ClientToCore ws;
         ws.mutable_upsert_workspace()->mutable_workspace()->set_name("perf");
@@ -434,7 +451,10 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
     run(4000, nullptr, 0);
     noteWorkers();
     const ProcSample baseline = sample(pid);
-    ASSERT_EQ(ringsOf(sessionHex_).size(), static_cast<std::size_t>(kSessions));
+    // One ring per session: a named object in legacy mode, otherwise one sealed memfd held by core.
+    auto ringCount = [&] { return legacyRings() ? ringsOf(sessionHex_).size() : memfdRingsOf(pid); };
+    ASSERT_EQ(ringCount(), static_cast<std::size_t>(kSessions));
+    if (!legacyRings()) ASSERT_TRUE(ringsOf(sessionHex_).empty()) << "memfd rings have no name anywhere";
     ASSERT_EQ(childrenOf(pid).size(), static_cast<std::size_t>(kSessions));
 
     int kills = 0, victim = 0;
@@ -460,7 +480,7 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
                 samples.push_back(sample(pid));
                 std::printf("[soak] t=%llds kills=%d core_rss_mb=%.1f core_fds=%d rings=%zu workers=%zu\n",
                             static_cast<long long>(t.elapsed() / 1000), kills, samples.back().rssKb / 1024.0, samples.back().fds,
-                            ringsOf(sessionHex_).size(), childrenOf(pid).size());
+                            ringCount(), childrenOf(pid).size());
                 std::fflush(stdout);
             }
         },
@@ -479,17 +499,19 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
         restarts += m.worker_restarts();
         reconnects += m.reconnect_count();
     }
-    const auto rings = ringsOf(sessionHex_);
+    const std::size_t rings = ringCount();
     const auto children = childrenOf(pid);
     std::printf("[soak] duration_s=%d kills=%d worker_restarts=%llu reconnects=%llu\n", seconds, kills,
                 static_cast<unsigned long long>(restarts), static_cast<unsigned long long>(reconnects));
     std::printf("[soak] core_rss_mb baseline=%.1f end=%.1f peak=%.1f | core_fds baseline=%d end=%d | threads baseline=%d end=%d\n",
                 baseline.rssKb / 1024.0, end.rssKb / 1024.0, end.peakKb / 1024.0, baseline.fds, end.fds, baseline.threads, end.threads);
-    std::printf("[soak] shm_rings=%zu worker_processes=%zu workers_ever=%zu\n", rings.size(), children.size(), everSeenWorkers.size());
+    std::printf("[soak] rings=%zu (%s) worker_processes=%zu workers_ever=%zu\n", rings, legacyRings() ? "named shm" : "sealed memfd in core",
+                children.size(), everSeenWorkers.size());
 
     EXPECT_GT(kills, 0);
     EXPECT_EQ(static_cast<int>(reconnects), kills) << "every kill is one recovered session";
-    EXPECT_EQ(rings.size(), static_cast<std::size_t>(kSessions)) << "one ring per session: rings of killed workers must be unlinked";
+    EXPECT_EQ(rings, static_cast<std::size_t>(kSessions))
+        << "one ring per session: rings of killed workers must be released (named: unlinked; memfd: descriptor closed)";
     EXPECT_EQ(children.size(), static_cast<std::size_t>(kSessions)) << "no stray worker processes";
     EXPECT_LE(end.fds, baseline.fds + 4) << "file descriptors leaked in rws-core";
     EXPECT_LE(end.threads, baseline.threads + 2);

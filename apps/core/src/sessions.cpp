@@ -15,6 +15,7 @@
 #include "rws/ipc/auth.h"
 #include "rws/ipc/paths.h"
 #include "rws/network/probe.h"
+#include "rws/vault/credential_delivery.h"
 #include "rws/wol/sender.h"
 
 namespace rws::core {
@@ -56,13 +57,29 @@ SessionRt* Core::sessionByKey(const std::string& key) {
 }
 
 SessionRt* Core::sessionForEndpoint(const std::string& endpointKey) {
+    // The endpoint's own session; projection transports of the same endpoint are separate sessions.
     for (auto& [k, s] : sessions_)
-        if (s->endpointKey == endpointKey) return s.get();
+        if (s->endpointKey == endpointKey && s->projectionKey.empty()) return s.get();
     return nullptr;
+}
+
+// Not shown by the active workspace? A projection is shown by a tile naming it (Tile.projection_id).
+bool Core::hiddenByActiveWorkspace(const SessionRt& s) const {
+    if (activeWorkspace_.empty()) return false;
+    if (s.projectionKey.empty()) return !inActiveWorkspace(s.endpointKey);
+    auto wit = workspaces_.find(activeWorkspace_);
+    if (wit == workspaces_.end()) return false;
+    for (const auto& t : wit->second.tiles())
+        if (t.projection_id() == s.projectionKey) return false;
+    return true;
 }
 
 bool Core::inputEligible(const SessionRt& s) const {
     if (shieldActive() || focused_ != s.key || !s.sm.inputAllowed() || !s.worker || !s.helloOk) return false;
+    if (!s.projectionKey.empty()) {  // §14.8: input only into a Live projection (not while the endpoint is locked)
+        auto pit = projections_.find(s.projectionKey);
+        if (pit == projections_.end() || pit->second->p.state() != v1::PROJECTION_STATE_LIVE || pit->second->p.view_only()) return false;
+    }
     auto it = s.profile.protocol_options().find("view_only");
     return it == s.profile.protocol_options().end() || it->second != "true";
 }
@@ -72,6 +89,9 @@ v1::Session Core::toProto(const SessionRt& s) const {
     out.set_id(s.key);
     out.set_endpoint_id(s.endpointKey);
     out.set_connection_profile_id(s.profile.id());
+    out.set_projection_id(s.projectionKey);
+    out.set_seamless_mode(s.seamlessMode);
+    out.set_seamless_input(s.seamlessInput);
     out.set_state(static_cast<v1::SessionState>(static_cast<int>(s.sm.state()) + 1));
     out.set_visibility(session::isConnected(s.sm.state()) ? effectiveTier(s) : v1::VISIBILITY_TIER_DISCONNECTED);
     if (s.haveCaps) *out.mutable_capabilities() = s.caps;
@@ -101,6 +121,21 @@ v1::Session Core::toProto(const SessionRt& s) const {
     out.set_last_frame_age_ms(s.lastFrameMs >= 0 ? static_cast<std::uint64_t>(std::max<qint64>(0, uptime_.elapsed() - s.lastFrameMs)) : 0);
     out.set_reconnect_count(s.reconnectCount);
     if (s.audioRegistered) *out.mutable_audio() = s.audio;
+    if (s.haveAudioOutput && session::isConnected(s.sm.state())) {
+        static const char* kStates[] = {"", "idle", "playing", "muted", "no_audio_server", "not_built"};
+        auto* a = out.mutable_audio();
+        const int st = static_cast<int>(s.audioOutput.output_state());
+        a->set_output_state(st >= 0 && st <= 5 ? kStates[st] : "");
+        a->set_output_muted(s.audioOutput.muted());
+        a->set_output_volume(s.audioOutput.volume());
+        a->set_output_detail(s.audioOutput.detail());
+        a->set_sample_rate(s.audioOutput.sample_rate());
+        a->set_channels(s.audioOutput.channels());
+    }
+    out.set_drive_directory(s.driveDirectory);
+    out.set_drive_read_only(s.driveReadOnly);
+    if (s.haveMonitorLayout) *out.mutable_monitor_layout() = s.monitorLayout;
+    if (s.haveDisplayResult) *out.mutable_last_display_result() = s.displayResult;
     out.set_hidden_by_workspace(s.hiddenByWorkspace);
     out.set_target_fps(session::isConnected(s.sm.state()) ? s.targetFpsSent : 0);
     if (auto eit = endpoints_.find(s.endpointKey); eit != endpoints_.end())
@@ -130,6 +165,7 @@ bool Core::applyEvent(SessionRt& s, SessionEvent e) {
 
 void Core::forceOffline(SessionRt& s) {
     s.acceptedFingerprint.clear();  // "accept for this session" ends with the session
+    s.acceptedGatewayFingerprint.clear();
     static const SessionEvent order[] = {SessionEvent::Disconnected,      SessionEvent::DisconnectRequested,
                                          SessionEvent::TransportLost,     SessionEvent::ReconnectExhausted,
                                          SessionEvent::ProbeTimeout,      SessionEvent::WorkerCrashed};
@@ -151,13 +187,19 @@ Result<SessionRt*> Core::ensureSession(const v1::Endpoint& e) {
         if (existing->sm.state() == SessionState::Offline) existing->profile = *profile;
         return existing;
     }
+    auto* raw = createSession(e.id(), *profile);
+    if (auto it = tierByEndpoint_.find(e.id()); it != tierByEndpoint_.end()) raw->requestedTier = it->second;
+    publishEndpoint(e.id());
+    return raw;
+}
+
+SessionRt* Core::createSession(const std::string& endpointKey, const v1::ConnectionProfile& profile) {
     auto s = std::make_unique<SessionRt>();
     s->id = SessionId::generate();
     s->key = s->id.value.toBytes();
-    s->endpointKey = e.id();
-    s->profile = *profile;
+    s->endpointKey = endpointKey;
+    s->profile = profile;
     s->sm = session::SessionStateMachine(SessionState::Offline, shieldActive());
-    if (auto it = tierByEndpoint_.find(e.id()); it != tierByEndpoint_.end()) s->requestedTier = it->second;
     const std::string key = s->key;
     s->reconnectTimer = new QTimer(this);
     s->reconnectTimer->setSingleShot(true);
@@ -195,7 +237,6 @@ Result<SessionRt*> Core::ensureSession(const v1::Endpoint& e) {
     });
     auto* raw = s.get();
     sessions_[key] = std::move(s);
-    publishEndpoint(e.id());
     return raw;
 }
 
@@ -343,16 +384,47 @@ void Core::teardownWorker(SessionRt& s, bool graceful) {
     }
     s.helloOk = false;
     s.workerLive = false;
+    s.workerFdCredentials = s.workerFdRings = s.warnedInlineCredential = false;
+    s.haveAudioOutput = s.haveMonitorLayout = s.haveDisplayResult = false;
     s.workerAwaitsIdentity = false;
     s.appliedTier = v1::VISIBILITY_TIER_UNSPECIFIED;
     s.audioSent.clear();
     s.targetFpsSent = 0;
 }
 
-bool Core::sendToWorker(SessionRt& s, v1::CoreToWorker& msg) {
+bool Core::sendToWorker(SessionRt& s, v1::CoreToWorker& msg, bool sensitive) {
     if (!s.worker || !s.worker->isOpen()) return false;
     msg.set_sequence(++s.txSeq);
-    return s.worker->send(msg).has_value();
+    return (sensitive ? s.worker->sendSensitive(msg) : s.worker->send(msg)).has_value();
+}
+
+// AUTH-006/007 (security review 2026-12-05 finding 3): the secret travels through the one-shot
+// descriptor attached to ProvideCredential. A worker that did not declare support in its hello
+// still gets the inline form (wiped frame buffer), with a deprecation warning.
+bool Core::sendCredentialToWorker(SessionRt& s, v1::CoreToWorker& msg, vault::SecureBuffer secret) {
+    if (!s.worker || !s.worker->isOpen() || !msg.has_provide_credential()) return false;
+    msg.set_sequence(++s.txSeq);
+    if (s.workerFdCredentials) {
+        if (auto sent = vault::sendCredentialOneShot(*s.worker, msg, std::move(secret)); !sent) {
+            log::warn(kLog, "credential.delivery_failed", {{"session", s.id.toString()}, {"reason", sent.error().message}});
+            count("credential_delivery_failures");
+            return false;
+        }
+        count("credentials_delivered_fd");
+        return true;
+    }
+    if (!s.warnedInlineCredential) {
+        s.warnedInlineCredential = true;
+        log::warn(kLog, "credential.inline_delivery_deprecated",
+                  {{"session", s.id.toString()},
+                   {"hint", "worker did not declare accepts_fd_credentials; inline secrets will be removed"}});
+    }
+    auto* pc = msg.mutable_provide_credential();
+    pc->set_inline_secret(secret.data(), secret.size());
+    const bool ok = s.worker->sendSensitive(msg).has_value();
+    vault::secureZero(pc->mutable_inline_secret()->data(), pc->inline_secret().size());
+    count("credentials_delivered_inline");
+    return ok;
 }
 
 void Core::sendConnect(SessionRt& s) {
@@ -384,6 +456,18 @@ void Core::sendConnect(SessionRt& s) {
     c->set_view_only(vo != p.protocol_options().end() && vo->second == "true");
     c->set_gateway_host(p.gateway_host());
     c->set_gateway_port(p.gateway_port());
+    if (!p.gateway_host().empty()) {  // UC-110: own account and own pin, never "the same credentials"
+        c->set_gateway_username(p.gateway_username().empty() ? p.username() : p.gateway_username());
+        c->set_gateway_domain(p.gateway_domain().empty() ? p.domain() : p.gateway_domain());
+        std::string gpin = lower(gatewayPin(p.id()));
+        if (!s.acceptedGatewayFingerprint.empty()) gpin = s.acceptedGatewayFingerprint;
+        c->set_gateway_pinned_fingerprint_sha256(gpin);
+    }
+    fillDriveRedirection(s, c);
+    applyZoneClipboardPolicy(s, c->mutable_clipboard_policy());
+    s.gatewayFingerprint.clear();
+    s.gatewayTrusted = false;
+    s.gatewayCredentialReleased = false;
     c->set_seamless_windows(p.seamless_windows());
     s.attemptFingerprint.clear();
     s.attemptIdentityTrusted = false;
@@ -399,8 +483,8 @@ void Core::onWorkerConnection(SessionRt& s, ipc::Connection* conn) {
     }
     s.worker = conn;
     const std::string key = s.key;
-    conn->onMessage<v1::WorkerToCore>(this, [this, key, conn](const v1::WorkerToCore& msg) {
-        if (auto* sp = sessionByKey(key); sp && sp->worker == conn) onWorkerMessage(*sp, msg);
+    conn->onMessageWithFds<v1::WorkerToCore>(this, [this, key, conn](const v1::WorkerToCore& msg, ipc::ReceivedFds& fds) {
+        if (auto* sp = sessionByKey(key); sp && sp->worker == conn) onWorkerMessage(*sp, msg, fds);
     });
     connect(conn, &ipc::Connection::disconnected, this, [this, key, conn] {
         auto* sp = sessionByKey(key);
@@ -427,14 +511,14 @@ void Core::onWorkerGone(SessionRt& s, bool crashed) {
 void Core::dropSurfaces(SessionRt& s) {
     stopAgent(s);
     for (auto& [k, surf] : s.surfaces) {
-        // A killed worker cannot unlink its ring; do it here so shm objects do not leak.
+        // A killed worker cannot unlink a named ring; do it here so shm objects do not leak.
+        // (A memfd ring has no name: it disappears with the last descriptor / mapping.)
         if (frame::isValidRingName(surf.shm().shm_name())) (void)frame::unlinkRing(surf.shm().shm_name());
-        v1::StateEvent ev;
-        *ev.mutable_surface_changed()->mutable_surface() = surf;
-        ev.mutable_surface_changed()->set_removed(true);
-        broadcast(std::move(ev));
+        auto fit = s.surfaceFds.find(k);
+        announceSurface(surf, fit != s.surfaceFds.end() ? fit->second.get() : -1, true);
     }
     s.surfaces.clear();
+    s.surfaceFds.clear();
     for (auto& [id, w] : s.windows) {
         v1::StateEvent ev;
         ev.mutable_window_removed()->set_session_id(s.key);
@@ -444,7 +528,7 @@ void Core::dropSurfaces(SessionRt& s) {
     s.windows.clear();
 }
 
-void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
+void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::ReceivedFds& fds) {
     using W = v1::WorkerToCore;
     if (!s.helloOk) {
         if (msg.event_case() != W::kHello) {
@@ -468,6 +552,8 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
         hr->set_schema_version(*ver);
         sendToWorker(s, reply);
         s.helloOk = true;
+        s.workerFdCredentials = msg.hello().accepts_fd_credentials();
+        s.workerFdRings = msg.hello().publishes_fd_rings();
         s.token.assign(s.token.size(), '\0');  // one-time token
         s.rxSeq = msg.sequence();
         sendConnect(s);
@@ -535,9 +621,18 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
             break;
         case W::kFrameSurfaceCreated: {
             const auto& f = msg.frame_surface_created();
-            if (f.surface_id().size() != 16 || f.width() == 0 || f.height() == 0 || f.width() > 16384 ||
-                f.height() > 16384 || f.buffer_count() == 0 || f.buffer_count() > 16 ||
-                !frame::isValidRingName(f.shm_name()) || s.surfaces.size() >= 64) {
+            // Two transports, selected per worker: a sealed memfd attached to this very message
+            // (ring_fd_attached; mandatory once the hello declared publishes_fd_rings), or the
+            // legacy named POSIX shm ring. Never both, never a descriptor on a named announcement.
+            const bool viaFd = f.ring_fd_attached();
+            bool ok = f.surface_id().size() == 16 && f.width() != 0 && f.height() != 0 && f.width() <= 16384 &&
+                      f.height() <= 16384 && f.buffer_count() != 0 && f.buffer_count() <= 16 &&
+                      (s.surfaces.size() < 64 || s.surfaces.count(f.surface_id()));
+            if (viaFd)
+                ok = ok && f.shm_name().empty() && fds.size() == 1 && frame::checkRingFd(fds.peek(0), f.shm_size_bytes()).has_value();
+            else
+                ok = ok && !s.workerFdRings && fds.empty() && frame::isValidRingName(f.shm_name());
+            if (!ok) {
                 count("worker_protocol_violations");
                 s.worker->reject(QStringLiteral("invalid surface announcement"));
                 return;
@@ -546,22 +641,31 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
             info.set_surface_id(f.surface_id());
             info.set_session_id(s.key);
             *info.mutable_shm() = f;
+            info.mutable_shm()->set_ring_fd_attached(false);  // stored form: Snapshot / SessionChanged carry no descriptor
+            info.mutable_shm()->set_window_id(0);             // window surfaces are core's own (seamless agent)
             info.set_scale_percent(100);
+            if (!s.projectionKey.empty()) info.set_projection_id(s.projectionKey);
             s.surfaces[f.surface_id()] = info;
-            v1::StateEvent ev;
-            *ev.mutable_surface_changed()->mutable_surface() = info;
-            broadcast(std::move(ev));
+            int ringFd = -1;
+            if (viaFd) {
+                auto& slot = s.surfaceFds[f.surface_id()];
+                slot = vault::UniqueFd(fds.take(0));  // replaces (closes) the previous generation's descriptor
+                ringFd = slot.get();
+                count("surface_fds_received");
+            } else {
+                s.surfaceFds.erase(f.surface_id());
+            }
+            announceSurface(info, ringFd);
             break;
         }
         case W::kFrameSurfaceDestroyed: {
             auto it = s.surfaces.find(msg.frame_surface_destroyed().surface_id());
             if (it != s.surfaces.end() &&
                 it->second.shm().generation() == msg.frame_surface_destroyed().generation()) {
-                v1::StateEvent ev;
-                *ev.mutable_surface_changed()->mutable_surface() = it->second;
-                ev.mutable_surface_changed()->set_removed(true);
+                auto fit = s.surfaceFds.find(it->first);
+                announceSurface(it->second, fit != s.surfaceFds.end() ? fit->second.get() : -1, true);
+                if (fit != s.surfaceFds.end()) s.surfaceFds.erase(fit);
                 s.surfaces.erase(it);
-                broadcast(std::move(ev));
             }
             break;
         }
@@ -570,6 +674,7 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
             auto it = s.surfaces.find(f.surface_id());
             if (it == s.surfaces.end() || f.dirty_rects_size() > 64) break;
             it->second.set_last_frame_sequence(f.frame_sequence());
+            if (!s.projectionKey.empty()) projectionFrame(s);
             count("frames_relayed");
             noteFrame(s);
             v1::StateEvent ev;
@@ -594,7 +699,7 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
             auto it = s.surfaces.find(r.surface_id());
             if (it == s.surfaces.end()) break;
             if (r.scale_percent() != 0) it->second.set_scale_percent(r.scale_percent());
-            v1::StateEvent ev;
+            v1::StateEvent ev;  // metadata only (ring_fd_attached == false): the ring itself is unchanged
             *ev.mutable_surface_changed()->mutable_surface() = it->second;
             broadcast(std::move(ev));
             break;
@@ -609,6 +714,7 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
                 s.remoteLocked = msg.remote_session_locked().locked();
                 count(s.remoteLocked ? "remote_lock_reports" : "remote_unlock_reports");
                 if (s.remoteLocked) notify("info", "Remote session is showing its lock screen", s.endpointKey);
+                if (!s.projectionKey.empty()) projectionRemoteLock(s);
             }
             publishSession(s);
             break;
@@ -627,7 +733,9 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
         case W::kClipboardOffer: onWorkerClipboardOffer(s, msg.clipboard_offer()); break;
         case W::kClipboardData: onWorkerClipboardData(s, msg.clipboard_data()); break;
         case W::kClipboardRequest: onWorkerClipboardRequest(s, msg.clipboard_request()); break;
-        case W::kAudioFormatChanged: break;  // audio ring relay is not implemented in core yet
+        case W::kAudioFormatChanged: onAudioFormat(s, msg.audio_format_changed()); break;
+        case W::kRemoteMonitorLayoutChanged: onMonitorLayout(s, msg.remote_monitor_layout_changed()); break;
+        case W::kDisplayRequestResult: onDisplayResult(s, msg.display_request_result()); break;
         case W::kWindowAdded:
         case W::kWindowChanged: {
             v1::RemoteWindow w = msg.event_case() == W::kWindowAdded ? msg.window_added().window()
@@ -725,6 +833,10 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
         publishSession(s);
         return;
     }
+    if (!s.projectionKey.empty()) {  // a projection transport never reconnects on its own (§14.8)
+        projectionSessionDown(s, err);
+        return;
+    }
     using session::FailureCategory;
     FailureCategory cat = crashed ? FailureCategory::WorkerCrashed : FailureCategory::NetworkUnavailable;
     if (err.code() == v1::ERROR_CODE_IDENTITY_MISMATCH) cat = FailureCategory::CertificateChanged;
@@ -803,6 +915,7 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
 }
 
 void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqIn) {
+    if (!s.projectionKey.empty()) return projectionAuth(s, reqIn);  // one-time password, never the vault or a prompt
     v1::AuthenticationRequested req = reqIn;
     req.set_prompt(clean(req.prompt()));
     req.set_username_hint(clean(req.username_hint()));
@@ -826,26 +939,33 @@ void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqI
     const auto st = s.sm.state();
     const bool stateOk = st == SessionState::Authenticating || st == SessionState::Connecting ||
                          st == SessionState::Reconnecting;  // reconnects stay in Reconnecting until CONNECTED
-    const bool identityOk = s.attemptFingerprint.empty() || s.attemptIdentityTrusted;
-    if (!stateOk || s.identityPending || s.userStopped || !identityOk || s.credentialReleased) {
+    // The gateway secret is a different credential, released only to a gateway whose own identity
+    // is pinned / accepted (the target's identity is not known yet at that point).
+    const bool gateway = req.kind() == v1::CREDENTIAL_KIND_GATEWAY_PASSWORD;
+    const bool identityOk = gateway ? (s.gatewayFingerprint.empty() || s.gatewayTrusted)
+                                    : (s.attemptFingerprint.empty() || s.attemptIdentityTrusted);
+    bool& released = gateway ? s.gatewayCredentialReleased : s.credentialReleased;
+    if (!stateOk || s.identityPending || s.userStopped || !identityOk || released) {
         count("credentials_withheld");
         log::warn(kLog, "credential.withheld",
                   {{"session", s.id.toString()}, {"state", session::toString(st)}, {"identity_ok", identityOk},
-                   {"already_released", s.credentialReleased}});
-        if (s.credentialReleased && stateOk && !s.identityPending && identityOk) prompt();
+                   {"already_released", released}, {"gateway", gateway}});
+        if (released && stateOk && !s.identityPending && identityOk) prompt();
         return;
     }
-    const auto cred = persist::idFromBytes<CredentialId>(s.profile.credential_id());
+    const std::string credentialKey = gateway ? s.profile.gateway_credential_id() : s.profile.credential_id();
+    const auto cred = persist::idFromBytes<CredentialId>(credentialKey);
     if (cred.isNil() || !vault_ || !vault_->isUnlocked()) {
         prompt();
         return;
     }
     const auto endpoint = persist::idFromBytes<EndpointId>(s.endpointKey);
     std::vector<EndpointId> allowed;
-    std::string username = s.profile.username(), domain = s.profile.domain();
+    std::string username = gateway ? s.profile.gateway_username() : s.profile.username();
+    std::string domain = gateway ? s.profile.gateway_domain() : s.profile.domain();
     if (auto creds = persist::loadCredentials(*store_)) {
         for (const auto& c : *creds) {
-            if (c.id() != s.profile.credential_id()) continue;
+            if (c.id() != credentialKey) continue;
             for (const auto& raw : c.allowed_endpoint_ids()) allowed.push_back(persist::idFromBytes<EndpointId>(raw));
             if (username.empty()) username = c.username();
             if (domain.empty()) domain = c.domain();
@@ -866,7 +986,7 @@ void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqI
     auto secret = vault_->get(cred, kind, access);
     // The account password may stand in for a VNC password only over a transport the worker
     // reported as encrypted.
-    if (!secret && secret.error().code == ErrorCode::NotFound && kind != vault::SecretKind::Password &&
+    if (!secret && secret.error().code == ErrorCode::NotFound && kind != vault::SecretKind::Password && !gateway &&
         s.haveIdentity && s.identity.encrypted_transport())
         secret = vault_->get(cred, vault::SecretKind::Password, access);
     if (!secret) {
@@ -880,26 +1000,37 @@ void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqI
     pc->set_kind(req.kind());
     pc->set_username(username);
     pc->set_domain(domain);
-    pc->set_inline_secret(secret->data(), secret->size());  // P0 delivery over the 0600 same-uid socket
-    sendToWorker(s, m);
-    vault::secureZero(pc->mutable_inline_secret()->data(), pc->inline_secret().size());
-    s.credentialReleased = true;
-    count("credentials_delivered");
+    if (!sendCredentialToWorker(s, m, std::move(*secret))) return;  // the attempt watchdog / worker timeout handles the rest
+    released = true;
+    count(gateway ? "gateway_credentials_delivered" : "credentials_delivered");
 }
 
 void Core::onIdentityObserved(SessionRt& s, const v1::PeerIdentityObserved& obs) {
     const std::string fp = lower(obs.identity().fingerprint_sha256());
     if (fp.empty() || fp.size() > 128) return;
-    s.identity = obs.identity();
-    s.identity.set_fingerprint_sha256(fp);
-    s.identity.set_subject(clean(s.identity.subject()));
-    s.identity.set_issuer(clean(s.identity.issuer()));
-    s.haveIdentity = true;
-    s.attemptFingerprint = fp;
-    s.attemptIdentityTrusted = false;
-    std::string pin = lower(s.profile.security().pinned_fingerprint_sha256());
-    if (pin.empty()) pin = lower(persist::pinnedFingerprint(*store_, persist::idFromBytes<ConnectionProfileId>(s.profile.id())));
-    if (!s.acceptedFingerprint.empty()) pin = s.acceptedFingerprint;
+    // An RDP Gateway presents its own certificate (obs.gateway): reviewed and pinned separately,
+    // and never mixed up with the target host's identity (Session.peer_identity stays the target's).
+    const bool gateway = obs.gateway();
+    v1::PeerIdentity ident = obs.identity();
+    ident.set_fingerprint_sha256(fp);
+    ident.set_subject(clean(ident.subject()));
+    ident.set_issuer(clean(ident.issuer()));
+    std::string pin;
+    if (gateway) {
+        s.gatewayFingerprint = fp;
+        s.gatewayTrusted = false;
+        pin = lower(gatewayPin(s.profile.id()));
+        if (!s.acceptedGatewayFingerprint.empty()) pin = s.acceptedGatewayFingerprint;
+    } else {
+        s.identity = ident;
+        s.haveIdentity = true;
+        s.attemptFingerprint = fp;
+        s.attemptIdentityTrusted = false;
+        pin = lower(s.profile.security().pinned_fingerprint_sha256());
+        if (pin.empty()) pin = lower(persist::pinnedFingerprint(*store_, persist::idFromBytes<ConnectionProfileId>(s.profile.id())));
+        if (!s.acceptedFingerprint.empty()) pin = s.acceptedFingerprint;
+    }
+    bool& trusted = gateway ? s.gatewayTrusted : s.attemptIdentityTrusted;
     auto decide = [&](bool accept) {
         if (obs.request_id() == 0) return;
         v1::CoreToWorker m;
@@ -911,37 +1042,49 @@ void Core::onIdentityObserved(SessionRt& s, const v1::PeerIdentityObserved& obs)
     };
     auto block = [&](bool changed) {
         s.pendingIdentity = obs;
-        *s.pendingIdentity.mutable_identity() = s.identity;  // sanitised copy
+        *s.pendingIdentity.mutable_identity() = ident;  // sanitised copy
         s.pendingIdentity.set_changed_from_pinned(changed);
         s.pendingIdentity.set_matches_pinned(false);
         s.identityPending = true;
         s.identityChanged = changed;
+        s.identityGateway = gateway;
         s.identityPin = pin;
         // The two cases are distinguishable everywhere the session is published (never both "changed").
         s.lastError.set_code(changed ? v1::ERROR_CODE_IDENTITY_MISMATCH : v1::ERROR_CODE_PERMISSION_DENIED);
-        s.lastError.set_message(changed ? "changed: pinned fingerprint mismatch"
-                                        : "unverified: first connection, awaiting review");
+        s.lastError.set_message(std::string(gateway ? "gateway " : "") +
+                                (changed ? "changed: pinned fingerprint mismatch" : "unverified: first connection, awaiting review"));
         enterIdentityBlocked(s);
         broadcast(identityRequestEvent(s));
         publishSession(s);
     };
+    if (!s.projectionKey.empty()) {
+        // The peer is the endpoint-loopback RFB service behind the companion tunnel; the
+        // tunnel's mutually pinned TLS identity is the trust anchor (VDESK-010), there is
+        // nothing for the user to review.
+        trusted = true;
+        decide(true);
+        return;
+    }
     if (!pin.empty() && pin == fp) {  // already trusted
-        s.attemptIdentityTrusted = true;
+        trusted = true;
         decide(true);
         return;
     }
     if (!pin.empty()) {  // UC-017: changed identity, fail closed, never auto-accept
         audit(storage::AuditEventType::IdentityChanged, "identity.changed", s.endpointKey, s.key,
-              {{"previous_fingerprint", pin}, {"fingerprint", fp}});
+              {{"previous_fingerprint", pin}, {"fingerprint", fp}, {"peer", gateway ? "gateway" : "target"}});
         count("identity_mismatches");
         decide(false);
         s.workerAwaitsIdentity = false;
         block(true);
-        notify("error", "Peer identity changed; reconnect blocked until you review it", s.endpointKey);
+        notify("error", gateway ? "RDP Gateway identity changed; reconnect blocked until you review it"
+                                : "Peer identity changed; reconnect blocked until you review it",
+               s.endpointKey);
         return;
     }
     if (obs.request_id() == 0) return;  // informational only; worker does not need a decision
-    audit(storage::AuditEventType::IdentityFirstSeen, "identity.first_seen", s.endpointKey, s.key, {{"fingerprint", fp}});
+    audit(storage::AuditEventType::IdentityFirstSeen, "identity.first_seen", s.endpointKey, s.key,
+          {{"fingerprint", fp}, {"peer", gateway ? "gateway" : "target"}});
     s.workerAwaitsIdentity = true;  // trust on first use: the user decides
     block(false);
 }
@@ -981,20 +1124,28 @@ Status Core::decideIdentity(const v1::CertificateDecisionRequest& req) {
         publishSession(s);
         return {};
     }
-    if (req.decision().pin()) {
-        if (auto st = persist::pinFingerprint(*store_, persist::idFromBytes<ConnectionProfileId>(s.profile.id()), fp); !st)
-            return st;
-        if (auto it = endpoints_.find(s.endpointKey); it != endpoints_.end()) {
-            it->second.set_last_fingerprint_sha256(fp);
-            (void)persist::saveEndpoint(*store_, it->second);
+    if (s.identityGateway) {  // the gateway's own pin, kept apart from the target's
+        if (req.decision().pin())
+            if (auto st = setGatewayPin(s.profile.id(), fp); !st) return st;
+        s.acceptedGatewayFingerprint = fp;
+        s.gatewayTrusted = s.gatewayFingerprint == fp;
+    } else {
+        if (req.decision().pin()) {
+            if (auto st = persist::pinFingerprint(*store_, persist::idFromBytes<ConnectionProfileId>(s.profile.id()), fp); !st)
+                return st;
+            if (auto it = endpoints_.find(s.endpointKey); it != endpoints_.end()) {
+                it->second.set_last_fingerprint_sha256(fp);
+                (void)persist::saveEndpoint(*store_, it->second);
+            }
+            // An explicit pin in the profile would otherwise keep overriding the new decision.
+            s.profile.mutable_security()->clear_pinned_fingerprint_sha256();
         }
-        // An explicit pin in the profile would otherwise keep overriding the new decision.
-        s.profile.mutable_security()->clear_pinned_fingerprint_sha256();
+        s.acceptedFingerprint = fp;
+        s.attemptIdentityTrusted = s.attemptFingerprint == fp;
     }
-    s.acceptedFingerprint = fp;
-    s.attemptIdentityTrusted = s.attemptFingerprint == fp;
     audit(storage::AuditEventType::IdentityAccepted, "identity.accepted", s.endpointKey, s.key,
-          {{"fingerprint", fp}, {"mode", req.decision().pin() ? "pinned" : "this_session"}});
+          {{"fingerprint", fp}, {"mode", req.decision().pin() ? "pinned" : "this_session"},
+           {"peer", s.identityGateway ? "gateway" : "target"}});
     s.lastError.Clear();
     s.userStopped = false;
     s.sched.reset();
@@ -1035,6 +1186,7 @@ Status Core::disconnectSession(SessionRt& s, v1::DisconnectReason reason) {
               {{"reason", reason == v1::DISCONNECT_REASON_CONTROLLER_LOCK ? "controller_lock"
                           : reason == v1::DISCONNECT_REASON_POLICY        ? "policy"
                                                                           : "user"}});
+    if (!s.projectionKey.empty()) projectionSessionClosed(s);
     publishSession(s);
     publishEndpoint(s.endpointKey);
     return {};
@@ -1134,6 +1286,7 @@ void Core::applyVisibility(SessionRt& s, bool force) {
 }
 
 void Core::releaseInput(SessionRt& s) {
+    agentReleaseInput(s);  // keys / buttons held through the seamless agent
     v1::CoreToWorker m;
     m.mutable_release_all_input()->set_session_id(s.key);
     sendToWorker(s, m);
@@ -1191,6 +1344,8 @@ void Core::routeInput(const v1::InputEnvelope& input) {
         releaseInput(*s);
         return;
     }
+    // Window-targeted input of a window with its own stream is injected by the seamless agent.
+    if (routeWindowInput(*s, input)) return;
     if (!inputEligible(*s)) {
         ++s->inputDropped;
         count("input_dropped");
@@ -1240,7 +1395,10 @@ void Core::setShieldState(bool manual, bool controllerLocked, bool sleepShield) 
     }
     if (lockChanged) {
         if (controllerLocked)
-            for (auto& [k, s] : sessions_) s->acceptedFingerprint.clear();
+            for (auto& [k, s] : sessions_) {
+                s->acceptedFingerprint.clear();
+                s->acceptedGatewayFingerprint.clear();
+            }
         if (vault_) {
             if (controllerLocked) (void)vault_->onControllerLocked(vault::ControllerLockPolicy::ShieldedPersistence);
             else vault_->onControllerUnlocked();
@@ -1258,6 +1416,7 @@ void Core::setShieldState(bool manual, bool controllerLocked, bool sleepShield) 
             }
         }
         (void)audio_.setControllerLocked(now);  // AUD-003
+        updateWindowStreamDemand();             // per-window streams pause under the shield
         syncAudio();
         log::info(kLog, "shield.changed", {{"active", now}, {"controller_locked", controllerLocked_}, {"sleep", sleepShield_}});
     }

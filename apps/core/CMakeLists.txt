@@ -5,7 +5,8 @@ add_library(rws_core_lib STATIC
   src/core.cpp
   src/sessions.cpp
   src/wake.cpp
-  src/relay_store.cpp
+  src/companions.cpp
+  src/projection.cpp
   src/policy.cpp
   src/audio.cpp
   src/clipboard.cpp
@@ -13,11 +14,13 @@ add_library(rws_core_lib STATIC
   src/diagnostics.cpp
   src/persist.cpp
   src/dev_sealer.cpp
-  src/seamless_agent.cpp)
+  src/seamless_agent.cpp
+  src/surfaces.cpp
+  src/rdp_features.cpp)
 add_library(rws::core_lib ALIAS rws_core_lib)
 target_include_directories(rws_core_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(rws_core_lib
-  PUBLIC rws::base rws::proto rws::ipc rws::domain rws::session rws::storage rws::vault
+  PUBLIC rws::base rws::proto rws::ipc rws::domain rws::session rws::storage rws::vault rws::vault_ipc
          rws::wol rws::network rws::clipboard rws::audio rws::layout rws::companion_client
          rws::seamless rws::frame Qt6::Core Qt6::Network
   PRIVATE rws::build_flags)

@@ -9,7 +9,12 @@ audio policy, topology profiles, diagnostics. Static lib `rws_core_lib` + thin `
 | `src/core.cpp` | API server, command registry, lock / sleep entry points |
 | `src/sessions.cpp` | sessions, worker supervision, identity, credentials, focus, input, shield |
 | `src/policy.cpp` | persistence policies, lock policy, workspace activation, end of day, morning restore |
-| `src/wake.cpp`, `src/relay_store.*` | direct + relay wake, reachability probing, relay enrolment and its store |
+| `src/wake.cpp` | direct + relay wake, reachability probing |
+| `src/companions.cpp` | enrolled companions / relays on `rws::companion_client::CompanionStore`, enrolment, user names for companions |
+| `src/surfaces.cpp` | surface announcements, ring descriptor relay, ring reader election |
+| `src/projection.cpp` | virtual desktop projection through the companion (UC-113) |
+| `src/seamless_agent.cpp` | seamless agent (direct or through the companion tunnel), per-window rings, window input |
+| `src/rdp_features.cpp` | gateway pins, drive redirection, display / monitor requests, audio output state |
 | `src/audio.cpp` | `rws::audio::AudioPolicyCoordinator` -> `SetAudioPolicy` per session |
 | `src/clipboard.cpp` | broker integration, confirmations, controller-local clipboard bridge |
 | `src/topology.cpp` | topology profiles, display reports, matching (`rws::layout`) |
@@ -22,7 +27,7 @@ audio policy, topology profiles, diagnostics. Static lib `rws_core_lib` + thin `
 
 | Setting | Meaning |
 |---|---|
-| `--data-dir` | State directory (default `$XDG_DATA_HOME/rws`): `rws.sqlite`, `vault.bin`, `relay/` (see Relay wake). |
+| `--data-dir` | State directory (default `$XDG_DATA_HOME/rws`): `rws.sqlite`, `vault.bin`, `companion/` (see Companions), `transfer/<endpoint id>/` (drive redirection). |
 | `--worker-dir` | Where `rws-vnc-worker`, `rws-rdp-worker`, `rws-mock-worker` live (default: next to `rws-core`). |
 | `--socket` / `RWS_CORE_SOCKET` | API socket (default `<runtime dir>/core.sock`). |
 | `RWS_RUNTIME_DIR` / `XDG_RUNTIME_DIR` | Runtime dir for the API socket and per-session worker sockets. Keep it short. |
@@ -30,9 +35,10 @@ audio policy, topology profiles, diagnostics. Static lib `rws_core_lib` + thin `
 
 Build with the real build path (the `build/` symlink breaks automoc includes for `libs/ipc`):
 `scripts/dev.sh cmake -S . -B $(readlink -f build)/core ...`. Modules core needs:
-`libs/base;libs/domain;libs/frame;schemas/proto;libs/ipc;libs/layout;libs/storage;libs/vault;libs/network;libs/wol;libs/clipboard;libs/projection;libs/seamless;libs/session;libs/input;libs/audio;apps/core;apps/cli;apps/companion`
-(`rws::companion_client` comes from `apps/companion`, which needs `libs/projection`; `apps/cli` only for the tests
-that run `rws`). `tools/mock-worker`, `tests/integration/core` and `tests/performance` are added from
+`libs/base;libs/domain;libs/frame;schemas/proto;libs/ipc;libs/layout;libs/storage;libs/vault;libs/network;libs/wol;libs/clipboard;libs/projection;libs/seamless;libs/session;libs/input;libs/audio;workers/vnc;workers/rdp;apps/core;apps/cli;apps/companion`
+(`libs/ipc` before `libs/vault`: `rws::vault_ipc`; `rws::companion_client` comes from `apps/companion`, which needs
+`libs/projection`; `apps/cli` only for the tests that run `rws`; `workers/*` only so the real-worker tests find
+`rws-vnc-worker` / `rws-rdp-worker` next to the test binary). `tools/mock-worker`, `tests/integration/core` and `tests/performance` are added from
 `apps/core/CMakeLists.txt`.
 
 ## Commands (`InvokeCommand`)
@@ -40,14 +46,16 @@ that run `rws`). `tools/mock-worker`, `tests/integration/core` and `tests/perfor
 | Class | Command ids |
 |---|---|
 | Sessions | `session.connect`, `session.reconnect`, `session.disconnect`, `session.wake` (`endpoint` = uuid, alias or name; empty = focused), `session.output.toggle`, `session.special_key.send` (`key`), `session.end_of_day` (`mode=keep\|disconnect_all\|disconnect_sensitive`; default = policy `end_of_day`), `endpoint.test` |
+| Displays | `session.resize` (`endpoint`, `width`, `height`, `scale`), `session.monitors.set` (`endpoint`, `monitors="x,y,w,h;x,y,w,h"`, `primary=<index>`, `scales="100;150"`); `UNSUPPORTED` unless the session reported `video.dynamic_resolution` (/ `multi_monitor`); the outcome arrives as `display_request_result` / `monitor_layout_changed` |
+| Projection | `projection.publish` (`endpoint` + `desktop=<id\|name\|marker>` [+ `alias`, `width`, `height`, `view_only`, `mode`], or `projection=<id\|alias>` to start a defined one again; `confirm=true` for active-only sources), `projection.stop` (`projection`; `destroy=true` + `confirm=true` also destroys the virtual output), `projection.focus` (`projection`) |
 | Focus / workspace | `tile.focus.slot` (`slot`), `tile.focus.endpoint` (`endpoint`), `tile.focus.clear`, `workspace.activate` (`slot` or `name`), `topology.activate` (`name` or `id`) |
 | Security | `security.shield` (`enabled=true/false` or `state=on/off/toggle`; no arg = on), `security.unshield`, `security.input.release`, `policy.get`, `policy.set` (`key`, `value`) |
 | Clipboard | `clipboard.paste` (`entry`, `confirm=true`), `clipboard.confirm` (`request`, `allow=true\|false`), `clipboard.clear` |
 | Audio | `audio.follow_focus`, `audio.pin.toggle` (`endpoint`, default focused), `audio.mute_all` (`state=on\|off\|toggle`), `audio.mix.toggle` (`endpoint`), `audio.status` |
 | Forwarded to the shell as a `ui_command` StateEvent (Unavailable when no shell is subscribed) | `workspace.overview`, `workspace.edit.toggle`, `workspace.layout.save`, `palette.show`, `tile.focus.direction`, `tile.focus.previous`, `tile.focus.cycle_recent`, `tile.zoom.toggle`, `tile.move`, `tile.resize`, `tile.peek`, `tile.swap.direction`, `tile.pip.toggle`, `tile.fit.toggle`, `input.capture.escape`, `session.inspect`, `projection.inspect`, `clipboard.history` |
-| Unsupported (explicit `ERROR_CODE_UNSUPPORTED`) | `endpoint.power.*`, `file.transfer`, `session.persistence.toggle`, `projection.stop`, `projection.focus` |
+| Unsupported (explicit `ERROR_CODE_UNSUPPORTED`) | `endpoint.power.*`, `file.transfer`, `session.persistence.toggle` |
 
-Unsupported requests: `ListVirtualDesktops`, `UpsertProjection`, `DeleteProjection`, import `dry_run`.
+Unsupported requests: import `dry_run`.
 
 Policy keys (`policy.set`, persisted): `lock_policy` = `shielded_persistence` (default) \| `disconnect_sensitive` \|
 `disconnect_all`; `sensitive_zones` = comma list of `personal,work,restricted,untrusted,custom` or `none`
@@ -83,26 +91,157 @@ Policy keys (`policy.set`, persisted): `lock_policy` = `shielded_persistence` (d
   endpoint), saves the active workspace and focus target; closed sessions stay closed until the next explicit
   `workspace.activate` / connect.
 
-## Relay wake (§18.3)
+## Companions and relay wake (§18.3, §31.2)
 
-`RelayEnrolRequest{name, address, code}` (CLI: `rws relay enrol <host[:port]> --code-stdin [--name n]`) creates
-this controller's relay identity on first use, proves the one-time code to `rws-companion` and pins its
-certificate. State lives in `<data-dir>/relay/` (0700): `controller-cert.pem`, `controller-key.pem`,
-`relays.json`, all 0600, behind `IRelayStore` (`relay_store.h`) so the store helper of `rws::companion_client`
-can replace it. `ListRelays`, `DeleteRelay`; `WakeOnLanConfig.relay_id` (CLI `endpoint add --relay <name>`) or
-`relay_address` of an enrolled relay selects it. `session.wake` then runs on `network::AsyncRunner`: relay
+A relay is a companion that granted `relay.wake`; both live in one store, `rws::companion_client::CompanionStore`
+under `<data-dir>/companion/` (0700): `controller_key.pem`, `controller_cert.pem`, `companions.json`, all 0600.
+A pre-existing `<data-dir>/relay/` (`controller-*.pem`, `relays.json`) is migrated once, keeping the identity.
+`RelayEnrolRequest{name, address, code, scopes}` (CLI: `rws relay enrol <host[:port]> --code-stdin [--name n]`,
+`rws companion enrol <host[:port]> --code-stdin [--scopes health,projection,seamless] [--name n]`) proves the
+one-time code to `rws-companion` and pins its certificate; `scopes` are what the caller expects (`projection` =
+`vdesktop.enumerate,vdesktop.project,voutput.manage`), the companion decides, and a shortfall comes back in
+`RelayEnrolResponse.missing_scopes` (the CLI exits non-zero). `name` is the user's name for the companion
+(stored in the settings table; default: the companion's own name). `RelayInfo.id` is the companion's UUID as 16
+bytes: the value of `WakeOnLanConfig.relay_id` and of `Endpoint.companion_id`.
+`ListRelays`, `DeleteRelay` (also ends projections / agent tunnels through that companion);
+`WakeOnLanConfig.relay_id` (CLI `endpoint add --relay <name>`) or `relay_address` of an enrolled relay selects it.
+
+`Endpoint.companion_id` names the companion running ON the endpoint (CLI `endpoint add --companion <name>`,
+`rws endpoint companion <endpoint> <name|none>`): projection and the seamless tunnel go through it. A wake relay
+is never taken to be the endpoint's companion. `EndpointStatus.companion_scopes` lists what it granted. `session.wake` then runs on `network::AsyncRunner`: relay
 emission (`endpoint.wake_sent`, `mechanism=relay`) -> `PROBING` with bounded TCP probes (`wake_timeout_s`,
 default 120 s) -> connect. A refusal (MAC not allow-listed, scope missing, pin mismatch, rate limit) ends the
 session `OFFLINE` with `last_error` naming the relay, plus an `error` notification. Emission is never reported
 as "awake".
 
+## Frame rings and credentials: descriptor transport (security review 2026-12-05, findings 3 and 4)
+
+Selected per peer, so old and new peers coexist:
+
+| Peer | Declares | Core |
+|---|---|---|
+| worker | `WorkerHello.accepts_fd_credentials` | secrets with `vault::sendCredentialOneShot` (one-shot descriptor on `ProvideCredential`); otherwise `inline_secret` through `sendSensitive` + warning `credential.inline_delivery_deprecated` |
+| worker | `FrameSurfaceCreated.ring_fd_attached` (mandatory once `WorkerHello.publishes_fd_rings`) | exactly one descriptor, `shm_name` empty, `frame::checkRingFd(fd, shm_size_bytes)`; kept per surface, closed on surface destroy / worker exit. A named announcement must carry no descriptor. Anything else rejects the worker |
+| client | `SubscribeRequest.accepts_fd_rings` | may become the **ring reader** (below) |
+
+A ring has ONE reader slot (pin / acknowledge words in its control page), so core hands ring descriptors to exactly
+one client: the latest subscriber with `accepts_fd_rings`. A second fd-capable subscriber takes over: the previous
+reader gets `surface_changed{removed}` for every fd surface plus a warning notification; when the reader leaves,
+the most recent remaining fd-capable subscriber gets the descriptors. Clients without the flag are only served
+named-shm surfaces: an fd-only surface is withheld from a legacy *shell* (logged once,
+`surface.fd_only_not_visible_to_legacy_shell`); other kinds (CLI `watch`) get the descriptor-less event.
+Client -> core secrets (`SetCredential`, `UnlockVault`, enrolment codes) still arrive inline: the parsed fields
+and the received frame are wiped; clients should send them with `Client::sendSensitive`.
+
+## Virtual desktop projection (UC-113; §5.15, §8.13, §9.7, §14.8)
+
+- `ListVirtualDesktops{endpoint_id, refresh}` (empty id = every endpoint with a companion): descriptors with
+  `mode`, `mode_label` (Independent / Active-only / Dedicated virtual output / Permission required / Unsupported),
+  `permission_state`, `last_observed_unix_ms`; per endpoint `EndpointVirtualDesktops` (capabilities, provider,
+  enumerate / project / manage permission, `from_cache`, `observed_unix_ms`, `error`, `unsupported_reason`).
+  Answers come from the cache unless `refresh` (or nothing is cached); a failed refresh keeps the old desktops and
+  reports the error next to them.
+- `UpsertProjection` defines a projection without touching the endpoint: the source is a desktop of the latest
+  enumeration (`virtual_desktop_id`) or a stable `provider_id` / `companion_marker`; names and ordinals are never
+  identities. `DeleteProjection` closes the transport and forgets the definition; the endpoint desktop is untouched.
+  Definitions persist (`desktop_projections`); after a restart every projection is `UNAVAILABLE` until published.
+- `projection.publish` runs, off the loop: enumerate -> re-prove the source (`rws::projection::resolveSource`;
+  no unique stable id / marker => `UNBOUND`, never "the desktop that is there now") -> mode check (a requested
+  mode is never substituted => `ERROR`) -> active-only / console-changing sources need `confirm=true`
+  (`PERMISSION_DENIED` otherwise, state stays `READY`) -> `Client::startProjection` ->
+  `Client::openTunnel(projectionRfb)` -> an ordinary `rws-vnc-worker` session against `127.0.0.1:<tunnel port>`
+  whose only credential is the returned one-time password (a `SecureBuffer` handed to the worker's
+  `AuthenticationRequested`; never the vault, SQLite, a log or an event).
+- States (`Projection.state` + `state_detail`, `last_error`), published as `projection_changed` and in
+  `Snapshot.projections`: `READY` / `PERMISSION_REQUIRED` / `UNAVAILABLE` (defined) -> `STARTING` -> `LIVE` (first
+  frame) -> `SUSPENDED` (endpoint locked: input off, shell must shield the pixels) / `STALE` (transport lost) /
+  `STOPPED` / `UNBOUND` / `ERROR`. A projection transport never reconnects on its own (§14.8): publish again.
+- `projection.stop` closes the session, the tunnel and asks the companion to detach: the output and its
+  applications keep running. Only `destroy=true` **and** `confirm=true` also destroy the output.
+- The session carries `Session.projection_id`, its surfaces `SurfaceInfo.projection_id`; it is not the endpoint's
+  own session (`EndpointStatus.session_ids`, `tile.focus.endpoint`, policy passes ignore it).
+
+## Seamless windows (ADR 0009)
+
+- Agent reachability per session: profile option `seamless_agent=tcp:<port>` / `unix:<path>` (dev / test), else the
+  endpoint's companion when it granted `seamless` (`openTunnel(seamlessAgent)`; re-opened with backoff when it
+  drops); `seamless_agent=off` disables both. Projection sessions have no agent.
+- Effective capability: `Session.seamless_mode` / `EndpointStatus.seamless_mode` (`unsupported`, `region_carved`,
+  `per_window_capture`: only after a frame was decoded), `seamless_detail`, `Session.seamless_input`.
+- Per-window streams: every remote window gets its own ring (sealed memfd; a named ring only while the only
+  clients that asked for window surfaces cannot take descriptors, in which case the stream set is restarted when
+  that changes). Streams are paused while no client subscribed with `window_surfaces` and under the shield.
+- Input naming a window that has a stream is injected by the agent (`sendPointer` / `sendKey`), gated exactly
+  like session input; the agent's acknowledgements are counted (`seamless_input_acked` / `_rejected`, reason logged).
+
+## RDP feature wiring
+
+- Gateway (UC-110): `ConnectionProfile.gateway_host/port` + `gateway_username`, `gateway_domain`,
+  `gateway_credential_id` (CLI `endpoint add --gateway host[:port] --gateway-username u [--gateway-domain d]`).
+  The gateway certificate (`PeerIdentityObserved.gateway`) is reviewed with the same `identity_decision_requested`
+  flow (`observed.gateway = true`) and pinned separately (settings `gateway.pin.<profile id>` ->
+  `Connect.gateway_pinned_fingerprint_sha256`); `CREDENTIAL_KIND_GATEWAY_PASSWORD` is answered from
+  `gateway_credential_id` (or a prompt) and only to a gateway whose own identity is trusted.
+- Drive redirection (§16.6): `ConnectionProfile.drive_redirection` (`--drive ro|rw`) -> `Connect.drive_redirection`
+  with core's private directory `<data-dir>/transfer/<endpoint id>/` (0700); forced read-only in the restricted
+  zone. `Session.drive_directory`, `drive_read_only`; capability `drive_redirection(_read_only)`.
+- Audio: `SetAudioPolicy` directives as before; the worker's `AudioFormatChanged` is published in
+  `Session.audio.output_state` (`idle|playing|muted|no_audio_server|not_built`), `output_muted`, `output_volume`,
+  `output_detail`, `sample_rate`, `channels`.
+- Displays: the profile's `DisplayRequest` (incl. `primary_monitor_index`, `monitor_scale_percent`) goes into
+  `Connect`; `session.resize` / `session.monitors.set` send `RequestResolution{automatic=false}`; a tile with
+  `FIT_MODE_MATCH_REMOTE` whose `ReportTileGeometry` carries `pixel_size` sends `automatic=true`. Worker answers are
+  relayed as `display_request_result` / `monitor_layout_changed` and kept in `Session.last_display_result` /
+  `monitor_layout`.
+- Clipboard: an offer without sizes is lazy: nothing is requested from the origin until `clipboard.paste`, which
+  then answers `status=fetching` and delivers (or notifies) when the text arrived. `Connect.clipboard_policy`
+  `allow_html` / `allow_images` come from the trust zone (off for restricted and untrusted, and when the direction
+  is disabled). HTML / PNG are offered to a paste target only when origin and target are in the same zone; they are
+  fetched from the origin when the target asks and relayed, never stored. Text follows the trust matrix as before.
+
 ## Shell contract
 
-- `Hello`, then `Subscribe{include_snapshot, frame_notifications}`; the first event is the `Snapshot`.
-  Pending identity / credential prompts are re-sent to a client when it subscribes.
-- Surfaces: `StateEvent.surface_changed.surface.shm` (`shm_name`, size, stride, format, `buffer_count`,
-  `generation`); also in `Session.surfaces`. A crashed worker yields `removed=true`, then a new surface on the
-  same session id. `frame_ready` / `cursor_changed` only reach `frame_notifications` subscribers.
+- `Hello`, then `Subscribe{include_snapshot, frame_notifications, accepts_fd_rings, window_surfaces}`; the first
+  event is the `Snapshot`. Pending identity / credential prompts are re-sent to a client when it subscribes.
+- Surfaces: `StateEvent.surface_changed.surface.shm` (size, stride, format, `buffer_count`, `generation`); also
+  in `Session.surfaces`. A crashed worker yields `removed=true`, then a new surface on the same session id.
+  `frame_ready` / `cursor_changed` only reach `frame_notifications` subscribers. **Two ring transports:**
+  - `shm.ring_fd_attached = true`: the event carries exactly one descriptor (take it in the direct
+    `messageReceived` slot with `Client::takeReceivedFds()`), open with `FrameRingReader::openFd(fd)`; `shm_name`
+    is empty. Only sent to the ring reader (a client that set `accepts_fd_rings`). Identity is
+    `surface_id` + `generation`: a higher generation replaces the ring (resize), `removed=true` ends it.
+  - `ring_fd_attached = false` and `shm_name` non-empty: legacy named ring, `FrameRingReader::open(name)`.
+  - `ring_fd_attached = false` and `shm_name` empty (always the case inside `Snapshot` / `session_changed` /
+    `ListSessions`): metadata only. Keep the ring already open for that generation; otherwise wait for the
+    `surface_changed` that carries the descriptor. Right after the `Snapshot` a late subscriber gets one such
+    event per live fd surface. After losing the reader slot to another client (`removed=true` + a warning
+    notification) the surfaces are gone for this client until it is the reader again.
+  - On reconnect to core: drop every ring, re-subscribe, fresh descriptors arrive.
+- Projections: `Snapshot.projections`, `projection_changed{projection, removed}`; `ListVirtualDesktops`,
+  `UpsertProjection`, `DeleteProjection`, commands `projection.publish|stop|focus` (see above). Tile a projection
+  like any session: its transport is `Projection.session_id` (a `Session` with `projection_id` set; surfaces carry
+  `SurfaceInfo.projection_id`); `Tile.projection_id` binds a tile to it (`ReportTileGeometry` with that tile id or
+  with the session id sets its visibility tier). Present pixels as live only in `PROJECTION_STATE_LIVE`
+  (`SUSPENDED` = endpoint locked: shield them; `STALE` = last frame only); show the console-impact indicator while
+  `Projection.changes_physical_console`; input is only routed while `LIVE` and not `view_only`.
+- Per-window surfaces (only with `window_surfaces`): `surface_changed` whose `surface.shm.window_id != 0` backs
+  the `RemoteWindow` with that id in that session (BGRA premultiplied when `pixel_format = BGRA8888`); the same
+  window's `window_added` / `window_changed` carries `RemoteWindow.surface_id`. They are not listed in
+  `Session.surfaces`; a late subscriber gets them right after the `Snapshot`. `removed=true` (and a
+  `window_changed` with empty `surface_id`): the window is a crop of the desktop surface again. `frame_ready`
+  with that `surface_id` announces its frames. `cursor_changed` with an empty `cursor.surface_id` on such a session
+  is the agent's session-wide cursor shape. Report per-window visibility with
+  `ClientToCore.report_window_visibility{session_id, window_id, visibility}` (FOCUSED = interactive, VISIBLE,
+  THUMBNAIL = background, HIDDEN_PERSISTENT = paused, UNSPECIFIED = automatic).
+- Window input: set `KeyboardEvent.window_id` / `PointerEvent.window_id` (+ `PointerEvent.surface_id` = the
+  window's surface) when the event targets a seamless window. If that window has its own surface and
+  `Session.seamless_input` is true, core injects through the agent: pointer `x` / `y` are **window-surface-local**
+  pixels, `buttons` is the full button state, wheel deltas 120 per notch; keys need `keysym` (or
+  `unicode_scalar`); `relative` pointer events are dropped. Otherwise the event goes to the session's worker
+  unchanged (desktop coordinates, as before). Either way it is dropped unless the session is the focused,
+  input-enabled, unshielded target; focus change, shield and `ReleaseAllInput` release agent-held keys / buttons.
+- Displays: `monitor_layout_changed{session_id, layout}` and `display_request_result{session_id, result}`;
+  `Session.monitor_layout`, `Session.last_display_result`.
 - Session extras: `freshness` (`live`, `quiet_live`, `suppressed`, `reconnecting`, `offline`,
   `identity_blocked`, `shielded`, `no_frame`) and `stale` (never present cached pixels as live),
   `last_frame_age_ms`, `reconnect_count`, `hidden_by_workspace`, `target_fps`, `persistence_policy`,
@@ -170,7 +309,10 @@ appear as `endpoint-N` aliases unless `include_names` is set. `rws diagnostics c
 
 `rws-mock-worker` (profile protocol `PROTOCOL_FAKE`) is scripted through `protocol_options`; see the header of
 `tools/mock-worker/main.cpp` (record file for received directives, control file for clipboard offers, remote
-lock, drops; audio / protocol capability switches). Core-side test hook: `mock.probe_port` makes reachability
+lock, drops; audio / protocol capability switches; gateway stage, display requests, lazy / rich clipboard).
+It publishes sealed-memfd rings and takes one-shot credentials by default; `--legacy-rings` /
+`--legacy-credentials` (also read from `RWS_MOCK_WORKER_FLAGS`, because core launches workers with a fixed argv)
+select the named-ring / inline behaviour. Core-side test hook: `mock.probe_port` makes reachability
 probes for a simulated endpoint target `127.0.0.1:<port>`.
 
 ## Tests
@@ -178,8 +320,27 @@ probes for a simulated endpoint target `127.0.0.1:<port>`.
 - `rws_core_integration_tests` (label `integration`): `core_test.cpp` (lifecycle, identity, credentials,
   restart, hostile input) and `core_features_test.cpp` (relay wake against the real `rws-companion`; lock /
   sleep over a private `dbus-daemon` with `rws-fake-login1`; persistence, tiers, end of day, morning restore,
-  reboot reconnect; audio; clipboard; topology; diagnostics bundle scanned for planted secrets). Tests that
-  need `rws-companion`, `rws` or D-Bus skip when those are not built. Real-endpoint smoke is opt-in via
+  reboot reconnect; audio; clipboard; topology; diagnostics bundle scanned for planted secrets),
+  `core_transport_test.cpp` (ring descriptors: reader, late subscriber, takeover, legacy peers, descriptor
+  accounting; one-shot vs inline credentials), `core_companion_test.cpp` (projection through the real
+  `rws-companion` + Xvnc + `rws-vnc-worker` and the CLI; per-window streams and window input against the
+  dockerised agents, direct and through the companion tunnel: needs `RWS_DOCKER_ARGS="--network host"`),
+  `core_rdp_features_test.cpp` (gateway, drive, audio state, displays, lazy / rich clipboard with the mock worker).
+  `RWS_TEST_LEGACY_TRANSPORT=1` runs the whole suite with named rings, inline credentials and a client without
+  `accepts_fd_rings`. Tests that need `rws-companion`, `rws`, Xvnc, the dockerised endpoints or D-Bus skip when
+  those are not available. Real-endpoint smoke is opt-in via
   `RWS_SMOKE_VNC`, `RWS_SMOKE_RDP`, `RWS_SMOKE_PASSWORD`, `RWS_SMOKE_USER`, `RWS_SMOKE_VNC_AGENT`,
-  `RWS_SMOKE_RDP_SIZE`.
+  `RWS_SMOKE_RDP_SIZE`, `RWS_SMOKE_RDP_NLA=0` (xrdp), `RWS_SMOKE_RDP_DRIVE=1`; `RWS_FD_RINGS=1` makes the real
+  workers publish memfd rings.
+
+## Known gaps
+
+- A projection that went `STALE` is not re-attached automatically; no `ReadyButInactive` state is published
+  (active-only sources cannot be exercised: the only provider is the Xvnc dedicated output).
+- At core shutdown projection tunnels are closed but the companion is not asked to detach (its RFB service stays
+  loopback-only behind the one-time password).
+- Two shells cannot read the same ring: the latest fd-capable subscriber wins (see above).
+- Rich clipboard formats are remote <-> remote only; the controller-local clipboard bridge is text only.
+- The gateway credential is a second ordinary credential (`gateway_credential_id`); the vault has no gateway kind.
+- `Session.surfaces` still lists fd-only surfaces (without a name) to legacy clients; they cannot open them.
 - `rws_perf_workload`, `rws_perf_soak` (label `performance`): see `tests/performance/README.md`.

@@ -23,7 +23,7 @@ press/release pair every eighth tick to the focused session, each stamped with `
 | ctest | What | Knobs |
 |---|---|---|
 | `rws_perf_workload` | CPU / RSS of `rws-core` (`/proc`), frame notifications per second, input routing latency (core counter: client timestamp -> written to the worker socket) and end-to-end latency (mock worker: client timestamp -> received). Asserts no input lost, focused session not starved, hidden sessions at 0 fps, loose CPU / RSS / latency ceilings. | `RWS_PERF_SECONDS` (default 10) |
-| `rws_perf_soak` | Same workload while one worker is `SIGKILL`ed every interval (round-robin). Asserts every kill is one recovered session, exactly one shm ring and one worker process per session, no fd / thread growth in core, bounded RSS, and after shutdown no worker process and no ring left. | `RWS_SOAK_SECONDS` (default 120), `RWS_SOAK_KILL_INTERVAL_MS` (default 4000) |
+| `rws_perf_soak` | Same workload while one worker is `SIGKILL`ed every interval (round-robin). Asserts every kill is one recovered session, exactly one frame ring (a sealed memfd held by `rws-core`; a named `/dev/shm` object with `RWS_MOCK_WORKER_FLAGS=--legacy-rings`) and one worker process per session, no fd / thread growth in core, bounded RSS, and after shutdown no worker process and no ring left. | `RWS_SOAK_SECONDS` (default 120), `RWS_SOAK_KILL_INTERVAL_MS` (default 4000) |
 
     scripts/dev.sh ctest --test-dir /mnt/data/RemoteWM/build/<stream> -L performance -V
     scripts/dev.sh bash -c 'cd /mnt/data/RemoteWM/build/<stream>/bin && RWS_SOAK_SECONDS=28800 ./rws_perf_tests --gtest_filter=PerfSoak.*'
@@ -55,7 +55,7 @@ Machine: AMD Ryzen AI Max+ 395 (32 threads), `rws-dev` container, GCC 15 RelWith
 | `rws-core` RSS | 32.3 MB | 32.3 MB (peak 32.3 MB, flat in every 10 s sample) |
 | `rws-core` fds | 36 | 36 |
 | `rws-core` threads | 6 | 6 |
-| shm rings of the eight sessions | 8 | 8 (0 after shutdown) |
+| frame rings of the eight sessions (memfd descriptors in core; named shm in legacy mode) | 8 | 8 (0 after shutdown) |
 | worker processes | 8 | 8 (0 after shutdown; 37 workers lived in total) |
 
 29 kills, 29 worker restarts, 29 recovered sessions; all eight sessions connected at every 10 s sample.

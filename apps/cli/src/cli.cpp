@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <QElapsedTimer>
+#include <QThread>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -196,6 +197,11 @@ QJsonObject toJson(const v1::Projection& p) {
                        {"state", qs(str(p.state()))},
                        {"session_id", jid(p.session_id())},
                        {"transport", qs(str(p.transport()))},
+                       {"state_detail", qs(p.state_detail())},
+                       {"surface_id", jid(p.surface_id())},
+                       {"source_name", qs(p.source_name())},
+                       {"changes_physical_console", p.changes_physical_console()},
+                       {"view_only", p.view_only()},
                        {"last_error", jerr(p.last_error())}};
 }
 QJsonObject toJson(const v1::VirtualDesktop& d) {
@@ -209,6 +215,8 @@ QJsonObject toJson(const v1::VirtualDesktop& d) {
                        {"mode", qs(str(d.mode()))},
                        {"changes_physical_console", d.changes_physical_console()},
                        {"multiple_simultaneous", d.multiple_simultaneous()},
+                       {"mode_label", qs(d.mode_label())},
+                       {"last_observed_unix_ms", static_cast<double>(d.last_observed_unix_ms())},
                        {"permission_state", qs(d.permission_state())}};
 }
 QJsonObject toJson(const v1::FocusState& f) {
@@ -557,6 +565,42 @@ R<unsigned> parseUInt(const ParsedArgs& a, const QString& name, unsigned lo, uns
     return v;
 }
 
+// Id of an enrolled companion by its name / address (`rws companion list`).
+R<std::string> companionIdByName(Ctx& c, const QString& name) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore lr;
+    lr.mutable_list_relays();
+    RWS_TRY(relays, c.core->call(lr, "list companions"));
+    const std::string want = name.toStdString();
+    for (const auto& r : relays->list_relays().relays())
+        if (r.name() == want || r.address() == want || r.companion_name() == want || r.companion_id() == want) return r.id();
+    return bad(kExitNotFound, "not-found",
+               "no enrolled companion named '" + want + "'; enrol it first with `rws companion enrol <address> --code-stdin` "
+               "(see `rws companion list`)");
+}
+
+// `rws endpoint companion <endpoint> <companion-name|none>`: associate the companion running on the endpoint.
+R<void> cmdEndpointCompanion(Ctx& c) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    v1::Endpoint edited = *e;
+    if (c.operand(3) == "none") {
+        edited.clear_companion_id();
+    } else {
+        RWS_TRY(id, companionIdByName(c, c.operand(3)));
+        edited.set_companion_id(*id);
+    }
+    v1::ClientToCore req;
+    *req.mutable_upsert_endpoint()->mutable_endpoint() = edited;
+    RWS_TRY(resp, c.core->call(req, "endpoint companion"));
+    std::string scopes;
+    for (const auto& x : resp->upsert_endpoint().endpoint().status().companion_scopes()) scopes += (scopes.empty() ? "" : ", ") + x;
+    c.emitResult(toJson(resp->upsert_endpoint().endpoint()),
+                 e->display_name() + (c.operand(3) == "none" ? ": companion association removed"
+                                                             : ": companion " + c.operand(3).toStdString() + " (scopes: " +
+                                                                   (scopes.empty() ? "none" : scopes) + ")"));
+    return {};
+}
+
 R<void> cmdEndpointAdd(Ctx& c) {
     const auto& a = c.a;
     if (!a.options.contains("protocol")) return usageError("endpoint add: --protocol rdp|vnc is required");
@@ -633,6 +677,37 @@ R<void> cmdEndpointAdd(Ctx& c) {
     }
 
     // Non-secret protocol-specific options: --option key=value[,key=value...]
+    // RDP Gateway (UC-110) and file transfer (design 16.6). Secrets are never options: the gateway
+    // password is asked for when the gateway requests it (or stored with `rws credential set`).
+    if (a.options.contains("gateway") || a.options.contains("gateway-username") || a.options.contains("gateway-domain") ||
+        a.options.contains("drive")) {
+        if (proto != v1::PROTOCOL_RDP) return usageError("endpoint add: --gateway / --drive apply to --protocol rdp only");
+    }
+    if (a.options.contains("gateway")) {
+        const QString gw = a.opt("gateway");
+        QString host = gw;
+        uint port = 443;
+        if (gw.startsWith('[')) {
+            host = gw.mid(1, gw.indexOf(']') - 1);
+            if (gw.contains("]:")) port = gw.mid(gw.indexOf("]:") + 2).toUInt();
+        } else if (gw.count(':') == 1) {
+            host = gw.section(':', 0, 0);
+            port = gw.section(':', 1, 1).toUInt();
+        }
+        if (host.isEmpty() || port == 0 || port > 65535) return usageError("endpoint add: --gateway expects host[:port]");
+        p->set_gateway_host(host.toStdString());
+        p->set_gateway_port(port);
+        p->set_gateway_username(a.opt("gateway-username").toStdString());
+        p->set_gateway_domain(a.opt("gateway-domain").toStdString());
+    } else if (a.options.contains("gateway-username") || a.options.contains("gateway-domain")) {
+        return usageError("endpoint add: --gateway-username / --gateway-domain need --gateway host[:port]");
+    }
+    if (a.options.contains("drive")) {
+        const QString mode = a.opt("drive").toLower();
+        if (mode == "ro") p->set_drive_redirection(v1::DRIVE_REDIRECTION_MODE_READ_ONLY);
+        else if (mode == "rw") p->set_drive_redirection(v1::DRIVE_REDIRECTION_MODE_READ_WRITE);
+        else return usageError("endpoint add: --drive expects ro or rw");
+    }
     if (a.options.contains("option")) {
         for (const QString& kv : a.opt("option").split(',', Qt::SkipEmptyParts)) {
             const auto eq = kv.indexOf('=');
@@ -663,6 +738,10 @@ R<void> cmdEndpointAdd(Ctx& c) {
             return bad(kExitNotFound, "not-found",
                        "endpoint add: no enrolled relay named '" + want + "'; enrol it first with `rws relay enrol <address> "
                        "--name " + want + " --code-stdin` (see `rws relay list`)");
+    }
+    if (a.options.contains("companion")) {  // the companion that runs ON this endpoint (projection, seamless)
+        RWS_TRY(id, companionIdByName(c, a.opt("companion")));
+        e.set_companion_id(*id);
     }
     v1::ClientToCore req;
     *req.mutable_upsert_endpoint()->mutable_endpoint() = e;
@@ -777,29 +856,44 @@ R<void> cmdEndpointFocus(Ctx& c) {
 }
 
 R<std::vector<v1::VirtualDesktop>> listDesktops(Ctx& c, const v1::Endpoint& e, bool refresh,
-                                                 v1::VirtualDesktopCapabilities* caps = nullptr) {
+                                                 v1::VirtualDesktopCapabilities* caps = nullptr,
+                                                 v1::EndpointVirtualDesktops* summary = nullptr) {
     v1::ClientToCore req;
     req.mutable_list_virtual_desktops()->set_endpoint_id(e.id());
     req.mutable_list_virtual_desktops()->set_refresh(refresh);
-    RWS_TRY(resp, c.core->call(req, "list virtual desktops", 15000));
+    RWS_TRY(resp, c.core->call(req, "list virtual desktops", 30000));
     const auto& r = resp->list_virtual_desktops();
     if (caps) *caps = r.capabilities();
+    if (summary && r.endpoints_size() > 0) *summary = r.endpoints(0);
     return std::vector<v1::VirtualDesktop>(r.desktops().begin(), r.desktops().end());
 }
 
 R<void> cmdEndpointDesktops(Ctx& c) {
     RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
     v1::VirtualDesktopCapabilities caps;
-    RWS_TRY(ds, listDesktops(c, *e, c.a.has("refresh"), &caps));
-    if (!caps.enumerate() && ds->empty())
+    v1::EndpointVirtualDesktops sum;
+    RWS_TRY(ds, listDesktops(c, *e, c.a.has("refresh"), &caps, &sum));
+    if (!caps.enumerate() && ds->empty()) {
+        std::string why = sum.unsupported_reason();
+        if (why.empty() && sum.enumerate_permission() == "required")
+            why = "permission required: the companion did not grant vdesktop.enumerate to this controller";
+        if (why.empty() && sum.error().code() != v1::ERROR_CODE_OK) why = sum.error().message();
         return bad(kExitUnsupported, "unsupported",
                    e->display_name() + ": this endpoint cannot enumerate virtual desktops" +
-                       (caps.requires_companion() ? " (a companion is required)" : ""));
+                       (!why.empty() ? " (" + why + ")" : caps.requires_companion() ? " (a companion is required)" : ""));
+    }
     std::vector<std::vector<std::string>> rows;
     for (const auto& d : *ds)
-        rows.push_back({d.provider_id(), d.display_name(), d.provider(), str(d.mode()), yn(d.active()),
-                        yn(d.changes_physical_console()), d.permission_state()});
+        rows.push_back({idStr(d.id()), d.display_name(), d.provider(), d.mode_label().empty() ? str(d.mode()) : d.mode_label(),
+                        yn(d.active()), yn(d.changes_physical_console()), d.permission_state()});
     QJsonObject j{{"endpoint_id", jid(e->id())},
+                  {"provider", qs(sum.provider())},
+                  {"from_cache", sum.from_cache()},
+                  {"observed_unix_ms", static_cast<double>(sum.observed_unix_ms())},
+                  {"permissions", QJsonObject{{"enumerate", qs(sum.enumerate_permission())},
+                                              {"project", qs(sum.project_permission())},
+                                              {"manage", qs(sum.manage_permission())}}},
+                  {"error", jerr(sum.error())},
                   {"capabilities", QJsonObject{{"enumerate", caps.enumerate()},
                                                {"multiple_simultaneous", caps.multiple_simultaneous()},
                                                {"requires_companion", caps.requires_companion()},
@@ -824,32 +918,77 @@ R<void> cmdProjectionList(Ctx& c) {
     RWS_TRY(ps, listProjections(c));
     std::vector<std::vector<std::string>> rows;
     for (const auto& p : *ps)
-        rows.push_back({p.alias(), str(p.state()), str(p.negotiated_mode()), shortId(p.endpoint_id()), p.provider_id(),
-                        shortId(p.id())});
+        rows.push_back({p.alias(), str(p.state()), str(p.negotiated_mode()), shortId(p.endpoint_id()),
+                        p.source_name().empty() ? p.provider_id() : p.source_name(), shortId(p.id()), p.state_detail()});
     c.emitResult(jarr(*ps, [](const v1::Projection& p) { return QJsonValue(toJson(p)); }),
-                 rows.empty() ? "No projections.\n" : table({"ALIAS", "STATE", "MODE", "ENDPOINT", "DESKTOP-ID", "ID"}, rows));
+                 rows.empty() ? "No projections.\n" : table({"ALIAS", "STATE", "MODE", "ENDPOINT", "DESKTOP", "ID", "DETAIL"}, rows));
     return {};
 }
 
+// `rws projection publish <endpoint> <desktop> [--name alias] [--size WxH] [--view-only] [--confirm] [--wait]`
+// or `rws projection publish <projection>` to start an already defined projection again.
+// Core re-enumerates and re-proves the source before anything is started (design 5.15, 8.13).
 R<void> cmdProjectionPublish(Ctx& c) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
-    RWS_TRY(ds, listDesktops(c, *e, true));
-    // Bind by provider id / name / UUID only; never by ordinal (design 8.13).
-    std::vector<RefCandidate> cands;
-    for (const auto& d : *ds) cands.push_back({d.id(), d.provider_id(), d.display_name(), 0});
-    RWS_TRY(d, pick(*ds, cands, c.operand(3), "virtual desktop"));
-    v1::ClientToCore req;
-    auto* p = req.mutable_upsert_projection()->mutable_projection();
-    p->set_alias(c.a.opt("name", qs(d->display_name())).toStdString());
-    p->set_endpoint_id(e->id());
-    p->set_provider_id(d->provider_id());
-    p->set_virtual_desktop_id(d->id());
-    p->set_requested_mode(d->mode());
-    RWS_TRY(resp, c.core->call(req, "projection publish"));
-    const auto& created = resp->upsert_projection().projection();
-    c.emitResult(toJson(created), "Published projection " + created.alias() + " (" + idStr(created.id()) + "), state " +
-                                      str(created.state()));
-    return {};
+    std::map<std::string, std::string> args;
+    if (c.operand(3).isEmpty()) {  // restart by projection reference
+        RWS_TRY(ps, listProjections(c));
+        std::vector<RefCandidate> cands;
+        for (const auto& p : *ps) cands.push_back({p.id(), p.alias(), "", 0});
+        RWS_TRY(p, pick(*ps, cands, c.operand(2), "projection"));
+        args["projection"] = idStr(p->id());
+    } else {
+        RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+        RWS_TRY(ds, listDesktops(c, *e, true));
+        // Bind by provider id / name / UUID only; never by ordinal (design 8.13).
+        std::vector<RefCandidate> cands;
+        for (const auto& d : *ds) cands.push_back({d.id(), d.provider_id(), d.display_name(), 0});
+        RWS_TRY(d, pick(*ds, cands, c.operand(3), "virtual desktop"));
+        args["endpoint"] = idStr(e->id());
+        args["desktop"] = idStr(d->id());
+        if (c.a.options.contains("name")) args["alias"] = c.a.opt("name").toStdString();
+        if (c.a.has("view-only")) args["view_only"] = "true";
+        if (c.a.options.contains("size")) {
+            const QStringList wh = c.a.opt("size").toLower().split('x');
+            if (wh.size() != 2 || wh[0].toUInt() == 0 || wh[1].toUInt() == 0) return usageError("projection publish: --size expects <width>x<height>");
+            args["width"] = wh[0].toStdString();
+            args["height"] = wh[1].toStdString();
+        }
+        if (d->changes_physical_console() && !c.a.has("confirm"))
+            return bad(kExitRejected, "confirmation-required",
+                       "projection publish: '" + d->display_name() + "' is active-only: publishing it changes what the endpoint's "
+                       "physical console shows. Repeat with --confirm to accept that.");
+    }
+    if (c.a.has("confirm")) args["confirm"] = "true";
+    RWS_TRY(r, invoke(c, "projection.publish", args));
+    const std::string id = r->result().count("projection") ? r->result().at("projection") : std::string();
+    if (!c.a.has("wait")) {
+        std::string human = "Publishing projection";
+        for (const auto& [k, v] : r->result()) human += "\n  " + k + ": " + v;
+        c.emitResult(invokeJson("projection.publish", *r), human);
+        return {};
+    }
+    RWS_TRY(timeout, c.waitTimeoutMs());
+    QElapsedTimer t;
+    t.start();
+    std::string last;
+    while (t.elapsed() < *timeout) {
+        RWS_TRY(ps, listProjections(c));
+        for (const auto& p : *ps) {
+            if (idStr(p.id()) != id) continue;
+            last = str(p.state()) + (p.state_detail().empty() ? "" : ": " + p.state_detail());
+            if (p.state() == v1::PROJECTION_STATE_LIVE) {
+                c.emitResult(toJson(p), "Projection " + p.alias() + " is live (" + str(p.negotiated_mode()) + ", session " +
+                                            idStr(p.session_id()) + ")");
+                return {};
+            }
+            if (p.state() != v1::PROJECTION_STATE_STARTING)
+                return bad(p.state() == v1::PROJECTION_STATE_PERMISSION_REQUIRED ? kExitRejected : kExitFailure, "projection-not-live",
+                           "projection publish: " + p.alias() + " did not go live (" + last + ")" +
+                               (p.last_error().message().empty() ? "" : ": " + p.last_error().message()));
+        }
+        QThread::msleep(150);
+    }
+    return bad(kExitTimeout, "timeout", "projection publish: timed out waiting for the projection to go live (last: " + last + ")");
 }
 
 R<void> cmdProjectionAction(Ctx& c, const std::string& commandId, const std::string& verb) {
@@ -857,7 +996,28 @@ R<void> cmdProjectionAction(Ctx& c, const std::string& commandId, const std::str
     std::vector<RefCandidate> cands;
     for (const auto& p : *ps) cands.push_back({p.id(), p.alias(), "", 0});
     RWS_TRY(p, pick(*ps, cands, c.operand(2), "projection"));
-    return simpleInvoke(c, commandId, {{"projection", idStr(p->id())}}, verb + " projection " + p->alias());
+    std::map<std::string, std::string> args{{"projection", idStr(p->id())}};
+    if (commandId == "projection.stop" && c.a.has("destroy")) {
+        // Destroying the virtual output ends the applications on it: never implied by a stop.
+        if (!c.a.has("confirm"))
+            return bad(kExitRejected, "confirmation-required",
+                       "projection stop --destroy also destroys the virtual output and ends its applications; repeat with --confirm");
+        args["destroy"] = "true";
+        args["confirm"] = "true";
+    }
+    return simpleInvoke(c, commandId, args, verb + " projection " + p->alias());
+}
+
+R<void> cmdProjectionRemove(Ctx& c) {
+    RWS_TRY(ps, listProjections(c));
+    std::vector<RefCandidate> cands;
+    for (const auto& p : *ps) cands.push_back({p.id(), p.alias(), "", 0});
+    RWS_TRY(p, pick(*ps, cands, c.operand(2), "projection"));
+    v1::ClientToCore req;
+    req.mutable_delete_projection()->set_id(p->id());
+    RWS_TRY(resp, c.core->call(req, "projection remove"));
+    c.emitResult(QJsonObject{{"removed", jid(p->id())}}, "Removed projection " + p->alias() + " (the endpoint desktop is untouched)");
+    return {};
 }
 
 R<std::vector<v1::Workspace>> listWorkspaces(Ctx& c) {
@@ -1095,6 +1255,8 @@ R<void> cmdRelayEnrol(Ctx& c) {
     const QString address = c.operand(2);
     QString name = c.a.opt("name");
     if (name.isEmpty()) name = address.startsWith('[') ? address : address.section(':', 0, 0);
+    // --scopes: what the caller expects the code to grant (the companion decides; a shortfall is reported).
+    const QStringList expectScopes = c.a.opt("scopes").split(',', Qt::SkipEmptyParts);
     std::string code;
     if (fromStdin) {
         std::getline(*c.io.in, code);
@@ -1113,6 +1275,7 @@ R<void> cmdRelayEnrol(Ctx& c) {
     en->set_address(address.toStdString());
     en->mutable_code()->set_secret(code);
     en->mutable_code()->set_sensitive(true);
+    for (const QString& sc : expectScopes) en->add_scopes(sc.trimmed().toStdString());
     wipe(code);
     RWS_TRY(t, c.waitTimeoutMs());
     en->set_timeout_ms(static_cast<std::uint32_t>(std::min(*t, 60000)));
@@ -1120,14 +1283,24 @@ R<void> cmdRelayEnrol(Ctx& c) {
     wipe(*en->mutable_code()->mutable_secret());
     if (!resp) return std::unexpected(resp.error());
     const auto& r = resp->relay_enrol().relay();
-    std::string scopes;
+    std::string scopes, missing;
     for (const auto& x : r.scopes()) scopes += (scopes.empty() ? "" : ", ") + x;
-    c.emitResult(toJson(r), "Enrolled relay " + r.name() + " at " + r.address() + "\n  pinned fingerprint: " +
-                                r.fingerprint_sha256() + "\n  granted scopes: " + (scopes.empty() ? "(none)" : scopes) +
-                                (scopes.find("relay.wake") == std::string::npos
-                                     ? "\n  NOTE: relay.wake was not granted; this relay cannot wake endpoints for this controller."
-                                     : "") +
-                                "\nUse it with: rws endpoint add ... --mac <mac> --relay " + r.name());
+    for (const auto& x : resp->relay_enrol().missing_scopes()) missing += (missing.empty() ? "" : ", ") + x;
+    QJsonObject j = toJson(r);
+    j.insert("missing_scopes", jarr(resp->relay_enrol().missing_scopes(), [](const std::string& x) { return QJsonValue(qs(x)); }));
+    const bool companion = c.operand(0) == "companion";
+    std::string human = std::string("Enrolled ") + (companion ? "companion " : "relay ") + r.name() + " at " + r.address() +
+                        "\n  pinned fingerprint: " + r.fingerprint_sha256() + "\n  granted scopes: " + (scopes.empty() ? "(none)" : scopes);
+    if (!missing.empty()) human += "\n  WARNING: not granted by this enrolment code: " + missing;
+    if (companion)
+        human += "\nAssociate it with its endpoint: rws endpoint add ... --companion " + r.name() + "  (or: rws endpoint companion <endpoint> " + r.name() + ")";
+    else
+        human += (scopes.find("relay.wake") == std::string::npos
+                      ? "\n  NOTE: relay.wake was not granted; this relay cannot wake endpoints for this controller."
+                      : "") +
+                 std::string("\nUse it with: rws endpoint add ... --mac <mac> --relay ") + r.name();
+    c.emitResult(j, human);
+    if (!missing.empty()) return bad(kExitRejected, "scopes-missing", "enrolled, but the code did not grant: " + missing);
     return {};
 }
 
@@ -1393,12 +1566,14 @@ R<void> dispatch(Ctx& c, const CommandSpec& spec) {
         if (v == "disconnect") return cmdEndpointAction(c, "session.disconnect", "Disconnect requested for", false);
         if (v == "focus") return cmdEndpointFocus(c);
         if (v == "desktops") return cmdEndpointDesktops(c);
+        if (v == "companion") return cmdEndpointCompanion(c);
     }
     if (g == "projection") {
         if (v == "list") return cmdProjectionList(c);
         if (v == "publish") return cmdProjectionPublish(c);
         if (v == "stop") return cmdProjectionAction(c, "projection.stop", "Stop requested for");
         if (v == "focus") return cmdProjectionAction(c, "projection.focus", "Focus requested for");
+        if (v == "remove") return cmdProjectionRemove(c);
     }
     if (g == "workspace") {
         if (v == "list") return cmdWorkspaceList(c);
@@ -1420,7 +1595,7 @@ R<void> dispatch(Ctx& c, const CommandSpec& spec) {
             return simpleInvoke(c, "audio.pin.toggle", args, "Audio pin toggled");
         }
     }
-    if (g == "relay") {
+    if (g == "relay" || g == "companion") {  // `companion` is the same store: a relay is a companion with relay.wake
         if (v == "enrol") return cmdRelayEnrol(c);
         if (v == "list") return cmdRelayList(c);
         if (v == "remove") return cmdRelayRemove(c);
@@ -1448,12 +1623,14 @@ R<void> dispatch(Ctx& c, const CommandSpec& spec) {
 const QSet<QString>& valueOptions() {
     static const QSet<QString> k{"socket", "timeout", "output", "name", "alias", "protocol", "host", "port",
                                  "username", "domain", "mode", "os", "trust-zone", "slot", "mac", "relay",
-                                 "color", "kind", "count", "option"};
+                                 "color", "kind", "count", "option", "scopes", "companion", "size", "gateway",
+                                 "gateway-username", "gateway-domain", "drive"};
     return k;
 }
 const QSet<QString>& flagOptions() {
     static const QSet<QString> k{"json", "wait", "allow-unencrypted", "password-stdin", "help", "version", "refresh",
-                                 "include-endpoints", "audit", "no-audit", "no-snapshot", "code-stdin", "include-names"};
+                                 "include-endpoints", "audit", "no-audit", "no-snapshot", "code-stdin", "include-names", "confirm",
+                                 "destroy", "view-only"};
     return k;
 }
 
@@ -1525,6 +1702,8 @@ const std::vector<CommandSpec>& commandTable() {
          "rws endpoint add --protocol rdp|vnc --host <host> [--name n] [--alias a] [--port p] [--username u] [--domain d]\n"
          "                 [--mode session|console-mirror|current-session-share] [--os windows|linux|macos|other]\n"
          "                 [--trust-zone z] [--slot 1-9] [--mac aa:bb:cc:dd:ee:ff] [--relay <relay-name>] [--color #rrggbb]\n"
+         "                 [--companion <companion-name>]\n"
+         "                 [--gateway host[:port] [--gateway-username u] [--gateway-domain d]] [--drive ro|rw]   (rdp)\n"
          "                 [--allow-unencrypted] [--option key=value[,key=value]]"},
         {"endpoint", "remove", 1, 1, "rws endpoint remove <alias-or-id>"},
         {"endpoint", "test", 1, 1, "rws endpoint test <alias-or-id> [--timeout s]"},
@@ -1534,9 +1713,13 @@ const std::vector<CommandSpec>& commandTable() {
         {"endpoint", "focus", 1, 1, "rws endpoint focus <alias-or-id>"},
         {"endpoint", "desktops", 1, 1, "rws endpoint desktops <alias-or-id> [--refresh]"},
         {"projection", "list", 0, 0, "rws projection list"},
-        {"projection", "publish", 2, 2, "rws projection publish <endpoint> <desktop-id> [--name <alias>]"},
-        {"projection", "stop", 1, 1, "rws projection stop <projection-id>"},
-        {"projection", "focus", 1, 1, "rws projection focus <projection-id>"},
+        {"endpoint", "companion", 2, 2, "rws endpoint companion <alias-or-id> <companion-name|none>"},
+        {"projection", "publish", 1, 2,
+         "rws projection publish <endpoint> <desktop-id-or-name> [--name <alias>] [--size WxH] [--view-only] [--confirm]\n"
+         "                       [--wait [--timeout s]]        (or: rws projection publish <projection> to start it again)"},
+        {"projection", "stop", 1, 1, "rws projection stop <projection> [--destroy --confirm]   (default: transport only)"},
+        {"projection", "focus", 1, 1, "rws projection focus <projection>"},
+        {"projection", "remove", 1, 1, "rws projection remove <projection>"},
         {"workspace", "list", 0, 0, "rws workspace list"},
         {"workspace", "activate", 1, 1, "rws workspace activate <name>"},
         {"workspace", "export", 1, 1, "rws workspace export <name> [--output file] [--include-endpoints]"},
@@ -1549,6 +1732,10 @@ const std::vector<CommandSpec>& commandTable() {
         {"relay", "enrol", 1, 1, "rws relay enrol <host[:port]> --code-stdin [--name <relay-name>] [--timeout s]"},
         {"relay", "list", 0, 0, "rws relay list"},
         {"relay", "remove", 1, 1, "rws relay remove <relay-name>"},
+        {"companion", "enrol", 1, 1,
+         "rws companion enrol <host[:port]> --code-stdin [--scopes health,projection,seamless,...] [--name <name>] [--timeout s]"},
+        {"companion", "list", 0, 0, "rws companion list"},
+        {"companion", "remove", 1, 1, "rws companion remove <name>"},
         {"session", "end-of-day", 0, 0, "rws session end-of-day [--mode keep|disconnect-all|disconnect-sensitive]"},
         {"policy", "get", 0, 0, "rws policy get"},
         {"policy", "set", 2, 2,

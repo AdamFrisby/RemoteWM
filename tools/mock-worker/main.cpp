@@ -19,7 +19,23 @@
 //                                  clipboard_received <hex of text>
 //   mock.control_file            polled every 50 ms for appended command lines:
 //                                  clip <hex text>   remote clipboard changed (announces an offer)
+//                                  clipl <hex text|-> [<hex html>]   lazy offer (sizes 0; text and/or HTML, fetched on request)
 //                                  remote_lock 0|1   drop   crash
+//   mock.gateway_fingerprint     behave like a session behind an RDP Gateway: report this identity with gateway=true
+//                                first (honouring Connect.gateway_pinned_fingerprint_sha256), then ask for
+//   mock.expect_gateway_password_sha256   a CREDENTIAL_KIND_GATEWAY_PASSWORD credential, then continue with the target
+//   mock.dynamic_resolution=1    report video.dynamic_resolution + multi_monitor; RequestResolution is answered with
+//                                DisplayRequestResult + RemoteMonitorLayoutChanged (mock.resize_refuse=1: refused)
+// Further record_file lines: `connect ...` (gateway / drive / clipboard policy / monitors of every Connect),
+// `resolution ...`, `clipboard_requested format=<n>`, `clipboard_received_html <hex>`, `credential via=... kind=<n>`.
+// With mock.audio=1 every SetAudioPolicy is answered with AudioFormatChanged (playing / muted, volume).
+// Transport (docs/protocol/worker-launch.md): by default the ring is a sealed memfd attached to
+// FrameSurfaceCreated and credentials arrive through the one-shot descriptor (hello declares
+// accepts_fd_credentials / publishes_fd_rings). Command-line flags, also read from the
+// environment variable RWS_MOCK_WORKER_FLAGS (space separated; core launches workers with a
+// fixed argv), select the legacy behaviour so tests cover both:
+//   --legacy-rings         named POSIX shm ring announced by shm_name
+//   --legacy-credentials   inline_secret accepted (and accepts_fd_credentials not declared)
 // Metrics: frames_published = frames; bytes_sent = input events received; bytes_received =
 // ReleaseAllInput count; input_latency_us_avg = now - event.monotonic_time_ns averaged since the
 // last report. SetVisibility.target_fps is honoured (0 = tier default). Input contents are never logged.
@@ -44,6 +60,7 @@
 #include "rws/base/log.h"
 #include "rws/ipc/auth.h"
 #include "rws/ipc/client.h"
+#include "rws/vault/credential_delivery.h"
 #include "worker_control.pb.h"
 
 using namespace rws;
@@ -57,8 +74,9 @@ const char* kGlyphs[16] = {"111101101101111", "010110010010111", "11100111110011
 
 class MockWorker : public QObject {
 public:
-    MockWorker(SessionId session, QString path, std::string token)
-        : session_(session), client_(std::move(path)), token_(std::move(token)) {
+    MockWorker(SessionId session, QString path, std::string token, bool legacyRings, bool legacyCredentials)
+        : session_(session), client_(std::move(path)), token_(std::move(token)), legacyRings_(legacyRings),
+          legacyCredentials_(legacyCredentials) {
         client_.setAutoReconnect(false);
         frameTimer_.setTimerType(Qt::PreciseTimer);
         connect(&frameTimer_, &QTimer::timeout, this, [this] { paint(); });
@@ -75,7 +93,7 @@ public:
             return 2;
         }
         auto* conn = client_.connection();
-        conn->onMessage<v1::CoreToWorker>(this, [this](const v1::CoreToWorker& m) { onMessage(m); });
+        conn->onMessageWithFds<v1::CoreToWorker>(this, [this](const v1::CoreToWorker& m, ipc::ReceivedFds& fds) { onMessage(m, fds); });
         connect(&client_, &ipc::Client::disconnected, this, [this] {
             // Contract: a worker exits when its IPC connection closes (no orphan sessions).
             teardown(false);
@@ -90,18 +108,20 @@ public:
         h->set_protocol(v1::PROTOCOL_FAKE);
         h->set_worker_version("mock-0.1");
         h->set_pid(static_cast<std::uint32_t>(QCoreApplication::applicationPid()));
+        h->set_accepts_fd_credentials(!legacyCredentials_);
+        h->set_publishes_fd_rings(!legacyRings_);
         send(m);
         token_.assign(token_.size(), '\0');
         return 0;
     }
 
 private:
-    void send(v1::WorkerToCore& m) {
+    void send(v1::WorkerToCore& m, std::span<const int> fds = {}) {
         m.set_schema_version(ipc::kSchemaVersion);
         m.set_session_id(session_.value.toBytes());
         m.set_sequence(++seq_);
         m.set_monotonic_time_ns(frame::monotonicNowNs());
-        (void)client_.send(m);
+        (void)(fds.empty() ? client_.send(m) : client_.sendWithFds(m, fds));
     }
 
     void state(v1::WorkerConnectionState st, v1::ErrorCode code = v1::ERROR_CODE_OK, const char* text = "",
@@ -123,7 +143,7 @@ private:
         return it == connect_.protocol_options().end() ? std::string() : it->second;
     }
 
-    void onMessage(const v1::CoreToWorker& m) {
+    void onMessage(const v1::CoreToWorker& m, ipc::ReceivedFds& fds) {
         using C = v1::CoreToWorker;
         if (!helloOk_) {
             if (m.command_case() != C::kHelloReply || !m.hello_reply().accepted()) {
@@ -143,9 +163,20 @@ private:
                 teardown(true);
                 connect_ = m.connect();
                 tier_ = connect_.initial_visibility();
+                gatewayDone_ = false;
+                recordConnect();
                 beginConnect();
                 break;
             case C::kCertificateDecision:
+                if (phase_ == Phase::AwaitGatewayIdentity && m.certificate_decision().request_id() == identityReq_) {
+                    if (!m.certificate_decision().accept()) {
+                        phase_ = Phase::Idle;
+                        state(v1::WORKER_CONNECTION_STATE_FAILED, v1::ERROR_CODE_IDENTITY_MISMATCH, "gateway identity rejected");
+                    } else {
+                        beginGatewayAuth();
+                    }
+                    break;
+                }
                 if (phase_ != Phase::AwaitIdentity || m.certificate_decision().request_id() != identityReq_) break;
                 if (!m.certificate_decision().accept()) {
                     phase_ = Phase::Idle;
@@ -155,23 +186,33 @@ private:
                 }
                 break;
             case C::kProvideCredential: {
-                if (phase_ != Phase::AwaitCredential || m.provide_credential().request_id() != authReq_) break;
-                const auto& pc = m.provide_credential();
-                const std::string expected = opt("mock.expect_password");
-                const std::string expectedHash = opt("mock.expect_password_sha256");
+                const bool forGateway = phase_ == Phase::AwaitGatewayCredential;
+                if ((phase_ != Phase::AwaitCredential && !forGateway) || m.provide_credential().request_id() != authReq_) break;
+                v1::ProvideCredential pc = m.provide_credential();
+                const std::string expected = forGateway ? std::string() : opt("mock.expect_password");
+                const std::string expectedHash = opt(forGateway ? "mock.expect_gateway_password_sha256" : "mock.expect_password_sha256");
                 bool match = false;
-                if (pc.secret_case() == v1::ProvideCredential::kInlineSecret) {
+                // fd mode refuses inline secrets exactly like a production worker.
+                const auto policy = legacyCredentials_ ? vault::InlineSecretPolicy::AllowForTestsOnly : vault::InlineSecretPolicy::Forbid;
+                if (auto secret = vault::receiveCredential(pc, fds, policy)) {
+                    record(std::string("credential via=") + (m.provide_credential().secret_case() == v1::ProvideCredential::kCredentialFdPassed ? "fd" : "inline") +
+                           " kind=" + std::to_string(static_cast<int>(pc.kind())) + " user=" + pc.username());
+                    const QByteArrayView view(reinterpret_cast<const char*>(secret->data()), static_cast<qsizetype>(secret->size()));
                     if (!expectedHash.empty()) {
-                        const QByteArray h = QCryptographicHash::hash(
-                            QByteArrayView(pc.inline_secret().data(), static_cast<qsizetype>(pc.inline_secret().size())),
-                            QCryptographicHash::Sha256).toHex();
+                        const QByteArray h = QCryptographicHash::hash(view, QCryptographicHash::Sha256).toHex();
                         match = ipc::constantTimeEqual(h.toStdString(), expectedHash);
                     } else {
-                        match = ipc::constantTimeEqual(pc.inline_secret(), expected);
+                        match = secret->constantTimeEquals(std::span<const std::uint8_t>(
+                            reinterpret_cast<const std::uint8_t*>(expected.data()), expected.size()));
                     }
+                } else if (secret.error().code != ErrorCode::Cancelled) {
+                    log::warn("mock-worker", "credential.rejected", {{"reason", secret.error().message}});
                 }
                 const bool ok = match && opt("mock.auth_fail") != "1";
-                if (ok) {
+                if (ok && forGateway) {
+                    gatewayDone_ = true;
+                    beginConnect();  // the gateway let us through: now the target host
+                } else if (ok) {
                     becomeConnected();
                 } else {
                     phase_ = Phase::Idle;
@@ -205,31 +246,105 @@ private:
                 const auto& p = m.set_audio_policy().policy();
                 record("audio mode=" + std::to_string(static_cast<int>(p.mode())) + " playback=" +
                        (p.playback_enabled() ? "1" : "0") + " volume=" + std::to_string(p.volume()));
+                if (opt("mock.audio") == "1" && phase_ == Phase::Connected) {  // like rws-rdp-worker: muted until told otherwise
+                    v1::WorkerToCore r;
+                    auto* a = r.mutable_audio_format_changed();
+                    a->set_sample_rate(48000);
+                    a->set_channels(2);
+                    a->set_bits_per_sample(16);
+                    a->set_codec("pcm_s16le");
+                    a->set_playback_active(p.playback_enabled());
+                    a->set_output_state(p.playback_enabled() ? v1::AUDIO_OUTPUT_STATE_PLAYING : v1::AUDIO_OUTPUT_STATE_MUTED);
+                    a->set_muted(!p.playback_enabled());
+                    a->set_volume(p.volume() > 0 ? p.volume() : 1.0f);
+                    send(r);
+                }
+                break;
+            }
+            case C::kRequestResolution: {
+                if (phase_ != Phase::Connected) break;
+                const auto& d = m.request_resolution().display();
+                std::string scales;
+                for (auto sc : d.monitor_scale_percent()) scales += (scales.empty() ? "" : ";") + std::to_string(sc);
+                record("resolution w=" + std::to_string(d.width()) + " h=" + std::to_string(d.height()) + " automatic=" +
+                       (m.request_resolution().automatic() ? "1" : "0") + " monitors=" + std::to_string(d.monitors_size()) +
+                       " primary=" + std::to_string(d.primary_monitor_index()) + " scales=" + scales);
+                v1::WorkerToCore res;
+                auto* dr = res.mutable_display_request_result();
+                if (opt("mock.resize_refuse") == "1") {
+                    dr->mutable_error()->set_code(v1::ERROR_CODE_UNSUPPORTED);
+                    dr->mutable_error()->set_message("server refused the layout (simulated)");
+                    send(res);
+                    break;
+                }
+                std::uint32_t w = d.width(), h = d.height();
+                v1::WorkerToCore lay;
+                auto* l = lay.mutable_remote_monitor_layout_changed();
+                l->set_surface_id(surface_.value.toBytes());
+                if (d.monitors_size() > 0) {
+                    w = h = 0;
+                    for (int i = 0; i < d.monitors_size(); ++i) {
+                        auto* mon = l->add_monitors();
+                        *mon->mutable_rect() = d.monitors(i);
+                        mon->set_primary(static_cast<std::uint32_t>(i) == d.primary_monitor_index());
+                        mon->set_scale_percent(i < d.monitor_scale_percent_size() ? d.monitor_scale_percent(i) : 100);
+                        w = std::max<std::uint32_t>(w, static_cast<std::uint32_t>(d.monitors(i).x()) + d.monitors(i).width());
+                        h = std::max<std::uint32_t>(h, static_cast<std::uint32_t>(d.monitors(i).y()) + d.monitors(i).height());
+                    }
+                } else {
+                    auto* mon = l->add_monitors();
+                    mon->mutable_rect()->set_width(w);
+                    mon->mutable_rect()->set_height(h);
+                    mon->set_primary(true);
+                    mon->set_scale_percent(d.scale_percent() ? d.scale_percent() : 100);
+                }
+                l->set_desktop_width(w);
+                l->set_desktop_height(h);
+                l->set_matches_request(true);
+                l->set_max_monitors(16);
+                dr->set_applied(true);
+                dr->set_width(w);
+                dr->set_height(h);
+                send(res);
+                send(lay);
                 break;
             }
             case C::kClipboardRequest: {  // core fetches the text of an offer we announced
                 v1::WorkerToCore r;
                 auto* d = r.mutable_clipboard_data();
                 d->set_offer_id(m.clipboard_request().offer_id());
-                d->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
-                auto it = offers_.find(m.clipboard_request().offer_id());
-                if (it == offers_.end()) d->mutable_error()->set_code(v1::ERROR_CODE_NOT_FOUND);
+                const auto fmt = m.clipboard_request().format() == v1::CLIPBOARD_FORMAT_UNSPECIFIED ? v1::CLIPBOARD_FORMAT_TEXT_UTF8
+                                                                                                  : m.clipboard_request().format();
+                d->set_format(fmt);
+                record("clipboard_requested format=" + std::to_string(static_cast<int>(fmt)));
+                const auto& table = fmt == v1::CLIPBOARD_FORMAT_HTML ? htmlOffers_ : offers_;
+                auto it = fmt == v1::CLIPBOARD_FORMAT_TEXT_UTF8 || fmt == v1::CLIPBOARD_FORMAT_HTML ? table.find(m.clipboard_request().offer_id())
+                                                                                                  : table.end();
+                if (it == table.end()) d->mutable_error()->set_code(v1::ERROR_CODE_NOT_FOUND);
                 else d->set_data(it->second);
                 send(r);
                 break;
             }
-            case C::kOfferClipboard: {  // explicit paste from the broker: fetch it like a remote would
-                v1::WorkerToCore r;
-                r.mutable_clipboard_request()->set_offer_id(m.offer_clipboard().offer_id());
-                r.mutable_clipboard_request()->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
-                r.mutable_clipboard_request()->set_max_bytes(1u << 20);
-                send(r);
+            case C::kOfferClipboard: {  // explicit paste from the broker: fetch every offered format like a remote would
+                std::vector<v1::ClipboardFormat> formats;
+                for (const auto& f : m.offer_clipboard().formats()) formats.push_back(f.format());
+                if (formats.empty()) formats.push_back(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+                for (auto fmt : formats) {
+                    v1::WorkerToCore r;
+                    r.mutable_clipboard_request()->set_offer_id(m.offer_clipboard().offer_id());
+                    r.mutable_clipboard_request()->set_format(fmt);
+                    r.mutable_clipboard_request()->set_max_bytes(1u << 20);
+                    send(r);
+                }
                 break;
             }
             case C::kClipboardData:
                 if (m.clipboard_data().error().code() == v1::ERROR_CODE_OK)
-                    record("clipboard_received " +
+                    record(std::string(m.clipboard_data().format() == v1::CLIPBOARD_FORMAT_HTML ? "clipboard_received_html " : "clipboard_received ") +
                            QByteArray::fromStdString(m.clipboard_data().data()).toHex().toStdString());
+                else
+                    record("clipboard_refused format=" + std::to_string(static_cast<int>(m.clipboard_data().format())) + " code=" +
+                           std::to_string(static_cast<int>(m.clipboard_data().error().code())));
                 break;
             case C::kReleaseAllInput:
                 ++releases_;
@@ -253,8 +368,64 @@ private:
         }
     }
 
+    void recordConnect() {
+        const auto& c = connect_;
+        record("connect gateway=" + c.gateway_host() + ":" + std::to_string(c.gateway_port()) + " gw_user=" + c.gateway_username() +
+               " gw_pin=" + c.gateway_pinned_fingerprint_sha256() + " drive=" + (c.drive_redirection().enabled() ? c.drive_redirection().directory() : "-") +
+               " drive_ro=" + (c.drive_redirection().read_only() ? "1" : "0") + " drive_name=" + c.drive_redirection().name() +
+               " html=" + (c.clipboard_policy().allow_html() ? "1" : "0") + " images=" + (c.clipboard_policy().allow_images() ? "1" : "0") +
+               " monitors=" + std::to_string(c.display().monitors_size()) + " primary=" + std::to_string(c.display().primary_monitor_index()));
+    }
+
+    // RDP Gateway stage: the gateway's certificate first (gateway=true), then its own credential.
+    void beginGateway() {
+        const std::string fp = opt("mock.gateway_fingerprint");
+        const std::string pinned = connect_.gateway_pinned_fingerprint_sha256();
+        state(v1::WORKER_CONNECTION_STATE_NEGOTIATING_SECURITY);
+        v1::WorkerToCore m;
+        auto* o = m.mutable_peer_identity_observed();
+        o->mutable_identity()->set_fingerprint_sha256(fp);
+        o->mutable_identity()->set_subject("CN=mock-gateway");
+        o->mutable_identity()->set_encrypted_transport(true);
+        o->set_gateway(true);
+        o->set_matches_pinned(!pinned.empty() && pinned == fp);
+        o->set_changed_from_pinned(!pinned.empty() && pinned != fp);
+        if (o->changed_from_pinned()) {
+            o->set_request_id(0);
+            send(m);
+            phase_ = Phase::Idle;
+            state(v1::WORKER_CONNECTION_STATE_FAILED, v1::ERROR_CODE_IDENTITY_MISMATCH, "gateway pinned fingerprint mismatch");
+            return;
+        }
+        identityReq_ = ++reqCounter_;
+        o->set_request_id(identityReq_);
+        phase_ = Phase::AwaitGatewayIdentity;
+        send(m);
+    }
+    void beginGatewayAuth() {
+        if (opt("mock.expect_gateway_password_sha256").empty()) {
+            gatewayDone_ = true;
+            beginConnect();
+            return;
+        }
+        state(v1::WORKER_CONNECTION_STATE_AUTHENTICATING);
+        v1::WorkerToCore m;
+        auto* a = m.mutable_authentication_requested();
+        authReq_ = ++reqCounter_;
+        a->set_request_id(authReq_);
+        a->set_kind(v1::CREDENTIAL_KIND_GATEWAY_PASSWORD);
+        a->set_username_hint(connect_.gateway_username());
+        a->set_prompt("mock gateway password");
+        phase_ = Phase::AwaitGatewayCredential;
+        send(m);
+    }
+
     void beginConnect() {
         state(v1::WORKER_CONNECTION_STATE_CONNECTING);
+        if (!gatewayDone_ && !opt("mock.gateway_fingerprint").empty() && !connect_.gateway_host().empty()) {
+            beginGateway();
+            return;
+        }
         std::string fp = opt("mock.fingerprint");
         if (const std::string file = opt("mock.fingerprint_file"); !file.empty()) {
             QFile f(QString::fromStdString(file));
@@ -315,8 +486,10 @@ private:
             const long n = v.empty() ? 0 : std::strtol(v.c_str(), nullptr, 10);
             return n > 0 && n <= 4096 ? static_cast<std::uint32_t>(n) : def;
         };
-        auto ring = frame::FrameRingWriter::create(frame::makeRingName(session_, ++generation_), num("mock.width", 320),
-                                                   num("mock.height", 200), 3);
+        ++generation_;
+        auto ring = legacyRings_ ? frame::FrameRingWriter::create(frame::makeRingName(session_, generation_),
+                                                                 num("mock.width", 320), num("mock.height", 200), 3)
+                                 : frame::FrameRingWriter::createMemfd(num("mock.width", 320), num("mock.height", 200), 3);
         if (!ring) {
             state(v1::WORKER_CONNECTION_STATE_FAILED, v1::ERROR_CODE_INTERNAL, "cannot create frame ring");
             return;
@@ -333,12 +506,19 @@ private:
         c->mutable_input()->set_unicode_text(true);
         c->mutable_input()->set_keysyms(true);
         c->mutable_session()->set_suppress_output(true);
+        c->mutable_video()->set_dynamic_resolution(opt("mock.dynamic_resolution") == "1");
+        c->mutable_video()->set_multi_monitor(opt("mock.dynamic_resolution") == "1");
+        c->set_drive_redirection(connect_.drive_redirection().enabled());
+        c->set_drive_redirection_read_only(connect_.drive_redirection().enabled() && connect_.drive_redirection().read_only());
+        c->mutable_clipboard()->set_html(connect_.clipboard_policy().allow_html());
+        c->mutable_clipboard()->set_images(connect_.clipboard_policy().allow_images());
         c->mutable_identity()->set_encrypted_transport(!opt("mock.fingerprint").empty());
         send(caps);
         v1::WorkerToCore sc;
         auto* f = sc.mutable_frame_surface_created();
         f->set_surface_id(surface_.value.toBytes());
-        f->set_shm_name(ring_->name());
+        if (ring_->isMemfd()) f->set_ring_fd_attached(true);
+        else f->set_shm_name(ring_->name());
         f->set_width(ring_->width());
         f->set_height(ring_->height());
         f->set_stride(ring_->stride());
@@ -346,7 +526,9 @@ private:
         f->set_buffer_count(ring_->geometry().bufferCount);
         f->set_shm_size_bytes(ring_->geometry().totalSize);
         f->set_generation(generation_);
-        send(sc);
+        const int ringFd = ring_->fd();
+        if (ring_->isMemfd()) send(sc, std::span<const int>(&ringFd, 1));
+        else send(sc);
         phase_ = Phase::Connected;
         state(v1::WORKER_CONNECTION_STATE_CONNECTED);
         paint();
@@ -419,6 +601,23 @@ private:
                 fmt->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
                 fmt->set_size_bytes(text.size());
                 o->set_total_size_bytes(text.size());
+                send(m);
+            } else if (parts[0] == "clipl" && parts.size() >= 2) {  // lazy: sizes unknown until requested
+                auto id = ipc::generateToken(16);
+                if (!id) continue;
+                v1::WorkerToCore m;
+                auto* o = m.mutable_clipboard_offer();
+                o->set_offer_id(*id);
+                if (parts[1] != "-") {
+                    offers_[*id] = QByteArray::fromHex(parts[1]).toStdString();
+                    o->add_formats()->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+                }
+                if (parts.size() >= 3) {
+                    htmlOffers_[*id] = QByteArray::fromHex(parts[2]).toStdString();
+                    o->add_formats()->set_format(v1::CLIPBOARD_FORMAT_HTML);
+                }
+                while (offers_.size() > 8) offers_.erase(offers_.begin());
+                while (htmlOffers_.size() > 8) htmlOffers_.erase(htmlOffers_.begin());
                 send(m);
             } else if (parts[0] == "remote_lock" && parts.size() == 2) {
                 remoteLock(parts[1] == "1");
@@ -510,10 +709,13 @@ private:
         phase_ = Phase::Idle;
     }
 
-    enum class Phase { Idle, AwaitIdentity, AwaitCredential, Connected };
+    enum class Phase { Idle, AwaitGatewayIdentity, AwaitGatewayCredential, AwaitIdentity, AwaitCredential, Connected };
+    bool gatewayDone_ = false;
+    std::map<std::string, std::string> htmlOffers_;  // announced offer id -> HTML fragment
     SessionId session_;
     ipc::Client client_;
     std::string token_;
+    bool legacyRings_ = false, legacyCredentials_ = false;
     bool helloOk_ = false;
     std::uint64_t seq_ = 0;
     v1::Connect connect_;
@@ -552,14 +754,19 @@ int main(int argc, char** argv) {
     QString ipcPath;
     std::optional<SessionId> session;
     bool tokenStdin = false;
-    const QStringList args = app.arguments();
+    bool legacyRings = false, legacyCredentials = false;
+    QStringList args = app.arguments();
+    args += QString::fromLocal8Bit(qgetenv("RWS_MOCK_WORKER_FLAGS")).split(' ', Qt::SkipEmptyParts);
     for (int i = 1; i < args.size(); ++i) {
+        if (args[i] == "--legacy-rings") legacyRings = true;
+        if (args[i] == "--legacy-credentials") legacyCredentials = true;
         if (args[i] == "--session-id" && i + 1 < args.size()) session = SessionId::parse(args[++i].toStdString());
         else if (args[i] == "--ipc" && i + 1 < args.size()) ipcPath = args[++i];
         else if (args[i] == "--token-stdin") tokenStdin = true;
     }
     if (!session || ipcPath.isEmpty() || !tokenStdin) {
-        std::fprintf(stderr, "usage: rws-mock-worker --session-id <uuid> --ipc <socket> --token-stdin\n");
+        std::fprintf(stderr, "usage: rws-mock-worker --session-id <uuid> --ipc <socket> --token-stdin "
+                             "[--legacy-rings] [--legacy-credentials]\n");
         return 64;
     }
     std::string hex;
@@ -567,7 +774,7 @@ int main(int argc, char** argv) {
     std::string token = unhex(hex);
     hex.assign(hex.size(), '\0');
     if (token.empty()) return 65;
-    MockWorker worker(*session, ipcPath, std::move(token));
+    MockWorker worker(*session, ipcPath, std::move(token), legacyRings, legacyCredentials);
     if (int rc = worker.start(); rc != 0) return rc;
     return app.exec();
 }

@@ -179,9 +179,9 @@ TEST_F(CoreFeatureTest, RelayEnrolmentAndWakeThroughRealCompanion) {
     EXPECT_EQ(relayInfo.name(), "lan");
     EXPECT_EQ(relayInfo.fingerprint_sha256().size(), 64u);
     EXPECT_NE(std::find(relayInfo.scopes().begin(), relayInfo.scopes().end(), "relay.wake"), relayInfo.scopes().end());
-    for (const char* f : {"relays.json", "controller-key.pem", "controller-cert.pem"}) {
+    for (const char* f : {"companions.json", "controller_key.pem", "controller_cert.pem"}) {  // rws::companion_client::CompanionStore
         struct stat st {};
-        const std::string file = data_.toStdString() + "/relay/" + f;
+        const std::string file = data_.toStdString() + "/companion/" + f;
         ASSERT_EQ(::stat(file.c_str(), &st), 0) << file;
         EXPECT_EQ(st.st_mode & 0777, 0600u) << file;
     }
