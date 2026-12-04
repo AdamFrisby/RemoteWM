@@ -2,154 +2,178 @@
 
 Source: design section 37 (`docs/product/remote-workspace-shell-design.md`). Owning module follows `docs/architecture/module-map.md` and is the primary owner only; many requirements span modules.
 
-Status values: `unverified` (default), `partial`, `verified`. Nothing here is claimed done until the integrator links a passing test.
+> **Note (2026-12-05):** the statuses below were derived by static inspection of the repository (reading test and source files). The tests were **not** built or executed for this pass, so `tested` means "an automated test that exercises the behaviour exists", not "a test is passing". Several integration tests skip themselves when their environment (keyring, Xvnc, freerdp-shadow) is absent.
 
-| ID | Priority | Summary | Owning module | Status |
-|---|---|---|---|---|
-| PROD-001 | P0 | The product MUST model endpoints independently from connection profiles and live sessions. | libs/domain | unverified |
-| PROD-002 | P0 | The product MUST model workspaces as named spatial arrangements. | libs/domain | unverified |
-| PROD-003 | P0 | The product MUST support at least 1,000 saved endpoints and 100 workspaces without UI degradation. | libs/domain | unverified |
-| PROD-004 | P0 | The product MUST expose the session mode: Session, CurrentSessionShare, ConsoleMirror, or Unknown. | libs/domain | unverified |
-| PROD-005 | P0 | Core use MUST require no vendor cloud account. | libs/domain | unverified |
-| PROD-006 | P0 | RDP and VNC MUST be implemented through adapter boundaries and capability objects. | libs/domain | unverified |
-| PROD-007 | P0 | Unsupported capabilities MUST be disabled and explained, not silently simulated. | libs/domain | unverified |
-| PROD-008 | P0 | Disconnect MUST NOT imply remote logout, lock, sleep, restart, or shutdown. | libs/domain | unverified |
-| PROD-009 | P1 | Endpoint companion features MUST remain optional and capability-scoped. | libs/domain | unverified |
-| PROD-010 | P2 | Profile sync MUST be end-to-end encrypted between enrolled controllers. | libs/domain | unverified |
-| DISP-001 | P0 | The shell MUST support one top-level workspace window per local display. | libs/layout, apps/shell | unverified |
-| DISP-002 | P0 | The shell MUST support mixed resolution, orientation, and scaling factors. | libs/layout, apps/shell | unverified |
-| DISP-003 | P0 | A topology profile MUST be selected from physical display identity and arrangement. | libs/layout, apps/shell | unverified |
-| DISP-004 | P0 | The user MUST be able to define logical zones within an ultrawide. | libs/layout, apps/shell | unverified |
-| DISP-005 | P0 | Workspaces MUST have independent variants for desk and laptop topologies. | libs/layout, apps/shell | unverified |
-| DISP-006 | P0 | Dock/undock MUST not destroy the saved desk layout. | libs/layout, apps/shell | unverified |
-| DISP-007 | P0 | Temporary maximise/peek MUST not mutate saved geometry. | libs/layout, apps/shell | unverified |
-| DISP-008 | P0 | Tile fit MUST default to aspect-preserving Contain. | libs/layout, apps/shell | unverified |
-| DISP-009 | P0 | Pointer mapping MUST account for letterbox/crop transforms. | libs/layout, apps/shell | unverified |
-| DISP-010 | P0 | Stable Canvas MUST be the default remote-resolution policy. | libs/layout, apps/shell | unverified |
-| DISP-011 | P0 | Local tile animation MUST NOT trigger continuous remote resolution changes. | libs/layout, apps/shell | unverified |
-| DISP-012 | P0 | A disconnected/cached frame MUST be visibly stale. | libs/layout, apps/shell | unverified |
-| DISP-013 | P0 | The active input target MUST be indicated by label/shape as well as colour. | libs/layout, apps/shell | unverified |
-| DISP-014 | P1 | Explicit RDP multi-monitor layouts MUST map remote monitors to local zones. | libs/layout, apps/shell | unverified |
-| DISP-015 | P1 | The renderer SHOULD support zero-copy/native GPU surfaces with fallback. | libs/layout, apps/shell | unverified |
-| DISP-016 | P2 | HDR and colour-managed remote surfaces MAY be supported. | libs/layout, apps/shell | unverified |
-| INP-001 | P0 | Every core action MUST be keyboard executable. | libs/input | unverified |
-| INP-002 | P0 | A configurable Leader mechanism MUST reserve local commands. | libs/input | unverified |
-| INP-003 | P0 | <Leader> Esc or equivalent MUST always release remote capture. | libs/input | unverified |
-| INP-004 | P0 | The product MUST track depressed keys and release them on target change. | libs/input | unverified |
-| INP-005 | P0 | Input events queued before a focus change MUST NOT be delivered to the new endpoint. | libs/input | unverified |
-| INP-006 | P0 | Only one session may own keyboard input at a time. | libs/input | unverified |
-| INP-007 | P0 | Directional focus MUST be spatial and deterministic. | libs/input | unverified |
-| INP-008 | P0 | Endpoint direct slots 1–9 MUST be supported. | libs/input | unverified |
-| INP-009 | P0 | Workspace direct slots 1–9 MUST be supported. | libs/input | unverified |
-| INP-010 | P0 | The input layer MUST distinguish physical key events from committed text. | libs/input | unverified |
-| INP-011 | P0 | Modifier mappings MUST be configurable by target OS/profile. | libs/input | unverified |
-| INP-012 | P0 | Click-to-focus MUST be the default pointer policy. | libs/input | unverified |
-| INP-013 | P0 | Hover focus, if enabled, MUST use dwell and refuse changes during drag. | libs/input | unverified |
-| INP-014 | P0 | Remote pointer capture MUST have a persistent indicator and escape path. | libs/input | unverified |
-| INP-015 | P0 | Platform-reserved shortcuts that cannot be captured MUST be disclosed. | libs/input | unverified |
-| INP-016 | P1 | Relative/raw pointer mode SHOULD be supported for capable RDP sessions. | libs/input | unverified |
-| INP-017 | P2 | Native pen/multitouch MAY be supported where protocols permit. | libs/input | unverified |
-| SES-001 | P0 | Sessions MUST exist independently of tile visibility. | libs/domain, apps/core | unverified |
-| SES-002 | P0 | Hidden persistent sessions MUST disable input. | libs/domain, apps/core | unverified |
-| SES-003 | P0 | Hidden sessions SHOULD suppress remote output where supported. | libs/domain, apps/core | unverified |
-| SES-004 | P0 | Reconnect MUST use bounded exponential backoff with jitter. | libs/domain, apps/core | unverified |
-| SES-005 | P0 | Authentication failure MUST stop automatic retries and enter AuthRequired. | libs/domain, apps/core | unverified |
-| SES-006 | P0 | Peer identity change MUST stop automatic credential replay. | libs/domain, apps/core | unverified |
-| SES-007 | P0 | The default policy MUST maintain selected sessions while the controller user remains logged in. | libs/domain, apps/core | unverified |
-| SES-008 | P0 | Controller lock MUST enter Shielded state before any further remote input. | libs/domain, apps/core | unverified |
-| SES-009 | P0 | Shielded state MUST hide remote pixels and mute audio. | libs/domain, apps/core | unverified |
-| SES-010 | P0 | Sensitive profiles MUST support disconnect-on-lock. | libs/domain, apps/core | unverified |
-| SES-011 | P0 | Resume from controller sleep MUST reconnect without changing workspace geometry. | libs/domain, apps/core | unverified |
-| SES-012 | P0 | Worker failure MUST affect only its session. | libs/domain, apps/core | unverified |
-| SES-013 | P0 | A session MUST expose a current capability snapshot. | libs/domain, apps/core | unverified |
-| SES-014 | P1 | Cross-controller handoff SHOULD use a controller lease. | libs/domain, apps/core | unverified |
-| AUTH-001 | P0 | Endpoint credentials MUST be entered once and stored only through the credential broker. | libs/vault, apps/core | unverified |
-| AUTH-002 | P0 | The vault key MUST be sealed to the controller user through the native secure store. | libs/vault, apps/core | unverified |
-| AUTH-003 | P0 | Plaintext credentials MUST NOT be stored in SQLite. | libs/vault, apps/core | unverified |
-| AUTH-004 | P0 | Credentials MUST NOT appear in logs, telemetry, command lines, or environment variables. | libs/vault, apps/core | unverified |
-| AUTH-005 | P0 | Workers MUST receive only the credential required for their session. | libs/vault, apps/core | unverified |
-| AUTH-006 | P0 | Secret delivery MUST use authenticated one-shot local IPC. | libs/vault, apps/core | unverified |
-| AUTH-007 | P0 | Secret buffers MUST be zeroised after use. | libs/vault, apps/core | unverified |
-| AUTH-008 | P0 | RDP MUST prefer/require NLA and TLS according to profile policy. | libs/vault, apps/core | unverified |
-| AUTH-009 | P0 | Legacy VNC authentication MUST require an encrypted tunnel or explicit unsafe development mode. | libs/vault, apps/core | unverified |
-| AUTH-010 | P0 | Endpoint peer identity MUST be pinned or explicitly accepted. | libs/vault, apps/core | unverified |
-| AUTH-011 | P0 | Changed peer identity MUST block connection until user action. | libs/vault, apps/core | unverified |
-| AUTH-012 | P0 | Core operation MUST NOT expose RDP/VNC publicly by default. | libs/vault, apps/core | unverified |
-| AUTH-013 | P0 | Diagnostics MUST redact addresses/usernames according to export policy and always omit secrets. | libs/vault, apps/core | unverified |
-| AUTH-014 | P1 | Protocol workers SHOULD be OS-sandboxed. | libs/vault, apps/core | unverified |
-| AUTH-015 | P1 | Sensitive credential groups SHOULD support user-presence re-authorisation. | libs/vault, apps/core | unverified |
-| AUTH-016 | P2 | Synced secrets MUST use per-controller end-to-end encrypted envelopes. | libs/vault, apps/core | unverified |
-| RDP-001 | P0 | FreeRDP MUST be linked as a library in a dedicated worker process. | workers/rdp | unverified |
-| RDP-002 | P0 | The FreeRDP version MUST be pinned and recorded in diagnostics/SBOM. | workers/rdp | unverified |
-| RDP-003 | P0 | RDP certificate verification callbacks MUST be implemented. | workers/rdp | unverified |
-| RDP-004 | P0 | Frame updates MUST use damage regions where available. | workers/rdp | unverified |
-| RDP-005 | P0 | Text clipboard redirection MUST be supported. | workers/rdp | unverified |
-| RDP-006 | P0 | Audio playback redirection SHOULD be supported in MVP. | workers/rdp | unverified |
-| RDP-007 | P0 | Dynamic resolution MUST obey the selected resolution policy and debounce. | workers/rdp | unverified |
-| RDP-008 | P0 | Output suppression MUST be used for hidden sessions where negotiated. | workers/rdp | unverified |
-| RDP-009 | P0 | The product MUST explain Windows host-edition and local-console caveats during setup. | workers/rdp | unverified |
-| RDP-010 | P1 | Remote multi-monitor layouts MUST be integration-tested on mixed orientation/DPI. | workers/rdp | unverified |
-| RDP-011 | P1 | RDP Gateway MAY be added after certificate and credential separation tests. | workers/rdp | unverified |
-| RDP-012 | P2 | Smart card/Kerberos/advanced delegation MUST be added only after verified end-to-end support. | workers/rdp | unverified |
-| VNC-001 | P0 | The shipping VNC client MUST have a licensing path compatible with the product. | workers/vnc | unverified |
-| VNC-002 | P0 | RFB parsing MUST occur in a dedicated worker process. | workers/vnc | unverified |
-| VNC-003 | P0 | RFB 3.8 negotiation MUST be supported. | workers/vnc | unverified |
-| VNC-004 | P0 | Raw, CopyRect, and at least one compressed practical encoding MUST be supported. | workers/vnc | unverified |
-| VNC-005 | P0 | DesktopSize changes MUST be handled. | workers/vnc | unverified |
-| VNC-006 | P0 | Text clipboard MUST be supported. | workers/vnc | unverified |
-| VNC-007 | P0 | Keyboard mapping MUST convert physical/text input to tested X keysyms. | workers/vnc | unverified |
-| VNC-008 | P0 | All lengths, rectangles, and decompression sizes MUST be bounded and checked. | workers/vnc | unverified |
-| VNC-009 | P0 | The UI MUST state that generic VNC lacks standard audio/file transfer. | workers/vnc | unverified |
-| VNC-010 | P0 | Legacy unencrypted VNC MUST be blocked or restricted to trusted tunnel policy. | workers/vnc | unverified |
-| VNC-011 | P1 | VeNCrypt/TLS SHOULD be supported where interoperable. | workers/vnc | unverified |
-| VNC-012 | P1 | Parser and decoder fuzz targets MUST run continuously. | workers/vnc | unverified |
-| CLIP-001 | P0 | Text clipboard entries MUST include endpoint origin and timestamp. | libs/clipboard | unverified |
-| CLIP-002 | P0 | Clipboard data MUST NOT be broadcast automatically to all endpoints. | libs/clipboard | unverified |
-| CLIP-003 | P0 | Cross-trust-zone paste MUST obey explicit policy. | libs/clipboard | unverified |
-| CLIP-004 | P0 | Clipboard loops MUST be detected by token/hash. | libs/clipboard | unverified |
-| CLIP-005 | P0 | Clipboard sizes MUST be bounded. | libs/clipboard | unverified |
-| CLIP-006 | P0 | Clipboard content MUST not be written to diagnostics. | libs/clipboard | unverified |
-| CLIP-007 | P1 | Rich formats MUST be parsed in isolated, hardened components. | libs/clipboard | unverified |
-| CLIP-008 | P1 | File transfer MUST expose provenance and confirmation. | libs/clipboard | unverified |
-| AUD-001 | P0 | Default remote audio policy MUST follow focus. | libs/audio | unverified |
-| AUD-002 | P0 | Background audio MUST be muted unless pinned. | libs/audio | unverified |
-| AUD-003 | P0 | Controller lock MUST mute all remote audio. | libs/audio | unverified |
-| AUD-004 | P0 | VNC audio MUST be reported unsupported without companion. | libs/audio | unverified |
-| AUD-005 | P1 | Microphone redirection MUST be off by default and visibly indicated. | libs/audio | unverified |
-| WOL-001 | P0 | Wake profiles MUST store MAC, interface/broadcast policy, and optional relay. | libs/wol | unverified |
-| WOL-002 | P0 | A successful packet send MUST NOT be reported as a successful wake. | libs/wol | unverified |
-| WOL-003 | P0 | Wake completion MUST be determined by bounded reachability probes. | libs/wol | unverified |
-| WOL-004 | P0 | Remote routed-LAN wake MUST use an authenticated relay or explicit user network mechanism. | libs/wol | unverified |
-| WOL-005 | P0 | Relay requests MUST include replay protection and rate limiting. | libs/wol | unverified |
-| WOL-006 | P0 | The UI MUST explain hardware/firmware prerequisites. | libs/wol | unverified |
-| NET-001 | P0 | Connection addresses MUST support ordered LAN/VPN/DNS candidates. | libs/network | unverified |
-| NET-002 | P0 | ICMP MUST NOT be the sole reachability test. | libs/network | unverified |
-| NET-003 | P0 | The product MUST recommend private LAN/VPN operation rather than port forwarding. | libs/network | unverified |
-| NET-004 | P1 | Discovery MUST be opt-in, trusted-network-only, and rate-limited. | libs/network | unverified |
-| PERF-001 | P0 | Network or decoder stalls MUST NOT block the shell UI thread. | libs/frame, libs/render, apps/core | unverified |
-| PERF-002 | P0 | Input IPC MUST be separate from frame data and high priority. | libs/frame, libs/render, apps/core | unverified |
-| PERF-003 | P0 | The shell MUST be able to drop obsolete frames. | libs/frame, libs/render, apps/core | unverified |
-| PERF-004 | P0 | No frame queue may grow without a fixed bound. | libs/frame, libs/render, apps/core | unverified |
-| PERF-005 | P0 | Background sessions MUST be throttled before the active session. | libs/frame, libs/render, apps/core | unverified |
-| PERF-006 | P0 | The qualified P0 system MUST sustain the defined common developer workload. | libs/frame, libs/render, apps/core | unverified |
-| PERF-007 | P0 | Eight-hour soak tests MUST show no unbounded memory growth. | libs/frame, libs/render, apps/core | unverified |
-| PERF-008 | P0 | Worker crashes MUST be detected and recoverable. | libs/frame, libs/render, apps/core | unverified |
-| PERF-009 | P1 | Native GPU sharing SHOULD reduce copies without removing fallback. | libs/frame, libs/render, apps/core | unverified |
-| REL-001 | P0 | State-changing database operations MUST be transactional. | libs/storage, apps/core | unverified |
-| REL-002 | P0 | Schema migration MUST be rollback-safe or backed up. | libs/storage, apps/core | unverified |
-| REL-003 | P0 | Unexpected app termination MUST not corrupt workspace definitions. | libs/storage, apps/core | unverified |
-| REL-004 | P0 | Core restart MUST reconstruct sessions and shell state safely. | libs/storage, apps/core | unverified |
-| VDESK-001 | P1 | Where an endpoint exposes a supported provider, the product MUST allow the user to publish a named OS virtual desktop/workspace as an RWS screen surface. | libs/projection | unverified |
-| VDESK-002 | P1 | Every descriptor MUST report Unsupported, ActiveOnly, Independent, or DedicatedVirtualOutput; the UI MUST explain the negotiated mode. | libs/projection | unverified |
-| VDESK-003 | P1 | A projected desktop MUST participate in normal tile placement, overview, focus, fit, Stable Canvas, visibility, lock, clipboard, audio, and reconnect policies. | libs/projection | unverified |
-| VDESK-004 | P1 | The source MUST be bound by a stable provider identity where available and MUST NOT be rebound solely by ordinal. | libs/projection | unverified |
-| VDESK-005 | P1 | If source identity is missing or ambiguous, the projection MUST enter Unbound and MUST NOT fall back to the active desktop. | libs/projection | unverified |
-| VDESK-006 | P1 | Active-only projection MUST require explicit activation, disclose physical-console impact, and MUST NOT claim simultaneous independent projection. | libs/projection | unverified |
-| VDESK-007 | P1 | Independent projection MUST prove that input and rendered output remain scoped to the projected source while the physical console stays on another desktop. | libs/projection | unverified |
-| VDESK-008 | P1 | Starting or stopping a projection MUST NOT implicitly create/delete endpoint desktops, close applications, log out the user, or change endpoint power state. | libs/projection | unverified |
-| VDESK-009 | P1 | Virtual-desktop enumeration, projection/control, and virtual-output creation MUST be independent companion permission scopes. | libs/projection | unverified |
-| VDESK-010 | P1 | Projection transport MUST reuse the normal RDP/RFB worker architecture or an authenticated companion-tunnelled RFB endpoint; it MUST NOT create an unauthenticated LAN VNC service. | libs/projection | unverified |
-| VDESK-011 | P1 | Controller and endpoint lock events MUST shield projection pixels, disable input, and revoke or suspend capture according to policy. | libs/projection | unverified |
-| VDESK-012 | P1 | Shipping platform adapters MUST use supported public APIs; undocumented Windows shell interfaces and private macOS Spaces/virtual-display APIs are prohibited without an approved exceptional ADR and compatibility/security programme. | libs/projection | unverified |
-| VDESK-013 | P1 | Provider capability and source identity MUST be revalidated after endpoint reboot, compositor restart, desktop reorder, permission change, and product update. | libs/projection | unverified |
-| VDESK-014 | P2 | Where a provider supports it, multiple inactive virtual desktops from one endpoint SHOULD be projectable and controllable simultaneously as distinct surfaces. | libs/projection | unverified |
+## Summary
+
+| Status | P0 | P1 | P2 | Total |
+|---|---:|---:|---:|---:|
+| `tested` | 59 | 1 | 0 | 60 |
+| `implemented-untested` | 13 | 1 | 0 | 14 |
+| `partial` | 32 | 17 | 1 | 50 |
+| `not-implemented` | 8 | 10 | 5 | 23 |
+| **Total** | 112 | 29 | 6 | 147 |
+
+## Status values
+
+- `tested` — an automated test in the repo exercises the behaviour (test file cited; at least the first-cited test body was read, additional citations may be by name).
+- `implemented-untested` — code clearly implements it but no test covers it (source file cited).
+- `partial` — only part is implemented; the Evidence column says what is missing.
+- `not-implemented` — nothing found.
+
+Conventions used when assigning status (conservative; the weaker status wins when in doubt):
+
+- A behaviour that is tested only inside a library that is not linked into `rws-core` or `rws-shell` (currently `libs/layout`, `libs/audio`, `libs/projection`, and the `InputRouter`, persistence, frame-policy and reachability helpers) is `partial`, not `tested`, unless an app-level test also covers it.
+- Only the Linux controller exists; `tested` never implies other controller platforms.
+
+## Requirements
+
+| ID | Priority | Summary | Owning module | Status | Evidence |
+|---|---|---|---|---|---|
+| PROD-001 | P0 | The product MUST model endpoints independently from connection profiles and live sessions. | libs/domain | tested | libs/domain/tests/model_test.cpp (Model.AddressOrderingPortsAndCredentialScope); tests/integration/core/core_test.cpp (endpoint, profile and session are separate objects) |
+| PROD-002 | P0 | The product MUST model workspaces as named spatial arrangements. | libs/domain | tested | libs/storage/tests/storage_test.cpp (StorageTest.WorkspaceSaveIsAtomic: named workspace with zones and tiles); libs/layout/tests/solver_test.cpp |
+| PROD-003 | P0 | The product MUST support at least 1,000 saved endpoints and 100 workspaces without UI degradation. | libs/domain | partial | Missing: UI-scale test. Storage only: libs/storage/tests/storage_test.cpp (StorageTest.Benchmark1000Endpoints100Workspaces) |
+| PROD-004 | P0 | The product MUST expose the session mode: Session, CurrentSessionShare, ConsoleMirror, or Unknown. | libs/domain | tested | libs/domain/tests/model_test.cpp (Validation.ProfileModeUnknownIsFlagged); libs/domain/tests/capabilities_test.cpp (mode in capability snapshot) |
+| PROD-005 | P0 | Core use MUST require no vendor cloud account. | libs/domain | implemented-untested | No account/cloud code path; rws-core serves a local socket only (apps/core/src/core.cpp, libs/ipc). Nothing asserts it |
+| PROD-006 | P0 | RDP and VNC MUST be implemented through adapter boundaries and capability objects. | libs/domain | tested | tests/integration/rdp/rdp_worker_integration_test.cpp (RdpWorker.A_FullSessionAsCore: worker protocol + capabilities); workers/vnc/tests/worker_integration_test.cpp; libs/domain/tests/capabilities_test.cpp |
+| PROD-007 | P0 | Unsupported capabilities MUST be disabled and explained, not silently simulated. | libs/domain | tested | libs/domain/tests/capabilities_test.cpp (Capabilities.SupportsExplainsUnsupported); tests/integration/core/core_test.cpp (unimplemented commands return UNSUPPORTED); apps/shell/tests/leader_test.cpp (Controller.MaximiseDoesNotMutateSavedLayoutAndTemplatesApply) |
+| PROD-008 | P0 | Disconnect MUST NOT imply remote logout, lock, sleep, restart, or shutdown. | libs/domain | implemented-untested | apps/core/src/sessions.cpp (disconnect only stops the worker; endpoint.power.* returns Unsupported). No test asserts absence of remote side effects |
+| PROD-009 | P1 | Endpoint companion features MUST remain optional and capability-scoped. | libs/domain | tested | apps/companion/tests/companion_test.cpp (RelayTest.ScopesAreEnforcedAndUnimplementedOnesAreUnsupported) |
+| PROD-010 | P2 | Profile sync MUST be end-to-end encrypted between enrolled controllers. | libs/domain | not-implemented | No sync code found |
+| DISP-001 | P0 | The shell MUST support one top-level workspace window per local display. | libs/layout, apps/shell | not-implemented | apps/shell/qml/Main.qml creates a single Window; no per-display windows |
+| DISP-002 | P0 | The shell MUST support mixed resolution, orientation, and scaling factors. | libs/layout, apps/shell | partial | library tested; not linked into rws-core/rws-shell: libs/layout/tests/solver_test.cpp (Solver.DisplayMatrixMixedScaleAndOrientation) |
+| DISP-003 | P0 | A topology profile MUST be selected from physical display identity and arrangement. | libs/layout, apps/shell | partial | library tested; not linked into rws-core/rws-shell: libs/layout/tests/topology_test.cpp (Match.EveryStandardTopologySelectsItsOwnProfile) |
+| DISP-004 | P0 | The user MUST be able to define logical zones within an ultrawide. | libs/layout, apps/shell | partial | Missing: persistence through rws-core unverified. libs/layout/tests/zones_test.cpp (ZoneEdit.*); apps/shell/tests/leader_test.cpp (template apply on demo backend); apps/shell/qml/ZoneEditor.qml |
+| DISP-005 | P0 | Workspaces MUST have independent variants for desk and laptop topologies. | libs/layout, apps/shell | partial | library tested; not linked into rws-core/rws-shell: libs/layout/tests/solver_test.cpp (Solver.WorkspaceVariantsAndProjectionSemantics) |
+| DISP-006 | P0 | Dock/undock MUST not destroy the saved desk layout. | libs/layout, apps/shell | partial | library tested; not linked into rws-core/rws-shell: libs/layout/tests/solver_test.cpp (Solver.UndockToLaptopAndBackPreservesDeskLayout) |
+| DISP-007 | P0 | Temporary maximise/peek MUST not mutate saved geometry. | libs/layout, apps/shell | tested | libs/layout/tests/solver_test.cpp (Solver.TemporaryMaximiseDoesNotMutateSavedLayout); apps/shell/tests/leader_test.cpp (Controller.MaximiseDoesNotMutateSavedLayoutAndTemplatesApply, demo backend) |
+| DISP-008 | P0 | Tile fit MUST default to aspect-preserving Contain. | libs/layout, apps/shell | implemented-untested | Default set in libs/domain/include/rws/domain/model.h:169 and libs/render/include/rws/render/remote_surface_item.h:99; Contain geometry is tested (libs/render/tests/fit_test.cpp) but the default is not asserted |
+| DISP-009 | P0 | Pointer mapping MUST account for letterbox/crop transforms. | libs/layout, apps/shell | tested | libs/layout/tests/focus_transform_test.cpp (Transform.ContainLetterboxReportsNotOnRemote, Transform.FullPointerChainWithHiDpiAndDisplayOffset); apps/shell/tests/leader_test.cpp (letterbox click not forwarded) |
+| DISP-010 | P0 | Stable Canvas MUST be the default remote-resolution policy. | libs/layout, apps/shell | partial | Missing: resize governor not wired into core. Default in libs/domain/include/rws/domain/model.h:166; libs/layout/tests/solver_test.cpp (Stability.StableCanvasNeverResizesOnLocalGeometry) |
+| DISP-011 | P0 | Local tile animation MUST NOT trigger continuous remote resolution changes. | libs/layout, apps/shell | partial | library tested; not linked into rws-core/rws-shell: libs/layout/tests/solver_test.cpp (Stability.AdaptiveFocusDebouncesAndNeverResizesDuringAnimation) |
+| DISP-012 | P0 | A disconnected/cached frame MUST be visibly stale. | libs/layout, apps/shell | implemented-untested | apps/shell/src/core_backend.cpp:400-409 and apps/shell/qml/Tile.qml:32. libs/session freshness classifier is tested (policy_test.cpp Freshness.Classification) but is not the shell path |
+| DISP-013 | P0 | The active input target MUST be indicated by label/shape as well as colour. | libs/layout, apps/shell | implemented-untested | apps/shell/qml/Tile.qml:9-16,60-69 (corner brackets + accessible label, not colour alone) |
+| DISP-014 | P1 | Explicit RDP multi-monitor layouts MUST map remote monitors to local zones. | libs/layout, apps/shell | not-implemented | RDP engine rejects monitor layouts as Unsupported (tests/integration/rdp/rdp_integration_test.cpp) |
+| DISP-015 | P1 | The renderer SHOULD support zero-copy/native GPU surfaces with fallback. | libs/layout, apps/shell | not-implemented | CPU shared-memory frame ring only (libs/frame, libs/render/src/shm_frame_source.cpp) |
+| DISP-016 | P2 | HDR and colour-managed remote surfaces MAY be supported. | libs/layout, apps/shell | not-implemented | Nothing found |
+| INP-001 | P0 | Every core action MUST be keyboard executable. | libs/input | partial | Missing: proof that every core action is bound. libs/input/tests/leader_test.cpp (Leader.DefaultCommandMap); apps/shell/tests/leader_test.cpp |
+| INP-002 | P0 | A configurable Leader mechanism MUST reserve local commands. | libs/input | tested | libs/input/tests/leader_test.cpp (Leader.DefaultCommandMap, Leader.Rebinding); apps/shell/tests/leader_test.cpp (Controller.RoutesKeysAndPointerToFocusedTileOnly: leader chord consumed locally) |
+| INP-003 | P0 | <Leader> Esc or equivalent MUST always release remote capture. | libs/input | tested | libs/input/tests/leader_test.cpp (Leader.EscapeIsGuaranteedEvenIfUnbound); libs/input/tests/router_test.cpp (Router.ExclusiveCaptureAndLeaderEscape) |
+| INP-004 | P0 | The product MUST track depressed keys and release them on target change. | libs/input | tested | libs/input/tests/router_test.cpp (Router.FocusSwitchWithHeldModifier, Router.RandomStuckKeyInvariant); tests/integration/rdp/rdp_integration_test.cpp (releaseAllKeys observed by X server); apps/shell/tests/leader_test.cpp |
+| INP-005 | P0 | Input events queued before a focus change MUST NOT be delivered to the new endpoint. | libs/input | tested | libs/input/tests/router_test.cpp (Router.IneligibleTargetBlocksInputWithoutReplay); tests/integration/core/core_test.cpp (input dropped until focused) |
+| INP-006 | P0 | Only one session may own keyboard input at a time. | libs/input | tested | libs/input/tests/router_test.cpp (Router.RandomStuckKeyInvariant); apps/shell/tests/leader_test.cpp (Controller.RoutesKeysAndPointerToFocusedTileOnly); tests/integration/core/core_test.cpp |
+| INP-007 | P0 | Directional focus MUST be spatial and deterministic. | libs/input | partial | Algorithm library tested; not linked into rws-core/rws-shell: libs/layout/tests/focus_transform_test.cpp (DirectionalFocus.*) |
+| INP-008 | P0 | Endpoint direct slots 1–9 MUST be supported. | libs/input | tested | libs/input/tests/leader_test.cpp (Leader.DefaultCommandMap); apps/shell/tests/leader_test.cpp (Leader.SlotAndDirectionCommands, Controller.RoutesKeysAndPointerToFocusedTileOnly) |
+| INP-009 | P0 | Workspace direct slots 1–9 MUST be supported. | libs/input | tested | Binding level: libs/input/tests/leader_test.cpp (Leader.DefaultCommandMap, Shift+9); apps/shell/tests/leader_test.cpp (Leader.WorkspaceSlotsAcceptShiftedDigits) |
+| INP-010 | P0 | The input layer MUST distinguish physical key events from committed text. | libs/input | tested | libs/input/tests/profile_encoder_test.cpp (RdpEncoder.KeyboardMatrix, RfbEncoder.KeysymsAndMatrix: Physical/Text/Combined modes) |
+| INP-011 | P0 | Modifier mappings MUST be configurable by target OS/profile. | libs/input | partial | Missing: InputRouter not used by shell/core. libs/input/tests/router_test.cpp (modifier profiles in Router.RandomStuckKeyInvariant); profile_encoder_test.cpp (ModifierProfile.*) |
+| INP-012 | P0 | Click-to-focus MUST be the default pointer policy. | libs/input | tested | libs/input/tests/router_test.cpp (Router.ClickToFocusAndChrome); apps/shell/tests/leader_test.cpp (click on other tile focuses without forwarding) |
+| INP-013 | P0 | Hover focus, if enabled, MUST use dwell and refuse changes during drag. | libs/input | partial | Missing: InputRouter not used by shell/core. libs/input/tests/router_test.cpp (Router.HoverFocusDwellAndDragRefusal); profile_encoder_test.cpp (HoverFocus.DisabledByDefaultAndDwell) |
+| INP-014 | P0 | Remote pointer capture MUST have a persistent indicator and escape path. | libs/input | partial | Missing: persistent capture indicator in shell. Escape path: libs/input/tests/router_test.cpp (Router.ExclusiveCaptureAndLeaderEscape) |
+| INP-015 | P0 | Platform-reserved shortcuts that cannot be captured MUST be disclosed. | libs/input | partial | Missing: real platform adapter and UI disclosure. reservedShortcuts field in libs/input/include/rws/input/platform_adapter.h; only the Null adapter exists |
+| INP-016 | P1 | Relative/raw pointer mode SHOULD be supported for capable RDP sessions. | libs/input | partial | Missing: end-to-end RDP relative input. libs/input/tests/router_test.cpp (Router.ExclusiveCaptureAndLeaderEscape); profile_encoder_test.cpp (PointerMode.RelativeNeedsCapability) |
+| INP-017 | P2 | Native pen/multitouch MAY be supported where protocols permit. | libs/input | not-implemented | Nothing found |
+| SES-001 | P0 | Sessions MUST exist independently of tile visibility. | libs/domain, apps/core | tested | tests/integration/core/core_test.cpp (CoreTest.LifecycleFramesInputCrashRecoveryShield: session runs CONNECTED_BACKGROUND with no tile) |
+| SES-002 | P0 | Hidden persistent sessions MUST disable input. | libs/domain, apps/core | tested | libs/session/tests/state_machine_test.cpp (SessionStateMachine.InputEligibilityFailsClosed); tests/integration/core/core_test.cpp (input dropped unless focused) |
+| SES-003 | P0 | Hidden sessions SHOULD suppress remote output where supported. | libs/domain, apps/core | implemented-untested | apps/core/src/sessions.cpp:891-905; workers/rdp/worker/main.cpp:647-654. Policy table tested in libs/session/tests/policy_test.cpp but hidden-session suppression is not tested end to end |
+| SES-004 | P0 | Reconnect MUST use bounded exponential backoff with jitter. | libs/domain, apps/core | tested | libs/session/tests/reconnect_test.cpp (Reconnect.BaseScheduleMatchesDesign, Reconnect.JitterStaysWithinBoundsAndIsCapped) |
+| SES-005 | P0 | Authentication failure MUST stop automatic retries and enter AuthRequired. | libs/domain, apps/core | tested | libs/session/tests/reconnect_test.cpp (Reconnect.StopConditions); tests/integration/core/core_test.cpp (CoreTest.WrongCredentialStopsInAuthRequired) |
+| SES-006 | P0 | Peer identity change MUST stop automatic credential replay. | libs/domain, apps/core | tested | tests/integration/core/core_test.cpp (CoreTest.FingerprintChangeBlocksReconnect); tests/integration/rdp/rdp_integration_test.cpp (RdpIntegration.C_ChangedPinFailsClosedBeforeCredentials) |
+| SES-007 | P0 | The default policy MUST maintain selected sessions while the controller user remains logged in. | libs/domain, apps/core | partial | Missing: decidePersistence not called by core. libs/session/tests/policy_test.cpp (Persistence.Policies) |
+| SES-008 | P0 | Controller lock MUST enter Shielded state before any further remote input. | libs/domain, apps/core | partial | Missing: OS lock detection; nothing sends report_lock_state. Shield path: tests/integration/core/core_test.cpp; libs/input/tests/router_test.cpp (Router.ShieldAndLocalUiReleaseAndBlock) |
+| SES-009 | P0 | Shielded state MUST hide remote pixels and mute audio. | libs/domain, apps/core | partial | Missing: audio mute (no audio pipeline). Pixels: libs/session/tests/state_machine_test.cpp (InputEligibilityFailsClosed: pixelsVisible false when shielded) |
+| SES-010 | P0 | Sensitive profiles MUST support disconnect-on-lock. | libs/domain, apps/core | partial | Missing: core path untested and no lock event source. libs/session/tests/policy_test.cpp (ControllerLock.Policies); apps/core/src/sessions.cpp:1039 |
+| SES-011 | P0 | Resume from controller sleep MUST reconnect without changing workspace geometry. | libs/domain, apps/core | not-implemented | No controller sleep/resume handling found in apps/core |
+| SES-012 | P0 | Worker failure MUST affect only its session. | libs/domain, apps/core | tested | tests/integration/rdp/rdp_worker_integration_test.cpp (RdpWorker.D_Kill9AffectsOnlyOneSession); tests/integration/core/core_test.cpp (kill -9 recovery) |
+| SES-013 | P0 | A session MUST expose a current capability snapshot. | libs/domain, apps/core | implemented-untested | apps/core/src/sessions.cpp:66,443-444 (snapshot relayed to clients). Worker emission is tested (rdp_worker_integration_test.cpp, workers/vnc/tests/worker_integration_test.cpp); core exposure is not |
+| SES-014 | P1 | Cross-controller handoff SHOULD use a controller lease. | libs/domain, apps/core | not-implemented | Nothing found |
+| AUTH-001 | P0 | Endpoint credentials MUST be entered once and stored only through the credential broker. | libs/vault, apps/core | tested | libs/vault/tests/vault_test.cpp (VaultTest.PutGetRemoveListAllKinds, VaultTest.PersistsAcrossRestartAndUnlock); tests/integration/core/core_test.cpp (CoreTest.RestartPersistsStateAndLeaksNoSecrets) |
+| AUTH-002 | P0 | The vault key MUST be sealed to the controller user through the native secure store. | libs/vault, apps/core | tested | Linux Secret Service only; test skips without a keyring: libs/vault/tests/vault_test.cpp (SecretService.SealUnsealEraseAgainstRealKeyring, Sealer.SelectNeverFallsBackSilently) |
+| AUTH-003 | P0 | Plaintext credentials MUST NOT be stored in SQLite. | libs/vault, apps/core | tested | libs/storage/tests/storage_test.cpp (StorageTest.PlaintextSecretsNeverLandInDatabase); tests/integration/core/core_test.cpp (secret scan of data dir); libs/vault/tests/vault_test.cpp (ScanTest.*) |
+| AUTH-004 | P0 | Credentials MUST NOT appear in logs, telemetry, command lines, or environment variables. | libs/vault, apps/core | tested | apps/cli/tests/cli_tests.cpp (Parse.SecretsOnArgvRejected); tests/integration/core/core_test.cpp (log scan); libs/vault/tests/vault_test.cpp (ScanTest.LogsNeverContainSecret) |
+| AUTH-005 | P0 | Workers MUST receive only the credential required for their session. | libs/vault, apps/core | tested | libs/vault/tests/vault_test.cpp (ScopeTest.EndpointAllowlistEnforcedAtGet); core lookup in apps/core/src/sessions.cpp:700-725 |
+| AUTH-006 | P0 | Secret delivery MUST use authenticated one-shot local IPC. | libs/vault, apps/core | partial | Missing: core delivers inline over the worker socket (apps/core/src/sessions.cpp:735). One-shot channel only tested in libs/vault/tests/vault_test.cpp (OneShot.*) |
+| AUTH-007 | P0 | Secret buffers MUST be zeroised after use. | libs/vault, apps/core | tested | libs/vault/tests/vault_test.cpp (SecureBuffer.WipeZeroisesAndCompareIsExact) |
+| AUTH-008 | P0 | RDP MUST prefer/require NLA and TLS according to profile policy. | libs/vault, apps/core | tested | workers/rdp/engine/tests/logic_test.cpp (SettingsPlan.DefaultsAreSecure, SettingsPlan.SecurityPolicies); tests/integration/rdp/rdp_integration_test.cpp (NLA negotiated) |
+| AUTH-009 | P0 | Legacy VNC authentication MUST require an encrypted tunnel or explicit unsafe development mode. | libs/vault, apps/core | tested | workers/vnc/tests/session_test.cpp (SecurityPolicy.PlainVncOverNonLoopbackIsRefusedUnlessTrustedTunnel, SecurityPolicy.NoneRequiresExplicitOptInAndLoopback) |
+| AUTH-010 | P0 | Endpoint peer identity MUST be pinned or explicitly accepted. | libs/vault, apps/core | tested | tests/integration/core/core_test.cpp (CoreTest.FingerprintChangeBlocksReconnect: TOFU prompt then pin); tests/integration/rdp/rdp_integration_test.cpp (D_UntrustedUnknownCertificateRejected) |
+| AUTH-011 | P0 | Changed peer identity MUST block connection until user action. | libs/vault, apps/core | tested | tests/integration/core/core_test.cpp (CoreTest.FingerprintChangeBlocksReconnect); tests/integration/rdp/rdp_integration_test.cpp (C_ChangedPinFailsClosedBeforeCredentials) |
+| AUTH-012 | P0 | Core operation MUST NOT expose RDP/VNC publicly by default. | libs/vault, apps/core | implemented-untested | rws-core has no network listener, only a same-uid local socket (libs/ipc; libs/ipc/tests/ipc_tests.cpp covers peer uid). No test asserts absence of public exposure |
+| AUTH-013 | P0 | Diagnostics MUST redact addresses/usernames according to export policy and always omit secrets. | libs/vault, apps/core | partial | Missing: export-policy redaction of addresses/usernames. Secrets omitted: tests/integration/core/core_test.cpp (export + diagnostics); apps/cli/src/cli.cpp:1224 |
+| AUTH-014 | P1 | Protocol workers SHOULD be OS-sandboxed. | libs/vault, apps/core | not-implemented | No sandboxing (seccomp/landlock/bwrap) found |
+| AUTH-015 | P1 | Sensitive credential groups SHOULD support user-presence re-authorisation. | libs/vault, apps/core | partial | Missing: user-presence provider. Hook and lock gating: libs/vault/tests/vault_test.cpp (ScopeTest.AccessHookCanDeny, ControllerLockTest.*) |
+| AUTH-016 | P2 | Synced secrets MUST use per-controller end-to-end encrypted envelopes. | libs/vault, apps/core | not-implemented | No sync code found |
+| RDP-001 | P0 | FreeRDP MUST be linked as a library in a dedicated worker process. | workers/rdp | tested | tests/integration/rdp/rdp_worker_integration_test.cpp (rws-rdp-worker process against freerdp-shadow; RdpWorker.D_Kill9AffectsOnlyOneSession) |
+| RDP-002 | P0 | The FreeRDP version MUST be pinned and recorded in diagnostics/SBOM. | workers/rdp | partial | Missing: build pins nothing (system pkg-config freerdp3). Version reported: workers/rdp/engine/src/engine.cpp:295,1250; third_party/manifest.lock; scripts/gen-sbom.sh |
+| RDP-003 | P0 | RDP certificate verification callbacks MUST be implemented. | workers/rdp | tested | tests/integration/rdp/rdp_integration_test.cpp (A_ConnectTofuFramebufferAndInput, C_ChangedPinFailsClosedBeforeCredentials, D_UntrustedUnknownCertificateRejected) |
+| RDP-004 | P0 | Frame updates MUST use damage regions where available. | workers/rdp | tested | tests/integration/rdp/rdp_integration_test.cpp (A_ConnectTofuFramebufferAndInput: damageRects > 0, colour change observed) |
+| RDP-005 | P0 | Text clipboard redirection MUST be supported. | workers/rdp | implemented-untested | workers/rdp/engine/src/engine.cpp (cliprdr channel). Only text conversion (logic_test.cpp ClipText.*) and a capability-conditional call are tested; no round trip |
+| RDP-006 | P0 | Audio playback redirection SHOULD be supported in MVP. | workers/rdp | not-implemented | workers/rdp/engine/src/logic.cpp:87 (audioPlayback forced false; reported as capability false) |
+| RDP-007 | P0 | Dynamic resolution MUST obey the selected resolution policy and debounce. | workers/rdp | partial | Missing: resolution policy governor not wired into core. Engine debounce: workers/rdp/engine/tests/logic_test.cpp (Resize.Debouncer) |
+| RDP-008 | P0 | Output suppression MUST be used for hidden sessions where negotiated. | workers/rdp | implemented-untested | workers/rdp/worker/main.cpp:647-654. Engine call only checked against the negotiated capability (rdp_integration_test.cpp); hidden-tier path untested |
+| RDP-009 | P0 | The product MUST explain Windows host-edition and local-console caveats during setup. | workers/rdp | not-implemented | No setup caveat text found in shell or CLI |
+| RDP-010 | P1 | Remote multi-monitor layouts MUST be integration-tested on mixed orientation/DPI. | workers/rdp | not-implemented | Multi-monitor not implemented |
+| RDP-011 | P1 | RDP Gateway MAY be added after certificate and credential separation tests. | workers/rdp | not-implemented | Gateway rejected explicitly (workers/rdp/engine/tests/logic_test.cpp Engine.StartRejectsGatewayHonestly) |
+| RDP-012 | P2 | Smart card/Kerberos/advanced delegation MUST be added only after verified end-to-end support. | workers/rdp | not-implemented | Nothing found |
+| VNC-001 | P0 | The shipping VNC client MUST have a licensing path compatible with the product. | workers/vnc | implemented-untested | In-tree RFB engine (workers/vnc/engine, incl. own DES); no third-party VNC client in third_party/manifest.lock. No licence check automated |
+| VNC-002 | P0 | RFB parsing MUST occur in a dedicated worker process. | workers/vnc | tested | workers/vnc/tests/worker_integration_test.cpp (VncWorker.SyntheticServerFullSessionAsCore: rws-vnc-worker process) |
+| VNC-003 | P0 | RFB 3.8 negotiation MUST be supported. | workers/vnc | tested | workers/vnc/tests/session_test.cpp (Handshake.Rfb38NoneOnLoopbackWithExplicitPolicy, SecurityPolicy.*) |
+| VNC-004 | P0 | Raw, CopyRect, and at least one compressed practical encoding MUST be supported. | workers/vnc | tested | workers/vnc/tests/decoder_test.cpp (Decoder.Raw, CopyRectIncludingOverlap, HextileAllSubencodings, Zrle*, Tight*) |
+| VNC-005 | P0 | DesktopSize changes MUST be handled. | workers/vnc | tested | workers/vnc/tests/synthetic_server_test.cpp (SyntheticServer.InputEventsClipboardBellAndResize) |
+| VNC-006 | P0 | Text clipboard MUST be supported. | workers/vnc | tested | workers/vnc/tests/synthetic_server_test.cpp (SyntheticServer.InputEventsClipboardBellAndResize); workers/vnc/tests/worker_integration_test.cpp (clipboard offer/data) |
+| VNC-007 | P0 | Keyboard mapping MUST convert physical/text input to tested X keysyms. | workers/vnc | tested | libs/input/tests/profile_encoder_test.cpp (RfbEncoder.KeysymsAndMatrix); workers/vnc/tests/synthetic_server_test.cpp (keysyms received by server) |
+| VNC-008 | P0 | All lengths, rectangles, and decompression sizes MUST be bounded and checked. | workers/vnc | tested | workers/vnc/tests/hostile_test.cpp (Hostile.RunningStateTable); tests/fuzz/rfb/fuzz_smoke_test.cpp (RfbFuzzSmoke.SeedsAndMutationsNeverCrash) |
+| VNC-009 | P0 | The UI MUST state that generic VNC lacks standard audio/file transfer. | workers/vnc | partial | Missing: real-backend UI statement unverified. Reason strings in apps/shell/src/demo_backend.cpp:128-130; libs/domain/tests/capabilities_test.cpp (audio unsupported reason for VNC) |
+| VNC-010 | P0 | Legacy unencrypted VNC MUST be blocked or restricted to trusted tunnel policy. | workers/vnc | tested | workers/vnc/tests/session_test.cpp (SecurityPolicy.PlainVncOverNonLoopbackIsRefusedUnlessTrustedTunnel) |
+| VNC-011 | P1 | VeNCrypt/TLS SHOULD be supported where interoperable. | workers/vnc | implemented-untested | workers/vnc/engine (VeNCrypt X509/TLS). Tests exist by name (session_test.cpp VeNCrypt.*, xvnc_integration_test.cpp) but were not opened in this pass |
+| VNC-012 | P1 | Parser and decoder fuzz targets MUST run continuously. | workers/vnc | partial | Missing: continuous fuzzing; CI runs only the smoke test. tests/fuzz/rfb/rfb_fuzzer.cpp, tests/fuzz/rfb/fuzz_smoke_test.cpp |
+| CLIP-001 | P0 | Text clipboard entries MUST include endpoint origin and timestamp. | libs/clipboard | tested | libs/clipboard/tests/clipboard_test.cpp (Broker.CLIP001_OfferCarriesOriginAndTimestamp) |
+| CLIP-002 | P0 | Clipboard data MUST NOT be broadcast automatically to all endpoints. | libs/clipboard | tested | libs/clipboard/tests/clipboard_test.cpp (Broker.CLIP002_ExplicitPasteOnly_AllowedSameZone) |
+| CLIP-003 | P0 | Cross-trust-zone paste MUST obey explicit policy. | libs/clipboard | tested | libs/clipboard/tests/clipboard_test.cpp (Broker.Epic27_WorkToPersonalDeniedEvenWhenConfirmed, TrustMatrix.*) |
+| CLIP-004 | P0 | Clipboard loops MUST be detected by token/hash. | libs/clipboard | tested | libs/clipboard/tests/clipboard_test.cpp (Broker.Epic27_CLIP004_NoLoopBetweenTwoLiveEndpoints_InlineEcho) |
+| CLIP-005 | P0 | Clipboard sizes MUST be bounded. | libs/clipboard | tested | libs/clipboard/tests/clipboard_test.cpp (Broker.CLIP005_OversizeRejectedAndHistoryBounded) |
+| CLIP-006 | P0 | Clipboard content MUST not be written to diagnostics. | libs/clipboard | tested | libs/clipboard/tests/clipboard_test.cpp (Broker.Epic27_CLIP006_NoContentInAuditOrDiagnostics) |
+| CLIP-007 | P1 | Rich formats MUST be parsed in isolated, hardened components. | libs/clipboard | not-implemented | Rich formats are rejected as unsupported (libs/clipboard) |
+| CLIP-008 | P1 | File transfer MUST expose provenance and confirmation. | libs/clipboard | not-implemented | File transfer returns Unsupported (tests/integration/core/core_test.cpp) |
+| AUD-001 | P0 | Default remote audio policy MUST follow focus. | libs/audio | partial | Missing: audio pipeline; policy library tested; not linked into rws-core/rws-shell. libs/audio/tests/audio_test.cpp (AUD001_DefaultIsFollowFocus) |
+| AUD-002 | P0 | Background audio MUST be muted unless pinned. | libs/audio | partial | Missing: audio pipeline; policy library tested; not linked into rws-core/rws-shell. libs/audio/tests/audio_test.cpp (Epic28_AudioMovesAmongTwoRdpEndpoints) |
+| AUD-003 | P0 | Controller lock MUST mute all remote audio. | libs/audio | partial | Missing: audio pipeline; policy library tested; not linked into rws-core/rws-shell. libs/audio/tests/audio_test.cpp (AUD003_ControllerLockMutesEverythingAndUnlockRestores) |
+| AUD-004 | P0 | VNC audio MUST be reported unsupported without companion. | libs/audio | tested | libs/audio/tests/audio_test.cpp (Epic28_AUD004_VncShowsUnsupported); libs/domain/tests/capabilities_test.cpp (Capabilities.SupportsExplainsUnsupported) |
+| AUD-005 | P1 | Microphone redirection MUST be off by default and visibly indicated. | libs/audio | partial | Missing: microphone path and indicator; policy library tested; not linked into rws-core/rws-shell (libs/audio/tests/audio_test.cpp) |
+| WOL-001 | P0 | Wake profiles MUST store MAC, interface/broadcast policy, and optional relay. | libs/wol | implemented-untested | libs/storage/src/tables.cpp:27 (wake_profiles); core use in apps/core/src/sessions.cpp:1058+. MAC parsing/validation tested in libs/wol/tests/wol_test.cpp; profile storage round trip not verified |
+| WOL-002 | P0 | A successful packet send MUST NOT be reported as a successful wake. | libs/wol | partial | Missing: core wake path untested. State machine: libs/network/tests/network_test.cpp (Reachability.WakeScheduleBackoffResendAndTimeout); not used by core |
+| WOL-003 | P0 | Wake completion MUST be determined by bounded reachability probes. | libs/wol | partial | Missing: core wake path untested. libs/network/tests/network_test.cpp (Reachability.WakeSuccessRecordsDurationAndDefaultWindow); not used by core |
+| WOL-004 | P0 | Remote routed-LAN wake MUST use an authenticated relay or explicit user network mechanism. | libs/wol | partial | Missing: rws-core relay wake returns Unsupported (apps/core/src/sessions.cpp:1064). Relay itself: apps/companion/tests/companion_test.cpp (EnrolledControllerWakeEmitsMagicPacket) |
+| WOL-005 | P0 | Relay requests MUST include replay protection and rate limiting. | libs/wol | tested | apps/companion/tests/companion_test.cpp (RelayTest.ReplayedRequestRejected, RelayTest.RateLimitEnforced) |
+| WOL-006 | P0 | The UI MUST explain hardware/firmware prerequisites. | libs/wol | not-implemented | No prerequisite text found in shell or CLI |
+| NET-001 | P0 | Connection addresses MUST support ordered LAN/VPN/DNS candidates. | libs/network | tested | libs/domain/tests/model_test.cpp (Model.AddressOrderingPortsAndCredentialScope); libs/network/tests/network_test.cpp (AddressSelection.OrdersOverlayThenOnLinkLanThenDnsThenOffLinkLan) |
+| NET-002 | P0 | ICMP MUST NOT be the sole reachability test. | libs/network | tested | libs/network/tests/network_test.cpp (Probe.ConnectsToListener, Probe.ClosedPortIsRefusedNotReachable: TCP service probe); used by apps/core/src/core.cpp:677 |
+| NET-003 | P0 | The product MUST recommend private LAN/VPN operation rather than port forwarding. | libs/network | not-implemented | No recommendation text found in shell, CLI or core |
+| NET-004 | P1 | Discovery MUST be opt-in, trusted-network-only, and rate-limited. | libs/network | not-implemented | No discovery code found |
+| PERF-001 | P0 | Network or decoder stalls MUST NOT block the shell UI thread. | libs/frame, libs/render, apps/core | implemented-untested | Out-of-process workers + shared-memory frames (libs/render/src/shm_frame_source.cpp, apps/core/src/sessions.cpp). No test measures UI-thread blocking |
+| PERF-002 | P0 | Input IPC MUST be separate from frame data and high priority. | libs/frame, libs/render, apps/core | partial | Missing: input prioritisation. Frames use the shm ring, input the worker socket (libs/frame, apps/core/src/sessions.cpp) |
+| PERF-003 | P0 | The shell MUST be able to drop obsolete frames. | libs/frame, libs/render, apps/core | tested | libs/frame/tests/frame_ring_test.cpp (FrameRing.LatestWinsAndDropCounter) |
+| PERF-004 | P0 | No frame queue may grow without a fixed bound. | libs/frame, libs/render, apps/core | tested | libs/frame/tests/frame_ring_test.cpp (FrameRing.LatestWinsAndDropCounter: fixed 2/3-buffer ring) |
+| PERF-005 | P0 | Background sessions MUST be throttled before the active session. | libs/frame, libs/render, apps/core | partial | Missing: RDP throttling (suppress only); framePolicyFor not used by core. libs/session/tests/policy_test.cpp (FramePolicy.TierTable); workers/vnc/worker/main.cpp:354 |
+| PERF-006 | P0 | The qualified P0 system MUST sustain the defined common developer workload. | libs/frame, libs/render, apps/core | not-implemented | No workload benchmark found |
+| PERF-007 | P0 | Eight-hour soak tests MUST show no unbounded memory growth. | libs/frame, libs/render, apps/core | not-implemented | No soak test found |
+| PERF-008 | P0 | Worker crashes MUST be detected and recoverable. | libs/frame, libs/render, apps/core | tested | tests/integration/core/core_test.cpp (CoreTest.LifecycleFramesInputCrashRecoveryShield: kill -9, RECONNECTING, recovery on new worker) |
+| PERF-009 | P1 | Native GPU sharing SHOULD reduce copies without removing fallback. | libs/frame, libs/render, apps/core | not-implemented | GPU frame sharing not implemented |
+| REL-001 | P0 | State-changing database operations MUST be transactional. | libs/storage, apps/core | tested | libs/storage/tests/storage_test.cpp (StorageTest.TransactionRollsBackOnScopeExitAndNests, StorageTest.WorkspaceSaveIsAtomic) |
+| REL-002 | P0 | Schema migration MUST be rollback-safe or backed up. | libs/storage, apps/core | tested | libs/storage/tests/storage_test.cpp (StorageTest.MigratesFromOlderVersionWithBackup) |
+| REL-003 | P0 | Unexpected app termination MUST not corrupt workspace definitions. | libs/storage, apps/core | tested | libs/storage/tests/storage_test.cpp (StorageTest.ReopenKeepsCommittedAndDropsUncommitted, StorageTest.WorkspaceSaveIsAtomic) |
+| REL-004 | P0 | Core restart MUST reconstruct sessions and shell state safely. | libs/storage, apps/core | partial | Missing: sessions are not reconstructed after restart. Persisted state: tests/integration/core/core_test.cpp (CoreTest.RestartPersistsStateAndLeaksNoSecrets) |
+| VDESK-001 | P1 | Where an endpoint exposes a supported provider, the product MUST allow the user to publish a named OS virtual desktop/workspace as an RWS screen surface. | libs/projection | partial | library tested; not linked into rws-core/rws-shell: libs/projection/tests/projection_test.cpp (ManagerTest.AC38_8_Independent_PublishBuildWhileConsoleStaysOnCode); Xvnc provider only |
+| VDESK-002 | P1 | Every descriptor MUST report Unsupported, ActiveOnly, Independent, or DedicatedVirtualOutput; the UI MUST explain the negotiated mode. | libs/projection | partial | Missing: UI explanation. Modes library tested; not linked into rws-core/rws-shell (libs/projection/tests/projection_test.cpp) |
+| VDESK-003 | P1 | A projected desktop MUST participate in normal tile placement, overview, focus, fit, Stable Canvas, visibility, lock, clipboard, audio, and reconnect policies. | libs/projection | partial | Missing: integration with tiles, clipboard, audio, reconnect. Library lock shielding only (libs/projection/tests/projection_test.cpp) |
+| VDESK-004 | P1 | The source MUST be bound by a stable provider identity where available and MUST NOT be rebound solely by ordinal. | libs/projection | partial | library tested; not linked into rws-core/rws-shell (libs/projection/tests/projection_test.cpp, ProjectionIdentity.VDESK004_*) |
+| VDESK-005 | P1 | If source identity is missing or ambiguous, the projection MUST enter Unbound and MUST NOT fall back to the active desktop. | libs/projection | partial | library tested; not linked into rws-core/rws-shell (libs/projection/tests/projection_test.cpp, ProjectionIdentity.VDESK005_*) |
+| VDESK-006 | P1 | Active-only projection MUST require explicit activation, disclose physical-console impact, and MUST NOT claim simultaneous independent projection. | libs/projection | partial | library tested; not linked into rws-core/rws-shell (libs/projection/tests/projection_test.cpp, ManagerTest.AC38_8_VDESK006_*) |
+| VDESK-007 | P1 | Independent projection MUST prove that input and rendered output remain scoped to the projected source while the physical console stays on another desktop. | libs/projection | partial | Missing: proof with a real provider. Fake provider only: libs/projection/tests/projection_test.cpp (ManagerTest.AC38_8_Independent_PublishBuildWhileConsoleStaysOnCode) |
+| VDESK-008 | P1 | Starting or stopping a projection MUST NOT implicitly create/delete endpoint desktops, close applications, log out the user, or change endpoint power state. | libs/projection | partial | library tested; not linked into rws-core/rws-shell: libs/projection/tests/projection_test.cpp (stop leaves desktops intact in AC38_8_Independent_*; VDESK008_*) |
+| VDESK-009 | P1 | Virtual-desktop enumeration, projection/control, and virtual-output creation MUST be independent companion permission scopes. | libs/projection | partial | Missing: scopes are defined but all return Unsupported (apps/companion/tests/companion_test.cpp ScopesAreEnforcedAndUnimplementedOnesAreUnsupported) |
+| VDESK-010 | P1 | Projection transport MUST reuse the normal RDP/RFB worker architecture or an authenticated companion-tunnelled RFB endpoint; it MUST NOT create an unauthenticated LAN VNC service. | libs/projection | partial | library tested; not linked into rws-core/rws-shell (libs/projection/tests/projection_test.cpp ManagerSafety.VDESK010_*; libs/projection/tests/xvnc_integration_test.cpp) |
+| VDESK-011 | P1 | Controller and endpoint lock events MUST shield projection pixels, disable input, and revoke or suspend capture according to policy. | libs/projection | partial | library tested; not linked into rws-core/rws-shell: libs/projection/tests/projection_test.cpp (ManagerTest.VDESK011_EndpointLockSuspendsAndShields) |
+| VDESK-012 | P1 | Shipping platform adapters MUST use supported public APIs; undocumented Windows shell interfaces and private macOS Spaces/virtual-display APIs are prohibited without an approved exceptional ADR and compatibility/security programme. | libs/projection | partial | Missing: Windows/macOS adapters; only honest Unsupported stubs (libs/projection/tests/projection_test.cpp PlatformStubs.WindowsAndMacReportUnsupportedHonestly) |
+| VDESK-013 | P1 | Provider capability and source identity MUST be revalidated after endpoint reboot, compositor restart, desktop reorder, permission change, and product update. | libs/projection | partial | library tested; not linked into rws-core/rws-shell (libs/projection/tests/projection_test.cpp ManagerTest.VDESK013_*) |
+| VDESK-014 | P2 | Where a provider supports it, multiple inactive virtual desktops from one endpoint SHOULD be projectable and controllable simultaneously as distinct surfaces. | libs/projection | partial | Fake provider only; library tested; not linked into rws-core/rws-shell (libs/projection/tests/projection_test.cpp ManagerTest.VDESK014_*) |
