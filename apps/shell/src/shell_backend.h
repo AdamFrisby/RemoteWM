@@ -51,19 +51,32 @@ class ShellBackend : public QObject {
     //   unknown), health(good|degraded|bad|unknown), frameAgeSec, address, surfaceId (FrameSourceRegistry key),
     //   sessionId (uuid or ""), remoteWidth, remoteHeight, relativePointer(bool), dynamicResolution(bool), canWake,
     //   identityState("" | unverified | changed), capabilities[{key,label,supported,reason}],
-    //   virtualDesktops[{id,name,mode,published,note}]
+    //   virtualDesktops[{id,name,mode(§5.15 label),published,note,provenance,permission,consoleImpact,
+    //     projectionId,projectionState}], desktopsStatus{queried,provider,error,unsupportedReason,fromCache,observed},
+    //   stale(bool: cached pixels must not look live), audioAction(play|mute|unavailable), audioReason,
+    //   audioSupport(unsupported|protocol_audio|companion_audio), audioPinned, audioDetail,
+    //   seamlessMode, seamlessDetail, driveDirectory, driveReadOnly, monitors[{x,y,w,h,primary,scale}],
+    //   displayResult (last resize outcome, "" = none), companionName, companionScopes[],
+    //   autoTile(bool: gets a tile in the automatic layout).
+    // A published Desktop Projection (UC-113) is a row of the same model, so it tiles, takes a slot and shows in
+    // the overview like any endpoint: kind="projection" (else "endpoint"), id = projection id, sourceEndpointId,
+    //   sourceEndpointName, sourceName, projectionState(Ready|Starting|Live|Suspended|Stale|Unbound|
+    //   Permission required|Stopped|Unavailable|Error), consoleImpact(bool), viewOnly(bool), provider.
     Q_PROPERTY(VariantListModel* endpoints READ endpoints CONSTANT)
     Q_PROPERTY(QVariantMap endpointsById READ endpointsById NOTIFY endpointsChanged)
-    // projection: id, endpointId, endpointName, name, mode, state
+    // projection: id, endpointId, endpointName, name, mode, state, stateDetail, consoleImpact, sessionId
     Q_PROPERTY(VariantListModel* projections READ projections CONSTANT)
     // remoteWindow (seamless mode): id, endpointId, sessionId, windowId, title, app, state(normal|minimised),
     //   pixelSource("crop" = sx,sy,sw,sh of the session surface | "surface" = its own surface), surfaceId,
-    //   sx,sy,sw,sh (source rect in pixelSource coordinates), rx,ry,rw,rh (remote desktop rect)
+    //   sx,sy,sw,sh (source rect in pixelSource coordinates), rx,ry,rw,rh (remote desktop rect),
+    //   popup(bool: menu / tooltip / attached child), parentId ("" = top level; else the remoteWindow row it is
+    //   positioned relative to), z (0 = topmost)
     Q_PROPERTY(VariantListModel* remoteWindows READ remoteWindows CONSTANT)
     Q_PROPERTY(bool shielded READ shielded NOTIFY shieldedChanged)
-    // clipboardOffer: active, id, originName, originZone, targetName, targetZone, kind, sizeLabel (never content)
+    // clipboardOffer (a cross-zone transfer waiting for the user's decision): active, id, originName, originZone,
+    //   targetName, targetZone, kind, sizeLabel, reason, toController(bool) — never content
     Q_PROPERTY(QVariantMap clipboardOffer READ clipboardOffer NOTIFY clipboardOfferChanged)
-    // audio: followFocus, pinnedEndpointId, mutedAll, sourceEndpointId, sourceName
+    // audio: mode(follow_focus|mix|mute_all), followFocus, pinnedEndpointId, mutedAll, sourceEndpointId, sourceName
     Q_PROPERTY(QVariantMap audio READ audio NOTIFY audioChanged)
     // identityPrompt: active, sessionId, endpointId, endpointName, address, protocol, fingerprint, pinnedFingerprint,
     // subject,
@@ -71,6 +84,10 @@ class ShellBackend : public QObject {
     Q_PROPERTY(QVariantMap identityPrompt READ identityPrompt NOTIFY identityPromptChanged)
     // "demo" | "connecting" | "connected" | "lost"
     Q_PROPERTY(QString coreState READ coreState NOTIFY coreStateChanged)
+    // companion / relay (enrolled with a one-time code): id, name, address, fingerprint, scopes[], companionName
+    Q_PROPERTY(QVariantList companions READ companions NOTIFY companionsChanged)
+    // enrolState: state("" | busy | ok | failed), message, missingScopes[] — never the code
+    Q_PROPERTY(QVariantMap enrolState READ enrolState NOTIFY enrolStateChanged)
 
 public:
     explicit ShellBackend(QObject* parent = nullptr);
@@ -84,6 +101,8 @@ public:
     QVariantMap audio() const { return m_audio; }
     QString coreState() const { return m_coreState; }
     QVariantMap identityPrompt() const { return m_identityPrompt; }
+    QVariantList companions() const { return m_companions; }
+    QVariantMap enrolState() const { return m_enrolState; }
     Q_INVOKABLE QVariantMap endpoint(const QString& id) const { return m_endpointsById.value(id).toMap(); }
 
     // ---- saved workspaces and topology profiles ----
@@ -129,9 +148,40 @@ public:
         Q_UNUSED(pixels);
         return false;
     }
-    // Creates an endpoint from a spec {name,protocol,host,port,username,sessionMode,wolMac,trustZone}. Returns a
-    // request id to pair with exactly one submitSecret() (empty on validation failure; notification() explains).
+    // Creates an endpoint from a spec {name,protocol,host,port,username,sessionMode,wolMac,trustZone,
+    // driveRedirection(off|ro|rw), gatewayHost, gatewayPort, gatewayUsername, gatewayDomain, companionId}, or edits
+    // the endpoint named by spec.id (an empty secret then keeps the stored credential). Returns a request id to
+    // pair with exactly one submitSecret() (empty on validation failure; notification() explains).
     Q_INVOKABLE virtual QString addEndpoint(const QVariantMap& spec) = 0;
+    // The editable spec of an existing endpoint (same keys as addEndpoint, plus id); empty when unknown.
+    Q_INVOKABLE virtual QVariantMap endpointSpec(const QString& endpointId) const {
+        Q_UNUSED(endpointId);
+        return {};
+    }
+    // Virtual desktops of an endpoint (UC-113): fills the endpoint row's virtualDesktops / desktopsStatus.
+    // refresh=false answers from the backend's cache when it has one.
+    Q_INVOKABLE virtual void refreshVirtualDesktops(const QString& endpointId, bool refresh) {
+        Q_UNUSED(endpointId);
+        Q_UNUSED(refresh);
+    }
+    // Enrol a companion / wake relay: spec {name, address, scopes[] (health|projection|seamless|relay.wake),
+    // endpointId (optional: the endpoint this companion runs on)}. `code` is the one-time enrolment code: passed
+    // through once, wiped, never stored or logged. Progress and outcome arrive in enrolState.
+    Q_INVOKABLE virtual void enrolCompanion(const QVariantMap& spec, const QString& code) {
+        Q_UNUSED(spec);
+        Q_UNUSED(code);
+    }
+    Q_INVOKABLE virtual void refreshCompanions() {}
+    // Seamless mode is showing remote windows as local windows (per-window streams are paused otherwise).
+    virtual void setSeamlessActive(bool active) { Q_UNUSED(active); }
+    // Whether activating a workspace (or starting) focuses its primary tile. rws-core leaves focus at none on
+    // activation (§11.1), so its backend answers false and focus only ever follows an explicit choice.
+    virtual bool focusOnActivate() const { return true; }
+    // Per-window visibility of a seamless window that has its own surface. tier: focused | visible | hidden.
+    Q_INVOKABLE virtual void reportWindowVisibility(const QString& windowId, const QString& tier) {
+        Q_UNUSED(windowId);
+        Q_UNUSED(tier);
+    }
     // One-shot secret delivery straight to the vault path; must not be logged or retained by the backend object.
     Q_INVOKABLE virtual void submitSecret(const QString& requestId, const QString& secret) = 0;
     // Seamless window commands. action: focus | close | minimise | maximise | restore | move | resize | moveResize
@@ -155,6 +205,8 @@ signals:
     void audioChanged();
     void coreStateChanged();
     void identityPromptChanged();
+    void companionsChanged();
+    void enrolStateChanged();
     // The backend's notion of the input focus changed without the shell asking (CLI, another client, reconnect).
     void focusChangedExternally(const QString& sessionId, const QString& tileId, quint64 windowId);
     // Core asked the shell to run a UI-only command; ShellController executes it.
@@ -171,6 +223,8 @@ protected:
     void setAudio(const QVariantMap& a);
     void setCoreState(const QString& s);
     void setIdentityPrompt(const QVariantMap& p);
+    void setCompanions(const QVariantList& c);
+    void setEnrolState(const QVariantMap& s);
 
     VariantListModel m_endpoints, m_projections, m_remoteWindows;
     std::vector<WorkspaceInfo> m_workspaceInfos;
@@ -178,7 +232,8 @@ protected:
     QString m_activeWorkspaceId;
 
 private:
-    QVariantMap m_endpointsById, m_clipboardOffer, m_audio, m_identityPrompt;
+    QVariantMap m_endpointsById, m_clipboardOffer, m_audio, m_identityPrompt, m_enrolState;
+    QVariantList m_companions;
     QString m_coreState;
     bool m_shielded = false;
 };

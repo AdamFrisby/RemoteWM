@@ -353,6 +353,9 @@ const std::vector<ShellController::CommandDef>& ShellController::commandDefs() c
         {S("projection.inspect"), S("Virtual desktop projection"), S("Session"), {}},
         {S("security.shield"), S("Shield (hide remote pixels)"), S("Session"), {}},
         {S("endpoint.add"), S("Add endpoint…"), S("Session"), {}},
+        {S("endpoint.edit"), S("Edit endpoint (gateway, drive redirection, companion)…"), S("Session"), {}},
+        {S("companion.enrol"), S("Enrol a companion or wake relay…"), S("Session"), {}},
+        {S("projection.stop"), S("Stop projection (focused tile)"), S("Session"), {}},
         {S("identity.review"), S("Review server identity"), S("Session"), {}},
         {S("input.capture.toggle"), S("Capture pointer (exclusive input)"), S("Input"), {}},
         {S("input.hover_focus.toggle"), S("Hover focus (dwell) on / off"), S("Input"), {}},
@@ -363,6 +366,9 @@ const std::vector<ShellController::CommandDef>& ShellController::commandDefs() c
         {S("audio.mute_all"), S("Mute all remote audio"), S("Media & data"), {}},
         {S("clipboard.history"), S("Clipboard provenance"), S("Media & data"), {}},
         {S("clipboard.paste"), S("Paste into focused endpoint"), S("Media & data"), {}},
+        {S("clipboard.copy_to_local"), S("Copy the remote clipboard to this computer"), S("Media & data"), {}},
+        {S("clipboard.local_offers.toggle"), S("Announce local copies to the clipboard broker on / off"),
+         S("Media & data"), {}},
         {S("clipboard.clear"), S("Clear clipboard"), S("Media & data"), {}},
         {S("clipboard.offer.accept"), S("Clipboard: allow pending transfer"), S("Media & data"), {}},
         {S("clipboard.offer.reject"), S("Clipboard: block pending transfer"), S("Media & data"), {}},
@@ -452,12 +458,12 @@ void ShellController::setView(const QString& view) {
 
 void ShellController::closeAllExcept(bool* keep) {
     bool changed = false;
-    for (bool* f : {&m_palette, &m_inspector, &m_zoneEdit, &m_workspaces, &m_addEndpoint, &m_identity})
+    for (bool* f : {&m_palette, &m_inspector, &m_zoneEdit, &m_workspaces, &m_addEndpoint, &m_identity, &m_enrol})
         if (f != keep && *f) {
             *f = false;
             changed = true;
         }
-    if (!m_addEndpoint && m_textEntry) {
+    if (!m_addEndpoint && !m_enrol && m_textEntry) {
         m_textEntry = false;
         changed = true;
     }
@@ -470,7 +476,7 @@ void ShellController::closeAllExcept(bool* keep) {
 }
 
 void ShellController::closeTransient() {
-    const bool any = m_palette || m_inspector || m_zoneEdit || m_workspaces || m_addEndpoint || m_identity;
+    const bool any = m_palette || m_inspector || m_zoneEdit || m_workspaces || m_addEndpoint || m_identity || m_enrol;
     closeAllExcept(nullptr);
     if (!any)
         setView(S("workspace"));
@@ -511,7 +517,8 @@ bool ShellController::invoke(const QString& rawId, const QVariantMap& rawArgs) {
     // Backend-owned commands: always name the endpoint so "focused" means the shell's focus, not the backend's guess.
     static const QSet<QString> endpointScoped{
         S("session.wake"),          S("session.connect"),  S("session.reconnect"), S("session.disconnect"),
-        S("session.output.toggle"), S("audio.pin.toggle"), S("clipboard.paste"),   S("projection.inspect")};
+        S("session.output.toggle"), S("audio.pin.toggle"), S("clipboard.paste"),   S("projection.inspect"),
+        S("projection.stop"),       S("projection.remove")};
     if (endpointScoped.contains(id) && !args.contains(S("endpointId"))) {
         const QString ep = targetEndpoint().value(S("id")).toString();
         if (!ep.isEmpty())
@@ -573,11 +580,45 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
         setFlag(m_zoneEdit, true);
         return true;
     }
-    if (id == S("endpoint.add")) {
+    if (id == S("endpoint.add") || id == S("endpoint.edit")) {
+        QString ep;
+        if (id == S("endpoint.edit")) {
+            ep = args.value(S("endpointId")).toString();
+            if (ep.isEmpty())
+                ep = m_inspector ? m_inspectorEndpoint : m_workspace->focusedEndpoint().value(S("id")).toString();
+            // A projection is edited where it is published (the source endpoint's inspector), not here.
+            if (m_backend->endpoint(ep).value(S("kind")).toString() == S("projection"))
+                ep = m_backend->endpoint(ep).value(S("sourceEndpointId")).toString();
+            if (m_backend->endpointSpec(ep).isEmpty()) {
+                emit m_backend->notification(S("warn"), S("Edit endpoint"), S("Focus or inspect an endpoint first"));
+                return false;
+            }
+        }
         closeAllExcept(&m_addEndpoint);
+        m_editEndpoint = ep;
         m_textEntry = true;
         m_addEndpoint = true;
         emit uiChanged();
+        return true;
+    }
+    if (id == S("companion.enrol")) {
+        const QString ep = args.value(S("endpointId")).toString();
+        m_backend->refreshCompanions();
+        closeAllExcept(&m_enrol);
+        m_enrolEndpoint = m_backend->endpoint(ep).value(S("kind")).toString() == S("endpoint") ? ep : QString();
+        m_textEntry = true;
+        m_enrol = true;
+        emit uiChanged();
+        return true;
+    }
+    if (id == S("clipboard.local_offers.toggle") && m_settings) {
+        m_settings->setLocalClipboardOffers(!m_settings->localClipboardOffers());
+        emit m_backend->notification(
+            S("info"), S("Local clipboard"),
+            m_settings->localClipboardOffers()
+                ? S("Local copies are announced to the clipboard broker (size only). Text leaves this computer "
+                    "only when you paste.")
+                : S("Local copies are not announced: nothing copied on this computer can be pasted remotely."));
         return true;
     }
     if (id == S("session.inspect")) {
@@ -676,6 +717,7 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
         m_seamless = !m_seamless;
         if (!m_seamless)
             m_activeWindow.clear();
+        m_backend->setSeamlessActive(m_seamless);  // per-window streams run only while their windows are shown
         emit uiChanged();
         syncTarget();
         emit m_backend->notification(
@@ -935,8 +977,9 @@ void ShellController::execute(const in::Actions& actions) {
             m_backend->sendKey(k->target, k->event, toWindow ? windowNumber(m_activeWindow) : 0);
         } else if (const auto* p = std::get_if<in::SendPointer>(&action)) {
             const QString session = idString(p->target);
-            const QVariantMap win =
-                m_activeWindow.isEmpty() ? QVariantMap{} : m_backend->remoteWindows()->byId(m_activeWindow);
+            // The window under the pointer (a popup of the active window, or the active window itself).
+            const QString windowId = !m_pointerWindow.isEmpty() ? m_pointerWindow : m_activeWindow;
+            const QVariantMap win = windowId.isEmpty() ? QVariantMap{} : m_backend->remoteWindows()->byId(windowId);
             const bool toWindow = win.value(S("sessionId")).toString() == session;
             m_backend->sendPointer(p->target, p->event, m_router.tracker().buttons(p->target),
                                    toWindow ? win.value(S("windowId")).toULongLong() : 0,
@@ -1328,18 +1371,29 @@ void ShellController::windowPointer(const QString& windowId, int kind, double rx
     const QVariantMap win = m_backend->remoteWindows()->byId(windowId);
     if (win.isEmpty())
         return;
-    if (kind == 1 && windowId != m_activeWindow) {
-        windowActivated(windowId);
-        return;
-    }  // the activating click is not forwarded
-    if (windowId != m_activeWindow)
-        return;
+    if (win.value(S("popup")).toBool()) {
+        // A menu / popup belongs to the window that owns input: its events carry the popup's own window id and
+        // surface-local coordinates, but it never becomes the input target itself.
+        const QVariantMap active = m_backend->remoteWindows()->byId(m_activeWindow);
+        if (active.isEmpty() || active.value(S("sessionId")) != win.value(S("sessionId")))
+            return;
+    } else {
+        if (kind == 1 && windowId != m_activeWindow) {
+            windowActivated(windowId);
+            return;
+        }  // the activating click is not forwarded
+        if (windowId != m_activeWindow)
+            return;
+    }
+    m_pointerWindow = windowId;
     pointerEvent(win.value(S("sessionId")).toString(), {}, win.value(S("windowId")).toULongLong(),
                  win.value(S("surfaceId")).toString(), kind, rx, ry, button, wheelDx, wheelDy);
+    m_pointerWindow.clear();
 }
 
 void ShellController::windowActivated(const QString& windowId) {
-    if (!m_seamless || windowId == m_activeWindow || m_backend->remoteWindows()->byId(windowId).isEmpty())
+    const QVariantMap row = m_backend->remoteWindows()->byId(windowId);
+    if (!m_seamless || windowId == m_activeWindow || row.isEmpty() || row.value(S("popup")).toBool())
         return;
     m_activeWindow = windowId;
     m_backend->windowCommand(windowId, S("focus"));

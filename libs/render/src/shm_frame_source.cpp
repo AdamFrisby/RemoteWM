@@ -35,6 +35,18 @@ std::shared_ptr<ShmFrameSource> ShmFrameSource::open(const std::string& shmName,
     return s;
 }
 
+std::shared_ptr<ShmFrameSource> ShmFrameSource::openFd(int fd, std::string* error) {
+    auto reader = frame::FrameRingReader::openFd(fd);  // closes fd on every path
+    if (!reader) {
+        if (error)
+            *error = reader.error().message;
+        return nullptr;
+    }
+    std::shared_ptr<ShmFrameSource> s(new ShmFrameSource());
+    s->m->reader.emplace(std::move(*reader));
+    return s;  // m_name stays empty: identity is the surface id + generation
+}
+
 std::uint32_t ShmFrameSource::width() const {
     return m->reader ? m->reader->geometry().width : 0;
 }

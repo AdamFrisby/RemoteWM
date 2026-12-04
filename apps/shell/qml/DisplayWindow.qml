@@ -33,7 +33,7 @@ Window {
             if (backend.shielded) curtain.handleKey(key, mods, text)
             else if (shell.identityOpen) identityDialog.handleKey(key, mods, text)
             else if (shell.paletteOpen) palette.handleKey(key, mods, text)
-            else if (shell.addEndpointOpen) { if (key === Qt.Key_Escape) shell.closeTransient() }
+            else if (shell.addEndpointOpen || shell.enrolOpen) { if (key === Qt.Key_Escape) shell.closeTransient() }
             else if (shell.workspacesOpen) switcher.handleKey(key, mods, text)
             else if (shell.zoneEditOpen) zoneEditor.handleKey(key, mods, text)
             else if (shell.inspectorOpen) inspector.handleKey(key, mods, text)
@@ -125,6 +125,7 @@ Window {
     WorkspaceSwitcher { id: switcher; anchors.fill: parent; z: 9; visible: shell.workspacesOpen && root.isUi }
     CommandPalette { id: palette; anchors.fill: parent; z: 10; visible: shell.paletteOpen && root.isUi }
     AddEndpointDialog { id: addEndpoint; anchors.fill: parent; z: 10; visible: shell.addEndpointOpen && root.isUi }
+    EnrolDialog { id: enrolDialog; anchors.fill: parent; z: 10; visible: shell.enrolOpen && root.isUi }
     IdentityDialog { id: identityDialog; anchors.fill: parent; z: 12; visible: shell.identityOpen && root.isUi }
     Toasts { id: toastHost; anchors.right: parent.right; anchors.rightMargin: Theme.s4 + (inspector.visible ? inspector.width : 0); y: rail.height + banner.height + Theme.s4; z: 11; visible: !backend.shielded && root.isUi }
     ShieldCurtain { id: curtain; anchors.fill: parent; z: 20 }

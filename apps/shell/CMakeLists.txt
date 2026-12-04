@@ -103,7 +103,8 @@ target_link_libraries(rws_shell_logic PUBLIC rws::base rws::render rws::proto rw
 set(RWS_SHELL_QML
   Theme.qml DisplayWindow.qml SeamlessHost.qml Tile.qml StateOverlay.qml Chip.qml Hatch.qml TopRail.qml OverviewView.qml CommandPalette.qml
   LeaderHud.qml ZoneEditor.qml InspectorPanel.qml ShieldCurtain.qml Toasts.qml AddEndpointDialog.qml
-  WorkspaceSwitcher.qml SeamlessWindow.qml SeamlessDock.qml PillButton.qml Field.qml KeyCap.qml IdentityDialog.qml)
+  WorkspaceSwitcher.qml SeamlessWindow.qml SeamlessDock.qml PillButton.qml Field.qml KeyCap.qml
+  IdentityDialog.qml EnrolDialog.qml)
 set(qml_paths)
 foreach(f IN LISTS RWS_SHELL_QML)
   set_source_files_properties(qml/${f} PROPERTIES QT_RESOURCE_ALIAS ${f})
@@ -124,7 +125,8 @@ target_link_libraries(rws-shell PRIVATE rws_shell_logic rws_shell_qmlplugin rws:
 
 rws_add_test(rws_shell_tests
   SOURCES tests/test_main.cpp tests/fake_backend.h tests/layout_test.cpp tests/input_test.cpp tests/windows_test.cpp
-  DEPS rws_shell_logic rws_shell_qmlplugin)
+          tests/core_backend_test.cpp
+  DEPS rws_shell_logic rws_shell_qmlplugin rws::frame)
 
 if(RWS_BUILD_TESTS AND RWS_SHELL_HAVE_WAYLAND)
   # Protocol state transitions against an in-process mock compositor (libwayland-server): no display needed.

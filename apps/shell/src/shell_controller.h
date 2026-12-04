@@ -30,6 +30,11 @@ class ShellController : public QObject {
     Q_PROPERTY(bool workspacesOpen READ workspacesOpen NOTIFY uiChanged)
     Q_PROPERTY(bool addEndpointOpen READ addEndpointOpen NOTIFY uiChanged)
     Q_PROPERTY(bool identityOpen READ identityOpen NOTIFY uiChanged)
+    Q_PROPERTY(bool enrolOpen READ enrolOpen NOTIFY uiChanged)
+    // Endpoint being edited in the add/edit dialog ("" = adding a new one) and the endpoint the enrol dialog
+    // associates the companion with ("" = none: a wake relay).
+    Q_PROPERTY(QString editEndpointId READ editEndpointId NOTIFY uiChanged)
+    Q_PROPERTY(QString enrolEndpointId READ enrolEndpointId NOTIFY uiChanged)
     Q_PROPERTY(bool localUiActive READ localUiActive NOTIFY uiChanged)
     Q_PROPERTY(bool seamless READ seamless NOTIFY uiChanged)
     // Display whose window hosts the transient local UI (palette, dialogs, HUD).
@@ -65,11 +70,14 @@ public:
     bool workspacesOpen() const { return m_workspaces; }
     bool addEndpointOpen() const { return m_addEndpoint; }
     bool identityOpen() const { return m_identity; }
+    bool enrolOpen() const { return m_enrol; }
+    QString editEndpointId() const { return m_editEndpoint; }
+    QString enrolEndpointId() const { return m_enrolEndpoint; }
     bool seamless() const { return m_seamless; }
     int uiDisplay() const;
     bool localUiActive() const {
         return m_view != QLatin1String("workspace") || m_palette || m_inspector || m_zoneEdit || m_workspaces ||
-               m_addEndpoint || m_identity;
+               m_addEndpoint || m_identity || m_enrol;
     }
     bool leaderPending() const { return m_leaderPending; }
     bool hudVisible() const { return m_hud; }
@@ -173,7 +181,9 @@ private:
                   m_staleMods = 0;  // modifier bits physically held / held but never sent to the current target
     QString m_view = QStringLiteral("workspace"), m_paletteMode = QStringLiteral("commands");
     bool m_palette = false, m_inspector = false, m_zoneEdit = false, m_workspaces = false, m_addEndpoint = false,
-         m_textEntry = false, m_identity = false;
+         m_textEntry = false, m_identity = false, m_enrol = false;
+    QString m_editEndpoint, m_enrolEndpoint;
+    QString m_pointerWindow;  // seamless window (or popup) the pointer event being routed came from
     bool m_seamless = false, m_followActivation = true;
     int m_uiDisplay = -1;
     QString m_inspectorEndpoint;

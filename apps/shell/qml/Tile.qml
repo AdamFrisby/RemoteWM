@@ -14,7 +14,8 @@ Item {
     readonly property int frame: focused ? (Theme.highContrast ? 5 : 3) : 1
 
     Accessible.role: Accessible.Pane
-    Accessible.name: (ep.name || "Empty tile") + ", " + (ep.protocol || "") + " " + (ep.sessionModeLabel || "") + ", " + (ep.state || "")
+    readonly property bool isProjection: ep.kind === "projection"
+    Accessible.name: (ep.name || "Empty tile") + ", " + (isProjection ? "projection of " + (ep.sourceEndpointName || "") + (ep.consoleImpact ? ", changes the endpoint's local console" : "") : (ep.protocol || "") + " " + (ep.sessionModeLabel || "")) + ", " + (ep.state || "")
                      + (ep.protectedZone ? ", production trust zone" : "") + (inputTarget ? ", keyboard input target" : focused ? ", focused, no input" : "")
                      + (item.temporary ? ", temporary geometry" : "") + (item.reason ? ", moved: " + item.reasonDetail : "")
     Accessible.description: "Remote screen content is not exposed to assistive technology by the shell"
@@ -32,6 +33,7 @@ Item {
         fitMode: tile.item.fitMode === "cover" ? RemoteSurface.Cover : tile.item.fitMode === "oneToOne" ? RemoteSurface.OneToOne
                : tile.item.fitMode === "stretch" ? RemoteSurface.Stretch : RemoteSurface.Contain
         smoothSampling: tile.item.fitMode !== "oneToOne"
+        // Anything this does not recognise (blocked, shielded, none, …) draws no remote pixels.
         freshness: backend.shielded ? RemoteSurface.Shielded
                  : tile.ep.freshness === "live" ? RemoteSurface.Live : tile.ep.freshness === "quiet" ? RemoteSurface.QuietLive
                  : tile.ep.freshness === "suppressed" ? RemoteSurface.Suppressed : tile.ep.freshness === "stale" ? RemoteSurface.Stale
@@ -140,9 +142,23 @@ Item {
                 Text { anchors.centerIn: parent; text: tile.ep.slot > 0 ? tile.ep.slot : "·"; color: Theme.textOnAccent; font.family: Theme.mono; font.pixelSize: Theme.fSm; font.bold: true }
             }
             Text { text: tile.ep.name || "—"; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
-            Chip { visible: !tile.compact; text: Theme.osLabel(tile.ep.os); mono: true; anchors.verticalCenter: parent.verticalCenter }
+            Chip { visible: !tile.compact && !tile.isProjection; text: Theme.osLabel(tile.ep.os); mono: true; anchors.verticalCenter: parent.verticalCenter }
+            // A projection is tagged with the endpoint it comes from (§11.10): text + its own glyph, in every size.
             Chip {
-                visible: !tile.compact || tile.thumbnail
+                visible: tile.isProjection
+                text: "⧉ PROJECTION OF " + (tile.ep.sourceEndpointName || "").toUpperCase() + (tile.ep.viewOnly ? " · VIEW ONLY" : "")
+                bold: true; fg: Theme.local; stroke: Theme.alpha(Theme.local, 0.6)
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            // Persistent while an active-only projection holds the endpoint's own console (§5.15 step 8).
+            Chip {
+                visible: tile.isProjection && tile.ep.consoleImpact === true
+                text: "▲ CHANGES THE ENDPOINT'S LOCAL CONSOLE"
+                bold: true; fg: Theme.textOnAccent; bg: Theme.warn
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Chip {
+                visible: (!tile.compact || tile.thumbnail) && !tile.isProjection
                 text: (tile.ep.protocol || "") + " · " + (tile.ep.sessionModeLabel || "")
                 mono: true
                 fg: tile.ep.sessionMode === "console" ? Theme.warn : Theme.textDim
@@ -161,7 +177,10 @@ Item {
                 color: tile.ep.health === "good" ? Theme.textDim : tile.ep.health === "degraded" ? Theme.warn : Theme.danger
                 font.family: Theme.mono; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter
             }
-            Chip { visible: !tile.compact && backend.audio.sourceEndpointId === tile.ep.id && !backend.audio.mutedAll; text: "♪ AUDIO"; fg: Theme.info; anchors.verticalCenter: parent.verticalCenter }
+            Chip { visible: !tile.compact && backend.audio.sourceEndpointId === tile.ep.id && !backend.audio.mutedAll; text: tile.ep.audioPinned === true ? "♪ AUDIO · PINNED" : "♪ AUDIO"; fg: Theme.info; anchors.verticalCenter: parent.verticalCenter }
+            Chip { visible: !tile.compact && tile.ep.audioPinned === true && (backend.audio.sourceEndpointId !== tile.ep.id || backend.audio.mutedAll); text: "♪ PINNED · muted"; fg: Theme.textDim; anchors.verticalCenter: parent.verticalCenter }
+            // Honest audio (§17.1): the focused tile says when its connection mode carries no audio at all.
+            Chip { visible: !tile.compact && !tile.thumbnail && tile.focused && tile.ep.audioSupport === "unsupported"; text: "♪ no audio in this mode"; fg: Theme.textFaint; stroke: Theme.line; anchors.verticalCenter: parent.verticalCenter }
             Chip {
                 visible: tile.inputTarget
                 text: shell.pointerCaptured ? "⌨ INPUT · POINTER CAPTURED" : "⌨ INPUT"

@@ -275,9 +275,11 @@ QImage WindowManager::grabAll() const {
     if (windows.isEmpty() || bounds.isEmpty() || bounds.width() > 32768 || bounds.height() > 16384)
         return {};
     // Display windows first, seamless windows above them.
-    std::stable_sort(windows.begin(), windows.end(), [](QQuickWindow* a, QQuickWindow* b) {
-        return a->property("rwsDisplayIndex").isValid() && !b->property("rwsDisplayIndex").isValid();
-    });
+    auto layer = [](QQuickWindow* w) {
+        return w->property("rwsDisplayIndex").isValid() ? 0 : w->property("rwsPopup").toBool() ? 2 : 1;
+    };
+    std::stable_sort(windows.begin(), windows.end(),
+                     [&](QQuickWindow* a, QQuickWindow* b) { return layer(a) < layer(b); });
     QImage canvas(bounds.size(), QImage::Format_ARGB32_Premultiplied);
     canvas.fill(QColor(0, 0, 0));
     QPainter p(&canvas);

@@ -10,6 +10,10 @@ Item {
     readonly property bool blocked: freshness === "blocked"
     readonly property color tone: Theme.stateColor(ep.state || "")
     visible: freshness !== "live" && freshness !== "quiet"
+    // Age of the last frame: counted here from the instant core reported, so a stale tile visibly ages (§10.3).
+    property double nowMs: Date.now()
+    readonly property int ageSec: ep.lastFrameAt > 0 ? Math.max(0, Math.round((nowMs - ep.lastFrameAt) / 1000)) : (ep.frameAgeSec || 0)
+    Timer { interval: 1000; repeat: true; running: overlay.visible && !headless && overlay.ep.lastFrameAt > 0; onTriggered: overlay.nowMs = Date.now() }
 
     Rectangle { anchors.fill: parent; color: overlay.blocked || overlay.freshness === "none" ? Theme.surface0 : "#000000"; opacity: overlay.blocked || overlay.freshness === "none" ? 1 : 0.62 }
     Hatch { anchors.fill: parent; stripe: overlay.tone; stripeOpacity: 0.10; spacing: 22; thickness: 7 }
@@ -44,10 +48,12 @@ Item {
                 color: Theme.text
                 font.family: Theme.sans
                 font.pixelSize: overlay.compact ? Theme.fSm : Theme.fMd
-                text: overlay.ep.identityState === "unverified" ? "Review to connect \u00b7 no remote image is shown" : overlay.blocked ? "No remote image is shown"
+                text: overlay.ep.identityState === "unverified" ? "Review to connect \u00b7 no remote image is shown"
+                    : (overlay.ep.overlayText || "") !== "" ? overlay.ep.overlayText     // projection lifecycle (§11.10)
+                    : overlay.blocked ? "No remote image is shown"
                     : overlay.freshness === "suppressed" ? "Output paused · image is not updating"
                     : overlay.freshness === "none" ? "No image received yet"
-                    : "NOT LIVE · last frame " + Theme.ageLabel(overlay.ep.frameAgeSec || 0) + " ago"
+                    : "NOT LIVE · last frame " + Theme.ageLabel(overlay.ageSec) + " ago"
             }
             Text {
                 width: parent.width
@@ -64,7 +70,7 @@ Item {
                 spacing: 6
                 anchors.horizontalCenter: parent.horizontalCenter
                 KeyCap { text: "<Leader>"; accent: true }
-                KeyCap { text: overlay.ep.state === "Sleeping" ? "W" : (overlay.ep.identityState || "") !== "" || overlay.ep.state === "Identity changed" ? "E" : overlay.freshness === "suppressed" ? "Q" : "R" }
+                KeyCap { text: overlay.ep.state === "Sleeping" ? "W" : (overlay.ep.identityState || "") !== "" || overlay.ep.state === "Identity changed" ? "E" : overlay.freshness === "suppressed" ? "Q" : overlay.ep.kind === "projection" && overlay.ep.state !== "Stale" && overlay.ep.state !== "Stopped" ? "E" : "R" }
                 Text {
                     id: hint
                     anchors.verticalCenter: parent.verticalCenter
@@ -74,6 +80,7 @@ Item {
                     text: overlay.ep.state === "Sleeping" ? (overlay.ep.canWake ? "wake" : "")
                         : (overlay.ep.identityState || "") !== "" || overlay.ep.state === "Identity changed" ? "or click: review identity"
                         : overlay.freshness === "suppressed" ? "resume output"
+                        : overlay.ep.kind === "projection" ? (overlay.ep.state === "Stale" || overlay.ep.state === "Stopped" ? "publish again" : overlay.ep.state === "Starting" ? "" : "inspect " + (overlay.ep.sourceEndpointName || ""))
                         : overlay.ep.state === "Offline" ? "connect"
                         : overlay.ep.state === "Reconnecting" ? "retry now" : ""
                 }

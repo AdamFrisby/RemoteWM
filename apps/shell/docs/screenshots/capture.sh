@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Regenerates the reference screenshots headlessly (software scene graph, offscreen QPA).
+# Regenerates the reference screenshots headlessly (software scene graph, offscreen QPA) from the demo backend.
+# The core-*.png screenshots (real rws-core, real endpoints) come from capture-core.sh.
 #   scripts/dev.sh apps/shell/docs/screenshots/capture.sh [path/to/rws-shell]
 set -u
 BIN="${1:-build/shell/bin/rws-shell}"
@@ -15,7 +16,11 @@ shot leader-hud "leader; wait 600"
 shot zone-editor "leader; key T"
 shot zone-editor-custom "leader; key T; key 4; key Tab; key S; key L; key L"
 shot shield "leader; key Backspace"
-shot inspector "leader; key 2; leader; key E; key Down"
+shot inspector "leader; key 2; leader; key E"
+shot inspector-desktops "leader; key 2; leader; key E; key Tab; key Down"
+shot inspector-publish "leader; key 2; leader; key E; key Tab; key Down; key G; key Tab; key Left"
+shot inspector-publish-confirm "leader; key 2; leader; key E; key Tab; key G; key Return"
+shot enrol-companion "leader; key 2; leader; key E; key C"
 shot seamless "leader; key X; wait 3000"
 shot add-endpoint "cmd endpoint.add"
 shot workspaces "leader; key N"

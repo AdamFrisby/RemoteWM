@@ -37,7 +37,8 @@ Column {
                 Text { text: "→"; color: Theme.textDim; font.pixelSize: Theme.fMd }
                 Chip { text: (offer.o.targetName || "") + " · " + Theme.zoneLabel(offer.o.targetZone || ""); fg: Theme.protectedZone; stroke: Theme.protectedZone }
             }
-            Text { width: parent.width; wrapMode: Text.WordWrap; text: (offer.o.kind || "") + " · " + (offer.o.sizeLabel || "") + " · origin and target are in different trust zones. Contents are not displayed."; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fSm }
+            Text { width: parent.width; wrapMode: Text.WordWrap; text: (offer.o.kind || "") + " · " + (offer.o.sizeLabel || "") + " · origin and target are in different trust zones. Contents are not displayed." + (offer.o.toController === true ? " Allowing copies it to this computer's clipboard." : ""); color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fSm }
+            Text { visible: (offer.o.reason || "") !== ""; width: parent.width; wrapMode: Text.WordWrap; text: offer.o.reason || ""; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs }
             Row {
                 spacing: 8
                 PillButton { text: "Allow once"; tone: Theme.live; onActivated: shell.invoke("clipboard.offer.accept", {}) }

@@ -1,11 +1,17 @@
 #include "core_backend.h"
 
+#include <QClipboard>
+#include <QDateTime>
+#include <QGuiApplication>
+#include <QMimeData>
 #include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
 
 #include "rws/base/ids.h"
 #include "rws/base/log.h"
+#include "rws/frame/frame_ring.h"
+#include "rws/input/keymap.h"
 #include "rws/ipc/auth.h"
 #include "rws/ipc/framing.h"
 #include "rws/ipc/paths.h"
@@ -89,6 +95,14 @@ QString zoneName(v1::TrustZone z, const std::string& custom) {
             return S("work");
     }
 }
+// Zone names as rws::clipboard prints them -> the shell's zone vocabulary (Theme.zoneLabel).
+QString zoneFromText(const std::string& z) {
+    if (z == "production" || z == "restricted")
+        return S("production");
+    if (z == "personal" || z == "work")
+        return Q(z);
+    return z.empty() ? S("work") : Q(z).left(32);
+}
 rws::layout::FitMode fitFromProto(v1::FitMode f) {
     switch (f) {
         case v1::FIT_MODE_COVER:
@@ -158,6 +172,12 @@ rws::layout::WorkspaceLayout layoutFromProto(const v1::Workspace& w) {
         L::TilePlacement p;
         p.id = idOf<rws::TileId>(t.id());
         p.endpoint = idOf<rws::EndpointId>(t.endpoint_id());
+        // A projection tile (Tile.projection_id) is keyed by the projection in the shell's endpoint model, so it
+        // never resolves to the endpoint's own console surface (§11.10).
+        if (auto pid = idOf<rws::ProjectionId>(t.projection_id()); !pid.isNil()) {
+            p.projection = pid;
+            p.endpoint = rws::EndpointId{pid.value};
+        }
         p.zoneId = idOf<rws::ZoneId>(t.zone_id());
         p.rectWithinZone = norm(t.rect(), L::NormRect{0, 0, 1, 1});
         p.fit = fitFromProto(t.fit_mode());
@@ -265,7 +285,8 @@ CoreBackend::CoreBackend(const QString& socketPath, QObject* parent)
     setCoreState(S("connecting"));
     connect(&m_client, &rws::ipc::Client::connected, this, &CoreBackend::onConnected);
     connect(&m_client, &rws::ipc::Client::disconnected, this, &CoreBackend::onDisconnected);
-    connect(&m_client, &rws::ipc::Client::messageReceived, this, &CoreBackend::onMessage);
+    // Direct connection on purpose: descriptors that arrive with a message can only be claimed inside this slot.
+    connect(&m_client, &rws::ipc::Client::messageReceived, this, &CoreBackend::onMessage, Qt::DirectConnection);
     connect(&m_client, &rws::ipc::Client::protocolError, this, [this](const QString& reason) {
         rws::log::warn("shell.core", "protocol_error", {{"reason", reason.left(200).toStdString()}});
     });
@@ -280,7 +301,17 @@ CoreBackend::CoreBackend(const QString& socketPath, QObject* parent)
                 s.source->notifyFrameReady();
     });
     m_pollTimer.start();
-    // Shell-local commands always available; core commands are appended after connect.
+    m_confirmationTimer.setSingleShot(true);
+    connect(&m_confirmationTimer, &QTimer::timeout, this, [this] {
+        if (m_confirmation.request_id() == 0)
+            return;
+        m_confirmation.Clear();
+        setClipboardOffer({});
+        emit notification(S("info"), S("Clipboard transfer expired"), S("Nothing was transferred"));
+    });
+    if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        if (QClipboard* cb = app->clipboard())
+            connect(cb, &QClipboard::dataChanged, this, &CoreBackend::onLocalClipboardChanged);
     m_client.setAutoReconnect(true, 200, 3000);
     m_client.start();
     rebuild();
@@ -293,12 +324,20 @@ CoreBackend::~CoreBackend() {
         workerBytesSent += sess.metrics().bytes_sent();
     rws::log::info("shell.core", "input_stats",
                    {{"envelopes_sent", std::to_string(m_inputSequence)},
-                    {"sessions_bytes_sent_metric", std::to_string(workerBytesSent)}});
-    for (auto it = m_pendingEndpoints.begin(); it != m_pendingEndpoints.end(); ++it)
+                    {"sessions_bytes_sent_metric", std::to_string(workerBytesSent)},
+                    {"rings_opened_from_fd", std::to_string(m_ringsFromFd)}});
+    for (auto it = m_pendingEndpoints.begin(); it != m_pendingEndpoints.end(); ++it) {
         wipe(it->secret);
-    if (auto* reg = FrameSourceRegistry::instance())
-        for (auto& [id, s] : m_surfaces)
-            reg->remove(surfaceKey(id));
+        wipe(it->gatewaySecret);
+    }
+    dropAllSurfaces();
+}
+
+int CoreBackend::openSurfaceCount() const {
+    int n = 0;
+    for (const auto& [id, s] : m_surfaces)
+        n += s.source ? 1 : 0;
+    return n;
 }
 
 // ---------------- transport ----------------
@@ -308,7 +347,10 @@ void CoreBackend::request(v1::ClientToCore& msg, Reply reply) {
     msg.set_request_id(id);
     if (reply)
         m_replies.insert(id, std::move(reply));
-    if (auto s = m_client.send(msg); !s)
+    // Requests that carry a secret are serialised into a buffer that is wiped after the write.
+    const bool sensitive = msg.has_set_credential() || msg.has_unlock_vault() || msg.has_relay_enrol() ||
+                           msg.has_clipboard_data();
+    if (auto s = sensitive ? m_client.sendSensitive(msg) : m_client.send(msg); !s)
         m_replies.remove(id);
 }
 
@@ -338,9 +380,13 @@ void CoreBackend::onConnected() {
         v1::ClientToCore sub;
         sub.mutable_subscribe()->set_include_snapshot(true);
         sub.mutable_subscribe()->set_frame_notifications(true);
+        sub.mutable_subscribe()->set_accepts_fd_rings(true);  // become the ring reader: descriptors, not names
+        sub.mutable_subscribe()->set_window_surfaces(true);   // per-window seamless surfaces
         request(sub, [this](const v1::Response& sr) {
             if (sr.error().code() != v1::ERROR_CODE_OK)
                 emit notification(S("error"), S("Subscribe failed"), errorText(sr.error()));
+            else
+                refreshCompanions();
         });
     });
 }
@@ -349,25 +395,43 @@ void CoreBackend::onDisconnected() {
     const bool was = m_ready;
     m_ready = false;
     m_replies.clear();
-    for (auto it = m_pendingEndpoints.begin(); it != m_pendingEndpoints.end(); ++it)
+    for (auto it = m_pendingEndpoints.begin(); it != m_pendingEndpoints.end(); ++it) {
         wipe(it->secret);
+        wipe(it->gatewaySecret);
+    }
     m_pendingEndpoints.clear();
     m_identity.clear();
     m_reviewEndpoint.clear();
     setCoreState(was ? S("lost") : S("connecting"));
     if (was)
         emit notification(S("error"), S("Lost connection to rws-core"),
-                          S("Tiles show their last frame and are not live. Input is not forwarded. Reconnecting…"));
+                          S("Tiles show nothing live. Input is not forwarded. Reconnecting…"));
+    // Every ring belongs to the connection that delivered it: a restarted core hands out fresh descriptors (and
+    // may reuse generations), so nothing mapped now may be mistaken for a duplicate later.
+    dropAllSurfaces();
+    m_windowTiers.clear();
+    for (auto& [id, d] : m_desktops)
+        d.pending = false;
     m_focusSession.clear();
     m_focusReportsInFlight = 0;
     m_reportedFocus.Clear();
     m_coreFocus.Clear();
     m_topologiesPublished = false;
+    m_localOfferId.clear();
+    m_localContentWanted = false;
+    m_confirmation.Clear();
+    m_confirmationTimer.stop();
+    m_lastOffer.Clear();
     setClipboardOffer({});
+    if (enrolState().value(S("state")).toString() == S("busy"))
+        setEnrolState({{S("state"), S("failed")}, {S("message"), S("Lost connection to rws-core")}});
     scheduleRebuild();
 }
 
 void CoreBackend::onMessage(const QByteArray& payload) {
+    // Whatever is not claimed below is closed when `fds` goes out of scope: no descriptor outlives this call
+    // unless it was opened into a frame source.
+    rws::ipc::ReceivedFds fds = m_client.takeReceivedFds();
     auto parsed = rws::ipc::parseMessage<v1::CoreToClient>(payload);
     if (!parsed)
         return;
@@ -379,7 +443,7 @@ void CoreBackend::onMessage(const QByteArray& payload) {
             cb(r);
         }
     } else if (parsed->has_event()) {
-        onEvent(parsed->event());
+        onEvent(parsed->event(), fds);
     }
 }
 
@@ -391,9 +455,13 @@ void CoreBackend::applySnapshot(const v1::Snapshot& snap) {
     m_topologies.clear();
     m_projectionsById.clear();
     m_windows.clear();
+    m_sessions.clear();
+    // A snapshot starts a subscription: it carries no descriptors. Named rings are opened from it right away;
+    // descriptor rings arrive with the surface_changed events that follow it.
+    dropAllSurfaces();
+    m_windowTiers.clear();
     for (const auto& t : snap.topologies())
         m_topologies[t.id()] = t;
-    std::map<std::string, v1::Session> sessions;
     for (const auto& e : snap.endpoints())
         m_epMap[e.id()] = e;
     for (const auto& w : snap.workspaces())
@@ -401,23 +469,10 @@ void CoreBackend::applySnapshot(const v1::Snapshot& snap) {
     for (const auto& p : snap.projections())
         m_projectionsById[p.id()] = p;
     for (const auto& s : snap.sessions())
-        sessions[s.id()] = s;
-    // Drop surfaces that no longer exist, then (re)map the announced ones.
-    for (auto it = m_surfaces.begin(); it != m_surfaces.end();) {
-        bool found = false;
-        for (const auto& [sid, s] : sessions)
-            for (const auto& su : s.surfaces())
-                found = found || su.surface_id() == it->first;
-        if (!found) {
-            FrameSourceRegistry::instance()->remove(surfaceKey(it->first));
-            it = m_surfaces.erase(it);
-        } else
-            ++it;
-    }
-    m_sessions = std::move(sessions);
+        m_sessions[s.id()] = s;
     for (const auto& [sid, s] : m_sessions) {
         for (const auto& su : s.surfaces())
-            syncSurface(su, false);
+            syncSurface(su, false, nullptr);
         for (const auto& w : s.windows())
             m_windows[s.id() + ':' + std::to_string(w.window_id())] = w;
     }
@@ -425,74 +480,145 @@ void CoreBackend::applySnapshot(const v1::Snapshot& snap) {
     for (const auto& [id, w] : m_wsMap)
         if (w.active())
             m_activeWorkspace = id;
+    if (!snap.status().audio_mode().empty())
+        m_audioMode = snap.status().audio_mode();
     applyCoreFocus(snap.status().focus());
     setShielded(snap.status().shield_active() || snap.status().controller_locked());
     scheduleRebuild();
 }
 
-void CoreBackend::syncSurface(const v1::SurfaceInfo& info, bool removed) {
+void CoreBackend::dropSurface(const std::string& surfaceId) {
+    const auto it = m_surfaces.find(surfaceId);
+    if (it == m_surfaces.end())
+        return;
+    m_surfaces.erase(it);  // the registry and the items showing it hold the last references to the mapping
+    if (auto* reg = FrameSourceRegistry::instance())
+        reg->remove(surfaceKey(surfaceId));
+}
+
+void CoreBackend::dropAllSurfaces() {
+    auto* reg = FrameSourceRegistry::instance();
+    for (const auto& [id, s] : m_surfaces)
+        if (reg)
+            reg->remove(surfaceKey(id));
+    m_surfaces.clear();
+}
+
+void CoreBackend::dropSessionSurfaces(const std::string& sessionId) {
+    std::vector<std::string> gone;
+    for (const auto& [id, s] : m_surfaces)
+        if (s.sessionId == sessionId)
+            gone.push_back(id);
+    for (const auto& id : gone)
+        dropSurface(id);
+}
+
+// Identity of a ring is surface id + generation (apps/core/README.md "Shell contract").
+//   ring_fd_attached            : exactly one descriptor came with this message; it is consumed here, always.
+//   shm_name                    : legacy named ring.
+//   neither (snapshot / session copy): metadata. Keep the ring already open for that generation; a different
+//                                 generation means ours is stale, so drop it and wait for the announcement that
+//                                 carries the descriptor.
+void CoreBackend::syncSurface(const v1::SurfaceInfo& info, bool removed, rws::ipc::ReceivedFds* fds) {
     const std::string& id = info.surface_id();
     if (id.empty() || id.size() > 64)
         return;
-    auto* reg = FrameSourceRegistry::instance();
     if (removed) {
-        if (m_surfaces.erase(id))
-            reg->remove(surfaceKey(id));
+        dropSurface(id);
+        return;
+    }
+    const auto& shm = info.shm();
+    const auto it = m_surfaces.find(id);
+    const bool have = it != m_surfaces.end() && it->second.source;
+    if (have && shm.generation() <= it->second.generation)
+        return;  // duplicate (or late) announcement of the ring already mapped; unclaimed descriptors close themselves
+    std::shared_ptr<rws::render::ShmFrameSource> source;
+    std::string err;
+    if (shm.ring_fd_attached()) {
+        if (!fds || fds->size() != 1)
+            err = "ring_fd_attached without exactly one descriptor";
+        else if ((source = rws::render::ShmFrameSource::openFd(fds->take(0), &err)))
+            ++m_ringsFromFd;
+    } else if (!shm.shm_name().empty()) {
+        source = rws::render::ShmFrameSource::open(shm.shm_name(), &err);
+    } else {
+        if (have)
+            dropSurface(id);
+        return;
+    }
+    if (!source) {
+        rws::log::warn("shell.core", "surface_open_failed", {{"reason", err}});
+        dropSurface(id);  // so a later, valid announcement of the same generation is not ignored
         return;
     }
     Surface& s = m_surfaces[id];
-    const auto& shm = info.shm();
-    if (s.source && s.shmName == shm.shm_name() && s.generation == shm.generation())
-        return;
-    s.shmName = shm.shm_name();
     s.generation = shm.generation();
-    std::string err;
-    s.source = shm.shm_name().empty() ? nullptr : rws::render::ShmFrameSource::open(shm.shm_name(), &err);
-    if (!s.source) {
-        rws::log::warn("shell.core", "surface_open_failed",
-                       {{"reason", err.empty() ? "no shm name (fd passing is not supported by the shell yet)" : err}});
-        reg->remove(surfaceKey(id));
-        return;
-    }
-    // The announcement is advisory; the ring header is the (validated) source of truth for geometry.
-    reg->add(surfaceKey(id), s.source);
+    s.sessionId = info.session_id();
+    s.windowId = shm.window_id();
+    s.projectionId = info.projection_id();
+    s.width = source->width();  // the validated ring header, not the announcement, is the source of truth
+    s.height = source->height();
+    s.source = source;
+    // Replaces the previous generation in one step: items re-resolve on sourceChanged and the old mapping goes
+    // away with its last reference.
+    FrameSourceRegistry::instance()->add(surfaceKey(id), std::move(source));
 }
 
-void CoreBackend::onEvent(const v1::StateEvent& ev) {
+// The surface that backs a remote window: the mapped ring announced with that window id for that session
+// (SurfaceInfo.shm.window_id). RemoteWindow.surface_id says the same but is absent from snapshot copies.
+std::string CoreBackend::windowSurface(const std::string& sessionId, quint64 windowId) const {
+    if (windowId != 0)
+        for (const auto& [sid, su] : m_surfaces)
+            if (su.source && su.windowId == windowId && su.sessionId == sessionId)
+                return sid;
+    return {};
+}
+
+const v1::Session* CoreBackend::sessionById(const std::string& id) const {
+    const auto it = m_sessions.find(id);
+    return it == m_sessions.end() ? nullptr : &it->second;
+}
+
+void CoreBackend::onEvent(const v1::StateEvent& ev, rws::ipc::ReceivedFds& fds) {
     using E = v1::StateEvent;
     switch (ev.event_case()) {
         case E::kSnapshot:
             applySnapshot(ev.snapshot());
             break;
         case E::kEndpointChanged:
-            if (ev.endpoint_changed().removed())
+            if (ev.endpoint_changed().removed()) {
                 m_epMap.erase(ev.endpoint_changed().endpoint().id());
-            else
+                m_desktops.erase(ev.endpoint_changed().endpoint().id());
+            } else
                 m_epMap[ev.endpoint_changed().endpoint().id()] = ev.endpoint_changed().endpoint();
             scheduleRebuild();
             break;
         case E::kSessionChanged: {
             const v1::Session& s = ev.session_changed().session();
             if (ev.session_changed().removed()) {
-                if (auto it = m_sessions.find(s.id()); it != m_sessions.end()) {
-                    for (const auto& su : it->second.surfaces())
-                        syncSurface(su, true);
-                    m_sessions.erase(it);
-                }
+                dropSessionSurfaces(s.id());  // desktop and per-window rings alike
+                m_sessions.erase(s.id());
                 std::erase_if(m_windows, [&](const auto& kv) { return kv.second.session_id() == s.id(); });
+                std::erase_if(m_windowTiers, [&](const auto& kv) { return kv.first.starts_with(s.id() + ':'); });
                 m_identity.erase(s.id());
             } else {
-                if (auto it = m_sessions.find(s.id()); it != m_sessions.end())
-                    for (const auto& old : it->second.surfaces()) {
-                        bool kept = false;
-                        for (const auto& su : s.surfaces())
-                            kept = kept || su.surface_id() == old.surface_id();
-                        if (!kept)
-                            syncSurface(old, true);
-                    }
+                // Desktop surfaces the session no longer lists are gone (per-window surfaces are never listed:
+                // they end with their own surface_changed{removed}).
+                std::vector<std::string> gone;
+                for (const auto& [sid, su] : m_surfaces) {
+                    if (su.sessionId != s.id() || su.windowId != 0)
+                        continue;
+                    bool kept = false;
+                    for (const auto& listed : s.surfaces())
+                        kept = kept || listed.surface_id() == sid;
+                    if (!kept)
+                        gone.push_back(sid);
+                }
+                for (const auto& sid : gone)
+                    dropSurface(sid);
                 m_sessions[s.id()] = s;
                 for (const auto& su : s.surfaces())
-                    syncSurface(su, false);
+                    syncSurface(su, false, nullptr);
                 if (s.state() != v1::SESSION_STATE_IDENTITY_BLOCKED && s.pending_identity_request_id() == 0)
                     m_identity.erase(s.id());
             }
@@ -529,6 +655,13 @@ void CoreBackend::onEvent(const v1::StateEvent& ev) {
             break;
         case E::kShieldChanged:
             setShielded(ev.shield_changed().shield_active() || ev.shield_changed().controller_locked());
+            if (shielded()) {  // lock clears the broker: nothing may stay pending across it
+                m_confirmation.Clear();
+                m_confirmationTimer.stop();
+                setClipboardOffer({});
+                m_localOfferId.clear();
+                m_localContentWanted = false;
+            }
             scheduleRebuild();  // acceptsInput follows the shield
             break;
         case E::kProjectionChanged:
@@ -540,14 +673,19 @@ void CoreBackend::onEvent(const v1::StateEvent& ev) {
             break;
         case E::kSurfaceChanged: {
             const auto& sc = ev.surface_changed();
-            syncSurface(sc.surface(), sc.removed());
-            if (auto it = m_sessions.find(sc.surface().session_id()); it != m_sessions.end()) {
+            syncSurface(sc.surface(), sc.removed(), &fds);
+            // Mirror desktop surfaces into our copy of the session (window surfaces are never listed there).
+            if (auto it = m_sessions.find(sc.surface().session_id());
+                it != m_sessions.end() && sc.surface().shm().window_id() == 0) {
                 auto* list = it->second.mutable_surfaces();
                 for (int i = list->size() - 1; i >= 0; --i)
                     if (list->Get(i).surface_id() == sc.surface().surface_id())
                         list->DeleteSubrange(i, 1);
-                if (!sc.removed())
-                    *list->Add() = sc.surface();
+                if (!sc.removed()) {
+                    auto* copy = list->Add();
+                    *copy = sc.surface();
+                    copy->mutable_shm()->set_ring_fd_attached(false);  // the descriptor was consumed above
+                }
             }
             scheduleRebuild();
             break;
@@ -561,7 +699,7 @@ void CoreBackend::onEvent(const v1::StateEvent& ev) {
             const auto& c = ev.cursor_changed().cursor();
             auto it = m_surfaces.find(c.surface_id());
             if (it == m_surfaces.end() || !it->second.source)
-                break;
+                break;  // includes the agent's session-wide shape (empty surface id): the local cursor stays visible
             auto& src = *it->second.source;
             if (c.has_shape())
                 src.setCursorShape(c.shape().width(), c.shape().height(), static_cast<int>(c.shape().hotspot_x()),
@@ -584,13 +722,71 @@ void CoreBackend::onEvent(const v1::StateEvent& ev) {
                       std::to_string(ev.window_changed().window().window_id())] = ev.window_changed().window();
             scheduleRebuild();
             break;
-        case E::kWindowRemoved:
-            m_windows.erase(ev.window_removed().session_id() + ':' + std::to_string(ev.window_removed().window_id()));
+        case E::kWindowRemoved: {
+            const std::string key =
+                ev.window_removed().session_id() + ':' + std::to_string(ev.window_removed().window_id());
+            m_windows.erase(key);
+            m_windowTiers.erase(key);
             scheduleRebuild();
             break;
+        }
         case E::kClipboardOffer:
             m_lastOffer = ev.clipboard_offer();
             break;
+        case E::kClipboardRequest:
+            // Core wants the text behind our local offer. It is only handed over when the user explicitly pastes
+            // (answerClipboardRequest); until then the request just stays noted.
+            if (!m_localOfferId.empty() && ev.clipboard_request().offer_id() == m_localOfferId)
+                m_localContentWanted = true;
+            break;
+        case E::kClipboardConfirmation: {
+            const auto& c = ev.clipboard_confirmation();
+            if (c.request_id() == 0)
+                break;
+            m_confirmation = c;
+            const auto oe = m_epMap.find(c.origin_endpoint_id()), te = m_epMap.find(c.target_endpoint_id());
+            const bool toController = c.target_session_id().empty() && c.target_endpoint_id().empty();
+            setClipboardOffer(
+                {{S("active"), true},
+                 {S("id"), QString::number(c.request_id())},
+                 {S("originName"), oe != m_epMap.end() ? Q(oe->second.display_name()).left(64) : S("This computer")},
+                 {S("originZone"), zoneFromText(c.origin_zone())},
+                 {S("targetName"), te != m_epMap.end() ? Q(te->second.display_name()).left(64) : S("This computer")},
+                 {S("targetZone"), zoneFromText(c.target_zone())},
+                 {S("kind"), S("Text")},
+                 {S("sizeLabel"), c.size_bytes() ? S("%1 bytes").arg(c.size_bytes()) : S("size unknown")},
+                 {S("reason"), Q(c.reason()).left(200)},
+                 {S("toController"), toController}});
+            m_confirmationTimer.start(static_cast<int>(std::clamp<quint32>(c.expires_in_ms(), 1000, 120000)));
+            break;
+        }
+        case E::kMonitorLayoutChanged:
+            if (auto it = m_sessions.find(ev.monitor_layout_changed().session_id()); it != m_sessions.end()) {
+                *it->second.mutable_monitor_layout() = ev.monitor_layout_changed().layout();
+                scheduleRebuild();
+            }
+            break;
+        case E::kDisplayRequestResult: {
+            const auto& dr = ev.display_request_result();
+            const auto it = m_sessions.find(dr.session_id());
+            if (it == m_sessions.end())
+                break;
+            *it->second.mutable_last_display_result() = dr.result();
+            const auto ep = m_epMap.find(it->second.endpoint_id());
+            const QString name = ep != m_epMap.end() ? Q(ep->second.display_name()).left(64) : S("Endpoint");
+            if (dr.result().applied())
+                emit notification(S("success"), S("Remote desktop resized"),
+                                  S("%1 is now %2 × %3").arg(name).arg(dr.result().width()).arg(dr.result().height()));
+            else
+                emit notification(S("warn"), S("Remote resize was not applied"),
+                                  name + S(": ") + errorText(dr.result().error()) +
+                                      (dr.result().width() ? S(" · desktop stays %1 × %2")
+                                                                 .arg(dr.result().width())
+                                                                 .arg(dr.result().height())
+                                                           : QString()));
+            scheduleRebuild();
+            break;
+        }
         case E::kIdentityDecisionRequested:
             m_identity[ev.identity_decision_requested().session_id()] = ev.identity_decision_requested();
             scheduleRebuild();
@@ -599,7 +795,7 @@ void CoreBackend::onEvent(const v1::StateEvent& ev) {
             const auto it = m_epMap.find(ev.credential_prompt_requested().endpoint_id());
             emit notification(S("warn"), S("Authentication required"),
                               (it != m_epMap.end() ? Q(it->second.display_name()) : S("An endpoint")) +
-                                  S(" needs a credential. The in-shell credential prompt is not implemented yet; use "
+                                  S(" needs a credential. Edit the endpoint to store one, or use "
                                     "`rws credential set`."));
             break;
         }
@@ -623,10 +819,11 @@ void CoreBackend::onEvent(const v1::StateEvent& ev) {
     }
 }
 
+// The endpoint's own session. A projection transport (Session.projection_id) is never the endpoint's session.
 const v1::Session* CoreBackend::sessionForEndpoint(const std::string& endpointId) const {
     const v1::Session* best = nullptr;
     for (const auto& [id, s] : m_sessions)
-        if (s.endpoint_id() == endpointId && (!best || isLive(s.state())))
+        if (s.endpoint_id() == endpointId && s.projection_id().empty() && (!best || isLive(s.state())))
             best = &s;
     return best;
 }
@@ -637,6 +834,116 @@ const v1::Workspace* CoreBackend::activeWorkspace() const {
     return m_wsMap.empty() ? nullptr : &m_wsMap.begin()->second;
 }
 
+namespace {
+// Session.freshness (design §10.3) -> the shell's freshness vocabulary. `hasSurface`: a ring is mapped.
+QString freshnessOf(const v1::Session& s, bool hasSurface) {
+    QString f;
+    const std::string& core = s.freshness();
+    if (core == "live")
+        f = S("live");
+    else if (core == "quiet_live")
+        f = S("quiet");
+    else if (core == "suppressed")
+        f = S("suppressed");
+    else if (core == "reconnecting")
+        f = S("stale");
+    else if (core == "offline")
+        f = S("cached");
+    else if (core == "identity_blocked")
+        f = S("blocked");
+    else if (core == "shielded")
+        f = S("shielded");
+    else if (core == "no_frame")
+        f = S("none");
+    else if (s.state() == v1::SESSION_STATE_IDENTITY_BLOCKED)  // older core: derive from the state
+        f = S("blocked");
+    else if (isLive(s.state()))
+        f = S("live");
+    else if (s.state() == v1::SESSION_STATE_OUTPUT_SUPPRESSED)
+        f = S("suppressed");
+    else if (s.state() == v1::SESSION_STATE_RECONNECTING)
+        f = S("stale");
+    else
+        f = S("cached");
+    if (f == S("blocked") || f == S("shielded"))
+        return f;
+    if (!hasSurface)
+        return S("none");
+    // Core's verdict that the pixels it last relayed are no longer trustworthy as "now" wins over everything.
+    if (s.stale() && (f == S("live") || f == S("quiet")))
+        return S("stale");
+    return f;
+}
+
+void audioFields(const v1::Session* s, QVariantMap* row) {
+    const bool has = s && s->has_audio();
+    row->insert(S("audioAction"), has ? Q(s->audio().action()) : QString());
+    row->insert(S("audioReason"), has ? Q(s->audio().reason()) : QString());
+    row->insert(S("audioSupport"), has ? Q(s->audio().support()) : QString());
+    row->insert(S("audioPinned"), has && s->audio().pinned());
+    row->insert(S("audioDetail"), has ? Q(s->audio().detail()).left(160) : QString());
+    row->insert(S("audioOutput"), has ? Q(s->audio().output_state()) : QString());
+}
+
+QString projectionStateLabel(v1::ProjectionState s) {
+    switch (s) {
+        case v1::PROJECTION_STATE_READY:
+            return S("Ready");
+        case v1::PROJECTION_STATE_PERMISSION_REQUIRED:
+            return S("Permission required");
+        case v1::PROJECTION_STATE_STARTING:
+            return S("Starting");
+        case v1::PROJECTION_STATE_LIVE:
+            return S("Live");
+        case v1::PROJECTION_STATE_SUSPENDED:
+            return S("Suspended");
+        case v1::PROJECTION_STATE_STALE:
+            return S("Stale");
+        case v1::PROJECTION_STATE_UNBOUND:
+            return S("Unbound");
+        case v1::PROJECTION_STATE_STOPPED:
+            return S("Stopped");
+        case v1::PROJECTION_STATE_ERROR:
+            return S("Error");
+        default:
+            return S("Unavailable");
+    }
+}
+bool projectionActive(v1::ProjectionState s) {
+    return s == v1::PROJECTION_STATE_STARTING || s == v1::PROJECTION_STATE_LIVE ||
+           s == v1::PROJECTION_STATE_SUSPENDED || s == v1::PROJECTION_STATE_STALE;
+}
+QString modeLabel(v1::DesktopProjectionMode m) {
+    switch (m) {
+        case v1::DESKTOP_PROJECTION_MODE_ACTIVE_ONLY:
+            return S("Active-only");
+        case v1::DESKTOP_PROJECTION_MODE_INDEPENDENT:
+            return S("Independent");
+        case v1::DESKTOP_PROJECTION_MODE_DEDICATED_VIRTUAL_OUTPUT:
+            return S("Dedicated virtual output");
+        default:
+            return S("Unsupported");
+    }
+}
+QString stabilityLabel(v1::IdentityStability s) {
+    switch (s) {
+        case v1::IDENTITY_STABILITY_PROVIDER_SESSION:
+            return S("identity stable for this provider session");
+        case v1::IDENTITY_STABILITY_ACROSS_RECONNECT:
+            return S("identity stable across reconnects");
+        case v1::IDENTITY_STABILITY_ACROSS_REBOOT:
+            return S("identity stable across reboots");
+        case v1::IDENTITY_STABILITY_COMPANION_MARKER:
+            return S("identified by a companion marker");
+        default:
+            return S("no stable identity");
+    }
+}
+QString clockLabel(qint64 unixMs) {
+    return unixMs > 0 ? QDateTime::fromMSecsSinceEpoch(unixMs).toString(S("HH:mm:ss")) : S("never");
+}
+}  // namespace
+
 QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
     const v1::Session* s = sessionForEndpoint(e.id());
     const v1::ConnectionProfile* profile = nullptr;
@@ -646,24 +953,17 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
     const bool connected = coreState() == S("connected");
     QString state = S("Offline"), fresh = S("none"), detail, identityState;
     QString surface;
+    QSize size;
     if (s) {
         state = stateLabel(s->state());
-        for (const auto& su : s->surfaces())
-            if (su.projection_id().empty() && su.shm().window_id() == 0 && m_surfaces.count(su.surface_id()) &&
-                surface.isEmpty())
-                surface = surfaceKey(su.surface_id());
-        if (s->state() == v1::SESSION_STATE_IDENTITY_BLOCKED)
-            fresh = S("blocked");
-        else if (surface.isEmpty())
-            fresh = S("none");
-        else if (isLive(s->state()))
-            fresh = S("live");
-        else if (s->state() == v1::SESSION_STATE_OUTPUT_SUPPRESSED)
-            fresh = S("suppressed");
-        else if (s->state() == v1::SESSION_STATE_RECONNECTING)
-            fresh = S("stale");
-        else
-            fresh = S("cached");
+        // Only the session's own desktop surface: never a projection's, never a window's.
+        for (const auto& [sid, su] : m_surfaces)
+            if (surface.isEmpty() && su.source && su.sessionId == s->id() && su.windowId == 0 &&
+                su.projectionId.empty()) {
+                surface = surfaceKey(sid);
+                size = QSize(static_cast<int>(su.width), static_cast<int>(su.height));
+            }
+        fresh = freshnessOf(*s, !surface.isEmpty());
         if (s->last_error().code() != v1::ERROR_CODE_OK)
             detail = errorText(s->last_error());
         if (s->state() == v1::SESSION_STATE_IDENTITY_BLOCKED) {
@@ -679,6 +979,8 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
             detail = S("Attempt %1").arg(s->reconnect_attempt()) + (detail.isEmpty() ? QString() : S(" · ") + detail);
         if (s->remote_locked() && isLive(s->state()))
             detail = S("Remote session is locked");
+        if (fresh == S("stale") && isLive(s->state()) && detail.isEmpty())
+            detail = S("No fresh frame from the endpoint: the image below is the last one received");
     } else if (e.status().reachability() == v1::REACHABILITY_WAKING)
         state = S("Waking");
     else if (e.status().reachability() == v1::REACHABILITY_OFFLINE && !e.wake_on_lan().mac_address().empty())
@@ -686,7 +988,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
     if (!s && e.status().last_error().code() != v1::ERROR_CODE_OK)
         detail = errorText(e.status().last_error());
     if (!connected) {  // core is gone: nothing may look live (§10.3)
-        if (fresh == S("live") || fresh == S("suppressed"))
+        if (fresh == S("live") || fresh == S("quiet") || fresh == S("suppressed"))
             fresh = S("stale");
         if (state == S("Live")) {
             state = S("Offline");
@@ -704,21 +1006,30 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
                         ? static_cast<int>(s->metrics().round_trip_ms())
                         : -1;
     QVariantList caps;
+    const bool audioCapable = s && s->has_audio() && s->audio().support() != "unsupported" &&
+                              !s->audio().support().empty();
     if (s && s->has_capabilities()) {
         const auto& c = s->capabilities();
-        auto cap = [&](const char* key, const char* label, bool ok) {
-            caps.push_back(QVariantMap{{S("key"), S(key)},
-                                       {S("label"), S(label)},
-                                       {S("supported"), ok},
-                                       {S("reason"), ok ? QString() : S("Not supported by this endpoint mode")}});
+        auto cap = [&](const char* key, const char* label, bool ok, const QString& why = {}) {
+            caps.push_back(QVariantMap{
+                {S("key"), S(key)},
+                {S("label"), S(label)},
+                {S("supported"), ok},
+                {S("reason"), ok ? QString() : why.isEmpty() ? S("Not supported by this endpoint mode") : why}});
         };
         cap("video", "Remote display", c.has_video());
         cap("input", "Keyboard and pointer", c.has_input());
         cap("clipboard", "Clipboard", c.has_clipboard());
-        cap("audio", "Remote audio", c.has_audio());
+        // Honest audio (§17.1): what core's audio policy says this session can do, not the mere capability block.
+        cap("audio", "Remote audio", s->has_audio() ? audioCapable : c.has_audio(),
+            s->has_audio() && !audioCapable ? Q(s->audio().detail()).left(160) : QString());
         cap("session", "Session persistence", c.has_session());
-        cap("projection", "Virtual desktop projection", c.has_virtual_desktops());
-        cap("seamless", "Seamless application windows", c.seamless_windows());
+        cap("projection", "Virtual desktop projection",
+            c.has_virtual_desktops() || !e.companion_id().empty(),
+            S("Needs a companion on the endpoint (enrol one from this inspector)"));
+        const QString seamless = Q(s->seamless_mode());
+        cap("seamless", "Seamless application windows", !seamless.isEmpty() && seamless != S("unsupported"),
+            Q(e.status().seamless_detail()).left(160));
     }
     const QString os = e.os_family() == v1::OS_FAMILY_WINDOWS ? S("windows")
                        : e.os_family() == v1::OS_FAMILY_MACOS ? S("macos")
@@ -726,45 +1037,301 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
                                                               : S("other");
     static const QRegularExpression colourRe(S("^#[0-9A-Fa-f]{6}$"));
     const QString colour = colourRe.match(Q(e.colour())).hasMatch() ? Q(e.colour()) : S("#7C89A6");
-    QSize size;
+    QVariantList monitors;
+    QString displayResult;
+    if (s) {
+        for (const auto& m : s->monitor_layout().monitors())
+            if (monitors.size() < 16)
+                monitors.push_back(QVariantMap{{S("x"), m.rect().x()},
+                                               {S("y"), m.rect().y()},
+                                               {S("w"), static_cast<int>(m.rect().width())},
+                                               {S("h"), static_cast<int>(m.rect().height())},
+                                               {S("primary"), m.primary()},
+                                               {S("scale"), static_cast<int>(m.scale_percent())}});
+        if (s->has_last_display_result())
+            displayResult = s->last_display_result().applied()
+                                ? S("applied: %1 × %2")
+                                      .arg(s->last_display_result().width())
+                                      .arg(s->last_display_result().height())
+                                : S("not applied: ") + errorText(s->last_display_result().error());
+    }
+    QString companionName;
+    for (const auto& r : m_relays)
+        if (!e.companion_id().empty() && r.id() == e.companion_id())
+            companionName = Q(r.name()).left(64);
+    QStringList scopes;
+    for (const auto& sc : e.status().companion_scopes())
+        if (scopes.size() < 16)
+            scopes << Q(sc).left(48);
+    QVariantMap desktopsStatus;
+    const QVariantList desktops = desktopRows(e, &desktopsStatus);
+    // Age of the last frame as a wall-clock instant, so the overlay can count without the model churning.
+    qint64 lastFrameAt = 0;
+    if (s && s->last_frame_age_ms() > 0) {
+        const qint64 at = QDateTime::currentMSecsSinceEpoch() - static_cast<qint64>(s->last_frame_age_ms());
+        qint64& kept = m_lastFrameAt[s->id()];
+        if (std::llabs(kept - at) > 1500)
+            kept = at;
+        lastFrameAt = kept;
+    }
+    QVariantMap row{{S("id"), hexId(e.id())},
+                    {S("kind"), S("endpoint")},
+                    {S("name"), Q(e.display_name()).left(64)},
+                    {S("alias"), Q(e.alias()).left(32)},
+                    {S("os"), os},
+                    {S("protocol"), proto},
+                    {S("sessionMode"), console ? S("console") : S("session")},
+                    {S("sessionModeLabel"), console ? S("Console mirror") : S("Session")},
+                    {S("state"), state},
+                    {S("stateDetail"), detail},
+                    {S("freshness"), fresh},
+                    {S("stale"), s && s->stale()},
+                    {S("acceptsInput"), connected && s && isLive(s->state()) && !shielded()},
+                    {S("trustZone"), zoneName(e.trust_zone(), e.trust_zone_name())},
+                    {S("protectedZone"), e.trust_zone() == v1::TRUST_ZONE_RESTRICTED},
+                    {S("slot"), static_cast<int>(std::min<quint32>(e.slot(), 9))},
+                    {S("colour"), colour},
+                    {S("latencyMs"), rtt},
+                    {S("health"), rtt < 0    ? S("unknown")
+                                  : rtt < 20 ? S("good")
+                                  : rtt < 60 ? S("degraded")
+                                             : S("bad")},
+                    {S("frameAgeSec"), s ? static_cast<int>(std::min<quint64>(s->last_frame_age_ms() / 1000, 864000)) : 0},
+                    {S("lastFrameAt"), lastFrameAt},
+                    {S("address"),
+                     profile && !profile->host().empty()
+                         ? Q(profile->host()) + (profile->port() ? S(":%1").arg(profile->port()) : QString())
+                         : (e.addresses_size() ? Q(e.addresses(0)) : QString())},
+                    {S("surfaceId"), surface},
+                    {S("sessionId"), s ? hexId(s->id()) : QString()},
+                    {S("autoTile"), s != nullptr},
+                    {S("canWake"), !e.wake_on_lan().mac_address().empty()},
+                    {S("relativePointer"), s && s->capabilities().video().relative_pointer()},
+                    {S("dynamicResolution"), s && s->capabilities().video().dynamic_resolution()},
+                    {S("identityState"), identityState},
+                    {S("capabilities"), caps},
+                    {S("virtualDesktops"), desktops},
+                    {S("desktopsStatus"), desktopsStatus},
+                    {S("seamlessMode"), s ? Q(s->seamless_mode()) : Q(e.status().seamless_mode())},
+                    {S("seamlessDetail"), Q(e.status().seamless_detail()).left(160)},
+                    {S("driveDirectory"), s ? Q(s->drive_directory()).left(400) : QString()},
+                    {S("driveReadOnly"), s && s->drive_read_only()},
+                    {S("driveMode"), !profile ? S("off")
+                                     : profile->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_ONLY ? S("ro")
+                                     : profile->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_WRITE
+                                         ? S("rw")
+                                         : S("off")},
+                    {S("gateway"), profile && !profile->gateway_host().empty()
+                                       ? Q(profile->gateway_host()) +
+                                             (profile->gateway_port() ? S(":%1").arg(profile->gateway_port()) : QString())
+                                       : QString()},
+                    {S("monitors"), monitors},
+                    {S("displayResult"), displayResult},
+                    {S("hasCompanion"), !e.companion_id().empty()},
+                    {S("companionName"), companionName},
+                    {S("companionScopes"), scopes},
+                    {S("remoteWidth"), size.width()},
+                    {S("remoteHeight"), size.height()}};
+    audioFields(s, &row);
+    return row;
+}
+
+// Virtual desktops of an endpoint as core last enumerated them (UC-113 steps 2-3), each with its §5.15 label,
+// where the information came from, and the projection defined on it (if any).
+QVariantList CoreBackend::desktopRows(const v1::Endpoint& e, QVariantMap* status) const {
+    QVariantList out;
+    const auto it = m_desktops.find(e.id());
+    if (it == m_desktops.end() || !it->second.queried) {
+        *status = {{S("queried"), false}, {S("pending"), it != m_desktops.end() && it->second.pending}};
+        return out;
+    }
+    const auto& st = it->second.status;
+    *status = {{S("queried"), true},
+               {S("pending"), it->second.pending},
+               {S("provider"), Q(st.provider()).left(64)},
+               {S("error"), st.error().code() != v1::ERROR_CODE_OK ? errorText(st.error()) : QString()},
+               {S("unsupportedReason"), Q(st.unsupported_reason()).left(300)},
+               {S("fromCache"), st.from_cache()},
+               {S("observed"), clockLabel(st.observed_unix_ms())},
+               {S("enumeratePermission"), Q(st.enumerate_permission()).left(32)},
+               {S("projectPermission"), Q(st.project_permission()).left(32)},
+               {S("bestMode"), Q(st.best_mode_label()).left(48)}};
+    for (const auto& d : it->second.desktops) {
+        if (out.size() >= 32)
+            break;
+        const v1::Projection* pr = nullptr;
+        for (const auto& [pid, p] : m_projectionsById)
+            if (p.endpoint_id() == e.id() &&
+                (p.virtual_desktop_id() == d.id() || (!d.provider_id().empty() && p.provider_id() == d.provider_id())))
+                pr = &p;
+        static const QSet<QString> labels{S("Independent"), S("Active-only"), S("Dedicated virtual output"),
+                                          S("Permission required"), S("Unsupported")};
+        QString mode = Q(d.mode_label());
+        if (!labels.contains(mode))  // older core: derive the label, never invent a capability
+            mode = d.permission_state() == "required" || d.permission_state() == "denied" ? S("Permission required")
+                                                                                          : modeLabel(d.mode());
+        QString note;
+        if (d.changes_physical_console() || mode == S("Active-only"))
+            note = S("Publishing switches the desktop shown on the endpoint's own console.");
+        else if (mode == S("Permission required"))
+            note = S("The endpoint has not granted projection permission (%1).").arg(Q(d.permission_state()).left(24));
+        else if (mode == S("Unsupported"))
+            note = Q(st.unsupported_reason()).left(200);
+        QString provenance = Q(d.provider().empty() ? st.provider() : d.provider()).left(64);
+        provenance += S(" · ") + stabilityLabel(d.identity_stability());
+        provenance += S(" · observed ") + clockLabel(d.last_observed_unix_ms()) + (st.from_cache() ? S(" (cached)") : QString());
+        out.push_back(QVariantMap{
+            {S("id"), hexId(d.id())},
+            {S("name"), Q(d.display_name()).left(96)},
+            {S("mode"), mode},
+            {S("active"), d.active()},
+            {S("permission"), Q(d.permission_state()).left(24)},
+            {S("consoleImpact"), d.changes_physical_console() || mode == S("Active-only")},
+            {S("provenance"), provenance},
+            {S("note"), note},
+            {S("published"), pr && projectionActive(pr->state())},
+            {S("projectionId"), pr ? hexId(pr->id()) : QString()},
+            {S("projectionState"), pr ? projectionStateLabel(pr->state()) : QString()}});
+    }
+    return out;
+}
+
+// A Desktop Projection as a row of the endpoint model (§11.10: "a normal Surface for layout purposes"). Its
+// pixels only ever come from the surface of its own transport session; when that is not live the tile says so
+// and shows nothing else in its place.
+QVariantMap CoreBackend::projectionRow(const v1::Projection& p, int slot) const {
+    const auto eit = m_epMap.find(p.endpoint_id());
+    const v1::Endpoint* e = eit == m_epMap.end() ? nullptr : &eit->second;
+    const v1::Session* s = p.session_id().empty() ? nullptr : sessionById(p.session_id());
+    if (s && s->projection_id() != p.id())
+        s = nullptr;
+    const bool connected = coreState() == S("connected");
+    QString surface;
+    QSize size(static_cast<int>(p.canonical_size().width()), static_cast<int>(p.canonical_size().height()));
     if (s)
-        for (const auto& su : s->surfaces())
-            if (surfaceKey(su.surface_id()) == surface)
-                size = QSize(static_cast<int>(su.shm().width()), static_cast<int>(su.shm().height()));
-    return {{S("id"), hexId(e.id())},
-            {S("name"), Q(e.display_name()).left(64)},
-            {S("alias"), Q(e.alias()).left(32)},
-            {S("os"), os},
-            {S("protocol"), proto},
-            {S("sessionMode"), console ? S("console") : S("session")},
-            {S("sessionModeLabel"), console ? S("Console mirror") : S("Session")},
-            {S("state"), state},
-            {S("stateDetail"), detail},
-            {S("freshness"), fresh},
-            {S("acceptsInput"), connected && s && isLive(s->state()) && !shielded()},
-            {S("trustZone"), zoneName(e.trust_zone(), e.trust_zone_name())},
-            {S("protectedZone"), e.trust_zone() == v1::TRUST_ZONE_RESTRICTED},
-            {S("slot"), static_cast<int>(std::min<quint32>(e.slot(), 9))},
-            {S("colour"), colour},
-            {S("latencyMs"), rtt},
-            {S("health"), rtt < 0    ? S("unknown")
-                          : rtt < 20 ? S("good")
-                          : rtt < 60 ? S("degraded")
-                                     : S("bad")},
-            {S("frameAgeSec"), 0},
-            {S("address"), profile && !profile->host().empty()
-                               ? Q(profile->host()) + (profile->port() ? S(":%1").arg(profile->port()) : QString())
-                               : (e.addresses_size() ? Q(e.addresses(0)) : QString())},
-            {S("surfaceId"), surface},
-            {S("sessionId"), s ? hexId(s->id()) : QString()},
-            {S("canWake"), !e.wake_on_lan().mac_address().empty()},
-            {S("relativePointer"), s && s->capabilities().video().relative_pointer()},
-            {S("dynamicResolution"), s && s->capabilities().video().dynamic_resolution()},
-            {S("identityState"), identityState},
-            {S("capabilities"), caps},
-            {S("virtualDesktops"), QVariantList{}},
-            {S("remoteWidth"), size.width()},
-            {S("remoteHeight"), size.height()}};
+        for (const auto& [sid, su] : m_surfaces)
+            if (surface.isEmpty() && su.source && su.sessionId == s->id() && su.windowId == 0 &&
+                su.projectionId == p.id()) {
+                surface = surfaceKey(sid);
+                size = QSize(static_cast<int>(su.width), static_cast<int>(su.height));
+            }
+    QString state = projectionStateLabel(p.state()), fresh = S("none"), overlay;
+    QString detail = Q(p.state_detail()).left(200);
+    if (p.last_error().code() != v1::ERROR_CODE_OK && p.state() != v1::PROJECTION_STATE_LIVE)
+        detail = errorText(p.last_error());
+    switch (p.state()) {
+        case v1::PROJECTION_STATE_LIVE:
+            fresh = s ? freshnessOf(*s, !surface.isEmpty()) : S("none");
+            if (fresh == S("none"))
+                overlay = S("Waiting for the first frame of the projected desktop");
+            break;
+        case v1::PROJECTION_STATE_STALE:
+            fresh = surface.isEmpty() ? S("none") : S("stale");
+            overlay = surface.isEmpty() ? S("Transport lost · no image · publish again to resume")
+                                        : S("Transport lost · last frame only · publish again to resume");
+            break;
+        case v1::PROJECTION_STATE_SUSPENDED:
+            fresh = S("blocked");
+            overlay = S("The endpoint is locked · projected pixels are hidden · no input");
+            break;
+        case v1::PROJECTION_STATE_STARTING:
+            overlay = S("Starting the projection…");
+            break;
+        case v1::PROJECTION_STATE_UNBOUND:
+            fresh = S("blocked");
+            overlay = S("The source desktop can no longer be identified. It is not replaced by another desktop.");
+            break;
+        case v1::PROJECTION_STATE_PERMISSION_REQUIRED:
+            fresh = S("blocked");
+            overlay = S("The endpoint has not granted permission to project this desktop.");
+            break;
+        case v1::PROJECTION_STATE_STOPPED:
+            fresh = S("blocked");
+            overlay = S("Projection stopped · the desktop and its applications keep running on the endpoint");
+            break;
+        case v1::PROJECTION_STATE_ERROR:
+            fresh = S("blocked");
+            overlay = S("The projection could not be started");
+            break;
+        default:
+            fresh = S("blocked");
+            overlay = S("Defined, not published");
+            break;
+    }
+    if (!connected) {
+        if (fresh == S("live") || fresh == S("quiet") || fresh == S("suppressed"))
+            fresh = S("stale");
+        if (state == S("Live")) {
+            state = S("Stale");
+            detail = S("rws-core is not reachable");
+        }
+    }
+    const QString epName = e ? Q(e->display_name()).left(64) : S("unknown endpoint");
+    const QString source = Q(p.source_name()).left(64);
+    // §11.10: the label names endpoint and source unless the user gave the projection its own name.
+    const QString name = !p.alias().empty() ? Q(p.alias()).left(64)
+                                            : epName + S(" / ") + (source.isEmpty() ? S("desktop") : source);
+    static const QRegularExpression colourRe(S("^#[0-9A-Fa-f]{6}$"));
+    const QString colour = e && colourRe.match(Q(e->colour())).hasMatch() ? Q(e->colour()) : S("#7C89A6");
+    const v1::TrustZone zone = p.trust_zone() != v1::TRUST_ZONE_UNSPECIFIED ? p.trust_zone()
+                               : e                                          ? e->trust_zone()
+                                                                            : v1::TRUST_ZONE_WORK;
+    const bool live = p.state() == v1::PROJECTION_STATE_LIVE && s && isLive(s->state());
+    const bool afterPublish = projectionActive(p.state()) || p.state() == v1::PROJECTION_STATE_UNBOUND ||
+                              p.state() == v1::PROJECTION_STATE_PERMISSION_REQUIRED ||
+                              p.state() == v1::PROJECTION_STATE_ERROR;
+    QVariantMap row{{S("id"), hexId(p.id())},
+                    {S("kind"), S("projection")},
+                    {S("name"), name},
+                    {S("alias"), Q(p.alias()).left(32)},
+                    {S("os"), !e                                         ? S("other")
+                              : e->os_family() == v1::OS_FAMILY_WINDOWS ? S("windows")
+                              : e->os_family() == v1::OS_FAMILY_MACOS   ? S("macos")
+                              : e->os_family() == v1::OS_FAMILY_LINUX   ? S("linux")
+                                                                        : S("other")},
+                    {S("protocol"), S("RFB")},
+                    {S("sessionMode"), S("projection")},
+                    {S("sessionModeLabel"), S("Projection")},
+                    {S("state"), state},
+                    {S("stateDetail"), detail},
+                    {S("overlayText"), overlay},
+                    {S("freshness"), fresh},
+                    {S("stale"), s && s->stale()},
+                    {S("acceptsInput"), connected && live && !p.view_only() && !shielded()},
+                    {S("trustZone"), zoneName(zone, e ? e->trust_zone_name() : std::string())},
+                    {S("protectedZone"), zone == v1::TRUST_ZONE_RESTRICTED},
+                    {S("slot"), slot},
+                    {S("colour"), colour},
+                    {S("latencyMs"), -1},
+                    {S("health"), S("unknown")},
+                    {S("frameAgeSec"), s ? static_cast<int>(std::min<quint64>(s->last_frame_age_ms() / 1000, 864000)) : 0},
+                    {S("lastFrameAt"), 0},
+                    {S("address"), epName},
+                    {S("surfaceId"), surface},
+                    {S("sessionId"), s ? hexId(s->id()) : QString()},
+                    {S("autoTile"), afterPublish},
+                    {S("canWake"), false},
+                    {S("relativePointer"), false},
+                    {S("dynamicResolution"), false},
+                    {S("identityState"), QString()},
+                    {S("capabilities"), QVariantList{}},
+                    {S("virtualDesktops"), QVariantList{}},
+                    {S("desktopsStatus"), QVariantMap{}},
+                    {S("remoteWidth"), size.width()},
+                    {S("remoteHeight"), size.height()},
+                    {S("projectionId"), hexId(p.id())},
+                    {S("projectionState"), projectionStateLabel(p.state())},
+                    {S("sourceEndpointId"), hexId(p.endpoint_id())},
+                    {S("sourceEndpointName"), epName},
+                    {S("sourceName"), source},
+                    {S("modeLabel"), modeLabel(p.negotiated_mode() != v1::DESKTOP_PROJECTION_MODE_UNSUPPORTED
+                                                   ? p.negotiated_mode()
+                                                   : p.requested_mode())},
+                    {S("consoleImpact"), p.changes_physical_console()},
+                    {S("viewOnly"), p.view_only()},
+                    {S("provider"), Q(p.provider()).left(64)}};
+    audioFields(s, &row);
+    return row;
 }
 
 void CoreBackend::scheduleRebuild() {
@@ -779,9 +1346,35 @@ void CoreBackend::rebuild() {
         ordered.push_back(&e);
     std::stable_sort(ordered.begin(), ordered.end(),
                      [](auto* a, auto* b) { return (a->slot() ? a->slot() : 99u) < (b->slot() ? b->slot() : 99u); });
-    for (auto* e : ordered)
+    bool slotTaken[10] = {};
+    for (auto* e : ordered) {
         eps.push_back(endpointRow(*e));
+        if (e->slot() >= 1 && e->slot() <= 9)
+            slotTaken[e->slot()] = true;
+    }
+    // Projections follow the endpoints and take the direct-focus slots the endpoints left free (§11.10).
+    QVariantList projections;
+    for (const auto& [id, p] : m_projectionsById) {
+        int slot = 0;
+        for (int i = 1; i <= 9 && slot == 0; ++i)
+            if (!slotTaken[i])
+                slot = i;
+        if (slot)
+            slotTaken[slot] = true;
+        const QVariantMap row = projectionRow(p, slot);
+        eps.push_back(row);
+        projections.push_back(QVariantMap{{S("id"), hexId(id)},
+                                          {S("endpointId"), hexId(p.endpoint_id())},
+                                          {S("endpointName"), row.value(S("sourceEndpointName"))},
+                                          {S("name"), row.value(S("name"))},
+                                          {S("mode"), row.value(S("modeLabel"))},
+                                          {S("state"), row.value(S("projectionState"))},
+                                          {S("stateDetail"), row.value(S("stateDetail"))},
+                                          {S("consoleImpact"), p.changes_physical_console()},
+                                          {S("sessionId"), row.value(S("sessionId"))}});
+    }
     syncEndpoints(eps);
+    m_projections.sync(projections);
     refreshIdentityPrompt();
 
     // Saved workspaces and topology profiles, as rws::layout values. Geometry is solved by WorkspaceController.
@@ -831,42 +1424,67 @@ void CoreBackend::rebuild() {
         }
     }
 
-    QVariantList projections;
-    for (const auto& [id, p] : m_projectionsById) {
-        const auto it = m_epMap.find(p.endpoint_id());
-        projections.push_back(
-            QVariantMap{{S("id"), hexId(id)},
-                        {S("endpointId"), hexId(p.endpoint_id())},
-                        {S("endpointName"), it != m_epMap.end() ? Q(it->second.display_name()) : QString()},
-                        {S("name"), Q(p.alias())},
-                        {S("mode"), S("mode %1").arg(static_cast<int>(p.negotiated_mode()))},
-                        {S("state"), S("state %1").arg(static_cast<int>(p.state()))}});
-    }
-    m_projections.sync(projections);
-
+    // Remote windows. A window with its own surface is shown from that surface (whole, surface-local input); one
+    // without is a crop of the session's desktop surface. Popups / attached children (menus, tooltips, dialogs
+    // attached to a parent) are only shown when they have their own surface, positioned relative to their parent.
     QVariantList wins;
+    auto rowId = [](const v1::RemoteWindow& w) {
+        return hexId(w.session_id()) + QLatin1Char(':') + QString::number(w.window_id());
+    };
     for (const auto& [key, w] : m_windows) {
         const auto sit = m_sessions.find(w.session_id());
         if (sit == m_sessions.end() ||
             (w.state_flags() != 0 &&
-             !(w.state_flags() & (v1::WINDOW_STATE_FLAG_VISIBLE | v1::WINDOW_STATE_FLAG_MINIMIZED))) ||
-            (w.state_flags() & v1::WINDOW_STATE_FLAG_POPUP))
+             !(w.state_flags() & (v1::WINDOW_STATE_FLAG_VISIBLE | v1::WINDOW_STATE_FLAG_MINIMIZED))))
             continue;
-        if (w.rect().width() < 8 || w.rect().height() < 8 || w.rect().width() > 16384 || w.rect().height() > 16384)
+        const bool popup = (w.state_flags() & v1::WINDOW_STATE_FLAG_POPUP) != 0;
+        if (w.rect().width() > 16384 || w.rect().height() > 16384 ||
+            (!popup && (w.rect().width() < 8 || w.rect().height() < 8)) || w.rect().width() < 1 ||
+            w.rect().height() < 1)
             continue;
-        // Pixels come from the window's own surface when the backend provides one, else from a crop of the session
-        // surface.
-        QString surface =
-            !w.surface_id().empty() && m_surfaces.count(w.surface_id()) ? surfaceKey(w.surface_id()) : QString();
+        const std::string own = windowSurface(w.session_id(), w.window_id());
+        QString surface = own.empty() ? QString() : surfaceKey(own);
         const bool dedicated = !surface.isEmpty();
+        if (popup && !dedicated)
+            continue;  // inside a crop the popup is already part of the desktop pixels
         if (surface.isEmpty())
-            for (const auto& su : sit->second.surfaces())
-                if (surface.isEmpty() && su.shm().window_id() == 0 && m_surfaces.count(su.surface_id()))
-                    surface = surfaceKey(su.surface_id());
-        const QString id = hexId(w.session_id()) + QLatin1Char(':') + QString::number(w.window_id());
+            for (const auto& [sid, su] : m_surfaces)
+                if (surface.isEmpty() && su.source && su.sessionId == w.session_id() && su.windowId == 0 &&
+                    su.projectionId.empty())
+                    surface = surfaceKey(sid);
+        // Parent: the one the agent names; else, for a popup, the top-level window of the session it overlaps most
+        // (override-redirect menus carry no parent), preferring the remote-focused one.
+        QString parent;
+        if (w.parent_window_id() != 0) {
+            const auto pit = m_windows.find(w.session_id() + ':' + std::to_string(w.parent_window_id()));
+            if (pit != m_windows.end())
+                parent = rowId(pit->second);
+        }
+        if (parent.isEmpty() && popup) {
+            qint64 best = -1;
+            const QRect pr(w.rect().x(), w.rect().y(), static_cast<int>(w.rect().width()),
+                           static_cast<int>(w.rect().height()));
+            for (const auto& [k2, o] : m_windows) {
+                if (o.session_id() != w.session_id() || o.window_id() == w.window_id() ||
+                    (o.state_flags() & (v1::WINDOW_STATE_FLAG_POPUP | v1::WINDOW_STATE_FLAG_MINIMIZED)))
+                    continue;
+                const QRect orr(o.rect().x(), o.rect().y(), static_cast<int>(o.rect().width()),
+                                static_cast<int>(o.rect().height()));
+                const QRect grown = orr.adjusted(-48, -48, 48, 48);
+                if (!grown.intersects(pr))
+                    continue;
+                const QRect i = grown.intersected(pr);
+                const qint64 score = static_cast<qint64>(i.width()) * i.height() +
+                                     ((o.state_flags() & v1::WINDOW_STATE_FLAG_FOCUSED) ? (1ll << 40) : 0);
+                if (score > best) {
+                    best = score;
+                    parent = rowId(o);
+                }
+            }
+        }
         const int rw = static_cast<int>(w.rect().width()), rh = static_cast<int>(w.rect().height());
         wins.push_back(QVariantMap{
-            {S("id"), id},
+            {S("id"), rowId(w)},
             {S("endpointId"), hexId(sit->second.endpoint_id())},
             {S("sessionId"), hexId(w.session_id())},
             {S("windowId"), static_cast<qulonglong>(w.window_id())},
@@ -875,6 +1493,9 @@ void CoreBackend::rebuild() {
             {S("state"), (w.state_flags() & v1::WINDOW_STATE_FLAG_MINIMIZED) ? S("minimised") : S("normal")},
             {S("pixelSource"), dedicated ? S("surface") : S("crop")},
             {S("surfaceId"), surface},
+            {S("popup"), popup},
+            {S("parentId"), parent},
+            {S("z"), static_cast<int>(std::min<quint32>(w.z_order(), 65535))},
             {S("sx"), dedicated ? 0 : w.rect().x()},
             {S("sy"), dedicated ? 0 : w.rect().y()},
             {S("sw"), rw},
@@ -885,12 +1506,34 @@ void CoreBackend::rebuild() {
             {S("rh"), rh}});
     }
     m_remoteWindows.sync(wins);
+    applyWindowVisibilityDefaults();
+    publishAudio();
+}
 
-    setAudio({{S("followFocus"), true},
-              {S("pinnedEndpointId"), QString()},
-              {S("mutedAll"), false},
-              {S("sourceEndpointId"), QString()},
-              {S("sourceName"), QString()}});
+// backend.audio (§17.1): the policy mode and which endpoint is audible right now, from each session's directive.
+void CoreBackend::publishAudio() {
+    QString source, sourceName, pinned;
+    bool anyMuteAll = false;
+    for (const auto& [id, s] : m_sessions) {
+        if (!s.has_audio())
+            continue;
+        const auto ep = m_epMap.find(s.endpoint_id());
+        const QString epId = s.projection_id().empty() ? hexId(s.endpoint_id()) : hexId(s.projection_id());
+        if (s.audio().pinned() && pinned.isEmpty())
+            pinned = epId;
+        anyMuteAll = anyMuteAll || s.audio().reason() == "mute_all";
+        if (s.audio().action() == "play" && (source.isEmpty() || s.audio().reason() == "focused")) {
+            source = epId;
+            sourceName = ep != m_epMap.end() ? Q(ep->second.display_name()).left(64) : QString();
+        }
+    }
+    const bool muted = m_audioMode == "mute_all" || anyMuteAll;
+    setAudio({{S("mode"), muted ? S("mute_all") : Q(m_audioMode)},
+              {S("followFocus"), !muted && m_audioMode == "follow_focus"},
+              {S("pinnedEndpointId"), pinned},
+              {S("mutedAll"), muted},
+              {S("sourceEndpointId"), muted ? QString() : source},
+              {S("sourceName"), muted ? QString() : sourceName}});
 }
 
 // Changed = core says the fingerprint differs from a pin. Accept every shape core has published: the decision
@@ -1012,13 +1655,23 @@ void CoreBackend::applyCoreFocus(const v1::FocusState& f) {
     emit focusChangedExternally(hexId(f.session_id()), hexId(f.tile_id()), f.window_id());
 }
 
+// Tiles the shell shows that core has not stored (automatic layout, a projection's floating tile) are never named
+// to core by tile id.
+bool CoreBackend::tileKnownToCore(const std::string& tileId) const {
+    if (const v1::Workspace* w = activeWorkspace())
+        for (const auto& t : w->tiles())
+            if (t.id() == tileId)
+                return true;
+    return false;
+}
+
 void CoreBackend::reportFocus(const FocusReport& focus) {
     if (!m_ready)
         return;
     v1::ClientToCore msg;
     auto* f = msg.mutable_report_focus()->mutable_focus();
     f->set_workspace_id(bytesId(focus.workspaceId));
-    if (focus.tilePersisted)
+    if (focus.tilePersisted && tileKnownToCore(bytesId(focus.tileId)))
         f->set_tile_id(bytesId(focus.tileId));
     f->set_session_id(bytesId(focus.sessionId));
     f->set_window_id(focus.windowId);
@@ -1043,8 +1696,16 @@ void CoreBackend::reportTileGeometry(const TileReport& tile) {
         return;
     v1::ClientToCore msg;
     auto* g = msg.mutable_report_tile_geometry();
-    // Tiles core has not stored (automatic layout, local variants) are addressed by endpoint id.
-    g->set_tile_id(tile.tilePersisted ? bytesId(tile.tileId) : bytesId(tile.endpointId));
+    // Tiles core has not stored (automatic layout, local variants) are addressed by endpoint id; a projection
+    // tile by its transport session (the projection is not the endpoint's own session).
+    std::string target = bytesId(tile.endpointId);
+    if (const auto pit = m_projectionsById.find(target); pit != m_projectionsById.end()) {
+        if (pit->second.session_id().empty())
+            return;  // nothing to set a tier on until it is published
+        target = pit->second.session_id();
+    } else if (tile.tilePersisted && tileKnownToCore(bytesId(tile.tileId)))
+        target = bytesId(tile.tileId);
+    g->set_tile_id(target);
     g->mutable_pixel_size()->set_width(static_cast<quint32>(std::clamp(tile.pixelSize.width(), 0, 32768)));
     g->mutable_pixel_size()->set_height(static_cast<quint32>(std::clamp(tile.pixelSize.height(), 0, 32768)));
     switch (tile.tier) {
@@ -1083,17 +1744,75 @@ void CoreBackend::reportLockState(bool locked) {
     fire(msg);
 }
 
+// Stable Canvas one-off (§11.7): core's `session.resize`. The command only says the request was sent; whether the
+// server resized arrives as display_request_result (toast + Session.last_display_result).
 bool CoreBackend::requestRemoteResize(const rws::SessionId& session, const QSize& pixels) {
-    // rws-core has no shell-facing resolution request yet; this command id is what the shell will use.
     const std::string sid = session.value.toBytes();
     const auto it = m_sessions.find(sid);
     if (it == m_sessions.end())
         return false;
-    return coreCommand("session.display.resize",
+    if (!it->second.projection_id().empty()) {
+        emit notification(S("warn"), S("Remote resize"),
+                          S("Not supported: a projection's canvas size is chosen when it is published"));
+        return false;
+    }
+    return coreCommand("session.resize",
                        {{"endpoint", hexId(it->second.endpoint_id()).toStdString()},
-                        {"width", std::to_string(pixels.width())},
-                        {"height", std::to_string(pixels.height())}},
+                        {"width", std::to_string(std::clamp(pixels.width(), 200, 16384))},
+                        {"height", std::to_string(std::clamp(pixels.height(), 200, 16384))}},
                        S("Remote resize"));
+}
+
+// ---------------- seamless: per-window visibility ----------------
+
+void CoreBackend::sendWindowVisibility(const std::string& sessionId, quint64 windowId, v1::VisibilityTier tier) {
+    if (!m_ready)
+        return;
+    const std::string key = sessionId + ':' + std::to_string(windowId);
+    const auto it = m_windowTiers.find(key);
+    if (it != m_windowTiers.end() && it->second == tier)
+        return;
+    m_windowTiers[key] = tier;
+    v1::ClientToCore msg;
+    auto* r = msg.mutable_report_window_visibility();
+    r->set_session_id(sessionId);
+    r->set_window_id(windowId);
+    r->set_visibility(tier);
+    fire(msg);
+}
+
+void CoreBackend::reportWindowVisibility(const QString& windowId, const QString& tier) {
+    quint64 wid = 0;
+    const std::string sid = resolveWindow(windowId, &wid);
+    if (sid.empty() || !m_windows.count(sid + ':' + std::to_string(wid)) || windowSurface(sid, wid).empty())
+        return;  // only windows with their own stream have a tier
+    sendWindowVisibility(sid, wid,
+                         !m_seamlessActive || tier == S("hidden") ? v1::VISIBILITY_TIER_HIDDEN_PERSISTENT
+                         : tier == S("focused")                   ? v1::VISIBILITY_TIER_FOCUSED
+                         : tier == S("background")                ? v1::VISIBILITY_TIER_THUMBNAIL
+                                                                  : v1::VISIBILITY_TIER_VISIBLE);
+}
+
+// Streams nobody looks at are paused: while seamless mode is off every per-window stream is reported hidden.
+// When it is on, a window starts as visible and its local window refines that (focused / hidden).
+void CoreBackend::applyWindowVisibilityDefaults() {
+    for (const auto& [key, w] : m_windows) {
+        if (windowSurface(w.session_id(), w.window_id()).empty())
+            continue;
+        if (!m_seamlessActive)
+            sendWindowVisibility(w.session_id(), w.window_id(), v1::VISIBILITY_TIER_HIDDEN_PERSISTENT);
+        else if (!m_windowTiers.count(key))
+            sendWindowVisibility(w.session_id(), w.window_id(), v1::VISIBILITY_TIER_VISIBLE);
+    }
+}
+
+void CoreBackend::setSeamlessActive(bool active) {
+    if (m_seamlessActive == active)
+        return;
+    m_seamlessActive = active;
+    if (active)
+        m_windowTiers.clear();
+    applyWindowVisibilityDefaults();
 }
 
 // ---------------- persistence ----------------
@@ -1148,6 +1867,13 @@ void CoreBackend::saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool
                 *pt = o;  // audio pin, label, eligibility survive a geometry edit
         pt->set_id(t.id.value.toBytes());
         pt->set_endpoint_id(t.endpoint.value.toBytes());
+        pt->clear_projection_id();
+        if (t.projection) {  // bind the tile to the projection; core wants the real endpoint beside it
+            const std::string pid = t.projection->value.toBytes();
+            pt->set_projection_id(pid);
+            if (const auto pit = m_projectionsById.find(pid); pit != m_projectionsById.end())
+                pt->set_endpoint_id(pit->second.endpoint_id());
+        }
         pt->set_zone_id(t.zoneId.value.toBytes());
         pt->mutable_rect()->set_x(t.rectWithinZone.x);
         pt->mutable_rect()->set_y(t.rectWithinZone.y);
@@ -1242,7 +1968,8 @@ bool CoreBackend::coreCommand(const std::string& id, const std::map<std::string,
         if (r.error().code() != v1::ERROR_CODE_OK)
             emit notification(r.error().code() == v1::ERROR_CODE_UNSUPPORTED ? S("warn") : S("error"), what,
                               errorText(r.error()));
-        else if (r.has_invoke_command() && !r.invoke_command().accepted())
+        else if (r.has_invoke_command() && !r.invoke_command().accepted() &&
+                 !r.invoke_command().result().count("status"))  // a status (needs_confirmation, …) explains itself
             emit notification(S("warn"), what, S("rws-core did not accept the command"));
         if (extra)
             extra(r);
@@ -1251,10 +1978,14 @@ bool CoreBackend::coreCommand(const std::string& id, const std::map<std::string,
 }
 
 bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
+    // Commands name the endpoint row the shell means. A projection row is not an endpoint for core: its
+    // session-scoped commands are answered here.
+    const QString rowId = args.value(S("endpointId")).toString();
+    const auto projection = m_projectionsById.find(bytesId(rowId));
+    const bool isProjection = !rowId.isEmpty() && projection != m_projectionsById.end();
     auto endpointArg = [&]() -> std::map<std::string, std::string> {
-        const QString ep = args.value(S("endpointId")).toString();
-        return ep.isEmpty() ? std::map<std::string, std::string>{}
-                            : std::map<std::string, std::string>{{"endpoint", ep.toStdString()}};
+        return rowId.isEmpty() ? std::map<std::string, std::string>{}
+                               : std::map<std::string, std::string>{{"endpoint", rowId.toStdString()}};
     };
     if (id == S("workspace.activate")) {
         std::map<std::string, std::string> a;
@@ -1269,65 +2000,154 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
             else
                 a["name"] = it->second.name();
         }
+        // Core connects (and wakes) what the workspace's tiles need and leaves the input focus at none (§11.1).
         return coreCommand("workspace.activate", a, S("Activate workspace"));
     }
-    if (id == S("session.wake"))
-        return coreCommand("session.wake", endpointArg(), S("Wake"));
-    if (id == S("session.connect"))
-        return coreCommand("session.connect", endpointArg(), S("Connect"));
-    if (id == S("session.reconnect"))
-        return coreCommand("session.reconnect", endpointArg(), S("Reconnect"));
-    if (id == S("session.disconnect"))
-        return coreCommand("session.disconnect", endpointArg(), S("Disconnect"));
-    if (id == S("session.output.toggle"))
-        return coreCommand("session.output.toggle", endpointArg(), S("Output"));
-    if (id == S("audio.follow_focus") || id == S("audio.pin.toggle") || id == S("audio.mute_all") ||
-        id == S("clipboard.history") || id == S("clipboard.clear") || id == S("projection.inspect"))
+    if (id == S("session.wake") || id == S("session.connect") || id == S("session.reconnect") ||
+        id == S("session.disconnect") || id == S("session.output.toggle")) {
+        if (isProjection) {
+            const std::string ref = rowId.toStdString();
+            if (id == S("session.disconnect"))
+                return coreCommand("projection.stop", {{"projection", ref}}, S("Stop projection"));
+            if (id == S("session.connect") || id == S("session.reconnect"))  // a projection never reconnects on
+                return invokeCommand(S("projection.publish"), {{S("projectionId"), rowId}});  // its own (§14.8)
+            emit notification(S("warn"), id, S("Not supported for a projection"));
+            return false;
+        }
+        static const QHash<QString, QString> what{{S("session.wake"), S("Wake")},
+                                                  {S("session.connect"), S("Connect")},
+                                                  {S("session.reconnect"), S("Reconnect")},
+                                                  {S("session.disconnect"), S("Disconnect")},
+                                                  {S("session.output.toggle"), S("Output")}};
+        return coreCommand(id.toStdString(), endpointArg(), what.value(id));
+    }
+
+    // ---- audio (§17): core owns the policy; an endpoint that cannot play audio answers UNSUPPORTED ----
+    if (id == S("audio.follow_focus") || id == S("audio.mute_all") || id == S("audio.pin.toggle")) {
+        std::map<std::string, std::string> a;
+        QString what = id == S("audio.follow_focus") ? S("Audio follows focus")
+                       : id == S("audio.mute_all")   ? S("Mute all remote audio")
+                                                     : S("Pin audio");
+        if (id == S("audio.pin.toggle")) {
+            if (isProjection) {
+                emit notification(S("warn"), what, S("Not supported: Audio unavailable in this connection mode."));
+                return false;
+            }
+            a = endpointArg();
+            const QVariantMap row = endpoint(rowId);
+            if (!rowId.isEmpty() && row.value(S("audioSupport")).toString() == S("unsupported")) {
+                // Known before asking: say so in the endpoint's own words, do not pretend to pin.
+                emit notification(S("warn"), what + S(": ") + row.value(S("name")).toString(),
+                                  S("Not supported: ") + (row.value(S("audioDetail")).toString().isEmpty()
+                                                             ? S("Audio unavailable in this connection mode.")
+                                                             : row.value(S("audioDetail")).toString()));
+                return false;
+            }
+        }
+        if (id == S("audio.mute_all") && args.contains(S("state")))
+            a["state"] = args.value(S("state")).toString().toStdString();
+        return coreCommand(id.toStdString(), a, what, [this, id](const v1::Response& r) {
+            if (r.error().code() != v1::ERROR_CODE_OK || !r.has_invoke_command())
+                return;
+            const auto& res = r.invoke_command().result();
+            if (const auto m = res.find("mode"); m != res.end())
+                m_audioMode = m->second;
+            publishAudio();
+            if (id == S("audio.mute_all"))
+                emit notification(S("info"), m_audioMode == "mute_all" ? S("All remote audio muted")
+                                                                       : S("Remote audio unmuted"), {});
+            else if (id == S("audio.follow_focus"))
+                emit notification(S("info"), S("Audio follows focus"), {});
+            else if (const auto p = res.find("pinned"); p != res.end())
+                emit notification(S("info"), p->second == "true" ? S("Audio pinned") : S("Audio unpinned"), {});
+        });
+    }
+
+    if (id == S("clipboard.history") || id == S("clipboard.clear") || id == S("projection.inspect"))
         return coreCommand(id.toStdString(), {}, id);
     if (id == S("security.shield"))
         return coreCommand("security.shield",
                            {{"enabled", args.value(S("enabled"), !shielded()).toBool() ? "true" : "false"}},
                            S("Shield"));
-    if (id == S("clipboard.paste") || id == S("clipboard.offer.accept")) {
-        const bool confirm = id == S("clipboard.offer.accept");
-        if (confirm && !clipboardOffer().value(S("active")).toBool())
-            return false;
-        const QVariantMap target = endpoint(args.value(S("endpointId")).toString());
-        if (confirm)
-            setClipboardOffer({});
-        return coreCommand(
-            "clipboard.paste",
-            confirm ? std::map<std::string, std::string>{{"confirm", "true"}} : std::map<std::string, std::string>{},
-            S("Paste"), [this, target, confirm](const v1::Response& r) {
-                if (r.error().code() != v1::ERROR_CODE_OK || !r.has_invoke_command())
-                    return;
-                const auto& res = r.invoke_command().result();
-                const auto st = res.find("status");
-                const QString status = st == res.end() ? QString() : Q(st->second);
-                if (!confirm && status.contains(S("confirm"), Qt::CaseInsensitive)) {
-                    const auto oz = res.find("origin_zone"), tz = res.find("target_zone");
-                    const auto oe = m_epMap.find(m_lastOffer.origin_endpoint_id());
-                    setClipboardOffer(
-                        {{S("active"), true},
-                         {S("id"), hexId(m_lastOffer.offer_id())},
-                         {S("originName"), oe != m_epMap.end() ? Q(oe->second.display_name()) : S("This controller")},
-                         {S("originZone"), oz == res.end() ? QString() : Q(oz->second)},
-                         {S("targetName"), target.value(S("name"))},
-                         {S("targetZone"), tz == res.end() ? QString() : Q(tz->second)},
-                         {S("kind"), S("Text")},
-                         {S("sizeLabel"), m_lastOffer.total_size_bytes()
-                                              ? S("%1 bytes").arg(m_lastOffer.total_size_bytes())
-                                              : S("size unknown")}});
-                } else if (!status.isEmpty() && !status.contains(S("deliver"), Qt::CaseInsensitive)) {
-                    emit notification(S("warn"), S("Clipboard not pasted"), status);
-                }
-            });
+
+    // ---- clipboard (§16): every transfer is an explicit action; crossing zones needs the user's yes ----
+    if (id == S("clipboard.paste")) {
+        pasteToFocused();
+        return m_ready;
     }
-    if (id == S("clipboard.offer.reject")) {
-        setClipboardOffer({});
-        emit notification(S("info"), S("Clipboard transfer blocked"), {});
+    if (id == S("clipboard.copy_to_local")) {
+        fetchToLocalClipboard(false);
+        return m_ready;
+    }
+    if (id == S("clipboard.offer.accept") || id == S("clipboard.offer.reject")) {
+        if (m_confirmation.request_id() == 0)
+            return false;
+        resolveClipboardConfirmation(id == S("clipboard.offer.accept"));
         return true;
     }
+
+    // ---- projections (UC-113) ----
+    if (id == S("projection.publish")) {
+        std::map<std::string, std::string> a;
+        const QString existing = args.value(S("projectionId")).toString();
+        if (!existing.isEmpty()) {
+            a["projection"] = existing.toStdString();
+        } else {
+            if (rowId.isEmpty() || args.value(S("desktopId")).toString().isEmpty())
+                return false;
+            a["endpoint"] = rowId.toStdString();
+            a["desktop"] = args.value(S("desktopId")).toString().toStdString();
+            a["alias"] = args.value(S("name")).toString().trimmed().left(64).toStdString();
+            const int w = args.value(S("width")).toInt(), h = args.value(S("height")).toInt();
+            if (w >= 320 && h >= 200 && w <= 8192 && h <= 8192) {
+                a["width"] = std::to_string(w);
+                a["height"] = std::to_string(h);
+            }
+            if (args.value(S("viewOnly")).toBool())
+                a["view_only"] = "true";
+        }
+        // Only ever set by the explicit confirmation step for a source that changes the endpoint's console.
+        if (args.value(S("confirmed")).toBool())
+            a["confirm"] = "true";
+        return coreCommand("projection.publish", a, S("Publish as screen"), [this](const v1::Response& r) {
+            if (r.error().code() == v1::ERROR_CODE_OK)
+                emit notification(S("info"), S("Projection starting"),
+                                  r.has_invoke_command() && r.invoke_command().result().count("alias")
+                                      ? Q(r.invoke_command().result().at("alias")).left(64)
+                                      : QString());
+        });
+    }
+    if (id == S("projection.stop")) {
+        QString ref = args.value(S("projectionId")).toString();
+        if (ref.isEmpty() && isProjection)
+            ref = rowId;
+        if (ref.isEmpty())
+            return false;
+        // Closes the transport only: never destroy=true from here (§5.15 step 10).
+        return coreCommand("projection.stop", {{"projection", ref.toStdString()}}, S("Stop projection"));
+    }
+    if (id == S("projection.remove")) {
+        QString ref = args.value(S("projectionId")).toString();
+        if (ref.isEmpty() && isProjection)
+            ref = rowId;
+        if (ref.isEmpty() || !m_ready)
+            return false;
+        v1::ClientToCore msg;
+        msg.mutable_delete_projection()->set_id(bytesId(ref));
+        request(msg, [this](const v1::Response& r) {
+            if (r.error().code() != v1::ERROR_CODE_OK)
+                emit notification(S("error"), S("Remove projection"), errorText(r.error()));
+            else
+                emit notification(S("info"), S("Projection removed"),
+                                  S("The desktop on the endpoint is untouched"));
+        });
+        return true;
+    }
+    if (id == S("projection.focus"))
+        return coreCommand("projection.focus",
+                           {{"projection", args.value(S("projectionId")).toString().toStdString()}},
+                           S("Focus projection"));
+
     if (id == S("dev.fakeEndpoint")) {
         // Development helper (scripts only, not in the palette): simulated endpoint + one-tile workspace + connect.
         if (!m_ready)
@@ -1382,6 +2202,295 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
     return coreCommand(id.toStdString(), {}, id);  // unknown ids are answered honestly by core (NotFound/Unsupported)
 }
 
+// ---------------- clipboard bridge (§16) ----------------
+//
+// controller -> remote:  a local copy is announced as a content-free offer (when the policy allows). Core then
+//   asks for the text; that request is only *noted*. The text is read from QClipboard and handed to the broker
+//   when, and only when, the user pastes (clipboard.paste) while the controller's item is the newest one. Where
+//   it may go from the broker is core's trust-zone decision, with a confirmation when zones are crossed.
+// remote -> controller:  never automatic. `clipboard.copy_to_local` asks the broker for its current item for this
+//   computer's clipboard; a cross-zone answer comes back as a confirmation request first.
+
+void CoreBackend::onLocalClipboardChanged() {
+    auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance());
+    if (!app || m_settingClipboard)
+        return;  // our own write (remote -> local) is not a local copy
+    m_localOfferId.clear();
+    m_localContentWanted = false;
+    if (!m_ready || !m_offerLocalCopies || shielded())
+        return;
+    const QMimeData* mime = app->clipboard()->mimeData();
+    if (!mime || !mime->hasText())
+        return;
+    const qsizetype size = mime->text().toUtf8().size();  // size only; the text stays here
+    if (size <= 0)
+        return;
+    m_localOfferId = rws::Uuid::generate().toBytes();
+    v1::ClientToCore msg;
+    auto* o = msg.mutable_clipboard_offer();
+    o->set_offer_id(m_localOfferId);
+    auto* f = o->add_formats();
+    f->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+    f->set_size_bytes(static_cast<quint64>(size));
+    o->set_total_size_bytes(static_cast<quint64>(size));
+    o->set_monotonic_time_ns(rws::frame::monotonicNowNs());
+    const std::string offered = m_localOfferId;
+    request(msg, [this, offered](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK && offered == m_localOfferId) {
+            m_localOfferId.clear();  // refused (too large, shielded): nothing local is on offer
+            m_localContentWanted = false;
+        }
+    });
+}
+
+// Hands the local clipboard text to the broker if core is waiting for it. Only called from an explicit paste.
+void CoreBackend::answerClipboardRequest(std::function<void(bool)> then) {
+    auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance());
+    const bool controllerIsNewest = m_lastOffer.origin_session_id().empty() && m_lastOffer.origin_endpoint_id().empty();
+    if (!app || !m_localContentWanted || m_localOfferId.empty() || !controllerIsNewest) {
+        then(true);
+        return;
+    }
+    v1::ClientToCore msg;
+    auto* d = msg.mutable_clipboard_data();
+    d->set_offer_id(m_localOfferId);
+    d->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+    QByteArray text = app->clipboard()->text().toUtf8();
+    d->set_data(text.constData(), static_cast<std::size_t>(text.size()));
+    text.fill('\0');
+    m_localContentWanted = false;
+    request(msg, [this, then](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK)
+            emit notification(S("warn"), S("Clipboard"), errorText(r.error()));
+        then(r.error().code() == v1::ERROR_CODE_OK);
+    });
+    wipe(*d->mutable_data());
+}
+
+void CoreBackend::pasteToFocused() {
+    if (!m_ready) {
+        emit notification(S("error"), S("rws-core is not connected"), S("Paste was not sent"));
+        return;
+    }
+    answerClipboardRequest([this](bool ok) {
+        if (!ok)
+            return;
+        coreCommand("clipboard.paste", {}, S("Paste"), [this](const v1::Response& r) {
+            if (r.error().code() != v1::ERROR_CODE_OK || !r.has_invoke_command())
+                return;
+            const auto& res = r.invoke_command().result();
+            const auto st = res.find("status");
+            const QString status = st == res.end() ? QString() : Q(st->second);
+            // needs_confirmation: the clipboard_confirmation event opens the prompt. fetching: core delivers (or
+            // notifies) once the origin answered.
+            if (status == S("fetching"))
+                emit notification(S("info"), S("Clipboard"), S("Fetching the text from its origin…"));
+            else if (!status.isEmpty() && !status.contains(S("deliver"), Qt::CaseInsensitive) &&
+                     !status.contains(S("confirm"), Qt::CaseInsensitive))
+                emit notification(S("warn"), S("Clipboard not pasted"), status.left(120));
+        });
+    });
+}
+
+void CoreBackend::fetchToLocalClipboard(bool confirmed) {
+    if (!m_ready) {
+        emit notification(S("error"), S("rws-core is not connected"), S("Nothing was copied"));
+        return;
+    }
+    v1::ClientToCore msg;
+    auto* q = msg.mutable_clipboard_request();  // empty offer id = the broker's current item
+    q->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+    q->set_max_bytes(8u << 20);
+    q->set_confirmed(confirmed);
+    request(msg, [this](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK) {
+            // A cross-zone item: core raised a confirmation (shown by the clipboard_confirmation event).
+            if (r.error().code() == v1::ERROR_CODE_PERMISSION_DENIED &&
+                r.error().message().find("needs_confirmation") != std::string::npos)
+                return;
+            emit notification(S("warn"), S("Clipboard not copied to this computer"), errorText(r.error()));
+            return;
+        }
+        auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance());
+        if (!app || !r.has_clipboard_data())
+            return;
+        QString text = QString::fromUtf8(r.clipboard_data().data().data(),
+                                         static_cast<qsizetype>(r.clipboard_data().data().size()));
+        m_settingClipboard = true;
+        app->clipboard()->setText(text);
+        m_settingClipboard = false;
+        m_localOfferId.clear();  // what is in the local clipboard now came from the broker: never offered back
+        m_localContentWanted = false;
+        const qsizetype n = text.size();
+        text.fill(QChar(0));
+        emit notification(S("success"), S("Copied to this computer's clipboard"), S("%1 characters").arg(n));
+    });
+}
+
+void CoreBackend::resolveClipboardConfirmation(bool allow) {
+    const quint64 id = m_confirmation.request_id();
+    const bool toController = m_confirmation.target_session_id().empty() && m_confirmation.target_endpoint_id().empty();
+    m_confirmation.Clear();
+    m_confirmationTimer.stop();
+    setClipboardOffer({});
+    coreCommand("clipboard.confirm", {{"request", std::to_string(id)}, {"allow", allow ? "true" : "false"}},
+                S("Clipboard confirmation"), [this, allow, toController](const v1::Response& r) {
+                    if (r.error().code() != v1::ERROR_CODE_OK)
+                        return;
+                    if (!allow)
+                        emit notification(S("info"), S("Clipboard transfer blocked"), {});
+                    else if (toController)
+                        fetchToLocalClipboard(true);  // approved: fetch for this computer's clipboard
+                    else
+                        emit notification(S("success"), S("Clipboard transfer allowed once"), {});
+                });
+}
+
+// ---------------- virtual desktops, companions ----------------
+
+void CoreBackend::refreshVirtualDesktops(const QString& endpointId, bool refresh) {
+    const std::string ep = bytesId(endpointId);
+    if (!m_ready || !m_epMap.count(ep))
+        return;
+    Desktops& d = m_desktops[ep];
+    if (d.pending || (d.queried && !refresh))
+        return;
+    d.pending = true;
+    scheduleRebuild();
+    v1::ClientToCore msg;
+    msg.mutable_list_virtual_desktops()->set_endpoint_id(ep);
+    msg.mutable_list_virtual_desktops()->set_refresh(refresh);
+    request(msg, [this, ep](const v1::Response& r) {
+        Desktops& out = m_desktops[ep];
+        out.pending = false;
+        out.queried = true;
+        out.desktops.clear();
+        out.status.Clear();
+        if (r.error().code() != v1::ERROR_CODE_OK || !r.has_list_virtual_desktops()) {
+            out.status.mutable_error()->set_code(r.error().code() != v1::ERROR_CODE_OK ? r.error().code()
+                                                                                       : v1::ERROR_CODE_INTERNAL);
+            out.status.mutable_error()->set_message(r.error().message());
+        } else {
+            const auto& l = r.list_virtual_desktops();
+            for (const auto& e : l.endpoints())
+                if (e.endpoint_id() == ep)
+                    out.status = e;
+            for (const auto& d2 : l.desktops())
+                if ((d2.endpoint_id().empty() || d2.endpoint_id() == ep) && out.desktops.size() < 64)
+                    out.desktops.push_back(d2);
+        }
+        scheduleRebuild();
+    });
+}
+
+void CoreBackend::refreshCompanions() {
+    if (!m_ready)
+        return;
+    v1::ClientToCore msg;
+    msg.mutable_list_relays();
+    request(msg, [this](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK || !r.has_list_relays())
+            return;
+        m_relays.assign(r.list_relays().relays().begin(), r.list_relays().relays().end());
+        QVariantList rows;
+        for (const auto& c : m_relays) {
+            QStringList scopes;
+            for (const auto& s : c.scopes())
+                scopes << Q(s).left(48);
+            rows.push_back(QVariantMap{{S("id"), hexId(c.id())},
+                                       {S("name"), Q(c.name()).left(64)},
+                                       {S("address"), Q(c.address()).left(128)},
+                                       {S("fingerprint"), Q(c.fingerprint_sha256()).left(128)},
+                                       {S("companionName"), Q(c.companion_name()).left(64)},
+                                       {S("scopes"), scopes}});
+        }
+        setCompanions(rows);
+        scheduleRebuild();
+    });
+}
+
+// The one-time code goes straight into the request (sent with sendSensitive, see request()) and every copy this
+// function can reach is wiped; it is never stored, logged or echoed back in enrolState.
+void CoreBackend::enrolCompanion(const QVariantMap& spec, const QString& code) {
+    const QString name = spec.value(S("name")).toString().trimmed().left(64);
+    const QString address = spec.value(S("address")).toString().trimmed();
+    static const QRegularExpression addrRe(S("^[A-Za-z0-9_.\\-\\[\\]:]{1,260}$"));
+    QString problem;
+    if (!m_ready)
+        problem = S("rws-core is not connected");
+    else if (!addrRe.match(address).hasMatch())
+        problem = S("Address must be host or host:port");
+    else if (code.trimmed().isEmpty())
+        problem = S("Enter the one-time code shown by `rws-companion enrol-code`");
+    else if (code.size() > 256)
+        problem = S("That is not an enrolment code");
+    if (!problem.isEmpty()) {
+        setEnrolState({{S("state"), S("failed")}, {S("message"), problem}});
+        return;
+    }
+    v1::ClientToCore msg;
+    auto* en = msg.mutable_relay_enrol();
+    en->set_name(name.toStdString());
+    en->set_address(address.toStdString());
+    QStringList wanted;
+    for (const QVariant& s : spec.value(S("scopes")).toList()) {
+        const QString scope = s.toString();
+        static const QSet<QString> known{S("health"), S("projection"), S("seamless"), S("relay.wake")};
+        if (known.contains(scope)) {
+            en->add_scopes(scope.toStdString());
+            wanted << scope;
+        }
+    }
+    {
+        QByteArray utf8 = code.trimmed().toUtf8();
+        en->mutable_code()->set_secret(utf8.constData(), static_cast<std::size_t>(utf8.size()));
+        en->mutable_code()->set_sensitive(true);
+        utf8.fill('\0');
+    }
+    const std::string endpointId = bytesId(spec.value(S("endpointId")).toString());
+    setEnrolState({{S("state"), S("busy")}, {S("message"), S("Proving the code to ") + address + S("…")}});
+    request(msg, [this, endpointId, address](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK || !r.has_relay_enrol()) {
+            setEnrolState({{S("state"), S("failed")}, {S("message"), errorText(r.error())}});
+            return;
+        }
+        const auto& relay = r.relay_enrol().relay();
+        QStringList missing, granted;
+        for (const auto& m : r.relay_enrol().missing_scopes())
+            missing << Q(m).left(48);
+        for (const auto& g : relay.scopes())
+            granted << Q(g).left(48);
+        QString message = S("Enrolled %1 · pinned certificate %2…")
+                              .arg(Q(relay.name()).left(64), Q(relay.fingerprint_sha256()).left(16));
+        if (!missing.isEmpty())
+            message += S(" · the code did NOT grant: ") + missing.join(S(", "));
+        setEnrolState({{S("state"), S("ok")},
+                       {S("message"), message},
+                       {S("missingScopes"), missing},
+                       {S("grantedScopes"), granted},
+                       {S("companionId"), hexId(relay.id())}});
+        emit notification(missing.isEmpty() ? S("success") : S("warn"), S("Companion enrolled"), message);
+        refreshCompanions();
+        // "This companion runs on that endpoint": projection and the seamless tunnel then go through it.
+        if (const auto eit = m_epMap.find(endpointId); eit != m_epMap.end()) {
+            v1::ClientToCore up;
+            v1::Endpoint* e = up.mutable_upsert_endpoint()->mutable_endpoint();
+            *e = eit->second;
+            e->clear_status();
+            e->set_companion_id(relay.id());
+            request(up, [this, endpointId](const v1::Response& ur) {
+                if (ur.error().code() != v1::ERROR_CODE_OK) {
+                    emit notification(S("warn"), S("Companion not associated with the endpoint"), errorText(ur.error()));
+                    return;
+                }
+                m_desktops.erase(endpointId);
+                refreshVirtualDesktops(hexId(endpointId), true);
+            });
+        }
+    });
+    wipe(*en->mutable_code()->mutable_secret());
+}
+
 // ---------------- input ----------------
 
 std::string CoreBackend::resolveWindow(const QString& windowId, quint64* number) const {
@@ -1406,7 +2515,7 @@ void CoreBackend::sendKey(const rws::SessionId& session, const rws::input::KeyEv
     auto* k = msg.mutable_input()->mutable_keyboard();
     k->set_session_id(sid);
     k->set_sequence(++m_inputSequence);
-    k->set_monotonic_time_ns(ev.timeNs);
+    k->set_monotonic_time_ns(rws::frame::monotonicNowNs());  // CLOCK_MONOTONIC: core's routing-latency metric
     k->set_physical_usage(ev.usage);
     k->set_platform_scancode(ev.platformScancode);
     if (ev.unicode >= 0x20 && ev.unicode != 0x7f && ev.unicode <= 0x10FFFF)
@@ -1417,6 +2526,31 @@ void CoreBackend::sendKey(const rws::SessionId& session, const rws::input::KeyEv
     k->set_preference(ev.usage == rws::input::kNoUsage ? v1::INPUT_ENCODING_PREFERENCE_UNICODE
                                                        : v1::INPUT_ENCODING_PREFERENCE_PHYSICAL);
     k->set_window_id(windowId);
+    if (windowId != 0) {
+        // A seamless window with its own stream gets keys through the agent, which injects keysyms: the symbol
+        // the key produces (Shift+. is '>'), like RFB. The release names the keysym its press named, whatever the
+        // modifiers are by then.
+        const auto held = std::make_pair(sid, ev.usage);
+        std::uint32_t keysym = 0;
+        if (!ev.pressed && ev.usage != rws::input::kNoUsage)
+            if (const auto it = m_windowKeysyms.find(held); it != m_windowKeysyms.end()) {
+                keysym = it->second;
+                m_windowKeysyms.erase(it);
+            }
+        if (keysym == 0)
+            keysym = rws::input::usageToKeysym(ev.usage);  // non-printable keys and modifiers
+        if (keysym == 0 && ev.unicode >= 0x20 && ev.unicode != 0x7f)
+            keysym = rws::input::unicodeToKeysym(ev.unicode);
+        if (keysym == 0)  // no text (Ctrl / Alt chord, or a release without its press): the key's base character
+            if (const char32_t base = rws::input::usLayoutChar(ev.usage, false))
+                keysym = rws::input::unicodeToKeysym(base);
+        if (ev.pressed && ev.usage != rws::input::kNoUsage && keysym != 0) {
+            if (m_windowKeysyms.size() > 256)
+                m_windowKeysyms.clear();
+            m_windowKeysyms[held] = keysym;
+        }
+        k->set_keysym(keysym);
+    }
     fire(msg);
 }
 
@@ -1430,7 +2564,7 @@ void CoreBackend::sendPointer(const rws::SessionId& session, const rws::input::P
     auto* p = msg.mutable_input()->mutable_pointer();
     p->set_session_id(sid);
     p->set_sequence(++m_inputSequence);
-    p->set_monotonic_time_ns(ev.timeNs);
+    p->set_monotonic_time_ns(rws::frame::monotonicNowNs());
     if (ev.dx != 0 || ev.dy != 0) {
         p->set_relative(true);
         p->set_dx(std::clamp(ev.dx, -32768, 32767));
@@ -1456,8 +2590,19 @@ void CoreBackend::sendPointer(const rws::SessionId& session, const rws::input::P
         p->set_wheel_delta_y(std::clamp(ev.wheelY, -12000, 12000));
     }
     p->set_window_id(windowId);
-    if (!surfaceId.isEmpty() && surfaceId.startsWith(S("surface:")))
-        p->set_surface_id(bytesId(surfaceId.mid(8)));
+    if (!surfaceId.isEmpty() && surfaceId.startsWith(S("surface:"))) {
+        const std::string surface = bytesId(surfaceId.mid(8));
+        const auto sess = m_sessions.find(sid);
+        const auto win = m_windows.find(sid + ':' + std::to_string(windowId));
+        if (windowId != 0 && sess != m_sessions.end() && !sess->second.seamless_input() && win != m_windows.end() &&
+            !p->relative()) {
+            // The window has its own surface but the agent cannot inject (Session.seamless_input is false): the
+            // event goes to the session's worker, which wants desktop coordinates.
+            p->set_x(std::clamp(ev.x + win->second.rect().x(), 0, 65535));
+            p->set_y(std::clamp(ev.y + win->second.rect().y(), 0, 65535));
+        } else
+            p->set_surface_id(surface);  // surface-local pixels
+    }
     fire(msg);
 }
 
@@ -1472,16 +2617,61 @@ void CoreBackend::releaseAllInput(const rws::SessionId& session) {
 
 // ---------------- endpoints and credentials ----------------
 
+QVariantMap CoreBackend::endpointSpec(const QString& endpointId) const {
+    const auto it = m_epMap.find(bytesId(endpointId));
+    if (it == m_epMap.end())
+        return {};
+    const v1::Endpoint& e = it->second;
+    const v1::ConnectionProfile* p = nullptr;
+    for (const auto& c : e.profiles())
+        if (!p || c.is_default())
+            p = &c;
+    return {{S("id"), hexId(e.id())},
+            {S("name"), Q(e.display_name())},
+            {S("protocol"), p && p->protocol() == v1::PROTOCOL_VNC ? S("VNC") : S("RDP")},
+            {S("host"), p && !p->host().empty() ? Q(p->host()) : (e.addresses_size() ? Q(e.addresses(0)) : QString())},
+            {S("port"), p ? static_cast<int>(p->port()) : 0},
+            {S("username"), p ? Q(p->username()) : QString()},
+            {S("sessionMode"), p && p->session_mode() != v1::SESSION_MODE_SESSION &&
+                                       p->session_mode() != v1::SESSION_MODE_UNKNOWN
+                                   ? S("console")
+                                   : S("session")},
+            {S("wolMac"), Q(e.wake_on_lan().mac_address())},
+            {S("trustZone"), e.trust_zone() == v1::TRUST_ZONE_RESTRICTED ? S("production")
+                             : e.trust_zone() == v1::TRUST_ZONE_PERSONAL ? S("personal")
+                                                                         : S("work")},
+            {S("driveRedirection"), !p                                                           ? S("off")
+                                    : p->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_ONLY ? S("ro")
+                                    : p->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_WRITE
+                                        ? S("rw")
+                                        : S("off")},
+            {S("gatewayHost"), p ? Q(p->gateway_host()) : QString()},
+            {S("gatewayPort"), p ? static_cast<int>(p->gateway_port()) : 0},
+            {S("gatewayUsername"), p ? Q(p->gateway_username()) : QString()},
+            {S("gatewayDomain"), p ? Q(p->gateway_domain()) : QString()},
+            {S("companionId"), hexId(e.companion_id())},
+            {S("hasCredential"), p && !p->credential_id().empty()},
+            {S("hasGatewayCredential"), p && !p->gateway_credential_id().empty()}};
+}
+
 QString CoreBackend::addEndpoint(const QVariantMap& spec) {
     const QString name = spec.value(S("name")).toString().trimmed().left(64),
                   host = spec.value(S("host")).toString().trimmed();
     const QString proto = spec.value(S("protocol")).toString(), mac = spec.value(S("wolMac")).toString().trimmed();
     const int port = spec.value(S("port")).toInt();
+    const QString gwHost = spec.value(S("gatewayHost")).toString().trimmed();
+    const int gwPort = spec.value(S("gatewayPort")).toInt();
+    const QString drive = spec.value(S("driveRedirection"), S("off")).toString();
+    const QString editId = spec.value(S("id")).toString();
+    const auto existing = editId.isEmpty() ? m_epMap.end() : m_epMap.find(bytesId(editId));
+    const bool edit = existing != m_epMap.end();
     static const QRegularExpression hostRe(S("^[A-Za-z0-9_.:\\-\\[\\]]{1,253}$")),
         macRe(S("^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$"));
     QString problem;
     if (!m_ready)
         problem = S("rws-core is not connected");
+    else if (!editId.isEmpty() && !edit)
+        problem = S("That endpoint no longer exists");
     else if (name.isEmpty())
         problem = S("Name is required");
     else if (!hostRe.match(host).hasMatch())
@@ -1492,59 +2682,118 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
         problem = S("Port must be 1–65535");
     else if (!mac.isEmpty() && !macRe.match(mac).hasMatch())
         problem = S("Wake-on-LAN MAC must look like 00:11:22:33:44:55");
+    else if (!gwHost.isEmpty() && !hostRe.match(gwHost).hasMatch())
+        problem = S("Gateway must be a DNS name or IP address");
+    else if (!gwHost.isEmpty() && (gwPort < 0 || gwPort > 65535))
+        problem = S("Gateway port must be 1–65535 (empty = 443)");
+    else if (proto != S("RDP") && (!gwHost.isEmpty() || drive != S("off")))
+        problem = S("Gateway and drive redirection are RDP features");
+    else if (drive != S("off") && drive != S("ro") && drive != S("rw"))
+        problem = S("Drive redirection must be off, read-only or read-write");
     if (!problem.isEmpty()) {
-        emit notification(S("error"), S("Cannot add endpoint"), problem);
+        emit notification(S("error"), edit ? S("Cannot save endpoint") : S("Cannot add endpoint"), problem);
         return {};
     }
     const QString zone = spec.value(S("trustZone")).toString();
     PendingEndpoint pending;
+    pending.edit = edit;
     pending.vnc = proto == S("VNC");
     pending.username = spec.value(S("username")).toString().left(128).toStdString();
+    pending.gatewayUsername = spec.value(S("gatewayUsername")).toString().left(128).toStdString();
     v1::Endpoint& e = pending.endpoint;
+    if (edit) {
+        e = existing->second;  // keep slot, colour, companion, tags, the profile's policies and credential link
+        e.clear_status();
+    }
     e.set_display_name(name.toStdString());
-    e.set_alias(name.toLower().remove(QRegularExpression(S("[^a-z0-9_-]"))).left(32).toStdString());
+    if (!edit)
+        e.set_alias(name.toLower().remove(QRegularExpression(S("[^a-z0-9_-]"))).left(32).toStdString());
     e.set_trust_zone(zone == S("production") ? v1::TRUST_ZONE_RESTRICTED
                      : zone == S("personal") ? v1::TRUST_ZONE_PERSONAL
                                              : v1::TRUST_ZONE_WORK);
+    e.clear_addresses();
     e.add_addresses(host.toStdString());
     if (!mac.isEmpty())
         e.mutable_wake_on_lan()->set_mac_address(
             mac.toLower().replace(QLatin1Char('-'), QLatin1Char(':')).toStdString());
-    auto* p = e.add_profiles();
-    p->set_name("default");
+    else if (edit)
+        e.mutable_wake_on_lan()->clear_mac_address();
+    if (spec.contains(S("companionId"))) {
+        const std::string companion = bytesId(spec.value(S("companionId")).toString());
+        bool known = companion.empty();
+        for (const auto& r : m_relays)
+            known = known || r.id() == companion;
+        if (known)
+            e.set_companion_id(companion);
+    }
+    v1::ConnectionProfile* p = nullptr;
+    for (auto& c : *e.mutable_profiles())
+        if (!p || c.is_default())
+            p = &c;
+    if (!p) {
+        p = e.add_profiles();
+        p->set_name("default");
+    }
     p->set_protocol(pending.vnc ? v1::PROTOCOL_VNC : v1::PROTOCOL_RDP);
     p->set_host(host.toStdString());
     p->set_port(static_cast<quint32>(port));
-    p->set_session_mode(spec.value(S("sessionMode")).toString() == S("console") ? v1::SESSION_MODE_CONSOLE_MIRROR
-                                                                                : v1::SESSION_MODE_SESSION);
+    const bool console = spec.value(S("sessionMode")).toString() == S("console");
+    // Keep a current-session-share profile as it is when the dialog still says "console".
+    if (!(edit && console && p->session_mode() == v1::SESSION_MODE_CURRENT_SESSION_SHARE))
+        p->set_session_mode(console ? v1::SESSION_MODE_CONSOLE_MIRROR : v1::SESSION_MODE_SESSION);
     p->set_username(pending.username);
     p->set_is_default(true);
+    // RDP Gateway (UC-110) and drive redirection (§16.6). The gateway has its own user and its own credential.
+    p->set_gateway_host(gwHost.toStdString());
+    p->set_gateway_port(gwHost.isEmpty() ? 0u : static_cast<quint32>(gwPort > 0 ? gwPort : 443));
+    p->set_gateway_username(gwHost.isEmpty() ? std::string() : pending.gatewayUsername);
+    p->set_gateway_domain(gwHost.isEmpty() ? std::string()
+                                           : spec.value(S("gatewayDomain")).toString().left(128).toStdString());
+    if (gwHost.isEmpty())
+        p->clear_gateway_credential_id();
+    p->set_drive_redirection(drive == S("rw")   ? v1::DRIVE_REDIRECTION_MODE_READ_WRITE
+                             : drive == S("ro") ? v1::DRIVE_REDIRECTION_MODE_READ_ONLY
+                                                : v1::DRIVE_REDIRECTION_MODE_OFF);
     const QString requestId = S("add-%1").arg(m_nextRequest);
     m_pendingEndpoints.insert(requestId, std::move(pending));
     v1::ClientToCore msg;
     *msg.mutable_upsert_endpoint()->mutable_endpoint() = m_pendingEndpoints[requestId].endpoint;
-    request(msg, [this, requestId, name](const v1::Response& r) {
+    request(msg, [this, requestId, name, edit](const v1::Response& r) {
         auto it = m_pendingEndpoints.find(requestId);
         if (it == m_pendingEndpoints.end())
             return;
         if (r.error().code() != v1::ERROR_CODE_OK || !r.has_upsert_endpoint()) {
             wipe(it->secret);
+            wipe(it->gatewaySecret);
             m_pendingEndpoints.erase(it);
-            emit notification(S("error"), S("Endpoint was not added"), errorText(r.error()));
+            emit notification(S("error"), edit ? S("Endpoint was not saved") : S("Endpoint was not added"),
+                              errorText(r.error()));
             return;
         }
         it->endpoint = r.upsert_endpoint().endpoint();
         it->endpointId = it->endpoint.id();
-        emit notification(S("success"), S("Endpoint added"), name);
+        const auto& prof = it->endpoint.profiles_size() ? it->endpoint.profiles(0) : v1::ConnectionProfile();
+        QString note = name;
+        if (prof.drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_WRITE &&
+            it->endpoint.trust_zone() == v1::TRUST_ZONE_RESTRICTED)
+            note += S(" · drive is read-only in the production zone");
+        emit notification(S("success"), edit ? S("Endpoint saved") : S("Endpoint added"), note);
         finishEndpointCredential(requestId);
     });
     return requestId;
 }
 
+// requestId        : the endpoint's password (empty = none given / keep the stored one)
+// requestId#gateway: the gateway password; must be submitted before the endpoint's own.
 void CoreBackend::submitSecret(const QString& requestId, const QString& secret) {
-    auto it = m_pendingEndpoints.find(requestId);
+    const bool gateway = requestId.endsWith(S("#gateway"));
+    auto it = m_pendingEndpoints.find(gateway ? requestId.chopped(8) : requestId);
     if (it == m_pendingEndpoints.end())
         return;
+    if (gateway) {
+        it->gatewaySecret = secret.toStdString();
+        return;
+    }
     it->secret = secret.toStdString();
     it->haveSecret = true;
     finishEndpointCredential(requestId);
@@ -1554,39 +2803,62 @@ void CoreBackend::finishEndpointCredential(const QString& requestId) {
     auto it = m_pendingEndpoints.find(requestId);
     if (it == m_pendingEndpoints.end() || !it->haveSecret || it->endpointId.empty())
         return;
-    if (it->secret.empty()) {
-        m_pendingEndpoints.erase(it);
-        return;
-    }  // no password given: core will prompt on connect
-    v1::ClientToCore msg;
-    auto* sc = msg.mutable_set_credential();
-    sc->mutable_credential()->set_name(it->endpoint.display_name());
-    sc->mutable_credential()->set_username(it->username);
-    sc->mutable_credential()->set_kind(it->vnc ? v1::CREDENTIAL_KIND_VNC_PASSWORD : v1::CREDENTIAL_KIND_PASSWORD);
-    sc->mutable_credential()->add_allowed_endpoint_ids(it->endpointId);
-    sc->mutable_secret()->set_secret(it->secret);
-    sc->mutable_secret()->set_sensitive(true);
-    sc->set_remember(true);
+    // Up to two credentials: the endpoint's and the gateway's. Each goes to the vault once (SetCredential, sent
+    // with sendSensitive) and is then referenced from the profile; nothing is kept here.
+    struct Store {
+        std::string secret, username, name;
+        v1::CredentialKind kind;
+        bool gateway;
+    };
+    auto stores = std::make_shared<std::vector<Store>>();
+    if (!it->secret.empty())
+        stores->push_back({it->secret, it->username, it->endpoint.display_name(),
+                           it->vnc ? v1::CREDENTIAL_KIND_VNC_PASSWORD : v1::CREDENTIAL_KIND_PASSWORD, false});
+    if (!it->gatewaySecret.empty() && it->endpoint.profiles_size() && !it->endpoint.profiles(0).gateway_host().empty())
+        stores->push_back({it->gatewaySecret, it->gatewayUsername.empty() ? it->username : it->gatewayUsername,
+                           it->endpoint.display_name() + " (gateway)", v1::CREDENTIAL_KIND_PASSWORD, true});
     wipe(it->secret);
-    const v1::Endpoint endpoint = it->endpoint;
+    wipe(it->gatewaySecret);
+    const auto endpoint = std::make_shared<v1::Endpoint>(it->endpoint);
     m_pendingEndpoints.erase(it);
-    request(msg, [this, endpoint](const v1::Response& r) {
-        if (r.error().code() != v1::ERROR_CODE_OK || !r.has_set_credential()) {
-            emit notification(S("error"), S("Credential was not stored"), errorText(r.error()));
-            return;
-        }
-        v1::ClientToCore link;  // reference the credential from the endpoint's default profile
-        v1::Endpoint* e = link.mutable_upsert_endpoint()->mutable_endpoint();
-        *e = endpoint;
-        if (e->profiles_size() > 0)
-            e->mutable_profiles(0)->set_credential_id(r.set_credential().credential().id());
-        request(link, [this](const v1::Response& lr) {
-            if (lr.error().code() != v1::ERROR_CODE_OK)
-                emit notification(S("warn"), S("Credential stored but not linked"), errorText(lr.error()));
+    if (stores->empty())
+        return;  // no password given: core prompts on connect (new endpoint) or keeps the stored one (edit)
+    endpoint->clear_status();
+    auto remaining = std::make_shared<int>(static_cast<int>(stores->size()));
+    for (Store& st : *stores) {
+        v1::ClientToCore msg;
+        auto* sc = msg.mutable_set_credential();
+        sc->mutable_credential()->set_name(st.name);
+        sc->mutable_credential()->set_username(st.username);
+        sc->mutable_credential()->set_kind(st.kind);
+        sc->mutable_credential()->add_allowed_endpoint_ids(endpoint->id());
+        sc->mutable_secret()->set_secret(st.secret);
+        sc->mutable_secret()->set_sensitive(true);
+        sc->set_remember(true);
+        wipe(st.secret);
+        const bool gateway = st.gateway;
+        request(msg, [this, endpoint, remaining, gateway](const v1::Response& r) {
+            if (r.error().code() != v1::ERROR_CODE_OK || !r.has_set_credential())
+                emit notification(S("error"), gateway ? S("Gateway credential was not stored")
+                                                      : S("Credential was not stored"), errorText(r.error()));
+            else if (endpoint->profiles_size() > 0) {
+                if (gateway)
+                    endpoint->mutable_profiles(0)->set_gateway_credential_id(r.set_credential().credential().id());
+                else
+                    endpoint->mutable_profiles(0)->set_credential_id(r.set_credential().credential().id());
+            }
+            if (--*remaining > 0)
+                return;
+            v1::ClientToCore link;  // reference the credential(s) from the endpoint's default profile
+            *link.mutable_upsert_endpoint()->mutable_endpoint() = *endpoint;
+            request(link, [this](const v1::Response& lr) {
+                if (lr.error().code() != v1::ERROR_CODE_OK)
+                    emit notification(S("warn"), S("Credential stored but not linked"), errorText(lr.error()));
+            });
         });
-    });
-    // The serialized request held a copy of the secret; scrub ours.
-    wipe(*sc->mutable_secret()->mutable_secret());
+        // The serialised request held a copy of the secret (wiped by sendSensitive); scrub ours.
+        wipe(*sc->mutable_secret()->mutable_secret());
+    }
 }
 
 // ---------------- seamless windows ----------------

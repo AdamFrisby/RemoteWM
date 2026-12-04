@@ -23,8 +23,15 @@ QVariantMap cap(const char* key, const char* label, bool ok, const char* reason 
     return {{S("key"), S(key)}, {S("label"), S(label)}, {S("supported"), ok}, {S("reason"), S(reason)}};
 }
 QVariantMap vd(const char* id, const char* name, const char* mode, const char* note = "") {
-    return {
-        {S("id"), S(id)}, {S("name"), S(name)}, {S("mode"), S(mode)}, {S("published"), false}, {S("note"), S(note)}};
+    return {{S("id"), S(id)},
+            {S("name"), S(name)},
+            {S("mode"), S(mode)},
+            {S("published"), false},
+            {S("note"), S(note)},
+            {S("provenance"), S("demo provider · synthetic data")},
+            {S("consoleImpact"), S(mode) == S("Active-only")},
+            {S("projectionId"), QString()},
+            {S("projectionState"), QString()}};
 }
 const char* kModeReason = "Not supported by this endpoint mode";
 std::string cap1(std::string s) {
@@ -291,6 +298,14 @@ QVariantMap DemoBackend::endpointRow(const Endpoint& e) const {
                                               : S("bad");
     const QString fresh = e.suppressed && e.freshness == S("live") ? S("suppressed") : e.freshness;
     return {{S("id"), e.id},
+            {S("kind"), S("endpoint")},
+            {S("desktopsStatus"),
+             QVariantMap{{S("queried"), true}, {S("provider"), S("demo")}, {S("observed"), S("now")}}},
+            {S("audioSupport"), vnc ? S("unsupported") : S("protocol_audio")},
+            {S("audioAction"), vnc ? S("unavailable") : (m_muted || sessionId(e) != m_focusSession) ? S("mute") : S("play")},
+            {S("audioReason"), vnc ? S("unsupported") : m_muted ? S("mute_all") : sessionId(e) == m_focusSession ? S("focused") : S("background")},
+            {S("audioPinned"), m_pinnedAudio == e.id},
+            {S("audioDetail"), vnc ? S("Audio unavailable in this connection mode.") : QString()},
             {S("name"), e.name},
             {S("alias"), e.alias},
             {S("os"), e.os},
@@ -610,6 +625,8 @@ bool DemoBackend::invokeCommand(const QString& id, const QVariantMap& args) {
                                    S("Publishing an active-only desktop changes what the endpoint's local console "
                                      "shows. Confirm in the inspector."));
             d[S("published")] = true;
+            d[S("projectionId")] = S("proj-") + did;
+            d[S("projectionState")] = S("Live");
             target->desktops[i] = d;
             m_projectionRows.push_back(QVariantMap{{S("id"), S("proj-") + did},
                                                    {S("endpointId"), target->id},
@@ -624,7 +641,8 @@ bool DemoBackend::invokeCommand(const QString& id, const QVariantMap& args) {
         return false;
     }
     if (id == S("projection.stop")) {
-        const QString pid = args.value(S("id")).toString();
+        const QString pid = args.contains(S("projectionId")) ? args.value(S("projectionId")).toString()
+                                                              : args.value(S("id")).toString();
         for (int i = 0; i < m_projectionRows.size(); ++i)
             if (m_projectionRows[i].toMap().value(S("id")).toString() == pid) {
                 const QString epId = m_projectionRows[i].toMap().value(S("endpointId")).toString();
@@ -634,6 +652,8 @@ bool DemoBackend::invokeCommand(const QString& id, const QVariantMap& args) {
                         QVariantMap d = e->desktops[k].toMap();
                         if (S("proj-") + d.value(S("id")).toString() == pid) {
                             d[S("published")] = false;
+                            d[S("projectionId")] = QString();
+                            d[S("projectionState")] = QString();
                             e->desktops[k] = d;
                         }
                     }

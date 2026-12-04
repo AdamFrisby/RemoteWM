@@ -51,6 +51,7 @@ void ShellSettings::load() {
     for (auto it = presets.begin(); it != presets.end() && m_modifierPresets.size() < 4096; ++it)
         m_modifierPresets.insert(it.key(), it.value().toString());
     m_followRemote = root.value(S("seamless")).toObject().value(S("follow_remote_geometry")).toBool(false);
+    m_localClipboardOffers = root.value(S("clipboard")).toObject().value(S("offer_local_copies")).toBool(true);
     const QJsonObject variants = root.value(S("workspace_variants")).toObject();
     for (auto it = variants.begin(); it != variants.end() && m_variants.size() < 1024; ++it) {
         const QByteArray json = QJsonDocument(it.value().toObject()).toJson(QJsonDocument::Compact);
@@ -75,6 +76,7 @@ void ShellSettings::save() const {
                                          {S("text_scale"), m_textScale}}},
         {S("input"), QJsonObject{{S("hover_focus"), m_hoverFocus}, {S("modifier_presets"), presets}}},
         {S("seamless"), QJsonObject{{S("follow_remote_geometry"), m_followRemote}}},
+        {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers}}},
         {S("workspace_variants"), variants}};
     QDir().mkpath(QFileInfo(m_path).absolutePath());
     QSaveFile f(m_path);
@@ -95,6 +97,7 @@ RWS_SETTER(setReducedMotion, m_reducedMotion, bool)
 RWS_SETTER(setLargeTargetOverlay, m_largeTarget, bool)
 RWS_SETTER(setHoverFocus, m_hoverFocus, bool)
 RWS_SETTER(setFollowRemoteGeometry, m_followRemote, bool)
+RWS_SETTER(setLocalClipboardOffers, m_localClipboardOffers, bool)
 #undef RWS_SETTER
 
 void ShellSettings::setTextScale(double v) {

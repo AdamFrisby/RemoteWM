@@ -1,26 +1,59 @@
 import QtQuick
 
-// Add-endpoint form. The password never leaves its TextInput except in the single submitSecret() call,
-// after which the field is cleared; it is not copied into any QML property or model.
+// Add / edit endpoint form (shell.editEndpointId names the endpoint being edited). The passwords never leave
+// their TextInputs except in the single submitSecret() calls, after which the fields are cleared; they are not
+// copied into any QML property or model. When editing, an empty password keeps the stored credential.
 Item {
     id: dialog
     visible: shell.addEndpointOpen
     property string protocol: "RDP"
     property string sessionMode: "session"
     property string trustZone: "work"
-    onVisibleChanged: {
-        if (visible) nameField.input.forceActiveFocus()
-        else secretField.input.clear()
+    property string drive: "off"              // RDP drive redirection: off | ro | rw (§16.6)
+    property string companionId: ""           // companion running ON the endpoint ("" = none)
+    property string editId: ""
+    property bool loading: false
+    readonly property bool editing: editId !== ""
+    readonly property bool rdp: protocol === "RDP"
+    readonly property var companionOptions: {
+        var out = [["", "None"]], list = backend.companions || []
+        for (var i = 0; i < list.length && i < 4; ++i) out.push([list[i].id, list[i].name])
+        return out
     }
-    onProtocolChanged: portField.text = protocol === "RDP" ? "3389" : "5900"
+    onVisibleChanged: {
+        if (visible) { load(); nameField.input.forceActiveFocus() }
+        else { secretField.input.clear(); gwSecretField.input.clear() }
+    }
+    onProtocolChanged: if (!loading) portField.text = protocol === "RDP" ? "3389" : "5900"
 
+    function load() {
+        loading = true
+        editId = shell.editEndpointId
+        var s = editing ? backend.endpointSpec(editId) : ({})
+        nameField.text = s.name || ""; hostField.text = s.host || ""; userField.text = s.username || ""; macField.text = s.wolMac || ""
+        protocol = s.protocol || "RDP"; sessionMode = s.sessionMode || "session"; trustZone = s.trustZone || "work"
+        portField.text = s.port > 0 ? String(s.port) : (protocol === "RDP" ? "3389" : "5900")
+        drive = s.driveRedirection || "off"; companionId = s.companionId || ""
+        gwHostField.text = s.gatewayHost || ""; gwPortField.text = s.gatewayPort > 0 ? String(s.gatewayPort) : ""
+        gwUserField.text = s.gatewayUsername || ""; gwDomainField.text = s.gatewayDomain || ""
+        secretField.input.clear(); gwSecretField.input.clear()
+        loading = false
+    }
     function submit() {
-        var requestId = backend.addEndpoint({ name: nameField.text, protocol: protocol, host: hostField.text, port: parseInt(portField.text),
-                                              username: userField.text, sessionMode: sessionMode, wolMac: macField.text, trustZone: trustZone })
+        var spec = { name: nameField.text, protocol: protocol, host: hostField.text, port: parseInt(portField.text),
+                     username: userField.text, sessionMode: sessionMode, wolMac: macField.text, trustZone: trustZone,
+                     driveRedirection: rdp ? drive : "off", companionId: companionId,
+                     gatewayHost: rdp ? gwHostField.text : "", gatewayPort: parseInt(gwPortField.text) || 0,
+                     gatewayUsername: gwUserField.text, gatewayDomain: gwDomainField.text }
+        if (editing) spec.id = editId
+        var requestId = backend.addEndpoint(spec)
         if (requestId === "") return               // validation failed; toast explains, form stays open
+        // The gateway has its own credential; it is never "the same password" by default (UC-110).
+        if (gwSecretField.input.text !== "") backend.submitSecret(requestId + "#gateway", gwSecretField.input.text)
         backend.submitSecret(requestId, secretField.input.text)
-        secretField.input.clear()
+        secretField.input.clear(); gwSecretField.input.clear()
         nameField.text = ""; hostField.text = ""; userField.text = ""; macField.text = ""
+        gwHostField.text = ""; gwPortField.text = ""; gwUserField.text = ""; gwDomainField.text = ""
         shell.closeTransient()
     }
 
@@ -74,11 +107,11 @@ Item {
     Rectangle { anchors.fill: parent; color: Theme.scrim; MouseArea { anchors.fill: parent } }
     Rectangle {
         anchors.centerIn: parent
-        width: 620; height: form.implicitHeight + 150
+        width: 660; height: form.implicitHeight + 150
         radius: Theme.radiusLg; color: Theme.surface1; border.width: 1; border.color: Theme.lineStrong
         Accessible.role: Accessible.Dialog
-        Accessible.name: "Add endpoint"
-        Text { x: 28; y: 22; text: "Add endpoint"; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fXl; font.bold: true }
+        Accessible.name: dialog.editing ? "Edit endpoint" : "Add endpoint"
+        Text { x: 28; y: 22; text: dialog.editing ? "Edit endpoint" : "Add endpoint"; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fXl; font.bold: true }
         Column {
             id: form
             x: 28; y: 66; width: parent.width - 56; spacing: 14
@@ -96,14 +129,51 @@ Item {
             Row {
                 spacing: 14
                 Field { id: userField; width: 270; label: "Username"; placeholder: "optional"; onAccepted: dialog.submit() }
-                Field { id: secretField; width: 280; label: "Password (sent once to the vault)"; secret: true; onAccepted: dialog.submit() }
+                Field { id: secretField; width: 320; label: dialog.editing ? "Password (empty = keep the stored one)" : "Password (sent once to the vault)"; secret: true; onAccepted: dialog.submit() }
             }
             Row {
                 spacing: 14
                 Segmented { label: "Session mode"; options: [["session", "Session"], ["console", "Console mirror"]]; value: dialog.sessionMode; onPicked: (v) => dialog.sessionMode = v }
                 Segmented { label: "Trust zone"; options: [["personal", "Personal"], ["work", "Work"], ["production", "▲ Production"]]; value: dialog.trustZone; onPicked: (v) => dialog.trustZone = v }
             }
-            Field { id: macField; width: 270; label: "Wake-on-LAN MAC"; placeholder: "optional · 00:11:22:33:44:55"; onAccepted: dialog.submit() }
+            Row {
+                spacing: 14
+                Field { id: macField; width: 270; label: "Wake-on-LAN MAC"; placeholder: "optional · 00:11:22:33:44:55"; onAccepted: dialog.submit() }
+                Segmented { label: "Companion on this endpoint"; options: dialog.companionOptions; value: dialog.companionId; onPicked: (v) => dialog.companionId = v }
+            }
+            // ---- RDP only: gateway (UC-110) and drive redirection (§16.6) ----
+            Text { visible: dialog.rdp; text: "RDP GATEWAY · optional"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true; font.letterSpacing: 1.6 }
+            Row {
+                visible: dialog.rdp
+                spacing: 14
+                Field { id: gwHostField; width: 330; label: "Gateway host"; placeholder: "rdgw.example.com"; onAccepted: dialog.submit() }
+                Field { id: gwPortField; width: 90; label: "Port"; placeholder: "443"; validator: IntValidator { bottom: 1; top: 65535 }
+                    onAccepted: dialog.submit() }
+            }
+            Row {
+                visible: dialog.rdp && gwHostField.text !== ""
+                spacing: 14
+                Field { id: gwUserField; width: 180; label: "Gateway user"; placeholder: "empty = endpoint user"; onAccepted: dialog.submit() }
+                Field { id: gwDomainField; width: 136; label: "Domain"; placeholder: "optional"; onAccepted: dialog.submit() }
+                Field { id: gwSecretField; width: 260; label: "Gateway password (own vault entry)"; secret: true; onAccepted: dialog.submit() }
+            }
+            Text {
+                visible: dialog.rdp && gwHostField.text !== ""
+                width: parent.width; wrapMode: Text.WordWrap
+                text: "The gateway's certificate is reviewed and pinned separately from the endpoint's. The gateway password is its own credential."
+                color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fXs
+            }
+            Row {
+                visible: dialog.rdp
+                spacing: 14
+                Segmented { label: "Drive redirection"; options: [["off", "Off"], ["ro", "Read-only"], ["rw", "Read-write"]]; value: dialog.drive; onPicked: (v) => dialog.drive = v }
+                Text {
+                    width: 330; wrapMode: Text.WordWrap; anchors.bottom: parent.bottom
+                    text: dialog.drive === "off" ? "No local folder is visible to the remote session."
+                        : "Redirects only rws-core's per-endpoint transfer folder, never your home directory." + (dialog.trustZone === "production" ? " In the production zone it is always read-only." : "")
+                    color: dialog.drive === "rw" ? Theme.warn : Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fXs
+                }
+            }
             Text {
                 width: parent.width; wrapMode: Text.WordWrap
                 text: dialog.sessionMode === "console" ? "Console mirror shows and controls the endpoint's physical screen. People at that machine see what you do."
@@ -114,7 +184,7 @@ Item {
         Row {
             anchors.right: parent.right; anchors.rightMargin: 28; anchors.bottom: parent.bottom; anchors.bottomMargin: 20; spacing: 8
             PillButton { text: "Cancel"; keyHint: "Esc"; onActivated: shell.closeTransient() }
-            PillButton { text: "Add endpoint"; keyHint: "Enter"; tone: Theme.local; onActivated: dialog.submit() }
+            PillButton { text: dialog.editing ? "Save endpoint" : "Add endpoint"; keyHint: "Enter"; tone: Theme.local; onActivated: dialog.submit() }
         }
         Row {
             x: 28; anchors.bottom: parent.bottom; anchors.bottomMargin: 26; spacing: 5

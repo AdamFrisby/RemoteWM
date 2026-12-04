@@ -292,13 +292,17 @@ L::WorkspaceLayout WorkspaceController::automaticLayout(const QString& workspace
     out.name = name.isEmpty() ? std::string("Workspace 1") : name.toStdString();
     out.directSlot = 1;
     out.policy.layoutLocked = false;
-    // Endpoints that have a session (else all), in slot order.
+    // Endpoints that have a session and published projections (else every endpoint), in slot order. A projection
+    // is an ordinary tile (§11.10); one that is merely defined or was stopped gets none until it is published.
     std::vector<QVariantMap> shown;
     for (const QVariantMap& e : m_backend->endpoints()->rows())
-        if (!e.value(S("sessionId")).toString().isEmpty())
+        if (e.contains(S("autoTile")) ? e.value(S("autoTile")).toBool()
+                                      : !e.value(S("sessionId")).toString().isEmpty())
             shown.push_back(e);
     if (shown.empty())
-        shown.assign(m_backend->endpoints()->rows().begin(), m_backend->endpoints()->rows().end());
+        for (const QVariantMap& e : m_backend->endpoints()->rows())
+            if (e.value(S("kind")).toString() != S("projection"))
+                shown.push_back(e);
     if (shown.size() > 12)
         shown.resize(12);
     if (shown.empty() || m_topology.displays.empty())
@@ -337,7 +341,11 @@ L::WorkspaceLayout WorkspaceController::automaticLayout(const QString& workspace
             L::TilePlacement t;
             const QString ep = shown[next].value(S("id")).toString();
             t.id = rws::TileId{L::deterministicUuid("tile:" + out.id.toString() + ":" + ep.toStdString())};
-            t.endpoint = idFrom<rws::EndpointId>(ep);
+            t.endpoint = idFrom<rws::EndpointId>(ep);  // the row key: for a projection, the projection id
+            if (shown[next].value(S("kind")).toString() == S("projection")) {
+                t.projection = idFrom<rws::ProjectionId>(ep);
+                t.sourceLabel = shown[next].value(S("sourceName")).toString().toStdString();
+            }
             t.endpointAlias = shown[next].value(S("alias")).toString().toStdString();
             t.zone = z.name;
             t.zoneId = z.id;
@@ -436,6 +444,9 @@ void WorkspaceController::rebuild() {
     const QString focusBefore = m_focused, maxBefore = m_maximised, peekBefore = m_peek;
     const QStringList pipBefore = m_pip;
     const bool swapBefore = m_swap.has_value();
+    // rws-core activates a workspace with the input focus at none (§11.1) and never moves it on its own: with
+    // that backend the shell neither restores a remembered focus nor picks the primary tile.
+    const bool autoFocus = m_backend->focusOnActivate();
     if (keyChanged) {
         storeTemp();
         const Temp t = m_tempByKey.value(key);
@@ -446,15 +457,46 @@ void WorkspaceController::rebuild() {
         m_swap = t.swap;
         m_previous = t.previous;
         if (workspaceChanged)
-            focusCandidates = {t.focused};
+            focusCandidates = autoFocus ? QStringList{t.focused} : QStringList{};
         else if (focusBefore.isEmpty())
-            focusCandidates = {t.focused};
+            focusCandidates = autoFocus ? QStringList{t.focused} : QStringList{};
     }
 
     const bool hasSaved = m_activeInfo && (!m_activeInfo->layout.tiles.empty() || m_optimistic.contains(m_activeId));
     if (hasSaved) {
         m_layout = effectiveFor(*m_activeInfo, &m_solveProfile, &m_solveMatch, &m_variant);
         m_auto = false;
+        // UC-113 step 6: a published projection appears at once. In a saved workspace that has no tile for it
+        // yet it gets a floating tile on the primary display; "Save layout" (or the zone editor) makes it part
+        // of the workspace like any other tile. Nothing is written to the saved layout by this.
+        int extra = 0;
+        for (const QVariantMap& e : m_backend->endpoints()->rows()) {
+            if (e.value(S("kind")).toString() != S("projection") || !e.value(S("autoTile")).toBool() || extra >= 4)
+                continue;
+            const QString pid = e.value(S("id")).toString();
+            if (std::any_of(m_layout.tiles.begin(), m_layout.tiles.end(),
+                            [&](const L::TilePlacement& t) { return idString(t.endpoint) == pid; }))
+                continue;
+            L::Zone z;
+            z.name = "Projection/" + pid.left(8).toStdString();
+            z.id = rws::ZoneId{L::deterministicUuid("zone:" + m_layout.id.toString() + "::" + z.name)};
+            z.display = primaryAlias(m_solveProfile);
+            z.rect = L::NormRect{0.56 - 0.04 * extra, 0.50 - 0.05 * extra, 0.42, 0.46};
+            z.floating = true;
+            L::TilePlacement t;
+            t.id = rws::TileId{L::deterministicUuid("tile:" + m_layout.id.toString() + ":" + pid.toStdString())};
+            t.endpoint = idFrom<rws::EndpointId>(pid);
+            t.projection = idFrom<rws::ProjectionId>(pid);
+            t.sourceLabel = e.value(S("sourceName")).toString().toStdString();
+            t.zone = z.name;
+            t.zoneId = z.id;
+            t.zOrder = 100 + extra;
+            if (const int slot = e.value(S("slot")).toInt(); slot > 0)
+                t.slot = slot;
+            m_layout.zones.push_back(std::move(z));
+            m_layout.tiles.push_back(std::move(t));
+            ++extra;
+        }
     } else {
         m_layout = automaticLayout(m_activeId, m_activeInfo ? Q(m_activeInfo->layout.name) : QString());
         m_solveProfile = m_profile;
@@ -516,7 +558,7 @@ void WorkspaceController::rebuild() {
     }
     if (focus.isEmpty()) {
         runSolve({});
-        const bool wantHint = workspaceChanged || m_initialFocusPending;
+        const bool wantHint = (workspaceChanged || m_initialFocusPending) && autoFocus;
         if (!m_pendingFocusEndpoint.isEmpty()) {
             for (const auto& t : m_layout.tiles)
                 if (idString(t.endpoint) == m_pendingFocusEndpoint && visible(idString(t.id)))

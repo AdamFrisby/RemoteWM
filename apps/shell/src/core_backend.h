@@ -1,6 +1,9 @@
-// ShellBackend over the rws-core local API (schemas/proto/core_api.proto). Hello -> Subscribe(snapshot, frame
-// notifications) -> Snapshot + StateEvents mirrored into the QML models. Never blocks: every request is async
-// and failures surface as notification(). Secrets pass through once (SetCredential) and are wiped.
+// ShellBackend over the rws-core local API (schemas/proto/core_api.proto; apps/core/README.md "Shell contract").
+// Hello -> Subscribe(snapshot, frame notifications, accepts_fd_rings, window_surfaces) -> Snapshot + StateEvents
+// mirrored into the QML models. Never blocks: every request is async and failures surface as notification().
+// Frame rings arrive as sealed memfds attached to surface_changed (one descriptor, owned by the ShmFrameSource it
+// is opened into); named rings are only a fallback for peers that still publish them. Secrets (credentials,
+// enrolment codes, clipboard text) pass through once with sendSensitive and are wiped.
 #pragma once
 #include <QHash>
 #include <QTimer>
@@ -39,28 +42,51 @@ public:
     void windowCommand(const QString& windowId, const QString& action, const QRect& rect = {}) override;
     void decideIdentity(const QString& sessionId, bool accept, bool pin) override;
     void reviewIdentity(const QString& endpointId) override;
+    QVariantMap endpointSpec(const QString& endpointId) const override;
+    void refreshVirtualDesktops(const QString& endpointId, bool refresh) override;
+    void enrolCompanion(const QVariantMap& spec, const QString& code) override;
+    void refreshCompanions() override;
+    void reportWindowVisibility(const QString& windowId, const QString& tier) override;
+    void setSeamlessActive(bool active) override;
+    bool focusOnActivate() const override { return false; }  // core leaves focus at none (§11.1)
+
+    // Controller-local clipboard bridge (§16): when on, a local copy is announced to core's broker as a
+    // content-free offer. The text itself only leaves this process on an explicit paste.
+    void setLocalClipboardOffers(bool on) { m_offerLocalCopies = on; }
 
     quint64 inputEnvelopesSent() const { return m_inputSequence; }
+    // Diagnostics / tests: rings currently mapped, and how many were opened from a descriptor so far.
+    int openSurfaceCount() const;
+    quint64 ringsOpenedFromFd() const { return m_ringsFromFd; }
+    bool ready() const { return m_ready; }
 
 private:
     using Reply = std::function<void(const rws::v1::Response&)>;
     struct Surface {
-        std::string shmName;
         quint64 generation = 0;
+        std::string sessionId;  // owner; per-window surfaces are not listed in Session.surfaces
+        quint64 windowId = 0;   // non-zero: backs that RemoteWindow
+        std::string projectionId;
+        quint32 width = 0, height = 0;
         std::shared_ptr<rws::render::ShmFrameSource> source;
     };
     struct PendingEndpoint {
-        std::string secret;  // wiped as soon as SetCredential is sent
+        std::string secret, gatewaySecret;  // wiped as soon as SetCredential is sent
         bool haveSecret = false;
-        std::string endpointId, username;
+        std::string endpointId, username, gatewayUsername;
         rws::v1::Endpoint endpoint;
-        bool vnc = false;
+        bool vnc = false, edit = false;
+    };
+    struct Desktops {  // last ListVirtualDesktops answer for one endpoint
+        bool queried = false, pending = false;
+        rws::v1::EndpointVirtualDesktops status;
+        std::vector<rws::v1::VirtualDesktop> desktops;
     };
 
     void onConnected();
     void onDisconnected();
     void onMessage(const QByteArray& payload);
-    void onEvent(const rws::v1::StateEvent& ev);
+    void onEvent(const rws::v1::StateEvent& ev, rws::ipc::ReceivedFds& fds);
     void applySnapshot(const rws::v1::Snapshot& snap);
     void request(rws::v1::ClientToCore& msg, Reply reply = {});
     void fire(rws::v1::ClientToCore& msg);
@@ -68,8 +94,25 @@ private:
                      Reply extra = {});
     void scheduleRebuild();
     void rebuild();
-    void syncSurface(const rws::v1::SurfaceInfo& s, bool removed);
-    void dropSessionSurfaces(const std::string& sessionId, const rws::v1::Session* keep);
+    // `fds`: descriptors that arrived with the message carrying `s` (nullptr: a copy inside a snapshot / session).
+    void syncSurface(const rws::v1::SurfaceInfo& s, bool removed, rws::ipc::ReceivedFds* fds);
+    void dropSurface(const std::string& surfaceId);
+    void dropAllSurfaces();
+    void dropSessionSurfaces(const std::string& sessionId);
+    QVariantMap projectionRow(const rws::v1::Projection& p, int slot) const;
+    QVariantList desktopRows(const rws::v1::Endpoint& e, QVariantMap* status) const;
+    void publishAudio();
+    const rws::v1::Session* sessionById(const std::string& id) const;
+    bool tileKnownToCore(const std::string& tileId) const;
+    std::string windowSurface(const std::string& sessionId, quint64 windowId) const;
+    void sendWindowVisibility(const std::string& sessionId, quint64 windowId, rws::v1::VisibilityTier tier);
+    void applyWindowVisibilityDefaults();
+    // clipboard bridge
+    void onLocalClipboardChanged();
+    void answerClipboardRequest(std::function<void(bool)> then);
+    void fetchToLocalClipboard(bool confirmed);
+    void pasteToFocused();
+    void resolveClipboardConfirmation(bool allow);
     void applyCoreFocus(const rws::v1::FocusState& f);
     void finishEndpointCredential(const QString& requestId);
     const rws::v1::Session* sessionForEndpoint(const std::string& endpointId) const;
@@ -92,13 +135,27 @@ private:
     std::map<std::string, rws::v1::RemoteWindow> m_windows;                // key: session bytes + ':' + window id
     std::map<std::string, rws::v1::IdentityDecisionRequested> m_identity;  // by session id
     std::map<std::string, Surface> m_surfaces;                             // by surface id bytes
+    std::map<std::string, Desktops> m_desktops;                            // by endpoint id bytes
+    std::vector<rws::v1::RelayInfo> m_relays;
+    quint64 m_ringsFromFd = 0;
+    mutable std::map<std::string, qint64> m_lastFrameAt;  // session -> wall clock of its last frame (debounced)
+    bool m_seamlessActive = false;
+    std::map<std::string, rws::v1::VisibilityTier> m_windowTiers;  // last tier sent, by window key
+    std::map<std::pair<std::string, rws::input::Usage>, std::uint32_t> m_windowKeysyms;  // keysym sent per held key
+    std::string m_audioMode = "follow_focus";
+    // clipboard
+    bool m_offerLocalCopies = true, m_settingClipboard = false;
+    std::string m_localOfferId;        // offer announced for the current local clipboard content ("" = none)
+    bool m_localContentWanted = false;  // core asked for that offer's text; answered only on an explicit paste
+    rws::v1::ClipboardConfirmationRequested m_confirmation;  // request_id 0 = none pending
+    QTimer m_confirmationTimer;
     std::string m_activeWorkspace, m_focusSession;
     std::string m_workspaceStamp, m_topologyStamp;  // change detection for the converted models
     bool m_topologiesPublished = false;
     rws::v1::FocusState m_coreFocus, m_reportedFocus;
     int m_focusReportsInFlight = 0;
     QHash<QString, PendingEndpoint> m_pendingEndpoints;
-    rws::v1::ClipboardOffer m_lastOffer;
+    rws::v1::ClipboardOffer m_lastOffer;  // newest broker item (content-free)
     QTimer m_rebuildTimer, m_pollTimer;
     std::string m_reviewEndpoint;       // endpoint whose identity the user asked to review
     bool m_reviewAwaitingCore = false;  // reconnect issued; waiting for core to present the identity

@@ -1,4 +1,5 @@
-// IFrameSource over a shared-memory frame ring (libs/frame, design §24.3). One instance per ring: rings are
+// IFrameSource over a shared-memory frame ring (libs/frame, design §24.3). The source owns the mapping (and with it
+// the only reference to a memfd ring): dropping the last shared_ptr unmaps it. One instance per ring: rings are
 // single-reader, so every RemoteSurfaceItem showing the surface shares this object through the registry.
 // GUI-thread only. Everything read from the ring is untrusted; the reader validates geometry at open and the
 // consumer re-validates each view.
@@ -13,7 +14,12 @@ namespace rws::render {
 
 class ShmFrameSource final : public IFrameSource {
 public:
-    // Opens the ring read-only. Returns null and fills `error` when the name is invalid or the ring is malformed.
+    // Opens a ring received as a sealed memfd (the production path: core attaches the descriptor to
+    // `surface_changed`). ALWAYS consumes `fd`, also on failure. Returns null and fills `error` when the descriptor
+    // is not a sealed ring memfd or the ring is malformed.
+    static std::shared_ptr<ShmFrameSource> openFd(int fd, std::string* error = nullptr);
+    // Legacy named POSIX shm ring (peers without descriptor passing, tools). Returns null and fills `error` when
+    // the name is invalid or the ring is malformed.
     static std::shared_ptr<ShmFrameSource> open(const std::string& shmName, std::string* error = nullptr);
     ~ShmFrameSource() override;
 

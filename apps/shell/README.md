@@ -32,17 +32,55 @@ through `rws::input::InputRouter`, and everything else is reached only through `
 | `--config <path>` | Settings file (default `$XDG_CONFIG_HOME/rws/shell.json`; not used with `--demo` / `--screenshot` unless given). |
 | `--screenshot out.png [--after-ms N] [--script "..."]` | Headless render (offscreen QPA, software scene graph) of every shell window composed at its display position, then exit. |
 
-Script steps, separated by `;`: `leader`, `key <Qt key sequence>`, `hold <seq>`, `release <seq>`, `text <chars>`,
-`click <x> <y>`, `move <x> <y>` (window coordinates), `cmd <command-id> [k=v ...]`, `display <n>`,
-`topology <name|file>` (simulated hot-plug), `activate <seamless-window-id>`, `shot <png>`, `state [label]`
-(JSON on stderr), `wait <ms>`. Scripted keys carry the native scancode a Linux platform would deliver, so they take
-the production path. `--script` also works without `--screenshot`. `state` includes `pointerCaptured`,
-`pointerRelative` and the `platform` capability lines.
+Script steps, separated by `;`: `leader`, `key <Qt key sequence>`, `hold <seq>`, `release <seq>`, `text <chars>`
+(keys, through the input router), `type <text>` / `typefile <path>` (text for the focused local text field;
+`typefile` keeps a one-time code out of the command line), `clip <text>` (a local clipboard copy), `click <x> <y>`,
+`move <x> <y>` (window coordinates), `cmd <command-id> [k=v ...]` (`endpointId=<name>` is resolved), `display <n>`,
+`topology <name|file>` (simulated hot-plug), `activate <window>`, `window <window> <action> [x y w h]`,
+`wpointer <window> <move|press|release> <x> <y>` (`<window>` = row id or `<endpoint>/<title part>`), `shot <png>`,
+`state [label]` (JSON on stderr), `wait <ms>`. Scripted keys carry the native scancode a Linux platform would
+deliver, so they take the production path. `--script` also works without `--screenshot`. `state` includes
+`pointerCaptured`, `pointerRelative`, the `platform` capability lines and, per endpoint row, kind / state /
+freshness / audio; with rws-core also `openSurfaces` and `ringsFromFd`.
 
     rws-shell --demo --screenshot palette.png --script "leader; key P; text prod"
     rws-shell --demo --topology ultrawide-portraits --debounce-ms 300 --screenshot undocked.png --script "topology laptop; wait 900"
 
-`docs/screenshots/capture.sh` regenerates the reference screenshots.
+`docs/screenshots/capture.sh` regenerates the demo-backend screenshots, `docs/screenshots/capture-core.sh` the
+`core-*.png` ones against `scripts/demo.sh up` (see Screenshots).
+
+## What the shell reads from and sends to rws-core
+
+The contract is the "Shell contract" section of `apps/core/README.md`; `src/core_backend.*` is its only user.
+
+- **Frame rings.** `Subscribe{accepts_fd_rings, window_surfaces}`. A `surface_changed` with `ring_fd_attached`
+  carries one sealed memfd: it is taken in the (direct) message slot and opened with `ShmFrameSource::openFd`,
+  which always consumes it; whatever is not claimed is closed when the message handler returns. A named ring
+  (`shm_name`) is the fallback for peers that still publish one. Identity is surface id + generation: a higher
+  generation replaces the ring, `removed` drops it, a metadata-only copy (snapshot, `session_changed`) keeps the
+  ring of the same generation and drops a stale one. Every ring is dropped when the connection to core is lost.
+- **Freshness.** `Session.freshness` / `stale` decide what a tile may look like: `stale` never renders as live even
+  while the transport is up; the overlay counts the age of the last frame from `last_frame_age_ms`.
+- **Focus.** Core activates a workspace (connecting and waking what its tiles need) with the input focus at none.
+  The shell neither restores a remembered focus nor picks a primary tile on activation or at start; focus only
+  follows an explicit choice (`<Leader> 1…9`, a click, the palette) or a focus core reports.
+- **Input.** Envelopes are stamped with `CLOCK_MONOTONIC` (`monotonic_time_ns`). An event for a seamless window
+  that has its own surface carries `window_id`, the window's `surface_id` and surface-local coordinates (keys: a
+  keysym for the symbol the key produces, the same one on release); when `Session.seamless_input` is false the same event is sent with
+  desktop coordinates instead.
+- **Displays.** One-off resize = `session.resize`; its outcome is the `display_request_result` event (toast, and
+  "Last resize" in the inspector). `monitor_layout_changed` fills "Remote monitors".
+- **Audio.** `audio.follow_focus`, `audio.pin.toggle`, `audio.mute_all`; each tile, the rail and the inspector show
+  `Session.audio` (playing / muted and why / pinned / unsupported). Pinning an endpoint whose connection mode has
+  no audio (VNC) is refused with core's reason and is not sent.
+- **Clipboard.** Nothing crosses a trust zone without an explicit action. A local copy is announced to the broker
+  as a content-free offer (size only; `clipboard.local_offers.toggle` turns even that off). Core's request for the
+  text is only noted; the text is read from the local clipboard and handed over when the user pastes
+  (`<Leader> V`) and the controller's item is the newest one. `clipboard_confirmation` opens the confirmation
+  card; the answer is `clipboard.confirm`. Remote → this computer happens only through
+  `clipboard.copy_to_local` and is confirmed the same way when zones differ.
+- **Per-topology workspace variants** stay in the shell settings file: core's API has no relation between a
+  workspace and its variant for another topology (`TopologyProfile.workspace_mapping` only names workspaces).
 
 ## Displays and layout
 
@@ -59,7 +97,11 @@ the production path. `--script` also works without `--screenshot`. `state` inclu
 - **Home topology and variants.** A workspace is bound to the topology it was saved on. On another topology it is
   shown remapped by the solver (primary endpoint in the main area, others in a compact strip or overview only); the
   saved layout is never rewritten. Editing zones there stores a *variant for that topology* in the shell settings
-  file — rws-core has no field for per-topology variants yet.
+  file (rws-core's API cannot express a variant).
+- **Projections are tiles.** A published Desktop Projection is a row of the endpoint model (`kind = projection`):
+  it gets a tile in the automatic layout, the first direct-focus slot the endpoints left free, an overview card
+  and, in a saved workspace that has no tile for it yet, a floating tile until `Save layout` adopts it
+  (`Tile.projection_id`).
 - **Hot-plug.** `screenAdded/Removed/geometryChanged` feed `TopologyDebouncer`. Until the arrangement settles the rail
   shows `DISPLAYS SETTLING…`, remote resizes are frozen and nothing moves. Then windows are reconciled (kept, created,
   destroyed), tiles re-solved and focus kept only if its tile is still drawn. Sessions are not touched.
@@ -99,7 +141,7 @@ the chord to the focused endpoint.
 | `X` | `view.seamless.toggle` | Seamless windows |
 | `B` | `input.capture.toggle` | Capture the pointer (exclusive input) |
 | `W` / `R` / `D` | `session.wake` / `session.reconnect` / `session.disconnect` | Wake / connect / disconnect |
-| `E` | `session.inspect` | Endpoint inspector (`W` `R` `D`, `G` publish desktop, `I` review identity) |
+| `E` | `session.inspect` | Endpoint inspector (`W` `R` `D`, `Tab` / `G` virtual desktops, `A` pin audio, `M` edit, `C` enrol companion, `I` review identity) |
 | `Q` | `session.output.toggle` | Suppress / resume output |
 | `S` | `session.special_key.send` | Send special key… |
 | `Backspace` | `security.shield` | Shield: hide all remote pixels, forward nothing (`Enter` unlocks) |
@@ -107,7 +149,8 @@ the chord to the focused endpoint.
 | `C` / `V` | `clipboard.history` / `clipboard.paste` | Clipboard |
 | `Ctrl+Shift+L` | `workspace.edit.toggle` | Lock / unlock workspace editing |
 
-Palette only: `workspace.layout.save`, `.revert`, `.export`, `endpoint.add`, `identity.review`,
+Palette only: `workspace.layout.save`, `.revert`, `.export`, `endpoint.add`, `endpoint.edit`, `companion.enrol`,
+`projection.stop`, `clipboard.copy_to_local`, `clipboard.local_offers.toggle`, `identity.review`,
 `input.hover_focus.toggle`, `input.modifiers.cycle`, `input.capabilities`, `view.high_contrast.toggle`,
 `view.reduced_motion.toggle`, `view.large_target.toggle`, `view.text.larger` / `.smaller`,
 `seamless.follow_remote.toggle`. `tile.move` is listed disabled (not implemented).
@@ -195,12 +238,47 @@ A session whose server identity is not trusted shows no remote pixels and receiv
 
 If core holds no pending decision the shell issues `session.reconnect` first and opens the review when core asks.
 
+## Endpoints, gateways, companions
+
+`endpoint.add` / `endpoint.edit` (inspector `M`) open the same dialog. RDP endpoints have an optional **gateway**
+(host, port, its own user / domain and its own password: a second vault entry, never "the same credentials") and
+**drive redirection** (off / read-only / read-write: only core's per-endpoint transfer folder; always read-only in
+the production zone). When editing, an empty password keeps the stored credential. The dialog also selects the
+companion that runs on the endpoint.
+
+`companion.enrol` (inspector `C`) enrols a companion on an endpoint, or a wake relay: address, your name for it,
+what to ask for (projection, seamless tunnel) and the one-time code from `rws-companion enrol-code`. The code is
+typed into a password field, passed to core in one request (sent with `sendSensitive`) and cleared; it is never
+stored or logged. The result lists what the code granted and, separately, what it did not.
+
+## Virtual desktop projection (UC-113)
+
+Inspector → **Virtual desktops / workspaces** (`Tab` or `G`) lists what the endpoint's companion enumerated: name,
+the mode label (`Independent`, `Active-only`, `Dedicated virtual output`, `Permission required`, `Unsupported`) and
+provenance (provider, how stable the desktop's identity is, when it was observed, whether the answer is cached);
+`U` asks again. `G` on a desktop opens **Publish as screen**: name (default `<endpoint> / <desktop>`), canonical
+size, input or view-only; `Enter` publishes. A source that changes the endpoint's own console needs a second,
+explicit `Y`, and for as long as it is published its tile and the rail carry a console-impact marker.
+
+The projection then is an ordinary tile tagged `⧉ PROJECTION OF <endpoint>`, with the lifecycle shown as core
+reports it: Starting, Live, Suspended (endpoint locked: pixels hidden), Stale (transport lost: last frame at most,
+never live), Unbound, Permission required, Stopped, Error. Its pixels only ever come from the surface of its own
+transport session; when that is gone the tile says so and never shows the endpoint's console (or any other
+desktop) in its place. `D` in its inspector, `projection.stop` or `G` on the published desktop stop it: the
+transport closes, the desktop and its applications keep running. `R` publishes it again; `X` removes the
+definition.
+
 ## Seamless windows
 
 `<Leader> X` shows each remote application window core reports as its own local top-level window: frameless, with a
 frame, title strip and trust-zone badge drawn locally in the owning endpoint's colour, titled
-`<window title> — <host>` in the taskbar. Pixels come from a crop of the session surface, or from the window's own
-surface when the backend provides one (`pixelSource`). You place and size the local window; the content is scaled to
+`<window title> — <host>` in the taskbar. When core provides a per-window surface (`▣ own surface` in the strip)
+the local window shows that surface whole, so a remote window that is covered on the remote desktop is still
+complete here; pointer events then carry the window id and surface-local coordinates, and the window reports its
+stream tier to core (focused while it owns input, visible, hidden when minimised; everything hidden while seamless
+mode is off). Without a surface the window is a crop of the session surface, as before. Menus and other popups
+that have their own surface are borderless children with a one-pixel host-coloured edge, placed relative to their
+parent's local window and scaled with it. You place and size the local window; the content is scaled to
 fit. `⤢` (or a double click on the strip) resizes the remote window to the local size, `–` and `✕` send minimise and
 close to the remote window, and minimising or restoring the local window does the same. With
 `seamless.follow_remote.toggle` the local window tracks the remote window's rectangle and local moves are sent to it.
@@ -228,7 +306,29 @@ and raises chrome contrast; `--reduced-motion` removes geometry animation and th
 | `src/platform/native_capture.*` | Interface of a native capture backend and its factory (returns nothing when compiled out) |
 | `src/platform/wayland_capture.*` | Wayland protocol core without Qt: inhibitor, pointer lock / confinement, relative pointer |
 | `src/platform/wayland_capture_backend.cpp` | Qt glue: `wl_display` / seat / surface from Qt, surface lifetime, focus |
-| `src/shell_settings.*` | Accessibility and input preferences, per-topology workspace variants |
-| `qml/` | UI (`DisplayWindow.qml` per display, `SeamlessWindow.qml` per remote window, `Theme.qml` design tokens) |
-| `tests/` | Topology → solve integration, input-router wiring against a recording backend, multi-window model sharing, Wayland capture (mock compositor, weston, KWin) |
-| `../../libs/render` | `RemoteSurface` item, frame sources, fit adapter over `rws::layout` |
+| `src/shell_settings.*` | Accessibility, input and clipboard preferences, per-topology workspace variants |
+| `qml/` | UI (`DisplayWindow.qml` per display, `SeamlessWindow.qml` per remote window or popup, `InspectorPanel.qml`, `AddEndpointDialog.qml`, `EnrolDialog.qml`, `Theme.qml` design tokens) |
+| `tests/` | Topology → solve integration, input-router wiring against a recording backend, multi-window model sharing, `core_backend_test.cpp` (CoreBackend against a scripted core on a real IPC socket: ring descriptors incl. 50 surface replacements with `/proc/self/fd` and mapping counts, projections, per-window surfaces and input, freshness, audio, clipboard, endpoint edit, enrolment), Wayland capture (mock compositor, weston, KWin) |
+| `../../libs/render` | `RemoteSurface` item, frame sources (`ShmFrameSource::openFd` for sealed memfd rings, `open` for named ones), fit adapter over `rws::layout` |
+
+## Screenshots (`docs/screenshots`)
+
+Demo backend (`capture.sh`): `workspace`, `overview`, `palette`, `leader-hud`, `special-keys`, `zone-editor*`,
+`inspector`, `inspector-desktops`, `inspector-publish`, `inspector-publish-confirm` (active-only confirmation),
+`enrol-companion`, `add-endpoint`, `seamless`, `shield`, `clipboard-confirm`, `maximised`, `pip`, `high-contrast`,
+`workspaces`, `incident`, `topology-*`.
+
+Real rws-core and the dockerised endpoints (`capture-core.sh` after `scripts/demo.sh up`):
+
+| File | Shows |
+|---|---|
+| `core-identity-review.png`, `core-identity-accepted.png` | First-connection identity review of the RDP endpoint; all five endpoints live after acceptance |
+| `core-workspace.png` | Five endpoints (VNC, VNC/TLS, VNC none, RDP, RDP shadow), one focused (= `docs/architecture/e2e-demo-five-endpoints.png`) |
+| `core-seamless-real.png`, `core-seamless-desktop.png` | Per-window surfaces: the remote clock is mostly covered by another window on the remote desktop (second file), yet both are complete in their own local windows (first file) |
+| `core-audio.png` | VNC refuses an audio pin with the reason; RDP session muted by mute-all; inspector audio rows |
+| `core-clipboard-confirm.png` | A local copy pasted into another trust zone waits for confirmation |
+| `core-endpoint-edit.png` | Edit dialog with RDP gateway and drive redirection |
+| `core-enrol.png` | Companion enrolled through the dialog (granted and not-granted scopes; code field empty) |
+| `core-projection-desktops.png`, `-publish.png`, `-inspector.png` | Desktops of the endpoint's companion (real `rws-companion` + Xvnc provider), the publish form, the published state |
+| `core-projection-live.png`, `-overview.png`, `-stopped.png` | The projection as a live tile with input (text typed into it), in the overview, and after stop |
+| `core-zone-saved.png`, `xcb-real-keys.png` | Zone editor saved through core; real X key events (xdotool, Xvfb) routed to two endpoints |

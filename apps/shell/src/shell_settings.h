@@ -1,5 +1,5 @@
-// Shell-local preferences and the per-topology workspace variants that rws-core has no place for yet
-// (design §36 accessibility options, DISP-005 variants). One JSON file under the XDG config dir; an empty path
+// Shell-local preferences and the per-topology workspace variants that rws-core has no place for (its API has
+// no variant relation between workspaces; design §36 accessibility options, DISP-005 variants). One JSON file under the XDG config dir; an empty path
 // keeps everything in memory (demo, screenshots, tests).
 #pragma once
 #include <QHash>
@@ -17,6 +17,9 @@ class ShellSettings : public QObject {
     Q_PROPERTY(bool largeTargetOverlay READ largeTargetOverlay WRITE setLargeTargetOverlay NOTIFY changed)
     Q_PROPERTY(bool hoverFocus READ hoverFocus WRITE setHoverFocus NOTIFY changed)
     Q_PROPERTY(bool followRemoteGeometry READ followRemoteGeometry WRITE setFollowRemoteGeometry NOTIFY changed)
+    // Clipboard policy (§16): announce local copies to the broker as content-free offers (default on). The text
+    // itself is only ever handed over by an explicit paste, whatever this says.
+    Q_PROPERTY(bool localClipboardOffers READ localClipboardOffers WRITE setLocalClipboardOffers NOTIFY changed)
     Q_PROPERTY(QString path READ path CONSTANT)
 
 public:
@@ -36,6 +39,8 @@ public:
     void setLargeTargetOverlay(bool v);
     void setHoverFocus(bool v);
     void setFollowRemoteGeometry(bool v);
+    bool localClipboardOffers() const { return m_localClipboardOffers; }
+    void setLocalClipboardOffers(bool v);
 
     // Modifier preset per endpoint id ("physical" | "native" | "mac-from-pc" | "pc-from-mac" | "pc-from-mac-cmd-ctrl").
     QString modifierPreset(const QString& endpointId) const {
@@ -59,7 +64,7 @@ private:
 
     QString m_path;
     bool m_highContrast = false, m_reducedMotion = false, m_largeTarget = false, m_hoverFocus = false,
-         m_followRemote = false;
+         m_followRemote = false, m_localClipboardOffers = true;
     double m_textScale = 1.0;
     QHash<QString, QString> m_modifierPresets;
     QHash<QString, QByteArray> m_variants;  // "<workspace>|<profile>" -> layout JSON

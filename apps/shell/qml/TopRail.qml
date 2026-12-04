@@ -91,10 +91,30 @@ Rectangle {
             Accessible.role: Accessible.StaticText; Accessible.name: "Display " + rail.displayName + ", topology profile " + workspace.topologyName
         }
         Chip { visible: shell.seamless; text: "SEAMLESS WINDOWS"; fg: Theme.local; stroke: Theme.alpha(Theme.local, 0.5); anchors.verticalCenter: parent.verticalCenter }
+        // Persistent while any published projection changes an endpoint's own console (§5.15 step 8).
+        Chip {
+            readonly property string who: {
+                var names = [], rev = backend.endpoints.count
+                for (var id in backend.endpointsById) {
+                    var e = backend.endpointsById[id]
+                    if (e.kind === "projection" && e.consoleImpact === true && (e.state === "Live" || e.state === "Starting" || e.state === "Suspended" || e.state === "Stale")) names.push(e.sourceEndpointName)
+                }
+                return names.join(", ")
+            }
+            visible: who !== ""
+            text: "▲ LOCAL CONSOLE CHANGED ON " + who.toUpperCase(); bold: true; fg: Theme.textOnAccent; bg: Theme.warn
+            anchors.verticalCenter: parent.verticalCenter
+            Accessible.role: Accessible.AlertMessage; Accessible.name: "An active-only projection is changing the local console of " + who
+        }
         Chip {
             anchors.verticalCenter: parent.verticalCenter
-            text: backend.audio.mutedAll ? "♪ muted" : backend.audio.sourceName ? "♪ " + backend.audio.sourceName + (backend.audio.pinnedEndpointId ? " (pinned)" : "") : "♪ none"
-            fg: backend.audio.mutedAll ? Theme.textFaint : Theme.info
+            // Mode first (mute all / follow focus / pinned), then what is audible; a focused endpoint whose
+            // connection mode has no audio says so instead of looking silent.
+            text: backend.audio.mutedAll ? "♪ all muted"
+                : backend.audio.sourceName ? "♪ " + backend.audio.sourceName + (backend.audio.pinnedEndpointId === backend.audio.sourceEndpointId ? " (pinned)" : backend.audio.followFocus ? " (follows focus)" : "")
+                : rail.focusedEp.audioSupport === "unsupported" ? "♪ " + (rail.focusedEp.name || "") + ": no audio in this mode"
+                : "♪ none"
+            fg: backend.audio.mutedAll || !backend.audio.sourceName ? Theme.textFaint : Theme.info
             Accessible.role: Accessible.StaticText
             Accessible.name: "Audio source: " + text
         }

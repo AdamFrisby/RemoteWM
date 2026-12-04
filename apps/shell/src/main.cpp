@@ -1,4 +1,5 @@
 // rws-shell: Qt Quick workspace UI. `--demo` runs against DemoBackend; `--screenshot` renders headlessly.
+#include <QClipboard>
 #include <QCommandLineParser>
 #include <QFile>
 #include <QGuiApplication>
@@ -192,6 +193,24 @@ public:
                 sendChord(window,
                           QKeyCombination(upper ? Qt::ShiftModifier : Qt::NoModifier, static_cast<Qt::Key>(key)));
             }
+        } else if (verb == QLatin1String("type") || verb == QLatin1String("typefile")) {
+            // Text for the focused native text field, character by character (any characters, no key mapping).
+            // typefile reads it from a file so that a secret (an enrolment code) never appears in argv.
+            QString textToType = rest;
+            if (verb == QLatin1String("typefile")) {
+                QFile f(rest);
+                textToType = f.open(QIODevice::ReadOnly) && f.size() < 4096 ? QString::fromUtf8(f.readAll()).trimmed()
+                                                                            : QString();
+            }
+            QObject* focus = QGuiApplication::focusObject();
+            for (const QChar c : textToType) {
+                QKeyEvent press(QEvent::KeyPress, 0, Qt::NoModifier, QString(c));
+                QCoreApplication::sendEvent(focus ? focus : window, &press);
+                QKeyEvent release(QEvent::KeyRelease, 0, Qt::NoModifier);
+                QCoreApplication::sendEvent(focus ? focus : window, &release);
+            }
+        } else if (verb == QLatin1String("clip")) {
+            QGuiApplication::clipboard()->setText(rest);  // a local copy, as another application would make it
         } else if (verb == QLatin1String("cmd")) {
             const QStringList parts = rest.split(QLatin1Char(' '), Qt::SkipEmptyParts);
             QVariantMap args;
@@ -236,7 +255,24 @@ public:
             else
                 std::fprintf(stderr, "rws-shell: script: %s\n", qPrintable(error));
         } else if (verb == QLatin1String("activate")) {
-            m_shell->windowActivated(rest);
+            m_shell->windowActivated(windowRow(rest));
+        } else if (verb == QLatin1String("window")) {
+            // window <id | endpoint/title> <action> [x y w h]  (remote desktop pixels)
+            const QStringList parts = rest.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (parts.size() >= 2) {
+                QRect r;
+                if (parts.size() >= 6)
+                    r = QRect(parts[2].toInt(), parts[3].toInt(), parts[4].toInt(), parts[5].toInt());
+                m_backend->windowCommand(windowRow(parts[0]), parts[1], r);
+            }
+        } else if (verb == QLatin1String("wpointer")) {
+            // wpointer <id | endpoint/title> <move|press|release> <x> <y>  (pixels of the window's pixel source)
+            const QStringList parts = rest.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (parts.size() == 4) {
+                const int kind = parts[1] == QLatin1String("press") ? 1 : parts[1] == QLatin1String("release") ? 2 : 0;
+                m_shell->windowPointer(windowRow(parts[0]), kind, parts[2].toDouble(), parts[3].toDouble(), 0,
+                                       kind ? Qt::LeftButton : Qt::NoButton, 0, 0);
+            }
         } else if (verb == QLatin1String("shot")) {
             const QImage img = m_windows->grabAll();
             if (img.isNull() || !img.save(rest))
@@ -248,8 +284,41 @@ public:
                 o.insert(QStringLiteral("pointerEvents"), demo->forwardedPointerEvents());
                 o.insert(QStringLiteral("releaseAll"), demo->releaseAllCount());
             }
-            if (auto* core = qobject_cast<CoreBackend*>(m_backend))
+            if (auto* core = qobject_cast<CoreBackend*>(m_backend)) {
                 o.insert(QStringLiteral("inputEnvelopes"), static_cast<qint64>(core->inputEnvelopesSent()));
+                o.insert(QStringLiteral("openSurfaces"), core->openSurfaceCount());
+                o.insert(QStringLiteral("ringsFromFd"), static_cast<qint64>(core->ringsOpenedFromFd()));
+            }
+            QJsonArray wins, eps;
+            for (const QVariantMap& w : m_backend->remoteWindows()->rows())
+                wins.push_back(QJsonObject{{"id", w.value("id").toString()},
+                                           {"title", w.value("title").toString()},
+                                           {"pixelSource", w.value("pixelSource").toString()},
+                                           {"popup", w.value("popup").toBool()},
+                                           {"parent", w.value("parentId").toString()},
+                                           {"rect", QStringLiteral("%1,%2 %3x%4")
+                                                        .arg(w.value("rx").toInt())
+                                                        .arg(w.value("ry").toInt())
+                                                        .arg(w.value("rw").toInt())
+                                                        .arg(w.value("rh").toInt())}});
+            for (const QVariantMap& e : m_backend->endpoints()->rows())
+                eps.push_back(QJsonObject{{"name", e.value("name").toString()},
+                                          {"kind", e.value("kind").toString()},
+                                          {"state", e.value("state").toString()},
+                                          {"freshness", e.value("freshness").toString()},
+                                          {"slot", e.value("slot").toInt()},
+                                          {"audio", e.value("audioAction").toString() + QLatin1Char('/') +
+                                                        e.value("audioSupport").toString()},
+                                          {"seamless", e.value("seamlessMode").toString()},
+                                          {"desktops", static_cast<int>(e.value("virtualDesktops").toList().size())},
+                                          {"surface", !e.value("surfaceId").toString().isEmpty()}});
+            o.insert(QStringLiteral("remoteWindows"), wins);
+            o.insert(QStringLiteral("endpoints"), eps);
+            o.insert(QStringLiteral("clipboardConfirmation"), m_backend->clipboardOffer().value("active").toBool());
+            o.insert(QStringLiteral("enrol"), m_backend->enrolState().value("state").toString());
+            o.insert(QStringLiteral("audioMode"), m_backend->audio().value("mode").toString());
+            o.insert(QStringLiteral("audioSource"), m_backend->audio().value("sourceName").toString());
+            o.insert(QStringLiteral("localClipboardChars"), static_cast<int>(QGuiApplication::clipboard()->text().size()));
             std::fprintf(stderr, "STATE %s%s\n", rest.isEmpty() ? "" : qPrintable(rest + QLatin1Char(' ')),
                          QJsonDocument(o).toJson(QJsonDocument::Compact).constData());
         } else if (verb == QLatin1String("wait")) {
@@ -262,6 +331,18 @@ public:
 
 private:
     QWindow* target() const { return m_windows->windowForDisplay(m_display >= 0 ? m_display : m_shell->uiDisplay()); }
+    // A seamless window by row id, or by "<endpoint name>/<title substring>" (ids are session uuids).
+    QString windowRow(const QString& spec) const {
+        const int slash = static_cast<int>(spec.indexOf(QLatin1Char('/')));
+        if (slash > 0)
+            for (const QVariantMap& w : m_backend->remoteWindows()->rows())
+                if (m_backend->endpoint(w.value(QStringLiteral("endpointId")).toString())
+                            .value(QStringLiteral("name"))
+                            .toString() == spec.left(slash) &&
+                    w.value(QStringLiteral("title")).toString().contains(spec.mid(slash + 1), Qt::CaseInsensitive))
+                    return w.value(QStringLiteral("id")).toString();
+        return spec;
+    }
     QStringList m_steps;
     ShellBackend* m_backend;
     WorkspaceController* m_workspace;
@@ -305,8 +386,10 @@ int main(int argc, char** argv) {
     QCommandLineOption afterOpt = opt("after-ms", "Delay before the script/screenshot (default 600).", "ms", "600");
     QCommandLineOption scriptOpt = opt("script",
                                        "Steps separated by ';': leader | key <seq> | hold <seq> | release <seq> | text "
-                                       "<chars> | click <x> <y> | move <x> <y> | "
-                                       "cmd <id> [k=v] | display <n> | topology <name|file> | activate <window-id> | "
+                                       "<chars> | type <text> | typefile <path> | clip <text> | click <x> <y> | move <x> <y> | "
+                                       "cmd <id> [k=v] | display <n> | topology <name|file> | activate <window> | "
+                                       "window <window> <action> [x y w h] | wpointer <window> <move|press|release> "
+                                       "<x> <y> | "
                                        "shot <png> | state [label] | wait <ms>.",
                                        "script");
     QCommandLineOption sizeOpt = opt("size",
@@ -414,6 +497,11 @@ int main(int argc, char** argv) {
     if (cli.isSet(hoverOpt))
         settings.setHoverFocus(true);
 
+    if (auto* core = qobject_cast<CoreBackend*>(&backend)) {
+        core->setLocalClipboardOffers(settings.localClipboardOffers());
+        QObject::connect(&settings, &ShellSettings::changed, core,
+                         [core, &settings] { core->setLocalClipboardOffers(settings.localClipboardOffers()); });
+    }
     WorkspaceController workspace(&backend, &settings);
     workspace.setDebounce(rws::layout::DebounceConfig{
         std::chrono::milliseconds(qBound(0, cli.value(debounceOpt).toInt(), 10000)),

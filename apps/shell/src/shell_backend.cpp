@@ -50,6 +50,18 @@ void ShellBackend::setCoreState(const QString& s) {
     m_coreState = s;
     emit coreStateChanged();
 }
+void ShellBackend::setCompanions(const QVariantList& c) {
+    if (c == m_companions)
+        return;
+    m_companions = c;
+    emit companionsChanged();
+}
+void ShellBackend::setEnrolState(const QVariantMap& s) {
+    if (s == m_enrolState)
+        return;
+    m_enrolState = s;
+    emit enrolStateChanged();
+}
 void ShellBackend::setIdentityPrompt(const QVariantMap& p) {
     if (p == m_identityPrompt)
         return;

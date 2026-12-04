@@ -4,27 +4,41 @@ import Rws.Render
 
 // One remote application window as a real local top-level window (ADR 0009). The frame, title strip and
 // trust-zone badge are drawn locally in the owning endpoint's host colour — never from remote pixels — so
-// provenance is always visible. The pixels come either from a crop of the session surface or, when the backend
-// provides one, from the window's own surface (item.pixelSource). Position and size are the user's, locally;
+// provenance is always visible. The pixels come from the window's own surface when core provides one
+// (item.pixelSource === "surface": the whole surface, never a crop, so an overlapped remote window still shows
+// all of itself) and otherwise from a crop of the session surface. Position and size are the user's, locally;
 // with "follow remote geometry" the local window tracks the remote one and local moves are sent to it.
+// A popup row (menu, tooltip: item.popup) is the same component without chrome: a borderless child with a
+// one-pixel host-coloured edge, placed relative to its parent's local window and scaled with it.
 Window {
     id: win
     required property var item      // remoteWindow row
+    property var seamlessHost: null
     property string rwsWindowId: item.id     // read by the shell's event filter
+    readonly property bool popup: item.popup === true
+    property bool rwsPopup: popup            // composed above its parent in screenshots
     property var ep: backend.endpointsById[item.endpointId] || ({})
     readonly property color hostColour: ep.colour || Theme.idle
-    readonly property int frame: 3
-    readonly property int strip: 26
+    readonly property int frame: popup ? 1 : 3
+    readonly property int strip: popup ? 0 : 26
+    readonly property var parentWin: popup && seamlessHost ? seamlessHost.windowFor(item.parentId) : null
     readonly property bool isLive: ep.freshness === "live" || ep.freshness === "quiet"
     readonly property bool inputTarget: shell.targetWindowId === item.id && (shell.inputOwner === "RemoteFocused" || shell.inputOwner === "RemoteExclusive")
     readonly property bool follow: settings.followRemoteGeometry
     readonly property bool ownSurface: item.pixelSource === "surface"
-    flags: Qt.Window | Qt.FramelessWindowHint
+    flags: popup ? (Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus) : (Qt.Window | Qt.FramelessWindowHint)
     color: hostColour
     // Taskbar / window-list title: "<window title> — <host>".
     title: (item.title || item.app || "Window") + " — " + (ep.name || "remote")
-    visible: true
-    minimumWidth: 200; minimumHeight: 140
+    visible: !popup || parentWin !== null     // a popup without a parent window on screen is not shown on its own
+    minimumWidth: popup ? 1 : 200; minimumHeight: popup ? 1 : 140
+
+    // ---- per-window stream tier (core: report_window_visibility) ----
+    // focused = this window owns input; visible = on screen; hidden = minimised / not shown (stream paused).
+    readonly property string tier: !ownSurface ? ""
+        : !win.visible || win.visibility === Window.Minimized || win.visibility === Window.Hidden || item.state === "minimised" ? "hidden"
+        : inputTarget || (popup && parentWin && parentWin.inputTarget) ? "focused" : "visible"
+    onTierChanged: if (tier !== "") backend.reportWindowVisibility(item.id, tier)
 
     component StripButton: Rectangle {
         id: sb
@@ -46,7 +60,29 @@ Window {
         return Qt.rect(o.x + item.rx - frame, o.y + item.ry - strip - frame, item.rw + frame * 2, item.rh + strip + frame * 2)
     }
     function place(r) { applying = true; x = r.x; y = r.y; width = Math.max(minimumWidth, r.width); height = Math.max(minimumHeight, r.height); applying = false }
+    // Popup: where the remote popup sits relative to its parent, mapped through the parent's local scale.
+    function placePopup() {
+        var p = parentWin
+        if (!popup || !p || !p.item || p.item.rw <= 0 || p.item.rh <= 0) return
+        var cw = p.width - p.frame * 2, ch = p.height - p.strip - p.frame * 2
+        var s = Math.min(cw / p.item.rw, ch / p.item.rh)                       // the parent shows its content "contain"
+        var ox = p.x + p.frame + (cw - p.item.rw * s) / 2, oy = p.y + p.strip + p.frame + (ch - p.item.rh * s) / 2
+        place(Qt.rect(Math.round(ox + (item.rx - p.item.rx) * s) - frame, Math.round(oy + (item.ry - p.item.ry) * s) - frame,
+                      Math.round(item.rw * s) + frame * 2, Math.round(item.rh * s) + frame * 2))
+    }
+    onParentWinChanged: placePopup()
+    Connections {
+        target: win.parentWin
+        function onXChanged() { win.placePopup() }
+        function onYChanged() { win.placePopup() }
+        function onWidthChanged() { win.placePopup() }
+        function onHeightChanged() { win.placePopup() }
+        function onItemChanged() { win.placePopup() }
+    }
     Component.onCompleted: {
+        if (seamlessHost) seamlessHost.register(item.id, win)
+        if (tier !== "") backend.reportWindowVisibility(item.id, tier)
+        if (popup) { placePopup(); return }
         if (follow) place(remoteToLocal())
         else if (item.hintW > 0) place(Qt.rect(item.hintX, item.hintY, item.hintW, item.hintH))
         else {   // cascade per host so equal remote layouts on different hosts do not hide each other
@@ -55,13 +91,13 @@ Window {
         }
         applyState()
     }
-    onItemChanged: { if (follow && !pushRemote.running) place(remoteToLocal()); applyState() }
-    onFollowChanged: if (follow) place(remoteToLocal())
+    onItemChanged: { if (popup) { placePopup(); return } if (follow && !pushRemote.running) place(remoteToLocal()); applyState() }
+    onFollowChanged: if (follow && !popup) place(remoteToLocal())
     // Local move/resize while following: tell the remote window (debounced; never during our own placement).
-    onXChanged: if (!applying && follow) pushRemote.restart()
-    onYChanged: if (!applying && follow) pushRemote.restart()
-    onWidthChanged: if (!applying && follow) pushRemote.restart()
-    onHeightChanged: if (!applying && follow) pushRemote.restart()
+    onXChanged: if (!applying && follow && !popup) pushRemote.restart()
+    onYChanged: if (!applying && follow && !popup) pushRemote.restart()
+    onWidthChanged: if (!applying && follow && !popup) pushRemote.restart()
+    onHeightChanged: if (!applying && follow && !popup) pushRemote.restart()
     Timer {
         id: pushRemote
         interval: 120
@@ -74,26 +110,31 @@ Window {
 
     // ---- minimise / close map to WindowCommands ----
     function applyState() {
+        if (popup) return
         if (item.state === "minimised" && win.visibility !== Window.Minimized) showMinimized()
         else if (item.state !== "minimised" && win.visibility === Window.Minimized) showNormal()
     }
     onVisibilityChanged: (v) => {
+        if (popup) return
         if (v === Window.Minimized && item.state !== "minimised") backend.windowCommand(item.id, "minimise")
         else if (v !== Window.Minimized && v !== Window.Hidden && item.state === "minimised") backend.windowCommand(item.id, "restore")
     }
     onClosing: (close) => { close.accepted = false; backend.windowCommand(item.id, "close") }
-    onActiveChanged: active ? shell.windowActivated(item.id) : shell.windowDeactivated(item.id)
-    Component.onDestruction: shell.windowDeactivated(item.id)
+    onActiveChanged: if (!popup) { active ? shell.windowActivated(item.id) : shell.windowDeactivated(item.id) }
+    Component.onDestruction: { if (seamlessHost) seamlessHost.unregister(item.id, win); shell.windowDeactivated(item.id) }
 
     Rectangle {
         id: titleStrip
+        visible: !win.popup
         x: 0; y: 0; width: parent.width; height: win.strip + win.frame
         color: win.hostColour
         Accessible.role: Accessible.TitleBar
         Accessible.name: win.item.title + ", on " + (win.ep.name || "") + ", " + Theme.zoneLabel(win.ep.trustZone || "") + " trust zone, " + (win.ep.state || "") + (win.inputTarget ? ", keyboard input target" : "")
         MouseArea { anchors.fill: parent; onPressed: win.startSystemMove(); onDoubleClicked: win.matchRemoteToLocal() }
         Row {
+            // Provenance (host, zone, title) never runs under the buttons: it is clipped to what is left of them.
             x: win.frame + 3; anchors.verticalCenter: parent.verticalCenter; spacing: 6
+            width: Math.max(0, stripButtons.x - x - 6); height: parent.height; clip: true
             Rectangle {
                 height: 18; width: hostRow.implicitWidth + 10; radius: 3; color: Theme.textOnAccent; anchors.verticalCenter: parent.verticalCenter
                 Row {
@@ -112,11 +153,12 @@ Window {
                 Text { id: zoneBadge; anchors.centerIn: parent; text: (win.ep.protectedZone === true ? "▲ " : "◆ ") + Theme.zoneLabel(win.ep.trustZone || "work"); color: win.ep.protectedZone === true ? Theme.protectedZone : Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
             }
             Text {
-                width: Math.max(0, titleStrip.width - x - 230); elide: Text.ElideRight
+                elide: Text.ElideRight
                 text: win.item.title; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true; anchors.verticalCenter: parent.verticalCenter
             }
         }
         Row {
+            id: stripButtons
             anchors.right: parent.right; anchors.rightMargin: win.frame + 2; anchors.verticalCenter: parent.verticalCenter; spacing: 5
             Rectangle {
                 visible: win.inputTarget
@@ -124,6 +166,7 @@ Window {
                 Text { id: inputText; anchors.centerIn: parent; text: "⌨ INPUT"; color: Theme.highContrast ? Theme.focusMarkerInk : win.hostColour; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
             }
             Text { visible: !win.isLive; text: (win.ep.state || "").toUpperCase() + " · NOT LIVE"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+            Text { visible: win.ownSurface && win.width >= 520; text: "▣ own surface"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
             Text { visible: win.follow; text: "⇄ follows remote"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
             StripButton { glyph: "⤢"; label: "Resize the remote window to this local size"; onActivated: win.matchRemoteToLocal() }
             StripButton { glyph: "–"; label: "Minimise " + win.item.title + " on " + (win.ep.name || ""); onActivated: backend.windowCommand(win.item.id, "minimise") }
@@ -147,7 +190,7 @@ Window {
             live: win.isLive
             Accessible.ignored: true
         }
-        StateOverlay { anchors.fill: parent; ep: win.ep }
+        StateOverlay { anchors.fill: parent; ep: win.ep; visible: !win.popup && freshness !== "live" && freshness !== "quiet" }
         MouseArea {
             anchors.fill: parent
             hoverEnabled: true
@@ -170,6 +213,7 @@ Window {
     Rectangle { visible: Theme.highContrast && win.inputTarget; anchors.fill: parent; color: "transparent"; border.width: 2; border.color: Theme.focusMarker }
     // Resize grip (bottom-right corner of the host-coloured frame).
     MouseArea {
+        visible: !win.popup
         width: 16; height: 16
         anchors.right: parent.right; anchors.bottom: parent.bottom
         cursorShape: Qt.SizeFDiagCursor
