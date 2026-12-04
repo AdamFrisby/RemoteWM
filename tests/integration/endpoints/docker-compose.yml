@@ -1,0 +1,41 @@
+# RWS local test endpoints.  Use scripts/endpoints.sh rather than calling compose directly.
+# All ports are published on 127.0.0.1 only.  Containers also share the
+# `rws-endpoints` network, where they are reachable by service name on the
+# native ports (5901 / 3389), e.g. RWS_DOCKER_ARGS="--network rws-endpoints" scripts/dev.sh ...
+name: rws-endpoints
+x-common: &common
+  image: rws-endpoints
+  init: true
+  restart: unless-stopped
+  shm_size: 256m
+  stop_grace_period: 2s
+  networks: [rws-endpoints]
+services:
+  vnc-linux:
+    <<: *common
+    command: [vnc-linux]
+    hostname: linux-a
+    ports: ["127.0.0.1:15901:5901"]
+  vnc-tls:
+    <<: *common
+    command: [vnc-tls]
+    hostname: linux-b
+    ports: ["127.0.0.1:15902:5901"]
+  vnc-none:
+    <<: *common
+    command: [vnc-none]
+    hostname: lab
+    ports: ["127.0.0.1:15903:5901"]
+  rdp-xrdp:
+    <<: *common
+    command: [rdp-xrdp]
+    hostname: linux-c
+    ports: ["127.0.0.1:13389:3389"]
+  rdp-shadow:
+    <<: *common
+    command: [rdp-shadow]
+    hostname: linux-d
+    ports: ["127.0.0.1:13390:3389"]
+networks:
+  rws-endpoints:
+    name: rws-endpoints

@@ -52,8 +52,9 @@ verify() {
   python3 "$DIR/verify/vnc_check.py" 127.0.0.1 15903 --expect-security none \
       --expect-size 1280x800 --expect-colour '#2e6b34' --liveness 2 --png "$OUT/vnc-none.png" || rc=1
   echo "-- negative: wrong password must be rejected"
-  if python3 "$DIR/verify/vnc_check.py" 127.0.0.1 15901 --password wrongpw1 | sed 's/^FAIL/OK   (rejected)/' | grep -q '^OK   (rejected)'; then
-    echo "OK   127.0.0.1:15901 rejects a wrong password"; else echo "FAIL 127.0.0.1:15901 accepted a wrong password"; rc=1; fi
+  local neg; neg=$(python3 "$DIR/verify/vnc_check.py" 127.0.0.1 15901 --password wrongpw1 || true)
+  if [[ $neg == FAIL*"authentication failed"* ]]; then
+    echo "OK   127.0.0.1:15901 rejects a wrong password"; else echo "FAIL 127.0.0.1:15901 wrong-password check: $neg"; rc=1; fi
   echo "== RDP (protocol/TLS probe on the host) =="
   python3 "$DIR/verify/rdp_probe.py" 127.0.0.1 13389 --expect tls || rc=1
   python3 "$DIR/verify/rdp_probe.py" 127.0.0.1 13390 --expect nla || rc=1
@@ -73,7 +74,7 @@ verify() {
 
 case "${1:-}" in
   up)
-    compose build
+    docker build -q -t rws-endpoints "$DIR" >/dev/null   # one image shared by all services
     compose up -d --remove-orphans
     wait_ports || { table; exit 1; }
     table ;;
