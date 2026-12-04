@@ -634,6 +634,18 @@ R<void> cmdEndpointAdd(Ctx& c) {
         (*p->mutable_protocol_options())["allow_unencrypted"] = "true";
     }
 
+    // Non-secret protocol-specific options: --option key=value[,key=value...]
+    if (a.options.contains("option")) {
+        for (const QString& kv : a.opt("option").split(',', Qt::SkipEmptyParts)) {
+            const auto eq = kv.indexOf('=');
+            if (eq <= 0) return usageError("endpoint add: --option expects key=value[,key=value]");
+            const QString key = kv.left(eq).trimmed();
+            if (key.contains("password", Qt::CaseInsensitive) || key.contains("secret", Qt::CaseInsensitive))
+                return usageError("endpoint add: secrets are never accepted on the command line; use 'rws credential set'");
+            (*p->mutable_protocol_options())[key.toStdString()] = kv.mid(eq + 1).trimmed().toStdString();
+        }
+    }
+
     RWS_CHECK(c.ensureCore());
     v1::ClientToCore req;
     *req.mutable_upsert_endpoint()->mutable_endpoint() = e;
@@ -1275,7 +1287,7 @@ R<void> dispatch(Ctx& c, const CommandSpec& spec) {
 const QSet<QString>& valueOptions() {
     static const QSet<QString> k{"socket", "timeout", "output", "name", "alias", "protocol", "host", "port",
                                  "username", "domain", "mode", "os", "trust-zone", "slot", "mac", "relay",
-                                 "color", "kind", "count"};
+                                 "color", "kind", "count", "option"};
     return k;
 }
 const QSet<QString>& flagOptions() {
@@ -1351,7 +1363,7 @@ const std::vector<CommandSpec>& commandTable() {
          "rws endpoint add --protocol rdp|vnc --host <host> [--name n] [--alias a] [--port p] [--username u] [--domain d]\n"
          "                 [--mode session|console-mirror|current-session-share] [--os windows|linux|macos|other]\n"
          "                 [--trust-zone z] [--slot 1-9] [--mac aa:bb:cc:dd:ee:ff] [--relay host:port] [--color #rrggbb]\n"
-         "                 [--allow-unencrypted]"},
+         "                 [--allow-unencrypted] [--option key=value[,key=value]]"},
         {"endpoint", "remove", 1, 1, "rws endpoint remove <alias-or-id>"},
         {"endpoint", "test", 1, 1, "rws endpoint test <alias-or-id> [--timeout s]"},
         {"endpoint", "wake", 1, 1, "rws endpoint wake <alias-or-id> [--wait [--timeout s]]"},
