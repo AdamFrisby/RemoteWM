@@ -7,7 +7,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${RWS_DEV_IMAGE:-rws-dev}"
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  docker build -t "$IMAGE" -f "$ROOT/docker/dev.Dockerfile" "$ROOT/docker"
+  if [ "${RWS_DEV_BUILD_IMAGE:-0}" = 1 ]; then
+    docker build -t "$IMAGE" -f "$ROOT/docker/dev.Dockerfile" "$ROOT/docker"
+  else
+    echo "rws-dev image not present yet; waiting (set RWS_DEV_BUILD_IMAGE=1 to build it here)..." >&2
+    for _ in $(seq 1 180); do docker image inspect "$IMAGE" >/dev/null 2>&1 && break; sleep 5; done
+    docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "image still missing" >&2; exit 97; }
+  fi
 fi
 mkdir -p "$ROOT/.cache/ccache" "$ROOT/.cache/home"
 TTY=(); [ -t 0 ] && TTY=(-it)
