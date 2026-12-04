@@ -6,6 +6,7 @@ endif()
 message(STATUS "rws rdp: FreeRDP ${RWS_FREERDP_freerdp3_VERSION}")
 add_subdirectory(engine)
 add_subdirectory(tools)
+add_subdirectory(worker)
 # tests/integration has no forwarding CMakeLists.txt (not owned by this module), so pull our
 # integration test in from here; the test dir guards against double inclusion.
 if(RWS_BUILD_TESTS AND EXISTS ${CMAKE_SOURCE_DIR}/tests/integration/rdp/CMakeLists.txt)

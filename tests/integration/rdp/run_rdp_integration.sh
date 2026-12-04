@@ -8,6 +8,7 @@ for tool in Xvfb freerdp-shadow-cli winpr-hash xdotool xev; do
   command -v "$tool" >/dev/null || { echo "SKIP: $tool not available"; exit 77; }
 done
 TMP="$(mktemp -d /tmp/rws-rdp-it.XXXXXX)"
+export RWS_RUNTIME_DIR="$TMP/rws"
 export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config" XDG_RUNTIME_DIR="$TMP/run"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 PIDS=()
@@ -39,7 +40,7 @@ start_x() {
 start_x || { echo "could not start Xvfb"; cat "$TMP/xvfb.log"; exit 1; }
 [ -x "${RWS_X11_SOLID_ROOT:-}" ] || { echo "RWS_X11_SOLID_ROOT helper not set"; exit 1; }
 "$RWS_X11_SOLID_ROOT" 3366cc
-xev -geometry 300x200+40+40 >"$TMP/xev.log" 2>&1 &
+stdbuf -oL xev -geometry 300x200+40+40 >"$TMP/xev.log" 2>&1 &
 PIDS+=($!)
 
 start_server() {

@@ -30,6 +30,10 @@ public:
     // (Re)allocate the destination. The returned buffer must stay valid until the next
     // resize() or until the engine is stopped. Failure aborts the connection.
     virtual Result<FrameBuffer> resize(std::uint32_t width, std::uint32_t height, PixelFormat) = 0;
+    // Optional per-frame destination (e.g. a shared-memory ring slot that already contains the
+    // previous frame). Called once before the first copy of a frame; return {} (default) to keep
+    // using the buffer from resize(). Must have the size given to the last resize().
+    virtual FrameBuffer beginFrame() { return {}; }
     // Pixels inside `rect` (already clamped to the buffer) have been written.
     virtual void damage(const Rect& rect) = 0;
     // One EndPaint finished; all damage() calls since the previous frameComplete belong to it.

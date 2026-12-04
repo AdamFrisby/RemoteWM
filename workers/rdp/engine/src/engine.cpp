@@ -86,6 +86,7 @@ struct RdpEngine::Impl {
     FrameBuffer dst{};
     bool gdiReady = false;
     std::uint64_t frameSeq = 0;
+    std::chrono::steady_clock::time_point lastStats{};
     DispClientContext* disp = nullptr;
     CliprdrClientContext* clip = nullptr;
     bool clipReady = false;
@@ -525,11 +526,13 @@ struct RdpEngine::Impl {
         std::uint32_t rects = 0, dropped = 0;
         std::uint64_t pixels = 0;
         if (w == dst.width && h == dst.height) {
+            FrameBuffer target = dst;
+            if (FrameBuffer fb = sink.beginFrame(); fb.data) target = fb;
             const INT32 n = hwnd->ninvalid;
             for (INT32 i = 0; i < n; ++i) {
                 const GDI_RGN& rg = hwnd->cinvalid[i];
                 const auto clamped = clampRect(Rect{rg.x, rg.y, rg.w, rg.h}, w, h);
-                if (!clamped || !copyRect32(gdi->primary_buffer, w, h, gdi->stride, dst, *clamped)) {
+                if (!clamped || !copyRect32(gdi->primary_buffer, w, h, gdi->stride, target, *clamped)) {
                     ++dropped;
                     continue;
                 }
@@ -898,6 +901,10 @@ struct RdpEngine::Impl {
                 }
                 ResetEvent(wake);
                 drain();
+                if (const auto nowT = std::chrono::steady_clock::now(); nowT - lastStats >= std::chrono::milliseconds(500)) {
+                    lastStats = nowT;
+                    updateByteStats();
+                }
                 if (stopRequested.load()) break;
                 if (!freerdp_check_event_handles(ctx)) {
                     const UINT32 code = freerdp_get_last_error(ctx);

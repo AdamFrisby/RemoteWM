@@ -74,3 +74,26 @@ Target: `rws_rdp_engine` / `rws::rdp_engine` (Qt-free; FreeRDP is a PRIVATE depe
   so display-control resize, clipboard transfer, GFX decode and pointer shapes are implemented but NOT yet verified
   against a real server; Windows endpoints and 4K are untested.
 - H.264 GFX is off by default (`gfxH264=false`).
+
+## rws-rdp-worker (`worker/main.cpp`)
+
+`rws-rdp-worker --session-id <uuid> --ipc <socket> --token-stdin` per `docs/protocol/worker-launch.md`.
+Built only when `libs/ipc`, `libs/frame`, `libs/input` and `schemas/proto` are configured
+(`RWS_MODULES="libs/base;schemas/proto;libs/ipc;libs/frame;libs/input;workers/rdp;tests"`).
+
+- Qt main thread owns IPC and worker state. Engine callbacks only queue lambdas to it (`QMetaObject::invokeMethod`,
+  queued); stale callbacks of a replaced engine are dropped by an epoch counter.
+- The engine thread blocks on core only for `AuthenticationRequested` -> `ProvideCredential` and
+  `PeerIdentityObserved` -> `CertificateDecision` (TOFU, no pin), each bounded to 120 s and cancelled on
+  Disconnect/Shutdown/IPC close. Timeout or `cancelled` => connection fails (`Cancelled` / `IdentityMismatch`).
+- `RingSink` implements `IFrameSink` on `rws::frame::FrameRingWriter` (3 buffers, BGRX): `beginFrame(PreserveLatest)`
+  per paint, damaged rects copied straight into the ring slot, `publish(rects)`; `FrameReady` is coalesced
+  (latest wins, `full=true` when frames were merged). Real size change => new ring generation, `FrameSurfaceCreated`
+  then `FrameSurfaceDestroyed` for the old one; a same-size server re-activation keeps the ring.
+- Pin mismatch: `PeerIdentityObserved{changed_from_pinned, request_id=0}` then `ConnectionStateChanged{FAILED,
+  IDENTITY_MISMATCH}`; no credential request is ever issued. `SECURITY_LEVEL_REQUIRE_VERIFIED` without a pin is
+  rejected (certificate chains are not evaluated; only pins/TOFU).
+- After a failure/disconnect the worker stays alive and waits for a new `Connect`; it exits on `Shutdown`
+  (`WorkerExiting`) or when the IPC connection closes (ring unlinked, keys released).
+- Not implemented: fd-passed credentials (`credential_fd_passed` is treated as cancelled), audio, seamless
+  windows / `WindowCommand`, multi-monitor.
