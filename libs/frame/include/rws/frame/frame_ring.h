@@ -120,7 +120,7 @@ struct RingHeader {
     std::uint64_t totalSize;    // pixelsOffset + slotSpacing * bufferCount
     std::atomic<std::uint64_t> publishedFrame;  // sequence of the newest published frame
     std::atomic<std::uint64_t> droppedFrames;   // frames overwritten before the reader consumed them
-    SlotMeta slots[kMaxBuffers];
+    SlotMeta slotMeta[kMaxBuffers];
 };
 
 struct RingControl {

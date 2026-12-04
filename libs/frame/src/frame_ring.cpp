@@ -252,7 +252,7 @@ std::span<std::byte> FrameRingWriter::beginFrame(BeginMode mode) {
         // CAS failed: the reader moved its pin (s reloaded) – retry; never blocks on the reader.
     }
 
-    auto& meta = header_->slots[chosen];
+    auto& meta = header_->slotMeta[chosen];
     meta.generation.store(meta.generation.load(std::memory_order_relaxed) | 1u, std::memory_order_release);
     current_ = chosen;
     currentDiscard_ = (mode == BeginMode::Discard);
@@ -301,7 +301,7 @@ Status FrameRingWriter::publish(std::span<const Rect> dirtyRects, bool full, con
     for (const HistoryEntry& e : history_) mergeDamage(combined, e.damage, kMaxDirtyRects);
     const std::uint64_t base = history_.front().sequence - 1;
 
-    auto& meta = header_->slots[slot];
+    auto& meta = header_->slotMeta[slot];
     meta.sequence = seq;
     meta.timestampNs = info.timestampNs ? info.timestampNs : monotonicNowNs();
     meta.cursorSequence = info.cursorSequence;
@@ -475,7 +475,7 @@ void FrameRingReader::unpin() noexcept {
 
 bool FrameRingReader::stillValid() const noexcept {
     if (!header_ || held_ == kNoSlot) return false;
-    return header_->slots[held_].generation.load(std::memory_order_acquire) == heldGeneration_;
+    return header_->slotMeta[held_].generation.load(std::memory_order_acquire) == heldGeneration_;
 }
 
 bool FrameRingReader::release() noexcept {
@@ -513,7 +513,7 @@ std::optional<FrameView> FrameRingReader::acquireLatest(AcquireMode mode) {
     }
     held_ = latest;
 
-    const layout::SlotMeta& meta = header_->slots[latest];
+    const layout::SlotMeta& meta = header_->slotMeta[latest];
     const std::uint64_t g1 = meta.generation.load(std::memory_order_acquire);
     FrameView view;
     view.sequence = meta.sequence;

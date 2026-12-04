@@ -425,7 +425,7 @@ TEST(FrameRingHostile, PerFrameMetadataAndState) {
 
     // Hostile rect count.
     publishSmall();
-    raw.header()->slots[latestSlot()].rectCount = 0xFFFFFFFFu;
+    raw.header()->slotMeta[latestSlot()].rectCount = 0xFFFFFFFFu;
     auto v = r->acquireLatest();
     ASSERT_TRUE(v);
     EXPECT_TRUE(v->full);
@@ -435,7 +435,7 @@ TEST(FrameRingHostile, PerFrameMetadataAndState) {
     // Out-of-bounds rects are clamped / dropped.
     publishSmall();
     {
-        auto& m = raw.header()->slots[latestSlot()];
+        auto& m = raw.header()->slotMeta[latestSlot()];
         m.rectCount = 3;
         m.rects[0] = Rect{30, 30, 0xFFFFFFFFu, 0xFFFFFFFFu};
         m.rects[1] = Rect{0xFFFFFFFFu, 0xFFFFFFFFu, 5, 5};
@@ -450,7 +450,7 @@ TEST(FrameRingHostile, PerFrameMetadataAndState) {
 
     // Bogus damage base (in the future) => full.
     publishSmall();
-    raw.header()->slots[latestSlot()].damageBaseSequence = ~0ull;
+    raw.header()->slotMeta[latestSlot()].damageBaseSequence = ~0ull;
     v = r->acquireLatest();
     ASSERT_TRUE(v);
     EXPECT_TRUE(v->full);
@@ -461,19 +461,19 @@ TEST(FrameRingHostile, PerFrameMetadataAndState) {
     v = r->acquireLatest();
     ASSERT_TRUE(v);
     EXPECT_TRUE(r->stillValid());
-    raw.header()->slots[latestSlot()].generation.fetch_add(1);
+    raw.header()->slotMeta[latestSlot()].generation.fetch_add(1);
     EXPECT_FALSE(r->stillValid());
     EXPECT_FALSE(r->release());
     EXPECT_EQ(r->tornFrames(), 1u);
-    raw.header()->slots[latestSlot()].generation.fetch_add(1);  // restore even
+    raw.header()->slotMeta[latestSlot()].generation.fetch_add(1);  // restore even
 
     // Published slot whose generation is odd ("still being written") is rejected.
     publishSmall();
-    raw.header()->slots[latestSlot()].generation.fetch_add(1);
+    raw.header()->slotMeta[latestSlot()].generation.fetch_add(1);
     EXPECT_FALSE(r->acquireLatest());
     EXPECT_FALSE(r->holdsFrame());
     EXPECT_EQ(r->tornFrames(), 2u);
-    raw.header()->slots[latestSlot()].generation.fetch_add(1);
+    raw.header()->slotMeta[latestSlot()].generation.fetch_add(1);
 
     // Garbage slot index in the state word.
     const auto saved = raw.control()->state.load();

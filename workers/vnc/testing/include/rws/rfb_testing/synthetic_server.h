@@ -1,0 +1,89 @@
+// Minimal synthetic RFB 3.x server for deterministic tests (design M0.5, §39.7).
+// Serves a deterministic test pattern, logs input, and can misbehave on request.
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "rws/rfb/pixel.h"
+
+namespace rws::rfb::testing {
+
+enum class Misbehaviour {
+    None,
+    ResizeMidStream,   // second update carries a DesktopSize change to half size
+    OversizedRect,     // rectangle extends beyond the framebuffer
+    TruncatedStream,   // closes the socket in the middle of a rectangle
+    HugeCutText,       // ServerCutText claiming ~4 GiB
+    ZlibBomb,          // ZRLE block inflating far beyond the rectangle
+    HugeDimensions,    // ServerInit advertises 65535x65535
+    HugeName,          // ServerInit name length 0x7fffffff
+    UnknownSecurity,   // offers only security type 99
+    GarbageVersion,    // greeting is not RFB
+    StallHandshake,    // accepts and never speaks
+};
+
+struct InputEvent {
+    enum class Kind { Key, Pointer, CutText, SetDesktopSize, UpdateRequest, SetEncodings, SetPixelFormat } kind;
+    std::uint32_t keysym = 0;
+    bool down = false;
+    std::uint16_t x = 0, y = 0, w = 0, h = 0;
+    std::uint8_t buttons = 0;
+    bool incremental = false;
+    std::string text;
+};
+
+struct SyntheticServerOptions {
+    std::uint16_t port = 0;  // 0 = ephemeral, loopback only
+    std::uint16_t width = 320, height = 240;
+    std::string version = "RFB 003.008\n";
+    bool vncAuth = false;
+    std::string password;
+    std::int32_t forceEncoding = -1000;  // -1000 = first supported encoding in the client's list
+    std::vector<std::int32_t> enabledEncodings = {0, 1, 2, 5, 7, 16};
+    PixelFormat nativeFormat = PixelFormat::canonical();
+    bool ignoreSetPixelFormat = false;
+    bool animate = false;            // advance the pattern every 100 ms
+    bool sendCursor = true;          // if the client advertises the Cursor pseudo-encoding
+    bool extendedDesktopSize = true; // if the client advertises it
+    bool allowResize = true;         // honour SetDesktopSize
+    std::string desktopName = "rws-synthetic";
+    Misbehaviour misbehave = Misbehaviour::None;
+    bool verbose = false;            // log input events to stderr
+};
+
+// Deterministic pattern pixel (BGRA, alpha 0xFF) for frame `frame`.
+Bgra patternPixel(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h, std::uint32_t frame);
+
+class SyntheticServer {
+public:
+    explicit SyntheticServer(SyntheticServerOptions options);
+    ~SyntheticServer();
+    bool start();  // binds 127.0.0.1 and spawns the accept thread
+    void stop();
+    std::uint16_t port() const noexcept { return port_; }
+    std::vector<InputEvent> events() const;
+    std::size_t connectionsServed() const noexcept { return connections_.load(); }
+    std::uint16_t currentWidth() const noexcept { return curW_.load(); }
+    std::uint16_t currentHeight() const noexcept { return curH_.load(); }
+
+private:
+    void acceptLoop();
+    void serve(int fd);
+    void record(InputEvent e);
+
+    SyntheticServerOptions opt_;
+    int listenFd_ = -1;
+    std::uint16_t port_ = 0;
+    std::thread thread_;
+    std::atomic<bool> stop_{false};
+    std::atomic<std::size_t> connections_{0};
+    std::atomic<std::uint16_t> curW_{0}, curH_{0};
+    mutable std::mutex mu_;
+    std::vector<InputEvent> events_;
+};
+
+}  // namespace rws::rfb::testing
