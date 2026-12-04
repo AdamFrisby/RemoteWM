@@ -145,7 +145,10 @@ TEST(AgentClient, HelloSnapshotRequestsAndReconnect) {
     int removed = 0;
     for (const auto& e : ev)
         if (auto* w = std::get_if<WindowEvent>(&e)) removed += w->kind == WindowEvent::Kind::Removed;
-    EXPECT_EQ(removed, 1);
+    // The earlier WindowRemoved may be drained either before or after ev.clear() (state is updated
+    // before the event is queued to us), so one or two removals are both correct here.
+    EXPECT_GE(removed, 1);
+    EXPECT_LE(removed, 2);
 
     c.stop();
     c.stop();
