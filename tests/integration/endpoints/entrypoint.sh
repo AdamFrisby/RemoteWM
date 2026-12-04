@@ -16,6 +16,16 @@ prep_x() {
 
 wait_display() { for _ in $(seq 1 100); do [ -S "/tmp/.X11-unix/X${1#:}" ] && return 0; sleep 0.1; done; return 1; }
 
+# Seamless window agent (ADR 0009) for the desktop on :1, if the binary is mounted at /opt/rws-seamless
+# (build/seamless/bin, see docker-compose.yml). The agent binds container loopback :5951; the test-only
+# forwarder exposes it as container port 5950, which compose publishes on the host's 127.0.0.1 only.
+start_seamless() {
+  local agent=/opt/rws-seamless/rws-seamless-agent
+  [ -x "$agent" ] || { echo "seamless agent not mounted at $agent (build it: see README); skipping" >&2; return 0; }
+  as_rws env DISPLAY=:1 bash -c "sleep 2; while :; do '$agent' --listen-tcp 5951; sleep 1; done" &
+  python3 "$D/seamless-forward.py" 5950 5951 &
+}
+
 run_xvnc() {  # run_xvnc <geometry> <colour> <label> <xvnc security args...>
   local geom="$1" colour="$2" label="$3"; shift 3
   prep_x
@@ -28,6 +38,7 @@ run_xvnc() {  # run_xvnc <geometry> <colour> <label> <xvnc security args...>
   local xpid=$!
   wait_display :1 || { echo "Xvnc did not start" >&2; exit 1; }
   as_rws env DISPLAY=:1 "$D/desktop.sh" "$colour" "$label" &
+  start_seamless
   wait "$xpid"
 }
 
@@ -74,6 +85,7 @@ EOS
     as_rws Xvfb :1 -screen 0 1600x900x24 -nolisten tcp -noreset -extension Composite &
     wait_display :1 || exit 1
     as_rws env DISPLAY=:1 "$D/desktop.sh" '#0f6a6a' 'LINUX-D (RDP shadow)' &
+    start_seamless
     sleep 1
     as_rws winpr-hash -u rws -p "$PASSWORD" -f sam > /home/rws/shadow.sam
     chown rws:rws /home/rws/shadow.sam

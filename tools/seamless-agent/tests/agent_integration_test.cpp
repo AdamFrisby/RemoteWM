@@ -12,11 +12,13 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "rws/seamless/agent_client.h"
 #include "rws/seamless/protocol.h"
 #include "rws/seamless/tracker.h"
 
@@ -330,6 +332,64 @@ TEST_F(AgentFixture, ExperimentalPerWindowCaptureIsIndependentOfStacking) {
     EXPECT_GT(greenPx, total * 8 / 10) << "window's own contents should be captured";
     EXPECT_EQ(redPx, 0u) << "pixels of the covering window leaked into the per-window capture";
     unlink(out.c_str());
+}
+
+TEST_F(AgentFixture, AgentClientAgainstRealAgentOverUnixSocket) {
+    xterm("alpha", "60x15+20+40");
+    xterm("beta", "50x12+600+300");
+    usleep(800 * 1000);
+    const std::string sock = ::testing::TempDir() + "/rws_agent_" + std::to_string(getpid()) + ".sock";
+    agent_ = spawn({RWS_AGENT_PATH, "--listen-unix", sock}, display_);
+
+    AgentClientOptions o;
+    o.backoffInitialMs = 50;
+    o.backoffMaxMs = 200;
+    AgentClient client(AgentEndpoint::unixSocket(sock), rws::SessionId::generate(), rws::EndpointId::generate(), o);
+    ASSERT_TRUE(client.start());  // the socket may not exist yet: the client retries with backoff
+    std::vector<AgentClientEvent> events;
+    auto find = [&](const std::string& title) -> std::optional<RemoteWindow> {
+        for (const auto& t : client.windows())
+            if (t.window.title == title) return t.window;
+        return std::nullopt;
+    };
+    auto pump = [&](const std::function<bool()>& pred) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        for (;;) {
+            for (auto& e : client.drainEvents()) events.push_back(std::move(e));
+            if (pred()) return true;
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            client.waitForEvents(50);
+        }
+    };
+    ASSERT_TRUE(pump([&] { return find("alpha") && find("beta"); }));
+    EXPECT_EQ(client.state(), AgentConnectionState::Connected);
+    EXPECT_EQ(client.capabilities().mode, SeamlessMode::RegionCarved);
+    EXPECT_TRUE(client.capabilities().supports(SeamlessAction::Focus));
+
+    // focus+raise alpha through the client (whichever window openbox focused initially).
+    const RemoteWindow alpha = *find("alpha"), beta = *find("beta");
+    auto f = client.focus(alpha.id);
+    ASSERT_TRUE(f) << f.error().message;
+    ASSERT_TRUE(client.raise(alpha.id));
+    bool completed = false;
+    ASSERT_TRUE(pump([&] {
+        for (const auto& e : events)
+            if (auto* r = std::get_if<RequestCompleted>(&e)) completed = completed || (r->result.req == *f && r->result.ok);
+        return completed && find("alpha") && find("alpha")->state.focused;
+    }));
+    EXPECT_TRUE(completed);
+
+    ASSERT_TRUE(client.close(beta.id));
+    ASSERT_TRUE(pump([&] { return !find("beta"); }));
+
+    // Agent dies -> windows removed; agent restarts -> client reconnects and repopulates.
+    reap(agent_);
+    ASSERT_TRUE(pump([&] { return client.windows().empty(); }));
+    EXPECT_EQ(client.capabilities().mode, SeamlessMode::Unsupported);
+    agent_ = spawn({RWS_AGENT_PATH, "--listen-unix", sock}, display_);
+    ASSERT_TRUE(pump([&] { return find("alpha").has_value(); }));
+    client.stop();
+    unlink(sock.c_str());
 }
 
 }  // namespace

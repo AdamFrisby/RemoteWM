@@ -9,13 +9,13 @@ OUT="${RWS_ENDPOINTS_OUT:-$ROOT/build/endpoints}"
 PW=rwstest1
 compose() { docker compose -f "$DIR/docker-compose.yml" "$@"; }
 
-# name|protocol|host port|user|password|security|native size|root colour
+# name|protocol|host port|user|password|security|native size|root colour|seamless agent host port (- = none)
 ENDPOINTS=(
-  "vnc-linux|VNC|15901|-|$PW|VncAuth|1920x1080|#1f4e79"
-  "vnc-tls|VNC|15902|-|$PW|VeNCrypt X509Vnc/TLSVnc (self-signed)|1920x1080|#5b2a86"
-  "vnc-none|VNC|15903|-|-|None|1280x800|#2e6b34"
-  "rdp-xrdp|RDP|13389|rws|$PW|TLS (xrdp, self-signed; no NLA)|client-chosen|#8a3b12"
-  "rdp-shadow|RDP|13390|rws|$PW|NLA/CredSSP (freerdp-shadow, SAM file)|1600x900|#0f6a6a"
+  "vnc-linux|VNC|15901|-|$PW|VncAuth|1920x1080|#1f4e79|15951"
+  "vnc-tls|VNC|15902|-|$PW|VeNCrypt X509Vnc/TLSVnc (self-signed)|1920x1080|#5b2a86|15952"
+  "vnc-none|VNC|15903|-|-|None|1280x800|#2e6b34|15953"
+  "rdp-xrdp|RDP|13389|rws|$PW|TLS (xrdp, self-signed; no NLA)|client-chosen|#8a3b12|-"
+  "rdp-shadow|RDP|13390|rws|$PW|NLA/CredSSP (freerdp-shadow, SAM file)|1600x900|#0f6a6a|15960"
 )
 
 port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
@@ -31,14 +31,15 @@ wait_ports() {
 }
 
 table() {
-  local e name proto port user pw sec size colour state
-  printf '%-11s %-5s %-16s %-5s %-9s %-10s %-14s %-8s %s\n' NAME PROTO HOST:PORT USER PASSWORD STATE SIZE COLOUR SECURITY
+  local e name proto port user pw sec size colour state sport sm
+  printf '%-11s %-5s %-16s %-5s %-9s %-10s %-14s %-8s %-22s %s\n' NAME PROTO HOST:PORT USER PASSWORD STATE SIZE COLOUR SEAMLESS-AGENT SECURITY
   for e in "${ENDPOINTS[@]}"; do
-    IFS='|' read -r name proto port user pw sec size colour <<<"$e"
+    IFS='|' read -r name proto port user pw sec size colour sport <<<"$e"
     if port_open "$port"; then state=listening; else state=DOWN; fi
-    printf '%-11s %-5s %-16s %-5s %-9s %-10s %-14s %-8s %s\n' "$name" "$proto" "127.0.0.1:$port" "$user" "$pw" "$state" "$size" "$colour" "$sec"
+    if [ "$sport" = - ]; then sm=-; elif port_open "$sport"; then sm="127.0.0.1:$sport"; else sm="127.0.0.1:$sport DOWN"; fi
+    printf '%-11s %-5s %-16s %-5s %-9s %-10s %-14s %-8s %-22s %s\n' "$name" "$proto" "127.0.0.1:$port" "$user" "$pw" "$state" "$size" "$colour" "$sm" "$sec"
   done
-  echo "(inside docker network 'rws-endpoints': <name>:5901 for VNC, <name>:3389 for RDP)"
+  echo "(inside docker network 'rws-endpoints': <name>:5901 for VNC, <name>:3389 for RDP, <name>:5950 for the seamless agent)"
 }
 
 verify() {
@@ -67,6 +68,15 @@ verify() {
   if "${run[@]}" 127.0.0.1 13390 rws wrongpw1 nla '#0f6a6a' /out/neg.png >/dev/null 2>&1; then
     echo "FAIL 127.0.0.1:13390 accepted a wrong password"; rc=1; else echo "OK   127.0.0.1:13390 rejects a wrong password"; fi
   rm -f "$OUT/neg.png"
+  echo "== Seamless window agents (ADR 0009; stdlib client on the host) =="
+  if [ -x "${RWS_SEAMLESS_BIN:-$ROOT/build/seamless/bin}/rws-seamless-agent" ]; then
+    python3 "$DIR/verify/seamless_check.py" 127.0.0.1 15951 --expect-title 'LINUX-A' --expect-title xclock --expect-title xeyes --focus || rc=1
+    python3 "$DIR/verify/seamless_check.py" 127.0.0.1 15952 --expect-title 'LINUX-B' --focus || rc=1
+    python3 "$DIR/verify/seamless_check.py" 127.0.0.1 15953 --expect-title 'LAB' --focus || rc=1
+    python3 "$DIR/verify/seamless_check.py" 127.0.0.1 15960 --expect-title 'LINUX-D' --focus || rc=1
+  else
+    echo "SKIP seamless agents: rws-seamless-agent not built (build/seamless/bin); endpoints run without it"
+  fi
   echo "screenshots: $OUT"
   [ $rc = 0 ] && echo "ALL ENDPOINTS VERIFIED" || echo "VERIFICATION FAILED"
   return $rc

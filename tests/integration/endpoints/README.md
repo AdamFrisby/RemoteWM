@@ -23,6 +23,31 @@ Every desktop runs openbox with: a large label window showing the endpoint label
 counter that ticks every second (liveness), `xclock` with a second hand, `xeyes` (follows the pointer —
 handy for input tests) and a green-on-black shell xterm (keyboard tests).
 
+### Seamless window agents (ADR 0009)
+
+`vnc-linux`, `vnc-tls`, `vnc-none` and `rdp-shadow` also run `rws-seamless-agent` against their desktop, so
+clients get a real window list (label xterm, shell xterm, `xclock`, `xeyes` under openbox):
+
+| Endpoint | Seamless agent (host) | Inside `rws-endpoints` network |
+|---|---|---|
+| `vnc-linux` | 127.0.0.1:15951 | `vnc-linux:5950` |
+| `vnc-tls` | 127.0.0.1:15952 | `vnc-tls:5950` |
+| `vnc-none` | 127.0.0.1:15953 | `vnc-none:5950` |
+| `rdp-shadow` | 127.0.0.1:15960 | `rdp-shadow:5950` |
+| `rdp-xrdp` | none (the X display is created per login by sesman) | – |
+
+The agent binary is not baked into the image: `build/seamless/bin` (override with `RWS_SEAMLESS_BIN`) is
+bind-mounted read-only at `/opt/rws-seamless`. Build it first, then (re)start the endpoints:
+
+    scripts/dev.sh cmake -S . -B build/seamless -G Ninja -DRWS_MODULES="libs/base;libs/seamless;tools"
+    scripts/dev.sh cmake --build build/seamless --target rws-seamless-agent
+
+Without the binary the endpoints start normally and `verify` skips the seamless checks. The agent binds
+container loopback (`127.0.0.1:5951`) and has no option to listen elsewhere; `seamless-forward.py`
+(test fixture only) relays container port 5950 to it, and compose publishes that on host 127.0.0.1 only.
+The agent is unauthenticated and serves one client at a time: a second client waits until the first disconnects.
+`xclock`/`xeyes` refuse input focus (WM_HINTS), so a `focus` request raises them but they never report `focused`.
+
 From inside another container (e.g. `RWS_DOCKER_ARGS="--network rws-endpoints" scripts/dev.sh ...`) the
 endpoints are reachable by service name on their native ports: `vnc-linux:5901`, `vnc-tls:5901`,
 `vnc-none:5901`, `rdp-xrdp:3389`, `rdp-shadow:3389`. With `--network host` use the 127.0.0.1 ports above.
@@ -37,6 +62,8 @@ The current `vnc-tls` certificate can be read with
   VeNCrypt 0.2 via `ssl`). Checks negotiated security, ServerInit size and name, fetches a full Raw
   framebuffer, checks the dominant colour, re-fetches after 2 s and requires a change, writes a PNG.
   Also checks that a wrong password is rejected.
+- `verify/seamless_check.py` — stdlib-only seamless-agent client on the host: checks `hello`, the snapshot's
+  window titles, and that `focus`+`raise` of an unfocused xterm is confirmed by a `window_changed`.
 - `verify/rdp_probe.py` — stdlib-only X.224 negotiation + TLS handshake from the host; reports which
   security protocol the server selects.
 - `verify/rdp_login.sh` — runs `xfreerdp3` inside the endpoint image (`--network host`) under Xvfb,
@@ -49,6 +76,7 @@ Screenshots land in `build/endpoints/*.png` (override with `RWS_ENDPOINTS_OUT`).
 
 - `Dockerfile`, `docker-compose.yml` — one image, one service per endpoint (`command:` = mode).
 - `entrypoint.sh <mode>` — starts the server(s) for a mode; `desktop.sh <colour> <label>` — the desktop.
+- `seamless-forward.py` — test-only TCP relay for the loopback-bound seamless agent (see above).
 - `xrdp-config.py` — rewrites the distro `xrdp.ini`/`sesman.ini` (TLS only, single auto-selected Xvnc
   session type so client-supplied credentials log straight in, no syslog).
 

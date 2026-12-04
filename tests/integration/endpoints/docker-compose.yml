@@ -10,22 +10,24 @@ x-common: &common
   shm_size: 256m
   stop_grace_period: 2s
   networks: [rws-endpoints]
+  # rws-seamless-agent built in rws-dev (same Ubuntu base). Optional: endpoints start without it.
+  volumes: ["${RWS_SEAMLESS_BIN:-../../../build/seamless/bin}:/opt/rws-seamless:ro"]
 services:
   vnc-linux:
     <<: *common
     command: [vnc-linux]
     hostname: linux-a
-    ports: ["127.0.0.1:15901:5901"]
+    ports: ["127.0.0.1:15901:5901", "127.0.0.1:15951:5950"]
   vnc-tls:
     <<: *common
     command: [vnc-tls]
     hostname: linux-b
-    ports: ["127.0.0.1:15902:5901"]
+    ports: ["127.0.0.1:15902:5901", "127.0.0.1:15952:5950"]
   vnc-none:
     <<: *common
     command: [vnc-none]
     hostname: lab
-    ports: ["127.0.0.1:15903:5901"]
+    ports: ["127.0.0.1:15903:5901", "127.0.0.1:15953:5950"]
   rdp-xrdp:
     <<: *common
     command: [rdp-xrdp]
@@ -35,7 +37,7 @@ services:
     <<: *common
     command: [rdp-shadow]
     hostname: linux-d
-    ports: ["127.0.0.1:13390:3389"]
+    ports: ["127.0.0.1:13390:3389", "127.0.0.1:15960:5950"]
 networks:
   rws-endpoints:
     name: rws-endpoints
