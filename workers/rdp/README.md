@@ -85,7 +85,7 @@ Built only when `libs/ipc`, `libs/frame`, `libs/input` and `schemas/proto` are c
   queued); stale callbacks of a replaced engine are dropped by an epoch counter.
 - The engine thread blocks on core only for `AuthenticationRequested` -> `ProvideCredential` and
   `PeerIdentityObserved` -> `CertificateDecision` (TOFU, no pin), each bounded to 120 s and cancelled on
-  Disconnect/Shutdown/IPC close. Timeout or `cancelled` => connection fails (`Cancelled` / `IdentityMismatch`).
+  Disconnect/Shutdown/IPC close. Timeout or `cancelled` => connection fails (`Cancelled`; unverified first-use identity => `PermissionDenied` "unverified", never `IdentityMismatch`, which is reserved for a differing core pin). With no pin core is always asked unless the level is `REQUIRE_VERIFIED`.
 - `RingSink` implements `IFrameSink` on `rws::frame::FrameRingWriter` (3 buffers, BGRX): `beginFrame(PreserveLatest)`
   per paint, damaged rects copied straight into the ring slot, `publish(rects)`; `FrameReady` is coalesced
   (latest wins, `full=true` when frames were merged). Real size change => new ring generation, `FrameSurfaceCreated`

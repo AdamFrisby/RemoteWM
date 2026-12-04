@@ -355,6 +355,15 @@ TEST_F(RdpWorker, C_TofuRejectedByCore) {
     core.connect();
     ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
     EXPECT_EQ(core.find([](const auto& e) { return e.has_authentication_requested(); }), nullptr);
+    const auto* id = core.find([](const auto& e) { return e.has_peer_identity_observed(); });
+    ASSERT_NE(id, nullptr);
+    EXPECT_FALSE(id->peer_identity_observed().changed_from_pinned());  // nothing was pinned
+    EXPECT_NE(id->peer_identity_observed().request_id(), 0u);
+    const auto* failed = core.find([](const auto& e) {
+        return e.has_connection_state_changed() && e.connection_state_changed().state() == pb::WORKER_CONNECTION_STATE_FAILED;
+    });
+    EXPECT_EQ(failed->connection_state_changed().error().code(), pb::ERROR_CODE_PERMISSION_DENIED);
+    EXPECT_NE(failed->connection_state_changed().error().message().find("unverified"), std::string::npos);
 }
 
 TEST_F(RdpWorker, D_Kill9AffectsOnlyOneSession) {
@@ -397,12 +406,15 @@ TEST_F(RdpWorker, E_CoreOrderReconnectWithPinPublishesFrames) {
         FakeCore core;
         core.level = pb::SECURITY_LEVEL_UNSPECIFIED;
         core.tier = tier;
+        core.acceptCert = false;  // first use: user has not answered yet => unverified failure, no mismatch
         core.zeroDisplay = true;  // core sends 0x0: worker default (1920x1080) != server size (1024x768)
         core.launch();
         core.connect();
         ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
         const auto* id = core.find([](const auto& e) { return e.has_peer_identity_observed(); });
         ASSERT_NE(id, nullptr);
+        EXPECT_FALSE(id->peer_identity_observed().changed_from_pinned());
+        EXPECT_NE(id->peer_identity_observed().request_id(), 0u);  // level unspecified + no pin => core is asked
         const std::string fp = id->peer_identity_observed().identity().fingerprint_sha256();
         core.events.clear();
         core.connect(fp);

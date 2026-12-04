@@ -25,7 +25,8 @@ struct RdpCallbacks {
     std::function<std::optional<Credentials>(const CredentialRequest&)> onCredentials;
     // Called for EVERY presented server certificate. The return value is only honoured when
     // info.pin == NoPin (trust-on-first-use). Match is always accepted, Mismatch is always
-    // rejected (ErrorCode::IdentityMismatch). No callback + NoPin => rejected.
+    // rejected (ErrorCode::IdentityMismatch). NoPin + Reject / no callback => PermissionDenied
+    // ("unverified"), never IdentityMismatch.
     std::function<CertDecision(const CertificateInfo&)> onCertificate;
     std::function<void(const RdpCapabilities&)> onCapabilities;  // after connect and on change
     std::function<void(const PointerShape&)> onPointerShape;

@@ -402,7 +402,8 @@ struct RdpEngine::Impl {
                 return false;
             case PinStatus::NoPin:
                 if (d == CertDecision::AcceptOnce) return true;
-                overrideError = RdpError{{ErrorCode::IdentityMismatch, "unknown server certificate was not trusted"},
+                // First-use identity that nobody vouched for: NOT a mismatch (nothing was pinned).
+                overrideError = RdpError{{ErrorCode::PermissionDenied, "server identity unverified: not trusted"},
                                          RdpErrorKind::Identity, 0};
                 return false;
         }

@@ -284,7 +284,8 @@ TEST_F(RdpIntegration, D_UntrustedUnknownCertificateRejected) {
     ASSERT_EQ(s.settle(), ConnectionState::Disconnected);
     std::lock_guard lk(s.m);
     ASSERT_TRUE(s.error.has_value());
-    EXPECT_EQ(s.error->error.code, ErrorCode::IdentityMismatch);
+    EXPECT_EQ(s.error->error.code, ErrorCode::PermissionDenied);  // unverified first use is not a mismatch
+    EXPECT_EQ(s.error->kind, RdpErrorKind::Identity);
     EXPECT_EQ(s.credentialRequests, 0);
 }
 

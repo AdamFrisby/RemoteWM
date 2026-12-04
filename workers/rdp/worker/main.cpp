@@ -356,8 +356,10 @@ private:
             return credWaiter_.wait(kCredentialTimeout);  // nullopt on timeout/cancel => Cancelled
         };
         cb.onCertificate = [this](const rdp::CertificateInfo& info) {
+            // No pin from core => first-use unknown identity: always ask core (the only pin authority),
+            // except when the profile demands a pre-verified identity.
             const bool needDecision = info.pin == rdp::PinStatus::NoPin &&
-                                      securityLevel_ == pb::SECURITY_LEVEL_TRUST_ON_FIRST_USE;
+                                      securityLevel_ != pb::SECURITY_LEVEL_REQUIRE_VERIFIED;
             const std::uint64_t id = needDecision ? certWaiter_.arm() : 0;
             toMain([this, id, info] {
                 sendState(pb::WORKER_CONNECTION_STATE_NEGOTIATING_SECURITY);
