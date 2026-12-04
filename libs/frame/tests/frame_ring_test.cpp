@@ -1,0 +1,653 @@
+#include <gtest/gtest.h>
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstring>
+#include <functional>
+#include <random>
+#include <thread>
+
+#include "rws/frame/frame_ring.h"
+
+using namespace rws::frame;
+using rws::ErrorCode;
+
+namespace {
+
+std::string testName() {
+    static std::atomic<unsigned> n{0};
+    return "/rws-test-" + std::to_string(::getpid()) + "-" + std::to_string(n++);
+}
+
+std::uint32_t valueFor(std::uint64_t seq) { return static_cast<std::uint32_t>(seq * 2654435761u + 12345u); }
+
+void fill(std::span<std::byte> px, std::uint32_t v) {
+    auto* p = reinterpret_cast<std::uint32_t*>(px.data());
+    std::fill(p, p + px.size() / 4, v);
+}
+
+void fillRect(std::span<std::byte> px, std::uint32_t stride, Rect r, std::uint32_t v) {
+    for (std::uint32_t y = r.y; y < r.y + r.height; ++y) {
+        auto* row = reinterpret_cast<std::uint32_t*>(px.data() + std::size_t{y} * stride);
+        std::fill(row + r.x, row + r.x + r.width, v);
+    }
+}
+
+std::uint32_t pixelAt(const FrameView& v, std::uint32_t x, std::uint32_t y) {
+    std::uint32_t out;
+    std::memcpy(&out, v.pixels.data() + std::size_t{y} * v.stride + std::size_t{x} * 4, 4);
+    return out;
+}
+
+// Returns true when all pixels equal `v`.
+bool allEqual(std::span<const std::byte> px, std::uint32_t v) {
+    const auto* p = reinterpret_cast<const std::uint32_t*>(px.data());
+    for (std::size_t i = 0; i < px.size() / 4; ++i)
+        if (p[i] != v) return false;
+    return true;
+}
+
+/// Raw RW mapping of an existing ring so tests can play a hostile writer.
+struct RawMap {
+    void* p = nullptr;
+    std::size_t size = 0;
+    RawMap(const std::string& name, std::size_t sz) : size(sz) {
+        int fd = ::shm_open(name.c_str(), O_RDWR, 0);
+        EXPECT_GE(fd, 0);
+        p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        ::close(fd);
+    }
+    ~RawMap() { ::munmap(p, size); }
+    layout::RingHeader* header() { return static_cast<layout::RingHeader*>(p); }
+    layout::RingControl* control() {
+        return reinterpret_cast<layout::RingControl*>(static_cast<std::byte*>(p) + kControlOffset);
+    }
+};
+
+}  // namespace
+
+TEST(FrameRingGeometry, RejectsBadDimensions) {
+    EXPECT_FALSE(computeGeometry(0, 10, 2));
+    EXPECT_FALSE(computeGeometry(10, 0, 2));
+    EXPECT_EQ(computeGeometry(16385, 10, 2).error().code, ErrorCode::ResourceExhausted);
+    EXPECT_EQ(computeGeometry(10, 16385, 2).error().code, ErrorCode::ResourceExhausted);
+    EXPECT_FALSE(computeGeometry(0xFFFFFFFFu, 0xFFFFFFFFu, 3));
+    EXPECT_FALSE(computeGeometry(0x40000001u, 4, 2));  // width*4 would wrap in 32 bits
+    EXPECT_FALSE(computeGeometry(10, 10, 1));
+    EXPECT_FALSE(computeGeometry(10, 10, 4));
+    EXPECT_FALSE(computeGeometry(10, 10, 0xFFFFFFFFu));
+    EXPECT_FALSE(computeGeometry(10, 10, 2, PixelFormat::Bgrx8888, 39));  // < width*4
+    EXPECT_FALSE(computeGeometry(10, 10, 2, PixelFormat::Bgrx8888, 42));  // not multiple of 4
+    EXPECT_FALSE(computeGeometry(10, 10, 2, PixelFormat::Bgrx8888, kMaxStride + 4));
+    EXPECT_FALSE(computeGeometry(10, 10, 2, static_cast<PixelFormat>(99)));
+    auto max = computeGeometry(16384, 16384, 3);
+    ASSERT_TRUE(max);
+    EXPECT_EQ(max->bufferBytes, 16384ull * 16384 * 4);
+    auto g = computeGeometry(10, 10, 2, PixelFormat::Bgra8888, 64);
+    ASSERT_TRUE(g);
+    EXPECT_EQ(g->bufferBytes, 640u);
+    EXPECT_EQ(g->totalSize, kPixelsOffset + 2 * 4096u);
+}
+
+TEST(FrameRingNames, Validation) {
+    EXPECT_TRUE(isValidRingName("/rws-abc-1"));
+    EXPECT_FALSE(isValidRingName("rws"));
+    EXPECT_FALSE(isValidRingName("/"));
+    EXPECT_FALSE(isValidRingName("/a/b"));
+    EXPECT_FALSE(isValidRingName("/.."));
+    EXPECT_FALSE(isValidRingName(std::string("/") + std::string(300, 'a')));
+    const auto sid = rws::SessionId::generate();
+    const auto n1 = makeRingName(sid, 1), n2 = makeRingName(sid, 2);
+    EXPECT_NE(n1, n2);
+    EXPECT_TRUE(isValidRingName(n1));
+    EXPECT_EQ(n1.rfind("/rws-", 0), 0u);
+    EXPECT_FALSE(FrameRingWriter::create("bad name", 4, 4));
+    EXPECT_EQ(FrameRingReader::open("/rws-test-does-not-exist").error().code, ErrorCode::NotFound);
+}
+
+TEST(FrameRing, CreateRejectsAndCleansUp) {
+    const auto name = testName();
+    EXPECT_FALSE(FrameRingWriter::create(name, 0, 4));
+    EXPECT_FALSE(FrameRingWriter::create(name, 20000, 4));
+    EXPECT_FALSE(FrameRingWriter::create(name, 4, 4, 5));
+    EXPECT_EQ(FrameRingReader::open(name).error().code, ErrorCode::NotFound);  // nothing leaked
+    {
+        auto w = FrameRingWriter::create(name, 8, 8, 2);
+        ASSERT_TRUE(w) << w.error().message;
+        EXPECT_EQ(FrameRingWriter::create(name, 8, 8, 2).error().code, ErrorCode::AlreadyExists);
+        EXPECT_TRUE(FrameRingReader::open(name));
+        FrameRingWriter moved = std::move(*w);
+        EXPECT_TRUE(FrameRingReader::open(name));
+    }
+    EXPECT_EQ(FrameRingReader::open(name).error().code, ErrorCode::NotFound);  // RAII unlink
+    EXPECT_TRUE(unlinkRing(name));                                             // idempotent
+}
+
+TEST(FrameRing, ReaderMappingSurvivesWriterDestruction) {
+    const auto name = testName();
+    auto w = FrameRingWriter::create(name, 16, 16, 3);
+    ASSERT_TRUE(w);
+    fill(w->beginFrame(), 0xABCDEF01u);
+    ASSERT_TRUE(w->publish({}, true));
+    auto r = FrameRingReader::open(name);
+    ASSERT_TRUE(r);
+    auto v = r->acquireLatest();
+    ASSERT_TRUE(v);
+    w = FrameRingWriter::create(testName(), 32, 32, 2);  // "resize": new ring, old one unlinked
+    ASSERT_TRUE(w);
+    EXPECT_TRUE(allEqual(v->pixels, 0xABCDEF01u));
+    EXPECT_TRUE(r->release());
+    EXPECT_EQ(FrameRingReader::open(name).error().code, ErrorCode::NotFound);
+}
+
+TEST(FrameRing, PublishWithoutBeginFails) {
+    auto w = FrameRingWriter::create(testName(), 8, 8, 2);
+    ASSERT_TRUE(w);
+    EXPECT_FALSE(w->publish({}, true));
+    auto a = w->beginFrame();
+    auto b = w->beginFrame();
+    EXPECT_EQ(a.data(), b.data());
+    EXPECT_EQ(a.size(), 8u * 8 * 4);
+    EXPECT_TRUE(w->publish({}, true));
+    EXPECT_FALSE(w->publish({}, true));
+}
+
+TEST(FrameRing, LatestWinsAndDropCounter) {
+    for (std::uint32_t buffers : {2u, 3u}) {
+        const auto name = testName();
+        auto w = FrameRingWriter::create(name, 32, 16, buffers);
+        ASSERT_TRUE(w);
+        auto r = FrameRingReader::open(name);
+        ASSERT_TRUE(r) << r.error().message;
+        EXPECT_FALSE(r->acquireLatest());
+        EXPECT_FALSE(r->acquireLatest(AcquireMode::AllowRepeat));
+
+        for (std::uint64_t s = 1; s <= 5; ++s) {
+            fill(w->beginFrame(BeginMode::Discard), valueFor(s));
+            PublishInfo info;
+            info.timestampNs = 1000 + s;
+            info.cursorSequence = 77 + s;
+            ASSERT_TRUE(w->publish({}, false, info));
+        }
+        EXPECT_EQ(w->publishedFrame(), 5u);
+        EXPECT_EQ(w->droppedFrames(), 4u);
+        EXPECT_EQ(r->droppedFrames(), 4u);
+        EXPECT_EQ(r->publishedFrame(), 5u);
+
+        auto v = r->acquireLatest();
+        ASSERT_TRUE(v);
+        EXPECT_EQ(v->sequence, 5u);
+        EXPECT_EQ(v->timestampNs, 1005u);
+        EXPECT_EQ(v->cursorSequence, 82u);
+        EXPECT_TRUE(v->full);
+        EXPECT_EQ(v->width, 32u);
+        EXPECT_EQ(v->height, 16u);
+        EXPECT_EQ(v->stride, 128u);
+        EXPECT_TRUE(allEqual(v->pixels, valueFor(5)));
+        EXPECT_FALSE(r->acquireLatest());  // nothing new; still holding 5
+        EXPECT_TRUE(r->holdsFrame());
+        auto again = r->acquireLatest(AcquireMode::AllowRepeat);
+        ASSERT_TRUE(again);
+        EXPECT_EQ(again->sequence, 5u);
+        EXPECT_TRUE(again->full);
+        EXPECT_TRUE(r->release());
+        EXPECT_FALSE(r->release());
+        EXPECT_EQ(w->acknowledgedFrame(), 5u);
+        EXPECT_EQ(w->droppedFrames(), 4u);
+    }
+}
+
+TEST(FrameRing, WriterNeverTouchesPinnedSlot) {
+    for (std::uint32_t buffers : {2u, 3u}) {
+        const auto name = testName();
+        auto w = FrameRingWriter::create(name, 16, 16, buffers);
+        ASSERT_TRUE(w);
+        auto r = FrameRingReader::open(name);
+        ASSERT_TRUE(r);
+        fill(w->beginFrame(BeginMode::Discard), valueFor(1));
+        ASSERT_TRUE(w->publish({}, true));
+        auto held = r->acquireLatest();
+        ASSERT_TRUE(held);
+        for (std::uint64_t s = 2; s <= 20; ++s) {
+            auto px = w->beginFrame(BeginMode::Discard);
+            EXPECT_NE(static_cast<const void*>(px.data()), static_cast<const void*>(held->pixels.data()));
+            fill(px, valueFor(s));
+            ASSERT_TRUE(w->publish({}, true));
+            EXPECT_TRUE(r->stillValid());
+        }
+        EXPECT_TRUE(allEqual(held->pixels, valueFor(1)));
+        EXPECT_EQ(w->droppedFrames(), 18u);  // frames 2..19 overwritten unconsumed
+        auto next = r->acquireLatest();
+        ASSERT_TRUE(next);
+        EXPECT_EQ(next->sequence, 20u);
+        EXPECT_TRUE(allEqual(next->pixels, valueFor(20)));
+        EXPECT_EQ(r->tornFrames(), 0u);
+    }
+}
+
+TEST(FrameRing, PreserveLatestAndAccumulatedDamage) {
+    for (std::uint32_t buffers : {2u, 3u}) {
+        const auto name = testName();
+        auto w = FrameRingWriter::create(name, 64, 64, buffers);
+        ASSERT_TRUE(w);
+        auto r = FrameRingReader::open(name);
+        ASSERT_TRUE(r);
+        const std::uint32_t stride = w->stride();
+
+        fill(w->beginFrame(), 0x11111111u);
+        ASSERT_TRUE(w->publish({}, true));
+        auto v1 = r->acquireLatest();
+        ASSERT_TRUE(v1);
+        EXPECT_TRUE(v1->full);
+        EXPECT_TRUE(r->release());
+
+        const Rect a{2, 2, 4, 4}, b{40, 40, 8, 8}, c{20, 5, 3, 3};
+        fillRect(w->beginFrame(), stride, a, 0x22222222u);
+        ASSERT_TRUE(w->publish(std::span<const Rect>(&a, 1)));
+        fillRect(w->beginFrame(), stride, b, 0x33333333u);
+        ASSERT_TRUE(w->publish(std::span<const Rect>(&b, 1)));
+
+        auto v3 = r->acquireLatest();  // skipped frame 2: damage must cover a and b
+        ASSERT_TRUE(v3);
+        EXPECT_EQ(v3->sequence, 3u);
+        EXPECT_FALSE(v3->full);
+        ASSERT_EQ(v3->dirtyRects.size(), 2u);
+        EXPECT_TRUE((v3->dirtyRects[0] == a && v3->dirtyRects[1] == b) ||
+                    (v3->dirtyRects[0] == b && v3->dirtyRects[1] == a));
+        EXPECT_EQ(pixelAt(*v3, 0, 0), 0x11111111u);
+        EXPECT_EQ(pixelAt(*v3, 3, 3), 0x22222222u);  // preserved from skipped frame 2
+        EXPECT_EQ(pixelAt(*v3, 41, 41), 0x33333333u);
+        EXPECT_EQ(pixelAt(*v3, 63, 63), 0x11111111u);
+        EXPECT_TRUE(r->release());
+
+        fillRect(w->beginFrame(), stride, c, 0x44444444u);
+        ASSERT_TRUE(w->publish(std::span<const Rect>(&c, 1)));
+        auto v4 = r->acquireLatest();
+        ASSERT_TRUE(v4);
+        EXPECT_FALSE(v4->full);
+        ASSERT_EQ(v4->dirtyRects.size(), 1u);
+        EXPECT_EQ(v4->dirtyRects[0], c);
+        EXPECT_EQ(pixelAt(*v4, 3, 3), 0x22222222u);
+        EXPECT_EQ(pixelAt(*v4, 21, 6), 0x44444444u);
+
+        r->invalidateDamageHistory();
+        (void)w->beginFrame();
+        ASSERT_TRUE(w->publish({}));  // empty damage
+        auto v5 = r->acquireLatest();
+        ASSERT_TRUE(v5);
+        EXPECT_TRUE(v5->full);  // history invalidated
+        (void)w->beginFrame();
+        ASSERT_TRUE(w->publish({}));
+        auto v6 = r->acquireLatest();
+        ASSERT_TRUE(v6);
+        EXPECT_FALSE(v6->full);
+        EXPECT_TRUE(v6->dirtyRects.empty());
+        EXPECT_EQ(pixelAt(*v6, 41, 41), 0x33333333u);
+    }
+}
+
+TEST(FrameRing, DirtyRectOverflowBecomesFull) {
+    const auto name = testName();
+    auto w = FrameRingWriter::create(name, 1024, 1024, 3);
+    ASSERT_TRUE(w);
+    auto r = FrameRingReader::open(name);
+    ASSERT_TRUE(r);
+    (void)w->beginFrame();
+    ASSERT_TRUE(w->publish({}, true));
+    ASSERT_TRUE(r->acquireLatest());
+    // Reader never acks again; writer publishes many frames with scattered rects.
+    std::vector<Rect> rects;
+    for (std::uint32_t i = 0; i < 200; ++i) rects.push_back({(i * 37) % 1000, (i * 91) % 1000, 3, 3});
+    (void)w->beginFrame();
+    ASSERT_TRUE(w->publish(rects));
+    auto v = r->acquireLatest();
+    ASSERT_TRUE(v);
+    EXPECT_FALSE(v->full);
+    EXPECT_LE(v->dirtyRects.size(), kMaxDirtyRects);
+    for (int i = 0; i < 20; ++i) {  // history cap exceeded without the reader acquiring => full
+        (void)w->beginFrame();
+        const Rect one{static_cast<std::uint32_t>(i), 0, 1, 1};
+        ASSERT_TRUE(w->publish(std::span<const Rect>(&one, 1)));
+    }
+    auto v2 = r->acquireLatest();
+    ASSERT_TRUE(v2);
+    EXPECT_TRUE(v2->full);
+}
+
+// ── hostile writer ──────────────────────────────────────────────────────────────────────────────
+
+TEST(FrameRingHostile, HeaderTable) {
+    struct Case {
+        const char* what;
+        std::function<void(layout::RingHeader&)> mutate;
+    };
+    const Case cases[] = {
+        {"magic", [](auto& h) { h.magic ^= 1; }},
+        {"version", [](auto& h) { h.version = 2; }},
+        {"version0", [](auto& h) { h.version = 0; }},
+        {"format0", [](auto& h) { h.pixelFormat = 0; }},
+        {"format99", [](auto& h) { h.pixelFormat = 99; }},
+        {"width0", [](auto& h) { h.width = 0; }},
+        {"widthHuge", [](auto& h) { h.width = 0xFFFFFFFFu; }},
+        {"widthOverMax", [](auto& h) { h.width = 16385; h.stride = 16385 * 4; }},
+        {"widthGtStride", [](auto& h) { h.width = 64; }},
+        {"height0", [](auto& h) { h.height = 0; }},
+        {"heightHuge", [](auto& h) { h.height = 0xFFFFFFFFu; }},
+        {"heightBigger", [](auto& h) { h.height = 4096; }},
+        {"heightPlus", [](auto& h) { h.height = 16384; }},
+        {"stride0", [](auto& h) { h.stride = 0; }},
+        {"strideSmall", [](auto& h) { h.stride = 60; }},
+        {"strideOdd", [](auto& h) { h.stride = 66; }},
+        {"strideHuge", [](auto& h) { h.stride = 0xFFFFFFFCu; }},
+        {"strideBigger", [](auto& h) { h.stride = 65536; }},
+        {"buffers0", [](auto& h) { h.bufferCount = 0; }},
+        {"buffers1", [](auto& h) { h.bufferCount = 1; }},
+        {"buffers3", [](auto& h) { h.bufferCount = 3; }},  // object only holds 2
+        {"buffers4", [](auto& h) { h.bufferCount = 4; }},
+        {"buffersHuge", [](auto& h) { h.bufferCount = 0xFFFFFFFFu; }},
+        {"controlOffset", [](auto& h) { h.controlOffset = 0; }},
+        {"pixelsOffset", [](auto& h) { h.pixelsOffset = 4096; }},
+        {"pixelsOffsetHuge", [](auto& h) { h.pixelsOffset = 0xFFFF0000u; }},
+        {"slotSpacing0", [](auto& h) { h.slotSpacing = 0; }},
+        {"slotSpacingHuge", [](auto& h) { h.slotSpacing = ~0ull; }},
+        {"totalSize0", [](auto& h) { h.totalSize = 0; }},
+        {"totalSizeHuge", [](auto& h) { h.totalSize = ~0ull; }},
+    };
+    for (const Case& c : cases) {
+        const auto name = testName();
+        auto w = FrameRingWriter::create(name, 16, 16, 2);
+        ASSERT_TRUE(w);
+        ASSERT_TRUE(FrameRingReader::open(name)) << "baseline";
+        {
+            RawMap raw(name, static_cast<std::size_t>(w->geometry().totalSize));
+            c.mutate(*raw.header());
+        }
+        auto r = FrameRingReader::open(name);
+        ASSERT_FALSE(r) << c.what;
+        EXPECT_EQ(r.error().code, ErrorCode::ProtocolError) << c.what;
+    }
+}
+
+TEST(FrameRingHostile, ObjectSizeMismatch) {
+    // Too small to hold even the fixed regions.
+    for (off_t size : {off_t{0}, off_t{10}, off_t{4096}, off_t{kPixelsOffset - 1}}) {
+        const auto name = testName();
+        int fd = ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+        ASSERT_GE(fd, 0);
+        ASSERT_EQ(::ftruncate(fd, size), 0);
+        ::close(fd);
+        auto r = FrameRingReader::open(name);
+        EXPECT_FALSE(r);
+        ::shm_unlink(name.c_str());
+    }
+    // Valid header, then the object is truncated below the declared geometry.
+    const auto name = testName();
+    auto w = FrameRingWriter::create(name, 64, 64, 3);
+    ASSERT_TRUE(w);
+    int fd = ::shm_open(name.c_str(), O_RDWR, 0);
+    ASSERT_GE(fd, 0);
+    ASSERT_EQ(::ftruncate(fd, static_cast<off_t>(w->geometry().totalSize - 4096)), 0);
+    ::close(fd);
+    auto r = FrameRingReader::open(name);
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error().code, ErrorCode::ProtocolError);
+    // All-zero object of plausible size.
+    const auto zname = testName();
+    fd = ::shm_open(zname.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    ASSERT_GE(fd, 0);
+    ASSERT_EQ(::ftruncate(fd, 1 << 20), 0);
+    ::close(fd);
+    EXPECT_FALSE(FrameRingReader::open(zname));
+    ::shm_unlink(zname.c_str());
+}
+
+TEST(FrameRingHostile, PerFrameMetadataAndState) {
+    const auto name = testName();
+    auto w = FrameRingWriter::create(name, 32, 32, 3);
+    ASSERT_TRUE(w);
+    auto r = FrameRingReader::open(name);
+    ASSERT_TRUE(r);
+    RawMap raw(name, static_cast<std::size_t>(w->geometry().totalSize));
+
+    auto publishSmall = [&] {
+        (void)w->beginFrame();
+        const Rect one{1, 1, 2, 2};
+        ASSERT_TRUE(w->publish(std::span<const Rect>(&one, 1)));
+    };
+    auto latestSlot = [&] { return raw.control()->state.load() & layout::kLatestMask; };
+
+    publishSmall();
+    ASSERT_TRUE(r->acquireLatest());
+    EXPECT_TRUE(r->release());
+
+    // Hostile rect count.
+    publishSmall();
+    raw.header()->slots[latestSlot()].rectCount = 0xFFFFFFFFu;
+    auto v = r->acquireLatest();
+    ASSERT_TRUE(v);
+    EXPECT_TRUE(v->full);
+    EXPECT_TRUE(v->dirtyRects.empty());
+    EXPECT_TRUE(r->release());
+
+    // Out-of-bounds rects are clamped / dropped.
+    publishSmall();
+    {
+        auto& m = raw.header()->slots[latestSlot()];
+        m.rectCount = 3;
+        m.rects[0] = Rect{30, 30, 0xFFFFFFFFu, 0xFFFFFFFFu};
+        m.rects[1] = Rect{0xFFFFFFFFu, 0xFFFFFFFFu, 5, 5};
+        m.rects[2] = Rect{5000, 1, 1, 1};
+    }
+    v = r->acquireLatest();
+    ASSERT_TRUE(v);
+    EXPECT_FALSE(v->full);
+    ASSERT_EQ(v->dirtyRects.size(), 1u);
+    EXPECT_EQ(v->dirtyRects[0], (Rect{30, 30, 2, 2}));
+    EXPECT_TRUE(r->release());
+
+    // Bogus damage base (in the future) => full.
+    publishSmall();
+    raw.header()->slots[latestSlot()].damageBaseSequence = ~0ull;
+    v = r->acquireLatest();
+    ASSERT_TRUE(v);
+    EXPECT_TRUE(v->full);
+    EXPECT_TRUE(r->release());
+
+    // Writer scribbles on a pinned slot (generation changes) => release reports torn.
+    publishSmall();
+    v = r->acquireLatest();
+    ASSERT_TRUE(v);
+    EXPECT_TRUE(r->stillValid());
+    raw.header()->slots[latestSlot()].generation.fetch_add(1);
+    EXPECT_FALSE(r->stillValid());
+    EXPECT_FALSE(r->release());
+    EXPECT_EQ(r->tornFrames(), 1u);
+    raw.header()->slots[latestSlot()].generation.fetch_add(1);  // restore even
+
+    // Published slot whose generation is odd ("still being written") is rejected.
+    publishSmall();
+    raw.header()->slots[latestSlot()].generation.fetch_add(1);
+    EXPECT_FALSE(r->acquireLatest());
+    EXPECT_FALSE(r->holdsFrame());
+    EXPECT_EQ(r->tornFrames(), 2u);
+    raw.header()->slots[latestSlot()].generation.fetch_add(1);
+
+    // Garbage slot index in the state word.
+    const auto saved = raw.control()->state.load();
+    raw.control()->state.store((saved & ~layout::kLatestMask) | 7u | layout::kFreshBit);
+    EXPECT_FALSE(r->acquireLatest());
+    EXPECT_FALSE(r->acquireLatest(AcquireMode::AllowRepeat));
+    raw.control()->state.store(saved);
+
+    // Hostile reader side: garbage pin / ack must not break the writer.
+    raw.control()->state.store((saved & ~layout::kPinnedMask) | (0x42ull << layout::kPinnedShift));
+    raw.control()->acknowledgedFrame.store(~0ull);
+    publishSmall();
+    EXPECT_LE(w->acknowledgedFrame(), w->publishedFrame());
+}
+
+// ── concurrency ─────────────────────────────────────────────────────────────────────────────────
+
+namespace {
+
+struct StressResult {
+    std::uint64_t framesRead = 0;
+    std::uint64_t errors = 0;
+};
+
+// Every frame is filled with a single value derived from its sequence; the last pixel carries a checksum.
+StressResult solidStress(std::uint32_t buffers, std::uint64_t frames, bool slowReader) {
+    const auto name = testName();
+    auto w = FrameRingWriter::create(name, 96, 64, buffers);
+    EXPECT_TRUE(w);
+    auto r = FrameRingReader::open(name);
+    EXPECT_TRUE(r);
+    StressResult res;
+    std::atomic<bool> done{false};
+
+    std::thread reader([&] {
+        std::uint64_t last = 0;
+        auto check = [&](const FrameView& v) {
+            const auto* p = reinterpret_cast<const std::uint32_t*>(v.pixels.data());
+            const std::size_t n = v.pixels.size() / 4;
+            const std::uint32_t expect = valueFor(v.sequence);
+            std::uint32_t sum = 0;
+            for (std::size_t i = 0; i + 1 < n; ++i) {
+                if (p[i] != expect) {
+                    ++res.errors;
+                    return;
+                }
+                sum += p[i];
+            }
+            if (p[n - 1] != ~sum) ++res.errors;
+        };
+        for (;;) {
+            const bool finishing = done.load(std::memory_order_acquire);
+            auto v = r->acquireLatest();
+            if (v) {
+                if (v->sequence <= last) ++res.errors;
+                last = v->sequence;
+                check(*v);
+                if (slowReader) std::this_thread::yield();
+                check(*v);  // still intact after the writer had time to run
+                if (!r->release()) ++res.errors;
+                ++res.framesRead;
+            } else if (finishing) {
+                break;
+            }
+        }
+        if (last != frames) ++res.errors;  // the final frame must always be delivered
+    });
+
+    for (std::uint64_t s = 1; s <= frames; ++s) {
+        auto px = w->beginFrame(BeginMode::Discard);
+        auto* p = reinterpret_cast<std::uint32_t*>(px.data());
+        const std::size_t n = px.size() / 4;
+        const std::uint32_t val = valueFor(s);
+        std::uint32_t sum = 0;
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+            p[i] = val;
+            sum += val;
+        }
+        p[n - 1] = ~sum;
+        EXPECT_TRUE(w->publish({}, true));
+    }
+    done.store(true, std::memory_order_release);
+    reader.join();
+    EXPECT_EQ(r->tornFrames(), 0u);
+    EXPECT_EQ(w->publishedFrame(), frames);
+    EXPECT_LE(res.framesRead + w->droppedFrames(), frames);
+    return res;
+}
+
+}  // namespace
+
+TEST(FrameRingStress, NoTornFramesTwoBuffers) {
+    for (bool slow : {false, true}) {
+        const auto res = solidStress(2, 20000, slow);
+        EXPECT_EQ(res.errors, 0u);
+        EXPECT_GT(res.framesRead, 0u);
+    }
+}
+
+TEST(FrameRingStress, NoTornFramesThreeBuffers) {
+    for (bool slow : {false, true}) {
+        const auto res = solidStress(3, 20000, slow);
+        EXPECT_EQ(res.errors, 0u);
+        EXPECT_GT(res.framesRead, 0u);
+    }
+}
+
+// Partial updates: the reader keeps a shadow copy and applies only the reported damage; the shadow must
+// always equal the frame (validates PreserveLatest + accumulated damage under frame skipping).
+TEST(FrameRingStress, PartialDamageShadowMatches) {
+    for (std::uint32_t buffers : {2u, 3u}) {
+        const auto name = testName();
+        const std::uint32_t W = 80, H = 60;
+        auto w = FrameRingWriter::create(name, W, H, buffers);
+        ASSERT_TRUE(w);
+        auto r = FrameRingReader::open(name);
+        ASSERT_TRUE(r);
+        std::atomic<bool> done{false};
+        std::atomic<std::uint64_t> errors{0}, partial{0}, reads{0};
+
+        std::thread reader([&] {
+            std::vector<std::byte> shadow(std::size_t{W} * H * 4);
+            for (;;) {
+                const bool finishing = done.load(std::memory_order_acquire);
+                auto v = r->acquireLatest();
+                if (!v) {
+                    if (finishing) break;
+                    continue;
+                }
+                if (v->full) {
+                    std::memcpy(shadow.data(), v->pixels.data(), shadow.size());
+                } else {
+                    ++partial;
+                    for (const Rect& d : v->dirtyRects)
+                        for (std::uint32_t y = d.y; y < d.y + d.height; ++y)
+                            std::memcpy(shadow.data() + (std::size_t{y} * W + d.x) * 4,
+                                        v->pixels.data() + std::size_t{y} * v->stride + std::size_t{d.x} * 4,
+                                        std::size_t{d.width} * 4);
+                }
+                if (std::memcmp(shadow.data(), v->pixels.data(), shadow.size()) != 0) ++errors;
+                if (!r->release()) ++errors;
+                ++reads;
+            }
+        });
+
+        std::mt19937 gen(1234 + buffers);
+        auto rng = [&gen] { return static_cast<std::uint32_t>(gen()); };
+        std::vector<std::uint32_t> model(std::size_t{W} * H, 0);
+        const std::uint64_t frames = 20000;
+        for (std::uint64_t s = 1; s <= frames; ++s) {
+            auto px = w->beginFrame();
+            Rect rects[2];
+            for (Rect& d : rects) {
+                d.x = rng() % W;
+                d.y = rng() % H;
+                d.width = 1 + rng() % (W - d.x);
+                d.height = 1 + rng() % (H - d.y);
+                if (rng() % 4) {  // mostly small
+                    d.width = std::min(d.width, 6u);
+                    d.height = std::min(d.height, 6u);
+                }
+                fillRect(px, w->stride(), d, static_cast<std::uint32_t>(s));
+                for (std::uint32_t y = d.y; y < d.y + d.height; ++y)
+                    std::fill_n(model.begin() + std::size_t{y} * W + d.x, d.width, static_cast<std::uint32_t>(s));
+            }
+            // The slot handed out must already equal the model (PreserveLatest correctness).
+            if (s % 97 == 0 && std::memcmp(px.data(), model.data(), px.size()) != 0) ++errors;
+            ASSERT_TRUE(w->publish(rects));
+            if (s % 8 == 0) std::this_thread::yield();
+        }
+        done.store(true, std::memory_order_release);
+        reader.join();
+        EXPECT_EQ(errors.load(), 0u);
+        EXPECT_GT(reads.load(), 0u);
+        EXPECT_EQ(r->tornFrames(), 0u);
+    }
+}
