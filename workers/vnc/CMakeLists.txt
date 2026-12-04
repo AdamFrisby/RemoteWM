@@ -2,6 +2,12 @@
 find_package(ZLIB REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
+# Optional: libturbojpeg (BSD-style licence) for Tight JPEG rectangles. Used by the engine, the
+# synthetic test server and the fuzz target.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+  pkg_check_modules(RWS_TURBOJPEG IMPORTED_TARGET GLOBAL libturbojpeg)
+endif()
 
 add_subdirectory(engine)
 add_subdirectory(testing)
@@ -25,7 +31,7 @@ if(RWS_BUILD_TESTS AND TARGET rws-vnc-worker)
   # against the synthetic RFB server and a real Xvnc.
   find_package(Qt6 REQUIRED COMPONENTS Core Network)
   add_executable(rws_vnc_worker_integration_tests tests/worker_integration_test.cpp)
-  target_link_libraries(rws_vnc_worker_integration_tests PRIVATE rws::rfb rws::rfb_testserver rws::ipc rws::frame
+  target_link_libraries(rws_vnc_worker_integration_tests PRIVATE rws::rfb rws::rfb_testserver rws::ipc rws::frame rws::vault_ipc
                         Qt6::Core Qt6::Network GTest::gtest rws::build_flags)
   add_test(NAME rws_vnc_worker_integration COMMAND rws_vnc_worker_integration_tests)
   set_tests_properties(rws_vnc_worker_integration PROPERTIES

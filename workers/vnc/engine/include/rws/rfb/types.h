@@ -119,7 +119,8 @@ struct Capabilities {
     bool desktopSizeNotify = true;          // we follow server-initiated size changes
     bool remoteCursor = false;              // server sent a Cursor pseudo-rect
     bool clipboardText = true;              // Latin-1 cut text baseline
-    bool clipboardUtf8 = false;             // extended clipboard not negotiated
+    bool clipboardUtf8 = false;             // extended clipboard (UTF-8 text) negotiated with the server
+    int jpegQualityLevel = -1;              // Tight JPEG quality level advertised (0..9); -1 = lossless only
     bool audio = false;                     // generic RFB has none
     bool files = false;                     // generic RFB has none
     std::uint16_t width = 0, height = 0;
@@ -184,12 +185,16 @@ struct Stats {
     std::uint64_t bytesIn = 0, bytesOut = 0;
     std::uint64_t frames = 0, rects = 0;
     std::uint64_t rectsRaw = 0, rectsCopy = 0, rectsRre = 0, rectsHextile = 0, rectsZrle = 0, rectsTight = 0;
+    std::uint64_t rectsTightJpeg = 0;       // subset of rectsTight that was JPEG-compressed (lossy)
     std::uint64_t updateRequests = 0;
 };
 
 namespace encoding {
 inline constexpr std::int32_t Raw = 0, CopyRect = 1, RRE = 2, Hextile = 5, Tight = 7, ZRLE = 16;
 inline constexpr std::int32_t Cursor = -239, DesktopSize = -223, LastRect = -224, ExtendedDesktopSize = -308;
+inline constexpr std::int32_t ExtendedClipboard = static_cast<std::int32_t>(0xC0A1E5CEu);
+// Tight JPEG quality levels 0 (worst) .. 9 (best). Only ever advertised when the engine can decode JPEG.
+inline constexpr std::int32_t JpegQualityLevel0 = -32, JpegQualityLevel9 = -23;
 }  // namespace encoding
 
 }  // namespace rws::rfb

@@ -8,6 +8,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <zlib.h>
+#ifdef RWS_RFB_HAVE_TURBOJPEG
+#include <turbojpeg.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -15,6 +18,7 @@
 #include <cstring>
 #include <map>
 #include <random>
+#include <utility>
 
 #include "rws/rfb/des.h"
 
@@ -118,6 +122,9 @@ struct Encoder {
     PixelCodec codec;
     Deflater zrle;
     Deflater tight[4];
+    bool jpeg = false;             // many-colour Tight rectangles go out as JPEG
+    bool jpegWrongSize = false, jpegTruncated = false;  // misbehaviours
+    std::size_t jpegRects = 0;
 
     void pix(Bytes& b, Bgra c) {
         std::uint8_t t[4];
@@ -326,6 +333,34 @@ struct Encoder {
         compactLen(b, z.size());
         b.insert(b.end(), z.begin(), z.end());
     }
+    bool jpegRect([[maybe_unused]] Bytes& b, [[maybe_unused]] const Image& im, [[maybe_unused]] unsigned x, [[maybe_unused]] unsigned y,
+                  [[maybe_unused]] unsigned w, [[maybe_unused]] unsigned h) {
+#ifdef RWS_RFB_HAVE_TURBOJPEG
+        if (jpegWrongSize && w > 1) --w;
+        std::vector<Bgra> region(static_cast<std::size_t>(w) * h);
+        for (unsigned j = 0; j < h; ++j)
+            for (unsigned i = 0; i < w; ++i) region[j * w + i] = im.at(x + i, y + j);
+        tjhandle tj = tjInitCompress();
+        if (!tj) return false;
+        unsigned char* out = nullptr;
+        unsigned long outSize = 0;
+        const int rc = tjCompress2(tj, reinterpret_cast<const unsigned char*>(region.data()), static_cast<int>(w), static_cast<int>(w) * 4,
+                                   static_cast<int>(h), TJPF_BGRX, &out, &outSize, TJSAMP_444, 95, TJFLAG_ACCURATEDCT);
+        if (rc == 0 && jpegTruncated) outSize /= 2;
+        const bool ok = rc == 0 && outSize < (1u << 22);
+        if (ok) {
+            p8(b, 0x90);
+            compactLen(b, outSize);
+            b.insert(b.end(), out, out + outSize);
+            ++jpegRects;
+        }
+        tjFree(out);
+        tjDestroy(tj);
+        return ok;
+#else
+        return false;
+#endif
+    }
     // One Tight rectangle body (caller wrote the rect header).
     void tightRect(Bytes& b, const Image& im, unsigned x, unsigned y, unsigned w, unsigned h) {
         const auto cols = colours(im, x, y, w, h, 256);
@@ -334,6 +369,7 @@ struct Encoder {
             tpix(b, cols[0]);
             return;
         }
+        if (jpeg && cols.size() > 256 && codec.bpp() == 4 && jpegRect(b, im, x, y, w, h)) return;
         Bytes data;
         if (cols.size() <= 256) {
             const unsigned stream = cols.size() == 2 ? 1 : 2;
@@ -398,6 +434,14 @@ SyntheticServer::SyntheticServer(SyntheticServerOptions options) : opt_(std::mov
 }
 
 SyntheticServer::~SyntheticServer() { stop(); }
+
+bool SyntheticServer::jpegSupported() noexcept {
+#ifdef RWS_RFB_HAVE_TURBOJPEG
+    return true;
+#else
+    return false;
+#endif
+}
 
 bool SyntheticServer::start() {
     listenFd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -548,6 +592,30 @@ void SyntheticServer::serve(int fd) {
     unsigned updatesSent = 0;
     int pendingResizeReply = -1;  // status code to report for a client SetDesktopSize
     Bytes pendingOut;             // queued non-update messages (cut text, bell)
+    // Extended clipboard (rfbproto): messages ride in Client/ServerCutText with a negative length.
+    constexpr std::uint32_t kText = 1u << 0, kCaps = 1u << 24, kRequest = 1u << 25, kPeek = 1u << 26, kNotify = 1u << 27,
+                            kProvide = 1u << 28;
+    bool extClip = false;         // client advertised the pseudo-encoding and we sent our caps
+    std::string clipEcho;         // text handed to the client when it requests our clipboard
+    auto queueExtClip = [&](std::uint32_t flags, const Bytes& payload) {
+        p8(pendingOut, 3); p8(pendingOut, 0); p8(pendingOut, 0); p8(pendingOut, 0);
+        p32(pendingOut, 0u - static_cast<std::uint32_t>(4 + payload.size()));
+        p32(pendingOut, flags);
+        pendingOut.insert(pendingOut.end(), payload.begin(), payload.end());
+    };
+    auto echoCutText = [&](std::string text) {  // shared by the legacy and the extended path
+        if (text == "bell") p8(pendingOut, 2);
+        else if (extClip) {
+            clipEcho = "echo:" + text;
+            queueExtClip(kNotify | kText, {});
+        } else {
+            const std::string reply = "echo:" + text;
+            p8(pendingOut, 3); p8(pendingOut, 0); p8(pendingOut, 0); p8(pendingOut, 0);
+            p32(pendingOut, static_cast<std::uint32_t>(reply.size()));
+            pendingOut.insert(pendingOut.end(), reply.begin(), reply.end());
+        }
+        record({.kind = InputEvent::Kind::CutText, .text = std::move(text)});
+    };
 
     auto sendUpdate = [&]() -> bool {
         const std::uint32_t frame = frameNow();
@@ -644,6 +712,7 @@ void SyntheticServer::serve(int fd) {
         sentFrame = frame;
         needFull = false;
         ++updatesSent;
+        jpegRects_ = jpegRects_.load() + std::exchange(enc.jpegRects, 0);
         return c.sendAll(u);
     };
 
@@ -658,7 +727,7 @@ void SyntheticServer::serve(int fd) {
             if (mis == Misbehaviour::HugeCutText) {
                 Bytes t;
                 p8(t, 3); p8(t, 0); p8(t, 0); p8(t, 0);
-                p32(t, 0xFFFFFFF0u);
+                p32(t, 0x7FFFFFF0u);  // (lengths >= 2^31 are extended clipboard messages)
                 t.resize(t.size() + 4096, 'A');
                 c.sendAll(t);
                 // then behave: the client must skip the bogus text without allocating; we just close.
@@ -694,6 +763,17 @@ void SyntheticServer::serve(int fd) {
                     list += std::to_string(e) + " ";
                 }
                 record({.kind = InputEvent::Kind::SetEncodings, .text = list});
+                enc.jpeg = false;
+                enc.jpegWrongSize = mis == Misbehaviour::JpegWrongSize;
+                enc.jpegTruncated = mis == Misbehaviour::JpegTruncated;
+                if (opt_.tightJpeg || enc.jpegWrongSize || enc.jpegTruncated)
+                    for (std::int32_t e : clientEncodings) enc.jpeg = enc.jpeg || (e >= -32 && e <= -23);
+                if (opt_.extendedClipboard && !extClip && clientHas(static_cast<std::int32_t>(0xC0A1E5CEu))) {
+                    extClip = true;
+                    Bytes sizes;
+                    p32(sizes, 0);  // text: no unsolicited provide, announce first (as TigerVNC does)
+                    queueExtClip(kCaps | kText | kRequest | kPeek | kNotify | kProvide, sizes);
+                }
                 break;
             }
             case 3: {
@@ -717,18 +797,51 @@ void SyntheticServer::serve(int fd) {
             }
             case 6: {
                 if (!c.recvAll(m, 7)) return;
-                const std::uint32_t len = (static_cast<std::uint32_t>(m[3]) << 24) | (m[4] << 16) | (m[5] << 8) | m[6];
+                std::uint32_t len = (static_cast<std::uint32_t>(m[3]) << 24) | (m[4] << 16) | (m[5] << 8) | m[6];
+                const bool extended = extClip && (len & 0x80000000u) != 0;
+                if (extended) len = 0u - len;
                 if (len > (8u << 20)) return;
                 std::string text(len, '\0');
                 if (len && !c.recvAll(text.data(), len)) return;
-                if (text == "bell") p8(pendingOut, 2);
-                else {  // echo back as ServerCutText
-                    const std::string reply = "echo:" + text;
-                    p8(pendingOut, 3); p8(pendingOut, 0); p8(pendingOut, 0); p8(pendingOut, 0);
-                    p32(pendingOut, static_cast<std::uint32_t>(reply.size()));
-                    pendingOut.insert(pendingOut.end(), reply.begin(), reply.end());
+                if (!extended) {  // legacy Latin-1: echo back as ServerCutText
+                    echoCutText(std::move(text));
+                    break;
                 }
-                record({.kind = InputEvent::Kind::CutText, .text = std::move(text)});
+                if (len < 4) return;
+                const auto* body = reinterpret_cast<const std::uint8_t*>(text.data());
+                const std::uint32_t flags = (static_cast<std::uint32_t>(body[0]) << 24) | (body[1] << 16) | (body[2] << 8) | body[3];
+                if (flags & kCaps) break;                                           // the client's capabilities
+                if ((flags & kNotify) && (flags & kText)) queueExtClip(kRequest | kText, {});  // fetch what it announced
+                else if (flags & kPeek) queueExtClip(kNotify | (clipEcho.empty() ? 0u : kText), {});
+                else if ((flags & kRequest) && (flags & kText)) {
+                    Bytes plain;
+                    p32(plain, static_cast<std::uint32_t>(clipEcho.size() + 1));
+                    plain.insert(plain.end(), clipEcho.begin(), clipEcho.end());
+                    p8(plain, 0);
+                    Deflater z;  // one stream per message
+                    queueExtClip(kProvide | kText, z.run(plain));
+                } else if ((flags & kProvide) && (flags & kText)) {
+                    Bytes plain(len * 64 + 1024);  // test server: generous, bounded by the 8 MiB message cap
+                    z_stream z{};
+                    if (inflateInit(&z) != Z_OK) return;
+                    z.next_in = const_cast<Bytef*>(body + 4);
+                    z.avail_in = static_cast<uInt>(len - 4);
+                    z.next_out = plain.data();
+                    z.avail_out = static_cast<uInt>(plain.size());
+                    const int rc = inflate(&z, Z_SYNC_FLUSH);
+                    plain.resize(plain.size() - z.avail_out);
+                    inflateEnd(&z);
+                    if ((rc != Z_OK && rc != Z_STREAM_END) || plain.size() < 4) return;
+                    const std::uint32_t n = (static_cast<std::uint32_t>(plain[0]) << 24) | (plain[1] << 16) | (plain[2] << 8) | plain[3];
+                    if (n == 0 || n > plain.size() - 4 || plain[4 + n - 1] != 0) return;  // must be NUL-terminated
+                    std::string got;
+                    for (std::uint32_t i = 0; i + 1 < n; ++i) {  // CRLF on the wire -> LF
+                        const char ch = static_cast<char>(plain[4 + i]);
+                        if (ch == '\r' && i + 2 < n && plain[4 + i + 1] == '\n') continue;
+                        got.push_back(ch);
+                    }
+                    echoCutText(std::move(got));
+                }
                 break;
             }
             case 251: {

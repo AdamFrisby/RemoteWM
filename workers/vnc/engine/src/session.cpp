@@ -3,6 +3,9 @@
 #include "rws/rfb/session.h"
 
 #include <zlib.h>
+#ifdef RWS_RFB_HAVE_TURBOJPEG
+#include <turbojpeg.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -121,6 +124,26 @@ bool isUtf8(const std::uint8_t* p, std::size_t n) {
     return true;
 }
 
+// Extended clipboard flags (community rfbproto, "Extended Clipboard Pseudo-Encoding").
+constexpr std::uint32_t kClipText = 1u << 0, kClipFormatMask = 0xFFFFu, kClipCaps = 1u << 24, kClipRequest = 1u << 25,
+                        kClipPeek = 1u << 26, kClipNotify = 1u << 27, kClipProvide = 1u << 28;
+
+// One zlib stream per message, sync-flushed (what TigerVNC writes and expects).
+bool deflateOnce(const std::vector<std::uint8_t>& in, std::vector<std::uint8_t>& out) {
+    z_stream z{};
+    if (deflateInit(&z, Z_DEFAULT_COMPRESSION) != Z_OK) return false;
+    out.resize(deflateBound(&z, static_cast<uLong>(in.size())) + 64);
+    z.next_in = const_cast<Bytef*>(in.data());
+    z.avail_in = static_cast<uInt>(in.size());
+    z.next_out = out.data();
+    z.avail_out = static_cast<uInt>(out.size());
+    const int rc = deflate(&z, Z_SYNC_FLUSH);
+    const bool ok = rc == Z_OK && z.avail_in == 0;
+    out.resize(out.size() - z.avail_out);
+    deflateEnd(&z);
+    return ok;
+}
+
 constexpr std::uint32_t kVeNCryptPlain = 256, kTlsNone = 257, kTlsVnc = 258, kTlsPlain = 259, kX509None = 260,
                         kX509Vnc = 261, kX509Plain = 262;
 
@@ -130,7 +153,21 @@ struct Session::Impl {
     Inflater zrle;
     std::array<Inflater, 4> tight;
     std::vector<std::uint8_t> scratch;
+#ifdef RWS_RFB_HAVE_TURBOJPEG
+    tjhandle jpeg = nullptr;
+    ~Impl() {
+        if (jpeg) tjDestroy(jpeg);
+    }
+#endif
 };
+
+bool jpegAvailable() noexcept {
+#ifdef RWS_RFB_HAVE_TURBOJPEG
+    return true;
+#else
+    return false;
+#endif
+}
 
 const char* toString(SessionState s) noexcept {
     switch (s) {
@@ -193,7 +230,7 @@ void SecretBuffer::clear() noexcept {
 
 std::vector<std::int32_t> defaultEncodings() {
     using namespace encoding;
-    return {Tight, ZRLE, Hextile, RRE, CopyRect, Raw, Cursor, DesktopSize, LastRect, ExtendedDesktopSize};
+    return {Tight, ZRLE, Hextile, RRE, CopyRect, Raw, Cursor, DesktopSize, LastRect, ExtendedDesktopSize, ExtendedClipboard};
 }
 
 std::string latin1ToUtf8(std::span<const std::uint8_t> in) {
@@ -241,10 +278,35 @@ std::string utf8ToLatin1(std::string_view s) {
 Session::Session(SessionConfig config, IFrameSink& sink, ISessionEvents& events)
     : cfg_(std::move(config)), sink_(sink), events_(events), impl_(std::make_unique<Impl>()) {
     tier_ = cfg_.initialTier;
-    if (cfg_.encodings.empty()) cfg_.encodings = defaultEncodings();
+    auto isQuality = [](std::int32_t e) { return e >= encoding::JpegQualityLevel0 && e <= encoding::JpegQualityLevel9; };
+    if (cfg_.encodings.empty()) {
+        cfg_.encodings = defaultEncodings();
+        if (jpegAvailable() && cfg_.jpegQuality >= 0)
+            cfg_.encodings.push_back(encoding::JpegQualityLevel0 + std::min(cfg_.jpegQuality, 9));
+    } else if (!jpegAvailable()) {
+        std::erase_if(cfg_.encodings, isQuality);
+    }
+    const bool tight = std::find(cfg_.encodings.begin(), cfg_.encodings.end(), encoding::Tight) != cfg_.encodings.end();
+    for (std::int32_t e : cfg_.encodings) {
+        if (e == encoding::ExtendedClipboard) extClipAdvertised_ = true;
+        if (isQuality(e) && tight) {
+            jpegAdvertised_ = true;
+            caps_.jpegQualityLevel = e - encoding::JpegQualityLevel0;
+        }
+    }
 }
 
-Session::~Session() = default;
+void Session::wipePendingClipboard() noexcept {
+    if (!clipPending_.empty()) secureZero(clipPending_.data(), clipPending_.size());
+    clipPending_.clear();
+    clipPendingValid_ = false;
+}
+
+Session::~Session() {
+    // Unsent output may hold a VeNCrypt Plain password; never leave it in freed memory.
+    if (!out_.empty()) secureZero(out_.data(), out_.size());
+    wipePendingClipboard();
+}
 
 void Session::put16(std::uint16_t v) {
     out_.push_back(static_cast<std::uint8_t>(v >> 8));
@@ -498,6 +560,9 @@ Session::Step Session::afterSecurityChosenInner() {
             if (!ok) return failWith(FailureKind::AuthenticationCancelled, ErrorCode::Cancelled, "credentials not provided");
             if (creds.username.size() > 1024 || creds.password.size() > 1024)
                 return failWith(FailureKind::AuthenticationCancelled, ErrorCode::InvalidArgument, "credentials too long");
+            // The password sits in out_ until the driver has written it (the driver zeroises what it
+            // flushes): reserve first so no reallocation leaves a copy behind in freed memory.
+            out_.reserve(out_.size() + 8 + creds.username.size() + creds.password.size() + 64);
             put32(static_cast<std::uint32_t>(creds.username.size()));
             put32(static_cast<std::uint32_t>(creds.password.size()));
             putBytes(creds.username.data(), creds.username.size());
@@ -711,14 +776,14 @@ Session::Step Session::stepServerInit(Clock::time_point now) {
     return enterRunning(now);
 }
 
-Session::Step Session::enterRunning(Clock::time_point /*now*/) {
+Session::Step Session::enterRunning(Clock::time_point now) {
     sendSetEncodings();
     phase_ = Phase::Running;
     sub_ = Sub::Message;
     setState(SessionState::Running);
     events_.capabilitiesChanged(caps_);
     needFull_ = false;
-    sendUpdateRequest(false);
+    sendUpdateRequest(false, now);
     return Step::Progress;
 }
 
@@ -774,8 +839,9 @@ void Session::sendSetEncodings() {
     for (std::int32_t e : cfg_.encodings) put32(static_cast<std::uint32_t>(e));
 }
 
-void Session::sendUpdateRequest(bool incremental) {
+void Session::sendUpdateRequest(bool incremental, Clock::time_point now) {
     if (fbW_ == 0) return;
+    lastRequestAt_ = now;
     put8(3);
     put8(incremental ? 1 : 0);
     put16(0);
@@ -787,14 +853,16 @@ void Session::sendUpdateRequest(bool incremental) {
     ++stats_.updateRequests;
 }
 
-std::chrono::milliseconds Session::tierInterval() const {
+std::chrono::microseconds Session::tierInterval() const {
+    if (targetFps_ > 0 && !(tier_ == VisibilityTier::Hidden && cfg_.pacing.hiddenKeepalive.count() == 0))
+        return std::chrono::microseconds(1000000 / targetFps_);
     switch (tier_) {
         case VisibilityTier::Focused: return cfg_.pacing.focused;
         case VisibilityTier::Visible: return cfg_.pacing.visible;
         case VisibilityTier::Thumbnail: return cfg_.pacing.thumbnail;
         case VisibilityTier::Hidden: return cfg_.pacing.hiddenKeepalive;
     }
-    return std::chrono::milliseconds{0};
+    return std::chrono::microseconds{0};
 }
 
 void Session::frameDone(Clock::time_point now) {
@@ -807,11 +875,14 @@ void Session::frameDone(Clock::time_point now) {
         return;
     }
     const auto interval = tierInterval();
-    if (interval.count() == 0) {
-        sendUpdateRequest(!needFull_);
+    // A target rate is measured request-to-request (so the achieved rate is the target, not target
+    // minus the server's turnaround); the tier defaults are a pause after each completed frame.
+    const auto due = targetFps_ > 0 ? lastRequestAt_ + interval : now + interval;
+    if (interval.count() == 0 || due <= now) {
+        sendUpdateRequest(!needFull_, now);
         needFull_ = false;
     } else {
-        nextRequestAt_ = now + interval;
+        nextRequestAt_ = due;
     }
 }
 
@@ -826,7 +897,7 @@ Status Session::tick(Clock::time_point now) {
         return {};
     }
     if (!requestOutstanding_ && nextRequestAt_ && now >= *nextRequestAt_) {
-        sendUpdateRequest(!needFull_);
+        sendUpdateRequest(!needFull_, now);
         needFull_ = false;
     }
     return {};
@@ -855,10 +926,20 @@ void Session::setVisibilityTier(VisibilityTier tier, Clock::time_point now) {
     if (!requestOutstanding_) nextRequestAt_ = now;  // re-evaluate cadence promptly
 }
 
-void Session::requestFullRefresh(Clock::time_point /*now*/) {
+void Session::setTargetFps(std::uint32_t fps, Clock::time_point now) {
+    fps = std::min<std::uint32_t>(fps, 1000);
+    if (fps == targetFps_) return;
+    targetFps_ = fps;
+    if (phase_ != Phase::Running || requestOutstanding_ || !nextRequestAt_) return;
+    // A request is scheduled under the old cadence: re-time it (never earlier than the new spacing allows).
+    const auto interval = tierInterval();
+    nextRequestAt_ = fps > 0 ? std::max(now, lastRequestAt_ + interval) : now;
+}
+
+void Session::requestFullRefresh(Clock::time_point now) {
     if (phase_ != Phase::Running) return;
     needFull_ = false;
-    sendUpdateRequest(false);
+    sendUpdateRequest(false, now);
 }
 
 Status Session::sendKey(std::uint32_t keysym, bool down) {
@@ -888,6 +969,16 @@ Status Session::sendPointer(std::uint16_t x, std::uint16_t y, std::uint8_t butto
 
 Status Session::clientCutText(std::string_view utf8) {
     if (phase_ != Phase::Running) return fail(ErrorCode::Unavailable, "session not running");
+    if (utf8.size() > cfg_.limits.maxCutTextLength) return fail(ErrorCode::ResourceExhausted, "clipboard text too large");
+    if (extClipActive_) {
+        // Announce; the server asks for the text when one of its applications wants it (it advertises
+        // an unsolicited-provide limit of its own choosing, TigerVNC: 0).
+        wipePendingClipboard();
+        clipPending_.assign(utf8);
+        clipPendingValid_ = true;
+        sendExtendedClipboard(kClipNotify | kClipText, {});
+        return {};
+    }
     const std::string latin1 = utf8ToLatin1(utf8);
     if (latin1.size() > cfg_.limits.maxCutTextLength) return fail(ErrorCode::ResourceExhausted, "clipboard text too large");
     put8(6);
@@ -981,13 +1072,21 @@ Session::Step Session::stepMessage() {
         case 3: {  // ServerCutText
             RWS_NEED(7);
             r.take(3);
-            const std::uint32_t len = r.u32();
+            std::uint32_t len = r.u32();
+            const bool extended = extClipAdvertised_ && (len & 0x80000000u) != 0 && len != 0x80000000u;
+            if (extended) len = 0u - len;  // negative length: an extended clipboard message of |len| bytes
             if (len > cfg_.limits.maxCutTextLength) {
                 // Oversized (or an un-negotiated extended clipboard message): skip without buffering.
                 rpos_ += r.pos;
                 skip_ = len;
                 log::warn("rfb", "cuttext.skipped_oversized", {{"length", len}});
                 return Step::Progress;
+            }
+            if (extended) {
+                RWS_NEED(len);
+                const std::uint8_t* body = r.take(len);
+                rpos_ += r.pos;
+                return extendedClipboardMessage(body, len);
             }
             RWS_NEED(len);
             const std::uint8_t* text = r.take(len);
@@ -1150,6 +1249,105 @@ Session::Step Session::stepCursor(Clock::time_point now) {
     }
     sink_.cursor(shape);
     return rectDone(now, false);
+}
+
+// ---------------------------------------------------------------- extended clipboard
+
+void Session::sendExtendedClipboard(std::uint32_t flags, std::span<const std::uint8_t> payload) {
+    put8(6);
+    put8(0); put8(0); put8(0);
+    put32(0u - static_cast<std::uint32_t>(4 + payload.size()));
+    put32(flags);
+    putBytes(payload.data(), payload.size());
+}
+
+Session::Step Session::extendedClipboardMessage(const std::uint8_t* data, std::size_t size) {
+    if (size < 4) return RWS_PROTO("extended clipboard message too short");
+    Reader r{data, size};
+    const std::uint32_t flags = r.u32();
+    // A caps message carries the caps bit plus every action the sender supports; all others one action.
+    const std::uint32_t action = flags & (kClipRequest | kClipPeek | kClipNotify | kClipProvide);
+    if (flags & kClipCaps) {
+        // Per-format size list follows (ignored: we never send unsolicited data). The message must
+        // carry one u32 per advertised format.
+        std::size_t formats = 0;
+        for (std::uint32_t bit = 0; bit < 16; ++bit) formats += (flags >> bit) & 1u;
+        if (r.avail() < formats * 4) return RWS_PROTO("extended clipboard caps truncated");
+        extClipServerFlags_ = flags;
+        // Usable when the server takes announcements and asks for / hands over UTF-8 text.
+        const std::uint32_t needed = kClipText | kClipRequest | kClipNotify | kClipProvide;
+        const bool usable = (flags & needed) == needed;
+        if (usable) {
+            const std::uint8_t noUnsolicited[4] = {0, 0, 0, 0};  // text: nothing without a request
+            sendExtendedClipboard(kClipCaps | kClipText | kClipRequest | kClipPeek | kClipNotify | kClipProvide, noUnsolicited);
+        }
+        if (usable != extClipActive_) {
+            extClipActive_ = usable;
+            caps_.clipboardUtf8 = usable;
+            events_.capabilitiesChanged(caps_);
+        }
+        return Step::Progress;
+    }
+    if (!extClipActive_) return Step::Progress;  // nothing negotiated: ignore
+    switch (action) {
+        case kClipNotify:  // the server's clipboard changed
+            wipePendingClipboard();  // ours is no longer the current one
+            if (flags & kClipText) sendExtendedClipboard(kClipRequest | kClipText, {});
+            return Step::Progress;
+        case kClipPeek:
+            sendExtendedClipboard(kClipNotify | (clipPendingValid_ ? kClipText : 0u), {});
+            return Step::Progress;
+        case kClipRequest: {
+            if (!(flags & kClipText) || !clipPendingValid_) return Step::Progress;
+            std::vector<std::uint8_t> plain;
+            plain.reserve(clipPending_.size() + clipPending_.size() / 8 + 8);
+            plain.resize(4);
+            for (std::size_t i = 0; i < clipPending_.size(); ++i) {  // wire text uses CRLF line ends
+                const char ch = clipPending_[i];
+                if (ch == '\n' && (i == 0 || clipPending_[i - 1] != '\r')) plain.push_back('\r');
+                plain.push_back(static_cast<std::uint8_t>(ch));
+            }
+            plain.push_back(0);  // NUL-terminated, counted in the size
+            const auto n = static_cast<std::uint32_t>(plain.size() - 4);
+            plain[0] = static_cast<std::uint8_t>(n >> 24);
+            plain[1] = static_cast<std::uint8_t>(n >> 16);
+            plain[2] = static_cast<std::uint8_t>(n >> 8);
+            plain[3] = static_cast<std::uint8_t>(n);
+            std::vector<std::uint8_t> z;
+            const bool ok = deflateOnce(plain, z);
+            secureZero(plain.data(), plain.size());
+            if (ok) sendExtendedClipboard(kClipProvide | kClipText, z);
+            return Step::Progress;
+        }
+        case kClipProvide: {
+            if (!(flags & kClipText)) return Step::Progress;
+            // Text is the lowest format bit, hence the first entry of the stream. Pull-style bounded
+            // inflate: a bomb cannot allocate more than the cut-text limit.
+            Inflater z;
+            if (!z.setInput(data + r.pos, r.avail())) return Step::Progress;
+            std::uint8_t lenBytes[4];
+            if (!z.read(lenBytes, 4)) return RWS_PROTO("extended clipboard: corrupt zlib data");
+            const std::uint32_t n = (static_cast<std::uint32_t>(lenBytes[0]) << 24) | (static_cast<std::uint32_t>(lenBytes[1]) << 16) |
+                                    (static_cast<std::uint32_t>(lenBytes[2]) << 8) | lenBytes[3];
+            if (n > cfg_.limits.maxCutTextLength) {
+                log::warn("rfb", "cuttext.skipped_oversized", {{"length", n}});
+                return Step::Progress;
+            }
+            std::string text(n, '\0');
+            if (n > 0 && !z.read(reinterpret_cast<std::uint8_t*>(text.data()), n)) return RWS_PROTO("extended clipboard: truncated text");
+            while (!text.empty() && text.back() == '\0') text.pop_back();
+            std::string out;
+            out.reserve(text.size());
+            for (std::size_t i = 0; i < text.size(); ++i)
+                if (!(text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n')) out.push_back(text[i]);
+            secureZero(text.data(), text.size());
+            if (isUtf8(reinterpret_cast<const std::uint8_t*>(out.data()), out.size())) sink_.serverCutText(out);
+            else log::warn("rfb", "cuttext.invalid_utf8_dropped");
+            secureZero(out.data(), out.size());
+            return Step::Progress;
+        }
+        default: return Step::Progress;  // unknown / combined actions: ignore
+    }
 }
 
 // ---------------------------------------------------------------- decoders
@@ -1392,7 +1590,7 @@ Session::Step Session::decodeTight() {
         progress_ = UINT32_MAX;
         return Step::Progress;
     }
-    if (type == 9) return failWith(FailureKind::Unsupported, ErrorCode::ProtocolError, "Tight JPEG sent although no quality level was advertised");
+    if (type == 9) return decodeTightJpeg(ctl);
     if (type > 9) return bad("invalid compression control");
     const unsigned stream = type & 3;
     unsigned filter = 0;
@@ -1472,6 +1670,64 @@ Session::Step Session::decodeTight() {
     if (zData && !z.drain(cfg_.limits.maxZlibTrailingBytes)) return bad("excess or corrupt trailing zlib data");
     progress_ = UINT32_MAX;
     return Step::Progress;
+}
+
+}  // namespace rws::rfb
+
+namespace rws::rfb {
+
+// Tight "JPEG" compression: compact length + a baseline JPEG of exactly the rectangle's size. Only
+// reachable when a quality level was advertised, which requires libturbojpeg (design §40.1).
+Session::Step Session::decodeTightJpeg(unsigned ctl) {
+    if (!jpegAdvertised_)
+        return failWith(FailureKind::Unsupported, ErrorCode::ProtocolError, "Tight JPEG sent although no quality level was advertised");
+#ifndef RWS_RFB_HAVE_TURBOJPEG
+    (void)ctl;
+    return failWith(FailureKind::Unsupported, ErrorCode::ProtocolError, "Tight JPEG is not supported by this build");
+#else
+    Reader r{in_.data() + rpos_, in_.size() - rpos_};
+    r.pos = 1;  // control byte (presence checked by decodeTight)
+    auto bad = [this](const std::string& what) { return RWS_PROTO("Tight JPEG: " + what); };
+    std::uint32_t len = 0;
+    RWS_NEED(1);
+    std::uint8_t b = r.u8();
+    len = b & 0x7F;
+    if (b & 0x80) {
+        RWS_NEED(1);
+        b = r.u8();
+        len |= static_cast<std::uint32_t>(b & 0x7F) << 7;
+        if (b & 0x80) {
+            RWS_NEED(1);
+            len |= static_cast<std::uint32_t>(r.u8()) << 14;
+        }
+    }
+    if (len > cfg_.limits.maxCompressedBlock) return failWith(FailureKind::LimitExceeded, ErrorCode::ResourceExhausted, "Tight JPEG block too large");
+    RWS_NEED(len);
+    const std::uint8_t* jpeg = r.take(len);
+    rpos_ += r.pos;
+    for (unsigned i = 0; i < 4; ++i)
+        if (ctl & (1u << i)) impl_->tight[i].reset();
+    if (!impl_->jpeg) impl_->jpeg = tjInitDecompress();
+    if (!impl_->jpeg) return failWith(FailureKind::LimitExceeded, ErrorCode::ResourceExhausted, "JPEG decoder unavailable");
+    int w = 0, h = 0, subsamp = 0, colourspace = 0;
+    if (len == 0 || tjDecompressHeader3(impl_->jpeg, jpeg, len, &w, &h, &subsamp, &colourspace) != 0) return bad("invalid header");
+    // The image must be exactly the rectangle: no scaling, no decode into a buffer sized by the server.
+    if (w != rect_.w || h != rect_.h) return bad("image size differs from the rectangle");
+    auto& scratch = impl_->scratch;
+    const std::size_t pitch = static_cast<std::size_t>(rect_.w) * 4;
+    if (scratch.size() < pitch * rect_.h) scratch.resize(pitch * rect_.h);
+    // Strict: a warning (truncated or corrupt entropy data) is a protocol violation, not a grey block.
+    if (tjDecompress2(impl_->jpeg, jpeg, len, scratch.data(), w, static_cast<int>(pitch), h, TJPF_BGRA, TJFLAG_ACCURATEDCT) != 0)
+        return bad("corrupt image data");
+    for (std::uint32_t j = 0; j < rect_.h; ++j) {
+        Bgra* dst = row(rect_.y + j) + rect_.x;
+        std::memcpy(dst, scratch.data() + j * pitch, pitch);
+        for (std::uint32_t i = 0; i < rect_.w; ++i) dst[i] |= 0xFF000000u;
+    }
+    ++stats_.rectsTightJpeg;
+    progress_ = UINT32_MAX;
+    return Step::Progress;
+#endif
 }
 
 }  // namespace rws::rfb

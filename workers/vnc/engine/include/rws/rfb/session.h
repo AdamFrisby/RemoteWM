@@ -22,12 +22,17 @@ struct SessionConfig {
     Pacing pacing;
     bool shared = true;                       // ClientInit shared flag
     bool requestCanonicalFormat = true;       // false: keep the server's native format and convert
-    std::vector<std::int32_t> encodings;      // empty = default preference list
+    std::vector<std::int32_t> encodings;      // empty = default preference list (+ JPEG quality, see below)
+    // Tight JPEG quality level (0..9) appended to the DEFAULT encoding list when the engine was built
+    // with libturbojpeg; -1 = lossless only. An explicit `encodings` list is sent as given, except that
+    // quality levels are removed when JPEG cannot be decoded (never advertise what we cannot honour).
+    int jpegQuality = 8;
     std::chrono::milliseconds handshakeTimeout{15000};
     VisibilityTier initialTier = VisibilityTier::Focused;
 };
 
 std::vector<std::int32_t> defaultEncodings();
+bool jpegAvailable() noexcept;  // built with libturbojpeg
 std::string latin1ToUtf8(std::span<const std::uint8_t>);
 std::string utf8ToLatin1(std::string_view utf8);  // unrepresentable code points become '?'
 
@@ -62,6 +67,10 @@ public:
     Status releaseAll();  // key-up for every tracked keysym and button release (design §26.7)
     Status requestDesktopSize(std::uint16_t width, std::uint16_t height);  // Unsupported unless capabilities().resize
     void setVisibilityTier(VisibilityTier tier, Clock::time_point now);
+    // Caps the update-request rate (SetVisibility.target_fps). Non-zero replaces the tier's default
+    // spacing with 1/fps measured request-to-request; 0 returns to the tier default. A hidden session
+    // without keepalive stays suppressed whatever the target.
+    void setTargetFps(std::uint32_t fps, Clock::time_point now);
     void requestFullRefresh(Clock::time_point now);
 
     SessionState state() const noexcept { return state_; }
@@ -113,6 +122,10 @@ private:
     Step decodeHextile();
     Step decodeZrle();
     Step decodeTight();
+    Step decodeTightJpeg(unsigned ctl);
+    Step extendedClipboardMessage(const std::uint8_t* data, std::size_t size);
+    void sendExtendedClipboard(std::uint32_t flags, std::span<const std::uint8_t> payload);
+    void wipePendingClipboard() noexcept;
 
     Step beginSecurity(std::uint8_t type);
     Step afterSecurityChosenInner();   // start inner auth for scheme_
@@ -122,10 +135,10 @@ private:
     Step applyResize(std::uint32_t w, std::uint32_t h);
     Step rectDone(Clock::time_point now, bool damaged);
     void frameDone(Clock::time_point now);
-    void sendUpdateRequest(bool incremental);
+    void sendUpdateRequest(bool incremental, Clock::time_point now);
     void sendSetEncodings();
     void sendSetPixelFormat(const PixelFormat&);
-    std::chrono::milliseconds tierInterval() const;
+    std::chrono::microseconds tierInterval() const;
     Bgra* row(std::uint32_t y) noexcept;
     void fill(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h, Bgra c) noexcept;
     bool plaintextAllowed() const noexcept;
@@ -176,6 +189,16 @@ private:
     bool requestOutstanding_ = false;
     bool needFull_ = false;
     std::optional<Clock::time_point> nextRequestAt_;
+    std::uint32_t targetFps_ = 0;           // 0 = tier default pacing
+    Clock::time_point lastRequestAt_{};
+
+    // Extended clipboard (UTF-8). `clipPending_` is the text we announced with `notify` and hand over
+    // when the server asks for it; wiped when replaced, superseded by the server's clipboard, or at exit.
+    bool extClipAdvertised_ = false, extClipActive_ = false;
+    std::uint32_t extClipServerFlags_ = 0;
+    std::string clipPending_;
+    bool clipPendingValid_ = false;
+    bool jpegAdvertised_ = false;
 
     // Input tracking
     std::set<std::uint32_t> pressed_;

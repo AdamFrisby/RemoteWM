@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "rws/base/log.h"
+#include "rws/rfb/des.h"
 
 namespace rws::rfb {
 
@@ -64,6 +65,7 @@ void Client::clientCutText(std::string utf8) { post([t = std::move(utf8)](Sessio
 void Client::releaseAll() { post([](Session& s) { (void)s.releaseAll(); }); }
 void Client::requestDesktopSize(std::uint16_t w, std::uint16_t h) { post([=](Session& s) { (void)s.requestDesktopSize(w, h); }); }
 void Client::setVisibilityTier(VisibilityTier tier) { post([=](Session& s) { s.setVisibilityTier(tier, Session::Clock::now()); }); }
+void Client::setTargetFps(std::uint32_t fps) { post([=](Session& s) { s.setTargetFps(fps, Session::Clock::now()); }); }
 void Client::requestFullRefresh() { post([](Session& s) { s.requestFullRefresh(Session::Clock::now()); }); }
 
 SessionState Client::state() const {
@@ -161,6 +163,7 @@ void Client::run() {
             bytesOut += *w;
         }
         if (ioError) break;
+        if (off > 0) secureZero(out.data(), off);  // written bytes may include a VeNCrypt Plain password
         out.erase(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(off));
         if (auto st = transport->flush(); !st) {
             session.transportClosed(st.error().message);

@@ -236,7 +236,10 @@ TEST(SyntheticServer, InputEventsClipboardBellAndResize) {
     client.sendKey(0x41, true);
     client.sendPointer(10, 20, 1);
     client.releaseAll();
+    // Extended clipboard: an announcement replaces the previous one, so let each exchange finish.
+    ASSERT_TRUE(eventually([&] { return client.capabilities().clipboardUtf8; }));
     client.clientCutText("h\xC3\xA9llo");
+    ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.cutText == "echo:h\xC3\xA9llo"; }, ms(5000)));
     client.clientCutText("bell");
     ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.bells == 1 && s.cutText == "echo:h\xC3\xA9llo"; }, ms(5000)));
     std::vector<InputEvent> keys, pointers;
@@ -267,6 +270,128 @@ TEST(SyntheticServer, InputEventsClipboardBellAndResize) {
         EXPECT_TRUE(ev.resizes[0].first);
     }
     EXPECT_EQ(client.capabilities().width, 400);
+}
+
+TEST(SyntheticServer, ExtendedClipboardUtf8RoundTripAndLatin1Fallback) {
+    const std::string text = "za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 \xE2\x9C\x93\nsecond line";  // not representable in Latin-1
+    {
+        SyntheticServerOptions opt;
+        SyntheticServer server(opt);
+        ASSERT_TRUE(server.start());
+        MemoryFrameSink sink;
+        Events ev;
+        Client client(configFor(server), sink, ev);
+        ASSERT_TRUE(client.start().has_value());
+        ASSERT_TRUE(eventually([&] { return client.capabilities().clipboardUtf8; })) << client.failure().error.message;
+        client.clientCutText(text);
+        ASSERT_TRUE(sink.waitFor([&](const auto& s) { return s.cutText == "echo:" + text; }, ms(5000))) << sink.snapshot().cutText;
+        bool seen = false;
+        for (const auto& e : server.events()) seen = seen || (e.kind == InputEvent::Kind::CutText && e.text == text);
+        EXPECT_TRUE(seen);
+        client.clientCutText("bell");  // a second exchange on the same connection
+        ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.bells == 1; }, ms(5000)));
+        EXPECT_EQ(client.state(), SessionState::Running);
+    }
+    {
+        SyntheticServerOptions opt;
+        opt.extendedClipboard = false;  // a server without the extension: Latin-1 with '?' substitution, as before
+        SyntheticServer server(opt);
+        ASSERT_TRUE(server.start());
+        MemoryFrameSink sink;
+        Events ev;
+        Client client(configFor(server), sink, ev);
+        ASSERT_TRUE(client.start().has_value());
+        ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000)));
+        client.clientCutText("h\xC3\xA9llo \xE2\x9C\x93");
+        ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.cutText == "echo:h\xC3\xA9llo ?"; }, ms(5000))) << sink.snapshot().cutText;
+        EXPECT_FALSE(client.capabilities().clipboardUtf8);
+    }
+}
+
+TEST(SyntheticServer, TightJpegDecodedOnlyWhenAdvertised) {
+    if (!SyntheticServer::jpegSupported() || !jpegAvailable()) GTEST_SKIP() << "built without libturbojpeg";
+    SyntheticServerOptions opt;
+    opt.tightJpeg = true;
+    opt.forceEncoding = 7;
+    SyntheticServer server(opt);
+    ASSERT_TRUE(server.start());
+    {
+        MemoryFrameSink sink;
+        Events ev;
+        Client client(configFor(server), sink, ev);  // default encodings: Tight + JPEG quality level 8
+        ASSERT_TRUE(client.start().has_value());
+        ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000))) << client.failure().error.message;
+        EXPECT_EQ(client.capabilities().jpegQualityLevel, 8);
+        EXPECT_GT(client.stats().rectsTightJpeg, 0u);
+        EXPECT_GT(server.jpegRectsSent(), 0u);
+        // Lossy but close: quality 95, no chroma subsampling.
+        const auto f = sink.snapshot();
+        ASSERT_EQ(f.width, 320);
+        double sum = 0;
+        unsigned worst = 0;
+        for (std::uint32_t y = 0; y < f.height; ++y)
+            for (std::uint32_t x = 0; x < f.width; ++x) {
+                const Bgra got = f.at(x, y), want = patternPixel(x, y, f.width, f.height, 0);
+                EXPECT_EQ(got >> 24, 0xFFu);
+                for (int sh : {0, 8, 16}) {
+                    const unsigned d = static_cast<unsigned>(std::abs(static_cast<int>((got >> sh) & 0xFF) - static_cast<int>((want >> sh) & 0xFF)));
+                    sum += d;
+                    worst = std::max(worst, d);
+                }
+                if (::testing::Test::HasFailure()) return;
+            }
+        const double mean = sum / (3.0 * f.width * f.height);
+        std::printf("[synthetic/jpeg] jpeg rects=%llu mean abs error=%.3f worst=%u\n",
+                    static_cast<unsigned long long>(client.stats().rectsTightJpeg), mean, worst);
+        EXPECT_LT(mean, 3.0);
+        EXPECT_EQ(client.state(), SessionState::Running);
+    }
+    {
+        MemoryFrameSink sink;
+        Events ev;
+        auto cfg = configFor(server);
+        cfg.session.jpegQuality = -1;  // lossless only: the same server must not send JPEG
+        Client client(cfg, sink, ev);
+        ASSERT_TRUE(client.start().has_value());
+        ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000))) << client.failure().error.message;
+        EXPECT_EQ(client.capabilities().jpegQualityLevel, -1);
+        EXPECT_EQ(client.stats().rectsTightJpeg, 0u);
+        EXPECT_GT(client.stats().rectsTight, 0u);
+        EXPECT_EQ(mismatches(sink.snapshot(), PixelFormat::canonical(), false), 0u);
+    }
+}
+
+TEST(SyntheticServer, TargetFpsCapsUpdateRequestRate) {
+    SyntheticServerOptions opt;
+    opt.animate = true;  // the pattern changes every 100 ms: an unpaced client requests ~10 updates/s
+    opt.forceEncoding = 16;
+    SyntheticServer server(opt);
+    ASSERT_TRUE(server.start());
+    MemoryFrameSink sink;
+    Events ev;
+    Client client(configFor(server), sink, ev);
+    ASSERT_TRUE(client.start().has_value());
+    ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 3; }, ms(5000)));
+    auto requests = [&] {
+        std::size_t n = 0;
+        for (const auto& e : server.events()) n += e.kind == InputEvent::Kind::UpdateRequest;
+        return n;
+    };
+    client.setTargetFps(3);
+    std::this_thread::sleep_for(ms(500));  // let the new cadence settle
+    auto before = requests();
+    std::this_thread::sleep_for(ms(2000));
+    const auto paced = requests() - before;
+    EXPECT_LE(paced, 8u) << "3 fps target over 2 s";  // hard upper bound: 6 + scheduling slack
+    EXPECT_GE(paced, 3u);
+    client.setTargetFps(0);  // back to the focused default
+    std::this_thread::sleep_for(ms(300));
+    before = requests();
+    std::this_thread::sleep_for(ms(2000));
+    const auto free = requests() - before;
+    EXPECT_GE(free, 12u) << "unpaced over 2 s";
+    std::printf("[synthetic/fps] update requests in 2 s: target 3 fps -> %zu, default -> %zu\n", paced, free);
+    EXPECT_EQ(client.state(), SessionState::Running);
 }
 
 TEST(SyntheticServer, ResizeRefusedIsReportedAndGeometryKept) {
@@ -335,6 +460,8 @@ class MisbehaviourTable : public ::testing::TestWithParam<MisParam> {};
 
 TEST_P(MisbehaviourTable, FailsCleanly) {
     const auto p = GetParam();
+    if ((p.mis == Misbehaviour::JpegWrongSize || p.mis == Misbehaviour::JpegTruncated) && !(SyntheticServer::jpegSupported() && jpegAvailable()))
+        GTEST_SKIP() << "built without libturbojpeg";
     SyntheticServerOptions opt;
     opt.misbehave = p.mis;
     SyntheticServer server(opt);
@@ -361,7 +488,9 @@ INSTANTIATE_TEST_SUITE_P(
                       MisParam{Misbehaviour::HugeName, FailureKind::LimitExceeded, "huge_name"},
                       MisParam{Misbehaviour::UnknownSecurity, FailureKind::UnsupportedSecurity, "unknown_security"},
                       MisParam{Misbehaviour::GarbageVersion, FailureKind::UnsupportedVersion, "garbage_version"},
-                      MisParam{Misbehaviour::StallHandshake, FailureKind::Timeout, "stalled_handshake_times_out"}),
+                      MisParam{Misbehaviour::StallHandshake, FailureKind::Timeout, "stalled_handshake_times_out"},
+                      MisParam{Misbehaviour::JpegWrongSize, FailureKind::ProtocolViolation, "jpeg_wrong_size"},
+                      MisParam{Misbehaviour::JpegTruncated, FailureKind::ProtocolViolation, "jpeg_truncated"}),
     [](const auto& paramInfo) { return std::string(paramInfo.param.name); });
 
 TEST(ClientLifecycle, ConnectFailureIsDistinct) {

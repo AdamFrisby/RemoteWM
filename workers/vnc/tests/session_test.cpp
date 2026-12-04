@@ -72,8 +72,21 @@ TEST(Handshake, Rfb38NoneOnLoopbackWithExplicitPolicy) {
     EXPECT_EQ(h.s.state(), SessionState::Running);
     const Bytes init = h.take();
     // SetPixelFormat(20) + SetEncodings(4+4n) + FramebufferUpdateRequest(10, non-incremental)
-    const std::size_t n = defaultEncodings().size();
+    const std::size_t n = defaultEncodings().size() + (jpegAvailable() ? 1 : 0);  // + JPEG quality level
     ASSERT_EQ(init.size(), 20 + 4 + 4 * n + 10);
+    {
+        // The JPEG quality level is advertised exactly when the engine can decode JPEG; the extended
+        // clipboard pseudo-encoding always.
+        std::vector<std::int32_t> sent;
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t o = 24 + 4 * i;
+            sent.push_back(static_cast<std::int32_t>((static_cast<std::uint32_t>(init[o]) << 24) | (init[o + 1] << 16) | (init[o + 2] << 8) | init[o + 3]));
+        }
+        EXPECT_EQ(std::count(sent.begin(), sent.end(), encoding::JpegQualityLevel0 + 8), jpegAvailable() ? 1 : 0);
+        EXPECT_EQ(std::count(sent.begin(), sent.end(), encoding::ExtendedClipboard), 1);
+        EXPECT_EQ(h.s.capabilities().jpegQualityLevel, jpegAvailable() ? 8 : -1);
+        EXPECT_FALSE(h.s.capabilities().clipboardUtf8);  // advertised, not yet negotiated
+    }
     EXPECT_EQ(init[0], 0);
     EXPECT_EQ(init[4], 32);
     EXPECT_EQ(init[20], 2);
@@ -298,6 +311,74 @@ TEST(Scheduling, TiersPaceIncrementalRequests) {
     h.session.output().clear();
     h.session.requestFullRefresh(t);
     EXPECT_EQ(countRequests(h.session.output(), 0), 1u);
+}
+
+TEST(Scheduling, TargetFpsReplacesTierPacingRequestToRequest) {
+    Harness h(8, 8);
+    const Bytes emptyUpdate = Bytes().update(0);
+    auto t = h.now;
+    // The initial request went out at t (debugForceRunning). 10 fps => the next one is due at t+100,
+    // however quickly the server answers.
+    h.session.setTargetFps(10, t);
+    ASSERT_TRUE(h.session.feed(emptyUpdate, t + ms(30)).has_value());
+    EXPECT_EQ(countRequests(h.session.output()), 0u);
+    ASSERT_TRUE(h.session.nextDeadline().has_value());
+    EXPECT_EQ(*h.session.nextDeadline(), t + ms(100));
+    (void)h.session.tick(t + ms(99));
+    EXPECT_EQ(countRequests(h.session.output()), 0u);
+    (void)h.session.tick(t + ms(100));
+    EXPECT_EQ(countRequests(h.session.output(), 1), 1u);
+    h.session.output().clear();
+    // A slow server (answer after 250 ms): the next request goes out at once, no extra pause.
+    ASSERT_TRUE(h.session.feed(emptyUpdate, t + ms(350)).has_value());
+    EXPECT_EQ(countRequests(h.session.output(), 1), 1u);
+    h.session.output().clear();
+    // Sixty simulated seconds against an instant server: exactly the target rate.
+    t += ms(1000);
+    h.session.setTargetFps(5, t);
+    ASSERT_TRUE(h.session.feed(emptyUpdate, t).has_value());  // answers the outstanding request
+    std::size_t requests = 0;
+    for (int i = 0; i < 60000; ++i) {
+        const auto now = t + ms(i);
+        if (countRequests(h.session.output()) > 0) {  // answer the outstanding request right away
+            requests += countRequests(h.session.output());
+            h.session.output().clear();
+            ASSERT_TRUE(h.session.feed(emptyUpdate, now).has_value());
+        }
+        (void)h.session.tick(now);
+    }
+    requests += countRequests(h.session.output());
+    h.session.output().clear();
+    EXPECT_GE(requests, 298u);
+    EXPECT_LE(requests, 301u);
+    // The target also replaces the slower tier defaults (thumbnail would be 500 ms).
+    t += ms(100000);
+    ASSERT_TRUE(h.session.feed(emptyUpdate, t).has_value());
+    h.session.output().clear();
+    h.session.setVisibilityTier(VisibilityTier::Thumbnail, t);
+    h.session.setTargetFps(20, t);
+    (void)h.session.tick(t);
+    ASSERT_TRUE(h.session.feed(emptyUpdate, t).has_value());
+    h.session.output().clear();
+    (void)h.session.tick(t + ms(49));
+    EXPECT_EQ(countRequests(h.session.output()), 0u);
+    (void)h.session.tick(t + ms(50));
+    EXPECT_EQ(countRequests(h.session.output(), 1), 1u);
+    h.session.output().clear();
+    // 0 returns to the tier default: a pause of 500 ms after the frame.
+    h.session.setTargetFps(0, t + ms(60));
+    ASSERT_TRUE(h.session.feed(emptyUpdate, t + ms(60)).has_value());
+    (void)h.session.tick(t + ms(559));
+    EXPECT_EQ(countRequests(h.session.output()), 0u);
+    (void)h.session.tick(t + ms(560));
+    EXPECT_EQ(countRequests(h.session.output(), 1), 1u);
+    h.session.output().clear();
+    // Hidden stays suppressed whatever the target.
+    h.session.setVisibilityTier(VisibilityTier::Hidden, t + ms(600));
+    h.session.setTargetFps(30, t + ms(600));
+    ASSERT_TRUE(h.session.feed(emptyUpdate, t + ms(600)).has_value());
+    (void)h.session.tick(t + ms(60000));
+    EXPECT_EQ(countRequests(h.session.output()), 0u);
 }
 
 TEST(Scheduling, ResizeTriggersFullRequest) {

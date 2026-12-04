@@ -1,5 +1,10 @@
 // rws-vnc-worker: one RFB session per process (design §20.2, §26; docs/protocol/worker-launch.md).
 //   rws-vnc-worker --session-id <uuid> --ipc <socket-path> --token-stdin
+//                  [--fd-rings | --legacy-shm] [--allow-inline-credentials | --forbid-inline-credentials]
+// Frame rings: sealed memfd announced with the descriptor attached (fd mode) or a named POSIX shm
+// ring (legacy mode). Credentials: one-shot descriptor (always accepted) or, while the transition
+// lasts, ProvideCredential.inline_secret. The two defaults are kFdRingsByDefault and
+// kInlineCredentialsByDefault below (docs/protocol/fd-transport-migration.md).
 // Threads: the Qt main thread owns IPC and all worker state; the engine thread only calls the
 // RingSink and EngineEvents below, which marshal to the Qt thread with queued invocations. The
 // engine thread blocks on core only inside Waiter::wait (bounded).
@@ -10,12 +15,15 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
+#include <thread>
 
 #include "rws/frame/frame_ring.h"
 
@@ -35,6 +43,7 @@
 #include "rws/ipc/client.h"
 #include "rws/rfb/client.h"
 #include "rws/rfb/des.h"
+#include "rws/vault/credential_delivery.h"
 
 using namespace rws;
 namespace pb = rws::v1;
@@ -45,6 +54,20 @@ constexpr auto kCredentialTimeout = std::chrono::seconds(120);
 constexpr auto kCertificateTimeout = std::chrono::seconds(120);
 constexpr const char* kWorkerVersion = "0.1.0";
 constexpr std::uint64_t kDefaultClipboardCap = 1u << 20;
+
+// ---- Transition switches: the integrator flips these two lines once core + shell are migrated. ----
+// Frame rings as sealed memfds passed over IPC (security review 2026-12-05 finding 4). While false the
+// worker publishes named POSIX shm rings unless started with --fd-rings or RWS_FD_RINGS=1.
+constexpr bool kFdRingsByDefault = false;
+// ProvideCredential.inline_secret accepted (finding 3). While true an inline secret is accepted with a
+// deprecation warning unless the worker is started with --forbid-inline-credentials; once false it is
+// refused unless started with --allow-inline-credentials (tests only; core never passes it).
+constexpr bool kInlineCredentialsByDefault = true;
+
+struct WorkerOptions {
+    bool fdRings = kFdRingsByDefault;
+    bool allowInlineCredentials = kInlineCredentialsByDefault;
+};
 
 template <typename F>
 void toMain(F&& f) {
@@ -63,14 +86,24 @@ public:
     std::uint64_t arm() {
         std::lock_guard lk(m_);
         value_.reset();
+        declined_ = false;
         id_ = ++next_;
         return id_;
     }
     std::optional<T> wait(std::chrono::seconds timeout) {  // engine thread; bounded
         std::unique_lock lk(m_);
-        cv_.wait_for(lk, timeout, [&] { return value_.has_value() || cancelled_; });
+        cv_.wait_for(lk, timeout, [&] { return value_.has_value() || cancelled_ || declined_; });
         id_ = 0;
+        declined_ = false;
         return std::exchange(value_, std::nullopt);
+    }
+    // Qt thread: the pending question `id` gets no answer (wait() returns nullopt right away).
+    bool decline(std::uint64_t id) {
+        std::lock_guard lk(m_);
+        if (id == 0 || id != id_) return false;
+        declined_ = true;
+        cv_.notify_all();
+        return true;
     }
     bool answer(std::uint64_t id, T v) {  // Qt thread
         std::lock_guard lk(m_);
@@ -90,16 +123,21 @@ private:
     std::condition_variable cv_;
     std::optional<T> value_;
     std::uint64_t id_ = 0, next_ = 0;
-    bool cancelled_ = false;
+    bool cancelled_ = false, declined_ = false;
 };
 
 struct SurfaceEvent {  // engine thread -> Qt thread
+    // fd mode: a duplicate of the sealed memfd, taken on the engine thread when the ring was created (by
+    // the time the Qt thread announces it a second resize may already have replaced the writer). Closed
+    // with the last copy of the event. Legacy mode: null, `name` is the POSIX shm name.
+    std::shared_ptr<vault::UniqueFd> ringFd;
     std::string name;
     std::uint32_t width = 0, height = 0, stride = 0, buffers = 0;
     std::uint64_t bytes = 0, generation = 0, destroyedGeneration = 0;
 };
 struct SecretReply {
-    std::string username, password;
+    std::string username;
+    vault::SecureBuffer password;  // mlock'd, zeroised on destruction
 };
 
 class Worker;
@@ -108,7 +146,7 @@ class Worker;
 // damage is copied into a ring slot and published (engine thread only, except counters).
 class RingSink : public rfb::IFrameSink {
 public:
-    RingSink(Worker& w, SessionId session) : worker_(w), session_(session) {}
+    RingSink(Worker& w, SessionId session, bool fdRings) : worker_(w), session_(session), fdRings_(fdRings) {}
     rfb::FrameBufferView resize(std::uint16_t w, std::uint16_t h) override;
     void damage(const rfb::Rect& r) override {
         if (rects_.size() < frame::kMaxDirtyRects) rects_.push_back(frame::Rect{r.x, r.y, r.w, r.h});
@@ -125,7 +163,8 @@ public:
 
 private:
     Worker& worker_;
-    SessionId session_;
+    SessionId session_;  // legacy ring names only
+    const bool fdRings_;
     std::optional<frame::FrameRingWriter> writer_;
     std::vector<rfb::Bgra> fb_;
     std::uint32_t w_ = 0, h_ = 0;
@@ -136,8 +175,9 @@ private:
 
 class Worker : public rfb::ISessionEvents {
 public:
-    Worker(SessionId session, QString socketPath, std::string token)
-        : session_(session), client_(std::move(socketPath)), token_(std::move(token)), sink_(*this, session) {}
+    Worker(SessionId session, QString socketPath, std::string token, WorkerOptions options)
+        : session_(session), client_(std::move(socketPath)), token_(std::move(token)), options_(options),
+          sink_(*this, session, options.fdRings) {}
 
     int run() {
         client_.setAutoReconnect(false);
@@ -160,8 +200,16 @@ public:
         h->set_protocol(pb::PROTOCOL_VNC);
         h->set_worker_version(kWorkerVersion);
         h->set_pid(static_cast<std::uint32_t>(getpid()));
-        send(m);
+        h->set_accepts_fd_credentials(true);
+        h->set_publishes_fd_rings(options_.fdRings);
+        m.set_schema_version(ipc::kSchemaVersion);
+        m.set_session_id(session_.value.toBytes());
+        m.set_sequence(++sequence_);
+        m.set_monotonic_time_ns(nowNs());
+        (void)client_.sendSensitive(m);  // the serialised frame is zeroised once written
+        wipe(*h->mutable_token());
         wipe(token_);
+        log::info(kLog, "worker.transport_mode", {{"fd_rings", options_.fdRings}, {"inline_credentials", options_.allowInlineCredentials}});
         metricsTimer_.setInterval(1000);
         QObject::connect(&metricsTimer_, &QTimer::timeout, qApp, [this] { sendMetrics(); });
         QTimer::singleShot(10000, qApp, [this] { if (!helloAccepted_) shutdown(5, "no hello reply", false); });
@@ -239,9 +287,8 @@ public:
         auto reply = credWaiter_.wait(kCredentialTimeout);
         if (!reply) return false;
         out.username = reply->username;
-        out.password.assign(reply->password.data(), reply->password.size());
-        wipe(reply->password);
-        return true;
+        out.password.assign(reply->password.data(), reply->password.size());  // rfb::SecretBuffer: wiped by the engine
+        return true;  // `reply` (SecureBuffer) is zeroised here
     }
     bool verifyServerCertificate(const rfb::CertificateInfo& info) override {
         const std::string pin = pinned_;  // immutable while the engine runs
@@ -275,12 +322,12 @@ public:
 private:
     static std::uint64_t nowNs() { return frame::monotonicNowNs(); }
 
-    void send(pb::WorkerToCore& m) {
+    void send(pb::WorkerToCore& m, std::span<const int> fds = {}) {
         m.set_schema_version(ipc::kSchemaVersion);
         m.set_session_id(session_.value.toBytes());
         m.set_sequence(++sequence_);
         m.set_monotonic_time_ns(nowNs());
-        (void)client_.send(m);
+        (void)(fds.empty() ? client_.send(m) : client_.sendWithFds(m, fds));
     }
     static pb::ErrorCode toPb(ErrorCode c) {
         switch (c) {
@@ -319,12 +366,15 @@ private:
 
     // ---- core -> worker ----
     void onPayload(const QByteArray& payload) {
+        // Direct slot of Client::messageReceived: the only place the message's descriptors can be claimed.
+        // Anything not consumed by a handler below is closed when `fds` goes out of scope.
+        ipc::ReceivedFds fds = client_.takeReceivedFds();
         auto parsed = ipc::parseMessage<pb::CoreToWorker>(payload);
         if (!parsed) {
             shutdown(4, "malformed message from core", false);
             return;
         }
-        const pb::CoreToWorker& c = *parsed;
+        pb::CoreToWorker& c = *parsed;
         if (!helloAccepted_) {
             if (!c.has_hello_reply() || !c.hello_reply().accepted()) {
                 shutdown(5, "hello rejected", false);
@@ -344,14 +394,14 @@ private:
         }
         switch (c.command_case()) {
             case pb::CoreToWorker::kConnect: onConnect(c.connect()); break;
-            case pb::CoreToWorker::kProvideCredential: onCredential(c.provide_credential()); break;
+            case pb::CoreToWorker::kProvideCredential: onCredential(*c.mutable_provide_credential(), fds); break;
             case pb::CoreToWorker::kCertificateDecision: {
                 const auto& d = c.certificate_decision();
                 certWaiter_.answer(d.request_id(), std::pair<bool, std::string>{d.accept(), d.fingerprint_sha256()});
                 break;
             }
             case pb::CoreToWorker::kDisconnect: stopEngine(true); break;
-            case pb::CoreToWorker::kSetVisibility: onVisibility(c.set_visibility().tier()); break;
+            case pb::CoreToWorker::kSetVisibility: onVisibility(c.set_visibility().tier(), c.set_visibility().target_fps()); break;
             case pb::CoreToWorker::kRequestResolution: {
                 const auto& d = c.request_resolution().display();
                 if (!engine_ || !connected_) break;
@@ -421,18 +471,22 @@ private:
         }
     }
 
-    void onCredential(const pb::ProvideCredential& c) {
-        if (c.secret_case() == pb::ProvideCredential::kInlineSecret) {
-            SecretReply r;
-            r.username = c.username().empty() ? usernameHint_ : c.username();
-            r.password = c.inline_secret();
-            credWaiter_.answer(c.request_id(), std::move(r));
-            // (the protobuf-owned copy is freed with the message; it cannot be wiped in place)
-        } else {
-            if (c.secret_case() == pb::ProvideCredential::kCredentialFdPassed) log::warn(kLog, "worker.credential_fd_unsupported");
-            credWaiter_.cancel();  // wake the engine: no credential => AuthenticationCancelled
-            credWaiter_.cancel(false);
+    void onCredential(pb::ProvideCredential& c, ipc::ReceivedFds& fds) {
+        const bool inlineDelivery = c.secret_case() == pb::ProvideCredential::kInlineSecret;
+        // Reads the one-shot descriptor straight into secure memory; wipes any inline bytes in `c`.
+        auto secret = vault::receiveCredential(c, fds, options_.allowInlineCredentials ? vault::InlineSecretPolicy::AllowForTestsOnly
+                                                                                      : vault::InlineSecretPolicy::Forbid);
+        if (!secret) {
+            if (secret.error().code != ErrorCode::Cancelled)
+                log::warn(kLog, "worker.credential_rejected", {{"reason", secret.error().message}});  // never the secret
+            credWaiter_.decline(c.request_id());  // wake the engine: no credential => AuthenticationCancelled
+            return;
         }
+        if (inlineDelivery) log::warn(kLog, "worker.credential_inline_deprecated", {{"hint", "use the one-shot descriptor (credential_fd_passed)"}});
+        SecretReply r;
+        r.username = c.username().empty() ? usernameHint_ : c.username();
+        r.password = std::move(*secret);
+        credWaiter_.answer(c.request_id(), std::move(r));  // an unmatched reply is zeroised with `r`
     }
 
     void onEngineState(rfb::SessionState s, const std::optional<rfb::Failure>& f) {
@@ -532,7 +586,8 @@ private:
         pb::WorkerToCore m;
         auto* s = m.mutable_frame_surface_created();
         s->set_surface_id(surfaceId_.value.toBytes());
-        s->set_shm_name(e.name);
+        if (e.ringFd) s->set_ring_fd_attached(true);  // shm_name stays empty
+        else s->set_shm_name(e.name);
         s->set_width(e.width);
         s->set_height(e.height);
         s->set_stride(e.stride);
@@ -540,7 +595,12 @@ private:
         s->set_buffer_count(e.buffers);
         s->set_shm_size_bytes(e.bytes);
         s->set_generation(e.generation);
-        send(m);
+        if (e.ringFd) {
+            const int ringFd = e.ringFd->get();
+            send(m, std::span<const int>(&ringFd, 1));  // duplicated by the connection; the event's copy closes with `e`
+        } else {
+            send(m);
+        }
         if (e.destroyedGeneration) {
             pb::WorkerToCore r;
             auto* rr = r.mutable_remote_desktop_resized();
@@ -661,8 +721,10 @@ private:
             default: return rfb::VisibilityTier::Focused;
         }
     }
-    void onVisibility(pb::VisibilityTier tier) {
-        if (engine_) engine_->setVisibilityTier(toTier(tier));  // reveal triggers a full refresh in the engine
+    void onVisibility(pb::VisibilityTier tier, std::uint32_t targetFps) {
+        if (!engine_) return;
+        engine_->setTargetFps(targetFps);            // 0 = the tier's default pacing
+        engine_->setVisibilityTier(toTier(tier));    // reveal triggers a full refresh in the engine
     }
 
     // ---- clipboard (text; contents never logged) ----
@@ -718,7 +780,7 @@ private:
     }
     void onCoreClipboardData(const pb::ClipboardData& d) {
         if (!clipToRemote() || !engine_ || !connected_ || d.offer_id() != coreOfferId_ || d.has_error()) return;
-        engine_->clientCutText(d.data());  // Latin-1 on the wire; unrepresentable characters become '?'
+        engine_->clientCutText(d.data());  // UTF-8 via the extended clipboard when negotiated, else Latin-1 ('?' substitution)
     }
 
     void sendMetrics() {
@@ -774,6 +836,7 @@ private:
     SurfaceId surfaceId_ = SurfaceId::generate();
     ipc::Client client_;
     std::string token_;
+    const WorkerOptions options_;
     RingSink sink_;
     std::unique_ptr<rfb::Client> engine_;
     std::atomic<std::uint64_t> engineEpoch_{0};
@@ -797,15 +860,24 @@ private:
 
 rfb::FrameBufferView RingSink::resize(std::uint16_t w, std::uint16_t h) {
     const std::uint64_t gen = generation.load() + 1;
-    auto created = frame::FrameRingWriter::create(frame::makeRingName(session_, gen), w, h, 3, frame::PixelFormat::Bgrx8888);
+    auto created = fdRings_ ? frame::FrameRingWriter::createMemfd(w, h, 3, frame::PixelFormat::Bgrx8888)
+                            : frame::FrameRingWriter::create(frame::makeRingName(session_, gen), w, h, 3, frame::PixelFormat::Bgrx8888);
     if (!created) {
         log::error(kLog, "worker.ring_create_failed", {{"reason", created.error().message}});
         return {};  // engine fails the session with ResourceExhausted
     }
     SurfaceEvent e;
+    if (created->isMemfd()) {  // the descriptor travels inside the event (this is the engine thread)
+        auto dup = created->dupFd();
+        if (!dup) {
+            log::error(kLog, "worker.ring_dup_failed", {{"reason", dup.error().message}});
+            return {};
+        }
+        e.ringFd = std::make_shared<vault::UniqueFd>(*dup);
+    }
     e.destroyedGeneration = writer_ ? generation.load() : 0;
     if (writer_) droppedBase_ += writer_->droppedFrames();
-    writer_.emplace(std::move(*created));  // the new ring exists before the old one is unlinked
+    writer_.emplace(std::move(*created));  // the new ring exists before the old one goes away
     generation.store(gen);
     rects_.clear();
     overflow_ = false;
@@ -877,12 +949,19 @@ int main(int argc, char** argv) {
     QString ipcPath;
     std::optional<SessionId> session;
     bool tokenStdin = false;
-    const char* usage = "usage: rws-vnc-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n";
+    const char* usage = "usage: rws-vnc-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n"
+                        "       [--fd-rings | --legacy-shm] [--allow-inline-credentials | --forbid-inline-credentials]\n";
+    WorkerOptions options;
+    if (const char* v = std::getenv("RWS_FD_RINGS"); v && *v) options.fdRings = std::strcmp(v, "0") != 0;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--session-id" && i + 1 < argc) session = SessionId::parse(argv[++i]);
         else if (a == "--ipc" && i + 1 < argc) ipcPath = QString::fromLocal8Bit(argv[++i]);
         else if (a == "--token-stdin") tokenStdin = true;
+        else if (a == "--fd-rings") options.fdRings = true;
+        else if (a == "--legacy-shm") options.fdRings = false;
+        else if (a == "--allow-inline-credentials" || a == "--test-allow-inline-credential") options.allowInlineCredentials = true;
+        else if (a == "--forbid-inline-credentials") options.allowInlineCredentials = false;
         else if (a == "--version") {
             std::printf("rws-vnc-worker %s (in-house RFB 3.8 engine)\n", kWorkerVersion);
             return 0;
@@ -910,6 +989,6 @@ int main(int argc, char** argv) {
         std::fputs("rws-vnc-worker: invalid token on stdin\n", stderr);
         return 2;
     }
-    Worker worker(*session, ipcPath, std::move(token));
+    Worker worker(*session, ipcPath, std::move(token), options);
     return worker.run();
 }

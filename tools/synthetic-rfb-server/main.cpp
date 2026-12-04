@@ -18,7 +18,7 @@ int usage() {
     std::fprintf(stderr,
                  "usage: rws-synthetic-rfb-server [--port N] [--size WxH] [--version 3.3|3.7|3.8] [--vnc-auth]\n"
                  "  [--encoding raw|rre|hextile|zrle|tight] [--format bgrx|rgb565|rgb565be|bgr233] [--ignore-set-pixel-format]\n"
-                 "  [--static] [--no-cursor] [--no-resize] [--quiet]\n"
+                 "  [--static] [--no-cursor] [--no-resize] [--no-ext-clipboard] [--jpeg] [--quiet]\n"
                  "  [--misbehave resize|oversized-rect|truncate|huge-cuttext|zlib-bomb|huge-dims|huge-name|unknown-security|garbage-version|stall]\n");
     return 2;
 }
@@ -63,6 +63,14 @@ int main(int argc, char** argv) {
         else if (a == "--static") opt.animate = false;
         else if (a == "--no-cursor") opt.sendCursor = false;
         else if (a == "--no-resize") opt.allowResize = false;
+        else if (a == "--no-ext-clipboard") opt.extendedClipboard = false;
+        else if (a == "--jpeg") {
+            if (!SyntheticServer::jpegSupported()) {
+                std::fprintf(stderr, "built without libturbojpeg\n");
+                return 2;
+            }
+            opt.tightJpeg = true;
+        }
         else if (a == "--quiet") opt.verbose = false;
         else if (a == "--misbehave") {
             const std::string m = next();

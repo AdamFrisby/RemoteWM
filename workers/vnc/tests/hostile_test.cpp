@@ -15,7 +15,17 @@ struct Case {
     const char* name;
     Bytes stream;
     FailureKind expected;
+    rws::rfb::SessionConfig cfg = {};
 };
+
+// ServerCutText carrying an extended clipboard message: negative length, then flags + payload.
+Bytes extClip(std::uint32_t flags, const std::vector<std::uint8_t>& payload = {}) {
+    Bytes b;
+    b.u8(3).u8(0).u8(0).u8(0).u32(0u - static_cast<std::uint32_t>(4 + payload.size())).u32(flags).raw(payload);
+    return b;
+}
+constexpr std::uint32_t kText = 1u << 0, kCaps = 1u << 24, kRequest = 1u << 25, kNotify = 1u << 27, kProvide = 1u << 28;
+constexpr std::uint32_t kServerCaps = kCaps | kText | kRequest | kNotify | kProvide;
 
 std::vector<std::uint8_t> zgarbage() { return {0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22, 0x33}; }
 
@@ -73,7 +83,27 @@ std::vector<Case> runningCases() {
         add("zrle decompression bomb", Bytes().update(1).rect(0, 0, 4, 4, enc::ZRLE).u32(static_cast<std::uint32_t>(bomb.size())).raw(bomb), PV);
     }
     add("tight invalid control", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0xA0), PV);
-    add("tight jpeg unadvertised", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x90), FailureKind::Unsupported);
+    {
+        rws::rfb::SessionConfig lossless;
+        lossless.jpegQuality = -1;  // no quality level advertised: a JPEG rectangle is a server error
+        c.push_back({"tight jpeg unadvertised", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x90), FailureKind::Unsupported, lossless});
+        rws::rfb::SessionConfig explicitList;
+        explicitList.encodings = {enc::Tight, enc::Raw};
+        c.push_back({"tight jpeg with explicit lossless list", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x90), FailureKind::Unsupported, explicitList});
+    }
+    if (rws::rfb::jpegAvailable()) {
+        add("tight jpeg garbage", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x90).u8(8).raw(zgarbage()), PV);
+        add("tight jpeg empty", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x90).u8(0), PV);
+        add("tight jpeg SOI only", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x90).u8(4).u8(0xFF).u8(0xD8).u8(0xFF).u8(0xD9), PV);
+    }
+    add("ext clipboard shorter than its flags", Bytes().u8(3).u8(0).u8(0).u8(0).u32(0u - 2u).u8(0).u8(0), PV);
+    add("ext clipboard caps without sizes", extClip(kServerCaps), PV);
+    add("ext clipboard provide corrupt zlib", Bytes(extClip(kServerCaps, {0, 0, 0, 0})).raw(extClip(kProvide | kText, zgarbage())), PV);
+    {
+        ZStream z;  // announces 16 bytes of text, delivers 3
+        const auto shortText = z.deflateSync(Bytes().u32(16).u8('a').u8('b').u8('c'));
+        add("ext clipboard provide truncated text", Bytes(extClip(kServerCaps, {0, 0, 0, 0})).raw(extClip(kProvide | kText, shortText)), PV);
+    }
     add("tight gradient", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x40).u8(2), FailureKind::Unsupported);
     add("tight unknown filter", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x40).u8(9), PV);
     add("tight empty rect", Bytes().update(1).rect(0, 0, 0, 4, enc::Tight).u8(0x00), PV);
@@ -93,7 +123,7 @@ TEST(Hostile, RunningStateTable) {
     for (auto& c : runningCases()) {
         SCOPED_TRACE(c.name);
         {
-            Harness h(64, 64);
+            Harness h(64, 64, PixelFormat::canonical(), c.cfg);
             auto st = h.feed(c.stream);
             ASSERT_FALSE(st.has_value());
             EXPECT_EQ(h.session.state(), SessionState::Failed);
@@ -102,13 +132,13 @@ TEST(Hostile, RunningStateTable) {
             EXPECT_FALSE(h.feed(Bytes().u8(2)).has_value());
         }
         {
-            Harness h(64, 64);  // byte-wise must reach the same verdict
+            Harness h(64, 64, PixelFormat::canonical(), c.cfg);  // byte-wise must reach the same verdict
             (void)h.feedByteWise(c.stream);
             EXPECT_EQ(h.session.failure().kind, c.expected);
         }
         const std::size_t prefixes = std::min<std::size_t>(c.stream.size(), 64);
         for (std::size_t n = 0; n < prefixes; ++n) {  // truncated streams: no crash, no premature success
-            Harness h(64, 64);
+            Harness h(64, 64, PixelFormat::canonical(), c.cfg);
             (void)h.feed(std::vector<std::uint8_t>(c.stream.begin(), c.stream.begin() + static_cast<std::ptrdiff_t>(n)));
             EXPECT_EQ(h.sink.snapshot().frames, 0u);
         }

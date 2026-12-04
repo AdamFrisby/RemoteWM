@@ -17,13 +17,15 @@ enum class Misbehaviour {
     ResizeMidStream,   // second update carries a DesktopSize change to half size
     OversizedRect,     // rectangle extends beyond the framebuffer
     TruncatedStream,   // closes the socket in the middle of a rectangle
-    HugeCutText,       // ServerCutText claiming ~4 GiB
+    HugeCutText,       // ServerCutText claiming ~2 GiB
     ZlibBomb,          // ZRLE block inflating far beyond the rectangle
     HugeDimensions,    // ServerInit advertises 65535x65535
     HugeName,          // ServerInit name length 0x7fffffff
     UnknownSecurity,   // offers only security type 99
     GarbageVersion,    // greeting is not RFB
     StallHandshake,    // accepts and never speaks
+    JpegWrongSize,     // Tight JPEG whose image is one pixel narrower than its rectangle (implies tightJpeg)
+    JpegTruncated,     // Tight JPEG cut off in the middle of its entropy data (implies tightJpeg)
 };
 
 struct InputEvent {
@@ -50,6 +52,14 @@ struct SyntheticServerOptions {
     bool sendCursor = true;          // if the client advertises the Cursor pseudo-encoding
     bool extendedDesktopSize = true; // if the client advertises it
     bool allowResize = true;         // honour SetDesktopSize
+    // Extended clipboard (UTF-8) when the client advertises the pseudo-encoding: caps on SetEncodings,
+    // `request` after the client's `notify`, and the echo ("echo:<text>") travels back as
+    // notify -> (client request) -> provide. false = legacy Latin-1 cut text only.
+    bool extendedClipboard = true;
+    // Tight rectangles with more than 256 colours are sent as JPEG (quality 95, 4:4:4) when the client
+    // advertises a JPEG quality level. Lossy: pixels then only approximate patternPixel(). Needs
+    // jpegSupported().
+    bool tightJpeg = false;
     std::string desktopName = "rws-synthetic";
     Misbehaviour misbehave = Misbehaviour::None;
     bool verbose = false;            // log input events to stderr
@@ -62,11 +72,13 @@ class SyntheticServer {
 public:
     explicit SyntheticServer(SyntheticServerOptions options);
     ~SyntheticServer();
+    static bool jpegSupported() noexcept;  // built with libturbojpeg
     bool start();  // binds 127.0.0.1 and spawns the accept thread
     void stop();
     std::uint16_t port() const noexcept { return port_; }
     std::vector<InputEvent> events() const;
     std::size_t connectionsServed() const noexcept { return connections_.load(); }
+    std::size_t jpegRectsSent() const noexcept { return jpegRects_.load(); }
     std::uint16_t currentWidth() const noexcept { return curW_.load(); }
     std::uint16_t currentHeight() const noexcept { return curH_.load(); }
 
@@ -80,7 +92,7 @@ private:
     std::uint16_t port_ = 0;
     std::thread thread_;
     std::atomic<bool> stop_{false};
-    std::atomic<std::size_t> connections_{0};
+    std::atomic<std::size_t> connections_{0}, jpegRects_{0};
     std::atomic<std::uint16_t> curW_{0}, curH_{0};
     mutable std::mutex mu_;
     std::vector<InputEvent> events_;

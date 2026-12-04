@@ -88,6 +88,44 @@ std::vector<Bytes> seeds() {
         b[1] = static_cast<std::uint8_t>(mode * 3);
         s.push_back(b);
     }
+    {  // running: extended clipboard conversation (caps, notify, provide, request, peek)
+        Bytes b = {2, 0};
+        auto ext = [&](std::uint32_t flags, const Bytes& payload) {
+            b.insert(b.end(), {3, 0, 0, 0});
+            be32(b, 0u - static_cast<std::uint32_t>(4 + payload.size()));
+            be32(b, flags);
+            b.insert(b.end(), payload.begin(), payload.end());
+        };
+        ext(0x1F000001u, {0, 0, 0, 0});
+        ext(0x08000001u, {});
+        ext(0x10000001u, deflated({0, 0, 0, 6, 'h', 0xC3, 0xA9, '\r', '\n', 0}));
+        ext(0x02000001u, {});
+        ext(0x04000000u, {});
+        b.push_back(2);
+        s.push_back(b);
+    }
+    {  // running: Tight JPEG rectangle (a real 8x8 baseline JPEG) followed by a fill
+        static const std::uint8_t jpeg[] = {
+            255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0, 67, 0, 13, 9, 10, 11, 10, 8, 13,
+            11, 10, 11, 14, 14, 13, 15, 19, 32, 21, 19, 18, 18, 19, 39, 28, 30, 23, 32, 46, 41, 49, 48, 46, 41, 45, 44, 51, 58, 74, 62, 51,
+            54, 70, 55, 44, 45, 64, 87, 65, 70, 76, 78, 82, 83, 82, 50, 62, 90, 97, 90, 80, 96, 74, 81, 82, 79, 255, 219, 0, 67, 1, 14, 14,
+            14, 19, 17, 19, 38, 21, 21, 38, 79, 53, 45, 53, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79,
+            79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 79, 255, 192,
+            0, 17, 8, 0, 8, 0, 8, 3, 1, 17, 0, 2, 17, 1, 3, 17, 1, 255, 196, 0, 20, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 6, 255, 196, 0, 22, 16, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 97, 255,
+            196, 0, 20, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 255, 196, 0, 23, 17, 0, 3, 1, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 97, 22, 255, 218, 0, 12, 3, 1, 0, 2, 17, 3, 17, 0, 63, 0, 34, 229, 24, 207,
+            193, 247, 148, 255, 217};
+        Bytes b = {2, 0};
+        b.insert(b.end(), {0, 0, 0, 2});
+        rect(b, 8, 8, 8, 8, 7);
+        b.push_back(0x90);
+        b.push_back(static_cast<std::uint8_t>((sizeof(jpeg) & 0x7F) | 0x80));
+        b.push_back(static_cast<std::uint8_t>(sizeof(jpeg) >> 7));
+        b.insert(b.end(), jpeg, jpeg + sizeof(jpeg));
+        rect(b, 0, 0, 8, 8, 7); b.insert(b.end(), {0x80, 1, 2, 3});
+        s.push_back(b);
+    }
     return s;
 }
 }  // namespace
@@ -128,4 +166,33 @@ TEST(RfbFuzzSmoke, SeedsAndMutationsNeverCrash) {
         }
     }
     EXPECT_GT(runs, 30000u);
+}
+
+// The two feature seeds must actually reach their code paths (a seed that is rejected early fuzzes nothing).
+TEST(RfbFuzzSmoke, FeatureSeedsAreAcceptedUnmutated) {
+    const auto corpus = seeds();
+    for (std::size_t i = corpus.size() - 2; i < corpus.size(); ++i) {
+        const auto& seed = corpus[i];
+        rws::rfb::SessionConfig cfg;
+        rws::rfb::MemoryFrameSink sink;
+        rws::rfb::fuzz::FuzzEvents events;
+        rws::rfb::Session session(cfg, sink, events);
+        const rws::rfb::Session::Clock::time_point now{};
+        ASSERT_TRUE(session.debugForceRunning(64, 64, rws::rfb::PixelFormat::canonical(), now).has_value());
+        const bool jpegSeed = i == corpus.size() - 1;
+        const auto st = session.feed({seed.data() + 2, seed.size() - 2}, now);
+        if (jpegSeed && !rws::rfb::jpegAvailable()) {
+            EXPECT_FALSE(st.has_value());  // never advertised, so the rectangle is refused
+            continue;
+        }
+        ASSERT_TRUE(st.has_value()) << i << ": " << st.error().message;
+        if (jpegSeed) {
+            EXPECT_EQ(session.stats().rectsTightJpeg, 1u);
+            EXPECT_EQ(sink.snapshot().frames, 1u);
+        } else {
+            EXPECT_TRUE(session.capabilities().clipboardUtf8);
+            EXPECT_EQ(sink.snapshot().cutText, "h\xC3\xA9\n");
+            EXPECT_EQ(sink.snapshot().bells, 1u);
+        }
+    }
 }

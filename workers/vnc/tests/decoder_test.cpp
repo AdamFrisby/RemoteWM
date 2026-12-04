@@ -323,6 +323,162 @@ TEST(Decoder, BellAndCutTextLatin1ToUtf8) {
     EXPECT_EQ(f.cutText, "na\xC3\xAF" "f");
 }
 
+namespace {
+constexpr std::uint32_t kText = 1u << 0, kCaps = 1u << 24, kRequest = 1u << 25, kPeek = 1u << 26, kNotify = 1u << 27, kProvide = 1u << 28;
+// Server -> client extended clipboard message (ServerCutText with a negative length).
+Bytes extClip(std::uint32_t flags, const std::vector<std::uint8_t>& payload = {}) {
+    Bytes b;
+    b.u8(3).u8(0).u8(0).u8(0).u32(0u - static_cast<std::uint32_t>(4 + payload.size())).u32(flags).raw(payload);
+    return b;
+}
+// Parses the client's output as a sequence of extended ClientCutText messages: (flags, payload).
+std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> clientExtClip(const std::vector<std::uint8_t>& out) {
+    std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> msgs;
+    std::size_t i = 0;
+    auto u32 = [&](std::size_t o) { return (static_cast<std::uint32_t>(out[o]) << 24) | (out[o + 1] << 16) | (out[o + 2] << 8) | out[o + 3]; };
+    while (i + 12 <= out.size() && out[i] == 6) {
+        const std::uint32_t n = 0u - u32(i + 4);
+        if (n < 4 || i + 8 + n > out.size()) break;
+        msgs.emplace_back(u32(i + 8), std::vector<std::uint8_t>(out.begin() + static_cast<std::ptrdiff_t>(i + 12), out.begin() + static_cast<std::ptrdiff_t>(i + 8 + n)));
+        i += 8 + n;
+    }
+    EXPECT_EQ(i, out.size()) << "output is not a clean sequence of extended clipboard messages";
+    return msgs;
+}
+std::vector<std::uint8_t> inflateAll(const std::vector<std::uint8_t>& in) {
+    std::vector<std::uint8_t> out(1 << 16);
+    z_stream z{};
+    inflateInit(&z);
+    z.next_in = const_cast<Bytef*>(in.data());
+    z.avail_in = static_cast<uInt>(in.size());
+    z.next_out = out.data();
+    z.avail_out = static_cast<uInt>(out.size());
+    inflate(&z, Z_SYNC_FLUSH);
+    out.resize(out.size() - z.avail_out);
+    inflateEnd(&z);
+    return out;
+}
+const std::string kPolish = "za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 \xE2\x9C\x93";  // "zażółć ✓": not Latin-1
+}  // namespace
+
+TEST(Decoder, ExtendedClipboardNegotiationAndUtf8BothWays) {
+    Harness h;
+    EXPECT_FALSE(h.session.capabilities().clipboardUtf8);
+    // Before the server's caps: legacy Latin-1 cut text.
+    ASSERT_TRUE(h.session.clientCutText("x").has_value());
+    EXPECT_EQ(h.session.output(), static_cast<const std::vector<std::uint8_t>&>(Bytes().u8(6).u8(0).u8(0).u8(0).u32(1).u8('x')));
+    h.session.output().clear();
+
+    // Server caps (as TigerVNC sends them: text, max unsolicited size 0) -> our caps, capability true.
+    ASSERT_TRUE(h.feedByteWise(extClip(kCaps | kText | kRequest | kPeek | kNotify | kProvide, {0, 0, 0, 0})).has_value());
+    EXPECT_TRUE(h.session.capabilities().clipboardUtf8);
+    EXPECT_TRUE(h.events.caps.clipboardUtf8);
+    auto out = clientExtClip(h.session.output());
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].first, kCaps | kText | kRequest | kPeek | kNotify | kProvide);
+    EXPECT_EQ(out[0].second, (std::vector<std::uint8_t>{0, 0, 0, 0}));  // we accept nothing unsolicited
+    h.session.output().clear();
+
+    // Client -> server: announce, then provide on request (UTF-8, CRLF, NUL-terminated, own zlib stream).
+    ASSERT_TRUE(h.session.clientCutText(kPolish + "\nline2").has_value());
+    out = clientExtClip(h.session.output());
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].first, kNotify | kText);
+    EXPECT_TRUE(out[0].second.empty());
+    h.session.output().clear();
+    ASSERT_TRUE(h.feed(extClip(kPeek)).has_value());
+    ASSERT_TRUE(h.feed(extClip(kRequest | kText)).has_value());
+    ASSERT_TRUE(h.feed(extClip(kRequest | kText)).has_value());  // asked twice: answered twice
+    out = clientExtClip(h.session.output());
+    ASSERT_EQ(out.size(), 3u);
+    EXPECT_EQ(out[0].first, kNotify | kText);
+    const std::string wire = kPolish + "\r\nline2" + std::string(1, '\0');
+    for (int i : {1, 2}) {
+        EXPECT_EQ(out[i].first, kProvide | kText);
+        const auto plain = inflateAll(out[i].second);
+        ASSERT_EQ(plain.size(), 4 + wire.size());
+        EXPECT_EQ(plain[3], wire.size());
+        EXPECT_EQ(std::string(plain.begin() + 4, plain.end()), wire);
+    }
+    h.session.output().clear();
+
+    // Server -> client: notify -> we request -> provide -> sink gets LF-normalised UTF-8.
+    ASSERT_TRUE(h.feed(extClip(kNotify | kText)).has_value());
+    out = clientExtClip(h.session.output());
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].first, kRequest | kText);
+    h.session.output().clear();
+    {
+        ZStream z;
+        const std::string text = "gr\xC3\xBC\xC3\x9F" "e\r\n" + kPolish + std::string(1, '\0');
+        const auto zdata = z.deflateSync(Bytes().u32(static_cast<std::uint32_t>(text.size())).str(text));
+        ASSERT_TRUE(h.feedByteWise(extClip(kProvide | kText, zdata)).has_value());
+    }
+    EXPECT_EQ(h.sink.snapshot().cutText, "gr\xC3\xBC\xC3\x9F" "e\n" + kPolish);
+    // The server's announcement superseded our clipboard: a late request is not answered with stale text.
+    ASSERT_TRUE(h.feed(extClip(kRequest | kText)).has_value());
+    ASSERT_TRUE(h.feed(extClip(kPeek)).has_value());
+    out = clientExtClip(h.session.output());
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].first, kNotify);  // nothing available
+    EXPECT_EQ(h.session.state(), SessionState::Running);
+}
+
+TEST(Decoder, ExtendedClipboardHostileInputsAreBounded) {
+    rws::rfb::SessionConfig cfg;
+    cfg.limits.maxCutTextLength = 4096;
+    Harness h(8, 8, PixelFormat::canonical(), cfg);
+    ASSERT_TRUE(h.feed(extClip(kCaps | kText | kRequest | kNotify | kProvide, {0, 0, 0, 0})).has_value());
+    {
+        ZStream z;  // announces 2 GiB of text: dropped without allocating, session stays in sync
+        const auto zdata = z.deflateSync(Bytes().u32(0x7FFFFFFFu).str("abc"));
+        ASSERT_TRUE(h.feed(extClip(kProvide | kText, zdata)).has_value());
+    }
+    {
+        ZStream z;  // invalid UTF-8 is never handed on
+        const std::string bad = std::string("ab\xFF\xFE", 4) + std::string(1, '\0');
+        const auto zdata = z.deflateSync(Bytes().u32(static_cast<std::uint32_t>(bad.size())).str(bad));
+        ASSERT_TRUE(h.feed(extClip(kProvide | kText, zdata)).has_value());
+    }
+    {
+        Bytes big;  // a message longer than the cut-text cap is skipped unbuffered
+        big.u8(3).u8(0).u8(0).u8(0).u32(0u - 100000u);
+        big.resize(big.size() + 100000, 0x41);
+        ASSERT_TRUE(h.feed(big).has_value());
+    }
+    ASSERT_TRUE(h.feed(extClip(0x40000000u)).has_value());  // no known action: ignored
+    ASSERT_TRUE(h.feed(Bytes().u8(2)).has_value());
+    EXPECT_EQ(h.sink.snapshot().cutText, "");
+    EXPECT_EQ(h.sink.snapshot().bells, 1u);
+    EXPECT_EQ(h.session.state(), SessionState::Running);
+    // Our own clipboard is capped as well.
+    EXPECT_FALSE(h.session.clientCutText(std::string(5000, 'a')).has_value());
+}
+
+TEST(Decoder, ExtendedClipboardNotAdvertisedOrUnusableFallsBackToLatin1) {
+    {
+        rws::rfb::SessionConfig cfg;  // explicit list without the pseudo-encoding: nothing changes on the wire
+        cfg.encodings = {encoding::Raw};
+        Harness h(8, 8, PixelFormat::canonical(), cfg);
+        Bytes s;
+        s.u8(3).u8(0).u8(0).u8(0).u32(0u - 8u);
+        for (int i = 0; i < 8; ++i) s.u8(0);
+        s.u8(2);
+        (void)h.feed(s);  // 4 GiB "text" is skipped: the 8 bytes and the bell disappear into the skip
+        EXPECT_EQ(h.session.state(), SessionState::Running);
+        EXPECT_FALSE(h.session.capabilities().clipboardUtf8);
+        EXPECT_EQ(h.sink.snapshot().bells, 0u);
+    }
+    {
+        Harness h;  // a server that cannot hand text over on request is not usable: stay on Latin-1
+        ASSERT_TRUE(h.feed(extClip(kCaps | kText | kNotify, {0, 0, 0, 0})).has_value());
+        EXPECT_FALSE(h.session.capabilities().clipboardUtf8);
+        EXPECT_TRUE(h.session.output().empty());
+        ASSERT_TRUE(h.session.clientCutText("x").has_value());
+        EXPECT_EQ(h.session.output()[4 + 3], 1);  // legacy length
+    }
+}
+
 TEST(Decoder, OversizedCutTextIsSkippedNotBuffered) {
     rws::rfb::SessionConfig cfg;
     cfg.limits.maxCutTextLength = 16;

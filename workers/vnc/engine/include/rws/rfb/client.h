@@ -44,6 +44,7 @@ public:
     void releaseAll();
     void requestDesktopSize(std::uint16_t width, std::uint16_t height);
     void setVisibilityTier(VisibilityTier tier);
+    void setTargetFps(std::uint32_t fps);  // 0 = tier default pacing (Session::setTargetFps)
     void requestFullRefresh();
     void post(std::function<void(Session&)> fn);  // arbitrary work on the engine thread
 
