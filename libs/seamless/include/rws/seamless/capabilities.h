@@ -1,0 +1,55 @@
+// Honest capability reporting for seamless windows (ADR 0009; pattern of design §9.5-9.7).
+#pragma once
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "rws/base/result.h"
+
+namespace rws::seamless {
+
+enum class SeamlessMode {
+    Unsupported,       // no agent / no native channel: only whole-desktop tiles are available
+    RegionCarved,      // agent reports geometry; controller crops the desktop session framebuffer
+    PerWindowCapture,  // agent captures each window's own contents (stacking-independent)
+    RailNative,        // RDP RemoteApp / RAIL (future)
+};
+const char* toString(SeamlessMode) noexcept;
+SeamlessMode seamlessModeFromString(std::string_view) noexcept;  // Unsupported when unrecognised
+
+// Where the claim comes from. The UI shows this so "the agent says so" is never presented as verified fact.
+enum class Provenance {
+    None,           // nothing known
+    AgentReported,  // claimed by the agent's hello message (remote input)
+    Negotiated,     // negotiated by a protocol channel (e.g. RAIL handshake)
+    Verified,       // controller observed it working this session
+    UserForced,     // user override in the profile
+};
+const char* toString(Provenance) noexcept;
+
+enum class SeamlessAction { Focus, Raise, Close, MoveResize, Minimise };
+const char* toString(SeamlessAction) noexcept;
+
+struct SeamlessCapabilities {
+    SeamlessMode mode = SeamlessMode::Unsupported;
+    Provenance provenance = Provenance::None;
+    bool windowList = false;
+    bool focus = false, raise = false, close = false, moveResize = false, minimise = false;
+    bool perWindowPixels = false;       // pixels independent of remote stacking
+    bool occlusionFlags = false;        // agent flags overlapped windows
+    bool popupTracking = false;         // override-redirect menus/popups are reported
+    std::string agent;                  // agent identification string (remote-claimed)
+    std::vector<std::string> limits;    // human-readable, shown in the capability panel
+
+    bool supports(SeamlessAction) const noexcept;
+    // ErrorCode::Unsupported (never fake success) when the action is not available.
+    Status require(SeamlessAction) const;
+
+    static SeamlessCapabilities unsupported(std::string reason);
+    // Builds capabilities from an agent hello. A mode the controller cannot honour is downgraded:
+    // without controller-side per-window stream support, PerWindowCapture is reported as RegionCarved.
+    static SeamlessCapabilities fromAgent(SeamlessMode claimedMode, const std::vector<std::string>& caps,
+                                          std::string agent, bool controllerSupportsPerWindowStreams = false);
+};
+
+}  // namespace rws::seamless
