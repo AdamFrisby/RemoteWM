@@ -4,9 +4,12 @@ import QtQuick
 Rectangle {
     id: rail
     color: Theme.surface0
-    property var focusedEp: backend.endpointsById[(backend.tiles.byId(backend.focusedTileId).endpointId || "")] || ({})
+    property string displayName: ""
+    property bool isUi: true
+    property var focusedEp: backend.endpointsById[shell.targetEndpointId] || ({})
     property int rev: 0
-    Connections { target: backend; function onFocusChanged() { rail.rev++ } }
+    Accessible.role: Accessible.ToolBar
+    Accessible.name: "Status rail" + (displayName !== "" ? ", display " + displayName : "")
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.line }
 
     Row {
@@ -15,14 +18,16 @@ Rectangle {
         spacing: Theme.s2
         Text { text: "RWS"; color: Theme.textFaint; font.family: Theme.mono; font.pixelSize: Theme.fSm; font.bold: true; font.letterSpacing: 2; anchors.verticalCenter: parent.verticalCenter }
         Repeater {
-            model: backend.workspaces
+            model: workspace.workspaces
             Rectangle {
                 required property var item
                 height: 22; width: wsRow.implicitWidth + 14; radius: 4
                 color: item.active ? Theme.surface3 : "transparent"
                 border.width: 1; border.color: item.active ? Theme.lineStrong : "transparent"
                 Accessible.role: Accessible.PageTab
-                Accessible.name: "Workspace " + item.slot + ": " + item.name + (item.active ? ", active" : "")
+                Accessible.name: "Workspace " + item.slot + ": " + item.name + (item.active ? ", active" : "") + (item.protectedZone ? ", protected zone" : "")
+                Accessible.selected: item.active
+                Accessible.onPressAction: shell.invoke("workspace.activate", { id: item.id })
                 Row {
                     id: wsRow
                     anchors.centerIn: parent; spacing: 6
@@ -33,7 +38,14 @@ Rectangle {
                 MouseArea { anchors.fill: parent; onClicked: shell.invoke("workspace.activate", { id: item.id }) }
             }
         }
-        Text { text: backend.activeWorkspace.templateName || ""; color: Theme.textFaint; font.family: Theme.mono; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
+        Text { text: workspace.activeWorkspace.templateName || ""; color: Theme.textFaint; font.family: Theme.mono; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
+        Chip {
+            visible: workspace.remapped
+            text: "REMAPPED · saved layout kept"
+            fg: Theme.local; stroke: Theme.alpha(Theme.local, 0.5); anchors.verticalCenter: parent.verticalCenter
+            Accessible.role: Accessible.StaticText
+            Accessible.name: workspace.remapSummary
+        }
     }
 
     // Input owner (§12.4) — always visible, text + shape + colour.
@@ -43,7 +55,8 @@ Rectangle {
         height: 22; radius: 11
         width: ownerRow.implicitWidth + 22
         readonly property string state: shell.inputOwner
-        readonly property color tone: state === "RemoteFocused" ? (rail.rev, rail.focusedEp.colour || Theme.live) : state === "LocalCommand" ? Theme.local : state === "Shielded" ? Theme.danger : Theme.idle
+        readonly property bool remote: state === "RemoteFocused" || state === "RemoteExclusive"
+        readonly property color tone: remote ? (rail.focusedEp.colour || Theme.live) : state === "LocalCommand" ? Theme.local : state === "Shielded" ? Theme.danger : Theme.idle
         color: Theme.alpha(tone, 0.14)
         border.width: 1; border.color: Theme.alpha(tone, 0.8)
         Accessible.role: Accessible.StatusBar
@@ -51,11 +64,12 @@ Rectangle {
         Row {
             id: ownerRow
             anchors.centerIn: parent; spacing: 6
-            Text { text: owner.state === "RemoteFocused" ? "⌨" : owner.state === "LocalCommand" ? "◆" : owner.state === "Shielded" ? "■" : "○"; color: owner.tone; font.pixelSize: Theme.fSm; anchors.verticalCenter: parent.verticalCenter }
+            Text { text: owner.state === "RemoteExclusive" ? "⛶" : owner.remote ? "⌨" : owner.state === "LocalCommand" ? "◆" : owner.state === "Shielded" ? "■" : "○"; color: owner.tone; font.pixelSize: Theme.fSm; anchors.verticalCenter: parent.verticalCenter }
             Text {
                 id: ownerText
                 color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true; anchors.verticalCenter: parent.verticalCenter
-                text: owner.state === "RemoteFocused" ? (rail.rev, "INPUT ▸ " + (rail.focusedEp.name || ""))
+                text: owner.state === "RemoteExclusive" ? "CAPTURED ▸ " + (rail.focusedEp.name || "") + (shell.pointerRelative ? " · relative pointer" : "") + " · " + shell.leaderLabel + " then Esc releases"
+                    : owner.state === "RemoteFocused" ? "INPUT ▸ " + (rail.focusedEp.name || "") + (shell.targetWindowId !== "" ? " · window" : "")
                     : owner.state === "LocalCommand" ? (shell.leaderPending ? "LEADER … waiting for key" : "LOCAL · keys stay on this machine")
                     : owner.state === "Shielded" ? "SHIELDED · no input" : "NO TARGET · keys go nowhere"
             }
@@ -66,7 +80,17 @@ Rectangle {
         anchors.right: parent.right; anchors.rightMargin: Theme.s3
         anchors.verticalCenter: parent.verticalCenter
         spacing: Theme.s2
-        Chip { visible: backend.seamless; text: "SEAMLESS WINDOWS"; fg: Theme.local; stroke: Theme.alpha(Theme.local, 0.5); anchors.verticalCenter: parent.verticalCenter }
+        Chip {
+            visible: workspace.topologyState !== "stable"
+            text: "DISPLAYS SETTLING…"; bold: true; fg: Theme.textOnAccent; bg: Theme.warn; anchors.verticalCenter: parent.verticalCenter
+            Accessible.role: Accessible.AlertMessage; Accessible.name: "Display arrangement is changing; layout will follow when it settles"
+        }
+        Chip {
+            text: (rail.displayName !== "" ? rail.displayName + " · " : "") + workspace.topologyName
+            mono: true; fg: Theme.textFaint; anchors.verticalCenter: parent.verticalCenter
+            Accessible.role: Accessible.StaticText; Accessible.name: "Display " + rail.displayName + ", topology profile " + workspace.topologyName
+        }
+        Chip { visible: shell.seamless; text: "SEAMLESS WINDOWS"; fg: Theme.local; stroke: Theme.alpha(Theme.local, 0.5); anchors.verticalCenter: parent.verticalCenter }
         Chip {
             anchors.verticalCenter: parent.verticalCenter
             text: backend.audio.mutedAll ? "♪ muted" : backend.audio.sourceName ? "♪ " + backend.audio.sourceName + (backend.audio.pinnedEndpointId ? " (pinned)" : "") : "♪ none"
@@ -85,6 +109,8 @@ Rectangle {
         Chip { visible: backend.coreState === "demo"; text: "DEMO BACKEND"; fg: Theme.warn; stroke: Theme.alpha(Theme.warn, 0.5); anchors.verticalCenter: parent.verticalCenter }
         Row {
             spacing: 4; anchors.verticalCenter: parent.verticalCenter
+            Accessible.role: Accessible.StaticText
+            Accessible.name: "Leader key: " + shell.leaderLabel + (shell.leaderPending ? ", waiting for a command key" : "")
             KeyCap { text: shell.leaderLabel; accent: shell.leaderPending; implicitHeight: 18 }
             Text { text: "Leader"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
         }

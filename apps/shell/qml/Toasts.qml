@@ -40,8 +40,8 @@ Column {
             Text { width: parent.width; wrapMode: Text.WordWrap; text: (offer.o.kind || "") + " · " + (offer.o.sizeLabel || "") + " · origin and target are in different trust zones. Contents are not displayed."; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fSm }
             Row {
                 spacing: 8
-                PillButton { text: "Allow once"; tone: Theme.live; onActivated: backend.invokeCommand("clipboard.offer.accept", {}) }
-                PillButton { text: "Block"; tone: Theme.danger; onActivated: backend.invokeCommand("clipboard.offer.reject", {}) }
+                PillButton { text: "Allow once"; tone: Theme.live; onActivated: shell.invoke("clipboard.offer.accept", {}) }
+                PillButton { text: "Block"; tone: Theme.danger; onActivated: shell.invoke("clipboard.offer.reject", {}) }
                 Text { text: "or use the palette"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
             }
         }

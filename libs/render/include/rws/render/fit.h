@@ -1,7 +1,10 @@
 // Fit modes and item<->remote coordinate transform (design §11.8, §11.9, §13.2).
-// Interim home; libs/layout will own the canonical implementation and this becomes a thin adapter.
+// Thin adapter over rws::layout (computeFit / tileToRemote), which owns the canonical implementation; this adds
+// the source-crop offset used by seamless windows.
 #pragma once
 #include <optional>
+
+#include "rws/layout/transform.h"
 
 namespace rws::render {
 
@@ -17,13 +20,17 @@ struct PointD {
 
 struct FitResult {
     bool valid = false;
-    RectD dest;  // where pixels land, in item coordinates (always inside the item)
-    RectD src;   // which remote pixels are shown, in remote framebuffer coordinates
+    RectD dest;                           // where pixels land, in item coordinates (always inside the item)
+    RectD src;                            // which remote pixels are shown, in remote framebuffer coordinates
+    rws::layout::ContentMapping mapping;  // relative to the source crop's top-left
+    double originX = 0, originY = 0;      // top-left of the source crop in remote framebuffer pixels
 };
 
 // source: region of the remote framebuffer to present (whole surface or a seamless-window crop).
 // devicePixelRatio: OneToOne maps one remote pixel to one device pixel.
-FitResult computeFit(const RectD& source, double itemW, double itemH, FitMode mode, double devicePixelRatio = 1.0);
+// pan (0..1): which part of the overflow is shown when the content is larger than the item (Cover / OneToOne).
+FitResult computeFit(const RectD& source, double itemW, double itemH, FitMode mode, double devicePixelRatio = 1.0,
+                     PointD pan = {0.5, 0.5});
 
 // Item point -> remote framebuffer pixel. nullopt when outside the presented image (letterbox) unless
 // clampToEdge is set, in which case the nearest edge pixel is returned (used while a button is held).

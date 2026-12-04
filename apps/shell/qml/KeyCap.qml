@@ -10,6 +10,8 @@ Rectangle {
     color: accent ? Theme.alpha(Theme.local, 0.16) : Theme.surface3
     border.width: 1
     border.color: accent ? Theme.alpha(Theme.local, 0.7) : Theme.lineStrong
+    Accessible.role: Accessible.StaticText
+    Accessible.name: "key " + cap.text
     Text {
         id: label
         anchors.centerIn: parent

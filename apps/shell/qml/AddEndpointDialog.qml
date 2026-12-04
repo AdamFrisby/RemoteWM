@@ -59,6 +59,10 @@ Item {
                         height: 26; width: st.implicitWidth + 20; radius: 4
                         color: on ? Theme.surface3 : "transparent"
                         border.width: on ? 1 : 0; border.color: Theme.lineStrong
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: seg.label + ": " + modelData[1]
+                        Accessible.checked: on
+                        Accessible.onPressAction: seg.picked(modelData[0])
                         Text { id: st; anchors.centerIn: parent; text: modelData[1]; color: parent.on ? Theme.text : Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: parent.on }
                         MouseArea { anchors.fill: parent; onClicked: { segBox.forceActiveFocus(); seg.picked(modelData[0]) } }
                     }

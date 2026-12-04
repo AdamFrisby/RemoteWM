@@ -18,12 +18,12 @@ Rectangle {
     function act(cmd, extra) {
         var args = { endpointId: ep.id }
         if (extra) for (var k in extra) args[k] = extra[k]
-        return backend.invokeCommand(cmd, args)
+        return shell.invoke(cmd, args)
     }
     function publishSelected(confirmed) {
         var d = desktops[selectedDesktop]
         if (!d) return
-        if (d.published) { backend.invokeCommand("projection.stop", { id: "proj-" + d.id }); return }
+        if (d.published) { shell.invoke("projection.stop", { id: "proj-" + d.id }); return }
         if (d.mode === "Active-only" && !confirmed) { confirming = true; return }
         confirming = false
         act("projection.publish", { desktopId: d.id, confirmed: confirmed === true })
@@ -35,10 +35,10 @@ Rectangle {
             return
         }
         if (key === Qt.Key_Escape || key === Qt.Key_E) shell.closeTransient()
-        else if (key === Qt.Key_I) shell.invoke("view.identity.review")
-        else if (key === Qt.Key_W) act("endpoint.wake")
-        else if (key === Qt.Key_R) act("endpoint.connect")
-        else if (key === Qt.Key_D) act("endpoint.disconnect")
+        else if (key === Qt.Key_I) shell.invoke("identity.review", { endpointId: ep.id })
+        else if (key === Qt.Key_W) act("session.wake")
+        else if (key === Qt.Key_R) act("session.reconnect")
+        else if (key === Qt.Key_D) act("session.disconnect")
         else if (key === Qt.Key_Down || key === Qt.Key_J) selectedDesktop = Math.min(desktops.length - 1, selectedDesktop + 1)
         else if (key === Qt.Key_Up || key === Qt.Key_K) selectedDesktop = Math.max(0, selectedDesktop - 1)
         else if (key === Qt.Key_G || key === Qt.Key_Return || key === Qt.Key_Enter) publishSelected(false)
@@ -164,9 +164,9 @@ Rectangle {
 
     Row {
         x: Theme.s5; anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s4; spacing: 8
-        PillButton { text: "Wake"; keyHint: "W"; enabledLook: panel.ep.canWake === true && (panel.ep.state === "Sleeping" || panel.ep.state === "Offline"); onActivated: panel.act("endpoint.wake") }
-        PillButton { text: "Connect"; keyHint: "R"; enabledLook: panel.ep.state !== "Live" && panel.ep.state !== "Sleeping" && panel.ep.state !== "Identity changed"; onActivated: panel.act("endpoint.connect") }
-        PillButton { text: "Disconnect"; keyHint: "D"; enabledLook: panel.ep.state === "Live" || panel.ep.state === "Reconnecting"; onActivated: panel.act("endpoint.disconnect") }
+        PillButton { text: "Wake"; keyHint: "W"; enabledLook: panel.ep.canWake === true && (panel.ep.state === "Sleeping" || panel.ep.state === "Offline"); onActivated: panel.act("session.wake") }
+        PillButton { text: "Connect"; keyHint: "R"; enabledLook: panel.ep.state !== "Live" && panel.ep.state !== "Sleeping" && panel.ep.state !== "Identity changed"; onActivated: panel.act("session.reconnect") }
+        PillButton { text: "Disconnect"; keyHint: "D"; enabledLook: panel.ep.state === "Live" || panel.ep.state === "Reconnecting"; onActivated: panel.act("session.disconnect") }
         PillButton { text: "Close"; keyHint: "Esc"; onActivated: shell.closeTransient() }
     }
 }

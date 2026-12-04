@@ -15,6 +15,8 @@ Rectangle {
     color: bg
     border.width: stroke.a > 0 ? 1 : 0
     border.color: stroke
+    Accessible.role: Accessible.StaticText
+    Accessible.name: chip.text
     Text {
         id: label
         anchors.centerIn: parent

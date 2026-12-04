@@ -13,17 +13,20 @@ struct ShmFrameSource::Impl {
 
 ShmFrameSource::ShmFrameSource() : m(std::make_unique<Impl>()) {}
 ShmFrameSource::~ShmFrameSource() {
-    if (m->reader) m->reader->release();
+    if (m->reader)
+        m->reader->release();
 }
 
 std::shared_ptr<ShmFrameSource> ShmFrameSource::open(const std::string& shmName, std::string* error) {
     if (!frame::isValidRingName(shmName)) {
-        if (error) *error = "invalid ring name";
+        if (error)
+            *error = "invalid ring name";
         return nullptr;
     }
     auto reader = frame::FrameRingReader::open(shmName);
     if (!reader) {
-        if (error) *error = reader.error().message;
+        if (error)
+            *error = reader.error().message;
         return nullptr;
     }
     std::shared_ptr<ShmFrameSource> s(new ShmFrameSource());
@@ -32,23 +35,32 @@ std::shared_ptr<ShmFrameSource> ShmFrameSource::open(const std::string& shmName,
     return s;
 }
 
-std::uint32_t ShmFrameSource::width() const { return m->reader ? m->reader->geometry().width : 0; }
-std::uint32_t ShmFrameSource::height() const { return m->reader ? m->reader->geometry().height : 0; }
-std::uint64_t ShmFrameSource::publishedFrame() const { return m->reader ? m->reader->publishedFrame() : 0; }
+std::uint32_t ShmFrameSource::width() const {
+    return m->reader ? m->reader->geometry().width : 0;
+}
+std::uint32_t ShmFrameSource::height() const {
+    return m->reader ? m->reader->geometry().height : 0;
+}
+std::uint64_t ShmFrameSource::publishedFrame() const {
+    return m->reader ? m->reader->publishedFrame() : 0;
+}
 
 std::optional<FrameView> ShmFrameSource::acquireLatest() {
-    if (!m->reader) return std::nullopt;
+    if (!m->reader)
+        return std::nullopt;
     if (auto fresh = m->reader->acquireLatest(frame::AcquireMode::NewOnly)) {
         m->previousSequence = m->held ? m->held->sequence : 0;
         m->dirty.clear();
         if (!fresh->full)
             for (const auto& r : fresh->dirtyRects)
-                m->dirty.push_back({static_cast<std::int32_t>(r.x), static_cast<std::int32_t>(r.y), static_cast<std::int32_t>(r.width),
-                                    static_cast<std::int32_t>(r.height)});
-        if (fresh->full) m->previousSequence = 0;
+                m->dirty.push_back({static_cast<std::int32_t>(r.x), static_cast<std::int32_t>(r.y),
+                                    static_cast<std::int32_t>(r.width), static_cast<std::int32_t>(r.height)});
+        if (fresh->full)
+            m->previousSequence = 0;
         m->held = std::move(*fresh);
     }
-    if (!m->held) return std::nullopt;
+    if (!m->held)
+        return std::nullopt;
     if (!m->reader->stillValid()) {  // writer violated the protocol: drop it and force a full upload next time
         m->reader->release();
         m->reader->invalidateDamageHistory();
@@ -77,11 +89,14 @@ void ShmFrameSource::setCursorPosition(int x, int y, bool visible) {
     m_cursor.visible = visible;
     m_cursor.x = x;
     m_cursor.y = y;
-    if (m_wake) m_wake();
+    if (m_wake)
+        m_wake();
 }
 
-void ShmFrameSource::setCursorShape(std::uint32_t w, std::uint32_t h, std::int32_t hotX, std::int32_t hotY, const std::string& bgra) {
-    if (w == 0 || h == 0 || w > 256 || h > 256 || bgra.size() != std::size_t{w} * h * 4) return;  // ignore malformed shapes
+void ShmFrameSource::setCursorShape(std::uint32_t w, std::uint32_t h, std::int32_t hotX, std::int32_t hotY,
+                                    const std::string& bgra) {
+    if (w == 0 || h == 0 || w > 256 || h > 256 || bgra.size() != std::size_t{w} * h * 4)
+        return;  // ignore malformed shapes
     m_cursorPixels.assign(bgra.begin(), bgra.end());
     m_cursor.known = true;
     m_cursor.width = w;
@@ -90,13 +105,15 @@ void ShmFrameSource::setCursorShape(std::uint32_t w, std::uint32_t h, std::int32
     m_cursor.hotspotY = hotY;
     m_cursor.bgra = m_cursorPixels.data();
     ++m_cursor.shapeSequence;
-    if (m_wake) m_wake();
+    if (m_wake)
+        m_wake();
 }
 
 void ShmFrameSource::clearCursor() {
     m_cursor = CursorState{};
     m_cursorPixels.clear();
-    if (m_wake) m_wake();
+    if (m_wake)
+        m_wake();
 }
 
 }  // namespace rws::render

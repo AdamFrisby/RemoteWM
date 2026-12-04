@@ -1,8 +1,9 @@
+#include "rws/render/fit.h"
+
 #include <gtest/gtest.h>
 
 #include <vector>
 
-#include "rws/render/fit.h"
 #include "rws/render/frame_source.h"
 
 using namespace rws::render;

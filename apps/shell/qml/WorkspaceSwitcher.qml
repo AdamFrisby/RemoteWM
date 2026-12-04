@@ -4,13 +4,13 @@ Item {
     id: switcher
     visible: shell.workspacesOpen
     property int selected: 0
-    onVisibleChanged: if (visible) { for (var i = 0; i < backend.workspaces.count; ++i) if (backend.workspaces.get(i).active) selected = i }
+    onVisibleChanged: if (visible) { for (var i = 0; i < workspace.workspaces.count; ++i) if (workspace.workspaces.get(i).active) selected = i }
     function handleKey(key, mods, text) {
-        var n = backend.workspaces.count
+        var n = workspace.workspaces.count
         if (key === Qt.Key_Escape) shell.closeTransient()
         else if (key === Qt.Key_Right || key === Qt.Key_L || key === Qt.Key_Tab || key === Qt.Key_Down || key === Qt.Key_J) selected = (selected + 1) % n
         else if (key === Qt.Key_Left || key === Qt.Key_H || key === Qt.Key_Backtab || key === Qt.Key_Up || key === Qt.Key_K) selected = (selected + n - 1) % n
-        else if (key === Qt.Key_Return || key === Qt.Key_Enter) shell.invoke("workspace.activate", { id: backend.workspaces.get(selected).id })
+        else if (key === Qt.Key_Return || key === Qt.Key_Enter) shell.invoke("workspace.activate", { id: workspace.workspaces.get(selected).id })
         else if (key >= Qt.Key_1 && key <= Qt.Key_9) shell.invoke("workspace.activate", { slot: key - Qt.Key_0 })
     }
     Rectangle { anchors.fill: parent; color: Theme.scrim; MouseArea { anchors.fill: parent; onClicked: shell.closeTransient() } }
@@ -25,7 +25,7 @@ Item {
             id: row
             x: 24; y: 44; spacing: 16
             Repeater {
-                model: backend.workspaces
+                model: workspace.workspaces
                 Rectangle {
                     id: wsCard
                     required property var item
@@ -35,6 +35,8 @@ Item {
                     border.width: index === switcher.selected ? 2 : 1
                     border.color: index === switcher.selected ? Theme.local : Theme.line
                     Accessible.role: Accessible.ListItem
+                    Accessible.selected: index === switcher.selected
+                    Accessible.onPressAction: shell.invoke("workspace.activate", { id: wsCard.item.id })
                     Accessible.name: "Workspace " + item.slot + ", " + item.name + (item.protectedZone ? ", production" : "") + (item.active ? ", active" : "")
                     Item {
                         x: 10; y: 10; width: parent.width - 20; height: 110

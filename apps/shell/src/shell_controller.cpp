@@ -1,91 +1,448 @@
 #include "shell_controller.h"
 
+#include <QCursor>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QQuickWindow>
 #include <algorithm>
 
 #include "fuzzy.h"
+#include "rws/base/log.h"
+#include "rws/input/modifier_profile.h"
 
-using rws::shell::LeaderMachine;
-using rws::shell::LeaderResult;
+namespace in = rws::input;
+using rws::shell::idFrom;
+using rws::shell::idString;
 
 namespace {
-QString S(const char* s) { return QString::fromUtf8(s); }
+QString S(const char* s) {
+    return QString::fromUtf8(s);
 }
 
-ShellController::ShellController(ShellBackend* backend, QObject* parent) : QObject(parent), m_backend(backend) {
+const QHash<QString, QString>& aliases() {
+    // Earlier shell-local ids and the ids rws-core forwards, mapped onto the registry ids (§23.4).
+    static const QHash<QString, QString> map{{S("view.overview.toggle"), S("workspace.overview")},
+                                             {S("view.palette.open"), S("palette.open")},
+                                             {S("palette.show"), S("palette.open")},
+                                             {S("view.workspaces.toggle"), S("workspace.switcher")},
+                                             {S("view.zoneEdit.toggle"), S("layout.zones.edit")},
+                                             {S("view.addEndpoint.open"), S("endpoint.add")},
+                                             {S("view.inspector.toggle"), S("session.inspect")},
+                                             {S("view.identity.review"), S("identity.review")},
+                                             {S("input.escape"), S("security.input.release")},
+                                             {S("input.capture.escape"), S("security.input.release")},
+                                             {S("focus.clear"), S("input.focus.clear")},
+                                             {S("tile.focus.clear"), S("input.focus.clear")},
+                                             {S("focus.slot"), S("tile.focus.slot")},
+                                             {S("focus.endpoint"), S("tile.focus.endpoint")},
+                                             {S("focus.tile"), S("tile.focus.tile")},
+                                             {S("focus.direction"), S("tile.focus.direction")},
+                                             {S("focus.previous"), S("tile.focus.previous")},
+                                             {S("focus.cycleRecent"), S("tile.focus.cycle_recent")},
+                                             {S("tile.maximise.toggle"), S("tile.zoom.toggle")},
+                                             {S("tile.fit.cycle"), S("tile.fit.toggle")},
+                                             {S("tile.swap.direction"), S("tile.swap")},
+                                             {S("layout.save"), S("workspace.layout.save")},
+                                             {S("workspace.lock.toggle"), S("workspace.edit.toggle")},
+                                             {S("endpoint.wake"), S("session.wake")},
+                                             {S("endpoint.connect"), S("session.reconnect")},
+                                             {S("endpoint.disconnect"), S("session.disconnect")},
+                                             {S("output.suppress.toggle"), S("session.output.toggle")},
+                                             {S("key.special"), S("session.special_key.send")},
+                                             {S("audio.followFocus.toggle"), S("audio.follow_focus")},
+                                             {S("audio.muteAll.toggle"), S("audio.mute_all")},
+                                             {S("security.shield.toggle"), S("security.shield")}};
+    return map;
+}
+
+struct SpecialDef {
+    const char* id;
+    const char* title;
+    in::SpecialKey key;
+    int arg;
+};
+const SpecialDef kSpecial[] = {
+    {"ctrl_alt_del", "Ctrl+Alt+Delete (secure attention)", in::SpecialKey::CtrlAltDelete, 0},
+    {"ctrl_alt_backspace", "Ctrl+Alt+Backspace", in::SpecialKey::CtrlAltBackspace, 0},
+    {"super", "Super / Windows / Command key", in::SpecialKey::SuperKey, 0},
+    {"alt_tab", "Alt+Tab (switch application)", in::SpecialKey::AltTab, 0},
+    {"alt_f4", "Alt+F4 (close application)", in::SpecialKey::AltF4, 0},
+    {"ctrl_esc", "Ctrl+Esc", in::SpecialKey::CtrlEsc, 0},
+    {"ctrl_shift_esc", "Ctrl+Shift+Esc (Task Manager)", in::SpecialKey::CtrlShiftEsc, 0},
+    {"print_screen", "Print Screen", in::SpecialKey::PrintScreen, 0},
+    {"alt_print_screen", "Alt+Print Screen", in::SpecialKey::AltPrintScreen, 0},
+    {"pause", "Pause", in::SpecialKey::Pause, 0},
+    {"break", "Break (Ctrl+Pause)", in::SpecialKey::Break, 0},
+    {"lock_screen", "Lock screen", in::SpecialKey::LockScreen, 0},
+    {"cmd_space", "Command+Space", in::SpecialKey::CommandSpace, 0},
+    {"cmd_tab", "Command+Tab", in::SpecialKey::CommandTab, 0},
+    {"cmd_opt_esc", "Command+Option+Esc (Force Quit)", in::SpecialKey::CommandOptionEsc, 0},
+    {"f1", "F1", in::SpecialKey::FunctionKey, 1},
+    {"f5", "F5", in::SpecialKey::FunctionKey, 5},
+    {"f11", "F11", in::SpecialKey::FunctionKey, 11},
+    {"f12", "F12", in::SpecialKey::FunctionKey, 12},
+    {"ctrl_alt_f1", "Ctrl+Alt+F1 (virtual terminal 1)", in::SpecialKey::CtrlAltFunctionKey, 1},
+    {"ctrl_alt_f2", "Ctrl+Alt+F2 (virtual terminal 2)", in::SpecialKey::CtrlAltFunctionKey, 2},
+    {"ctrl_alt_f7", "Ctrl+Alt+F7 (virtual terminal 7)", in::SpecialKey::CtrlAltFunctionKey, 7},
+};
+
+in::TargetOs targetOs(const QVariantMap& ep) {
+    const QString os = ep.value(S("os")).toString();
+    return os == S("windows") ? in::TargetOs::Windows : os == S("macos") ? in::TargetOs::MacOs : in::TargetOs::Linux;
+}
+in::Protocol targetProtocol(const QVariantMap& ep) {
+    return ep.value(S("protocol")).toString() == S("RDP") ? in::Protocol::Rdp : in::Protocol::Rfb;
+}
+
+in::ModifierPreset presetFromName(const QString& n) {
+    if (n == S("native"))
+        return in::ModifierPreset::NativeTarget;
+    if (n == S("mac-from-pc"))
+        return in::ModifierPreset::MacFromPc;
+    if (n == S("pc-from-mac"))
+        return in::ModifierPreset::PcFromMac;
+    if (n == S("pc-from-mac-cmd-ctrl"))
+        return in::ModifierPreset::PcFromMacCommandAsCtrl;
+    return in::ModifierPreset::Physical;
+}
+
+in::RouterConfig defaultConfig() {
+    in::RouterConfig c;
+    c.leader.leader = {in::key::Space, in::ModCtrl};
+    c.leader.timeoutNs = 3'000'000'000ull;
+    c.leader.hudDelayNs = 350'000'000ull;
+    c.clickFocusPassesClick = false;  // the click that picks a target is never delivered to it
+    // Shell commands that §12.2's default map does not bind.
+    c.keymap.bind({in::key::N, 0}, {"workspace.switcher", {}});
+    c.keymap.bind({in::key::T, 0}, {"layout.zones.edit", {}});
+    c.keymap.bind({in::key::X, 0}, {"view.seamless.toggle", {}});
+    c.keymap.bind({in::key::Backspace, 0}, {"security.shield", {{"state", "toggle"}}});
+    c.keymap.bind({in::key::B, 0}, {"input.capture.toggle", {}});
+    c.keymap.bind({in::key::Enter, in::ModShift}, {"tile.remote_resize", {}});
+    c.keymap.bind({in::key::KpEnter, 0}, {in::cmd::TileZoomToggle, {}});
+    return c;
+}
+}  // namespace
+
+ShellController::ShellController(ShellBackend* backend, WorkspaceController* workspace, ShellSettings* settings,
+                                 QObject* parent)
+    : QObject(parent), m_backend(backend), m_workspace(workspace), m_settings(settings), m_router(defaultConfig()) {
     m_clock.start();
-    m_hudTimer.setSingleShot(true);
-    connect(&m_hudTimer, &QTimer::timeout, this, [this] {
-        if (m_leader.pending() && !m_hud) { m_hud = true; emit leaderChanged(); }
+    m_tick.setInterval(40);
+    connect(&m_tick, &QTimer::timeout, this, &ShellController::tick);
+
+    connect(workspace, &WorkspaceController::focusChanged, this, &ShellController::syncTarget);
+    connect(workspace, &WorkspaceController::inputFocusDropped, this, &ShellController::syncTarget);
+    connect(workspace, &WorkspaceController::activeWorkspaceChanged, this, [this] {
+        m_haveReport = false;
+        reportFocus();
     });
-    m_timeoutTimer.setInterval(100);
-    connect(&m_timeoutTimer, &QTimer::timeout, this, [this] {
-        if (m_leader.tick(m_clock.elapsed())) { emit leaderCancelled(S("timeout")); leaderStateMaybeChanged(); }
+    connect(backend, &ShellBackend::endpointsChanged, this, [this] {
+        syncSessions();
+        syncTarget();
     });
-    connect(backend, &ShellBackend::focusChanged, this, &ShellController::updateInputOwner);
     connect(backend, &ShellBackend::shieldedChanged, this, [this] {
-        if (m_backend->shielded()) { m_leader.cancel(); closeAllExcept(nullptr); leaderStateMaybeChanged(); }
-        updateInputOwner();
+        if (m_backend->shielded())
+            closeAllExcept(nullptr);
+        execute(m_router.setShielded(m_backend->shielded(), nowNs()));
+        updateLeaderState(nullptr);
     });
-    connect(backend, &ShellBackend::endpointsChanged, this, &ShellController::updateInputOwner);
-    connect(this, &ShellController::uiChanged, this, &ShellController::updateInputOwner);
+    connect(backend, &ShellBackend::coreStateChanged, this, [this] {
+        m_haveReport = false;
+        syncSessions();
+        syncTarget();
+    });
+    connect(this, &ShellController::uiChanged, this, [this] {
+        execute(m_router.setLocalUiActive(localUiActive(), nowNs()));
+        m_workspace->setOverview(m_view == S("overview"));
+    });
     connect(backend, &ShellBackend::uiCommandRequested, this, [this](const QString& id, const QVariantMap& args) {
-        static const QHash<QString, QString> alias{{QStringLiteral("workspace.overview"), QStringLiteral("view.overview.toggle")}, {QStringLiteral("palette.show"), QStringLiteral("view.palette.open")}, {QStringLiteral("session.inspect"), QStringLiteral("view.inspector.toggle")}};
-        const QString local = alias.value(id, id);
-        if (local.startsWith(QStringLiteral("view."))) invoke(local, args);  // only UI commands; never loops back to core
+        // Only shell-owned commands: anything else would bounce back to core.
+        bool handled = false;
+        QVariantMap a = args;
+        if (a.contains(S("endpoint")) && !a.contains(S("endpointId")))
+            a.insert(S("endpointId"), a.value(S("endpoint")));
+        runShellCommand(aliases().value(id, id), a, &handled);
+    });
+    connect(backend, &ShellBackend::focusChangedExternally, this,
+            [this](const QString& sessionId, const QString& tileId, quint64) {
+                if (sessionId.isEmpty() && tileId.isEmpty()) {
+                    m_workspace->clearFocus();
+                    return;
+                }
+                const QString tile = !tileId.isEmpty() && !m_workspace->tile(tileId).isEmpty()
+                                         ? tileId
+                                         : m_workspace->tileForSession(sessionId);
+                if (!tile.isEmpty())
+                    m_workspace->focusTile(tile);
+                else
+                    m_pendingExternalSession = sessionId;  // tiles are not solved yet (startup): applied when they are
+            });
+    connect(workspace, &WorkspaceController::tilesChanged, this, [this] {
+        if (m_pendingExternalSession.isEmpty())
+            return;
+        const QString tile = m_workspace->tileForSession(m_pendingExternalSession);
+        if (tile.isEmpty())
+            return;
+        m_pendingExternalSession.clear();
+        m_workspace->focusTile(tile);
     });
     connect(backend, &ShellBackend::identityPromptChanged, this, [this] {
-        const QVariantMap p = m_backend->identityPrompt();
-        // Trust-on-first-use asks immediately; a CHANGED identity stays blocked until the user asks to review it.
         // The backend only raises the prompt after an explicit review request.
-        if (!p.value(S("active")).toBool()) setFlag(m_identity, false);
-        else if (!m_backend->shielded()) { closeAllExcept(&m_identity); setFlag(m_identity, true); }
+        if (!m_backend->identityPrompt().value(S("active")).toBool())
+            setFlag(m_identity, false);
+        else if (!m_backend->shielded()) {
+            closeAllExcept(&m_identity);
+            setFlag(m_identity, true);
+        }
     });
-    updateInputOwner();
+    if (settings)
+        connect(settings, &ShellSettings::changed, this, [this] {
+            applyHoverSetting();
+            m_presets.clear();
+            syncSessions();
+        });
+    if (auto* app = qGuiApp)
+        connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
+            if (s == Qt::ApplicationActive)
+                return;
+            // Keys released while another application has focus would otherwise stay down on the remote (§28.3).
+            execute(m_router.appDeactivated(nowNs()));
+            m_swallowed.clear();
+            m_physMods = m_staleMods = 0;
+            updateLeaderState(nullptr);
+        });
+    applyHoverSetting();
+    if (m_backend->shielded())
+        execute(m_router.setShielded(true, nowNs()));
+    syncSessions();
+    syncTarget();
+}
+
+ShellController::~ShellController() = default;
+
+// ---------------- configuration ----------------
+
+void ShellController::setLeaderChord(in::KeyChord chord) {
+    in::LeaderConfig c = m_router.leader().config();
+    c.leader = chord;
+    m_router.leader().setConfig(c);
+    emit leaderConfigChanged();
+}
+
+void ShellController::setLeaderTiming(std::uint64_t timeoutMs, std::uint64_t hudDelayMs) {
+    in::LeaderConfig c = m_router.leader().config();
+    c.timeoutNs = timeoutMs * 1'000'000ull;
+    c.hudDelayNs = hudDelayMs * 1'000'000ull;
+    m_router.leader().setConfig(c);
+}
+
+void ShellController::setPlatformAdapter(rws::shell::QtInputPlatformAdapter* adapter, bool inhibitHostShortcuts) {
+    m_adapter = adapter;
+    m_inhibitHostShortcuts = inhibitHostShortcuts;
+    emit inputOwnerChanged();
+}
+
+QStringList ShellController::inputDisclosure() const {
+    if (m_adapter)
+        return m_adapter->disclosure();
+    return {S("No platform adapter: host shortcuts are not inhibited")};
+}
+
+QString ShellController::leaderLabel() const {
+    return rws::shell::chordLabel(m_router.leader().config().leader);
+}
+
+void ShellController::applyHoverSetting() {
+    in::HoverFocusConfig h = m_router.hover().config();
+    const bool want = m_settings && m_settings->hoverFocus();
+    if (h.enabled != want) {
+        h.enabled = want;
+        m_router.hover().setConfig(h);
+    }
+    if (want && !m_tick.isActive())
+        m_tick.start();
+}
+
+int ShellController::uiDisplay() const {
+    const int n = m_workspace->displays()->count();
+    if (m_uiDisplay >= 0 && m_uiDisplay < n)
+        return m_uiDisplay;
+    const QVariantMap t = m_workspace->tile(m_workspace->focusedTileId());
+    if (!t.isEmpty() && t.value(S("displayIndex")).toInt() >= 0 && t.value(S("displayIndex")).toInt() < n)
+        return t.value(S("displayIndex")).toInt();
+    for (int i = 0; i < n; ++i)
+        if (m_workspace->displays()->get(i).value(S("primary")).toBool())
+            return i;
+    return 0;
+}
+
+void ShellController::setUiDisplay(int displayIndex) {
+    if (displayIndex == m_uiDisplay)
+        return;
+    m_uiDisplay = displayIndex;
+    emit uiChanged();
+}
+
+// ---------------- commands ----------------
+
+const std::vector<ShellController::CommandDef>& ShellController::commandDefs() const {
+    static const std::vector<CommandDef> defs{
+        {S("tile.focus.slot"), S("Focus endpoint slot"), S("Navigate"), S("1…9")},
+        {S("workspace.activate"), S("Activate workspace slot"), S("Navigate"), S("⇧ 1…9")},
+        {S("tile.focus.direction"), S("Focus left / down / up / right"), S("Navigate"), S("H J K L")},
+        {S("tile.focus.previous"), S("Previous endpoint"), S("Navigate"), {}},
+        {S("tile.focus.cycle_recent"), S("Cycle endpoints"), S("Navigate"), {}},
+        {S("workspace.overview"), S("Overview"), S("Navigate"), {}},
+        {S("palette.open"), S("Command palette"), S("Navigate"), {}},
+        {S("workspace.switcher"), S("Workspace switcher"), S("Navigate"), {}},
+        {S("input.focus.clear"), S("Clear input focus"), S("Navigate"), {}},
+        {S("security.input.release"), S("Release input / cancel"), S("Navigate"), S("Esc")},
+        {S("tile.zoom.toggle"), S("Maximise / restore (temporary)"), S("Tile"), {}},
+        {S("tile.peek"), S("Temporary peek"), S("Tile"), {}},
+        {S("tile.pip.toggle"), S("Picture-in-picture"), S("Tile"), {}},
+        {S("tile.swap"), S("Swap tile toward direction"), S("Tile"), S("⇧ H J K L")},
+        {S("tile.resize"), S("Resize toward direction"), S("Tile"), S("Ctrl H J K L")},
+        {S("tile.move"), S("Move tile mode"), S("Tile"), {}},
+        {S("tile.fit.toggle"), S("Cycle fit mode"), S("Tile"), {}},
+        {S("tile.remote_resize"), S("Resize remote desktop to this tile (one-off)"), S("Tile"), {}},
+        {S("layout.zones.edit"), S("Edit zones / templates"), S("Tile"), {}},
+        {S("view.seamless.toggle"), S("Seamless windows mode"), S("Tile"), {}},
+        {S("workspace.layout.save"), S("Save layout"), S("Tile"), {}},
+        {S("workspace.layout.revert"), S("Revert layout / clear temporary geometry"), S("Tile"), {}},
+        {S("workspace.layout.export"), S("Export layout as JSON"), S("Tile"), {}},
+        {S("workspace.edit.toggle"), S("Lock / unlock workspace editing"), S("Tile"), {}},
+        {S("session.wake"), S("Wake endpoint"), S("Session"), {}},
+        {S("session.reconnect"), S("Connect / reconnect"), S("Session"), {}},
+        {S("session.disconnect"), S("Disconnect transport"), S("Session"), {}},
+        {S("session.inspect"), S("Endpoint inspector"), S("Session"), {}},
+        {S("session.output.toggle"), S("Suppress / resume output"), S("Session"), {}},
+        {S("session.special_key.send"), S("Send special key…"), S("Session"), {}},
+        {S("projection.inspect"), S("Virtual desktop projection"), S("Session"), {}},
+        {S("security.shield"), S("Shield (hide remote pixels)"), S("Session"), {}},
+        {S("endpoint.add"), S("Add endpoint…"), S("Session"), {}},
+        {S("identity.review"), S("Review server identity"), S("Session"), {}},
+        {S("input.capture.toggle"), S("Capture pointer (exclusive input)"), S("Input"), {}},
+        {S("input.hover_focus.toggle"), S("Hover focus (dwell) on / off"), S("Input"), {}},
+        {S("input.modifiers.cycle"), S("Cycle modifier profile for this endpoint"), S("Input"), {}},
+        {S("input.capabilities"), S("Show what the host lets the shell capture"), S("Input"), {}},
+        {S("audio.follow_focus"), S("Audio follows focus"), S("Media & data"), {}},
+        {S("audio.pin.toggle"), S("Pin focused audio"), S("Media & data"), {}},
+        {S("audio.mute_all"), S("Mute all remote audio"), S("Media & data"), {}},
+        {S("clipboard.history"), S("Clipboard provenance"), S("Media & data"), {}},
+        {S("clipboard.paste"), S("Paste into focused endpoint"), S("Media & data"), {}},
+        {S("clipboard.clear"), S("Clear clipboard"), S("Media & data"), {}},
+        {S("clipboard.offer.accept"), S("Clipboard: allow pending transfer"), S("Media & data"), {}},
+        {S("clipboard.offer.reject"), S("Clipboard: block pending transfer"), S("Media & data"), {}},
+        {S("view.high_contrast.toggle"), S("High-contrast focus markers on / off"), S("Accessibility"), {}},
+        {S("view.reduced_motion.toggle"), S("Reduced motion on / off"), S("Accessibility"), {}},
+        {S("view.large_target.toggle"), S("Large input-target overlay on / off"), S("Accessibility"), {}},
+        {S("view.text.larger"), S("Larger text"), S("Accessibility"), {}},
+        {S("view.text.smaller"), S("Smaller text"), S("Accessibility"), {}},
+        {S("seamless.follow_remote.toggle"), S("Seamless windows follow remote geometry on / off"), S("Tile"), {}},
+    };
+    return defs;
+}
+
+QString ShellController::bindingFor(const QString& commandId) const {
+    for (const CommandDef& d : commandDefs())
+        if (d.id == commandId && !d.keys.isEmpty())
+            return d.keys;
+    const auto chords = m_router.leader().keymap().chordsFor(commandId.toStdString());
+    if (chords.empty())
+        return {};
+    const in::KeyChord c = chords.front();
+    QString out;
+    if (c.mods & in::ModCtrl)
+        out += S("Ctrl ");
+    if (c.mods & in::ModAlt)
+        out += S("Alt ");
+    if (c.mods & in::ModShift)
+        out += S("⇧ ");
+    if (c.mods & in::ModSuper)
+        out += S("Super ");
+    return out + rws::shell::usageLabel(c.key);
+}
+
+QVariantList ShellController::commandList() const {
+    QVariantList out;
+    for (const CommandDef& d : commandDefs()) {
+        QString reason = m_backend->commandUnavailableReason(d.id);
+        if (d.id == S("tile.move"))
+            reason = S("Not implemented: swap tiles (<Leader> Shift+H/J/K/L) and run Save layout instead");
+        const QString keys = bindingFor(d.id);
+        out.push_back(QVariantMap{{S("id"), d.id},
+                                  {S("title"), d.title},
+                                  {S("category"), d.category},
+                                  {S("keys"), keys},
+                                  {S("binding"), keys.isEmpty() ? QString() : S("<Leader> ") + keys},
+                                  {S("enabled"), reason.isEmpty()},
+                                  {S("reason"), reason}});
+    }
+    return out;
 }
 
 QVariantList ShellController::leaderHints() const {
     QVariantList out;
-    for (const auto& b : m_leader.bindings())
-        if (b.showInHud && !b.keyLabel.isEmpty() && !b.title.isEmpty()) {
-            const QVariantMap cmd = m_backend->commands()->byId(b.command);
-            out.push_back(QVariantMap{{S("keys"), b.keyLabel}, {S("title"), b.title}, {S("group"), b.group}, {S("command"), b.command},
-                                      {S("enabled"), cmd.isEmpty() ? true : cmd.value(S("enabled")).toBool()}});
-        }
+    for (const QVariant& v : commandList()) {
+        const QVariantMap c = v.toMap();
+        if (c.value(S("keys")).toString().isEmpty())
+            continue;
+        out.push_back(QVariantMap{{S("keys"), c.value(S("keys"))},
+                                  {S("title"), c.value(S("title"))},
+                                  {S("group"), c.value(S("category"))},
+                                  {S("command"), c.value(S("id"))},
+                                  {S("enabled"), c.value(S("enabled"))}});
+    }
     return out;
 }
 
-void ShellController::setLeaderChord(int key, int mods) {
-    m_leader.setLeader(key, mods);
-    emit leaderConfigChanged();
-}
-
 void ShellController::setTextEntryActive(bool a) {
-    if (a == m_textEntry) return;
+    if (a == m_textEntry)
+        return;
     m_textEntry = a;
     emit uiChanged();
 }
 
 void ShellController::setFlag(bool& flag, bool value) {
-    if (flag == value) return;
+    if (flag == value)
+        return;
     flag = value;
+    emit uiChanged();
+}
+
+void ShellController::setView(const QString& view) {
+    if (m_view == view)
+        return;
+    m_view = view;
     emit uiChanged();
 }
 
 void ShellController::closeAllExcept(bool* keep) {
     bool changed = false;
     for (bool* f : {&m_palette, &m_inspector, &m_zoneEdit, &m_workspaces, &m_addEndpoint, &m_identity})
-        if (f != keep && *f) { *f = false; changed = true; }
-    if (!m_addEndpoint && m_textEntry) { m_textEntry = false; changed = true; }
-    if (changed) emit uiChanged();
+        if (f != keep && *f) {
+            *f = false;
+            changed = true;
+        }
+    if (!m_addEndpoint && m_textEntry) {
+        m_textEntry = false;
+        changed = true;
+    }
+    if (!m_zoneEdit)
+        m_workspace->editCancel();
+    if (!m_palette)
+        m_paletteMode = S("commands");
+    if (changed)
+        emit uiChanged();
 }
 
 void ShellController::closeTransient() {
     const bool any = m_palette || m_inspector || m_zoneEdit || m_workspaces || m_addEndpoint || m_identity;
     closeAllExcept(nullptr);
-    if (!any && m_view != S("workspace")) { m_view = S("workspace"); emit uiChanged(); }
+    if (!any)
+        setView(S("workspace"));
 }
 
 void ShellController::openInspector(const QString& endpointId) {
@@ -95,203 +452,917 @@ void ShellController::openInspector(const QString& endpointId) {
     emit uiChanged();
 }
 
-bool ShellController::invoke(const QString& id, const QVariantMap& args) {
-    if (m_backend->shielded() && id.startsWith(S("view."))) return false;
-    if (id == S("view.overview.toggle")) {
+QVariantMap ShellController::targetEndpoint() const {
+    if (!m_targetEndpoint.isEmpty())
+        return m_backend->endpoint(m_targetEndpoint);
+    return m_workspace->focusedEndpoint();
+}
+
+bool ShellController::invoke(const QString& rawId, const QVariantMap& rawArgs) {
+    QString id = aliases().value(rawId, rawId);
+    QVariantMap args = rawArgs;
+    if (rawId == S("security.shield.on")) {
+        id = S("security.shield");
+        args.insert(S("enabled"), true);
+    }
+    if (rawId == S("security.shield.off")) {
+        id = S("security.shield");
+        args.insert(S("enabled"), false);
+    }
+    if (m_backend->shielded() && !id.startsWith(S("security.")))
+        return false;
+
+    bool handled = false;
+    const bool ok = runShellCommand(id, args, &handled);
+    if (handled)
+        return ok;
+
+    // Backend-owned commands: always name the endpoint so "focused" means the shell's focus, not the backend's guess.
+    static const QSet<QString> endpointScoped{
+        S("session.wake"),          S("session.connect"),  S("session.reconnect"), S("session.disconnect"),
+        S("session.output.toggle"), S("audio.pin.toggle"), S("clipboard.paste"),   S("projection.inspect")};
+    if (endpointScoped.contains(id) && !args.contains(S("endpointId"))) {
+        const QString ep = targetEndpoint().value(S("id")).toString();
+        if (!ep.isEmpty())
+            args.insert(S("endpointId"), ep);
+    }
+    if (id == S("session.reconnect")) {
+        const QString state = m_backend->endpoint(args.value(S("endpointId")).toString()).value(S("state")).toString();
+        if (state != S("Live") && state != S("Reconnecting"))
+            id = S("session.connect");
+    }
+    if (id == S("security.shield") && !args.contains(S("enabled")))
+        args.insert(S("enabled"), !m_backend->shielded());
+    const bool done = m_backend->invokeCommand(id, args);
+    if (done && id == S("workspace.activate")) {
+        setView(S("workspace"));
+        if (m_workspaces)
+            setFlag(m_workspaces, false);
+    }
+    return done;
+}
+
+bool ShellController::runShellCommand(const QString& id, const QVariantMap& args, bool* handled) {
+    *handled = true;
+    const QString dir = args.value(S("direction")).toString();
+    auto backToWorkspace = [this](bool ok) {
+        if (ok) {
+            setView(S("workspace"));
+            if (m_workspaces)
+                setFlag(m_workspaces, false);
+        }
+        return ok;
+    };
+    if (id == S("workspace.overview")) {
         closeAllExcept(nullptr);
-        m_view = m_view == S("overview") ? S("workspace") : S("overview");
+        setView(m_view == S("overview") ? S("workspace") : S("overview"));
+        return true;
+    }
+    if (id == S("palette.open")) {
+        closeAllExcept(&m_palette);
+        m_paletteMode = S("commands");
+        setFlag(m_palette, true);
         emit uiChanged();
         return true;
     }
-    if (id == S("view.palette.open")) { closeAllExcept(&m_palette); setFlag(m_palette, true); return true; }
-    if (id == S("view.workspaces.toggle")) { closeAllExcept(&m_workspaces); setFlag(m_workspaces, !m_workspaces); return true; }
-    if (id == S("view.zoneEdit.toggle")) {
-        closeAllExcept(&m_zoneEdit);
-        if (m_view != S("workspace")) { m_view = S("workspace"); emit uiChanged(); }
-        setFlag(m_zoneEdit, !m_zoneEdit);
+    if (id == S("workspace.switcher")) {
+        closeAllExcept(&m_workspaces);
+        setFlag(m_workspaces, !m_workspaces);
         return true;
     }
-    if (id == S("view.addEndpoint.open")) { closeAllExcept(&m_addEndpoint); m_textEntry = true; m_addEndpoint = true; emit uiChanged(); return true; }
-    if (id == S("view.inspector.toggle")) {
-        if (m_inspector && !args.contains(S("endpointId"))) { setFlag(m_inspector, false); return true; }
-        // <Leader> E on an identity-blocked endpoint goes straight to the review (the only useful action there).
-        if (!args.contains(S("endpointId")) && !m_backend->focusedEndpoint().value(S("identityState")).toString().isEmpty())
-            return invoke(S("view.identity.review"));
-        QString epId = args.value(S("endpointId")).toString();
-        if (epId.isEmpty()) epId = m_backend->focusedEndpoint().value(S("id")).toString();
-        if (epId.isEmpty() && m_backend->endpoints()->count() > 0) epId = m_backend->endpoints()->get(0).value(S("id")).toString();
-        if (epId.isEmpty()) return false;
-        openInspector(epId);
+    if (id == S("layout.zones.edit")) {
+        if (m_zoneEdit) {
+            closeAllExcept(nullptr);
+            return true;
+        }
+        closeAllExcept(nullptr);
+        setView(S("workspace"));
+        if (!m_workspace->editBegin(args.contains(S("display")) ? args.value(S("display")).toInt() : uiDisplay()))
+            return false;
+        setFlag(m_zoneEdit, true);
         return true;
     }
-    if (id == S("view.identity.review")) {
+    if (id == S("endpoint.add")) {
+        closeAllExcept(&m_addEndpoint);
+        m_textEntry = true;
+        m_addEndpoint = true;
+        emit uiChanged();
+        return true;
+    }
+    if (id == S("session.inspect")) {
+        if (m_inspector && !args.contains(S("endpointId"))) {
+            setFlag(m_inspector, false);
+            return true;
+        }
+        // On an identity-blocked endpoint the review is the only useful action.
+        if (!args.contains(S("endpointId")) &&
+            !m_workspace->focusedEndpoint().value(S("identityState")).toString().isEmpty())
+            return invoke(S("identity.review"));
         QString ep = args.value(S("endpointId")).toString();
-        if (ep.isEmpty()) ep = m_backend->focusedEndpoint().value(S("id")).toString();
-        if (ep.isEmpty()) return false;
+        if (ep.isEmpty())
+            ep = m_workspace->focusedEndpoint().value(S("id")).toString();
+        if (ep.isEmpty() && m_backend->endpoints()->count() > 0)
+            ep = m_backend->endpoints()->get(0).value(S("id")).toString();
+        if (ep.isEmpty())
+            return false;
+        openInspector(ep);
+        return true;
+    }
+    if (id == S("identity.review")) {
+        QString ep = args.value(S("endpointId")).toString();
+        if (ep.isEmpty())
+            ep = m_workspace->focusedEndpoint().value(S("id")).toString();
+        if (ep.isEmpty())
+            return false;
         m_backend->reviewIdentity(ep);  // the dialog opens when the backend has an identity to show
         return true;
     }
-    if (id == S("input.escape")) {
+    if (id == S("security.input.release")) {
+        // INP-003: always releases capture and everything held on the remote, and returns control locally.
         closeTransient();
-        return m_backend->invokeCommand(id, args);
+        execute(m_router.exitExclusive(nowNs()));
+        execute(m_router.appDeactivated(nowNs()));
+        m_workspace->clearTemporary();
+        updateLeaderState(nullptr);
+        return true;
     }
-    const bool ok = m_backend->invokeCommand(id, args);
-    // Navigation commands issued from overview / palette land the user back in the workspace.
-    if (ok && (id.startsWith(S("focus.")) || id == S("workspace.activate")) && id != S("focus.clear")) {
-        if (m_view != S("workspace")) { m_view = S("workspace"); emit uiChanged(); }
-        if (m_workspaces) setFlag(m_workspaces, false);
+    if (id == S("input.focus.clear")) {
+        m_workspace->clearFocus();
+        return true;
     }
-    return ok;
+    if (id == S("tile.focus.slot"))
+        return backToWorkspace(m_workspace->focusSlot(args.value(S("slot")).toInt()));
+    if (id == S("tile.focus.endpoint")) {
+        QString ep = args.value(S("endpointId")).toString();
+        if (ep.isEmpty())
+            ep = args.value(S("endpoint")).toString();
+        return backToWorkspace(m_workspace->focusEndpoint(ep));
+    }
+    if (id == S("tile.focus.tile"))
+        return backToWorkspace(m_workspace->focusTile(args.value(S("tileId")).toString()));
+    if (id == S("tile.focus.direction"))
+        return m_workspace->focusDirection(dir);
+    if (id == S("tile.focus.previous"))
+        return m_workspace->focusPrevious();
+    if (id == S("tile.focus.cycle_recent"))
+        return m_workspace->focusCycle(1);
+    if (id == S("tile.zoom.toggle"))
+        return m_workspace->toggleMaximise();
+    if (id == S("tile.peek"))
+        return m_workspace->togglePeek();
+    if (id == S("tile.pip.toggle"))
+        return m_workspace->togglePip();
+    if (id == S("tile.swap"))
+        return m_workspace->swapDirection(dir);
+    if (id == S("tile.resize"))
+        return m_workspace->resizeDirection(dir);
+    if (id == S("tile.fit.toggle"))
+        return m_workspace->cycleFit();
+    if (id == S("tile.remote_resize"))
+        return m_workspace->requestRemoteResize();
+    if (id == S("tile.move")) {
+        emit m_backend->notification(
+            S("warn"), S("Move tile mode"),
+            S("Not implemented: swap tiles (<Leader> Shift+H/J/K/L) and run Save layout instead"));
+        return false;
+    }
+    if (id == S("workspace.layout.save"))
+        return m_workspace->saveLayout();
+    if (id == S("workspace.layout.revert"))
+        return m_workspace->revertLayout();
+    if (id == S("workspace.layout.export"))
+        return m_workspace->exportLayout(nullptr);
+    if (id == S("workspace.edit.toggle")) {
+        const QVariantMap ws = m_workspace->activeWorkspace();
+        if (ws.value(S("id")).toString().isEmpty()) {
+            emit m_backend->notification(S("warn"), S("Workspace editing"),
+                                         S("Save the layout first: the automatic layout has nothing to lock"));
+            return false;
+        }
+        return m_backend->setWorkspaceProtected(ws.value(S("id")).toString(), !ws.value(S("layoutProtected")).toBool());
+    }
+    if (id == S("view.seamless.toggle")) {
+        m_seamless = !m_seamless;
+        if (!m_seamless)
+            m_activeWindow.clear();
+        emit uiChanged();
+        syncTarget();
+        emit m_backend->notification(
+            S("info"), m_seamless ? S("Seamless windows on") : S("Seamless windows off"),
+            m_seamless ? S("Remote application windows are shown as local windows in their host colour")
+                       : S("Back to workspace tiles"));
+        return true;
+    }
+    if (id == S("session.special_key.send")) {
+        if (args.contains(S("key")))
+            return sendSpecialKey(args.value(S("key")).toString());
+        closeAllExcept(&m_palette);
+        m_paletteMode = S("specialKeys");
+        m_palette = true;
+        emit uiChanged();
+        return true;
+    }
+    if (id == S("input.capture.toggle"))
+        return toggleCapture();
+    if (id == S("input.hover_focus.toggle")) {
+        if (!m_settings)
+            return false;
+        m_settings->setHoverFocus(!m_settings->hoverFocus());
+        emit m_backend->notification(S("info"), S("Hover focus"),
+                                     m_settings->hoverFocus()
+                                         ? S("On: resting the pointer on another tile moves keyboard focus after a "
+                                             "short dwell, never during a drag")
+                                         : S("Off: click or use the keyboard to change focus"));
+        return true;
+    }
+    if (id == S("input.modifiers.cycle")) {
+        static const QStringList order{S("physical"), S("native"), S("mac-from-pc"), S("pc-from-mac"),
+                                       S("pc-from-mac-cmd-ctrl")};
+        const QVariantMap ep = targetEndpoint();
+        if (!m_settings || ep.isEmpty())
+            return false;
+        const QString next =
+            order[(order.indexOf(m_settings->modifierPreset(ep.value(S("id")).toString())) + 1) % order.size()];
+        m_settings->setModifierPreset(ep.value(S("id")).toString(), next);
+        emit m_backend->notification(S("info"), S("Modifier profile"), ep.value(S("name")).toString() + S(": ") + next);
+        return true;
+    }
+    if (id == S("input.capabilities")) {
+        emit m_backend->notification(S("info"), S("Input capture on this host"), inputDisclosure().join(S("\n")));
+        return true;
+    }
+    if (id == S("view.high_contrast.toggle") && m_settings) {
+        m_settings->setHighContrast(!m_settings->highContrast());
+        return true;
+    }
+    if (id == S("view.reduced_motion.toggle") && m_settings) {
+        m_settings->setReducedMotion(!m_settings->reducedMotion());
+        return true;
+    }
+    if (id == S("view.large_target.toggle") && m_settings) {
+        m_settings->setLargeTargetOverlay(!m_settings->largeTargetOverlay());
+        return true;
+    }
+    if (id == S("view.text.larger") && m_settings) {
+        m_settings->setTextScale(m_settings->textScale() + 0.1);
+        return true;
+    }
+    if (id == S("view.text.smaller") && m_settings) {
+        m_settings->setTextScale(m_settings->textScale() - 0.1);
+        return true;
+    }
+    if (id == S("seamless.follow_remote.toggle") && m_settings) {
+        m_settings->setFollowRemoteGeometry(!m_settings->followRemoteGeometry());
+        emit m_backend->notification(S("info"), S("Seamless windows"),
+                                     m_settings->followRemoteGeometry()
+                                         ? S("Local windows follow the remote window's position and size")
+                                         : S("Local windows keep the position and size you give them"));
+        return true;
+    }
+    *handled = false;
+    return false;
+}
+
+bool ShellController::sendSpecialKey(const QString& key) {
+    const QVariantMap ep = targetEndpoint();
+    for (const SpecialDef& d : kSpecial) {
+        if (key != S(d.id))
+            continue;
+        const auto seq = in::specialKeySequence(d.key, targetOs(ep), targetProtocol(ep), d.arg);
+        if (!seq) {
+            emit m_backend->notification(S("warn"), S(d.title),
+                                         S("Not supported: ") + QString::fromStdString(seq.error().message));
+            return false;
+        }
+        const in::Actions actions = m_router.sendKeyStrokes(seq->strokes, nowNs());
+        if (actions.empty()) {
+            emit m_backend->notification(S("warn"), S(d.title), S("No endpoint can receive input right now"));
+            return false;
+        }
+        execute(actions);
+        if (!seq->note.empty())
+            emit m_backend->notification(S("info"), S(d.title), QString::fromStdString(seq->note));
+        return true;
+    }
+    emit m_backend->notification(S("warn"), S("Special key"), S("Unknown key: ") + key.left(40));
+    return false;
+}
+
+bool ShellController::toggleCapture() {
+    if (m_captured) {
+        execute(m_router.exitExclusive(nowNs()));
+        return true;
+    }
+    const QVariantMap ep = targetEndpoint();
+    const bool remoteRelative = ep.value(S("relativePointer")).toBool();
+    const bool platformRelative = m_adapter && m_adapter->capabilities().inputCapture;
+    auto r = m_router.enterExclusive(remoteRelative && platformRelative, remoteRelative);
+    if (!r) {
+        emit m_backend->notification(S("warn"), S("Pointer capture"), QString::fromStdString(r.error().message));
+        return false;
+    }
+    execute(*r);
+    return m_captured;
+}
+
+// ---------------- palette ----------------
+
+QVariantList ShellController::specialKeyRows(const QString& query) const {
+    const QVariantMap ep = targetEndpoint();
+    const bool canSend = m_router.activeTarget().has_value();
+    QVariantList out;
+    for (const SpecialDef& d : kSpecial) {
+        if (rws::shell::fuzzyScore(query.trimmed(), S(d.title) + QLatin1Char(' ') + S(d.id)) < 0)
+            continue;
+        const auto seq = in::specialKeySequence(d.key, targetOs(ep), targetProtocol(ep), d.arg);
+        QString reason, note;
+        if (!canSend)
+            reason = S("No endpoint can receive input: focus a live endpoint first");
+        else if (!seq)
+            reason = S("Not supported: ") + QString::fromStdString(seq.error().message);
+        else
+            note = QString::fromStdString(seq->note);
+        out.push_back(QVariantMap{{S("id"), S("session.special_key.send")},
+                                  {S("args"), QVariantMap{{S("key"), S(d.id)}}},
+                                  {S("title"), S(d.title)},
+                                  {S("subtitle"), note.isEmpty() ? S("to ") + ep.value(S("name")).toString() : note},
+                                  {S("binding"), QString()},
+                                  {S("enabled"), reason.isEmpty()},
+                                  {S("reason"), reason},
+                                  {S("kind"), S("command")}});
+    }
+    return out;
 }
 
 QVariantList ShellController::paletteSearch(const QString& query, int limit) const {
-    struct Hit { int score; int order; QVariantMap row; };
+    if (m_paletteMode == S("specialKeys")) {
+        QVariantList rows = specialKeyRows(query);
+        while (rows.size() > limit)
+            rows.removeLast();
+        return rows;
+    }
+    struct Hit {
+        int score;
+        int order;
+        QVariantMap row;
+    };
     std::vector<Hit> hits;
     int order = 0;
     auto consider = [&](const QString& haystack, QVariantMap row, int bias) {
         const int s = rws::shell::fuzzyScore(query.trimmed(), haystack);
-        if (s < 0) return;
+        if (s < 0)
+            return;
         hits.push_back({s + (query.trimmed().isEmpty() ? 0 : bias), order++, std::move(row)});
     };
     for (const QVariantMap& e : m_backend->endpoints()->rows()) {
         const QString name = e.value(S("name")).toString(), alias = e.value(S("alias")).toString();
         const int slot = e.value(S("slot")).toInt();
-        consider(name + QLatin1Char(' ') + alias, {{S("id"), S("focus.endpoint")}, {S("args"), QVariantMap{{S("endpointId"), e.value(S("id"))}}}, {S("title"), S("Focus ") + name},
-                 {S("subtitle"), alias + S(" · ") + e.value(S("protocol")).toString() + S(" · ") + e.value(S("state")).toString()},
-                 {S("binding"), slot > 0 ? S("<Leader> %1").arg(slot) : QString()}, {S("enabled"), true}, {S("reason"), QString()}, {S("kind"), S("endpoint")}, {S("colour"), e.value(S("colour"))}}, 6);
-        consider(S("Inspect ") + name + QLatin1Char(' ') + alias, {{S("id"), S("view.inspector.toggle")}, {S("args"), QVariantMap{{S("endpointId"), e.value(S("id"))}}}, {S("title"), S("Inspect ") + name},
-                 {S("subtitle"), S("Endpoint inspector")}, {S("binding"), QString()}, {S("enabled"), true}, {S("reason"), QString()}, {S("kind"), S("endpoint")}, {S("colour"), e.value(S("colour"))}}, -6);
+        consider(name + QLatin1Char(' ') + alias,
+                 {{S("id"), S("tile.focus.endpoint")},
+                  {S("args"), QVariantMap{{S("endpointId"), e.value(S("id"))}}},
+                  {S("title"), S("Focus ") + name},
+                  {S("subtitle"),
+                   alias + S(" · ") + e.value(S("protocol")).toString() + S(" · ") + e.value(S("state")).toString()},
+                  {S("binding"), slot > 0 ? S("<Leader> %1").arg(slot) : QString()},
+                  {S("enabled"), true},
+                  {S("reason"), QString()},
+                  {S("kind"), S("endpoint")},
+                  {S("colour"), e.value(S("colour"))}},
+                 6);
+        consider(S("Inspect ") + name + QLatin1Char(' ') + alias,
+                 {{S("id"), S("session.inspect")},
+                  {S("args"), QVariantMap{{S("endpointId"), e.value(S("id"))}}},
+                  {S("title"), S("Inspect ") + name},
+                  {S("subtitle"), S("Endpoint inspector")},
+                  {S("binding"), QString()},
+                  {S("enabled"), true},
+                  {S("reason"), QString()},
+                  {S("kind"), S("endpoint")},
+                  {S("colour"), e.value(S("colour"))}},
+                 -6);
     }
-    for (const QVariantMap& w : m_backend->workspaces()->rows())
-        consider(S("Workspace ") + w.value(S("name")).toString(), {{S("id"), S("workspace.activate")}, {S("args"), QVariantMap{{S("id"), w.value(S("id"))}}}, {S("title"), S("Workspace: ") + w.value(S("name")).toString()},
-                 {S("subtitle"), w.value(S("templateName")).toString()}, {S("binding"), S("<Leader> ⇧ %1").arg(w.value(S("slot")).toInt())}, {S("enabled"), true}, {S("reason"), QString()}, {S("kind"), S("workspace")}}, 4);
-    for (const QVariantMap& c : m_backend->commands()->rows())
+    for (const QVariantMap& w : m_workspace->workspaces()->rows())
+        consider(S("Workspace ") + w.value(S("name")).toString(),
+                 {{S("id"), S("workspace.activate")},
+                  {S("args"), QVariantMap{{S("id"), w.value(S("id"))}}},
+                  {S("title"), S("Workspace: ") + w.value(S("name")).toString()},
+                  {S("subtitle"), w.value(S("templateName")).toString()},
+                  {S("binding"),
+                   w.value(S("slot")).toInt() > 0 ? S("<Leader> ⇧ %1").arg(w.value(S("slot")).toInt()) : QString()},
+                  {S("enabled"), true},
+                  {S("reason"), QString()},
+                  {S("kind"), S("workspace")}},
+                 4);
+    for (const QVariant& v : commandList()) {
+        const QVariantMap c = v.toMap();
         consider(c.value(S("title")).toString() + QLatin1Char(' ') + c.value(S("id")).toString(),
-                 {{S("id"), c.value(S("id"))}, {S("args"), QVariantMap{}}, {S("title"), c.value(S("title"))}, {S("subtitle"), c.value(S("id"))}, {S("binding"), c.value(S("binding"))},
-                  {S("enabled"), c.value(S("enabled"))}, {S("reason"), c.value(S("reason"))}, {S("kind"), S("command")}}, 0);
-    std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.score != b.score ? a.score > b.score : a.order < b.order; });
+                 {{S("id"), c.value(S("id"))},
+                  {S("args"), QVariantMap{}},
+                  {S("title"), c.value(S("title"))},
+                  {S("subtitle"), c.value(S("id"))},
+                  {S("binding"), c.value(S("binding"))},
+                  {S("enabled"), c.value(S("enabled"))},
+                  {S("reason"), c.value(S("reason"))},
+                  {S("kind"), S("command")}},
+                 0);
+    }
+    std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+        return a.score != b.score ? a.score > b.score : a.order < b.order;
+    });
     QVariantList out;
     for (const Hit& h : hits) {
-        if (out.size() >= limit) break;
+        if (out.size() >= limit)
+            break;
         out.push_back(h.row);
     }
     return out;
 }
 
-void ShellController::updateInputOwner() {
-    QString owner;
-    QString tile;
-    if (m_backend->shielded()) owner = S("Shielded");
-    else if (m_leader.pending() || localUiActive()) owner = S("LocalCommand");
-    else if (!m_backend->focusedTileId().isEmpty() && m_backend->focusedEndpoint().value(S("acceptsInput")).toBool()) {
-        owner = S("RemoteFocused");
-        tile = m_backend->focusedTileId();
-    } else owner = S("NoTarget");
-    if (owner == m_inputOwner && tile == m_ownerTile) return;
-    // Safe focus transition (§12.5): the old target gets key-ups before anything else is routed.
-    if (m_inputOwner == S("RemoteFocused") && !m_ownerTile.isEmpty()) m_backend->releaseAllInput(m_ownerTile);
-    m_inputOwner = owner;
-    m_ownerTile = tile;
-    emit inputOwnerChanged();
+// ---------------- router wiring ----------------
+
+QString ShellController::endpointForSession(const QString& sessionId) const {
+    if (sessionId.isEmpty())
+        return {};
+    for (const QVariantMap& e : m_backend->endpoints()->rows())
+        if (e.value(S("sessionId")).toString() == sessionId)
+            return e.value(S("id")).toString();
+    return {};
 }
 
-void ShellController::leaderStateMaybeChanged() {
-    const bool pending = m_leader.pending();
-    if (pending == m_wasPending) return;
-    m_wasPending = pending;
-    if (pending) {
-        m_hudTimer.start(m_hudDelayMs);
-        m_timeoutTimer.start();
-    } else {
-        m_hudTimer.stop();
-        m_timeoutTimer.stop();
-        m_hud = false;
+quint64 ShellController::windowNumber(const QString& windowId) const {
+    return windowId.isEmpty() ? 0 : m_backend->remoteWindows()->byId(windowId).value(S("windowId")).toULongLong();
+}
+
+void ShellController::execute(const in::Actions& actions) {
+    bool ownerChanged = false;
+    for (const in::Action& action : actions) {
+        if (const auto* k = std::get_if<in::SendKey>(&action)) {
+            const QString session = idString(k->target);
+            const bool toWindow =
+                !m_activeWindow.isEmpty() &&
+                m_backend->remoteWindows()->byId(m_activeWindow).value(S("sessionId")).toString() == session;
+            m_backend->sendKey(k->target, k->event, toWindow ? windowNumber(m_activeWindow) : 0);
+        } else if (const auto* p = std::get_if<in::SendPointer>(&action)) {
+            const QString session = idString(p->target);
+            const QVariantMap win =
+                m_activeWindow.isEmpty() ? QVariantMap{} : m_backend->remoteWindows()->byId(m_activeWindow);
+            const bool toWindow = win.value(S("sessionId")).toString() == session;
+            m_backend->sendPointer(p->target, p->event, m_router.tracker().buttons(p->target),
+                                   toWindow ? win.value(S("windowId")).toULongLong() : 0,
+                                   toWindow && win.value(S("pixelSource")).toString() == S("surface")
+                                       ? win.value(S("surfaceId")).toString()
+                                       : QString());
+        } else if (const auto* r = std::get_if<in::ReleaseAll>(&action)) {
+            m_backend->releaseAllInput(r->target);
+            m_staleMods = m_physMods;  // whatever is still physically held is no longer down on the remote
+        } else if (const auto* c = std::get_if<in::InvokeCommand>(&action)) {
+            QVariantMap args;
+            for (const auto& [name, value] : c->command.args) {
+                bool isInt = false;
+                const int n = QString::fromStdString(value).toInt(&isInt);
+                args.insert(QString::fromStdString(name),
+                            isInt ? QVariant(n) : QVariant(QString::fromStdString(value)));
+            }
+            invoke(QString::fromStdString(c->command.id), args);
+        } else if (const auto* t = std::get_if<in::TargetChanged>(&action)) {
+            const QString session = t->current ? idString(*t->current) : QString();
+            m_targetEndpoint = endpointForSession(session);
+            m_staleMods = m_physMods;  // the new target never saw these go down
+            ownerChanged = true;
+            // Click-to-focus / hover focus chose the session: make the tile focus follow it.
+            if (!session.isEmpty() && m_activeWindow.isEmpty()) {
+                QString tile = m_workspace->sessionForTile(m_pointerTile) == session
+                                   ? m_pointerTile
+                                   : m_workspace->tileForSession(session);
+                if (!tile.isEmpty() && tile != m_workspace->focusedTileId())
+                    m_workspace->focusTile(tile);
+            }
+            reportFocus();
+            emit targetConfirmed(m_workspace->focusedTileId());
+        } else if (const auto* o = std::get_if<in::OwnershipChanged>(&action)) {
+            m_inputOwner = S(in::toString(o->state.state));
+            ownerChanged = true;
+            if (m_adapter && m_inhibitHostShortcuts) {
+                const bool remote =
+                    o->state.state == in::Ownership::RemoteFocused || o->state.state == in::Ownership::RemoteExclusive;
+                if (remote != m_adapter->shortcutsInhibited())
+                    (void)m_adapter->setSystemShortcutsInhibited(remote);
+            }
+        } else if (const auto* pc = std::get_if<in::PointerCaptureChanged>(&action)) {
+            bool captured = pc->captured, relative = pc->captured && pc->mode == in::PointerMode::Relative;
+            if (m_adapter) {
+                const auto st = m_adapter->setPointerCaptured(captured, relative);
+                if (captured && !st) {
+                    emit m_backend->notification(S("warn"), S("Pointer capture"),
+                                                 S("Not supported: ") + QString::fromStdString(st.error().message));
+                    m_captured = m_relative = false;
+                    execute(m_router.exitExclusive(nowNs()));  // never claim a capture the platform did not grant
+                    continue;
+                }
+            }
+            m_captured = captured;
+            m_relative = relative;
+            ownerChanged = true;
+            reportFocus();
+        }
     }
+    if (ownerChanged)
+        emit inputOwnerChanged();
+}
+
+void ShellController::syncSessions() {
+    QSet<QString> seen;
+    const std::uint64_t now = nowNs();
+    for (const QVariantMap& e : m_backend->endpoints()->rows()) {
+        const QString sid = e.value(S("sessionId")).toString();
+        if (sid.isEmpty())
+            continue;
+        seen.insert(sid);
+        const rws::SessionId session = idFrom<rws::SessionId>(sid);
+        const QString preset = m_settings ? m_settings->modifierPreset(e.value(S("id")).toString()) : S("physical");
+        if (m_presets.value(sid) != preset) {
+            m_presets.insert(sid, preset);
+            m_router.setModifierProfile(session, in::makeModifierProfile(presetFromName(preset), targetOs(e)));
+        }
+        const bool eligible = e.value(S("acceptsInput")).toBool();
+        const auto it = m_eligible.find(sid);
+        if (it == m_eligible.end() || *it != eligible) {
+            m_eligible.insert(sid, eligible);
+            execute(m_router.setSessionEligible(session, eligible, now));
+        }
+    }
+    for (auto it = m_eligible.begin(); it != m_eligible.end();) {
+        if (seen.contains(it.key())) {
+            ++it;
+            continue;
+        }
+        // The session is gone (worker crash, endpoint removed): nothing is deliverable any more.
+        execute(m_router.sessionLost(idFrom<rws::SessionId>(it.key())));
+        m_presets.remove(it.key());
+        it = m_eligible.erase(it);
+    }
+    const QString target = m_router.requestedTarget() ? idString(*m_router.requestedTarget()) : QString();
+    if (endpointForSession(target) != m_targetEndpoint) {
+        m_targetEndpoint = endpointForSession(target);
+        emit inputOwnerChanged();
+    }
+}
+
+void ShellController::syncTarget() {
+    QString session;
+    if (m_seamless && !m_activeWindow.isEmpty())
+        session = m_backend->remoteWindows()->byId(m_activeWindow).value(S("sessionId")).toString();
+    else
+        session = m_workspace->sessionForTile(m_workspace->focusedTileId());
+    std::optional<rws::SessionId> desired;
+    if (!session.isEmpty())
+        desired = idFrom<rws::SessionId>(session);
+    if (m_router.requestedTarget() != desired)
+        execute(m_router.requestTarget(desired, nowNs()));  // §12.5: releases the old target first
+    else
+        reportFocus();  // same session, different tile/window
+    emit uiChanged();   // uiDisplay follows the focused tile
+}
+
+void ShellController::reportFocus() {
+    FocusReport r;
+    r.workspaceId = m_workspace->activeWorkspace().value(S("id")).toString();
+    r.tileId = m_activeWindow.isEmpty() ? m_workspace->focusedTileId() : QString();
+    r.tilePersisted = m_workspace->tilePersisted(r.tileId) && !m_workspace->layoutIsVariant();
+    r.sessionId = m_router.requestedTarget() ? idString(*m_router.requestedTarget()) : QString();
+    r.windowId = windowNumber(m_activeWindow);
+    r.leaderActive = m_router.leader().pending();
+    r.inputCaptured = m_captured;
+    if (m_haveReport && r.workspaceId == m_lastReport.workspaceId && r.tileId == m_lastReport.tileId &&
+        r.sessionId == m_lastReport.sessionId && r.windowId == m_lastReport.windowId &&
+        r.leaderActive == m_lastReport.leaderActive && r.inputCaptured == m_lastReport.inputCaptured)
+        return;
+    m_lastReport = r;
+    m_haveReport = true;
+    m_backend->reportFocus(r);
+}
+
+void ShellController::updateLeaderState(const char* endReason) {
+    const bool pending = m_router.leader().pending();
+    const bool hud = m_router.leaderHudVisible(nowNs());
+    if (pending == m_leaderPending && hud == m_hud)
+        return;
+    const bool ended = m_leaderPending && !pending;
+    m_leaderPending = pending;
+    m_hud = hud;
+    if (pending && !m_tick.isActive())
+        m_tick.start();
+    if (ended && endReason)
+        emit leaderCancelled(S(endReason));
     emit leaderChanged();
-    updateInputOwner();
+    reportFocus();
+}
+
+void ShellController::tick() {
+    execute(m_router.tick(nowNs()));
+    updateLeaderState("timeout");
+    QString hover;
+    if (const auto c = m_router.hoverCandidate())
+        hover = m_workspace->tileForSession(idString(*c));
+    if (hover != m_hoverTile) {
+        m_hoverTile = hover;
+        emit hoverChanged();
+    }
+    if (!m_router.leader().pending() && !m_router.hover().config().enabled)
+        m_tick.stop();
 }
 
 void ShellController::enterLeader() {
-    if (m_backend->shielded()) return;
-    m_leader.enter(m_clock.elapsed());
-    leaderStateMaybeChanged();
+    if (m_backend->shielded() || m_router.leader().pending())
+        return;
+    const in::KeyChord chord = m_router.leader().config().leader;
+    in::KeyEvent k;
+    k.usage = chord.key;
+    k.modifiers = chord.mods;
+    k.pressed = true;
+    k.timeNs = nowNs();
+    execute(m_router.onKey(k));
+    k.pressed = false;
+    execute(m_router.onKey(k));
+    updateLeaderState(nullptr);
 }
 
-void ShellController::runLeaderResult(const LeaderResult& r) {
-    switch (r.kind) {
-        case LeaderResult::Command: leaderStateMaybeChanged(); invoke(r.command, r.args); break;
-        case LeaderResult::SendLeaderToRemote: {
-            leaderStateMaybeChanged();
-            if (m_inputOwner == S("RemoteFocused")) {
-                m_backend->sendKey(m_ownerTile, m_leader.leaderKey(), 0, m_leader.leaderMods(), true);
-                m_backend->sendKey(m_ownerTile, m_leader.leaderKey(), 0, m_leader.leaderMods(), false);
-            }
-            break;
-        }
-        case LeaderResult::Cancelled: emit leaderCancelled(S("unbound")); leaderStateMaybeChanged(); break;
-        default: leaderStateMaybeChanged(); break;
-    }
-}
+// ---------------- keys ----------------
 
-bool ShellController::handleKey(QKeyEvent* ev, const QString& windowId) {
-    const bool pressed = ev->type() == QEvent::KeyPress;
-    const int mods = static_cast<int>(ev->modifiers().toInt());
+bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text) {
     if (m_backend->shielded()) {  // no Leader, no forwarding; only the curtain sees keys
-        if (pressed && !ev->isAutoRepeat()) emit localKey(ev->key(), mods, QString());
+        const in::KeyEvent& ev = rawEv;
+        if (ev.pressed && !ev.repeat)
+            emit localKey(qtKey, qtModifiers, QString());
         return true;
     }
-    const LeaderResult r = m_leader.onKey(ev->key(), mods, pressed, ev->isAutoRepeat(), m_clock.elapsed());
-    if (r.kind != LeaderResult::Forward) {
-        runLeaderResult(r);
-        return true;
+    // Physical modifier state, and which of those modifiers the current target never saw go down (held across a
+    // focus switch or a release-all). Such "stale" modifiers must not colour what the new target receives (§38.2).
+    const std::uint32_t ownBit = in::modifierBitFor(rawEv.usage);
+    if (ownBit) {
+        if (rawEv.pressed)
+            m_physMods |= ownBit;
+        else
+            m_physMods &= ~ownBit;
+        m_staleMods &= ~ownBit;  // released, or freshly pressed (the router forwards this press to the target)
+        m_leaderHeldMods &= ~ownBit;
     }
-    if (m_textEntry && !(pressed && ev->key() == Qt::Key_Escape)) return false;  // native text field handles it
+    in::KeyEvent ev = rawEv;
+    const in::KeyChord leader = m_router.leader().config().leader;
+    const bool leaderChord = ev.pressed && ev.usage == leader.key &&
+                             ((ev.modifiers & in::kChordModMask) & ~ownBit) == (leader.mods & ~ownBit);
+    if (m_staleMods != 0 && !ownBit && !m_router.leader().pending() && !leaderChord &&
+        (ev.modifiers & m_staleMods) != 0) {
+        ev.modifiers &= ~m_staleMods;
+        ev.unicode = 0;  // the text Qt produced assumed the stale modifier; let the encoder derive it from the key
+    }
+    const bool before = m_router.leader().pending();
+    // The Leader key pressed again while pending. rws::input treats the bare key as "send Leader to the remote"
+    // before it looks at the keymap, which would make a binding on that key (<Leader> Space = overview with a
+    // Ctrl+Space Leader) unreachable. Keep both: the bare key runs its binding, the full chord pressed again is
+    // the pass-through.
+    if (!ownBit)
+        m_leaderHeldMods &= m_physMods;  // chord modifiers still held since activation
+    if (before && ev.pressed && !ev.repeat && ev.usage == leader.key && leader.mods != 0) {
+        const std::uint32_t effective = (ev.modifiers & in::kChordModMask) & ~m_leaderHeldMods;
+        const in::Command* bound = effective == 0 ? m_router.leader().keymap().lookup({ev.usage, 0}) : nullptr;
+        if (bound || effective == leader.mods) {
+            const in::Command command = bound ? *bound : in::Command{};
+            m_router.leader().reset();
+            m_swallowed.insert(ev.usage);
+            in::Actions actions;
+            if (bound)
+                actions.push_back(in::InvokeCommand{command});
+            execute(m_router.tick(nowNs()));  // ownership leaves LocalCommand before anything is sent
+            if (!bound) {
+                std::vector<in::KeyStroke> strokes;
+                static constexpr std::pair<std::uint32_t, in::Usage> mods[] = {{in::ModCtrl, in::key::LeftCtrl},
+                                                                               {in::ModShift, in::key::LeftShift},
+                                                                               {in::ModAlt, in::key::LeftAlt},
+                                                                               {in::ModSuper, in::key::LeftGui}};
+                for (const auto& [bit, usage] : mods)
+                    if (leader.mods & bit)
+                        strokes.push_back({usage, true});
+                strokes.push_back({leader.key, true});
+                strokes.push_back({leader.key, false});
+                for (auto it = std::rbegin(mods); it != std::rend(mods); ++it)
+                    if (leader.mods & it->first)
+                        strokes.push_back({it->second, false});
+                actions = m_router.sendKeyStrokes(strokes, nowNs());
+            }
+            execute(actions);
+            updateLeaderState(nullptr);
+            return true;
+        }
+    }
+    const in::Actions actions = m_router.onKey(ev);
+    if (!before && m_router.leader().pending())
+        m_leaderHeldMods = leader.mods & m_physMods;
+    const bool after = m_router.leader().pending();
+    bool acted = false;  // a command ran or the Leader chord was passed through: not a cancellation
+    for (const in::Action& a : actions)
+        acted = acted || std::holds_alternative<in::InvokeCommand>(a) || std::holds_alternative<in::SendKey>(a);
+    bool consumed = before || after;
+    if (ev.usage != in::kNoUsage) {
+        if (ev.pressed && consumed)
+            m_swallowed.insert(ev.usage);
+        else if (ev.pressed && m_swallowed.contains(ev.usage))
+            consumed = true;  // auto-repeat of a key Leader swallowed
+        else if (!ev.pressed && m_swallowed.remove(ev.usage))
+            consumed = true;
+    }
+    execute(actions);
+    updateLeaderState(acted ? nullptr : "unbound");
+    if (consumed)
+        return true;
+    if (m_textEntry && !(ev.pressed && qtKey == Qt::Key_Escape))
+        return false;  // a native text field handles it
     if (localUiActive()) {
-        if (pressed) emit localKey(ev->key(), mods, ev->text());
+        if (ev.pressed)
+            emit localKey(qtKey, qtModifiers, text);
         return true;
     }
-    const QList<uint> ucs = ev->text().toUcs4();
-    const quint32 unicode = ucs.size() == 1 ? ucs.first() : 0;
-    if (!windowId.isEmpty()) {
-        m_backend->sendKey(S("window:") + windowId, ev->key(), ev->nativeScanCode(), mods, pressed, unicode);
-        return true;
-    }
-    if (m_inputOwner == S("RemoteFocused") && !ev->isAutoRepeat())
-        m_backend->sendKey(m_ownerTile, ev->key(), ev->nativeScanCode(), mods, pressed, unicode);
-    return true;  // NoTarget: keys go nowhere, never to "the tile under the pointer" (§12.4)
+    return true;  // forwarded by the router, or NoTarget: keys go nowhere, never to "the tile under the pointer"
+                  // (§12.4)
+}
+
+bool ShellController::handleKey(QKeyEvent* ev) {
+    return processKey(rws::shell::toKeyEvent(*ev, nowNs()), ev->key(), static_cast<int>(ev->modifiers().toInt()),
+                      ev->text());
 }
 
 bool ShellController::eventFilter(QObject* watched, QEvent* event) {
-    if (event->type() == QEvent::WindowDeactivate && qobject_cast<QQuickWindow*>(watched)) {
-        // Keys released while another application has focus would otherwise stay down on the remote (§12.5).
-        if (m_inputOwner == S("RemoteFocused") && !m_ownerTile.isEmpty()) m_backend->releaseAllInput(m_ownerTile);
-        if (m_leader.pending()) { m_leader.cancel(); leaderStateMaybeChanged(); }
-        return false;
-    }
-    if (event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease) return false;
     auto* window = qobject_cast<QQuickWindow*>(watched);
-    if (!window) return false;
-    return handleKey(static_cast<QKeyEvent*>(event), window->property("rwsWindowId").toString());
+    if (!window)
+        return false;
+    switch (event->type()) {
+        case QEvent::KeyPress:
+        case QEvent::KeyRelease:
+            return handleKey(static_cast<QKeyEvent*>(event));
+        case QEvent::ShortcutOverride:
+            // Qt asks before treating a key as a shortcut; keys bound for the remote must never trigger local
+            // shortcuts.
+            if (!m_textEntry)
+                event->accept();
+            return false;
+        case QEvent::WindowActivate: {
+            const QVariant display = window->property("rwsDisplayIndex");
+            if (display.isValid()) {
+                if (m_adapter)
+                    m_adapter->setWindow(window);
+                if (!m_activeWindow.isEmpty()) {
+                    m_activeWindow.clear();
+                    syncTarget();
+                }
+                if (m_followActivation)
+                    setUiDisplay(display.toInt());
+            } else if (m_adapter && window->property("rwsWindowId").isValid()) {
+                m_adapter->setWindow(window);
+            }
+            return false;
+        }
+        case QEvent::MouseMove:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::Wheel: {
+            if (!(m_captured && m_relative))
+                return false;
+            // Relative (raw) pointer: deltas only, pointer pinned to the window centre; nothing reaches local chrome.
+            const auto target = m_router.activeTarget();
+            if (!target)
+                return true;
+            in::PointerEvent pe;
+            pe.over = target;
+            pe.timeNs = nowNs();
+            if (event->type() == QEvent::Wheel) {
+                auto* w = static_cast<QWheelEvent*>(event);
+                pe.kind = in::PointerEvent::Kind::Wheel;
+                pe.wheelX = w->angleDelta().x();
+                pe.wheelY = w->angleDelta().y();
+            } else {
+                auto* m = static_cast<QMouseEvent*>(event);
+                const QPoint centre = window->mapToGlobal(QPoint(window->width() / 2, window->height() / 2));
+                if (event->type() == QEvent::MouseMove) {
+                    const QPointF d = m->globalPosition() - QPointF(centre);
+                    if (qAbs(d.x()) < 0.5 && qAbs(d.y()) < 0.5)
+                        return true;  // our own warp
+                    pe.kind = in::PointerEvent::Kind::Move;
+                    pe.dx = static_cast<int>(std::lround(d.x() * window->devicePixelRatio()));
+                    pe.dy = static_cast<int>(std::lround(d.y() * window->devicePixelRatio()));
+                    QCursor::setPos(centre);
+                } else {
+                    pe.kind = in::PointerEvent::Kind::Button;
+                    pe.button = rws::shell::toButton(m->button());
+                    pe.pressed = event->type() == QEvent::MouseButtonPress;
+                }
+            }
+            execute(m_router.onPointer(pe));
+            return true;
+        }
+        default:
+            return false;
+    }
 }
 
-void ShellController::tilePointer(const QString& tileId, int kind, double rx, double ry, int buttons, int button, double wheelDx, double wheelDy) {
-    if (m_backend->shielded() || m_leader.pending() || localUiActive()) return;
-    const QVariantMap tileEp = m_backend->endpoint(m_backend->tiles()->byId(tileId).value(S("endpointId")).toString());
-    if (kind == 1 && !tileEp.value(S("identityState")).toString().isEmpty()) {  // clicking the blocking overlay = review
-        if (tileId != m_backend->focusedTileId()) m_backend->invokeCommand(S("focus.tile"), {{S("tileId"), tileId}});
-        invoke(S("view.identity.review"), {{S("endpointId"), tileEp.value(S("id"))}});
-        return;
+// ---------------- pointer ----------------
+
+void ShellController::pointerEvent(const QString& session, const QString& tileId, quint64, const QString&, int kind,
+                                   double rx, double ry, int button, double wheelDx, double wheelDy) {
+    in::PointerEvent pe;
+    pe.timeNs = nowNs();
+    pe.insideContent = rx >= 0 && ry >= 0;
+    pe.x = static_cast<std::int32_t>(std::clamp(rx, 0.0, 65535.0));
+    pe.y = static_cast<std::int32_t>(std::clamp(ry, 0.0, 65535.0));
+    if (!session.isEmpty())
+        pe.over = idFrom<rws::SessionId>(session);
+    switch (kind) {
+        case 1:
+        case 2:
+            pe.kind = in::PointerEvent::Kind::Button;
+            pe.button = rws::shell::toButton(static_cast<Qt::MouseButton>(button));
+            pe.pressed = kind == 1;
+            if (pe.button == in::PointerButton::None)
+                return;
+            break;
+        case 3:
+            pe.kind = in::PointerEvent::Kind::Wheel;
+            pe.wheelX = static_cast<std::int32_t>(std::clamp(wheelDx, -12000.0, 12000.0));
+            pe.wheelY = static_cast<std::int32_t>(std::clamp(wheelDy, -12000.0, 12000.0));
+            break;
+        default:
+            pe.kind = in::PointerEvent::Kind::Move;
+            break;
     }
-    if (tileId != m_backend->focusedTileId()) {
-        // Click-to-focus; the focusing click itself is not forwarded. Hover never moves keyboard focus (§12.7 default).
-        if (kind == 1) m_backend->invokeCommand(S("focus.tile"), {{S("tileId"), tileId}});
-        return;
-    }
-    if (m_inputOwner != S("RemoteFocused") || rx < 0 || ry < 0) return;
-    m_backend->sendPointer(tileId, kind, rx, ry, buttons, button, wheelDx, wheelDy);
+    m_pointerTile = tileId;
+    if (m_router.hover().config().enabled && !m_tick.isActive())
+        m_tick.start();
+    execute(m_router.onPointer(pe));
+    m_pointerTile.clear();
 }
 
-void ShellController::windowPointer(const QString& windowId, int kind, double rx, double ry, int buttons, int button, double wheelDx, double wheelDy) {
-    if (m_backend->shielded() || rx < 0 || ry < 0) return;
-    m_backend->sendPointer(S("window:") + windowId, kind, rx, ry, buttons, button, wheelDx, wheelDy);
+void ShellController::tilePointer(const QString& tileId, int kind, double rx, double ry, int, int button,
+                                  double wheelDx, double wheelDy) {
+    if (m_backend->shielded() || (m_captured && m_relative))
+        return;
+    const QVariantMap tile = m_workspace->tile(tileId);
+    const QVariantMap ep = m_backend->endpoint(tile.value(S("endpointId")).toString());
+    const QString session = ep.value(S("sessionId")).toString();
+    if (m_router.leader().pending() || localUiActive())
+        return;
+    if (kind == 1 && !ep.value(S("identityState")).toString().isEmpty()) {  // clicking the blocking overlay = review
+        m_workspace->focusTile(tileId);
+        invoke(S("identity.review"), {{S("endpointId"), ep.value(S("id"))}});
+        return;
+    }
+    // A tile whose endpoint cannot take input can still be focused (to wake / connect / inspect it).
+    if (kind == 1 && tileId != m_workspace->focusedTileId() && (session.isEmpty() || !m_eligible.value(session))) {
+        m_workspace->focusTile(tileId);
+        return;
+    }
+    // Exclusive capture: only the captured tile's own coordinates mean anything.
+    if (m_captured && tileId != m_workspace->focusedTileId())
+        return;
+    // Several tiles may show one session; only the focused tile's pointer is routed.
+    if (kind != 1 && tileId != m_workspace->focusedTileId() && !m_router.hover().config().enabled)
+        return;
+    if (kind == 1 && tileId != m_workspace->focusedTileId() &&
+        session == (m_router.requestedTarget() ? idString(*m_router.requestedTarget()) : QString())) {
+        m_workspace->focusTile(tileId);
+        return;
+    }
+    pointerEvent(session, tileId, 0, {}, kind, rx, ry, button, wheelDx, wheelDy);
+}
+
+void ShellController::windowPointer(const QString& windowId, int kind, double rx, double ry, int, int button,
+                                    double wheelDx, double wheelDy) {
+    if (m_backend->shielded() || !m_seamless)
+        return;
+    const QVariantMap win = m_backend->remoteWindows()->byId(windowId);
+    if (win.isEmpty())
+        return;
+    if (kind == 1 && windowId != m_activeWindow) {
+        windowActivated(windowId);
+        return;
+    }  // the activating click is not forwarded
+    if (windowId != m_activeWindow)
+        return;
+    pointerEvent(win.value(S("sessionId")).toString(), {}, win.value(S("windowId")).toULongLong(),
+                 win.value(S("surfaceId")).toString(), kind, rx, ry, button, wheelDx, wheelDy);
+}
+
+void ShellController::windowActivated(const QString& windowId) {
+    if (!m_seamless || windowId == m_activeWindow || m_backend->remoteWindows()->byId(windowId).isEmpty())
+        return;
+    m_activeWindow = windowId;
+    m_backend->windowCommand(windowId, S("focus"));
+    syncTarget();
+    emit inputOwnerChanged();
+}
+
+void ShellController::windowDeactivated(const QString& windowId) {
+    if (windowId != m_activeWindow)
+        return;
+    m_activeWindow.clear();
+    syncTarget();
+    emit inputOwnerChanged();
 }

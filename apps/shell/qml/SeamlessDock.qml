@@ -5,9 +5,11 @@ import QtQuick
 Rectangle {
     id: dock
     color: Theme.bg
-    visible: backend.seamless
+    visible: shell.seamless
+    property int rev: 0
+    Connections { target: backend.remoteWindows; function onDataChanged() { dock.rev++ } function onRowsInserted() { dock.rev++ } function onRowsRemoved() { dock.rev++ } function onModelReset() { dock.rev++ } }
     property var groups: {
-        var rows = [], n = backend.remoteWindows.count, by = {}, order = []
+        var rows = [], n = (dock.rev, backend.remoteWindows.count), by = {}, order = []
         for (var i = 0; i < n; ++i) {
             var w = backend.remoteWindows.get(i)
             if (!by[w.endpointId]) { by[w.endpointId] = []; order.push(w.endpointId) }
@@ -46,7 +48,15 @@ Rectangle {
                     }
                     Repeater {
                         model: modelData.windows
-                        Text { required property var modelData; text: "▫ " + modelData.title; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fXs }
+                        Text {
+                            required property var modelData
+                            text: (modelData.state === "minimised" ? "▁ " : "▫ ") + modelData.title + (modelData.state === "minimised" ? " (minimised)" : "")
+                            color: modelData.state === "minimised" ? Theme.textFaint : Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fXs
+                            Accessible.role: Accessible.Button
+                            Accessible.name: (modelData.state === "minimised" ? "Restore " : "Focus ") + modelData.title
+                            Accessible.onPressAction: backend.windowCommand(modelData.id, modelData.state === "minimised" ? "restore" : "focus")
+                            MouseArea { anchors.fill: parent; onClicked: backend.windowCommand(modelData.id, modelData.state === "minimised" ? "restore" : "focus") }
+                        }
                     }
                 }
             }

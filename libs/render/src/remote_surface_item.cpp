@@ -1,10 +1,11 @@
 #include "rws/render/remote_surface_item.h"
 
+#include <QtQml/qqml.h>
+
 #include <QPainter>
 #include <QPainterPath>
 #include <QQuickWindow>
 #include <QSGImageNode>
-#include <QtQml/qqml.h>
 #include <cstring>
 
 #include "rws/base/log.h"
@@ -38,17 +39,20 @@ RemoteSurfaceItem::RemoteSurfaceItem(QQuickItem* parent) : QQuickItem(parent) {
     setFlag(ItemHasContents, true);
     auto* reg = FrameSourceRegistry::instance();
     connect(reg, &FrameSourceRegistry::sourceChanged, this, [this](const QString& id) {
-        if (!m_injected && id == m_surfaceId) resolveSource();
+        if (!m_injected && id == m_surfaceId)
+            resolveSource();
     });
     connect(reg, &FrameSourceRegistry::frameReady, this, [this](const QString& id) {
-        if (!m_injected && id == m_surfaceId) pullFrame();
+        if (!m_injected && id == m_surfaceId)
+            pullFrame();
     });
 }
 
 RemoteSurfaceItem::~RemoteSurfaceItem() = default;
 
 void RemoteSurfaceItem::setSurfaceId(const QString& id) {
-    if (id == m_surfaceId) return;
+    if (id == m_surfaceId)
+        return;
     m_surfaceId = id;
     m_injected = false;
     emit surfaceIdChanged();
@@ -78,20 +82,23 @@ void RemoteSurfaceItem::resolveSource() {
 }
 
 void RemoteSurfaceItem::setFitMode(Fit f) {
-    if (f == m_fit) return;
+    if (f == m_fit)
+        return;
     m_fit = f;
     emit fitModeChanged();
     refreshGeometry();
     update();
 }
 void RemoteSurfaceItem::setSmoothSampling(bool s) {
-    if (s == m_smooth) return;
+    if (s == m_smooth)
+        return;
     m_smooth = s;
     emit smoothSamplingChanged();
     update();
 }
 void RemoteSurfaceItem::setFreshness(Freshness f) {
-    if (f == m_freshness) return;
+    if (f == m_freshness)
+        return;
     m_freshness = f;
     if (!pixelsVisible() && !m_image.isNull()) {
         // Identity-blocked / shielded: drop the cached pixels entirely rather than merely hiding them.
@@ -103,32 +110,39 @@ void RemoteSurfaceItem::setFreshness(Freshness f) {
         refreshGeometry();
     }
     emit freshnessChanged();
-    if (pixelsVisible()) pullFrame();
+    if (pixelsVisible())
+        pullFrame();
     update();
 }
 void RemoteSurfaceItem::setSourceRect(const QRectF& r) {
-    if (r == m_sourceRect) return;
+    if (r == m_sourceRect)
+        return;
     m_sourceRect = r;
     emit sourceRectChanged();
     refreshGeometry();
     update();
 }
 void RemoteSurfaceItem::setCursorOverlay(bool c) {
-    if (c == m_cursorOverlay) return;
+    if (c == m_cursorOverlay)
+        return;
     m_cursorOverlay = c;
     emit cursorOverlayChanged();
     update();
 }
 void RemoteSurfaceItem::setLive(bool l) {
-    if (l == m_live) return;
+    if (l == m_live)
+        return;
     m_live = l;
     emit liveChanged();
-    if (m_live) pullFrame();
+    if (m_live)
+        pullFrame();
 }
 
 void RemoteSurfaceItem::pullFrame() {
-    if (!m_source || !pixelsVisible()) return;
-    if (!m_live && !m_image.isNull()) return;
+    if (!m_source || !pixelsVisible())
+        return;
+    if (!m_live && !m_image.isNull())
+        return;
     m_cursor = m_source->cursor();
     auto view = m_source->acquireLatest();
     if (!view) {
@@ -152,24 +166,27 @@ void RemoteSurfaceItem::pullFrame() {
     const int w = static_cast<int>(view->width), h = static_cast<int>(view->height);
     const bool sizeChanged = m_image.width() != w || m_image.height() != h;
     const bool hadFrame = !m_image.isNull();
-    if (sizeChanged) m_image = QImage(w, h, QImage::Format_RGB32);
+    if (sizeChanged)
+        m_image = QImage(w, h, QImage::Format_RGB32);
     if (m_image.isNull()) {  // allocation failure
         m_source->release();
         return;
     }
     const std::uint64_t base = view->dirtyBaseSequence ? view->dirtyBaseSequence : view->sequence - 1;
-    const bool incremental = !sizeChanged && hadFrame && base == m_sequence && !view->dirty.empty() &&
-                             view->dirty.size() <= 256;
+    const bool incremental =
+        !sizeChanged && hadFrame && base == m_sequence && !view->dirty.empty() && view->dirty.size() <= 256;
     auto copyRect = [&](const DirtyRect& r) {
         const std::size_t bytes = static_cast<std::size_t>(r.w) * 4u;
         for (int y = r.y; y < r.y + r.h; ++y) {
-            const std::uint8_t* src = view->data + static_cast<std::size_t>(y) * view->stride + static_cast<std::size_t>(r.x) * 4u;
+            const std::uint8_t* src =
+                view->data + static_cast<std::size_t>(y) * view->stride + static_cast<std::size_t>(r.x) * 4u;
             std::memcpy(m_image.scanLine(y) + static_cast<std::size_t>(r.x) * 4u, src, bytes);
         }
     };
     if (incremental) {
         for (const DirtyRect& raw : view->dirty)
-            if (auto r = clampDirtyRect(raw, view->width, view->height)) copyRect(*r);
+            if (auto r = clampDirtyRect(raw, view->width, view->height))
+                copyRect(*r);
     } else {
         copyRect(DirtyRect{0, 0, w, h});
     }
@@ -180,14 +197,16 @@ void RemoteSurfaceItem::pullFrame() {
         emit remoteSizeChanged();
         refreshGeometry();
     }
-    if (!hadFrame) emit hasFrameChanged();
+    if (!hadFrame)
+        emit hasFrameChanged();
     emit frameAdvanced();
     update();
 }
 
 QRectF RemoteSurfaceItem::effectiveSource() const {
     const QRectF full(0, 0, m_image.width(), m_image.height());
-    if (m_sourceRect.isEmpty()) return full;
+    if (m_sourceRect.isEmpty())
+        return full;
     return m_sourceRect.intersected(full);  // crop metadata is untrusted too
 }
 
@@ -213,7 +232,8 @@ void RemoteSurfaceItem::geometryChange(const QRectF& n, const QRectF& o) {
 }
 
 QPointF RemoteSurfaceItem::mapToRemote(qreal x, qreal y, bool clampToEdge) const {
-    if (auto p = itemToRemote(currentFit(), x, y, clampToEdge)) return {p->x, p->y};
+    if (auto p = itemToRemote(currentFit(), x, y, clampToEdge))
+        return {p->x, p->y};
     return {-1, -1};
 }
 QPointF RemoteSurfaceItem::mapFromRemote(qreal rx, qreal ry) const {
@@ -250,7 +270,8 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
     bool cursorInside = false;
     if (showCursor) {
         cp = remoteToItem(fit, m_cursor.x, m_cursor.y);
-        cursorInside = cp.x >= fit.dest.x && cp.y >= fit.dest.y && cp.x <= fit.dest.x + fit.dest.w && cp.y <= fit.dest.y + fit.dest.h;
+        cursorInside = cp.x >= fit.dest.x && cp.y >= fit.dest.y && cp.x <= fit.dest.x + fit.dest.w &&
+                       cp.y <= fit.dest.y + fit.dest.h;
     }
     if (!showCursor || !cursorInside) {
         if (cursorNode) {
@@ -266,10 +287,12 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
         m_cursorDirty = true;
     }
     if (m_cursorDirty || m_cursorShapeSeq != m_cursor.shapeSequence || !cursorNode->texture()) {
-        const bool shapeOk = m_cursor.bgra && m_cursor.width > 0 && m_cursor.height > 0 && m_cursor.width <= 256 && m_cursor.height <= 256;
+        const bool shapeOk = m_cursor.bgra && m_cursor.width > 0 && m_cursor.height > 0 && m_cursor.width <= 256 &&
+                             m_cursor.height <= 256;
         if (shapeOk) {
             m_cursorImage = QImage(m_cursor.bgra, static_cast<int>(m_cursor.width), static_cast<int>(m_cursor.height),
-                                   static_cast<qsizetype>(m_cursor.width) * 4, QImage::Format_ARGB32_Premultiplied).copy();
+                                   static_cast<qsizetype>(m_cursor.width) * 4, QImage::Format_ARGB32_Premultiplied)
+                                .copy();
         } else {
             m_cursorImage = defaultCursorImage();
         }
@@ -277,7 +300,8 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
         m_cursorShapeSeq = m_cursor.shapeSequence;
         m_cursorDirty = false;
     }
-    const bool customShape = m_cursor.bgra && m_cursor.width > 0 && m_cursor.width <= 256 && m_cursor.height > 0 && m_cursor.height <= 256;
+    const bool customShape =
+        m_cursor.bgra && m_cursor.width > 0 && m_cursor.width <= 256 && m_cursor.height > 0 && m_cursor.height <= 256;
     const double hx = customShape ? std::clamp<double>(m_cursor.hotspotX, 0, m_cursor.width) : 1.5;
     const double hy = customShape ? std::clamp<double>(m_cursor.hotspotY, 0, m_cursor.height) : 1.5;
     cursorNode->setFiltering(QSGTexture::Linear);

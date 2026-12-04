@@ -4,19 +4,29 @@ import QtQuick
 // Design tokens for the shell's local chrome. Local UI is deliberately cool graphite with a single amber
 // "local command" accent so it can never be confused with remote pixels or with a host colour.
 QtObject {
+    // Accessibility options (§36), written by the shell from its settings.
+    property bool highContrast: false     // focus markers and text no longer depend on host colour or low contrast
+    property bool reducedMotion: false    // no geometry animation, no flash; state changes are instant
+    property real textScale: 1.0
+    property bool largeTargetOverlay: false
+    readonly property bool motion: !reducedMotion
+    // Marker colours that keep at least 7:1 against the dark chrome regardless of the host colour.
+    readonly property color focusMarker: highContrast ? "#FFFFFF" : local
+    readonly property color focusMarkerInk: "#000000"
+
     // Surfaces
     readonly property color bg: "#07090D"
     readonly property color surface0: "#0D1016"
     readonly property color surface1: "#131722"
     readonly property color surface2: "#1A2030"
     readonly property color surface3: "#232B3D"
-    readonly property color line: "#2A3245"
-    readonly property color lineStrong: "#3B4660"
+    readonly property color line: highContrast ? "#8C98B3" : "#2A3245"
+    readonly property color lineStrong: highContrast ? "#C9D2E6" : "#3B4660"
     readonly property color scrim: "#C8050709"
     // Text
     readonly property color text: "#E8ECF4"
-    readonly property color textDim: "#9AA5BA"
-    readonly property color textFaint: "#657089"
+    readonly property color textDim: highContrast ? "#D5DBE8" : "#9AA5BA"
+    readonly property color textFaint: highContrast ? "#B4BDCF" : "#657089"
     readonly property color textOnAccent: "#10131A"
     // Semantic
     readonly property color local: "#F5B83D"      // Leader / local command state
@@ -42,15 +52,15 @@ QtObject {
     // Type scale
     readonly property string sans: "DejaVu Sans"
     readonly property string mono: "DejaVu Sans Mono"
-    readonly property int fXs: 10
-    readonly property int fSm: 11
-    readonly property int fMd: 13
-    readonly property int fLg: 16
-    readonly property int fXl: 22
-    readonly property int fXxl: 34
+    readonly property int fXs: Math.round(10 * textScale)
+    readonly property int fSm: Math.round(11 * textScale)
+    readonly property int fMd: Math.round(13 * textScale)
+    readonly property int fLg: Math.round(16 * textScale)
+    readonly property int fXl: Math.round(22 * textScale)
+    readonly property int fXxl: Math.round(34 * textScale)
 
-    readonly property int animFast: 110
-    readonly property int animMed: 180
+    readonly property int animFast: reducedMotion ? 0 : 110
+    readonly property int animMed: reducedMotion ? 0 : 180
 
     function stateColor(state) {
         switch (state) {

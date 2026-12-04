@@ -3,19 +3,24 @@ import Rws.Render
 
 Item {
     id: tile
-    required property var item           // tile row from backend.tiles
+    property var item: ({})              // tile row from workspace.tiles
     property var ep: backend.endpointsById[item.endpointId] || ({})
-    property bool focused: backend.focusedTileId === item.id
-    property bool inputTarget: focused && shell.inputOwner === "RemoteFocused"
+    property bool focused: workspace.focusedTileId === item.id
+    property bool inputTarget: focused && (shell.inputOwner === "RemoteFocused" || shell.inputOwner === "RemoteExclusive") && shell.targetWindowId === ""
     property bool thumbnail: false        // overview cards reuse the tile with pointer routing disabled
+    readonly property bool compact: thumbnail || item.compact === true   // compact strip / picture-in-picture
+    readonly property bool hoverCandidate: shell.hoverCandidateTileId !== "" && shell.hoverCandidateTileId === item.id
     property color hostColour: ep.colour || Theme.idle
-    readonly property int frame: focused ? 3 : 1
+    readonly property int frame: focused ? (Theme.highContrast ? 5 : 3) : 1
 
     Accessible.role: Accessible.Pane
     Accessible.name: (ep.name || "Empty tile") + ", " + (ep.protocol || "") + " " + (ep.sessionModeLabel || "") + ", " + (ep.state || "")
-                     + (ep.protectedZone ? ", production trust zone" : "") + (inputTarget ? ", keyboard input target" : focused ? ", focused" : "")
+                     + (ep.protectedZone ? ", production trust zone" : "") + (inputTarget ? ", keyboard input target" : focused ? ", focused, no input" : "")
+                     + (item.temporary ? ", temporary geometry" : "") + (item.reason ? ", moved: " + item.reasonDetail : "")
+    Accessible.description: "Remote screen content is not exposed to assistive technology by the shell"
     Accessible.focusable: true
     Accessible.focused: focused
+    Accessible.onPressAction: if (!thumbnail) shell.invoke("tile.focus.tile", { tileId: item.id })
 
     Rectangle { anchors.fill: parent; color: Theme.surface0; radius: 4 }
 
@@ -33,6 +38,7 @@ Item {
                  : tile.ep.freshness === "cached" ? RemoteSurface.Cached : RemoteSurface.Blocked
         live: tile.ep.freshness === "live" || tile.ep.freshness === "quiet"
         cursorOverlay: !tile.thumbnail
+        Accessible.ignored: true   // remote pixels: no semantic access is claimed (§36)
     }
 
     StateOverlay { anchors.fill: surface; ep: tile.ep }
@@ -44,6 +50,8 @@ Item {
         hoverEnabled: true
         acceptedButtons: Qt.AllButtons
         cursorShape: tile.inputTarget && surface.pixelsVisible ? Qt.BlankCursor : Qt.ArrowCursor
+        // Item coordinates -> remote framebuffer pixel through rws::layout (computeFit + tileToRemote, §13.2):
+        // (-1,-1) outside the content rectangle, clamped to the edge while a button is held (drag).
         function send(kind, mouse) {
             var p = surface.mapToRemote(mouse.x, mouse.y, pressedButtons !== 0 && kind !== 1)
             shell.tilePointer(tile.item.id, kind, p.x, p.y, mouse.buttons, mouse.button, 0, 0)
@@ -64,6 +72,21 @@ Item {
         radius: 4
         border.width: tile.frame
         border.color: tile.focused ? (tile.inputTarget ? tile.hostColour : Theme.alpha(tile.hostColour, 0.55)) : Theme.line
+    }
+    // High-contrast focus marker (§36): a white/black double outline that does not depend on the host colour.
+    Rectangle {
+        visible: Theme.highContrast && tile.focused && !tile.thumbnail
+        anchors.fill: parent; anchors.margins: -1
+        color: "transparent"; radius: 5
+        border.width: 2; border.color: Theme.focusMarker
+        Rectangle { anchors.fill: parent; anchors.margins: 2; color: "transparent"; radius: 4; border.width: 2; border.color: Theme.focusMarkerInk }
+    }
+    // Hover-focus candidate (§12.7): the indicator changes before keyboard routing does.
+    Rectangle {
+        visible: tile.hoverCandidate && !tile.focused
+        anchors.fill: parent; color: "transparent"; radius: 4
+        border.width: 2; border.color: Theme.local
+        Chip { x: 8; anchors.bottom: parent.bottom; anchors.bottomMargin: 8; text: "HOVER · focus follows in a moment"; fg: Theme.textOnAccent; bg: Theme.local; bold: true }
     }
     Repeater {
         model: tile.inputTarget && !tile.thumbnail ? 4 : 0
@@ -117,8 +140,9 @@ Item {
                 Text { anchors.centerIn: parent; text: tile.ep.slot > 0 ? tile.ep.slot : "·"; color: Theme.textOnAccent; font.family: Theme.mono; font.pixelSize: Theme.fSm; font.bold: true }
             }
             Text { text: tile.ep.name || "—"; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
-            Chip { visible: !tile.thumbnail; text: Theme.osLabel(tile.ep.os); mono: true; anchors.verticalCenter: parent.verticalCenter }
+            Chip { visible: !tile.compact; text: Theme.osLabel(tile.ep.os); mono: true; anchors.verticalCenter: parent.verticalCenter }
             Chip {
+                visible: !tile.compact || tile.thumbnail
                 text: (tile.ep.protocol || "") + " · " + (tile.ep.sessionModeLabel || "")
                 mono: true
                 fg: tile.ep.sessionMode === "console" ? Theme.warn : Theme.textDim
@@ -132,22 +156,26 @@ Item {
                 Text { text: tile.ep.state || ""; color: Theme.stateColor(tile.ep.state); font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
             }
             Text {
-                visible: !tile.thumbnail && tile.ep.latencyMs >= 0
+                visible: !tile.compact && tile.ep.latencyMs >= 0
                 text: tile.ep.latencyMs + " ms"
                 color: tile.ep.health === "good" ? Theme.textDim : tile.ep.health === "degraded" ? Theme.warn : Theme.danger
                 font.family: Theme.mono; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter
             }
-            Chip { visible: !tile.thumbnail && backend.audio.sourceEndpointId === tile.ep.id && !backend.audio.mutedAll; text: "♪ AUDIO"; fg: Theme.info; anchors.verticalCenter: parent.verticalCenter }
+            Chip { visible: !tile.compact && backend.audio.sourceEndpointId === tile.ep.id && !backend.audio.mutedAll; text: "♪ AUDIO"; fg: Theme.info; anchors.verticalCenter: parent.verticalCenter }
             Chip {
                 visible: tile.inputTarget
-                text: "⌨ INPUT"
+                text: shell.pointerCaptured ? "⌨ INPUT · POINTER CAPTURED" : "⌨ INPUT"
                 bold: true
-                fg: Theme.textOnAccent
-                bg: tile.hostColour
+                fg: Theme.highContrast ? Theme.focusMarkerInk : Theme.textOnAccent
+                bg: Theme.highContrast ? Theme.focusMarker : tile.hostColour
                 anchors.verticalCenter: parent.verticalCenter
             }
             Chip { visible: tile.focused && !tile.inputTarget && !tile.thumbnail; text: "FOCUSED · NO INPUT"; fg: Theme.textDim; stroke: Theme.lineStrong; anchors.verticalCenter: parent.verticalCenter }
-            Chip { visible: !tile.thumbnail && backend.maximisedTileId === tile.item.id; text: "MAXIMISED · temporary"; fg: Theme.local; anchors.verticalCenter: parent.verticalCenter }
+            Chip { visible: !tile.thumbnail && workspace.maximisedTileId === tile.item.id; text: "MAXIMISED · temporary"; fg: Theme.local; anchors.verticalCenter: parent.verticalCenter }
+            Chip { visible: !tile.thumbnail && workspace.peekTileId === tile.item.id; text: "PEEK · temporary"; fg: Theme.local; anchors.verticalCenter: parent.verticalCenter }
+            Chip { visible: !tile.thumbnail && tile.item.pip === true && tile.item.temporary === true && workspace.peekTileId !== tile.item.id; text: "PiP"; fg: Theme.local; anchors.verticalCenter: parent.verticalCenter }
+            Chip { visible: !tile.compact && tile.item.temporary === true && workspace.swapped && workspace.maximisedTileId !== tile.item.id && tile.item.pip !== true; text: "SWAPPED · temporary"; fg: Theme.local; anchors.verticalCenter: parent.verticalCenter }
+            Chip { visible: !tile.compact && (tile.item.fitMode || "contain") !== "contain"; text: tile.item.fitMode === "oneToOne" ? "1:1" : (tile.item.fitMode || "").toUpperCase(); mono: true; anchors.verticalCenter: parent.verticalCenter }
         }
     }
 
@@ -155,7 +183,7 @@ Item {
     Rectangle {
         id: flash
         anchors.centerIn: parent
-        visible: opacity > 0 && !tile.thumbnail
+        visible: opacity > 0 && !tile.thumbnail && !tile.compact
         opacity: 0
         width: flashText.implicitWidth + 48; height: 64; radius: 12
         color: Theme.alpha(Theme.surface1, 0.94)
@@ -168,5 +196,15 @@ Item {
             NumberAnimation { target: flash; property: "opacity"; to: 0; duration: 260 }
         }
     }
-    onFocusedChanged: if (focused && !thumbnail && !headless) flashAnim.restart()
+    // Optional persistent large target overlay (§36) instead of the brief flash.
+    Rectangle {
+        visible: Theme.largeTargetOverlay && tile.inputTarget && !tile.compact
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 18
+        width: bigText.implicitWidth + 40; height: 52; radius: 10
+        color: Theme.highContrast ? Theme.focusMarker : Theme.alpha(Theme.surface1, 0.94)
+        border.width: 3; border.color: Theme.highContrast ? Theme.focusMarkerInk : tile.hostColour
+        Text { id: bigText; anchors.centerIn: parent; text: "⌨ INPUT ▸ " + (tile.ep.name || ""); color: Theme.highContrast ? Theme.focusMarkerInk : Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fXl; font.bold: true }
+    }
+    onFocusedChanged: if (focused && !thumbnail && !headless && Theme.motion) flashAnim.restart()
 }

@@ -8,7 +8,7 @@ Rectangle {
     Accessible.role: Accessible.AlertMessage
     Accessible.name: "Shielded. Remote screens are hidden and no input is forwarded. Press Enter to unlock."
     function handleKey(key, mods, text) {
-        if (key === Qt.Key_Return || key === Qt.Key_Enter) backend.invokeCommand("security.shield.off", {})
+        if (key === Qt.Key_Return || key === Qt.Key_Enter) shell.invoke("security.shield", { enabled: false })
     }
     MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: (w) => w.accepted = true }
     Hatch { anchors.fill: parent; stripe: Theme.idle; stripeOpacity: 0.07; spacing: 34; thickness: 12 }

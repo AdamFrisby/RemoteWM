@@ -20,7 +20,7 @@ Rectangle {
     color: Theme.alpha(Theme.surface1, 0.97)
     border.width: 1; border.color: Theme.alpha(Theme.local, 0.7)
     Accessible.role: Accessible.ToolTip
-    Accessible.name: "Leader pending. Press a command key, or Escape to cancel."
+    Accessible.name: "Leader pending. Press a command key, or Escape to cancel. " + shell.leaderHints.length + " commands listed."
 
     Row {
         x: 20; y: 14; spacing: 8

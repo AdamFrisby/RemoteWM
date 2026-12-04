@@ -12,7 +12,8 @@ namespace rws::render {
 namespace {
 QFont uiFont(int px, bool bold = false, bool mono = false) {
     QFont f(mono ? QStringLiteral("DejaVu Sans Mono") : QStringLiteral("DejaVu Sans"));
-    if (mono) f.setStyleHint(QFont::Monospace);
+    if (mono)
+        f.setStyleHint(QFont::Monospace);
     f.setPixelSize(px);
     f.setBold(bold);
     return f;
@@ -23,8 +24,12 @@ void drawWindow(QPainter& p, const QString& os, const QRect& r, const QString& t
     p.setPen(Qt::NoPen);
     p.setBrush(QColor(0, 0, 0, 70));
     p.drawRoundedRect(r.adjusted(-4, 2, 6, 10), 10, 10);
-    const QColor body = kind == 1 ? QColor(0x0f, 0x11, 0x17) : (os == QLatin1String("linux") ? QColor(0x1e, 0x21, 0x2b) : QColor(0xf6, 0xf7, 0xf9));
-    const QColor bar = os == QLatin1String("windows") ? QColor(0xff, 0xff, 0xff) : os == QLatin1String("macos") ? QColor(0xe6, 0xe4, 0xe8) : QColor(0x2a, 0x2e, 0x3b);
+    const QColor body = kind == 1
+                            ? QColor(0x0f, 0x11, 0x17)
+                            : (os == QLatin1String("linux") ? QColor(0x1e, 0x21, 0x2b) : QColor(0xf6, 0xf7, 0xf9));
+    const QColor bar = os == QLatin1String("windows") ? QColor(0xff, 0xff, 0xff)
+                       : os == QLatin1String("macos") ? QColor(0xe6, 0xe4, 0xe8)
+                                                      : QColor(0x2a, 0x2e, 0x3b);
     const QColor barText = os == QLatin1String("linux") ? QColor(0xe0, 0xe4, 0xee) : QColor(0x30, 0x34, 0x40);
     const int radius = os == QLatin1String("windows") ? 4 : 9;
     p.setBrush(body);
@@ -67,7 +72,8 @@ void drawWindow(QPainter& p, const QString& os, const QRect& r, const QString& t
         p.setPen(Qt::NoPen);
         p.setBrush(dark ? QColor(0x17, 0x19, 0x21) : QColor(0xea, 0xec, 0xf0));
         p.drawRect(QRect(c.x(), c.y(), 56, c.height()));
-        const QColor pal[5] = {accent, QColor(0xc7, 0x92, 0xea), QColor(0x9c, 0xcc, 0x65), QColor(0xff, 0xb7, 0x4d), dark ? QColor(0x8a, 0x93, 0xa6) : QColor(0x70, 0x78, 0x8a)};
+        const QColor pal[5] = {accent, QColor(0xc7, 0x92, 0xea), QColor(0x9c, 0xcc, 0x65), QColor(0xff, 0xb7, 0x4d),
+                               dark ? QColor(0x8a, 0x93, 0xa6) : QColor(0x70, 0x78, 0x8a)};
         quint32 seed = 0x9e3779b9u * static_cast<quint32>(title.size() + 3);
         int y = c.y() + 18;
         int line = 1;
@@ -93,15 +99,28 @@ void drawWindow(QPainter& p, const QString& os, const QRect& r, const QString& t
         }
     } else if (kind == 1) {  // terminal
         p.setFont(uiFont(14, false, true));
-        static const char* lines[] = {"$ cmake --build build/dev -j32", "[ 12%] Building CXX object libs/layout/zones.cpp.o", "[ 31%] Building CXX object libs/input/leader.cpp.o",
-                                      "[ 58%] Linking CXX static library librws_frame.a", "[ 77%] Building CXX object apps/shell/main.cpp.o", "[100%] Built target rws-shell",
-                                      "$ ctest --output-on-failure", "    Start 1: rws_base_tests", "1/9 Test #1: rws_base_tests ..........   Passed    0.02 sec",
-                                      "    Start 2: rws_layout_tests", "2/9 Test #2: rws_layout_tests ........   Passed    0.11 sec", "$ git status --short", " M apps/shell/qml/Tile.qml", "$ _"};
+        static const char* lines[] = {"$ cmake --build build/dev -j32",
+                                      "[ 12%] Building CXX object libs/layout/zones.cpp.o",
+                                      "[ 31%] Building CXX object libs/input/leader.cpp.o",
+                                      "[ 58%] Linking CXX static library librws_frame.a",
+                                      "[ 77%] Building CXX object apps/shell/main.cpp.o",
+                                      "[100%] Built target rws-shell",
+                                      "$ ctest --output-on-failure",
+                                      "    Start 1: rws_base_tests",
+                                      "1/9 Test #1: rws_base_tests ..........   Passed    0.02 sec",
+                                      "    Start 2: rws_layout_tests",
+                                      "2/9 Test #2: rws_layout_tests ........   Passed    0.11 sec",
+                                      "$ git status --short",
+                                      " M apps/shell/qml/Tile.qml",
+                                      "$ _"};
         int y = c.y() + 26;
         for (const char* l : lines) {
-            if (y > c.bottom() - 8) break;
+            if (y > c.bottom() - 8)
+                break;
             const QString s = QString::fromLatin1(l);
-            p.setPen(s.startsWith(QLatin1Char('$')) ? accent : s.contains(QLatin1String("Passed")) ? QColor(0x7b, 0xd8, 0x8f) : QColor(0xc8, 0xcd, 0xd8));
+            p.setPen(s.startsWith(QLatin1Char('$'))        ? accent
+                     : s.contains(QLatin1String("Passed")) ? QColor(0x7b, 0xd8, 0x8f)
+                                                           : QColor(0xc8, 0xcd, 0xd8));
             p.drawText(c.x() + 16, y, s);
             y += 22;
         }
@@ -112,7 +131,8 @@ void drawWindow(QPainter& p, const QString& os, const QRect& r, const QString& t
         p.drawRoundedRect(QRect(c.x() + 16, c.y() + 12, c.width() - 32, 30), 15, 15);
         p.setFont(uiFont(13));
         p.setPen(dark ? QColor(0x9a, 0xa3, 0xb5) : QColor(0x60, 0x68, 0x78));
-        p.drawText(QRect(c.x() + 34, c.y() + 12, c.width() - 60, 30), Qt::AlignVCenter, QStringLiteral("https://ci.internal.example/pipelines/") + title.toLower().remove(QLatin1Char(' ')));
+        p.drawText(QRect(c.x() + 34, c.y() + 12, c.width() - 60, 30), Qt::AlignVCenter,
+                   QStringLiteral("https://ci.internal.example/pipelines/") + title.toLower().remove(QLatin1Char(' ')));
         p.setPen(Qt::NoPen);
         const int cols = std::max(2, c.width() / 240);
         const int cw = (c.width() - 32 - (cols - 1) * 14) / cols;
@@ -124,7 +144,8 @@ void drawWindow(QPainter& p, const QString& os, const QRect& r, const QString& t
             p.setBrush(a);
             for (int b = 0; b < 9; ++b) {
                 const int bh = 14 + ((i * 37 + b * 53) % 70);
-                p.drawRect(card.x() + 14 + b * ((cw - 28) / 9), card.bottom() - 12 - bh, std::max(4, (cw - 28) / 9 - 5), bh);
+                p.drawRect(card.x() + 14 + b * ((cw - 28) / 9), card.bottom() - 12 - bh, std::max(4, (cw - 28) / 9 - 5),
+                           bh);
             }
         }
     }
@@ -146,7 +167,8 @@ TestPatternFrameSource::TestPatternFrameSource(Config config) : m_cfg(std::move(
 
 QRect TestPatternFrameSource::clockRect() const {
     const int W = m_cfg.size.width(), H = m_cfg.size.height();
-    if (m_cfg.os == QLatin1String("windows")) return QRect(W - 250, H - 44, 240, 44);
+    if (m_cfg.os == QLatin1String("windows"))
+        return QRect(W - 250, H - 44, 240, 44);
     return QRect(W - 270, 0, 262, m_cfg.os == QLatin1String("macos") ? 26 : 30);
 }
 QRect TestPatternFrameSource::tickerRect() const {
@@ -206,7 +228,8 @@ void TestPatternFrameSource::renderBase() {
         p.fillRect(0, 0, W, 26, QColor(0x20, 0x16, 0x2c, 200));
         p.setFont(uiFont(13, true));
         p.setPen(QColor(255, 255, 255, 230));
-        p.drawText(QRect(16, 0, 600, 26), Qt::AlignVCenter, QStringLiteral("●  Xcode   File   Edit   View   Product   Window   Help"));
+        p.drawText(QRect(16, 0, 600, 26), Qt::AlignVCenter,
+                   QStringLiteral("●  Xcode   File   Edit   View   Product   Window   Help"));
         p.setPen(Qt::NoPen);
         const int dockW = 9 * 58 + 20;
         p.setBrush(QColor(255, 255, 255, 60));
@@ -236,9 +259,15 @@ void TestPatternFrameSource::renderBase() {
     const QRect w1(W * 3 / 100 + (m_cfg.variant % 2) * 20, top, W * 54 / 100, availH * 92 / 100);
     const QRect w2(W * 60 / 100, top + availH * 4 / 100, W * 37 / 100, availH * 46 / 100);
     const QRect w3(W * 52 / 100, top + availH * 54 / 100, W * 44 / 100, availH * 44 / 100);
-    const QString t1 = os == QLatin1String("windows") ? QStringLiteral("Visual Studio — RemoteWM.sln") : os == QLatin1String("macos") ? QStringLiteral("Xcode — RwsCompanion") : QStringLiteral("workspace.cpp — Code");
-    const QString t2 = os == QLatin1String("windows") ? QStringLiteral("Windows PowerShell") : os == QLatin1String("macos") ? QStringLiteral("zsh — build") : QStringLiteral("Terminal — ") + base;
-    const QString t3 = os == QLatin1String("windows") ? QStringLiteral("Edge — Pipelines") : os == QLatin1String("macos") ? QStringLiteral("Safari — Pipelines") : QStringLiteral("Firefox — Pipelines");
+    const QString t1 = os == QLatin1String("windows") ? QStringLiteral("Visual Studio — RemoteWM.sln")
+                       : os == QLatin1String("macos") ? QStringLiteral("Xcode — RwsCompanion")
+                                                      : QStringLiteral("workspace.cpp — Code");
+    const QString t2 = os == QLatin1String("windows") ? QStringLiteral("Windows PowerShell")
+                       : os == QLatin1String("macos") ? QStringLiteral("zsh — build")
+                                                      : QStringLiteral("Terminal — ") + base;
+    const QString t3 = os == QLatin1String("windows") ? QStringLiteral("Edge — Pipelines")
+                       : os == QLatin1String("macos") ? QStringLiteral("Safari — Pipelines")
+                                                      : QStringLiteral("Firefox — Pipelines");
     m_windows.push_back({QStringLiteral("editor"), t1, QStringLiteral("Editor"), w1});
     m_windows.push_back({QStringLiteral("terminal"), t2, QStringLiteral("Terminal"), w2});
     m_windows.push_back({QStringLiteral("browser"), t3, QStringLiteral("Browser"), w3});
@@ -255,14 +284,16 @@ void TestPatternFrameSource::renderDynamic(bool full) {
     const QRect ticker = tickerRect();
     QPainter p(&m_frame);
     if (!full) {
-        for (const QRect& r : {prevBall, clock, ticker}) p.drawImage(r.topLeft(), m_base, r);
+        for (const QRect& r : {prevBall, clock, ticker})
+            p.drawImage(r.topLeft(), m_base, r);
     }
     p.setRenderHint(QPainter::Antialiasing);
     // Clock + frame counter
     p.setFont(uiFont(13, true, true));
     p.setPen(m_cfg.os == QLatin1String("linux") ? QColor(0xd8, 0xdc, 0xe6) : QColor(255, 255, 255));
     p.drawText(clock.adjusted(0, 0, -8, 0), Qt::AlignRight | Qt::AlignVCenter,
-               QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")) + QStringLiteral("  f#") + QString::number(m_step));
+               QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")) + QStringLiteral("  f#") +
+                   QString::number(m_step));
     // Progress ticker inside the last window
     p.setPen(Qt::NoPen);
     p.setBrush(QColor(127, 127, 127, 90));
@@ -286,17 +317,20 @@ void TestPatternFrameSource::advance() {
     ++m_step;
     renderDynamic(false);
     ++m_sequence;
-    if (m_wake) m_wake();
+    if (m_wake)
+        m_wake();
 }
 
 void TestPatternFrameSource::setCursorPosition(int x, int y) {
     m_cursor.x = std::clamp(x, 0, m_cfg.size.width() - 1);
     m_cursor.y = std::clamp(y, 0, m_cfg.size.height() - 1);
-    if (m_wake) m_wake();
+    if (m_wake)
+        m_wake();
 }
 
 std::optional<FrameView> TestPatternFrameSource::acquireLatest() {
-    if (m_frame.isNull()) return std::nullopt;
+    if (m_frame.isNull())
+        return std::nullopt;
     FrameView v;
     v.data = m_frame.constBits();
     v.size = static_cast<std::size_t>(m_frame.sizeInBytes());
@@ -304,7 +338,11 @@ std::optional<FrameView> TestPatternFrameSource::acquireLatest() {
     v.height = static_cast<std::uint32_t>(m_frame.height());
     v.stride = static_cast<std::uint32_t>(m_frame.bytesPerLine());
     v.sequence = m_sequence;
-    static QElapsedTimer clock = [] { QElapsedTimer t; t.start(); return t; }();
+    static QElapsedTimer clock = [] {
+        QElapsedTimer t;
+        t.start();
+        return t;
+    }();
     v.timestampUs = clock.nsecsElapsed() / 1000;
     v.dirty = m_dirty;
     return v;

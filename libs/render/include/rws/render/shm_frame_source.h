@@ -23,9 +23,13 @@ public:
     void setWakeCallback(std::function<void()> cb) override { m_wake = std::move(cb); }
 
     // FrameReady / cursor notifications from core. Also safe to call from a poll timer.
-    void notifyFrameReady() { if (m_wake) m_wake(); }
+    void notifyFrameReady() {
+        if (m_wake)
+            m_wake();
+    }
     void setCursorPosition(int x, int y, bool visible);
-    void setCursorShape(std::uint32_t w, std::uint32_t h, std::int32_t hotX, std::int32_t hotY, const std::string& bgra);
+    void setCursorShape(std::uint32_t w, std::uint32_t h, std::int32_t hotX, std::int32_t hotY,
+                        const std::string& bgra);
     void clearCursor();  // cursor embedded in the framebuffer / unknown
 
     const std::string& name() const { return m_name; }

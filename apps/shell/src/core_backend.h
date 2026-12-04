@@ -20,18 +20,27 @@ public:
     explicit CoreBackend(const QString& socketPath = {}, QObject* parent = nullptr);
     ~CoreBackend() override;
 
+    QString persistenceLabel() const override { return QStringLiteral("rws-core"); }
+    void saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool activate) override;
+    void saveTopologyProfile(const rws::layout::TopologyProfile& profile) override;
+    bool setWorkspaceProtected(const QString& workspaceId, bool protect) override;
     bool invokeCommand(const QString& id, const QVariantMap& args = {}) override;
-    void sendKey(const QString& target, int qtKey, quint32 nativeScanCode, int modifiers, bool pressed, quint32 unicode = 0) override;
-    void sendPointer(const QString& target, int kind, double x, double y, int buttons, int button, double wheelDx, double wheelDy) override;
-    void releaseAllInput(const QString& target) override;
+    void sendKey(const rws::SessionId& session, const rws::input::KeyEvent& ev, quint64 windowId) override;
+    void sendPointer(const rws::SessionId& session, const rws::input::PointerEvent& ev, quint32 buttons,
+                     quint64 windowId, const QString& surfaceId) override;
+    void releaseAllInput(const rws::SessionId& session) override;
+    void reportFocus(const FocusReport& focus) override;
+    void reportTileGeometry(const TileReport& tile) override;
+    void reportTopology(const rws::layout::Topology& topology) override;
+    void reportLockState(bool locked) override;
+    bool requestRemoteResize(const rws::SessionId& session, const QSize& pixels) override;
     QString addEndpoint(const QVariantMap& spec) override;
     void submitSecret(const QString& requestId, const QString& secret) override;
-    void windowMoveRequested(const QString& windowId, int x, int y) override;
-    void windowResizeRequested(const QString& windowId, int width, int height) override;
-    void windowCloseRequested(const QString& windowId) override;
-    void windowActivateRequested(const QString& windowId) override;
+    void windowCommand(const QString& windowId, const QString& action, const QRect& rect = {}) override;
     void decideIdentity(const QString& sessionId, bool accept, bool pin) override;
     void reviewIdentity(const QString& endpointId) override;
+
+    quint64 inputEnvelopesSent() const { return m_inputSequence; }
 
 private:
     using Reply = std::function<void(const rws::v1::Response&)>;
@@ -55,21 +64,18 @@ private:
     void applySnapshot(const rws::v1::Snapshot& snap);
     void request(rws::v1::ClientToCore& msg, Reply reply = {});
     void fire(rws::v1::ClientToCore& msg);
-    bool coreCommand(const std::string& id, const std::map<std::string, std::string>& args, const QString& what, Reply extra = {});
+    bool coreCommand(const std::string& id, const std::map<std::string, std::string>& args, const QString& what,
+                     Reply extra = {});
     void scheduleRebuild();
     void rebuild();
     void syncSurface(const rws::v1::SurfaceInfo& s, bool removed);
     void dropSessionSurfaces(const std::string& sessionId, const rws::v1::Session* keep);
-    void reportFocus();
     void applyCoreFocus(const rws::v1::FocusState& f);
-    bool focusDirectionLocal(const QString& dir);
-    void reportTopology();
-    void setLocalFocus(const QString& tileId);
     void finishEndpointCredential(const QString& requestId);
     const rws::v1::Session* sessionForEndpoint(const std::string& endpointId) const;
     const rws::v1::Workspace* activeWorkspace() const;
-    // target -> session id bytes (+ window id); empty when unknown.
-    std::string resolveTarget(const QString& target, quint64* windowId = nullptr) const;
+    // "<session uuid>:<window number>" -> session id bytes (+ window number); empty when unknown.
+    std::string resolveWindow(const QString& windowId, quint64* number = nullptr) const;
     QVariantMap endpointRow(const rws::v1::Endpoint& e) const;
     void refreshIdentityPrompt();
     bool identityChanged(const rws::v1::Session& s) const;
@@ -81,20 +87,19 @@ private:
     std::map<std::string, rws::v1::Endpoint> m_epMap;
     std::map<std::string, rws::v1::Session> m_sessions;
     std::map<std::string, rws::v1::Workspace> m_wsMap;
+    std::map<std::string, rws::v1::TopologyProfile> m_topologies;
     std::map<std::string, rws::v1::Projection> m_projectionsById;
-    std::map<std::string, rws::v1::RemoteWindow> m_windows;  // key: session bytes + ':' + window id
+    std::map<std::string, rws::v1::RemoteWindow> m_windows;                // key: session bytes + ':' + window id
     std::map<std::string, rws::v1::IdentityDecisionRequested> m_identity;  // by session id
-    std::map<std::string, Surface> m_surfaces;  // by surface id bytes
+    std::map<std::string, Surface> m_surfaces;                             // by surface id bytes
     std::string m_activeWorkspace, m_focusSession;
-    QString m_focusId, m_prevId;  // tile model ids ("auto:<endpoint>" for the default grid)
-    bool m_localMax = false;
-    QHash<QString, QString> m_fitOverride;
-    QHash<QString, int> m_reportedTier;
-    QHash<QString, QRect> m_windowGeometry;  // local overrides after the user moved/resized a seamless window
+    std::string m_workspaceStamp, m_topologyStamp;  // change detection for the converted models
+    bool m_topologiesPublished = false;
+    rws::v1::FocusState m_coreFocus, m_reportedFocus;
+    int m_focusReportsInFlight = 0;
     QHash<QString, PendingEndpoint> m_pendingEndpoints;
     rws::v1::ClipboardOffer m_lastOffer;
     QTimer m_rebuildTimer, m_pollTimer;
-    bool m_seamlessLocal = false;
-    std::string m_reviewEndpoint;      // endpoint whose identity the user asked to review
+    std::string m_reviewEndpoint;       // endpoint whose identity the user asked to review
     bool m_reviewAwaitingCore = false;  // reconnect issued; waiting for core to present the identity
 };

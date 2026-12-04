@@ -11,7 +11,9 @@ class VariantListModel : public QAbstractListModel {
 public:
     enum Roles { ItemRole = Qt::UserRole + 1, IdRole };
     explicit VariantListModel(QObject* parent = nullptr) : QAbstractListModel(parent) {}
-    int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : static_cast<int>(m_rows.size()); }
+    int rowCount(const QModelIndex& parent = {}) const override {
+        return parent.isValid() ? 0 : static_cast<int>(m_rows.size());
+    }
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override { return {{ItemRole, "item"}, {IdRole, "itemId"}}; }
     int count() const { return static_cast<int>(m_rows.size()); }
@@ -23,6 +25,7 @@ public:
     Q_INVOKABLE QVariantList toList() const;
 signals:
     void countChanged();
+
 private:
     QVector<QVariantMap> m_rows;
 };

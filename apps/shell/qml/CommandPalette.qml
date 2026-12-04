@@ -6,7 +6,8 @@ Item {
     id: palette
     property string query: ""
     property int selected: 0
-    property var results: visible ? shell.paletteSearch(query, 11) : []
+    readonly property bool specialKeys: shell.paletteMode === "specialKeys"
+    property var results: visible ? (shell.paletteMode, shell.inputOwner, shell.paletteSearch(query, 11)) : []
     property int endpointsRev: 0
     visible: shell.paletteOpen
     onVisibleChanged: { query = ""; selected = 0 }
@@ -38,18 +39,18 @@ Item {
         color: Theme.surface1
         border.width: 1; border.color: Theme.lineStrong
         Accessible.role: Accessible.Dialog
-        Accessible.name: "Command palette"
+        Accessible.name: palette.specialKeys ? "Send special key" : "Command palette"
 
         Row {
             x: 18; height: 56; spacing: 12
             Text { text: "›"; color: Theme.local; font.family: Theme.mono; font.pixelSize: 24; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: palette.query === "" ? "Type a command, endpoint or workspace…" : palette.query
+                text: palette.query !== "" ? palette.query : palette.specialKeys ? "Send special key to the focused endpoint…" : "Type a command, endpoint or workspace…"
                 color: palette.query === "" ? Theme.textFaint : Theme.text
                 font.family: Theme.sans; font.pixelSize: Theme.fLg
                 Accessible.role: Accessible.EditableText
-                Accessible.name: "Search commands"
+                Accessible.name: palette.specialKeys ? "Search special keys" : "Search commands"
                 Accessible.description: palette.query
                 Rectangle { visible: palette.query !== ""; x: parent.implicitWidth + 2; width: 2; height: parent.height; color: Theme.local }
             }
@@ -90,6 +91,7 @@ Item {
                             KeyCap { required property string modelData; text: modelData; accent: modelData === "<Leader>" }
                         }
                     }
+                    Accessible.onPressAction: palette.run(modelData)
                     MouseArea { anchors.fill: parent; onClicked: palette.run(modelData) }
                 }
             }

@@ -21,21 +21,21 @@ enum class PixelFormat : std::uint8_t {
 // A borrowed view of the newest complete frame. Valid only between acquireLatest() and release().
 struct FrameView {
     const std::uint8_t* data = nullptr;
-    std::size_t size = 0;            // bytes addressable from data
+    std::size_t size = 0;  // bytes addressable from data
     std::uint32_t width = 0;
     std::uint32_t height = 0;
-    std::uint32_t stride = 0;        // bytes per row
+    std::uint32_t stride = 0;  // bytes per row
     PixelFormat format = PixelFormat::Bgrx8888;
-    std::uint64_t sequence = 0;      // monotonically increasing per presented frame
-    std::int64_t timestampUs = 0;    // producer capture time, steady clock microseconds
-    std::span<const DirtyRect> dirty;  // regions changed since the base sequence; empty => whole frame
+    std::uint64_t sequence = 0;           // monotonically increasing per presented frame
+    std::int64_t timestampUs = 0;         // producer capture time, steady clock microseconds
+    std::span<const DirtyRect> dirty;     // regions changed since the base sequence; empty => whole frame
     std::uint64_t dirtyBaseSequence = 0;  // sequence `dirty` is relative to; 0 => sequence-1
 };
 
 struct CursorState {
-    bool known = false;    // false => cursor is embedded in the framebuffer (do not draw a second one, §13.3)
+    bool known = false;  // false => cursor is embedded in the framebuffer (do not draw a second one, §13.3)
     bool visible = false;
-    std::int32_t x = 0, y = 0;            // position in remote framebuffer pixels
+    std::int32_t x = 0, y = 0;  // position in remote framebuffer pixels
     std::int32_t hotspotX = 0, hotspotY = 0;
     std::uint32_t width = 0, height = 0;  // shape; 0 => consumer draws a default arrow
     const std::uint8_t* bgra = nullptr;   // premultiplied BGRA, width*height*4 bytes, may be null

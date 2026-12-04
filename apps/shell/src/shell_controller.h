@@ -1,20 +1,29 @@
-// Local UI state, Leader handling and input routing for one shell window set (design §12, §20.2).
-// Owns the single global input-ownership state; talks to the rest of the system only through ShellBackend.
+// Input side of the shell (design §12, §13, §28): every key and pointer event goes through
+// rws::input::InputRouter; the actions it returns are the only things that reach a backend. Also owns the local
+// UI state (overview, palette, dialogs) and the single command path shared by Leader bindings, the palette,
+// QML buttons and commands forwarded by rws-core.
 #pragma once
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 #include <QVariantList>
 
-#include "leader_machine.h"
+#include "qt_input.h"
+#include "rws/input/router.h"
 #include "shell_backend.h"
+#include "shell_settings.h"
+#include "workspace_controller.h"
 
 class QKeyEvent;
+class QQuickWindow;
 
 class ShellController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString view READ view NOTIFY uiChanged)  // "workspace" | "overview"
     Q_PROPERTY(bool paletteOpen READ paletteOpen NOTIFY uiChanged)
+    Q_PROPERTY(QString paletteMode READ paletteMode NOTIFY uiChanged)  // "commands" | "specialKeys"
     Q_PROPERTY(bool inspectorOpen READ inspectorOpen NOTIFY uiChanged)
     Q_PROPERTY(QString inspectorEndpointId READ inspectorEndpointId NOTIFY uiChanged)
     Q_PROPERTY(bool zoneEditOpen READ zoneEditOpen NOTIFY uiChanged)
@@ -22,53 +31,92 @@ class ShellController : public QObject {
     Q_PROPERTY(bool addEndpointOpen READ addEndpointOpen NOTIFY uiChanged)
     Q_PROPERTY(bool identityOpen READ identityOpen NOTIFY uiChanged)
     Q_PROPERTY(bool localUiActive READ localUiActive NOTIFY uiChanged)
+    Q_PROPERTY(bool seamless READ seamless NOTIFY uiChanged)
+    // Display whose window hosts the transient local UI (palette, dialogs, HUD).
+    Q_PROPERTY(int uiDisplay READ uiDisplay NOTIFY uiChanged)
     Q_PROPERTY(bool leaderPending READ leaderPending NOTIFY leaderChanged)
     Q_PROPERTY(bool hudVisible READ hudVisible NOTIFY leaderChanged)
     Q_PROPERTY(QString leaderLabel READ leaderLabel NOTIFY leaderConfigChanged)
     Q_PROPERTY(QVariantList leaderHints READ leaderHints NOTIFY leaderConfigChanged)
-    // LocalCommand | RemoteFocused | RemoteExclusive | NoTarget | Shielded  (§12.4)
+    // LocalCommand | RemoteFocused | RemoteExclusive | NoTarget | Shielded  (§12.4) — straight from the router.
     Q_PROPERTY(QString inputOwner READ inputOwner NOTIFY inputOwnerChanged)
+    Q_PROPERTY(QString targetEndpointId READ targetEndpointId NOTIFY inputOwnerChanged)
+    Q_PROPERTY(
+        QString targetWindowId READ targetWindowId NOTIFY inputOwnerChanged)  // seamless window owning input, or ""
+    Q_PROPERTY(bool pointerCaptured READ pointerCaptured NOTIFY inputOwnerChanged)
+    Q_PROPERTY(bool pointerRelative READ pointerRelative NOTIFY inputOwnerChanged)
+    Q_PROPERTY(QString hoverCandidateTileId READ hoverCandidateTileId NOTIFY hoverChanged)
     // Native text entry (add-endpoint dialog) is active: keys go to the focused QML text field.
     Q_PROPERTY(bool textEntryActive READ textEntryActive WRITE setTextEntryActive NOTIFY uiChanged)
+    // What the host platform lets the shell capture, disclosed honestly (INP-015).
+    Q_PROPERTY(QStringList inputDisclosure READ inputDisclosure NOTIFY inputOwnerChanged)
 
 public:
-    explicit ShellController(ShellBackend* backend, QObject* parent = nullptr);
+    ShellController(ShellBackend* backend, WorkspaceController* workspace, ShellSettings* settings,
+                    QObject* parent = nullptr);
+    ~ShellController() override;
 
     QString view() const { return m_view; }
     bool paletteOpen() const { return m_palette; }
+    QString paletteMode() const { return m_paletteMode; }
     bool inspectorOpen() const { return m_inspector; }
     QString inspectorEndpointId() const { return m_inspectorEndpoint; }
     bool zoneEditOpen() const { return m_zoneEdit; }
     bool workspacesOpen() const { return m_workspaces; }
     bool addEndpointOpen() const { return m_addEndpoint; }
     bool identityOpen() const { return m_identity; }
-    bool localUiActive() const { return m_view != QLatin1String("workspace") || m_palette || m_inspector || m_zoneEdit || m_workspaces || m_addEndpoint || m_identity; }
-    bool leaderPending() const { return m_leader.pending(); }
+    bool seamless() const { return m_seamless; }
+    int uiDisplay() const;
+    bool localUiActive() const {
+        return m_view != QLatin1String("workspace") || m_palette || m_inspector || m_zoneEdit || m_workspaces ||
+               m_addEndpoint || m_identity;
+    }
+    bool leaderPending() const { return m_leaderPending; }
     bool hudVisible() const { return m_hud; }
-    QString leaderLabel() const { return m_leader.leaderLabel(); }
+    QString leaderLabel() const;
     QVariantList leaderHints() const;
     QString inputOwner() const { return m_inputOwner; }
+    QString targetEndpointId() const { return m_targetEndpoint; }
+    QString targetWindowId() const { return m_activeWindow; }
+    bool pointerCaptured() const { return m_captured; }
+    bool pointerRelative() const { return m_captured && m_relative; }
+    QString hoverCandidateTileId() const { return m_hoverTile; }
     bool textEntryActive() const { return m_textEntry; }
     void setTextEntryActive(bool a);
+    QStringList inputDisclosure() const;
 
-    void setLeaderChord(int key, int mods);
-    void setHudDelayMs(int ms) { m_hudDelayMs = ms; }
-    rws::shell::LeaderMachine& leaderMachine() { return m_leader; }
+    void setLeaderChord(rws::input::KeyChord chord);
+    rws::input::KeyChord leaderChord() const { return m_router.leader().config().leader; }
+    void setLeaderTiming(std::uint64_t timeoutMs, std::uint64_t hudDelayMs);
+    // Platform adapter for grabs/capture (nullptr in tests: grabs are then logical only).
+    void setPlatformAdapter(rws::shell::QtInputPlatformAdapter* adapter, bool inhibitHostShortcuts);
+    void setFollowWindowActivation(bool follow) { m_followActivation = follow; }
+    Q_INVOKABLE void setUiDisplay(int displayIndex);
+    rws::input::InputRouter& router() { return m_router; }
 
-    // Run a command by stable id: view.* and input.escape are handled here, everything else by the backend.
+    // Run a command by stable id — the one path for Leader bindings, the palette, buttons and rws-core.
     Q_INVOKABLE bool invoke(const QString& id, const QVariantMap& args = {});
     // Ranked palette entries {id,args,title,subtitle,binding,enabled,reason,kind}.
     Q_INVOKABLE QVariantList paletteSearch(const QString& query, int limit = 12) const;
+    // command: id, title, category, binding, enabled, reason
+    Q_INVOKABLE QVariantList commandList() const;
     Q_INVOKABLE void closeTransient();  // close palette/switcher/zone editor/dialog/inspector/overview
     Q_INVOKABLE void openInspector(const QString& endpointId);
-    // Pointer over a tile's surface, already mapped to remote framebuffer pixels by RemoteSurface.mapToRemote
-    // (x<0 => outside the image). kind: 0 move, 1 press, 2 release, 3 wheel.
-    Q_INVOKABLE void tilePointer(const QString& tileId, int kind, double rx, double ry, int buttons, int button, double wheelDx, double wheelDy);
-    Q_INVOKABLE void windowPointer(const QString& windowId, int kind, double rx, double ry, int buttons, int button, double wheelDx, double wheelDy);
-    Q_INVOKABLE void enterLeader();  // programmatic leader (scripts, on-screen affordance)
+    // Pointer over a tile's surface, already mapped to remote framebuffer pixels through rws::layout::tileToRemote
+    // (x<0 => outside the content rectangle). kind: 0 move, 1 press, 2 release, 3 wheel.
+    Q_INVOKABLE void tilePointer(const QString& tileId, int kind, double rx, double ry, int buttons, int button,
+                                 double wheelDx, double wheelDy);
+    // Same for a seamless window; coordinates are in the window row's pixel source space.
+    Q_INVOKABLE void windowPointer(const QString& windowId, int kind, double rx, double ry, int buttons, int button,
+                                   double wheelDx, double wheelDy);
+    Q_INVOKABLE void windowActivated(const QString& windowId);  // a seamless window became the active local window
+    Q_INVOKABLE void windowDeactivated(const QString& windowId);
+    Q_INVOKABLE void enterLeader();  // programmatic leader (on-screen affordance)
 
-    // Returns true when the event was consumed (not to be delivered to QML). windowId: seamless window or empty.
-    bool handleKey(QKeyEvent* ev, const QString& windowId = {});
+    // Returns true when the event was consumed (not to be delivered to QML).
+    bool handleKey(QKeyEvent* ev);
+    // Same, from already-normalised values (tests and the Qt path share this).
+    bool processKey(const rws::input::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text);
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 signals:
@@ -76,26 +124,69 @@ signals:
     void leaderChanged();
     void leaderConfigChanged();
     void inputOwnerChanged();
+    void hoverChanged();
     // Key for local UI (palette, overview, zone editor, switcher, shield) — delivered regardless of QML focus.
     void localKey(int key, int modifiers, const QString& text);
     void leaderCancelled(const QString& reason);
+    // Brief confirmation when the input target changes (§12.5 step 6).
+    void targetConfirmed(const QString& tileId);
 
 private:
+    struct CommandDef {
+        QString id, title, category, keys;
+    };
     void setFlag(bool& flag, bool value);
     void closeAllExcept(bool* keep);
-    void updateInputOwner();
-    void leaderStateMaybeChanged();
-    void runLeaderResult(const rws::shell::LeaderResult& r);
+    void execute(const rws::input::Actions& actions);
+    void syncSessions();
+    void syncTarget();
+    void reportFocus();
+    void updateLeaderState(
+        const char* endReason);  // endReason: why prefix mode ended without a command (nullptr = it ran one)
+    void applyHoverSetting();
+    void tick();
+    void setView(const QString& view);
+    bool runShellCommand(const QString& id, const QVariantMap& args, bool* handled);
+    bool sendSpecialKey(const QString& key);
+    bool toggleCapture();
+    void pointerEvent(const QString& session, const QString& tileId, quint64 windowId, const QString& surfaceId,
+                      int kind, double rx, double ry, int button, double wheelDx, double wheelDy);
+    QString endpointForSession(const QString& sessionId) const;
+    QVariantMap targetEndpoint() const;
+    quint64 windowNumber(const QString& windowId) const;
+    std::uint64_t nowNs() const { return static_cast<std::uint64_t>(m_clock.nsecsElapsed()); }
+    const std::vector<CommandDef>& commandDefs() const;
+    QString bindingFor(const QString& commandId) const;
+    QVariantList specialKeyRows(const QString& query) const;
 
     ShellBackend* m_backend;
-    rws::shell::LeaderMachine m_leader;
+    WorkspaceController* m_workspace;
+    ShellSettings* m_settings;
+    mutable rws::input::InputRouter m_router;  // leader()/hover() accessors are non-const in the library
+    rws::shell::QtInputPlatformAdapter* m_adapter = nullptr;
+    bool m_inhibitHostShortcuts = false;
     QElapsedTimer m_clock;
-    QTimer m_hudTimer, m_timeoutTimer;
-    int m_hudDelayMs = 350;
-    bool m_hud = false, m_wasPending = false;
-    QString m_view = QStringLiteral("workspace");
-    bool m_palette = false, m_inspector = false, m_zoneEdit = false, m_workspaces = false, m_addEndpoint = false, m_textEntry = false, m_identity = false;
+    QTimer m_tick;
+    bool m_hud = false, m_leaderPending = false;
+    std::uint32_t m_leaderHeldMods = 0;  // Leader-chord modifiers held continuously since prefix mode began
+    std::uint32_t m_physMods = 0,
+                  m_staleMods = 0;  // modifier bits physically held / held but never sent to the current target
+    QSet<quint32> m_swallowed;      // usages whose press was consumed locally (auto-repeat must not leak into local UI)
+    QString m_view = QStringLiteral("workspace"), m_paletteMode = QStringLiteral("commands");
+    bool m_palette = false, m_inspector = false, m_zoneEdit = false, m_workspaces = false, m_addEndpoint = false,
+         m_textEntry = false, m_identity = false;
+    bool m_seamless = false, m_followActivation = true;
+    int m_uiDisplay = -1;
     QString m_inspectorEndpoint;
-    QString m_inputOwner = QStringLiteral("NoTarget");
-    QString m_ownerTile;
+    QString m_inputOwner = QStringLiteral("NoTarget"), m_targetEndpoint;
+    QString m_activeWindow;            // seamless window that currently owns local keyboard focus
+    QString m_pendingExternalSession;  // focus core reported before its tile existed
+    QString m_pointerTile;             // tile the pointer event being routed came from
+    QString m_hoverTile;
+    bool m_captured = false, m_relative = false;
+    QHash<QString, bool> m_eligible;    // session id -> can receive input
+    QHash<QString, QString> m_presets;  // session id -> modifier preset applied
+    FocusReport m_lastReport;
+    bool m_haveReport = false;
+    QPointF m_lastGlobalPos;
 };

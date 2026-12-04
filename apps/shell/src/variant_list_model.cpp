@@ -2,12 +2,17 @@
 
 #include <QSet>
 
-static QString idOf(const QVariantMap& m) { return m.value(QStringLiteral("id")).toString(); }
+static QString idOf(const QVariantMap& m) {
+    return m.value(QStringLiteral("id")).toString();
+}
 
 QVariant VariantListModel::data(const QModelIndex& index, int role) const {
-    if (!index.isValid() || index.row() < 0 || index.row() >= m_rows.size()) return {};
-    if (role == ItemRole) return m_rows[index.row()];
-    if (role == IdRole) return idOf(m_rows[index.row()]);
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_rows.size())
+        return {};
+    if (role == ItemRole)
+        return m_rows[index.row()];
+    if (role == IdRole)
+        return idOf(m_rows[index.row()]);
     return {};
 }
 
@@ -17,19 +22,22 @@ QVariantMap VariantListModel::byId(const QString& id) const {
 }
 int VariantListModel::indexOfId(const QString& id) const {
     for (int i = 0; i < m_rows.size(); ++i)
-        if (idOf(m_rows[i]) == id) return i;
+        if (idOf(m_rows[i]) == id)
+            return i;
     return -1;
 }
 QVariantList VariantListModel::toList() const {
     QVariantList l;
-    for (const auto& r : m_rows) l.push_back(r);
+    for (const auto& r : m_rows)
+        l.push_back(r);
     return l;
 }
 
 void VariantListModel::sync(const QVariantList& rows) {
     const int before = count();
     QSet<QString> wanted;
-    for (const QVariant& v : rows) wanted.insert(idOf(v.toMap()));
+    for (const QVariant& v : rows)
+        wanted.insert(idOf(v.toMap()));
     for (int i = static_cast<int>(m_rows.size()) - 1; i >= 0; --i) {
         if (!wanted.contains(idOf(m_rows[i]))) {
             beginRemoveRows({}, i, i);
@@ -49,7 +57,10 @@ void VariantListModel::sync(const QVariantList& rows) {
         }
         int from = -1;
         for (int j = i + 1; j < m_rows.size(); ++j)
-            if (idOf(m_rows[j]) == id) { from = j; break; }
+            if (idOf(m_rows[j]) == id) {
+                from = j;
+                break;
+            }
         if (from >= 0) {
             beginMoveRows({}, from, from, {}, i);
             m_rows.move(from, i);
@@ -64,5 +75,6 @@ void VariantListModel::sync(const QVariantList& rows) {
             endInsertRows();
         }
     }
-    if (before != count()) emit countChanged();
+    if (before != count())
+        emit countChanged();
 }

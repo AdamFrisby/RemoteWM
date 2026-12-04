@@ -1,82 +1,101 @@
 import QtQuick
 
-// Keyboard zone editor for ultrawide layouts (§11.3, Epic 2.2). Number keys pick a template, H/L move the
-// selected divider, Enter applies. Nothing is saved until "Save layout" is run.
+// Keyboard zone editor for one display (§11.3). Every operation — templates, split, edge nudging with snap lines,
+// merge, rename, percentage entry, minimum size — is rws::layout's; this file only draws the working copy held by
+// WorkspaceController and forwards keys. Nothing is saved until Enter (editApply → UpsertWorkspace).
 Item {
     id: editor
     visible: shell.zoneEditOpen
-    readonly property var templates: [
-        { name: "66 / 34", cols: [66, 34] }, { name: "65 / 35", cols: [65, 35] }, { name: "50 / 50", cols: [50, 50] },
-        { name: "Thirds", cols: [33.34, 33.33, 33.33] }, { name: "25 / 50 / 25", cols: [25, 50, 25] },
-        { name: "50 / 25 / 25", cols: [50, 25, 25] }, { name: "Quarters", cols: [25, 25, 25, 25] }]
-    property var cols: [66, 34]
-    property string name: "66 / 34"
-    property int divider: 0
-    property bool custom: false
-    onVisibleChanged: if (visible) pick(0)
-    function pick(i) { cols = templates[i].cols.slice(); name = templates[i].name; divider = 0; custom = false }
-    function nudge(delta) {
-        if (cols.length < 2) return
-        var c = cols.slice(), a = c[divider] + delta, b = c[divider + 1] - delta
-        if (a < 10 || b < 10) return
-        c[divider] = a; c[divider + 1] = b
-        cols = c; custom = true
-        name = c.map(function (v) { return Math.round(v) }).join(" / ")
-    }
-    function handleKey(key, mods, text) {
-        var step = (mods & Qt.ShiftModifier) ? 5 : 1
-        if (key === Qt.Key_Escape) shell.closeTransient()
-        else if (key >= Qt.Key_1 && key < Qt.Key_1 + templates.length) pick(key - Qt.Key_1)
-        else if (key === Qt.Key_H || key === Qt.Key_Left || key === Qt.Key_Minus) nudge(-step)
-        else if (key === Qt.Key_L || key === Qt.Key_Right || key === Qt.Key_Plus || key === Qt.Key_Equal) nudge(step)
-        else if (key === Qt.Key_Tab || key === Qt.Key_J || key === Qt.Key_Down) divider = (divider + 1) % Math.max(1, cols.length - 1)
-        else if (key === Qt.Key_Backtab || key === Qt.Key_K || key === Qt.Key_Up) divider = (divider + Math.max(1, cols.length - 1) - 1) % Math.max(1, cols.length - 1)
-        else if (key === Qt.Key_Return || key === Qt.Key_Enter) { var n = name, c = cols; shell.closeTransient(); shell.invoke("layout.template.apply", { name: n, columns: c }) }
-    }
-    function colX(i) { var x = 0; for (var k = 0; k < i; ++k) x += cols[k]; return x / 100 }
+    property string prompt: ""        // "" | "rename" | "percent"
+    property string buffer: ""
+    readonly property var zones: workspace.editZones
+    readonly property var templates: workspace.editTemplates
+    onVisibleChanged: { prompt = ""; buffer = "" }
 
-    Rectangle { anchors.fill: parent; color: Theme.alpha(Theme.bg, 0.86) }
+    function selectedZone() { for (var i = 0; i < zones.length; ++i) if (zones[i].selected) return zones[i]; return null }
+    function handleKey(key, mods, text) {
+        var shift = (mods & Qt.ShiftModifier) !== 0
+        if (prompt !== "") {
+            if (key === Qt.Key_Escape) { prompt = ""; buffer = "" }
+            else if (key === Qt.Key_Return || key === Qt.Key_Enter) {
+                var ok = prompt === "rename" ? workspace.editRename(buffer) : workspace.editSetPercent(buffer)
+                if (ok) { prompt = ""; buffer = "" }
+            }
+            else if (key === Qt.Key_Backspace) buffer = buffer.slice(0, -1)
+            else if (text.length === 1 && text.charCodeAt(0) >= 32 && buffer.length < 64) buffer += text
+            return
+        }
+        var step = shift ? 0.05 : 0.01
+        if (key === Qt.Key_Escape) shell.closeTransient()
+        else if (key >= Qt.Key_1 && key < Qt.Key_1 + Math.min(9, templates.length) && !shift) workspace.editApplyTemplate(templates[key - Qt.Key_1].name)
+        else if (key === Qt.Key_Tab) workspace.editSelect(1)
+        else if (key === Qt.Key_Backtab) workspace.editSelect(-1)
+        else if (key === Qt.Key_H || key === Qt.Key_Left) workspace.editResize("auto-x", -step)
+        else if (key === Qt.Key_L || key === Qt.Key_Right) workspace.editResize("auto-x", step)
+        else if (key === Qt.Key_K || key === Qt.Key_Up) workspace.editResize("auto-y", -step)
+        else if (key === Qt.Key_J || key === Qt.Key_Down) workspace.editResize("auto-y", step)
+        else if (key === Qt.Key_S) workspace.editSplit(!shift, 0.5)
+        else if (key === Qt.Key_M) workspace.editMerge()
+        else if (key === Qt.Key_R) { var z = selectedZone(); prompt = "rename"; buffer = z ? z.name : "" }
+        else if (key === Qt.Key_P || key === Qt.Key_Percent) {
+            var s = selectedZone(); prompt = "percent"
+            buffer = s ? Math.round(s.x * 100) + " " + Math.round(s.y * 100) + " " + Math.round(s.w * 100) + " " + Math.round(s.h * 100) : ""
+        }
+        else if (key === Qt.Key_Return || key === Qt.Key_Enter) { if (workspace.editApply()) shell.closeTransient() }
+    }
+
+    Rectangle { anchors.fill: parent; color: Theme.alpha(Theme.bg, 0.9) }
     Accessible.role: Accessible.Dialog
-    Accessible.name: "Zone editor. Layout " + name
+    Accessible.name: "Zone editor for this display. " + zones.length + " zones." + (workspace.editMessage !== "" ? " " + workspace.editMessage : "")
 
     Item {
         id: preview
         anchors.fill: parent
         anchors.margins: Theme.gap
-        anchors.bottomMargin: 132
+        anchors.bottomMargin: 150
+        // Snap lines the edges will catch on (other zone edges, quarters, thirds, halves).
         Repeater {
-            model: editor.cols.length
-            Rectangle {
-                required property int index
-                property var t: backend.tiles.count > index ? backend.tiles.get(index) : ({})
-                property var ep: backend.endpointsById[t.endpointId || ""] || ({})
-                x: editor.colX(index) * preview.width + 3
-                width: editor.cols[index] / 100 * preview.width - 6
-                height: preview.height
-                radius: Theme.radius
-                color: Theme.alpha(ep.colour || Theme.idle, 0.10)
-                border.width: 2; border.color: ep.colour || Theme.lineStrong
-                Hatch { anchors.fill: parent; anchors.margins: 2; stripe: ep.colour || Theme.idle; stripeOpacity: 0.06; spacing: 26; thickness: 8 }
-                Column {
-                    anchors.centerIn: parent; spacing: 6
-                    Text { anchors.horizontalCenter: parent.horizontalCenter; text: Math.round(editor.cols[index]) + "%"; color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.fXxl; font.bold: true }
-                    Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Zone " + (index + 1) + (ep.name ? " · " + ep.name : " · empty") + (index === editor.cols.length - 1 && backend.tiles.count > editor.cols.length ? " + " + (backend.tiles.count - editor.cols.length) + " stacked" : ""); color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fMd }
-                }
-            }
+            model: workspace.editSnapLinesX
+            Rectangle { required property var modelData; x: modelData * preview.width; width: 1; height: preview.height; color: Theme.alpha(Theme.local, 0.22) }
         }
         Repeater {
-            model: Math.max(0, editor.cols.length - 1)
+            model: workspace.editSnapLinesY
+            Rectangle { required property var modelData; y: modelData * preview.height; height: 1; width: preview.width; color: Theme.alpha(Theme.local, 0.22) }
+        }
+        Repeater {
+            model: editor.zones
             Rectangle {
+                id: zoneRect
+                required property var modelData
                 required property int index
-                x: editor.colX(index + 1) * preview.width - width / 2
-                width: index === editor.divider ? 8 : 4; height: preview.height
-                radius: 2
-                color: index === editor.divider ? Theme.local : Theme.lineStrong
-                Rectangle {
-                    visible: index === editor.divider
-                    anchors.centerIn: parent; width: 84; height: 28; radius: 14; color: Theme.local
-                    Text { anchors.centerIn: parent; text: "◀ H  L ▶"; color: Theme.textOnAccent; font.family: Theme.mono; font.pixelSize: Theme.fSm; font.bold: true }
+                readonly property color tint: modelData.colour || Theme.idle
+                x: modelData.x * preview.width + 3
+                y: modelData.y * preview.height + 3
+                width: modelData.w * preview.width - 6
+                height: modelData.h * preview.height - 6
+                radius: Theme.radius
+                color: Theme.alpha(tint, modelData.selected ? 0.18 : 0.08)
+                border.width: modelData.selected ? 3 : 2
+                border.color: modelData.selected ? Theme.focusMarker : (modelData.colour || Theme.lineStrong)
+                Accessible.role: Accessible.ListItem
+                Accessible.name: "Zone " + modelData.name + ", " + modelData.percent + ", aspect " + modelData.aspect + (modelData.endpointName ? ", shows " + modelData.endpointName : ", empty") + (modelData.selected ? ", selected" : "")
+                Accessible.selected: modelData.selected
+                Accessible.onPressAction: workspace.editSelectId(modelData.id)
+                Hatch { anchors.fill: parent; anchors.margins: 3; stripe: zoneRect.tint; stripeOpacity: 0.06; spacing: 26; thickness: 8 }
+                Column {
+                    anchors.centerIn: parent; spacing: 5
+                    width: parent.width - 16
+                    Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; text: modelData.percent; color: Theme.text; font.family: Theme.mono; font.pixelSize: zoneRect.width > 260 ? Theme.fXxl : Theme.fLg; font.bold: true }
+                    Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; text: modelData.name + " · " + modelData.aspect; color: Theme.textDim; font.family: Theme.mono; font.pixelSize: Theme.fSm }
+                    Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; text: modelData.endpointName ? modelData.endpointName : "empty"; color: modelData.endpointName ? Theme.text : Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fMd }
                 }
+                Rectangle {
+                    visible: modelData.selected
+                    anchors.horizontalCenter: parent.horizontalCenter; y: 8
+                    width: selLabel.implicitWidth + 16; height: 20; radius: 10; color: Theme.focusMarker
+                    Text { id: selLabel; anchors.centerIn: parent; text: "SELECTED · H J K L move its edges"; color: Theme.highContrast ? Theme.focusMarkerInk : Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
+                }
+                MouseArea { anchors.fill: parent; onClicked: workspace.editSelectId(modelData.id) }
             }
         }
     }
@@ -84,45 +103,78 @@ Item {
     Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s4
-        width: Math.min(parent.width - 32, bar.implicitWidth + 40); height: 104
+        width: Math.min(parent.width - 32, Math.max(bar.implicitWidth + 40, 520)); height: 124
         radius: Theme.radiusLg; color: Theme.surface1; border.width: 1; border.color: Theme.alpha(Theme.local, 0.7)
         Column {
             id: bar
-            anchors.centerIn: parent; spacing: 12
+            anchors.centerIn: parent; spacing: 10
             Row {
-                spacing: 10
+                spacing: 8
                 Text { text: "ZONE TEMPLATES"; color: Theme.local; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true; font.letterSpacing: 1.6; anchors.verticalCenter: parent.verticalCenter }
                 Repeater {
                     model: editor.templates
                     Rectangle {
+                        id: tplChip
                         required property var modelData
                         required property int index
-                        readonly property bool on: !editor.custom && editor.name === modelData.name
-                        height: 34; width: tRow.implicitWidth + 16; radius: Theme.radius
+                        readonly property bool on: workspace.editTemplate === modelData.name
+                        height: 34; width: tRow.implicitWidth + 14; radius: Theme.radius
                         color: on ? Theme.surface3 : Theme.surface0; border.width: on ? 2 : 1; border.color: on ? Theme.local : Theme.line
                         Accessible.role: Accessible.RadioButton
-                        Accessible.name: "Template " + modelData.name
+                        Accessible.name: "Template " + modelData.name + ", key " + (index + 1)
                         Accessible.checked: on
+                        Accessible.onPressAction: workspace.editApplyTemplate(modelData.name)
                         Row {
                             id: tRow
-                            anchors.centerIn: parent; spacing: 7
-                            KeyCap { text: index + 1; accent: parent.parent.on; implicitHeight: 18; anchors.verticalCenter: parent.verticalCenter }
-                            Row {
-                                spacing: 2; anchors.verticalCenter: parent.verticalCenter
-                                Repeater { model: modelData.cols; Rectangle { required property var modelData; width: Math.max(4, modelData * 0.42); height: 14; radius: 1; color: Theme.textDim } }
+                            anchors.centerIn: parent; spacing: 6
+                            KeyCap { text: tplChip.index + 1; accent: tplChip.on; implicitHeight: 18; anchors.verticalCenter: parent.verticalCenter }
+                            Item {
+                                width: 34; height: 16; anchors.verticalCenter: parent.verticalCenter
+                                Repeater {
+                                    model: tplChip.modelData.rects
+                                    Rectangle { required property var modelData; x: modelData.x * 34; y: modelData.y * 16; width: Math.max(2, modelData.w * 34 - 1); height: Math.max(2, modelData.h * 16 - 1); radius: 1; color: Theme.textDim }
+                                }
                             }
-                            Text { text: modelData.name; color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.fSm; anchors.verticalCenter: parent.verticalCenter }
+                            Text { text: tplChip.modelData.name; color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
                         }
-                        MouseArea { anchors.fill: parent; onClicked: editor.pick(index) }
+                        MouseArea { anchors.fill: parent; onClicked: workspace.editApplyTemplate(tplChip.modelData.name) }
                     }
                 }
             }
             Row {
-                spacing: 14
-                Text { text: "Current: " + editor.name + (editor.custom ? " (custom)" : ""); color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.fSm; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+                spacing: 12
                 Repeater {
-                    model: [["1…7", "template"], ["H / L", "move divider 1%"], ["⇧ H / L", "5%"], ["Tab", "next divider"], ["Enter", "apply"], ["Esc", "cancel"]]
+                    model: [["Tab", "next zone"], ["H J K L", "move edge 1% (snaps)"], ["⇧", "5%"], ["S / ⇧S", "split ↔ / ↕"], ["M", "merge"], ["R", "rename"], ["P", "percent"], ["Enter", "apply + save"], ["Esc", "cancel"]]
                     Row { required property var modelData; spacing: 5; KeyCap { text: modelData[0]; implicitHeight: 18 } Text { text: modelData[1]; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter } }
+                }
+            }
+            Row {
+                spacing: 10
+                height: 22
+                Rectangle {
+                    visible: editor.prompt !== ""
+                    width: promptRow.implicitWidth + 20; height: 22; radius: 4; color: Theme.surface0; border.width: 2; border.color: Theme.local
+                    Accessible.role: Accessible.EditableText
+                    Accessible.name: editor.prompt === "rename" ? "Zone name" : "Zone rectangle in percent: x y width height"
+                    Accessible.description: editor.buffer
+                    Row {
+                        id: promptRow
+                        anchors.centerIn: parent; spacing: 8
+                        Text { text: editor.prompt === "rename" ? "Name:" : "x y w h (%):"; color: Theme.local; font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true }
+                        Text { text: editor.buffer + "▏"; color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.fSm }
+                        Text { text: "Enter to set"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
+                    }
+                }
+                Text {
+                    visible: workspace.editMessage !== ""
+                    text: "▲ " + workspace.editMessage
+                    color: Theme.warn; font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true; anchors.verticalCenter: parent.verticalCenter
+                    Accessible.role: Accessible.AlertMessage; Accessible.name: workspace.editMessage
+                }
+                Text {
+                    visible: editor.prompt === "" && workspace.editMessage === ""
+                    text: editor.zones.length + " zones · minimum 10% · saved to " + (workspace.remapped ? "a variant for this display arrangement" : "this workspace")
+                    color: Theme.textDim; font.family: Theme.mono; font.pixelSize: Theme.fSm; anchors.verticalCenter: parent.verticalCenter
                 }
             }
         }

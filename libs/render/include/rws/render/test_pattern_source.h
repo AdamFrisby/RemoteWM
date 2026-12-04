@@ -35,7 +35,7 @@ public:
     CursorState cursor() const override { return m_cursor; }
     void setWakeCallback(std::function<void()> cb) override { m_wake = std::move(cb); }
 
-    void advance();                 // render the next animation step (partial update) and wake consumers
+    void advance();  // render the next animation step (partial update) and wake consumers
     void setCursorPosition(int x, int y);
     const QVector<FakeWindow>& windows() const { return m_windows; }
     QSize size() const { return m_cfg.size; }
