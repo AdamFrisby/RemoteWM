@@ -22,7 +22,7 @@ target_include_directories(rws_core_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(rws_core_lib
   PUBLIC rws::base rws::proto rws::ipc rws::domain rws::session rws::storage rws::vault rws::vault_ipc
          rws::wol rws::network rws::clipboard rws::audio rws::layout rws::companion_client
-         rws::seamless rws::frame Qt6::Core Qt6::Network
+         rws::seamless rws::input rws::frame Qt6::Core Qt6::Network
   PRIVATE rws::build_flags)
 
 # Optional: desktop lock / sleep signals over D-Bus (compiled out when Qt6DBus is absent).

@@ -17,8 +17,15 @@
 // descriptors. Streams are paused while nobody presents them and under the shield.
 //
 // Input: an InputEnvelope whose event names a window that has a live stream is injected by the
-// agent (window-local coordinates / keysyms), under the same gate as session input (focused
-// session, ready, not shielded, not view-only). Everything else goes to the session's worker.
+// agent (window-local coordinates / keysyms + the physical key), under the same gate as session
+// input (focused session, ready, not shielded, not view-only). Everything else goes to the
+// session's worker.
+//
+// Several controllers: an agent serves up to 4 controllers and ONE of them owns input. Core's
+// role is `seamlessInputState` (owner | observer | unavailable + reason). While core is only an
+// observer, window input is dropped (and the shell told, rate-limited) instead of being typed
+// through the desktop session next to the owner's input. A full agent ("busy") is retried with
+// backoff (by the AgentClient for direct agents, by a fresh tunnel through the companion).
 // agent_client.h declares a member named `emit`; it must precede every Qt header.
 #include "rws/seamless/agent_client.h"
 
@@ -33,6 +40,7 @@
 #include "core.h"
 #include "persist.h"
 #include "rws/base/log.h"
+#include "rws/input/keymap.h"
 
 namespace rws::core {
 
@@ -79,6 +87,16 @@ seamless::StreamTier tierFor(v1::VisibilityTier t) {
     }
 }
 // Update-rate order of the tiers (Auto = the agent's own choice, treated like Visible).
+// Agent / connection text shown to the user: bounded, printable ASCII only.
+std::string printable(const std::string& in, std::size_t max = 200) {
+    std::string out;
+    for (unsigned char ch : in.substr(0, max))
+        if (ch >= 0x20 && ch < 0x7f) out.push_back(static_cast<char>(ch));
+    return out;
+}
+bool isBusy(const Error& e) { return e.code == ErrorCode::Unavailable && e.message.find("(busy)") != std::string::npos; }
+constexpr qint64 kObserverNoticeIntervalMs = 10000;
+
 int tierRank(seamless::StreamTier t) {
     switch (t) {
         case seamless::StreamTier::Paused: return 0;
@@ -305,6 +323,8 @@ void Core::startAgent(SessionRt& s) {
     const std::string loc = it == s.profile.protocol_options().end() ? std::string() : it->second;
     s.seamlessMode = "unsupported";
     s.seamlessDetail = "no seamless agent (profile option seamless_agent, or a companion that granted the seamless scope)";
+    s.seamlessInputState = "unavailable";
+    s.seamlessInputReason = "no seamless agent";
     if (loc == "off") {
         s.seamlessDetail = "disabled by the connection profile";
         return;
@@ -327,6 +347,7 @@ void Core::startAgent(SessionRt& s) {
             return;
         }
         s.seamlessDetail = "connecting to the agent (direct)";
+        s.seamlessInputReason = "agent not connected";
         launchAgent(s, ep, true);
         return;
     }
@@ -338,6 +359,7 @@ void Core::startAgent(SessionRt& s) {
     }
     s.agentViaCompanion = true;
     s.seamlessDetail = "opening the companion tunnel to the agent";
+    s.seamlessInputReason = "agent not connected";
     openAgentTunnel(s);
 }
 
@@ -381,6 +403,8 @@ void Core::openAgentTunnel(SessionRt& s) {
                 if (e.code == ErrorCode::Unsupported || e.code == ErrorCode::PermissionDenied) {
                     sp->seamlessMode = "unsupported";
                     sp->seamlessDetail = "companion: " + e.message.substr(0, 200);
+                    sp->seamlessInputState = "unavailable";
+                    sp->seamlessInputReason = "no seamless agent";
                     publishSession(*sp);
                     publishEndpoint(sp->endpointKey);
                     return;
@@ -439,6 +463,8 @@ void Core::agentLost(SessionRt& s, const std::string& why) {
     stopAgent(s);
     s.seamlessMode = "unsupported";
     s.seamlessDetail = why;
+    s.seamlessInputState = "unavailable";
+    s.seamlessInputReason = why.find("(busy)") != std::string::npos ? "agent busy (controller limit reached); retrying" : "agent not connected";
     publishSession(s);
     publishEndpoint(s.endpointKey);
     if (!viaCompanion || !session::isConnected(s.sm.state()) || stopped_) return;
@@ -475,6 +501,9 @@ void Core::stopAgent(SessionRt& s) {
     s.agentPointerWindow = 0;
     s.agentWheelX = s.agentWheelY = 0;
     s.seamlessInput = false;
+    s.seamlessInputState.clear();
+    s.seamlessInputReason.clear();
+    s.agentObserverNotifiedMs = 0;
     s.seamlessMode.clear();
     s.seamlessDetail.clear();
     if (s.caps.seamless_windows()) s.caps.set_seamless_windows(false);
@@ -519,22 +548,83 @@ void Core::pollAgent(SessionRt& s) {
                 s.haveCaps = true;
                 publishSession(s);
             }
-            // Through a tunnel the client does not reconnect: a dropped connection ends this attempt.
-            if (s.agentViaCompanion && (c->state == seamless::AgentConnectionState::Stopped || c->state == seamless::AgentConnectionState::Backoff)) {
+            const bool down = c->state == seamless::AgentConnectionState::Stopped || c->state == seamless::AgentConnectionState::Backoff;
+            if (down && isBusy(c->error)) {
+                count("seamless_agent_busy");
+                log::warn(kLog, "agent.busy", {{"session", s.id.toString()}, {"hint", "the agent serves 4 controllers; retrying with backoff"}});
+            }
+            // Through a tunnel the client does not reconnect: a dropped connection ends this attempt
+            // (agentLost opens a fresh tunnel after a backoff).
+            if (s.agentViaCompanion && down) {
                 lost = true;
-                lostWhy = c->error.message.empty() ? "agent connection closed" : "agent: " + c->error.message.substr(0, 200);
+                lostWhy = c->error.message.empty() ? "agent connection closed" : "agent: " + printable(c->error.message);
+            } else if (down && c->state == seamless::AgentConnectionState::Backoff) {
+                // Direct agent: the client keeps retrying with its own backoff (250 ms doubling to 5 s).
+                const bool busy = isBusy(c->error);
+                const std::string detail = (c->error.message.empty() ? std::string("agent connection closed") : "agent: " + printable(c->error.message)) + "; retrying";
+                const std::string reason = busy ? "agent busy (controller limit reached); retrying" : "agent not connected";
+                if (s.seamlessMode != "unsupported" || s.seamlessDetail != detail || s.seamlessInputState != "unavailable" || s.seamlessInputReason != reason) {
+                    s.seamlessMode = "unsupported";
+                    s.seamlessDetail = detail;
+                    s.seamlessInput = false;
+                    s.seamlessInputState = "unavailable";
+                    s.seamlessInputReason = reason;
+                    publishSession(s);
+                    publishEndpoint(s.endpointKey);
+                }
             }
         } else if (const auto* cap = std::get_if<seamless::CapabilitiesChanged>(&ev)) {
             const auto& caps = cap->capabilities;
+            // "Not connected" capabilities: the ConnectionChanged that follows says why (busy, refused, ...).
+            if (caps.mode == seamless::SeamlessMode::Unsupported && caps.agent.empty()) {
+                if (s.seamlessInput || s.seamlessInputState != "unavailable") {
+                    s.agentKeysDown.clear();  // the agent released everything this connection held
+                    s.agentButtons = 0;
+                    s.seamlessMode = "unsupported";
+                    s.seamlessDetail = "agent not connected";
+                    s.seamlessInput = false;
+                    s.seamlessInputState = "unavailable";
+                    s.seamlessInputReason = "agent not connected";
+                    publishSession(s);
+                    publishEndpoint(s.endpointKey);
+                }
+                continue;
+            }
             const std::string mode = seamless::toString(caps.mode);
-            const std::string detail = (caps.agent.empty() ? std::string("agent") : caps.agent.substr(0, 64)) + " (" +
+            const std::string detail = (caps.agent.empty() ? std::string("agent") : printable(caps.agent, 64)) + " (" +
                                        seamless::toString(caps.provenance) + (s.agentViaCompanion ? ", via companion)" : ", direct)");
             const bool input = caps.mode == seamless::SeamlessMode::PerWindowCapture && caps.inputInjection;
-            if (mode != s.seamlessMode || detail != s.seamlessDetail || input != s.seamlessInput) {
+            // Core's role among the agent's controllers. The client states why input is off in
+            // caps.limits ("Input injection ..."); an agent that never offered input says nothing.
+            std::string state = "owner", reason;
+            if (!caps.inputInjection) {
+                std::string note;
+                for (const auto& l : caps.limits)
+                    if (l.rfind("Input injection", 0) == 0) note = printable(l);
+                const bool observer = note.find("another controller") != std::string::npos || note.find("withdrawn") != std::string::npos;
+                state = observer ? "observer" : "unavailable";
+                reason = observer ? "another controller owns input on this agent; core takes over when it disconnects"
+                                  : note.empty() ? "the agent does not offer input injection" : note;
+            }
+            const std::string was = s.seamlessInputState;
+            if (mode != s.seamlessMode || detail != s.seamlessDetail || input != s.seamlessInput || state != was || reason != s.seamlessInputReason) {
+                if (state != "owner") {  // nothing core pressed can stay down on our side of the books
+                    s.agentKeysDown.clear();
+                    s.agentButtons = 0;
+                }
                 s.seamlessMode = mode;
                 s.seamlessDetail = detail;
                 s.seamlessInput = input;
-                log::info(kLog, "agent.capabilities", {{"session", s.id.toString()}, {"mode", mode}, {"input", input}});
+                s.seamlessInputState = state;
+                s.seamlessInputReason = reason;
+                log::info(kLog, "agent.capabilities", {{"session", s.id.toString()}, {"mode", mode}, {"input", input}, {"input_state", state}});
+                if (state != was) {
+                    count("seamless_input_" + state);  // seamless_input_owner / _observer / _unavailable transitions
+                    if (was == "observer" && state == "owner") {
+                        s.agentObserverNotifiedMs = 0;
+                        notify("info", "Window input is available again: this controller now owns input on the endpoint's seamless agent", s.endpointKey);
+                    }
+                }
                 publishSession(s);
                 publishEndpoint(s.endpointKey);
             }
@@ -675,8 +765,8 @@ bool Core::windowRingsNamed() const {
     return wanted;
 }
 
-void Core::applyWindowTier(SessionRt& s, std::uint64_t windowId) {
-    if (!s.agent) return;
+bool Core::applyWindowTier(SessionRt& s, std::uint64_t windowId) {
+    if (!s.agent) return false;
     bool demand = false;
     for (const auto& [conn, c] : clients_) demand = demand || (c.subscribed && c.windowSurfaces);
     auto tier = seamless::StreamTier::Paused;  // nobody presents window surfaces, or the shield is up
@@ -685,21 +775,29 @@ void Core::applyWindowTier(SessionRt& s, std::uint64_t windowId) {
         tier = tierFor(it == s.windowTiers.end() ? v1::VISIBILITY_TIER_UNSPECIFIED : it->second);
     }
     const auto sent = s.agent->setStreamTier(windowId, tier);  // Unsupported until the frame channel is negotiated
-    if (!sent) return;
+    if (!sent) return false;
     // A raised tier (paused -> shown, background -> visible, ...) must show current pixels at once:
     // ask for a keyframe. Newer agents send one on a tier raise themselves; asking again is
     // harmless and keeps core correct against older agents.
     auto prev = s.windowTiersApplied.find(windowId);
     const int before = prev == s.windowTiersApplied.end() ? -1 : tierRank(static_cast<seamless::StreamTier>(prev->second));
     s.windowTiersApplied[windowId] = static_cast<int>(tier);
-    if (before >= 0 && tierRank(tier) > before) {
-        if (s.agent->requestKeyframe(windowId)) count("seamless_keyframes_requested");
+    if (before >= 0 && tierRank(tier) > before && s.agent->requestKeyframe(windowId)) {
+        count("seamless_keyframes_requested");
+        return true;
     }
+    return false;
 }
 
 // Subscriptions or the shield changed: re-derive every window's stream tier; when the kind of
 // ring the clients can open changed, restart the stream set so every window gets a fresh ring.
-void Core::updateWindowStreamDemand() {
+//
+// newPresenter: a client was just handed the existing window rings (it subscribed with
+// window_surfaces, or it became the ring reader). A ring only holds what was painted since it
+// was created, and a reader that maps it late may find the frame it needs already recycled, so
+// every streaming window whose tier did NOT change (a change asks by itself, above) is requested
+// in full: AgentClient::requestKeyframe, "the sink's consumer changed while the tier stayed".
+void Core::updateWindowStreamDemand(bool newPresenter) {
     if (stopped_) return;
     const bool named = windowRingsNamed();
     for (auto& [k, s] : sessions_) {
@@ -710,7 +808,15 @@ void Core::updateWindowStreamDemand() {
             continue;
         }
         s->windowSink->setPreferNamed(named);
-        for (const auto& [id, w] : s->windows) applyWindowTier(*s, id);
+        for (const auto& [id, w] : s->windows) {
+            if (applyWindowTier(*s, id) || !newPresenter || !s->windowSurfaceIds.count(id)) continue;
+            auto applied = s->windowTiersApplied.find(id);
+            if (applied == s->windowTiersApplied.end() || static_cast<seamless::StreamTier>(applied->second) == seamless::StreamTier::Paused) continue;
+            if (s->agent->requestKeyframe(id)) {
+                count("seamless_keyframes_requested");
+                count("seamless_keyframes_for_new_presenter");
+            }
+        }
     }
 }
 
@@ -729,7 +835,26 @@ Status Core::reportWindowVisibility(const v1::ReportWindowVisibility& r) {
 // True when the event was consumed by the agent path (injected, or dropped by its gate).
 bool Core::routeWindowInput(SessionRt& s, const v1::InputEnvelope& input) {
     const std::uint64_t window = input.has_keyboard() ? input.keyboard().window_id() : input.has_pointer() ? input.pointer().window_id() : 0;
-    if (window == 0 || !s.agent || !s.seamlessInput || !s.windowSurfaceIds.count(window)) return false;  // session path
+    if (window == 0 || !s.agent || !s.windowSurfaceIds.count(window)) return false;  // session path
+    if (s.seamlessInputState == "observer") {
+        // Another controller owns this desktop's pointer and keyboard. Typing through the desktop
+        // session instead would interleave with its input (stuck modifiers, broken drags): drop,
+        // and say so - once per interval, never per key.
+        ++s.inputDropped;
+        count("input_dropped");
+        count("seamless_input_dropped_observer");
+        const qint64 now = uptime_.elapsed();
+        if (inputEligible(s) && (s.agentObserverNotifiedMs == 0 || now - s.agentObserverNotifiedMs >= kObserverNoticeIntervalMs)) {
+            s.agentObserverNotifiedMs = std::max<qint64>(1, now);
+            count("seamless_input_observer_notices");
+            notify("warning",
+                   "Window input dropped: another controller owns input on this endpoint's seamless agent (this controller is an observer "
+                   "until that one disconnects)",
+                   s.endpointKey);
+        }
+        return true;
+    }
+    if (!s.seamlessInput) return false;  // no injection on this agent: session path, as before
     if (!inputEligible(s)) {
         ++s.inputDropped;
         count("input_dropped");
@@ -754,9 +879,22 @@ bool Core::routeWindowInput(SessionRt& s, const v1::InputEnvelope& input) {
             count("input_dropped");
             return true;
         }
-        if (k.pressed()) s.agentKeysDown[keysym] = window;
-        else s.agentKeysDown.erase(keysym);
-        track(s.agent->sendKey(window, seamless::KeyInput{keysym, k.pressed(), 0}));
+        // Physical key: the shell's HID usage as an X keycode (evdev + 8), else the controller's own
+        // keycode. The agent injects by keycode when its layout has this keysym on that key and by
+        // keysym otherwise, and pairs the release with the press through it.
+        std::uint32_t code = 0;
+        if (k.physical_usage() != 0) code = rws::input::usageToXkbKeycode(k.physical_usage()).value_or(0);
+        if (code == 0 && k.platform_scancode() >= 8 && k.platform_scancode() <= 255) code = k.platform_scancode();
+        if (code > 255) code = 0;
+        // ModifierMask and seamless::KeyModifier agree on Shift / Control / Alt / Super.
+        const std::uint32_t mods = k.active_modifiers() & (seamless::kModShift | seamless::kModControl | seamless::kModAlt | seamless::kModSuper);
+        const std::uint64_t identity = code != 0 ? (std::uint64_t{1} << 32) | code : keysym;
+        if (k.pressed()) {
+            if (s.agentKeysDown.size() < 256 || s.agentKeysDown.count(identity)) s.agentKeysDown[identity] = SessionRt::AgentHeldKey{window, keysym, code};
+        } else {
+            s.agentKeysDown.erase(identity);
+        }
+        track(s.agent->sendKey(window, seamless::KeyInput{keysym, k.pressed(), k.pressed() ? mods : 0, code}));
     } else {
         const auto& p = input.pointer();
         if (p.relative()) {  // window-local absolute coordinates only
@@ -809,7 +947,7 @@ bool Core::routeWindowInput(SessionRt& s, const v1::InputEnvelope& input) {
 // Releases whatever the agent path still holds down (focus change, shield, ReleaseAll).
 void Core::agentReleaseInput(SessionRt& s) {
     if (!s.agent) return;
-    for (const auto& [keysym, window] : s.agentKeysDown) (void)s.agent->sendKey(window, seamless::KeyInput{keysym, false, 0});
+    for (const auto& [identity, held] : s.agentKeysDown) (void)s.agent->sendKey(held.window, seamless::KeyInput{held.keysym, false, 0, held.code});
     s.agentKeysDown.clear();
     if (s.agentButtons != 0 && s.agentPointerWindow != 0) {
         static constexpr std::pair<std::uint32_t, std::uint8_t> kButtons[] = {
@@ -863,6 +1001,11 @@ Status Core::agentWindowCommand(SessionRt& s, const v1::WindowCommand& cmd) {
     }
     if (!r) return std::unexpected(r.error());
     return {};
+}
+
+std::string Core::seamlessDetailText(const SessionRt& s) {
+    if (s.seamlessInputState.empty()) return s.seamlessDetail;
+    return s.seamlessDetail + "; input=" + s.seamlessInputState + (s.seamlessInputReason.empty() ? std::string() : ": " + s.seamlessInputReason);
 }
 
 }  // namespace rws::core

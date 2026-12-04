@@ -359,7 +359,7 @@ v1::Endpoint Core::decorated(const v1::Endpoint& e) const {
     for (const auto& [k, s] : sessions_) {
         if (s->endpointKey != e.id() || !s->projectionKey.empty()) continue;
         st->set_seamless_mode(s->seamlessMode);
-        st->set_seamless_detail(s->seamlessDetail);
+        st->set_seamless_detail(seamlessDetailText(*s));
         st->add_session_ids(k);
         if (session::isConnected(s->sm.state())) st->set_reachability(v1::REACHABILITY_REACHABLE);
         else if (s->sm.state() == SessionState::Waking || s->sm.state() == SessionState::Probing)
@@ -1292,7 +1292,7 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
                 for (const auto& [k, s] : sessions_) any = any || !s->surfaceFds.empty();
                 if (any) warnLegacyClient(c, "subscribed while fd-only surfaces are live");
             }
-            updateWindowStreamDemand();
+            updateWindowStreamDemand(c.windowSurfaces);  // a new presenter of rings that already exist gets keyframes
             sendPendingPrompts(c);
             return;
         }

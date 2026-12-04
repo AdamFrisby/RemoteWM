@@ -167,11 +167,13 @@ void Core::electRingReader(ClientState* preferred) {
 }
 
 void Core::clientUnsubscribed(std::uint64_t serial) {
+    bool newReader = false;
     if (serial != 0 && serial == ringReader_) {
         ringReader_ = 0;
         electRingReader(nullptr);
+        newReader = ringReader_ != 0;  // the next fd-capable subscriber was just handed the rings
     }
-    updateWindowStreamDemand();
+    updateWindowStreamDemand(newReader);
 }
 
 }  // namespace rws::core

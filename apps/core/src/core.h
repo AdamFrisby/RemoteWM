@@ -206,6 +206,11 @@ struct SessionRt {
     std::string seamlessMode;     // effective: unsupported | region_carved | per_window_capture ("" = not probed)
     std::string seamlessDetail;
     bool seamlessInput = false;   // window-targeted input is injected by the agent
+    // Core's role on the agent (several controllers, ONE input owner): owner | observer | unavailable
+    // ("" = not probed), and why. Published in EndpointStatus.seamless_detail as "; input=<state>[: reason]".
+    std::string seamlessInputState;
+    std::string seamlessInputReason;
+    qint64 agentObserverNotifiedMs = 0;  // last "window input dropped: observer" notification (rate limit)
     std::shared_ptr<WindowRingSink> windowSink;            // outlives `agent`'s worker thread
     std::unique_ptr<companion_client::Tunnel> agentTunnel; // companion path
     std::uint64_t agentEpoch = 0; // invalidates tunnel jobs / retries of an earlier agent attempt
@@ -214,7 +219,8 @@ struct SessionRt {
     std::map<std::uint64_t, v1::VisibilityTier> windowTiers;  // reported by the shell (ReportWindowVisibility)
     std::map<std::uint64_t, int> windowTiersApplied;          // seamless::StreamTier last sent to the agent
     std::set<std::uint64_t> agentInputReqs;                // acknowledged input requests in flight
-    std::map<std::uint32_t, std::uint64_t> agentKeysDown;  // keysym -> window it was pressed in
+    struct AgentHeldKey { std::uint64_t window = 0; std::uint32_t keysym = 0, code = 0; };
+    std::map<std::uint64_t, AgentHeldKey> agentKeysDown;   // key identity (physical code, else keysym) -> what was pressed
     std::uint32_t agentButtons = 0;                        // PointerButtonMask held through the agent
     std::uint64_t agentPointerWindow = 0;
     std::int32_t agentPointerX = 0, agentPointerY = 0, agentWheelX = 0, agentWheelY = 0;
@@ -274,7 +280,10 @@ private:
     void sendSurface(ClientState& c, const v1::SurfaceInfo& info, int ringFd, bool removed);
     void announceSurface(const v1::SurfaceInfo& info, int ringFd, bool removed = false);
     void sendLiveSurfaces(ClientState& c, bool withFd);
-    void updateWindowStreamDemand();  // seamless_agent.cpp: pause per-window streams nobody presents
+    // seamless_agent.cpp: pause per-window streams nobody presents. newPresenter: a client was just handed
+    // the window rings (new subscriber / new ring reader): windows whose tier did not change are resent in full.
+    void updateWindowStreamDemand(bool newPresenter = false);
+    static std::string seamlessDetailText(const SessionRt& s);  // seamlessDetail + "; input=<state>[: reason]"
     void retractFdSurfaces(ClientState& c);
     void electRingReader(ClientState* preferred);
     void clientUnsubscribed(std::uint64_t serial);
@@ -463,7 +472,7 @@ private:
     void agentLost(SessionRt& s, const std::string& why);
     void broadcastWindow(const SessionRt& s, const v1::RemoteWindow& w, bool isNew);
     bool windowRingsNamed() const;
-    void applyWindowTier(SessionRt& s, std::uint64_t windowId);
+    bool applyWindowTier(SessionRt& s, std::uint64_t windowId);  // true when a keyframe was requested with it
     Status reportWindowVisibility(const v1::ReportWindowVisibility& r);
     bool routeWindowInput(SessionRt& s, const v1::InputEnvelope& input);
     void agentReleaseInput(SessionRt& s);

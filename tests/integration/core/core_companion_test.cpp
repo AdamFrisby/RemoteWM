@@ -3,6 +3,8 @@
 // through the companion tunnel. Tests skip when a required program is not available.
 #include "core_fixture.h"
 
+#include "rws/input/keymap.h"
+
 #include <QFile>
 #include <QProcess>
 #include <QRegularExpression>
@@ -772,6 +774,123 @@ TEST_F(CompanionTest, LegacyRelayStoreIsMigratedOnceKeepingIdentityPinsAndNames)
 
 // ---------------------------------------------------------------- seamless: per-window streams
 
+// A private X desktop with its own rws-seamless-agent on a loopback TCP port: Xvfb + openbox +
+// xterms. Nobody else can hold a controller slot or input on it, so tests on it are deterministic.
+// The agent binary is `rws-seamless-agent` next to the test binary (configure `tools/seamless-agent`
+// into the build) or RWS_SEAMLESS_AGENT_BIN.
+class PrivateDesktop {
+public:
+    ~PrivateDesktop() { stop(); }
+    static QString agentBinary() {
+        const QString env = qEnvironmentVariable("RWS_SEAMLESS_AGENT_BIN");
+        if (!env.isEmpty()) return QFile::exists(env) ? env : QString();
+        const QString local = binDir() + "/rws-seamless-agent";
+        return QFile::exists(local) ? local : QString();
+    }
+    static bool available() { return !agentBinary().isEmpty() && haveProgram("Xvfb") && haveProgram("openbox") && haveProgram("xterm"); }
+    static const char* missing() { return "needs Xvfb, openbox, xterm and rws-seamless-agent (next to the test binary, or RWS_SEAMLESS_AGENT_BIN)"; }
+
+    bool start() {
+        // -displayfd picks a free display number and reports it once the server accepts clients.
+        xvfb_.setProcessChannelMode(QProcess::SeparateChannels);
+        xvfb_.setStandardErrorFile(QProcess::nullDevice());
+        xvfb_.start("Xvfb", {"-displayfd", "1", "-screen", "0", "1280x800x24", "-nolisten", "tcp"});
+        if (!xvfb_.waitForStarted(5000)) return false;
+        QByteArray line;
+        if (!waitFor([&] { line += xvfb_.readAllStandardOutput(); return line.contains('\n'); }, 15000)) return false;
+        env_ = QProcessEnvironment::systemEnvironment();
+        env_.insert("DISPLAY", ":" + QString::fromLatin1(line.trimmed()));
+        spawn("openbox", {});
+        pump(600);  // the agent wants an EWMH window manager
+        port_ = freeTcpPort();
+        spawn(agentBinary(), {"--listen-tcp", QString::number(port_)});
+        return waitFor([&] { return portOpen(port_); }, 10000);
+    }
+    void xterm(const QString& title, const QString& geometry, const QString& command) {
+        spawn("xterm", {"-T", title, "-geometry", geometry, "-e", "sh", "-c", command});
+    }
+    quint16 port() const { return port_; }
+    void stop() {
+        for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
+            (*it)->terminate();
+            if (!(*it)->waitForFinished(3000)) (*it)->kill();
+            (*it)->waitForFinished(2000);
+        }
+        children_.clear();
+        if (xvfb_.state() != QProcess::NotRunning) {
+            xvfb_.terminate();
+            if (!xvfb_.waitForFinished(5000)) xvfb_.kill();
+            xvfb_.waitForFinished(2000);
+        }
+    }
+
+private:
+    void spawn(const QString& program, const QStringList& args) {
+        auto p = std::make_unique<QProcess>();
+        p->setProcessEnvironment(env_);
+        p->setStandardOutputFile(QProcess::nullDevice());
+        p->setStandardErrorFile(QProcess::nullDevice());
+        p->start(program, args);
+        p->waitForStarted(5000);
+        children_.push_back(std::move(p));
+    }
+    QProcess xvfb_;
+    QProcessEnvironment env_;
+    std::vector<std::unique_ptr<QProcess>> children_;
+    quint16 port_ = 0;
+};
+
+// A bare controller connection to an agent: reads the agent's hello and answers with a v2 hello
+// (no frame channel) that asks for input or not. Stands in for "another controller" (a second core).
+class RawController {
+public:
+    bool open(quint16 port, bool wantInput = true) {
+        sock_.connectToHost(QHostAddress::LocalHost, port);
+        if (!sock_.waitForConnected(2000)) return false;
+        const QByteArray hello = line("\"type\":\"hello\"");
+        if (hello.isEmpty()) return false;
+        if (hello.contains("\"error\":\"busy\"")) {
+            busy_ = true;
+            return true;
+        }
+        sock_.write(QByteArray("{\"type\":\"hello\",\"req\":1,\"version\":2,\"frames\":false,\"input\":") + (wantInput ? "true" : "false") +
+                    ",\"encodings\":[\"raw\"]}\n");
+        sock_.flush();
+        const QByteArray ack = line("\"type\":\"hello_ack\"");
+        if (ack.isEmpty()) return false;
+        input_ = ack.contains("\"input\":true");
+        return true;
+    }
+    bool busy() const { return busy_; }
+    bool ownsInput() const { return input_; }
+    void close() {
+        sock_.disconnectFromHost();
+        if (sock_.state() != QAbstractSocket::UnconnectedState) sock_.waitForDisconnected(1000);
+    }
+
+private:
+    // The first complete line containing `needle` (the in-process core keeps running meanwhile).
+    QByteArray line(const char* needle) {
+        QByteArray found;
+        waitFor([&] {
+            buffer_ += sock_.readAll();
+            for (qsizetype nl; (nl = buffer_.indexOf('\n')) >= 0;) {
+                const QByteArray l = buffer_.left(nl);
+                buffer_.remove(0, nl + 1);
+                if (l.contains(needle)) {
+                    found = l;
+                    return true;
+                }
+            }
+            return false;
+        }, 5000);
+        return found;
+    }
+    QTcpSocket sock_;
+    QByteArray buffer_;
+    bool busy_ = false, input_ = false;
+};
+
 // Shared body: `sid` is a connected session whose endpoint has a seamless agent that offers
 // per-window capture. Windows must appear with their own surfaces, pixels must change, and
 // input injected into a window must be acknowledged by the agent.
@@ -818,10 +937,44 @@ protected:
         }
         return out.size() > 6000 ? out.substr(out.size() - 6000) : out;
     }
-    void exercise(const std::string& sid, const v1::Endpoint& ep, ApiClient& legacy, bool expectCompanion) {
-        // The agents serve one controller at a time; another stream holding it is not a failure of this code.
+    std::string seamlessDetail(const v1::Endpoint& ep) {
+        v1::ClientToCore req;
+        req.mutable_get_endpoint()->set_id(ep.id());
+        return client_->request(req).get_endpoint().endpoint().status().seamless_detail();
+    }
+    static std::string slurp(const std::string& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    // Set by exercise(): false when the input part could not run on a SHARED agent (it was full,
+    // or another controller owns its input). Never false with `requireInput`.
+    bool inputRan_ = false;
+
+    // `requireInput`: the agent is ours alone, so core must be its input owner; on a shared agent
+    // (dockerised endpoints) another controller may legitimately hold a slot or input.
+    void exercise(const std::string& sid, const v1::Endpoint& ep, ApiClient& legacy, bool expectCompanion, bool requireInput) {
+        inputRan_ = false;
+        // Disconnect: window surfaces are withdrawn and their descriptors released.
+        auto disconnect = [&] {
+            const std::size_t mark = client_->events().size();
+            const bool hadSurfaces = !windowSurfaces(sid).empty();
+            ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
+            ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
+            if (hadSurfaces) {
+                EXPECT_TRUE(client_->waitEvent(
+                    [&](const v1::StateEvent& e) { return e.has_surface_changed() && e.surface_changed().removed() && e.surface_changed().surface().shm().window_id() != 0; },
+                    mark));
+            }
+            EXPECT_TRUE(windowSurfaces(sid).empty());
+            EXPECT_EQ(client_->ringFdCount(), 0u);
+        };
         const bool gotWindows = waitFor([&] { return client_->session(sid)->windows_size() >= 2; }, 25000);
-        if (!gotWindows) GTEST_SKIP() << "seamless agent busy or absent (mode: " << client_->session(sid)->seamless_mode() << ")\n" << seamlessLog();
+        if (!gotWindows) {
+            ASSERT_FALSE(requireInput) << "no windows from the private agent: " << seamlessDetail(ep) << "\n" << seamlessLog();
+            std::printf("[seamless] shared agent busy or absent: %s\n", seamlessDetail(ep).c_str());
+            disconnect();
+            return;
+        }
         ASSERT_TRUE(waitFor([&] { return windowSurfaces(sid).size() >= 2; }, 20000)) << "windows must get their own surfaces";
         // Prefer a terminal of the test desktop as the input target (xeyes / xclock refuse focus): wait for its stream.
         waitFor([&] {
@@ -835,12 +988,13 @@ protected:
         // The agents are multi-controller: exactly one connected controller owns input (the first to
         // ask). When some other controller holds it, only the input part of this test cannot run.
         const bool inputOwned = waitFor([&] { return client_->session(sid)->seamless_input(); }, 8000);
-        {   // published per endpoint, too
+        {   // published per endpoint, too: the mode, how the agent is reached and core's input role on it
             v1::ClientToCore req;
             req.mutable_get_endpoint()->set_id(ep.id());
             const auto st = client_->request(req).get_endpoint().endpoint().status();
             EXPECT_EQ(st.seamless_mode(), "per_window_capture");
             EXPECT_NE(st.seamless_detail().find(expectCompanion ? "via companion" : "direct"), std::string::npos) << st.seamless_detail();
+            EXPECT_NE(st.seamless_detail().find(inputOwned ? "input=owner" : "input=observer"), std::string::npos) << st.seamless_detail();
         }
         for (const auto& w : client_->session(sid)->windows())
             std::printf("[seamless] window %llu app='%s' title='%s' %ux%u flags=%u surface=%d\n", static_cast<unsigned long long>(w.window_id()),
@@ -881,8 +1035,13 @@ protected:
         }
         EXPECT_EQ(legacy.fdsSeen(), 0u);
 
-        if (!inputOwned)
-            GTEST_SKIP() << "another controller owns input on this seamless agent (streams and surfaces verified; input part not run)\n" << seamlessLog();
+        if (!inputOwned) {
+            ASSERT_FALSE(requireInput) << "core must own input on a private agent: " << seamlessDetail(ep) << "\n" << seamlessLog();
+            std::printf("[seamless] another controller owns input on this shared agent (streams and surfaces verified): %s\n", seamlessDetail(ep).c_str());
+            disconnect();
+            return;
+        }
+        inputRan_ = true;
         // Input: only once the session is the focused, input-eligible target.
         const WindowSurface target = shell ? *shell : *any;
         auto key = [&](std::uint32_t keysym, bool pressed) {
@@ -895,10 +1054,12 @@ protected:
             client_->fire(in);
         };
         const auto droppedBefore = client_->counter("input_dropped");
+        const auto injectedBefore = client_->counter("seamless_input_injected"), ackedBefore = client_->counter("seamless_input_acked");
+        const auto rejectedBefore = client_->counter("seamless_input_rejected");
         key('x', true);
         key('x', false);
         ASSERT_TRUE(waitFor([&] { return client_->counter("input_dropped") == droppedBefore + 2; })) << "unfocused session: dropped";
-        EXPECT_EQ(client_->counter("seamless_input_injected"), 0);
+        EXPECT_EQ(client_->counter("seamless_input_injected"), injectedBefore);
 
         focus(sid);
         ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_FOCUSED));
@@ -920,18 +1081,18 @@ protected:
             ptr->set_buttons(0);
             client_->fire(in);
         }
-        ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_input_acked") >= 2; }, 10000))
+        ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_input_acked") >= ackedBefore + 2; }, 10000))
             << "click not acknowledged; target='" << target.window.title() << "'\n" << seamlessLog();
         pump(300);  // the click focuses the window on the endpoint
         for (char ch : std::string("echo rws")) {
             key(static_cast<std::uint32_t>(ch), true);
             key(static_cast<std::uint32_t>(ch), false);
         }
-        ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_input_acked") >= 16; }, 10000))
+        ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_input_acked") >= ackedBefore + 18; }, 10000))
             << "injected=" << client_->counter("seamless_input_injected") << " acked=" << client_->counter("seamless_input_acked")
             << " rejected=" << client_->counter("seamless_input_rejected") << " target='" << target.window.title() << "' app='" << target.window.app_id() << "'\n" << seamlessLog();
-        EXPECT_EQ(client_->counter("seamless_input_rejected"), 0);
-        EXPECT_GE(client_->counter("seamless_input_injected"), 18);
+        EXPECT_EQ(client_->counter("seamless_input_rejected"), rejectedBefore) << seamlessLog();
+        EXPECT_GE(client_->counter("seamless_input_injected"), injectedBefore + 18);
         (void)workerInput;
         // Pixels of the window's own surface change (typed text in the shell window; the clock otherwise).
         EXPECT_TRUE(waitFor([&] {
@@ -964,72 +1125,284 @@ protected:
         EXPECT_EQ(client_->counter("seamless_input_injected"), injected) << "no window input under the shield";
         ASSERT_EQ(client_->invoke("security.unshield").error().code(), v1::ERROR_CODE_OK);
 
-        // Disconnect: window surfaces are withdrawn and their descriptors released.
-        const std::size_t mark = client_->events().size();
-        ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
-        ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
-        EXPECT_TRUE(client_->waitEvent(
-            [&](const v1::StateEvent& e) { return e.has_surface_changed() && e.surface_changed().removed() && e.surface_changed().surface().shm().window_id() != 0; },
-            mark));
-        EXPECT_TRUE(windowSurfaces(sid).empty());
-        EXPECT_EQ(client_->ringFdCount(), 0u);
+        disconnect();
     }
 };
 
-// Direct agent (`seamless_agent=tcp:PORT`) next to a real VNC session of the dockerised endpoint.
-// Needs RWS_DOCKER_ARGS="--network host"; override with RWS_SEAMLESS_VNC=host:port, RWS_SEAMLESS_AGENT_PORT (comma list),
-// RWS_SEAMLESS_PASSWORD.
+// Direct agent (`seamless_agent=tcp:PORT`). First next to a real VNC session of the dockerised endpoint
+// (needs RWS_DOCKER_ARGS="--network host"; override with RWS_SEAMLESS_VNC=host:port,
+// RWS_SEAMLESS_AGENT_PORT (comma list), RWS_SEAMLESS_PASSWORD). Those agents are shared: when every one
+// is full or its input belongs to another controller, the streams are still verified there and the
+// input assertions run against a private Xvfb desktop with its own agent, so they never depend on who
+// else is connected.
 TEST_F(SeamlessTest, PerWindowStreamsAndInputWithDirectAgent) {
     const QByteArray vnc = qEnvironmentVariable("RWS_SEAMLESS_VNC", "127.0.0.1:15901").toLatin1();
-    // The test agents serve one controller at a time: take the first one that greets us.
-    quint16 agentPort = 0;
-    for (const QString& p : qEnvironmentVariable("RWS_SEAMLESS_AGENT_PORT", "15951,15953,15960").split(',')) {
-        QTcpSocket probe;
-        probe.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(p.toUInt()));
-        if (probe.waitForConnected(500) && probe.waitForReadyRead(1500)) {
-            agentPort = static_cast<quint16>(p.toUInt());
-            break;
-        }
-    }
     const quint16 vncPort = static_cast<quint16>(vnc.split(':').value(1).toUInt());
-    if (!QFile::exists(binDir() + "/rws-vnc-worker")) GTEST_SKIP() << "rws-vnc-worker not built";
-    if (!portOpen(vncPort) || agentPort == 0) GTEST_SKIP() << "dockerised endpoint not reachable (run with RWS_DOCKER_ARGS=\"--network host\")";
+    // A dockerised agent whose input is free right now (the probe is a controller of its own and
+    // gives the slot back when it goes out of scope).
+    quint16 agentPort = 0;
+    if (QFile::exists(binDir() + "/rws-vnc-worker") && portOpen(vncPort))
+        for (const QString& p : qEnvironmentVariable("RWS_SEAMLESS_AGENT_PORT", "15951,15953,15960").split(',')) {
+            RawController probe;
+            if (probe.open(static_cast<quint16>(p.toUInt())) && !probe.busy() && probe.ownsInput()) agentPort = static_cast<quint16>(p.toUInt());
+            probe.close();
+            if (agentPort != 0) break;
+        }
+    if (agentPort == 0 && !PrivateDesktop::available())
+        GTEST_SKIP() << "no dockerised endpoint with free input (run with RWS_DOCKER_ARGS=\"--network host\") and no private desktop: " << PrivateDesktop::missing();
     ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
     auto legacy = std::make_unique<ApiClient>(core_->socketPath());
     ASSERT_TRUE(legacy->connectAndHello());
     ASSERT_EQ(legacy->request(subscribeRequest(true, false, false)).error().code(), v1::ERROR_CODE_OK);
 
-    v1::ClientToCore cr;
-    auto* sc = cr.mutable_set_credential();
-    sc->mutable_credential()->set_name("seamless-vnc");
-    sc->mutable_credential()->set_kind(v1::CREDENTIAL_KIND_VNC_PASSWORD);
-    sc->mutable_secret()->set_secret(qEnvironmentVariable("RWS_SEAMLESS_PASSWORD", "rwstest1").toStdString());
-    sc->mutable_secret()->set_sensitive(true);
-    auto cred = client_->request(cr);
-    ASSERT_EQ(cred.error().code(), v1::ERROR_CODE_OK) << cred.error().message();
-    auto ep = addEndpoint("linux-a", {{"seamless_agent", "tcp:" + std::to_string(agentPort)}}, cred.set_credential().credential().id(),
-                          [&](v1::Endpoint& e) {
-                              auto* p = e.mutable_profiles(0);
-                              p->set_protocol(v1::PROTOCOL_VNC);
-                              p->set_host(vnc.split(':').value(0).toStdString());
-                              p->set_port(vncPort);
-                              p->set_username("");
-                              p->mutable_security()->set_level(v1::SECURITY_LEVEL_ALLOW_UNENCRYPTED);
-                              p->mutable_security()->set_allow_legacy_vnc_auth(true);
-                          });
+    if (agentPort != 0) {
+        v1::ClientToCore cr;
+        auto* sc = cr.mutable_set_credential();
+        sc->mutable_credential()->set_name("seamless-vnc");
+        sc->mutable_credential()->set_kind(v1::CREDENTIAL_KIND_VNC_PASSWORD);
+        sc->mutable_secret()->set_secret(qEnvironmentVariable("RWS_SEAMLESS_PASSWORD", "rwstest1").toStdString());
+        sc->mutable_secret()->set_sensitive(true);
+        auto cred = client_->request(cr);
+        ASSERT_EQ(cred.error().code(), v1::ERROR_CODE_OK) << cred.error().message();
+        auto ep = addEndpoint("linux-a", {{"seamless_agent", "tcp:" + std::to_string(agentPort)}}, cred.set_credential().credential().id(),
+                              [&](v1::Endpoint& e) {
+                                  auto* p = e.mutable_profiles(0);
+                                  p->set_protocol(v1::PROTOCOL_VNC);
+                                  p->set_host(vnc.split(':').value(0).toStdString());
+                                  p->set_port(vncPort);
+                                  p->set_username("");
+                                  p->mutable_security()->set_level(v1::SECURITY_LEVEL_ALLOW_UNENCRYPTED);
+                                  p->mutable_security()->set_allow_legacy_vnc_auth(true);
+                              });
+        const std::string sid = connect(ep);
+        ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 30000))
+            << v1::SessionState_Name(client_->session(sid)->state()) << " " << client_->session(sid)->last_error().message();
+        exercise(sid, ep, *legacy, false, false);
+        if (HasFatalFailure()) return;
+        std::printf("[seamless] dockerised agent on port %u: input part %s\n", static_cast<unsigned>(agentPort), inputRan_ ? "ran" : "NOT run (shared agent)");
+        if (inputRan_) return;
+        // Somebody took the slot or the input between the probe and core's connection.
+        if (!PrivateDesktop::available()) GTEST_SKIP() << "input on the shared agent is owned by another controller and there is no private desktop: " << PrivateDesktop::missing();
+    }
+    PrivateDesktop desk;
+    ASSERT_TRUE(desk.start()) << "private Xvfb desktop / agent did not start";
+    desk.xterm("rws@private-a", "60x12+20+40", "sleep 600");
+    desk.xterm("rws@private-b", "50x10+500+300", "sleep 600");
+    auto ep = addEndpoint("linux-private", {{"seamless_agent", "tcp:" + std::to_string(desk.port())}});
     const std::string sid = connect(ep);
-    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 30000))
-        << v1::SessionState_Name(client_->session(sid)->state()) << " " << client_->session(sid)->last_error().message();
-    exercise(sid, ep, *legacy, false);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    exercise(sid, ep, *legacy, false, true);
+    if (HasFatalFailure()) return;
+    EXPECT_TRUE(inputRan_);
+}
+
+// Shifted punctuation typed the way the shell sends it (keysym + HID usage + modifiers, Shift as a
+// key of its own, sometimes released before the key it shifted) goes core -> agent -> xterm and
+// arrives byte for byte. Private Xvfb desktop, `cat > file` in the terminal.
+TEST_F(SeamlessTest, ShiftedPunctuationTypedThroughCoreArrivesByteExact) {
+    if (!PrivateDesktop::available()) GTEST_SKIP() << PrivateDesktop::missing();
+    ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
+    const std::string file = path("typed.txt");
+    PrivateDesktop desk;
+    ASSERT_TRUE(desk.start()) << "private Xvfb desktop / agent did not start";
+    desk.xterm("typed", "100x12+50+50", QString::fromStdString("cat > " + file));
+    auto ep = addEndpoint("typing", {{"seamless_agent", "tcp:" + std::to_string(desk.port())}});
+    const std::string sid = connect(ep);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    ASSERT_TRUE(waitFor([&] { return client_->session(sid)->windows_size() >= 1 && !windowSurfaces(sid).empty() && client_->session(sid)->seamless_input(); }, 25000))
+        << seamlessDetail(ep) << "\n" << seamlessLog();
+    EXPECT_NE(seamlessDetail(ep).find("input=owner"), std::string::npos) << seamlessDetail(ep);
+    const auto surfaces = windowSurfaces(sid);
+    const std::uint64_t window = surfaces.begin()->first;
+    focus(sid);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_FOCUSED));
+
+    std::int64_t sent = 0;  // acknowledged requests core must have sent to the agent
+    auto settled = [&] {
+        return waitFor([&] { return client_->counter("seamless_input_acked") + client_->counter("seamless_input_rejected") >= sent; }, 10000);
+    };
+    {   // click into the terminal: focuses it on the endpoint
+        v1::ClientToCore in;
+        auto* ptr = in.mutable_input()->mutable_pointer();
+        ptr->set_session_id(sid);
+        ptr->set_window_id(window);
+        ptr->set_surface_id(surfaces.begin()->second.surface_id());
+        ptr->set_x(30);
+        ptr->set_y(30);
+        ptr->set_buttons(v1::POINTER_BUTTON_MASK_LEFT);
+        client_->fire(in);
+        ptr->set_buttons(0);
+        client_->fire(in);
+        sent += 2;
+        ASSERT_TRUE(settled()) << seamlessLog();
+        pump(300);
+    }
+    auto key = [&](std::uint32_t keysym, rws::input::Usage usage, bool pressed, std::uint32_t mods) {
+        v1::ClientToCore in;
+        auto* k = in.mutable_input()->mutable_keyboard();
+        k->set_session_id(sid);
+        k->set_window_id(window);
+        k->set_keysym(keysym);
+        k->set_physical_usage(usage);
+        k->set_pressed(pressed);
+        k->set_active_modifiers(mods);
+        client_->fire(in);
+        ++sent;
+    };
+    constexpr std::uint32_t kShiftL = 0xffe1, kControlL = 0xffe3, kReturn = 0xff0d;
+    const std::string text = R"x(Shift: !@#$%^&*()_+{}|:"<>?~ plain: `1234567890-=[]\;',./ Mixed: a<B>c{D}e"F"g'H' x=(y+z)*2 #!/bin/sh ~/.a_b $HOME?)x";
+    bool shiftDown = false;
+    int shifted = 0;
+    for (char c : text) {
+        const rws::input::KeyInfo* info = nullptr;
+        for (const auto& k : rws::input::keyTable()) {
+            if (!(k.flags & rws::input::KeyPrintable) || (k.flags & rws::input::KeyKeypad)) continue;
+            if (k.base == c || k.shifted == c) {
+                info = &k;
+                break;
+            }
+        }
+        ASSERT_NE(info, nullptr) << "no US key for '" << c << "'";
+        const bool shift = info->base != c;
+        if (shift != shiftDown) {  // Shift is a key of its own, held across a run of shifted characters
+            key(kShiftL, rws::input::key::LeftShift, shift, shift ? v1::MODIFIER_MASK_SHIFT : 0);
+            shiftDown = shift;
+        }
+        const std::uint32_t mods = shiftDown ? v1::MODIFIER_MASK_SHIFT : 0;
+        key(static_cast<unsigned char>(c), info->usage, true, mods);
+        if (shift && ++shifted % 3 == 0) {
+            // A fast typist lets go of Shift first: the key's release then carries the unshifted symbol.
+            key(kShiftL, rws::input::key::LeftShift, false, 0);
+            shiftDown = false;
+            key(static_cast<unsigned char>(info->base), info->usage, false, 0);
+        } else {
+            key(static_cast<unsigned char>(c), info->usage, false, mods);
+        }
+        ASSERT_TRUE(settled()) << "after '" << c << "'\n" << seamlessLog();
+    }
+    if (shiftDown) key(kShiftL, rws::input::key::LeftShift, false, 0);
+    key(kReturn, rws::input::key::Enter, true, 0);
+    key(kReturn, rws::input::key::Enter, false, 0);
+    ASSERT_TRUE(settled()) << seamlessLog();
+    EXPECT_EQ(client_->counter("seamless_input_rejected"), 0) << seamlessLog();
+    EXPECT_EQ(client_->counter("seamless_input_send_failures"), 0);
+    waitFor([&] { return slurp(file) == text + "\n"; }, 10000);
+    EXPECT_EQ(slurp(file), text + "\n") << "typed text must arrive byte for byte";
+
+    // Ctrl+D (Control as a key, 'd' with the Control modifier) is end of input, not a character:
+    // cat exits, the terminal closes, the file is unchanged.
+    key(kControlL, rws::input::key::LeftCtrl, true, v1::MODIFIER_MASK_CONTROL);
+    key('d', rws::input::key::D, true, v1::MODIFIER_MASK_CONTROL);
+    key('d', rws::input::key::D, false, v1::MODIFIER_MASK_CONTROL);
+    key(kControlL, rws::input::key::LeftCtrl, false, 0);
+    EXPECT_TRUE(waitFor([&] {
+        for (const auto& w : client_->session(sid)->windows())
+            if (w.window_id() == window) return false;
+        return true;
+    }, 10000)) << "Ctrl+D must end cat and close the terminal\n" << seamlessLog();
+    EXPECT_EQ(slurp(file), text + "\n");
+}
+
+// Several controllers on one agent: a full agent refuses core ("busy") and core keeps retrying;
+// once in, core is an observer while another controller owns input - published as such, window
+// input dropped with ONE notification - and becomes the owner when that controller leaves.
+TEST_F(SeamlessTest, BusyAgentIsRetriedAndObserverInputIsDroppedUntilPromoted) {
+    if (!PrivateDesktop::available()) GTEST_SKIP() << PrivateDesktop::missing();
+    ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
+    PrivateDesktop desk;
+    ASSERT_TRUE(desk.start()) << "private Xvfb desktop / agent did not start";
+    desk.xterm("observed", "60x12+50+50", "sleep 600");
+    // Four controllers fill the agent; the first one owns input, the others only watch (they do not
+    // queue for input, so core is the one promoted later).
+    RawController others[4];
+    for (int i = 0; i < 4; ++i) {
+        ASSERT_TRUE(others[i].open(desk.port(), i == 0));
+        ASSERT_FALSE(others[i].busy());
+    }
+    ASSERT_TRUE(others[0].ownsInput());
+    {   // what core is about to be told
+        RawController fifth;
+        ASSERT_TRUE(fifth.open(desk.port()));
+        EXPECT_TRUE(fifth.busy());
+    }
+
+    auto ep = addEndpoint("crowded", {{"seamless_agent", "tcp:" + std::to_string(desk.port())}});
+    const std::string sid = connect(ep);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    // Fifth controller: refused, reported, retried.
+    ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_agent_busy") >= 2; }, 15000)) << "core must keep retrying a busy agent\n" << seamlessLog();
+    EXPECT_NE(seamlessDetail(ep).find("busy"), std::string::npos) << seamlessDetail(ep);
+    EXPECT_NE(seamlessDetail(ep).find("input=unavailable"), std::string::npos) << seamlessDetail(ep);
+    EXPECT_EQ(client_->session(sid)->seamless_mode(), "unsupported");
+    EXPECT_FALSE(client_->session(sid)->seamless_input());
+
+    // A slot frees up: core gets in by itself, as an observer (others[0] still owns input).
+    others[3].close();
+    ASSERT_TRUE(waitFor([&] { return seamlessDetail(ep).find("input=observer") != std::string::npos; }, 15000)) << seamlessDetail(ep) << "\n" << seamlessLog();
+    ASSERT_TRUE(waitFor([&] { return client_->session(sid)->windows_size() >= 1 && !windowSurfaces(sid).empty(); }, 20000)) << "an observer still streams";
+    ASSERT_TRUE(waitFor([&] { return client_->session(sid)->seamless_mode() == "per_window_capture"; }, 10000));
+    EXPECT_FALSE(client_->session(sid)->seamless_input());
+    EXPECT_NE(seamlessDetail(ep).find("input=observer"), std::string::npos) << seamlessDetail(ep);
+    const std::uint64_t window = windowSurfaces(sid).begin()->first;
+    focus(sid);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_FOCUSED));
+    auto key = [&](bool pressed) {
+        v1::ClientToCore in;
+        auto* k = in.mutable_input()->mutable_keyboard();
+        k->set_session_id(sid);
+        k->set_window_id(window);
+        k->set_keysym('q');
+        k->set_physical_usage(rws::input::key::Q);
+        k->set_pressed(pressed);
+        client_->fire(in);
+    };
+    auto notices = [&](const char* needle) {
+        int n = 0;
+        for (const auto& e : client_->events()) n += e.has_notification() && e.notification().text().find(needle) != std::string::npos ? 1 : 0;
+        return n;
+    };
+    const auto forwarded = client_->counter("input_forwarded");
+    for (int i = 0; i < 3; ++i) {
+        key(true);
+        key(false);
+    }
+    ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_input_dropped_observer") == 6; })) << seamlessLog();
+    pump(200);
+    EXPECT_EQ(notices("is an observer"), 1) << "one notification, not one per key";
+    EXPECT_EQ(client_->counter("seamless_input_injected"), 0);
+    EXPECT_EQ(client_->counter("input_forwarded"), forwarded) << "nothing goes to the desktop session instead";
+
+    // The owner leaves: the agent promotes core, core says so and input flows.
+    others[0].close();
+    ASSERT_TRUE(waitFor([&] { return client_->session(sid)->seamless_input(); }, 10000)) << seamlessDetail(ep) << "\n" << seamlessLog();
+    EXPECT_NE(seamlessDetail(ep).find("input=owner"), std::string::npos) << seamlessDetail(ep);
+    EXPECT_TRUE(waitFor([&] { return notices("available again") == 1; }, 3000));
+    key(true);
+    key(false);
+    ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_input_acked") >= 2; }, 10000)) << seamlessLog();
+    EXPECT_EQ(client_->counter("seamless_input_rejected"), 0) << seamlessLog();
+    EXPECT_EQ(client_->counter("seamless_input_injected"), 2);
+    EXPECT_EQ(client_->counter("seamless_input_dropped_observer"), 6);
 }
 
 // The same through the endpoint's companion: openTunnel(seamlessAgent) of the real rws-companion,
 // configured to reach the dockerised agent. The session itself is a mock session: the agent
 // path does not depend on the desktop protocol.
 TEST_F(SeamlessTest, PerWindowStreamsAndInputThroughCompanionTunnel) {
-    const quint16 agentPort = static_cast<quint16>(qEnvironmentVariable("RWS_SEAMLESS_COMPANION_AGENT_PORT", "15952").toUInt());
     if (!QFile::exists(binDir() + "/rws-companion")) GTEST_SKIP() << "rws-companion not built";
-    if (!portOpen(agentPort)) GTEST_SKIP() << "dockerised seamless agent not reachable (run with RWS_DOCKER_ARGS=\"--network host\")";
+    // The companion carries whatever agent it is configured with: a private one when possible (core is
+    // then certain to own input), else the shared dockerised agent (RWS_SEAMLESS_COMPANION_AGENT_PORT).
+    PrivateDesktop desk;
+    const bool privateAgent = PrivateDesktop::available();
+    quint16 agentPort = static_cast<quint16>(qEnvironmentVariable("RWS_SEAMLESS_COMPANION_AGENT_PORT", "15952").toUInt());
+    if (privateAgent) {
+        ASSERT_TRUE(desk.start()) << "private Xvfb desktop / agent did not start";
+        desk.xterm("rws@tunnel-a", "60x12+20+40", "sleep 600");
+        desk.xterm("rws@tunnel-b", "50x10+500+300", "sleep 600");
+        agentPort = desk.port();
+    } else if (!portOpen(agentPort)) {
+        GTEST_SKIP() << "dockerised seamless agent not reachable (run with RWS_DOCKER_ARGS=\"--network host\")";
+    }
     ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
     auto legacy = std::make_unique<ApiClient>(core_->socketPath());
     ASSERT_TRUE(legacy->connectAndHello());
@@ -1053,7 +1426,9 @@ TEST_F(SeamlessTest, PerWindowStreamsAndInputThroughCompanionTunnel) {
     sid = connect(ep);
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_tunnels_opened") >= 1 || client_->counter("seamless_tunnel_failures") >= 1; }, 15000));
-    exercise(sid, ep, *legacy, true);
+    exercise(sid, ep, *legacy, true, privateAgent);
+    if (HasFatalFailure() || privateAgent) return;
+    if (!inputRan_) GTEST_SKIP() << "the shared agent was full or another controller owns its input (streams verified where possible; input part not run)";
 }
 
 }  // namespace

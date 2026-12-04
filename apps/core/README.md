@@ -36,10 +36,11 @@ audio policy, topology profiles, diagnostics. Static lib `rws_core_lib` + thin `
 
 Build with the real build path (the `build/` symlink breaks automoc includes for `libs/ipc`):
 `scripts/dev.sh cmake -S . -B $(readlink -f build)/core ...`. Modules core needs:
-`libs/base;libs/domain;libs/frame;schemas/proto;libs/ipc;libs/layout;libs/storage;libs/vault;libs/network;libs/wol;libs/clipboard;libs/projection;libs/seamless;libs/session;libs/input;libs/audio;workers/vnc;workers/rdp;apps/core;apps/cli;apps/companion`
+`libs/base;libs/domain;libs/frame;schemas/proto;libs/ipc;libs/layout;libs/storage;libs/vault;libs/network;libs/wol;libs/clipboard;libs/projection;libs/seamless;libs/session;libs/input;libs/audio;workers/vnc;workers/rdp;apps/core;apps/cli;apps/companion;tools/seamless-agent`
 (`libs/ipc` before `libs/vault`: `rws::vault_ipc`; `rws::companion_client` comes from `apps/companion`, which needs
 `libs/projection`; `apps/cli` only for the tests that run `rws`; `workers/*` only so the real-worker tests find
-`rws-vnc-worker` / `rws-rdp-worker` next to the test binary). `tools/mock-worker`, `tests/integration/core` and `tests/performance` are added from
+`rws-vnc-worker` / `rws-rdp-worker` next to the test binary; `tools/seamless-agent` only for the tests that start a
+private agent under Xvfb). `tools/mock-worker`, `tests/integration/core` and `tests/performance` are added from
 `apps/core/CMakeLists.txt`.
 
 ## Commands (`InvokeCommand`)
@@ -182,11 +183,29 @@ and the received frame are wiped; clients should send them with `Client::sendSen
   drops); `seamless_agent=off` disables both. Projection sessions have no agent.
 - Effective capability: `Session.seamless_mode` / `EndpointStatus.seamless_mode` (`unsupported`, `region_carved`,
   `per_window_capture`: only after a frame was decoded), `seamless_detail`, `Session.seamless_input`.
+- Several controllers (agent v0.3: up to 4 controllers, ONE input owner). Core's role is the tail of
+  `EndpointStatus.seamless_detail`: `...; input=owner` | `input=observer: <reason>` | `input=unavailable: <reason>`
+  (no agent, not connected, agent busy, agent without input). `Session.seamless_input` is true only for the owner with
+  live streams. The agent promotes an observer when the owner disconnects (`CapabilitiesChanged`): core publishes the
+  new state and an info notification. A full agent (hello error `busy`) leaves the session `unsupported` with the
+  reason in the detail and is retried with backoff (direct: `AgentClient`, 250 ms doubling to 5 s; companion: a fresh
+  tunnel, 1 s doubling to 30 s); counter `seamless_agent_busy`.
 - Per-window streams: every remote window gets its own ring (sealed memfd; a named ring only while the only
   clients that asked for window surfaces cannot take descriptors, in which case the stream set is restarted when
   that changes). Streams are paused while no client subscribed with `window_surfaces` and under the shield.
 - Input naming a window that has a stream is injected by the agent (`sendPointer` / `sendKey`), gated exactly
   like session input; the agent's acknowledgements are counted (`seamless_input_acked` / `_rejected`, reason logged).
+  Keys go out as `KeyInput{keysym, down, modifiers, code}`: `code` is the physical key as an X keycode
+  (`KeyboardEvent.physical_usage` through `rws::input::usageToXkbKeycode`, else `platform_scancode`), `modifiers` the
+  Shift / Control / Alt / Super bits of `active_modifiers`; the agent injects by keycode where the layouts agree and
+  by keysym otherwise, and pairs a release with its press by `code`.
+- While core is an **observer**, input naming a window that has a stream is dropped, not sent through the desktop
+  session (it would interleave with the owner's input): `seamless_input_dropped_observer`, plus one warning
+  notification per 10 s and session (`seamless_input_observer_notices`).
+- Keyframes: besides a raised tier, core calls `requestKeyframe` for every streaming window when a client is handed
+  rings that already exist without a tier change (a further `window_surfaces` subscriber, a new ring reader):
+  `seamless_keyframes_for_new_presenter`. A new generation and a restarted stream set (ring kind change, reconnect)
+  start with the agent's own keyframe.
 
 ## RDP feature wiring
 
@@ -254,7 +273,10 @@ and the received frame are wiped; clients should send them with `Client::sendSen
   window's surface) when the event targets a seamless window. If that window has its own surface and
   `Session.seamless_input` is true, core injects through the agent: pointer `x` / `y` are **window-surface-local**
   pixels, `buttons` is the full button state, wheel deltas 120 per notch; keys need `keysym` (or
-  `unicode_scalar`); `relative` pointer events are dropped. Otherwise the event goes to the session's worker
+  `unicode_scalar`) and should carry `physical_usage` and `active_modifiers` (send modifier keys as key events of
+  their own); `relative` pointer events are dropped. When `seamless_detail` ends in `input=observer...` the event is
+  dropped and a warning notification raised (another controller owns that desktop's input; do not fall back to
+  desktop coordinates, wait for `Session.seamless_input`). Otherwise the event goes to the session's worker
   unchanged (desktop coordinates, as before). Either way it is dropped unless the session is the focused,
   input-enabled, unshielded target; focus change, shield and `ReleaseAllInput` release agent-held keys / buttons.
 - Displays: `monitor_layout_changed{session_id, layout}` and `display_request_result{session_id, result}`;
@@ -348,11 +370,14 @@ probes for a simulated endpoint target `127.0.0.1:<port>`.
   reboot reconnect; audio; clipboard; topology; diagnostics bundle scanned for planted secrets),
   `core_transport_test.cpp` (ring descriptors: reader, late subscriber, takeover, legacy peers, descriptor
   accounting; one-shot vs inline credentials), `core_companion_test.cpp` (projection through the real
-  `rws-companion` + Xvnc + `rws-vnc-worker` and the CLI; per-window streams and window input against the
-  dockerised agents, direct and through the companion tunnel: needs `RWS_DOCKER_ARGS="--network host"`),
+  `rws-companion` + Xvnc + `rws-vnc-worker` and the CLI; per-window streams and window input, direct (dockerised
+  endpoint with `RWS_DOCKER_ARGS="--network host"` when its input is free, else a private Xvfb + openbox + xterm +
+  `rws-seamless-agent`) and through the companion tunnel (private agent); shifted punctuation typed through core
+  into `cat > file` byte for byte; busy agent retried, observer input dropped until promoted. The private desktop
+  needs `rws-seamless-agent` next to the test binary or `RWS_SEAMLESS_AGENT_BIN`),
   `core_rdp_features_test.cpp` (gateway, drive, audio state, displays, lazy / rich clipboard with the mock worker).
-  `core_followup_test.cpp` (late window-surface subscribers and keyframes on tier raise against an in-process fake
-  agent, workspace variants). `RWS_TEST_LEGACY_TRANSPORT=1` runs the whole suite with named rings, inline credentials
+  `core_followup_test.cpp` (late window-surface subscribers, keyframes on tier raise and for a new presenter against
+  an in-process fake agent, workspace variants). `RWS_TEST_LEGACY_TRANSPORT=1` runs the whole suite with named rings, inline credentials
   (core with `allowInlineWorkerCredentials`) and a client without `accepts_fd_rings`. Tests that need `rws-companion`, `rws`, Xvnc, the dockerised endpoints or D-Bus skip when
   those are not available. Real-endpoint smoke is opt-in via
   `RWS_SMOKE_VNC`, `RWS_SMOKE_RDP`, `RWS_SMOKE_PASSWORD`, `RWS_SMOKE_USER`, `RWS_SMOKE_VNC_AGENT`,
@@ -361,6 +386,9 @@ probes for a simulated endpoint target `127.0.0.1:<port>`.
 
 ## Known gaps
 
+- Core's input role on the seamless agent has no field of its own: it is the `input=<state>[: reason]` tail of
+  `EndpointStatus.seamless_detail` (a `seamless_input_state` field needs an additive edit of `core_api.proto`).
+  There is no takeover of input from a connected owner (agent limitation).
 - `ready_but_inactive` is implemented but not exercised by a test: the only provider is the Xvnc dedicated output,
   which is never active-only.
 - Core still accepts a named ring from a worker that does not declare `publishes_fd_rings` (test workers:

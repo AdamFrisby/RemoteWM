@@ -209,6 +209,31 @@ TEST_F(FollowupTest, SequentialSubscribersGetWindowSurfacesAndTierRaisesRequestK
     ASSERT_TRUE(waitFor([&] { return agent.lastTier(6) == seamless::StreamTier::Paused; }));
     ASSERT_EQ(client_->invoke("security.unshield").error().code(), v1::ERROR_CODE_OK);
     ASSERT_TRUE(waitFor([&] { return agent.lastTier(6) != seamless::StreamTier::Paused && agent.count(Request::Kind::Refresh, 6) > before; })) << dump(agent);
+
+    // A further shell is handed the rings while the streams keep their tiers (the previous shell is
+    // still subscribed, nothing is raised): core asks the agent for keyframes explicitly, so the
+    // newcomer does not depend on what the rings still hold.
+    pump(300);
+    const int had5 = agent.count(Request::Kind::Refresh, 5), had6 = agent.count(Request::Kind::Refresh, 6);
+    const auto tier5 = agent.lastTier(5), tier6 = agent.lastTier(6);
+    const auto forPresenter = client_->counter("seamless_keyframes_for_new_presenter");
+    const int sent5 = agent.keyframesSent(5), sent6 = agent.keyframesSent(6);
+    auto third = subscriber(true, true);
+    ASSERT_TRUE(waitFor([&] { return agent.count(Request::Kind::Refresh, 5) > had5 && agent.count(Request::Kind::Refresh, 6) > had6; }))
+        << "a new presenter of unchanged streams must get keyframes: " << dump(agent);
+    EXPECT_EQ(agent.lastTier(5), tier5);
+    EXPECT_EQ(agent.lastTier(6), tier6);
+    EXPECT_EQ(client_->counter("seamless_keyframes_for_new_presenter"), forPresenter + 2);
+    ASSERT_TRUE(waitFor([&] { return windowSurfaces(*third, sid).size() == 2; }, 5000));
+    for (const auto& [wid, su] : windowSurfaces(*third, sid)) {
+        SCOPED_TRACE(wid);
+        EXPECT_TRUE(waitFor([&] { return agent.keyframesSent(wid) > (wid == 5 ? sent5 : sent6) && firstPixel(*third, su) == FakeSeamlessAgent::fill(wid, agent.keyframesSent(wid)); }, 5000))
+            << "pixel " << firstPixel(*third, su) << " keyframes " << agent.keyframesSent(wid);
+    }
+    // A client that does not present window surfaces changes nothing.
+    auto bystander = subscriber(false, false, v1::CLIENT_KIND_CLI);
+    pump(200);
+    EXPECT_EQ(client_->counter("seamless_keyframes_for_new_presenter"), forPresenter + 2);
 }
 
 // ---------------------------------------------------------------- workspace variants per topology
