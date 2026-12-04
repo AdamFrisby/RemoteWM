@@ -181,3 +181,90 @@ TEST(Leader, RepeatAndTextWhilePendingAreConsumed) {
     EXPECT_TRUE(m.onKey(text, 0).consumed);
     EXPECT_TRUE(m.pending());
 }
+
+// A binding on the Leader's own key must be reachable: <Leader> Space = overview with a Ctrl+Space Leader.
+TEST(Leader, BindingOnLeaderKeyIsReachableWithModifierChord) {
+    LeaderStateMachine m(LeaderConfig::tmuxPrefix(key::Space));  // Ctrl+Space
+    // Ctrl held throughout: Ctrl+Space, then Space again -> the bare key, i.e. the binding.
+    m.onKey(dn(key::LeftCtrl, ModCtrl), 0);
+    EXPECT_TRUE(m.onKey(dn(key::Space, ModCtrl), 0).activated);
+    EXPECT_TRUE(m.onKey(up(key::Space, ModCtrl), 0).consumed);
+    auto r = m.onKey(dn(key::Space, ModCtrl), 0);
+    EXPECT_TRUE(r.consumed);
+    EXPECT_FALSE(r.sendLeaderToRemote);
+    ASSERT_TRUE(r.command);
+    EXPECT_EQ(r.command->id, cmd::WorkspaceOverview);
+    EXPECT_FALSE(m.pending());
+    EXPECT_TRUE(m.onKey(up(key::Space, ModCtrl), 0).consumed);
+    m.onKey(up(key::LeftCtrl), 0);
+
+    // Ctrl released before the second key: still the binding.
+    m.onKey(dn(key::LeftCtrl, ModCtrl), 0);
+    m.onKey(dn(key::Space, ModCtrl), 0);
+    m.onKey(up(key::Space, ModCtrl), 0);
+    m.onKey(up(key::LeftCtrl), 0);
+    r = m.onKey(dn(key::Space), 0);
+    ASSERT_TRUE(r.command);
+    EXPECT_EQ(r.command->id, cmd::WorkspaceOverview);
+    m.onKey(up(key::Space), 0);
+
+    // The full chord pressed afresh is <Leader><Leader>: pass-through, not the binding.
+    m.onKey(dn(key::LeftCtrl, ModCtrl), 0);
+    m.onKey(dn(key::Space, ModCtrl), 0);
+    m.onKey(up(key::Space, ModCtrl), 0);
+    m.onKey(up(key::LeftCtrl), 0);
+    EXPECT_TRUE(m.onKey(dn(key::LeftCtrl, ModCtrl), 0).consumed);
+    r = m.onKey(dn(key::Space, ModCtrl), 0);
+    EXPECT_TRUE(r.consumed);
+    EXPECT_TRUE(r.sendLeaderToRemote);
+    EXPECT_FALSE(r.command);
+    EXPECT_FALSE(m.pending());
+}
+
+TEST(Leader, UnboundLeaderKeyKeepsDoubleTapPassthrough) {
+    Keymap km = Keymap::defaults();
+    EXPECT_TRUE(km.unbind({key::Space, 0}));
+    LeaderStateMachine m(LeaderConfig::tmuxPrefix(key::Space), km);
+    m.onKey(dn(key::LeftCtrl, ModCtrl), 0);
+    m.onKey(dn(key::Space, ModCtrl), 0);
+    m.onKey(up(key::Space, ModCtrl), 0);
+    auto r = m.onKey(dn(key::Space, ModCtrl), 0);  // Ctrl still held: bare key, nothing bound -> pass-through
+    EXPECT_TRUE(r.sendLeaderToRemote);
+    EXPECT_FALSE(r.command);
+
+    // A binding with other modifiers on the Leader key resolves normally.
+    LeaderStateMachine n(LeaderConfig::tmuxPrefix(key::Space));
+    n.keymap().bind({key::Space, ModShift}, Command{"palette.open", {}});
+    n.onKey(dn(key::LeftCtrl, ModCtrl), 0);
+    n.onKey(dn(key::Space, ModCtrl), 0);
+    n.onKey(up(key::Space, ModCtrl), 0);
+    n.onKey(up(key::LeftCtrl), 0);
+    n.onKey(dn(key::LeftShift, ModShift), 0);
+    r = n.onKey(dn(key::Space, ModShift), 0);
+    ASSERT_TRUE(r.command);
+    EXPECT_EQ(r.command->id, "palette.open");
+}
+
+// Without modifiers the key is the whole chord: <Leader><Leader> wins while the pass-through is enabled, the
+// binding is used when it is disabled.
+TEST(Leader, ModifierlessLeaderKeyBinding) {
+    LeaderStateMachine m(LeaderConfig::functionKey());
+    m.keymap().bind({key::F13, 0}, Command{"workspace.overview", {}});
+    m.onKey(dn(key::F13), 0);
+    m.onKey(up(key::F13), 0);
+    auto r = m.onKey(dn(key::F13), 0);
+    EXPECT_TRUE(r.sendLeaderToRemote);
+    EXPECT_FALSE(r.command);
+    m.onKey(up(key::F13), 0);
+
+    LeaderConfig c = LeaderConfig::functionKey();
+    c.doubleLeaderSendsLeader = false;
+    LeaderStateMachine n(c);
+    n.keymap().bind({key::F13, 0}, Command{"workspace.overview", {}});
+    n.onKey(dn(key::F13), 0);
+    n.onKey(up(key::F13), 0);
+    r = n.onKey(dn(key::F13), 0);
+    EXPECT_FALSE(r.sendLeaderToRemote);
+    ASSERT_TRUE(r.command);
+    EXPECT_EQ(r.command->id, "workspace.overview");
+}

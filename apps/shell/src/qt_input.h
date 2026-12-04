@@ -5,7 +5,10 @@
 #include <QPointer>
 #include <QString>
 #include <QWindow>
+#include <functional>
+#include <memory>
 
+#include "platform/native_capture.h"
 #include "rws/input/leader.h"
 #include "rws/input/platform_adapter.h"
 #include "rws/input/types.h"
@@ -27,14 +30,20 @@ input::KeyChord chordFromQt(int qtKey, Qt::KeyboardModifiers mods);
 QString usageLabel(input::Usage usage);            // "H", "Space", "⌫"
 QString chordLabel(const input::KeyChord& chord);  // "Ctrl+Space", "⇧ H"
 
-// Qt-backed adapter. Host-shortcut inhibition uses QWindow::setKeyboardGrabEnabled: on X11 (xcb) that is
-// XGrabKeyboard and really keeps window-manager shortcuts away from the WM. Qt's Wayland platform plugin (6.10)
-// does not implement the keyboard-shortcuts-inhibit protocol, so there the request is refused and the capability
-// is reported as unavailable; nothing is claimed that was not granted. Global shortcuts (XDG GlobalShortcuts
-// portal) and Wayland pointer constraints are not wired either and are reported as unsupported.
+// Qt-backed adapter; selects the implementation for the running Qt platform when it is constructed.
+//  - xcb: QWindow::setKeyboardGrabEnabled / setMouseGrabEnabled (XGrabKeyboard / XGrabPointer), which really keep
+//    window-manager shortcuts away from the WM.
+//  - wayland: a native backend (platform/wayland_capture*) speaks keyboard-shortcuts-inhibit, pointer-constraints
+//    and relative-pointer on Qt's own connection, because Qt 6.10 has no API for them. Each is reported per
+//    compositor: not advertised -> unavailable with the reason; advertised -> the request is made and what the
+//    compositor actually put into effect is reported (it may ask the user, grant later, or suspend it).
+//    Built without wayland-client / wayland-scanner the backend is absent and everything is reported unavailable.
+//  - anything else: no capture.
+// Global shortcuts (XDG GlobalShortcuts portal) are not implemented and are reported as unsupported.
 class QtInputPlatformAdapter final : public input::IInputPlatformAdapter {
 public:
     explicit QtInputPlatformAdapter(bool fullscreenMode);
+    ~QtInputPlatformAdapter() override;
     void setWindow(QWindow* w);  // window that owns keyboard/pointer when a grab is requested
     QWindow* window() const { return m_window; }
 
@@ -44,9 +53,21 @@ public:
     Status setSystemShortcutsInhibited(bool inhibited) override;
     Status setPointerCaptured(bool captured, bool relative) override;
 
-    bool shortcutsInhibited() const { return m_inhibited; }
+    bool shortcutsInhibited() const { return m_inhibited; }  // requested and accepted by the platform
+    // In effect right now. X11: same as shortcutsInhibited(); Wayland: the compositor sent `active`.
+    bool shortcutsInhibitActive() const;
     bool pointerCaptured() const { return m_captured; }
     bool relativePointer() const { return m_captured && m_relative; }
+    // Relative motion arrives through onRelativeMotion (Wayland pointer lock) instead of pointer-move events.
+    bool nativeRelativeMotion() const { return m_native && m_captured && m_relative; }
+    bool hasNativeBackend() const { return m_native != nullptr; }
+
+    // Capability state changed asynchronously (compositor activated / suspended the inhibition or the lock).
+    std::function<void()> onStateChanged;
+    // The platform ended an active pointer capture on its own; the capture is already gone.
+    std::function<void()> onPointerCaptureRevoked;
+    // Relative motion in device pixels while nativeRelativeMotion().
+    std::function<void(double dx, double dy)> onRelativeMotion;
     QString platformName() const { return m_platform; }
     // Human-readable disclosure of what the host keeps (INP-015).
     QStringList disclosure() const;
@@ -57,6 +78,7 @@ private:
     QPointer<QWindow> m_window;
     bool m_inhibited = false, m_inhibitTried = false, m_inhibitWorked = false;
     bool m_captured = false, m_relative = false;
+    std::unique_ptr<platform::NativeCaptureBackend> m_native;  // Wayland; nullptr elsewhere
 };
 
 }  // namespace rws::shell

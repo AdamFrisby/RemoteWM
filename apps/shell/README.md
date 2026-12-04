@@ -36,7 +36,8 @@ Script steps, separated by `;`: `leader`, `key <Qt key sequence>`, `hold <seq>`,
 `click <x> <y>`, `move <x> <y>` (window coordinates), `cmd <command-id> [k=v ...]`, `display <n>`,
 `topology <name|file>` (simulated hot-plug), `activate <seamless-window-id>`, `shot <png>`, `state [label]`
 (JSON on stderr), `wait <ms>`. Scripted keys carry the native scancode a Linux platform would deliver, so they take
-the production path. `--script` also works without `--screenshot`.
+the production path. `--script` also works without `--screenshot`. `state` includes `pointerCaptured`,
+`pointerRelative` and the `platform` capability lines.
 
     rws-shell --demo --screenshot palette.png --script "leader; key P; text prod"
     rws-shell --demo --topology ultrawide-portraits --debounce-ms 300 --screenshot undocked.png --script "topology laptop; wait 900"
@@ -138,11 +139,50 @@ Leader bindings, the palette, on-screen buttons and commands forwarded by rws-co
 
 | Platform | Host shortcuts while a remote owns input | Pointer capture | Global shortcuts |
 |---|---|---|---|
-| X11 (xcb) | Inhibited with a keyboard grab when requested (`--fullscreen` or `--inhibit-shortcuts`) | Yes | No |
-| Wayland | **Not inhibited.** Qt 6.10's Wayland plugin does not implement keyboard-shortcuts-inhibit, so compositor shortcuts stay with the compositor | No | No (XDG GlobalShortcuts portal is not wired) |
+| X11 (xcb) | Inhibited with a keyboard grab when requested (`--fullscreen` or `--inhibit-shortcuts`) | Yes (pointer grab) | No |
+| Wayland | Inhibited with `keyboard-shortcuts-inhibit` when requested and **when the compositor advertises and grants it** | `pointer-constraints` lock + `relative-pointer` (confinement when the endpoint has no relative mode), when advertised | No |
 | offscreen | No | No | No |
 
 The guaranteed escape chord of shell mode (own compositor session) is not provided by this application mode.
+
+### Wayland
+
+Qt 6.10 has no API for these protocols, so the shell speaks them itself on Qt's connection
+(`src/platform/wayland_capture*`). Nothing is assumed: at start the shell binds what the compositor advertises, and
+`input.capabilities` shows each protocol as *not available* (with the missing interface name), *available*,
+*requested, not in effect* or *active*.
+
+- **Shortcut inhibition** (`zwp_keyboard_shortcuts_inhibit_manager_v1`). Requested only while a remote endpoint owns
+  input *and* the shell window has focus. The inhibitor is destroyed in Leader mode, while local UI (palette,
+  overview, …) is open, under the shield and when the window loses focus, so compositor shortcuts work again in all
+  of those. The compositor decides whether the request takes effect and tells the shell (`active` / `inactive`);
+  until then the state reads *requested, not in effect* and the capability is reported as absent.
+  KWin grants it at once, without a prompt or indicator, to the focused window (verified with KWin 6.6.6). GNOME
+  Shell is documented to ask the user the first time and to keep its own shortcut for restoring compositor
+  shortcuts (not verified here). Compositors without the protocol (weston 14) keep every shortcut; the shell says
+  so. Secure attention, VT switching and power keys are never inhibited.
+- **Pointer capture** (`<Leader> B`). Relative mode locks the pointer (`zwp_pointer_constraints_v1.lock_pointer`,
+  one-shot) and forwards `zwp_relative_pointer_v1` motion (unaccelerated deltas when the compositor provides them)
+  to the endpoint; the cursor is hidden while locked. An endpoint without relative mode gets a confinement to the
+  window instead. The lock takes effect when the compositor confirms it (the pointer has to be over the focused
+  window); until then no motion is forwarded.
+- **Escape.** `<Leader> Esc` releases the capture and held keys; it is handled by the shell and always works while
+  the shell has the keyboard. Independently, the compositor can end the lock at any time (focus change, its own
+  gesture — KWin is documented to release pointer constraints when `Esc` is held for a few seconds; not verified
+  here); the shell then leaves captured mode immediately and never re-locks on its own (verified with weston: another
+  client taking the focus).
+- **Not implemented:** global shortcuts while the shell is not focused (XDG GlobalShortcuts portal) and the Input
+  Capture portal. A global Leader would also need the shell to raise itself from the portal's activation token.
+  `registerGlobalShortcut` returns `Unsupported`.
+- **Build.** The component needs `wayland-client`, `wayland-scanner` and Qt's QPA headers (`Qt6::GuiPrivate`); the
+  protocol XML is vendored in `third_party/wayland-protocols`. `-DRWS_SHELL_WAYLAND=AUTO|ON|OFF` (default `AUTO`:
+  built when everything is present). Without it the shell still runs on Wayland and reports all of the above as
+  unavailable.
+
+Tests: `rws_shell_wayland_tests` (protocol transitions against an in-process mock compositor),
+`rws_shell_wayland_compositor` (the shell under weston on Xvfb with real pointer and key input from xdotool: lock,
+relative motion, `<Leader> Esc`, focus loss) and `rws_shell_wayland_kwin` (the shell under `kwin_wayland --virtual`:
+inhibitor lifetime). The last two carry the `integration` label and are skipped when the compositor is not installed.
 
 ## Server identity review
 
@@ -184,8 +224,11 @@ and raises chrome contrast; `--reduced-motion` removes geometry animation and th
 | `src/workspace_controller.*` | Topology → profile → `solve`; focus, temporary geometry, zone editor, hot-plug debounce, resize governors |
 | `src/shell_controller.*` | `InputRouter` wiring, the command path, palette search, local UI state |
 | `src/window_manager.*` | One `QQuickWindow` per display, screen hot-plug, composed screenshots |
-| `src/qt_input.*` | Qt events → `rws::input` values; `IInputPlatformAdapter` for the Qt platform |
+| `src/qt_input.*` | Qt events → `rws::input` values; `IInputPlatformAdapter` for the Qt platform (selects X11 grabs or the native backend at run time) |
+| `src/platform/native_capture.*` | Interface of a native capture backend and its factory (returns nothing when compiled out) |
+| `src/platform/wayland_capture.*` | Wayland protocol core without Qt: inhibitor, pointer lock / confinement, relative pointer |
+| `src/platform/wayland_capture_backend.cpp` | Qt glue: `wl_display` / seat / surface from Qt, surface lifetime, focus |
 | `src/shell_settings.*` | Accessibility and input preferences, per-topology workspace variants |
 | `qml/` | UI (`DisplayWindow.qml` per display, `SeamlessWindow.qml` per remote window, `Theme.qml` design tokens) |
-| `tests/` | Topology → solve integration, input-router wiring against a recording backend, multi-window model sharing |
+| `tests/` | Topology → solve integration, input-router wiring against a recording backend, multi-window model sharing, Wayland capture (mock compositor, weston, KWin) |
 | `../../libs/render` | `RemoteSurface` item, frame sources, fit adapter over `rws::layout` |

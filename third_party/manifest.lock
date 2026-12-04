@@ -107,6 +107,38 @@
       "scope": "test-only"
     },
     {
+      "name": "wayland-protocols (vendored XML: keyboard-shortcuts-inhibit-unstable-v1, pointer-constraints-unstable-v1, relative-pointer-unstable-v1)",
+      "version": "unstable v1 protocol definitions, unmodified upstream files (third_party/wayland-protocols/)",
+      "license": "MIT",
+      "linkage": "generated (wayland-scanner client glue compiled into rws-shell; server glue in tests only)",
+      "purpose": "Wayland host-shortcut inhibition, pointer lock and relative pointer in rws-shell (optional component)",
+      "scope": "shipping"
+    },
+    {
+      "name": "libwayland-client",
+      "version": "1.24.0",
+      "license": "MIT",
+      "linkage": "dynamic",
+      "purpose": "Wayland protocol runtime for the optional rws-shell capture component (already a dependency of Qt's Wayland platform plugin)",
+      "scope": "shipping"
+    },
+    {
+      "name": "libwayland-server",
+      "version": "1.24.0",
+      "license": "MIT",
+      "linkage": "dynamic",
+      "purpose": "In-process mock compositor in rws_shell_wayland_tests",
+      "scope": "test-only"
+    },
+    {
+      "name": "weston",
+      "version": "14.0.2",
+      "license": "MIT",
+      "linkage": "process",
+      "purpose": "Test Wayland compositor (rws_shell_wayland_compositor), separate process, never linked",
+      "scope": "test-only"
+    },
+    {
       "name": "Xvnc (TigerVNC)",
       "version": "system",
       "license": "GPL-2.0-or-later",

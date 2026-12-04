@@ -80,7 +80,10 @@ struct LeaderConfig {
     KeyChord leader{key::Space, ModCtrl | ModAlt};      // multi-modifier chord; see presets below
     std::uint64_t timeoutNs = 1'500'000'000;            // prefix mode ends after this
     std::uint64_t hudDelayNs = 400'000'000;             // command HUD appears only after this delay
-    bool doubleLeaderSendsLeader = true;                // <Leader><Leader> taps the leader chord on the remote
+    // <Leader><Leader> taps the leader chord on the remote. With a modifier chord (Ctrl+Space) the second Leader is
+    // the full chord pressed afresh; the bare key (<Leader> Space) resolves through the keymap first, so a binding
+    // on the Leader key is reachable, and only an unbound bare key is treated as the pass-through.
+    bool doubleLeaderSendsLeader = true;
     static LeaderConfig hyperCapsLock() { LeaderConfig c; c.leader = {key::CapsLock, 0}; return c; }
     static LeaderConfig functionKey(Usage fkey = key::F13) { LeaderConfig c; c.leader = {fkey, 0}; return c; }
     static LeaderConfig tmuxPrefix(Usage k = key::B) { LeaderConfig c; c.leader = {k, ModCtrl}; return c; }
@@ -113,6 +116,7 @@ public:
 
 private:
     bool isLeaderPress(const KeyEvent& ev) const;
+    bool isLeaderRepeat(std::uint32_t mods) const;
     LeaderConfig config_;
     Keymap keymap_;
     bool pending_ = false;

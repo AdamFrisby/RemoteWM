@@ -137,7 +137,15 @@ TEST(Router, DoubleLeaderSendsBalancedLeaderTap) {
     f.r.onKey(kev(key::LeftAlt, true, ModCtrl | ModAlt));
     f.r.onKey(kev(key::Space, true, ModCtrl | ModAlt));
     f.r.onKey(kev(key::Space, false, ModCtrl | ModAlt));
-    auto s = only<SendKey>(f.r.onKey(kev(key::Space, true, ModCtrl | ModAlt)));
+    // <Leader><Leader> with a modifier chord is the chord pressed afresh (the bare key is <Leader> Space).
+    f.r.onKey(kev(key::LeftAlt, false, ModCtrl));
+    f.r.onKey(kev(key::LeftCtrl, false, 0));
+    f.r.onKey(kev(key::LeftCtrl, true, ModCtrl));
+    f.r.onKey(kev(key::LeftAlt, true, ModCtrl | ModAlt));
+    const KeyOutcome o = f.r.routeKey(kev(key::Space, true, ModCtrl | ModAlt));
+    EXPECT_TRUE(o.consumedLocally());
+    EXPECT_TRUE(o.leaderSentToRemote);
+    auto s = only<SendKey>(o.actions);
     ASSERT_EQ(s.size(), 6u);
     EXPECT_EQ(s[0].event.usage, key::LeftCtrl);
     EXPECT_EQ(s[2].event.usage, key::Space);
@@ -477,4 +485,74 @@ TEST(Router, RandomStuckKeyInvariant) {
         for (auto& [sid, d] : bdown) EXPECT_TRUE(d.empty()) << "seed " << seed;
         EXPECT_TRUE(r.tracker().empty());
     }
+}
+
+TEST(Router, RouteKeyReportsDisposition) {
+    RouterConfig c; c.leader = LeaderConfig::functionKey();
+    {
+        InputRouter r(c);  // NoTarget
+        const KeyOutcome o = r.routeKey(kev(key::A, true));
+        EXPECT_EQ(o.disposition, KeyDisposition::NotRouted);
+        EXPECT_FALSE(o.consumedLocally());
+        EXPECT_TRUE(o.actions.empty());
+        // Leader works without a target and is consumed.
+        EXPECT_TRUE(r.routeKey(kev(key::F13, true)).consumedLocally());
+    }
+    Fixture f(c);
+    KeyOutcome o = f.r.routeKey(kev(key::A, true));
+    EXPECT_EQ(o.disposition, KeyDisposition::Forwarded);
+    EXPECT_EQ(only<SendKey>(o.actions).size(), 1u);
+    o = f.r.routeKey(kev(key::A, false));
+    EXPECT_EQ(o.disposition, KeyDisposition::Forwarded);
+    // A release the target never saw pressed is still the target's event, with nothing to send.
+    o = f.r.routeKey(kev(key::B, false));
+    EXPECT_EQ(o.disposition, KeyDisposition::Forwarded);
+    EXPECT_TRUE(only<SendKey>(o.actions).empty());
+
+    // Leader press, its repeat and release, the bound key and its release: all consumed locally.
+    o = f.r.routeKey(kev(key::F13, true));
+    EXPECT_TRUE(o.consumedLocally());
+    EXPECT_TRUE(o.leaderActivated);
+    KeyEvent rep = kev(key::F13, true); rep.repeat = true;
+    EXPECT_TRUE(f.r.routeKey(rep).consumedLocally());
+    EXPECT_TRUE(f.r.routeKey(kev(key::F13, false)).consumedLocally());
+    o = f.r.routeKey(kev(key::P, true));
+    EXPECT_TRUE(o.consumedLocally());
+    ASSERT_EQ(only<InvokeCommand>(o.actions).size(), 1u);
+    EXPECT_TRUE(only<SendKey>(o.actions).empty());
+    EXPECT_TRUE(f.r.routeKey(kev(key::P, false)).consumedLocally());
+    // Unbound key after Leader: consumed, reported as cancelled.
+    f.r.routeKey(kev(key::F13, true));
+    f.r.routeKey(kev(key::F13, false));
+    o = f.r.routeKey(kev(key::F9, true));
+    EXPECT_TRUE(o.consumedLocally());
+    EXPECT_TRUE(o.leaderCancelled);
+    EXPECT_TRUE(f.r.routeKey(kev(key::F9, false)).consumedLocally());
+
+    // Local UI and shield: not routed, not consumed by the router.
+    f.r.setLocalUiActive(true);
+    EXPECT_EQ(f.r.routeKey(kev(key::C, true)).disposition, KeyDisposition::NotRouted);
+    f.r.routeKey(kev(key::C, false));
+    f.r.setLocalUiActive(false);
+    f.r.setShielded(true);
+    o = f.r.routeKey(kev(key::F13, true));
+    EXPECT_EQ(o.disposition, KeyDisposition::NotRouted);
+    EXPECT_FALSE(o.leaderActivated);
+    EXPECT_TRUE(o.actions.empty());
+}
+
+// <Leader> Space with a Ctrl+Space Leader reaches its binding through the router; nothing leaks to the remote.
+TEST(Router, BindingOnLeaderKeyInvokesCommand) {
+    RouterConfig c; c.leader = LeaderConfig::tmuxPrefix(key::Space);
+    Fixture f(c);
+    f.r.onKey(kev(key::LeftCtrl, true, ModCtrl));
+    f.r.onKey(kev(key::Space, true, ModCtrl));
+    f.r.onKey(kev(key::Space, false, ModCtrl));
+    const KeyOutcome o = f.r.routeKey(kev(key::Space, true, ModCtrl));
+    EXPECT_TRUE(o.consumedLocally());
+    EXPECT_FALSE(o.leaderSentToRemote);
+    ASSERT_EQ(only<InvokeCommand>(o.actions).size(), 1u);
+    EXPECT_EQ(only<InvokeCommand>(o.actions)[0].command.id, cmd::WorkspaceOverview);
+    EXPECT_TRUE(only<SendKey>(o.actions).empty());
+    EXPECT_EQ(f.r.ownership().state, Ownership::RemoteFocused);
 }

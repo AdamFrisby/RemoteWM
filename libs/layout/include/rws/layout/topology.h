@@ -37,6 +37,7 @@ struct DisplayInfo {
         return PixelSize{std::max(pixels.w, pixels.h), std::min(pixels.w, pixels.h)};
     }
     std::string identity() const;  // "vendor-product-serial"
+    bool anonymous() const { return vendor.empty() && product.empty() && serial.empty(); }  // no EDID identity
 };
 
 struct Topology {
@@ -68,6 +69,11 @@ struct TopologyProfile {
 struct MatchWeights {  // §11.4 example scoring
     double serial = 100, vendorProduct = 40, resolution = 20, orientation = 10, neighbour = 20, connector = 5;
     double minPairScore = 40;  // below this a pair is not considered the same display
+    // Displays that report no EDID identity at all (vendor, product and serial empty on both sides: Xvfb, VM and
+    // VNC outputs, some docks) cannot earn `vendorProduct`. They are paired on geometry instead: same pixel mode
+    // plus same logical size and scale is the evidence, and the same place in the arrangement adds to it. The two
+    // parts sum to less than `vendorProduct`, so such a match never reaches the confidence of an identified one.
+    double anonymousGeometry = 15, anonymousPosition = 15;
 };
 
 struct DisplayAssignment {

@@ -90,6 +90,7 @@ public:
     void setLeaderTiming(std::uint64_t timeoutMs, std::uint64_t hudDelayMs);
     // Platform adapter for grabs/capture (nullptr in tests: grabs are then logical only).
     void setPlatformAdapter(rws::shell::QtInputPlatformAdapter* adapter, bool inhibitHostShortcuts);
+    void nativeRelativeMotion(double dx, double dy);  // relative motion from the platform's pointer lock
     void setFollowWindowActivation(bool follow) { m_followActivation = follow; }
     Q_INVOKABLE void setUiDisplay(int displayIndex);
     rws::input::InputRouter& router() { return m_router; }
@@ -168,10 +169,8 @@ private:
     QElapsedTimer m_clock;
     QTimer m_tick;
     bool m_hud = false, m_leaderPending = false;
-    std::uint32_t m_leaderHeldMods = 0;  // Leader-chord modifiers held continuously since prefix mode began
     std::uint32_t m_physMods = 0,
                   m_staleMods = 0;  // modifier bits physically held / held but never sent to the current target
-    QSet<quint32> m_swallowed;      // usages whose press was consumed locally (auto-repeat must not leak into local UI)
     QString m_view = QStringLiteral("workspace"), m_paletteMode = QStringLiteral("commands");
     bool m_palette = false, m_inspector = false, m_zoneEdit = false, m_workspaces = false, m_addEndpoint = false,
          m_textEntry = false, m_identity = false;
@@ -184,6 +183,7 @@ private:
     QString m_pointerTile;             // tile the pointer event being routed came from
     QString m_hoverTile;
     bool m_captured = false, m_relative = false;
+    double m_relAccumX = 0, m_relAccumY = 0;  // fractional relative motion not yet sent
     QHash<QString, bool> m_eligible;    // session id -> can receive input
     QHash<QString, QString> m_presets;  // session id -> modifier preset applied
     FocusReport m_lastReport;

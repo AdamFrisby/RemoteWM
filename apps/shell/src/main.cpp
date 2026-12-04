@@ -101,6 +101,9 @@ QJsonObject stateJson(ShellBackend& backend, WorkspaceController& workspace, She
                                        {"h", d.value("height").toDouble()},
                                        {"scale", d.value("scale").toDouble()}});
     return QJsonObject{{"inputOwner", shell.inputOwner()},
+                       {"pointerCaptured", shell.pointerCaptured()},
+                       {"pointerRelative", shell.pointerRelative()},
+                       {"platform", QJsonArray::fromStringList(shell.inputDisclosure())},
                        {"target", backend.endpoint(shell.targetEndpointId()).value("name").toString()},
                        {"leaderPending", shell.leaderPending()},
                        {"view", shell.view()},

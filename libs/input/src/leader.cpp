@@ -96,6 +96,20 @@ bool LeaderStateMachine::isLeaderPress(const KeyEvent& ev) const {
     return ((ev.modifiers & kChordModMask) & ~own) == (config_.leader.mods & ~own);
 }
 
+// The Leader key pressed while the prefix is pending. `mods` are the modifiers that count for this press (chord
+// modifiers still held since activation are already removed).
+//  - Leader without modifiers (F13, CapsLock): the key itself is the whole chord, so a second press is
+//    <Leader><Leader> when that pass-through is enabled; when it is disabled the key resolves through the keymap.
+//  - Leader with modifiers (Ctrl+Space): the chord pressed afresh (modifiers released and pressed again) is
+//    <Leader><Leader>. The bare key is an ordinary binding key (<Leader> Space) and only falls back to the
+//    pass-through when nothing is bound to it, so a binding on the Leader key stays reachable.
+bool LeaderStateMachine::isLeaderRepeat(std::uint32_t mods) const {
+    const std::uint32_t chordMods = config_.leader.mods & kChordModMask;
+    if (chordMods == 0) return mods == 0 && (config_.doubleLeaderSendsLeader || !keymap_.lookup({config_.leader.key, 0}));
+    if (mods == chordMods) return true;
+    return mods == 0 && !keymap_.lookup({config_.leader.key, 0});
+}
+
 void LeaderStateMachine::reset() {
     pending_ = false;
     ignoredMods_ = 0;
@@ -156,7 +170,7 @@ LeaderOutput LeaderStateMachine::onKey(const KeyEvent& ev, std::uint64_t nowNs) 
     if (ev.usage == key::Escape) {
         // Guaranteed, not rebindable (§12.1, INP-003).
         out.command = Command{cmd::SecurityInputRelease, {}};
-    } else if (ev.usage == config_.leader.key && mods == 0) {
+    } else if (ev.usage == config_.leader.key && isLeaderRepeat(mods)) {
         if (config_.doubleLeaderSendsLeader) out.sendLeaderToRemote = true;
         else out.cancelled = true;
     } else if (const Command* c = keymap_.lookup({ev.usage, mods})) {

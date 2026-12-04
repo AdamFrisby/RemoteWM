@@ -16,6 +16,15 @@ const char* toString(Ownership o) noexcept {
     return "?";
 }
 
+const char* toString(KeyDisposition d) noexcept {
+    switch (d) {
+        case KeyDisposition::ConsumedLocally: return "ConsumedLocally";
+        case KeyDisposition::Forwarded: return "Forwarded";
+        case KeyDisposition::NotRouted: return "NotRouted";
+    }
+    return "?";
+}
+
 InputRouter::InputRouter(RouterConfig config)
     : config_(std::move(config)), leader_(config_.leader, config_.keymap), hover_(config_.hover) {}
 
@@ -228,12 +237,15 @@ Actions InputRouter::tick(std::uint64_t nowNs) {
     return out;
 }
 
-Actions InputRouter::onKey(const KeyEvent& ev) {
-    Actions out;
+KeyOutcome InputRouter::routeKey(const KeyEvent& ev) {
+    KeyOutcome res;
+    Actions& out = res.actions;
     const std::uint64_t now = ev.timeNs;
-    if (shielded_) return out;  // no endpoint input, no commands
+    if (shielded_) return res;  // no endpoint input, no commands
 
     const LeaderOutput lo = leader_.onKey(ev, now);
+    res.leaderActivated = lo.activated;
+    res.leaderCancelled = lo.cancelled;
     if (lo.activated) releaseTarget(out, now);  // also takes the chord's own modifiers off the remote
     if (lo.command) {
         if (lo.command->id == cmd::SecurityInputRelease) {
@@ -257,13 +269,19 @@ Actions InputRouter::onKey(const KeyEvent& ev) {
             if (chord.mods & it->first) strokes.push_back({it->second, false});
         const auto& profile = profileFor(*target_);
         for (const auto& k : strokesToKeyEvents(strokes, now)) out.push_back(SendKey{*target_, profile.translate(k), true});
+        res.leaderSentToRemote = true;
     }
-    if (lo.consumed || !canSend()) return out;
+    if (lo.consumed) {
+        res.disposition = KeyDisposition::ConsumedLocally;
+        return res;
+    }
+    if (!canSend()) return res;
+    res.disposition = KeyDisposition::Forwarded;
 
     const SessionId& t = *target_;
     if (ev.usage == kNoUsage) {  // committed text: stateless tap, encoder emits down+up
         if (ev.pressed && ev.unicode != 0) out.push_back(SendKey{t, profileFor(t).translate(ev), false});
-        return out;
+        return res;
     }
     if (ev.pressed && !ev.repeat) {
         const KeyEvent sent = profileFor(t).translate(ev);
@@ -279,7 +297,7 @@ Actions InputRouter::onKey(const KeyEvent& ev) {
     } else if (auto up = tracker_.keyUp(t, ev.usage, now)) {
         out.push_back(SendKey{t, *up, false});
     }  // else: key-up without key-down on this target -> dropped (Appendix B.2)
-    return out;
+    return res;
 }
 
 Actions InputRouter::onPointer(const PointerEvent& ev) {

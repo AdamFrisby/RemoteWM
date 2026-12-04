@@ -7,11 +7,89 @@ if(COMMAND qt_policy)
   endif()
 endif()
 
+# ---- Optional Wayland capture component (keyboard-shortcuts-inhibit, pointer-constraints, relative-pointer) ----
+# AUTO: built when wayland-client, wayland-scanner and Qt's QPA headers (Qt6::GuiPrivate) are all present.
+# ON: required. OFF: never. Without it the shell reports these capabilities as unavailable on Wayland.
+set(RWS_SHELL_WAYLAND "AUTO" CACHE STRING "Wayland capture component of rws-shell: AUTO, ON or OFF")
+set_property(CACHE RWS_SHELL_WAYLAND PROPERTY STRINGS AUTO ON OFF)
+set(RWS_SHELL_HAVE_WAYLAND 0)
+set(rws_wayland_protocol_dir "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols")
+set(rws_wayland_protocols keyboard-shortcuts-inhibit-unstable-v1 pointer-constraints-unstable-v1 relative-pointer-unstable-v1)
+if(NOT RWS_SHELL_WAYLAND STREQUAL "OFF")
+  set(rws_wayland_missing)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(RWS_WAYLAND_CLIENT QUIET IMPORTED_TARGET wayland-client)
+    pkg_check_modules(RWS_WAYLAND_SERVER QUIET IMPORTED_TARGET wayland-server)  # tests only (mock compositor)
+  endif()
+  if(NOT RWS_WAYLAND_CLIENT_FOUND)
+    list(APPEND rws_wayland_missing "wayland-client (pkg-config)")
+  endif()
+  find_program(RWS_WAYLAND_SCANNER wayland-scanner)
+  if(NOT RWS_WAYLAND_SCANNER)
+    list(APPEND rws_wayland_missing "wayland-scanner")
+  endif()
+  if(NOT TARGET Qt6::GuiPrivate)
+    set(QT_NO_PRIVATE_MODULE_WARNING ON)  # only qpa/qplatformnativeinterface.h (the window's wl_surface) is used
+    find_package(Qt6 QUIET COMPONENTS GuiPrivate)
+  endif()
+  if(NOT TARGET Qt6::GuiPrivate)
+    list(APPEND rws_wayland_missing "Qt6::GuiPrivate (QPA native interface headers)")
+  endif()
+  foreach(proto IN LISTS rws_wayland_protocols)
+    if(NOT EXISTS "${rws_wayland_protocol_dir}/${proto}.xml")
+      list(APPEND rws_wayland_missing "${proto}.xml")
+    endif()
+  endforeach()
+  if(NOT rws_wayland_missing)
+    set(RWS_SHELL_HAVE_WAYLAND 1)
+  elseif(RWS_SHELL_WAYLAND STREQUAL "ON")
+    message(FATAL_ERROR "RWS_SHELL_WAYLAND=ON but missing: ${rws_wayland_missing}")
+  else()
+    message(STATUS "rws-shell: Wayland capture component disabled, missing: ${rws_wayland_missing}")
+  endif()
+endif()
+
+# rws_wayland_generate(<out-var> <client|server>): protocol glue from the vendored XML (third_party/wayland-protocols).
+function(rws_wayland_generate out_var side)
+  set(gen_dir "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
+  file(MAKE_DIRECTORY "${gen_dir}")
+  set(outputs)
+  foreach(proto IN LISTS rws_wayland_protocols)
+    set(xml "${rws_wayland_protocol_dir}/${proto}.xml")
+    set(header "${gen_dir}/${proto}-${side}-protocol.h")
+    add_custom_command(OUTPUT "${header}"
+      COMMAND "${RWS_WAYLAND_SCANNER}" ${side}-header "${xml}" "${header}"
+      DEPENDS "${xml}" VERBATIM)
+    list(APPEND outputs "${header}")
+    if(side STREQUAL "client")  # the interface tables are shared by both sides; generate them once
+      set(code "${gen_dir}/${proto}-protocol.c")
+      add_custom_command(OUTPUT "${code}"
+        COMMAND "${RWS_WAYLAND_SCANNER}" private-code "${xml}" "${code}"
+        DEPENDS "${xml}" VERBATIM)
+      list(APPEND outputs "${code}")
+    endif()
+  endforeach()
+  set(${out_var} "${outputs}" PARENT_SCOPE)
+endfunction()
+
+if(RWS_SHELL_HAVE_WAYLAND)
+  message(STATUS "rws-shell: Wayland capture component enabled (wayland-client ${RWS_WAYLAND_CLIENT_VERSION})")
+  rws_wayland_generate(rws_wayland_client_glue client)
+  # Qt-free protocol core; the Qt glue (platform/wayland_capture_backend.cpp) is part of rws_shell_logic.
+  add_library(rws_shell_wayland STATIC ${rws_wayland_client_glue}
+    src/platform/wayland_capture.cpp src/platform/wayland_capture.h)
+  set_target_properties(rws_shell_wayland PROPERTIES AUTOMOC OFF)
+  target_include_directories(rws_shell_wayland PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
+  target_link_libraries(rws_shell_wayland PUBLIC rws::base PkgConfig::RWS_WAYLAND_CLIENT PRIVATE rws::build_flags)
+endif()
+
 # UI-independent shell logic (testable without a scene graph).
 add_library(rws_shell_logic STATIC
   src/variant_list_model.cpp src/variant_list_model.h
   src/fuzzy.cpp src/fuzzy.h
   src/qt_input.cpp src/qt_input.h
+  src/platform/native_capture.cpp src/platform/native_capture.h
   src/shell_settings.cpp src/shell_settings.h
   src/shell_backend.cpp src/shell_backend.h
   src/demo_backend.cpp src/demo_backend.h
@@ -35,9 +113,38 @@ set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # The QML module is a static library so the executable and the multi-window test share the real windows.
 qt_add_qml_module(rws_shell_qml STATIC URI Rws.Shell VERSION 1.0 QML_FILES ${qml_paths})
 
+target_compile_definitions(rws_shell_logic PRIVATE RWS_SHELL_HAVE_WAYLAND=${RWS_SHELL_HAVE_WAYLAND})
+if(RWS_SHELL_HAVE_WAYLAND)
+  target_sources(rws_shell_logic PRIVATE src/platform/wayland_capture_backend.cpp)
+  target_link_libraries(rws_shell_logic PRIVATE rws_shell_wayland Qt6::GuiPrivate)
+endif()
+
 add_executable(rws-shell src/main.cpp)
 target_link_libraries(rws-shell PRIVATE rws_shell_logic rws_shell_qmlplugin rws::build_flags)
 
 rws_add_test(rws_shell_tests
   SOURCES tests/test_main.cpp tests/fake_backend.h tests/layout_test.cpp tests/input_test.cpp tests/windows_test.cpp
   DEPS rws_shell_logic rws_shell_qmlplugin)
+
+if(RWS_BUILD_TESTS AND RWS_SHELL_HAVE_WAYLAND)
+  # Protocol state transitions against an in-process mock compositor (libwayland-server): no display needed.
+  if(RWS_WAYLAND_SERVER_FOUND)
+    rws_wayland_generate(rws_wayland_server_glue server)
+    rws_add_test(rws_shell_wayland_tests
+      SOURCES tests/wayland_capture_test.cpp tests/mock_compositor.cpp tests/mock_compositor.h ${rws_wayland_server_glue}
+      DEPS rws_shell_wayland PkgConfig::RWS_WAYLAND_SERVER)
+    set_target_properties(rws_shell_wayland_tests PROPERTIES AUTOMOC OFF)
+  endif()
+  # rws-shell under a real compositor (weston on Xvfb, input injected with xdotool). Exits 77 = skipped when
+  # weston, Xvfb or xdotool is missing or the compositor cannot start.
+  add_test(NAME rws_shell_wayland_compositor
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/wayland_compositor_test.sh" "$<TARGET_FILE:rws-shell>"
+            "${CMAKE_CURRENT_BINARY_DIR}/wayland-compositor-test")
+  set_tests_properties(rws_shell_wayland_compositor PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT 120)
+  # rws-shell under headless KWin (`kwin_wayland --virtual`, private runtime/config): the shortcut inhibitor's
+  # lifetime. Skipped (77) where KWin is not installed, as in the rws-dev image.
+  add_test(NAME rws_shell_wayland_kwin
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/wayland_kwin_test.sh" "$<TARGET_FILE:rws-shell>"
+            "${CMAKE_CURRENT_BINARY_DIR}/wayland-kwin-test")
+  set_tests_properties(rws_shell_wayland_kwin PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT 120)
+endif()

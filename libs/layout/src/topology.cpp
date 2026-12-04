@@ -150,6 +150,7 @@ MatchResult matchProfile(const TopologyProfile& p, const Topology& t, const Matc
         double score, max;
     };
     std::vector<Pair> pairs;
+    const Rect sOrigin = savedTopo.bounds(), cOrigin = t.bounds();
     auto maxWithoutSerial = w.vendorProduct + w.resolution + w.orientation + w.neighbour + w.connector;
     for (std::size_t i = 0; i < np; ++i) {
         const auto& s = p.displays[i].saved;
@@ -172,7 +173,20 @@ MatchResult matchProfile(const TopologyProfile& p, const Topology& t, const Matc
             if (!s.connector.empty() && s.connector == c.connector) score += w.connector;
             // Internal panel identity (§11.4): an internal panel never matches an external display.
             if (s.internal != c.internal) score = 0;
-            const bool identityEvidence = sameModel || (bothSerial && s.serial == c.serial);
+            bool identityEvidence = sameModel || (bothSerial && s.serial == c.serial);
+            if (s.anonymous() && c.anonymous() && s.internal == c.internal) {
+                // No identifiers on either side: geometry is all there is (see MatchWeights).
+                const bool sameGeometry = s.nativeMode() == c.nativeMode() && std::fabs(s.scale - c.scale) < 1e-3 &&
+                                          std::fabs(s.logical.w - c.logical.w) < 0.5 &&
+                                          std::fabs(s.logical.h - c.logical.h) < 0.5;
+                const bool samePlace = std::fabs((s.logical.x - sOrigin.x) - (c.logical.x - cOrigin.x)) < 0.5 &&
+                                       std::fabs((s.logical.y - sOrigin.y) - (c.logical.y - cOrigin.y)) < 0.5;
+                if (sameGeometry) {
+                    score += w.anonymousGeometry;
+                    if (samePlace) score += w.anonymousPosition;
+                    identityEvidence = true;
+                }
+            }
             if (!identityEvidence) score = std::min(score, w.minPairScore - 1);
             pairs.push_back({i, j, score, max});
         }

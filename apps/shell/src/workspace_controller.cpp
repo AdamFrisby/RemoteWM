@@ -113,45 +113,10 @@ std::string WorkspaceController::primaryAlias(const L::TopologyProfile& p) const
     return p.displays.empty() ? std::string("main") : p.displays.front().alias;
 }
 
-namespace {
-// Exact match by connector + geometry. rws::layout::matchProfile scores displays that report no EDID vendor /
-// product (Xvfb, VM and VNC outputs) below its pairing threshold, so even a profile derived from such a topology
-// would not match it; a profile whose fingerprint equals the current topology needs no scoring at all.
-std::optional<L::MatchResult> identityMatch(const L::TopologyProfile& p, const L::Topology& t) {
-    if (p.displays.size() != t.displays.size() || p.displays.empty())
-        return std::nullopt;
-    L::MatchResult m;
-    std::vector<bool> used(t.displays.size(), false);
-    for (const auto& pd : p.displays) {
-        int found = -1;
-        for (std::size_t i = 0; i < t.displays.size() && found < 0; ++i)
-            if (!used[i] && t.displays[i].connector == pd.saved.connector &&
-                L::nearlyEqual(t.displays[i].logical, pd.saved.logical, 0.5))
-                found = static_cast<int>(i);
-        if (found < 0)
-            return std::nullopt;
-        used[static_cast<std::size_t>(found)] = true;
-        m.assignment.push_back(L::DisplayAssignment{pd.alias, found, 100});
-        m.score += 100;
-    }
-    m.confidence = 1.0;
-    m.exactFingerprint = true;
-    return m;
-}
-}  // namespace
-
 void WorkspaceController::selectProfile() {
     if (m_topology.displays.empty())
         return;
     const auto& stored = m_backend->topologyProfiles();
-    const std::string fp = L::fingerprint(m_topology);
-    for (const auto& p : stored)
-        if (auto exact = identityMatch(p, m_topology);
-            exact && (p.savedFingerprint == fp || p.savedFingerprint.empty())) {
-            m_profile = p;
-            m_match = *exact;
-            return;
-        }
     const L::ProfileSelection sel = L::selectProfile(stored, m_topology);
     if (sel.decision == L::MatchDecision::AutoActivate && sel.profileIndex >= 0) {
         m_profile = stored[static_cast<std::size_t>(sel.profileIndex)];
@@ -169,8 +134,7 @@ void WorkspaceController::selectProfile() {
         std::any_of(stored.begin(), stored.end(), [&](const L::TopologyProfile& p) { return p.id == derived.id; });
     const bool changed = derived.id != m_profile.id;
     m_profile = std::move(derived);
-    const auto exact = identityMatch(m_profile, m_topology);
-    m_match = exact ? *exact : L::matchProfile(m_profile, m_topology);
+    m_match = L::matchProfile(m_profile, m_topology);  // also pairs displays that report no EDID identity
     if (!known)
         m_backend->saveTopologyProfile(m_profile);
     if (changed && sel.decision == L::MatchDecision::PromptUser && sel.profileIndex >= 0)

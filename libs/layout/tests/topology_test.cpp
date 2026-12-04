@@ -220,3 +220,114 @@ TEST(Json, AppendixA2ShapeParsesAndHostileInputIsRejected) {
     EXPECT_FALSE(topologyFromJson(R"({"displays":[{"pixels":[99999999,1]}]})").has_value());
     EXPECT_FALSE(workspaceFromJson(R"({"workspace":{"name":"w","tiles":[{"endpoint":"a","zone":"z","fit":"bogus"}]}})").has_value());
 }
+
+namespace {
+// What Xvfb, a VM or a VNC output reports: a connector name and geometry, no EDID vendor / product / serial.
+DisplayInfo anon(std::string connector, double x, double y, int pw, int ph, double scale = 1.0, bool primary = false) {
+    DisplayInfo d;
+    d.connector = std::move(connector);
+    d.name = d.connector;
+    d.pixels = {pw, ph};
+    d.scale = scale;
+    d.logical = {x, y, pw / scale, ph / scale};
+    d.primary = primary;
+    return d;
+}
+}  // namespace
+
+TEST(MatchAnonymous, SingleDisplayWithoutEdidMatchesItsOwnProfile) {
+    Topology t;
+    t.displays.push_back(anon("screen", 0, 0, 1920, 1080, 1.0, true));
+    ASSERT_TRUE(t.displays[0].anonymous());
+    const TopologyProfile p = deriveProfile(t);
+    const auto m = matchProfile(p, t);
+    EXPECT_TRUE(m.exactFingerprint);
+    EXPECT_DOUBLE_EQ(m.confidence, 1.0);
+    ASSERT_EQ(m.assignment.size(), 1u);
+    EXPECT_EQ(m.indexOf("main"), 0);  // assigned, not merely "same fingerprint"
+    EXPECT_GE(m.assignment[0].score, MatchWeights{}.minPairScore);
+    EXPECT_TRUE(m.unmatchedCurrent.empty());
+    const std::vector<TopologyProfile> ps{p};
+    const auto sel = selectProfile(ps, t);
+    EXPECT_EQ(sel.decision, MatchDecision::AutoActivate);
+    EXPECT_EQ(sel.match.indexOf("main"), 0);
+    EXPECT_TRUE(zoneParentRect(p.zones[0], p, t, m).has_value());
+
+    // Without the exact fingerprint (connector renamed by the VM) geometry still pairs it: acceptable, but lower
+    // than an identified display would score.
+    Topology renamed = t;
+    renamed.displays[0].connector = "Virtual-2";
+    const auto fuzzy = matchProfile(p, renamed);
+    EXPECT_FALSE(fuzzy.exactFingerprint);
+    EXPECT_EQ(fuzzy.indexOf("main"), 0);
+    EXPECT_GE(fuzzy.confidence, p.confidenceRequired);
+    EXPECT_LT(fuzzy.confidence, 0.9);
+    EXPECT_EQ(selectProfile(ps, renamed).decision, MatchDecision::AutoActivate);
+
+    // An identified 1080p monitor matched against its own profile after a rename scores higher than that.
+    const Topology real = topo("1080p");
+    Topology realRenamed = real;
+    realRenamed.displays[0].connector = "HDMI-9";
+    EXPECT_GT(matchProfile(deriveProfile(real), realRenamed).confidence, fuzzy.confidence);
+}
+
+TEST(MatchAnonymous, DifferentGeometryIsNotTheSameDisplay) {
+    Topology t;
+    t.displays.push_back(anon("screen", 0, 0, 1920, 1080));
+    const TopologyProfile p = deriveProfile(t);
+    Topology resized;
+    resized.displays.push_back(anon("screen", 0, 0, 2560, 1440));
+    auto m = matchProfile(p, resized);
+    EXPECT_EQ(m.indexOf("main"), -1);
+    EXPECT_LT(m.confidence, 0.5);
+    Topology scaled;
+    scaled.displays.push_back(anon("screen", 0, 0, 1920, 1080, 2.0));
+    EXPECT_EQ(matchProfile(p, scaled).indexOf("main"), -1);
+    const std::vector<TopologyProfile> ps{p};
+    EXPECT_EQ(selectProfile(ps, resized).decision, MatchDecision::DeriveNew);
+}
+
+TEST(MatchAnonymous, DualDisplaysWithoutEdidAreAssignedByPosition) {
+    Topology t;
+    t.displays.push_back(anon("screen-0", 0, 0, 1920, 1080, 1.0, true));
+    t.displays.push_back(anon("screen-1", 1920, 0, 1920, 1080));
+    const TopologyProfile p = deriveProfile(t);
+    ASSERT_EQ(p.displays.size(), 2u);
+    auto m = matchProfile(p, t);
+    EXPECT_DOUBLE_EQ(m.confidence, 1.0);
+    EXPECT_EQ(m.indexOf("left"), 0);
+    EXPECT_EQ(m.indexOf("right"), 1);
+    EXPECT_TRUE(m.unmatchedCurrent.empty());
+
+    // Enumerated in the other order with new connector names and a shifted origin: still left/right by position.
+    Topology other;
+    other.displays.push_back(anon("Virtual-7", 2020, 50, 1920, 1080));
+    other.displays.push_back(anon("Virtual-6", 100, 50, 1920, 1080, 1.0, true));
+    m = matchProfile(p, other);
+    EXPECT_FALSE(m.exactFingerprint);
+    EXPECT_EQ(m.indexOf("left"), 1);
+    EXPECT_EQ(m.indexOf("right"), 0);
+    EXPECT_GE(m.confidence, p.confidenceRequired);
+    EXPECT_LT(m.confidence, 1.0);
+    const std::vector<TopologyProfile> ps{p};
+    EXPECT_EQ(selectProfile(ps, other).decision, MatchDecision::AutoActivate);
+
+    // One of the two gone: the survivor keeps its alias, confidence drops below auto-activation.
+    Topology single;
+    single.displays.push_back(anon("screen-0", 0, 0, 1920, 1080, 1.0, true));
+    m = matchProfile(p, single);
+    EXPECT_EQ(m.indexOf("left"), 0);
+    EXPECT_EQ(m.indexOf("right"), -1);
+    EXPECT_LT(m.confidence, p.confidenceRequired);
+}
+
+TEST(MatchAnonymous, AnonymousDisplayNeverTakesAnIdentifiedDisplaysPlace) {
+    const Topology real = topo("1080p");
+    const TopologyProfile p = deriveProfile(real);
+    Topology t;
+    t.displays.push_back(anon("HDMI-1", 0, 0, 1920, 1080, 1.0, true));  // same connector and geometry, no EDID
+    const auto m = matchProfile(p, t);
+    EXPECT_EQ(m.indexOf("main"), -1);
+    const std::vector<TopologyProfile> ps{p};
+    EXPECT_NE(selectProfile(ps, t).decision, MatchDecision::AutoActivate);
+}

@@ -209,7 +209,6 @@ ShellController::ShellController(ShellBackend* backend, WorkspaceController* wor
                 return;
             // Keys released while another application has focus would otherwise stay down on the remote (§28.3).
             execute(m_router.appDeactivated(nowNs()));
-            m_swallowed.clear();
             m_physMods = m_staleMods = 0;
             updateLeaderState(nullptr);
         });
@@ -241,7 +240,39 @@ void ShellController::setLeaderTiming(std::uint64_t timeoutMs, std::uint64_t hud
 void ShellController::setPlatformAdapter(rws::shell::QtInputPlatformAdapter* adapter, bool inhibitHostShortcuts) {
     m_adapter = adapter;
     m_inhibitHostShortcuts = inhibitHostShortcuts;
+    if (m_adapter) {
+        // The compositor activates, suspends or ends what was requested on its own schedule (Wayland).
+        m_adapter->onStateChanged = [this] { emit inputOwnerChanged(); };
+        m_adapter->onPointerCaptureRevoked = [this] {
+            if (m_captured)
+                execute(m_router.exitExclusive(nowNs()));  // the compositor's escape: never show a stale capture
+        };
+        m_adapter->onRelativeMotion = [this](double dx, double dy) { nativeRelativeMotion(dx, dy); };
+    }
     emit inputOwnerChanged();
+}
+
+// Relative motion delivered by the platform while its pointer lock is active (Wayland relative-pointer).
+void ShellController::nativeRelativeMotion(double dx, double dy) {
+    if (!(m_captured && m_relative) || m_backend->shielded())
+        return;
+    const auto target = m_router.activeTarget();
+    if (!target)
+        return;
+    m_relAccumX += dx;  // sub-pixel motion is carried over, never dropped
+    m_relAccumY += dy;
+    const double wholeX = std::trunc(m_relAccumX), wholeY = std::trunc(m_relAccumY);
+    if (wholeX == 0.0 && wholeY == 0.0)
+        return;
+    m_relAccumX -= wholeX;
+    m_relAccumY -= wholeY;
+    in::PointerEvent pe;
+    pe.over = target;
+    pe.timeNs = nowNs();
+    pe.kind = in::PointerEvent::Kind::Move;
+    pe.dx = static_cast<std::int32_t>(std::clamp(wholeX, -32768.0, 32767.0));
+    pe.dy = static_cast<std::int32_t>(std::clamp(wholeY, -32768.0, 32767.0));
+    execute(m_router.onPointer(pe));
 }
 
 QStringList ShellController::inputDisclosure() const {
@@ -939,12 +970,14 @@ void ShellController::execute(const in::Actions& actions) {
             }
             reportFocus();
             emit targetConfirmed(m_workspace->focusedTileId());
-        } else if (const auto* o = std::get_if<in::OwnershipChanged>(&action)) {
-            m_inputOwner = S(in::toString(o->state.state));
+        } else if (std::holds_alternative<in::OwnershipChanged>(action)) {
+            // The router's current state, not the action's: a capture the platform refused is undone by a nested
+            // execute() above, after which the queued action describes a state that no longer exists.
+            const in::Ownership owner = m_router.ownership().state;
+            m_inputOwner = S(in::toString(owner));
             ownerChanged = true;
             if (m_adapter && m_inhibitHostShortcuts) {
-                const bool remote =
-                    o->state.state == in::Ownership::RemoteFocused || o->state.state == in::Ownership::RemoteExclusive;
+                const bool remote = owner == in::Ownership::RemoteFocused || owner == in::Ownership::RemoteExclusive;
                 if (remote != m_adapter->shortcutsInhibited())
                     (void)m_adapter->setSystemShortcutsInhibited(remote);
             }
@@ -962,6 +995,7 @@ void ShellController::execute(const in::Actions& actions) {
             }
             m_captured = captured;
             m_relative = relative;
+            m_relAccumX = m_relAccumY = 0;
             ownerChanged = true;
             reportFocus();
         }
@@ -1105,7 +1139,6 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
         else
             m_physMods &= ~ownBit;
         m_staleMods &= ~ownBit;  // released, or freshly pressed (the router forwards this press to the target)
-        m_leaderHeldMods &= ~ownBit;
     }
     in::KeyEvent ev = rawEv;
     const in::KeyChord leader = m_router.leader().config().leader;
@@ -1116,61 +1149,14 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
         ev.modifiers &= ~m_staleMods;
         ev.unicode = 0;  // the text Qt produced assumed the stale modifier; let the encoder derive it from the key
     }
-    const bool before = m_router.leader().pending();
-    // The Leader key pressed again while pending. rws::input treats the bare key as "send Leader to the remote"
-    // before it looks at the keymap, which would make a binding on that key (<Leader> Space = overview with a
-    // Ctrl+Space Leader) unreachable. Keep both: the bare key runs its binding, the full chord pressed again is
-    // the pass-through.
-    if (!ownBit)
-        m_leaderHeldMods &= m_physMods;  // chord modifiers still held since activation
-    if (before && ev.pressed && !ev.repeat && ev.usage == leader.key && leader.mods != 0) {
-        const std::uint32_t effective = (ev.modifiers & in::kChordModMask) & ~m_leaderHeldMods;
-        const in::Command* bound = effective == 0 ? m_router.leader().keymap().lookup({ev.usage, 0}) : nullptr;
-        if (bound || effective == leader.mods) {
-            const in::Command command = bound ? *bound : in::Command{};
-            m_router.leader().reset();
-            m_swallowed.insert(ev.usage);
-            in::Actions actions;
-            if (bound)
-                actions.push_back(in::InvokeCommand{command});
-            execute(m_router.tick(nowNs()));  // ownership leaves LocalCommand before anything is sent
-            if (!bound) {
-                std::vector<in::KeyStroke> strokes;
-                static constexpr std::pair<std::uint32_t, in::Usage> mods[] = {{in::ModCtrl, in::key::LeftCtrl},
-                                                                               {in::ModShift, in::key::LeftShift},
-                                                                               {in::ModAlt, in::key::LeftAlt},
-                                                                               {in::ModSuper, in::key::LeftGui}};
-                for (const auto& [bit, usage] : mods)
-                    if (leader.mods & bit)
-                        strokes.push_back({usage, true});
-                strokes.push_back({leader.key, true});
-                strokes.push_back({leader.key, false});
-                for (auto it = std::rbegin(mods); it != std::rend(mods); ++it)
-                    if (leader.mods & it->first)
-                        strokes.push_back({it->second, false});
-                actions = m_router.sendKeyStrokes(strokes, nowNs());
-            }
-            execute(actions);
-            updateLeaderState(nullptr);
-            return true;
-        }
-    }
-    const in::Actions actions = m_router.onKey(ev);
-    if (!before && m_router.leader().pending())
-        m_leaderHeldMods = leader.mods & m_physMods;
-    const bool after = m_router.leader().pending();
+    // rws::input resolves a binding on the Leader's own key (<Leader> Space with a Ctrl+Space Leader) and says
+    // explicitly whether the event was consumed locally.
+    const in::KeyOutcome outcome = m_router.routeKey(ev);
+    const in::Actions& actions = outcome.actions;
     bool acted = false;  // a command ran or the Leader chord was passed through: not a cancellation
     for (const in::Action& a : actions)
         acted = acted || std::holds_alternative<in::InvokeCommand>(a) || std::holds_alternative<in::SendKey>(a);
-    bool consumed = before || after;
-    if (ev.usage != in::kNoUsage) {
-        if (ev.pressed && consumed)
-            m_swallowed.insert(ev.usage);
-        else if (ev.pressed && m_swallowed.contains(ev.usage))
-            consumed = true;  // auto-repeat of a key Leader swallowed
-        else if (!ev.pressed && m_swallowed.remove(ev.usage))
-            consumed = true;
-    }
+    const bool consumed = outcome.consumedLocally();
     execute(actions);
     updateLeaderState(acted ? nullptr : "unbound");
     if (consumed)
@@ -1243,6 +1229,8 @@ bool ShellController::eventFilter(QObject* watched, QEvent* event) {
                 auto* m = static_cast<QMouseEvent*>(event);
                 const QPoint centre = window->mapToGlobal(QPoint(window->width() / 2, window->height() / 2));
                 if (event->type() == QEvent::MouseMove) {
+                    if (m_adapter && m_adapter->nativeRelativeMotion())
+                        return true;  // deltas come from the platform's relative-pointer events instead
                     const QPointF d = m->globalPosition() - QPointF(centre);
                     if (qAbs(d.x()) < 0.5 && qAbs(d.y()) < 0.5)
                         return true;  // our own warp

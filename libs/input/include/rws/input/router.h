@@ -39,6 +39,26 @@ using Action = std::variant<SendKey, SendPointer, ReleaseAll, InvokeCommand, Tar
                             PointerCaptureChanged>;
 using Actions = std::vector<Action>;
 
+// What happened to one key event (§12.1, §12.4). Exactly one disposition per event.
+enum class KeyDisposition : std::uint8_t {
+    ConsumedLocally,  // Leader chord, a key of the prefix, or the repeat/release of such a key: never forwarded,
+                      // and not to be handed to local UI either
+    Forwarded,        // the remote target owns the keyboard; the event belonged to it (a release without a matching
+                      // press, or a repeat of a key it never saw, is still "its" event and produces no SendKey)
+    NotRouted,        // no remote could receive it: NoTarget, local UI active, or shielded. The caller decides
+                      // whether local UI gets it
+};
+const char* toString(KeyDisposition) noexcept;
+
+struct KeyOutcome {
+    Actions actions;
+    KeyDisposition disposition = KeyDisposition::NotRouted;
+    bool leaderActivated = false;       // this event started the Leader prefix
+    bool leaderCancelled = false;       // the prefix ended without a command (unbound key or timeout seen here)
+    bool leaderSentToRemote = false;    // <Leader><Leader> pass-through was delivered to the target
+    bool consumedLocally() const { return disposition == KeyDisposition::ConsumedLocally; }
+};
+
 struct RouterConfig {
     LeaderConfig leader;
     Keymap keymap = Keymap::defaults();
@@ -51,7 +71,10 @@ public:
     explicit InputRouter(RouterConfig config = {});
 
     // --- event entry points (event.timeNs is the injected clock) ---
-    Actions onKey(const KeyEvent& ev);
+    // Routes one key event and says explicitly whether it was consumed locally (Leader / prefix), belonged to the
+    // remote target, or was not routed at all.
+    KeyOutcome routeKey(const KeyEvent& ev);
+    Actions onKey(const KeyEvent& ev) { return routeKey(ev).actions; }  // actions only
     Actions onPointer(const PointerEvent& ev);
     Actions tick(std::uint64_t nowNs);  // leader timeout, hover dwell
 
