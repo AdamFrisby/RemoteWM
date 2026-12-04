@@ -1,5 +1,10 @@
 // rws-rdp-worker: one RDP session per process (design §20.2, §25; docs/protocol/worker-launch.md).
 //   rws-rdp-worker --session-id <uuid> --ipc <socket-path> --token-stdin
+//                  [--fd-rings | --legacy-shm] [--allow-inline-credentials | --forbid-inline-credentials]
+// Frame rings: sealed memfd announced with the descriptor attached (fd mode) or a named POSIX shm
+// ring (legacy mode). Credentials (session AND gateway): one-shot descriptor (always accepted) or,
+// while the transition lasts, ProvideCredential.inline_secret. The two defaults are
+// kFdRingsByDefault and kInlineCredentialsByDefault below (docs/protocol/fd-transport-migration.md).
 // Threads: the Qt main thread owns IPC and all worker state; the engine thread only calls the
 // RingSink and the RdpCallbacks below, which marshal to the Qt thread with queued invocations.
 // The engine thread blocks on core only inside Waiter::wait (bounded).
@@ -12,11 +17,14 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 
 // frame_ring.h has a member named `slots`: it must precede every Qt header (Qt keyword macro).
 #include "rws/frame/frame_ring.h"
@@ -36,6 +44,7 @@
 #include "rws/ipc/client.h"
 #include "rws/rdp/engine.h"
 #include "rws/rdp/logic.h"
+#include "rws/vault/credential_delivery.h"  // also brings vault::UniqueFd / SecureBuffer
 
 using namespace rws;
 namespace pb = rws::v1;
@@ -46,6 +55,20 @@ constexpr const char* kLog = "rdp.worker";
 constexpr auto kCredentialTimeout = std::chrono::seconds(120);
 constexpr auto kCertificateTimeout = std::chrono::seconds(120);
 constexpr const char* kWorkerVersion = "0.1.0";
+
+// ---- Transition switches: the integrator flips these two lines once core + shell are migrated. ----
+// Frame rings as sealed memfds passed over IPC (security review 2026-12-05 finding 4). While false the
+// worker publishes named POSIX shm rings unless started with --fd-rings or RWS_FD_RINGS=1.
+constexpr bool kFdRingsByDefault = false;
+// ProvideCredential.inline_secret accepted (finding 3). While true an inline secret is accepted with a
+// deprecation warning unless the worker is started with --forbid-inline-credentials; once false it is
+// refused unless started with --allow-inline-credentials (tests only; core never passes it).
+constexpr bool kInlineCredentialsByDefault = true;
+
+struct WorkerOptions {
+    bool fdRings = kFdRingsByDefault;
+    bool allowInlineCredentials = kInlineCredentialsByDefault;
+};
 
 template <typename F>
 void toMain(F&& f) {
@@ -59,14 +82,25 @@ public:
     std::uint64_t arm() {
         std::lock_guard lk(m_);
         value_.reset();
+        declined_ = false;
         id_ = ++next_;
         return id_;
     }
     std::optional<T> wait(std::chrono::seconds timeout) {  // engine thread; bounded
         std::unique_lock lk(m_);
-        cv_.wait_for(lk, timeout, [&] { return value_.has_value() || cancelled_; });
+        cv_.wait_for(lk, timeout, [&] { return value_.has_value() || cancelled_ || declined_; });
         id_ = 0;
+        declined_ = false;
         return std::exchange(value_, std::nullopt);
+    }
+    // Qt thread: the pending question `id` gets no answer (wait() returns nullopt right away). Sticky
+    // until the waiter has seen it, unlike cancel()/cancel(false) in a row, which can lose the wake-up.
+    bool decline(std::uint64_t id) {
+        std::lock_guard lk(m_);
+        if (id == 0 || id != id_) return false;
+        declined_ = true;
+        cv_.notify_all();
+        return true;
     }
     bool answer(std::uint64_t id, T v) {  // Qt thread
         std::lock_guard lk(m_);
@@ -85,10 +119,14 @@ private:
     std::condition_variable cv_;
     std::optional<T> value_;
     std::uint64_t id_ = 0, next_ = 0;
-    bool cancelled_ = false;
+    bool cancelled_ = false, declined_ = false;
 };
 
 struct SurfaceEvent {  // engine thread -> Qt thread
+    // fd mode: a duplicate of the sealed memfd, taken on the engine thread when the ring was created (by
+    // the time the Qt thread announces it a second resize may already have replaced the writer). Closed
+    // with the last copy of the event. Legacy mode: null, `name` is the POSIX shm name.
+    std::shared_ptr<vault::UniqueFd> ringFd;
     std::string name;
     std::uint32_t width = 0, height = 0, stride = 0, buffers = 0;
     std::uint64_t bytes = 0, generation = 0, destroyedGeneration = 0;
@@ -99,7 +137,7 @@ class Worker;
 // IFrameSink writing into the shared-memory ring (engine thread only, except counters).
 class RingSink : public rdp::IFrameSink {
 public:
-    RingSink(Worker& w, SessionId session) : worker_(w), session_(session) {}
+    RingSink(Worker& w, SessionId session, bool fdRings) : worker_(w), session_(session), fdRings_(fdRings) {}
     Result<rdp::FrameBuffer> resize(std::uint32_t w, std::uint32_t h, rdp::PixelFormat) override;
     rdp::FrameBuffer beginFrame() override;
     void damage(const rdp::Rect& r) override {
@@ -111,13 +149,17 @@ public:
     void frameComplete(const rdp::FrameInfo&) override;
     void desktopResized(std::uint32_t w, std::uint32_t h) override;
     void destroySurface();  // Qt thread, only after the engine thread has been joined
+    // Qt thread: every generation up to this one is gone (its writer destroyed by destroySurface()).
+    std::uint64_t destroyedThrough() const noexcept { return destroyedThrough_; }
 
     std::atomic<std::uint64_t> published{0}, dropped{0};
     std::atomic<std::uint64_t> generation{0};
 
 private:
     Worker& worker_;
-    SessionId session_;
+    SessionId session_;  // legacy ring names only
+    const bool fdRings_;
+    std::uint64_t destroyedThrough_ = 0;  // Qt thread only
     std::optional<frame::FrameRingWriter> writer_;
     std::vector<std::uint8_t> staging_;  // only used as the "resize() buffer"; pixels go to ring slots
     std::vector<frame::Rect> rects_;
@@ -128,8 +170,9 @@ private:
 
 class Worker {
 public:
-    Worker(SessionId session, QString socketPath, std::string token)
-        : session_(session), client_(std::move(socketPath)), token_(std::move(token)), sink_(*this, session) {
+    Worker(SessionId session, QString socketPath, std::string token, WorkerOptions options)
+        : session_(session), options_(options), client_(std::move(socketPath)), token_(std::move(token)),
+          sink_(*this, session, options.fdRings) {
         // Without a compiled-in backend rdpsnd is never negotiated (capability stays false).
         if (rdp::pulseBackendBuilt())
             audio_ = std::make_unique<rdp::AudioPlayer>(
@@ -158,8 +201,16 @@ public:
         h->set_protocol(pb::PROTOCOL_RDP);
         h->set_worker_version(kWorkerVersion);
         h->set_pid(static_cast<std::uint32_t>(getpid()));
-        send(m);
+        h->set_accepts_fd_credentials(true);
+        h->set_publishes_fd_rings(options_.fdRings);
+        m.set_schema_version(ipc::kSchemaVersion);
+        m.set_session_id(session_.value.toBytes());
+        m.set_sequence(++sequence_);
+        m.set_monotonic_time_ns(nowNs());
+        (void)client_.sendSensitive(m);  // the serialised frame is zeroised once written
+        wipe(*h->mutable_token());
         wipe(token_);
+        log::info(kLog, "worker.transport_mode", {{"fd_rings", options_.fdRings}, {"inline_credentials", options_.allowInlineCredentials}});
         metricsTimer_.setInterval(1000);
         QObject::connect(&metricsTimer_, &QTimer::timeout, qApp, [this] { sendMetrics(); });
         QTimer::singleShot(10000, qApp, [this] { if (!helloAccepted_) shutdown(5, "no hello reply", false); });
@@ -207,12 +258,12 @@ private:
         out.set_height(static_cast<std::uint32_t>(std::max(r.h, 0)));
     }
 
-    void send(pb::WorkerToCore& m) {
+    void send(pb::WorkerToCore& m, std::span<const int> fds = {}) {
         m.set_schema_version(ipc::kSchemaVersion);
         m.set_session_id(session_.value.toBytes());
         m.set_sequence(++sequence_);
         m.set_monotonic_time_ns(nowNs());
-        (void)client_.send(m);
+        (void)(fds.empty() ? client_.send(m) : client_.sendWithFds(m, fds));  // sendWithFds duplicates the descriptors
     }
     static pb::ErrorCode toPb(ErrorCode c) {
         switch (c) {
@@ -251,6 +302,9 @@ private:
 
     // ---- core -> worker ----
     void onPayload(const QByteArray& payload) {
+        // Direct slot: the only place the message's descriptors can be claimed. Only ProvideCredential
+        // uses them; on any other message they are closed when `fds` goes out of scope.
+        ipc::ReceivedFds fds = client_.takeReceivedFds();
         auto parsed = ipc::parseMessage<pb::CoreToWorker>(payload);
         if (!parsed) {
             shutdown(4, "malformed message from core", false);
@@ -279,7 +333,7 @@ private:
         }
         switch (c.command_case()) {
             case pb::CoreToWorker::kConnect: onConnect(c.connect()); break;
-            case pb::CoreToWorker::kProvideCredential: onCredential(*c.mutable_provide_credential()); break;
+            case pb::CoreToWorker::kProvideCredential: onCredential(*c.mutable_provide_credential(), fds); break;
             case pb::CoreToWorker::kCertificateDecision: {
                 const auto& d = c.certificate_decision();
                 certWaiter_.answer(d.request_id(), std::pair<bool, std::string>{d.accept(), d.fingerprint_sha256()});
@@ -499,21 +553,28 @@ private:
         return cb;
     }
 
-    void onCredential(pb::ProvideCredential& c) {
-        if (c.secret_case() == pb::ProvideCredential::kInlineSecret) {
-            rdp::Credentials cr;
-            cr.username = c.username().empty() ? usernameHint_ : c.username();
-            cr.domain = c.domain();
-            std::string* secret = c.mutable_inline_secret();  // in-place access: no intermediate copy
-            cr.password = rdp::SecureString(std::string_view(*secret));
-            wipe(*secret);  // zeroise the protobuf-owned bytes before the message is destroyed
-            credWaiter_.answer(c.request_id(), std::move(cr));
-        } else {
-            if (c.secret_case() == pb::ProvideCredential::kCredentialFdPassed)
-                log::warn(kLog, "worker.credential_fd_unsupported");
-            credWaiter_.cancel();        // wake the engine: no credential => Cancelled
-            credWaiter_.cancel(false);
+    // Session and gateway credentials (CREDENTIAL_KIND_PASSWORD / _GATEWAY_PASSWORD) take the same path:
+    // one pending engine question (credWaiter_), answered by one ProvideCredential.
+    void onCredential(pb::ProvideCredential& c, ipc::ReceivedFds& fds) {
+        const bool inlineDelivery = c.secret_case() == pb::ProvideCredential::kInlineSecret;
+        // Reads the one-shot descriptor straight into secure memory; wipes any inline bytes in `c`.
+        auto secret = vault::receiveCredential(c, fds, options_.allowInlineCredentials ? vault::InlineSecretPolicy::AllowForTestsOnly
+                                                                                      : vault::InlineSecretPolicy::Forbid);
+        if (!secret) {
+            if (secret.error().code != ErrorCode::Cancelled)
+                log::warn(kLog, "worker.credential_rejected", {{"reason", secret.error().message}});  // never the secret
+            credWaiter_.decline(c.request_id());  // wake the engine: no credential => Cancelled
+            return;
         }
+        if (inlineDelivery) log::warn(kLog, "worker.credential_inline_deprecated", {{"hint", "use the one-shot descriptor (credential_fd_passed)"}});
+        rdp::Credentials cr;
+        cr.username = c.username().empty() ? usernameHint_ : c.username();
+        cr.domain = c.domain();
+        // The only copy besides the SecureBuffer: rdp::SecureString wipes itself on move/destruction and
+        // the engine wipes it right after handing the bytes to FreeRDP.
+        cr.password = rdp::SecureString(std::string_view(reinterpret_cast<const char*>(secret->data()), secret->size()));
+        secret->release();  // zero + free now rather than at scope exit
+        credWaiter_.answer(c.request_id(), std::move(cr));  // an unmatched reply is wiped with `cr`
     }
 
     void onEngineState(rdp::ConnectionState s, const std::optional<rdp::RdpError>& e) {
@@ -613,10 +674,14 @@ private:
 
     // ---- frames ----
     void onSurface(const SurfaceEvent& e) {
+        // Posted by an engine that has been stopped since: the ring is already gone (never announce a dead
+        // ring; the event's descriptor closes with it).
+        if (e.generation <= sink_.destroyedThrough()) return;
         pb::WorkerToCore m;
         auto* s = m.mutable_frame_surface_created();
         s->set_surface_id(surfaceId_.value.toBytes());
-        s->set_shm_name(e.name);
+        if (e.ringFd) s->set_ring_fd_attached(true);  // shm_name stays empty
+        else s->set_shm_name(e.name);
         s->set_width(e.width);
         s->set_height(e.height);
         s->set_stride(e.stride);
@@ -624,7 +689,12 @@ private:
         s->set_buffer_count(e.buffers);
         s->set_shm_size_bytes(e.bytes);
         s->set_generation(e.generation);
-        send(m);
+        if (e.ringFd) {
+            const int ringFd = e.ringFd->get();
+            send(m, std::span<const int>(&ringFd, 1));  // duplicated by the connection; the event's copy closes with `e`
+        } else {
+            send(m);
+        }
         if (e.destroyedGeneration) {
             pb::WorkerToCore d;
             d.mutable_frame_surface_destroyed()->set_surface_id(surfaceId_.value.toBytes());
@@ -1090,6 +1160,7 @@ private:
     }
 
     SessionId session_;
+    WorkerOptions options_;
     SurfaceId surfaceId_ = SurfaceId::generate();
     ipc::Client client_;
     std::string token_;
@@ -1143,12 +1214,18 @@ Result<rdp::FrameBuffer> RingSink::resize(std::uint32_t w, std::uint32_t h, rdp:
         return rdp::FrameBuffer{staging_.data(), w, h, w * 4};
     }
     const std::uint64_t gen = generation.load() + 1;
-    auto created = frame::FrameRingWriter::create(frame::makeRingName(session_, gen), w, h, 3, frame::PixelFormat::Bgrx8888);
+    auto created = fdRings_ ? frame::FrameRingWriter::createMemfd(w, h, 3, frame::PixelFormat::Bgrx8888)
+                            : frame::FrameRingWriter::create(frame::makeRingName(session_, gen), w, h, 3, frame::PixelFormat::Bgrx8888);
     if (!created) return std::unexpected(created.error());
     SurfaceEvent e;
+    if (created->isMemfd()) {  // the descriptor travels inside the event (this is the engine thread)
+        auto dup = created->dupFd();
+        if (!dup) return std::unexpected(dup.error());
+        e.ringFd = std::make_shared<vault::UniqueFd>(*dup);
+    }
     e.destroyedGeneration = writer_ ? generation.load() : 0;
     if (writer_) droppedBase_ += writer_->droppedFrames();
-    writer_.emplace(std::move(*created));  // new ring exists before the old one is unlinked
+    writer_.emplace(std::move(*created));  // the new ring exists before the old one goes away
     generation.store(gen);
     begun_ = false;
     rects_.clear();
@@ -1200,6 +1277,7 @@ void RingSink::desktopResized(std::uint32_t w, std::uint32_t h) { worker_.postRe
 
 void RingSink::destroySurface() {
     writer_.reset();
+    destroyedThrough_ = generation.load();
     begun_ = false;
     staging_.clear();
     staging_.shrink_to_fit();
@@ -1213,21 +1291,29 @@ int main(int argc, char** argv) {
     QString ipcPath;
     std::optional<SessionId> session;
     bool tokenStdin = false;
+    const char* usage = "usage: rws-rdp-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n"
+                        "       [--fd-rings | --legacy-shm] [--allow-inline-credentials | --forbid-inline-credentials]\n";
+    WorkerOptions options;
+    if (const char* v = std::getenv("RWS_FD_RINGS"); v && *v) options.fdRings = std::strcmp(v, "0") != 0;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--session-id" && i + 1 < argc) session = SessionId::parse(argv[++i]);
         else if (a == "--ipc" && i + 1 < argc) ipcPath = QString::fromLocal8Bit(argv[++i]);
         else if (a == "--token-stdin") tokenStdin = true;
+        else if (a == "--fd-rings") options.fdRings = true;
+        else if (a == "--legacy-shm") options.fdRings = false;
+        else if (a == "--allow-inline-credentials" || a == "--test-allow-inline-credential") options.allowInlineCredentials = true;
+        else if (a == "--forbid-inline-credentials" || a == "--no-inline-credentials") options.allowInlineCredentials = false;
         else if (a == "--version") {
             std::printf("rws-rdp-worker %s (FreeRDP %s)\n", kWorkerVersion, RdpEngine::freerdpVersion().c_str());
             return 0;
         } else {
-            std::fprintf(stderr, "usage: rws-rdp-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n");
+            std::fputs(usage, stderr);
             return 2;
         }
     }
     if (!session || ipcPath.isEmpty() || !tokenStdin) {
-        std::fprintf(stderr, "usage: rws-rdp-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n");
+        std::fputs(usage, stderr);
         return 2;
     }
     std::string hex;
@@ -1248,6 +1334,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "rws-rdp-worker: invalid token on stdin\n");
         return 2;
     }
-    Worker worker(*session, ipcPath, std::move(token));
+    Worker worker(*session, ipcPath, std::move(token), options);
     return worker.run();
 }

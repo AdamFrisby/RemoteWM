@@ -117,9 +117,27 @@ Target: `rws_rdp_engine` / `rws::rdp_engine` (Qt-free; FreeRDP is a PRIVATE depe
 
 ## rws-rdp-worker (`worker/main.cpp`)
 
-`rws-rdp-worker --session-id <uuid> --ipc <socket> --token-stdin` per `docs/protocol/worker-launch.md`.
-Built only when `libs/ipc`, `libs/frame`, `libs/input` and `schemas/proto` are configured
-(`RWS_MODULES="libs/base;schemas/proto;libs/ipc;libs/frame;libs/input;workers/rdp;tests"`).
+`rws-rdp-worker --session-id <uuid> --ipc <socket> --token-stdin [--fd-rings | --legacy-shm]
+[--allow-inline-credentials | --forbid-inline-credentials]` per `docs/protocol/worker-launch.md`.
+Built only when `libs/ipc`, `libs/frame`, `libs/vault` (after `libs/ipc`: `rws::vault_ipc`), `libs/input` and
+`schemas/proto` are configured
+(`RWS_MODULES="libs/base;schemas/proto;libs/ipc;libs/frame;libs/vault;libs/input;workers/rdp;tests"`).
+
+- fd transport (`docs/protocol/fd-transport-migration.md`, security review 2026-12-05 findings 3 and 4), same switches
+  and names as `rws-vnc-worker`. Two constants at the top of `worker/main.cpp` hold the transition defaults:
+  - `kFdRingsByDefault` (now `false`): frame rings are named POSIX shm unless `--fd-rings` or `RWS_FD_RINGS=1`
+    (`--legacy-shm` / `RWS_FD_RINGS=0` force the old mode; the command line wins). In fd mode each ring is a sealed
+    memfd (`FrameRingWriter::createMemfd`), duplicated on the engine thread into the cross-thread `SurfaceEvent` and
+    sent as the single descriptor of `FrameSurfaceCreated{ring_fd_attached}`; `WorkerHello.publishes_fd_rings` says
+    which mode is active.
+  - `kInlineCredentialsByDefault` (now `true`): `ProvideCredential.inline_secret` is still accepted, with a
+    `worker.credential_inline_deprecated` warning, unless `--forbid-inline-credentials` (alias
+    `--no-inline-credentials`); once `false` it is refused unless `--allow-inline-credentials`.
+  The one-shot descriptor (`credential_fd_passed`, `rws::vault::receiveCredential`) is always accepted
+  (`WorkerHello.accepts_fd_credentials`), for the session credential and the gateway credential alike. A refused or
+  malformed credential fails the attempt at once with `Cancelled` (`worker.credential_rejected` in the log).
+  Secret copies: `vault::SecureBuffer` (zeroised + freed right after the copy) -> `rdp::SecureString` (wiped by the
+  engine after it is handed to FreeRDP). The hello (token) is sent with `sendSensitive`.
 
 - Qt main thread owns IPC and worker state. Engine callbacks only queue lambdas to it (`QMetaObject::invokeMethod`,
   queued); stale callbacks of a replaced engine are dropped by an epoch counter.
@@ -134,7 +152,7 @@ Built only when `libs/ipc`, `libs/frame`, `libs/input` and `schemas/proto` are c
   IDENTITY_MISMATCH}`; no credential request is ever issued. `SECURITY_LEVEL_REQUIRE_VERIFIED` without a pin is
   rejected (certificate chains are not evaluated; only pins/TOFU).
 - After a failure/disconnect the worker stays alive and waits for a new `Connect`; it exits on `Shutdown`
-  (`WorkerExiting`) or when the IPC connection closes (ring unlinked, keys released).
+  (`WorkerExiting`) or when the IPC connection closes (ring unlinked / memfd closed, keys released).
 - Audio: the worker owns one `rdp::AudioPlayer` (PulseAudio/PipeWire-pulse, its own thread; never the engine or Qt
   thread). rdpsnd is negotiated unless the profile sets protocol option `rdp.audio=off` or no backend is built.
   Audible only when `SetAudioPolicy` (or `Connect.audio_policy`) has `playback_enabled` with mode FOLLOW_FOCUS or
@@ -150,5 +168,5 @@ Built only when `libs/ipc`, `libs/frame`, `libs/input` and `schemas/proto` are c
   if set, else 32 MiB, and always by the IPC message limit minus 64 KiB (so ~4 MiB with the default limit).
 - Gateway: `Connect.gateway_host/port/username/domain/gateway_pinned_fingerprint_sha256`; drive redirection:
   `Connect.drive_redirection`. Capabilities `drive_redirection(_read_only)` reflect negotiation.
-- Not implemented: fd-passed credentials (`credential_fd_passed` is treated as cancelled), seamless windows /
+- Not implemented: seamless windows /
   `WindowCommand`, per-monitor surfaces, clipboard file lists, audio capture.

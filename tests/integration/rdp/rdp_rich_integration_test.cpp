@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -32,6 +33,7 @@
 #include "rws/ipc/paths.h"
 #include "rws/ipc/server.h"
 #include "rws/rdp/logic.h"
+#include "rws/vault/credential_delivery.h"
 
 using namespace rws;
 namespace pb = rws::v1;
@@ -66,8 +68,25 @@ std::string hex(const std::string& s) {
     return o;
 }
 
+int ringMemfds(qint64 pid) {  // sealed frame-ring memfds a process (same uid) holds
+    int n = 0;
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator("/proc/" + std::to_string(pid) + "/fd", ec)) {
+        std::error_code lec;
+        const auto target = std::filesystem::read_symlink(e.path(), lec);
+        if (!lec && target.string().find("memfd:rws-frame-ring") != std::string::npos) ++n;
+    }
+    return n;
+}
+
+// Both frame transports are supported: the worker says in its hello which one it uses (its default, or
+// RWS_FD_RINGS from the environment: ctest runs this suite once per transport). Credentials always go
+// through the one-shot descriptor, as rws-core delivers them.
 struct FakeCore {
     SessionId session = SessionId::generate();
+    pb::WorkerHello hello;
+    std::map<std::uint64_t, vault::UniqueFd> ringFds;  // generation -> sealed memfd received with the announcement
+    std::map<std::uint64_t, ino_t> ringInodes;
     std::string token = *ipc::generateToken();
     ipc::Server server;
     ipc::Connection* conn = nullptr;
@@ -86,7 +105,10 @@ struct FakeCore {
         ASSERT_TRUE(st.has_value()) << st.error().message;
         QObject::connect(&server, &ipc::Server::newConnection, &server, [this](ipc::Connection* c) {
             conn = c;
-            QObject::connect(c, &ipc::Connection::messageReceived, c, [this](const QByteArray& p) { onPayload(p); });
+            QObject::connect(c, &ipc::Connection::messageReceived, c, [this, c](const QByteArray& p) {
+                ipc::ReceivedFds fds = c->takeReceivedFds();  // direct slot: the only place they can be claimed
+                onPayload(p, fds);
+            });
             QObject::connect(c, &ipc::Connection::disconnected, c, [this] { conn = nullptr; });
         });
         proc.setProcessEnvironment(procEnv);
@@ -103,12 +125,52 @@ struct FakeCore {
         ASSERT_NE(conn, nullptr);
         ASSERT_TRUE(conn->send(m).has_value());
     }
-    void onPayload(const QByteArray& payload) {
+    bool fdRings() const { return hello.publishes_fd_rings(); }
+    // Opens the announced ring the way the shell would: from the received descriptor (consumed) or by name.
+    Result<frame::FrameRingReader> openRing(const pb::FrameSurfaceCreated& sf) {
+        if (!sf.ring_fd_attached()) return frame::FrameRingReader::open(sf.shm_name());
+        const auto it = ringFds.find(sf.generation());
+        if (it == ringFds.end() || !it->second.valid()) return fail(ErrorCode::NotFound, "no descriptor received for this generation");
+        return frame::FrameRingReader::openFd(it->second.release());
+    }
+    // Two announcements name different rings (different memfd objects / different shm names).
+    bool distinctRings(const pb::FrameSurfaceCreated& a, const pb::FrameSurfaceCreated& b) const {
+        if (a.ring_fd_attached() != b.ring_fd_attached()) return true;
+        if (!a.ring_fd_attached()) return a.shm_name() != b.shm_name();
+        const auto ia = ringInodes.find(a.generation()), ib = ringInodes.find(b.generation());
+        return ia != ringInodes.end() && ib != ringInodes.end() && ia->second != ib->second;
+    }
+    // After the worker announced `old` destroyed: a named ring is unlinked; a memfd ring has no name, the
+    // reader that was opened before stays valid, and the worker holds exactly the new ring's descriptor.
+    void expectOldRingGone(const pb::FrameSurfaceCreated& old, frame::FrameRingReader& oldReader) {
+        if (old.ring_fd_attached()) {
+            EXPECT_TRUE(oldReader.acquireLatest(frame::AcquireMode::AllowRepeat).has_value()) << "a reader of the old memfd ring must stay valid";
+            oldReader.release();
+            EXPECT_TRUE(pump([&] { return ringMemfds(proc.processId()) == 1; }, 3s)) << "worker keeps " << ringMemfds(proc.processId()) << " ring descriptors after the resize";
+        } else {
+            EXPECT_FALSE(frame::FrameRingReader::open(old.shm_name()).has_value()) << "old ring must be unlinked after the resize";
+        }
+    }
+    void onPayload(const QByteArray& payload, ipc::ReceivedFds& fds) {
         auto parsed = ipc::parseMessage<pb::WorkerToCore>(payload);
         ASSERT_TRUE(parsed.has_value());
         const pb::WorkerToCore& m = *parsed;
         events.push_back(m);
+        if (m.has_frame_surface_created() && m.frame_surface_created().ring_fd_attached()) {
+            const auto& f = m.frame_surface_created();
+            EXPECT_TRUE(f.shm_name().empty());
+            ASSERT_EQ(fds.size(), 1u);
+            const auto ok = frame::checkRingFd(fds.peek(0), f.shm_size_bytes());
+            EXPECT_TRUE(ok.has_value()) << ok.error().message;
+            struct stat st {};
+            if (fstat(fds.peek(0), &st) == 0) ringInodes[f.generation()] = st.st_ino;
+            ringFds[f.generation()] = vault::UniqueFd(fds.take(0));
+        } else {
+            EXPECT_TRUE(fds.empty()) << "descriptor on a message that must not carry one: " << m.event_case();
+            if (m.has_frame_surface_created()) { EXPECT_FALSE(fdRings()) << "named ring announced by a worker that promised fd rings"; }
+        }
         if (m.has_hello()) {
+            hello = m.hello();
             auto v = ipc::verifyWorkerHello(m.hello(), token, session);
             pb::CoreToWorker r;
             r.mutable_hello_reply()->set_accepted(v.has_value());
@@ -122,8 +184,12 @@ struct FakeCore {
             c->set_request_id(m.authentication_requested().request_id());
             c->set_kind(m.authentication_requested().kind());
             c->set_username(env("RWS_XRDP_USER"));
-            c->set_inline_secret(env("RWS_XRDP_PASSWORD"));
-            send(r);
+            auto secret = vault::SecureBuffer::copyFromText(env("RWS_XRDP_PASSWORD"));
+            ASSERT_TRUE(secret.has_value());
+            ASSERT_NE(conn, nullptr);
+            r.set_sequence(++coreSeq);
+            const auto sent = vault::sendCredentialOneShot(*conn, r, std::move(*secret));
+            ASSERT_TRUE(sent.has_value()) << sent.error().message;
         } else if (m.has_peer_identity_observed() && m.peer_identity_observed().request_id() != 0) {
             pb::CoreToWorker r;
             auto* d = r.mutable_certificate_decision();
@@ -382,7 +448,7 @@ TEST_F(RdpRich, A_DynamicResolutionNewRingDebounceAndGuards) {
     const pb::FrameSurfaceCreated first = *core.surface();
     EXPECT_EQ(first.width(), 1024u);
     EXPECT_EQ(first.height(), 768u);
-    auto reader1 = frame::FrameRingReader::open(first.shm_name());
+    auto reader1 = core.openRing(first);
     ASSERT_TRUE(reader1.has_value()) << reader1.error().message;
     ASSERT_TRUE(pump([&] { return ringPixelIs(*reader1, 800, 600, 0x33, 0x66, 0xcc); }, 10s)) << core.dump();
     // initial layout: one monitor of the desktop size, server allows several
@@ -418,8 +484,9 @@ TEST_F(RdpRich, A_DynamicResolutionNewRingDebounceAndGuards) {
     EXPECT_EQ(second.width(), 1280u);
     EXPECT_EQ(second.height(), 800u);
     EXPECT_GT(second.generation(), first.generation());
-    EXPECT_NE(second.shm_name(), first.shm_name());
-    EXPECT_EQ(second.shm_name(), frame::makeRingName(core.session, second.generation()));
+    EXPECT_TRUE(core.distinctRings(first, second));
+    EXPECT_EQ(second.ring_fd_attached(), core.fdRings());
+    if (!core.fdRings()) { EXPECT_EQ(second.shm_name(), frame::makeRingName(core.session, second.generation())); }
     ASSERT_TRUE(pump([&] {
         return core.indexOf([&](const auto& e) { return e.has_frame_surface_destroyed() && e.frame_surface_destroyed().generation() == first.generation(); }, mark) >= 0;
     }, 5s));
@@ -453,7 +520,7 @@ TEST_F(RdpRich, A_DynamicResolutionNewRingDebounceAndGuards) {
     EXPECT_NE(sh("xdpyinfo -display " + env("RWS_XRDP_DISPLAY") + " 2>&1 | grep dimensions").find("1280x800"), std::string::npos)
         << sh("xdpyinfo -display " + env("RWS_XRDP_DISPLAY") + " 2>&1 | grep dimensions");
     // pixels arrive on the NEW ring, in the area that did not exist before; first frame is full
-    auto reader2 = frame::FrameRingReader::open(second.shm_name());
+    auto reader2 = core.openRing(second);
     ASSERT_TRUE(reader2.has_value()) << reader2.error().message;
     ASSERT_TRUE(pump([&] { return ringPixelIs(*reader2, 1200, 780, 0x33, 0x66, 0xcc); }, 10s)) << core.dump();
     const int frIdx = core.indexOf([&](const auto& e) { return e.has_frame_ready() && e.frame_ready().generation() == second.generation(); }, mark);
@@ -462,8 +529,7 @@ TEST_F(RdpRich, A_DynamicResolutionNewRingDebounceAndGuards) {
     sh(env("RWS_X11_SOLID_ROOT") + " cc3300");
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader2, 1200, 780, 0xcc, 0x33, 0x00); }, 10s));
     sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
-    reader1 = frame::FrameRingReader::open(first.shm_name());
-    EXPECT_FALSE(reader1.has_value()) << "old ring must be unlinked after the resize";
+    core.expectOldRingGone(first, *reader1);
 
     // 3) debounce (§25.4): an automatic request right after a resize is rate limited (>= 5 s)
     mark = core.events.size();
@@ -481,7 +547,7 @@ TEST_F(RdpRich, A_DynamicResolutionNewRingDebounceAndGuards) {
     EXPECT_TRUE(core.displayResult(mark)->applied()) << core.displayResult(mark)->error().message();
     ASSERT_TRUE(pump([&] { return core.surface()->width() == 1024u; }, 5s));
     EXPECT_GT(core.surface()->generation(), second.generation());
-    auto reader3 = frame::FrameRingReader::open(core.surface()->shm_name());
+    auto reader3 = core.openRing(*core.surface());
     ASSERT_TRUE(reader3.has_value());
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader3, 1000, 700, 0x33, 0x66, 0xcc); }, 10s));
     EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_FAILED));
@@ -529,7 +595,7 @@ TEST_F(RdpRich, B_MultiMonitorAtConnectAndRuntime) {
     }, 5s)) << sh("grep 'Layout from' " + env("RWS_XRDP_TMP") + "/xrdp.log | tail -3");
     EXPECT_TRUE(pump([&] { return sh("xdpyinfo -display " + env("RWS_XRDP_DISPLAY") + " 2>&1 | grep dimensions").find("1824x768") != std::string::npos; }, 5s))
         << sh("xdpyinfo -display " + env("RWS_XRDP_DISPLAY") + " 2>&1 | grep dimensions");
-    auto reader = frame::FrameRingReader::open(core.surface()->shm_name());
+    auto reader = core.openRing(*core.surface());
     ASSERT_TRUE(reader.has_value());
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 1700, 700, 0x33, 0x66, 0xcc); }, 10s)) << core.dump();
 
@@ -683,7 +749,7 @@ TEST_F(RdpRich, D_AudioWithoutServerAndOptOut) {
         EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_FAILED)) << "a missing audio server must not fail the session";
         // frames still flow
         ASSERT_NE(core.surface(), nullptr);
-        auto reader = frame::FrameRingReader::open(core.surface()->shm_name());
+        auto reader = core.openRing(*core.surface());
         ASSERT_TRUE(reader.has_value());
         sh(env("RWS_X11_SOLID_ROOT") + " 884400");
         EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x88, 0x44, 0x00); }, 10s));
@@ -997,7 +1063,7 @@ TEST_F(RdpRich, H_ResizeNotAppliedByServerRecovers) {
     }, 25s)) << core.dump();
     ASSERT_TRUE(pump([&] { return core.findLast([](const auto& e) { return e.has_frame_surface_created(); }, mark) != nullptr; }, 10s));
     EXPECT_GT(core.surface()->generation(), first.generation());
-    auto reader = frame::FrameRingReader::open(core.surface()->shm_name());
+    auto reader = core.openRing(*core.surface());
     ASSERT_TRUE(reader.has_value());
     sh(env("RWS_X11_SOLID_ROOT") + " 228844");
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x22, 0x88, 0x44); }, 10s)) << "frames must flow again after the reconnect";
@@ -1019,7 +1085,7 @@ TEST_F(RdpRich, Z_SharedEndpointDispResize) {
     ASSERT_TRUE(pump([&] { return core.surface() != nullptr && core.surface()->width() == 1280u; }, 20s)) << core.dump();
     const pb::FrameSurfaceCreated first = *core.surface();
     EXPECT_EQ(first.height(), 720u);
-    auto reader1 = frame::FrameRingReader::open(first.shm_name());
+    auto reader1 = core.openRing(first);
     ASSERT_TRUE(reader1.has_value());
     // endpoint root colour #8a3b12 between the fixture windows
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader1, 700, 330, 0x8a, 0x3b, 0x12); }, 15s));
@@ -1031,7 +1097,7 @@ TEST_F(RdpRich, Z_SharedEndpointDispResize) {
     const pb::FrameSurfaceCreated second = *core.surface();
     EXPECT_EQ(second.width(), 1440u);
     EXPECT_EQ(second.height(), 900u);
-    EXPECT_NE(second.shm_name(), first.shm_name());
+    EXPECT_TRUE(core.distinctRings(first, second));
     ASSERT_TRUE(pump([&] {
         return core.indexOf([&](const auto& e) { return e.has_frame_surface_destroyed() && e.frame_surface_destroyed().generation() == first.generation(); }, mark) >= 0;
     }, 5s));
@@ -1043,10 +1109,10 @@ TEST_F(RdpRich, Z_SharedEndpointDispResize) {
     const auto* resized = core.findLast([](const auto& e) { return e.has_remote_desktop_resized(); }, mark);
     ASSERT_NE(resized, nullptr);
     EXPECT_EQ(resized->remote_desktop_resized().width(), 1440u);
-    auto reader2 = frame::FrameRingReader::open(second.shm_name());
+    auto reader2 = core.openRing(second);
     ASSERT_TRUE(reader2.has_value());
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader2, 700, 330, 0x8a, 0x3b, 0x12); }, 15s)) << "no pixels on the new ring";
-    EXPECT_FALSE(frame::FrameRingReader::open(first.shm_name()).has_value());
+    core.expectOldRingGone(first, *reader1);
     EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_FAILED));
 }
 
