@@ -1,6 +1,10 @@
 #pragma once
-// SCM_RIGHTS helpers for the one-shot credential channel and inherited-handle worker
-// launch (design 24.2). Operate on raw AF_UNIX socket fds; Qt-free.
+// Low-level SCM_RIGHTS helpers for raw AF_UNIX socket fds (inherited-handle worker launch, design
+// 24.2; tests). Qt-free.
+//
+// NOT for use on a Connection's socket: sendFd() injects a marker byte that is not a frame and
+// recvFd() steals stream bytes, either of which desynchronises the framed protocol. To pass
+// descriptors alongside protocol messages use Connection::sendWithFds() / takeReceivedFds().
 #include <utility>
 
 #include "rws/base/result.h"

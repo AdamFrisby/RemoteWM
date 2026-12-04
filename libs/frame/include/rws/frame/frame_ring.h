@@ -1,6 +1,26 @@
 // Shared-memory framebuffer ring (design §24.3, §24.4, §24.6, §33.5).
 //
-// One POSIX shm object per surface. Exactly ONE writer (protocol worker) and ONE reader (shell) per ring.
+// One shared object per surface. Exactly ONE writer (protocol worker) and ONE reader (shell) per ring.
+//
+// ── Backing object: two modes ────────────────────────────────────────────────────────────────────
+//   * Sealed memfd (THE CONTRACT for worker <-> core <-> shell, security review 2026-12-05 finding 4):
+//     FrameRingWriter::createMemfd() makes an anonymous memfd (MFD_CLOEXEC|MFD_ALLOW_SEALING), sizes it
+//     once and applies F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL. The object can therefore never be truncated
+//     or resized by anybody, and the seal set can never change: a mapping of it cannot SIGBUS. The fd is
+//     passed over the IPC socket (SCM_RIGHTS, rws::ipc::Connection::sendWithFds); there is no name in any
+//     namespace, nothing to unlink, and nothing another process can open by guessing.
+//     FrameRingReader::openFd() refuses any fd that is not a memfd carrying all three seals, or whose
+//     size differs from the size implied by its (validated) header.
+//   * Named POSIX shm (legacy; tests and local tools only): FrameRingWriter::create(name, ...) /
+//     FrameRingReader::open(name). Cannot be sealed (a hostile writer may ftruncate and SIGBUS the
+//     reader). open() only accepts objects owned by the calling uid with no group/other permission bits.
+//
+//   Control page choice: ONE object, as before. The reader maps header + pixels PROT_READ and only the
+//   64 KiB control region PROT_READ|PROT_WRITE (it must pin slots / acknowledge frames), so the lock-free
+//   protocol and the layout are identical in both modes. F_SEAL_WRITE is deliberately not applied (the
+//   writer needs writable mappings); the fd the reader holds is therefore technically writable, which
+//   matters only if the *reader* is hostile, and the writer already treats everything the reader can
+//   legitimately write (the control region) as untrusted hints.
 //
 // ── Object layout ────────────────────────────────────────────────────────────────────────────────
 //   [0, 64K)        RingHeader   geometry (immutable after create) + publishedFrame/droppedFrames
@@ -43,13 +63,12 @@
 //   against hard limits and the real object size, then cached; shared geometry is never re-read. Per-frame
 //   metadata is bounds-checked and clamped. The writer likewise caches geometry and its own notion of
 //   `latest`, and treats `pinned`/acknowledgedFrame from the reader as hints that cannot cause OOB access.
-//   Known gap: POSIX shm objects cannot be sealed, so a hostile writer could ftruncate() the object and
-//   SIGBUS the reader. (Future: memfd + F_SEAL_SHRINK passed over the IPC socket.)
+//   A hostile writer cannot shrink a sealed memfd ring (see above). The named mode keeps that gap.
 //
 // ── Resize ───────────────────────────────────────────────────────────────────────────────────────
-//   Ring geometry is immutable. A resized remote desktop means a NEW ring with a NEW name
-//   (makeRingName(session, ++generation)); the worker announces it over IPC, the shell opens it and drops
-//   the old reader, the worker destroys the old writer (which unlinks the old name). Existing mappings
+//   Ring geometry is immutable. A resized remote desktop means a NEW ring (new memfd; in named mode a NEW
+//   name, makeRingName(session, ++generation)); the worker announces it over IPC with a bumped generation,
+//   the shell opens it and drops the old reader, the worker destroys the old writer. Existing mappings
 //   stay valid until unmapped, so the hand-over is glitch-free.
 #pragma once
 #include <atomic>
@@ -171,10 +190,28 @@ struct PublishInfo {
     std::uint64_t cursorSequence = 0;
 };
 
-/// Worker side. Creates and owns the shm object; unlinks the name on destruction. Not thread-safe
-/// (one producer thread), but safe against a concurrent FrameRingReader in another thread/process.
+/// Seals every frame-ring memfd must carry (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL).
+unsigned int requiredRingSeals() noexcept;
+
+/// Cheap relay-side check (rws-core) of a ring descriptor received from a worker, without mapping it:
+/// a memfd carrying requiredRingSeals(), open read-write, whose size is within the legal range and, if
+/// `announcedBytes` is non-zero, equal to it. Does NOT consume `fd` and does not look at the header
+/// (the final reader, FrameRingReader::openFd, validates that). Same error codes as openFd.
+Status checkRingFd(int fd, std::uint64_t announcedBytes = 0);
+
+/// Worker side. Creates and owns the shared object. Not thread-safe (one producer thread), but safe
+/// against a concurrent FrameRingReader in another thread/process.
 class FrameRingWriter {
 public:
+    /// Sealed anonymous memfd ring (the production path). The writer keeps the fd open for its whole
+    /// lifetime so it can be handed to peers at any time: pass fd() to
+    /// rws::ipc::Connection::sendWithFds() (which duplicates it) or use dupFd().
+    static Result<FrameRingWriter> createMemfd(std::uint32_t width, std::uint32_t height,
+                                               std::uint32_t bufferCount = 3,
+                                               PixelFormat format = PixelFormat::Bgrx8888,
+                                               std::uint32_t stride = 0);
+
+    /// Legacy named POSIX shm ring (tests / local tools). Unlinks the name on destruction.
     static Result<FrameRingWriter> create(std::string name, std::uint32_t width, std::uint32_t height,
                                           std::uint32_t bufferCount = 3,
                                           PixelFormat format = PixelFormat::Bgrx8888, std::uint32_t stride = 0);
@@ -194,7 +231,14 @@ public:
     /// marks the whole frame damaged. Fails with InvalidArgument if beginFrame() was not called.
     Status publish(std::span<const Rect> dirtyRects, bool full = false, const PublishInfo& info = {});
 
+    /// Named mode: the shm name. Memfd mode: empty.
     const std::string& name() const noexcept { return name_; }
+    /// Memfd mode: the sealed memfd, owned by the writer (do NOT close; valid until destruction).
+    /// Named mode: -1.
+    int fd() const noexcept { return fd_; }
+    bool isMemfd() const noexcept { return fd_ >= 0; }
+    /// New descriptor (O_CLOEXEC) for the sealed memfd, owned by the caller. Unsupported in named mode.
+    Result<int> dupFd() const;
     const RingGeometry& geometry() const noexcept { return geo_; }
     std::uint32_t width() const noexcept { return geo_.width; }
     std::uint32_t height() const noexcept { return geo_.height; }
@@ -208,6 +252,7 @@ public:
 
 private:
     FrameRingWriter() = default;
+    static Result<FrameRingWriter> adopt(int fd, bool keepFd, std::string name, const RingGeometry& geo);
     void destroy() noexcept;
     std::byte* slotPixels(std::uint32_t slot) const noexcept;
     void countDrop() noexcept;
@@ -218,6 +263,7 @@ private:
     };
 
     std::string name_;
+    int fd_ = -1;  // memfd mode only
     RingGeometry geo_{};
     void* map_ = nullptr;
     std::size_t mapSize_ = 0;
@@ -258,6 +304,15 @@ enum class AcquireMode {
 /// Shell side. Single consumer. Pixels and header are mapped read-only.
 class FrameRingReader {
 public:
+    /// Opens a ring received as a file descriptor (the production path). ALWAYS consumes `fd` (it is
+    /// closed before returning, on success and on failure; the mappings keep the object alive).
+    /// Rejects (ProtocolError) anything that is not a memfd sealed with at least requiredRingSeals(),
+    /// any object whose size is not exactly the size implied by its header, and every header the named
+    /// mode rejects. PermissionDenied if the fd is not open read-write (needed for the control page).
+    static Result<FrameRingReader> openFd(int fd);
+
+    /// Legacy named POSIX shm ring (tests / local tools). PermissionDenied unless the object is owned
+    /// by the calling user and has no group/other permission bits.
     static Result<FrameRingReader> open(const std::string& name);
 
     FrameRingReader(FrameRingReader&&) noexcept;
@@ -290,6 +345,7 @@ public:
 
 private:
     FrameRingReader() = default;
+    static Result<FrameRingReader> openValidated(int fd, bool sealedMemfd);
     void destroy() noexcept;
     void unpin() noexcept;
 

@@ -18,23 +18,26 @@ std::uint32_t getU32(const char* p) {
 }
 }  // namespace
 
-Result<QByteArray> encodeFrame(const QByteArray& payload, std::uint32_t maxBytes) {
-    if (static_cast<std::uint64_t>(payload.size()) > maxBytes)
+Result<QByteArray> encodeFrame(const QByteArray& payload, std::uint32_t maxBytes, std::size_t fdCount) {
+    if (fdCount > kMaxFdsPerMessage) return fail(ErrorCode::InvalidArgument, "too many file descriptors for one ipc message");
+    if (static_cast<std::uint64_t>(payload.size()) > maxBytes || static_cast<std::uint64_t>(payload.size()) > kMaxFrameBytes)
         return fail(ErrorCode::ResourceExhausted, "ipc message exceeds maximum size");
     QByteArray out;
     out.resize(static_cast<qsizetype>(kFrameHeaderBytes));
-    putU32(out.data(), static_cast<std::uint32_t>(payload.size()));
+    putU32(out.data(), makeFrameHeader(static_cast<std::uint32_t>(payload.size()), fdCount));
     out.append(payload);
     return out;
 }
 
-Result<QByteArray> encodeFrame(const google::protobuf::MessageLite& message, std::uint32_t maxBytes) {
+Result<QByteArray> encodeFrame(const google::protobuf::MessageLite& message, std::uint32_t maxBytes,
+                               std::size_t fdCount) {
+    if (fdCount > kMaxFdsPerMessage) return fail(ErrorCode::InvalidArgument, "too many file descriptors for one ipc message");
     const std::size_t size = message.ByteSizeLong();
-    if (size > maxBytes || size > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    if (size > maxBytes || size > kMaxFrameBytes)
         return fail(ErrorCode::ResourceExhausted, "ipc message exceeds maximum size");
     QByteArray out;
     out.resize(static_cast<qsizetype>(kFrameHeaderBytes + size));
-    putU32(out.data(), static_cast<std::uint32_t>(size));
+    putU32(out.data(), makeFrameHeader(static_cast<std::uint32_t>(size), fdCount));
     if (!message.SerializeToArray(out.data() + kFrameHeaderBytes, static_cast<int>(size)))
         return fail(ErrorCode::Internal, "protobuf serialization failed");
     return out;
@@ -53,7 +56,15 @@ Status FrameDecoder::feed(const char* data, std::size_t size) {
     buffer_.append(data, static_cast<qsizetype>(size));
     qsizetype offset = 0;
     while (buffer_.size() - offset >= static_cast<qsizetype>(kFrameHeaderBytes)) {
-        const std::uint32_t len = getU32(buffer_.constData() + offset);
+        const std::uint32_t word = getU32(buffer_.constData() + offset);
+        const std::uint32_t len = word & kMaxFrameBytes;
+        const std::size_t fdCount = word >> kFrameFdCountShift;
+        if (fdCount > kMaxFdsPerMessage) {
+            failed_ = true;
+            buffer_.clear();
+            ready_.clear();
+            return fail(ErrorCode::ProtocolError, "ipc frame declares too many file descriptors");
+        }
         if (len > max_) {
             failed_ = true;
             buffer_.clear();
@@ -62,7 +73,8 @@ Status FrameDecoder::feed(const char* data, std::size_t size) {
         }
         const qsizetype total = static_cast<qsizetype>(kFrameHeaderBytes) + static_cast<qsizetype>(len);
         if (buffer_.size() - offset < total) break;
-        ready_.push_back(buffer_.mid(offset + static_cast<qsizetype>(kFrameHeaderBytes), static_cast<qsizetype>(len)));
+        ready_.push_back(Ready{buffer_.mid(offset + static_cast<qsizetype>(kFrameHeaderBytes), static_cast<qsizetype>(len)),
+                               fdCount});
         offset += total;
     }
     if (offset > 0) buffer_.remove(0, offset);
@@ -70,9 +82,15 @@ Status FrameDecoder::feed(const char* data, std::size_t size) {
 }
 
 QByteArray FrameDecoder::takeFrame() {
-    QByteArray f = std::move(ready_.front());
+    QByteArray f = std::move(ready_.front().payload);
     ready_.pop_front();
     return f;
+}
+
+std::size_t FrameDecoder::partialFdAllowance() const {
+    if (buffer_.isEmpty()) return 0;
+    if (buffer_.size() < static_cast<qsizetype>(kFrameHeaderBytes)) return kMaxFdsPerMessage;
+    return getU32(buffer_.constData()) >> kFrameFdCountShift;
 }
 
 }  // namespace rws::ipc

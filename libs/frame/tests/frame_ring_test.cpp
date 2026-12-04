@@ -2,6 +2,9 @@
 
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -499,11 +502,11 @@ struct StressResult {
 };
 
 // Every frame is filled with a single value derived from its sequence; the last pixel carries a checksum.
-StressResult solidStress(std::uint32_t buffers, std::uint64_t frames, bool slowReader) {
+StressResult solidStress(std::uint32_t buffers, std::uint64_t frames, bool slowReader, bool memfd = false) {
     const auto name = testName();
-    auto w = FrameRingWriter::create(name, 96, 64, buffers);
+    auto w = memfd ? FrameRingWriter::createMemfd(96, 64, buffers) : FrameRingWriter::create(name, 96, 64, buffers);
     EXPECT_TRUE(w);
-    auto r = FrameRingReader::open(name);
+    auto r = memfd ? FrameRingReader::openFd(w->dupFd().value_or(-1)) : FrameRingReader::open(name);
     EXPECT_TRUE(r);
     StressResult res;
     std::atomic<bool> done{false};
@@ -650,4 +653,354 @@ TEST(FrameRingStress, PartialDamageShadowMatches) {
         EXPECT_GT(reads.load(), 0u);
         EXPECT_EQ(r->tornFrames(), 0u);
     }
+}
+
+// ───────────────────────────── sealed memfd mode (security review finding 4) ─────────────────────────────
+
+namespace {
+
+int openFdCount() {
+    int n = 0;
+    for (int fd = 0; fd < 1024; ++fd)
+        if (::fcntl(fd, F_GETFD) != -1) ++n;
+    return n;
+}
+
+bool sendOneFd(int sock, int fd) {
+    char byte = 'F';
+    iovec iov{&byte, 1};
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {};
+    msghdr msg{};
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control;
+    msg.msg_controllen = sizeof(control);
+    cmsghdr* c = CMSG_FIRSTHDR(&msg);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(int));
+    std::memcpy(CMSG_DATA(c), &fd, sizeof(int));
+    return ::sendmsg(sock, &msg, MSG_NOSIGNAL) == 1;
+}
+
+int recvOneFd(int sock) {
+    char byte = 0;
+    iovec iov{&byte, 1};
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {};
+    msghdr msg{};
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control;
+    msg.msg_controllen = sizeof(control);
+    if (::recvmsg(sock, &msg, MSG_CMSG_CLOEXEC) != 1) return -1;
+    cmsghdr* c = CMSG_FIRSTHDR(&msg);
+    if (!c || c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) return -1;
+    int fd = -1;
+    std::memcpy(&fd, CMSG_DATA(c), sizeof(int));
+    return fd;
+}
+
+}  // namespace
+
+TEST(FrameRingMemfd, CreateSealsAndRoundTrips) {
+    const int before = openFdCount();
+    {
+        auto w = FrameRingWriter::createMemfd(64, 32, 3);
+        ASSERT_TRUE(w) << w.error().message;
+        EXPECT_TRUE(w->isMemfd());
+        EXPECT_TRUE(w->name().empty());
+        ASSERT_GE(w->fd(), 0);
+        EXPECT_NE(::fcntl(w->fd(), F_GETFD) & FD_CLOEXEC, 0);
+
+        const int seals = ::fcntl(w->fd(), F_GET_SEALS);
+        ASSERT_GE(seals, 0);
+        EXPECT_EQ(seals & (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL), F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);
+        EXPECT_EQ(static_cast<unsigned>(F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL), requiredRingSeals());
+        EXPECT_EQ(seals & F_SEAL_WRITE, 0);  // the writer still needs writable mappings
+
+        struct stat st {};
+        ASSERT_EQ(::fstat(w->fd(), &st), 0);
+        EXPECT_EQ(static_cast<std::uint64_t>(st.st_size), w->geometry().totalSize);
+
+        // Not even the creator can resize the object or change the seals after creation.
+        errno = 0;
+        EXPECT_EQ(::ftruncate(w->fd(), static_cast<off_t>(kPixelsOffset)), -1);
+        EXPECT_EQ(errno, EPERM);
+        errno = 0;
+        EXPECT_EQ(::ftruncate(w->fd(), 0), -1);
+        EXPECT_EQ(errno, EPERM);
+        errno = 0;
+        EXPECT_EQ(::ftruncate(w->fd(), st.st_size + 4096), -1);
+        EXPECT_EQ(errno, EPERM);
+        errno = 0;
+        EXPECT_EQ(::fcntl(w->fd(), F_ADD_SEALS, F_SEAL_WRITE), -1);
+        EXPECT_EQ(errno, EPERM);
+        ASSERT_EQ(::fstat(w->fd(), &st), 0);
+        EXPECT_EQ(static_cast<std::uint64_t>(st.st_size), w->geometry().totalSize);
+
+        auto dup = w->dupFd();
+        ASSERT_TRUE(dup);
+        auto r = FrameRingReader::openFd(*dup);  // consumes the dup
+        ASSERT_TRUE(r) << r.error().message;
+        EXPECT_EQ(::fcntl(*dup, F_GETFD), -1) << "openFd must close the fd it was given";
+        EXPECT_EQ(r->geometry().width, 64u);
+        EXPECT_EQ(r->geometry().height, 32u);
+        EXPECT_EQ(r->geometry().bufferCount, 3u);
+        EXPECT_FALSE(r->acquireLatest());
+
+        fill(w->beginFrame(BeginMode::Discard), 0xAABBCCDD);
+        ASSERT_TRUE(w->publish({}, true));
+        auto v = r->acquireLatest();
+        ASSERT_TRUE(v);
+        EXPECT_TRUE(allEqual(v->pixels, 0xAABBCCDD));
+        EXPECT_TRUE(r->release());
+        EXPECT_EQ(w->acknowledgedFrame(), 1u);
+
+        // Moving the writer keeps the fd; the moved-from object no longer owns it.
+        FrameRingWriter moved = std::move(*w);
+        EXPECT_GE(moved.fd(), 0);
+        EXPECT_EQ(w->fd(), -1);
+        fill(moved.beginFrame(BeginMode::Discard), 0x11223344);
+        ASSERT_TRUE(moved.publish({}, true));
+        v = r->acquireLatest();
+        ASSERT_TRUE(v);
+        EXPECT_TRUE(allEqual(v->pixels, 0x11223344));
+
+        // A named ring has no fd to hand out.
+        const auto name = testName();
+        auto named = FrameRingWriter::create(name, 8, 8);
+        ASSERT_TRUE(named);
+        EXPECT_EQ(named->fd(), -1);
+        EXPECT_FALSE(named->isMemfd());
+        EXPECT_EQ(named->dupFd().error().code, ErrorCode::Unsupported);
+    }
+    EXPECT_EQ(openFdCount(), before) << "fd leak";
+}
+
+TEST(FrameRingMemfd, ReaderRejectsUnsealedWrongKindAndWrongSize) {
+    const int before = openFdCount();
+    const auto geo = computeGeometry(16, 16, 2);
+    ASSERT_TRUE(geo);
+
+    // Builds a memfd holding a byte-exact copy of a valid ring of `size` bytes, sealed with `seals`.
+    auto makeCopy = [&](unsigned flags, std::uint64_t size, int seals) {
+        auto w = FrameRingWriter::createMemfd(16, 16, 2);
+        EXPECT_TRUE(w);
+        const int fd = ::memfd_create("rws-test", flags);
+        EXPECT_GE(fd, 0);
+        EXPECT_EQ(::ftruncate(fd, static_cast<off_t>(size)), 0);
+        const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(size, geo->totalSize));
+        void* src = ::mmap(nullptr, n, PROT_READ, MAP_SHARED, w->fd(), 0);
+        void* dst = ::mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        EXPECT_NE(src, MAP_FAILED);
+        EXPECT_NE(dst, MAP_FAILED);
+        std::memcpy(dst, src, n);
+        ::munmap(src, n);
+        ::munmap(dst, n);
+        if (seals) {
+            EXPECT_EQ(::fcntl(fd, F_ADD_SEALS, seals), 0);
+        }
+        return fd;
+    };
+    const int all = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
+
+    // Control: a correctly sealed exact copy is accepted, so the rejections below are about seals/size.
+    {
+        auto r = FrameRingReader::openFd(makeCopy(MFD_CLOEXEC | MFD_ALLOW_SEALING, geo->totalSize, all));
+        EXPECT_TRUE(r) << r.error().message;
+    }
+    // Sealable but not sealed at all: the sender could still truncate it.
+    EXPECT_EQ(FrameRingReader::openFd(makeCopy(MFD_CLOEXEC | MFD_ALLOW_SEALING, geo->totalSize, 0)).error().code,
+              ErrorCode::ProtocolError);
+    // Each required seal missing in turn.
+    for (int missing : {F_SEAL_SHRINK, F_SEAL_GROW, F_SEAL_SEAL}) {
+        auto r = FrameRingReader::openFd(makeCopy(MFD_CLOEXEC | MFD_ALLOW_SEALING, geo->totalSize, all & ~missing));
+        ASSERT_FALSE(r) << "missing seal " << missing;
+        EXPECT_EQ(r.error().code, ErrorCode::ProtocolError);
+    }
+    // memfd created without MFD_ALLOW_SEALING (carries F_SEAL_SEAL only).
+    EXPECT_EQ(FrameRingReader::openFd(makeCopy(MFD_CLOEXEC, geo->totalSize, 0)).error().code,
+              ErrorCode::ProtocolError);
+    // Wrong size: larger than the header says, smaller than the header says, smaller than the fixed regions.
+    EXPECT_EQ(
+        FrameRingReader::openFd(makeCopy(MFD_CLOEXEC | MFD_ALLOW_SEALING, geo->totalSize + 4096, all)).error().code,
+        ErrorCode::ProtocolError);
+    EXPECT_EQ(
+        FrameRingReader::openFd(makeCopy(MFD_CLOEXEC | MFD_ALLOW_SEALING, geo->totalSize - 4096, all)).error().code,
+        ErrorCode::ProtocolError);
+    EXPECT_EQ(FrameRingReader::openFd(makeCopy(MFD_CLOEXEC | MFD_ALLOW_SEALING, 4096, all)).error().code,
+              ErrorCode::ProtocolError);
+    // Sealed, right size, garbage header.
+    {
+        const int fd = ::memfd_create("rws-test", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        ASSERT_GE(fd, 0);
+        ASSERT_EQ(::ftruncate(fd, static_cast<off_t>(geo->totalSize)), 0);
+        ASSERT_EQ(::fcntl(fd, F_ADD_SEALS, all), 0);
+        EXPECT_EQ(FrameRingReader::openFd(fd).error().code, ErrorCode::ProtocolError);
+    }
+    // Not a memfd at all: a named shm ring (valid content!), a pipe, a socket, /dev/null.
+    {
+        const auto name = testName();
+        auto w = FrameRingWriter::create(name, 16, 16, 2);
+        ASSERT_TRUE(w);
+        const int fd = ::shm_open(name.c_str(), O_RDWR | O_CLOEXEC, 0);
+        ASSERT_GE(fd, 0);
+        EXPECT_EQ(FrameRingReader::openFd(fd).error().code, ErrorCode::ProtocolError);
+        EXPECT_TRUE(FrameRingReader::open(name));  // still fine by name
+    }
+    {
+        int p[2];
+        ASSERT_EQ(::pipe2(p, O_CLOEXEC), 0);
+        EXPECT_FALSE(FrameRingReader::openFd(p[0]));
+        ::close(p[1]);
+        int sv[2];
+        ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
+        EXPECT_FALSE(FrameRingReader::openFd(sv[0]));
+        ::close(sv[1]);
+        EXPECT_FALSE(FrameRingReader::openFd(::open("/dev/null", O_RDWR | O_CLOEXEC)));
+    }
+    // A read-only descriptor of a valid sealed ring cannot back the control page.
+    {
+        auto w = FrameRingWriter::createMemfd(16, 16, 2);
+        ASSERT_TRUE(w);
+        const std::string path = "/proc/self/fd/" + std::to_string(w->fd());
+        const int ro = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        ASSERT_GE(ro, 0);
+        EXPECT_EQ(FrameRingReader::openFd(ro).error().code, ErrorCode::PermissionDenied);
+    }
+    EXPECT_EQ(FrameRingReader::openFd(-1).error().code, ErrorCode::InvalidArgument);
+    EXPECT_EQ(openFdCount(), before) << "openFd must consume the fd on every path";
+}
+
+TEST(FrameRingMemfd, FdSurvivesPassingToAnotherProcessAndWriterExit) {
+    int sv[2];
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
+    const std::uint32_t W = 40, H = 24;
+
+    const pid_t pid = ::fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        // Child = worker: create the ring, publish, hand the fd over, wait for the go-ahead, publish a
+        // second frame the reader has to see through the passed fd, then die without any cleanup.
+        ::close(sv[0]);
+        auto w = FrameRingWriter::createMemfd(W, H, 3);
+        if (!w) ::_exit(10);
+        fill(w->beginFrame(BeginMode::Discard), valueFor(1));
+        if (!w->publish({}, true)) ::_exit(11);
+        if (!sendOneFd(sv[1], w->fd())) ::_exit(12);
+        char go = 0;
+        if (::read(sv[1], &go, 1) != 1) ::_exit(13);
+        fill(w->beginFrame(BeginMode::Discard), valueFor(2));
+        if (!w->publish({}, true)) ::_exit(14);
+        if (::write(sv[1], "d", 1) != 1) ::_exit(15);
+        ::_exit(0);  // no destructors: like a crashed/killed worker
+    }
+    ::close(sv[1]);
+    const int fd = recvOneFd(sv[0]);
+    ASSERT_GE(fd, 0);
+    // The receiving process cannot shrink it either.
+    errno = 0;
+    EXPECT_EQ(::ftruncate(fd, 0), -1);
+    EXPECT_EQ(errno, EPERM);
+
+    auto r = FrameRingReader::openFd(fd);
+    ASSERT_TRUE(r) << r.error().message;
+    EXPECT_EQ(r->geometry().width, W);
+    auto v = r->acquireLatest();
+    ASSERT_TRUE(v);
+    EXPECT_EQ(v->sequence, 1u);
+    EXPECT_TRUE(allEqual(v->pixels, valueFor(1)));
+    EXPECT_TRUE(r->release());
+
+    ASSERT_EQ(::write(sv[0], "g", 1), 1);
+    char done = 0;
+    ASSERT_EQ(::read(sv[0], &done, 1), 1);
+    int status = 0;
+    ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_EQ(WEXITSTATUS(status), 0);
+    ::close(sv[0]);
+
+    // The writer process is gone; the mapping (and a late re-acquire) must still be fully readable.
+    v = r->acquireLatest();
+    ASSERT_TRUE(v);
+    EXPECT_EQ(v->sequence, 2u);
+    EXPECT_TRUE(allEqual(v->pixels, valueFor(2)));
+    EXPECT_TRUE(r->stillValid());
+    EXPECT_TRUE(r->release());
+    v = r->acquireLatest(AcquireMode::AllowRepeat);
+    ASSERT_TRUE(v);
+    EXPECT_TRUE(allEqual(v->pixels, valueFor(2)));
+    EXPECT_EQ(r->tornFrames(), 0u);
+}
+
+TEST(FrameRingMemfd, RelayCheckDoesNotConsume) {
+    auto w = FrameRingWriter::createMemfd(16, 16, 2);
+    ASSERT_TRUE(w);
+    const auto bytes = w->geometry().totalSize;
+    EXPECT_TRUE(checkRingFd(w->fd()));
+    EXPECT_TRUE(checkRingFd(w->fd(), bytes));
+    EXPECT_EQ(checkRingFd(w->fd(), bytes + 4096).error().code, ErrorCode::ProtocolError);
+    EXPECT_NE(::fcntl(w->fd(), F_GETFD), -1) << "checkRingFd must not close the fd";
+    EXPECT_EQ(checkRingFd(-1).error().code, ErrorCode::InvalidArgument);
+    const int unsealed = ::memfd_create("rws-test", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    ASSERT_GE(unsealed, 0);
+    ASSERT_EQ(::ftruncate(unsealed, static_cast<off_t>(bytes)), 0);
+    EXPECT_EQ(checkRingFd(unsealed, bytes).error().code, ErrorCode::ProtocolError);
+    ASSERT_EQ(::fcntl(unsealed, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL), 0);
+    EXPECT_TRUE(checkRingFd(unsealed, bytes));  // header is the final reader's business
+    ::close(unsealed);
+    int p[2];
+    ASSERT_EQ(::pipe2(p, O_CLOEXEC), 0);
+    EXPECT_FALSE(checkRingFd(p[0]));
+    ::close(p[0]);
+    ::close(p[1]);
+}
+
+TEST(FrameRingMemfd, StressNoTornFrames) {
+    for (std::uint32_t buffers : {2u, 3u})
+        for (bool slow : {false, true}) {
+            const auto res = solidStress(buffers, 20000, slow, true);
+            EXPECT_EQ(res.errors, 0u);
+            EXPECT_GT(res.framesRead, 0u);
+        }
+}
+
+TEST(FrameRingMemfd, HostileHeaderStillRejected) {
+    // The header table checks are shared with the named mode; spot-check through the fd path, with the
+    // header corrupted by the (untrusted) writer after creation.
+    auto w = FrameRingWriter::createMemfd(32, 32, 3);
+    ASSERT_TRUE(w);
+    void* raw = ::mmap(nullptr, kControlOffset, PROT_READ | PROT_WRITE, MAP_SHARED, w->fd(), 0);
+    ASSERT_NE(raw, MAP_FAILED);
+    auto* h = static_cast<layout::RingHeader*>(raw);
+    const auto good = h->height;
+    h->height = kMaxDimension;  // would make the mapping far larger than the object
+    EXPECT_EQ(FrameRingReader::openFd(w->dupFd().value_or(-1)).error().code, ErrorCode::ProtocolError);
+    h->height = good;
+    h->magic ^= 1;
+    EXPECT_EQ(FrameRingReader::openFd(w->dupFd().value_or(-1)).error().code, ErrorCode::ProtocolError);
+    h->magic ^= 1;
+    EXPECT_TRUE(FrameRingReader::openFd(w->dupFd().value_or(-1)));
+    ::munmap(raw, kControlOffset);
+}
+
+TEST(FrameRingNamed, OpenRequiresPrivateObjectOwnedByCaller) {
+    const auto name = testName();
+    auto w = FrameRingWriter::create(name, 16, 16, 2);
+    ASSERT_TRUE(w);
+    ASSERT_TRUE(FrameRingReader::open(name));
+    const int fd = ::shm_open(name.c_str(), O_RDWR | O_CLOEXEC, 0);
+    ASSERT_GE(fd, 0);
+    for (mode_t mode : {mode_t{0660}, mode_t{0606}, mode_t{0640}, mode_t{0604}, mode_t{0666}}) {
+        ASSERT_EQ(::fchmod(fd, mode), 0);
+        auto r = FrameRingReader::open(name);
+        ASSERT_FALSE(r) << "mode " << std::oct << mode;
+        EXPECT_EQ(r.error().code, ErrorCode::PermissionDenied);
+    }
+    ASSERT_EQ(::fchmod(fd, 0600), 0);
+    EXPECT_TRUE(FrameRingReader::open(name));
+    ::close(fd);
+    // (A foreign-uid object cannot be created without privileges; the st_uid comparison sits next to
+    // the mode check exercised above.)
 }

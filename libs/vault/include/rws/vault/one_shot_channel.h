@@ -55,4 +55,15 @@ Status deliverSecret(UniqueFd brokerEnd, const SecureBuffer& secret,
 Result<SecureBuffer> receiveSecret(UniqueFd workerEnd, std::size_t maxBytes = kMaxOneShotSecretBytes,
                                    std::chrono::milliseconds timeout = std::chrono::seconds(10));
 
+// Largest secret the SCM_RIGHTS credential path carries. Small enough to always fit the socket
+// buffer of a fresh socketpair, so the broker's single write never blocks its event loop.
+inline constexpr std::size_t kMaxCredentialOneShotBytes = 64 * 1024;
+
+// Worker side of the fd-passed credential path (security review 2026-12-05 finding 3, AUTH-006/007):
+// `fd` is the descriptor that arrived with ProvideCredential{credential_fd_passed}. ALWAYS consumes
+// (closes) fd. Checks that it is an AF_UNIX stream socket whose peer runs as this user, then reads
+// exactly one framed secret straight into secure memory (receiveSecret). No intermediate copies.
+Result<SecureBuffer> receiveCredentialOneShot(int fd,
+                                              std::chrono::milliseconds timeout = std::chrono::seconds(5));
+
 }  // namespace rws::vault

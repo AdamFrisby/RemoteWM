@@ -113,6 +113,94 @@ Status unlinkRing(const std::string& name) {
 
 // ───────────────────────────────────────────── writer ─────────────────────────────────────────────
 
+unsigned int requiredRingSeals() noexcept { return F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL; }
+
+// Maps and initialises a freshly created, zero-filled object of exactly geo.totalSize bytes. Consumes
+// `fd` unless keepFd (then the writer owns it). On failure the fd is closed; the caller unlinks names.
+Result<FrameRingWriter> FrameRingWriter::adopt(int fd, bool keepFd, std::string name, const RingGeometry& geo) {
+    void* map = ::mmap(nullptr, static_cast<std::size_t>(geo.totalSize), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    const int mapErr = errno;
+    if (map == MAP_FAILED || !keepFd) ::close(fd);
+    if (map == MAP_FAILED)
+        return fail(mapErr == ENOMEM ? ErrorCode::ResourceExhausted : ErrorCode::IoError, errnoText("mmap", mapErr));
+
+    FrameRingWriter w;
+    w.name_ = std::move(name);
+    w.fd_ = keepFd ? fd : -1;
+    w.geo_ = geo;
+    w.map_ = map;
+    w.mapSize_ = static_cast<std::size_t>(geo.totalSize);
+    // Object is zero-filled by ftruncate. Control first, magic last, so a racing reader never sees a
+    // valid magic with an uninitialised state word.
+    w.control_ = new (static_cast<std::byte*>(map) + kControlOffset) layout::RingControl{};
+    w.control_->state.store(layout::kInitialState, std::memory_order_relaxed);
+    w.control_->acknowledgedFrame.store(0, std::memory_order_relaxed);
+    w.control_->acquiredFrame.store(0, std::memory_order_relaxed);
+    auto* h = new (map) layout::RingHeader{};
+    h->version = kRingVersion;
+    h->pixelFormat = static_cast<std::uint16_t>(geo.format);
+    h->width = geo.width;
+    h->height = geo.height;
+    h->stride = geo.stride;
+    h->bufferCount = geo.bufferCount;
+    h->controlOffset = kControlOffset;
+    h->pixelsOffset = kPixelsOffset;
+    h->slotSpacing = geo.slotSpacing;
+    h->totalSize = geo.totalSize;
+    h->publishedFrame.store(0, std::memory_order_relaxed);
+    h->droppedFrames.store(0, std::memory_order_relaxed);
+    h->magic = kRingMagic;
+    w.header_ = h;
+    return w;
+}
+
+Result<FrameRingWriter> FrameRingWriter::createMemfd(std::uint32_t width, std::uint32_t height,
+                                                     std::uint32_t bufferCount, PixelFormat format,
+                                                     std::uint32_t stride) {
+    auto geo = computeGeometry(width, height, bufferCount, format, stride);
+    if (!geo) return std::unexpected(geo.error());
+
+    // MFD_NOEXEC_SEAL (Linux >= 6.3): the object can never be made executable. Older kernels reject the
+    // unknown flag with EINVAL; retry without it.
+    int fd = -1;
+#ifdef MFD_NOEXEC_SEAL
+    fd = ::memfd_create("rws-frame-ring", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
+    if (fd < 0 && errno != EINVAL) return fail(ErrorCode::IoError, errnoText("memfd_create", errno));
+#endif
+    if (fd < 0) fd = ::memfd_create("rws-frame-ring", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0) {
+        const int err = errno;
+        return fail(err == ENOSYS ? ErrorCode::Unsupported
+                                  : (err == EMFILE || err == ENFILE || err == ENOMEM ? ErrorCode::ResourceExhausted
+                                                                                    : ErrorCode::IoError),
+                    errnoText("memfd_create", err));
+    }
+    if (::ftruncate(fd, static_cast<off_t>(geo->totalSize)) != 0) {
+        const int err = errno;
+        ::close(fd);
+        return fail(err == ENOSPC || err == ENOMEM ? ErrorCode::ResourceExhausted : ErrorCode::IoError,
+                    errnoText("ftruncate", err));
+    }
+    // Size is final from here on: nobody (including us, or a later-compromised us) can shrink or grow
+    // the object, or alter the seal set.
+    if (::fcntl(fd, F_ADD_SEALS, static_cast<int>(requiredRingSeals())) != 0) {
+        const int err = errno;
+        ::close(fd);
+        return fail(ErrorCode::IoError, errnoText("fcntl(F_ADD_SEALS)", err));
+    }
+    return adopt(fd, true, std::string{}, *geo);
+}
+
+Result<int> FrameRingWriter::dupFd() const {
+    if (fd_ < 0) return fail(ErrorCode::Unsupported, "frame ring: not a memfd ring");
+    const int d = ::fcntl(fd_, F_DUPFD_CLOEXEC, 0);
+    if (d < 0) {
+        const int err = errno;
+        return fail(err == EMFILE ? ErrorCode::ResourceExhausted : ErrorCode::IoError, errnoText("dup", err));
+    }
+    return d;
+}
+
 Result<FrameRingWriter> FrameRingWriter::create(std::string name, std::uint32_t width, std::uint32_t height,
                                                 std::uint32_t bufferCount, PixelFormat format,
                                                 std::uint32_t stride) {
@@ -132,41 +220,13 @@ Result<FrameRingWriter> FrameRingWriter::create(std::string name, std::uint32_t 
         return fail(err == ENOSPC || err == ENOMEM ? ErrorCode::ResourceExhausted : ErrorCode::IoError,
                     errnoText("ftruncate", err));
     }
-    void* map = ::mmap(nullptr, static_cast<std::size_t>(geo->totalSize), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    const int mapErr = errno;
-    ::close(fd);
-    if (map == MAP_FAILED) {
-        ::shm_unlink(name.c_str());
-        return fail(mapErr == ENOMEM ? ErrorCode::ResourceExhausted : ErrorCode::IoError, errnoText("mmap", mapErr));
+    const std::string unlinkName = name;
+    auto w = adopt(fd, false, std::move(name), *geo);
+    if (!w) {
+        ::shm_unlink(unlinkName.c_str());
+        return w;
     }
-
-    FrameRingWriter w;
-    w.name_ = std::move(name);
-    w.geo_ = *geo;
-    w.map_ = map;
-    w.mapSize_ = static_cast<std::size_t>(geo->totalSize);
-    w.unlinkOnDestroy_ = true;
-    // Object is zero-filled by ftruncate. Control first, magic last, so a racing reader never sees a
-    // valid magic with an uninitialised state word.
-    w.control_ = new (static_cast<std::byte*>(map) + kControlOffset) layout::RingControl{};
-    w.control_->state.store(layout::kInitialState, std::memory_order_relaxed);
-    w.control_->acknowledgedFrame.store(0, std::memory_order_relaxed);
-    w.control_->acquiredFrame.store(0, std::memory_order_relaxed);
-    auto* h = new (map) layout::RingHeader{};
-    h->version = kRingVersion;
-    h->pixelFormat = static_cast<std::uint16_t>(format);
-    h->width = geo->width;
-    h->height = geo->height;
-    h->stride = geo->stride;
-    h->bufferCount = geo->bufferCount;
-    h->controlOffset = kControlOffset;
-    h->pixelsOffset = kPixelsOffset;
-    h->slotSpacing = geo->slotSpacing;
-    h->totalSize = geo->totalSize;
-    h->publishedFrame.store(0, std::memory_order_relaxed);
-    h->droppedFrames.store(0, std::memory_order_relaxed);
-    h->magic = kRingMagic;
-    w.header_ = h;
+    w->unlinkOnDestroy_ = true;
     return w;
 }
 
@@ -176,6 +236,7 @@ FrameRingWriter& FrameRingWriter::operator=(FrameRingWriter&& o) noexcept {
     if (this == &o) return *this;
     destroy();
     name_ = std::move(o.name_);
+    fd_ = std::exchange(o.fd_, -1);
     geo_ = o.geo_;
     map_ = std::exchange(o.map_, nullptr);
     mapSize_ = std::exchange(o.mapSize_, 0);
@@ -202,6 +263,8 @@ void FrameRingWriter::destroy() noexcept {
     map_ = nullptr;
     header_ = nullptr;
     control_ = nullptr;
+    if (fd_ >= 0) ::close(fd_);
+    fd_ = -1;
     if (unlinkOnDestroy_) ::shm_unlink(name_.c_str());
     unlinkOnDestroy_ = false;
 }
@@ -334,13 +397,74 @@ Status FrameRingWriter::publish(std::span<const Rect> dirtyRects, bool full, con
 Result<FrameRingReader> FrameRingReader::open(const std::string& name) {
     if (!isValidRingName(name)) return fail(ErrorCode::InvalidArgument, "frame ring: invalid name");
     // O_RDWR is required only for the small control region; everything else is mapped read-only.
-    const int fd = ::shm_open(name.c_str(), O_RDWR | O_CLOEXEC, 0);
+    const int fd = ::shm_open(name.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0);
     if (fd < 0) {
         const int err = errno;
         return fail(err == ENOENT ? ErrorCode::NotFound
                                   : (err == EACCES ? ErrorCode::PermissionDenied : ErrorCode::IoError),
                     errnoText("shm_open", err));
     }
+    // /dev/shm is a shared namespace: only trust objects this user created, readable by nobody else.
+    struct stat st {};
+    if (::fstat(fd, &st) != 0) {
+        const int err = errno;
+        ::close(fd);
+        return fail(ErrorCode::IoError, errnoText("fstat", err));
+    }
+    if (st.st_uid != ::geteuid() || (st.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+        ::close(fd);
+        return fail(ErrorCode::PermissionDenied, "frame ring: shm object not private to this user");
+    }
+    return openValidated(fd, false);
+}
+
+namespace {
+
+// Seal / access-mode checks shared by checkRingFd and openFd. Does not consume fd.
+Status checkSealedMemfd(int fd) {
+    if (fd < 0) return fail(ErrorCode::InvalidArgument, "frame ring: invalid fd");
+    // F_GET_SEALS fails with EINVAL on objects that do not support sealing (regular files, pipes, ...).
+    // shm_open() objects and memfds created without MFD_ALLOW_SEALING report F_SEAL_SEAL alone, i.e.
+    // "can never be sealed against shrinking": rejected by the mask check below.
+    const int seals = ::fcntl(fd, F_GET_SEALS);
+    if (seals < 0)
+        return fail(errno == EBADF ? ErrorCode::InvalidArgument : ErrorCode::ProtocolError,
+                    "frame ring: fd is not a sealable memfd");
+    const auto required = static_cast<int>(requiredRingSeals());
+    if ((seals & required) != required)
+        return fail(ErrorCode::ProtocolError, "frame ring: memfd is not sealed against resizing");
+    const int flags = ::fcntl(fd, F_GETFL);
+    if (flags < 0 || (flags & O_ACCMODE) != O_RDWR)
+        return fail(ErrorCode::PermissionDenied, "frame ring: fd not open read-write");
+    return {};
+}
+
+}  // namespace
+
+Status checkRingFd(int fd, std::uint64_t announcedBytes) {
+    if (auto st = checkSealedMemfd(fd); !st) return st;
+    struct stat st {};
+    if (::fstat(fd, &st) != 0) return fail(ErrorCode::IoError, errnoText("fstat", errno));
+    const auto maxGeo = computeGeometry(kMaxDimension, kMaxDimension, kMaxBuffers);
+    const std::uint64_t maxSize = maxGeo ? maxGeo->totalSize : 0;
+    if (!S_ISREG(st.st_mode) || st.st_size < static_cast<off_t>(kPixelsOffset) ||
+        static_cast<std::uint64_t>(st.st_size) > maxSize)
+        return fail(ErrorCode::ProtocolError, "frame ring: object size out of range");
+    if (announcedBytes != 0 && static_cast<std::uint64_t>(st.st_size) != announcedBytes)
+        return fail(ErrorCode::ProtocolError, "frame ring: object size differs from the announcement");
+    return {};
+}
+
+Result<FrameRingReader> FrameRingReader::openFd(int fd) {
+    if (auto st = checkSealedMemfd(fd); !st) {
+        if (fd >= 0) ::close(fd);
+        return std::unexpected(st.error());
+    }
+    return openValidated(fd, true);
+}
+
+// Consumes fd. `sealedMemfd`: the object can no longer change size, so the size must match exactly.
+Result<FrameRingReader> FrameRingReader::openValidated(int fd, bool sealedMemfd) {
     struct stat st {};
     if (::fstat(fd, &st) != 0) {
         const int err = errno;
@@ -397,6 +521,7 @@ Result<FrameRingReader> FrameRingReader::open(const std::string& name) {
     if (snap.controlOffset != kControlOffset || snap.pixelsOffset != kPixelsOffset) return reject("bad offsets");
     if (snap.slotSpacing != geo->slotSpacing || snap.totalSize != geo->totalSize) return reject("bad sizes");
     if (geo->totalSize > fileSize) return reject("object smaller than declared geometry");
+    if (sealedMemfd && geo->totalSize != fileSize) return reject("object size differs from declared geometry");
 
     // Stage 2: real mappings, sized from the VALIDATED geometry (never from shared fields again).
     const std::size_t mapSize = static_cast<std::size_t>(geo->totalSize);

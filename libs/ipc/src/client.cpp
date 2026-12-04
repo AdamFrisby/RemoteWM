@@ -5,6 +5,7 @@
 
 #include <QElapsedTimer>
 #include <QLocalSocket>
+#include <QPointer>
 #include <QThread>
 
 #include "rws/base/log.h"
@@ -60,6 +61,22 @@ Status Client::send(const google::protobuf::MessageLite& message) {
     return connection_->send(message);
 }
 
+Status Client::sendWithFds(const google::protobuf::MessageLite& message, std::span<const int> fds) {
+    if (!connection_) return fail(ErrorCode::Unavailable, "ipc client not connected");
+    return connection_->sendWithFds(message, fds);
+}
+
+Status Client::sendSensitive(const google::protobuf::MessageLite& message, std::span<const int> fds) {
+    if (!connection_) return fail(ErrorCode::Unavailable, "ipc client not connected");
+    return connection_->sendSensitive(message, fds);
+}
+
+ReceivedFds Client::takeReceivedFds() {
+    if (replayFds_) return std::move(*replayFds_);
+    if (connection_) return connection_->takeReceivedFds();
+    return {};
+}
+
 void Client::attempt() {
     if (connection_ || pending_) return;
     auto* socket = new QLocalSocket(this);
@@ -85,7 +102,7 @@ void Client::adopt(QLocalSocket* socket) {
     c->setMaxMessageBytes(maxBytes_);
     if (requireSameUser_ && !c->peerIsSameUser()) {
         log::warn("ipc", "server_uid_mismatch");
-        socket->abort();
+        c->abort();
         c->deleteLater();
         emit protocolError(QStringLiteral("ipc server is owned by another user"));
         scheduleRetry();
@@ -157,7 +174,7 @@ Status Client::callRaw(const google::protobuf::MessageLite& request, int timeout
     if (auto s = c->send(request); !s) return s;
     QElapsedTimer t;
     t.start();
-    std::vector<QByteArray> deferred;
+    std::vector<ReceivedMessage> deferred;
     Status result{};
     for (;;) {
         const int left = static_cast<int>(timeoutMs - t.elapsed());
@@ -165,21 +182,27 @@ Status Client::callRaw(const google::protobuf::MessageLite& request, int timeout
             result = fail(ErrorCode::Timeout, "timed out waiting for ipc response");
             break;
         }
-        auto payload = c->waitForMessage(left);
-        if (!payload) {
-            result = std::unexpected(payload.error());
+        auto message = c->waitForMessageWithFds(left);
+        if (!message) {
+            result = std::unexpected(message.error());
             break;
         }
-        auto accepted = accept(*payload);
+        auto accepted = accept(message->payload);
         if (!accepted) {
             c->reject(QStringLiteral("malformed protobuf payload"));
             result = std::unexpected(accepted.error());
             break;
         }
         if (*accepted) break;
-        deferred.push_back(std::move(*payload));
+        deferred.push_back(std::move(*message));
     }
-    for (const auto& p : deferred) emit messageReceived(p);
+    QPointer<Client> self(this);
+    for (auto& d : deferred) {
+        replayFds_ = &d.fds;  // claimable through takeReceivedFds(); closed with `deferred` otherwise
+        emit messageReceived(d.payload);
+        if (!self) return result;
+        replayFds_ = nullptr;
+    }
     return result;
 }
 

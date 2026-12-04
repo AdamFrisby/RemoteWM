@@ -3,6 +3,7 @@
 // call() helper for CLI-style request/response.
 #include <cstdint>
 #include <functional>
+#include <span>
 
 #include <QObject>
 #include <QString>
@@ -37,6 +38,14 @@ public:
     QString path() const { return path_; }
 
     Status send(const google::protobuf::MessageLite& message);
+    // See Connection::sendWithFds / sendSensitive.
+    Status sendWithFds(const google::protobuf::MessageLite& message, std::span<const int> fds);
+    Status sendSensitive(const google::protobuf::MessageLite& message, std::span<const int> fds = {});
+
+    // Descriptors that arrived with the message currently being delivered through
+    // messageReceived() (also for messages replayed after call()). Call it from a slot connected
+    // DIRECTLY to messageReceived(); unclaimed descriptors are closed when the emission returns.
+    ReceivedFds takeReceivedFds();
 
     // Sends `request`, then blocks (without a running event loop) until a payload that
     // parses as Resp and satisfies `match` arrives, or timeout. Other payloads received
@@ -74,6 +83,7 @@ private:
     Connection* connection_ = nullptr;
     QLocalSocket* pending_ = nullptr;
     QTimer retryTimer_;
+    ReceivedFds* replayFds_ = nullptr;  // descriptors of a deferred message being re-emitted
     std::uint32_t maxBytes_ = kDefaultMaxMessageBytes;
     bool autoReconnect_ = true;
     bool requireSameUser_ = true;

@@ -21,3 +21,20 @@ else()
 endif()
 
 rws_add_test(rws_vault_tests SOURCES tests/vault_test.cpp DEPS rws::vault)
+
+# rws::vault_ipc: credential delivery over rws::ipc (one-shot fd attached to ProvideCredential).
+# Kept out of rws::vault so the vault itself stays Qt-free. Only defined when libs/ipc is configured
+# BEFORE this module (it is in the default module order); consumers should test `TARGET rws::vault_ipc`.
+if(TARGET rws::ipc)
+  add_library(rws_vault_ipc STATIC ipc/src/credential_delivery.cpp)
+  add_library(rws::vault_ipc ALIAS rws_vault_ipc)
+  target_include_directories(rws_vault_ipc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ipc/include)
+  target_link_libraries(rws_vault_ipc PUBLIC rws::vault rws::ipc rws::proto PRIVATE rws::build_flags)
+  if(RWS_BUILD_TESTS)
+    # Own main(): needs a QCoreApplication.
+    add_executable(rws_vault_ipc_tests ipc/tests/credential_delivery_test.cpp)
+    target_link_libraries(rws_vault_ipc_tests PRIVATE rws::vault_ipc GTest::gtest rws::build_flags)
+    add_test(NAME rws_vault_ipc_tests COMMAND rws_vault_ipc_tests)
+    set_tests_properties(rws_vault_ipc_tests PROPERTIES LABELS "unit" TIMEOUT 120)
+  endif()
+endif()

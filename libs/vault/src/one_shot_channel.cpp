@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -131,6 +132,29 @@ Result<SecureBuffer> receiveSecret(UniqueFd workerEnd, std::size_t maxBytes, std
     if (*tail) return fail(ErrorCode::ProtocolError, "one-shot channel carried more than one secret");
     workerEnd.reset();
     return buf;
+}
+
+Result<SecureBuffer> receiveCredentialOneShot(int fd, std::chrono::milliseconds timeout) {
+    UniqueFd owned(fd);  // closed on every path below
+    if (fd < 0) return fail(ErrorCode::InvalidArgument, "no credential descriptor");
+    struct stat st {};
+    int type = 0;
+    socklen_t len = sizeof type;
+    struct sockaddr_storage addr {};
+    socklen_t addrLen = sizeof addr;
+    if (::fstat(fd, &st) != 0 || !S_ISSOCK(st.st_mode) ||
+        ::getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) != 0 || type != SOCK_STREAM ||
+        ::getsockname(fd, reinterpret_cast<struct sockaddr*>(&addr), &addrLen) != 0 || addr.ss_family != AF_UNIX) {
+        return fail(ErrorCode::ProtocolError, "credential descriptor is not a one-shot channel");
+    }
+    struct ucred cred {};
+    len = sizeof cred;
+    if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0 || cred.uid != ::geteuid()) {
+        return fail(ErrorCode::PermissionDenied, "one-shot channel peer identity check failed");
+    }
+    // Never leak the descriptor into children, whatever the sender did.
+    if (int flags = ::fcntl(fd, F_GETFD); flags >= 0) ::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    return receiveSecret(std::move(owned), kMaxCredentialOneShotBytes, timeout);
 }
 
 }  // namespace rws::vault
