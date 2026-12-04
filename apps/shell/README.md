@@ -64,6 +64,23 @@ twice sends it to the focused endpoint.
 Outside prefix mode, keys and pointer events over the focused tile go to that endpoint only.
 Clicking another tile focuses it; that click is not forwarded. Hover never moves keyboard focus.
 
+## Server identity review
+
+A session whose server identity is not trusted shows no remote pixels and receives no input.
+
+- **Identity not yet trusted** (amber): first connection. `<Leader> E` on the tile, or a click on it, opens
+  the review with host, protocol and the SHA-256 fingerprint. `T` trusts, pins and connects; `R` rejects; `Esc` decides later.
+- **Identity changed** (red): the fingerprint differs from the pinned one. The same review opens, but replacing the
+  pin requires typing `REPLACE` and pressing `Enter`; `N` rejects.
+
+If core holds no pending decision the shell issues `session.reconnect` first and opens the review when core asks.
+
+## Seamless windows
+
+`<Leader> X` shows each remote application window core reports as its own frameless local window, framed and
+titled in the owning endpoint's colour, cropping the session surface at the window's remote rectangle. Pointer
+and keys in such a window go to the owning session in remote desktop pixels. The main window lists the windows per host.
+
 ## Source map
 
 | Path | Contents |

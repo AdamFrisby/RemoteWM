@@ -43,7 +43,7 @@ QString stateLabel(v1::SessionState s) {
         case v1::SESSION_STATE_PROBING: return S("Probing");
         case v1::SESSION_STATE_AUTHENTICATING: return S("Authenticating");
         case v1::SESSION_STATE_AUTH_REQUIRED: return S("Authentication required");
-        case v1::SESSION_STATE_IDENTITY_BLOCKED: return S("Identity changed");
+        case v1::SESSION_STATE_IDENTITY_BLOCKED: return S("Identity not trusted");
         case v1::SESSION_STATE_CONNECTING: return S("Connecting");
         case v1::SESSION_STATE_CONNECTED_FOCUSED: return S("Live");
         case v1::SESSION_STATE_CONNECTED_BACKGROUND: return S("Live");
@@ -170,6 +170,7 @@ void CoreBackend::onDisconnected() {
     for (auto it = m_pendingEndpoints.begin(); it != m_pendingEndpoints.end(); ++it) wipe(it->secret);
     m_pendingEndpoints.clear();
     m_identity.clear();
+    m_reviewEndpoint.clear();
     setCoreState(was ? S("lost") : S("connecting"));
     if (was) emit notification(S("error"), S("Lost connection to rws-core"), S("Tiles show their last frame and are not live. Input is not forwarded. Reconnecting…"));
     m_focusId.clear();
@@ -177,7 +178,6 @@ void CoreBackend::onDisconnected() {
     m_reportedTier.clear();
     setFocus({}, {});  // no input target while core is away
     setClipboardOffer({});
-    refreshIdentityPrompt();
     scheduleRebuild();
 }
 
@@ -284,7 +284,6 @@ void CoreBackend::onEvent(const v1::StateEvent& ev) {
                 for (const auto& su : s.surfaces()) syncSurface(su, false);
                 if (s.state() != v1::SESSION_STATE_IDENTITY_BLOCKED && s.pending_identity_request_id() == 0) m_identity.erase(s.id());
             }
-            refreshIdentityPrompt();
             scheduleRebuild();
             break;
         }
@@ -344,7 +343,7 @@ void CoreBackend::onEvent(const v1::StateEvent& ev) {
         case E::kClipboardOffer: m_lastOffer = ev.clipboard_offer(); break;
         case E::kIdentityDecisionRequested:
             m_identity[ev.identity_decision_requested().session_id()] = ev.identity_decision_requested();
-            refreshIdentityPrompt();
+            scheduleRebuild();
             break;
         case E::kCredentialPromptRequested: {
             const auto it = m_epMap.find(ev.credential_prompt_requested().endpoint_id());
@@ -387,7 +386,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
     for (const auto& p : e.profiles())
         if (!profile || p.is_default() || (s && p.id() == s->connection_profile_id())) profile = &p;
     const bool connected = coreState() == S("connected");
-    QString state = S("Offline"), fresh = S("none"), detail;
+    QString state = S("Offline"), fresh = S("none"), detail, identityState;
     QString surface;
     if (s) {
         state = stateLabel(s->state());
@@ -400,6 +399,12 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         else if (s->state() == v1::SESSION_STATE_RECONNECTING) fresh = S("stale");
         else fresh = S("cached");
         if (s->last_error().code() != v1::ERROR_CODE_OK) detail = errorText(s->last_error());
+        if (s->state() == v1::SESSION_STATE_IDENTITY_BLOCKED) {
+            identityState = identityChanged(*s) ? S("changed") : S("unverified");
+            state = identityState == S("changed") ? S("Identity changed") : S("Identity not trusted");
+            detail = identityState == S("changed") ? S("The server presented a different identity from the pinned one. Nothing is sent until you review it.")
+                                                   : S("First connection: this server's identity has not been confirmed yet. Review it to connect.");
+        }
         if (s->reconnect_attempt() > 0 && s->state() == v1::SESSION_STATE_RECONNECTING) detail = S("Attempt %1").arg(s->reconnect_attempt()) + (detail.isEmpty() ? QString() : S(" · ") + detail);
         if (s->remote_locked() && isLive(s->state())) detail = S("Remote session is locked");
     } else if (e.status().reachability() == v1::REACHABILITY_WAKING) state = S("Waking");
@@ -440,7 +445,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
             {S("health"), rtt < 0 ? S("unknown") : rtt < 20 ? S("good") : rtt < 60 ? S("degraded") : S("bad")}, {S("frameAgeSec"), 0},
             {S("address"), profile && !profile->host().empty() ? Q(profile->host()) + (profile->port() ? S(":%1").arg(profile->port()) : QString()) : (e.addresses_size() ? Q(e.addresses(0)) : QString())},
             {S("surfaceId"), surface}, {S("sessionId"), s ? hexId(s->id()) : QString()}, {S("canWake"), !e.wake_on_lan().mac_address().empty()},
-            {S("capabilities"), caps}, {S("virtualDesktops"), QVariantList{}}, {S("remoteWidth"), size.width()}, {S("remoteHeight"), size.height()}};
+            {S("identityState"), identityState}, {S("capabilities"), caps}, {S("virtualDesktops"), QVariantList{}}, {S("remoteWidth"), size.width()}, {S("remoteHeight"), size.height()}};
 }
 
 void CoreBackend::scheduleRebuild() {
@@ -454,6 +459,7 @@ void CoreBackend::rebuild() {
     std::stable_sort(ordered.begin(), ordered.end(), [](auto* a, auto* b) { return (a->slot() ? a->slot() : 99u) < (b->slot() ? b->slot() : 99u); });
     for (auto* e : ordered) eps.push_back(endpointRow(*e));
     syncEndpoints(eps);
+    refreshIdentityPrompt();
 
     const v1::Workspace* active = activeWorkspace();
     auto solve = [](const v1::Workspace& w, const v1::Tile& t) {
@@ -555,9 +561,10 @@ void CoreBackend::rebuild() {
 
     QVariantList wins;
     int cascade = 0;
+    QHash<std::string, int> hostIndex;
     for (const auto& [key, w] : m_windows) {
         const auto sit = m_sessions.find(w.session_id());
-        if (sit == m_sessions.end() || !(w.state_flags() & v1::WINDOW_STATE_FLAG_VISIBLE) || (w.state_flags() & v1::WINDOW_STATE_FLAG_POPUP)) continue;
+        if (sit == m_sessions.end() || (w.state_flags() != 0 && !(w.state_flags() & v1::WINDOW_STATE_FLAG_VISIBLE)) || (w.state_flags() & v1::WINDOW_STATE_FLAG_POPUP)) continue;
         if (w.rect().width() < 8 || w.rect().height() < 8 || w.rect().width() > 16384 || w.rect().height() > 16384) continue;
         QString surface = !w.surface_id().empty() && m_surfaces.count(w.surface_id()) ? surfaceKey(w.surface_id()) : QString();
         const bool dedicated = !surface.isEmpty();
@@ -565,7 +572,9 @@ void CoreBackend::rebuild() {
             for (const auto& su : sit->second.surfaces())
                 if (surface.isEmpty() && su.shm().window_id() == 0 && m_surfaces.count(su.surface_id())) surface = surfaceKey(su.surface_id());
         const QString id = hexId(w.session_id()) + QLatin1Char(':') + QString::number(w.window_id());
-        const QRect local = m_windowGeometry.value(id, QRect(std::max(0, w.rect().x()) + 40 + cascade * 0, std::max(0, w.rect().y()) + 60, static_cast<int>(w.rect().width()) + 6, static_cast<int>(w.rect().height()) + 30));
+        if (!hostIndex.contains(sit->second.endpoint_id())) hostIndex.insert(sit->second.endpoint_id(), static_cast<int>(hostIndex.size()));
+        const int shift = hostIndex.value(sit->second.endpoint_id()) * 56;  // cascade hosts so equal remote layouts do not hide each other
+        const QRect local = m_windowGeometry.value(id, QRect(std::max(0, w.rect().x()) + 40 + shift, std::max(0, w.rect().y()) + 60 + shift, static_cast<int>(w.rect().width()) + 6, static_cast<int>(w.rect().height()) + 30));
         ++cascade;
         wins.push_back(QVariantMap{{S("id"), id}, {S("endpointId"), hexId(sit->second.endpoint_id())}, {S("surfaceId"), surface}, {S("title"), Q(w.title()).left(200)}, {S("app"), Q(w.app_id()).left(80)},
                                    {S("sx"), dedicated ? 0 : w.rect().x()}, {S("sy"), dedicated ? 0 : w.rect().y()}, {S("sw"), static_cast<int>(w.rect().width())}, {S("sh"), static_cast<int>(w.rect().height())},
@@ -597,33 +606,78 @@ void CoreBackend::rebuild() {
     setAudio({{S("followFocus"), true}, {S("pinnedEndpointId"), QString()}, {S("mutedAll"), false}, {S("sourceEndpointId"), QString()}, {S("sourceName"), QString()}});
 }
 
+// Changed = core says the fingerprint differs from a pin. Accept every shape core has published: the decision
+// event flag, a pinned fingerprint that differs, or the session's IDENTITY_MISMATCH error.
+bool CoreBackend::identityChanged(const v1::Session& s) const {
+    if (auto it = m_identity.find(s.id()); it != m_identity.end()) {
+        const auto& r = it->second;
+        if (r.observed().changed_from_pinned()) return true;
+        if (!r.pinned_fingerprint_sha256().empty() && r.pinned_fingerprint_sha256() != r.observed().identity().fingerprint_sha256()) return true;
+        return false;
+    }
+    return s.last_error().code() == v1::ERROR_CODE_IDENTITY_MISMATCH;
+}
+
 void CoreBackend::refreshIdentityPrompt() {
-    if (m_identity.empty()) { setIdentityPrompt({}); return; }
-    const auto& [sid, req] = *m_identity.begin();
-    const auto it = m_epMap.find(req.endpoint_id());
-    setIdentityPrompt({{S("active"), true}, {S("sessionId"), hexId(sid)}, {S("endpointId"), hexId(req.endpoint_id())},
-                       {S("endpointName"), it != m_epMap.end() ? Q(it->second.display_name()) : S("Unknown endpoint")},
-                       {S("fingerprint"), Q(req.observed().identity().fingerprint_sha256()).left(128)}, {S("pinnedFingerprint"), Q(req.pinned_fingerprint_sha256()).left(128)},
-                       {S("subject"), Q(req.observed().identity().subject()).left(200)},
-                       {S("changed"), req.observed().changed_from_pinned() || (!req.pinned_fingerprint_sha256().empty() && req.pinned_fingerprint_sha256() != req.observed().identity().fingerprint_sha256())}});
+    if (m_reviewEndpoint.empty()) { setIdentityPrompt({}); return; }
+    const v1::Session* s = sessionForEndpoint(m_reviewEndpoint);
+    const auto eit = m_epMap.find(m_reviewEndpoint);
+    if (!s || eit == m_epMap.end()) { m_reviewEndpoint.clear(); setIdentityPrompt({}); return; }
+    const auto req = m_identity.find(s->id());
+    const bool pending = s->state() == v1::SESSION_STATE_IDENTITY_BLOCKED && (req != m_identity.end() || (s->pending_identity_request_id() != 0 && s->has_peer_identity()));
+    if (!pending) {
+        if (!m_reviewAwaitingCore) m_reviewEndpoint.clear();  // decided elsewhere or no longer blocked
+        setIdentityPrompt({});
+        return;
+    }
+    m_reviewAwaitingCore = false;
+    const v1::PeerIdentity& id = req != m_identity.end() ? req->second.observed().identity() : s->peer_identity();
+    const QVariantMap row = endpoint(hexId(m_reviewEndpoint));
+    setIdentityPrompt({{S("active"), true}, {S("sessionId"), hexId(s->id())}, {S("endpointId"), hexId(m_reviewEndpoint)},
+                       {S("endpointName"), Q(eit->second.display_name()).left(64)}, {S("address"), row.value(S("address"))}, {S("protocol"), row.value(S("protocol"))},
+                       {S("fingerprint"), Q(id.fingerprint_sha256()).left(128)},
+                       {S("pinnedFingerprint"), req != m_identity.end() ? Q(req->second.pinned_fingerprint_sha256()).left(128) : Q(eit->second.last_fingerprint_sha256()).left(128)},
+                       {S("subject"), Q(id.subject()).left(200)}, {S("changed"), identityChanged(*s)}});
+}
+
+void CoreBackend::reviewIdentity(const QString& endpointId) {
+    const std::string ep = bytesId(endpointId);
+    const v1::Session* s = sessionForEndpoint(ep);
+    if (!m_ready || !m_epMap.count(ep)) return;
+    m_reviewEndpoint = ep;
+    const bool pending = s && s->state() == v1::SESSION_STATE_IDENTITY_BLOCKED && (m_identity.count(s->id()) || (s->pending_identity_request_id() != 0 && s->has_peer_identity()));
+    if (!pending) {
+        // Nothing to decide yet: reconnect so the server presents its identity again; the prompt opens when core asks.
+        m_reviewAwaitingCore = true;
+        coreCommand("session.reconnect", {{"endpoint", endpointId.toStdString()}}, S("Reconnect to review identity"));
+    }
+    refreshIdentityPrompt();
 }
 
 void CoreBackend::decideIdentity(const QString& sessionId, bool accept, bool pin) {
     const std::string sid = bytesId(sessionId);
+    const auto sit = m_sessions.find(sid);
+    if (sit == m_sessions.end()) return;
     const auto it = m_identity.find(sid);
-    if (it == m_identity.end()) return;
+    const quint64 requestId = it != m_identity.end() ? it->second.observed().request_id() : sit->second.pending_identity_request_id();
+    const std::string fingerprint = it != m_identity.end() ? it->second.observed().identity().fingerprint_sha256() : sit->second.peer_identity().fingerprint_sha256();
+    if (fingerprint.empty()) return;
     v1::ClientToCore msg;
     auto* d = msg.mutable_certificate_decision();
     d->set_session_id(sid);
-    d->mutable_decision()->set_request_id(it->second.observed().request_id());
+    d->mutable_decision()->set_request_id(requestId);
     d->mutable_decision()->set_accept(accept);
     d->mutable_decision()->set_pin(accept && pin);
-    d->mutable_decision()->set_fingerprint_sha256(it->second.observed().identity().fingerprint_sha256());  // decision is bound to what was shown
-    request(msg, [this](const v1::Response& r) {
+    d->mutable_decision()->set_fingerprint_sha256(fingerprint);  // the decision is bound to exactly what was shown
+    const QString name = endpoint(hexId(sit->second.endpoint_id())).value(S("name")).toString();
+    request(msg, [this, accept, name](const v1::Response& r) {
         if (r.error().code() != v1::ERROR_CODE_OK) emit notification(S("error"), S("Identity decision failed"), errorText(r.error()));
+        else emit notification(accept ? S("success") : S("info"), accept ? S("Identity trusted") : S("Identity rejected"), name);
     });
-    m_identity.erase(it);
-    refreshIdentityPrompt();
+    if (it != m_identity.end()) m_identity.erase(it);
+    m_reviewEndpoint.clear();
+    m_reviewAwaitingCore = false;
+    setIdentityPrompt({});
 }
 
 // ---------------- reports ----------------

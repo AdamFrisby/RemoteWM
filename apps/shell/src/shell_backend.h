@@ -48,7 +48,8 @@ class ShellBackend : public QObject {
     Q_PROPERTY(QVariantMap clipboardOffer READ clipboardOffer NOTIFY clipboardOfferChanged)
     // audio: followFocus, pinnedEndpointId, mutedAll, sourceEndpointId, sourceName
     Q_PROPERTY(QVariantMap audio READ audio NOTIFY audioChanged)
-    // identityPrompt: active, sessionId, endpointId, endpointName, fingerprint, pinnedFingerprint, subject,
+    // endpoint rows also carry identityState: "" | "unverified" (first connection) | "changed" (pin mismatch).
+    // identityPrompt: active, sessionId, endpointId, endpointName, address, protocol, fingerprint, pinnedFingerprint, subject,
     //   changed (true = differs from the pinned identity: fail closed until explicitly reviewed)
     Q_PROPERTY(QVariantMap identityPrompt READ identityPrompt NOTIFY identityPromptChanged)
     // "demo" | "connecting" | "connected" | "lost"
@@ -77,6 +78,9 @@ public:
     QString coreState() const { return m_coreState; }
     QVariantMap identityPrompt() const { return m_identityPrompt; }
     // Answer to identityPrompt. accept=false keeps the session blocked/disconnected. pin remembers the fingerprint.
+    // Ask to review the identity an endpoint presented: fills identityPrompt (reconnecting first when core holds no
+    // pending decision). The prompt is only ever raised by this explicit request.
+    Q_INVOKABLE virtual void reviewIdentity(const QString& endpointId) { Q_UNUSED(endpointId); }
     Q_INVOKABLE virtual void decideIdentity(const QString& sessionId, bool accept, bool pin) { Q_UNUSED(sessionId); Q_UNUSED(accept); Q_UNUSED(pin); }
 
     Q_INVOKABLE QVariantMap endpoint(const QString& id) const { return m_endpointsById.value(id).toMap(); }

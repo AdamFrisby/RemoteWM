@@ -34,7 +34,7 @@ Item {
                 spacing: 8
                 anchors.horizontalCenter: parent.horizontalCenter
                 Rectangle { width: 10; height: 10; radius: overlay.ep.state === "Sleeping" || overlay.ep.state === "Offline" ? 2 : 5; color: "transparent"; border.width: 2; border.color: overlay.tone; anchors.verticalCenter: parent.verticalCenter }
-                Text { text: (overlay.ep.state || "No signal").toUpperCase(); color: overlay.tone; font.family: Theme.sans; font.pixelSize: overlay.compact ? Theme.fMd : Theme.fLg; font.bold: true; font.letterSpacing: 1.5 }
+                Text { text: (overlay.ep.identityState === "unverified" ? "Identity not yet trusted" : (overlay.ep.state || "No signal")).toUpperCase(); color: overlay.tone; font.family: Theme.sans; font.pixelSize: overlay.compact ? Theme.fMd : Theme.fLg; font.bold: true; font.letterSpacing: 1.5 }
             }
             Text {
                 id: notLive
@@ -44,7 +44,7 @@ Item {
                 color: Theme.text
                 font.family: Theme.sans
                 font.pixelSize: overlay.compact ? Theme.fSm : Theme.fMd
-                text: overlay.blocked ? "No remote image is shown"
+                text: overlay.ep.identityState === "unverified" ? "Review to connect \u00b7 no remote image is shown" : overlay.blocked ? "No remote image is shown"
                     : overlay.freshness === "suppressed" ? "Output paused · image is not updating"
                     : overlay.freshness === "none" ? "No image received yet"
                     : "NOT LIVE · last frame " + Theme.ageLabel(overlay.ep.frameAgeSec || 0) + " ago"
@@ -64,7 +64,7 @@ Item {
                 spacing: 6
                 anchors.horizontalCenter: parent.horizontalCenter
                 KeyCap { text: "<Leader>"; accent: true }
-                KeyCap { text: overlay.ep.state === "Sleeping" ? "W" : overlay.ep.state === "Identity changed" ? "E" : overlay.freshness === "suppressed" ? "Q" : "R" }
+                KeyCap { text: overlay.ep.state === "Sleeping" ? "W" : (overlay.ep.identityState || "") !== "" || overlay.ep.state === "Identity changed" ? "E" : overlay.freshness === "suppressed" ? "Q" : "R" }
                 Text {
                     id: hint
                     anchors.verticalCenter: parent.verticalCenter
@@ -72,7 +72,7 @@ Item {
                     font.family: Theme.sans
                     font.pixelSize: Theme.fSm
                     text: overlay.ep.state === "Sleeping" ? (overlay.ep.canWake ? "wake" : "")
-                        : overlay.ep.state === "Identity changed" ? "review identity"
+                        : (overlay.ep.identityState || "") !== "" || overlay.ep.state === "Identity changed" ? "or click: review identity"
                         : overlay.freshness === "suppressed" ? "resume output"
                         : overlay.ep.state === "Offline" ? "connect"
                         : overlay.ep.state === "Reconnecting" ? "retry now" : ""

@@ -39,8 +39,9 @@ ShellController::ShellController(ShellBackend* backend, QObject* parent) : QObje
     connect(backend, &ShellBackend::identityPromptChanged, this, [this] {
         const QVariantMap p = m_backend->identityPrompt();
         // Trust-on-first-use asks immediately; a CHANGED identity stays blocked until the user asks to review it.
+        // The backend only raises the prompt after an explicit review request.
         if (!p.value(S("active")).toBool()) setFlag(m_identity, false);
-        else if (!p.value(S("changed")).toBool() && !m_backend->shielded()) { closeAllExcept(&m_identity); setFlag(m_identity, true); }
+        else if (!m_backend->shielded()) { closeAllExcept(&m_identity); setFlag(m_identity, true); }
     });
     updateInputOwner();
 }
@@ -113,6 +114,9 @@ bool ShellController::invoke(const QString& id, const QVariantMap& args) {
     if (id == S("view.addEndpoint.open")) { closeAllExcept(&m_addEndpoint); m_textEntry = true; m_addEndpoint = true; emit uiChanged(); return true; }
     if (id == S("view.inspector.toggle")) {
         if (m_inspector && !args.contains(S("endpointId"))) { setFlag(m_inspector, false); return true; }
+        // <Leader> E on an identity-blocked endpoint goes straight to the review (the only useful action there).
+        if (!args.contains(S("endpointId")) && !m_backend->focusedEndpoint().value(S("identityState")).toString().isEmpty())
+            return invoke(S("view.identity.review"));
         QString epId = args.value(S("endpointId")).toString();
         if (epId.isEmpty()) epId = m_backend->focusedEndpoint().value(S("id")).toString();
         if (epId.isEmpty() && m_backend->endpoints()->count() > 0) epId = m_backend->endpoints()->get(0).value(S("id")).toString();
@@ -121,9 +125,10 @@ bool ShellController::invoke(const QString& id, const QVariantMap& args) {
         return true;
     }
     if (id == S("view.identity.review")) {
-        if (!m_backend->identityPrompt().value(S("active")).toBool()) return false;
-        closeAllExcept(&m_identity);
-        setFlag(m_identity, true);
+        QString ep = args.value(S("endpointId")).toString();
+        if (ep.isEmpty()) ep = m_backend->focusedEndpoint().value(S("id")).toString();
+        if (ep.isEmpty()) return false;
+        m_backend->reviewIdentity(ep);  // the dialog opens when the backend has an identity to show
         return true;
     }
     if (id == S("input.escape")) {
@@ -271,6 +276,12 @@ bool ShellController::eventFilter(QObject* watched, QEvent* event) {
 
 void ShellController::tilePointer(const QString& tileId, int kind, double rx, double ry, int buttons, int button, double wheelDx, double wheelDy) {
     if (m_backend->shielded() || m_leader.pending() || localUiActive()) return;
+    const QVariantMap tileEp = m_backend->endpoint(m_backend->tiles()->byId(tileId).value(S("endpointId")).toString());
+    if (kind == 1 && !tileEp.value(S("identityState")).toString().isEmpty()) {  // clicking the blocking overlay = review
+        if (tileId != m_backend->focusedTileId()) m_backend->invokeCommand(S("focus.tile"), {{S("tileId"), tileId}});
+        invoke(S("view.identity.review"), {{S("endpointId"), tileEp.value(S("id"))}});
+        return;
+    }
     if (tileId != m_backend->focusedTileId()) {
         // Click-to-focus; the focusing click itself is not forwarded. Hover never moves keyboard focus (§12.7 default).
         if (kind == 1) m_backend->invokeCommand(S("focus.tile"), {{S("tileId"), tileId}});

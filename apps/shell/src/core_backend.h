@@ -31,6 +31,7 @@ public:
     void windowCloseRequested(const QString& windowId) override;
     void windowActivateRequested(const QString& windowId) override;
     void decideIdentity(const QString& sessionId, bool accept, bool pin) override;
+    void reviewIdentity(const QString& endpointId) override;
 
 private:
     using Reply = std::function<void(const rws::v1::Response&)>;
@@ -71,6 +72,7 @@ private:
     std::string resolveTarget(const QString& target, quint64* windowId = nullptr) const;
     QVariantMap endpointRow(const rws::v1::Endpoint& e) const;
     void refreshIdentityPrompt();
+    bool identityChanged(const rws::v1::Session& s) const;
 
     rws::ipc::Client m_client;
     bool m_ready = false;
@@ -93,4 +95,6 @@ private:
     rws::v1::ClipboardOffer m_lastOffer;
     QTimer m_rebuildTimer, m_pollTimer;
     bool m_seamlessLocal = false;
+    std::string m_reviewEndpoint;      // endpoint whose identity the user asked to review
+    bool m_reviewAwaitingCore = false;  // reconnect issued; waiting for core to present the identity
 };

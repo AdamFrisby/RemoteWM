@@ -56,7 +56,7 @@ QtObject {
         switch (state) {
         case "Live": return live
         case "Background": case "Output paused": return info
-        case "Waking": case "Probing": case "Authenticating": case "Connecting": case "Reconnecting": case "Authentication required": return warn
+        case "Waking": case "Probing": case "Authenticating": case "Connecting": case "Reconnecting": case "Authentication required": case "Identity not trusted": return warn
         case "Identity changed": case "Error": return danger
         default: return idle   // Sleeping, Offline
         }
