@@ -82,7 +82,7 @@ EOS
     wait -n %2 %3 2>/dev/null || wait -n; echo "xrdp or sesman exited" >&2; exit 1 ;;
   rdp-shadow)
     prep_x
-    as_rws Xvfb :1 -screen 0 1600x900x24 -nolisten tcp -noreset -extension Composite &
+    as_rws Xvfb :1 -screen 0 1600x900x24 -nolisten tcp -noreset ${RWS_SHADOW_XVFB_ARGS:-} &
     wait_display :1 || exit 1
     as_rws env DISPLAY=:1 "$D/desktop.sh" '#0f6a6a' 'LINUX-D (RDP shadow)' &
     start_seamless

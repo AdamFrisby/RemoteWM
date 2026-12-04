@@ -68,12 +68,25 @@ verify() {
   if "${run[@]}" 127.0.0.1 13390 rws wrongpw1 nla '#0f6a6a' /out/neg.png >/dev/null 2>&1; then
     echo "FAIL 127.0.0.1:13390 accepted a wrong password"; rc=1; else echo "OK   127.0.0.1:13390 rejects a wrong password"; fi
   rm -f "$OUT/neg.png"
-  echo "== Seamless window agents (ADR 0009; stdlib client on the host) =="
+  echo "== Seamless window agents (ADR 0009; stdlib client on the host: window list, focus, per-window streams, input) =="
   if [ -x "${RWS_SEAMLESS_BIN:-$ROOT/build/seamless/bin}/rws-seamless-agent" ]; then
-    python3 "$DIR/verify/seamless_check.py" 127.0.0.1 15951 --expect-title 'LINUX-A' --expect-title xclock --expect-title xeyes --focus || rc=1
-    python3 "$DIR/verify/seamless_check.py" 127.0.0.1 15952 --expect-title 'LINUX-B' --focus || rc=1
-    python3 "$DIR/verify/seamless_check.py" 127.0.0.1 15953 --expect-title 'LAB' --focus || rc=1
-    python3 "$DIR/verify/seamless_check.py" 127.0.0.1 15960 --expect-title 'LINUX-D' --focus || rc=1
+    # The agent serves one controller at a time; when the port is busy (a demo core is connected) the same
+    # checks run against a private agent instance inside the container (--exec).
+    local e name colour sport title
+    for e in "${ENDPOINTS[@]}"; do
+      IFS='|' read -r name _ _ _ _ _ _ colour sport <<<"$e"
+      [ "$sport" = - ] && continue
+      case "$name" in
+        vnc-linux) title='LINUX-A' ;; vnc-tls) title='LINUX-B' ;; vnc-none) title='LAB' ;; rdp-shadow) title='LINUX-D' ;;
+      esac
+      python3 "$DIR/verify/seamless_check.py" 127.0.0.1 "$sport" --exec "rws-endpoints-$name-1" \
+          --expect-title "$title" --expect-title xclock --expect-title xeyes --focus \
+          --per-window --stream-title "$title" --stream-colour "$colour" || rc=1
+      # X server prerequisites of per-window capture and input injection.
+      local ext; ext=$(docker exec -u rws -e DISPLAY=:1 "rws-endpoints-$name-1" xdpyinfo 2>/dev/null | grep -cE '^ +(Composite|DAMAGE|XFIXES|XTEST|MIT-SHM)$' || true)
+      if [ "$ext" = 5 ]; then echo "OK   $name X server has Composite, DAMAGE, XFIXES, XTEST, MIT-SHM"
+      else echo "FAIL $name X server lacks one of Composite/DAMAGE/XFIXES/XTEST/MIT-SHM ($ext of 5 present)"; rc=1; fi
+    done
   else
     echo "SKIP seamless agents: rws-seamless-agent not built (build/seamless/bin); endpoints run without it"
   fi

@@ -13,6 +13,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <span>
 
 namespace rws::seamless {
 
@@ -128,10 +129,14 @@ void AgentClient::setState(AgentConnectionState s, Error e) {
 void AgentClient::dropWindows() {
     std::vector<WindowEvent> evs;
     bool capsChanged = false;
+    closeAllStreams();
+    framesVerified_ = false;
+    cursorNegotiated_ = false;
     {
         std::lock_guard lock(mutex_);
         evs = tracker_.reset();
         outbox_.clear();
+        framesNegotiated_ = inputNegotiated_ = false;
         capsChanged = caps_.mode != SeamlessMode::Unsupported;
         caps_ = SeamlessCapabilities::unsupported("Seamless agent not connected.");
     }
@@ -176,10 +181,75 @@ Result<std::uint64_t> AgentClient::enqueue(Request::Kind kind, SeamlessAction ac
         r.req = req = nextReq_++;
         r.window = id;
         r.rect = rect;
-        outbox_.push_back(encode(r));
+        outbox_.push_back(Outgoing{encode(r), 0});
     }
     wake();
     return req;
+}
+
+Result<std::uint64_t> AgentClient::enqueueV2(Request r, bool needInput, bool acknowledged) {
+    std::uint64_t req = 0;
+    {
+        std::lock_guard lock(mutex_);
+        if (state_ != AgentConnectionState::Connected) return fail(ErrorCode::Unavailable, "seamless agent not connected");
+        if (needInput ? !inputNegotiated_ : !framesNegotiated_)
+            return fail(ErrorCode::Unsupported, needInput ? "agent does not inject input for seamless windows"
+                                                          : "per-window streams are not active");
+        if (r.window == 0) return fail(ErrorCode::InvalidArgument, "invalid seamless request");
+        const bool move = r.kind == Request::Kind::Pointer && r.pointer.action == PointerInput::Action::Move;
+        r.req = req = acknowledged ? nextReq_++ : 0;
+        if (move && !outbox_.empty() && outbox_.back().moveFor == r.window) {
+            outbox_.back().line = encode(r);  // latest position wins; never queue a trail of stale moves
+        } else {
+            if (outbox_.size() >= options_.maxPendingRequests) return fail(ErrorCode::ResourceExhausted, "too many pending requests");
+            outbox_.push_back(Outgoing{encode(r), move ? r.window : 0});
+        }
+    }
+    wake();
+    return req;
+}
+
+void AgentClient::setFrameSink(IWindowFrameSink* sink) { sink_ = sink; }
+
+std::vector<WindowStreamInfo> AgentClient::streams() const {
+    std::lock_guard lock(mutex_);
+    std::vector<WindowStreamInfo> out;
+    out.reserve(streams_.size());
+    for (const auto& [_, s] : streams_) out.push_back(s.info);
+    return out;
+}
+
+Result<std::uint64_t> AgentClient::setStreamTier(RemoteWindowId id, StreamTier tier) {
+    Request r;
+    r.kind = Request::Kind::SetTier;
+    r.window = id;
+    r.tier = tier;
+    return enqueueV2(std::move(r), false, true);
+}
+Result<std::uint64_t> AgentClient::requestKeyframe(RemoteWindowId id) {
+    Request r;
+    r.kind = Request::Kind::Refresh;
+    r.window = id;
+    return enqueueV2(std::move(r), false, false);
+}
+Result<std::uint64_t> AgentClient::sendPointer(RemoteWindowId id, const PointerInput& input) {
+    if (input.action != PointerInput::Action::Move && input.action != PointerInput::Action::Wheel &&
+        (input.button == 0 || input.button > 9 || (input.button >= 4 && input.button <= 7)))
+        return fail(ErrorCode::InvalidArgument, "invalid pointer button");
+    Request r;
+    r.kind = Request::Kind::Pointer;
+    r.window = id;
+    r.pointer = input;
+    return enqueueV2(std::move(r), true, input.action != PointerInput::Action::Move);
+}
+Result<std::uint64_t> AgentClient::sendKey(RemoteWindowId id, const KeyInput& input) {
+    if (input.keysym == 0 || input.keysym > 0x1fffffff || input.modifiers > 15)
+        return fail(ErrorCode::InvalidArgument, "invalid key input");
+    Request r;
+    r.kind = Request::Kind::Key;
+    r.window = id;
+    r.key = input;
+    return enqueueV2(std::move(r), true, true);
 }
 
 Result<std::uint64_t> AgentClient::focus(RemoteWindowId id) { return enqueue(Request::Kind::Focus, SeamlessAction::Focus, id, {}); }
@@ -196,7 +266,13 @@ Result<std::uint64_t> AgentClient::send(const Request& r) {
         case Request::Kind::Close: return close(r.window);
         case Request::Kind::Minimise: return minimise(r.window);
         case Request::Kind::MoveResize: return moveResize(r.window, r.rect);
-        case Request::Kind::Snapshot: break;
+        case Request::Kind::SetTier: return setStreamTier(r.window, r.tier);
+        case Request::Kind::Refresh: return requestKeyframe(r.window);
+        case Request::Kind::Pointer: return sendPointer(r.window, r.pointer);
+        case Request::Kind::Key: return sendKey(r.window, r.key);
+        case Request::Kind::Snapshot:
+        case Request::Kind::Hello:
+        case Request::Kind::SyncAck: break;
     }
     return fail(ErrorCode::InvalidArgument, "not a window request");
 }
@@ -259,18 +335,137 @@ int AgentClient::connectOnce(Error& why) {
     return fd;
 }
 
+void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t desktopHeight) {
+    std::vector<std::string> capNames = hello_.caps;
+    SeamlessCapabilities caps = SeamlessCapabilities::fromAgent(
+        framesVerified_ ? SeamlessMode::PerWindowCapture : hello_.mode, capNames, hello_.agent, framesVerified_);
+    if (framesVerified_ && caps.mode == SeamlessMode::PerWindowCapture) caps.provenance = Provenance::Verified;
+    if (!framesNote_.empty() && caps.mode != SeamlessMode::PerWindowCapture) caps.limits.push_back(framesNote_);
+    {
+        std::lock_guard lock(mutex_);
+        caps.inputInjection = inputNegotiated_;
+        caps.cursorShape = cursorNegotiated_ && framesNegotiated_;
+        caps_ = caps;
+    }
+    emit(AgentClientEvent{CapabilitiesChanged{std::move(caps), desktopWidth, desktopHeight}});
+}
+
+void AgentClient::closeStream(RemoteWindowId id) {
+    {
+        std::lock_guard lock(mutex_);
+        if (streams_.erase(id) == 0) return;
+    }
+    if (sink_) sink_->windowClosed(id);
+}
+
+void AgentClient::closeAllStreams() {
+    std::vector<RemoteWindowId> ids;
+    {
+        std::lock_guard lock(mutex_);
+        for (const auto& [id, _] : streams_) ids.push_back(id);
+        streams_.clear();
+    }
+    if (sink_) for (auto id : ids) sink_->windowClosed(id);
+    keyframeAsked_.clear();
+}
+
+// One WindowFrame message. Returns false (with `why`) on a protocol violation: the caller drops the connection.
+bool AgentClient::handleFrame(const std::string& payload, Error& why) {
+    auto parsed = parseWindowFrame(std::as_bytes(std::span(payload.data(), payload.size())), options_.frameLimits);
+    if (!parsed) { why = parsed.error(); return false; }
+    const WindowFrameView& f = *parsed;
+    Stream* st = nullptr;
+    bool tracked = false;
+    {
+        std::lock_guard lock(mutex_);
+        tracked = tracker_.find(f.window) != nullptr;
+        if (auto it = streams_.find(f.window); it != streams_.end()) st = &it->second;  // only this thread erases
+    }
+    if (!tracked) {  // not shown locally (ignored role, or a removal raced with the frame): no memory is spent on it
+        if (st) closeStream(f.window);
+        return true;
+    }
+    auto validBuffer = [&](const WindowBuffer& b) {
+        const std::uint64_t need = static_cast<std::uint64_t>(b.stride) * (f.height - 1) + static_cast<std::uint64_t>(f.width) * 4;
+        return b.data != nullptr && b.stride >= static_cast<std::size_t>(f.width) * 4 && b.sizeBytes >= need;
+    };
+    if (st && f.generation < st->info.generation) { why = {ErrorCode::ProtocolError, "frame generation went backwards"}; return false; }
+    if (!st || f.generation != st->info.generation) {
+        if (!f.keyframe()) {
+            // A delta for storage we never saw in full (e.g. the window only just became tracked): ask for a
+            // keyframe instead of showing garbage. Rate-limited so a misbehaving agent cannot make us spam.
+            if (st) closeStream(f.window);
+            const std::uint64_t now = nowMs();
+            auto& asked = keyframeAsked_[f.window];
+            if (asked == 0 || now - asked > 1000) { asked = now; (void)requestKeyframe(f.window); }
+            if (keyframeAsked_.size() > options_.limits.maxWindows * 2) keyframeAsked_.clear();
+            return true;
+        }
+        Stream fresh;
+        fresh.info.window = f.window;
+        fresh.info.width = f.width;
+        fresh.info.height = f.height;
+        fresh.info.generation = f.generation;
+        fresh.info.premultipliedAlpha = f.premultipliedAlpha();
+        if (st) fresh.info.frames = st->info.frames;
+        const WindowBuffer b = sink_->resize(f.window, f.width, f.height, f.generation, WindowFrameFormat{f.premultipliedAlpha()});
+        fresh.buffer = validBuffer(b) ? b : WindowBuffer{};
+        fresh.frameOpen = true;
+        std::lock_guard lock(mutex_);
+        st = &(streams_[f.window] = fresh);
+    } else {
+        if (f.width != st->info.width || f.height != st->info.height) {
+            why = {ErrorCode::ProtocolError, "frame size changed without a new generation"};
+            return false;
+        }
+        if (!st->frameOpen) {
+            const WindowBuffer b = sink_->beginFrame(f.window);
+            if (b.data != nullptr) st->buffer = validBuffer(b) ? b : WindowBuffer{};
+            st->frameOpen = true;
+        }
+    }
+    for (const FrameRectView& r : f.rects) {
+        if (st->buffer.data == nullptr) continue;  // sink does not want this window: skip without inflating
+        std::byte* dst = st->buffer.data + static_cast<std::size_t>(r.rect.y) * st->buffer.stride + static_cast<std::size_t>(r.rect.x) * 4;
+        if (auto d = decodeRect(r, dst, st->buffer.stride); !d) { why = d.error(); return false; }
+        sink_->damage(f.window, r.rect);
+    }
+    if (f.end()) {
+        {
+            std::lock_guard lock(mutex_);
+            st->frameOpen = false;
+            ++st->info.frames;
+            st->info.lastFrameMs = nowMs();
+        }
+        sink_->frameComplete(f.window);
+        if (!framesVerified_) {  // the agent really streams: only now is PerWindowCapture reported
+            framesVerified_ = true;
+            publishCapabilities(hello_.desktopWidth, hello_.desktopHeight);
+        }
+    }
+    return true;
+}
+
 // Runs one connection. Returns true when a valid hello was received (resets backoff).
 bool AgentClient::session(int fd, Error& why) {
-    LineFramer framer(options_.limits.maxMessageBytes);
-    bool gotHello = false;
+    StreamFramer framer(options_.limits.maxMessageBytes, options_.frameLimits.maxBinaryMessageBytes);
+    bool gotHello = false, gotAck = false;
+    std::uint64_t helloReq = 0;
+    bool askedFrames = false, askedInput = false;
     const std::uint64_t helloDeadline = nowMs() + options_.helloTimeoutMs;
     std::string writing;
     std::size_t written = 0;
+    // The frame channel cannot be trusted: reconnect without it (automatic RegionCarved fallback).
+    auto distrustFrames = [&] {
+        framesDisabled_ = true;
+        framesNote_ = "Per-window capture was switched off after a frame-channel error (" + why.message + "); using region carving.";
+    };
+    auto hasCap = [&](std::string_view n) { return std::find(hello_.caps.begin(), hello_.caps.end(), n) != hello_.caps.end(); };
     for (;;) {
         {
             std::lock_guard lock(mutex_);
             if (stopping_) { why = {ErrorCode::Cancelled, "stopped"}; return gotHello; }
-            if (writing.empty() && !outbox_.empty()) { writing = std::move(outbox_.front()); outbox_.pop_front(); written = 0; }
+            if (writing.empty() && !outbox_.empty()) { writing = std::move(outbox_.front().line); outbox_.pop_front(); written = 0; }
         }
         pollfd p[2] = {{fd, static_cast<short>(POLLIN | (writing.empty() ? 0 : POLLOUT)), 0}, {wakeFd_, POLLIN, 0}};
         int timeout = -1;
@@ -288,13 +483,27 @@ bool AgentClient::session(int fd, Error& why) {
             if (written >= writing.size()) writing.clear();
         }
         if (!(p[0].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-        char buf[16384];
+        char buf[65536];
         const ssize_t n = ::recv(fd, buf, sizeof buf, 0);
         if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
         if (n <= 0) { why = {ErrorCode::Unavailable, "agent connection closed"}; return gotHello; }
         if (auto st = framer.feed(std::string_view(buf, static_cast<std::size_t>(n))); !st) { why = st.error(); return gotHello; }
-        while (auto line = framer.next()) {
-            auto msg = parseAgentMessage(*line, options_.limits);
+        while (auto item = framer.next()) {
+            if (auto* bin = std::get_if<BinaryMessage>(&*item)) {
+                // Only reachable after a hello_ack with frames:true (the framer treats 0xF5 as text before that).
+                bool ok = true;
+                if (bin->type == static_cast<std::uint8_t>(BinaryType::WindowFrame)) {
+                    ok = handleFrame(bin->payload, why);
+                } else if (bin->type == static_cast<std::uint8_t>(BinaryType::Cursor)) {
+                    auto c = parseCursor(std::as_bytes(std::span(bin->payload.data(), bin->payload.size())), options_.frameLimits);
+                    if (c) sink_->cursorChanged(*c);
+                    else { why = c.error(); ok = false; }
+                }  // unknown binary types are skipped (bounded by the framer)
+                if (!ok) { distrustFrames(); return gotHello; }
+                continue;
+            }
+            const std::string& line = std::get<std::string>(*item);
+            auto msg = parseAgentMessage(line, options_.limits);
             if (!msg) {
                 // Unknown message types after hello are skipped (forward compatibility); anything else is fatal.
                 if (gotHello && msg.error().code == ErrorCode::Unsupported) continue;
@@ -304,22 +513,73 @@ bool AgentClient::session(int fd, Error& why) {
             if (auto* h = std::get_if<Hello>(&*msg)) {
                 if (gotHello) { why = {ErrorCode::ProtocolError, "duplicate hello"}; return true; }
                 gotHello = true;
-                SeamlessCapabilities caps = SeamlessCapabilities::fromAgent(h->mode, h->caps, h->agent);
-                { std::lock_guard lock(mutex_); caps_ = caps; }
+                hello_ = *h;
+                if (!framesDisabled_) framesNote_.clear();
+                askedFrames = sink_ != nullptr && options_.perWindowCapture && !framesDisabled_ && hasCap("per_window_pixels");
+                askedInput = options_.inputInjection && hasCap("input");
+                if (h->maxVersion >= 2 && (askedFrames || askedInput)) {
+                    Request r;
+                    r.kind = Request::Kind::Hello;
+                    r.hello.frames = askedFrames;
+                    r.hello.input = askedInput;
+                    r.hello.encodings = options_.preferRawPixels ? std::vector{PixelEncoding::Raw, PixelEncoding::Zlib}
+                                                                 : std::vector{PixelEncoding::Zlib, PixelEncoding::Raw};
+                    std::lock_guard lock(mutex_);
+                    r.req = helloReq = nextReq_++;
+                    outbox_.push_front(Outgoing{encode(r), 0});
+                } else {
+                    askedFrames = askedInput = false;
+                }
                 setState(AgentConnectionState::Connected);
-                emit(AgentClientEvent{CapabilitiesChanged{std::move(caps), h->desktopWidth, h->desktopHeight}});
+                publishCapabilities(h->desktopWidth, h->desktopHeight);
                 continue;
             }
             if (!gotHello) { why = {ErrorCode::ProtocolError, "agent message before hello"}; return false; }
+            if (auto* ack = std::get_if<HelloAck>(&*msg)) {
+                if (helloReq == 0 || gotAck || ack->req != helloReq) { why = {ErrorCode::ProtocolError, "unexpected hello_ack"}; return true; }
+                if (ack->frames && !askedFrames) { why = {ErrorCode::ProtocolError, "agent enabled frames that were not requested"}; return true; }
+                gotAck = true;
+                if (ack->frames) framer.enableBinary();
+                else if (askedFrames)
+                    framesNote_ = "Agent could not start per-window capture" + (ack->reason.empty() ? std::string() : " (" + ack->reason + ")") +
+                                  "; using region carving.";
+                {
+                    std::lock_guard lock(mutex_);
+                    framesNegotiated_ = ack->frames;
+                    inputNegotiated_ = ack->input && askedInput;
+                }
+                cursorNegotiated_ = ack->cursor;
+                publishCapabilities(hello_.desktopWidth, hello_.desktopHeight);
+                continue;
+            }
+            if (auto* sync = std::get_if<Sync>(&*msg)) {
+                // Everything the agent sent before this marker has been decoded into the sink: let it send more.
+                Request ack;
+                ack.kind = Request::Kind::SyncAck;
+                ack.req = sync->seq;
+                std::lock_guard lock(mutex_);
+                outbox_.push_front(Outgoing{encode(ack), 0});
+                continue;
+            }
             std::vector<WindowEvent> evs;
             if (auto* s = std::get_if<DesktopSnapshot>(&*msg)) { std::lock_guard lock(mutex_); evs = tracker_.applySnapshot(*s); }
             else if (auto* a = std::get_if<WindowAdded>(&*msg)) { std::lock_guard lock(mutex_); evs = tracker_.upsert(a->window); }
             else if (auto* c = std::get_if<WindowChanged>(&*msg)) { std::lock_guard lock(mutex_); evs = tracker_.upsert(c->window); }
             else if (auto* r = std::get_if<WindowRemoved>(&*msg)) { std::lock_guard lock(mutex_); evs = tracker_.remove(r->id); }
-            else if (auto* res = std::get_if<RequestResult>(&*msg)) { emit(AgentClientEvent{RequestCompleted{*res}}); continue; }
+            else if (auto* res = std::get_if<RequestResult>(&*msg)) {
+                if (res->req == 0) continue;  // unsolicited / unacknowledged request: nothing to report
+                emit(AgentClientEvent{RequestCompleted{*res}});
+                continue;
+            }
+            for (const auto& e : evs)
+                if (e.kind == WindowEvent::Kind::Removed) closeStream(e.tracked.window.id);
             emitWindowEvents(std::move(evs));
         }
-        if (framer.failed()) { why = {ErrorCode::ResourceExhausted, "agent line exceeds maximum message size"}; return gotHello; }
+        if (framer.failed()) {
+            why = framer.error();
+            if (framer.binaryEnabled()) distrustFrames();
+            return gotHello;
+        }
     }
 }
 

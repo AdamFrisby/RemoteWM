@@ -250,3 +250,133 @@ TEST(LineFramer, OversizedCompleteLineInOneChunkFails) {
     EXPECT_EQ(f.next(), std::nullopt);
     EXPECT_TRUE(f.failed());
 }
+
+// ---- Protocol v2 ------------------------------------------------------------------------------------------
+
+TEST(ProtocolV2, HelloOffersV2WithoutBreakingV1Parsers) {
+    Hello h;
+    h.agent = "a/0.2";
+    h.mode = SeamlessMode::RegionCarved;
+    h.caps = {"window_list", "per_window_pixels", "input"};
+    h.desktopWidth = 10;
+    h.desktopHeight = 10;
+    h.maxVersion = 2;
+    const std::string line = encode(h);
+    EXPECT_NE(line.find("\"version\":1,"), std::string::npos);  // what a v1 controller checks
+    EXPECT_NE(line.find("\"max_version\":2"), std::string::npos);
+    auto m = parseAgentMessage(line.substr(0, line.size() - 1));
+    ASSERT_TRUE(m);
+    EXPECT_EQ(std::get<Hello>(*m).maxVersion, 2);
+    Hello v1 = h;
+    v1.maxVersion = 1;
+    EXPECT_EQ(encode(v1).find("max_version"), std::string::npos);
+    auto m1 = parseAgentMessage(encode(v1).substr(0, encode(v1).size() - 1));
+    ASSERT_TRUE(m1);
+    EXPECT_EQ(std::get<Hello>(*m1).maxVersion, 1);
+}
+
+TEST(ProtocolV2, RequestsRoundTrip) {
+    std::vector<Request> reqs;
+    Request hello;
+    hello.kind = Request::Kind::Hello;
+    hello.req = 1;
+    hello.hello.frames = true;
+    hello.hello.input = true;
+    hello.hello.encodings = {PixelEncoding::Zlib, PixelEncoding::Raw};
+    reqs.push_back(hello);
+    for (auto t : {StreamTier::Auto, StreamTier::Interactive, StreamTier::Visible, StreamTier::Background, StreamTier::Paused}) {
+        Request r;
+        r.kind = Request::Kind::SetTier;
+        r.req = 2;
+        r.window = 77;
+        r.tier = t;
+        reqs.push_back(r);
+    }
+    Request refresh;
+    refresh.kind = Request::Kind::Refresh;
+    refresh.window = 5;
+    reqs.push_back(refresh);
+    for (auto a : {PointerInput::Action::Move, PointerInput::Action::ButtonDown, PointerInput::Action::ButtonUp, PointerInput::Action::Wheel}) {
+        Request r;
+        r.kind = Request::Kind::Pointer;
+        r.window = 77;
+        r.req = a == PointerInput::Action::Move ? 0 : 9;
+        r.pointer.action = a;
+        r.pointer.x = 12;
+        r.pointer.y = 3400;
+        if (a == PointerInput::Action::ButtonDown || a == PointerInput::Action::ButtonUp) r.pointer.button = 3;
+        if (a == PointerInput::Action::Wheel) { r.pointer.wheelX = -2; r.pointer.wheelY = 5; }
+        reqs.push_back(r);
+    }
+    Request key;
+    key.kind = Request::Kind::Key;
+    key.req = 4;
+    key.window = 77;
+    key.key = KeyInput{0x0100263a, false, kModShift | kModSuper};
+    reqs.push_back(key);
+    for (const auto& r : reqs) {
+        const std::string line = encode(r);
+        auto back = parseRequest(line.substr(0, line.size() - 1));
+        ASSERT_TRUE(back) << line << back.error().message;
+        EXPECT_EQ(*back, r) << line;
+    }
+    EXPECT_EQ(maxFramesPerSecond(StreamTier::Paused, true), 0u);
+    EXPECT_GT(maxFramesPerSecond(StreamTier::Auto, true), maxFramesPerSecond(StreamTier::Auto, false));
+    EXPECT_EQ(maxFramesPerSecond(StreamTier::Interactive, false), 60u);
+}
+
+TEST(ProtocolV2, HostileV2RequestsAndAcksAreRejected) {
+    const std::vector<std::string> badRequests = {
+        R"({"type":"hello","req":1})",                                              // no version
+        R"({"type":"hello","req":1,"version":2,"frames":"yes"})",
+        R"({"type":"hello","req":1,"version":2,"encodings":"zlib"})",
+        R"({"type":"hello","req":1,"version":2,"encodings":["a","b","c","d","e","f","g","h","i"]})",
+        R"({"type":"set_tier","req":1,"id":5})",
+        R"({"type":"set_tier","req":1,"id":5,"tier":"ludicrous"})",
+        R"({"type":"set_tier","req":1,"tier":"auto"})",
+        R"({"type":"pointer","req":1,"id":5,"action":"teleport","x":1,"y":1})",
+        R"({"type":"pointer","req":1,"id":5,"action":"move","x":1})",
+        R"({"type":"pointer","req":1,"id":5,"action":"move","x":70000,"y":1})",
+        R"({"type":"pointer","req":1,"id":5,"action":"down","x":1,"y":1})",                // no button
+        R"({"type":"pointer","req":1,"id":5,"action":"down","x":1,"y":1,"button":0})",
+        R"({"type":"pointer","req":1,"id":5,"action":"down","x":1,"y":1,"button":5})",     // wheel button
+        R"({"type":"pointer","req":1,"id":5,"action":"down","x":1,"y":1,"button":10})",
+        R"({"type":"pointer","req":1,"id":5,"action":"wheel","x":1,"y":1,"dy":1000})",
+        R"({"type":"key","req":1,"id":5,"keysym":0,"down":true})",
+        R"({"type":"key","req":1,"id":5,"keysym":4294967295,"down":true})",
+        R"({"type":"key","req":1,"id":5,"keysym":97})",                                     // no down
+        R"({"type":"key","req":1,"id":5,"keysym":97,"down":1})",
+        R"({"type":"key","req":1,"id":5,"keysym":97,"down":true,"mods":16})",
+        R"({"type":"key","req":1,"id":0,"keysym":97,"down":true})",
+    };
+    for (const auto& line : badRequests) EXPECT_FALSE(parseRequest(line)) << line;
+    // Unknown encodings in the controller hello are ignored, not fatal.
+    auto h = parseRequest(R"({"type":"hello","req":1,"version":2,"frames":true,"encodings":["lz4","raw"]})");
+    ASSERT_TRUE(h);
+    ASSERT_EQ(h->hello.encodings.size(), 1u);
+    EXPECT_EQ(h->hello.encodings[0], PixelEncoding::Raw);
+
+    const std::vector<std::string> badAcks = {
+        R"({"type":"hello_ack","req":1})",
+        R"({"type":"hello_ack","req":1,"version":1})",
+        R"({"type":"hello_ack","req":1,"version":2,"frames":1})",
+        R"({"type":"hello_ack","req":1,"version":2,"frames":true,"encoding":"lz4"})",
+        R"({"type":"hello_ack","req":1,"version":2,"frames":true})",   // frames on but no encoding named
+    };
+    for (const auto& line : badAcks) EXPECT_FALSE(parseAgentMessage(line)) << line;
+    HelloAck a;
+    a.req = 3;
+    a.frames = true;
+    a.encoding = PixelEncoding::Zlib;
+    a.input = true;
+    a.reason = "why\x1b[31m not";
+    const std::string line = encode(a);
+    auto back = parseAgentMessage(line.substr(0, line.size() - 1));
+    ASSERT_TRUE(back) << back.error().message;
+    const auto& ack = std::get<HelloAck>(*back);
+    EXPECT_TRUE(ack.frames);
+    EXPECT_TRUE(ack.input);
+    EXPECT_FALSE(ack.cursor);
+    EXPECT_EQ(ack.encoding, PixelEncoding::Zlib);
+    EXPECT_EQ(ack.reason.find('\x1b'), std::string::npos);
+}

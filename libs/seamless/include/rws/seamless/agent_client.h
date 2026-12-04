@@ -18,6 +18,7 @@
 #include "rws/seamless/capabilities.h"
 #include "rws/seamless/protocol.h"
 #include "rws/seamless/tracker.h"
+#include "rws/seamless/window_frame_sink.h"
 
 namespace rws::seamless {
 
@@ -40,6 +41,22 @@ struct AgentClientOptions {
     std::size_t maxPendingRequests = 256;
     Limits limits{};
     TrackerOptions tracker{};
+    // Protocol v2. Per-window capture is only negotiated when a frame sink is set (setFrameSink) and the
+    // agent offers it; otherwise, and after any frame-channel protocol error, the client stays RegionCarved.
+    bool perWindowCapture = true;
+    bool inputInjection = true;   // negotiate pointer/key injection when the agent offers it
+    bool preferRawPixels = false; // ask for uncompressed pixels (loopback / same-host agents)
+    FrameLimits frameLimits{};
+};
+
+// One live per-window pixel stream (thread-safe snapshot, see AgentClient::streams()).
+struct WindowStreamInfo {
+    RemoteWindowId window = 0;
+    std::uint32_t width = 0, height = 0;
+    std::uint32_t generation = 0;
+    bool premultipliedAlpha = false;
+    std::uint64_t frames = 0;       // completed frames delivered to the sink
+    std::uint64_t lastFrameMs = 0;  // steady-clock milliseconds of the last completed frame
 };
 
 enum class AgentConnectionState { Stopped, Connecting, AwaitingHello, Connected, Backoff };
@@ -59,6 +76,10 @@ public:
 
     // Optional: invoked on the worker thread for every event (in addition to the queue). Set before start().
     void setCallback(std::function<void(const AgentClientEvent&)> callback);
+
+    // Optional: destination of per-window pixel streams. Set before start(); must outlive the client.
+    // Without a sink the client never asks for the frame channel and reports RegionCarved.
+    void setFrameSink(IWindowFrameSink* sink);
 
     Status start();  // InvalidArgument for a bad / non-loopback endpoint
     void stop();     // idempotent; all windows are reported Removed
@@ -82,6 +103,21 @@ public:
     Result<std::uint64_t> moveResize(RemoteWindowId id, const Rect& remoteClientRect);
     Result<std::uint64_t> send(const Request& policyRequest);  // e.g. from GesturePolicy; req id is reassigned
 
+    // --- Protocol v2: per-window streams and input -------------------------------------------------------
+    // capabilities().mode becomes PerWindowCapture (provenance Verified) when the first frame of this
+    // connection has been decoded, and falls back to RegionCarved / Unsupported when the connection drops.
+    // Windows without an entry in streams() must still be shown as a crop of the desktop (RegionCarved).
+    std::vector<WindowStreamInfo> streams() const;
+    // Update-rate tier of one window's stream. Unsupported unless the frame channel was negotiated.
+    Result<std::uint64_t> setStreamTier(RemoteWindowId id, StreamTier tier);
+    // Asks the agent to resend the whole window (e.g. after the sink lost its buffer).
+    Result<std::uint64_t> requestKeyframe(RemoteWindowId id);
+    // Pointer / key input for a window; coordinates are window-local client-area pixels. The agent focuses and
+    // raises the window first where needed. Unsupported unless capabilities().inputInjection.
+    // Pointer moves are unacknowledged (returned id 0) and only the latest queued move per window is kept.
+    Result<std::uint64_t> sendPointer(RemoteWindowId id, const PointerInput& input);
+    Result<std::uint64_t> sendKey(RemoteWindowId id, const KeyInput& input);
+
 private:
     void run();
     bool session(int fd, Error& why);
@@ -91,6 +127,17 @@ private:
     void setState(AgentConnectionState s, Error e = {});
     void dropWindows();
     Result<std::uint64_t> enqueue(Request::Kind kind, SeamlessAction action, RemoteWindowId id, const Rect& rect);
+    Result<std::uint64_t> enqueueV2(Request request, bool needInput, bool acknowledged);
+    bool handleFrame(const std::string& payload, Error& why);
+    void closeStream(RemoteWindowId id);
+    void closeAllStreams();
+    void publishCapabilities(std::int32_t desktopWidth, std::int32_t desktopHeight);
+
+    struct Stream {
+        WindowStreamInfo info;
+        WindowBuffer buffer;
+        bool frameOpen = false;
+    };
     void wake();
     bool sleepInterruptible(std::uint32_t ms);
 
@@ -107,7 +154,18 @@ private:
     AgentConnectionState state_ = AgentConnectionState::Stopped;
     SeamlessCapabilities caps_;
     WindowTracker tracker_;
-    std::deque<std::string> outbox_;
+    struct Outgoing { std::string line; RemoteWindowId moveFor = 0; };  // moveFor != 0: coalescible pointer move
+    std::deque<Outgoing> outbox_;
+    IWindowFrameSink* sink_ = nullptr;
+    std::map<RemoteWindowId, Stream> streams_;      // written by the worker under mutex_
+    std::map<RemoteWindowId, std::uint64_t> keyframeAsked_;  // worker only: last keyframe request per window (ms)
+    Hello hello_;                                   // worker only: last agent hello
+    bool framesNegotiated_ = false;                 // under mutex_
+    bool inputNegotiated_ = false;                  // under mutex_
+    bool cursorNegotiated_ = false;                 // worker only
+    bool framesVerified_ = false;                   // worker only: a frame was decoded on this connection
+    bool framesDisabled_ = false;                   // worker only: frame channel misbehaved; stay RegionCarved
+    std::string framesNote_;                        // worker only: why per-window capture is not in use
     std::uint64_t nextReq_ = 1;
     bool stopping_ = false;
     bool started_ = false;

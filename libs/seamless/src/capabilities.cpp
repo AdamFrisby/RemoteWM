@@ -104,6 +104,14 @@ SeamlessCapabilities SeamlessCapabilities::fromAgent(SeamlessMode claimedMode, c
         if (!c.focus || !c.raise)
             c.limits.emplace_back("Agent cannot focus/raise windows; input is not forwarded to seamless windows.");
     }
+    if (c.mode == SeamlessMode::PerWindowCapture) {
+        c.limits.emplace_back(
+            "Each window's own pixels are streamed by the agent (X11 Composite). Windows the X server cannot read "
+            "back (unsupported depth, some GPU-direct surfaces) fall back to a crop of the desktop image.");
+        c.limits.emplace_back(
+            "Input is injected into the single remote desktop session: the remote window is focused and raised "
+            "first, and only one window per host can be interacted with at a time.");
+    }
     if (!c.close) c.limits.emplace_back("Closing a local window cannot close the remote window.");
     if (!c.moveResize) c.limits.emplace_back("Local move/resize is not mirrored to the remote window.");
     return c;

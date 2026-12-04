@@ -46,6 +46,12 @@ struct TrackedWindow {
     RemoteWindow window;
 };
 
+// Where a child surface (menu / popup) sits relative to the client area of the window it is attached to.
+// Local child windows are positioned with this offset from their parent's content origin.
+inline Point childSurfaceOffset(const TrackedWindow& child, const TrackedWindow& parent) noexcept {
+    return Point{child.window.rect.x - parent.window.rect.x, child.window.rect.y - parent.window.rect.y};
+}
+
 struct WindowEvent {
     enum class Kind { Added, Changed, Removed } kind = Kind::Added;
     std::uint32_t changed = 0;  // ChangeBits, for Changed

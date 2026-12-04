@@ -194,9 +194,59 @@ const char* toString(Request::Kind k) noexcept {
         case Request::Kind::MoveResize: return "move_resize";
         case Request::Kind::Minimise: return "minimise";
         case Request::Kind::Snapshot: return "snapshot";
+        case Request::Kind::Hello: return "hello";
+        case Request::Kind::SetTier: return "set_tier";
+        case Request::Kind::Pointer: return "pointer";
+        case Request::Kind::Key: return "key";
+        case Request::Kind::Refresh: return "refresh";
+        case Request::Kind::SyncAck: return "sync_ack";
     }
     return "?";
 }
+
+const char* toString(StreamTier t) noexcept {
+    switch (t) {
+        case StreamTier::Auto: return "auto";
+        case StreamTier::Interactive: return "interactive";
+        case StreamTier::Visible: return "visible";
+        case StreamTier::Background: return "background";
+        case StreamTier::Paused: return "paused";
+    }
+    return "auto";
+}
+std::optional<StreamTier> streamTierFromString(std::string_view s) noexcept {
+    for (auto t : {StreamTier::Auto, StreamTier::Interactive, StreamTier::Visible, StreamTier::Background, StreamTier::Paused})
+        if (s == toString(t)) return t;
+    return std::nullopt;
+}
+std::uint32_t maxFramesPerSecond(StreamTier tier, bool focusedOrPopup) noexcept {
+    switch (tier) {
+        case StreamTier::Auto: return focusedOrPopup ? 30 : 5;
+        case StreamTier::Interactive: return 60;
+        case StreamTier::Visible: return 15;
+        case StreamTier::Background: return 2;
+        case StreamTier::Paused: return 0;
+    }
+    return 5;
+}
+
+namespace {
+const char* pointerActionName(PointerInput::Action a) {
+    switch (a) {
+        case PointerInput::Action::Move: return "move";
+        case PointerInput::Action::ButtonDown: return "down";
+        case PointerInput::Action::ButtonUp: return "up";
+        case PointerInput::Action::Wheel: return "wheel";
+    }
+    return "move";
+}
+Result<bool> getBool(const json& o, const char* key, bool dflt) {
+    const json* v = member(o, key);
+    if (!v) return dflt;
+    if (!v->is_boolean()) return bad(std::string("not a boolean: ") + key);
+    return v->boolean();
+}
+}  // namespace
 
 std::string sanitizeDisplayText(std::string_view s) {
     std::string out;
@@ -242,7 +292,32 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
             }
         }
         if (auto st = parseDesktop(j, lim, h.desktopWidth, h.desktopHeight); !st) return std::unexpected(st.error());
+        RWS_TRY(maxVer, getInt(j, "max_version", 1, 1000000, kProtocolVersion));
+        h.maxVersion = static_cast<int>(maxVer);
         return AgentMessage{std::move(h)};
+    }
+    if (type == "sync") {
+        RWS_TRY(seq, getInt(j, "seq", 1, static_cast<std::int64_t>(kMaxId)));
+        return AgentMessage{Sync{static_cast<std::uint64_t>(seq)}};
+    }
+    if (type == "hello_ack") {
+        HelloAck a;
+        RWS_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
+        a.req = static_cast<std::uint64_t>(req);
+        RWS_TRY(ver, getInt(j, "version", 2, 1000000));
+        a.version = static_cast<int>(ver);
+        RWS_TRY(frames, getBool(j, "frames", false));
+        RWS_TRY(input, getBool(j, "input", false));
+        RWS_TRY(cursor, getBool(j, "cursor", false));
+        a.frames = frames;
+        a.input = input;
+        a.cursor = cursor;
+        RWS_TRY(enc, getString(j, "encoding", 16, false));
+        if (const auto e = pixelEncodingFromString(enc)) a.encoding = *e;
+        else if (a.frames) return bad("hello_ack: unknown frame encoding");
+        RWS_TRY(reason, getString(j, "reason", 256, false));
+        a.reason = sanitizeDisplayText(reason);
+        return AgentMessage{std::move(a)};
     }
     if (type == "snapshot") {
         DesktopSnapshot s;
@@ -298,12 +373,73 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
     else if (type == "move_resize") r.kind = Request::Kind::MoveResize;
     else if (type == "minimise") r.kind = Request::Kind::Minimise;
     else if (type == "snapshot") r.kind = Request::Kind::Snapshot;
+    else if (type == "hello") r.kind = Request::Kind::Hello;
+    else if (type == "set_tier") r.kind = Request::Kind::SetTier;
+    else if (type == "pointer") r.kind = Request::Kind::Pointer;
+    else if (type == "key") r.kind = Request::Kind::Key;
+    else if (type == "refresh") r.kind = Request::Kind::Refresh;
+    else if (type == "sync_ack") r.kind = Request::Kind::SyncAck;
     else return fail(ErrorCode::Unsupported, "unknown request type");
     RWS_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
     r.req = static_cast<std::uint64_t>(req);
     if (r.kind == Request::Kind::Snapshot) return r;
+    if (r.kind == Request::Kind::SyncAck) {
+        if (r.req == 0) return bad("sync_ack without seq");
+        return r;
+    }
+    if (r.kind == Request::Kind::Hello) {
+        RWS_TRY(ver, getInt(j, "version", 1, 1000000));
+        r.hello.version = static_cast<int>(ver);
+        RWS_TRY(frames, getBool(j, "frames", false));
+        RWS_TRY(input, getBool(j, "input", false));
+        r.hello.frames = frames;
+        r.hello.input = input;
+        if (const json* encs = member(j, "encodings")) {
+            if (!encs->is_array() || encs->size() > 8) return bad("encodings must be a short array");
+            for (const json& e : encs->items()) {
+                if (!e.is_string()) return bad("encoding not a string");
+                if (const auto pe = pixelEncodingFromString(e.str())) r.hello.encodings.push_back(*pe);  // unknown: ignored
+            }
+        }
+        return r;
+    }
     RWS_TRY(id, getInt(j, "id", 1, static_cast<std::int64_t>(kMaxId)));
     r.window = static_cast<RemoteWindowId>(id);
+    if (r.kind == Request::Kind::SetTier) {
+        RWS_TRY(tier, getString(j, "tier", 16, true));
+        const auto t = streamTierFromString(tier);
+        if (!t) return bad("unknown stream tier");
+        r.tier = *t;
+    } else if (r.kind == Request::Kind::Pointer) {
+        RWS_TRY(action, getString(j, "action", 8, true));
+        if (action == "move") r.pointer.action = PointerInput::Action::Move;
+        else if (action == "down") r.pointer.action = PointerInput::Action::ButtonDown;
+        else if (action == "up") r.pointer.action = PointerInput::Action::ButtonUp;
+        else if (action == "wheel") r.pointer.action = PointerInput::Action::Wheel;
+        else return bad("unknown pointer action");
+        RWS_TRY(x, getInt(j, "x", -lim.maxCoordinate, lim.maxCoordinate));
+        RWS_TRY(y, getInt(j, "y", -lim.maxCoordinate, lim.maxCoordinate));
+        r.pointer.x = static_cast<std::int32_t>(x);
+        r.pointer.y = static_cast<std::int32_t>(y);
+        if (r.pointer.action == PointerInput::Action::ButtonDown || r.pointer.action == PointerInput::Action::ButtonUp) {
+            RWS_TRY(button, getInt(j, "button", 1, 9));
+            if (button >= 4 && button <= 7) return bad("wheel buttons must be sent as a wheel action");
+            r.pointer.button = static_cast<std::uint8_t>(button);
+        } else if (r.pointer.action == PointerInput::Action::Wheel) {
+            RWS_TRY(dx, getInt(j, "dx", -lim.maxWheelSteps, lim.maxWheelSteps, 0));
+            RWS_TRY(dy, getInt(j, "dy", -lim.maxWheelSteps, lim.maxWheelSteps, 0));
+            r.pointer.wheelX = static_cast<std::int32_t>(dx);
+            r.pointer.wheelY = static_cast<std::int32_t>(dy);
+        }
+    } else if (r.kind == Request::Kind::Key) {
+        RWS_TRY(keysym, getInt(j, "keysym", 1, 0x1fffffff));
+        r.key.keysym = static_cast<std::uint32_t>(keysym);
+        const json* down = member(j, "down");
+        if (!down || !down->is_boolean()) return bad("missing down");
+        r.key.down = down->boolean();
+        RWS_TRY(mods, getInt(j, "mods", 0, 15, 0));
+        r.key.modifiers = static_cast<std::uint32_t>(mods);
+    }
     if (r.kind == Request::Kind::MoveResize) {
         RWS_TRY(x, getInt(j, "x", -lim.maxCoordinate, lim.maxCoordinate));
         RWS_TRY(y, getInt(j, "y", -lim.maxCoordinate, lim.maxCoordinate));
@@ -323,7 +459,8 @@ std::string encode(const Hello& h) {
         if (!caps.empty()) caps += ',';
         caps += text(c, Limits{}.maxCapBytes);
     }
-    return "{\"type\":\"hello\",\"version\":" + std::to_string(h.version) + ",\"agent\":" +
+    const std::string maxVer = h.maxVersion > h.version ? ",\"max_version\":" + std::to_string(h.maxVersion) : std::string();
+    return "{\"type\":\"hello\",\"version\":" + std::to_string(h.version) + maxVer + ",\"agent\":" +
            text(h.agent, Limits{}.maxAgentBytes) + ",\"mode\":" + quote(toString(h.mode)) + ",\"caps\":[" + caps +
            "],\"desktop\":{\"w\":" + std::to_string(h.desktopWidth) + ",\"h\":" + std::to_string(h.desktopHeight) + "}}\n";
 }
@@ -354,9 +491,36 @@ std::string encode(const RequestResult& r) {
     if (!r.error.empty()) out += ",\"error\":" + text(r.error, 128);
     return out + "}\n";
 }
+std::string encode(const HelloAck& a) {
+    std::string out = "{\"type\":\"hello_ack\",\"req\":" + std::to_string(a.req) + ",\"version\":" + std::to_string(a.version) +
+                      ",\"frames\":" + (a.frames ? "true" : "false") + ",\"encoding\":" + quote(toString(a.encoding)) +
+                      ",\"input\":" + (a.input ? "true" : "false") + ",\"cursor\":" + (a.cursor ? "true" : "false");
+    if (!a.reason.empty()) out += ",\"reason\":" + text(a.reason, 256);
+    return out + "}\n";
+}
+std::string encode(const Sync& m) { return "{\"type\":\"sync\",\"seq\":" + std::to_string(m.seq) + "}\n"; }
 std::string encode(const Request& r) {
     std::string out = std::string("{\"type\":") + quote(toString(r.kind)) + ",\"req\":" + std::to_string(r.req);
+    if (r.kind == Request::Kind::SyncAck) return out + "}\n";
+    if (r.kind == Request::Kind::Hello) {
+        std::string encs;
+        for (auto e : r.hello.encodings) encs += (encs.empty() ? "" : ",") + quote(toString(e));
+        return out + ",\"version\":" + std::to_string(r.hello.version) + ",\"frames\":" + (r.hello.frames ? "true" : "false") +
+               ",\"input\":" + (r.hello.input ? "true" : "false") + ",\"encodings\":[" + encs + "]}\n";
+    }
     if (r.kind != Request::Kind::Snapshot) out += ",\"id\":" + std::to_string(r.window);
+    if (r.kind == Request::Kind::SetTier) out += std::string(",\"tier\":") + quote(toString(r.tier));
+    if (r.kind == Request::Kind::Pointer) {
+        out += std::string(",\"action\":") + quote(pointerActionName(r.pointer.action)) + ",\"x\":" + std::to_string(r.pointer.x) +
+               ",\"y\":" + std::to_string(r.pointer.y);
+        if (r.pointer.action == PointerInput::Action::ButtonDown || r.pointer.action == PointerInput::Action::ButtonUp)
+            out += ",\"button\":" + std::to_string(r.pointer.button);
+        if (r.pointer.action == PointerInput::Action::Wheel)
+            out += ",\"dx\":" + std::to_string(r.pointer.wheelX) + ",\"dy\":" + std::to_string(r.pointer.wheelY);
+    }
+    if (r.kind == Request::Kind::Key)
+        out += ",\"keysym\":" + std::to_string(r.key.keysym) + ",\"down\":" + (r.key.down ? "true" : "false") +
+               ",\"mods\":" + std::to_string(r.key.modifiers);
     if (r.kind == Request::Kind::MoveResize)
         out += ",\"x\":" + std::to_string(r.rect.x) + ",\"y\":" + std::to_string(r.rect.y) + ",\"w\":" +
                std::to_string(r.rect.w) + ",\"h\":" + std::to_string(r.rect.h);

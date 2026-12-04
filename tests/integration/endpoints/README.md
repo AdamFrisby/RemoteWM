@@ -25,8 +25,11 @@ handy for input tests) and a green-on-black shell xterm (keyboard tests).
 
 ### Seamless window agents (ADR 0009)
 
-`vnc-linux`, `vnc-tls`, `vnc-none` and `rdp-shadow` also run `rws-seamless-agent` against their desktop, so
-clients get a real window list (label xterm, shell xterm, `xclock`, `xeyes` under openbox):
+`vnc-linux`, `vnc-tls`, `vnc-none` and `rdp-shadow` also run `rws-seamless-agent` (protocol v1 + v2) against
+their desktop, so clients get a real window list (label xterm, shell xterm, `xclock`, `xeyes` under openbox)
+and, when they negotiate protocol v2, **per-window pixel streams** (`PerWindowCapture`: XComposite + XDamage +
+MIT-SHM + XFixes cursor) and **input injection** (XTEST). All four X servers (three Xvnc, one Xvfb) have
+Composite, DAMAGE, XFIXES, XTEST and MIT-SHM enabled; `verify` checks that.
 
 | Endpoint | Seamless agent (host) | Inside `rws-endpoints` network |
 |---|---|---|
@@ -37,15 +40,29 @@ clients get a real window list (label xterm, shell xterm, `xclock`, `xeyes` unde
 | `rdp-xrdp` | none (the X display is created per login by sesman) | – |
 
 The agent binary is not baked into the image: `build/seamless/bin` (override with `RWS_SEAMLESS_BIN`) is
-bind-mounted read-only at `/opt/rws-seamless`. Build it first, then (re)start the endpoints:
+bind-mounted read-only at `/opt/rws-seamless`; the image only carries its runtime libraries (libxcb-composite0,
+-damage0, -xfixes0, -shm0, -xtest0, zlib1g). Build it first (at the real path of the build tree), then
+(re)create the endpoints:
 
-    scripts/dev.sh cmake -S . -B build/seamless -G Ninja -DRWS_MODULES="libs/base;libs/seamless;tools"
-    scripts/dev.sh cmake --build build/seamless --target rws-seamless-agent
+    scripts/dev.sh cmake -S . -B /mnt/data/RemoteWM/build/seamless -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DRWS_MODULES="libs/base;libs/frame;libs/seamless;tools"
+    scripts/dev.sh cmake --build /mnt/data/RemoteWM/build/seamless --target rws-seamless-agent
+    scripts/endpoints.sh up        # rebuilds the image if needed and recreates changed containers
+
+After rebuilding only the agent, `scripts/endpoints.sh restart` is enough (the agent loop re-executes the
+mounted binary). If `build/seamless` itself was deleted and recreated, the bind mount is stale
+(`docker exec rws-endpoints-vnc-linux-1 ls /opt/rws-seamless` is empty): recreate with
+`docker compose -f tests/integration/endpoints/docker-compose.yml up -d --force-recreate`.
 
 Without the binary the endpoints start normally and `verify` skips the seamless checks. The agent binds
 container loopback (`127.0.0.1:5951`) and has no option to listen elsewhere; `seamless-forward.py`
 (test fixture only) relays container port 5950 to it, and compose publishes that on host 127.0.0.1 only.
-The agent is unauthenticated and serves one client at a time: a second client waits until the first disconnects.
+The agent is unauthenticated and serves one client at a time: a second client waits until the first disconnects
+(so while a demo `rws-core` is connected, a second client on the same port gets no `hello`).
+A v1 controller keeps working against these agents (the hello line is still `"version":1`); v2 features start
+only after the controller's own `hello` request. For a private agent instance on the same desktop (what `verify`
+uses when the port is busy): `docker exec -i -u rws -e DISPLAY=:1 rws-endpoints-vnc-linux-1 /opt/rws-seamless/rws-seamless-agent --stdio`.
+Input injected through an agent really types/clicks in that shared test desktop.
 `xclock`/`xeyes` refuse input focus (WM_HINTS), so a `focus` request raises them but they never report `focused`.
 
 From inside another container (e.g. `RWS_DOCKER_ARGS="--network rws-endpoints" scripts/dev.sh ...`) the
@@ -62,8 +79,14 @@ The current `vnc-tls` certificate can be read with
   VeNCrypt 0.2 via `ssl`). Checks negotiated security, ServerInit size and name, fetches a full Raw
   framebuffer, checks the dominant colour, re-fetches after 2 s and requires a change, writes a PNG.
   Also checks that a wrong password is rejected.
-- `verify/seamless_check.py` — stdlib-only seamless-agent client on the host: checks `hello`, the snapshot's
-  window titles, and that `focus`+`raise` of an unfocused xterm is confirmed by a `window_changed`.
+- `verify/seamless_check.py` — stdlib-only seamless-agent client on the host: checks `hello` (v1 form,
+  `max_version` 2, caps `per_window_pixels` + `input`), the snapshot's window titles, and that `focus`+`raise`
+  of an unfocused xterm is confirmed by a `window_changed`. Then it negotiates protocol v2 and checks the binary
+  frame channel with its own strict parser: every mapped window delivers a complete keyframe whose rects decode
+  (zlib) to exactly the window's size, the label window's own stream is dominated by the endpoint colour and
+  delivers a delta within seconds (it ticks), `sync` flow control is answered, and a `set_tier` plus a harmless
+  `pointer` move are acknowledged. If the published port is busy it runs the same checks through
+  `docker exec ... --stdio` and says so in the OK line. `verify` also checks the X extensions per endpoint.
 - `verify/rdp_probe.py` — stdlib-only X.224 negotiation + TLS handshake from the host; reports which
   security protocol the server selects.
 - `verify/rdp_login.sh` — runs `xfreerdp3` inside the endpoint image (`--network host`) under Xvfb,
@@ -95,7 +118,12 @@ Screenshots land in `build/endpoints/*.png` (override with `RWS_ENDPOINTS_OUT`).
 - `rdp-xrdp` is not Windows: no RemoteApp/RAIL shell, no RDPGFX H.264; the backend is Xvnc via `libvnc.so`
   (dynamic resize works through a session resize, audio is not configured). xorgxrdp is not installed.
 - `rdp-shadow` mirrors one fixed-size display (no client-driven resize, single shared session, all
-  clients see and control the same desktop). Xvfb runs with Composite disabled so the root colour is captured.
+  clients see and control the same desktop). Its Xvfb used to run with `-extension Composite`; Composite is now
+  enabled (the agent's per-window capture needs it) and the shadow server still captures the root colour, also
+  while windows are redirected (checked by `verify`). `RWS_SHADOW_XVFB_ARGS` adds Xvfb arguments if a FreeRDP
+  version needs the old behaviour; the agent then reports why per-window capture is unavailable and clients stay
+  `RegionCarved`.
+- `rdp-xrdp` has no seamless agent, so no per-window capture (its X display only exists per login).
 - `vnc-tls` uses a self-signed certificate (CN `vnc-tls.rws.test`, SAN `localhost`, `127.0.0.1`, `vnc-tls`);
   clients must trust-on-first-use or load the exported PEM. Plain VncAuth/None are refused on that port.
 - Xvnc blacklisting of repeated failed logins is effectively disabled (`-BlacklistThreshold=1000000`),

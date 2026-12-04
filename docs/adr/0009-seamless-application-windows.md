@@ -36,18 +36,28 @@ Design §40.1 requires an ADR before a foundational decision changes. This is th
 |---|---|---|---|
 | `Unsupported` | No agent and no native channel. | Whole-desktop tiles only. | Seamless mode is unavailable; the reason is listed. |
 | `RegionCarved` | The agent reports the window list and geometry. The controller shows each remote window as a local window that crops that rectangle out of the ordinary desktop session framebuffer. | Works over any RDP/VNC session, any endpoint that can run an agent. New remote windows appear as new local windows. | The picture is a crop of the remote *screen*: a part of a window that is covered remotely shows whatever covers it. Mitigation: focus+raise before input, and overlapped windows carry an `occluded` flag so the UI can badge or dim them. Windows partly off the remote screen are clipped. Minimised remote windows have no pixels. The remote desktop must be at least as large as the windows on it. One remote pointer/focus per session, so two seamless windows of one host cannot be interacted with simultaneously. |
-| `PerWindowCapture` | The agent captures each window's own off-screen contents (X11 Composite redirection and per-window pixmaps) and streams windows individually. | Correct pixels regardless of remote stacking, including covered windows. | Needs a per-window pixel transport that does not exist yet. Wayland endpoints need compositor or portal support; there is no general per-window capture API for arbitrary clients. Input is still injected at remote desktop coordinates, so focus+raise before input is still required. |
+| `PerWindowCapture` | The agent captures each window's own off-screen contents (X11 Composite redirection, per-window pixmaps, Damage) and streams windows individually over the binary frame channel of agent protocol v2. Input is injected by the agent (XTEST). | Correct pixels regardless of remote stacking: covered windows and windows hanging off the remote screen edge are complete. Menus/popups are their own child surfaces. A window is usable even when its region is not visible in the desktop session. | X11 endpoints only (Wayland needs compositor or portal support; there is no general per-window capture API for arbitrary clients). Windows the X server cannot read back (depths other than 24/32, some GPU-direct/overlay surfaces) have no stream and fall back to the desktop crop. Minimised windows have no pixels (last frame stays). Input still goes through the one remote pointer/keyboard: the window is focused/raised first, a point that is off the remote screen cannot be clicked, and two windows of one host cannot be used at the same time. |
 | `RailNative` | RDP RemoteApp / RAIL through FreeRDP's `rail` channel. | Server-driven window lifecycle, per-window updates, no agent. | Future work. Windows endpoints only in practice: RemoteApp needs a Windows edition/role that permits it (Server with RDS, or Enterprise/Education client editions; Pro needs registry allow-listing and is not a supported configuration). xrdp does not implement general RAIL for arbitrary X11 sessions. Only the RDP engine may report this tier; an agent claiming it is downgraded. |
 
 Current implementation status (stated plainly):
 
 - `RegionCarved`: metadata, tracking, policy, coordinate mapping and the X11 agent are implemented and tested.
-  The shell-side rendering of carved local windows is **not** implemented in this change (see Gaps).
-- `PerWindowCapture`: the agent has an experimental one-shot `--per-window-capture <id> <out.ppm>` that proves the
-  X11 mechanism (verified in the integration test: a covered window is captured without the covering window's
-  pixels). There is no streaming. The agent therefore never advertises `per_window_pixels`, and
-  `SeamlessCapabilities::fromAgent` downgrades a `per_window_capture` claim to `RegionCarved` unless the controller
-  declares it can consume per-window streams.
+  It remains the fallback of every agent connection.
+- `PerWindowCapture`: **implemented for X11 endpoints** in `rws-seamless-agent` (capture, throttling, flow
+  control, input injection) and in `rws::seamless` (`AgentClient` + `IWindowFrameSink`, codec, caps). Verified by
+  the integration tests under Xvfb + openbox (covered window shows only its own colour, resize produces a new
+  generation, off-screen part is streamed, close ends the stream, xterm menu is a child surface with its own
+  stream, keys typed into a covered unfocused window arrive there and only there, tiers bound the frame rate, a
+  slow consumer is not flooded) and against the dockerised endpoints (`scripts/endpoints.sh verify`).
+  Wiring the sink to `rws::frame` rings in core and presenting them in the shell is outside `libs/seamless`.
+- Honest reporting: the agent's hello keeps `mode: region_carved` and only *offers* `per_window_pixels`. The
+  controller asks for the frame channel only when it has a frame sink, and `AgentClient::capabilities()` reports
+  `PerWindowCapture` (provenance `Verified`) only after the first frame of the current connection was decoded.
+  An offer or an acknowledgement alone never flips the mode. Connection loss drops it again. Individual windows
+  without a stream (`AgentClient::streams()`) must still be shown as desktop crops.
+- Automatic fallback: no sink, a v1 agent, an agent whose X server lacks Composite/Damage/XFixes, or any
+  frame-channel protocol violation (the connection is dropped and re-established *without* the frame channel)
+  all end in `RegionCarved`, with the reason listed in `SeamlessCapabilities::limits`.
 - `RailNative`: not implemented.
 
 Provenance (`None`, `AgentReported`, `Negotiated`, `Verified`, `UserForced`) is carried with the capabilities so
@@ -81,11 +91,67 @@ the capability panel can distinguish "the agent says so" from "observed working"
   (§8.12, §31) or an SSH tunnel, and must never be exposed on a LAN.
 - **Bounded parsing.** Maximum message size (1 MiB), nesting depth, window count (512), string lengths and
   coordinate ranges are enforced; violations are `ProtocolError`/`ResourceExhausted` and the connection is dropped.
+- **Binary frame channel (v2) is remote input.** It only exists after the controller asked for it and the agent
+  acknowledged; before that a binary header is just an invalid text line. Caps (`FrameLimits`): 16 MiB per
+  message (checked on the 8-byte header, before anything is buffered), window dimension 8192, window area
+  8192x4320, 256 rects per message, cursor 256x256. Every rect must lie inside the declared window size; raw data
+  must be exactly `w*h*4` bytes; zlib data is inflated directly into the destination with the output bounded to
+  exactly `w*h*4` bytes (a decompression bomb is cut off at the rect size and rejected), trailing bytes are an
+  error. Size is fixed per generation, generations only increase, a new generation must start with a keyframe.
+  Frames for windows the tracker does not show cost no memory. The sink supplies the destination buffer and its
+  size; the client never writes outside `stride*(h-1)+w*4`. A hostile-input table covers the codec and the client.
+- **Input injection is the most powerful thing the agent does.** Anyone who can speak to the agent can type and
+  click in that desktop session, which is why the agent stays loopback/stdio/0600-socket only and must be
+  carried by an authenticated channel. Mitigations inside the protocol: `pointer`/`key`/`set_tier` are refused
+  with `hello_required` until the controller has sent its own v2 `hello` on that connection (a v1 client or a
+  stray writer cannot inject by accident); requests name a window that must be in the agent's current window
+  list and be viewable; pointer coordinates are window-local and bounded by the window and the screen; a key
+  press is **not** injected unless the window manager confirmed the target as the active window (otherwise it
+  would be typed into another application); a click is not injected while something else covers that point;
+  there is still no command execution and no kill request. On disconnect or SIGTERM the agent releases every
+  key and button it holds and removes its temporary key mapping.
+- **Input is logged as metadata only.** The agent logs one line per second of activity with the window id and
+  event counts (`input injected: window=0x.. pointer_events=N key_events=M refused=K`), never keysyms, text or
+  coordinates. `AgentClient` logs nothing about input.
+- **Screen-content exposure.** Per-window capture lets the controller read windows that are covered or
+  off-screen in the remote session, i.e. more than a viewer of the remote desktop would see. That is the point
+  of the tier, and it is why the capture only starts on the controller's explicit request and stops (windows
+  un-redirected) when that controller disconnects.
+
+## Agent protocol v2 (per-window streams and input)
+
+- Negotiation. The agent's `hello` line is unchanged in form (`"version":1`) and adds `"max_version":2` plus the
+  caps `per_window_pixels`, `cursor`, `input`; v1 controllers ignore these and keep working (verified: a v1
+  `rws-core` stays connected to the upgraded endpoint agents). A v2 controller sends
+  `{"type":"hello","version":2,"frames":true,"input":true,"encodings":["zlib","raw"]}` and the agent answers
+  `hello_ack` stating what is on. A v1 agent would answer `bad_request`, but is never asked (no `max_version`).
+- Binary messages are interleaved with JSON lines: `0xF5 'W' type 0x00 length:u32le` + payload (0xF5 never
+  starts valid UTF-8). `WindowFrame`: window id, generation, full size, flags (premultiplied alpha, keyframe,
+  end-of-frame), then damage rects each followed by its pixels (B,G,R,A; raw or one zlib stream per rect; zlib
+  level 1, falling back to raw per rect when it does not help). `Cursor`: the XFixes cursor image. Layout in
+  `rws/seamless/frame_codec.h`.
+- Capture. A streamed window is redirected with Composite (automatic, so the ordinary desktop picture is
+  unaffected), `NameWindowPixmap` gives its backing pixmap, Damage (`NonEmpty` level, region fetched at capture
+  time) gives the changed rects, MIT-SHM reads them (XGetImage when SHM attach is refused). Resize and re-map
+  name a new pixmap => new generation + keyframe. Depth-32 (ARGB) windows are flagged premultiplied; depth-24
+  windows are sent with A=0xFF.
+- Rate and back-pressure. Tiers per window (`set_tier`): `auto` (focused window and popups 30 fps, others
+  5 fps), `interactive` 60, `visible` 15, `background` 2, `paused`. Damage accumulates in the X server while a
+  window waits, so an update always carries the latest contents. Frames are only produced while the agent's
+  output buffer is empty and fewer than 3 `sync` markers are unacknowledged by the controller (`sync_ack`), so
+  a slow link or consumer lowers the frame rate instead of queueing stale frames.
+- Input requests `pointer` (move/down/up/wheel at window-local coordinates) and `key` (X11 keysym, down/up,
+  optional modifier mask). Keysym to keycode uses the server's keyboard mapping; Shift is added for level-2
+  symbols; a symbol the layout lacks is bound to a spare keycode temporarily.
 
 ## Input mapping
 
 - Pointer: local content-area point to remote desktop pixel via `CarveMapping` (crop origin plus scale, same
   convention as §13.2). Points outside the content area are never forwarded; drags may clamp to the edge.
+- In `PerWindowCapture` with `capabilities().inputInjection`, core sends window-local points and keysyms with
+  `AgentClient::sendPointer/sendKey`; the agent derives root coordinates from the window's current position and
+  performs the focus/raise + confirmation itself, so input does not depend on the desktop session's framebuffer
+  or on the VNC/RDP input path. The rules below describe the `RegionCarved` path through the desktop session.
 - Input is forwarded only while the remote window is confirmed focused and not occluded (`GesturePolicy`).
   Local focus-in sends `focus` + `raise`; input arriving before confirmation is held, not forwarded, because it
   would land on whatever covers the window remotely. Focus that is refused or times out is reported.
@@ -97,7 +163,11 @@ the capability panel can distinguish "the agent says so" from "observed working"
 - Agent `hello` then `snapshot`, then incremental `window_added` / `window_changed` / `window_removed`.
   `WindowTracker` turns these into Added/Changed/Removed events with stable local ids.
 - Docks, desktop windows, tooltips and notifications are not shown. Menus, popups, combo boxes and other
-  override-redirect windows become frameless child surfaces attached to their parent (or the focused top-level).
+  override-redirect windows become frameless child surfaces attached to their parent (or the focused top-level),
+  positioned at `childSurfaceOffset(child, parent)` from the parent's content origin; in `PerWindowCapture`
+  each has its own stream (auto tier treats popups like the focused window).
+- Stream lifecycle: `IWindowFrameSink::resize` (first frame / new generation) ... `damage` ... `frameComplete`,
+  and `windowClosed` when the window is removed or the agent connection ends.
 - Closing a local window sends a polite close (`_NET_CLOSE_WINDOW` / `WM_DELETE_WINDOW`). The local window stays
   until the agent reports the remote window gone, since the application may ask to save. After a grace period the
   UI reports it as unresponsive. There is no escalation to killing the client.
@@ -116,17 +186,32 @@ session, so a window on a non-visible remote virtual desktop has no pixels and m
 
 ## Consequences
 
-- New module `libs/seamless` (Qt-free, depends only on `rws::base`) and the `rws-seamless-agent` tool.
+- New module `libs/seamless` (Qt-free, depends on `rws::base` and zlib) and the `rws-seamless-agent` tool
+  (xcb, xcb-composite, xcb-damage, xcb-xfixes, xcb-shm, xcb-xtest).
 - §1.2, UC-206 and the roadmap need an editorial update to reference this ADR.
 - Follow-up work in modules not touched here: a `seamless` surface kind in the domain model, agent transport over
   the companion channel, shell rendering of carved windows with the local frame, persistence of colour assignments.
 
 ## Gaps and open questions
 
-- No shell/render integration yet: nothing displays carved windows; this change delivers the logic and the agent.
-- No per-window pixel stream; `PerWindowCapture` is a one-shot proof on X11 only.
+- Core/shell integration of `PerWindowCapture` is not part of `libs/seamless`: core has to implement
+  `IWindowFrameSink` on `rws::frame` rings (one ring per window generation) and route local input to
+  `sendPointer`/`sendKey`; the shell has to present those rings and the child surfaces.
 - No Wayland, Windows or macOS agent. X11 without an EWMH window manager reports `Unsupported`.
-- Occlusion is computed from window rectangles, so shaped or translucent windows are over-reported as covering.
-- A request `result` means "delivered to the window manager"; the effect is confirmed only by later window events.
+- Composite can only return what the X server has: windows drawn through overlays/direct scan-out or by clients
+  that bypass the server's pixmaps (some GPU video paths) may read back black or stale. Not observed with the
+  test endpoints (software X servers); needs checking on real GPU desktops. A remote compositing manager that
+  redirects windows *manually* is compatible (redirection nests), but its effects (shadows, transparency
+  blending) are not part of a window's own pixmap.
+- Shaped windows are streamed as their bounding rectangle; ARGB windows carry alpha, but the shape mask is not sent.
+- One cursor image per session (XFixes), not per window, and no cursor position stream.
+- A key press needs one round trip to the X server to confirm focus; pointer hover raises a covered window
+  (without focusing it) because XTEST cannot target a window that is not on top at that point.
+- Flow control is per connection (3 batches in flight), not per window; a huge keyframe can delay other windows
+  for one batch. Compression is zlib level 1 per rect: cheap, not tuned for video or photographic content.
+- One controller per agent at a time (a second connection waits), as before.
+- Occlusion flags are computed from window rectangles, so shaped or translucent windows are over-reported as covering.
+- A request `result` means "delivered to the window manager / injected"; the effect is confirmed only by later
+  window events.
 - Multi-monitor remote desktops are treated as one rectangle; windows on other remote workspaces are reported by
-  some window managers as unmapped and are hidden.
+  some window managers as unmapped and are hidden (and have no stream while unmapped).

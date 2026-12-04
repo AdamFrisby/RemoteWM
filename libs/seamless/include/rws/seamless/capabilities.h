@@ -38,6 +38,8 @@ struct SeamlessCapabilities {
     bool perWindowPixels = false;       // pixels independent of remote stacking
     bool occlusionFlags = false;        // agent flags overlapped windows
     bool popupTracking = false;         // override-redirect menus/popups are reported
+    bool inputInjection = false;        // agent injects pointer/key input per window (protocol v2, acknowledged)
+    bool cursorShape = false;           // agent sends the remote cursor image on the frame channel
     std::string agent;                  // agent identification string (remote-claimed)
     std::vector<std::string> limits;    // human-readable, shown in the capability panel
 
@@ -48,6 +50,10 @@ struct SeamlessCapabilities {
     static SeamlessCapabilities unsupported(std::string reason);
     // Builds capabilities from an agent hello. A mode the controller cannot honour is downgraded:
     // without controller-side per-window stream support, PerWindowCapture is reported as RegionCarved.
+    //
+    // PerWindowCapture is only reported when `controllerSupportsPerWindowStreams` is true AND the agent lists
+    // "per_window_pixels". AgentClient passes true only after it has decoded a real frame from the agent
+    // (provenance is then raised to Verified); an offer or an acknowledgement alone never flips the mode.
     static SeamlessCapabilities fromAgent(SeamlessMode claimedMode, const std::vector<std::string>& caps,
                                           std::string agent, bool controllerSupportsPerWindowStreams = false);
 };

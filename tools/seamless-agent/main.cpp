@@ -1,12 +1,17 @@
-// rws-seamless-agent — reports the X11 endpoint's window list to the RWS controller and executes polite
-// window requests (ADR 0009, protocol in rws/seamless/protocol.h).
+// rws-seamless-agent — endpoint-side agent for X11 desktops (ADR 0009, protocol in rws/seamless/protocol.h and
+// rws/seamless/frame_codec.h). It reports the window list, executes polite window requests and, for a
+// controller that negotiates protocol v2, streams each window's own pixels (capture.cpp) and injects pointer
+// and key input into windows (input.cpp).
 //
 // SECURITY: this agent has no authentication of its own. It speaks over stdio (default; intended to be
 // spawned through the authenticated companion channel or `ssh host rws-seamless-agent`), a 0600 unix socket,
 // or a TCP socket bound to 127.0.0.1 ONLY (reach it through an SSH tunnel). It must never be exposed on a
-// LAN: anyone who can talk to it can enumerate window titles and focus/close/move windows.
+// LAN: anyone who can talk to it can enumerate window titles, focus/close/move windows, read window contents
+// and type into the session. v2 features are only honoured after the controller's own `hello` request.
 // It can never kill a client: only WM-mediated close (_NET_CLOSE_WINDOW / WM_DELETE_WINDOW) exists.
+// Input requests are logged as metadata (window id, counts); key symbols are never logged.
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -14,13 +19,9 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <xcb/xcb.h>
-#ifdef RWS_HAVE_XCB_COMPOSITE
-#include <xcb/composite.h>
-#endif
 
 #include <algorithm>
 #include <cerrno>
-#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -31,75 +32,18 @@
 #include <string>
 #include <vector>
 
+#include "capture.h"
+#include "input.h"
 #include "rws/seamless/protocol.h"
+#include "x11.h"
 
 using namespace rws::seamless;
+using namespace rws::agent;
 
 namespace {
 
-template <typename T>
-using Reply = std::unique_ptr<T, decltype(&std::free)>;
-template <typename T>
-Reply<T> own(T* p) { return Reply<T>(p, &std::free); }
-
-std::uint64_t nowMs() {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                          std::chrono::steady_clock::now().time_since_epoch()).count());
-}
-
-struct X {
-    xcb_connection_t* c = nullptr;
-    xcb_screen_t* screen = nullptr;
-    xcb_window_t root = 0;
-    std::map<std::string, xcb_atom_t> atoms;
-    std::set<xcb_atom_t> supported;
-    bool ewmhWm = false;
-    std::set<xcb_window_t> selected;
-
-    xcb_atom_t atom(const char* name) {
-        auto it = atoms.find(name);
-        if (it != atoms.end()) return it->second;
-        auto r = own(xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, static_cast<std::uint16_t>(std::strlen(name)), name), nullptr));
-        const xcb_atom_t a = r ? r->atom : static_cast<xcb_atom_t>(XCB_ATOM_NONE);
-        atoms[name] = a;
-        return a;
-    }
-
-    std::vector<std::uint32_t> prop32(xcb_window_t w, xcb_atom_t a, std::uint32_t maxItems) {
-        std::vector<std::uint32_t> out;
-        auto r = own(xcb_get_property_reply(c, xcb_get_property(c, 0, w, a, XCB_GET_PROPERTY_TYPE_ANY, 0, maxItems), nullptr));
-        if (!r || r->format != 32) return out;
-        const auto* d = static_cast<const std::uint32_t*>(xcb_get_property_value(r.get()));
-        const std::size_t n = static_cast<std::size_t>(xcb_get_property_value_length(r.get())) / 4;
-        out.assign(d, d + std::min<std::size_t>(n, maxItems));
-        return out;
-    }
-
-    std::string propBytes(xcb_window_t w, xcb_atom_t a, std::uint32_t maxBytes) {
-        auto r = own(xcb_get_property_reply(c, xcb_get_property(c, 0, w, a, XCB_GET_PROPERTY_TYPE_ANY, 0, maxBytes / 4), nullptr));
-        if (!r || r->format != 8) return {};
-        return std::string(static_cast<const char*>(xcb_get_property_value(r.get())),
-                           static_cast<std::size_t>(xcb_get_property_value_length(r.get())));
-    }
-
-    bool supports(const char* name) { return supported.contains(atom(name)); }
-
-    void clientMessage(xcb_window_t w, xcb_atom_t type, std::uint32_t d0, std::uint32_t d1 = 0, std::uint32_t d2 = 0,
-                       std::uint32_t d3 = 0, std::uint32_t d4 = 0, bool toRoot = true) {
-        xcb_client_message_event_t ev{};
-        ev.response_type = XCB_CLIENT_MESSAGE;
-        ev.format = 32;
-        ev.window = w;
-        ev.type = type;
-        ev.data.data32[0] = d0; ev.data.data32[1] = d1; ev.data.data32[2] = d2;
-        ev.data.data32[3] = d3; ev.data.data32[4] = d4;
-        if (toRoot)
-            xcb_send_event(c, 0, root, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
-                           reinterpret_cast<const char*>(&ev));
-        else
-            xcb_send_event(c, 0, w, XCB_EVENT_MASK_NO_EVENT, reinterpret_cast<const char*>(&ev));
-    }
-};
+volatile std::sig_atomic_t gTerminate = 0;
+void onTerminate(int) { gTerminate = 1; }
 
 bool connectX(X& x) {
     int screenNo = 0;
@@ -230,9 +174,10 @@ DesktopSnapshot collect(X& x) {
     return s;
 }
 
-Hello makeHello(X& x, const DesktopSnapshot& s) {
+Hello makeHello(X& x, const DesktopSnapshot& s, const Capture& capture, const Input& input) {
     Hello h;
-    h.agent = "rws-seamless-agent/0.1 (x11)";
+    h.agent = "rws-seamless-agent/0.2 (x11)";
+    h.maxVersion = kProtocolVersionMax;
     h.desktopWidth = std::max(1, s.desktopWidth);
     h.desktopHeight = std::max(1, s.desktopHeight);
     if (!x.ewmhWm || !(x.supports("_NET_CLIENT_LIST_STACKING") || x.supports("_NET_CLIENT_LIST"))) {
@@ -244,6 +189,10 @@ Hello makeHello(X& x, const DesktopSnapshot& s) {
     if (x.supports("_NET_CLIENT_LIST_STACKING")) h.caps.emplace_back("occlusion");
     if (x.supports("_NET_ACTIVE_WINDOW")) h.caps.emplace_back("focus");
     h.caps.emplace_back("close");  // _NET_CLOSE_WINDOW or WM_DELETE_WINDOW; per-window refusal is reported in result
+    // v2 OFFERS. The mode stays region_carved: per-window capture only starts when a controller asks for it
+    // with its own hello, and the controller only reports it once frames really arrive.
+    if (capture.available()) { h.caps.emplace_back("per_window_pixels"); h.caps.emplace_back("cursor"); }
+    if (input.available()) h.caps.emplace_back("input");
     return h;
 }
 
@@ -257,16 +206,10 @@ std::string execute(X& x, const Request& r, const std::map<RemoteWindowId, Remot
     if (!managed) return "unmanaged_window";
     switch (r.kind) {
         case Request::Kind::Focus:
-            if (!x.supports("_NET_ACTIVE_WINDOW")) return "unsupported";
-            x.clientMessage(win, x.atom("_NET_ACTIVE_WINDOW"), 2 /*pager*/, XCB_CURRENT_TIME, 0);
+            if (!x.activate(win)) return "unsupported";
             break;
         case Request::Kind::Raise:
-            if (x.supports("_NET_RESTACK_WINDOW")) {
-                x.clientMessage(win, x.atom("_NET_RESTACK_WINDOW"), 2, 0, XCB_STACK_MODE_ABOVE);
-            } else {
-                const std::uint32_t v = XCB_STACK_MODE_ABOVE;
-                xcb_configure_window(x.c, win, XCB_CONFIG_WINDOW_STACK_MODE, &v);
-            }
+            x.raise(win);
             break;
         case Request::Kind::Close:
             if (x.supports("_NET_CLOSE_WINDOW")) {
@@ -297,76 +240,73 @@ std::string execute(X& x, const Request& r, const std::map<RemoteWindowId, Remot
         case Request::Kind::Minimise:
             x.clientMessage(win, x.atom("WM_CHANGE_STATE"), 3 /*IconicState*/);
             break;
-        case Request::Kind::Snapshot: break;
+        default: return "bad_request";  // handled by the caller
     }
     xcb_flush(x.c);
     return {};
 }
 
-#ifdef RWS_HAVE_XCB_COMPOSITE
-// EXPERIMENTAL per-window capture: redirect the window off-screen and read its own pixmap, so the result
-// does not depend on what covers it. Writes a binary PPM. Returns an error string or empty.
-std::string dumpWindow(X& x, xcb_window_t win, const char* path) {
-    auto ver = own(xcb_composite_query_version_reply(x.c, xcb_composite_query_version(x.c, 0, 4), nullptr));
-    if (!ver) return "XComposite extension not available on this X server";
-    if (ver->major_version == 0 && ver->minor_version < 2) return "XComposite >= 0.2 required (NameWindowPixmap)";
-    xcb_composite_redirect_window(x.c, win, XCB_COMPOSITE_REDIRECT_AUTOMATIC);
-    xcb_flush(x.c);
-    usleep(400 * 1000);  // redirection re-exposes the window; give the client time to repaint
-    auto geom = own(xcb_get_geometry_reply(x.c, xcb_get_geometry(x.c, win), nullptr));
-    if (!geom) return "window not found";
-    if (geom->depth != 24 && geom->depth != 32) return "unsupported window depth (only 24/32-bit TrueColor)";
-    const xcb_pixmap_t pix = xcb_generate_id(x.c);
-    if (auto e = own(xcb_request_check(x.c, xcb_composite_name_window_pixmap_checked(x.c, win, pix))))
-        return "NameWindowPixmap failed (window not viewable?)";
-    xcb_generic_error_t* err = nullptr;
-    auto img = own(xcb_get_image_reply(x.c, xcb_get_image(x.c, XCB_IMAGE_FORMAT_Z_PIXMAP, pix, 0, 0, geom->width,
-                                                           geom->height, ~0u), &err));
-    std::free(err);
-    xcb_free_pixmap(x.c, pix);
-    xcb_composite_unredirect_window(x.c, win, XCB_COMPOSITE_REDIRECT_AUTOMATIC);
-    xcb_flush(x.c);
-    if (!img) return "GetImage on window pixmap failed";
-    const std::size_t pixels = static_cast<std::size_t>(geom->width) * geom->height;
-    if (static_cast<std::size_t>(xcb_get_image_data_length(img.get())) < pixels * 4) return "unexpected image format (need 32 bpp)";
-    if (xcb_get_setup(x.c)->image_byte_order != XCB_IMAGE_ORDER_LSB_FIRST) return "unsupported server byte order";
-    const std::uint8_t* d = xcb_get_image_data(img.get());
-    FILE* f = std::fopen(path, "wb");
-    if (!f) return "cannot open output file";
-    std::fprintf(f, "P6\n%u %u\n255\n", static_cast<unsigned>(geom->width), static_cast<unsigned>(geom->height));
-    std::vector<std::uint8_t> row(static_cast<std::size_t>(geom->width) * 3);
-    for (std::size_t y = 0; y < geom->height; ++y) {
-        for (std::size_t i = 0; i < geom->width; ++i) {
-            const std::uint8_t* p = d + (y * geom->width + i) * 4;  // BGRX
-            row[i * 3] = p[2]; row[i * 3 + 1] = p[1]; row[i * 3 + 2] = p[0];
-        }
-        std::fwrite(row.data(), 1, row.size(), f);
-    }
-    std::fclose(f);
-    return {};
-}
-#endif
+// One controller connection. Output is non-blocking and buffered: control messages are always queued, frames
+// are only produced while the buffer is empty, so a slow link delays frames instead of piling them up.
+struct Client {
+    int in = -1, out = -1;
+    std::string outbuf;
+    std::size_t outOff = 0;
+    LineFramer framer{64 * 1024};  // requests are tiny
+    int badRequests = 0;
+    bool v2 = false, frames = false, input = false;
+    std::uint64_t syncSent = 0, syncAcked = 0;  // frame-channel flow control (protocol.h "sync")
+    bool mayStream() const { return out >= 0 && frames && drained() && syncSent - syncAcked < kMaxUnackedSyncs; }
 
-bool writeAll(int fd, const std::string& s) {
-    std::size_t off = 0;
-    while (off < s.size()) {
-        const ssize_t n = ::write(fd, s.data() + off, s.size() - off);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            if (errno == EAGAIN) { pollfd p{fd, POLLOUT, 0}; if (poll(&p, 1, 2000) <= 0) return false; continue; }
-            return false;
+    bool connected() const { return out >= 0; }
+    bool drained() const { return outOff >= outbuf.size(); }
+    // False when the connection is dead.
+    bool flush() {
+        while (outOff < outbuf.size()) {
+            const ssize_t n = ::write(out, outbuf.data() + outOff, outbuf.size() - outOff);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                return false;
+            }
+            outOff += static_cast<std::size_t>(n);
         }
-        off += static_cast<std::size_t>(n);
+        if (drained()) { outbuf.clear(); outOff = 0; }
+        else if (outOff > (1u << 20)) { outbuf.erase(0, outOff); outOff = 0; }
+        return true;
     }
-    return true;
+    bool send(const std::string& s) {
+        if (out < 0) return false;
+        if (outbuf.size() - outOff + s.size() > (96u << 20)) return false;  // controller stopped reading: give up on it
+        outbuf += s;
+        return flush();
+    }
+    bool flushBlocking(int timeoutMs) {
+        const std::uint64_t until = nowMs() + static_cast<std::uint64_t>(timeoutMs);
+        while (!drained()) {
+            if (!flush()) return false;
+            if (drained()) break;
+            const std::uint64_t now = nowMs();
+            if (now >= until) return false;
+            pollfd p{out, POLLOUT, 0};
+            poll(&p, 1, static_cast<int>(until - now));
+        }
+        return true;
+    }
+};
+
+void setNonBlocking(int fd) {
+    const int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 }
 
 int usage() {
     std::fputs(
         "usage: rws-seamless-agent [--stdio | --listen-unix PATH | --listen-tcp PORT] [--once]\n"
-        "       rws-seamless-agent --per-window-capture WINDOW_ID OUT.ppm   (experimental, XComposite)\n"
         "  DISPLAY selects the X server. --listen-tcp binds 127.0.0.1 only; there is no authentication:\n"
-        "  carry the stream over the RWS companion channel or an SSH tunnel, never expose it on a network.\n",
+        "  carry the stream over the RWS companion channel or an SSH tunnel, never expose it on a network.\n"
+        "  A controller that negotiates protocol v2 can receive per-window pixel streams (XComposite/XDamage)\n"
+        "  and inject pointer/key input into windows (XTEST).\n",
         stderr);
     return 2;
 }
@@ -387,165 +327,286 @@ int main(int argc, char** argv) {
             transport = Transport::Tcp;
             tcpPort = std::atoi(argv[++i]);
             if (tcpPort <= 0 || tcpPort > 65535) return usage();
-        } else if (a == "--per-window-capture" && i + 2 < argc) {
-#ifdef RWS_HAVE_XCB_COMPOSITE
-            X x;
-            if (!connectX(x)) { std::fputs("rws-seamless-agent: cannot connect to X display\n", stderr); return 1; }
-            const auto id = static_cast<xcb_window_t>(std::strtoul(argv[i + 1], nullptr, 0));
-            const std::string err = dumpWindow(x, id, argv[i + 2]);
-            if (!err.empty()) { std::fprintf(stderr, "rws-seamless-agent: per-window capture failed: %s\n", err.c_str()); return 1; }
-            return 0;
-#else
-            std::fputs("rws-seamless-agent: built without XComposite; per-window capture unsupported\n", stderr);
-            return 3;
-#endif
         } else return usage();
     }
     std::signal(SIGPIPE, SIG_IGN);
+    struct sigaction sa {};
+    sa.sa_handler = onTerminate;  // no SA_RESTART: poll() returns and held keys are released before exiting
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
 
     X x;
     if (!connectX(x)) { std::fputs("rws-seamless-agent: cannot connect to X display\n", stderr); return 1; }
+    Capture capture(x);
+    Input input(x);
+    if (!capture.available())
+        std::fprintf(stderr, "rws-seamless-agent: per-window capture unavailable: %s\n", capture.unavailableReason().c_str());
+    if (!input.available()) std::fputs("rws-seamless-agent: input injection unavailable: no XTEST extension\n", stderr);
 
-    int listener = -1, in = -1, out = -1;
-    if (transport == Transport::Stdio) { in = STDIN_FILENO; out = STDOUT_FILENO; }
-    else if (transport == Transport::Unix) {
-        sockaddr_un sa{};
-        sa.sun_family = AF_UNIX;
-        if (unixPath.size() >= sizeof sa.sun_path) return usage();
-        std::memcpy(sa.sun_path, unixPath.c_str(), unixPath.size());
+    int listener = -1;
+    Client client;
+    if (transport == Transport::Stdio) {
+        client.in = STDIN_FILENO;
+        client.out = STDOUT_FILENO;
+        setNonBlocking(client.out);
+    } else if (transport == Transport::Unix) {
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        if (unixPath.size() >= sizeof addr.sun_path) return usage();
+        std::memcpy(addr.sun_path, unixPath.c_str(), unixPath.size());
         ::unlink(unixPath.c_str());
         listener = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         const mode_t old = ::umask(0177);  // socket is owner-only
-        const int rc = ::bind(listener, reinterpret_cast<sockaddr*>(&sa), sizeof sa);
+        const int rc = ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr);
         ::umask(old);
         if (listener < 0 || rc != 0 || ::listen(listener, 1) != 0) { std::perror("rws-seamless-agent: unix listen"); return 1; }
     } else {
-        sockaddr_in sa{};
-        sa.sin_family = AF_INET;
-        sa.sin_port = htons(static_cast<std::uint16_t>(tcpPort));
-        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // loopback only, by design not configurable
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<std::uint16_t>(tcpPort));
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // loopback only, by design not configurable
         listener = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         const int one = 1;
         ::setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-        if (listener < 0 || ::bind(listener, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || ::listen(listener, 1) != 0) {
+        if (listener < 0 || ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || ::listen(listener, 1) != 0) {
             std::perror("rws-seamless-agent: tcp listen");
             return 1;
         }
     }
 
     std::map<RemoteWindowId, RemoteWindow> known;
+    std::int32_t desktopW = 1, desktopH = 1;
     std::uint64_t seq = 0;
-    LineFramer framer(64 * 1024);  // requests are tiny
     bool dirty = false;
     std::uint64_t dirtySince = 0;
-    int badRequests = 0;
+    // Input requests are logged as metadata only: counts per second, never coordinates or keysyms.
+    std::uint32_t loggedPointer = 0, loggedKeys = 0, loggedRefused = 0;
+    RemoteWindowId loggedWindow = 0;
+    std::uint64_t logSince = 0;
 
     auto sendFull = [&]() -> bool {
         DesktopSnapshot s = collect(x);
         s.seq = ++seq;
+        desktopW = std::max(1, s.desktopWidth);
+        desktopH = std::max(1, s.desktopHeight);
         known.clear();
         for (const auto& w : s.windows) known[w.id] = w;
-        return writeAll(out, encode(s));
+        const bool ok = client.send(encode(s));
+        capture.sync(known);
+        return ok;
     };
     auto greet = [&]() -> bool {
         DesktopSnapshot s = collect(x);
-        if (!writeAll(out, encode(makeHello(x, s)))) return false;
+        if (!client.send(encode(makeHello(x, s, capture, input)))) return false;
         return sendFull();
     };
     auto dropClient = [&]() {
-        if (transport != Transport::Stdio && in >= 0) ::close(in);
-        in = out = -1;
-        framer = LineFramer(64 * 1024);
-        badRequests = 0;
+        capture.stop();
+        input.releaseAll();
+        if (transport != Transport::Stdio && client.in >= 0) ::close(client.in);
+        client = Client{};
     };
-
-    if (transport == Transport::Stdio) {
-        if (!greet()) return 0;
-        if (once) return 0;
-    }
-
-    for (;;) {
-        if (xcb_connection_has_error(x.c)) { std::fputs("rws-seamless-agent: X connection lost\n", stderr); return 1; }
-        pollfd fds[3];
-        nfds_t n = 0;
-        fds[n++] = {xcb_get_file_descriptor(x.c), POLLIN, 0};
-        const nfds_t inIdx = n;
-        if (in >= 0) fds[n++] = {in, POLLIN, 0};
-        const nfds_t lsIdx = n;
-        if (listener >= 0 && in < 0) fds[n++] = {listener, POLLIN, 0};
-        int timeout = -1;
-        if (dirty) {
-            const std::uint64_t due = dirtySince + 30, now = nowMs();
-            timeout = now >= due ? 0 : static_cast<int>(due - now);
+    auto flushInputLog = [&](std::uint64_t now) {
+        if (loggedPointer + loggedKeys + loggedRefused == 0 || now < logSince + 1000) return;
+        std::fprintf(stderr, "rws-seamless-agent: input injected: window=0x%llx pointer_events=%u key_events=%u refused=%u\n",
+                     static_cast<unsigned long long>(loggedWindow), loggedPointer, loggedKeys, loggedRefused);
+        loggedPointer = loggedKeys = loggedRefused = 0;
+    };
+    // Returns the error token ("" = ok) of one v2 request.
+    auto executeV2 = [&](const Request& r) -> std::string {
+        if (r.kind == Request::Kind::Hello) {
+            if (client.v2) return "already_negotiated";
+            if (r.hello.version < 2) return "unsupported_version";
+            client.v2 = true;
+            HelloAck ack;
+            ack.req = r.req;
+            if (r.hello.frames) {
+                if (capture.available()) {
+                    ack.encoding = r.hello.encodings.empty() ? PixelEncoding::Zlib : r.hello.encodings.front();
+                    ack.frames = client.frames = true;
+                    ack.cursor = capture.cursorAvailable();
+                } else {
+                    ack.reason = capture.unavailableReason();
+                }
+            }
+            if (r.hello.input) ack.input = client.input = input.available();
+            std::fprintf(stderr, "rws-seamless-agent: controller hello v%d: frames=%s (%s%s) input=%s\n", r.hello.version,
+                         ack.frames ? "on" : "off", toString(ack.encoding), capture.usesShm() ? ", shm" : ", getimage",
+                         ack.input ? "on" : "off");
+            if (!client.send(encode(ack))) return "io";
+            if (ack.frames) {  // binary messages may follow the ack from here on
+                capture.start(ack.encoding);
+                capture.sync(known);
+            }
+            return "-";  // already answered with hello_ack
         }
-        if (poll(fds, n, timeout) < 0 && errno != EINTR) return 1;
-
-        // X events: anything relevant just marks the model dirty; updates are coalesced (30 ms).
+        if (!client.v2) return "hello_required";
+        if (r.kind == Request::Kind::SyncAck) {
+            if (r.req > client.syncAcked && r.req <= client.syncSent) client.syncAcked = r.req;
+            return "-";
+        }
+        auto it = known.find(r.window);
+        if (r.kind == Request::Kind::SetTier || r.kind == Request::Kind::Refresh) {
+            if (!client.frames) return "unsupported";
+            if (it == known.end()) return "not_found";
+            const bool ok = r.kind == Request::Kind::SetTier ? capture.setTier(r.window, r.tier) : capture.refresh(r.window);
+            return ok ? "" : "not_streamed";
+        }
+        if (!client.input) return "unsupported";
+        if (it == known.end()) return "not_found";
+        if (!it->second.state.mapped || it->second.state.minimised) return "not_viewable";
+        const std::uint64_t now = nowMs();
+        if (loggedPointer + loggedKeys + loggedRefused == 0) logSince = now;
+        loggedWindow = r.window;
+        const std::string err = r.kind == Request::Kind::Pointer ? input.pointer(it->second, r.pointer, desktopW, desktopH)
+                                                                 : input.key(it->second, r.key);
+        if (!err.empty()) ++loggedRefused;
+        else if (r.kind == Request::Kind::Pointer) ++loggedPointer;
+        else ++loggedKeys;
+        return err;
+    };
+    auto drainX = [&]() {
         while (xcb_generic_event_t* raw = xcb_poll_for_event(x.c)) {
             auto ev = own(raw);
             const int type = ev->response_type & 0x7f;
             if (type == 0) continue;  // error for a window that vanished: ignore
             if (type == XCB_MOTION_NOTIFY) continue;
+            if (type == XCB_MAPPING_NOTIFY) { input.mappingChanged(); continue; }
+            if (capture.handleEvent(ev.get())) continue;  // damage / cursor: pixels changed, the window list did not
             if (!dirty) { dirty = true; dirtySince = nowMs(); }
         }
+    };
 
-        if (listener >= 0 && in < 0 && n > lsIdx && (fds[lsIdx].revents & POLLIN)) {
-            const int c = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);  // one controller at a time
+    if (transport == Transport::Stdio) {
+        if (!greet()) return 0;
+        if (once) { client.flushBlocking(5000); return 0; }
+    }
+
+    bool readable = false, acceptable = false;
+    for (;;) {
+        if (gTerminate) { capture.stop(); input.releaseAll(); return 0; }
+        if (xcb_connection_has_error(x.c)) { std::fputs("rws-seamless-agent: X connection lost\n", stderr); return 1; }
+
+        if (acceptable && !client.connected()) {
+            const int c = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);  // one controller at a time
             if (c >= 0) {
-                in = out = c;
+                client.in = client.out = c;
                 if (!greet()) dropClient();
-                else if (once) return 0;
+                else if (once) { client.flushBlocking(5000); return 0; }
                 dirty = false;
             }
-            continue;
         }
-
-        if (in >= 0 && n > inIdx && (fds[inIdx].revents & (POLLIN | POLLHUP | POLLERR))) {
+        if (readable && client.in >= 0) {
             char buf[4096];
-            const ssize_t got = ::read(in, buf, sizeof buf);
+            const ssize_t got = ::read(client.in, buf, sizeof buf);
             bool drop = got <= 0 && !(got < 0 && (errno == EINTR || errno == EAGAIN));
-            if (got > 0 && !framer.feed(std::string_view(buf, static_cast<std::size_t>(got)))) drop = true;
+            if (got > 0 && !client.framer.feed(std::string_view(buf, static_cast<std::size_t>(got)))) drop = true;
             while (!drop) {
-                auto line = framer.next();
-                if (!line) { drop = framer.failed(); break; }
+                auto line = client.framer.next();
+                if (!line) { drop = client.framer.failed(); break; }
                 auto req = parseRequest(*line);
                 if (!req) {
                     // Malformed input from the controller side: answer, and hang up if it keeps coming.
-                    if (++badRequests > 16 || !writeAll(out, encode(RequestResult{0, false, "bad_request"}))) drop = true;
+                    if (++client.badRequests > 16 || !client.send(encode(RequestResult{0, false, "bad_request"}))) drop = true;
                     continue;
                 }
-                if (req->kind == Request::Kind::Snapshot) {
-                    if (!sendFull() || !writeAll(out, encode(RequestResult{req->req, true, {}}))) drop = true;
-                    continue;
+                std::string err;
+                switch (req->kind) {
+                    case Request::Kind::Snapshot:
+                        if (!sendFull()) drop = true;
+                        break;
+                    case Request::Kind::Hello:
+                    case Request::Kind::SetTier:
+                    case Request::Kind::Refresh:
+                    case Request::Kind::Pointer:
+                    case Request::Kind::Key:
+                    case Request::Kind::SyncAck:
+                        err = executeV2(*req);
+                        break;
+                    default:
+                        err = execute(x, *req, known);
+                        break;
                 }
-                const std::string err = execute(x, *req, known);
-                if (!writeAll(out, encode(RequestResult{req->req, err.empty(), err}))) drop = true;
+                if (err == "io") { drop = true; continue; }
+                if (err == "-") continue;
+                // "req":0 marks a request whose result nobody waits for (pointer moves): stay quiet unless it failed.
+                const bool quiet = req->req == 0 && err.empty() &&
+                                   (req->kind == Request::Kind::Pointer || req->kind == Request::Kind::Key ||
+                                    req->kind == Request::Kind::Refresh);
+                if (!quiet && !client.send(encode(RequestResult{req->req, err.empty(), err}))) drop = true;
             }
             if (drop) {
-                if (transport == Transport::Stdio) return 0;  // controller went away
+                if (transport == Transport::Stdio) { capture.stop(); input.releaseAll(); return 0; }  // controller went away
                 dropClient();
             }
         }
+        readable = acceptable = false;
 
+        drainX();
+        if (capture.takeResyncRequest() && !dirty) { dirty = true; dirtySince = nowMs() - 30; }
+        // Window-list changes are coalesced (30 ms) and sent as a diff.
         if (dirty && nowMs() >= dirtySince + 30) {
             dirty = false;
-            if (out < 0) continue;
-            DesktopSnapshot s = collect(x);
-            std::map<RemoteWindowId, RemoteWindow> next;
-            for (const auto& w : s.windows) next[w.id] = w;
-            bool ok = true;
-            for (const auto& [id, w] : known)
-                if (!next.contains(id)) ok = ok && writeAll(out, encode(WindowRemoved{++seq, id}));
-            for (const auto& w : s.windows) {  // bottom-to-top
-                auto it = known.find(w.id);
-                if (it == known.end()) ok = ok && writeAll(out, encode(WindowAdded{++seq, w}));
-                else if (!(it->second == w)) ok = ok && writeAll(out, encode(WindowChanged{++seq, w}));
+            if (client.connected()) {
+                DesktopSnapshot s = collect(x);
+                desktopW = std::max(1, s.desktopWidth);
+                desktopH = std::max(1, s.desktopHeight);
+                std::map<RemoteWindowId, RemoteWindow> next;
+                for (const auto& w : s.windows) next[w.id] = w;
+                bool ok = true;
+                for (const auto& [id, w] : known)
+                    if (!next.contains(id)) ok = ok && client.send(encode(WindowRemoved{++seq, id}));
+                for (const auto& w : s.windows) {  // bottom-to-top
+                    auto it = known.find(w.id);
+                    if (it == known.end()) ok = ok && client.send(encode(WindowAdded{++seq, w}));
+                    else if (!(it->second == w)) ok = ok && client.send(encode(WindowChanged{++seq, w}));
+                }
+                known = std::move(next);
+                capture.sync(known);  // after the JSON: a window is always announced before its first frame
+                if (!ok) {
+                    if (transport == Transport::Stdio) return 0;
+                    dropClient();
+                }
             }
-            known = std::move(next);
-            if (!ok) {
+        }
+        // Frames: only while nothing is waiting to be written (back-pressure: latest contents win).
+        // End to end, at most kMaxUnackedSyncs batches are in flight (the controller acknowledges each one).
+        if (client.mayStream()) {
+            std::string frames;
+            capture.pump(nowMs(), frames, 4u << 20);
+            if (!frames.empty()) frames += encode(Sync{++client.syncSent});
+            if (!frames.empty() && !client.send(frames)) {
                 if (transport == Transport::Stdio) return 0;
                 dropClient();
             }
         }
+        if (client.connected() && !client.flush()) {
+            if (transport == Transport::Stdio) return 0;
+            dropClient();
+        }
+        flushInputLog(nowMs());
+        drainX();  // events that arrived while we were waiting for replies above
+        xcb_flush(x.c);
+
+        pollfd fds[4];
+        nfds_t n = 0;
+        fds[n++] = {xcb_get_file_descriptor(x.c), POLLIN, 0};
+        int inIdx = -1, lsIdx = -1, outIdx = -1;
+        if (client.in >= 0) { inIdx = static_cast<int>(n); fds[n++] = {client.in, POLLIN, 0}; }
+        if (listener >= 0 && !client.connected()) { lsIdx = static_cast<int>(n); fds[n++] = {listener, POLLIN, 0}; }
+        if (client.connected() && !client.drained()) { outIdx = static_cast<int>(n); fds[n++] = {client.out, POLLOUT, 0}; }
+        int timeout = 1000;  // also bounds how long an event buffered inside xcb can go unnoticed
+        if (dirty) {
+            const std::uint64_t due = dirtySince + 30, now = nowMs();
+            timeout = std::min(timeout, now >= due ? 0 : static_cast<int>(due - now));
+        }
+        if (client.mayStream()) {
+            const int t = capture.timeoutMs(nowMs());
+            if (t >= 0) timeout = std::min(timeout, t);
+        }
+        if (poll(fds, n, timeout) < 0 && errno != EINTR) return 1;
+        readable = inIdx >= 0 && (fds[inIdx].revents & (POLLIN | POLLHUP | POLLERR));
+        acceptable = lsIdx >= 0 && (fds[lsIdx].revents & POLLIN);
+        (void)outIdx;
     }
 }
