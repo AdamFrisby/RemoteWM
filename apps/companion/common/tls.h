@@ -1,0 +1,81 @@
+// Shared TLS 1.3 / framing / small crypto helpers for rws-companion and its client.
+// Qt-free; OpenSSL only. Internal to apps/companion (not a public RWS API).
+#pragma once
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "rws/base/result.h"
+
+struct ssl_st;
+struct ssl_ctx_st;
+
+namespace rws::companion::tls {
+
+struct Identity {
+    std::string certificatePem;  // self-signed Ed25519 certificate (public)
+    std::string privateKeyPem;   // SECRET: PKCS#8 PEM. Never log.
+};
+
+Result<Identity> generateIdentity(std::string_view commonName);
+// Lowercase hex SHA-256 of the DER certificate.
+Result<std::string> fingerprintOfPem(std::string_view certificatePem);
+
+using Bytes32 = std::array<std::uint8_t, 32>;
+Bytes32 sha256(std::string_view data);
+Bytes32 hmacSha256(std::span<const std::uint8_t> key, std::string_view data);
+bool constantTimeEqual(std::span<const std::uint8_t> a, std::span<const std::uint8_t> b) noexcept;
+Status randomBytes(std::span<std::uint8_t> out);
+std::string toHex(std::span<const std::uint8_t> data);
+Result<std::vector<std::uint8_t>> fromHex(std::string_view hex);
+
+class Context {
+public:
+    // TLS 1.3 only; presents `identity`; requires a peer certificate but accepts any chain:
+    // the caller MUST check Connection::peerFingerprint() against its pin.
+    static Result<std::shared_ptr<Context>> create(const Identity& identity, bool server);
+    ~Context();
+    ssl_ctx_st* native() const noexcept { return ctx_; }
+
+private:
+    ssl_ctx_st* ctx_ = nullptr;
+};
+
+class Connection {
+public:
+    static Result<std::unique_ptr<Connection>> connect(Context& ctx, const std::string& host, std::uint16_t port,
+                                                       std::chrono::milliseconds timeout);
+    // Takes ownership of `fd` (closed on failure too).
+    static Result<std::unique_ptr<Connection>> accept(Context& ctx, int fd, std::chrono::milliseconds timeout);
+    ~Connection();
+
+    const std::string& peerFingerprint() const noexcept { return peerFingerprint_; }
+    Result<Bytes32> exportKeyingMaterial(std::string_view label);
+    Status writeAll(std::span<const std::uint8_t> data);
+    // Unavailable + "eof" if the peer closed before the first byte.
+    Status readExact(std::span<std::uint8_t> out);
+
+private:
+    Connection() = default;
+    Status handshake(Context& ctx, bool server, std::chrono::milliseconds timeout);
+    int fd_ = -1;
+    ssl_st* ssl_ = nullptr;
+    std::string peerFingerprint_;
+};
+
+inline constexpr std::size_t kMaxFrame = 64 * 1024;
+Status writeFrame(Connection& c, const std::string& payload);
+Result<std::string> readFrame(Connection& c);
+
+// Enrolment proof (see companion.proto). role is "client" or "server".
+std::string normaliseEnrolCode(std::string_view code);  // strips '-'/' ', lowercases
+Bytes32 enrolKeyFromCode(std::string_view code);
+Bytes32 enrolProof(const Bytes32& enrolKey, std::string_view role, const Bytes32& exporter);
+inline constexpr std::string_view kEnrolExporterLabel = "EXPORTER-rws-companion-enrol";
+
+}  // namespace rws::companion::tls

@@ -1,0 +1,232 @@
+#include <algorithm>
+#include <fstream>
+#include <optional>
+#include <sstream>
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <google/protobuf/util/json_util.h>
+
+#include "companion_state.pb.h"
+#include "relay.h"
+#include "rws/base/ids.h"
+
+namespace rws::companion {
+namespace st = rws::companion::state::v1;
+namespace fs = std::filesystem;
+
+namespace {
+
+struct FileLock {
+    int fd = -1;
+    explicit FileLock(const fs::path& dir) {
+        fd = ::open((dir / "lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (fd >= 0) ::flock(fd, LOCK_EX);
+    }
+    ~FileLock() {
+        if (fd >= 0) { ::flock(fd, LOCK_UN); ::close(fd); }
+    }
+};
+
+std::string readAll(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+Status writeAtomic(const fs::path& p, const std::string& data) {
+    const fs::path tmp = p.string() + ".tmp";
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return fail(ErrorCode::IoError, "cannot write " + p.filename().string());
+    bool ok = ::write(fd, data.data(), data.size()) == static_cast<ssize_t>(data.size()) && ::fsync(fd) == 0;
+    ::close(fd);
+    if (!ok || ::rename(tmp.c_str(), p.c_str()) != 0) return fail(ErrorCode::IoError, "cannot write " + p.filename().string());
+    return {};
+}
+
+// A missing file is an empty document. A corrupt file is an error (fail closed: never
+// silently forget pins or resurrect consumed codes).
+template <typename Msg>
+Result<Msg> loadJson(const fs::path& p) {
+    Msg m;
+    if (!fs::exists(p)) return m;
+    const std::string text = readAll(p);
+    if (text.size() > 4 * 1024 * 1024) return fail(ErrorCode::ResourceExhausted, p.filename().string() + " is too large");
+    if (!google::protobuf::util::JsonStringToMessage(text, &m).ok())
+        return fail(ErrorCode::Internal, p.filename().string() + " is corrupt");
+    return m;
+}
+
+template <typename Msg>
+Status saveJson(const fs::path& p, const Msg& m) {
+    google::protobuf::util::JsonPrintOptions opts;
+    opts.add_whitespace = true;
+    opts.preserve_proto_field_names = true;
+    std::string out;
+    if (!google::protobuf::util::MessageToJsonString(m, &out, opts).ok()) return fail(ErrorCode::Internal, "state encoding failed");
+    return writeAtomic(p, out);
+}
+
+Controller controllerFrom(const st::ControllerRecord& r) {
+    Controller c;
+    c.fingerprint = r.fingerprint();
+    c.name = r.name();
+    c.enrolledAtUnixMs = r.enrolled_at_unix_ms();
+    for (const auto& s : r.scopes())
+        if (int v = scopeFromName(s)) c.scopes.push_back(v);
+    return c;
+}
+
+}  // namespace
+
+bool Controller::has(int scope) const { return std::ranges::find(scopes, scope) != scopes.end(); }
+
+StateStore::StateStore(fs::path dir) : dir_(std::move(dir)) {}
+
+Status StateStore::init(const std::string& companionName) {
+    std::error_code ec;
+    fs::create_directories(dir_, ec);
+    if (ec) return fail(ErrorCode::IoError, "cannot create state directory " + dir_.string());
+    ::chmod(dir_.c_str(), 0700);
+    FileLock lock(dir_);
+    if (!fs::exists(dir_ / "cert.pem") || !fs::exists(dir_ / "key.pem")) {
+        auto id = tls::generateIdentity(companionName);
+        if (!id) return std::unexpected(id.error());
+        if (auto s = writeAtomic(dir_ / "key.pem", id->privateKeyPem); !s) return s;
+        if (auto s = writeAtomic(dir_ / "cert.pem", id->certificatePem); !s) return s;
+    }
+    identity_ = tls::Identity{readAll(dir_ / "cert.pem"), readAll(dir_ / "key.pem")};
+    auto fp = tls::fingerprintOfPem(identity_.certificatePem);
+    if (!fp) return fail(ErrorCode::Internal, "stored companion certificate is unreadable");
+    fingerprint_ = *fp;
+    companionId_ = readAll(dir_ / "companion_id");
+    if (!Uuid::parse(companionId_)) {
+        companionId_ = Uuid::generate().toString();
+        if (auto s = writeAtomic(dir_ / "companion_id", companionId_); !s) return s;
+    }
+    return {};
+}
+
+Result<std::vector<Controller>> StateStore::controllers() const {
+    FileLock lock(dir_);
+    auto file = loadJson<st::ControllersFile>(dir_ / "controllers.json");
+    if (!file) return std::unexpected(file.error());
+    std::vector<Controller> out;
+    for (const auto& r : file->controllers()) out.push_back(controllerFrom(r));
+    return out;
+}
+
+Result<Controller> StateStore::findController(const std::string& fingerprint) const {
+    auto all = controllers();
+    if (!all) return std::unexpected(all.error());
+    for (auto& c : *all)
+        if (c.fingerprint.size() == 64 && c.fingerprint == fingerprint) return c;
+    return fail(ErrorCode::NotFound, "controller not enrolled");
+}
+
+Status StateStore::revokeController(const std::string& prefix) {
+    if (prefix.size() < 8) return fail(ErrorCode::InvalidArgument, "fingerprint prefix must be at least 8 hex chars");
+    FileLock lock(dir_);
+    auto file = loadJson<st::ControllersFile>(dir_ / "controllers.json");
+    if (!file) return std::unexpected(file.error());
+    st::ControllersFile kept;
+    for (const auto& r : file->controllers())
+        if (!r.fingerprint().starts_with(prefix)) *kept.add_controllers() = r;
+    if (kept.controllers_size() == file->controllers_size()) return fail(ErrorCode::NotFound, "no enrolled controller matches");
+    return saveJson(dir_ / "controllers.json", kept);
+}
+
+Result<std::string> StateStore::createEnrolmentCode(const std::vector<int>& scopes, std::chrono::seconds ttl, std::int64_t nowMs) {
+    if (scopes.empty()) return fail(ErrorCode::InvalidArgument, "at least one scope is required");
+    for (int s : scopes)
+        if (!scopeImplemented(s))
+            return fail(ErrorCode::Unsupported, std::string("scope is not implemented by this companion: ") + scopeName(s));
+    if (ttl.count() < 30 || ttl.count() > 3600) return fail(ErrorCode::InvalidArgument, "ttl must be 30..3600 seconds");
+    std::uint8_t raw[16];
+    if (auto s = tls::randomBytes(raw); !s) return std::unexpected(s.error());
+    const std::string hex = tls::toHex(raw);
+    std::string code;
+    for (std::size_t i = 0; i < hex.size(); i += 4) {
+        if (i) code.push_back('-');
+        code.append(hex, i, 4);
+    }
+    const auto key = tls::enrolKeyFromCode(code);
+    FileLock lock(dir_);
+    auto file = loadJson<st::PendingFile>(dir_ / "pending_enrolments.json");
+    if (!file) return std::unexpected(file.error());
+    st::PendingFile pending;
+    for (const auto& p : file->pending())
+        if (p.expires_at_unix_ms() > nowMs) *pending.add_pending() = p;
+    if (pending.pending_size() >= 8) return fail(ErrorCode::ResourceExhausted, "too many pending enrolment codes");
+    auto* p = pending.add_pending();
+    p->set_key(tls::toHex(key));
+    p->set_expires_at_unix_ms(nowMs + ttl.count() * 1000);
+    for (int s : scopes) p->add_scopes(scopeName(s));
+    if (auto s = saveJson(dir_ / "pending_enrolments.json", pending); !s) return std::unexpected(s.error());
+    return code;
+}
+
+Result<Controller> StateStore::completeEnrolment(const tls::Bytes32& exporter, std::string_view clientProof,
+                                                 const std::string& controllerFingerprint, const std::string& controllerName,
+                                                 std::int64_t nowMs, tls::Bytes32& serverProofOut) {
+    FileLock lock(dir_);
+    auto file = loadJson<st::PendingFile>(dir_ / "pending_enrolments.json");
+    if (!file) return std::unexpected(file.error());
+    st::PendingFile remaining;
+    std::optional<st::ControllerRecord> enrolled;
+    for (const auto& p : file->pending()) {
+        if (p.expires_at_unix_ms() <= nowMs) continue;  // expired: drop
+        auto keyBytes = tls::fromHex(p.key());
+        tls::Bytes32 key{};
+        bool match = false;
+        if (!enrolled && keyBytes && keyBytes->size() == key.size()) {
+            std::copy(keyBytes->begin(), keyBytes->end(), key.begin());
+            const auto want = tls::enrolProof(key, "client", exporter);
+            match = tls::constantTimeEqual(want, {reinterpret_cast<const std::uint8_t*>(clientProof.data()), clientProof.size()});
+        }
+        if (match) {
+            st::ControllerRecord r;
+            r.set_fingerprint(controllerFingerprint);
+            r.set_name(controllerName);
+            *r.mutable_scopes() = p.scopes();
+            r.set_enrolled_at_unix_ms(nowMs);
+            serverProofOut = tls::enrolProof(key, "server", exporter);
+            enrolled = std::move(r);
+            continue;  // one-time: consumed
+        }
+        *remaining.add_pending() = p;
+    }
+    if (!enrolled) {
+        st::PendingFile kept;
+        for (auto p : remaining.pending()) {
+            p.set_failed_attempts(p.failed_attempts() + 1);
+            if (p.failed_attempts() < 5) *kept.add_pending() = p;
+        }
+        (void)saveJson(dir_ / "pending_enrolments.json", kept);
+        return fail(ErrorCode::Unauthenticated, "no pending enrolment matches");
+    }
+    if (auto s = saveJson(dir_ / "pending_enrolments.json", remaining); !s) return std::unexpected(s.error());
+    auto existing = loadJson<st::ControllersFile>(dir_ / "controllers.json");
+    if (!existing) return std::unexpected(existing.error());
+    st::ControllersFile all;
+    for (const auto& r : existing->controllers())
+        if (r.fingerprint() != controllerFingerprint) *all.add_controllers() = r;
+    if (all.controllers_size() >= 64) return fail(ErrorCode::ResourceExhausted, "too many enrolled controllers");
+    *all.add_controllers() = *enrolled;
+    if (auto s = saveJson(dir_ / "controllers.json", all); !s) return std::unexpected(s.error());
+    return controllerFrom(*enrolled);
+}
+
+void StateStore::audit(const std::string& line) const {
+    int fd = ::open((dir_ / "audit.log").c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    std::string out = line + "\n";
+    (void)!::write(fd, out.data(), out.size());
+    ::close(fd);
+}
+
+}  // namespace rws::companion

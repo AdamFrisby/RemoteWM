@@ -1,0 +1,58 @@
+// On-disk formats of rws-companion (proto3 JSON mapping, snake_case field names).
+// Not part of the wire contract.
+syntax = "proto3";
+package rws.companion.state.v1;
+
+message AllowedEndpointEntry {
+  string mac = 1;
+  string name = 2;
+}
+
+message WakeSection {
+  repeated uint32 ports = 1;             // default [9, 7]
+  string interface = 2;                  // default: all broadcast-capable interfaces
+  optional bool interface_broadcasts = 3;  // default true
+  bool limited_broadcast = 4;
+  repeated string addresses = 5;         // extra directed-broadcast / unicast IPv4 addresses
+  uint32 bursts = 6;                     // default 3
+  optional uint32 burst_interval_ms = 7; // default 150
+}
+
+message LimitsSection {
+  uint32 wakes_per_minute_per_controller = 1;  // default 6
+  uint32 wakes_per_minute_global = 2;          // default 30
+  uint32 freshness_window_ms = 3;              // default 30000
+  uint32 max_connections = 4;                  // default 16
+}
+
+// $XDG_CONFIG_HOME/rws-companion/config.json
+message ConfigFile {
+  string name = 1;
+  string listen_address = 2;
+  uint32 port = 3;
+  repeated AllowedEndpointEntry allowed_endpoints = 4;
+  WakeSection wake = 5;
+  LimitsSection limits = 6;
+}
+
+message ControllerRecord {
+  string fingerprint = 1;
+  string name = 2;
+  repeated string scopes = 3;
+  int64 enrolled_at_unix_ms = 4;
+}
+// $XDG_STATE_HOME/rws-companion/controllers.json
+message ControllersFile {
+  repeated ControllerRecord controllers = 1;
+}
+
+message PendingEnrolment {
+  string key = 1;  // hex SHA-256 derived from the one-time code; the code itself is never stored
+  int64 expires_at_unix_ms = 2;
+  repeated string scopes = 3;
+  uint32 failed_attempts = 4;
+}
+// $XDG_STATE_HOME/rws-companion/pending_enrolments.json
+message PendingFile {
+  repeated PendingEnrolment pending = 1;
+}

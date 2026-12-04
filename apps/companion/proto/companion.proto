@@ -1,0 +1,101 @@
+// Wire contract between a controller (rws-core via rws::companion_client) and
+// rws-companion (design §18.3, §31). Transport: TLS 1.3 with mutually pinned
+// self-signed certificates; each message is a 4-byte big-endian length followed by
+// one serialized Request/Response (max 64 KiB).
+syntax = "proto3";
+package rws.companion.v1;
+
+// Independent permission scopes (design §31.3). Only HEALTH_READ and RELAY_WAKE are
+// implemented by this relay; every other scope answers STATUS_UNSUPPORTED.
+enum Scope {
+  SCOPE_UNSPECIFIED = 0;
+  SCOPE_HEALTH_READ = 1;
+  SCOPE_RELAY_WAKE = 2;
+  SCOPE_NOTIFICATION_READ = 3;
+  SCOPE_AUDIO_CAPTURE = 4;
+  SCOPE_FILE_TRANSFER = 5;
+  SCOPE_POWER_ACTIONS = 6;
+  SCOPE_PROCESS_JOB = 7;
+  SCOPE_SESSION_STATE = 8;
+  SCOPE_VIRTUAL_DESKTOP_ENUMERATE = 9;
+  SCOPE_VIRTUAL_DESKTOP_PROJECT = 10;
+  SCOPE_VIRTUAL_OUTPUT_MANAGE = 11;
+}
+
+enum StatusCode {
+  STATUS_OK = 0;
+  STATUS_UNAUTHENTICATED = 1;     // controller certificate is not enrolled / bad enrolment proof
+  STATUS_PERMISSION_DENIED = 2;   // enrolled, but scope not granted
+  STATUS_UNSUPPORTED = 3;         // scope/feature not implemented by this companion
+  STATUS_INVALID_ARGUMENT = 4;
+  STATUS_REPLAYED = 5;            // nonce already seen
+  STATUS_EXPIRED = 6;             // timestamp outside the freshness window / past expiry
+  STATUS_RATE_LIMITED = 7;
+  STATUS_MAC_NOT_ALLOWED = 8;     // MAC is not on the relay allow-list
+  STATUS_EMISSION_FAILED = 9;     // no magic packet could be sent
+  STATUS_INTERNAL = 10;
+}
+
+message EnrolRequest {
+  string controller_name = 1;
+  // HMAC-SHA256(key = SHA-256("rws-companion-enrol-v1" || code),
+  //             "client" || TLS exporter(label "EXPORTER-rws-companion-enrol", 32 bytes))
+  bytes proof = 2;
+}
+
+message EnrolResponse {
+  bytes proof = 1;  // same construction with "server"; proves the companion knows the code on THIS TLS channel
+  string companion_id = 2;
+  string companion_name = 3;
+  repeated Scope granted_scopes = 4;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string companion_id = 1;
+  string version = 2;
+  int64 unix_time_ms = 3;
+  repeated Scope granted_scopes = 4;      // granted to the calling controller
+  repeated Scope implemented_scopes = 5;  // implemented by this build
+}
+
+message WakeRequest {
+  bytes mac = 1;                 // exactly 6 bytes; must be on the relay allow-list
+  string endpoint_id = 2;        // optional controller-side endpoint UUID, audit metadata only
+  bytes nonce = 3;               // exactly 16 random bytes, single use
+  int64 issued_at_unix_ms = 4;
+  int64 expires_at_unix_ms = 5;  // short expiry
+}
+
+// Packet EMISSION result only. Never proof that the endpoint woke (WOL-002).
+message WakeResponse {
+  uint32 packets_sent = 1;
+  uint32 packets_failed = 2;
+  uint32 targets = 3;
+}
+
+// Any operation belonging to a scope this protocol version has no dedicated message for.
+message ScopedRequest {
+  Scope scope = 1;
+}
+
+message Request {
+  uint32 protocol_version = 1;  // 1
+  oneof body {
+    EnrolRequest enrol = 10;
+    HealthRequest health = 11;
+    WakeRequest wake = 12;
+    ScopedRequest scoped = 13;
+  }
+}
+
+message Response {
+  StatusCode status = 1;
+  string message = 2;  // human-readable, never contains secrets
+  oneof body {
+    EnrolResponse enrol = 10;
+    HealthResponse health = 11;
+    WakeResponse wake = 12;
+  }
+}
