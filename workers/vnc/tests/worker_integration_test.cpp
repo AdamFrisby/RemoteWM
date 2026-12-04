@@ -232,6 +232,26 @@ struct FakeCore {
             if (e.path().filename().string().rfind(prefix, 0) == 0) return true;
         return false;
     }
+    std::vector<pb::DisplayRequestResult> displayResults() const {
+        std::vector<pb::DisplayRequestResult> out;
+        for (const auto& e : events) if (e.has_display_request_result()) out.push_back(e.display_request_result());
+        return out;
+    }
+    void requestResolution(std::uint32_t w, std::uint32_t h, bool automatic = false) {
+        pb::CoreToWorker m;
+        m.mutable_request_resolution()->mutable_display()->set_width(w);
+        m.mutable_request_resolution()->mutable_display()->set_height(h);
+        m.mutable_request_resolution()->set_automatic(automatic);
+        send(m);
+    }
+    // Sends one RequestResolution and returns the single DisplayRequestResult it must produce.
+    std::optional<pb::DisplayRequestResult> resolve(std::uint32_t w, std::uint32_t h, std::chrono::milliseconds timeout = 10s,
+                                                    bool automatic = false) {
+        const std::size_t before = displayResults().size();
+        requestResolution(w, h, automatic);
+        if (!pump([&] { return displayResults().size() > before; }, timeout)) return std::nullopt;
+        return displayResults()[before];
+    }
     const pb::Capabilities* caps() const {
         const pb::Capabilities* last = nullptr;
         for (const auto& e : events) if (e.has_capabilities_changed()) last = &e.capabilities_changed().capabilities();
@@ -413,6 +433,11 @@ void fullSessionAsCore(RingMode mode) {
     }
     ASSERT_TRUE(pump([&] { return core.surface()->generation() == 2 && core.find([](const auto& e) { return e.has_frame_surface_destroyed(); }); }));
     EXPECT_EQ(core.surface()->width(), 400u);
+    ASSERT_TRUE(pump([&] { return !core.displayResults().empty(); }));  // and the request is answered
+    EXPECT_TRUE(core.displayResults()[0].applied());
+    EXPECT_FALSE(core.displayResults()[0].has_error());
+    EXPECT_EQ(core.displayResults()[0].width(), 400u);
+    EXPECT_EQ(core.displayResults()[0].height(), 300u);
     EXPECT_EQ(core.find([](const auto& e) { return e.has_frame_surface_destroyed(); })->frame_surface_destroyed().generation(), 1u);
     EXPECT_EQ(core.surface()->ring_fd_attached(), fd);
     if (fd) {  // a NEW descriptor for the new generation, a different object from the first ring
@@ -435,6 +460,7 @@ void fullSessionAsCore(RingMode mode) {
 
     ASSERT_TRUE(pump([&] { return core.find([](const auto& e) { return e.has_metrics_updated() && e.metrics_updated().frames_published() > 0; }) != nullptr; }, 5s));
     EXPECT_TRUE(core.seqMonotonic);
+    EXPECT_EQ(core.displayResults().size(), 1u);  // one request, one result
 
     // worker exits when the socket closes; nothing is left in /dev/shm in either mode
     const std::string ring2 = core.surface()->shm_name();
@@ -521,6 +547,216 @@ TEST_F(VncWorker, SetVisibilityTargetFpsPacesUpdateRequests) {
     const auto unpaced = countFor(2000ms);
     EXPECT_GE(unpaced, 12u);
     std::printf("[vnc-worker/fps] update requests in 2 s: target_fps 3 -> %zu, 0 -> %zu\n", paced, unpaced);
+}
+
+// ---- RequestResolution -> exactly one DisplayRequestResult, whatever the server does ----
+namespace {
+// A worker connected (security None, loopback test mode) to a synthetic server with the given options.
+struct ResizeSession {
+    rfb::testing::SyntheticServer server;
+    FakeCore core;
+    explicit ResizeSession(const rfb::testing::SyntheticServerOptions& opt) : server(opt) {}
+    void connect(bool expectResizeCapability) {
+        ASSERT_TRUE(server.start());
+        core.launch();
+        if (::testing::Test::HasFatalFailure()) return;
+        auto c = core.makeConnect(server.port());
+        (*c.mutable_connect()->mutable_protocol_options())["vnc.allow_none"] = "true";
+        core.send(c);
+        ASSERT_TRUE(pump([&] { return core.settled(); }));
+        ASSERT_NE(core.state(pb::WORKER_CONNECTION_STATE_CONNECTED), nullptr);
+        ASSERT_TRUE(pump([&] { return core.surface() != nullptr && core.find([](const auto& e) { return e.has_frame_ready(); }); }));
+        if (expectResizeCapability) { ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->video().dynamic_resolution(); })); }
+    }
+    std::size_t setDesktopSizeSeen() const {
+        std::size_t n = 0;
+        for (const auto& e : server.events()) n += e.kind == InputEvent::Kind::SetDesktopSize;
+        return n;
+    }
+    // No further result shows up for a request that was already answered.
+    void expectNoMoreResults(std::size_t count) {
+        pump([] { return false; }, 300ms);
+        EXPECT_EQ(core.displayResults().size(), count);
+    }
+};
+}  // namespace
+
+TEST_F(VncWorker, ResolutionRequestAppliedReportsNewSizeAndNewRing) {
+    ResizeSession s({});
+    s.connect(true);
+    if (HasFatalFailure()) return;
+    const auto r = s.core.resolve(400, 300);
+    ASSERT_TRUE(r.has_value()) << "no DisplayRequestResult";
+    EXPECT_TRUE(r->applied());
+    EXPECT_FALSE(r->has_error());
+    EXPECT_EQ(r->width(), 400u);
+    EXPECT_EQ(r->height(), 300u);
+    // The new ring was announced before the result (the result is sent once the resize was applied).
+    std::size_t surfaceAt = 0, resultAt = 0;
+    for (std::size_t i = 0; i < s.core.events.size(); ++i) {
+        if (s.core.events[i].has_frame_surface_created() && s.core.events[i].frame_surface_created().generation() == 2) surfaceAt = i;
+        if (s.core.events[i].has_display_request_result()) resultAt = i;
+    }
+    ASSERT_NE(surfaceAt, 0u);
+    EXPECT_LT(surfaceAt, resultAt);
+    EXPECT_EQ(s.core.surface()->width(), 400u);
+    EXPECT_EQ(s.core.surface()->height(), 300u);
+    // `automatic` requests are answered just the same; one already satisfied is confirmed by the server.
+    const auto again = s.core.resolve(480, 360, 10s, true);
+    ASSERT_TRUE(again.has_value());
+    EXPECT_TRUE(again->applied());
+    EXPECT_EQ(again->width(), 480u);
+    const auto same = s.core.resolve(480, 360);
+    ASSERT_TRUE(same.has_value());
+    EXPECT_TRUE(same->applied());
+    EXPECT_EQ(same->width(), 480u);
+    EXPECT_EQ(same->height(), 360u);
+    s.expectNoMoreResults(3);
+    EXPECT_EQ(s.setDesktopSizeSeen(), 3u);
+}
+
+TEST_F(VncWorker, ResolutionRequestRefusedByServerReportsStatusAndCurrentSize) {
+    const std::pair<std::uint16_t, pb::ErrorCode> cases[] = {{1, pb::ERROR_CODE_PERMISSION_DENIED},
+                                                             {2, pb::ERROR_CODE_RESOURCE_EXHAUSTED},
+                                                             {3, pb::ERROR_CODE_INVALID_ARGUMENT},
+                                                             {7, pb::ERROR_CODE_UNKNOWN}};
+    for (const auto& [status, code] : cases) {
+        rfb::testing::SyntheticServerOptions opt;
+        opt.allowResize = false;
+        opt.resizeRefusalStatus = status;
+        ResizeSession s(opt);
+        s.connect(true);
+        if (HasFatalFailure()) return;
+        const auto r = s.core.resolve(400, 300);
+        ASSERT_TRUE(r.has_value()) << "silence after a refusal with status " << status;
+        EXPECT_FALSE(r->applied());
+        EXPECT_EQ(r->error().code(), code) << status;
+        EXPECT_FALSE(r->error().message().empty());
+        EXPECT_EQ(r->width(), 320u);
+        EXPECT_EQ(r->height(), 240u);
+        s.expectNoMoreResults(1);
+        EXPECT_EQ(s.core.surface()->generation(), 1u);  // geometry and ring untouched
+        EXPECT_EQ(s.core.state(pb::WORKER_CONNECTION_STATE_FAILED), nullptr);
+        EXPECT_EQ(s.setDesktopSizeSeen(), 1u);
+    }
+}
+
+TEST_F(VncWorker, ResolutionRequestUnsupportedInvalidAndNotConnectedAnswerImmediately) {
+    {
+        FakeCore core;  // no Connect yet
+        core.launch();
+        if (HasFatalFailure()) return;
+        const auto r = core.resolve(400, 300, 3s);
+        ASSERT_TRUE(r.has_value()) << "silence while not connected";
+        EXPECT_FALSE(r->applied());
+        EXPECT_EQ(r->error().code(), pb::ERROR_CODE_UNAVAILABLE);
+        EXPECT_EQ(r->width(), 0u);
+        EXPECT_EQ(r->height(), 0u);
+    }
+    {
+        rfb::testing::SyntheticServerOptions opt;  // a server without ExtendedDesktopSize
+        opt.extendedDesktopSize = false;
+        ResizeSession s(opt);
+        s.connect(false);
+        if (HasFatalFailure()) return;
+        EXPECT_FALSE(s.core.caps()->video().dynamic_resolution());
+        const auto r = s.core.resolve(400, 300, 3s);
+        ASSERT_TRUE(r.has_value()) << "silence from a server without resize support";
+        EXPECT_FALSE(r->applied());
+        EXPECT_EQ(r->error().code(), pb::ERROR_CODE_UNSUPPORTED);
+        EXPECT_EQ(r->width(), 320u);
+        EXPECT_EQ(r->height(), 240u);
+        s.expectNoMoreResults(1);
+        EXPECT_EQ(s.setDesktopSizeSeen(), 0u);  // nothing the server did not ask for
+    }
+    {
+        ResizeSession s({});  // sizes that can never be requested
+        s.connect(true);
+        if (HasFatalFailure()) return;
+        std::size_t n = 0;
+        for (auto [w, h] : {std::pair<std::uint32_t, std::uint32_t>{0, 300}, {400, 0}, {16385, 300}, {400, 70000}, {0xFFFFFFFFu, 0xFFFFFFFFu},
+                            {65536 + 400, 300} /* must not be truncated to 400 */, {16384, 16384} /* beyond the pixel budget */}) {
+            const auto r = s.core.resolve(w, h, 3s);
+            ASSERT_TRUE(r.has_value()) << w << "x" << h;
+            EXPECT_FALSE(r->applied());
+            EXPECT_EQ(r->error().code(), pb::ERROR_CODE_INVALID_ARGUMENT) << w << "x" << h;
+            EXPECT_EQ(r->width(), 320u);
+            EXPECT_EQ(r->height(), 240u);
+            ++n;
+        }
+        s.expectNoMoreResults(n);
+        EXPECT_EQ(s.setDesktopSizeSeen(), 0u);
+        EXPECT_EQ(s.core.surface()->generation(), 1u);
+        // after a disconnect the answer is "not connected", with no desktop
+        pb::CoreToWorker bye;
+        bye.mutable_disconnect();
+        s.core.send(bye);
+        ASSERT_TRUE(pump([&] { return s.core.state(pb::WORKER_CONNECTION_STATE_DISCONNECTED) != nullptr; }));
+        const auto r = s.core.resolve(400, 300, 3s);
+        ASSERT_TRUE(r.has_value());
+        EXPECT_FALSE(r->applied());
+        EXPECT_EQ(r->error().code(), pb::ERROR_CODE_UNAVAILABLE);
+    }
+}
+
+TEST_F(VncWorker, ResolutionRequestNeverAnsweredTimesOutAndSecondRequestIsNotSilent) {
+    rfb::testing::SyntheticServerOptions opt;
+    opt.ignoreSetDesktopSize = true;
+    ResizeSession s(opt);
+    s.connect(true);
+    if (HasFatalFailure()) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    s.core.requestResolution(400, 300);
+    ASSERT_TRUE(pump([&] { return s.setDesktopSizeSeen() == 1; }));
+    // A second request while the first is outstanding: refused at once (one outstanding request), not queued silently.
+    const auto second = s.core.resolve(500, 400, 2s);
+    ASSERT_TRUE(second.has_value()) << "silence for a request made while another is outstanding";
+    EXPECT_FALSE(second->applied());
+    EXPECT_EQ(second->error().code(), pb::ERROR_CODE_UNAVAILABLE);
+    EXPECT_EQ(second->width(), 320u);
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, 3s);
+    // The first one: bounded timeout.
+    ASSERT_TRUE(pump([&] { return s.core.displayResults().size() == 2; }, 12s)) << "an unanswered request never produced a result";
+    const auto first = s.core.displayResults()[1];
+    const auto took = std::chrono::steady_clock::now() - t0;
+    EXPECT_FALSE(first.applied());
+    EXPECT_EQ(first.error().code(), pb::ERROR_CODE_TIMEOUT);
+    EXPECT_EQ(first.width(), 320u);
+    EXPECT_EQ(first.height(), 240u);
+    EXPECT_GE(took, 4s);
+    EXPECT_LT(took, 9s);
+    EXPECT_EQ(s.setDesktopSizeSeen(), 1u);
+    // The session is alive and the next request is admitted (and times out again, since this server never answers).
+    EXPECT_EQ(s.core.state(pb::WORKER_CONNECTION_STATE_FAILED), nullptr);
+    s.core.requestResolution(400, 300);
+    ASSERT_TRUE(pump([&] { return s.setDesktopSizeSeen() == 2; }));
+    // ... and a request still unanswered when the session is torn down gets its result before DISCONNECTED.
+    pb::CoreToWorker bye;
+    bye.mutable_disconnect();
+    s.core.send(bye);
+    ASSERT_TRUE(pump([&] { return s.core.state(pb::WORKER_CONNECTION_STATE_DISCONNECTED) != nullptr; }));
+    ASSERT_EQ(s.core.displayResults().size(), 3u);
+    EXPECT_FALSE(s.core.displayResults()[2].applied());
+    EXPECT_EQ(s.core.displayResults()[2].error().code(), pb::ERROR_CODE_UNAVAILABLE);
+    s.expectNoMoreResults(3);
+}
+
+TEST_F(VncWorker, ResolutionRequestGrantedAtAnotherSizeIsReportedHonestly) {
+    rfb::testing::SyntheticServerOptions opt;
+    opt.resizeGrantWidth = 384;
+    opt.resizeGrantHeight = 288;
+    ResizeSession s(opt);
+    s.connect(true);
+    if (HasFatalFailure()) return;
+    const auto r = s.core.resolve(400, 300);
+    ASSERT_TRUE(r.has_value());
+    EXPECT_FALSE(r->applied());  // not the requested size
+    EXPECT_EQ(r->error().code(), pb::ERROR_CODE_UNAVAILABLE);
+    EXPECT_EQ(r->width(), 384u);  // what the desktop is now
+    EXPECT_EQ(r->height(), 288u);
+    ASSERT_TRUE(pump([&] { return s.core.surface()->generation() == 2; }));
+    EXPECT_EQ(s.core.surface()->width(), 384u);
+    s.expectNoMoreResults(1);
 }
 
 // One-shot delivery is covered by every authenticated test below (FakeCore's default). Here: the inline
@@ -692,9 +928,10 @@ struct Xvnc {
         chmod(path.c_str(), 0600);
         return path;
     }
-    bool start(const std::vector<std::string>& extra) {
+    bool start(const std::vector<std::string>& extra, bool acceptSetDesktopSize = true) {
         std::vector<std::string> args = {"Xvnc", ":" + std::to_string(display), "-rfbport", std::to_string(port), "-localhost",
-                                         "-geometry", "640x480", "-depth", "24", "-AcceptSetDesktopSize=1"};
+                                         "-geometry", "640x480", "-depth", "24",
+                                         acceptSetDesktopSize ? "-AcceptSetDesktopSize=1" : "-AcceptSetDesktopSize=0"};
         args.insert(args.end(), extra.begin(), extra.end());
         spawn(args);
         return pump([&] { return portOpen(); }, 10s);
@@ -750,11 +987,83 @@ TEST_F(VncWorker, RealXvncVncAuthFramesAndInput) {
     core.send(r);
     ASSERT_TRUE(pump([&] { return core.surface()->width() == 800 && core.surface()->height() == 600; }));
     EXPECT_NE(sh(disp + "xdpyinfo 2>/dev/null | grep dimensions").find("800x600"), std::string::npos);
+    ASSERT_TRUE(pump([&] { return !core.displayResults().empty(); })) << "real Xvnc resized but no DisplayRequestResult";
+    EXPECT_TRUE(core.displayResults()[0].applied());
+    EXPECT_FALSE(core.displayResults()[0].has_error());
+    EXPECT_EQ(core.displayResults()[0].width(), 800u);
+    EXPECT_EQ(core.displayResults()[0].height(), 600u);
+    EXPECT_EQ(core.surface()->generation(), 2u);  // a new ring generation for the new size
+    EXPECT_EQ(core.displayResults().size(), 1u);
     auto resized = core.openRing(*core.surface());  // the resized desktop arrives through a new descriptor
     ASSERT_TRUE(resized.has_value()) << resized.error().message;
     ASSERT_TRUE(pump([&] { return ringCount(*resized, 0xFF336699u) > 50000; }, 15s)) << ringCount(*resized, 0xFF336699u);
     core.conn->close();
     ASSERT_TRUE(pump([&] { return core.proc.state() == QProcess::NotRunning; }, 8s));
+}
+
+TEST_F(VncWorker, RealXvncResizeAppliedThenRefusedByServerPolicy) {
+    if (access("/usr/bin/Xvnc", X_OK) != 0) GTEST_SKIP() << "Xvnc not installed";
+    {
+        Xvnc x;  // RandR-backed SetDesktopSize: applied, new size, new ring generation, twice in a row
+        ASSERT_TRUE(x.start({"-SecurityTypes", "None"}));
+        FakeCore core;
+        core.launch();
+        if (HasFatalFailure()) return;
+        auto m = core.makeConnect(x.port);
+        (*m.mutable_connect()->mutable_protocol_options())["vnc.allow_none"] = "true";
+        core.send(m);
+        ASSERT_TRUE(pump([&] { return core.settled(); }));
+        ASSERT_NE(core.state(pb::WORKER_CONNECTION_STATE_CONNECTED), nullptr);
+        ASSERT_TRUE(pump([&] { return core.surface() && core.caps() && core.caps()->video().dynamic_resolution(); }));
+        const std::string disp = "DISPLAY=:" + std::to_string(x.display) + " ";
+        std::uint64_t generation = core.surface()->generation();
+        for (auto [w, h] : {std::pair<std::uint32_t, std::uint32_t>{1024, 768}, {800, 600}}) {
+            const auto r = core.resolve(w, h, 15s);
+            ASSERT_TRUE(r.has_value()) << "no DisplayRequestResult from a real Xvnc resize to " << w << "x" << h;
+            EXPECT_TRUE(r->applied()) << r->error().message();
+            EXPECT_FALSE(r->has_error());
+            EXPECT_EQ(r->width(), w);
+            EXPECT_EQ(r->height(), h);
+            EXPECT_EQ(core.surface()->width(), w);  // announced before the result
+            EXPECT_EQ(core.surface()->height(), h);
+            EXPECT_EQ(core.surface()->generation(), generation + 1);
+            generation = core.surface()->generation();
+            EXPECT_TRUE(core.surface()->ring_fd_attached());
+            EXPECT_NE(sh(disp + "xdpyinfo 2>/dev/null | grep dimensions").find(std::to_string(w) + "x" + std::to_string(h)), std::string::npos);
+            auto ring = core.openRing(*core.surface());
+            ASSERT_TRUE(ring.has_value()) << ring.error().message;
+            EXPECT_EQ(ring->geometry().width, w);
+        }
+        pump([] { return false; }, 300ms);
+        EXPECT_EQ(core.displayResults().size(), 2u);
+    }
+    {
+        Xvnc x;  // the administrator forbids client resizes: a failure result, never silence
+        ASSERT_TRUE(x.start({"-SecurityTypes", "None"}, false));
+        FakeCore core;
+        core.launch();
+        if (HasFatalFailure()) return;
+        auto m = core.makeConnect(x.port);
+        (*m.mutable_connect()->mutable_protocol_options())["vnc.allow_none"] = "true";
+        core.send(m);
+        ASSERT_TRUE(pump([&] { return core.settled(); }));
+        ASSERT_NE(core.state(pb::WORKER_CONNECTION_STATE_CONNECTED), nullptr);
+        ASSERT_TRUE(pump([&] { return core.surface() && core.find([](const auto& e) { return e.has_frame_ready(); }); }));
+        // Xvnc keeps advertising ExtendedDesktopSize and refuses the request with status 1 (prohibited).
+        ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->video().dynamic_resolution(); }));
+        const auto r = core.resolve(800, 600, 15s);
+        ASSERT_TRUE(r.has_value()) << "silence after a resize request the server does not accept";
+        EXPECT_FALSE(r->applied());
+        EXPECT_EQ(r->error().code(), pb::ERROR_CODE_PERMISSION_DENIED) << r->error().message();
+        EXPECT_EQ(r->width(), 640u);
+        EXPECT_EQ(r->height(), 480u);
+        const std::string disp = "DISPLAY=:" + std::to_string(x.display) + " ";
+        EXPECT_NE(sh(disp + "xdpyinfo 2>/dev/null | grep dimensions").find("640x480"), std::string::npos);
+        EXPECT_EQ(core.surface()->generation(), 1u);
+        EXPECT_EQ(core.state(pb::WORKER_CONNECTION_STATE_FAILED), nullptr);
+        pump([] { return false; }, 300ms);
+        EXPECT_EQ(core.displayResults().size(), 1u);
+    }
 }
 
 TEST_F(VncWorker, RealXvncX509TofuThenPinMismatchFailsClosed) {

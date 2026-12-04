@@ -40,6 +40,9 @@ int main(int argc, char** argv) {
                       "secret-service (default) | passphrase-stdin | insecure-dev-file (UNPROTECTED key; tests/demos only).",
                       "kind", "secret-service"});
     parser.addOption({"log-level", "trace|debug|info|warn|error", "level", "info"});
+    parser.addOption({"allow-inline-worker-credentials",
+                      "TEST ONLY: also run workers that do not declare accepts_fd_credentials and hand them secrets inline "
+                      "on the control channel. Never use outside tests."});
     parser.process(app);
 
     const QString lvl = parser.value("log-level");
@@ -55,6 +58,10 @@ int main(int argc, char** argv) {
     opt.workerDir = parser.value("worker-dir");
     opt.socketPath = parser.value("socket");
     opt.vaultSealer = parser.value("vault-sealer");
+    opt.allowInlineWorkerCredentials = parser.isSet("allow-inline-worker-credentials");
+    if (opt.allowInlineWorkerCredentials)
+        rws::log::warn("core", "core.inline_worker_credentials_allowed",
+                       {{"warning", "TEST MODE: secrets may be sent inline to workers without accepts_fd_credentials"}});
     if (opt.vaultSealer == "passphrase-stdin") {
         std::getline(std::cin, opt.passphrase);  // one line; never echoed or logged
     }

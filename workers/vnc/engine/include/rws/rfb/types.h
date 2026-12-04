@@ -168,6 +168,19 @@ struct TlsRequest {
     TlsMode mode = TlsMode::X509;
 };
 
+// Outcome of one SetDesktopSize request (Session::requestDesktopSize / Client::requestDesktopSize).
+// Every request that was put on the wire is settled exactly once while its session lives: by the
+// server's ExtendedDesktopSize reply, by a resize to the requested size, by the bounded timeout
+// (SessionConfig::desktopSizeTimeout) or by the session failing. Client additionally reports requests
+// the session refused to send (not running, unsupported, invalid size, one already outstanding).
+struct DesktopSizeOutcome {
+    bool applied = false;               // the desktop now has exactly the requested size
+    Status status;                      // the reason when !applied
+    std::uint16_t serverStatus = 0;     // ExtendedDesktopSize status of a refusal (1 prohibited, 2 out of resources, 3 invalid layout)
+    std::uint16_t requestedWidth = 0, requestedHeight = 0;
+    std::uint16_t width = 0, height = 0;  // desktop size in effect once the request settled
+};
+
 class ISessionEvents {
 public:
     virtual ~ISessionEvents() = default;
@@ -179,6 +192,8 @@ public:
     virtual bool verifyServerCertificate(const CertificateInfo&) { return false; }
     // Outcome of a client SetDesktopSize request (ExtendedDesktopSize status code; 0 = ok).
     virtual void desktopResizeResult(bool /*ok*/, std::uint16_t /*status*/) {}
+    // Exactly one per SetDesktopSize request, see DesktopSizeOutcome.
+    virtual void desktopSizeRequestSettled(const DesktopSizeOutcome&) {}
 };
 
 struct Stats {

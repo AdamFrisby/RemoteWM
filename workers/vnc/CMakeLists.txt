@@ -8,6 +8,14 @@ find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
   pkg_check_modules(RWS_TURBOJPEG IMPORTED_TARGET GLOBAL libturbojpeg)
 endif()
+# Prefer the static archive: libturbojpeg's shared object is a -dev-time dependency that is often
+# absent on controller hosts, and the worker must not fail to start because of an optional codec.
+if(RWS_TURBOJPEG_FOUND)
+  find_library(RWS_TURBOJPEG_STATIC NAMES libturbojpeg.a)
+  if(RWS_TURBOJPEG_STATIC)
+    set_target_properties(PkgConfig::RWS_TURBOJPEG PROPERTIES INTERFACE_LINK_LIBRARIES "${RWS_TURBOJPEG_STATIC}")
+  endif()
+endif()
 
 add_subdirectory(engine)
 add_subdirectory(testing)

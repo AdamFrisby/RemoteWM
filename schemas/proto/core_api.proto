@@ -217,6 +217,11 @@ message Workspace {
   uint32 slot = 13;
   bool active = 14;               // runtime
   reserved 15 to 31;
+  // core follow-ups (330-349)
+  // Non-empty: this workspace is the variant of workspace `variant_of` for the topology profile
+  // `topology_profile_id` (field 3, required on a variant). `workspace.activate` on any member of
+  // the family activates the variant whose topology is the active one, else the base workspace.
+  bytes variant_of = 330;
 }
 
 message DisplayInfo {
@@ -290,6 +295,13 @@ message Projection {
   string source_name = 303;             // display name of the source at publish time (hint only, never an identity)
   bool view_only = 304;
   string provider = 305;                // provider name, e.g. "xvnc-virtual-output"
+  // core follow-ups (330-349)
+  // state == READY and the source was re-proven after the transport was lost, but attaching would
+  // change the endpoint's physical console (active-only): waiting for an explicit
+  // projection.publish confirm=true (design 14.8 ReadyButInactive). state_detail starts with "ready_but_inactive:".
+  bool ready_but_inactive = 331;
+  uint32 reattach_attempt = 332;        // > 0 while STALE / STARTING: automatic re-attach attempt in progress or scheduled
+  uint32 reattach_max_attempts = 333;   // bound of the automatic re-attach round (0 = automatic re-attach is off)
 }
 
 message CredentialInfo {          // metadata only; never secret material

@@ -50,7 +50,8 @@ inline std::string passwordHash() {
 }
 
 // RWS_TEST_LEGACY_TRANSPORT=1 runs the whole suite in the pre-migration mode: mock workers use
-// named shm rings + inline credentials and the test client does not accept ring descriptors.
+// named shm rings + inline credentials (core started with allowInlineWorkerCredentials, i.e.
+// `--allow-inline-worker-credentials`) and the test client does not accept ring descriptors.
 inline bool legacyTransport() { return qEnvironmentVariableIntValue("RWS_TEST_LEGACY_TRANSPORT") == 1; }
 
 inline int openFdCount() {
@@ -225,6 +226,10 @@ protected:
         qunsetenv("RWS_CORE_SOCKET");
         if (legacyTransport()) qputenv("RWS_MOCK_WORKER_FLAGS", "--legacy-rings --legacy-credentials");
         else qunsetenv("RWS_MOCK_WORKER_FLAGS");
+        // The real workers publish sealed memfds by default; the legacy run needs their named rings
+        // too (its client cannot take descriptors).
+        if (legacyTransport()) qputenv("RWS_FD_RINGS", "0");
+        else qunsetenv("RWS_FD_RINGS");
         startCore();
     }
     void TearDown() override {
@@ -237,6 +242,8 @@ protected:
         opt.dataDir = data_;
         opt.vaultSealer = "insecure-dev-file";
         opt.watchDesktopLock = false;  // tests drive the lock handlers directly (one test uses a real bus)
+        // Inline credentials only exist behind core's explicit test switch (legacy-transport runs).
+        opt.allowInlineWorkerCredentials = legacyTransport();
         if (tune_) tune_(opt);
         core_ = std::make_unique<core::Core>(opt);
         auto st = core_->start();

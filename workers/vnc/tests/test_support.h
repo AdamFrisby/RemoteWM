@@ -71,6 +71,8 @@ struct RecordingEvents : ISessionEvents {
         return acceptCertificate;
     }
     void desktopResizeResult(bool ok, std::uint16_t status) override { resizeResults.emplace_back(ok, status); }
+    std::vector<DesktopSizeOutcome> outcomes;
+    void desktopSizeRequestSettled(const DesktopSizeOutcome& o) override { outcomes.push_back(o); }
 };
 
 // A Session already in Running state with a w x h framebuffer.

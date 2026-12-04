@@ -78,6 +78,15 @@ seamless::StreamTier tierFor(v1::VisibilityTier t) {
         default: return seamless::StreamTier::Auto;
     }
 }
+// Update-rate order of the tiers (Auto = the agent's own choice, treated like Visible).
+int tierRank(seamless::StreamTier t) {
+    switch (t) {
+        case seamless::StreamTier::Paused: return 0;
+        case seamless::StreamTier::Background: return 1;
+        case seamless::StreamTier::Interactive: return 3;
+        default: return 2;
+    }
+}
 }  // namespace
 
 // IWindowFrameSink on rws::frame rings. Every virtual is called on the AgentClient worker
@@ -459,6 +468,7 @@ void Core::stopAgent(SessionRt& s) {
     s.windowSurfaces.clear();
     s.windowSurfaceIds.clear();
     s.windowTiers.clear();
+    s.windowTiersApplied.clear();
     s.agentInputReqs.clear();
     s.agentKeysDown.clear();
     s.agentButtons = 0;
@@ -532,6 +542,7 @@ void Core::pollAgent(SessionRt& s) {
             const std::uint64_t id = w->tracked.window.id;
             if (w->kind == seamless::WindowEvent::Kind::Removed) {
                 s.windowTiers.erase(id);
+                s.windowTiersApplied.erase(id);
                 if (s.windows.erase(id) == 0) continue;
                 v1::StateEvent out;
                 out.mutable_window_removed()->set_session_id(s.key);
@@ -673,7 +684,17 @@ void Core::applyWindowTier(SessionRt& s, std::uint64_t windowId) {
         auto it = s.windowTiers.find(windowId);
         tier = tierFor(it == s.windowTiers.end() ? v1::VISIBILITY_TIER_UNSPECIFIED : it->second);
     }
-    (void)s.agent->setStreamTier(windowId, tier);  // Unsupported until the frame channel is negotiated
+    const auto sent = s.agent->setStreamTier(windowId, tier);  // Unsupported until the frame channel is negotiated
+    if (!sent) return;
+    // A raised tier (paused -> shown, background -> visible, ...) must show current pixels at once:
+    // ask for a keyframe. Newer agents send one on a tier raise themselves; asking again is
+    // harmless and keeps core correct against older agents.
+    auto prev = s.windowTiersApplied.find(windowId);
+    const int before = prev == s.windowTiersApplied.end() ? -1 : tierRank(static_cast<seamless::StreamTier>(prev->second));
+    s.windowTiersApplied[windowId] = static_cast<int>(tier);
+    if (before >= 0 && tierRank(tier) > before) {
+        if (s.agent->requestKeyframe(windowId)) count("seamless_keyframes_requested");
+    }
 }
 
 // Subscriptions or the shield changed: re-derive every window's stream tier; when the kind of

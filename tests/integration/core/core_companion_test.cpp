@@ -105,6 +105,58 @@ protected:
         return v1::ProjectionState_Name(p->state()) + " detail=" + p->state_detail() + " error=" + p->last_error().message();
     }
     static std::string uuid(const std::string& bytes) { return Uuid::fromBytes(bytes)->toString(); }
+    static bool prerequisites(std::string* missing) {
+        for (const char* f : {"/rws-companion", "/rws-vnc-worker"})
+            if (!QFile::exists(binDir() + f)) return *missing = std::string(f) + " not built", false;
+        for (const char* p : {"Xvnc", "vncpasswd", "xterm"})
+            if (!haveProgram(p)) return *missing = std::string(p) + " not installed", false;
+        return true;
+    }
+    std::string outputName() const { return "rwsct" + std::to_string(QCoreApplication::applicationPid()) + suffix_; }
+    static std::string outputsJson(const std::string& output) {
+        return R"("projection":{"outputs":[{"name":")" + output +
+               R"(","session_command":["xterm","-bg","white","-fg","black","-geometry","100x30+0+0"]}]})";
+    }
+    static bool outputAlive(const std::string& output) {
+        return std::system(("pgrep -f 'Xvn[c].*RWS " + output + "( |$)' >/dev/null 2>&1").c_str()) == 0;
+    }
+    // Companion with one Xvnc output, enrolled with the projection scopes and associated with a
+    // new endpoint; the output's desktop is enumerated. Returns false (after failing) on any error.
+    bool setUpProjectionEndpoint(v1::Endpoint* ep, v1::VirtualDesktop* desktop, std::string* companionId = nullptr) {
+        startCompanion(outputsJson(outputName()));
+        if (HasFatalFailure()) return false;
+        *ep = addEndpoint("ws" + suffix_, {});
+        const std::string relay = enrol("health,projection", {"projection"});
+        if (relay.size() != 16) return false;
+        ep->set_companion_id(relay);
+        v1::ClientToCore up;
+        *up.mutable_upsert_endpoint()->mutable_endpoint() = *ep;
+        if (client_->request(up).error().code() != v1::ERROR_CODE_OK) return false;
+        if (companionId) {
+            v1::ClientToCore list;
+            list.mutable_list_relays();
+            for (const auto& r : client_->request(list).list_relays().relays())
+                if (r.id() == relay) *companionId = r.companion_id();
+        }
+        return refreshDesktops(*ep, desktop) == 1;
+    }
+    int refreshDesktops(const v1::Endpoint& ep, v1::VirtualDesktop* desktop = nullptr) {
+        v1::ClientToCore req;
+        req.mutable_list_virtual_desktops()->set_endpoint_id(ep.id());
+        req.mutable_list_virtual_desktops()->set_refresh(true);
+        auto r = client_->request(req, 20000);
+        EXPECT_EQ(r.error().code(), v1::ERROR_CODE_OK) << r.error().message();
+        if (desktop && r.list_virtual_desktops().desktops_size() == 1) *desktop = r.list_virtual_desktops().desktops(0);
+        return r.list_virtual_desktops().desktops_size();
+    }
+    std::string publish(const v1::Endpoint& ep, const v1::VirtualDesktop& desktop, const std::string& alias) {
+        auto pub = client_->invoke("projection.publish", {{"endpoint", uuid(ep.id())}, {"desktop", desktop.display_name()}, {"alias", alias},
+                                                           {"width", "800"}, {"height", "600"}});
+        EXPECT_EQ(pub.error().code(), v1::ERROR_CODE_OK) << pub.error().message();
+        if (pub.error().code() != v1::ERROR_CODE_OK) return {};
+        return Uuid::parse(pub.invoke_command().result().at("projection"))->toBytes();
+    }
+    std::string suffix_;
 
     quint16 port_ = 0;
     QString config_, state_;
@@ -400,6 +452,324 @@ TEST_F(CompanionTest, PublishVirtualDesktopThroughRealCompanionXvncAndVncWorker)
         [&](const v1::StateEvent& e) { return e.has_projection_changed() && e.projection_changed().removed(); }, delMark));
 }
 
+// ---------------------------------------------------------------- projection robustness
+
+// A projection whose transport is lost is revalidated and re-attached by core itself, a bounded
+// number of times; a source that cannot be proven any more ends UNBOUND, never on another desktop.
+TEST_F(CompanionTest, StaleProjectionIsReattachedWithBoundedRetriesAndUnboundWhenTheSourceIsGone) {
+    std::string missing;
+    if (!prerequisites(&missing)) GTEST_SKIP() << missing;
+    suffix_ = "r";
+    stopCore();
+    tune_ = [](core::Options& o) {
+        o.projectionReattachAttempts = 4;
+        o.projectionReattachBaseMs = 400;  // 0.4, 0.8, 1.6, 3.2 s
+        o.relayTimeoutMs = 3000;
+    };
+    startCore();
+    if (HasFatalFailure()) return;
+    ASSERT_EQ(client_->request(subscribeRequest(true)).error().code(), v1::ERROR_CODE_OK);
+    v1::Endpoint ep;
+    v1::VirtualDesktop desktop;
+    ASSERT_TRUE(setUpProjectionEndpoint(&ep, &desktop));
+    const std::string pid = publish(ep, desktop, "reattach me");
+    ASSERT_FALSE(pid.empty());
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_LIVE)) << describe(pid);
+    const std::string sid = projection(pid)->session_id();
+    EXPECT_EQ(projection(pid)->reattach_max_attempts(), 4u);
+    EXPECT_EQ(projection(pid)->reattach_attempt(), 0u);
+    EXPECT_EQ(client_->counter("projection_passwords_delivered"), 1);
+
+    // 1. The companion goes away: STALE, and core starts trying on its own.
+    std::size_t mark = client_->events().size();
+    stopCompanion();
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_STALE, 20000)) << describe(pid);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
+    ASSERT_TRUE(waitFor([&] { return client_->counter("projection_reattach_attempts") >= 1 && projection(pid)->reattach_attempt() >= 1; }, 10000))
+        << describe(pid);
+    EXPECT_EQ(projection(pid)->state(), v1::PROJECTION_STATE_STALE) << "an unreachable companion keeps the projection STALE";
+    // ...and it comes back in time: revalidated, re-attached with a fresh one-time password, same session.
+    startCompanion(outputsJson(outputName()));
+    if (HasFatalFailure()) return;
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_LIVE, 60000)) << describe(pid);
+    EXPECT_EQ(projection(pid)->session_id(), sid);
+    EXPECT_EQ(projection(pid)->reattach_attempt(), 0u);
+    EXPECT_EQ(client_->counter("projection_reattaches"), 1);
+    EXPECT_EQ(client_->counter("projection_passwords_delivered"), 2);
+    EXPECT_EQ(client_->counter("credentials_delivered"), 0);
+    EXPECT_TRUE(outputAlive(outputName()));
+    for (auto want : {v1::PROJECTION_STATE_STALE, v1::PROJECTION_STATE_STARTING, v1::PROJECTION_STATE_LIVE})
+        EXPECT_TRUE(client_->waitEvent(
+            [&](const v1::StateEvent& e) {
+                return e.has_projection_changed() && e.projection_changed().projection().id() == pid && e.projection_changed().projection().state() == want;
+            },
+            mark, 2000))
+            << v1::ProjectionState_Name(want);
+    {   // pixels flow again
+        bool frame = false;
+        EXPECT_TRUE(waitFor([&] {
+            auto cur = client_->session(sid);
+            if (!cur || cur->surfaces_size() == 0) return false;
+            auto reader = client_->openRing(cur->surfaces(cur->surfaces_size() - 1));
+            if (!reader) return false;
+            auto v = reader->acquireLatest(frame::AcquireMode::AllowRepeat);
+            frame = v.has_value();
+            if (v) reader->release();
+            return frame;
+        }, 20000));
+    }
+
+    // 2. The companion stays away: exactly the configured number of attempts, then core gives up
+    //    (STALE, explicit publish needed) and says so.
+    const auto attemptsBefore = client_->counter("projection_reattach_attempts");
+    mark = client_->events().size();
+    stopCompanion();
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_STALE, 20000)) << describe(pid);
+    ASSERT_TRUE(waitFor([&] { return client_->counter("projection_reattach_exhausted") == 1; }, 40000)) << describe(pid);
+    EXPECT_EQ(client_->counter("projection_reattach_attempts"), attemptsBefore + 4);
+    {
+        const auto p = *projection(pid);
+        EXPECT_EQ(p.state(), v1::PROJECTION_STATE_STALE);
+        EXPECT_NE(p.state_detail().find("gave up after 4 attempts"), std::string::npos) << p.state_detail();
+        EXPECT_EQ(p.reattach_attempt(), 0u);
+    }
+    EXPECT_TRUE(client_->waitEvent(
+        [&](const v1::StateEvent& e) { return e.has_notification() && e.notification().text().find("could not be re-attached") != std::string::npos; }, mark, 2000));
+    pump(2500);
+    EXPECT_EQ(client_->counter("projection_reattach_attempts"), attemptsBefore + 4) << "bounded: nothing is tried after giving up";
+
+    // 3. The companion returns, but the operator renamed the output: the source cannot be proven.
+    //    Hearing from the companion again starts a new round, which ends UNBOUND.
+    startCompanion(outputsJson(outputName() + "x"));
+    if (HasFatalFailure()) return;
+    EXPECT_EQ(refreshDesktops(ep), 1);
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_UNBOUND, 30000)) << describe(pid);
+    EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_OFFLINE);
+    EXPECT_EQ(client_->counter("projection_reattaches"), 1);
+    pump(1500);
+    EXPECT_FALSE(outputAlive(outputName() + "x")) << "an unbound projection must not attach some other desktop";
+    EXPECT_EQ(projection(pid)->state(), v1::PROJECTION_STATE_UNBOUND) << "UNBOUND is final until the user publishes again";
+    EXPECT_FALSE(projection(pid)->ready_but_inactive());
+}
+
+// Core shutdown detaches cleanly: the companion is asked to stop the projection's transport
+// (not the output), instead of merely losing the tunnel.
+TEST_F(CompanionTest, CoreShutdownAsksTheCompanionToDetachAndKeepsTheOutput) {
+    std::string missing;
+    if (!prerequisites(&missing)) GTEST_SKIP() << missing;
+    suffix_ = "d";
+    ASSERT_EQ(client_->request(subscribeRequest(true)).error().code(), v1::ERROR_CODE_OK);
+    v1::Endpoint ep;
+    v1::VirtualDesktop desktop;
+    std::string companionId;
+    ASSERT_TRUE(setUpProjectionEndpoint(&ep, &desktop, &companionId));
+    ASSERT_FALSE(companionId.empty());
+    const std::string pid = publish(ep, desktop, "detach me");
+    ASSERT_FALSE(pid.empty());
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_LIVE)) << describe(pid);
+    ASSERT_TRUE(outputAlive(outputName()));
+
+    // What the companion itself says about our projection, asked with the controller identity
+    // core stored (the same store, opened read-only by this test).
+    auto companionView = [&]() -> std::optional<companion_client::ProjectionInfo> {
+        companion_client::CompanionStore store(fs::path(data_.toStdString()) / "companion");
+        if (!store.open("test")) return std::nullopt;
+        auto client = store.clientFor(companionId);
+        if (!client) return std::nullopt;
+        auto status = client->projectionStatus();
+        if (!status) return std::nullopt;
+        for (const auto& p : status->projections)
+            if (p.projection.value.toBytes() == pid) return p;
+        return std::nullopt;
+    };
+    auto before = companionView();
+    ASSERT_TRUE(before.has_value());
+    EXPECT_EQ(before->state, companion_client::ProjectionLifecycle::Live);
+    EXPECT_GE(before->openTunnels, 1u);
+
+    std::size_t logMark = 0;
+    {
+        std::lock_guard lock(g_logMutex);
+        logMark = g_logs.size();
+    }
+    QElapsedTimer timer;
+    timer.start();
+    stopCore();
+    EXPECT_LT(timer.elapsed(), 15000);
+    {
+        std::lock_guard lock(g_logMutex);
+        const auto at = g_logs.find("projection.detached_at_shutdown", logMark);
+        ASSERT_NE(at, std::string::npos);
+        EXPECT_NE(g_logs.find("\"asked\":\"1\",\"confirmed\":\"1\"", at), std::string::npos) << g_logs.substr(at, 300);
+    }
+    auto after = companionView();
+    ASSERT_TRUE(after.has_value());
+    EXPECT_EQ(after->state, companion_client::ProjectionLifecycle::Stopped) << companion_client::toString(after->state);
+    EXPECT_EQ(after->openTunnels, 0u);
+    pump(1000);
+    EXPECT_TRUE(outputAlive(outputName())) << "a shutdown detach must leave the virtual output running";
+
+    // The next core start publishes it again without any clean-up.
+    startCore();
+    if (HasFatalFailure()) return;
+    EXPECT_EQ(projection(pid)->state(), v1::PROJECTION_STATE_UNAVAILABLE);
+    auto again = client_->invoke("projection.publish", {{"projection", uuid(pid)}});
+    ASSERT_EQ(again.error().code(), v1::ERROR_CODE_OK) << again.error().message();
+    ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_LIVE)) << describe(pid);
+
+    // A companion that is gone does not hold the shutdown up beyond the configured bound.
+    stopCompanion();
+    timer.restart();
+    stopCore();
+    EXPECT_LT(timer.elapsed(), 12000);
+    startCompanion(outputsJson(outputName()));  // TearDown-independent clean-up of the output
+    if (HasFatalFailure()) return;
+    startCore();
+    if (HasFatalFailure()) return;
+    auto destroy = client_->invoke("projection.stop", {{"projection", uuid(pid)}, {"destroy", "true"}, {"confirm", "true"}});
+    EXPECT_EQ(destroy.error().code(), v1::ERROR_CODE_OK) << destroy.error().message();
+    EXPECT_TRUE(waitFor([&] { return !outputAlive(outputName()); }, 15000));
+}
+
+// ---------------------------------------------------------------- relay -> companion store migration
+
+// A data directory written before CompanionStore existed (<data-dir>/relay/: controller-key.pem,
+// controller-cert.pem, relays.json) is migrated exactly once: same controller identity (so the
+// companion still knows us), same pin, same scopes, the user's relay name kept.
+TEST_F(CompanionTest, LegacyRelayStoreIsMigratedOnceKeepingIdentityPinsAndNames) {
+    if (!QFile::exists(binDir() + "/rws-companion")) GTEST_SKIP() << "rws-companion not built";
+    startCompanion({});
+    if (HasFatalFailure()) return;
+    // An enrolment made with a controller identity that then only exists in the legacy layout.
+    const fs::path gen = fs::path(tmp_.path().toStdString()) / "legacy-gen";
+    companion_client::CompanionStore source(gen);
+    ASSERT_TRUE(source.open("legacy-controller").has_value());
+    companion_client::CompanionAddress address;
+    address.host = "127.0.0.1";
+    address.port = port_;
+    auto record = source.enrolAndStore(enrolCode("health,relay.wake"), address);
+    ASSERT_TRUE(record.has_value()) << record.error().message;
+    const std::string controllerFingerprint = source.controllerFingerprint();
+    auto slurp = [](const fs::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const std::string keyPem = slurp(gen / "controller_key.pem"), certPem = slurp(gen / "controller_cert.pem");
+    ASSERT_FALSE(keyPem.empty());
+
+    stopCore();
+    data_ = tmp_.path() + "/data-legacy";
+    const fs::path data(data_.toStdString()), legacy = data / "relay", migrated = data / "companion";
+    fs::create_directories(legacy);
+    fs::permissions(data, fs::perms::owner_all);
+    fs::permissions(legacy, fs::perms::owner_all);
+    auto writePrivate = [](const fs::path& p, const std::string& text) {
+        std::ofstream(p, std::ios::binary) << text;
+        fs::permissions(p, fs::perms::owner_read | fs::perms::owner_write);
+    };
+    writePrivate(legacy / "controller-key.pem", keyPem);
+    writePrivate(legacy / "controller-cert.pem", certPem);
+    std::string scopes;
+    for (auto s : record->grantedScopes) scopes += std::string(scopes.empty() ? "" : ",") + "\"" + companion_client::toString(s) + "\"";
+    const std::string relaysJson = R"({"relays":[{"name":"attic relay","companion_id":")" + record->companionId + R"(","companion_name":")" + record->name +
+                                   R"(","host":"127.0.0.1","port":)" + std::to_string(port_) + R"(,"pinned_fingerprint_sha256":")" + record->fingerprint +
+                                   R"(","scopes":[)" + scopes + R"(],"enrolled_unix_ms":1700000000000},)"
+                                   R"({"name":"no pin","companion_id":"11111111-2222-3333-4444-555555555555","host":"10.0.0.9","port":7}]})";
+    writePrivate(legacy / "relays.json", relaysJson);
+    ASSERT_FALSE(fs::exists(migrated));
+
+    std::size_t logMark = 0;
+    {
+        std::lock_guard lock(g_logMutex);
+        logMark = g_logs.size();
+    }
+    startCore();
+    if (HasFatalFailure()) return;
+    auto relays = [&] {
+        v1::ClientToCore list;
+        list.mutable_list_relays();
+        return client_->request(list).list_relays();
+    };
+    auto modeOf = [](const fs::path& p) { return static_cast<unsigned>(fs::status(p).permissions()) & 0777u; };
+    std::string relayId;
+    {
+        const auto l = relays();
+        ASSERT_EQ(l.relays_size(), 1) << "the record without a pin is not carried over";
+        const auto& r = l.relays(0);
+        relayId = r.id();
+        EXPECT_EQ(r.name(), "attic relay") << "the user's relay name";
+        EXPECT_EQ(r.companion_id(), record->companionId);
+        EXPECT_EQ(r.companion_name(), record->name);
+        EXPECT_EQ(r.address(), "127.0.0.1:" + std::to_string(port_));
+        EXPECT_EQ(r.fingerprint_sha256(), record->fingerprint) << "the pin";
+        EXPECT_EQ(r.enrolled_unix_ms(), 1700000000000);
+        const std::vector<std::string> got(r.scopes().begin(), r.scopes().end());
+        EXPECT_NE(std::find(got.begin(), got.end(), "relay.wake"), got.end());
+        EXPECT_EQ(got.size(), record->grantedScopes.size());
+        EXPECT_EQ(l.controller_fingerprint_sha256(), controllerFingerprint) << "the controller identity is kept, not regenerated";
+    }
+    // The new layout: private files, the very same key.
+    EXPECT_EQ(modeOf(migrated), 0700u);
+    for (const char* f : {"controller_key.pem", "controller_cert.pem", "companions.json"}) {
+        ASSERT_TRUE(fs::exists(migrated / f)) << f;
+        EXPECT_EQ(modeOf(migrated / f), 0600u) << f;
+    }
+    EXPECT_EQ(slurp(migrated / "controller_key.pem"), keyPem);
+    EXPECT_TRUE(fs::exists(legacy / "relays.json")) << "the legacy directory is left alone";
+    {
+        std::lock_guard lock(g_logMutex);
+        EXPECT_NE(g_logs.find("companion.legacy_relay_store_migrated", logMark), std::string::npos);
+        EXPECT_EQ(g_logs.find(keyPem.substr(keyPem.size() / 2, 24), logMark), std::string::npos) << "key material must not be logged";
+    }
+    // The migrated enrolment is live: the real companion still accepts this controller and its
+    // pinned certificate still matches (a capability query needs exactly that).
+    auto ep = addEndpoint("behind-attic", {}, {}, [&](v1::Endpoint& e) { e.set_companion_id(relayId); });
+    {
+        v1::ClientToCore req;
+        req.mutable_list_virtual_desktops()->set_endpoint_id(ep.id());
+        req.mutable_list_virtual_desktops()->set_refresh(true);
+        auto r = client_->request(req, 20000);
+        ASSERT_EQ(r.error().code(), v1::ERROR_CODE_OK) << r.error().message();
+        ASSERT_EQ(r.list_virtual_desktops().endpoints_size(), 1);
+        const auto& summary = r.list_virtual_desktops().endpoints(0);
+        EXPECT_EQ(summary.error().code(), v1::ERROR_CODE_OK) << summary.error().message();
+        EXPECT_GT(summary.observed_unix_ms(), 0) << "the companion answered the migrated identity";
+    }
+    {
+        v1::ClientToCore get;
+        get.mutable_get_endpoint()->set_id(ep.id());
+        const auto scopesNow = client_->request(get).get_endpoint().endpoint().status().companion_scopes();
+        EXPECT_NE(std::find(scopesNow.begin(), scopesNow.end(), "relay.wake"), scopesNow.end());
+    }
+
+    // One time only: later changes to the legacy directory are ignored, and a relay the user
+    // deletes afterwards does not come back from it.
+    stopCore();
+    std::string edited = relaysJson;
+    edited.replace(edited.find("attic relay"), 11, "CHANGED name");
+    writePrivate(legacy / "relays.json", edited);
+    {
+        std::lock_guard lock(g_logMutex);
+        logMark = g_logs.size();
+    }
+    startCore();
+    if (HasFatalFailure()) return;
+    ASSERT_EQ(relays().relays_size(), 1);
+    EXPECT_EQ(relays().relays(0).name(), "attic relay");
+    {
+        std::lock_guard lock(g_logMutex);
+        EXPECT_EQ(g_logs.find("companion.legacy_relay_store_migrated", logMark), std::string::npos) << "migrated twice";
+    }
+    v1::ClientToCore del;
+    del.mutable_delete_relay()->set_id(relayId);
+    ASSERT_EQ(client_->request(del).error().code(), v1::ERROR_CODE_OK);
+    stopCore();
+    startCore();
+    if (HasFatalFailure()) return;
+    EXPECT_EQ(relays().relays_size(), 0);
+    EXPECT_EQ(relays().controller_fingerprint_sha256(), controllerFingerprint);
+}
+
 // ---------------------------------------------------------------- seamless: per-window streams
 
 // Shared body: `sid` is a connected session whose endpoint has a seamless agent that offers
@@ -462,7 +832,9 @@ protected:
         }, 8000);
         ASSERT_TRUE(waitFor([&] { return client_->session(sid)->seamless_mode() == "per_window_capture"; }, 10000))
             << client_->session(sid)->seamless_mode();
-        EXPECT_TRUE(client_->session(sid)->seamless_input());
+        // The agents are multi-controller: exactly one connected controller owns input (the first to
+        // ask). When some other controller holds it, only the input part of this test cannot run.
+        const bool inputOwned = waitFor([&] { return client_->session(sid)->seamless_input(); }, 8000);
         {   // published per endpoint, too
             v1::ClientToCore req;
             req.mutable_get_endpoint()->set_id(ep.id());
@@ -509,6 +881,8 @@ protected:
         }
         EXPECT_EQ(legacy.fdsSeen(), 0u);
 
+        if (!inputOwned)
+            GTEST_SKIP() << "another controller owns input on this seamless agent (streams and surfaces verified; input part not run)\n" << seamlessLog();
         // Input: only once the session is the focused, input-eligible target.
         const WindowSurface target = shell ? *shell : *any;
         auto key = [&](std::uint32_t keysym, bool pressed) {

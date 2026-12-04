@@ -28,6 +28,8 @@ struct SessionConfig {
     // quality levels are removed when JPEG cannot be decoded (never advertise what we cannot honour).
     int jpegQuality = 8;
     std::chrono::milliseconds handshakeTimeout{15000};
+    // A SetDesktopSize request the server has not answered after this long is settled as Timeout.
+    std::chrono::milliseconds desktopSizeTimeout{5000};
     VisibilityTier initialTier = VisibilityTier::Focused;
 };
 
@@ -65,7 +67,13 @@ public:
     Status sendPointer(std::uint16_t x, std::uint16_t y, std::uint8_t buttonMask);
     Status clientCutText(std::string_view utf8);
     Status releaseAll();  // key-up for every tracked keysym and button release (design §26.7)
-    Status requestDesktopSize(std::uint16_t width, std::uint16_t height);  // Unsupported unless capabilities().resize
+    // SetDesktopSize. An error means nothing was sent: Unavailable (not running, or a request is still
+    // outstanding), Unsupported (no ExtendedDesktopSize from the server), InvalidArgument (size outside
+    // limits). A sent request is settled through ISessionEvents::desktopSizeRequestSettled. Without `now`
+    // the timeout counts from the last time the session saw the clock (feed/tick).
+    Status requestDesktopSize(std::uint16_t width, std::uint16_t height, Clock::time_point now);
+    Status requestDesktopSize(std::uint16_t width, std::uint16_t height) { return requestDesktopSize(width, height, lastNow_); }
+    bool desktopSizeRequestOutstanding() const noexcept { return resizePending_; }
     void setVisibilityTier(VisibilityTier tier, Clock::time_point now);
     // Caps the update-request rate (SetVisibility.target_fps). Non-zero replaces the tier's default
     // spacing with 1/fps measured request-to-request; 0 returns to the tier default. A hidden session
@@ -133,6 +141,8 @@ private:
     void sendClientInit();
     Step enterRunning(Clock::time_point now);
     Step applyResize(std::uint32_t w, std::uint32_t h);
+    void settleResize(bool applied, Status status, std::uint16_t serverStatus);
+    void resizeObserved(bool replyToClient);
     Step rectDone(Clock::time_point now, bool damaged);
     void frameDone(Clock::time_point now);
     void sendUpdateRequest(bool incremental, Clock::time_point now);
@@ -182,7 +192,10 @@ private:
     Bgra hexBg_ = 0, hexFg_ = 0;
     struct Screen { std::uint32_t id, flags; std::uint16_t x, y, w, h; };
     std::vector<Screen> screens_;
-    bool resizePending_ = false;
+    bool resizePending_ = false;          // one SetDesktopSize awaits its answer
+    std::uint16_t resizeReqW_ = 0, resizeReqH_ = 0;
+    Clock::time_point resizeDeadline_{};
+    Clock::time_point lastNow_{};
 
     // Scheduling
     VisibilityTier tier_ = VisibilityTier::Focused;

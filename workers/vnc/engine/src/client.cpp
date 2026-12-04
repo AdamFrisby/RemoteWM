@@ -63,7 +63,19 @@ void Client::sendKey(std::uint32_t keysym, bool down) { post([=](Session& s) { (
 void Client::sendPointer(std::uint16_t x, std::uint16_t y, std::uint8_t mask) { post([=](Session& s) { (void)s.sendPointer(x, y, mask); }); }
 void Client::clientCutText(std::string utf8) { post([t = std::move(utf8)](Session& s) { (void)s.clientCutText(t); }); }
 void Client::releaseAll() { post([](Session& s) { (void)s.releaseAll(); }); }
-void Client::requestDesktopSize(std::uint16_t w, std::uint16_t h) { post([=](Session& s) { (void)s.requestDesktopSize(w, h); }); }
+void Client::requestDesktopSize(std::uint16_t w, std::uint16_t h) {
+    post([this, w, h](Session& s) {
+        auto st = s.requestDesktopSize(w, h, Session::Clock::now());
+        if (st) return;  // on the wire: the session settles it
+        DesktopSizeOutcome o;  // nothing was sent: answer right away
+        o.status = std::move(st);
+        o.requestedWidth = w;
+        o.requestedHeight = h;
+        o.width = s.capabilities().width;
+        o.height = s.capabilities().height;
+        events_.desktopSizeRequestSettled(o);
+    });
+}
 void Client::setVisibilityTier(VisibilityTier tier) { post([=](Session& s) { s.setVisibilityTier(tier, Session::Clock::now()); }); }
 void Client::setTargetFps(std::uint32_t fps) { post([=](Session& s) { s.setTargetFps(fps, Session::Clock::now()); }); }
 void Client::requestFullRefresh() { post([](Session& s) { s.requestFullRefresh(Session::Clock::now()); }); }

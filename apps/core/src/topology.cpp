@@ -127,6 +127,7 @@ void Core::setActiveTopology(const std::string& key) {
         *ev.mutable_topology_changed()->mutable_topology() = decorated(it->second);
         broadcast(std::move(ev));
     }
+    followTopologyVariant();  // the active workspace family switches to its variant for this topology
 }
 
 // ReportDisplayTopology: match the stored profiles (§11.4). A confident match activates its

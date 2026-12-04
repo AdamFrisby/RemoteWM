@@ -312,6 +312,190 @@ TEST(Decoder, ExtendedDesktopSizeAndSetDesktopSize) {
     EXPECT_TRUE(h.events.resizeResults[1].first);
 }
 
+namespace {
+// ExtendedDesktopSize pseudo-rectangle: x = reason (0 server, 1 this client, 2 other client), y = status.
+Bytes extDesktopSize(unsigned reason, unsigned status, unsigned w, unsigned h) {
+    Bytes b;
+    b.update(1).rect(reason, status, w, h, enc::ExtendedDesktopSize).u8(1).u8(0).u8(0).u8(0).u32(77).u16(0).u16(0).u16(w).u16(h).u32(0);
+    return b;
+}
+// A running 8x8 session whose server has advertised ExtendedDesktopSize.
+struct ResizeHarness : Harness {
+    explicit ResizeHarness(SessionConfig cfg = {}) : Harness(8, 8, PixelFormat::canonical(), cfg) {
+        EXPECT_TRUE(feed(extDesktopSize(0, 0, 8, 8)).has_value());
+        session.output().clear();
+    }
+};
+}  // namespace
+
+TEST(DesktopSizeRequest, EveryRefusalStatusSettlesOnceWithTheCurrentSize) {
+    const std::pair<unsigned, rws::ErrorCode> cases[] = {{1, rws::ErrorCode::PermissionDenied},
+                                                         {2, rws::ErrorCode::ResourceExhausted},
+                                                         {3, rws::ErrorCode::InvalidArgument},
+                                                         {4, rws::ErrorCode::Unknown},
+                                                         {0xFFFF, rws::ErrorCode::Unknown}};
+    for (const auto& [status, code] : cases) {
+        ResizeHarness h;
+        ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
+        EXPECT_TRUE(h.session.desktopSizeRequestOutstanding());
+        ASSERT_TRUE(h.feed(extDesktopSize(1, status, 32, 16)).has_value());
+        ASSERT_EQ(h.events.outcomes.size(), 1u) << status;
+        const auto& o = h.events.outcomes[0];
+        EXPECT_FALSE(o.applied);
+        ASSERT_FALSE(o.status.has_value());
+        EXPECT_EQ(o.status.error().code, code) << status;
+        EXPECT_FALSE(o.status.error().message.empty());
+        EXPECT_EQ(o.serverStatus, status);
+        EXPECT_EQ(o.requestedWidth, 32);
+        EXPECT_EQ(o.requestedHeight, 16);
+        EXPECT_EQ(o.width, 8);   // geometry kept
+        EXPECT_EQ(o.height, 8);
+        EXPECT_EQ(h.session.capabilities().width, 8);
+        EXPECT_FALSE(h.session.desktopSizeRequestOutstanding());
+        // a second (unsolicited) refusal settles nothing, and the bounded timeout does not fire afterwards
+        ASSERT_TRUE(h.feed(extDesktopSize(1, status, 32, 16)).has_value());
+        (void)h.session.tick(h.now + std::chrono::hours(1));
+        EXPECT_EQ(h.events.outcomes.size(), 1u);
+    }
+}
+
+TEST(DesktopSizeRequest, AppliedDifferentSizeAndIndirectAnswers) {
+    {
+        ResizeHarness h;  // the server's own reply
+        ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
+        ASSERT_TRUE(h.feed(extDesktopSize(1, 0, 32, 16)).has_value());
+        ASSERT_EQ(h.events.outcomes.size(), 1u);
+        EXPECT_TRUE(h.events.outcomes[0].applied);
+        EXPECT_TRUE(h.events.outcomes[0].status.has_value());
+        EXPECT_EQ(h.events.outcomes[0].width, 32);
+        EXPECT_EQ(h.events.outcomes[0].height, 16);
+        EXPECT_EQ(h.sink.snapshot().width, 32u);
+    }
+    {
+        ResizeHarness h;  // status 0 but a size of the server's choosing: not "applied", real size reported
+        ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
+        ASSERT_TRUE(h.feed(extDesktopSize(1, 0, 24, 12)).has_value());
+        ASSERT_EQ(h.events.outcomes.size(), 1u);
+        EXPECT_FALSE(h.events.outcomes[0].applied);
+        ASSERT_FALSE(h.events.outcomes[0].status.has_value());
+        EXPECT_EQ(h.events.outcomes[0].status.error().code, rws::ErrorCode::Unavailable);
+        EXPECT_EQ(h.events.outcomes[0].width, 24);
+        EXPECT_EQ(h.events.outcomes[0].height, 12);
+        EXPECT_EQ(h.session.capabilities().width, 24);  // the session follows what the server did
+    }
+    {
+        ResizeHarness h;  // answered as a server-side change (reason 0) to the requested size
+        ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
+        ASSERT_TRUE(h.feed(extDesktopSize(0, 0, 32, 16)).has_value());
+        ASSERT_EQ(h.events.outcomes.size(), 1u);
+        EXPECT_TRUE(h.events.outcomes[0].applied);
+        ASSERT_TRUE(h.feed(extDesktopSize(1, 0, 32, 16)).has_value());  // the late formal reply: nothing more
+        EXPECT_EQ(h.events.outcomes.size(), 1u);
+    }
+    {
+        ResizeHarness h;  // an unrelated server-side resize does not settle the request ...
+        ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
+        ASSERT_TRUE(h.feed(extDesktopSize(2, 0, 20, 20)).has_value());
+        EXPECT_TRUE(h.events.outcomes.empty());
+        EXPECT_TRUE(h.session.desktopSizeRequestOutstanding());
+        Bytes plain;  // ... a plain DesktopSize to the requested size does
+        plain.update(1).rect(0, 0, 32, 16, enc::DesktopSize);
+        ASSERT_TRUE(h.feed(plain).has_value());
+        ASSERT_EQ(h.events.outcomes.size(), 1u);
+        EXPECT_TRUE(h.events.outcomes[0].applied);
+        EXPECT_EQ(h.events.outcomes[0].width, 32);
+    }
+}
+
+TEST(DesktopSizeRequest, NothingSentWhenUnsupportedInvalidOrOutstanding) {
+    {
+        Harness h(8, 8);  // no ExtendedDesktopSize seen
+        const auto st = h.session.requestDesktopSize(32, 16);
+        ASSERT_FALSE(st.has_value());
+        EXPECT_EQ(st.error().code, rws::ErrorCode::Unsupported);
+        EXPECT_TRUE(h.session.output().empty());
+    }
+    {
+        MemoryFrameSink sink;  // not running at all
+        RecordingEvents events;
+        Session s({}, sink, events);
+        const auto st = s.requestDesktopSize(32, 16);
+        ASSERT_FALSE(st.has_value());
+        EXPECT_EQ(st.error().code, rws::ErrorCode::Unavailable);
+    }
+    SessionConfig cfg;
+    cfg.limits.maxDimension = 1000;
+    cfg.limits.maxPixels = 1000 * 500;
+    ResizeHarness h(cfg);
+    for (auto [w, hh] : {std::pair<unsigned, unsigned>{0, 16}, {16, 0}, {1001, 16}, {16, 1001}, {1000, 501}}) {
+        const auto st = h.session.requestDesktopSize(static_cast<std::uint16_t>(w), static_cast<std::uint16_t>(hh));
+        ASSERT_FALSE(st.has_value()) << w << "x" << hh;
+        EXPECT_EQ(st.error().code, rws::ErrorCode::InvalidArgument) << w << "x" << hh;
+    }
+    EXPECT_TRUE(h.session.output().empty());
+    ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
+    const auto sent = h.session.output().size();
+    const auto second = h.session.requestDesktopSize(64, 32);  // replies carry no id: one at a time
+    ASSERT_FALSE(second.has_value());
+    EXPECT_EQ(second.error().code, rws::ErrorCode::Unavailable);
+    EXPECT_EQ(h.session.output().size(), sent);
+    ASSERT_TRUE(h.feed(extDesktopSize(1, 0, 32, 16)).has_value());
+    ASSERT_EQ(h.events.outcomes.size(), 1u);  // only the request that was sent is settled by the session
+    EXPECT_EQ(h.events.outcomes[0].requestedWidth, 32);
+    EXPECT_TRUE(h.session.requestDesktopSize(64, 32).has_value());  // and the next one is admitted again
+}
+
+TEST(DesktopSizeRequest, UnansweredRequestTimesOutOnceAndLateReplyIsOnlyAResize) {
+    using std::chrono::milliseconds;
+    SessionConfig cfg;
+    cfg.desktopSizeTimeout = milliseconds(700);
+    ResizeHarness h(cfg);
+    const auto t0 = h.now + milliseconds(100);
+    ASSERT_TRUE(h.session.requestDesktopSize(32, 16, t0).has_value());
+    ASSERT_TRUE(h.session.nextDeadline().has_value());
+    EXPECT_LE(*h.session.nextDeadline(), t0 + milliseconds(700));  // the driver wakes up for it
+    (void)h.session.tick(t0 + milliseconds(699));
+    EXPECT_TRUE(h.events.outcomes.empty());
+    (void)h.session.tick(t0 + milliseconds(700));
+    ASSERT_EQ(h.events.outcomes.size(), 1u);
+    const auto& o = h.events.outcomes[0];
+    EXPECT_FALSE(o.applied);
+    ASSERT_FALSE(o.status.has_value());
+    EXPECT_EQ(o.status.error().code, rws::ErrorCode::Timeout);
+    EXPECT_EQ(o.width, 8);
+    EXPECT_EQ(o.height, 8);
+    EXPECT_EQ(h.session.state(), SessionState::Running);  // a slow server is not a dead session
+    (void)h.session.tick(t0 + milliseconds(5000));
+    EXPECT_EQ(h.events.outcomes.size(), 1u);
+    // The server answers after all: followed as a resize, no second outcome.
+    ASSERT_TRUE(h.feed(extDesktopSize(1, 0, 32, 16)).has_value());
+    EXPECT_EQ(h.events.outcomes.size(), 1u);
+    EXPECT_EQ(h.session.capabilities().width, 32);
+}
+
+TEST(DesktopSizeRequest, SessionFailureSettlesTheOutstandingRequest) {
+    {
+        ResizeHarness h;
+        ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
+        h.session.transportClosed("peer went away");
+        ASSERT_EQ(h.events.outcomes.size(), 1u);
+        EXPECT_FALSE(h.events.outcomes[0].applied);
+        EXPECT_EQ(h.events.outcomes[0].status.error().code, rws::ErrorCode::Unavailable);
+        EXPECT_EQ(h.events.outcomes[0].width, 8);
+        ASSERT_FALSE(h.events.states.empty());
+        EXPECT_EQ(h.events.states.back(), SessionState::Failed);
+    }
+    {
+        ResizeHarness h;  // hostile reply: "accepted" with a size beyond the limits kills the session, still one outcome
+        ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
+        EXPECT_FALSE(h.feed(extDesktopSize(1, 0, 65535, 65535)).has_value());
+        EXPECT_EQ(h.session.failure().kind, FailureKind::LimitExceeded);
+        ASSERT_EQ(h.events.outcomes.size(), 1u);
+        EXPECT_FALSE(h.events.outcomes[0].applied);
+        EXPECT_EQ(h.events.outcomes[0].status.error().code, rws::ErrorCode::Unavailable);
+    }
+}
+
 TEST(Decoder, BellAndCutTextLatin1ToUtf8) {
     Harness h;
     Bytes s;

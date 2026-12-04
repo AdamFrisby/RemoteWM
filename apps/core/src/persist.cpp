@@ -136,6 +136,14 @@ Status saveEndpoint(storage::Store& store, const v1::Endpoint& e) {
         w.settingsJson = toJson(e.wake_on_lan());
         if (auto s = store.wakeProfiles.insert(w); !s) return s;
     }
+    // The companion running on the endpoint (Endpoint.companion_id), as a UUID string ("" = none).
+    {
+        const auto comp = Uuid::fromBytes(e.companion_id());
+        (void)store.settings.set("endpoint.companion." + id.toString(),
+                                 QJsonDocument(QJsonArray{QString::fromStdString(comp && !comp->isNil() ? comp->toString() : std::string())})
+                                     .toJson(QJsonDocument::Compact)
+                                     .toStdString());
+    }
     if (!e.icon().empty())
         (void)store.settings.set("endpoint.icon." + id.toString(),
                                  QJsonDocument(QJsonArray{QString::fromStdString(e.icon())})
@@ -184,6 +192,11 @@ Result<std::vector<v1::Endpoint>> loadEndpoints(storage::Store& store) {
         if (auto icon = store.settings.value("endpoint.icon." + r.id.toString()); icon && *icon) {
             auto v = stringListFromJson(**icon);
             if (!v.empty()) e.set_icon(v.front());
+        }
+        if (auto comp = store.settings.value("endpoint.companion." + r.id.toString()); comp && *comp) {
+            auto v = stringListFromJson(**comp);
+            if (!v.empty())
+                if (auto u = Uuid::parse(v.front())) e.set_companion_id(u->toBytes());
         }
         out.push_back(std::move(e));
     }

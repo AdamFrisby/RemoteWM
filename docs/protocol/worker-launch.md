@@ -2,8 +2,9 @@
 
 Design refs: §20.2, §23.2, §24. Messages are defined in `schemas/proto/worker_control.proto` /
 `frame_transport.proto`; transport is `rws::ipc` (u32-LE length-prefixed protobuf over a per-user Unix socket; messages may carry file
-descriptors, see "Descriptors on the control channel"). Migration from the name/inline paths:
-`docs/protocol/fd-transport-migration.md`.
+descriptors, see "Descriptors on the control channel"). The migration from the name/inline paths is complete
+(`docs/protocol/fd-transport-migration.md`, kept as a record): sealed memfd rings and one-shot credential descriptors
+are the defaults of `rws-vnc-worker`, `rws-rdp-worker` and `rws-mock-worker`.
 
 ## Launch
 1. Core generates a session id and a random token (`rws::ipc::generateToken`), and listens with an `rws::ipc::Server`
@@ -12,8 +13,11 @@ descriptors, see "Descriptors on the control channel"). Migration from the name/
    `rws-vnc-worker | rws-rdp-worker | rws-mock-worker  --session-id <uuid> --ipc <socket-path> --token-stdin`
    and writes the token to the child's **stdin** as lowercase hex followed by `\n`, then closes stdin.
    Tokens and credentials never appear in argv or the environment.
-3. The worker connects, sends `WorkerToCore{hello}` (token, session id, schema version). Core verifies peer uid
-   (SO_PEERCRED) + token (`verifyWorkerHello`) and answers `WorkerHelloReply`. On rejection core disconnects.
+3. The worker connects, sends `WorkerToCore{hello}` (token, session id, schema version, `accepts_fd_credentials`,
+   `publishes_fd_rings`). Core verifies peer uid (SO_PEERCRED) + token (`verifyWorkerHello`) and answers
+   `WorkerHelloReply`. On rejection core disconnects. A hello without `accepts_fd_credentials` is rejected
+   (`UNSUPPORTED`; the session goes `OFFLINE` and is not retried) unless core runs with the test switch
+   `--allow-inline-worker-credentials`.
 4. Core sends `Connect` with non-secret settings only.
 
 ## Credentials
@@ -35,9 +39,11 @@ AUTH-006/007). The contract is the one-shot descriptor:
 
 `ProvideCredential.inline_secret` is **test-only**. `receiveCredential` refuses it (`PermissionDenied`, bytes wiped)
 unless the caller passes `InlineSecretPolicy::AllowForTestsOnly`; a worker may do that only behind an explicit test
-switch that core never sets in production (`--test-allow-inline-credential` on the worker command line). Core never
-sends it; test harnesses that need it call `sendCredentialInlineForTests`, which sends through
-`Connection::sendSensitive` (the serialised frame is zeroised once written).
+switch that core never sets in production (`--allow-inline-credentials` on the worker command line). Core only
+sends it when started with `--allow-inline-worker-credentials` (tests) to a worker that did not declare
+`accepts_fd_credentials`; without that switch such a worker never gets past its hello. Test harnesses call
+`sendCredentialInlineForTests`, which sends through `Connection::sendSensitive` (the serialised frame is zeroised once
+written).
 `cancelled = true` (or no secret variant) means the user declined / no credential is available.
 
 Any other message that contains secret material (e.g. client → core `SetCredential`, `UnlockVault`) must be sent with
@@ -59,9 +65,13 @@ finding 4). The ring has no name anywhere; it can never be truncated or resized,
   NEW ring (new memfd, `generation + 1`), announces it, then announces `FrameSurfaceDestroyed` for the old generation
   and destroys the old writer. Nothing needs unlinking, also not after a worker crash.
 - Core: rejects the worker unless exactly one descriptor is attached, `ring_fd_attached` is set, `shm_name` is empty
-  and `rws::frame::checkRingFd(fd, shm_size_bytes)` passes (sealed memfd of the announced size). It keeps the descriptor
-  for the lifetime of the surface and forwards the announcement to every subscribed shell as
+  and `rws::frame::checkRingFd(fd, shm_size_bytes)` passes (sealed memfd of the announced size); this is mandatory for
+  a worker whose hello declared `publishes_fd_rings` (a named announcement is only taken from a worker that did not:
+  test workers). It keeps the descriptor for the lifetime of the surface and forwards the announcement to the one
+  **ring reader** (the latest subscriber with `SubscribeRequest.accepts_fd_rings`) as
   `StateEvent{surface_changed}` **with a duplicate of the descriptor attached** (`sendWithFds` duplicates per call).
+  A shell that subscribed without `accepts_fd_rings` is not told about fd-only surfaces at all (not in
+  `Session.surfaces` either) and receives one warning notification saying so.
   A `FrameSurfaceCreated` embedded in a message that carries no descriptor (`Snapshot`, `SessionChanged`) has
   `ring_fd_attached = false`; a late subscriber therefore receives, right after its `Snapshot`, one
   `surface_changed` event per live surface, each carrying that surface's descriptor.
@@ -94,6 +104,13 @@ uid with mode `0600`. Production components neither create nor accept named ring
 Shell -> core (`ClientToCore.input`) -> focused session's worker (`CoreToWorker.input`). Core drops input unless the
 session is input-eligible (fully ready, not shielded). Workers track pressed keys/buttons and release them on
 `ReleaseAllInput`, on disconnect, and before exit.
+
+## Display requests
+`RequestResolution` is always answered with exactly one `DisplayRequestResult{applied, error, width, height}` (both
+real workers and the mock): applied + the new size, or `applied = false` with the reason (`UNSUPPORTED` when the
+server has no resize extension, `PERMISSION_DENIED` / `RESOURCE_EXHAUSTED` / `INVALID_ARGUMENT` for a refusal,
+`TIMEOUT` when the server never answers, `UNAVAILABLE` while another request is outstanding or not connected) and the
+current size. Never silence.
 
 ## Lifecycle
 Workers emit `ConnectionStateChanged`, `CapabilitiesChanged` (only what was actually negotiated), `MetricsUpdated`

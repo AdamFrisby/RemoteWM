@@ -49,6 +49,15 @@ struct Events : ISessionEvents {
         std::lock_guard lock(mu);
         resizes.emplace_back(ok, status);
     }
+    std::vector<DesktopSizeOutcome> outcomes;
+    void desktopSizeRequestSettled(const DesktopSizeOutcome& o) override {
+        std::lock_guard lock(mu);
+        outcomes.push_back(o);
+    }
+    std::vector<DesktopSizeOutcome> settled() {
+        std::lock_guard lock(mu);
+        return outcomes;
+    }
 };
 
 template <typename Pred>
@@ -232,6 +241,14 @@ TEST_F(XvncTest, NoneAuthFramebufferInputAndResize) {
         ASSERT_FALSE(ev.resizes.empty());
         EXPECT_TRUE(ev.resizes.back().first);
     }
+    ASSERT_TRUE(eventually([&] { return !ev.settled().empty(); }));
+    {
+        const auto outcomes = ev.settled();
+        ASSERT_EQ(outcomes.size(), 1u);
+        EXPECT_TRUE(outcomes[0].applied);
+        EXPECT_EQ(outcomes[0].width, 800);
+        EXPECT_EQ(outcomes[0].height, 600);
+    }
     ASSERT_TRUE(eventually([&] { return countColour(sink.snapshot(), 0xFF336699u) > 50000; }, ms(15000)));
     const auto st = client.stats();
     std::printf("[xvnc] frames=%llu rects=%llu tight=%llu zrle=%llu hextile=%llu raw=%llu copy=%llu bytes_in=%llu cursor=%d\n",
@@ -241,6 +258,37 @@ TEST_F(XvncTest, NoneAuthFramebufferInputAndResize) {
                 static_cast<unsigned long long>(st.rectsCopy), static_cast<unsigned long long>(st.bytesIn),
                 client.capabilities().remoteCursor);
     EXPECT_EQ(client.state(), SessionState::Running);
+}
+
+// The administrator forbids client-initiated resizes: the request is settled as a refusal, the desktop
+// keeps its size and the session stays up.
+TEST_F(XvncTest, SetDesktopSizeRefusedByServerPolicyIsSettledAsFailure) {
+    ASSERT_TRUE(startXvnc({"-SecurityTypes", "None", "-AcceptSetDesktopSize=0"})) << xvncLog();
+    MemoryFrameSink sink;
+    Events ev;
+    ClientConfig cfg;
+    cfg.port = port_;
+    cfg.session.policy.allowNone = true;
+    Client client(cfg, sink, ev);
+    ASSERT_TRUE(client.start().has_value());
+    ASSERT_TRUE(client.waitForState(SessionState::Running, ms(10000))) << client.failure().error.message << "\n" << xvncLog();
+    ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(10000)));
+    ASSERT_TRUE(eventually([&] { return client.capabilities().resize; }, ms(3000))) << "Xvnc stopped advertising ExtendedDesktopSize";
+    client.requestDesktopSize(800, 600);
+    ASSERT_TRUE(eventually([&] { return !ev.settled().empty(); })) << "no outcome for a refused SetDesktopSize\n" << xvncLog();
+    std::this_thread::sleep_for(ms(200));
+    const auto outcomes = ev.settled();
+    ASSERT_EQ(outcomes.size(), 1u);
+    EXPECT_FALSE(outcomes[0].applied);
+    ASSERT_FALSE(outcomes[0].status.has_value());
+    EXPECT_EQ(outcomes[0].status.error().code, rws::ErrorCode::PermissionDenied);
+    EXPECT_EQ(outcomes[0].serverStatus, 1);  // "administratively prohibited"
+    EXPECT_EQ(outcomes[0].width, 640);
+    EXPECT_EQ(outcomes[0].height, 480);
+    EXPECT_EQ(client.capabilities().width, 640);
+    EXPECT_EQ(client.state(), SessionState::Running);
+    const std::string env = "DISPLAY=" + displayName() + " ";
+    EXPECT_NE(run(env + "xdpyinfo 2>/dev/null | grep dimensions").find("640x480"), std::string::npos);
 }
 
 class XvncEncodings : public XvncTest, public ::testing::WithParamInterface<std::int32_t> {};

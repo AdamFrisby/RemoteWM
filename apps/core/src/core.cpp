@@ -110,8 +110,9 @@ Status Core::start() {
 void Core::stop() {
     if (stopped_) return;
     stopped_ = true;
+    detachProjectionsAtShutdown();  // transports only; the companions keep the outputs and their applications
     if (runner_) runner_->shutdown();
-    closeProjectionTunnels();  // transports only; the companion keeps the outputs and their applications
+    closeProjectionTunnels();
     std::vector<std::string> keys;
     for (auto& [k, s] : sessions_) keys.push_back(k);
     for (const auto& k : keys)
@@ -194,6 +195,7 @@ Status Core::reloadFromStore() {
     if (!wss) return std::unexpected(wss.error());
     workspaces_.clear();
     for (auto& w : *wss) workspaces_[w.id()] = std::move(w);
+    sanitizeWorkspaceVariants();
     auto tops = persist::loadTopologies(*store_);
     if (!tops) return std::unexpected(tops.error());
     topologies_.clear();
@@ -384,13 +386,24 @@ v1::Workspace Core::decorated(const v1::Workspace& w) const {
     return out;
 }
 
-void Core::fillSnapshot(v1::Snapshot* out) {
+void Core::fillSnapshot(v1::Snapshot* out, const ClientState* viewer) {
     fillStatus(out->mutable_status());
     for (const auto& [k, e] : endpoints_) *out->add_endpoints() = decorated(e);
     for (const auto& [k, w] : workspaces_) *out->add_workspaces() = decorated(w);
     for (const auto& [k, t] : topologies_) *out->add_topologies() = decorated(t);
-    for (const auto& [k, s] : sessions_) *out->add_sessions() = toProto(*s);
+    for (const auto& [k, s] : sessions_) *out->add_sessions() = toProto(*s, viewer);
     for (const auto& [k, pr] : projections_) *out->add_projections() = toProto(*pr);
+}
+
+// The snapshot as this client may see it (Session.surfaces / RemoteWindow.surface_id depend on
+// what it subscribed with).
+void Core::sendSnapshot(ClientState& c) {
+    v1::CoreToClient out;
+    auto* ev = out.mutable_event();
+    ev->set_sequence(++eventSeq_);
+    ev->set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
+    fillSnapshot(ev->mutable_snapshot(), &c);
+    (void)c.conn->send(out);
 }
 
 void Core::publishEndpoint(const std::string& endpointKey, bool removed) {
@@ -511,10 +524,94 @@ Status Core::deleteEndpoint(const std::string& key) {
     return {};
 }
 
+// Workspace variants per topology (Workspace.variant_of): the variants of one base workspace
+// form a family; activating any member activates the member whose topology_profile_id is the
+// active topology profile, else the base.
+std::string Core::resolveWorkspaceVariant(const std::string& workspaceKey) const {
+    auto it = workspaces_.find(workspaceKey);
+    if (it == workspaces_.end()) return workspaceKey;
+    const std::string base = it->second.variant_of().empty() ? workspaceKey : it->second.variant_of();
+    if (!workspaces_.count(base) || activeTopology_.empty()) return workspaceKey;  // no topology reported: exactly what was asked
+    for (const auto& [k, w] : workspaces_)
+        if (w.variant_of() == base && w.topology_profile_id() == activeTopology_) return k;
+    return base;
+}
+
+// A variant whose base is gone (partial import, hand-edited store) is an ordinary workspace.
+void Core::sanitizeWorkspaceVariants() {
+    for (auto& [k, w] : workspaces_) {
+        if (w.variant_of().empty()) continue;
+        auto base = workspaces_.find(w.variant_of());
+        if (base != workspaces_.end() && base->first != k && base->second.variant_of().empty()) continue;
+        log::warn(kLog, "workspace.variant_without_base", {{"workspace", persist::idFromBytes<WorkspaceId>(k).toString()}});
+        w.clear_variant_of();
+    }
+}
+
+// The active topology or the family changed: keep the active workspace on the right variant.
+void Core::followTopologyVariant() {
+    if (stopped_ || activeWorkspace_.empty()) return;
+    const std::string target = resolveWorkspaceVariant(activeWorkspace_);
+    if (target == activeWorkspace_ || !workspaces_.count(target)) return;
+    log::info(kLog, "workspace.variant_follows_topology", {{"workspace", persist::idFromBytes<WorkspaceId>(target).toString()}});
+    count("workspace_variant_switches");
+    (void)activateWorkspace(target, false, nullptr);
+}
+
+// Deleting a base workspace deletes its variants with it.
+Status Core::deleteWorkspace(const std::string& key) {
+    if (!workspaces_.count(key)) return fail(ErrorCode::NotFound, "no such workspace");
+    std::vector<std::string> doomed;
+    for (const auto& [k, w] : workspaces_)
+        if (w.variant_of() == key) doomed.push_back(k);
+    doomed.push_back(key);
+    const std::string base = workspaces_[key].variant_of();
+    for (const auto& k : doomed) {
+        auto it = workspaces_.find(k);
+        if (auto st = store_->workspaces.remove(persist::idFromBytes<WorkspaceId>(k)); !st) return st;
+        v1::StateEvent ev;
+        *ev.mutable_workspace_changed()->mutable_workspace() = it->second;
+        ev.mutable_workspace_changed()->set_removed(true);
+        const bool wasActive = activeWorkspace_ == k;
+        workspaces_.erase(it);
+        broadcast(std::move(ev));
+        if (!wasActive) continue;
+        activeWorkspace_.clear();
+        if (!base.empty() && workspaces_.count(base)) {  // the active variant went away: its base takes over
+            (void)activateWorkspace(base, false, nullptr);
+        } else {
+            (void)store_->settings.set("core.active_workspace", "[\"\"]");
+            activeWorkspaceEdited();  // nothing is hidden by a workspace any more
+        }
+    }
+    return {};
+}
+
 Result<v1::Workspace> Core::upsertWorkspace(v1::Workspace w) {
+    if (persist::idFromBytes<WorkspaceId>(w.id()).isNil()) w.set_id(WorkspaceId::generate().value.toBytes());
+    if (!w.variant_of().empty()) {
+        auto base = workspaces_.find(w.variant_of());
+        if (base == workspaces_.end() || base->first == w.id())
+            return fail(ErrorCode::InvalidArgument, "variant_of must name another existing workspace");
+        if (!base->second.variant_of().empty())
+            return fail(ErrorCode::InvalidArgument, "variant_of must name a base workspace (variants do not nest)");
+        auto topo = topologies_.find(w.topology_profile_id());
+        if (topo == topologies_.end())
+            return fail(ErrorCode::InvalidArgument, "a workspace variant needs topology_profile_id of an existing topology profile");
+        if (base->second.topology_profile_id() == w.topology_profile_id())
+            return fail(ErrorCode::AlreadyExists, "the base workspace is itself bound to this topology profile");
+        for (const auto& [k, other] : workspaces_) {
+            if (k == w.id()) continue;
+            if (other.variant_of() == w.id())
+                return fail(ErrorCode::InvalidArgument, "a workspace that has variants cannot become a variant");
+            if (other.variant_of() == w.variant_of() && other.topology_profile_id() == w.topology_profile_id())
+                return fail(ErrorCode::AlreadyExists, "this workspace already has a variant for that topology profile ('" + other.name() + "')");
+        }
+        w.set_slot(0);  // a variant is reached through its base (slots are unique)
+        if (w.name().empty()) w.set_name((base->second.name() + " @ " + topo->second.name()).substr(0, 256));
+    }
     if (w.name().empty() || w.name().size() > 256) return fail(ErrorCode::InvalidArgument, "workspace name is required");
     if (w.tiles_size() > 256 || w.zones_size() > 64) return fail(ErrorCode::ResourceExhausted, "too many tiles/zones");
-    if (persist::idFromBytes<WorkspaceId>(w.id()).isNil()) w.set_id(WorkspaceId::generate().value.toBytes());
     for (auto& z : *w.mutable_zones())
         if (persist::idFromBytes<ZoneId>(z.id()).isNil()) z.set_id(ZoneId::generate().value.toBytes());
     for (auto& t : *w.mutable_tiles()) {
@@ -528,7 +625,9 @@ Result<v1::Workspace> Core::upsertWorkspace(v1::Workspace w) {
     v1::StateEvent ev;
     *ev.mutable_workspace_changed()->mutable_workspace() = decorated(w);
     broadcast(std::move(ev));
-    return decorated(w);
+    followTopologyVariant();  // e.g. a variant for the active topology was just added to the active family
+    auto now = workspaces_.find(w.id());
+    return decorated(now == workspaces_.end() ? w : now->second);
 }
 
 Result<v1::CredentialInfo> Core::setCredential(const v1::SetCredentialRequest& req) {
@@ -800,8 +899,19 @@ void Core::registerCommands() {
             const bool bySlot = !arg(a, "slot").empty() && w.slot() != 0 && std::to_string(w.slot()) == arg(a, "slot");
             const bool byName = !arg(a, "name").empty() && lowerCopy(w.name()) == lowerCopy(arg(a, "name"));
             if (!bySlot && !byName) continue;
-            const std::string key = k;
-            return activateWorkspace(key, true, r);
+            // The family member for the active topology profile (fallback: the base workspace);
+            // exact=true activates precisely the named workspace.
+            const std::string asked = k;
+            const std::string key = arg(a, "exact") == "true" ? asked : resolveWorkspaceVariant(asked);
+            const std::string base = workspaces_[key].variant_of();
+            auto st = activateWorkspace(key, true, r);
+            if (st) {
+                (*r)["workspace_id"] = persist::idFromBytes<WorkspaceId>(key).toString();
+                (*r)["base_workspace_id"] = persist::idFromBytes<WorkspaceId>(base.empty() ? key : base).toString();
+                (*r)["variant"] = base.empty() ? "false" : "true";
+                (*r)["topology_profile_id"] = activeTopology_.empty() ? std::string() : persist::idFromBytes<TopologyProfileId>(activeTopology_).toString();
+            }
+            return st;
         }
         return fail(ErrorCode::NotFound, "no such workspace");
     };
@@ -1031,7 +1141,7 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             break;
         case R::kListSessions:
             r.mutable_list_sessions();
-            for (const auto& [k, s] : sessions_) *r.mutable_list_sessions()->add_sessions() = toProto(*s);
+            for (const auto& [k, s] : sessions_) *r.mutable_list_sessions()->add_sessions() = toProto(*s, &c);
             break;
         case R::kListProjections:
             r.mutable_list_projections();
@@ -1092,24 +1202,8 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             *r.mutable_upsert_workspace()->mutable_workspace() = *w;
             break;
         }
-        case R::kDeleteWorkspace: {
-            auto it = workspaces_.find(msg.delete_workspace().id());
-            if (it == workspaces_.end()) return sendError(c, id, Error{ErrorCode::NotFound, "no such workspace"});
-            if (auto st = store_->workspaces.remove(persist::idFromBytes<WorkspaceId>(it->first)); !st)
-                return sendError(c, id, st.error());
-            v1::StateEvent ev;
-            *ev.mutable_workspace_changed()->mutable_workspace() = it->second;
-            ev.mutable_workspace_changed()->set_removed(true);
-            const bool wasActive = activeWorkspace_ == it->first;
-            if (wasActive) activeWorkspace_.clear();
-            workspaces_.erase(it);
-            if (wasActive) {
-                (void)store_->settings.set("core.active_workspace", "[\"\"]");
-                activeWorkspaceEdited();  // nothing is hidden by a workspace any more
-            }
-            broadcast(std::move(ev));
-            return sendOk(c, id);
-        }
+        case R::kDeleteWorkspace:
+            return done(deleteWorkspace(msg.delete_workspace().id()));
         case R::kSetCredential: {
             auto ci = setCredential(msg.set_credential());
             // The parsed request is a short-lived local of the IPC layer; wipe its secret bytes now.
@@ -1179,23 +1273,25 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             c.subscribed = true;
             c.frames = msg.subscribe().frame_notifications();
             c.audit = msg.subscribe().audit();
-            sendOk(c, id);
-            if (msg.subscribe().include_snapshot()) {
-                v1::CoreToClient out;
-                auto* ev = out.mutable_event();
-                ev->set_sequence(++eventSeq_);
-                ev->set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
-                fillSnapshot(ev->mutable_snapshot());
-                (void)c.conn->send(out);
-            }
-            // What the snapshot cannot carry: ring descriptors (one surface_changed per live
-            // fd surface, to the ring reader only) and per-window surfaces.
             c.fdRings = msg.subscribe().accepts_fd_rings();
             c.windowSurfaces = msg.subscribe().window_surfaces();
+            c.warnedFdOnly = false;
+            sendOk(c, id);
+            // The snapshot is this client's view: a legacy shell is not shown fd-only surfaces, a
+            // window_surfaces client gets RemoteWindow.surface_id for windows that have a stream.
+            if (msg.subscribe().include_snapshot()) sendSnapshot(c);
+            // What the snapshot cannot carry: ring descriptors (one surface_changed per live fd
+            // surface, desktop and per-window alike, to the ring reader only) and named
+            // per-window surfaces.
             c.subscribeOrder = ++subscribeSeq_;
             if (c.fdRings) electRingReader(&c);
             else if (c.serial == ringReader_) clientUnsubscribed(c.serial);
             sendLiveSurfaces(c, false);
+            if (hidesFdSurfaces(&c)) {
+                bool any = false;
+                for (const auto& [k, s] : sessions_) any = any || !s->surfaceFds.empty();
+                if (any) warnLegacyClient(c, "subscribed while fd-only surfaces are live");
+            }
             updateWindowStreamDemand();
             sendPendingPrompts(c);
             return;
@@ -1240,9 +1336,8 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
                 msg.import_data().overwrite() ? endpoints_.size() : endpoints_.size() - std::min(before, endpoints_.size())));
             ir->set_workspaces_imported(static_cast<std::uint32_t>(workspaces_.size()));
             if (rep->unresolvedReferences > 0) ir->add_warnings("some tile/zone references could not be resolved");
-            v1::StateEvent ev;  // everything may have changed: resend a snapshot
-            fillSnapshot(ev.mutable_snapshot());
-            broadcast(std::move(ev));
+            for (auto& [conn, cl] : clients_)  // everything may have changed: resend a snapshot
+                if (cl.subscribed) sendSnapshot(cl);
             break;
         }
         // ---- fire-and-forget reports and input ----

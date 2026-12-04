@@ -1,5 +1,15 @@
 # Migration: fd-based frame rings and one-shot credentials
 
+> **Status: complete.** Every call site listed below has been migrated and the defaults are flipped
+> (`kFdRingsByDefault = true`, `kInlineCredentialsByDefault = false` in both workers; the mock worker likewise).
+> rws-core refuses a worker that does not declare `accepts_fd_credentials` unless it was started with the test switch
+> `--allow-inline-worker-credentials`, hands ring descriptors to one ring reader, and neither announces nor lists
+> fd-only surfaces to a shell that subscribed without `accepts_fd_rings` (that shell gets a warning notification).
+> Still reachable for tests only: named rings (`rws-mock-worker --legacy-rings`, real workers with `--legacy-shm` / `RWS_FD_RINGS=0`,
+> `rws-frame-pattern`) and inline credentials (worker `--allow-inline-credentials` / mock `--legacy-credentials`
+> together with the core switch). The binding contract is `docs/protocol/worker-launch.md`; the rest of this document
+> is the record of what was changed.
+
 Closes security review 2026-12-05 findings 3 (secrets inline on the control channel) and 4 (truncatable POSIX-shm
 frame rings). The library side (`libs/frame`, `libs/ipc`, `libs/vault`, `schemas/proto`) is done and tested; this
 document lists every call-site change the integration phase has to make. The contract is

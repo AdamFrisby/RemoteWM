@@ -24,6 +24,7 @@ audio policy, topology profiles, diagnostics. Static lib `rws_core_lib` + thin `
 
     rws-core [--data-dir DIR] [--worker-dir DIR] [--socket PATH]
              [--vault-sealer=secret-service|passphrase-stdin|insecure-dev-file] [--log-level LEVEL]
+             [--allow-inline-worker-credentials]   (TEST ONLY)
 
 | Setting | Meaning |
 |---|---|
@@ -116,11 +117,12 @@ as "awake".
 
 ## Frame rings and credentials: descriptor transport (security review 2026-12-05, findings 3 and 4)
 
-Selected per peer, so old and new peers coexist:
+The migration is complete: both real workers publish sealed memfd rings and take one-shot credential descriptors by
+default. What is left of the old paths is test-only:
 
 | Peer | Declares | Core |
 |---|---|---|
-| worker | `WorkerHello.accepts_fd_credentials` | secrets with `vault::sendCredentialOneShot` (one-shot descriptor on `ProvideCredential`); otherwise `inline_secret` through `sendSensitive` + warning `credential.inline_delivery_deprecated` |
+| worker | `WorkerHello.accepts_fd_credentials` (**required**) | secrets with `vault::sendCredentialOneShot` (one-shot descriptor on `ProvideCredential`). A worker that does not declare it is refused at its hello (`worker.fd_credentials_required`, counter `workers_rejected_no_fd_credentials`, session `OFFLINE` with `UNSUPPORTED`, no `Connect`, no retry). Only a core started with `--allow-inline-worker-credentials` (`Options::allowInlineWorkerCredentials`, tests) serves it `inline_secret` through `sendSensitive` + warning `credential.inline_delivery_deprecated` |
 | worker | `FrameSurfaceCreated.ring_fd_attached` (mandatory once `WorkerHello.publishes_fd_rings`) | exactly one descriptor, `shm_name` empty, `frame::checkRingFd(fd, shm_size_bytes)`; kept per surface, closed on surface destroy / worker exit. A named announcement must carry no descriptor. Anything else rejects the worker |
 | client | `SubscribeRequest.accepts_fd_rings` | may become the **ring reader** (below) |
 
@@ -128,8 +130,10 @@ A ring has ONE reader slot (pin / acknowledge words in its control page), so cor
 one client: the latest subscriber with `accepts_fd_rings`. A second fd-capable subscriber takes over: the previous
 reader gets `surface_changed{removed}` for every fd surface plus a warning notification; when the reader leaves,
 the most recent remaining fd-capable subscriber gets the descriptors. Clients without the flag are only served
-named-shm surfaces: an fd-only surface is withheld from a legacy *shell* (logged once,
-`surface.fd_only_not_visible_to_legacy_shell`); other kinds (CLI `watch`) get the descriptor-less event.
+named-shm surfaces (test workers): an fd-only surface is withheld from a legacy *shell* — no `surface_changed`, and not
+listed in the `Session.surfaces` it is sent (`Snapshot`, `session_changed`, `ListSessions`). Once per subscription
+core logs `surface.fd_only_not_visible_to_legacy_shell` (client, number of hidden surfaces) and sends that client a
+warning `notification`. Other kinds (CLI `watch`) keep the descriptor-less metadata.
 Client -> core secrets (`SetCredential`, `UnlockVault`, enrolment codes) still arrive inline: the parsed fields
 and the received frame are wiped; clients should send them with `Client::sendSensitive`.
 
@@ -155,7 +159,17 @@ and the received frame are wiped; clients should send them with `Client::sendSen
 - States (`Projection.state` + `state_detail`, `last_error`), published as `projection_changed` and in
   `Snapshot.projections`: `READY` / `PERMISSION_REQUIRED` / `UNAVAILABLE` (defined) -> `STARTING` -> `LIVE` (first
   frame) -> `SUSPENDED` (endpoint locked: input off, shell must shield the pixels) / `STALE` (transport lost) /
-  `STOPPED` / `UNBOUND` / `ERROR`. A projection transport never reconnects on its own (§14.8): publish again.
+  `STOPPED` / `UNBOUND` / `ERROR`.
+- **Automatic re-attach**: a `STALE` projection is revalidated and re-attached by core (the full publish sequence,
+  fresh one-time password, same session id): `Options::projectionReattachAttempts` (6) attempts, delays
+  `projectionReattachBaseMs` (2 s) doubling up to 30 s; `Projection.reattach_attempt` / `reattach_max_attempts`.
+  Companion unreachable -> stays `STALE`, after the last attempt "gave up" + warning notification (publish again;
+  a successful `ListVirtualDesktops{refresh}` or the endpoint's own session connecting starts a new round).
+  Source not provable -> `UNBOUND`. Active-only source (would change the physical console) -> `READY` with
+  `Projection.ready_but_inactive = true` (`state_detail` starts with `ready_but_inactive:`): only
+  `projection.publish confirm=true` attaches. Nothing is attempted under the shield.
+- Core shutdown asks each companion to detach its attached projections (`stopProjection`, transport only; bounded by
+  `Options::shutdownDetachTimeoutMs`, log `projection.detached_at_shutdown`).
 - `projection.stop` closes the session, the tunnel and asks the companion to detach: the output and its
   applications keep running. Only `destroy=true` **and** `confirm=true` also destroy the output.
 - The session carries `Session.projection_id`, its surfaces `SurfaceInfo.projection_id`; it is not the endpoint's
@@ -232,7 +246,10 @@ and the received frame are wiped; clients should send them with `Client::sendSen
   with that `surface_id` announces its frames. `cursor_changed` with an empty `cursor.surface_id` on such a session
   is the agent's session-wide cursor shape. Report per-window visibility with
   `ClientToCore.report_window_visibility{session_id, window_id, visibility}` (FOCUSED = interactive, VISIBLE,
-  THUMBNAIL = background, HIDDEN_PERSISTENT = paused, UNSPECIFIED = automatic).
+  THUMBNAIL = background, HIDDEN_PERSISTENT = paused, UNSPECIFIED = automatic). Raising a window's tier makes core
+  request a keyframe from the agent (`seamless_keyframes_requested`).
+  A client that subscribes after windows exist gets `RemoteWindow.surface_id` in the `Snapshot` (and `ListSessions`),
+  then one `surface_changed` (+ descriptor) per window surface.
 - Window input: set `KeyboardEvent.window_id` / `PointerEvent.window_id` (+ `PointerEvent.surface_id` = the
   window's surface) when the event targets a seamless window. If that window has its own surface and
   `Session.seamless_input` is true, core injects through the agent: pointer `x` / `y` are **window-surface-local**
@@ -285,6 +302,14 @@ and the received frame are wiped; clients should send them with `Client::sendSen
   always derived by core, zone ids assigned, rects validated), `ListTopologies` (`active` set),
   `DeleteTopology`, `topology.activate`, `topology_changed` events. Workspaces (`UpsertWorkspace`: zones,
   tiles, `topology_profile_id`) and topology profiles are part of `ExportData` / `ImportData`.
+- Workspace variants per topology: `Workspace.variant_of` (id of the base workspace) + `topology_profile_id` (the
+  topology the variant is for; required, one variant per base and topology, no nesting, slot forced to 0, empty name
+  becomes `<base> @ <topology>`). Stored, listed, exported / imported like any workspace; `DeleteWorkspace` of a base
+  deletes its variants, of the active variant activates the base. `workspace.activate` (`slot` / `name` of any family
+  member) activates the variant whose topology is the active profile, else the base (`exact=true`: exactly the named
+  one; no topology reported yet: exactly the named one); result `workspace`, `workspace_id`, `base_workspace_id`,
+  `variant`, `topology_profile_id`. When the active topology changes, or a variant for it is saved, the active family
+  switches by itself (`workspace_changed{activated}`). Deleting a topology leaves its variants unbound (never chosen).
 
 ## Audio (§17)
 
@@ -326,21 +351,22 @@ probes for a simulated endpoint target `127.0.0.1:<port>`.
   `rws-companion` + Xvnc + `rws-vnc-worker` and the CLI; per-window streams and window input against the
   dockerised agents, direct and through the companion tunnel: needs `RWS_DOCKER_ARGS="--network host"`),
   `core_rdp_features_test.cpp` (gateway, drive, audio state, displays, lazy / rich clipboard with the mock worker).
-  `RWS_TEST_LEGACY_TRANSPORT=1` runs the whole suite with named rings, inline credentials and a client without
-  `accepts_fd_rings`. Tests that need `rws-companion`, `rws`, Xvnc, the dockerised endpoints or D-Bus skip when
+  `core_followup_test.cpp` (late window-surface subscribers and keyframes on tier raise against an in-process fake
+  agent, workspace variants). `RWS_TEST_LEGACY_TRANSPORT=1` runs the whole suite with named rings, inline credentials
+  (core with `allowInlineWorkerCredentials`) and a client without `accepts_fd_rings`. Tests that need `rws-companion`, `rws`, Xvnc, the dockerised endpoints or D-Bus skip when
   those are not available. Real-endpoint smoke is opt-in via
   `RWS_SMOKE_VNC`, `RWS_SMOKE_RDP`, `RWS_SMOKE_PASSWORD`, `RWS_SMOKE_USER`, `RWS_SMOKE_VNC_AGENT`,
-  `RWS_SMOKE_RDP_SIZE`, `RWS_SMOKE_RDP_NLA=0` (xrdp), `RWS_SMOKE_RDP_DRIVE=1`; `RWS_FD_RINGS=1` makes the real
-  workers publish memfd rings.
+  `RWS_SMOKE_RDP_SIZE`, `RWS_SMOKE_RDP_NLA=0` (xrdp), `RWS_SMOKE_RDP_DRIVE=1`; `RWS_FD_RINGS=0` makes the real
+  workers publish named rings.
 
 ## Known gaps
 
-- A projection that went `STALE` is not re-attached automatically; no `ReadyButInactive` state is published
-  (active-only sources cannot be exercised: the only provider is the Xvnc dedicated output).
-- At core shutdown projection tunnels are closed but the companion is not asked to detach (its RFB service stays
-  loopback-only behind the one-time password).
+- `ready_but_inactive` is implemented but not exercised by a test: the only provider is the Xvnc dedicated output,
+  which is never active-only.
+- Core still accepts a named ring from a worker that does not declare `publishes_fd_rings` (test workers:
+  `rws-mock-worker --legacy-rings`, real workers with `RWS_FD_RINGS=0`); there is no core-side switch for it.
+- A single-workspace export (`ExportData{workspace_id}`) of a base does not include its variants.
 - Two shells cannot read the same ring: the latest fd-capable subscriber wins (see above).
 - Rich clipboard formats are remote <-> remote only; the controller-local clipboard bridge is text only.
 - The gateway credential is a second ordinary credential (`gateway_credential_id`); the vault has no gateway kind.
-- `Session.surfaces` still lists fd-only surfaces (without a name) to legacy clients; they cannot open them.
 - `rws_perf_workload`, `rws_perf_soak` (label `performance`): see `tests/performance/README.md`.

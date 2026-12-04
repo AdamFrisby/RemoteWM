@@ -84,7 +84,7 @@ bool Core::inputEligible(const SessionRt& s) const {
     return it == s.profile.protocol_options().end() || it->second != "true";
 }
 
-v1::Session Core::toProto(const SessionRt& s) const {
+v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
     v1::Session out;
     out.set_id(s.key);
     out.set_endpoint_id(s.endpointKey);
@@ -95,7 +95,10 @@ v1::Session Core::toProto(const SessionRt& s) const {
     out.set_state(static_cast<v1::SessionState>(static_cast<int>(s.sm.state()) + 1));
     out.set_visibility(session::isConnected(s.sm.state()) ? effectiveTier(s) : v1::VISIBILITY_TIER_DISCONNECTED);
     if (s.haveCaps) *out.mutable_capabilities() = s.caps;
-    for (const auto& [k, surf] : s.surfaces) *out.add_surfaces() = surf;
+    // A legacy shell (no accepts_fd_rings) cannot open an fd-only surface: do not list it.
+    const bool hideFd = hidesFdSurfaces(viewer);
+    for (const auto& [k, surf] : s.surfaces)
+        if (!hideFd || !s.surfaceFds.count(k)) *out.add_surfaces() = surf;
     if (s.lastError.code() != v1::ERROR_CODE_OK) *out.mutable_last_error() = s.lastError;
     if (s.haveIdentity) *out.mutable_peer_identity() = s.identity;
     *out.mutable_metrics() = s.metrics;
@@ -107,7 +110,15 @@ v1::Session Core::toProto(const SessionRt& s) const {
     if (s.sm.state() == SessionState::AuthRequired) out.set_pending_auth_request_id(s.pendingAuth.request_id());
     if (s.sm.state() == SessionState::IdentityBlocked)
         out.set_pending_identity_request_id(std::max<std::uint64_t>(1, s.pendingIdentity.request_id()));
-    for (const auto& [id, w] : s.windows) *out.add_windows() = w;
+    // Clients that present window surfaces learn which surface backs each window (the surface
+    // itself follows as surface_changed, with its descriptor).
+    const bool windowIds = viewer && viewer->subscribed && viewer->windowSurfaces;
+    for (const auto& [id, w] : s.windows) {
+        auto* win = out.add_windows();
+        *win = w;
+        if (windowIds)
+            if (auto it = s.windowSurfaceIds.find(id); it != s.windowSurfaceIds.end()) win->set_surface_id(it->second);
+    }
     // Freshness (§10.3): shells must never present cached pixels as live.
     session::FreshnessInputs fi;
     fi.state = s.sm.state();
@@ -143,11 +154,24 @@ v1::Session Core::toProto(const SessionRt& s) const {
     return out;
 }
 
+// session_changed is built per kind of viewer (legacy shell / window-surface client), once each.
 void Core::publishSession(SessionRt& s, bool removed) {
-    v1::StateEvent ev;
-    *ev.mutable_session_changed()->mutable_session() = toProto(s);
-    ev.mutable_session_changed()->set_removed(removed);
-    broadcast(std::move(ev));
+    const std::uint64_t seq = ++eventSeq_;
+    const auto now = static_cast<std::uint64_t>(uptime_.nsecsElapsed());
+    std::optional<v1::CoreToClient> variants[4];
+    for (auto& [conn, c] : clients_) {
+        if (!c.subscribed) continue;
+        auto& out = variants[(hidesFdSurfaces(&c) ? 2 : 0) + (c.windowSurfaces ? 1 : 0)];
+        if (!out) {
+            out.emplace();
+            auto* ev = out->mutable_event();
+            ev->set_sequence(seq);
+            ev->set_monotonic_time_ns(now);
+            *ev->mutable_session_changed()->mutable_session() = toProto(s, &c);
+            ev->mutable_session_changed()->set_removed(removed);
+        }
+        (void)conn->send(*out);
+    }
 }
 
 bool Core::applyEvent(SessionRt& s, SessionEvent e) {
@@ -399,8 +423,9 @@ bool Core::sendToWorker(SessionRt& s, v1::CoreToWorker& msg, bool sensitive) {
 }
 
 // AUTH-006/007 (security review 2026-12-05 finding 3): the secret travels through the one-shot
-// descriptor attached to ProvideCredential. A worker that did not declare support in its hello
-// still gets the inline form (wiped frame buffer), with a deprecation warning.
+// descriptor attached to ProvideCredential. A worker that did not declare support is refused at
+// its hello; only a core started with the test switch (Options::allowInlineWorkerCredentials)
+// still serves it the inline form (wiped frame buffer), with a warning.
 bool Core::sendCredentialToWorker(SessionRt& s, v1::CoreToWorker& msg, vault::SecureBuffer secret) {
     if (!s.worker || !s.worker->isOpen() || !msg.has_provide_credential()) return false;
     msg.set_sequence(++s.txSeq);
@@ -413,11 +438,15 @@ bool Core::sendCredentialToWorker(SessionRt& s, v1::CoreToWorker& msg, vault::Se
         count("credentials_delivered_fd");
         return true;
     }
+    if (!options_.allowInlineWorkerCredentials) {  // unreachable: such a worker never passes its hello
+        count("credential_delivery_failures");
+        return false;
+    }
     if (!s.warnedInlineCredential) {
         s.warnedInlineCredential = true;
         log::warn(kLog, "credential.inline_delivery_deprecated",
                   {{"session", s.id.toString()},
-                   {"hint", "worker did not declare accepts_fd_credentials; inline secrets will be removed"}});
+                   {"hint", "TEST MODE (--allow-inline-worker-credentials): worker did not declare accepts_fd_credentials"}});
     }
     auto* pc = msg.mutable_provide_credential();
     pc->set_inline_secret(secret.data(), secret.size());
@@ -547,6 +576,28 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
             s.worker->flush(200);
             count("worker_hello_rejected");
             s.worker->reject(QStringLiteral("worker handshake rejected"));
+            return;
+        }
+        // Secrets only travel through the one-shot descriptor (security review 2026-12-05 finding 3).
+        // A worker that cannot take it is refused before it is told anything about the endpoint;
+        // the inline path only exists behind the explicit test switch.
+        if (!msg.hello().accepts_fd_credentials() && !options_.allowInlineWorkerCredentials) {
+            hr->set_accepted(false);
+            hr->mutable_error()->set_code(v1::ERROR_CODE_UNSUPPORTED);
+            hr->mutable_error()->set_message("worker must declare accepts_fd_credentials (one-shot credential descriptors)");
+            sendToWorker(s, reply);
+            s.worker->flush(200);
+            count("workers_rejected_no_fd_credentials");
+            log::error(kLog, "worker.fd_credentials_required",
+                       {{"session", s.id.toString()},
+                        {"hint", "the worker did not declare WorkerHello.accepts_fd_credentials; inline secrets are test-only "
+                                 "(rws-core --allow-inline-worker-credentials)"}});
+            v1::Error err;
+            err.set_code(v1::ERROR_CODE_UNSUPPORTED);
+            err.set_message("worker does not accept one-shot credential descriptors; refusing to run it (inline secrets are test-only)");
+            teardownWorker(s, false);
+            dropSurfaces(s);
+            onTransportDown(s, err, false, false);
             return;
         }
         hr->set_schema_version(*ver);
@@ -803,6 +854,7 @@ void Core::onTransportConnected(SessionRt& s) {
     startAgent(s);
     publishSession(s);
     publishEndpoint(s.endpointKey);
+    if (s.projectionKey.empty()) kickStaleProjections(s.endpointKey);  // the endpoint is back: so may be its companion
 }
 
 void Core::enterAuthRequired(SessionRt& s) {

@@ -54,15 +54,16 @@ constexpr auto kCredentialTimeout = std::chrono::seconds(120);
 constexpr auto kCertificateTimeout = std::chrono::seconds(120);
 constexpr const char* kWorkerVersion = "0.1.0";
 constexpr std::uint64_t kDefaultClipboardCap = 1u << 20;
+constexpr std::uint32_t kMaxDesktopDimension = 16384;  // == capabilities video.max_width/height
 
-// ---- Transition switches: the integrator flips these two lines once core + shell are migrated. ----
-// Frame rings as sealed memfds passed over IPC (security review 2026-12-05 finding 4). While false the
-// worker publishes named POSIX shm rings unless started with --fd-rings or RWS_FD_RINGS=1.
-constexpr bool kFdRingsByDefault = false;
+// ---- Transport defaults (flipped 2026-12-05: the migration is complete). ----
+// Frame rings as sealed memfds passed over IPC (security review 2026-12-05 finding 4). Named POSIX
+// shm rings only with --legacy-shm or RWS_FD_RINGS=0 (tests / tools).
+constexpr bool kFdRingsByDefault = true;
 // ProvideCredential.inline_secret accepted (finding 3). While true an inline secret is accepted with a
 // deprecation warning unless the worker is started with --forbid-inline-credentials; once false it is
 // refused unless started with --allow-inline-credentials (tests only; core never passes it).
-constexpr bool kInlineCredentialsByDefault = true;
+constexpr bool kInlineCredentialsByDefault = false;
 
 struct WorkerOptions {
     bool fdRings = kFdRingsByDefault;
@@ -315,8 +316,9 @@ public:
         auto d = certWaiter_.wait(kCertificateTimeout);
         return d && d->first && d->second == info.sha256Fingerprint;
     }
-    void desktopResizeResult(bool ok, std::uint16_t status) override {
-        if (!ok) log::info(kLog, "worker.resize_refused_by_server", {{"status", status}});
+    void desktopSizeRequestSettled(const rfb::DesktopSizeOutcome& o) override {
+        const std::uint64_t epoch = engineEpoch_.load();
+        toMain([this, epoch, o] { if (epoch == engineEpoch_) onDesktopSizeSettled(o); });
     }
 
 private:
@@ -402,16 +404,7 @@ private:
             }
             case pb::CoreToWorker::kDisconnect: stopEngine(true); break;
             case pb::CoreToWorker::kSetVisibility: onVisibility(c.set_visibility().tier(), c.set_visibility().target_fps()); break;
-            case pb::CoreToWorker::kRequestResolution: {
-                const auto& d = c.request_resolution().display();
-                if (!engine_ || !connected_) break;
-                if (!caps_.resize || d.width() == 0 || d.height() == 0 || d.width() > 16384 || d.height() > 16384) {
-                    log::info(kLog, "worker.resize_not_applied", {{"server_supports_resize", caps_.resize}});
-                    break;  // failure falls back to local scaling (design §26.6)
-                }
-                engine_->requestDesktopSize(static_cast<std::uint16_t>(d.width()), static_cast<std::uint16_t>(d.height()));
-                break;
-            }
+            case pb::CoreToWorker::kRequestResolution: onRequestResolution(c.request_resolution()); break;
             case pb::CoreToWorker::kRequestFullRefresh: if (engine_ && connected_) engine_->requestFullRefresh(); break;
             case pb::CoreToWorker::kReleaseAllInput: releaseAll(); break;
             case pb::CoreToWorker::kSendSpecialKey: onSpecialKey(c.send_special_key().key()); break;
@@ -501,6 +494,7 @@ private:
             case rfb::SessionState::Closed: {
                 connected_ = false;
                 ++engineEpoch_;
+                failOutstandingResolution(caps_.width, caps_.height);
                 engine_.reset();  // joins the (finished) engine thread
                 destroySurfaceAndAnnounce();
                 if (f && f->kind != rfb::FailureKind::None) {
@@ -524,9 +518,61 @@ private:
         }
     }
 
+    // ---- resolution requests: exactly one DisplayRequestResult per RequestResolution ----
+    void sendDisplayResult(bool applied, const Status& st, std::uint32_t w, std::uint32_t h) {
+        pb::WorkerToCore m;
+        auto* r = m.mutable_display_request_result();
+        r->set_applied(applied);
+        if (!st) {
+            r->mutable_error()->set_code(toPb(st.error().code));
+            r->mutable_error()->set_message(st.error().message);
+        }
+        r->set_width(w);
+        r->set_height(h);
+        send(m);
+    }
+    void onRequestResolution(const pb::RequestResolution& rr) {
+        const auto& d = rr.display();
+        // `automatic` is not interpreted: the §25.4 area/interval guard is RDP's. For RFB (§26.6) core
+        // debounces; here only "one outstanding request" applies, to both kinds.
+        Status st;
+        if (!engine_ || !connected_) st = fail(ErrorCode::Unavailable, "not connected");
+        else if (d.width() == 0 || d.height() == 0 || d.width() > kMaxDesktopDimension || d.height() > kMaxDesktopDimension)
+            st = fail(ErrorCode::InvalidArgument, "resize out of range");
+        else if (!caps_.resize) st = fail(ErrorCode::Unsupported, "server does not support SetDesktopSize (no ExtendedDesktopSize)");
+        else if (resolutionOutstanding_) st = fail(ErrorCode::Unavailable, "a resize is already outstanding");
+        if (!st) {
+            // Nothing was sent to the server: answer right away; core falls back to local scaling (§26.6).
+            log::info(kLog, "worker.resize_not_applied", {{"code", toString(st.error().code)}, {"reason", st.error().message}});
+            sendDisplayResult(false, st, caps_.width, caps_.height);
+            return;
+        }
+        resolutionOutstanding_ = true;  // settled by onDesktopSizeSettled or failOutstandingResolution
+        engine_->requestDesktopSize(static_cast<std::uint16_t>(d.width()), static_cast<std::uint16_t>(d.height()));
+    }
+    void onDesktopSizeSettled(const rfb::DesktopSizeOutcome& o) {
+        if (!resolutionOutstanding_) return;  // not ours (already answered when its session went away)
+        resolutionOutstanding_ = false;
+        if (!o.applied)
+            log::info(kLog, "worker.resize_not_applied", {{"code", o.status ? "ok" : toString(o.status.error().code)},
+                                                          {"server_status", o.serverStatus}, {"width", o.width}, {"height", o.height}});
+        // Never claim success without a reason for failure, never report failure as success.
+        Status st = o.status;
+        if (!o.applied && st) st = fail(ErrorCode::Unknown, "resize not applied");
+        sendDisplayResult(o.applied, o.applied ? Status{} : st, o.width, o.height);
+    }
+    // The engine is going away (or already gone) with a request unanswered: its callbacks are dropped
+    // from here on, so answer now. `w`/`h`: the last desktop size the session had.
+    void failOutstandingResolution(std::uint32_t w, std::uint32_t h) {
+        if (!resolutionOutstanding_) return;
+        resolutionOutstanding_ = false;
+        sendDisplayResult(false, fail(ErrorCode::Unavailable, "session ended before the server answered the resize request"), w, h);
+    }
+
     void stopEngine(bool announce) {
         if (!engine_) return;
         ++engineEpoch_;  // drop queued callbacks of the old engine
+        failOutstandingResolution(caps_.width, caps_.height);
         credWaiter_.cancel();
         certWaiter_.cancel();
         if (connected_) engine_->releaseAll();
@@ -810,6 +856,7 @@ private:
         exiting_ = true;
         metricsTimer_.stop();
         ++engineEpoch_;
+        if (client_.isConnected()) failOutstandingResolution(caps_.width, caps_.height);
         credWaiter_.cancel();
         certWaiter_.cancel();
         if (engine_) {
@@ -845,6 +892,7 @@ private:
     QTimer metricsTimer_;
     std::uint64_t sequence_ = 0, lastPublished_ = 0, announcedGeneration_ = 0;
     bool helloAccepted_ = false, exiting_ = false, viewOnly_ = false, connected_ = false;
+    bool resolutionOutstanding_ = false;  // a RequestResolution is with the engine, its result not yet sent
     std::atomic<int> securityLevel_{pb::SECURITY_LEVEL_UNSPECIFIED};
     std::string pinned_;
     pb::ClipboardPolicy clipPolicy_;

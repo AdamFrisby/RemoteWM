@@ -332,6 +332,7 @@ Session::Step Session::failWith(FailureKind kind, ErrorCode code, std::string me
     phase_ = Phase::Dead;
     failure_ = Failure{kind, Error{code, std::move(message)}};
     log::warn("rfb", "session.failed", {{"kind", toString(kind)}, {"message", failure_.error.message}});
+    if (resizePending_) settleResize(false, fail(ErrorCode::Unavailable, "session ended before the server answered SetDesktopSize"), 0);
     setState(SessionState::Failed);
     return Step::Fail;
 }
@@ -361,6 +362,7 @@ void Session::tlsFailed(std::string_view reason) {
 }
 
 Status Session::feed(std::span<const std::uint8_t> data, Clock::time_point now) {
+    lastNow_ = now;
     if (phase_ == Phase::Dead) return std::unexpected(failure_.error);
     if (phase_ == Phase::Idle) return fail(ErrorCode::InvalidArgument, "session not started");
     stats_.bytesIn += data.size();
@@ -887,6 +889,7 @@ void Session::frameDone(Clock::time_point now) {
 }
 
 Status Session::tick(Clock::time_point now) {
+    lastNow_ = now;
     if (phase_ == Phase::Dead) return std::unexpected(failure_.error);
     if (phase_ == Phase::Idle) return {};
     if (phase_ != Phase::Running) {
@@ -895,6 +898,10 @@ Status Session::tick(Clock::time_point now) {
             return std::unexpected(failure_.error);
         }
         return {};
+    }
+    if (resizePending_ && now >= resizeDeadline_) {
+        log::warn("rfb", "session.desktop_size_timeout", {{"width", resizeReqW_}, {"height", resizeReqH_}});
+        settleResize(false, fail(ErrorCode::Timeout, "server did not answer SetDesktopSize"), 0);
     }
     if (!requestOutstanding_ && nextRequestAt_ && now >= *nextRequestAt_) {
         sendUpdateRequest(!needFull_, now);
@@ -906,8 +913,10 @@ Status Session::tick(Clock::time_point now) {
 std::optional<Session::Clock::time_point> Session::nextDeadline() const {
     if (phase_ == Phase::Dead || phase_ == Phase::Idle) return std::nullopt;
     if (phase_ != Phase::Running) return startedAt_ + cfg_.handshakeTimeout + std::chrono::milliseconds(1);
-    if (!requestOutstanding_) return nextRequestAt_;
-    return std::nullopt;
+    std::optional<Clock::time_point> next;
+    if (!requestOutstanding_) next = nextRequestAt_;
+    if (resizePending_ && (!next || resizeDeadline_ < *next)) next = resizeDeadline_;
+    return next;
 }
 
 void Session::setVisibilityTier(VisibilityTier tier, Clock::time_point now) {
@@ -1000,11 +1009,14 @@ Status Session::releaseAll() {
     return {};
 }
 
-Status Session::requestDesktopSize(std::uint16_t width, std::uint16_t height) {
+Status Session::requestDesktopSize(std::uint16_t width, std::uint16_t height, Clock::time_point now) {
     if (phase_ != Phase::Running) return fail(ErrorCode::Unavailable, "session not running");
     if (!caps_.resize) return fail(ErrorCode::Unsupported, "server does not support ExtendedDesktopSize");
-    if (width == 0 || height == 0 || width > cfg_.limits.maxDimension || height > cfg_.limits.maxDimension)
+    if (width == 0 || height == 0 || width > cfg_.limits.maxDimension || height > cfg_.limits.maxDimension ||
+        static_cast<std::uint64_t>(width) * height > cfg_.limits.maxPixels)
         return fail(ErrorCode::InvalidArgument, "requested size outside limits");
+    // One outstanding request: replies carry no request id, so a second one could not be told apart.
+    if (resizePending_) return fail(ErrorCode::Unavailable, "a resize is already outstanding");
     std::vector<Screen> screens = screens_;
     if (screens.empty()) screens.push_back(Screen{0, 0, 0, 0, width, height});
     if (screens.size() == 1) {
@@ -1032,7 +1044,32 @@ Status Session::requestDesktopSize(std::uint16_t width, std::uint16_t height) {
         put32(s.flags);
     }
     resizePending_ = true;
+    resizeReqW_ = width;
+    resizeReqH_ = height;
+    resizeDeadline_ = now + cfg_.desktopSizeTimeout;
     return {};
+}
+
+void Session::settleResize(bool applied, Status status, std::uint16_t serverStatus) {
+    resizePending_ = false;
+    DesktopSizeOutcome o;
+    o.applied = applied;
+    o.status = std::move(status);
+    o.serverStatus = serverStatus;
+    o.requestedWidth = resizeReqW_;
+    o.requestedHeight = resizeReqH_;
+    o.width = static_cast<std::uint16_t>(fbW_);   // <= limits.maxDimension <= 65535 by applyResize
+    o.height = static_cast<std::uint16_t>(fbH_);
+    events_.desktopSizeRequestSettled(o);
+}
+
+// The framebuffer geometry was (re)announced by the server while a SetDesktopSize is outstanding.
+// `replyToClient`: the announcement is the server's successful answer to a client request.
+void Session::resizeObserved(bool replyToClient) {
+    if (!resizePending_) return;
+    const bool match = fbW_ == resizeReqW_ && fbH_ == resizeReqH_;
+    if (match) settleResize(true, {}, 0);
+    else if (replyToClient) settleResize(false, fail(ErrorCode::Unavailable, "server applied a different desktop size"), 0);
 }
 
 // ---------------------------------------------------------------- server messages
@@ -1134,6 +1171,7 @@ Session::Step Session::stepRectHeader(Clock::time_point now) {
             return Step::Progress;
         case DesktopSize:
             if (applyResize(rect_.w, rect_.h) == Step::Fail) return Step::Fail;
+            resizeObserved(false);  // a server answering SetDesktopSize with a plain DesktopSize
             return rectDone(now, false);
         case ExtendedDesktopSize:
             sub_ = Sub::ExtDesktopSize;
@@ -1204,8 +1242,19 @@ Session::Step Session::stepExtDesktopSize(Clock::time_point now) {
     const bool firstAdvert = !caps_.resize;
     caps_.resize = true;
     if (reason == 1 && status != 0) {  // our request was refused: keep the current geometry
-        resizePending_ = false;
         events_.desktopResizeResult(false, static_cast<std::uint16_t>(status));
+        if (resizePending_) {  // (an unsolicited refusal settles nothing)
+            ErrorCode code = ErrorCode::Unknown;
+            std::string why = "server refused SetDesktopSize (status " + std::to_string(status) + ")";
+            switch (status) {
+                case 1: code = ErrorCode::PermissionDenied; why = "resize is administratively prohibited by the server"; break;
+                case 2: code = ErrorCode::ResourceExhausted; why = "server is out of resources for the requested size"; break;
+                case 3: code = ErrorCode::InvalidArgument; why = "server rejected the requested screen layout"; break;
+                default: break;
+            }
+            log::info("rfb", "session.desktop_size_refused", {{"status", status}});
+            settleResize(false, fail(code, std::move(why)), static_cast<std::uint16_t>(status));
+        }
         if (firstAdvert) events_.capabilitiesChanged(caps_);
         return rectDone(now, false);
     }
@@ -1215,9 +1264,11 @@ Session::Step Session::stepExtDesktopSize(Clock::time_point now) {
     } else if (firstAdvert) {
         events_.capabilitiesChanged(caps_);
     }
-    if (reason == 1 && resizePending_) {
-        resizePending_ = false;
-        events_.desktopResizeResult(true, 0);
+    if (resizePending_) {
+        // Servers may announce the new size as a server-side change (reason 0) before, or instead of,
+        // the formal reply (TigerVNC does both): either one answers the request.
+        if (reason == 1 || (fbW_ == resizeReqW_ && fbH_ == resizeReqH_)) events_.desktopResizeResult(true, 0);
+        resizeObserved(reason == 1);
     }
     return rectDone(now, false);
 }

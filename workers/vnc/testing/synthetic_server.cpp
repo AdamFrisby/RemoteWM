@@ -852,15 +852,16 @@ void SyntheticServer::serve(int fd) {
                     if (!c.recvAll(s, 16)) return;
                 }
                 record({.kind = InputEvent::Kind::SetDesktopSize, .w = static_cast<std::uint16_t>(w2), .h = static_cast<std::uint16_t>(h2)});
+                if (opt_.ignoreSetDesktopSize) break;  // a server that never answers
                 if (opt_.allowResize && w2 >= 16 && h2 >= 16 && w2 <= 4096 && h2 <= 4096) {
-                    W = w2;
-                    H = h2;
+                    W = opt_.resizeGrantWidth ? opt_.resizeGrantWidth : w2;
+                    H = opt_.resizeGrantHeight ? opt_.resizeGrantHeight : h2;
                     curW_ = static_cast<std::uint16_t>(W);
                     curH_ = static_cast<std::uint16_t>(H);
                     pendingResizeReply = 0;
                     needFull = true;
                 } else {
-                    pendingResizeReply = 1;  // administratively prohibited
+                    pendingResizeReply = opt_.resizeRefusalStatus;  // default 1: administratively prohibited
                 }
                 pendingRequest = true;
                 break;

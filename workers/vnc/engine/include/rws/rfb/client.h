@@ -42,6 +42,8 @@ public:
     void sendPointer(std::uint16_t x, std::uint16_t y, std::uint8_t buttonMask);
     void clientCutText(std::string utf8);
     void releaseAll();
+    // Settled through ISessionEvents::desktopSizeRequestSettled (engine thread), unless the client is
+    // stopped or its session has ended before the command was processed.
     void requestDesktopSize(std::uint16_t width, std::uint16_t height);
     void setVisibilityTier(VisibilityTier tier);
     void setTargetFps(std::uint32_t fps);  // 0 = tier default pacing (Session::setTargetFps)

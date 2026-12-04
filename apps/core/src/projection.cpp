@@ -14,8 +14,16 @@
 //   projection.focus         focuses the projection's session like any other session
 //
 // The transport session is an ordinary SessionRt tagged with the projection id, so tiles,
-// focus, shield, visibility tiers and input routing apply unchanged. It never reconnects on its
-// own: a tunnel and its password are single-use, and §14.8 demands revalidation first.
+// focus, shield, visibility tiers and input routing apply unchanged. The session itself never
+// reconnects (a tunnel and its password are single-use, and §14.8 demands revalidation first):
+// a projection whose transport was lost goes STALE and core runs the whole publish sequence
+// again by itself, a bounded number of times with backoff (Options::projectionReattach*):
+//   companion unreachable            -> stays STALE, next attempt; gives up after the last one
+//   source cannot be proven any more -> UNBOUND (never "the desktop that is there now")
+//   attaching would change the endpoint's physical console (active-only)
+//                                    -> READY + ready_but_inactive: the user must confirm
+//   permission / mode problems       -> the state an explicit publish would report
+// At core shutdown every attached projection is detached on its companion (transport only).
 // The one-time password lives in a SecureBuffer until the worker asks for it; it never reaches
 // the vault, SQLite, a log or an event.
 // Blocking companion calls run on network::AsyncRunner; a per-projection epoch discards the
@@ -23,6 +31,8 @@
 #include "rws/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
 
 #include <algorithm>
+#include <condition_variable>
+#include <mutex>
 
 #include <QCoreApplication>
 #include <QJsonDocument>
@@ -160,6 +170,9 @@ Status Core::saveProjection(const ProjectionRt& pr) {
     stored.clear_state();
     stored.clear_state_detail();
     stored.clear_virtual_desktop_id();  // an enumeration handle, not an identity
+    stored.clear_ready_but_inactive();
+    stored.clear_reattach_attempt();
+    stored.clear_reattach_max_attempts();
     storage::ProjectionRecord r;
     r.id = persist::idFromBytes<ProjectionId>(pr.key);
     r.endpointId = persist::idFromBytes<EndpointId>(pr.p.endpoint_id());
@@ -210,6 +223,8 @@ v1::Projection Core::toProto(const ProjectionRt& pr) const {
         out.set_surface_id(it->second->surfaces.begin()->first);
     if (auto e = endpoints_.find(pr.p.endpoint_id()); e != endpoints_.end()) out.set_trust_zone(e->second.trust_zone());
     out.set_transport(v1::PROTOCOL_COMPANION_RFB);
+    out.set_reattach_attempt(pr.reattaching ? pr.reattachAttempt : 0);
+    out.set_reattach_max_attempts(static_cast<std::uint32_t>(std::max(0, options_.projectionReattachAttempts)));
     return out;
 }
 
@@ -220,9 +235,18 @@ void Core::publishProjection(const ProjectionRt& pr, bool removed) {
     broadcast(std::move(ev));
 }
 
-void Core::setProjectionState(ProjectionRt& pr, v1::ProjectionState state, const std::string& detail, const Error* error) {
+void Core::setProjectionState(ProjectionRt& pr, v1::ProjectionState state, const std::string& detail, const Error* error,
+                              bool readyButInactive) {
     const auto previous = pr.p.state();
     pr.p.set_state(state);
+    pr.p.set_ready_but_inactive(readyButInactive && state == v1::PROJECTION_STATE_READY);
+    // An automatic re-attach round only lives in STALE (waiting / revalidating) and STARTING
+    // (attaching); every other state ends it.
+    if (state != v1::PROJECTION_STATE_STALE && state != v1::PROJECTION_STATE_STARTING) {
+        ++pr.reattachSeq;
+        pr.reattaching = false;
+        pr.reattachAttempt = 0;
+    }
     pr.p.set_state_detail(cleanText(detail, 512));
     if (error) {
         pr.p.mutable_last_error()->set_code(protoCode(error->code));
@@ -317,6 +341,7 @@ void Core::listVirtualDesktops(ClientState& c, std::uint64_t requestId, const v1
                 if (!endpoints_.count(f.endpointKey)) continue;
                 adoptEnumeration(f.endpointKey, f.result.report, f.result.desktops);
                 refreshed.insert(f.endpointKey);
+                if (f.result.report) kickStaleProjections(f.endpointKey);  // the companion answers again
             }
             respond(refreshed);
         });
@@ -486,9 +511,14 @@ Status Core::deleteProjection(const std::string& key) {
 
 // ---------------------------------------------------------------- start
 
-Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result) {
+Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result, bool reattach) {
     if (stopped_) return fail(ErrorCode::Unavailable, "core is stopping");
     if (shieldActive()) return fail(ErrorCode::Locked, "shield is active");
+    if (!reattach) {  // an explicit publish supersedes the automatic round
+        ++pr.reattachSeq;
+        pr.reattaching = false;
+        pr.reattachAttempt = 0;
+    }
     if (pr.p.state() == v1::PROJECTION_STATE_STARTING) return fail(ErrorCode::AlreadyExists, "projection is already starting");
     if (pr.p.state() == v1::PROJECTION_STATE_LIVE || pr.p.state() == v1::PROJECTION_STATE_SUSPENDED) {
         (*result)["projection"] = persist::idFromBytes<ProjectionId>(pr.key).toString();
@@ -510,7 +540,7 @@ Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result) 
     // VDESK-006: changing what the endpoint's physical console shows needs the user's explicit
     // confirmation, before anything is asked of the endpoint.
     const bool activeOnly = pr.p.requested_mode() == v1::DESKTOP_PROJECTION_MODE_ACTIVE_ONLY || pr.p.changes_physical_console();
-    if (activeOnly && !confirm)
+    if (activeOnly && !confirm && !reattach)  // the automatic path re-proves the source first, then reports ReadyButInactive
         return fail(ErrorCode::PermissionDenied,
                     "this projection switches the endpoint's active desktop (active-only): pass confirm=true to accept the local console impact");
 
@@ -525,6 +555,7 @@ Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result) 
         v1::ProjectionState failState = v1::PROJECTION_STATE_ERROR;
         Error error{ErrorCode::Cancelled, "not run"};
         bool ok = false;
+        bool inactive = false;  // the source is there, but attaching needs the user's confirmation
         std::optional<pj::VirtualDesktopDescriptor> source;
         std::optional<cc::StartedProjection> started;
         std::unique_ptr<cc::Tunnel> tunnel;
@@ -591,7 +622,8 @@ Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result) 
                 return failWith(v1::PROJECTION_STATE_ERROR,
                                 Error{ErrorCode::Unsupported, std::string("requested mode ") + pj::toString(job->request.requestedMode) +
                                                                   " is not what the source offers (" + pj::toString(d.mode) + "); modes are never substituted"});
-            if ((d.changesPhysicalConsole || d.mode == pj::DesktopProjectionMode::ActiveOnly) && !job->confirm)
+            job->inactive = (d.changesPhysicalConsole || d.mode == pj::DesktopProjectionMode::ActiveOnly) && !job->confirm;
+            if (job->inactive)
                 return failWith(v1::PROJECTION_STATE_READY,
                                 Error{ErrorCode::PermissionDenied, "active-only source: confirm=true is required before the endpoint's active desktop is changed"});
             // 4. Start + tunnel.
@@ -612,7 +644,7 @@ Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result) 
             job->tunnel = std::move(*tunnel);
             job->ok = true;
         },
-        [this, job, key, epoch, endpointKey] {
+        [this, job, key, epoch, endpointKey, reattach] {
             if (endpoints_.count(endpointKey)) adoptEnumeration(endpointKey, job->enumeration.report, job->enumeration.desktops);
             auto* pr = projectionByKey(key);
             if (!pr || pr->epoch != epoch) {  // stopped / deleted while starting: release what was attached
@@ -629,6 +661,29 @@ Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result) 
                 pr->p.set_virtual_desktop_id(job->source->id.value.toBytes());
                 pr->p.set_source_name(cleanText(job->source->displayName));
             }
+            if (!job->ok && reattach) {
+                count("projection_reattach_failures");
+                log::info(kLog, "projection.reattach_failed",
+                          {{"projection", persist::idFromBytes<ProjectionId>(key).toString()}, {"code", toString(job->error.code)},
+                           {"attempt", static_cast<std::int64_t>(pr->reattachAttempt)}});
+                const auto code = job->error.code;
+                if (job->inactive) {
+                    // §14.8 ReadyButInactive: never switch the endpoint's active desktop to recover a frame.
+                    count("projection_ready_but_inactive");
+                    setProjectionState(*pr, v1::PROJECTION_STATE_READY,
+                                       "ready_but_inactive: the source was found again after the transport was lost; attaching changes the "
+                                       "endpoint's active desktop, publish with confirm=true to do so",
+                                       nullptr, true);
+                } else if (code == ErrorCode::Unavailable || code == ErrorCode::Timeout || code == ErrorCode::ResourceExhausted ||
+                           code == ErrorCode::AlreadyExists) {
+                    projectionReattachFailed(*pr, job->error);  // companion / tunnel not back yet: next attempt, or give up
+                } else {
+                    setProjectionState(*pr, job->failState, "automatic re-attach stopped: " + job->error.message, &job->error);
+                    notify(job->failState == v1::PROJECTION_STATE_UNBOUND ? "warning" : "error",
+                           "Projection '" + pr->p.alias() + "' was not re-attached: " + cleanText(job->error.message), endpointKey);
+                }
+                return;
+            }
             if (!job->ok) {
                 count("projection_start_failures");
                 log::warn(kLog, "projection.start_failed",
@@ -637,9 +692,14 @@ Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result) 
                 notify("error", "Projection '" + pr->p.alias() + "' did not start: " + cleanText(job->error.message), endpointKey);
                 return;
             }
+            if (reattach) {
+                count("projection_reattaches");
+                setProjectionState(*pr, v1::PROJECTION_STATE_STARTING, "source revalidated; re-attaching through the companion");
+            }
             projectionAttach(*pr, std::move(*job->started), std::move(job->tunnel));
         });
     if (!st) return st;
+    if (reattach) return {};  // stays STALE (with its attempt counter) until the source is proven again
     setProjectionState(pr, v1::PROJECTION_STATE_STARTING, "revalidating the source and attaching through the companion");
     (*result)["projection"] = persist::idFromBytes<ProjectionId>(pr.key).toString();
     (*result)["status"] = "starting";
@@ -759,12 +819,126 @@ void Core::projectionSessionDown(SessionRt& s, const v1::Error& err) {
     ++pr->epoch;
     releaseProjectionTransport(*pr, false);
     Error e{static_cast<ErrorCode>(std::max(0, static_cast<int>(err.code()) - 1)), err.message()};
-    // §14.8: never re-attach (or activate anything) just to recover a frame. The user publishes
-    // again, which revalidates companion identity, capability, source identity and permission.
-    if (state == v1::PROJECTION_STATE_STARTING)
+    // §14.8: a lost transport is never simply reconnected. Core runs the full publish sequence
+    // again (companion identity, capability, permission, source identity) and never activates
+    // anything on the endpoint to recover a frame: see scheduleProjectionReattach().
+    if (state == v1::PROJECTION_STATE_STARTING && pr->reattaching) {
+        pr->p.set_state(v1::PROJECTION_STATE_STALE);  // still the same round: no second "failed" audit row
+        projectionReattachFailed(*pr, Error{ErrorCode::Unavailable, "transport did not come up: " + err.message()});
+    } else if (state == v1::PROJECTION_STATE_STARTING) {
         setProjectionState(*pr, v1::PROJECTION_STATE_ERROR, "transport did not come up: " + err.message(), &e);
-    else
+    } else if (options_.projectionReattachAttempts > 0 && !stopped_) {
+        setProjectionState(*pr, v1::PROJECTION_STATE_STALE, "transport lost: " + err.message() + "; revalidating and re-attaching automatically", &e);
+        scheduleProjectionReattach(*pr, true);
+    } else {
         setProjectionState(*pr, v1::PROJECTION_STATE_STALE, "transport lost: " + err.message() + "; publish again to revalidate and re-attach", &e);
+    }
+}
+
+// ---------------------------------------------------------------- automatic re-attach of a STALE projection
+
+void Core::scheduleProjectionReattach(ProjectionRt& pr, bool newRound) {
+    if (stopped_ || options_.projectionReattachAttempts <= 0 || pr.p.state() != v1::PROJECTION_STATE_STALE) return;
+    if (newRound) pr.reattachAttempt = 0;
+    pr.reattaching = true;
+    const std::uint64_t seq = ++pr.reattachSeq;
+    const int delay = std::min(30000, std::max(1, options_.projectionReattachBaseMs) << std::min<std::uint32_t>(pr.reattachAttempt, 4));
+    const std::string key = pr.key;
+    QTimer::singleShot(delay, this, [this, key, seq] { tryProjectionReattach(key, seq); });
+    publishProjection(pr);
+}
+
+void Core::tryProjectionReattach(const std::string& key, std::uint64_t seq) {
+    auto* pr = projectionByKey(key);
+    if (!pr || stopped_ || pr->reattachSeq != seq || pr->p.state() != v1::PROJECTION_STATE_STALE) return;
+    if (shieldActive()) {  // nothing is attached behind the shield; waiting is not an attempt
+        const std::uint64_t next = ++pr->reattachSeq;
+        QTimer::singleShot(std::max(1000, options_.projectionReattachBaseMs), this, [this, key, next] { tryProjectionReattach(key, next); });
+        return;
+    }
+    ++pr->reattachAttempt;
+    count("projection_reattach_attempts");
+    ResultMap ignored;
+    auto st = startProjection(*pr, false, &ignored, true);
+    pr = projectionByKey(key);
+    if (!pr || pr->p.state() != v1::PROJECTION_STATE_STALE) return;  // startProjection reported a terminal state
+    if (!st) return projectionReattachFailed(*pr, st.error());
+    pr->p.set_state_detail("transport lost; re-attaching automatically (attempt " + std::to_string(pr->reattachAttempt) + " of " +
+                           std::to_string(options_.projectionReattachAttempts) + "): revalidating the source");
+    publishProjection(*pr);
+}
+
+// One attempt failed for a reason that may pass (companion or tunnel not reachable yet).
+void Core::projectionReattachFailed(ProjectionRt& pr, const Error& error) {
+    const int max = options_.projectionReattachAttempts;
+    const std::string attempt = "attempt " + std::to_string(pr.reattachAttempt) + " of " + std::to_string(max);
+    if (static_cast<int>(pr.reattachAttempt) < max) {
+        setProjectionState(pr, v1::PROJECTION_STATE_STALE, "transport lost; automatic re-attach " + attempt + " failed (" + error.message + "); retrying", &error);
+        scheduleProjectionReattach(pr, false);
+        return;
+    }
+    count("projection_reattach_exhausted");
+    ++pr.reattachSeq;
+    pr.reattaching = false;
+    pr.reattachAttempt = 0;
+    setProjectionState(pr, v1::PROJECTION_STATE_STALE,
+                       "transport lost; automatic re-attach gave up after " + std::to_string(max) + " attempts (" + error.message +
+                           "); publish again to revalidate and re-attach",
+                       &error);
+    notify("warning", "Projection '" + pr.p.alias() + "' could not be re-attached automatically: " + cleanText(error.message), pr.p.endpoint_id());
+}
+
+// The endpoint (or its companion) answered again: STALE projections whose round already gave up get a new one.
+void Core::kickStaleProjections(const std::string& endpointKey) {
+    for (auto& [k, pr] : projections_)
+        if (pr->p.endpoint_id() == endpointKey && pr->p.state() == v1::PROJECTION_STATE_STALE && !pr->reattaching)
+            scheduleProjectionReattach(*pr, true);
+}
+
+// stop(): ask every companion that still holds an attached projection of ours to detach it
+// (transport only: the output and its applications keep running; the companion rotates the RFB
+// password). Bounded: an unreachable companion costs at most Options::shutdownDetachTimeoutMs.
+void Core::detachProjectionsAtShutdown() {
+    struct Shared {
+        std::mutex mutex;
+        std::condition_variable cv;
+        int remaining = 0, confirmed = 0;
+    };
+    auto shared = std::make_shared<Shared>();
+    int asked = 0;
+    for (auto& [k, pr] : projections_) {
+        ++pr->epoch;
+        ++pr->reattachSeq;
+        pr->tunnel.reset();
+        if (!pr->remoteStarted || !runner_ || !companions_) continue;
+        pr->remoteStarted = false;
+        const auto comp = companionForEndpoint(pr->p.endpoint_id());
+        if (!comp) continue;
+        auto client = std::make_shared<cc::Client>(companionClient(*comp, std::max(200, options_.shutdownDetachTimeoutMs)));
+        const auto id = persist::idFromBytes<ProjectionId>(k);
+        {
+            std::lock_guard lock(shared->mutex);
+            ++shared->remaining;
+        }
+        auto posted = runner_->post([shared, client, id] {
+            const auto st = client->stopProjection(id);
+            std::lock_guard lock(shared->mutex);
+            --shared->remaining;
+            if (st || st.error().code == ErrorCode::NotFound) ++shared->confirmed;
+            shared->cv.notify_all();
+        });
+        if (!posted) {
+            std::lock_guard lock(shared->mutex);
+            --shared->remaining;
+            continue;
+        }
+        ++asked;
+    }
+    if (asked == 0) return;
+    std::unique_lock lock(shared->mutex);
+    shared->cv.wait_for(lock, std::chrono::milliseconds(std::max(200, options_.shutdownDetachTimeoutMs)), [&] { return shared->remaining == 0; });
+    count("projection_shutdown_detaches", shared->confirmed);
+    log::info(kLog, "projection.detached_at_shutdown", {{"asked", asked}, {"confirmed", shared->confirmed}});
 }
 
 // A deliberate close of the transport session (projection.stop, session.disconnect, lock
@@ -881,6 +1055,7 @@ void Core::companionRemovedFromEndpoint(const std::string& endpointKey) {
 void Core::closeProjectionTunnels() {
     for (auto& [k, pr] : projections_) {
         ++pr->epoch;
+        ++pr->reattachSeq;
         pr->tunnel.reset();
     }
 }

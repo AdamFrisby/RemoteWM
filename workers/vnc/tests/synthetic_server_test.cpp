@@ -28,6 +28,15 @@ struct Events : ISessionEvents {
         std::lock_guard lock(mu);
         resizes.emplace_back(ok, status);
     }
+    std::vector<DesktopSizeOutcome> outcomes;
+    void desktopSizeRequestSettled(const DesktopSizeOutcome& o) override {
+        std::lock_guard lock(mu);
+        outcomes.push_back(o);
+    }
+    std::vector<DesktopSizeOutcome> settled() {
+        std::lock_guard lock(mu);
+        return outcomes;
+    }
 };
 
 ClientConfig configFor(const SyntheticServer& server) {
@@ -412,6 +421,117 @@ TEST(SyntheticServer, ResizeRefusedIsReportedAndGeometryKept) {
     EXPECT_FALSE(ev.resizes[0].first);
     EXPECT_EQ(client.capabilities().width, 320);
     EXPECT_EQ(client.state(), SessionState::Running);
+}
+
+// ---- every SetDesktopSize request is settled exactly once (DesktopSizeOutcome) ----
+namespace {
+struct ResizeRun {
+    std::vector<DesktopSizeOutcome> outcomes;
+    Capabilities caps;
+    SessionState state = SessionState::Idle;
+    std::size_t setDesktopSizeSeen = 0;
+};
+// Connects, requests 400x300 once the handshake settled, waits for the outcome, then lingers to catch duplicates.
+ResizeRun requestOnce(SyntheticServerOptions opt, ms timeout = ms(5000), bool waitForResizeCap = true) {
+    ResizeRun run;
+    SyntheticServer server(opt);
+    EXPECT_TRUE(server.start());
+    MemoryFrameSink sink;
+    Events ev;
+    auto cfg = configFor(server);
+    cfg.session.desktopSizeTimeout = timeout;
+    Client client(cfg, sink, ev);
+    EXPECT_TRUE(client.start().has_value());
+    EXPECT_TRUE(client.waitForState(SessionState::Running, ms(5000)));
+    if (waitForResizeCap) { EXPECT_TRUE(eventually([&] { return client.capabilities().resize; })); }
+    else { EXPECT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000))); }
+    client.requestDesktopSize(400, 300);
+    EXPECT_TRUE(eventually([&] { return !ev.settled().empty(); }, timeout + ms(5000)));
+    std::this_thread::sleep_for(ms(150));
+    run.outcomes = ev.settled();
+    run.caps = client.capabilities();
+    run.state = client.state();
+    for (const auto& e : server.events()) run.setDesktopSizeSeen += e.kind == InputEvent::Kind::SetDesktopSize;
+    return run;
+}
+}  // namespace
+
+TEST(SyntheticServerResize, AcceptedRequestSettlesAppliedWithTheNewSize) {
+    const auto run = requestOnce({});
+    ASSERT_EQ(run.outcomes.size(), 1u);
+    EXPECT_TRUE(run.outcomes[0].applied);
+    EXPECT_TRUE(run.outcomes[0].status.has_value());
+    EXPECT_EQ(run.outcomes[0].width, 400);
+    EXPECT_EQ(run.outcomes[0].height, 300);
+    EXPECT_EQ(run.caps.width, 400);
+    EXPECT_EQ(run.setDesktopSizeSeen, 1u);
+}
+
+TEST(SyntheticServerResize, RefusalStatusesMapToDistinctErrors) {
+    const std::pair<std::uint16_t, rws::ErrorCode> cases[] = {{1, rws::ErrorCode::PermissionDenied},
+                                                              {2, rws::ErrorCode::ResourceExhausted},
+                                                              {3, rws::ErrorCode::InvalidArgument},
+                                                              {9, rws::ErrorCode::Unknown}};
+    for (const auto& [status, code] : cases) {
+        SyntheticServerOptions opt;
+        opt.allowResize = false;
+        opt.resizeRefusalStatus = status;
+        const auto run = requestOnce(opt);
+        ASSERT_EQ(run.outcomes.size(), 1u) << status;
+        EXPECT_FALSE(run.outcomes[0].applied);
+        ASSERT_FALSE(run.outcomes[0].status.has_value());
+        EXPECT_EQ(run.outcomes[0].status.error().code, code) << status;
+        EXPECT_EQ(run.outcomes[0].serverStatus, status);
+        EXPECT_EQ(run.outcomes[0].width, 320);
+        EXPECT_EQ(run.outcomes[0].height, 240);
+        EXPECT_EQ(run.caps.width, 320);
+        EXPECT_EQ(run.state, SessionState::Running);
+    }
+}
+
+TEST(SyntheticServerResize, ServerWithoutExtendedDesktopSizeIsUnsupportedAndNothingIsSent) {
+    SyntheticServerOptions opt;
+    opt.extendedDesktopSize = false;
+    const auto run = requestOnce(opt, ms(5000), false);
+    EXPECT_FALSE(run.caps.resize);
+    ASSERT_EQ(run.outcomes.size(), 1u);
+    EXPECT_FALSE(run.outcomes[0].applied);
+    ASSERT_FALSE(run.outcomes[0].status.has_value());
+    EXPECT_EQ(run.outcomes[0].status.error().code, rws::ErrorCode::Unsupported);
+    EXPECT_EQ(run.outcomes[0].width, 320);
+    EXPECT_EQ(run.outcomes[0].height, 240);
+    EXPECT_EQ(run.setDesktopSizeSeen, 0u);
+}
+
+TEST(SyntheticServerResize, ServerThatNeverAnswersTimesOutAndTheSessionSurvives) {
+    SyntheticServerOptions opt;
+    opt.ignoreSetDesktopSize = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto run = requestOnce(opt, ms(400));
+    const auto took = std::chrono::steady_clock::now() - t0;
+    ASSERT_EQ(run.outcomes.size(), 1u);
+    EXPECT_FALSE(run.outcomes[0].applied);
+    ASSERT_FALSE(run.outcomes[0].status.has_value());
+    EXPECT_EQ(run.outcomes[0].status.error().code, rws::ErrorCode::Timeout);
+    EXPECT_EQ(run.outcomes[0].width, 320);
+    EXPECT_EQ(run.outcomes[0].height, 240);
+    EXPECT_EQ(run.setDesktopSizeSeen, 1u);  // it was asked
+    EXPECT_EQ(run.state, SessionState::Running);
+    EXPECT_GE(took, ms(400));
+}
+
+TEST(SyntheticServerResize, ServerGrantingAnotherSizeIsNotReportedAsApplied) {
+    SyntheticServerOptions opt;
+    opt.resizeGrantWidth = 384;
+    opt.resizeGrantHeight = 288;
+    const auto run = requestOnce(opt);
+    ASSERT_EQ(run.outcomes.size(), 1u);
+    EXPECT_FALSE(run.outcomes[0].applied);
+    ASSERT_FALSE(run.outcomes[0].status.has_value());
+    EXPECT_EQ(run.outcomes[0].status.error().code, rws::ErrorCode::Unavailable);
+    EXPECT_EQ(run.outcomes[0].width, 384);
+    EXPECT_EQ(run.outcomes[0].height, 288);
+    EXPECT_EQ(run.caps.width, 384);
 }
 
 TEST(SyntheticServer, ServerResizeMidStreamIsFollowed) {

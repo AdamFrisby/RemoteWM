@@ -9,9 +9,11 @@
 // (surface_changed{removed}) and the new one receives them ("latest subscriber wins"). When the
 // reader leaves, the most recent remaining fd-capable subscriber takes over.
 //
-// Clients without accepts_fd_rings are only served named-shm surfaces; an fd-only surface is
-// invisible to a legacy shell (logged once). Per-window seamless surfaces
-// (shm.window_id != 0) are only announced to clients that set SubscribeRequest.window_surfaces.
+// Clients without accepts_fd_rings are only served named-shm surfaces (test / tool workers only:
+// production workers publish sealed memfds). An fd-only surface is invisible to such a legacy
+// shell: it is neither announced to it nor listed in the Session.surfaces it is sent, and the
+// client is told once why (log line + a warning notification to that client). Per-window seamless
+// surfaces (shm.window_id != 0) are only announced to clients that set SubscribeRequest.window_surfaces.
 #include "rws/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
 
 #include "core.h"
@@ -36,11 +38,9 @@ Core::SurfaceDelivery Core::surfaceDelivery(const ClientState& c, const v1::Surf
 void Core::sendSurface(ClientState& c, const v1::SurfaceInfo& info, int ringFd, bool removed) {
     const auto how = surfaceDelivery(c, info, ringFd >= 0);
     if (how == SurfaceDelivery::None) {
-        if (ringFd >= 0 && !removed && !c.fdRings && c.kind == v1::CLIENT_KIND_SHELL && c.subscribed && !loggedLegacyShell_) {
-            loggedLegacyShell_ = true;
-            log::warn(kLog, "surface.fd_only_not_visible_to_legacy_shell",
-                      {{"hint", "the shell did not set SubscribeRequest.accepts_fd_rings; fd-only surfaces are withheld"}});
+        if (ringFd >= 0 && !removed && hidesFdSurfaces(&c) && (info.shm().window_id() == 0 || c.windowSurfaces)) {
             count("surfaces_withheld_from_legacy_shell");
+            warnLegacyClient(c, "a surface was announced");
         }
         return;
     }
@@ -63,6 +63,35 @@ void Core::sendSurface(ClientState& c, const v1::SurfaceInfo& info, int ringFd, 
     } else {
         (void)c.conn->send(out);
     }
+}
+
+// Once per subscription: says in the log and to the client itself that it cannot see the live
+// (fd-only) surfaces, and how many there are right now.
+void Core::warnLegacyClient(ClientState& c, const char* why) {
+    if (c.warnedFdOnly || !hidesFdSurfaces(&c)) return;
+    c.warnedFdOnly = true;
+    std::int64_t hidden = 0;
+    for (const auto& [k, s] : sessions_) {
+        hidden += static_cast<std::int64_t>(s->surfaceFds.size());
+        if (c.windowSurfaces)
+            for (const auto& [sid, ws] : s->windowSurfaces) hidden += ws.fd.valid() ? 1 : 0;
+    }
+    log::warn(kLog, "surface.fd_only_not_visible_to_legacy_shell",
+              {{"client", static_cast<std::int64_t>(c.serial)},
+               {"hidden_surfaces", hidden},
+               {"when", why},
+               {"hint", "this shell subscribed without SubscribeRequest.accepts_fd_rings: fd-only surfaces are neither "
+                        "announced to it nor listed in Session.surfaces; it cannot show any live session"}});
+    count("legacy_clients_warned");
+    v1::CoreToClient out;
+    auto* ev = out.mutable_event();
+    ev->set_sequence(++eventSeq_);
+    ev->set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
+    ev->mutable_notification()->set_severity("warning");
+    ev->mutable_notification()->set_text(
+        "This client subscribed without accepts_fd_rings: live surfaces are delivered as sealed memfd descriptors only "
+        "and are hidden from it (" + std::to_string(hidden) + " right now)");
+    (void)c.conn->send(out);
 }
 
 void Core::announceSurface(const v1::SurfaceInfo& info, int ringFd, bool removed) {

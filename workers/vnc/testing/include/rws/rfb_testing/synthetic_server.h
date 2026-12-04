@@ -51,7 +51,13 @@ struct SyntheticServerOptions {
     bool animate = false;            // advance the pattern every 100 ms
     bool sendCursor = true;          // if the client advertises the Cursor pseudo-encoding
     bool extendedDesktopSize = true; // if the client advertises it
-    bool allowResize = true;         // honour SetDesktopSize
+    bool allowResize = true;         // honour SetDesktopSize; false = refuse with resizeRefusalStatus
+    // ExtendedDesktopSize status sent for a refused SetDesktopSize: 1 prohibited, 2 out of resources,
+    // 3 invalid screen layout (anything else is passed through as given).
+    std::uint16_t resizeRefusalStatus = 1;
+    bool ignoreSetDesktopSize = false;  // read the request and never answer it
+    // Non-zero: an accepted SetDesktopSize is answered (status 0) with this size instead of the requested one.
+    std::uint16_t resizeGrantWidth = 0, resizeGrantHeight = 0;
     // Extended clipboard (UTF-8) when the client advertises the pseudo-encoding: caps on SetEncodings,
     // `request` after the client's `notify`, and the echo ("echo:<text>") travels back as
     // notify -> (client request) -> provide. false = legacy Latin-1 cut text only.

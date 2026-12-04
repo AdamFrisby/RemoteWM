@@ -60,6 +60,14 @@ struct Options {
     int relayTimeoutMs = 5000;                    // one relay RPC (enrol / wake)
     int autoWakeProbeMs = 800;                    // reachability pre-check before an automatic wake
     int clipboardConfirmTimeoutMs = 60000;        // how long a cross-zone paste waits for the user's answer
+    // TEST ONLY (`--allow-inline-worker-credentials`): deliver secrets inline to a worker that did not
+    // declare WorkerHello.accepts_fd_credentials. Without it such a worker is refused at its hello.
+    bool allowInlineWorkerCredentials = false;
+    // A projection whose transport was lost (STALE) is revalidated and re-attached automatically:
+    // at most this many attempts per round (0 = never), delays base, 2*base, 4*base ... capped at 30 s.
+    int projectionReattachAttempts = 6;
+    int projectionReattachBaseMs = 2000;
+    int shutdownDetachTimeoutMs = 2500;           // stop(): how long core waits for companions to confirm the detach
 };
 
 class WindowRingSink;  // seamless_agent.cpp: IWindowFrameSink on rws::frame rings
@@ -73,6 +81,7 @@ struct ClientState {
     bool audit = false;
     bool fdRings = false;         // SubscribeRequest.accepts_fd_rings
     bool windowSurfaces = false;  // SubscribeRequest.window_surfaces
+    bool warnedFdOnly = false;    // told once (log + notification) that fd-only surfaces are withheld from it
     std::uint64_t subscribeOrder = 0;  // larger = subscribed later (ring reader election)
     v1::ClientKind kind = v1::CLIENT_KIND_UNSPECIFIED;
 };
@@ -93,6 +102,9 @@ struct ProjectionRt {
     std::uint64_t epoch = 0;         // bumped by every start / stop: stale async completions are dropped
     bool remoteStarted = false;      // the companion holds an attached projection for this id
     bool firstFrame = false;
+    std::uint32_t reattachAttempt = 0;  // automatic re-attach round: attempts made (0 = none in progress)
+    std::uint64_t reattachSeq = 0;      // invalidates scheduled re-attach attempts
+    bool reattaching = false;           // an automatic re-attach round is in progress (timer, start or attach)
 };
 struct DesktopCacheEntry {           // last enumeration of one endpoint's companion
     v1::EndpointVirtualDesktops summary;
@@ -200,6 +212,7 @@ struct SessionRt {
     int agentRetry = 0;
     std::map<std::uint64_t, std::string> windowSurfaceIds; // remote window id -> its surface id
     std::map<std::uint64_t, v1::VisibilityTier> windowTiers;  // reported by the shell (ReportWindowVisibility)
+    std::map<std::uint64_t, int> windowTiersApplied;          // seamless::StreamTier last sent to the agent
     std::set<std::uint64_t> agentInputReqs;                // acknowledged input requests in flight
     std::map<std::uint32_t, std::uint64_t> agentKeysDown;  // keysym -> window it was pressed in
     std::uint32_t agentButtons = 0;                        // PointerButtonMask held through the agent
@@ -266,7 +279,18 @@ private:
     void electRingReader(ClientState* preferred);
     void clientUnsubscribed(std::uint64_t serial);
     void fillStatus(v1::GetStatusResponse* out) const;
-    void fillSnapshot(v1::Snapshot* out);
+    void fillSnapshot(v1::Snapshot* out, const ClientState* viewer = nullptr);
+    void sendSnapshot(ClientState& c);
+    // A subscribed shell without accepts_fd_rings: fd-only surfaces are neither announced to it
+    // nor listed in the Session.surfaces it is sent.
+    static bool hidesFdSurfaces(const ClientState* c) {
+        return c && c->subscribed && !c->fdRings && c->kind == v1::CLIENT_KIND_SHELL;
+    }
+    void warnLegacyClient(ClientState& c, const char* why);
+    std::string resolveWorkspaceVariant(const std::string& workspaceKey) const;
+    Status deleteWorkspace(const std::string& key);
+    void sanitizeWorkspaceVariants();
+    void followTopologyVariant();
     v1::Endpoint decorated(const v1::Endpoint& e) const;
     v1::Workspace decorated(const v1::Workspace& w) const;
     v1::FocusState focusState() const;
@@ -315,14 +339,15 @@ private:
     ProjectionRt* projectionByRef(const std::string& ref);
     v1::Projection toProto(const ProjectionRt& pr) const;
     void publishProjection(const ProjectionRt& pr, bool removed = false);
-    void setProjectionState(ProjectionRt& pr, v1::ProjectionState state, const std::string& detail, const Error* error = nullptr);
+    void setProjectionState(ProjectionRt& pr, v1::ProjectionState state, const std::string& detail, const Error* error = nullptr,
+                            bool readyButInactive = false);
     void fillDesktopSummary(const std::string& endpointKey, v1::EndpointVirtualDesktops* out) const;
     void listVirtualDesktops(ClientState& c, std::uint64_t requestId, const v1::ListVirtualDesktopsRequest& req);
     void adoptEnumeration(const std::string& endpointKey, const Result<companion_client::ProjectionCapabilityReport>& report,
                           const Result<std::vector<projection::VirtualDesktopDescriptor>>& desktops);
     Result<v1::Projection> upsertProjection(v1::Projection p);
     Status deleteProjection(const std::string& key);
-    Status startProjection(ProjectionRt& pr, bool confirm, ResultMap* result);
+    Status startProjection(ProjectionRt& pr, bool confirm, ResultMap* result, bool reattach = false);
     void projectionAttach(ProjectionRt& pr, companion_client::StartedProjection started, std::unique_ptr<companion_client::Tunnel> tunnel);
     void projectionAuth(SessionRt& s, const v1::AuthenticationRequested& req);
     void projectionSessionDown(SessionRt& s, const v1::Error& err);
@@ -333,6 +358,11 @@ private:
     void releaseProjectionTransport(ProjectionRt& pr, bool destroyOutput);
     void stopProjection(ProjectionRt& pr, bool destroyOutput, const std::string& why);
     void closeProjectionTunnels();
+    void scheduleProjectionReattach(ProjectionRt& pr, bool newRound);
+    void tryProjectionReattach(const std::string& key, std::uint64_t seq);
+    void projectionReattachFailed(ProjectionRt& pr, const Error& error);
+    void kickStaleProjections(const std::string& endpointKey);
+    void detachProjectionsAtShutdown();
     void registerProjectionCommands();
 
     // ---- session policy (policy.cpp)
@@ -374,7 +404,9 @@ private:
     // ---- sessions (sessions.cpp)
     SessionRt* sessionByKey(const std::string& key);
     SessionRt* sessionForEndpoint(const std::string& endpointKey);
-    v1::Session toProto(const SessionRt& s) const;
+    // `viewer`: the client the copy is for (nullptr = neutral form). It decides whether fd-only
+    // surfaces are listed and whether RemoteWindow.surface_id is filled (window_surfaces clients).
+    v1::Session toProto(const SessionRt& s, const ClientState* viewer = nullptr) const;
     void publishSession(SessionRt& s, bool removed = false);
     bool applyEvent(SessionRt& s, session::SessionEvent e);
     void forceOffline(SessionRt& s);
@@ -472,7 +504,6 @@ private:
     std::uint64_t eventSeq_ = 0;
     std::uint64_t ringReader_ = 0;      // serial of the one client that receives ring descriptors (0 = none)
     std::uint64_t subscribeSeq_ = 0;
-    bool loggedLegacyShell_ = false;
     bool stopped_ = false;
 
     std::unique_ptr<storage::Store> store_;

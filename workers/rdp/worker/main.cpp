@@ -59,11 +59,11 @@ constexpr const char* kWorkerVersion = "0.1.0";
 // ---- Transition switches: the integrator flips these two lines once core + shell are migrated. ----
 // Frame rings as sealed memfds passed over IPC (security review 2026-12-05 finding 4). While false the
 // worker publishes named POSIX shm rings unless started with --fd-rings or RWS_FD_RINGS=1.
-constexpr bool kFdRingsByDefault = false;
+constexpr bool kFdRingsByDefault = true;
 // ProvideCredential.inline_secret accepted (finding 3). While true an inline secret is accepted with a
 // deprecation warning unless the worker is started with --forbid-inline-credentials; once false it is
 // refused unless started with --allow-inline-credentials (tests only; core never passes it).
-constexpr bool kInlineCredentialsByDefault = true;
+constexpr bool kInlineCredentialsByDefault = false;
 
 struct WorkerOptions {
     bool fdRings = kFdRingsByDefault;
