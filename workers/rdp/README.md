@@ -125,14 +125,13 @@ Built only when `libs/ipc`, `libs/frame`, `libs/vault` (after `libs/ipc`: `rws::
 
 - fd transport (`docs/protocol/fd-transport-migration.md`, security review 2026-12-05 findings 3 and 4), same switches
   and names as `rws-vnc-worker`. Two constants at the top of `worker/main.cpp` hold the transition defaults:
-  - `kFdRingsByDefault` (now `false`): frame rings are named POSIX shm unless `--fd-rings` or `RWS_FD_RINGS=1`
-    (`--legacy-shm` / `RWS_FD_RINGS=0` force the old mode; the command line wins). In fd mode each ring is a sealed
+  - `kFdRingsByDefault` (now `true`): frame rings are sealed memfds; `--legacy-shm` / `RWS_FD_RINGS=0` select named
+    POSIX shm for tests (the command line wins). In fd mode each ring is a sealed
     memfd (`FrameRingWriter::createMemfd`), duplicated on the engine thread into the cross-thread `SurfaceEvent` and
     sent as the single descriptor of `FrameSurfaceCreated{ring_fd_attached}`; `WorkerHello.publishes_fd_rings` says
     which mode is active.
-  - `kInlineCredentialsByDefault` (now `true`): `ProvideCredential.inline_secret` is still accepted, with a
-    `worker.credential_inline_deprecated` warning, unless `--forbid-inline-credentials` (alias
-    `--no-inline-credentials`); once `false` it is refused unless `--allow-inline-credentials`.
+  - `kInlineCredentialsByDefault` (now `false`): `ProvideCredential.inline_secret` is refused unless
+    `--allow-inline-credentials` (test use only).
   The one-shot descriptor (`credential_fd_passed`, `rws::vault::receiveCredential`) is always accepted
   (`WorkerHello.accepts_fd_credentials`), for the session credential and the gateway credential alike. A refused or
   malformed credential fails the attempt at once with `Cancelled` (`worker.credential_rejected` in the log).

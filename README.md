@@ -6,7 +6,7 @@ spatial workspace that survives dock/undock, sleep, and endpoint reboots, so you
 **Status: early implementation; the Linux controller works end to end against Linux endpoints.** The design contract is
 [`docs/product/remote-workspace-shell-design.md`](docs/product/remote-workspace-shell-design.md); per-requirement
 status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceability.md) (147 requirements:
-60 tested, 14 implemented-untested, 50 partial, 23 not implemented — derived by static inspection on 2026-12-05).
+104 tested, 10 implemented-untested, 21 partial, 12 not implemented — derived by static inspection on 2026-12-05).
 
 ![Five endpoints in one workspace](docs/architecture/e2e-demo-five-endpoints.png)
 
