@@ -8,8 +8,21 @@
 //   mock.auth_fail=1             always fail authentication
 //   mock.crash_after_ms          abort() this long after connecting
 //   mock.drop_after_ms           drop the simulated transport (DISCONNECTED, retryable) after this long
-// Metrics (1 Hz): frames_published = frames; bytes_sent = input events received;
-// bytes_received = ReleaseAllInput count. Input contents are never logged.
+//   mock.unreachable_file        while this file exists every connect fails UNAVAILABLE/retryable (rebooting host)
+//   mock.audio=1                 report audio playback capability
+//   mock.caps_protocol=vnc|rdp   protocol reported in the capability snapshot (default fake)
+//   mock.remote_lock_after_ms    report RemoteSessionLocked{true} this long after connecting
+//   mock.metrics_ms              metrics period (default 1000)
+//   mock.record_file             append one line per received directive (tests read it):
+//                                  audio mode=<n> playback=<0|1> volume=<f>
+//                                  visibility tier=<n> fps=<effective fps>
+//                                  clipboard_received <hex of text>
+//   mock.control_file            polled every 50 ms for appended command lines:
+//                                  clip <hex text>   remote clipboard changed (announces an offer)
+//                                  remote_lock 0|1   drop   crash
+// Metrics: frames_published = frames; bytes_sent = input events received; bytes_received =
+// ReleaseAllInput count; input_latency_us_avg = now - event.monotonic_time_ns averaged since the
+// last report. SetVisibility.target_fps is honoured (0 = tier default). Input contents are never logged.
 #include "rws/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
 
 #include <cstdio>
@@ -23,6 +36,9 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QTimer>
+
+#include <algorithm>
+#include <map>
 
 #include "rws/base/ids.h"
 #include "rws/base/log.h"
@@ -48,6 +64,9 @@ public:
         connect(&frameTimer_, &QTimer::timeout, this, [this] { paint(); });
         connect(&metricsTimer_, &QTimer::timeout, this, [this] { sendMetrics(); });
         scriptTimer_.setSingleShot(true);
+        lockTimer_.setSingleShot(true);
+        connect(&lockTimer_, &QTimer::timeout, this, [this] { remoteLock(true); });
+        connect(&controlTimer_, &QTimer::timeout, this, [this] { pollControl(); });
     }
 
     int start() {
@@ -166,12 +185,51 @@ private:
                 break;
             case C::kSetVisibility:
                 tier_ = m.set_visibility().tier();
+                targetFps_ = m.set_visibility().target_fps();
                 applyTier();
                 break;
-            case C::kInput:
+            case C::kInput: {
                 if (phase_ != Phase::Connected) break;
                 ++inputEvents_;
                 if (m.input().has_keyboard()) m.input().keyboard().pressed() ? ++keysDown_ : (keysDown_ > 0 ? --keysDown_ : 0);
+                const std::uint64_t t = m.input().has_keyboard() ? m.input().keyboard().monotonic_time_ns()
+                                        : m.input().has_pointer() ? m.input().pointer().monotonic_time_ns() : 0;
+                const std::uint64_t now = frame::monotonicNowNs();
+                if (t != 0 && now >= t) {
+                    latencySumUs_ += (now - t) / 1000;
+                    ++latencySamples_;
+                }
+                break;
+            }
+            case C::kSetAudioPolicy: {
+                const auto& p = m.set_audio_policy().policy();
+                record("audio mode=" + std::to_string(static_cast<int>(p.mode())) + " playback=" +
+                       (p.playback_enabled() ? "1" : "0") + " volume=" + std::to_string(p.volume()));
+                break;
+            }
+            case C::kClipboardRequest: {  // core fetches the text of an offer we announced
+                v1::WorkerToCore r;
+                auto* d = r.mutable_clipboard_data();
+                d->set_offer_id(m.clipboard_request().offer_id());
+                d->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+                auto it = offers_.find(m.clipboard_request().offer_id());
+                if (it == offers_.end()) d->mutable_error()->set_code(v1::ERROR_CODE_NOT_FOUND);
+                else d->set_data(it->second);
+                send(r);
+                break;
+            }
+            case C::kOfferClipboard: {  // explicit paste from the broker: fetch it like a remote would
+                v1::WorkerToCore r;
+                r.mutable_clipboard_request()->set_offer_id(m.offer_clipboard().offer_id());
+                r.mutable_clipboard_request()->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+                r.mutable_clipboard_request()->set_max_bytes(1u << 20);
+                send(r);
+                break;
+            }
+            case C::kClipboardData:
+                if (m.clipboard_data().error().code() == v1::ERROR_CODE_OK)
+                    record("clipboard_received " +
+                           QByteArray::fromStdString(m.clipboard_data().data()).toHex().toStdString());
                 break;
             case C::kReleaseAllInput:
                 ++releases_;
@@ -201,6 +259,11 @@ private:
         if (const std::string file = opt("mock.fingerprint_file"); !file.empty()) {
             QFile f(QString::fromStdString(file));
             if (f.open(QIODevice::ReadOnly)) fp = f.readAll().trimmed().toStdString();
+        }
+        if (const std::string gate = opt("mock.unreachable_file"); !gate.empty() && QFile::exists(QString::fromStdString(gate))) {
+            phase_ = Phase::Idle;
+            state(v1::WORKER_CONNECTION_STATE_FAILED, v1::ERROR_CODE_UNAVAILABLE, "host unreachable (simulated)", true);
+            return;
         }
         if (fp.empty()) {
             beginAuth();
@@ -262,8 +325,11 @@ private:
         surface_ = SurfaceId::generate();
         v1::WorkerToCore caps;
         auto* c = caps.mutable_capabilities_changed()->mutable_capabilities();
-        c->set_protocol(v1::PROTOCOL_FAKE);
+        const std::string capsProto = opt("mock.caps_protocol");
+        c->set_protocol(capsProto == "vnc" ? v1::PROTOCOL_VNC : capsProto == "rdp" ? v1::PROTOCOL_RDP : v1::PROTOCOL_FAKE);
         c->set_mode(connect_.session_mode());
+        c->mutable_audio()->set_playback(opt("mock.audio") == "1");
+        c->mutable_clipboard()->set_text(true);
         c->mutable_input()->set_unicode_text(true);
         c->mutable_input()->set_keysyms(true);
         c->mutable_session()->set_suppress_output(true);
@@ -285,7 +351,9 @@ private:
         state(v1::WORKER_CONNECTION_STATE_CONNECTED);
         paint();
         applyTier();
-        metricsTimer_.start(1000);
+        metricsTimer_.start(static_cast<int>(num("mock.metrics_ms", 1000)));
+        if (!opt("mock.control_file").empty()) controlTimer_.start(50);
+        if (const std::string v = opt("mock.remote_lock_after_ms"); !v.empty()) lockTimer_.start(std::atoi(v.c_str()));
         scriptTimer_.disconnect();
         if (const std::string v = opt("mock.crash_after_ms"); !v.empty()) {
             connect(&scriptTimer_, &QTimer::timeout, this, [] { std::abort(); });
@@ -309,8 +377,59 @@ private:
             case v1::VISIBILITY_TIER_THUMBNAIL: fps = 2; break;
             default: fps = 0; break;  // hidden / shielded / disconnected: no output at all
         }
+        if (fps != 0 && targetFps_ != 0) fps = static_cast<int>(std::min<std::uint32_t>(targetFps_, 60));
         if (fps == 0) frameTimer_.stop();
         else frameTimer_.start(1000 / fps);
+        record("visibility tier=" + std::to_string(static_cast<int>(tier_)) + " fps=" + std::to_string(fps));
+    }
+
+    void record(const std::string& line) {
+        const std::string path = opt("mock.record_file");
+        if (path.empty()) return;
+        QFile f(QString::fromStdString(path));
+        if (f.open(QIODevice::WriteOnly | QIODevice::Append)) f.write(QByteArray::fromStdString(line) + "\n");
+    }
+
+    void remoteLock(bool locked) {
+        if (phase_ != Phase::Connected) return;
+        v1::WorkerToCore m;
+        m.mutable_remote_session_locked()->set_locked(locked);
+        send(m);
+    }
+
+    void pollControl() {
+        QFile f(QString::fromStdString(opt("mock.control_file")));
+        if (!f.open(QIODevice::ReadOnly) || !f.seek(controlOffset_)) return;
+        while (!f.atEnd()) {
+            const QByteArray line = f.readLine();
+            if (!line.endsWith('\n')) break;  // partial line: wait for the writer
+            controlOffset_ = f.pos();
+            const QList<QByteArray> parts = line.trimmed().split(' ');
+            if (parts.isEmpty() || phase_ != Phase::Connected) continue;
+            if (parts[0] == "clip" && parts.size() == 2) {
+                const std::string text = QByteArray::fromHex(parts[1]).toStdString();
+                auto id = ipc::generateToken(16);
+                if (!id) continue;
+                offers_[*id] = text;
+                while (offers_.size() > 8) offers_.erase(offers_.begin());
+                v1::WorkerToCore m;
+                auto* o = m.mutable_clipboard_offer();
+                o->set_offer_id(*id);
+                auto* fmt = o->add_formats();
+                fmt->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+                fmt->set_size_bytes(text.size());
+                o->set_total_size_bytes(text.size());
+                send(m);
+            } else if (parts[0] == "remote_lock" && parts.size() == 2) {
+                remoteLock(parts[1] == "1");
+            } else if (parts[0] == "drop") {
+                teardown(true);
+                state(v1::WORKER_CONNECTION_STATE_DISCONNECTED, v1::ERROR_CODE_UNAVAILABLE, "simulated transport drop", true);
+                return;
+            } else if (parts[0] == "crash") {
+                std::abort();
+            }
+        }
     }
 
     void paint() {
@@ -367,6 +486,8 @@ private:
         x->set_frames_published(frames_);
         x->set_bytes_sent(inputEvents_);
         x->set_bytes_received(releases_);
+        x->set_input_latency_us_avg(latencySamples_ ? static_cast<std::uint32_t>(latencySumUs_ / latencySamples_) : 0);
+        latencySumUs_ = latencySamples_ = 0;
         x->set_current_fps_x10(frameTimer_.isActive() ? static_cast<std::uint32_t>(10000 / std::max(1, frameTimer_.interval())) : 0);
         send(m);
     }
@@ -375,6 +496,7 @@ private:
         frameTimer_.stop();
         metricsTimer_.stop();
         scriptTimer_.stop();
+        lockTimer_.stop();
         keysDown_ = 0;  // release everything on disconnect
         if (ring_) {
             if (announce) {
@@ -401,7 +523,11 @@ private:
     SurfaceId surface_;
     std::uint64_t generation_ = 0;
     v1::VisibilityTier tier_ = v1::VISIBILITY_TIER_VISIBLE;
-    QTimer frameTimer_, metricsTimer_, scriptTimer_;
+    std::uint32_t targetFps_ = 0;
+    QTimer frameTimer_, metricsTimer_, scriptTimer_, lockTimer_, controlTimer_;
+    qint64 controlOffset_ = 0;
+    std::map<std::string, std::string> offers_;  // announced offer id -> text
+    std::uint64_t latencySumUs_ = 0, latencySamples_ = 0;
     std::uint32_t tick_ = 0;
     std::uint64_t frames_ = 0, inputEvents_ = 0, releases_ = 0;
     int keysDown_ = 0;

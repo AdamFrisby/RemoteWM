@@ -1,268 +1,9 @@
-// rws-core integration tests: core lib in-process + real rws-mock-worker subprocesses,
-// temp runtime/data dirs, a real API client over the local socket.
-#include "rws/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
+// rws-core integration tests (lifecycle, identity, credentials, restart, hostile input).
+#include "core_fixture.h"
 
-#include <csignal>
-#include <deque>
-#include <filesystem>
-#include <fstream>
-#include <functional>
-#include <map>
-#include <memory>
-#include <mutex>
-#include <string>
-
-#include <gtest/gtest.h>
-
-#include <QCoreApplication>
-#include <QCryptographicHash>
-#include <QElapsedTimer>
-#include <QEventLoop>
-#include <QLocalSocket>
-#include <QTemporaryDir>
-#include <QThread>
-
-#include "core.h"
-#include "core_api.pb.h"
-#include "rws/base/log.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/client.h"
-#include "rws/storage/testing.h"
-
-using namespace rws;
-namespace fs = std::filesystem;
+using namespace rws_core_test;
 
 namespace {
-
-const std::string kPassword = "hunter2-RWS-SECRET-9471";
-
-std::mutex g_logMutex;
-std::string g_logs;
-
-std::string passwordHash() {
-    return QCryptographicHash::hash(QByteArray::fromStdString(kPassword), QCryptographicHash::Sha256).toHex().toStdString();
-}
-
-void pump(int ms) {
-    QElapsedTimer t;
-    t.start();
-    while (t.elapsed() < ms) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(2);
-    }
-}
-
-bool waitFor(const std::function<bool()>& pred, int timeoutMs = 8000) {
-    QElapsedTimer t;
-    t.start();
-    while (t.elapsed() < timeoutMs) {
-        if (pred()) return true;
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(2);
-    }
-    return pred();
-}
-
-class ApiClient {
-public:
-    explicit ApiClient(const QString& path) : client_(path) {
-        client_.setAutoReconnect(false);
-        QObject::connect(&client_, &ipc::Client::messageReceived, &client_, [this](const QByteArray& payload) {
-            v1::CoreToClient m;
-            if (!m.ParseFromArray(payload.constData(), static_cast<int>(payload.size()))) return;
-            if (m.has_response()) responses_[m.response().request_id()] = m.response();
-            else events_.push_back(m.event());
-        });
-        QObject::connect(&client_, &ipc::Client::disconnected, &client_, [this] { disconnected_ = true; });
-    }
-
-    bool connectAndHello(v1::ClientKind kind = v1::CLIENT_KIND_SHELL) {
-        if (!client_.connectBlocking(3000)) return false;
-        v1::ClientToCore req;
-        req.mutable_hello()->set_schema_version(ipc::kSchemaVersion);
-        req.mutable_hello()->set_min_schema_version(ipc::kMinSchemaVersion);
-        req.mutable_hello()->set_client_kind(kind);
-        auto r = request(req);
-        return r.has_hello() && r.hello().schema_version() == ipc::kSchemaVersion;
-    }
-
-    v1::Response request(v1::ClientToCore req, int timeoutMs = 5000) {
-        const std::uint64_t id = ++nextId_;
-        req.set_request_id(id);
-        EXPECT_TRUE(client_.send(req).has_value());
-        waitFor([&] { return responses_.count(id) > 0 || disconnected_; }, timeoutMs);
-        auto it = responses_.find(id);
-        if (it == responses_.end()) {
-            v1::Response none;
-            none.mutable_error()->set_code(v1::ERROR_CODE_TIMEOUT);
-            return none;
-        }
-        v1::Response r = it->second;
-        responses_.erase(it);
-        return r;
-    }
-
-    void fire(const v1::ClientToCore& req) { EXPECT_TRUE(client_.send(req).has_value()); }
-
-    v1::Response invoke(const std::string& cmd, const std::map<std::string, std::string>& args = {}) {
-        v1::ClientToCore req;
-        req.mutable_invoke_command()->set_command_id(cmd);
-        for (const auto& [k, v] : args) (*req.mutable_invoke_command()->mutable_args())[k] = v;
-        return request(req);
-    }
-
-    std::optional<v1::Session> session(const std::string& id) {
-        v1::ClientToCore req;
-        req.mutable_list_sessions();
-        auto r = request(req);
-        for (const auto& s : r.list_sessions().sessions())
-            if (s.id() == id) return s;
-        return std::nullopt;
-    }
-
-    bool waitState(const std::string& id, v1::SessionState state, int timeoutMs = 10000) {
-        return waitFor(
-            [&] {
-                auto s = session(id);
-                return s && s->state() == state;
-            },
-            timeoutMs);
-    }
-
-    std::int64_t counter(const std::string& name) {
-        v1::ClientToCore req;
-        req.mutable_get_diagnostics();
-        auto r = request(req);
-        auto it = r.get_diagnostics().counters().find(name);
-        return it == r.get_diagnostics().counters().end() ? 0 : it->second;
-    }
-
-    // First event at index >= from matching pred; pumps until timeout.
-    std::optional<v1::StateEvent> waitEvent(const std::function<bool(const v1::StateEvent&)>& pred, std::size_t from = 0,
-                                            int timeoutMs = 8000) {
-        std::optional<v1::StateEvent> found;
-        waitFor(
-            [&] {
-                for (std::size_t i = from; i < events_.size(); ++i)
-                    if (pred(events_[i])) {
-                        found = events_[i];
-                        return true;
-                    }
-                return false;
-            },
-            timeoutMs);
-        return found;
-    }
-
-    std::deque<v1::StateEvent>& events() { return events_; }
-    bool disconnected() const { return disconnected_; }
-
-private:
-    ipc::Client client_;
-    std::map<std::uint64_t, v1::Response> responses_;
-    std::deque<v1::StateEvent> events_;
-    std::uint64_t nextId_ = 0;
-    bool disconnected_ = false;
-};
-
-class CoreTest : public ::testing::Test {
-protected:
-    void SetUp() override {
-        ASSERT_TRUE(tmp_.isValid());
-        runtime_ = tmp_.path() + "/run";
-        data_ = tmp_.path() + "/data";
-        qputenv("RWS_RUNTIME_DIR", runtime_.toLocal8Bit());
-        qunsetenv("RWS_CORE_SOCKET");
-        startCore();
-    }
-    void TearDown() override {
-        client_.reset();
-        core_.reset();
-        pump(50);
-    }
-    void startCore() {
-        core::Options opt;
-        opt.dataDir = data_;
-        opt.vaultSealer = "insecure-dev-file";
-        opt.watchDesktopLock = false;  // tests drive the lock handlers directly
-        core_ = std::make_unique<core::Core>(opt);
-        auto st = core_->start();
-        ASSERT_TRUE(st.has_value()) << (st ? "" : st.error().message);
-        client_ = std::make_unique<ApiClient>(core_->socketPath());
-        ASSERT_TRUE(client_->connectAndHello());
-    }
-    void stopCore() {
-        client_.reset();
-        core_.reset();
-        pump(100);
-    }
-    void subscribe(bool frames = true) {
-        v1::ClientToCore req;
-        req.mutable_subscribe()->set_include_snapshot(true);
-        req.mutable_subscribe()->set_frame_notifications(frames);
-        req.mutable_subscribe()->set_audit(true);
-        auto r = client_->request(req);
-        ASSERT_EQ(r.error().code(), v1::ERROR_CODE_OK);
-    }
-    v1::Endpoint addEndpoint(const std::string& name, const std::map<std::string, std::string>& options,
-                             const std::string& credentialId = {}) {
-        v1::ClientToCore req;
-        auto* e = req.mutable_upsert_endpoint()->mutable_endpoint();
-        e->set_display_name(name);
-        e->set_alias(name);
-        e->set_trust_zone(v1::TRUST_ZONE_WORK);
-        e->add_addresses("127.0.0.1");
-        auto* p = e->add_profiles();
-        p->set_name("default");
-        p->set_protocol(v1::PROTOCOL_FAKE);
-        p->set_is_default(true);
-        p->set_username("tester");
-        p->set_credential_id(credentialId);
-        for (const auto& [k, v] : options) (*p->mutable_protocol_options())[k] = v;
-        auto r = client_->request(req);
-        EXPECT_EQ(r.error().code(), v1::ERROR_CODE_OK) << r.error().message();
-        return r.upsert_endpoint().endpoint();
-    }
-    std::string addCredential() {
-        v1::ClientToCore req;
-        auto* sc = req.mutable_set_credential();
-        sc->mutable_credential()->set_name("test-cred");
-        sc->mutable_credential()->set_username("tester");
-        sc->mutable_credential()->set_kind(v1::CREDENTIAL_KIND_PASSWORD);
-        sc->mutable_secret()->set_secret(kPassword);
-        sc->mutable_secret()->set_sensitive(true);
-        auto r = client_->request(req);
-        EXPECT_EQ(r.error().code(), v1::ERROR_CODE_OK) << r.error().message();
-        return r.set_credential().credential().id();
-    }
-    // Connects and returns the session id (bytes).
-    std::string connect(const v1::Endpoint& e) {
-        auto r = client_->invoke("session.connect", {{"endpoint", Uuid::fromBytes(e.id())->toString()}});
-        EXPECT_EQ(r.error().code(), v1::ERROR_CODE_OK) << r.error().message();
-        auto it = r.invoke_command().result().find("session");
-        EXPECT_NE(it, r.invoke_command().result().end());
-        if (it == r.invoke_command().result().end()) return {};
-        return Uuid::parse(it->second)->toBytes();
-    }
-    void sendKey(const std::string& session, bool pressed) {
-        v1::ClientToCore req;
-        auto* k = req.mutable_input()->mutable_keyboard();
-        k->set_session_id(session);
-        k->set_keysym(0x61);
-        k->set_pressed(pressed);
-        client_->fire(req);
-    }
-    void focus(const std::string& session) {
-        v1::ClientToCore req;
-        req.mutable_report_focus()->mutable_focus()->set_session_id(session);
-        EXPECT_EQ(client_->request(req).error().code(), v1::ERROR_CODE_OK);
-    }
-
-    QTemporaryDir tmp_{"/tmp/rws-core-test-XXXXXX"};
-    QString runtime_, data_;
-    std::unique_ptr<core::Core> core_;
-    std::unique_ptr<ApiClient> client_;
-};
 
 TEST_F(CoreTest, LifecycleFramesInputCrashRecoveryShield) {
     subscribe();
@@ -435,13 +176,14 @@ TEST_F(CoreTest, DesktopLockAndSleepSignalsShield) {
     core_->handlePrepareForSleep(true);
     EXPECT_TRUE(status().shield_active());
     EXPECT_FALSE(status().controller_locked());
-    core_->handlePrepareForSleep(false);  // resume: still shielded, nothing focused
-    EXPECT_TRUE(status().shield_active());
-    EXPECT_TRUE(status().focus().session_id().empty());
-    EXPECT_EQ(client_->invoke("security.unshield").error().code(), v1::ERROR_CODE_OK);
+    EXPECT_TRUE(status().sleeping());
+    core_->handlePrepareForSleep(false);  // resume: sleep shield lifted, nothing focused (§5.11)
     EXPECT_FALSE(status().shield_active());
+    EXPECT_FALSE(status().sleeping());
+    EXPECT_TRUE(status().focus().session_id().empty());
+    EXPECT_FALSE(client_->session(sid)->input_enabled());
 
-    // Relay wake stays an explicit, reasoned refusal.
+    // A wake profile naming a relay that was never enrolled is refused with the fix spelled out.
     v1::ClientToCore up;
     *up.mutable_upsert_endpoint()->mutable_endpoint() = ep;
     up.mutable_upsert_endpoint()->mutable_endpoint()->mutable_wake_on_lan()->set_mac_address("aa:bb:cc:dd:ee:ff");
@@ -449,8 +191,8 @@ TEST_F(CoreTest, DesktopLockAndSleepSignalsShield) {
     ASSERT_EQ(client_->request(up).error().code(), v1::ERROR_CODE_OK);
     ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", "zeta"}}).error().code(), v1::ERROR_CODE_OK);
     auto wake = client_->invoke("session.wake", {{"endpoint", "zeta"}});
-    EXPECT_EQ(wake.error().code(), v1::ERROR_CODE_UNSUPPORTED);
-    EXPECT_NE(wake.error().message().find("relay"), std::string::npos);
+    EXPECT_EQ(wake.error().code(), v1::ERROR_CODE_NOT_FOUND);
+    EXPECT_NE(wake.error().message().find("not enrolled"), std::string::npos) << wake.error().message();
 }
 
 TEST_F(CoreTest, WrongCredentialStopsInAuthRequired) {

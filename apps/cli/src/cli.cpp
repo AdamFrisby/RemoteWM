@@ -607,10 +607,8 @@ R<void> cmdEndpointAdd(Ctx& c) {
         if (!re.match(a.opt("mac")).hasMatch()) return usageError("endpoint add: --mac expects aa:bb:cc:dd:ee:ff");
         e.mutable_wake_on_lan()->set_mac_address(a.opt("mac").toLower().replace('-', ':').toStdString());
     }
-    if (a.options.contains("relay")) {
-        if (!a.options.contains("mac")) return usageError("endpoint add: --relay requires --mac");
-        e.mutable_wake_on_lan()->set_relay_address(a.opt("relay").toStdString());
-    }
+    const bool wantsRelay = a.options.contains("relay");
+    if (wantsRelay && !a.options.contains("mac")) return usageError("endpoint add: --relay requires --mac");
     auto* p = e.add_profiles();
     p->set_name("default");
     p->set_is_default(true);
@@ -647,6 +645,25 @@ R<void> cmdEndpointAdd(Ctx& c) {
     }
 
     RWS_CHECK(c.ensureCore());
+    if (wantsRelay) {  // --relay <name>: an enrolled relay (see `rws relay list`)
+        v1::ClientToCore lr;
+        lr.mutable_list_relays();
+        const std::string want = a.opt("relay").toStdString();
+        bool found = false;
+        if (auto relays = c.core->call(lr, "list relays"))
+            for (const auto& r : relays->list_relays().relays())
+                if (r.name() == want || r.address() == want) {
+                    e.mutable_wake_on_lan()->set_relay_id(r.id());
+                    found = true;
+                }
+        // host:port of a relay that is not enrolled yet is kept as an address; core refuses the
+        // wake with instructions until `rws relay enrol` has pinned that relay.
+        if (!found && want.find(':') != std::string::npos) e.mutable_wake_on_lan()->set_relay_address(want);
+        else if (!found)
+            return bad(kExitNotFound, "not-found",
+                       "endpoint add: no enrolled relay named '" + want + "'; enrol it first with `rws relay enrol <address> "
+                       "--name " + want + " --code-stdin` (see `rws relay list`)");
+    }
     v1::ClientToCore req;
     *req.mutable_upsert_endpoint()->mutable_endpoint() = e;
     RWS_TRY(resp, c.core->call(req, "endpoint add"));
@@ -934,7 +951,11 @@ const std::vector<std::pair<const char*, const char*>>& knownCommands() {
         {"session.reconnect", "endpoint=<id>"}, {"session.disconnect", "endpoint=<id>"},
         {"session.inspect", ""}, {"session.output.toggle", ""}, {"session.persistence.toggle", ""},
         {"session.special_key.send", "key=ctrl_alt_del|print_screen|super|alt_tab|ctrl_alt_backspace"},
-        {"projection.inspect", ""}, {"audio.follow_focus", ""}, {"audio.pin.toggle", ""}, {"audio.mute_all", ""},
+        {"projection.inspect", ""}, {"audio.follow_focus", ""}, {"audio.pin.toggle", "[endpoint=<ref>]"}, {"audio.mute_all", "[state=on|off|toggle]"},
+        {"audio.mix.toggle", "[endpoint=<ref>]"}, {"audio.status", ""},
+        {"session.end_of_day", "[mode=keep|disconnect_all|disconnect_sensitive]"},
+        {"policy.get", ""}, {"policy.set", "key=<k> value=<v>"}, {"clipboard.confirm", "request=<id> allow=true|false"},
+        {"topology.activate", "name=<profile> | id=<uuid>"},
         {"clipboard.history", ""}, {"clipboard.paste", ""}, {"clipboard.clear", ""}, {"file.transfer", ""},
         {"palette.show", ""}, {"input.capture.escape", ""},
         {"security.input.release", ""}, {"security.shield", ""},
@@ -1049,6 +1070,93 @@ R<void> cmdCredentialSet(Ctx& c) {
     }
     c.emitResult(QJsonObject{{"credential", toJson(stored)}, {"endpoint_id", jid(e->id())}, {"linked", linked}},
                  "Stored credential " + stored.name() + " for " + e->display_name());
+    return {};
+}
+
+QJsonObject toJson(const v1::RelayInfo& r) {
+    return QJsonObject{{"id", jid(r.id())},
+                       {"name", qs(r.name())},
+                       {"address", qs(r.address())},
+                       {"fingerprint_sha256", qs(r.fingerprint_sha256())},
+                       {"companion_id", qs(r.companion_id())},
+                       {"companion_name", qs(r.companion_name())},
+                       {"scopes", jarr(r.scopes(), [](const std::string& x) { return QJsonValue(qs(x)); })},
+                       {"enrolled_unix_ms", static_cast<double>(r.enrolled_unix_ms())}};
+}
+
+// `rws relay enrol <address> --code-stdin [--name n]`: the one-time code printed by
+// `rws-companion enrol-code` is read from stdin (or a no-echo prompt), never from argv.
+R<void> cmdRelayEnrol(Ctx& c) {
+    const bool fromStdin = c.a.has("code-stdin");
+    const bool tty = c.io.stdinIsTty ? c.io.stdinIsTty() : false;
+    if (!fromStdin && !tty)
+        return usageError("relay enrol: stdin is not a terminal; pass --code-stdin to read the enrolment code from stdin "
+                          "explicitly (codes are never accepted as arguments)");
+    const QString address = c.operand(2);
+    QString name = c.a.opt("name");
+    if (name.isEmpty()) name = address.startsWith('[') ? address : address.section(':', 0, 0);
+    std::string code;
+    if (fromStdin) {
+        std::getline(*c.io.in, code);
+        while (!code.empty() && (code.back() == '\r' || code.back() == ' ')) code.pop_back();
+    } else {
+        if (!c.io.promptSecret) return bad(kExitFailure, "no-tty", "relay enrol: no secure prompt available");
+        auto s = c.io.promptSecret("Enrolment code for " + address.toStdString() + ": ");
+        if (!s) return bad(kExitFailure, "no-tty", "relay enrol: " + s.error().message);
+        code = std::move(*s);
+    }
+    if (code.empty()) return usageError("relay enrol: empty enrolment code refused");
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    auto* en = req.mutable_relay_enrol();
+    en->set_name(name.toStdString());
+    en->set_address(address.toStdString());
+    en->mutable_code()->set_secret(code);
+    en->mutable_code()->set_sensitive(true);
+    wipe(code);
+    RWS_TRY(t, c.waitTimeoutMs());
+    en->set_timeout_ms(static_cast<std::uint32_t>(std::min(*t, 60000)));
+    auto resp = c.core->call(req, "relay enrol", *t + 5000);
+    wipe(*en->mutable_code()->mutable_secret());
+    if (!resp) return std::unexpected(resp.error());
+    const auto& r = resp->relay_enrol().relay();
+    std::string scopes;
+    for (const auto& x : r.scopes()) scopes += (scopes.empty() ? "" : ", ") + x;
+    c.emitResult(toJson(r), "Enrolled relay " + r.name() + " at " + r.address() + "\n  pinned fingerprint: " +
+                                r.fingerprint_sha256() + "\n  granted scopes: " + (scopes.empty() ? "(none)" : scopes) +
+                                (scopes.find("relay.wake") == std::string::npos
+                                     ? "\n  NOTE: relay.wake was not granted; this relay cannot wake endpoints for this controller."
+                                     : "") +
+                                "\nUse it with: rws endpoint add ... --mac <mac> --relay " + r.name());
+    return {};
+}
+
+R<void> cmdRelayList(Ctx& c) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    req.mutable_list_relays();
+    RWS_TRY(resp, c.core->call(req, "list relays"));
+    const auto& rs = resp->list_relays().relays();
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& r : rs) {
+        std::string scopes;
+        for (const auto& x : r.scopes()) scopes += (scopes.empty() ? "" : ",") + x;
+        rows.push_back({r.name(), r.address(), scopes, r.fingerprint_sha256().substr(0, 16), shortId(r.id())});
+    }
+    c.emitResult(QJsonObject{{"relays", jarr(rs, [](const v1::RelayInfo& r) { return QJsonValue(toJson(r)); })},
+                             {"controller_fingerprint_sha256", qs(resp->list_relays().controller_fingerprint_sha256())}},
+                 rows.empty() ? "No relays enrolled. Create a code on the relay with `rws-companion enrol-code --scopes "
+                                "health,relay.wake`, then run `rws relay enrol <address> --code-stdin`.\n"
+                              : table({"NAME", "ADDRESS", "SCOPES", "FINGERPRINT", "ID"}, rows));
+    return {};
+}
+
+R<void> cmdRelayRemove(Ctx& c) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    req.mutable_delete_relay()->set_name(c.operand(2).toStdString());
+    RWS_TRY(resp, c.core->call(req, "relay remove"));
+    c.emitResult(QJsonObject{{"removed", c.operand(2)}}, "Removed relay " + c.operand(2).toStdString());
     return {};
 }
 
@@ -1173,6 +1281,8 @@ R<void> cmdDiagnostics(Ctx& c) {
     v1::ClientToCore dg;
     dg.mutable_get_diagnostics()->set_include_audit(!c.a.has("no-audit"));
     dg.mutable_get_diagnostics()->set_audit_limit(500);
+    dg.mutable_get_diagnostics()->set_include_logs(true);                     // recent core logs, redacted by core
+    dg.mutable_get_diagnostics()->set_include_names(c.a.has("include-names"));  // export policy: keep display names
     RWS_TRY(diag, c.core->call(dg, "diagnostics", 15000));
     const auto& d = diag->get_diagnostics();
     QJsonObject counters;
@@ -1182,8 +1292,28 @@ R<void> cmdDiagnostics(Ctx& c) {
     if (!d.json().empty()) files.emplace_back("core-diagnostics.json", d.json());
     files.emplace_back("session-metrics.json",
                        doc(jarr(d.session_metrics(), [](const v1::SessionMetrics& m) {
-                           return QJsonValue(QJsonObject{{"session_id", jid(m.session_id())},
-                                                         {"metrics_bytes", static_cast<double>(m.metrics().ByteSizeLong())}});
+                           const auto& w = m.metrics();
+                           return QJsonValue(QJsonObject{
+                               {"session_id", jid(m.session_id())},
+                               {"endpoint_id", jid(m.endpoint_id())},
+                               {"state", qs(str(m.state()))},
+                               {"visibility", qs(enumStr(v1::VisibilityTier_Name(m.visibility()), "VISIBILITY_TIER_"))},
+                               {"state_duration_ms", static_cast<double>(m.state_duration_ms())},
+                               {"reconnect_count", static_cast<double>(m.reconnect_count())},
+                               {"worker_restarts", static_cast<double>(m.worker_restarts())},
+                               {"frames_relayed", static_cast<double>(m.frames_relayed())},
+                               {"relay_fps", m.relay_fps_x10() / 10.0},
+                               {"worker_fps", w.current_fps_x10() / 10.0},
+                               {"frames_decoded", static_cast<double>(w.frames_decoded())},
+                               {"frames_dropped", static_cast<double>(m.frames_dropped())},
+                               {"decode_time_us_avg", static_cast<double>(w.decode_time_us_avg())},
+                               {"round_trip_ms", static_cast<double>(w.round_trip_ms())},
+                               {"worker_rss_bytes", static_cast<double>(w.rss_bytes())},
+                               {"input_forwarded", static_cast<double>(m.input_forwarded())},
+                               {"input_dropped", static_cast<double>(m.input_dropped())},
+                               {"input_route_latency_us_avg", static_cast<double>(m.input_route_latency_us_avg())},
+                               {"input_route_latency_us_max", static_cast<double>(m.input_route_latency_us_max())},
+                               {"worker_input_latency_us_avg", static_cast<double>(w.input_latency_us_avg())}});
                        })));
     files.emplace_back("audit.json", doc(jarr(d.audit(), [](const v1::AuditEvent& a) { return QJsonValue(toJson(a)); })));
 
@@ -1221,7 +1351,11 @@ R<void> cmdDiagnostics(Ctx& c) {
                   doc(QJsonObject{{"format", "rws-diagnostics-bundle/1"},
                                   {"cli_version", kCliVersion},
                                   {"core_version", qs(status->get_status().core_version())},
-                                  {"redaction", "no credentials, host names, addresses, user names or clipboard data"},
+                                  {"redaction", c.a.has("include-names")
+                                                    ? "no credentials, addresses, user names, clipboard data or keystrokes; "
+                                                      "endpoint display names kept (--include-names)"
+                                                    : "no credentials, host names, addresses, user names, clipboard data or "
+                                                      "keystrokes; hosts appear as endpoint-N aliases"},
                                   {"files", names}}));
     const std::string zip = buildStoredZip(files);
     RWS_CHECK(writeFile(outPath, zip, true));
@@ -1273,7 +1407,34 @@ R<void> dispatch(Ctx& c, const CommandSpec& spec) {
     }
     if (g == "topology") return cmdTopologyList(c);
     if (g == "clipboard") return simpleInvoke(c, "clipboard.clear", {}, "Clipboard cleared");
-    if (g == "audio") return simpleInvoke(c, "audio.mute_all", {}, "All remote audio muted");
+    if (g == "audio") {
+        if (v == "mute-all") return simpleInvoke(c, "audio.mute_all", {{"state", "on"}}, "All remote audio muted");
+        if (v == "follow-focus") return simpleInvoke(c, "audio.follow_focus", {}, "Audio follows focus");
+        if (v == "status") return simpleInvoke(c, "audio.status", {}, "Audio policy");
+        if (v == "pin") {
+            std::map<std::string, std::string> args;
+            if (!c.operand(2).isEmpty()) {
+                RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+                args["endpoint"] = idStr(e->id());
+            }
+            return simpleInvoke(c, "audio.pin.toggle", args, "Audio pin toggled");
+        }
+    }
+    if (g == "relay") {
+        if (v == "enrol") return cmdRelayEnrol(c);
+        if (v == "list") return cmdRelayList(c);
+        if (v == "remove") return cmdRelayRemove(c);
+    }
+    if (g == "session" && v == "end-of-day") {
+        std::map<std::string, std::string> args;
+        if (c.a.options.contains("mode")) args["mode"] = c.a.opt("mode").toLower().replace('-', '_').toStdString();
+        return simpleInvoke(c, "session.end_of_day", args, "End of day (remote transports only; no endpoint is logged out)");
+    }
+    if (g == "policy") {
+        if (v == "get") return simpleInvoke(c, "policy.get", {}, "Core policy");
+        return simpleInvoke(c, "policy.set", {{"key", c.operand(2).toStdString()}, {"value", c.operand(3).toStdString()}},
+                            "Policy updated");
+    }
     if (g == "security") {
         if (v == "shield") return simpleInvoke(c, "security.shield", {}, "Shield engaged");
         return simpleInvoke(c, "security.unshield", {}, "Shield release requested");
@@ -1292,7 +1453,7 @@ const QSet<QString>& valueOptions() {
 }
 const QSet<QString>& flagOptions() {
     static const QSet<QString> k{"json", "wait", "allow-unencrypted", "password-stdin", "help", "version", "refresh",
-                                 "include-endpoints", "audit", "no-audit", "no-snapshot"};
+                                 "include-endpoints", "audit", "no-audit", "no-snapshot", "code-stdin", "include-names"};
     return k;
 }
 
@@ -1329,7 +1490,8 @@ Result<ParsedArgs> parseArgs(const QStringList& args) {
         }
         const QString lowerName = name.toLower();
         const bool secretLike = (lowerName.startsWith("pass") || lowerName.startsWith("secret") || lowerName == "pw" ||
-                                 lowerName == "pwd" || a.startsWith("-p")) && lowerName != "password-stdin";
+                                 lowerName == "pwd" || lowerName == "code" || lowerName == "enrol-code" || a.startsWith("-p")) &&
+                                lowerName != "password-stdin";
         if (secretLike)
             return fail(ErrorCode::InvalidArgument,
                         "secrets are never accepted on the command line (they leak via shell history and the process "
@@ -1362,7 +1524,7 @@ const std::vector<CommandSpec>& commandTable() {
         {"endpoint", "add", 0, 0,
          "rws endpoint add --protocol rdp|vnc --host <host> [--name n] [--alias a] [--port p] [--username u] [--domain d]\n"
          "                 [--mode session|console-mirror|current-session-share] [--os windows|linux|macos|other]\n"
-         "                 [--trust-zone z] [--slot 1-9] [--mac aa:bb:cc:dd:ee:ff] [--relay host:port] [--color #rrggbb]\n"
+         "                 [--trust-zone z] [--slot 1-9] [--mac aa:bb:cc:dd:ee:ff] [--relay <relay-name>] [--color #rrggbb]\n"
          "                 [--allow-unencrypted] [--option key=value[,key=value]]"},
         {"endpoint", "remove", 1, 1, "rws endpoint remove <alias-or-id>"},
         {"endpoint", "test", 1, 1, "rws endpoint test <alias-or-id> [--timeout s]"},
@@ -1381,9 +1543,19 @@ const std::vector<CommandSpec>& commandTable() {
         {"topology", "list", 0, 0, "rws topology list"},
         {"clipboard", "clear", 0, 0, "rws clipboard clear"},
         {"audio", "mute-all", 0, 0, "rws audio mute-all"},
+        {"audio", "follow-focus", 0, 0, "rws audio follow-focus"},
+        {"audio", "pin", 0, 1, "rws audio pin [<alias-or-id>]   (toggle; default: focused endpoint)"},
+        {"audio", "status", 0, 0, "rws audio status"},
+        {"relay", "enrol", 1, 1, "rws relay enrol <host[:port]> --code-stdin [--name <relay-name>] [--timeout s]"},
+        {"relay", "list", 0, 0, "rws relay list"},
+        {"relay", "remove", 1, 1, "rws relay remove <relay-name>"},
+        {"session", "end-of-day", 0, 0, "rws session end-of-day [--mode keep|disconnect-all|disconnect-sensitive]"},
+        {"policy", "get", 0, 0, "rws policy get"},
+        {"policy", "set", 2, 2,
+         "rws policy set <lock_policy|sensitive_zones|end_of_day|restore_on_start|controller_trust_zone> <value>"},
         {"security", "shield", 0, 0, "rws security shield"},
         {"security", "unshield", 0, 0, "rws security unshield"},
-        {"diagnostics", "collect", 0, 0, "rws diagnostics collect --output <bundle.zip> [--no-audit]"},
+        {"diagnostics", "collect", 0, 0, "rws diagnostics collect --output <bundle.zip> [--no-audit] [--include-names]"},
         {"command", "list", 0, 0, "rws command list"},
         {"command", "invoke", 1, -1, "rws command invoke <command-id> [key=value ...] [--wait]"},
         {"credential", "set", 1, 1,

@@ -4,6 +4,13 @@ find_package(Qt6 REQUIRED COMPONENTS Core Network)
 add_library(rws_core_lib STATIC
   src/core.cpp
   src/sessions.cpp
+  src/wake.cpp
+  src/relay_store.cpp
+  src/policy.cpp
+  src/audio.cpp
+  src/clipboard.cpp
+  src/topology.cpp
+  src/diagnostics.cpp
   src/persist.cpp
   src/dev_sealer.cpp
   src/seamless_agent.cpp)
@@ -11,7 +18,8 @@ add_library(rws::core_lib ALIAS rws_core_lib)
 target_include_directories(rws_core_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(rws_core_lib
   PUBLIC rws::base rws::proto rws::ipc rws::domain rws::session rws::storage rws::vault
-         rws::wol rws::network rws::clipboard rws::seamless rws::frame Qt6::Core Qt6::Network
+         rws::wol rws::network rws::clipboard rws::audio rws::layout rws::companion_client
+         rws::seamless rws::frame Qt6::Core Qt6::Network
   PRIVATE rws::build_flags)
 
 # Optional: desktop lock / sleep signals over D-Bus (compiled out when Qt6DBus is absent).
@@ -36,4 +44,8 @@ if(TARGET rws::frame AND NOT TARGET rws-mock-worker)
 endif()
 if(RWS_BUILD_TESTS AND TARGET rws::frame AND NOT TARGET rws_core_integration_tests)
   add_subdirectory(${CMAKE_SOURCE_DIR}/tests/integration/core ${CMAKE_BINARY_DIR}/tests-integration-core)
+endif()
+# Performance / soak sanity harness (PERF-006/007), same ownership and the same guard.
+if(RWS_BUILD_TESTS AND TARGET rws::frame AND NOT TARGET rws_perf_tests)
+  add_subdirectory(${CMAKE_SOURCE_DIR}/tests/performance ${CMAKE_BINARY_DIR}/tests-performance)
 endif()

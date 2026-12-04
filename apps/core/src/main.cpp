@@ -49,6 +49,7 @@ int main(int argc, char** argv) {
                        : lvl == "error" ? rws::log::Level::Error
                                         : rws::log::Level::Info);
 
+    rws::core::Core::installLogRing();  // stderr + a bounded ring for `rws diagnostics collect`
     rws::core::Options opt;
     opt.dataDir = parser.value("data-dir");
     opt.workerDir = parser.value("worker-dir");

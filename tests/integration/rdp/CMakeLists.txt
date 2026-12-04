@@ -28,3 +28,33 @@ if(TARGET rws-rdp-worker AND TARGET rws::ipc AND TARGET rws::frame)
     ENVIRONMENT "RWS_X11_SOLID_ROOT=$<TARGET_FILE:rws_x11_solid_root>;RWS_RDP_WORKER_BIN=$<TARGET_FILE:rws-rdp-worker>"
     LABELS "integration" TIMEOUT 180 RUN_SERIAL TRUE)
 endif()
+
+# Rich-feature tests (audio, dynamic resolution, multi-monitor, clipboard, drive redirection) against a
+# private xrdp + Xvnc + xrdp-chansrv stack (GPL programs as separate processes, tests only). Needs a
+# writable /run/xrdp; skipped (77) otherwise:
+#   RWS_DOCKER_ARGS="--tmpfs /run/xrdp:rw,mode=1777" scripts/dev.sh ctest --test-dir <build> -R rws_rdp_rich
+if(TARGET rws-rdp-worker AND TARGET rws::ipc AND TARGET rws::frame)
+  find_package(Qt6 QUIET COMPONENTS Gui)
+  if(TARGET Qt6::Gui)
+    add_executable(rws_x11_clip x11_clip.cpp)
+    target_link_libraries(rws_x11_clip PRIVATE Qt6::Gui)
+  endif()
+  add_executable(rws_rdp_rich_integration_tests rdp_rich_integration_test.cpp)
+  target_link_libraries(rws_rdp_rich_integration_tests PRIVATE rws::rdp_engine rws::ipc rws::frame Qt6::Core Qt6::Network
+                        GTest::gtest rws::build_flags)
+  add_test(NAME rws_rdp_rich_integration
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_xrdp_stack.sh $<TARGET_FILE:rws_rdp_rich_integration_tests>)
+  set(_rws_rich_env "RWS_X11_SOLID_ROOT=$<TARGET_FILE:rws_x11_solid_root>;RWS_RDP_WORKER_BIN=$<TARGET_FILE:rws-rdp-worker>")
+  if(TARGET rws_x11_clip)
+    list(APPEND _rws_rich_env "RWS_X11_CLIP=$<TARGET_FILE:rws_x11_clip>")
+  endif()
+  set_tests_properties(rws_rdp_rich_integration PROPERTIES ENVIRONMENT "${_rws_rich_env}"
+    LABELS "integration" TIMEOUT 300 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+  # Same stack with an X server that refuses resizes: timeout + recovery path of 25.4.
+  add_test(NAME rws_rdp_rich_fixed_size
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_xrdp_stack.sh $<TARGET_FILE:rws_rdp_rich_integration_tests>
+            --gtest_filter=RdpRich.H_*)
+  set_tests_properties(rws_rdp_rich_fixed_size PROPERTIES
+    ENVIRONMENT "${_rws_rich_env};RWS_XRDP_FIXED_SIZE=1;RWS_XRDP_NO_PULSE=1"
+    LABELS "integration" TIMEOUT 180 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+endif()

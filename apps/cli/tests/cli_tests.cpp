@@ -37,6 +37,7 @@ struct FakeCore : QObject {
     bool connectCompletes = true;
     bool authRequired = false;
     std::string storedSecret;
+    std::string enrolCode;
 
     explicit FakeCore(const QString& path) {
         auto add = [&](const char* id, const char* name, const char* alias, unsigned slot, v1::Protocol proto) {
@@ -118,6 +119,28 @@ struct FakeCore : QObject {
                 for (const auto& e : endpoints) *snap->add_endpoints() = e;
                 c->send(ev);
             };
+        } else if (m.has_list_relays()) {
+            auto* rel = r->mutable_list_relays()->add_relays();
+            rel->set_id(uuidBytes("99999999-0000-4000-8000-000000000009"));
+            rel->set_name("lan");
+            rel->set_address("relay.lan:47810");
+            rel->set_fingerprint_sha256(std::string(64, 'f'));
+            rel->add_scopes("health");
+            rel->add_scopes("relay.wake");
+        } else if (m.has_relay_enrol()) {
+            if (!m.relay_enrol().code().sensitive()) {
+                error(v1::ERROR_CODE_INVALID_ARGUMENT, "code not marked sensitive");
+            } else {
+                enrolCode = m.relay_enrol().code().secret();
+                auto* rel = r->mutable_relay_enrol()->mutable_relay();
+                rel->set_name(m.relay_enrol().name());
+                rel->set_address(m.relay_enrol().address());
+                rel->set_fingerprint_sha256(std::string(64, 'e'));
+                rel->add_scopes("relay.wake");
+            }
+        } else if (m.has_delete_relay()) {
+            if (m.delete_relay().name() != "lan") error(v1::ERROR_CODE_NOT_FOUND, "no such relay");
+            else r->mutable_ok();
         } else if (m.has_list_virtual_desktops()) {
             error(v1::ERROR_CODE_UNSUPPORTED, "virtual desktops need a companion");
         } else if (m.has_invoke_command()) {
@@ -244,6 +267,16 @@ TEST(Parse, ArgumentTable) {
         {{"security", "unshield"}, true, "security", "unshield"},
         {{"diagnostics", "collect", "--output", "b.zip"}, true, "diagnostics", "collect"},
         {{"command", "list"}, true, "command", "list"},
+        {{"relay", "enrol", "relay.lan:47810", "--code-stdin"}, true, "relay", "enrol"},
+        {{"relay", "enrol"}, false, "", ""},
+        {{"relay", "list"}, true, "relay", "list"},
+        {{"relay", "remove", "lan"}, true, "relay", "remove"},
+        {{"audio", "follow-focus"}, true, "audio", "follow-focus"},
+        {{"audio", "pin"}, true, "audio", "pin"},
+        {{"audio", "pin", "winbox"}, true, "audio", "pin"},
+        {{"session", "end-of-day", "--mode", "disconnect-all"}, true, "session", "end-of-day"},
+        {{"policy", "set", "lock_policy", "disconnect_sensitive"}, true, "policy", "set"},
+        {{"policy", "set", "lock_policy"}, false, "", ""},
         {{"command", "invoke", "tile.focus.slot", "slot=2"}, true, "command", "invoke"},
         {{"command", "invoke"}, false, "", ""},
         {{"credential", "set", "mac", "--password-stdin"}, true, "credential", "set"},
@@ -556,6 +589,69 @@ TEST_F(CliTest, CredentialSetSecretSources) {
     EXPECT_EQ(prompts.load(), 1);
     EXPECT_EQ(core.storedSecret, "tty-secret");
     EXPECT_EQ(runCli({"credential", "set", "winbox", "--password-stdin"}, "\n").code, kExitUsage);  // empty
+}
+
+TEST_F(CliTest, RelayEnrolListRemoveAndEndpointRelayByName) {
+    FakeCore core(sock());
+    // The enrolment code never comes from argv: stdin only (or a tty prompt).
+    EXPECT_EQ(runCli({"relay", "enrol", "relay.lan:47810"}, "CODE-123\n").code, kExitUsage);
+    EXPECT_EQ(runCli({"relay", "enrol", "relay.lan:47810", "--code", "CODE-123"}).code, kExitUsage);
+    EXPECT_EQ(runCli({"relay", "enrol", "relay.lan:47810", "--code-stdin"}, "\n").code, kExitUsage);
+    auto r = runCli({"relay", "enrol", "relay.lan:47810", "--code-stdin", "--name", "lan"}, "CODE-123\n");
+    ASSERT_EQ(r.code, kExitOk) << r.err;
+    EXPECT_EQ(core.enrolCode, "CODE-123");
+    EXPECT_NE(r.out.find("Enrolled relay lan"), std::string::npos);
+    EXPECT_EQ(r.out.find("CODE-123"), std::string::npos) << "the code is never echoed";
+    const v1::RelayEnrolRequest* sent = nullptr;
+    for (const auto& m : core.requests)
+        if (m.has_relay_enrol()) sent = &m.relay_enrol();
+    ASSERT_NE(sent, nullptr);
+    EXPECT_EQ(sent->name(), "lan");
+    EXPECT_EQ(sent->address(), "relay.lan:47810");
+    EXPECT_TRUE(sent->code().sensitive());
+    // Default name: the host part of the address.
+    ASSERT_EQ(runCli({"relay", "enrol", "10.0.0.7:5000", "--code-stdin"}, "X-1\n").code, kExitOk);
+    EXPECT_EQ(core.requests.back().relay_enrol().name(), "10.0.0.7");
+
+    auto list = runCli({"--json", "relay", "list"});
+    ASSERT_EQ(list.code, kExitOk) << list.err;
+    EXPECT_EQ(list.json().object()["relays"].toArray().at(0).toObject()["name"].toString(), "lan");
+    EXPECT_NE(runCli({"relay", "list"}).out.find("relay.wake"), std::string::npos);
+    EXPECT_EQ(runCli({"relay", "remove", "lan"}).code, kExitOk);
+    EXPECT_EQ(runCli({"relay", "remove", "nope"}).code, kExitNotFound);
+
+    // `endpoint add --relay <name>` stores the enrolled relay's id; an unknown name is refused.
+    ASSERT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "box.lan", "--mac", "aa:bb:cc:dd:ee:ff", "--relay", "lan"}).code,
+              kExitOk);
+    const v1::Endpoint* ep = nullptr;
+    for (const auto& m : core.requests)
+        if (m.has_upsert_endpoint()) ep = &m.upsert_endpoint().endpoint();
+    ASSERT_NE(ep, nullptr);
+    EXPECT_EQ(ep->wake_on_lan().relay_id(), uuidBytes("99999999-0000-4000-8000-000000000009"));
+    EXPECT_TRUE(ep->wake_on_lan().relay_address().empty());
+    EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "box.lan", "--mac", "aa:bb:cc:dd:ee:ff", "--relay", "ghost"}).code,
+              kExitNotFound);
+}
+
+TEST_F(CliTest, AudioPolicyAndEndOfDayCommands) {
+    FakeCore core(sock());
+    EXPECT_EQ(runCli({"audio", "follow-focus"}).code, kExitOk);
+    EXPECT_EQ(runCli({"audio", "pin", "winbox"}).code, kExitOk);
+    EXPECT_EQ(runCli({"audio", "pin"}).code, kExitOk);
+    EXPECT_EQ(runCli({"session", "end-of-day", "--mode", "disconnect-sensitive"}).code, kExitOk);
+    EXPECT_EQ(runCli({"policy", "set", "lock_policy", "disconnect_all"}).code, kExitOk);
+    auto inv = core.invocations();
+    ASSERT_EQ(inv.size(), 5u);
+    EXPECT_EQ(inv[0].command_id(), "audio.follow_focus");
+    EXPECT_EQ(inv[1].command_id(), "audio.pin.toggle");
+    EXPECT_EQ(inv[1].args().at("endpoint"), kWin);
+    EXPECT_EQ(inv[2].command_id(), "audio.pin.toggle");
+    EXPECT_EQ(inv[2].args().count("endpoint"), 0u);
+    EXPECT_EQ(inv[3].command_id(), "session.end_of_day");
+    EXPECT_EQ(inv[3].args().at("mode"), "disconnect_sensitive");
+    EXPECT_EQ(inv[4].command_id(), "policy.set");
+    EXPECT_EQ(inv[4].args().at("key"), "lock_policy");
+    EXPECT_EQ(inv[4].args().at("value"), "disconnect_all");
 }
 
 TEST_F(CliTest, WatchPrintsEvents) {

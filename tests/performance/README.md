@@ -1,0 +1,74 @@
+# Performance and soak sanity (PERF-006 / PERF-007)
+
+`rws_perf_tests` drives the real `rws-core` binary with eight `rws-mock-worker` sessions and a shell-like API
+client. It is a **sanity harness for core** (session supervision, frame-notification relay, input routing,
+recovery), not the qualified-hardware benchmark of §33: the workers paint a test pattern instead of decoding
+RDP/VNC, and no renderer is attached. PERF-006 / PERF-007 proper still need real protocol workers, the shell
+and an eight-hour run.
+
+## Workload
+
+One workspace with eight 1280x720 sessions, connected by `workspace.activate` (persistence policy), then:
+
+| Sessions | Tier | Core frame target |
+|---|---|---|
+| 1 | focused | 60 fps |
+| 3 | visible | 20 fps |
+| 2 | thumbnail | 2 fps |
+| 2 | hidden-persistent | suppressed |
+
+The client subscribes with `frame_notifications` (as the shell does) and sends 125 Hz pointer moves plus a key
+press/release pair every eighth tick to the focused session, each stamped with `monotonic_time_ns`.
+
+| ctest | What | Knobs |
+|---|---|---|
+| `rws_perf_workload` | CPU / RSS of `rws-core` (`/proc`), frame notifications per second, input routing latency (core counter: client timestamp -> written to the worker socket) and end-to-end latency (mock worker: client timestamp -> received). Asserts no input lost, focused session not starved, hidden sessions at 0 fps, loose CPU / RSS / latency ceilings. | `RWS_PERF_SECONDS` (default 10) |
+| `rws_perf_soak` | Same workload while one worker is `SIGKILL`ed every interval (round-robin). Asserts every kill is one recovered session, exactly one shm ring and one worker process per session, no fd / thread growth in core, bounded RSS, and after shutdown no worker process and no ring left. | `RWS_SOAK_SECONDS` (default 120), `RWS_SOAK_KILL_INTERVAL_MS` (default 4000) |
+
+    scripts/dev.sh ctest --test-dir /mnt/data/RemoteWM/build/<stream> -L performance -V
+    scripts/dev.sh bash -c 'cd /mnt/data/RemoteWM/build/<stream>/bin && RWS_SOAK_SECONDS=28800 ./rws_perf_tests --gtest_filter=PerfSoak.*'
+
+The `[perf]` / `[soak]` lines on stdout are the measurements; the assertions are deliberately loose so the
+tests stay green on shared machines.
+
+## Measured
+
+Machine: AMD Ryzen AI Max+ 395 (32 threads), `rws-dev` container, GCC 15 RelWithDebInfo, 2026-12-05.
+
+### `rws_perf_workload` (10 s)
+
+| Metric | Value |
+|---|---|
+| `rws-core` CPU | 1.2 % of one core |
+| `rws-core` RSS / peak | 32.6 MB / 32.6 MB |
+| `rws-core` fds / threads | 36 / 6 |
+| Frame notifications relayed to the client | 126.5 /s (focused session 62.5 fps) |
+| Input events sent / forwarded / dropped | 1564 / 1564 / 0 (156 Hz) |
+| Input routing latency (client -> worker socket) | avg 45 µs, max 193 µs |
+| Input end-to-end latency (client -> worker) | avg 70 µs, worst 1 s average 76 µs |
+| Mock workers, total (not a decoder) | 4.7 CPU-s, 239.7 MB RSS |
+
+### `rws_perf_soak` (120 s, one kill every 4 s: each session dies every 32 s)
+
+| Metric | Baseline (after warm-up) | End |
+|---|---|---|
+| `rws-core` RSS | 32.3 MB | 32.3 MB (peak 32.3 MB, flat in every 10 s sample) |
+| `rws-core` fds | 36 | 36 |
+| `rws-core` threads | 6 | 6 |
+| shm rings of the eight sessions | 8 | 8 (0 after shutdown) |
+| worker processes | 8 | 8 (0 after shutdown; 37 workers lived in total) |
+
+29 kills, 29 worker restarts, 29 recovered sessions; all eight sessions connected at every 10 s sample.
+
+Crash-loop variants (a session is killed again before the 30 s "stable connection" interval, so its reconnect
+backoff escalates up to 60 s as designed and fewer sessions are up at any moment):
+
+| Run | Kills = recoveries | RSS baseline -> end | fds baseline -> end | Leaks |
+|---|---|---|---|---|
+| 120 s, kill every 2 s | 56 | 32.6 -> 32.6 MB | 37 -> 37 | none |
+| 60 s, kill every 1 s | 51 | 32.7 -> 32.7 MB | 36 -> 36 | none |
+
+## Not covered
+
+Real RDP/VNC decode load, the renderer, audio, an eight-hour duration (set `RWS_SOAK_SECONDS=28800`), and
+worker-side memory growth (workers are replaced by design in the soak).

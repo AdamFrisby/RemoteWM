@@ -97,6 +97,8 @@ message WorkerHello {       // first message on the socket, sent by the WORKER
   Protocol protocol = 5;
   string worker_version = 6;
   uint32 pid = 7;           // informational; core verifies via SO_PEERCRED
+  bool accepts_fd_credentials = 261;  // worker receives secrets only via the one-shot fd channel (rws::vault_ipc)
+  bool publishes_fd_rings = 262;      // worker announces sealed-memfd rings (FrameSurfaceCreated.ring_fd_attached)
 }
 
 message WorkerHelloReply {  // core's answer; on failure core disconnects after sending

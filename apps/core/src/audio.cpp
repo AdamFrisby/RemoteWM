@@ -1,0 +1,184 @@
+// Audio policy (design §17, AUD-001..004): libs/audio's AudioPolicyCoordinator decides, core
+// turns each directive into a SetAudioPolicy for the session's worker and publishes the
+// honest per-session state (play / mute / unavailable + why).
+#include "core.h"
+#include "rws/base/log.h"
+
+namespace rws::core {
+
+namespace {
+const char* kLog = "core.audio";
+}
+
+audio::SessionAudioCapability Core::audioCapability(const SessionRt& s) const {
+    if (s.haveCaps && s.caps.audio().playback()) return audio::SessionAudioCapability::rdp(s.caps.audio().capture());
+    const v1::Protocol proto = s.haveCaps && s.caps.protocol() != v1::PROTOCOL_UNSPECIFIED ? s.caps.protocol() : s.profile.protocol();
+    if (proto == v1::PROTOCOL_VNC || proto == v1::PROTOCOL_COMPANION_RFB) return audio::SessionAudioCapability::vnc();
+    audio::SessionAudioCapability cap;  // Unsupported
+    cap.unsupportedReason = "Audio was not negotiated for this session.";
+    return cap;
+}
+
+void Core::audioSessionUp(SessionRt& s) {
+    if (s.audioRegistered) {
+        (void)audio_.updateCapability(s.id, audioCapability(s));
+    } else {
+        (void)audio_.addSession(s.id, audioCapability(s));
+        s.audioRegistered = true;
+        // A tile of the active workspace may pin this endpoint's audio.
+        if (auto wit = workspaces_.find(activeWorkspace_); wit != workspaces_.end())
+            for (const auto& t : wit->second.tiles())
+                if (t.endpoint_id() == s.endpointKey && t.audio_pinned()) (void)audio_.setPinned(s.id, true);
+    }
+    if (focused_ == s.key && !shieldActive()) (void)audio_.setFocus(s.id);
+    syncAudio();
+}
+
+void Core::audioSessionDown(SessionRt& s) {
+    if (!s.audioRegistered) return;
+    (void)audio_.removeSession(s.id);  // pins do not survive the transport (capability must be re-proved)
+    s.audioRegistered = false;
+    audioMix_.erase(s.key);
+    s.audio.Clear();
+    s.audioSent.clear();
+    syncAudio();
+}
+
+// Sends every directive that differs from what its worker last received.
+void Core::syncAudio() {
+    for (const auto& d : audio_.directives()) {
+        SessionRt* s = sessionByKey(d.session.value.toBytes());
+        if (!s) continue;
+        v1::AudioPolicy p;
+        switch (d.action) {
+            case audio::AudioAction::Play:
+                p.set_mode(d.reason == audio::AudioReason::Pinned ? v1::AUDIO_MODE_PINNED : v1::AUDIO_MODE_FOLLOW_FOCUS);
+                p.set_playback_enabled(true);
+                p.set_volume(d.volume);
+                break;
+            case audio::AudioAction::Mute:
+                p.set_mode(v1::AUDIO_MODE_MUTED);
+                break;
+            case audio::AudioAction::Unavailable:
+                p.set_mode(v1::AUDIO_MODE_DISABLED);
+                break;
+        }
+        p.set_capture_enabled(d.microphoneEnabled);
+        v1::SessionAudioState st;
+        st.set_action(d.action == audio::AudioAction::Play ? "play" : d.action == audio::AudioAction::Mute ? "mute" : "unavailable");
+        st.set_reason(audio::toString(d.reason));
+        st.set_support(audio::toString(d.support));
+        st.set_pinned(d.pinned);
+        st.set_volume(d.volume);
+        st.set_detail(d.detail);
+        const bool stateChanged = st.SerializeAsString() != s->audio.SerializeAsString();
+        s->audio = st;
+        // The marker byte keeps "sent an all-defaults policy" distinct from "nothing sent yet".
+        const std::string wire = "p" + p.SerializeAsString();
+        if (wire != s->audioSent && session::isConnected(s->sm.state())) {
+            v1::CoreToWorker m;
+            *m.mutable_set_audio_policy()->mutable_policy() = p;
+            if (sendToWorker(*s, m)) {
+                s->audioSent = wire;
+                count("audio_directives_sent");
+            }
+        }
+        if (stateChanged) publishSession(*s);
+    }
+}
+
+void Core::registerAudioCommands() {
+    using domain::CommandCategory;
+    auto target = [this](const Args& a) -> Result<SessionRt*> {
+        auto it = a.find("endpoint");
+        SessionRt* s = nullptr;
+        if (it == a.end() || it->second.empty()) {
+            s = sessionByKey(focused_);
+            if (!s) return fail(ErrorCode::Unavailable, "no focused session (name one with endpoint=...)");
+        } else {
+            const auto* e = resolveEndpoint(it->second);
+            if (!e) return fail(ErrorCode::NotFound, "endpoint not found (or ambiguous)");
+            s = sessionForEndpoint(e->id());
+        }
+        if (!s || !s->audioRegistered) return fail(ErrorCode::Unavailable, "that endpoint has no connected session");
+        // Capability-aware and honest (AUD-004): never pretend a VNC session can play audio.
+        const auto d = audio_.directive(s->id);
+        if (d && d->support == audio::AudioSupport::Unsupported)
+            return fail(ErrorCode::Unsupported, d->detail.empty() ? "Audio unavailable in this connection mode." : d->detail);
+        return s;
+    };
+    auto report = [this](ResultMap* r) {
+        (*r)["mode"] = audio::toString(audio_.mode());
+        int playing = 0, pinned = 0, unavailable = 0;
+        for (const auto& d : audio_.directives()) {
+            playing += d.action == audio::AudioAction::Play;
+            pinned += d.pinned;
+            unavailable += d.action == audio::AudioAction::Unavailable;
+        }
+        (*r)["playing"] = std::to_string(playing);
+        (*r)["pinned_sessions"] = std::to_string(pinned);
+        (*r)["unavailable"] = std::to_string(unavailable);
+    };
+    handlers_["audio.follow_focus"] = [this, report](const Args&, ResultMap* r) -> Status {
+        for (const auto& d : audio_.directives()) {
+            if (d.pinned) (void)audio_.setPinned(d.session, false);
+            (void)audio_.setMixed(d.session, false);
+        }
+        audioMix_.clear();
+        (void)audio_.setMode(audio::AudioMode::FollowFocus);
+        syncAudio();
+        report(r);
+        return {};
+    };
+    handlers_["audio.mute_all"] = [this, report](const Args& a, ResultMap* r) -> Status {
+        auto it = a.find("state");
+        const std::string state = it == a.end() ? "toggle" : it->second;
+        const bool muted = audio_.mode() == audio::AudioMode::MuteAll;
+        const bool want = state == "on" ? true : state == "off" ? false : !muted;
+        if (want && !muted) {
+            audioModeBeforeMute_ = audio_.mode();
+            (void)audio_.setMode(audio::AudioMode::MuteAll);
+        } else if (!want && muted) {
+            (void)audio_.setMode(audioModeBeforeMute_);
+        }
+        syncAudio();
+        (*r)["muted"] = want ? "true" : "false";
+        report(r);
+        return {};
+    };
+    handlers_["audio.pin.toggle"] = [this, target, report](const Args& a, ResultMap* r) -> Status {
+        auto s = target(a);
+        if (!s) return std::unexpected(s.error());
+        const auto d = audio_.directive((*s)->id);
+        const bool pin = !(d && d->pinned);
+        (void)audio_.setPinned((*s)->id, pin);
+        syncAudio();
+        (*r)["pinned"] = pin ? "true" : "false";
+        (*r)["session"] = (*s)->id.toString();
+        report(r);
+        log::info(kLog, "audio.pin", {{"session", (*s)->id.toString()}, {"pinned", pin}});
+        return {};
+    };
+    registerCommand("audio.mix.toggle", "Toggle endpoint in the audio mix", CommandCategory::Audio, {"endpoint"},
+                    [this, target, report](const Args& a, ResultMap* r) -> Status {
+                        auto s = target(a);
+                        if (!s) return std::unexpected(s.error());
+                        const bool wasMixed = audioMix_.count((*s)->key) > 0;
+                        if (wasMixed) audioMix_.erase((*s)->key);
+                        else audioMix_.insert((*s)->key);
+                        (void)audio_.setMode(audio::AudioMode::Mix);
+                        (void)audio_.setMixed((*s)->id, !wasMixed);
+                        if (audioMix_.empty()) (void)audio_.setMode(audio::AudioMode::FollowFocus);  // empty mix: back to the default
+                        syncAudio();
+                        (*r)["mixed"] = wasMixed ? "false" : "true";
+                        report(r);
+                        return {};
+                    });
+    registerCommand("audio.status", "Audio policy status", CommandCategory::Audio, {},
+                    [report](const Args&, ResultMap* r) -> Status {
+                        report(r);
+                        return {};
+                    });
+}
+
+}  // namespace rws::core

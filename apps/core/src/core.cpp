@@ -47,7 +47,7 @@ Core::Core(Options options, QObject* parent) : QObject(parent), options_(std::mo
 
 Core::~Core() {
     stop();
-    QThreadPool::globalInstance()->waitForDone(5000);
+    runner_.reset();  // joins a task that is still running; queued ones are dropped
 }
 
 Status Core::start() {
@@ -70,7 +70,10 @@ Status Core::start() {
     }
     if (auto s = openVault(); !s) return s;
     if (auto s = reloadFromStore(); !s) return s;
+    runner_ = std::make_unique<network::AsyncRunner>(4, 256);
+    relays_ = makeFileRelayStore(std::filesystem::path(dataDir_.toStdString()) / "relay");
     registerCommands();
+    loadPolicySettings();
 
     socketPath_ = options_.socketPath.isEmpty() ? ipc::coreSocketPath() : options_.socketPath;
     server_ = new ipc::Server(this);
@@ -95,12 +98,17 @@ Status Core::start() {
                {"vault_sealer", options_.vaultSealer.toStdString()},
                {"vault_unlocked", vault_ && vault_->isUnlocked()},
                {"endpoints", endpoints_.size()}});
+    // §38.1 morning restore: once the loop runs, bring back the last workspace and its sessions.
+    QTimer::singleShot(0, this, [this] {
+        if (!stopped_) restoreAtStart();
+    });
     return {};
 }
 
 void Core::stop() {
     if (stopped_) return;
     stopped_ = true;
+    if (runner_) runner_->shutdown();
     std::vector<std::string> keys;
     for (auto& [k, s] : sessions_) keys.push_back(k);
     for (const auto& k : keys)
@@ -196,19 +204,51 @@ void Core::handleControllerLock(bool locked) {
     setShield(shieldManual_, locked);
 }
 
+// §5.11 / SES-011. Sleep: shield (input released, pixels hidden, audio muted) and stop
+// reconnect attempts, the network is about to disappear. Resume: lift the sleep shield (a
+// desktop that locks on suspend keeps its own lock shield), re-establish every transport that
+// died, and leave workspaces, tiles and the input target (none) exactly as they were.
 void Core::handlePrepareForSleep(bool sleeping) {
-    if (stopped_) return;
+    if (stopped_ || sleeping == sleeping_) return;
+    sleeping_ = sleeping;
     if (sleeping) {
         count("desktop_sleep_signals");
-        setShield(true, controllerLocked_);  // manual-style shield: the user lifts it after resume
+        setShieldState(shieldManual_, controllerLocked_, true);
+        for (auto& [k, s] : sessions_) s->reconnectTimer->stop();
+        log::info(kLog, "controller.sleeping");
         return;
     }
     count("desktop_resume_signals");
+    log::info(kLog, "controller.resumed");
+    setShieldState(shieldManual_, controllerLocked_, false);
     for (auto& [k, s] : sessions_) {  // reconnect pass: do not wait out a long backoff after resume
-        if (s->sm.state() != SessionState::Reconnecting || s->userStopped) continue;
+        if (s->userStopped) continue;
+        const auto st = s->sm.state();
+        if (st != SessionState::Reconnecting && !(st == SessionState::Probing && !s->workerLive && !s->wakeTimer->isActive())) continue;
         s->sched.reset();
         s->reconnectTimer->start(250);
     }
+    evaluatePersistence("resume", true);
+}
+
+// The active workspace's tile list changed: re-derive which sessions it hides, then let the
+// persistence policy connect / disconnect accordingly.
+void Core::activeWorkspaceEdited() {
+    for (auto& [k, s] : sessions_) {
+        const bool hidden = !activeWorkspace_.empty() && !inActiveWorkspace(s->endpointKey);
+        if (hidden == s->hiddenByWorkspace) continue;
+        s->hiddenByWorkspace = hidden;
+        if (hidden && focused_ == k) setFocus({});
+        applyVisibility(*s);
+        publishSession(*s);
+    }
+    evaluatePersistence("active workspace edited");
+}
+
+ClientState* Core::clientBySerial(std::uint64_t serial) {
+    for (auto& [conn, c] : clients_)
+        if (c.serial == serial) return &c;
+    return nullptr;
 }
 
 // ---------------- events ----------------
@@ -296,6 +336,11 @@ void Core::fillStatus(v1::GetStatusResponse* out) const {
     bool shell = false;
     for (const auto& [conn, c] : clients_) shell = shell || (c.kind == v1::CLIENT_KIND_SHELL && c.helloDone);
     out->set_shell_attached(shell);
+    out->set_active_topology_profile_id(activeTopology_);
+    out->set_audio_mode(audio::toString(audio_.mode()));
+    out->set_lock_policy(std::string(domain::toString(lockPolicy_)));
+    out->set_sleeping(sleeping_);
+    out->set_end_of_day_policy(endOfDayPolicy_);
 }
 
 v1::Endpoint Core::decorated(const v1::Endpoint& e) const {
@@ -331,7 +376,7 @@ void Core::fillSnapshot(v1::Snapshot* out) {
     fillStatus(out->mutable_status());
     for (const auto& [k, e] : endpoints_) *out->add_endpoints() = decorated(e);
     for (const auto& [k, w] : workspaces_) *out->add_workspaces() = decorated(w);
-    for (const auto& [k, t] : topologies_) *out->add_topologies() = t;
+    for (const auto& [k, t] : topologies_) *out->add_topologies() = decorated(t);
     for (const auto& [k, s] : sessions_) *out->add_sessions() = toProto(*s);
 }
 
@@ -453,6 +498,7 @@ Result<v1::Workspace> Core::upsertWorkspace(v1::Workspace w) {
     }
     if (auto s = persist::saveWorkspace(*store_, w); !s) return std::unexpected(s.error());
     workspaces_[w.id()] = w;
+    if (w.id() == activeWorkspace_) activeWorkspaceEdited();
     v1::StateEvent ev;
     *ev.mutable_workspace_changed()->mutable_workspace() = decorated(w);
     broadcast(std::move(ev));
@@ -575,6 +621,36 @@ void Core::registerCommands() {
     extra("projection.stop", "Stop projection", domain::CommandCategory::Projection, false);
     extra("projection.focus", "Focus projection", domain::CommandCategory::Projection, false);
     extra("security.unshield", "Remove shield", domain::CommandCategory::Security, false);
+    registerAudioCommands();
+    registerCommand("session.end_of_day", "End of day: close remote transports per policy", domain::CommandCategory::Session,
+                    {"mode"}, [this](const Args& a, ResultMap* r) { return endOfDay(a, r); });
+    registerCommand("policy.set", "Change a core policy setting", domain::CommandCategory::Security, {"key", "value"},
+                    [this](const Args& a, ResultMap* r) -> Status {
+                        if (auto st = setPolicy(arg(a, "key"), arg(a, "value")); !st) return st;
+                        audit(storage::AuditEventType::PolicyChange, "policy.changed", {}, {},
+                              {{"key", arg(a, "key")}, {"value", arg(a, "value")}});
+                        fillPolicy(r);
+                        return {};
+                    });
+    registerCommand("policy.get", "Show core policy settings", domain::CommandCategory::Security, {},
+                    [this](const Args&, ResultMap* r) -> Status {
+                        fillPolicy(r);
+                        return {};
+                    });
+    registerCommand("clipboard.confirm", "Answer a cross-zone paste confirmation", domain::CommandCategory::Clipboard,
+                    {"request", "allow"}, [this](const Args& a, ResultMap* r) { return clipboardConfirm(a, r); });
+    registerCommand("topology.activate", "Activate a display topology profile", domain::CommandCategory::Workspace,
+                    {"name", "id"}, [this](const Args& a, ResultMap* r) -> Status {
+                        for (const auto& [k, t] : topologies_) {
+                            const bool byId = !arg(a, "id").empty() && persist::idFromBytes<TopologyProfileId>(k).toString() == arg(a, "id");
+                            const bool byName = !arg(a, "name").empty() && lowerCopy(t.name()) == lowerCopy(arg(a, "name"));
+                            if (!byId && !byName) continue;
+                            setActiveTopology(k);
+                            (*r)["topology"] = t.name();
+                            return {};
+                        }
+                        return fail(ErrorCode::NotFound, "no such topology profile");
+                    });
 
     auto endpointArg = [this](const Args& a) -> Result<const v1::Endpoint*> {
         const auto* e = resolveEndpoint(arg(a, "endpoint"));
@@ -590,7 +666,7 @@ void Core::registerCommands() {
     handlers_["session.connect"] = [=, this](const Args& a, ResultMap* r) -> Status {
         auto e = endpointArg(a);
         if (!e) return std::unexpected(e.error());
-        auto st = connectEndpoint(**e, false);
+        auto st = connectEndpoint(**e, true);
         if (st)
             if (auto* s = sessionForEndpoint((*e)->id())) (*r)["session"] = s->id.toString();
         return st;
@@ -600,7 +676,7 @@ void Core::registerCommands() {
         if (!e) return std::unexpected(e.error());
         const v1::Endpoint copy = **e;
         if (auto* s = sessionForEndpoint(copy.id())) disconnectSession(*s, v1::DISCONNECT_REASON_USER);
-        return connectEndpoint(copy, false);
+        return connectEndpoint(copy, true);
     };
     handlers_["session.disconnect"] = [=, this](const Args& a, ResultMap*) -> Status {
         auto* s = focusedOrArgSession(a);
@@ -610,7 +686,14 @@ void Core::registerCommands() {
     handlers_["session.wake"] = [=, this](const Args& a, ResultMap* r) -> Status {
         auto e = endpointArg(a);
         if (!e) return std::unexpected(e.error());
-        return wake(**e, r);
+        const std::string endpointKey = (*e)->id();
+        auto st = wake(**e, r);
+        if (auto* s = sessionForEndpoint(endpointKey); st && s) {  // an explicit wake is an explicit connect
+            s->userRequested = true;
+            s->userDisconnected = false;
+            s->endOfDay = false;
+        }
+        return st;
     };
     handlers_["session.output.toggle"] = [=, this](const Args& a, ResultMap* r) -> Status {
         auto* s = focusedOrArgSession(a);
@@ -685,38 +768,14 @@ void Core::registerCommands() {
             const bool bySlot = !arg(a, "slot").empty() && w.slot() != 0 && std::to_string(w.slot()) == arg(a, "slot");
             const bool byName = !arg(a, "name").empty() && lowerCopy(w.name()) == lowerCopy(arg(a, "name"));
             if (!bySlot && !byName) continue;
-            activeWorkspace_ = k;
-            v1::StateEvent ev;
-            *ev.mutable_workspace_changed()->mutable_workspace() = decorated(w);
-            ev.mutable_workspace_changed()->set_activated(true);
-            broadcast(std::move(ev));
-            (*r)["workspace"] = w.name();
-            return {};
+            const std::string key = k;
+            return activateWorkspace(key, true, r);
         }
         return fail(ErrorCode::NotFound, "no such workspace");
     };
     handlers_["clipboard.paste"] = [this](const Args& a, ResultMap* r) { return clipboardPaste(a, r); };
     handlers_["clipboard.clear"] = [this](const Args&, ResultMap*) -> Status {
         clipboardClear();
-        return {};
-    };
-    handlers_["audio.follow_focus"] = [this](const Args&, ResultMap*) -> Status {
-        muteAll_ = false;
-        audioPinned_.clear();
-        applyAudio();
-        return {};
-    };
-    handlers_["audio.mute_all"] = [this](const Args&, ResultMap* r) -> Status {
-        muteAll_ = !muteAll_;
-        applyAudio();
-        (*r)["muted"] = muteAll_ ? "true" : "false";
-        return {};
-    };
-    handlers_["audio.pin.toggle"] = [this](const Args&, ResultMap* r) -> Status {
-        if (audioPinned_.empty() && focused_.empty()) return fail(ErrorCode::Unavailable, "no focused session to pin");
-        audioPinned_ = audioPinned_.empty() ? focused_ : std::string();
-        applyAudio();
-        (*r)["pinned"] = audioPinned_.empty() ? "false" : "true";
         return {};
     };
     handlers_["endpoint.test"] = [=, this](const Args& a, ResultMap* r) -> Status {
@@ -755,6 +814,21 @@ void Core::registerCommands() {
     // projection.stop/focus) has no handler and reports Unsupported.
 }
 
+void Core::registerCommand(const char* id, const char* title, domain::CommandCategory cat,
+                           std::initializer_list<const char*> args, CmdHandler handler) {
+    domain::CommandDescriptor d;
+    d.id = id;
+    d.title = title;
+    d.category = cat;
+    for (const char* name : args) {
+        domain::ArgSpec a;
+        a.name = name;
+        d.args.push_back(a);
+    }
+    (void)registry_.registerCommand(std::move(d));
+    handlers_[id] = std::move(handler);
+}
+
 Status Core::invokeCommand(const v1::InvokeCommandRequest& req, v1::InvokeCommandResponse* out) {
     const auto* d = registry_.lookup(req.command_id());
     if (!d) return fail(ErrorCode::NotFound, "unknown command '" + req.command_id().substr(0, 64) + "'");
@@ -786,7 +860,7 @@ Status Core::invokeCommand(const v1::InvokeCommandRequest& req, v1::InvokeComman
 // ---------------- client connections ----------------
 
 void Core::onClient(ipc::Connection* conn) {
-    clients_[conn] = ClientState{conn};
+    clients_[conn] = ClientState{conn, ++clientSerial_};
     count("clients_connected");
     conn->onMessage<v1::ClientToCore>(this, [this, conn](const v1::ClientToCore& msg) {
         auto it = clients_.find(conn);
@@ -899,7 +973,7 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             break;
         case R::kListTopologies:
             r.mutable_list_topologies();
-            for (const auto& [k, t] : topologies_) *r.mutable_list_topologies()->add_topologies() = t;
+            for (const auto& [k, t] : topologies_) *r.mutable_list_topologies()->add_topologies() = decorated(t);
             break;
         case R::kListSessions:
             r.mutable_list_sessions();
@@ -912,42 +986,23 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
         case R::kUpsertProjection:
         case R::kDeleteProjection:
             return sendError(c, id, Error{ErrorCode::Unsupported, "virtual-desktop projection is not integrated in rws-core yet"});
-        case R::kGetDiagnostics: {
-            auto* d = r.mutable_get_diagnostics();
-            for (const auto& [k, v] : counters_) (*d->mutable_counters())[k] = v;
-            (*d->mutable_counters())["clients"] = static_cast<std::int64_t>(clients_.size());
-            (*d->mutable_counters())["sessions"] = static_cast<std::int64_t>(sessions_.size());
-            for (const auto& [k, s] : sessions_) {
-                auto* m = d->add_session_metrics();
-                m->set_session_id(k);
-                *m->mutable_metrics() = s->metrics;
-            }
-            if (msg.get_diagnostics().include_audit()) {
-                storage::AuditQuery q;
-                q.limit = std::clamp<std::int64_t>(msg.get_diagnostics().audit_limit(), 1, 1000);
-                if (auto rows = store_->audit.query(q)) {
-                    for (const auto& row : *rows) {
-                        auto* a = d->add_audit();
-                        a->set_unix_ms(row.timestamp);
-                        const auto meta = QJsonDocument::fromJson(QByteArray::fromStdString(row.metadataJson)).object();
-                        const std::string action = meta.value("action").toString().toStdString();
-                        a->set_action(action);
-                        a->set_category(action.substr(0, action.find('.')));
-                        if (row.endpointId) a->set_endpoint_id(row.endpointId->value.toBytes());
-                        if (row.sessionId) a->set_session_id(row.sessionId->value.toBytes());
-                        a->set_detail(row.metadataJson);
-                    }
-                }
-            }
-            QJsonObject doc;
-            doc["core_version"] = kCoreVersion;
-            doc["vault_sealer"] = options_.vaultSealer;
-            doc["vault_unlocked"] = vault_ && vault_->isUnlocked();
-            doc["shield_active"] = shieldActive();
-            doc["clipboard"] = QJsonDocument::fromJson(QByteArray::fromStdString(broker_.diagnosticsJson())).object();
-            d->set_json(QJsonDocument(doc).toJson(QJsonDocument::Compact).toStdString());
+        case R::kGetDiagnostics:
+            fillDiagnostics(msg.get_diagnostics(), r.mutable_get_diagnostics());
             break;
-        }
+        case R::kRelayEnrol:
+            relayEnrol(c, id, msg.relay_enrol());
+            {   // the one-time code is a secret: wipe the parsed request
+                auto& sec = const_cast<std::string&>(msg.relay_enrol().code().secret());
+                vault::secureZero(sec.data(), sec.size());
+            }
+            return;  // answered when the relay call completes
+        case R::kListRelays:
+            fillRelays(r.mutable_list_relays());
+            break;
+        case R::kDeleteRelay:
+            return done(deleteRelay(msg.delete_relay()));
+        case R::kDeleteTopology:
+            return done(deleteTopology(msg.delete_topology().id()));
         case R::kListCredentials: {
             auto creds = persist::loadCredentials(*store_);
             if (!creds) return sendError(c, id, creds.error());
@@ -984,8 +1039,13 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             v1::StateEvent ev;
             *ev.mutable_workspace_changed()->mutable_workspace() = it->second;
             ev.mutable_workspace_changed()->set_removed(true);
-            if (activeWorkspace_ == it->first) activeWorkspace_.clear();
+            const bool wasActive = activeWorkspace_ == it->first;
+            if (wasActive) activeWorkspace_.clear();
             workspaces_.erase(it);
+            if (wasActive) {
+                (void)store_->settings.set("core.active_workspace", "[\"\"]");
+                activeWorkspaceEdited();  // nothing is hidden by a workspace any more
+            }
             broadcast(std::move(ev));
             return sendOk(c, id);
         }
@@ -1006,15 +1066,9 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             return done(store_->credentials.remove(cid));
         }
         case R::kUpsertTopology: {
-            v1::TopologyProfile t = msg.upsert_topology().topology();
-            if (t.name().empty()) return sendError(c, id, Error{ErrorCode::InvalidArgument, "topology name is required"});
-            if (persist::idFromBytes<TopologyProfileId>(t.id()).isNil()) t.set_id(TopologyProfileId::generate().value.toBytes());
-            if (auto st = persist::saveTopology(*store_, t); !st) return sendError(c, id, st.error());
-            topologies_[t.id()] = t;
-            v1::StateEvent ev;
-            *ev.mutable_topology_changed()->mutable_topology() = t;
-            broadcast(std::move(ev));
-            *r.mutable_upsert_topology()->mutable_topology() = t;
+            auto t = upsertTopology(msg.upsert_topology().topology());
+            if (!t) return sendError(c, id, t.error());
+            *r.mutable_upsert_topology()->mutable_topology() = *t;
             break;
         }
         case R::kUnlockVault: {
@@ -1037,6 +1091,7 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
                 ev.mutable_shield_changed()->set_controller_locked(controllerLocked_);
                 ev.mutable_shield_changed()->set_vault_locked(false);
                 broadcast(std::move(ev));
+                evaluatePersistence("vault unlocked", true);  // §14.2: connect automatically after vault unlock
             }
             return done(st);
         }
@@ -1102,6 +1157,9 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             for (auto& [k, s] : sessions_) keys.push_back(k);
             for (const auto& k : keys) removeSession(k);
             if (auto st = reloadFromStore(); !st) return sendError(c, id, st.error());
+            if (!workspaces_.count(activeWorkspace_)) activeWorkspace_.clear();
+            if (!topologies_.count(activeTopology_)) activeTopology_.clear();
+            if (displayTopology_.displays_size() > 0) onDisplayTopology(v1::DisplayTopology(displayTopology_));
             auto* ir = r.mutable_import_data();
             ir->set_endpoints_imported(static_cast<std::uint32_t>(
                 msg.import_data().overwrite() ? endpoints_.size() : endpoints_.size() - std::min(before, endpoints_.size())));
@@ -1134,8 +1192,9 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             return sendOk(c, id);
         }
         case R::kReportDisplayTopology:
-            if (msg.report_display_topology().topology().displays_size() <= 32)
-                displayTopology_ = msg.report_display_topology().topology();
+            if (msg.report_display_topology().topology().displays_size() > 32)
+                return sendError(c, id, Error{ErrorCode::ResourceExhausted, "too many displays"});
+            onDisplayTopology(msg.report_display_topology().topology());
             return sendOk(c, id);
         case R::kReportLockState:
             setShield(shieldManual_, msg.report_lock_state().controller_locked());
@@ -1156,17 +1215,21 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             tierByEndpoint_[endpointKey] = g.visibility();
             if (auto* s = sessionForEndpoint(endpointKey)) {
                 s->requestedTier = g.visibility();
-                const auto before = s->sm.state();
+                // An explicit report from the shell that it shows the tile wins over the
+                // "not in the active workspace" default.
+                if (g.visibility() != v1::VISIBILITY_TIER_HIDDEN_PERSISTENT) s->hiddenByWorkspace = false;
                 applyVisibility(*s);
-                if (before != s->sm.state() || true) publishSession(*s);
+                publishSession(*s);
             }
+            evaluatePersistence("tile visibility");  // WhileVisible profiles follow the tile
             return sendOk(c, id);
         }
         case R::kClipboardOffer:
+            return controllerClipboardOffer(c, id, msg.clipboard_offer());
         case R::kClipboardRequest:
+            return controllerClipboardRequest(c, id, msg.clipboard_request());
         case R::kClipboardData:
-            count("controller_clipboard_unsupported");
-            return sendError(c, id, Error{ErrorCode::Unsupported, "controller-local clipboard bridging is not implemented in rws-core"});
+            return controllerClipboardData(c, id, msg.clipboard_data());
         default:
             return sendError(c, id, Error{ErrorCode::Unsupported, "request not supported"});
     }

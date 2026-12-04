@@ -88,6 +88,23 @@ v1::Session Core::toProto(const SessionRt& s) const {
     if (s.sm.state() == SessionState::IdentityBlocked)
         out.set_pending_identity_request_id(std::max<std::uint64_t>(1, s.pendingIdentity.request_id()));
     for (const auto& [id, w] : s.windows) *out.add_windows() = w;
+    // Freshness (§10.3): shells must never present cached pixels as live.
+    session::FreshnessInputs fi;
+    fi.state = s.sm.state();
+    fi.shielded = shieldActive();
+    fi.now = session::Millis{uptime_.elapsed()};
+    if (s.lastFrameMs >= 0) fi.lastFrameAt = session::Millis{s.lastFrameMs};
+    fi.showCachedWhenOffline = true;
+    const auto fr = session::classifyFreshness(fi);
+    out.set_freshness(std::string(session::toString(fr.freshness)));
+    out.set_stale(!fr.looksLive);
+    out.set_last_frame_age_ms(s.lastFrameMs >= 0 ? static_cast<std::uint64_t>(std::max<qint64>(0, uptime_.elapsed() - s.lastFrameMs)) : 0);
+    out.set_reconnect_count(s.reconnectCount);
+    if (s.audioRegistered) *out.mutable_audio() = s.audio;
+    out.set_hidden_by_workspace(s.hiddenByWorkspace);
+    out.set_target_fps(session::isConnected(s.sm.state()) ? s.targetFpsSent : 0);
+    if (auto eit = endpoints_.find(s.endpointKey); eit != endpoints_.end())
+        out.set_persistence_policy(static_cast<v1::PersistencePolicy>(static_cast<int>(persistenceOf(eit->second, s.profile)) + 1));
     return out;
 }
 
@@ -101,6 +118,7 @@ void Core::publishSession(SessionRt& s, bool removed) {
 bool Core::applyEvent(SessionRt& s, SessionEvent e) {
     auto r = s.sm.apply(e);
     if (!r) return false;
+    if (r->stateChanged) noteState(s);
     if (r->stateChanged)
         log::info(kLog, "session.state_changed",
                   {{"session", s.id.toString()},
@@ -145,7 +163,8 @@ Result<SessionRt*> Core::ensureSession(const v1::Endpoint& e) {
     s->reconnectTimer->setSingleShot(true);
     connect(s->reconnectTimer, &QTimer::timeout, this, [this, key] {
         if (auto* sp = sessionByKey(key);
-            sp && !sp->userStopped &&
+            sp && !sp->userStopped && !sleeping_ &&  // asleep: the resume pass retries
+
             (sp->sm.state() == SessionState::Reconnecting || (sp->sm.state() == SessionState::Probing && !sp->workerLive))) {
             count("reconnect_attempts");
             beginAttempt(*sp);
@@ -188,10 +207,15 @@ std::pair<std::string, std::uint16_t> Core::targetOf(const v1::Endpoint& e, cons
     return {host, static_cast<std::uint16_t>(std::min<std::uint32_t>(port, 65535))};
 }
 
-Status Core::connectEndpoint(const v1::Endpoint& e, bool /*wakeFirst*/) {
+Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
     auto sr = ensureSession(e);
     if (!sr) return std::unexpected(sr.error());
     SessionRt& s = **sr;
+    if (userRequested) {  // explicit user action: lifts every "stay disconnected" latch
+        s.userRequested = true;
+        s.userDisconnected = false;
+        s.endOfDay = false;
+    }
     if (s.sm.state() == SessionState::IdentityBlocked && s.identityPending) {
         if (s.identityChanged || !(s.worker && s.helloOk)) {
             // Worker is gone (it fails closed): relaunch so the identity is observed afresh and
@@ -321,7 +345,8 @@ void Core::teardownWorker(SessionRt& s, bool graceful) {
     s.workerLive = false;
     s.workerAwaitsIdentity = false;
     s.appliedTier = v1::VISIBILITY_TIER_UNSPECIFIED;
-    s.audioSent = -1;
+    s.audioSent.clear();
+    s.targetFpsSent = 0;
 }
 
 bool Core::sendToWorker(SessionRt& s, v1::CoreToWorker& msg) {
@@ -390,6 +415,7 @@ void Core::onWorkerGone(SessionRt& s, bool crashed) {
     if (!s.workerLive) return;
     log::warn(kLog, "worker.gone", {{"session", s.id.toString()}, {"state", session::toString(s.sm.state())}});
     count("worker_exits");
+    if (crashed && !s.userStopped) ++s.workerRestarts;
     teardownWorker(s, false);
     dropSurfaces(s);
     v1::Error err;
@@ -501,6 +527,10 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
             s.caps = msg.capabilities_changed().capabilities();
             s.caps.set_session_id(s.key);
             s.haveCaps = true;
+            if (session::isConnected(s.sm.state())) {
+                audioSessionUp(s);  // capability may have changed (e.g. audio renegotiated)
+                applyVisibility(s);
+            }
             publishSession(s);
             break;
         case W::kFrameSurfaceCreated: {
@@ -541,6 +571,7 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
             if (it == s.surfaces.end() || f.dirty_rects_size() > 64) break;
             it->second.set_last_frame_sequence(f.frame_sequence());
             count("frames_relayed");
+            noteFrame(s);
             v1::StateEvent ev;
             ev.mutable_frame_ready()->set_session_id(s.key);
             *ev.mutable_frame_ready()->mutable_frame() = f;
@@ -573,7 +604,12 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg) {
             publishSession(s);
             break;
         case W::kRemoteSessionLocked:
-            s.remoteLocked = msg.remote_session_locked().locked();
+            // §14.5: reported, never "solved": the remote OS lock is the endpoint's business.
+            if (s.remoteLocked != msg.remote_session_locked().locked()) {
+                s.remoteLocked = msg.remote_session_locked().locked();
+                count(s.remoteLocked ? "remote_lock_reports" : "remote_unlock_reports");
+                if (s.remoteLocked) notify("info", "Remote session is showing its lock screen", s.endpointKey);
+            }
             publishSession(s);
             break;
         case W::kFatalProtocolError:
@@ -647,13 +683,15 @@ void Core::onTransportConnected(SessionRt& s) {
     audit(wasReconnect ? storage::AuditEventType::Reconnect : storage::AuditEventType::Connect,
           wasReconnect ? "session.reconnected" : "session.connected", s.endpointKey, s.key);
     count(wasReconnect ? "sessions_reconnected" : "sessions_connected");
+    if (wasReconnect) ++s.reconnectCount;
+    s.remoteLocked = false;
     applyVisibility(s, true);
     {
         v1::CoreToWorker refresh;  // make sure a first full frame follows every (re)connect
         refresh.mutable_request_full_refresh();
         sendToWorker(s, refresh);
     }
-    applyAudio();
+    audioSessionUp(s);
     startAgent(s);
     publishSession(s);
     publishEndpoint(s.endpointKey);
@@ -710,9 +748,20 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
     }
     if (session::isConnected(st)) {
         stopAgent(s);
+        audioSessionDown(s);
         if (focused_ == s.key) releaseInput(s);
         applyEvent(s, crashed ? SessionEvent::WorkerCrashed : SessionEvent::TransportLost);
         s.connectedSinceMs = 0;
+    }
+    // Persistence policy (§14.2): e.g. NeverAutoConnect does not reconnect on its own.
+    if (auto eit = endpoints_.find(s.endpointKey);
+        eit != endpoints_.end() && !persistenceDecision(eit->second, &s).autoReconnect) {
+        log::info(kLog, "session.reconnect_not_allowed_by_policy", {{"session", s.id.toString()}});
+        count("reconnects_denied_by_policy");
+        forceOffline(s);
+        publishSession(s);
+        publishEndpoint(s.endpointKey);
+        return;
     }
     if (s.sm.state() != SessionState::Reconnecting) {
         // Never-connected attempt failed. Transient failures (Unavailable / Timeout) are retried
@@ -959,6 +1008,9 @@ Status Core::decideIdentity(const v1::CertificateDecisionRequest& req) {
 
 Status Core::disconnectSession(SessionRt& s, v1::DisconnectReason reason) {
     s.userStopped = true;
+    if (reason == v1::DISCONNECT_REASON_USER) s.userDisconnected = true;
+    s.userRequested = false;
+    audioSessionDown(s);
     s.acceptedFingerprint.clear();
     s.reconnectTimer->stop();
     s.attemptWatchdog->stop();
@@ -980,7 +1032,9 @@ Status Core::disconnectSession(SessionRt& s, v1::DisconnectReason reason) {
     s.identityPending = false;
     if (wasConnected)
         audit(storage::AuditEventType::Disconnect, "session.disconnected", s.endpointKey, s.key,
-              {{"reason", reason == v1::DISCONNECT_REASON_CONTROLLER_LOCK ? "controller_lock" : "user"}});
+              {{"reason", reason == v1::DISCONNECT_REASON_CONTROLLER_LOCK ? "controller_lock"
+                          : reason == v1::DISCONNECT_REASON_POLICY        ? "policy"
+                                                                          : "user"}});
     publishSession(s);
     publishEndpoint(s.endpointKey);
     return {};
@@ -991,6 +1045,10 @@ void Core::removeSession(const std::string& key) {
     if (it == sessions_.end()) return;
     SessionRt& s = *it->second;
     disconnectSession(s, v1::DISCONNECT_REASON_USER);
+    if (s.audioRegistered) {
+        (void)audio_.removeSession(s.id);
+        s.audioRegistered = false;
+    }
     if (focused_ == key) setFocus({});
     publishSession(s, true);
     if (s.server) {
@@ -1044,7 +1102,7 @@ void Core::sendPendingPrompts(ClientState& c) {
 v1::VisibilityTier Core::effectiveTier(const SessionRt& s) const {
     if (shieldActive()) return v1::VISIBILITY_TIER_SHIELDED;
     if (focused_ == s.key) return v1::VISIBILITY_TIER_FOCUSED;
-    if (s.outputSuppressedByUser) return v1::VISIBILITY_TIER_HIDDEN_PERSISTENT;
+    if (s.outputSuppressedByUser || s.hiddenByWorkspace) return v1::VISIBILITY_TIER_HIDDEN_PERSISTENT;
     if (s.requestedTier == v1::VISIBILITY_TIER_FOCUSED) return v1::VISIBILITY_TIER_VISIBLE;  // only core grants focus
     return s.requestedTier;
 }
@@ -1056,25 +1114,22 @@ void Core::applyVisibility(SessionRt& s, bool force) {
     if (hidden && s.sm.state() == SessionState::ConnectedBackground) applyEvent(s, SessionEvent::OutputSuppress);
     if (!hidden && tier != v1::VISIBILITY_TIER_SHIELDED && s.sm.state() == SessionState::OutputSuppressed)
         applyEvent(s, SessionEvent::OutputResume);
-    if (!force && tier == s.appliedTier) return;
+    // Frame policy for the tier (§14.3, PERF-005): background / thumbnail sessions are throttled,
+    // hidden and shielded ones produce no frames at all while the transport stays up.
+    const std::uint32_t fps = targetFpsFor(s, tier);
+    if (!force && tier == s.appliedTier && fps == s.targetFpsSent) return;
+    const bool reveal = (s.appliedTier == v1::VISIBILITY_TIER_HIDDEN_PERSISTENT || s.appliedTier == v1::VISIBILITY_TIER_SHIELDED) &&
+                        fps > 0;
     v1::CoreToWorker m;
     m.mutable_set_visibility()->set_tier(tier);
-    if (sendToWorker(s, m)) s.appliedTier = tier;
-}
-
-void Core::applyAudio() {
-    for (auto& [k, s] : sessions_) {
-        if (!session::isConnected(s->sm.state())) continue;
-        const std::string& owner = audioPinned_.empty() ? focused_ : audioPinned_;
-        const int play = (!shieldActive() && !muteAll_ && owner == k) ? 1 : 0;
-        if (s->audioSent == play) continue;
-        v1::CoreToWorker m;
-        auto* p = m.mutable_set_audio_policy()->mutable_policy();
-        p->set_mode(play ? (audioPinned_.empty() ? v1::AUDIO_MODE_FOLLOW_FOCUS : v1::AUDIO_MODE_PINNED)
-                         : v1::AUDIO_MODE_MUTED);
-        p->set_playback_enabled(play == 1);
-        p->set_volume(play ? 1.0f : 0.0f);
-        if (sendToWorker(*s, m)) s->audioSent = play;
+    m.mutable_set_visibility()->set_target_fps(fps);
+    if (!sendToWorker(s, m)) return;
+    s.appliedTier = tier;
+    s.targetFpsSent = fps;
+    if (reveal) {  // §38.5: switching back shows the cached frame and requests a live refresh
+        v1::CoreToWorker refresh;
+        refresh.mutable_request_full_refresh();
+        sendToWorker(s, refresh);
     }
 }
 
@@ -1110,7 +1165,9 @@ void Core::setFocus(const std::string& sessionKeyIn, const v1::FocusState* repor
             publishSession(*n);
         }
         count("focus_switches");
-        applyAudio();
+        if (auto* n = sessionByKey(key); n && session::isConnected(n->sm.state())) (void)audio_.setFocus(n->id);
+        else (void)audio_.setFocus(std::nullopt);
+        syncAudio();
     }
     v1::StateEvent ev;
     *ev.mutable_focus_changed()->mutable_focus() = focusState();
@@ -1144,15 +1201,43 @@ void Core::routeInput(const v1::InputEnvelope& input) {
     if (sendToWorker(*s, m)) {
         ++s->inputForwarded;
         count("input_forwarded");
+        // Routing latency (§34.1): client timestamp (CLOCK_MONOTONIC) -> handed to the worker socket.
+        const std::uint64_t t = input.has_keyboard() ? input.keyboard().monotonic_time_ns() : input.pointer().monotonic_time_ns();
+        const std::uint64_t now = frame::monotonicNowNs();
+        if (t != 0 && now >= t && now - t < 10'000'000'000ull) {
+            const auto us = static_cast<std::uint32_t>((now - t) / 1000);
+            s->routeLatencySumUs += us;
+            ++s->routeLatencySamples;
+            s->routeLatencyMaxUs = std::max(s->routeLatencyMaxUs, us);
+        }
     }
 }
 
-void Core::setShield(bool manual, bool controllerLocked) {
+void Core::setShieldState(bool manual, bool controllerLocked, bool sleepShield) {
     const bool was = shieldActive();
     const bool lockChanged = controllerLocked != controllerLocked_;
     shieldManual_ = manual;
     controllerLocked_ = controllerLocked;
+    sleepShield_ = sleepShield;
     const bool now = shieldActive();
+    if (was != now && now) {
+        // §14.6 / §38.6: a lock has priority over everything. Block input first (release keys and
+        // buttons, drop the input target), then suppress output, mute, and clear the clipboard.
+        for (auto& [k, s] : sessions_) releaseInput(*s);
+        const std::string old = focused_;
+        focused_.clear();
+        reportedFocus_.Clear();
+        for (auto& [k, s] : sessions_) {
+            if (k == old) applyEvent(*s, SessionEvent::FocusLeft);
+            applyEvent(*s, SessionEvent::Shield);
+            applyVisibility(*s);
+        }
+        (void)audio_.setFocus(std::nullopt);
+        broker_.onControllerLocked(clipboard::Clock::now());
+        deliveries_.clear();
+        confirms_.clear();
+        count("shield_activations");
+    }
     if (lockChanged) {
         if (controllerLocked)
             for (auto& [k, s] : sessions_) s->acceptedFingerprint.clear();
@@ -1161,42 +1246,22 @@ void Core::setShield(bool manual, bool controllerLocked) {
             else vault_->onControllerUnlocked();
         }
         audit(controllerLocked ? storage::AuditEventType::ControllerLock : storage::AuditEventType::ControllerUnlock,
-              controllerLocked ? "controller.locked" : "controller.unlocked", {}, {});
+              controllerLocked ? "controller.locked" : "controller.unlocked", {}, {},
+              {{"policy", std::string(domain::toString(lockPolicy_))}});
     }
     if (was != now) {
-        if (now) {
-            // §14.6: block input first, then suppress output, mute, and drop clipboard history.
-            for (auto& [k, s] : sessions_) releaseInput(*s);
-            const std::string old = focused_;
-            focused_.clear();
-            reportedFocus_.Clear();
-            for (auto& [k, s] : sessions_) {
-                if (k == old) applyEvent(*s, SessionEvent::FocusLeft);
-                applyEvent(*s, SessionEvent::Shield);
-                applyVisibility(*s);
-            }
-            broker_.onControllerLocked(clipboard::Clock::now());
-            deliveries_.clear();
-            count("shield_activations");
-        } else {
-            // §5.11: restore output, but the input target stays "none" until the user focuses.
+        if (!now) {
+            // §5.10 / §5.11: restore output, but the input target stays "none" until the user focuses.
             for (auto& [k, s] : sessions_) {
                 applyEvent(*s, SessionEvent::Unshield);
                 applyVisibility(*s);
             }
         }
-        applyAudio();
-        log::info(kLog, "shield.changed", {{"active", now}, {"controller_locked", controllerLocked_}});
+        (void)audio_.setControllerLocked(now);  // AUD-003
+        syncAudio();
+        log::info(kLog, "shield.changed", {{"active", now}, {"controller_locked", controllerLocked_}, {"sleep", sleepShield_}});
     }
-    if (controllerLocked && lockChanged) {
-        std::vector<std::string> toDrop;
-        for (auto& [k, s] : sessions_)
-            if (s->profile.persistence_policy() == v1::PERSISTENCE_POLICY_SENSITIVE_DISCONNECT_ON_LOCK &&
-                s->sm.state() != SessionState::Offline)
-                toDrop.push_back(k);
-        for (const auto& k : toDrop)
-            if (auto* s = sessionByKey(k)) disconnectSession(*s, v1::DISCONNECT_REASON_CONTROLLER_LOCK);
-    }
+    if (controllerLocked && lockChanged) applyLockPolicy();
     if (was != now || lockChanged) {
         v1::StateEvent ev;
         ev.mutable_shield_changed()->set_shield_active(now);
@@ -1208,280 +1273,8 @@ void Core::setShield(bool manual, bool controllerLocked) {
         broadcast(std::move(fe));
         for (auto& [k, s] : sessions_) publishSession(*s);
     }
-}
-
-// ---------------- wake + reachability ----------------
-
-Status Core::wake(const v1::Endpoint& e, ResultMap* result) {
-    if (!e.has_wake_on_lan() || e.wake_on_lan().mac_address().empty())
-        return fail(ErrorCode::InvalidArgument, "endpoint has no Wake-on-LAN configuration");
-    const auto& w = e.wake_on_lan();
-    if (!w.relay_id().empty() || !w.relay_address().empty())
-        // rws::companion_client needs an enrolled controller identity (certificate + key in the vault
-        // and the relay's pinned fingerprint). Core has no enrolment API/storage for that yet, so this
-        // stays an explicit refusal rather than a half-wired path.
-        return fail(ErrorCode::Unsupported,
-                    "relay wake needs an enrolled relay identity; rws-core has no relay enrolment data yet "
-                    "(configure direct Wake-on-LAN or wake via the companion tooling)");
-    auto mac = wol::MacAddress::parse(w.mac_address());
-    if (!mac) return std::unexpected(mac.error());
-    auto sr = ensureSession(e);
-    if (!sr) return std::unexpected(sr.error());
-    SessionRt& s = **sr;
-    if (s.sm.state() != SessionState::Offline) return fail(ErrorCode::AlreadyExists, "session is already active");
-    s.userStopped = false;
-    s.sched.reset();
-    s.lastError.Clear();
-    applyEvent(s, SessionEvent::WakeRequested);
-    publishSession(s);
-    publishEndpoint(s.endpointKey);
-
-    wol::WakeRequest req;
-    req.mac = *mac;
-    if (w.port() != 0 && w.port() <= 65535) req.ports = {static_cast<std::uint16_t>(w.port())};
-    if (!w.broadcast_address().empty()) req.extraAddresses.push_back(w.broadcast_address());
-    const int timeoutS = w.wake_timeout_s() ? static_cast<int>(std::min<std::uint32_t>(w.wake_timeout_s(), 3600))
-                                            : options_.defaultWakeTimeoutS;
-    const std::string key = s.key;
-    QPointer<Core> self(this);
-    QThreadPool::globalInstance()->start([self, key, req, timeoutS] {
-        auto report = wol::sendWake(req);
-        const bool sent = report && report->anyPacketSent();
-        const int packets = report ? report->packetsSent : 0;
-        const std::string reason = report ? "no wake packet could be sent" : report.error().message;
-        if (!self) return;
-        QMetaObject::invokeMethod(
-            self.data(),
-            [self, key, sent, packets, reason, timeoutS] {
-                if (!self) return;
-                auto* sp = self->sessionByKey(key);
-                if (!sp || sp->sm.state() != SessionState::Waking) return;
-                if (!sent) {
-                    sp->lastError.set_code(v1::ERROR_CODE_IO_ERROR);
-                    sp->lastError.set_message(reason);
-                    self->forceOffline(*sp);
-                    self->publishSession(*sp);
-                    return;
-                }
-                // Packets left the controller; that says nothing about the endpoint being awake.
-                self->audit(storage::AuditEventType::EndpointWake, "endpoint.wake_sent", sp->endpointKey, sp->key,
-                            {{"mechanism", "direct"}, {"byte_count", std::to_string(packets)}});
-                self->count("wake_packets_sent", packets);
-                self->applyEvent(*sp, SessionEvent::WakePacketSent);
-                sp->wakeDeadlineMs = self->uptime_.elapsed() + qint64{timeoutS} * 1000;
-                sp->wakeTimer->start(self->options_.wakeProbeIntervalMs);
-                self->publishSession(*sp);
-                self->probeTick(*sp);
-            },
-            Qt::QueuedConnection);
-    });
-    (*result)["status"] = "wake_requested";
-    (*result)["note"] = "packet emission is not proof the endpoint is awake; watch the session state";
-    (*result)["session"] = s.id.toString();
-    return {};
-}
-
-void Core::probeTick(SessionRt& s) {
-    if (s.sm.state() != SessionState::Probing || s.workerLive) {
-        s.wakeTimer->stop();
-        return;
-    }
-    if (uptime_.elapsed() > s.wakeDeadlineMs) {
-        s.wakeTimer->stop();
-        applyEvent(s, SessionEvent::ProbeTimeout);
-        s.lastError.set_code(v1::ERROR_CODE_TIMEOUT);
-        s.lastError.set_message("endpoint did not become reachable after wake");
-        publishSession(s);
-        publishEndpoint(s.endpointKey);
-        return;
-    }
-    auto eit = endpoints_.find(s.endpointKey);
-    if (eit == endpoints_.end()) return;
-    if (s.profile.protocol() == v1::PROTOCOL_FAKE) {  // simulated endpoint: nothing to probe
-        s.wakeTimer->stop();
-        beginAttempt(s);
-        return;
-    }
-    if (s.probeInFlight) return;
-    s.probeInFlight = true;
-    auto [host, port] = targetOf(eit->second, s.profile);
-    const std::string key = s.key;
-    QPointer<Core> self(this);
-    QThreadPool::globalInstance()->start([self, key, host, port] {
-        network::ProbeOptions po;
-        po.timeout = std::chrono::milliseconds(1000);
-        auto r = network::tcpProbe(host, port, po);
-        const bool ok = r && r->serviceReachable();
-        if (!self) return;
-        QMetaObject::invokeMethod(
-            self.data(),
-            [self, key, ok] {
-                if (!self) return;
-                auto* sp = self->sessionByKey(key);
-                if (!sp) return;
-                sp->probeInFlight = false;
-                self->count("wake_probes");
-                if (!ok || sp->sm.state() != SessionState::Probing || sp->workerLive) return;
-                sp->wakeTimer->stop();
-                self->beginAttempt(*sp);
-            },
-            Qt::QueuedConnection);
-    });
-}
-
-// ---------------- clipboard ----------------
-
-clipboard::TrustZone Core::zoneOf(const std::string& endpointKey) const {
-    auto it = endpoints_.find(endpointKey);
-    if (it == endpoints_.end()) return clipboard::TrustZone::Untrusted;
-    switch (it->second.trust_zone()) {
-        case v1::TRUST_ZONE_PERSONAL: return clipboard::TrustZone::Personal;
-        case v1::TRUST_ZONE_WORK: return clipboard::TrustZone::Work;
-        case v1::TRUST_ZONE_RESTRICTED: return clipboard::TrustZone::Production;
-        case v1::TRUST_ZONE_CUSTOM: return clipboard::TrustZone::Lab;
-        default: return clipboard::TrustZone::Untrusted;
-    }
-}
-
-void Core::onWorkerClipboardOffer(SessionRt& s, const v1::ClipboardOffer& offer) {
-    if (shieldActive() || offer.formats_size() > 16 || offer.offer_id().size() > 64) return;
-    clipboard::OfferAnnouncement ann;
-    ann.endpoint = persist::idFromBytes<EndpointId>(s.endpointKey);
-    ann.session = s.id;
-    ann.zone = zoneOf(s.endpointKey);
-    ann.sizeBytes = offer.total_size_bytes();
-    ann.sensitive = offer.sensitive();
-    for (const auto& f : offer.formats()) {
-        switch (f.format()) {
-            case v1::CLIPBOARD_FORMAT_TEXT_UTF8: ann.formats.push_back(clipboard::ClipboardFormat::PlainText); break;
-            case v1::CLIPBOARD_FORMAT_HTML: ann.formats.push_back(clipboard::ClipboardFormat::Html); break;
-            case v1::CLIPBOARD_FORMAT_IMAGE_PNG: ann.formats.push_back(clipboard::ClipboardFormat::Image); break;
-            case v1::CLIPBOARD_FORMAT_FILE_LIST: ann.formats.push_back(clipboard::ClipboardFormat::FileList); break;
-            default: ann.formats.push_back(clipboard::ClipboardFormat::Other); break;
-        }
-    }
-    const auto r = broker_.announceOffer(ann, clipboard::Clock::now());
-    count(std::string("clipboard_offer_") + clipboard::toString(r.disposition));
-    if (r.disposition != clipboard::OfferDisposition::Accepted &&
-        r.disposition != clipboard::OfferDisposition::AcceptedNoText)
-        return;
-    offers_[r.entry] = OfferRef{r.entry, s.key, offer.offer_id()};
-    while (offers_.size() > 64) offers_.erase(offers_.begin());
-    if (r.needsContentFetch) {
-        v1::CoreToWorker m;
-        auto* q = m.mutable_clipboard_request();
-        q->set_offer_id(offer.offer_id());
-        q->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
-        q->set_max_bytes(broker_.config().policy.maxTextBytes);
-        sendToWorker(s, m);
-    }
-    v1::StateEvent ev;  // origin-tagged, content-free
-    auto* o = ev.mutable_clipboard_offer();
-    std::string id(16, '\0');
-    for (int i = 0; i < 8; ++i) id[static_cast<std::size_t>(i)] = static_cast<char>((r.entry >> (8 * i)) & 0xff);
-    o->set_offer_id(id);
-    o->set_origin_session_id(s.key);
-    o->set_origin_endpoint_id(s.endpointKey);
-    *o->mutable_formats() = offer.formats();
-    if (auto it = endpoints_.find(s.endpointKey); it != endpoints_.end()) {
-        o->set_trust_zone(it->second.trust_zone());
-        o->set_trust_zone_name(it->second.trust_zone_name());
-    }
-    o->set_total_size_bytes(offer.total_size_bytes());
-    o->set_sensitive(offer.sensitive());
-    broadcast(std::move(ev));
-}
-
-void Core::onWorkerClipboardData(SessionRt& s, const v1::ClipboardData& data) {
-    if (data.error().code() != v1::ERROR_CODE_OK) return;
-    for (auto& [entry, ref] : offers_) {
-        if (ref.sessionKey != s.key || ref.workerOfferId != data.offer_id()) continue;
-        auto r = broker_.provideContent(entry, data.data(), clipboard::Clock::now());
-        count(r ? "clipboard_content_fetched" : "clipboard_content_rejected");
-        return;
-    }
-}
-
-void Core::onWorkerClipboardRequest(SessionRt& s, const v1::ClipboardRequest& req) {
-    v1::CoreToWorker m;
-    auto* d = m.mutable_clipboard_data();
-    d->set_offer_id(req.offer_id());
-    d->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
-    auto it = deliveries_.find(req.offer_id());
-    if (it == deliveries_.end() || it->second.targetSession != s.key || shieldActive() ||
-        req.format() != v1::CLIPBOARD_FORMAT_TEXT_UTF8) {
-        d->mutable_error()->set_code(v1::ERROR_CODE_NOT_FOUND);
-        d->mutable_error()->set_message("no clipboard delivery pending for this session");
-        sendToWorker(s, m);
-        return;
-    }
-    d->set_data(std::string(it->second.text.view()));
-    sendToWorker(s, m);
-    vault::secureZero(d->mutable_data()->data(), d->data().size());
-    deliveries_.erase(it);
-    count("clipboard_deliveries");
-}
-
-Status Core::clipboardPaste(const Args& args, ResultMap* result) {
-    if (shieldActive()) return fail(ErrorCode::Locked, "shield is active");
-    auto* s = sessionByKey(focused_);
-    if (!s || !session::isConnected(s->sm.state())) return fail(ErrorCode::Unavailable, "no connected focused endpoint");
-    auto cur = broker_.current();
-    if (!cur) return fail(ErrorCode::NotFound, "clipboard broker holds no item");
-    auto cit = args.find("confirm");
-    const bool confirmed = cit != args.end() && cit->second == "true";
-    clipboard::PasteTarget target{persist::idFromBytes<EndpointId>(s->endpointKey), s->id, zoneOf(s->endpointKey)};
-    auto out = broker_.requestPaste(cur->id, target, confirmed, clipboard::Clock::now());
-    if (!out) return std::unexpected(out.error());
-    (*result)["status"] = clipboard::toString(out->status);
-    (*result)["origin_zone"] = clipboard::toString(out->origin.zone);
-    (*result)["target_zone"] = clipboard::toString(target.zone);
-    switch (out->status) {
-        case clipboard::PasteStatus::Delivered: {
-            auto id = ipc::generateToken(16);
-            if (!id) return std::unexpected(id.error());
-            v1::CoreToWorker m;
-            auto* o = m.mutable_offer_clipboard();
-            o->set_offer_id(*id);
-            o->set_origin_endpoint_id(out->origin.endpoint.value.toBytes());
-            auto* f = o->add_formats();
-            f->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
-            f->set_size_bytes(out->text.size());
-            o->set_total_size_bytes(out->text.size());
-            const std::uint64_t size = out->text.size();
-            deliveries_.clear();  // one pending delivery at a time
-            deliveries_[*id] = Delivery{std::move(out->text), s->key};
-            if (!sendToWorker(*s, m)) return fail(ErrorCode::Unavailable, "worker not reachable");
-            if (out->decision.crossesZones)
-                audit(storage::AuditEventType::ClipboardCrossZone, "clipboard.crossed_zone", s->endpointKey, s->key,
-                      {{"source_zone", clipboard::toString(out->origin.zone)},
-                       {"target_zone", clipboard::toString(target.zone)},
-                       {"format", "text"},
-                       {"byte_count", std::to_string(size)}});
-            return {};
-        }
-        case clipboard::PasteStatus::NeedsConfirmation:
-            (*result)["status"] = "needs_confirmation";  // re-invoke with confirm=true after the user approved
-            (*result)["accepted"] = "false";
-            notify("warning", "Clipboard paste crosses trust zones and needs confirmation", s->endpointKey);
-            return {};
-        case clipboard::PasteStatus::SuppressedSameOrigin:
-            (*result)["accepted"] = "false";
-            return {};
-        case clipboard::PasteStatus::Denied:
-            return fail(ErrorCode::PermissionDenied, "clipboard transfer denied by trust-zone policy: " + out->decision.reason);
-        case clipboard::PasteStatus::ContentNotFetched:
-            return fail(ErrorCode::Unavailable, "clipboard content has not been fetched from its origin yet");
-        default:
-            return fail(ErrorCode::Unsupported, "clipboard format not supported");
-    }
-}
-
-void Core::clipboardClear() {
-    broker_.clearAll(clipboard::Clock::now());
-    offers_.clear();
-    deliveries_.clear();
-    count("clipboard_clears");
+    // Unlock: sessions the lock policy closed (and anything else the policy wants) come back.
+    if (!controllerLocked && lockChanged) evaluatePersistence("controller unlocked", true);
 }
 
 }  // namespace rws::core

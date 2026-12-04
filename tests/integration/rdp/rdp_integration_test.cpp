@@ -100,10 +100,6 @@ struct Session {
             std::lock_guard lk(m);
             if (s.bgra.size() == static_cast<std::size_t>(s.width) * s.height * 4) ++pointerShapes;
         };
-        cb.onRemoteClipboardText = [this](std::string t) {
-            std::lock_guard lk(m);
-            remoteClip = std::move(t);
-        };
         engine = std::make_unique<RdpEngine>(sink, cb);
         auto st = engine->start(p);
         ASSERT_TRUE(st.has_value()) << st.error().message;
@@ -218,7 +214,10 @@ TEST_F(RdpIntegration, A_ConnectTofuFramebufferAndInput) {
 
     // wheel is accepted; optional features answer honestly according to negotiated capabilities
     EXPECT_TRUE(s.engine->sendWheel(120, false, 150, 120));
-    EXPECT_EQ(s.engine->requestMonitorLayout({MonitorRequest{}, MonitorRequest{}}).error().code, ErrorCode::Unsupported);
+    if (!s.engine->capabilities().dynamicResolution) {
+        const std::vector<MonitorRequest> two{{Rect{0, 0, 800, 600}, true, 100}, {Rect{800, 0, 800, 600}, false, 100}};
+        EXPECT_EQ(s.engine->requestMonitorLayout(two).error().code, ErrorCode::Unsupported);
+    }
     auto rs = s.engine->requestResize(800, 600, 100, true);
     if (!caps.dynamicResolution && !s.engine->capabilities().dynamicResolution) {
         ASSERT_FALSE(rs);
