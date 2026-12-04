@@ -62,3 +62,12 @@ xrdp, TigerVNC (Xvnc), x11vnc, Xvfb, openbox, xterm, xdotool, ImageMagick, clang
 | `tools/*`, `tests/*` | Each subdirectory independently owned (auto-discovered by CMake) |
 | `docs`, `packaging`, `.github`, `third_party` | Docs, ADRs, CI, packaging |
 | `libs/seamless` | Seamless application windows: remote windows as local host-coloured windows (ADR 0009) |
+
+## Working rules for concurrent work streams (phase 2 onward)
+
+- Build trees live on the data drive at their REAL path: `-B /mnt/data/RemoteWM/build/<stream>` (the `build/` symlink
+  breaks Qt automoc). Never write build trees or other large files under `/tmp` (it is RAM-backed).
+- Protobuf files are shared: make additive edits only (new messages with unique names; new fields inside existing
+  messages only from your assigned field-number range), never renumber or remove, and rebuild `rws_proto` after editing.
+- Other streams are editing their own directories at the same time; a transient build break in a module you do not own
+  is expected — retry after a minute rather than fixing someone else's file.
