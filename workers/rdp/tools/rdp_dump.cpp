@@ -77,6 +77,7 @@ int main(int argc, char** argv) {
     if (argc < 4) {
         std::fprintf(stderr, "usage: %s <host> <port> <user> [--domain D] [--seconds N] [--out f.ppm] "
                              "[--security nla|any|tls] [--pin HEX|--tofu] [--size WxH] [--type TEXT] [--click X,Y] [--verbose]\n"
+                             "  [--audio] [--monitors WxH+X+Y,...] [--resize WxH] [--drive DIR[:rw]] [--gateway HOST[:PORT]]\n"
                              "password is read from stdin\n", argv[0]);
         return 2;
     }
@@ -90,6 +91,7 @@ int main(int argc, char** argv) {
     std::string out = "rdp-dump.ppm", typeText;
     bool tofu = false, verbose = false;
     int clickX = -1, clickY = -1;
+    unsigned resizeW = 0, resizeH = 0;
     for (int i = 4; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -106,6 +108,32 @@ int main(int argc, char** argv) {
         } else if (a == "--size") {
             unsigned w = 0, h = 0;
             if (std::sscanf(next().c_str(), "%ux%u", &w, &h) == 2) { p.width = w; p.height = h; }
+        } else if (a == "--audio") {
+            p.audioPlayback = true;
+        } else if (a == "--resize") {
+            std::sscanf(next().c_str(), "%ux%u", &resizeW, &resizeH);
+        } else if (a == "--monitors") {
+            std::string v = next();
+            for (std::size_t pos = 0; pos < v.size();) {
+                std::size_t comma = v.find(',', pos);
+                if (comma == std::string::npos) comma = v.size();
+                int w = 0, h = 0, x = 0, y = 0;
+                if (std::sscanf(v.substr(pos, comma - pos).c_str(), "%dx%d%d%d", &w, &h, &x, &y) == 4)
+                    p.monitors.push_back(MonitorRequest{Rect{x, y, w, h}, p.monitors.empty(), 100});
+                pos = comma + 1;
+            }
+        } else if (a == "--drive") {
+            std::string v = next();
+            p.drive.enabled = true;
+            if (v.size() > 3 && v.substr(v.size() - 3) == ":rw") { p.drive.readOnly = false; v.resize(v.size() - 3); }
+            p.drive.path = v;
+        } else if (a == "--gateway") {
+            std::string v = next();
+            if (const auto c = v.rfind(':'); c != std::string::npos) {
+                p.gateway.port = static_cast<std::uint16_t>(std::atoi(v.substr(c + 1).c_str()));
+                v.resize(c);
+            }
+            p.gateway.host = v;
         } else if (a == "--click") {
             std::sscanf(next().c_str(), "%d,%d", &clickX, &clickY);
         } else {
@@ -143,9 +171,32 @@ int main(int argc, char** argv) {
         return tofu ? CertDecision::AcceptOnce : CertDecision::Reject;
     };
     cb.onPointerShape = [](const PointerShape& s) { std::printf("pointer %ux%u hot=%u,%u\n", s.width, s.height, s.hotX, s.hotY); };
-    cb.onRemoteClipboardText = [](std::string t) { std::printf("remote clipboard text: %zu bytes\n", t.size()); };
+    cb.onRemoteClipboardFormats = [](const ClipFormatSet& f) {
+        std::printf("remote clipboard formats: text=%d html=%d image=%d\n", f.text, f.html, f.image);
+    };
+    cb.onMonitorLayout = [](const MonitorLayout& l) {
+        std::printf("layout desktop=%ux%u matches_request=%d max_monitors=%u monitors=%zu\n", l.desktopWidth, l.desktopHeight,
+                    l.matchesRequest, l.maxMonitors, l.monitors.size());
+    };
+    cb.onDisplayRequestResult = [](const DisplayRequestResult& r) {
+        std::printf("display request applied=%d size=%ux%u %s\n", r.applied, r.width, r.height, r.status ? "" : r.status.error().message.c_str());
+    };
+    cb.onCapabilities = [](const RdpCapabilities& c) {
+        std::printf("caps disp=%d max_monitors=%u multimon=%d clipboard=%d audio=%d drive=%d\n", c.dynamicResolution, c.dispMaxMonitors,
+                    c.multiMonitor, c.clipboardText, c.audioPlayback, c.driveRedirection);
+    };
+    // --audio: PCM is counted and discarded (this tool never opens an audio device).
+    struct CountingBackend : IAudioBackend {
+        Status open(const AudioFormat& f) override { std::printf("audio open %u Hz %u ch\n", f.sampleRate, f.channels); return {}; }
+        Status write(std::span<const std::uint8_t> pcm) override { total += pcm.size(); return {}; }
+        void close() override { std::printf("audio close, %llu bytes so far\n", static_cast<unsigned long long>(total)); }
+        std::uint64_t total = 0;
+    };
+    AudioPlayer player([] { return std::make_unique<CountingBackend>(); },
+                       [](const AudioStatus& a) { std::printf("audio state=%s negotiated=%d\n", toString(a.state), a.negotiated); });
+    player.setMuted(false);
 
-    RdpEngine engine(sink, cb);
+    RdpEngine engine(sink, cb, p.audioPlayback ? &player : nullptr);
     if (auto s = engine.start(p); !s) {
         std::fprintf(stderr, "start failed: %s: %s\n", rws::toString(s.error().code), s.error().message.c_str());
         return 2;
@@ -177,6 +228,11 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
         (void)engine.releaseAllKeys();
+        if (resizeW) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            auto rs = engine.requestResize(resizeW, resizeH, 100, true);
+            std::printf("resize request: %s\n", rs ? "sent" : rs.error().message.c_str());
+        }
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
         while (st == 1 && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(50));
         const auto snap = sink.snapshot();

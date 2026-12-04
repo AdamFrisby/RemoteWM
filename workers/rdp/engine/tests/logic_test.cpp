@@ -83,35 +83,31 @@ TEST(SettingsPlan, RejectsBadInput) {
     expectCode(p, ErrorCode::InvalidArgument);
     p = good(); p.pinnedCertSha256 = "abcd";
     expectCode(p, ErrorCode::InvalidArgument);
-    p = good(); p.gatewayHost = "gw.example";
-    expectCode(p, ErrorCode::Unsupported);
-    p = good(); p.multiMonitor = true;
-    expectCode(p, ErrorCode::Unsupported);
     p = good(); p.colorDepth = 16;
     expectCode(p, ErrorCode::Unsupported);
 }
 
-TEST(SettingsPlan, AudioRequestIsNotFaked) {
-    auto p = good();
-    p.audioPlayback = true;
-    auto s = buildSettingsPlan(p);
-    ASSERT_TRUE(s);
-    EXPECT_FALSE(s->audioPlayback);
-}
-
-TEST(Engine, StartRejectsGatewayHonestly) {
+TEST(Engine, OfflineCallsAnswerHonestly) {
     MemoryFrameSink sink;
     RdpEngine e(sink, {});
-    auto p = good();
-    p.gatewayHost = "gw";
-    auto st = e.start(p);
-    ASSERT_FALSE(st);
-    EXPECT_EQ(st.error().code, ErrorCode::Unsupported);
     EXPECT_EQ(e.state(), ConnectionState::Idle);
     EXPECT_EQ(e.sendKey(0x1E, false, true).error().code, ErrorCode::Unavailable);
-    EXPECT_EQ(e.requestMonitorLayout({{}, {}}).error().code, ErrorCode::Unsupported);
+    EXPECT_EQ(e.requestMonitorLayout({{}, {}}).error().code, ErrorCode::InvalidArgument);  // zero-sized monitors
+    const std::vector<MonitorRequest> two{{Rect{0, 0, 800, 600}, true, 100}, {Rect{800, 0, 800, 600}, false, 100}};
+    EXPECT_EQ(e.requestMonitorLayout(two).error().code, ErrorCode::Unavailable);
+    EXPECT_EQ(e.setClipboardOffer(ClipFormatSet{true, true, false}).error().code, ErrorCode::Unavailable);
+    EXPECT_EQ(e.requestRemoteClipboard(ClipFormat::Html).error().code, ErrorCode::Unavailable);
     EXPECT_FALSE(e.capabilities().audioPlayback);
+    EXPECT_FALSE(e.capabilities().driveRedirection);
+    EXPECT_FALSE(e.capabilities().multiMonitor);
     EXPECT_EQ(RdpEngine::freerdpBuildVersion().substr(0, 2), "3.");
+    // invalid parameters never start a thread
+    auto p = good();
+    p.gateway.host = "bad host";
+    auto st = e.start(p);
+    ASSERT_FALSE(st);
+    EXPECT_EQ(st.error().code, ErrorCode::InvalidArgument);
+    EXPECT_EQ(e.state(), ConnectionState::Idle);
 }
 
 TEST(Pin, NormalizeAndCompare) {

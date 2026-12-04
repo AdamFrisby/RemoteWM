@@ -1,6 +1,7 @@
 // RdpEngine: RAII wrapper around one FreeRDP 3 client context running on its own thread
 // (design §21.4, §25). One engine == one RDP connection; create a new engine to reconnect.
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "rws/base/result.h"
+#include "rws/rdp/audio.h"
 #include "rws/rdp/frame_sink.h"
 #include "rws/rdp/types.h"
 
@@ -32,13 +34,29 @@ struct RdpCallbacks {
     std::function<void(const PointerShape&)> onPointerShape;
     std::function<void(PointerMode)> onPointerMode;              // Hidden / SystemDefault
     std::function<void(std::uint32_t x, std::uint32_t y)> onPointerPosition;  // server warp
-    std::function<void(bool hasText)> onRemoteClipboardFormats;
-    std::function<void(std::string utf8)> onRemoteClipboardText;  // never log
+    // ---- display ----
+    std::function<void(const MonitorLayout&)> onMonitorLayout;  // after connect and whenever it changes
+    // Once per display request that was actually sent to the server: applied, or timed out.
+    std::function<void(const DisplayRequestResult&)> onDisplayRequestResult;
+    // ---- clipboard: lazy in both directions; payloads must never be logged ----
+    // The remote clipboard changed and offers these formats (empty set = cleared). Nothing is
+    // fetched until requestRemoteClipboard().
+    std::function<void(const ClipFormatSet&)> onRemoteClipboardFormats;
+    // Answer to requestRemoteClipboard(): UTF-8 text, UTF-8 HTML fragment or PNG bytes.
+    std::function<void(std::uint64_t requestId, ClipFormat, Result<std::vector<std::uint8_t>>)> onRemoteClipboardData;
+    // The remote is pasting a format announced with setClipboardOffer(): answer with
+    // provideClipboardData(requestId, ...) within kLocalClipboardAnswerTimeout or it fails.
+    std::function<void(std::uint64_t requestId, ClipFormat)> onLocalClipboardRequest;
 };
+
+inline constexpr std::chrono::milliseconds kLocalClipboardAnswerTimeout{8000};
+inline constexpr std::chrono::milliseconds kRemoteClipboardAnswerTimeout{10000};
 
 class RdpEngine {
 public:
-    RdpEngine(IFrameSink& sink, RdpCallbacks callbacks);
+    // `audio` (optional, must outlive the engine) receives rdpsnd PCM; without it audio playback is
+    // never negotiated.
+    RdpEngine(IFrameSink& sink, RdpCallbacks callbacks, IAudioSink* audio = nullptr);
     ~RdpEngine();  // stop()
     RdpEngine(const RdpEngine&) = delete;
     RdpEngine& operator=(const RdpEngine&) = delete;
@@ -70,13 +88,24 @@ public:
     // channel was not negotiated.
     Status requestResize(std::uint32_t width, std::uint32_t height, std::uint32_t scalePercent = 100,
                          bool force = false);
-    // §25.5 stub: more than one monitor => Unsupported; one monitor == requestResize.
-    Status requestMonitorLayout(const std::vector<MonitorRequest>& monitors);
+    // §25.5: sends a DISPLAYCONTROL monitor layout (1..n monitors, validated by planMonitorLayout
+    // against the server's limits). Unsupported if the channel was not negotiated or the server
+    // allows fewer monitors.
+    Status requestMonitorLayout(const std::vector<MonitorRequest>& monitors, bool force = true);
+    MonitorLayout monitorLayout() const;  // layout currently in effect
     Status setOutputSuppressed(bool suppressed);  // Unsupported if not negotiated
     Status requestRefresh();
 
-    // ---- clipboard (text only) ----
-    Status setClipboardText(std::string_view utf8);  // announces CF_UNICODETEXT to the server
+    // ---- clipboard (text, HTML, images; §16.5) ----
+    // Announces which formats the controller side can provide; data is requested lazily through
+    // onLocalClipboardRequest only when the remote pastes. Replaces any previous offer.
+    Status setClipboardOffer(const ClipFormatSet& formats);
+    Status provideClipboardData(std::uint64_t requestId, Result<std::vector<std::uint8_t>> data);
+    // Asks the remote for one of the formats it announced. The answer arrives through
+    // onRemoteClipboardData with the returned id. NotFound if the format is not on offer.
+    Result<std::uint64_t> requestRemoteClipboard(ClipFormat format);
+    // Eager convenience: offers text only and answers requests from this copy.
+    Status setClipboardText(std::string_view utf8);
     Status clearClipboard();
 
     static std::string freerdpVersion();        // runtime library version

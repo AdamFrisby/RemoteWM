@@ -3,6 +3,8 @@
 // Threads: the Qt main thread owns IPC and all worker state; the engine thread only calls the
 // RingSink and the RdpCallbacks below, which marshal to the Qt thread with queued invocations.
 // The engine thread blocks on core only inside Waiter::wait (bounded).
+// Audio: rdpsnd PCM -> rdp::AudioPlayer (bounded queue) -> its own thread -> PulseAudio/PipeWire-pulse;
+// never the engine or Qt thread. The player's status callback is marshalled to the Qt thread.
 #include <sys/random.h>
 #include <unistd.h>
 
@@ -12,6 +14,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 
@@ -126,7 +129,13 @@ private:
 class Worker {
 public:
     Worker(SessionId session, QString socketPath, std::string token)
-        : session_(session), client_(std::move(socketPath)), token_(std::move(token)), sink_(*this, session) {}
+        : session_(session), client_(std::move(socketPath)), token_(std::move(token)), sink_(*this, session) {
+        // Without a compiled-in backend rdpsnd is never negotiated (capability stays false).
+        if (rdp::pulseBackendBuilt())
+            audio_ = std::make_unique<rdp::AudioPlayer>(
+                rdp::makePulseBackendFactory("Remote Workspace Shell", "RDP session " + session.toString().substr(0, 8)),
+                [this](const rdp::AudioStatus& st) { toMain([this, st] { onAudioStatus(st); }); });
+    }
 
     int run() {
         client_.setAutoReconnect(false);
@@ -177,6 +186,9 @@ public:
             r->set_surface_id(surfaceId_.value.toBytes());
             r->set_width(w);
             r->set_height(h);
+            // Monitor rects only when they describe this very size (the layout event follows otherwise).
+            if (layout_.desktopWidth == w && layout_.desktopHeight == h)
+                for (const auto& mon : layout_.monitors) fillRect(*r->add_monitors(), mon.rect);
             send(m);
         });
     }
@@ -188,6 +200,12 @@ private:
         s.clear();
     }
     static std::uint64_t nowNs() { return frame::monotonicNowNs(); }
+    static void fillRect(pb::Rect& out, const rdp::Rect& r) {
+        out.set_x(r.x);
+        out.set_y(r.y);
+        out.set_width(static_cast<std::uint32_t>(std::max(r.w, 0)));
+        out.set_height(static_cast<std::uint32_t>(std::max(r.h, 0)));
+    }
 
     void send(pb::WorkerToCore& m) {
         m.set_schema_version(ipc::kSchemaVersion);
@@ -245,7 +263,10 @@ private:
                 return;
             }
             helloAccepted_ = true;
-            if (c.hello_reply().max_message_bytes()) client_.setMaxMessageBytes(c.hello_reply().max_message_bytes());
+            if (c.hello_reply().max_message_bytes()) {
+                client_.setMaxMessageBytes(c.hello_reply().max_message_bytes());
+                ipcMaxBytes_ = c.hello_reply().max_message_bytes();
+            }
             pb::WorkerToCore m;
             auto* r = m.mutable_worker_ready();
             r->set_protocol(pb::PROTOCOL_RDP);
@@ -266,22 +287,18 @@ private:
             }
             case pb::CoreToWorker::kDisconnect: stopEngine(true); break;
             case pb::CoreToWorker::kSetVisibility: onVisibility(c.set_visibility().tier()); break;
-            case pb::CoreToWorker::kRequestResolution: {
-                const auto& d = c.request_resolution().display();
-                if (engine_) {
-                    auto st = engine_->requestResize(d.width(), d.height(), d.scale_percent() ? d.scale_percent() : 100, true);
-                    if (!st) log::info(kLog, "worker.resize_not_applied", {{"code", toString(st.error().code)}, {"reason", st.error().message}});
-                }
-                break;
-            }
+            case pb::CoreToWorker::kRequestResolution: onRequestResolution(c.request_resolution()); break;
             case pb::CoreToWorker::kRequestFullRefresh: if (engine_) (void)engine_->requestRefresh(); break;
             case pb::CoreToWorker::kReleaseAllInput: releaseAll(); break;
             case pb::CoreToWorker::kSendSpecialKey: onSpecialKey(c.send_special_key().key()); break;
-            case pb::CoreToWorker::kSetClipboardPolicy: clipPolicy_ = c.set_clipboard_policy().policy(); break;
+            case pb::CoreToWorker::kSetClipboardPolicy: onClipboardPolicy(c.set_clipboard_policy().policy()); break;
             case pb::CoreToWorker::kOfferClipboard: onCoreOffer(c.offer_clipboard()); break;
-            case pb::CoreToWorker::kClipboardData: onCoreClipboardData(c.clipboard_data()); break;
+            case pb::CoreToWorker::kClipboardData: onCoreClipboardData(*c.mutable_clipboard_data()); break;
             case pb::CoreToWorker::kClipboardRequest: onCoreClipboardRequest(c.clipboard_request()); break;
-            case pb::CoreToWorker::kSetAudioPolicy: break;  // audio not implemented (capability false)
+            case pb::CoreToWorker::kSetAudioPolicy:
+                audioPolicy_ = c.set_audio_policy().policy();
+                applyAudioPolicy();
+                break;
             case pb::CoreToWorker::kShutdown: shutdown(0, "shutdown requested", true); break;
             case pb::CoreToWorker::kInput: onInput(c.input()); break;
             case pb::CoreToWorker::kWindowCommand: break;   // seamless windows not supported by this worker
@@ -300,7 +317,8 @@ private:
         if (c.display().height()) p.height = c.display().height();
         if (c.display().scale_percent()) p.scalePercent = c.display().scale_percent();
         if (c.display().color_depth()) p.colorDepth = c.display().color_depth();
-        p.multiMonitor = c.display().monitors_size() > 1;
+        // Multi-monitor (§25.5): explicit rects; a single rect is just the desktop size.
+        if (auto mons = monitorsFrom(c.display()); !mons.empty()) p.monitors = std::move(mons);
         p.security = c.security().require_nla() ? rdp::SecurityPolicy::NlaRequired : rdp::SecurityPolicy::NlaOrTls;
         if (auto it = c.protocol_options().find("rdp.security"); it != c.protocol_options().end()) {
             if (it->second == "nla") p.security = rdp::SecurityPolicy::NlaRequired;
@@ -311,12 +329,46 @@ private:
             }
         }
         p.pinnedCertSha256 = c.security().pinned_fingerprint_sha256();
-        p.gatewayHost = c.gateway_host();
+        // RDP Gateway (UC-110): separate host, account, credential kind and certificate pin.
+        p.gateway.host = c.gateway_host();
+        if (!p.gateway.host.empty()) {
+            p.gateway.port = static_cast<std::uint16_t>(c.gateway_port() ? std::min<std::uint32_t>(c.gateway_port(), 65535) : 443);
+            p.gateway.username = c.gateway_username();
+            p.gateway.domain = c.gateway_domain();
+            p.gateway.pinnedCertSha256 = c.gateway_pinned_fingerprint_sha256();
+        }
+        gatewayUsernameHint_ = c.gateway_username();
+        // File transfer (§16.6): one explicit broker directory, off unless core enables it.
+        if (c.has_drive_redirection() && c.drive_redirection().enabled()) {
+            p.drive.enabled = true;
+            p.drive.path = c.drive_redirection().directory();
+            p.drive.name = c.drive_redirection().name().empty() ? "RWS" : c.drive_redirection().name();
+            p.drive.readOnly = c.drive_redirection().read_only();
+        }
         if (c.connect_timeout_ms()) p.connectTimeoutMs = c.connect_timeout_ms();
         clipPolicy_ = c.clipboard_policy();
         p.clipboardText = clipPolicy_.direction() != pb::CLIPBOARD_DIRECTION_DISABLED;
-        if (clipPolicy_.max_bytes()) p.clipboardCapBytes = std::min<std::uint64_t>(clipPolicy_.max_bytes(), rdp::kDefaultClipboardCapBytes);
-        p.audioPlayback = false;
+        p.clipboardCapBytes = textCap();
+        p.clipboardImageCapBytes = imageCap();
+        // Audio (§25.8): negotiated whenever a backend is built, unless the profile opts out with
+        // protocol option rdp.audio=off. Whether anything is audible is policy (starts muted; core's
+        // SetAudioPolicy un-mutes the focused/pinned session).
+        {
+            auto it = c.protocol_options().find("rdp.audio");
+            p.audioPlayback = audio_ != nullptr && !(it != c.protocol_options().end() && it->second == "off");
+        }
+        audioPolicy_ = c.audio_policy();
+        tier_ = c.initial_visibility();
+        if (audio_) audio_->reset();
+        applyAudioPolicy();
+        remoteOfferId_.clear();
+        coreOfferId_.clear();
+        remoteOfferFormats_ = {};
+        clipFetches_.clear();
+        pendingLocalClip_.reset();
+        layout_ = {};
+        layoutSent_ = false;
+        audioSent_.reset();
         securityLevel_ = c.security().level();
         viewOnly_ = c.view_only();
         wantHidden_ = c.initial_visibility() == pb::VISIBILITY_TIER_HIDDEN_PERSISTENT ||
@@ -328,7 +380,7 @@ private:
 
         credWaiter_.cancel(false);
         certWaiter_.cancel(false);
-        engine_ = std::make_unique<RdpEngine>(sink_, makeCallbacks());
+        engine_ = std::make_unique<RdpEngine>(sink_, makeCallbacks(), audio_.get());
         if (auto st = engine_->start(p); !st) {
             engine_.reset();
             sendState(pb::WORKER_CONNECTION_STATE_FAILED, st.error(), false);
@@ -348,8 +400,9 @@ private:
                 pb::WorkerToCore m;
                 auto* a = m.mutable_authentication_requested();
                 a->set_request_id(id);
-                a->set_kind(pb::CREDENTIAL_KIND_PASSWORD);
-                a->set_username_hint(r.usernameHint.empty() ? usernameHint_ : r.usernameHint);
+                const bool gw = r.reason == rdp::AuthReason::Gateway;
+                a->set_kind(gw ? pb::CREDENTIAL_KIND_GATEWAY_PASSWORD : pb::CREDENTIAL_KIND_PASSWORD);
+                a->set_username_hint(!r.usernameHint.empty() ? r.usernameHint : gw ? gatewayUsernameHint_ : usernameHint_);
                 a->set_domain_hint(r.domainHint);
                 send(m);
             });
@@ -373,6 +426,7 @@ private:
                 p->mutable_identity()->set_chain_trusted(false);  // chain is not evaluated: pin/TOFU only
                 p->set_matches_pinned(info.pin == rdp::PinStatus::Match);
                 p->set_changed_from_pinned(info.pin == rdp::PinStatus::Mismatch);
+                p->set_gateway(info.gateway);
                 send(m);
             });
             if (!needDecision) return rdp::CertDecision::Reject;  // Match is accepted by the engine regardless
@@ -426,8 +480,21 @@ private:
                 send(m);
             });
         };
-        cb.onRemoteClipboardText = [this](std::string text) {
-            toMain([this, text = std::move(text)]() mutable { onRemoteClipboard(std::move(text)); });
+        cb.onRemoteClipboardFormats = [this, epoch](const rdp::ClipFormatSet& f) {
+            toMain([this, epoch, f] { if (epoch == engineEpoch_) onRemoteClipboardFormats(f); });
+        };
+        cb.onRemoteClipboardData = [this, epoch](std::uint64_t id, rdp::ClipFormat f, Result<std::vector<std::uint8_t>> r) {
+            auto shared = std::make_shared<Result<std::vector<std::uint8_t>>>(std::move(r));
+            toMain([this, epoch, id, f, shared] { if (epoch == engineEpoch_) onRemoteClipboardData(id, f, std::move(*shared)); });
+        };
+        cb.onLocalClipboardRequest = [this, epoch](std::uint64_t id, rdp::ClipFormat f) {
+            toMain([this, epoch, id, f] { if (epoch == engineEpoch_) onRemotePasteRequest(id, f); });
+        };
+        cb.onMonitorLayout = [this, epoch](const rdp::MonitorLayout& l) {
+            toMain([this, epoch, l] { if (epoch == engineEpoch_) sendMonitorLayout(l); });
+        };
+        cb.onDisplayRequestResult = [this, epoch](const rdp::DisplayRequestResult& r) {
+            toMain([this, epoch, r] { if (epoch == engineEpoch_) sendDisplayResult(r.applied, r.status, r.width, r.height); });
         };
         return cb;
     }
@@ -455,10 +522,12 @@ private:
             case rdp::ConnectionState::Connected:
                 sendState(pb::WORKER_CONNECTION_STATE_CONNECTED);
                 applyVisibility(false);
+                if (engine_) sendMonitorLayout(engine_->monitorLayout());
                 break;
             case rdp::ConnectionState::Disconnecting: sendState(pb::WORKER_CONNECTION_STATE_DISCONNECTING); break;
             case rdp::ConnectionState::Disconnected: {
                 engine_.reset();  // joins the (finished) engine thread
+                if (audio_) audio_->reset();
                 destroySurfaceAndAnnounce();
                 heldButtons_ = 0;
                 if (e) {
@@ -490,6 +559,7 @@ private:
         (void)engine_->releaseAllKeys();
         if (announce) sendState(pb::WORKER_CONNECTION_STATE_DISCONNECTING);
         engine_.reset();
+        if (audio_) audio_->reset();
         credWaiter_.cancel(false);
         certWaiter_.cancel(false);
         destroySurfaceAndAnnounce();
@@ -518,7 +588,7 @@ private:
         k->set_protocol(pb::PROTOCOL_RDP);
         k->set_mode(pb::SESSION_MODE_SESSION);
         k->mutable_video()->set_dynamic_resolution(c.dynamicResolution);
-        k->mutable_video()->set_multi_monitor(false);
+        k->mutable_video()->set_multi_monitor(c.multiMonitor);
         k->mutable_video()->set_remote_cursor(true);
         k->mutable_video()->set_relative_pointer(c.relativeMouse);
         k->mutable_video()->set_max_width(rdp::kMaxDesktopDim);
@@ -527,8 +597,13 @@ private:
         k->mutable_input()->set_physical_scancodes(true);
         k->mutable_input()->set_secure_attention_sequence(pb::SECURE_ATTENTION_SUPPORT_NATIVE);
         k->mutable_clipboard()->set_text(c.clipboardText);
-        k->mutable_audio()->set_playback(false);
+        k->mutable_clipboard()->set_html(c.clipboardHtml);
+        k->mutable_clipboard()->set_images(c.clipboardImages);
+        k->mutable_clipboard()->set_files(false);  // files travel through drive redirection, not cliprdr
+        k->mutable_audio()->set_playback(c.audioPlayback);  // only once the server announced rdpsnd formats
         k->mutable_audio()->set_capture(false);
+        k->set_drive_redirection(c.driveRedirection);
+        k->set_drive_redirection_read_only(c.driveReadOnly);
         k->mutable_session()->set_suppress_output(c.suppressOutput);
         k->mutable_identity()->set_encrypted_transport(c.securityProtocol != "rdp");
         k->mutable_identity()->set_peer_verified(true);  // connected => pin matched or TOFU accepted by core
@@ -662,6 +737,8 @@ private:
     // surface always carries an initial full frame; returning to an enabled tier un-suppresses and
     // requests a full refresh.
     void onVisibility(pb::VisibilityTier tier) {
+        tier_ = tier;
+        applyAudioPolicy();  // Shielded mutes regardless of the audio policy
         wantHidden_ = tier == pb::VISIBILITY_TIER_HIDDEN_PERSISTENT || tier == pb::VISIBILITY_TIER_SHIELDED;
         applyVisibility(true);
     }
@@ -681,64 +758,285 @@ private:
         }
     }
 
-    // ---- clipboard (text; contents never logged) ----
+    // ---- display (§25.4, §25.5) ----
+    static std::vector<rdp::MonitorRequest> monitorsFrom(const pb::DisplayRequest& d) {
+        std::vector<rdp::MonitorRequest> out;
+        const int n = std::min<int>(d.monitors_size(), static_cast<int>(rdp::kMaxMonitors) + 1);
+        for (int i = 0; i < n; ++i) {
+            const auto& r = d.monitors(i);
+            rdp::MonitorRequest m;
+            m.rect = rdp::Rect{r.x(), r.y(), static_cast<std::int32_t>(std::min<std::uint32_t>(r.width(), 65535)),
+                               static_cast<std::int32_t>(std::min<std::uint32_t>(r.height(), 65535))};
+            m.primary = static_cast<std::uint32_t>(i) == d.primary_monitor_index();
+            std::uint32_t scale = i < d.monitor_scale_percent_size() ? d.monitor_scale_percent(i) : 0;
+            if (!scale) scale = d.scale_percent() ? d.scale_percent() : 100;
+            m.scalePercent = scale;
+            out.push_back(m);
+        }
+        return out;
+    }
+    void sendDisplayResult(bool applied, const Status& st, std::uint32_t w, std::uint32_t h) {
+        pb::WorkerToCore m;
+        auto* r = m.mutable_display_request_result();
+        r->set_applied(applied);
+        if (!st) {
+            r->mutable_error()->set_code(toPb(st.error().code));
+            r->mutable_error()->set_message(st.error().message);
+        }
+        r->set_width(w);
+        r->set_height(h);
+        send(m);
+    }
+    void onRequestResolution(const pb::RequestResolution& rr) {
+        const auto& d = rr.display();
+        Status st = fail(ErrorCode::Unavailable, "not connected");
+        if (engine_) {
+            const bool force = !rr.automatic();  // automatic requests obey the §25.4 debounce guard
+            auto mons = monitorsFrom(d);
+            if (!mons.empty()) st = engine_->requestMonitorLayout(mons, force);
+            else st = engine_->requestResize(d.width(), d.height(), d.scale_percent() ? d.scale_percent() : 100, force);
+        }
+        if (!st) {
+            // Nothing was sent to the server: answer right away (the engine reports sent requests).
+            log::info(kLog, "worker.resize_not_applied", {{"code", toString(st.error().code)}, {"reason", st.error().message}});
+            sendDisplayResult(false, st, caps_.desktopWidth, caps_.desktopHeight);
+        }
+    }
+    void sendMonitorLayout(const rdp::MonitorLayout& l) {
+        if (l == layout_ && layoutSent_) return;
+        layout_ = l;
+        layoutSent_ = true;
+        pb::WorkerToCore m;
+        auto* e = m.mutable_remote_monitor_layout_changed();
+        e->set_surface_id(surfaceId_.value.toBytes());
+        e->set_desktop_width(l.desktopWidth);
+        e->set_desktop_height(l.desktopHeight);
+        e->set_matches_request(l.matchesRequest);
+        e->set_max_monitors(l.maxMonitors);
+        for (const auto& mon : l.monitors) {
+            auto* pm = e->add_monitors();
+            fillRect(*pm->mutable_rect(), mon.rect);
+            pm->set_primary(mon.primary);
+            pm->set_scale_percent(mon.scalePercent);
+        }
+        send(m);
+    }
+
+    // ---- audio (§17, §25.8) ----
+    // Audible only when core's policy says this session plays (follow-focus / pinned) and the
+    // session is not Shielded. Everything else keeps the channel alive but discards the PCM.
+    void applyAudioPolicy() {
+        if (!audio_) return;
+        const bool play = audioPolicy_.playback_enabled() &&
+                          (audioPolicy_.mode() == pb::AUDIO_MODE_FOLLOW_FOCUS || audioPolicy_.mode() == pb::AUDIO_MODE_PINNED);
+        const bool shielded = tier_ == pb::VISIBILITY_TIER_SHIELDED;
+        const float v = audioPolicy_.volume();
+        audio_->setVolume(v > 0.0f ? v : 1.0f);  // 0 / unset = full gain; silence is expressed by the mode
+        audio_->setMuted(!play || shielded);
+        onAudioStatus(audio_->status());
+    }
+    void onAudioStatus(const rdp::AudioStatus& st) {
+        if (!st.negotiated) {  // nothing to report before the channel exists
+            audioSent_.reset();
+            return;
+        }
+        rdp::AudioStatus effective = st;
+        if (audioSent_ && audioSent_->sameAs(effective)) return;
+        audioSent_ = effective;
+        pb::WorkerToCore m;
+        auto* a = m.mutable_audio_format_changed();
+        a->set_sample_rate(st.format.sampleRate);
+        a->set_channels(st.format.channels);
+        a->set_bits_per_sample(st.format.bitsPerSample);
+        a->set_codec("pcm_s16le");
+        a->set_playback_active(st.state == rdp::AudioOutputState::Playing);
+        switch (st.state) {
+            case rdp::AudioOutputState::Idle: a->set_output_state(pb::AUDIO_OUTPUT_STATE_IDLE); break;
+            case rdp::AudioOutputState::Playing: a->set_output_state(pb::AUDIO_OUTPUT_STATE_PLAYING); break;
+            case rdp::AudioOutputState::Muted: a->set_output_state(pb::AUDIO_OUTPUT_STATE_MUTED); break;
+            case rdp::AudioOutputState::NoAudioServer: a->set_output_state(pb::AUDIO_OUTPUT_STATE_NO_AUDIO_SERVER); break;
+            case rdp::AudioOutputState::NotBuilt: a->set_output_state(pb::AUDIO_OUTPUT_STATE_NOT_BUILT); break;
+        }
+        a->set_muted(st.muted);
+        a->set_volume(st.volume);
+        a->set_detail(st.detail);
+        a->set_frames_played(st.framesPlayed);
+        a->set_frames_dropped(st.framesDropped);
+        send(m);
+    }
+
+    // ---- clipboard (text / HTML / PNG; lazy both ways; contents never logged) ----
     bool clipToRemote() const {
         return clipPolicy_.direction() == pb::CLIPBOARD_DIRECTION_TO_REMOTE || clipPolicy_.direction() == pb::CLIPBOARD_DIRECTION_BIDIRECTIONAL;
     }
     bool clipFromRemote() const {
         return clipPolicy_.direction() == pb::CLIPBOARD_DIRECTION_FROM_REMOTE || clipPolicy_.direction() == pb::CLIPBOARD_DIRECTION_BIDIRECTIONAL;
     }
-    void onRemoteClipboard(std::string text) {
+    // Format allow-list (SetClipboardPolicy): text follows the direction; rich formats are opt-in.
+    bool formatAllowed(rdp::ClipFormat f) const {
+        switch (f) {
+            case rdp::ClipFormat::Text: return true;
+            case rdp::ClipFormat::Html: return clipPolicy_.allow_html();
+            case rdp::ClipFormat::Png: return clipPolicy_.allow_images();
+        }
+        return false;
+    }
+    std::size_t textCap() const {
+        return static_cast<std::size_t>(clipPolicy_.max_bytes() ? std::min<std::uint64_t>(clipPolicy_.max_bytes(), rdp::kDefaultClipboardCapBytes)
+                                                                 : rdp::kDefaultClipboardCapBytes);
+    }
+    // Images may be larger than text but must still fit one IPC message.
+    std::size_t imageCap() const {
+        const std::uint64_t ipc = ipcMaxBytes_ > 65536 ? ipcMaxBytes_ - 65536 : 0;
+        const std::uint64_t policy = clipPolicy_.max_bytes() ? clipPolicy_.max_bytes() : rdp::kMaxClipboardImageBytes;
+        return static_cast<std::size_t>(std::min({ipc, policy, static_cast<std::uint64_t>(rdp::kMaxClipboardImageBytes)}));
+    }
+    std::size_t capFor(rdp::ClipFormat f) const { return f == rdp::ClipFormat::Png ? imageCap() : textCap(); }
+    static std::optional<rdp::ClipFormat> fromPb(pb::ClipboardFormat f) {
+        switch (f) {
+            case pb::CLIPBOARD_FORMAT_TEXT_UTF8: return rdp::ClipFormat::Text;
+            case pb::CLIPBOARD_FORMAT_HTML: return rdp::ClipFormat::Html;
+            case pb::CLIPBOARD_FORMAT_IMAGE_PNG: return rdp::ClipFormat::Png;
+            default: return std::nullopt;
+        }
+    }
+    static pb::ClipboardFormat toPbFormat(rdp::ClipFormat f) {
+        return f == rdp::ClipFormat::Text ? pb::CLIPBOARD_FORMAT_TEXT_UTF8
+               : f == rdp::ClipFormat::Html ? pb::CLIPBOARD_FORMAT_HTML : pb::CLIPBOARD_FORMAT_IMAGE_PNG;
+    }
+    rdp::ClipFormatSet filterAllowed(rdp::ClipFormatSet f) const {
+        f.html = f.html && formatAllowed(rdp::ClipFormat::Html);
+        f.image = f.image && formatAllowed(rdp::ClipFormat::Png);
+        return f;
+    }
+    void onClipboardPolicy(const pb::ClipboardPolicy& p) {
+        clipPolicy_ = p;
+        // Withdraw whatever the new policy no longer permits.
+        if (!clipToRemote()) {
+            if (engine_ && !coreOfferId_.empty()) (void)engine_->clearClipboard();
+            coreOfferId_.clear();
+            coreOfferFormats_ = {};
+        } else if (engine_ && !coreOfferId_.empty()) {
+            const auto allowed = filterAllowed(coreOfferFormats_);
+            if (allowed.any()) (void)engine_->setClipboardOffer(allowed);
+            else (void)engine_->clearClipboard();
+        }
+        if (!clipFromRemote()) {
+            remoteOfferId_.clear();
+            remoteOfferFormats_ = {};
+        } else {
+            remoteOfferFormats_ = filterAllowed(remoteOfferFormats_);
+        }
+    }
+    // remote -> controller: announce only; data is fetched when core asks (paste).
+    void onRemoteClipboardFormats(rdp::ClipFormatSet formats) {
+        remoteOfferId_.clear();
+        remoteOfferFormats_ = {};
         if (!clipFromRemote()) return;
-        wipe(remoteClip_);
-        remoteClip_ = std::move(text);
+        formats = filterAllowed(formats);
+        if (!formats.any()) return;
         char id[16] = {};
         if (getrandom(id, sizeof id, 0) != sizeof id) return;
         remoteOfferId_.assign(id, sizeof id);
+        remoteOfferFormats_ = formats;
         pb::WorkerToCore m;
         auto* o = m.mutable_clipboard_offer();
         o->set_offer_id(remoteOfferId_);
         o->set_origin_session_id(session_.value.toBytes());
-        auto* f = o->add_formats();
-        f->set_format(pb::CLIPBOARD_FORMAT_TEXT_UTF8);
-        f->set_size_bytes(remoteClip_.size());
-        o->set_total_size_bytes(remoteClip_.size());
+        for (auto f : {rdp::ClipFormat::Text, rdp::ClipFormat::Html, rdp::ClipFormat::Png})
+            if (formats.has(f)) o->add_formats()->set_format(toPbFormat(f));  // size unknown until requested
         o->set_monotonic_time_ns(nowNs());
         send(m);
     }
-    void onCoreClipboardRequest(const pb::ClipboardRequest& r) {
+    void sendClipboardError(const std::string& offerId, pb::ClipboardFormat f, pb::ErrorCode code, const std::string& msg = {}) {
         pb::WorkerToCore m;
         auto* d = m.mutable_clipboard_data();
-        d->set_offer_id(r.offer_id());
-        d->set_format(pb::CLIPBOARD_FORMAT_TEXT_UTF8);
-        if (!clipFromRemote()) {
-            d->mutable_error()->set_code(pb::ERROR_CODE_PERMISSION_DENIED);
-        } else if (r.offer_id() != remoteOfferId_ || r.format() != pb::CLIPBOARD_FORMAT_TEXT_UTF8) {
-            d->mutable_error()->set_code(pb::ERROR_CODE_NOT_FOUND);
-        } else if (r.max_bytes() && remoteClip_.size() > r.max_bytes()) {
-            d->mutable_error()->set_code(pb::ERROR_CODE_RESOURCE_EXHAUSTED);
-        } else {
-            d->set_data(remoteClip_);
-        }
+        d->set_offer_id(offerId);
+        d->set_format(f);
+        d->mutable_error()->set_code(code);
+        d->mutable_error()->set_message(msg);
         send(m);
     }
+    void onCoreClipboardRequest(const pb::ClipboardRequest& r) {
+        const auto fmt = fromPb(r.format());
+        if (!clipFromRemote() || (fmt && !formatAllowed(*fmt))) return sendClipboardError(r.offer_id(), r.format(), pb::ERROR_CODE_PERMISSION_DENIED);
+        if (!fmt || remoteOfferId_.empty() || r.offer_id() != remoteOfferId_ || !remoteOfferFormats_.has(*fmt))
+            return sendClipboardError(r.offer_id(), r.format(), pb::ERROR_CODE_NOT_FOUND);
+        if (!engine_) return sendClipboardError(r.offer_id(), r.format(), pb::ERROR_CODE_UNAVAILABLE);
+        if (clipFetches_.size() >= 16) return sendClipboardError(r.offer_id(), r.format(), pb::ERROR_CODE_RESOURCE_EXHAUSTED);
+        auto id = engine_->requestRemoteClipboard(*fmt);
+        if (!id) return sendClipboardError(r.offer_id(), r.format(), toPb(id.error().code), id.error().message);
+        clipFetches_[*id] = ClipFetch{r.offer_id(), r.max_bytes()};
+    }
+    void onRemoteClipboardData(std::uint64_t id, rdp::ClipFormat fmt, Result<std::vector<std::uint8_t>> r) {
+        auto it = clipFetches_.find(id);
+        if (it == clipFetches_.end()) return;
+        const ClipFetch fetch = it->second;
+        clipFetches_.erase(it);
+        const pb::ClipboardFormat pf = toPbFormat(fmt);
+        if (!clipFromRemote() || !formatAllowed(fmt)) return sendClipboardError(fetch.offerId, pf, pb::ERROR_CODE_PERMISSION_DENIED);
+        if (!r) return sendClipboardError(fetch.offerId, pf, toPb(r.error().code), r.error().message);
+        const std::uint64_t cap = std::min<std::uint64_t>(capFor(fmt), fetch.maxBytes ? fetch.maxBytes : UINT64_MAX);
+        if (r->size() > cap) return sendClipboardError(fetch.offerId, pf, pb::ERROR_CODE_RESOURCE_EXHAUSTED, "clipboard data exceeds the size cap");
+        pb::WorkerToCore m;
+        auto* d = m.mutable_clipboard_data();
+        d->set_offer_id(fetch.offerId);
+        d->set_format(pf);
+        d->set_data(r->data(), r->size());
+        send(m);
+        wipe(*d->mutable_data());
+        volatile std::uint8_t* v = r->data();
+        for (std::size_t i = 0; i < r->size(); ++i) v[i] = 0;
+    }
+    // controller -> remote: announce the formats; core is asked for bytes only when the remote pastes.
     void onCoreOffer(const pb::ClipboardOffer& o) {
         if (!clipToRemote() || !engine_) return;
-        bool text = false;
-        for (const auto& f : o.formats()) text = text || f.format() == pb::CLIPBOARD_FORMAT_TEXT_UTF8;
-        if (!text) { (void)engine_->clearClipboard(); return; }
+        rdp::ClipFormatSet set;
+        for (const auto& f : o.formats()) {
+            if (f.format() == pb::CLIPBOARD_FORMAT_TEXT_UTF8) set.text = true;
+            else if (f.format() == pb::CLIPBOARD_FORMAT_HTML) set.html = true;
+            else if (f.format() == pb::CLIPBOARD_FORMAT_IMAGE_PNG) set.image = true;
+        }
+        if (!caps_.clipboardImages) set.image = false;
+        coreOfferFormats_ = set;
+        const auto allowed = filterAllowed(set);
+        pendingLocalClip_.reset();
+        if (!allowed.any()) {
+            coreOfferId_.clear();
+            (void)engine_->clearClipboard();
+            return;
+        }
         coreOfferId_ = o.offer_id();
+        if (auto st = engine_->setClipboardOffer(allowed); !st)
+            log::info(kLog, "worker.clipboard_not_offered", {{"code", toString(st.error().code)}});
+    }
+    void onRemotePasteRequest(std::uint64_t engineId, rdp::ClipFormat fmt) {
+        if (!engine_) return;
+        if (!clipToRemote() || !formatAllowed(fmt) || coreOfferId_.empty()) {
+            (void)engine_->provideClipboardData(engineId, fail(ErrorCode::PermissionDenied, "clipboard policy"));
+            return;
+        }
+        if (pendingLocalClip_) (void)engine_->provideClipboardData(pendingLocalClip_->engineId, fail(ErrorCode::Cancelled, "superseded"));
+        pendingLocalClip_ = PendingLocalClip{engineId, fmt, coreOfferId_};
         pb::WorkerToCore m;
         auto* r = m.mutable_clipboard_request();
         r->set_offer_id(coreOfferId_);
-        r->set_format(pb::CLIPBOARD_FORMAT_TEXT_UTF8);
-        r->set_max_bytes(clipPolicy_.max_bytes() ? clipPolicy_.max_bytes() : rdp::kDefaultClipboardCapBytes);
+        r->set_format(toPbFormat(fmt));
+        r->set_max_bytes(capFor(fmt));
         send(m);
     }
-    void onCoreClipboardData(const pb::ClipboardData& d) {
-        if (!clipToRemote() || !engine_ || d.offer_id() != coreOfferId_ || d.has_error()) return;
-        if (auto st = engine_->setClipboardText(d.data()); !st)
-            log::info(kLog, "worker.clipboard_not_set", {{"code", toString(st.error().code)}});
+    void onCoreClipboardData(pb::ClipboardData& d) {
+        if (!pendingLocalClip_ || d.offer_id() != pendingLocalClip_->offerId || fromPb(d.format()) != pendingLocalClip_->fmt) return;
+        const PendingLocalClip p = *pendingLocalClip_;
+        pendingLocalClip_.reset();
+        if (!engine_) return;
+        if (!clipToRemote() || !formatAllowed(p.fmt) || d.has_error() || d.data().size() > capFor(p.fmt)) {
+            (void)engine_->provideClipboardData(p.engineId, fail(ErrorCode::PermissionDenied, "clipboard data unavailable"));
+        } else {
+            std::string* bytes = d.mutable_data();
+            (void)engine_->provideClipboardData(p.engineId, std::vector<std::uint8_t>(bytes->begin(), bytes->end()));
+            wipe(*bytes);
+        }
     }
 
     void sendMetrics() {
@@ -779,7 +1077,7 @@ private:
             engine_.reset();
         }
         sink_.destroySurface();
-        wipe(remoteClip_);
+        audio_.reset();  // joins the audio thread (bounded)
         if (notify && client_.isConnected()) {
             pb::WorkerToCore m;
             m.mutable_worker_exiting()->set_exit_code(code);
@@ -796,6 +1094,7 @@ private:
     ipc::Client client_;
     std::string token_;
     RingSink sink_;
+    std::unique_ptr<rdp::AudioPlayer> audio_;  // declared before engine_: must outlive it
     std::unique_ptr<RdpEngine> engine_;
     std::atomic<std::uint64_t> engineEpoch_{0};
     Waiter<rdp::Credentials> credWaiter_;
@@ -808,7 +1107,25 @@ private:
     bool wantHidden_ = false;
     std::uint64_t publishedAtConnect_ = 0;
     pb::ClipboardPolicy clipPolicy_;
-    std::string usernameHint_, remoteClip_, remoteOfferId_, coreOfferId_;
+    std::string usernameHint_, gatewayUsernameHint_, remoteOfferId_, coreOfferId_;
+    rdp::ClipFormatSet remoteOfferFormats_, coreOfferFormats_;
+    struct ClipFetch {
+        std::string offerId;
+        std::uint64_t maxBytes = 0;
+    };
+    std::map<std::uint64_t, ClipFetch> clipFetches_;  // engine request id -> core request
+    struct PendingLocalClip {
+        std::uint64_t engineId = 0;
+        rdp::ClipFormat fmt = rdp::ClipFormat::Text;
+        std::string offerId;
+    };
+    std::optional<PendingLocalClip> pendingLocalClip_;
+    pb::AudioPolicy audioPolicy_;
+    std::optional<rdp::AudioStatus> audioSent_;
+    pb::VisibilityTier tier_ = pb::VISIBILITY_TIER_UNSPECIFIED;
+    rdp::MonitorLayout layout_;
+    bool layoutSent_ = false;
+    std::uint32_t ipcMaxBytes_ = ipc::kDefaultMaxMessageBytes;
     rdp::RdpCapabilities caps_;
     std::uint32_t heldButtons_ = 0;
     std::uint16_t lastX_ = 0, lastY_ = 0;

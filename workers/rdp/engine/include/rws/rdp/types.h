@@ -16,6 +16,9 @@ inline constexpr std::uint32_t kMinDesktopDim = 200;
 inline constexpr std::uint32_t kMaxDesktopDim = 8192;
 inline constexpr std::size_t kDefaultClipboardCapBytes = 4u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxPointerDim = 384;
+inline constexpr std::size_t kMaxMonitors = 16;
+inline constexpr std::uint64_t kMaxClipboardImagePixels = 16u * 1024u * 1024u;  // decoded image cap
+inline constexpr std::size_t kMaxClipboardImageBytes = 32u * 1024u * 1024u;     // encoded PNG / DIB cap
 
 // Zeroised-on-destruction, move-only secret buffer. Never log its contents.
 class SecureString {
@@ -52,6 +55,39 @@ enum class SecurityPolicy {
     // Standard RDP security (RC4) is never offered.
 };
 
+struct Rect {
+    std::int32_t x = 0, y = 0, w = 0, h = 0;
+    bool operator==(const Rect&) const = default;
+};
+
+// One requested remote monitor (§25.5). Rects are in a common virtual-desktop coordinate space
+// with any origin; the engine normalises so the primary monitor is at 0,0.
+struct MonitorRequest {
+    Rect rect;
+    bool primary = false;
+    std::uint32_t scalePercent = 100;
+    bool operator==(const MonitorRequest&) const = default;
+};
+
+// RDP Gateway (UC-110, §15.5). Enabled when host is non-empty. The gateway secret is requested
+// through onCredentials(AuthReason::Gateway) and its certificate is checked against ITS OWN pin.
+struct GatewayParams {
+    std::string host;
+    std::uint16_t port = 443;
+    std::string username, domain;
+    std::string pinnedCertSha256;  // hex; empty = trust-on-first-use via onCertificate(gateway=true)
+    bool operator==(const GatewayParams&) const = default;
+};
+
+// Drive redirection of ONE explicit directory (§16.6). Off unless enabled.
+struct DriveRedirection {
+    bool enabled = false;
+    std::string path;        // absolute, existing directory
+    std::string name = "RWS";  // label shown remotely: 1..8 chars [A-Za-z0-9_-]
+    bool readOnly = true;    // every create/write/delete/rename IRP is refused by the engine
+    bool operator==(const DriveRedirection&) const = default;
+};
+
 struct RdpConnectParams {
     std::string host;
     std::uint16_t port = 3389;
@@ -67,20 +103,17 @@ struct RdpConnectParams {
     bool remoteFx = true;
     bool nsCodec = true;
     bool dynamicResolution = true;     // Display Control channel
-    bool clipboardText = true;
-    bool audioPlayback = false;        // not implemented: capability stays false
-    bool multiMonitor = false;         // not implemented: start() fails with Unsupported
+    bool clipboardText = true;         // cliprdr channel (text, HTML and images share it)
+    bool audioPlayback = false;        // rdpsnd; needs an IAudioSink given to the engine
+    std::vector<MonitorRequest> monitors;  // 0/1 entries = single monitor of width x height
     std::string pinnedCertSha256;      // hex, ':' optional; empty = trust-on-first-use via callback
-    std::string gatewayHost;           // non-empty => Unsupported (RDP Gateway deferred, §15.5)
+    GatewayParams gateway;
+    DriveRedirection drive;
     std::uint32_t keyboardLayout = 0;  // 0 = FreeRDP default
     std::uint32_t connectTimeoutMs = 15000;
     std::size_t clipboardCapBytes = kDefaultClipboardCapBytes;
+    std::size_t clipboardImageCapBytes = kMaxClipboardImageBytes;  // encoded PNG, both directions
     bool quietFreeRdpLog = true;       // WLog root level WARN instead of INFO
-};
-
-struct Rect {
-    std::int32_t x = 0, y = 0, w = 0, h = 0;
-    bool operator==(const Rect&) const = default;
 };
 
 enum class ConnectionState { Idle, Connecting, Connected, Disconnecting, Disconnected };
@@ -97,7 +130,7 @@ struct RdpError {
     std::uint32_t freerdpCode = 0;
 };
 
-enum class AuthReason { Nla, Tls, Rdp, Other };
+enum class AuthReason { Nla, Tls, Rdp, Gateway, Other };
 struct CredentialRequest {
     AuthReason reason = AuthReason::Nla;
     std::string usernameHint;
@@ -116,6 +149,7 @@ struct CertificateInfo {
     std::string commonName, subject, issuer;
     std::string fingerprintSha256;  // lowercase hex, no separators
     PinStatus pin = PinStatus::NoPin;
+    bool gateway = false;  // certificate of the RDP Gateway (checked against GatewayParams::pinnedCertSha256)
 };
 enum class CertDecision { Reject, AcceptOnce };  // persistence of a pin is the host's job
 
@@ -133,10 +167,15 @@ struct RdpCapabilities {
     bool dynamicResolution = false;  // disp channel connected and caps received
     std::uint32_t dispMaxMonitors = 0;
     std::uint64_t dispMaxMonitorArea = 0;
-    bool multiMonitor = false;       // always false in this build (§25.5 stub)
+    bool multiMonitor = false;       // server accepted a >1 monitor layout, or disp allows >1 monitors
     bool suppressOutput = false;
     bool clipboardText = false;      // cliprdr channel ready
-    bool audioPlayback = false;      // always false in this build (§25.8 not implemented)
+    bool clipboardHtml = false;      // cliprdr ready ("HTML Format" is a registered format)
+    bool clipboardImages = false;    // cliprdr ready and the PNG codec is built in
+    bool audioPlayback = false;      // rdpsnd negotiated: the server announced its audio formats
+    bool driveRedirection = false;   // rdpdr channel connected with our drive registered
+    bool driveReadOnly = false;
+    bool gateway = false;            // connected through an RDP Gateway
     bool unicodeInput = false;
     bool relativeMouse = false;
     bool horizontalWheel = false;
@@ -154,10 +193,39 @@ struct RdpMetrics {
 
 enum class MouseButton { Left, Right, Middle, X1, X2 };
 
-struct MonitorRequest {
-    Rect rect;
-    bool primary = false;
-    std::uint32_t scalePercent = 100;
+// Layout in effect on the single desktop surface (§25.5).
+struct MonitorLayout {
+    std::vector<MonitorRequest> monitors;  // primary at 0,0
+    std::uint32_t desktopWidth = 0, desktopHeight = 0;
+    bool matchesRequest = false;  // desktop size == bounding box of the last requested layout
+    std::uint32_t maxMonitors = 0;  // Display Control limit (0 = channel absent)
+    bool operator==(const MonitorLayout&) const = default;
+};
+
+// Outcome of a requestResize / requestMonitorLayout that was actually sent (§25.4).
+struct DisplayRequestResult {
+    bool applied = false;
+    Status status;  // Timeout when the server never resized
+    std::uint32_t width = 0, height = 0;  // desktop size when the request settled
+};
+
+// ---- clipboard (§16.5, §25.7) ----
+enum class ClipFormat { Text, Html, Png };  // UTF-8 text, UTF-8 HTML fragment, PNG image
+struct ClipFormatSet {
+    bool text = false, html = false, image = false;
+    bool any() const { return text || html || image; }
+    bool has(ClipFormat f) const { return f == ClipFormat::Text ? text : f == ClipFormat::Html ? html : image; }
+    bool operator==(const ClipFormatSet&) const = default;
+};
+
+// ---- audio (§17.2, §25.8) ----
+struct AudioFormat {
+    std::uint32_t sampleRate = 0;
+    std::uint16_t channels = 0;
+    std::uint16_t bitsPerSample = 0;  // always 16 (signed little endian) when delivered by the engine
+    bool valid() const { return sampleRate >= 8000 && sampleRate <= 192000 && channels >= 1 && channels <= 8 && bitsPerSample == 16; }
+    std::uint32_t bytesPerFrame() const { return static_cast<std::uint32_t>(channels) * (bitsPerSample / 8u); }
+    bool operator==(const AudioFormat&) const = default;
 };
 
 }  // namespace rws::rdp

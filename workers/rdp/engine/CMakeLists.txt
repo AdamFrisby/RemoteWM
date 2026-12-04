@@ -1,9 +1,29 @@
+# Optional dependencies: both compile out cleanly (capability false / "not built" state).
+pkg_check_modules(RWS_RDP_PULSE IMPORTED_TARGET libpulse-simple)
+pkg_check_modules(RWS_RDP_PNG IMPORTED_TARGET libpng)
+option(RWS_RDP_AUDIO_PULSE "Build the PulseAudio/PipeWire-pulse playback backend of the RDP worker" ON)
+option(RWS_RDP_CLIPBOARD_PNG "Build clipboard image support (libpng) into the RDP worker" ON)
+
 rws_add_library(rdp_engine
-  SOURCES src/logic.cpp src/error_map.cpp src/engine.cpp
+  SOURCES src/logic.cpp src/error_map.cpp src/engine.cpp src/settings_apply.cpp src/clip_convert.cpp src/png_codec.cpp
+          src/audio_player.cpp src/audio_pulse.cpp
   DEPS rws::base
   PRIVATE_DEPS PkgConfig::RWS_FREERDP)
 find_package(Threads REQUIRED)
 target_link_libraries(rws_rdp_engine PUBLIC Threads::Threads)
+if(RWS_RDP_PULSE_FOUND AND RWS_RDP_AUDIO_PULSE)
+  target_compile_definitions(rws_rdp_engine PRIVATE RWS_RDP_HAVE_PULSE=1)
+  target_link_libraries(rws_rdp_engine PRIVATE PkgConfig::RWS_RDP_PULSE)
+  message(STATUS "rws rdp: audio playback backend = libpulse-simple ${RWS_RDP_PULSE_VERSION}")
+else()
+  message(STATUS "rws rdp: no audio playback backend (libpulse-simple not found or disabled)")
+endif()
+if(RWS_RDP_PNG_FOUND AND RWS_RDP_CLIPBOARD_PNG)
+  target_compile_definitions(rws_rdp_engine PRIVATE RWS_RDP_HAVE_PNG=1)
+  target_link_libraries(rws_rdp_engine PRIVATE PkgConfig::RWS_RDP_PNG)
+else()
+  message(STATUS "rws rdp: clipboard images disabled (libpng not found or disabled)")
+endif()
 rws_add_test(rws_rdp_engine_tests
-  SOURCES tests/logic_test.cpp
+  SOURCES tests/logic_test.cpp tests/rich_test.cpp tests/audio_test.cpp
   DEPS rws::rdp_engine PkgConfig::RWS_FREERDP)

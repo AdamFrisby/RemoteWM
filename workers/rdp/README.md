@@ -11,10 +11,34 @@
 | `engine/include/rws/rdp/types.h` | `RdpConnectParams`, `SecureString`, `RdpCapabilities`, `RdpMetrics`, `RdpError`, cert/credential types |
 | `engine/include/rws/rdp/frame_sink.h` | `IFrameSink` (+ `MemoryFrameSink` for tests/tools) |
 | `engine/include/rws/rdp/engine.h` | `RdpEngine`, `RdpCallbacks` |
-| `engine/include/rws/rdp/logic.h` | pure logic: settings plan, pin check, key tracker, clipboard UTF conversion, rect clamp/copy, resize debouncer, error map |
-| `engine/src/engine.cpp`, `error_map.cpp` | the only files that include FreeRDP/WinPR headers (compat module, §25.1) |
-| `tools/rdp_dump.cpp` | `rws-rdp-dump <host> <port> <user> [...]`, password from stdin only, writes a PPM + stats |
-| `tests/integration/rdp` | real-server test: Xvfb + `freerdp-shadow-cli` (NLA, throwaway SAM) |
+| `engine/include/rws/rdp/logic.h` | pure logic: settings plan (incl. gateway / monitors / drive), monitor-layout planner, pin check, key tracker, clipboard converters (UTF-16 text, HTML Format, DIB, PNG), read-only drive IRP filter, rect clamp/copy, resize debouncer, error map |
+| `engine/include/rws/rdp/audio.h` | `IAudioSink` (engine -> host PCM), `AudioPlayer` (bounded queue + dedicated thread + gain/mute), `IAudioBackend`, PulseAudio backend factory |
+| `engine/src/engine.cpp`, `settings_apply.cpp`, `error_map.cpp` | the only files that include FreeRDP/WinPR headers (compat module, §25.1). `settings_apply.h` is private; unit tests include it to assert the exact `rdpSettings` mapping |
+| `engine/src/clip_convert.cpp`, `png_codec.cpp` | hardened clipboard converters; PNG through libpng's simplified API (optional) |
+| `engine/src/audio_player.cpp`, `audio_pulse.cpp` | player thread; libpulse-simple backend (optional) |
+| `tools/rdp_dump.cpp` | `rws-rdp-dump <host> <port> <user> [...]`, password from stdin only, writes a PPM + stats; `--audio --monitors --resize --drive --gateway` for probing |
+| `tests/integration/rdp` | `run_rdp_integration.sh`: Xvfb + `freerdp-shadow-cli` (NLA, throwaway SAM). `run_xrdp_stack.sh`: private xrdp + Xvnc + xrdp-chansrv (+ PipeWire pulse null sink) for the rich-feature tests |
+
+Optional build dependencies (both compile out cleanly; the corresponding capability is then false):
+`libpulse-simple` (`-DRWS_RDP_AUDIO_PULSE=OFF` to disable) and `libpng` (`-DRWS_RDP_CLIPBOARD_PNG=OFF`).
+
+## Feature / verification matrix
+
+"Verified" means an automated test in `tests/integration/rdp` observed the end-to-end property against that
+server; everything else is listed as unverified, never assumed.
+
+| Feature | Implementation | Capability reported when | Verified against | Not verified |
+|---|---|---|---|---|
+| Audio playback (§17.2, §25.8) | rdpsnd static + dynamic channel with our device plugin (`sys:rws`, resolved by a process-wide addin provider) -> `IAudioSink` -> `AudioPlayer` thread -> libpulse-simple. Per-session gain, mute, 400 ms bounded queue (overflow drops oldest), audio server retried every 2 s | `audio.playback` only after the server announced its rdpsnd formats | **xrdp 0.10.1 chansrv** (PCM 44.1 kHz stereo injected into chansrv's sink socket) played into **PipeWire's pulse server**, recorded from a null sink: peak 11999 of a 12000 tone at volume 1.0, 3001 at 0.25, silence when muted / Shielded. No-server state verified with an unreachable `PULSE_SERVER` | Real PulseAudio daemon; Windows servers; compressed formats (AAC/Opus are decoded by FreeRDP's DSP before our plugin, xrdp only offered PCM); device selection and latency settings are not exposed |
+| Dynamic resolution (§25.4) | `DisplayControl` monitor-layout PDU; `ResizeDebouncer` (one outstanding, >= 5 s and >= 15 % area for automatic requests); 5 s timeout -> `DisplayRequestResult{TIMEOUT}` + refresh request | `video.dynamic_resolution` after `DisplayControlCaps` | **xrdp 0.10.1 + Xvnc** private stack: new ring announced before the old one is destroyed, first frame full, pixels on the new ring, old ring unlinked, X screen really resized, debounce / outstanding / invalid / unchanged answers. Also once against the shared endpoint `127.0.0.1:13389` (`RdpRich.Z_*`, 40 ms). Server that refuses the resize (`Xvnc -AcceptSetDesktopSize=0`): timeout reported, worker stays consistent, reconnect restores frames | Windows servers; xrdp itself stops sending updates after its failed resize, so "recovery" there is the reconnect |
+| Multi-monitor (§25.5) | `planMonitorLayout` (1..16 monitors, even widths, one primary, no overlap, no gaps, limits) -> `FreeRDP_MonitorDefArray` at connect, Display Control layout at runtime. One desktop surface; layout reported as rects in surface pixels (`RemoteMonitorLayoutChanged`) | `video.multi_monitor` when the server accepted a >1 monitor layout or Display Control allows >1 monitors | **xrdp 0.10.1 + Xvnc**: two monitors at connect (secondary left of primary, xrdp log `#screens=2`, X screen 1824x768), runtime re-layout, fallback to one monitor | Mixed DPI / rotated monitors on Windows (RDP-010); per-monitor scale is sent but no server here honours it; no per-monitor surfaces |
+| RDP Gateway (UC-110, §15.5) | `GatewayParams` -> `FreeRDP_Gateway*` (direct mode, HTTP+RPC transports, never "use same credentials", never bypass-local). Secret asked with `CREDENTIAL_KIND_GATEWAY_PASSWORD`; gateway certificate goes through the same `VerifyX509Certificate` path with ITS OWN pin / TOFU (`PeerIdentityObserved.gateway`). Consent-mandatory gateway messages fail with `Unsupported` | `RdpCapabilities::gateway` (not in the proto capability object) | Settings mapping unit-tested on a real `rdpSettings`; end to end only that an unreachable gateway fails the connection and never falls back to a direct connection | **Everything involving a real gateway**: authentication, certificate callback flags, pin mismatch behaviour, RDG/RPC transports. No gateway server was available |
+| Rich clipboard (§16.5) | cliprdr with lazy fetch both ways: remote offers are announced as `ClipboardOffer` and fetched only on `ClipboardRequest`; controller offers are announced as a format list and core is asked (`ClipboardRequest`) only when the remote pastes (8 s answer timeout). Text (CF_UNICODETEXT), HTML (`HTML Format`), images (CF_DIB and registered `PNG`), always decoded and re-encoded | `clipboard.text/html/images` when cliprdr is ready (`images` also needs libpng) | **xrdp 0.10.1 chansrv**: text and images in both directions against a real X11 selection (Qt client), laziness, `max_bytes`, direction and allow-list changes at runtime | **HTML end to end** (chansrv has no HTML format; freerdp-shadow has no cliprdr): converters are unit-tested only. Windows servers. No HTML sanitising beyond UTF-8 validation: consumers must treat fragments as untrusted. File lists are not supported |
+| File transfer (§16.6) | rdpdr drive redirection of exactly one directory from `Connect.drive_redirection`; FreeRDP's drive device is wrapped: any other device (hot-plug etc.) is refused, and in read-only mode every write / create / delete / rename / truncate IRP is denied (`filterReadOnlyDriveIrp`) and opens are downgraded to read access | `drive_redirection` once rdpdr initialised our device (server sent "user logged on") or issued an IRP | **xrdp 0.10.1 chansrv**: channel negotiation, exactly one drive announced (`Detected remote drive 'Broker'`), capability gating, missing directory refused before connecting | **All file I/O, including the read-only enforcement**: chansrv needs FUSE to touch the drive and the test containers have none. The IRP filter is unit-tested on raw request bytes only |
+
+Run the rich-feature tests (they need xrdp's compiled-in socket directory to be writable, otherwise they SKIP):
+
+    RWS_DOCKER_ARGS="--tmpfs /run/xrdp:rw,mode=1777" scripts/dev.sh ctest --test-dir <build> -R rdp --output-on-failure
 
 Target: `rws_rdp_engine` / `rws::rdp_engine` (Qt-free; FreeRDP is a PRIVATE dependency, no FreeRDP type leaks into headers).
 
@@ -26,7 +50,8 @@ Target: `rws_rdp_engine` / `rws::rdp_engine` (Qt-free; FreeRDP is a PRIVATE depe
 - `instance->PreConnect / PostConnect / PostDisconnect / LogonErrorInfo`.
 - `instance->AuthenticateEx` — the only way credentials enter FreeRDP. `FreeRDP_Password` is never preloaded; the
   password is copied out of the caller's `SecureString` (which is wiped immediately), and wiped from `rdpSettings` in
-  PostConnect and at teardown. Gateway/smartcard/FIDO reasons fail with `Unsupported`.
+  PostConnect and at teardown (`FreeRDP_Password` and `FreeRDP_GatewayPassword`). `GW_AUTH_*` reasons become
+  `AuthReason::Gateway` when a gateway is configured; smartcard/FIDO reasons fail with `Unsupported`.
 - Certificates: `FreeRDP_ExternalCertificateManagement=TRUE` + `instance->VerifyX509Certificate` is the primary path:
   it is called for every handshake, so neither FreeRDP's `known_hosts` store nor a system-CA-valid chain can bypass
   our pin. SHA-256 fingerprint via `freerdp_certificate_new_from_pem` / `freerdp_certificate_get_fingerprint_by_hash`.
@@ -42,8 +67,16 @@ Target: `rws_rdp_engine` / `rws::rdp_engine` (Qt-free; FreeRDP is a PRIVATE depe
 - Input: `freerdp_input_send_keyboard_event`, `_unicode_keyboard_event`, `_mouse_event`, `_extended_mouse_event`,
   `_rel_mouse_event`.
 - Channels (PubSub `ChannelConnected/Disconnected`): `disp` (`DisplayControlCaps`, `SendMonitorLayout`), `cliprdr`
-  (MonitorReady, ClientCapabilities, Client/ServerFormatList(+Response), FormatDataRequest/Response, CF_UNICODETEXT
-  only). Output suppression: `gdi_send_suppress_output`; refresh: `update->RefreshRect`.
+  (MonitorReady, ClientCapabilities, Client/ServerFormatList(+Response), FormatDataRequest/Response with
+  CF_UNICODETEXT, CF_DIB and the registered formats `HTML Format` / `PNG`). Output suppression:
+  `gdi_send_suppress_output`; refresh: `update->RefreshRect`.
+- Sub-plugins: `freerdp_register_addin_provider` installs `addinProvider`, which serves `rdpsnd`/`rws`
+  (`rdpsndDevicePlugin`: FormatSupported = 16-bit PCM only, so FreeRDP's DSP decodes everything else; Open / Play /
+  Close / ServerFormatAnnounce) and wraps the built-in `drive` `DeviceServiceEntry` (`DEVICE::IRPRequest/Init/Free`
+  hooks); everything else is delegated to `freerdp_channels_load_static_addin_entry`. The provider is process-wide
+  and re-registered after every `freerdp_client_context_new` (which resets it).
+- Monitors: `freerdp_settings_set_monitor_def_array_sorted`, `FreeRDP_UseMultimon` (never `ForceMultimon`).
+- Gateway: `FreeRDP_Gateway*` settings, `instance->PresentGatewayMessage`, `VERIFY_CERT_FLAG_GATEWAY`.
 - Errors: `freerdp_get_last_error` -> `mapFreeRdpError` (`RdpErrorKind`: authentication / network / identity / licence /
   security / timeout / server_disconnect / cancelled / access_denied). Errors raised by our own callbacks (identity,
   cancelled credentials, sink failure) override FreeRDP's generic code.
@@ -59,20 +92,27 @@ Target: `rws_rdp_engine` / `rws::rdp_engine` (Qt-free; FreeRDP is a PRIVATE depe
   clipboard/capability callbacks are additionally re-posted to the engine queue, and paint is guarded by a mutex.
 - All `RdpCallbacks` and `IFrameSink` methods are invoked on the engine thread, never after `stop()` returns.
   `onCredentials` / `onCertificate` may block (e.g. on IPC) — `stop()` cannot interrupt a blocked host callback.
+- Exceptions to the engine-thread rule: `IAudioSink` and the drive IRP guard may be entered from FreeRDP's own
+  channel threads; both only touch thread-safe state (`AudioPlayer` queue, atomics, `post()`).
 - No exception crosses a C callback (every trampoline is `try/catch(...)`).
 - `IFrameSink::resize()` hands the engine a destination buffer valid until the next `resize()`; FreeRDP keeps its own
   primary surface, only damaged rects are copied.
 
 ## Honest gaps
 
-- Audio (rdpsnd) not implemented: `capabilities().audioPlayback` is always false.
-- Multi-monitor: `RdpConnectParams::multiMonitor` and `requestMonitorLayout(>1)` return `Unsupported`.
-- RDP Gateway, smart card, Kerberos-specific options: `Unsupported`.
+- See the "Not verified" column above. In short: RDP Gateway, HTML clipboard and drive file I/O (incl. read-only
+  enforcement) have never met a real peer; nothing has been tested against Windows.
+- Smart card, Kerberos-specific options, client certificates: `Unsupported`. Microphone (audin) is never enabled.
+- With device redirection enabled and audio disabled FreeRDP itself adds an rdpsnd channel with its `fake` backend
+  (Windows requires rdpsnd next to rdpdr); `audio.playback` stays false because our device never sees the server.
+- `libpulse-simple` cannot disable PulseAudio's client-side autospawn; with PipeWire or `autospawn = no` this is moot.
+- The addin provider is process-wide: two engines connecting at the same instant in one process (tests only; a
+  worker has one) could race on its registration.
+- FreeRDP logs `drive_free: WaitForSingleObject failed` at disconnect when a drive is redirected with synchronous
+  channels (no worker thread exists to wait for); harmless.
 - RTT is not available (always `nullopt`); bytes in/out are sampled at disconnect.
-- Clipboard is eager-fetch text only; origin tokens/loop prevention live in the clipboard broker, not here.
-- The integration server (`freerdp-shadow-cli` 3.33.1 on Xvfb) negotiated neither rdpgfx, disp nor cliprdr in our run,
-  so display-control resize, clipboard transfer, GFX decode and pointer shapes are implemented but NOT yet verified
-  against a real server; Windows endpoints and 4K are untested.
+- `freerdp-shadow-cli` 3.33.1 on Xvfb negotiates neither rdpgfx, disp, cliprdr nor rdpsnd; those are covered by the
+  xrdp stack instead. GFX decode and pointer shapes are exercised there but not asserted pixel-exactly. 4K untested.
 - H.264 GFX is off by default (`gfxH264=false`).
 
 ## rws-rdp-worker (`worker/main.cpp`)
@@ -95,5 +135,20 @@ Built only when `libs/ipc`, `libs/frame`, `libs/input` and `schemas/proto` are c
   rejected (certificate chains are not evaluated; only pins/TOFU).
 - After a failure/disconnect the worker stays alive and waits for a new `Connect`; it exits on `Shutdown`
   (`WorkerExiting`) or when the IPC connection closes (ring unlinked, keys released).
-- Not implemented: fd-passed credentials (`credential_fd_passed` is treated as cancelled), audio, seamless
-  windows / `WindowCommand`, multi-monitor.
+- Audio: the worker owns one `rdp::AudioPlayer` (PulseAudio/PipeWire-pulse, its own thread; never the engine or Qt
+  thread). rdpsnd is negotiated unless the profile sets protocol option `rdp.audio=off` or no backend is built.
+  Audible only when `SetAudioPolicy` (or `Connect.audio_policy`) has `playback_enabled` with mode FOLLOW_FOCUS or
+  PINNED and the tier is not Shielded; otherwise PCM is discarded and the audio-server stream is released.
+  `AudioPolicy.volume` is the per-session gain (0/unset = 1.0). Every state change is an `AudioFormatChanged`
+  (`output_state` IDLE / PLAYING / MUTED / NO_AUDIO_SERVER / NOT_BUILT, counters, `detail`); a missing audio server
+  is never a session error and is retried while audio flows.
+- Display: `RequestResolution` with `display.monitors` (>1) sends a monitor layout, otherwise a resize;
+  `automatic=true` applies the §25.4 guard. Each request gets exactly one `DisplayRequestResult`. The layout in
+  effect is published as `RemoteMonitorLayoutChanged` (rects in surface pixels, `matches_request`).
+- Clipboard: lazy both ways (see the matrix). Text follows `ClipboardPolicy.direction`; HTML and images also need
+  `allow_html` / `allow_images`. Caps: `max_bytes` (default 4 MiB) for text/HTML; images are limited by `max_bytes`
+  if set, else 32 MiB, and always by the IPC message limit minus 64 KiB (so ~4 MiB with the default limit).
+- Gateway: `Connect.gateway_host/port/username/domain/gateway_pinned_fingerprint_sha256`; drive redirection:
+  `Connect.drive_redirection`. Capabilities `drive_redirection(_read_only)` reflect negotiation.
+- Not implemented: fd-passed credentials (`credential_fd_passed` is treated as cancelled), seamless windows /
+  `WindowCommand`, per-monitor surfaces, clipboard file lists, audio capture.

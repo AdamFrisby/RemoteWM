@@ -8,10 +8,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 
+#include <freerdp/addin.h>
 #include <freerdp/channels/channels.h>
+#include <freerdp/channels/rdpdr.h>
+#include <freerdp/channels/rdpsnd.h>
+#include <freerdp/client/rdpsnd.h>
 #include <freerdp/channels/cliprdr.h>
 #include <freerdp/channels/disp.h>
 #include <freerdp/channels/rdpgfx.h>
@@ -29,12 +35,15 @@
 #include <freerdp/input.h>
 #include <freerdp/settings.h>
 #include <freerdp/version.h>
+#include <winpr/nt.h>
+#include <winpr/stream.h>
 #include <winpr/synch.h>
 #include <winpr/user.h>
 #include <winpr/wlog.h>
 
 #include "rws/base/log.h"
 #include "rws/rdp/logic.h"
+#include "settings_apply.h"
 
 namespace rws::rdp {
 
@@ -50,6 +59,24 @@ struct RwsPointer {
     BYTE* bgra;
 };
 
+struct RwsSndDevice {
+    rdpsndDevicePlugin base;  // must be first
+    RdpEngine::Impl* impl;
+};
+
+// Locally registered clipboard format ids (0xC000..0xFFFF is the registered-format range).
+constexpr UINT32 kLocalFmtHtml = 0xC0F0, kLocalFmtPng = 0xC0F1;
+constexpr const char* kFmtNameHtml = "HTML Format";
+constexpr const char* kFmtNamePng = "PNG";
+constexpr const char* kFmtNamePngMime = "image/png";
+constexpr std::size_t kMaxRawClipboardImage = static_cast<std::size_t>(kMaxClipboardImagePixels) * 4 + 4096;
+
+void wipeBytes(std::vector<std::uint8_t>& v) {
+    volatile std::uint8_t* p = v.data();
+    for (std::size_t i = 0; i < v.size(); ++i) p[i] = 0;
+    v.clear();
+}
+
 std::string cstr(const char* s) { return s ? std::string(s) : std::string(); }
 std::string takeStr(char* s) {
     std::string r = cstr(s);
@@ -61,6 +88,7 @@ std::string takeStr(char* s) {
 struct RdpEngine::Impl {
     IFrameSink& sink;
     RdpCallbacks cb;
+    IAudioSink* audio = nullptr;
     RdpConnectParams params;
     SettingsPlan plan;
 
@@ -76,8 +104,13 @@ struct RdpEngine::Impl {
     RdpMetrics metrics;
     std::optional<RdpError> lastError;
     PressedKeyTracker keys;
-    std::vector<std::uint8_t> localClipUtf16;  // CF_UNICODETEXT payload we offer
+    std::vector<std::uint8_t> localClipUtf16;  // eager CF_UNICODETEXT payload (setClipboardText)
     bool localClipSet = false;
+    ClipFormatSet localOffer;                  // lazily provided formats (setClipboardOffer)
+    MonitorLayout layout;                      // layout in effect
+    std::atomic<std::uint64_t> nextClipId{0};
+    std::atomic<bool> driveActive{false};      // server started using our redirected drive
+    std::atomic<std::uint64_t> driveDenied{0};
 
     // engine-thread state
     rdpContext* ctx = nullptr;
@@ -91,13 +124,41 @@ struct RdpEngine::Impl {
     CliprdrClientContext* clip = nullptr;
     bool clipReady = false;
     ResizeDebouncer debouncer;
+    // clipboard (engine thread)
+    struct RemoteClipReq {
+        std::uint64_t id = 0;
+        ClipFormat fmt = ClipFormat::Text;
+        UINT32 formatId = 0;
+        bool png = false;  // image delivered as PNG (else CF_DIB)
+    };
+    std::map<ClipFormat, std::pair<UINT32, bool>> remoteFormats;  // format -> (server format id, isPng)
+    std::deque<RemoteClipReq> remoteQueue;
+    std::optional<RemoteClipReq> remoteInFlight;
+    std::chrono::steady_clock::time_point remoteSentAt{};
+    int staleRemoteResponses = 0;  // responses still owed by the server for requests we gave up on
+    struct LocalClipReq {
+        std::uint64_t id = 0;
+        UINT32 formatId = 0;
+        ClipFormat fmt = ClipFormat::Text;
+        std::chrono::steady_clock::time_point at{};
+    };
+    std::optional<LocalClipReq> localPending;
+    // display (engine thread)
+    std::optional<MonitorPlan> requestedPlan;  // last multi-monitor layout the server was asked for
+    struct PendingDisplay {
+        std::uint32_t width = 0, height = 0;
+        std::optional<MonitorPlan> plan;
+        std::chrono::steady_clock::time_point sentAt{};
+    };
+    std::optional<PendingDisplay> pendingDisplay;
+    static constexpr std::chrono::milliseconds kDisplayRequestTimeout{5000};
     std::mutex abortMu;
     rdpContext* abortCtx = nullptr;  // guarded by abortMu
     // Recursive: gdi_resize() re-enters EndPaint from inside DesktopResize (deadlocked with a plain mutex
     // whenever the server-dictated size differed from the requested one).
     std::recursive_mutex paintMu;
 
-    Impl(IFrameSink& s, RdpCallbacks c) : sink(s), cb(std::move(c)) {}
+    Impl(IFrameSink& s, RdpCallbacks c, IAudioSink* a) : sink(s), cb(std::move(c)), audio(a) {}
 
     static Impl* of(rdpContext* c) { return c ? reinterpret_cast<RwsContext*>(c)->impl : nullptr; }
     static Impl* of(freerdp* i) { return i ? of(i->context) : nullptr; }
@@ -145,64 +206,7 @@ struct RdpEngine::Impl {
     rdpSettings* settings() const { return ctx->settings; }
 
     // ---------- settings ----------
-    bool applyPlan() {
-        rdpSettings* s = settings();
-        bool ok = true;
-        auto B = [&](FreeRDP_Settings_Keys_Bool k, bool v) { ok = freerdp_settings_set_bool(s, k, v ? TRUE : FALSE) && ok; };
-        auto U = [&](FreeRDP_Settings_Keys_UInt32 k, std::uint32_t v) { ok = freerdp_settings_set_uint32(s, k, v) && ok; };
-        auto S = [&](FreeRDP_Settings_Keys_String k, const std::string& v) {
-            ok = freerdp_settings_set_string(s, k, v.empty() ? nullptr : v.c_str()) && ok;
-        };
-        S(FreeRDP_ServerHostname, plan.host);
-        U(FreeRDP_ServerPort, plan.port);
-        S(FreeRDP_Username, plan.username);
-        S(FreeRDP_Domain, plan.domain);
-        S(FreeRDP_Password, {});  // never preloaded: delivered through AuthenticateEx only
-        U(FreeRDP_DesktopWidth, plan.width);
-        U(FreeRDP_DesktopHeight, plan.height);
-        U(FreeRDP_DesktopScaleFactor, plan.desktopScaleFactor);
-        U(FreeRDP_DeviceScaleFactor, plan.deviceScaleFactor);
-        U(FreeRDP_ColorDepth, plan.colorDepth);
-        B(FreeRDP_NlaSecurity, plan.nla);
-        B(FreeRDP_TlsSecurity, plan.tls);
-        B(FreeRDP_RdpSecurity, plan.rdpSecurity);
-        B(FreeRDP_ExtSecurity, false);
-        B(FreeRDP_NegotiateSecurityLayer, plan.negotiate);
-        B(FreeRDP_SoftwareGdi, true);
-        B(FreeRDP_SupportGraphicsPipeline, plan.gfx);
-        B(FreeRDP_GfxH264, plan.gfxH264);
-        B(FreeRDP_GfxAVC444, plan.gfxH264);
-        B(FreeRDP_GfxAVC444v2, plan.gfxH264);
-        B(FreeRDP_RemoteFxCodec, plan.remoteFx);
-        B(FreeRDP_NSCodec, plan.nsCodec);
-        B(FreeRDP_SupportDisplayControl, plan.displayControl);
-        B(FreeRDP_DynamicResolutionUpdate, plan.displayControl);
-        B(FreeRDP_RedirectClipboard, plan.clipboard);
-        B(FreeRDP_AudioPlayback, plan.audioPlayback);
-        B(FreeRDP_AudioCapture, false);
-        B(FreeRDP_DeviceRedirection, false);
-        B(FreeRDP_UseMultimon, false);
-        B(FreeRDP_AutoReconnectionEnabled, plan.autoReconnect);
-        B(FreeRDP_ExternalCertificateManagement, plan.externalCertificateManagement);
-        B(FreeRDP_IgnoreCertificate, plan.ignoreCertificate);
-        B(FreeRDP_AutoAcceptCertificate, false);
-        B(FreeRDP_CredentialsFromStdin, false);
-        B(FreeRDP_GatewayEnabled, false);
-        B(FreeRDP_SuppressOutput, true);
-        B(FreeRDP_UnicodeInput, true);
-        B(FreeRDP_HasHorizontalWheel, true);
-        B(FreeRDP_HasExtendedMouseEvent, true);
-        B(FreeRDP_HasRelativeMouseEvent, true);
-        B(FreeRDP_SupportHeartbeatPdu, true);
-        B(FreeRDP_NetworkAutoDetect, true);
-        U(FreeRDP_ConnectionType, CONNECTION_TYPE_LAN);
-        U(FreeRDP_TcpConnectTimeout, plan.connectTimeoutMs);
-        if (plan.keyboardLayout) U(FreeRDP_KeyboardLayout, plan.keyboardLayout);
-        // Keep channel callbacks on the engine thread (one-thread ownership of all engine state).
-        B(FreeRDP_SynchronousStaticChannels, true);
-        B(FreeRDP_SynchronousDynamicChannels, true);
-        return ok;
-    }
+    bool applyPlan() { return applySettingsPlan(settings(), plan); }
 
     void wipePassword() {
         if (!ctx) return;
@@ -288,7 +292,28 @@ struct RdpEngine::Impl {
 
         wipePassword();
         refreshCaps();
+        if (plan.monitors.size() > 1)
+            if (auto mp = planMonitorLayout(plan.monitors)) requestedPlan = std::move(*mp);
+        updateLayout(false);
         return true;
+    }
+
+    // Recomputes the layout in effect from the desktop size FreeRDP reports; notifies on change.
+    void updateLayout(bool notify) {
+        rdpSettings* s = settings();
+        MonitorLayout l;
+        bool changed = false;
+        {
+            std::lock_guard lk(mu);
+            l = effectiveMonitorLayout(requestedPlan ? &*requestedPlan : nullptr,
+                                       freerdp_settings_get_uint32(s, FreeRDP_DesktopWidth),
+                                       freerdp_settings_get_uint32(s, FreeRDP_DesktopHeight),
+                                       freerdp_settings_get_uint32(s, FreeRDP_DesktopScaleFactor), caps.dispMaxMonitors);
+            changed = !(l == layout);
+            layout = l;
+            caps.multiMonitor = (l.matchesRequest && l.monitors.size() > 1) || caps.dispMaxMonitors > 1;
+        }
+        if (notify && changed && cb.onMonitorLayout) cb.onMonitorLayout(l);
     }
 
     void refreshCaps() {
@@ -304,8 +329,9 @@ struct RdpEngine::Impl {
         caps.relativeMouse = freerdp_settings_get_bool(s, FreeRDP_HasRelativeMouseEvent);
         caps.horizontalWheel = freerdp_settings_get_bool(s, FreeRDP_HasHorizontalWheel);
         caps.extendedMouseButtons = freerdp_settings_get_bool(s, FreeRDP_HasExtendedMouseEvent);
-        caps.multiMonitor = false;
-        caps.audioPlayback = false;
+        caps.gateway = plan.gatewayEnabled;
+        caps.driveRedirection = plan.driveRedirection && driveActive.load();
+        caps.driveReadOnly = caps.driveRedirection && plan.driveReadOnly;
     }
 
     static void cbPostDisconnect(freerdp* instance) {
@@ -331,8 +357,18 @@ struct RdpEngine::Impl {
                 case AUTH_NLA: req.reason = AuthReason::Nla; break;
                 case AUTH_TLS: req.reason = AuthReason::Tls; break;
                 case AUTH_RDP: req.reason = AuthReason::Rdp; break;
+                case GW_AUTH_HTTP:
+                case GW_AUTH_RDG:
+                case GW_AUTH_RPC:
+                    if (!self->plan.gatewayEnabled) {
+                        self->overrideError = RdpError{{ErrorCode::Unsupported, "gateway authentication without a configured gateway"},
+                                                       RdpErrorKind::Authentication, 0};
+                        return FALSE;
+                    }
+                    req.reason = AuthReason::Gateway;
+                    break;
                 default:
-                    // gateway / smartcard / FIDO prompts: not supported, fail honestly
+                    // smartcard / FIDO prompts: not supported, fail honestly
                     self->overrideError = RdpError{{ErrorCode::Unsupported, "unsupported authentication method requested"},
                                                    RdpErrorKind::Authentication, 0};
                     return FALSE;
@@ -387,8 +423,14 @@ struct RdpEngine::Impl {
                                      RdpErrorKind::Identity, 0};
             return false;
         }
-        info.pin = checkPin(params.pinnedCertSha256, info.fingerprintSha256);
+        if (info.gateway && !plan.gatewayEnabled) {
+            overrideError = RdpError{{ErrorCode::IdentityMismatch, "unexpected gateway certificate"}, RdpErrorKind::Identity, 0};
+            return false;
+        }
+        // The gateway has its own pin: the target's pin never vouches for the gateway or vice versa.
+        info.pin = checkPin(info.gateway ? params.gateway.pinnedCertSha256 : params.pinnedCertSha256, info.fingerprintSha256);
         log::info(kLog, "rdp.certificate", {{"fingerprint", info.fingerprintSha256},
+                                            {"gateway", info.gateway},
                                             {"pin", info.pin == PinStatus::Match ? "match"
                                                     : info.pin == PinStatus::Mismatch ? "mismatch" : "none"}});
         CertDecision d = CertDecision::Reject;
@@ -397,13 +439,16 @@ struct RdpEngine::Impl {
             case PinStatus::Match: return true;
             case PinStatus::Mismatch:
                 overrideError = RdpError{{ErrorCode::IdentityMismatch,
-                                          "server certificate does not match the pinned fingerprint"},
+                                          info.gateway ? "gateway certificate does not match the pinned fingerprint"
+                                                       : "server certificate does not match the pinned fingerprint"},
                                          RdpErrorKind::Identity, 0};
                 return false;
             case PinStatus::NoPin:
                 if (d == CertDecision::AcceptOnce) return true;
                 // First-use identity that nobody vouched for: NOT a mismatch (nothing was pinned).
-                overrideError = RdpError{{ErrorCode::PermissionDenied, "server identity unverified: not trusted"},
+                overrideError = RdpError{{ErrorCode::PermissionDenied,
+                                          info.gateway ? "gateway identity unverified: not trusted"
+                                                       : "server identity unverified: not trusted"},
                                          RdpErrorKind::Identity, 0};
                 return false;
         }
@@ -417,8 +462,8 @@ struct RdpEngine::Impl {
         Impl* self = of(instance);
         if (!self || !data || length == 0 || length > (1u << 20)) return 0;
         try {
-            if (flags & (VERIFY_CERT_FLAG_GATEWAY | VERIFY_CERT_FLAG_REDIRECT)) {
-                self->overrideError = RdpError{{ErrorCode::Unsupported, "gateway/redirect certificates are not supported"},
+            if (flags & VERIFY_CERT_FLAG_REDIRECT) {
+                self->overrideError = RdpError{{ErrorCode::Unsupported, "redirect certificates are not supported"},
                                                RdpErrorKind::Identity, 0};
                 return 0;
             }
@@ -428,6 +473,7 @@ struct RdpEngine::Impl {
             CertificateInfo info;
             info.host = cstr(hostname);
             info.port = port;
+            info.gateway = (flags & VERIFY_CERT_FLAG_GATEWAY) != 0;
             info.fingerprintSha256 = takeStr(freerdp_certificate_get_fingerprint_by_hash(cert, "sha256"));
             info.subject = takeStr(freerdp_certificate_get_subject(cert));
             info.issuer = takeStr(freerdp_certificate_get_issuer(cert));
@@ -489,6 +535,21 @@ struct RdpEngine::Impl {
         } catch (...) {
             return 0;
         }
+    }
+
+    // Gateway messages: informational ones are accepted (never logged verbatim); a message that
+    // demands the user's consent cannot be answered by a headless worker => fail honestly.
+    static BOOL cbGatewayMessage(freerdp* instance, UINT32 type, BOOL, BOOL isConsentMandatory, size_t length, const WCHAR*) {
+        Impl* self = of(instance);
+        if (!self) return FALSE;
+        log::info(kLog, "rdp.gateway_message", {{"type", type}, {"length", static_cast<std::uint64_t>(length)},
+                                                {"consent", isConsentMandatory ? true : false}});
+        if (isConsentMandatory) {
+            self->overrideError = RdpError{{ErrorCode::Unsupported, "RDP Gateway requires interactive consent"},
+                                           RdpErrorKind::AccessDenied, 0};
+            return FALSE;
+        }
+        return TRUE;
     }
 
     static int cbLogonErrorInfo(freerdp* instance, UINT32 data, UINT32 type) {
@@ -574,6 +635,7 @@ struct RdpEngine::Impl {
         rdpSettings* s = settings();
         const std::uint32_t w = freerdp_settings_get_uint32(s, FreeRDP_DesktopWidth);
         const std::uint32_t h = freerdp_settings_get_uint32(s, FreeRDP_DesktopHeight);
+        const std::uint32_t prevW = dst.width, prevH = dst.height;
         {
             std::lock_guard pl(paintMu);
             if (!validDesktopSize(w, h)) {
@@ -584,11 +646,90 @@ struct RdpEngine::Impl {
             if (!gdi_resize(ctx->gdi, w, h)) return false;
             if (!acquireDst(w, h)) return false;
         }
-        debouncer.applied();
-        sink.desktopResized(w, h);
+        // A re-activation that keeps the old size while a different one is pending is not the
+        // answer to our request yet (servers may deactivate/reactivate more than once).
+        const bool unchanged = w == prevW && h == prevH;
+        const bool answersPending = pendingDisplay && (!unchanged || (pendingDisplay->width == w && pendingDisplay->height == h));
+        if (!pendingDisplay || answersPending) debouncer.applied();
+        if (!unchanged) sink.desktopResized(w, h);
+        if (answersPending) {
+            // The server reacted to our request (possibly with a size of its own choosing).
+            PendingDisplay pd = std::move(*pendingDisplay);
+            pendingDisplay.reset();
+            requestedPlan = std::move(pd.plan);
+            DisplayRequestResult r;
+            r.applied = pd.width == w && pd.height == h;
+            if (!r.applied) r.status = fail(ErrorCode::Unavailable, "server applied a different desktop size");
+            r.width = w;
+            r.height = h;
+            if (cb.onDisplayRequestResult) cb.onDisplayRequestResult(r);
+        }
         refreshCaps();
+        updateLayout(true);
         publishCaps();
         return true;
+    }
+
+    // Called from the engine loop: a display request the server never answered (§25.4 recovery).
+    void checkDisplayTimeout(std::chrono::steady_clock::time_point now) {
+        if (!pendingDisplay || now - pendingDisplay->sentAt < kDisplayRequestTimeout) return;
+        pendingDisplay.reset();
+        debouncer.applied();  // allow the next request
+        DisplayRequestResult r;
+        r.status = fail(ErrorCode::Timeout, "server did not apply the display request");
+        r.width = freerdp_settings_get_uint32(settings(), FreeRDP_DesktopWidth);
+        r.height = freerdp_settings_get_uint32(settings(), FreeRDP_DesktopHeight);
+        log::warn(kLog, "rdp.display_request_timeout", {{"width", r.width}, {"height", r.height}});
+        if (cb.onDisplayRequestResult) cb.onDisplayRequestResult(r);
+        // Recovery attempt: the server may have paused or dropped updates around its failed
+        // transition; ask for a full repaint of the size that is still in effect.
+        RECTANGLE_16 rect{};
+        rect.right = static_cast<UINT16>(std::min<UINT32>(r.width, 0xFFFF));
+        rect.bottom = static_cast<UINT16>(std::min<UINT32>(r.height, 0xFFFF));
+        if (ctx->update && ctx->update->RefreshRect) (void)ctx->update->RefreshRect(ctx, 1, &rect);
+    }
+
+    // Validates + sends a monitor layout on the engine thread. `plan` has >= 1 monitors.
+    Status sendDisplayLayout(const MonitorPlan& mp, bool force) {
+        const auto now = ResizeDebouncer::Clock::now();
+        rdpSettings* s = settings();
+        const std::uint32_t curW = freerdp_settings_get_uint32(s, FreeRDP_DesktopWidth);
+        const std::uint32_t curH = freerdp_settings_get_uint32(s, FreeRDP_DesktopHeight);
+        const bool sameArrangement = mp.rdp.size() == 1 ? !requestedPlan.has_value() : (requestedPlan && *requestedPlan == mp);
+        if (mp.width == curW && mp.height == curH && sameArrangement)
+            return fail(ErrorCode::AlreadyExists, "requested layout is already in effect");
+        // A rearrangement with an unchanged bounding box is a topology change, not a resize: the
+        // area guard does not apply to it.
+        const bool topologyChange = mp.width == curW && mp.height == curH;
+        if (topologyChange) {
+            if (debouncer.outstanding(now)) return fail(ErrorCode::Unavailable, "a resize is already outstanding");
+        } else if (auto st = debouncer.admit(mp.width, mp.height, curW, curH, now, force); !st) {
+            return st;
+        }
+        if (!disp) return fail(ErrorCode::Unsupported, "display control not negotiated");
+        std::vector<DISPLAY_CONTROL_MONITOR_LAYOUT> ms;
+        for (const auto& m : mp.rdp) {
+            DISPLAY_CONTROL_MONITOR_LAYOUT d{};
+            d.Flags = m.primary ? DISPLAY_CONTROL_MONITOR_PRIMARY : 0;
+            d.Left = m.rect.x;
+            d.Top = m.rect.y;
+            d.Width = static_cast<UINT32>(m.rect.w);
+            d.Height = static_cast<UINT32>(m.rect.h);
+            d.Orientation = m.rect.h > m.rect.w ? ORIENTATION_PORTRAIT : ORIENTATION_LANDSCAPE;
+            d.DesktopScaleFactor = m.scalePercent;
+            d.DeviceScaleFactor = m.scalePercent >= 180 ? 180 : (m.scalePercent >= 140 ? 140 : 100);
+            ms.push_back(d);
+        }
+        if (disp->SendMonitorLayout(disp, static_cast<UINT32>(ms.size()), ms.data()) != CHANNEL_RC_OK)
+            return fail(ErrorCode::IoError, "display control send failed");
+        debouncer.sent(now);
+        PendingDisplay pd;
+        pd.width = mp.width;
+        pd.height = mp.height;
+        if (mp.rdp.size() > 1) pd.plan = mp;
+        pd.sentAt = now;
+        pendingDisplay = std::move(pd);
+        return {};
     }
 
     // ---- pointer ----
@@ -690,11 +831,13 @@ struct RdpEngine::Impl {
                 self->disp = nullptr;
                 std::lock_guard lk(self->mu);
                 self->caps.dynamicResolution = false;
+                self->caps.dispMaxMonitors = 0;
             } else if (std::strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0) {
                 self->clip = nullptr;
                 self->clipReady = false;
+                self->failClipboardRequests("clipboard channel closed");
                 std::lock_guard lk(self->mu);
-                self->caps.clipboardText = false;
+                self->caps.clipboardText = self->caps.clipboardHtml = self->caps.clipboardImages = false;
             } else {
                 if (std::strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0) {
                     std::lock_guard lk(self->mu);
@@ -715,25 +858,94 @@ struct RdpEngine::Impl {
             self->caps.dispMaxMonitors = maxMonitors;
             self->caps.dispMaxMonitorArea = static_cast<std::uint64_t>(factorA) * factorB;
         }
-        self->post([self] { self->publishCaps(); });
+        self->post([self] {
+            self->updateLayout(true);
+            self->publishCaps();
+        });
         return CHANNEL_RC_OK;
     }
 
-    // ---- clipboard (text only, §25.7) ----
+    // ---- clipboard (§16.5, §25.7): text, HTML Format, images; lazy in both directions ----
     UINT clipSendFormatList() {
         if (!clip) return CHANNEL_RC_OK;
-        bool have;
+        ClipFormatSet offer;
         {
             std::lock_guard lk(mu);
-            have = localClipSet;
+            offer = localOffer;
+            if (localClipSet) offer.text = true;
         }
-        CLIPRDR_FORMAT fmt{};
-        fmt.formatId = CF_UNICODETEXT;
+        if (!pngCodecBuilt()) offer.image = false;
+        std::vector<CLIPRDR_FORMAT> fmts;
+        std::string htmlName = kFmtNameHtml, pngName = kFmtNamePng;
+        if (offer.text) fmts.push_back(CLIPRDR_FORMAT{CF_UNICODETEXT, nullptr});
+        if (offer.html) fmts.push_back(CLIPRDR_FORMAT{kLocalFmtHtml, htmlName.data()});
+        if (offer.image) {
+            fmts.push_back(CLIPRDR_FORMAT{CF_DIB, nullptr});
+            fmts.push_back(CLIPRDR_FORMAT{kLocalFmtPng, pngName.data()});
+        }
         CLIPRDR_FORMAT_LIST list{};
         list.common.msgType = CB_FORMAT_LIST;
-        list.numFormats = have ? 1u : 0u;
-        list.formats = have ? &fmt : nullptr;
+        list.numFormats = static_cast<UINT32>(fmts.size());
+        list.formats = fmts.empty() ? nullptr : fmts.data();
         return clip->ClientFormatList(clip, &list);
+    }
+
+    UINT clipRespond(bool ok, std::vector<std::uint8_t>& data) {
+        if (!clip) return CHANNEL_RC_OK;
+        CLIPRDR_FORMAT_DATA_RESPONSE resp{};
+        resp.common.msgType = CB_FORMAT_DATA_RESPONSE;
+        resp.common.msgFlags = ok ? CB_RESPONSE_OK : CB_RESPONSE_FAIL;
+        resp.common.dataLen = ok ? static_cast<UINT32>(data.size()) : 0;
+        resp.requestedFormatData = ok ? data.data() : nullptr;
+        const UINT rc = clip->ClientFormatDataResponse(clip, &resp);
+        wipeBytes(data);
+        return rc;
+    }
+
+    void deliverRemote(std::uint64_t id, ClipFormat fmt, Result<std::vector<std::uint8_t>> r) {
+        post([this, id, fmt, r = std::move(r)]() mutable {
+            if (cb.onRemoteClipboardData) cb.onRemoteClipboardData(id, fmt, std::move(r));
+        });
+    }
+    void pumpRemoteClip() {
+        while (clip && clipReady && !remoteInFlight && !remoteQueue.empty()) {
+            RemoteClipReq rq = remoteQueue.front();
+            remoteQueue.pop_front();
+            CLIPRDR_FORMAT_DATA_REQUEST req{};
+            req.common.msgType = CB_FORMAT_DATA_REQUEST;
+            req.requestedFormatId = rq.formatId;
+            if (clip->ClientFormatDataRequest(clip, &req) != CHANNEL_RC_OK) {
+                deliverRemote(rq.id, rq.fmt, fail(ErrorCode::IoError, "clipboard request could not be sent"));
+                continue;
+            }
+            remoteInFlight = rq;
+            remoteSentAt = std::chrono::steady_clock::now();
+        }
+    }
+    void failClipboardRequests(const char* why) {
+        if (remoteInFlight) {
+            deliverRemote(remoteInFlight->id, remoteInFlight->fmt, fail(ErrorCode::Unavailable, why));
+            remoteInFlight.reset();
+        }
+        for (const auto& rq : remoteQueue) deliverRemote(rq.id, rq.fmt, fail(ErrorCode::Unavailable, why));
+        remoteQueue.clear();
+        remoteFormats.clear();
+        localPending.reset();
+        staleRemoteResponses = 0;
+    }
+    // Engine loop: nobody may wait forever on the other side of a clipboard exchange.
+    void checkClipboardTimeouts(std::chrono::steady_clock::time_point now) {
+        if (remoteInFlight && now - remoteSentAt >= kRemoteClipboardAnswerTimeout) {
+            deliverRemote(remoteInFlight->id, remoteInFlight->fmt, fail(ErrorCode::Timeout, "remote did not deliver clipboard data"));
+            remoteInFlight.reset();
+            ++staleRemoteResponses;  // its answer may still arrive: must not be matched to the next request
+            pumpRemoteClip();
+        }
+        if (localPending && now - localPending->at >= kLocalClipboardAnswerTimeout) {
+            localPending.reset();
+            std::vector<std::uint8_t> none;
+            (void)clipRespond(false, none);
+        }
     }
 
     static UINT cbClipMonitorReady(CliprdrClientContext* clip, const CLIPRDR_MONITOR_READY*) {
@@ -753,6 +965,8 @@ struct RdpEngine::Impl {
         {
             std::lock_guard lk(self->mu);
             self->caps.clipboardText = true;
+            self->caps.clipboardHtml = true;  // a registered format: any cliprdr peer can carry it
+            self->caps.clipboardImages = pngCodecBuilt();
         }
         self->post([self] { self->publishCaps(); });
         return self->clipSendFormatList();
@@ -762,27 +976,43 @@ struct RdpEngine::Impl {
     static UINT cbClipServerFormatList(CliprdrClientContext* clip, const CLIPRDR_FORMAT_LIST* list) {
         Impl* self = clip ? static_cast<Impl*>(clip->custom) : nullptr;
         if (!self || !list) return CHANNEL_RC_OK;
-        bool hasText = false;
-        const UINT32 n = list->formats ? std::min<UINT32>(list->numFormats, 256) : 0;
-        for (UINT32 i = 0; i < n; ++i)
-            if (list->formats[i].formatId == CF_UNICODETEXT) hasText = true;
-        CLIPRDR_FORMAT_LIST_RESPONSE resp{};
-        resp.common.msgType = CB_FORMAT_LIST_RESPONSE;
-        resp.common.msgFlags = CB_RESPONSE_OK;
-        UINT rc = clip->ClientFormatListResponse(clip, &resp);
-        if (rc != CHANNEL_RC_OK) return rc;
-        self->post([self, hasText] {
-            if (self->cb.onRemoteClipboardFormats) self->cb.onRemoteClipboardFormats(hasText);
-        });
-        if (hasText) {
-            // Eager fetch keeps the host free of delayed-rendering round trips; size is capped
-            // when the response arrives.
-            CLIPRDR_FORMAT_DATA_REQUEST req{};
-            req.common.msgType = CB_FORMAT_DATA_REQUEST;
-            req.requestedFormatId = CF_UNICODETEXT;
-            rc = clip->ClientFormatDataRequest(clip, &req);
+        try {
+            // New remote clipboard content: queued requests refer to the old one.
+            for (const auto& rq : self->remoteQueue)
+                self->deliverRemote(rq.id, rq.fmt, fail(ErrorCode::Unavailable, "remote clipboard changed"));
+            self->remoteQueue.clear();
+            self->remoteFormats.clear();
+            const UINT32 n = list->formats ? std::min<UINT32>(list->numFormats, 256) : 0;
+            bool dib = false;
+            UINT32 pngId = 0;
+            for (UINT32 i = 0; i < n; ++i) {
+                const CLIPRDR_FORMAT& f = list->formats[i];
+                const char* name = f.formatName;
+                if (f.formatId == CF_UNICODETEXT) self->remoteFormats[ClipFormat::Text] = {CF_UNICODETEXT, false};
+                else if (f.formatId == CF_DIB) dib = true;
+                else if (name && std::strcmp(name, kFmtNameHtml) == 0) self->remoteFormats[ClipFormat::Html] = {f.formatId, false};
+                else if (name && !pngId && (std::strcmp(name, kFmtNamePng) == 0 || std::strcmp(name, kFmtNamePngMime) == 0))
+                    pngId = f.formatId;
+            }
+            if (pngCodecBuilt()) {
+                if (pngId) self->remoteFormats[ClipFormat::Png] = {pngId, true};
+                else if (dib) self->remoteFormats[ClipFormat::Png] = {CF_DIB, false};
+            }
+            ClipFormatSet set;
+            set.text = self->remoteFormats.contains(ClipFormat::Text);
+            set.html = self->remoteFormats.contains(ClipFormat::Html);
+            set.image = self->remoteFormats.contains(ClipFormat::Png);
+            CLIPRDR_FORMAT_LIST_RESPONSE resp{};
+            resp.common.msgType = CB_FORMAT_LIST_RESPONSE;
+            resp.common.msgFlags = CB_RESPONSE_OK;
+            const UINT rc = clip->ClientFormatListResponse(clip, &resp);
+            self->post([self, set] {
+                if (self->cb.onRemoteClipboardFormats) self->cb.onRemoteClipboardFormats(set);
+            });
+            return rc;
+        } catch (...) {
+            return CHANNEL_RC_OK;
         }
-        return rc;
     }
     static UINT cbClipServerFormatListResponse(CliprdrClientContext*, const CLIPRDR_FORMAT_LIST_RESPONSE*) {
         return CHANNEL_RC_OK;
@@ -790,43 +1020,327 @@ struct RdpEngine::Impl {
     static UINT cbClipServerFormatDataRequest(CliprdrClientContext* clip, const CLIPRDR_FORMAT_DATA_REQUEST* req) {
         Impl* self = clip ? static_cast<Impl*>(clip->custom) : nullptr;
         if (!self || !req) return CHANNEL_RC_OK;
-        std::vector<std::uint8_t> data;
-        bool ok = false;
-        if (req->requestedFormatId == CF_UNICODETEXT) {
-            std::lock_guard lk(self->mu);
-            if (self->localClipSet) {
-                data = self->localClipUtf16;
-                ok = true;
-            }
-        }
-        CLIPRDR_FORMAT_DATA_RESPONSE resp{};
-        resp.common.msgType = CB_FORMAT_DATA_RESPONSE;
-        resp.common.msgFlags = ok ? CB_RESPONSE_OK : CB_RESPONSE_FAIL;
-        resp.common.dataLen = ok ? static_cast<UINT32>(data.size()) : 0;
-        resp.requestedFormatData = ok ? data.data() : nullptr;
-        const UINT rc = clip->ClientFormatDataResponse(clip, &resp);
-        volatile std::uint8_t* v = data.data();
-        for (std::size_t i = 0; i < data.size(); ++i) v[i] = 0;
-        return rc;
-    }
-    static UINT cbClipServerFormatDataResponse(CliprdrClientContext* clip, const CLIPRDR_FORMAT_DATA_RESPONSE* resp) {
-        Impl* self = clip ? static_cast<Impl*>(clip->custom) : nullptr;
-        if (!self || !resp) return CHANNEL_RC_OK;
         try {
-            if (!(resp->common.msgFlags & CB_RESPONSE_OK) || !resp->requestedFormatData) return CHANNEL_RC_OK;
-            if (resp->common.dataLen > self->params.clipboardCapBytes) {
-                log::warn(kLog, "rdp.clipboard_oversize", {{"bytes", resp->common.dataLen}});
-                return CHANNEL_RC_OK;
+            std::vector<std::uint8_t> data;
+            const UINT32 id = req->requestedFormatId;
+            ClipFormatSet offer;
+            {
+                std::lock_guard lk(self->mu);
+                if (id == CF_UNICODETEXT && self->localClipSet) data = self->localClipUtf16;
+                offer = self->localOffer;
             }
-            auto text = clipboardUtf16ToUtf8({resp->requestedFormatData, resp->common.dataLen},
-                                             self->params.clipboardCapBytes);
-            if (!text) return CHANNEL_RC_OK;
-            self->post([self, t = std::move(*text)]() mutable {
-                if (self->cb.onRemoteClipboardText) self->cb.onRemoteClipboardText(std::move(t));
+            if (!data.empty()) return self->clipRespond(true, data);
+            std::optional<ClipFormat> fmt;
+            if (id == CF_UNICODETEXT) fmt = ClipFormat::Text;
+            else if (id == kLocalFmtHtml) fmt = ClipFormat::Html;
+            else if (id == CF_DIB || id == kLocalFmtPng) fmt = ClipFormat::Png;
+            if (!fmt || !offer.has(*fmt) || !self->cb.onLocalClipboardRequest || (*fmt == ClipFormat::Png && !pngCodecBuilt()))
+                return self->clipRespond(false, data);
+            if (self->localPending) (void)self->clipRespond(false, data);  // protocol is serial; never leave one unanswered
+            LocalClipReq lr;
+            lr.id = ++self->nextClipId;
+            lr.formatId = id;
+            lr.fmt = *fmt;
+            lr.at = std::chrono::steady_clock::now();
+            self->localPending = lr;
+            self->post([self, lr] {
+                if (self->cb.onLocalClipboardRequest) self->cb.onLocalClipboardRequest(lr.id, lr.fmt);
             });
         } catch (...) {
         }
         return CHANNEL_RC_OK;
+    }
+    // Engine thread: the host answered onLocalClipboardRequest.
+    void answerLocalClip(std::uint64_t id, Result<std::vector<std::uint8_t>> data) {
+        if (!localPending || localPending->id != id) {
+            if (data) wipeBytes(*data);
+            return;  // timed out / superseded
+        }
+        const LocalClipReq lr = *localPending;
+        localPending.reset();
+        Result<std::vector<std::uint8_t>> wire = fail(ErrorCode::Unavailable, "no data");
+        if (data) {
+            const std::string_view sv(reinterpret_cast<const char*>(data->data()), data->size());
+            switch (lr.fmt) {
+                case ClipFormat::Text: wire = utf8ToClipboardUtf16(sv, params.clipboardCapBytes); break;
+                case ClipFormat::Html: wire = htmlToClipboardHtmlFormat(sv, params.clipboardCapBytes); break;
+                case ClipFormat::Png: {
+                    if (data->size() > params.clipboardImageCapBytes) {
+                        wire = fail(ErrorCode::ResourceExhausted, "image exceeds clipboard cap");
+                        break;
+                    }
+                    auto img = pngToBgra(*data);  // decode + re-encode: never forward unparsed bytes
+                    if (!img) wire = std::unexpected(img.error());
+                    else wire = lr.formatId == CF_DIB ? bgraToDib(*img, kMaxRawClipboardImage) : bgraToPng(*img, params.clipboardImageCapBytes);
+                    break;
+                }
+            }
+            wipeBytes(*data);
+        }
+        if (!wire) log::info(kLog, "rdp.clipboard_not_provided", {{"code", rws::toString(wire.error().code)}});
+        std::vector<std::uint8_t> none;
+        (void)clipRespond(wire.has_value(), wire ? *wire : none);
+    }
+
+    static UINT cbClipServerFormatDataResponse(CliprdrClientContext* clip, const CLIPRDR_FORMAT_DATA_RESPONSE* resp) {
+        Impl* self = clip ? static_cast<Impl*>(clip->custom) : nullptr;
+        if (!self || !resp) return CHANNEL_RC_OK;
+        try {
+            if (self->staleRemoteResponses > 0 && !self->remoteInFlight) {
+                --self->staleRemoteResponses;
+                return CHANNEL_RC_OK;
+            }
+            if (!self->remoteInFlight) return CHANNEL_RC_OK;  // unsolicited
+            if (self->staleRemoteResponses > 0) {
+                // This answer belongs to a request we already gave up on; the in-flight one is next.
+                --self->staleRemoteResponses;
+                return CHANNEL_RC_OK;
+            }
+            const RemoteClipReq rq = *self->remoteInFlight;
+            self->remoteInFlight.reset();
+            Result<std::vector<std::uint8_t>> out = fail(ErrorCode::Unavailable, "remote clipboard data unavailable");
+            const std::size_t len = resp->common.dataLen;
+            if ((resp->common.msgFlags & CB_RESPONSE_OK) && resp->requestedFormatData) {
+                const std::span<const std::uint8_t> in(resp->requestedFormatData, len);
+                auto fromString = [](Result<std::string> s) -> Result<std::vector<std::uint8_t>> {
+                    if (!s) return std::unexpected(s.error());
+                    return std::vector<std::uint8_t>(s->begin(), s->end());
+                };
+                switch (rq.fmt) {
+                    case ClipFormat::Text:
+                        if (len > self->params.clipboardCapBytes) out = fail(ErrorCode::ResourceExhausted, "clipboard text exceeds cap");
+                        else out = fromString(clipboardUtf16ToUtf8(in, self->params.clipboardCapBytes));
+                        break;
+                    case ClipFormat::Html:
+                        if (len > self->params.clipboardCapBytes) out = fail(ErrorCode::ResourceExhausted, "clipboard HTML exceeds cap");
+                        else out = fromString(clipboardHtmlFormatToHtml(in, self->params.clipboardCapBytes));
+                        break;
+                    case ClipFormat::Png: {
+                        if (len > kMaxRawClipboardImage) {
+                            out = fail(ErrorCode::ResourceExhausted, "clipboard image exceeds cap");
+                            break;
+                        }
+                        auto img = rq.png ? pngToBgra(in) : dibToBgra(in);
+                        if (!img) out = std::unexpected(img.error());
+                        else out = bgraToPng(*img, self->params.clipboardImageCapBytes);
+                        break;
+                    }
+                }
+            }
+            if (!out) log::info(kLog, "rdp.clipboard_fetch_failed", {{"code", rws::toString(out.error().code)},
+                                                                    {"bytes", static_cast<std::uint64_t>(len)}});
+            self->deliverRemote(rq.id, rq.fmt, std::move(out));
+            self->pumpRemoteClip();
+        } catch (...) {
+        }
+        return CHANNEL_RC_OK;
+    }
+
+    // ---- audio (§25.8): our rdpsnd device plugin ("sys:rws"); PCM goes to the IAudioSink ----
+    static RwsSndDevice* snd(rdpsndDevicePlugin* d) { return reinterpret_cast<RwsSndDevice*>(d); }
+    static BOOL sndFormatSupported(rdpsndDevicePlugin*, const AUDIO_FORMAT* f) {
+        // Anything else is decoded to 16-bit PCM by FreeRDP's DSP before it reaches Play().
+        return (f && f->wFormatTag == WAVE_FORMAT_PCM && f->wBitsPerSample == 16 && f->nChannels >= 1 && f->nChannels <= 8 &&
+                f->nSamplesPerSec >= 8000 && f->nSamplesPerSec <= 192000)
+                   ? TRUE : FALSE;
+    }
+    static BOOL sndOpen(rdpsndDevicePlugin* d, const AUDIO_FORMAT* f, UINT32) {
+        Impl* self = snd(d)->impl;
+        if (!self || !self->audio || !f) return FALSE;
+        try {
+            AudioFormat af{f->nSamplesPerSec, f->nChannels, f->wBitsPerSample};
+            if (f->wFormatTag != WAVE_FORMAT_PCM || !af.valid()) return FALSE;  // playback of this stream is skipped
+            self->audio->audioOpen(af);
+            return TRUE;
+        } catch (...) {
+            return FALSE;
+        }
+    }
+    static UINT sndPlay(rdpsndDevicePlugin* d, const BYTE* data, size_t size) {
+        Impl* self = snd(d)->impl;
+        if (!self || !self->audio || !data || size == 0 || size > (64u << 20)) return 0;
+        try {
+            return self->audio->audioPlay({data, size});  // never blocks; returns queued latency in ms
+        } catch (...) {
+            return 0;
+        }
+    }
+    static void sndClose(rdpsndDevicePlugin* d) {
+        Impl* self = snd(d)->impl;
+        try {
+            if (self && self->audio) self->audio->audioClose();
+        } catch (...) {
+        }
+    }
+    static void sndFree(rdpsndDevicePlugin* d) { free(snd(d)); }
+    static UINT32 sndGetVolume(rdpsndDevicePlugin*) { return 0xFFFFFFFFu; }
+    static BOOL sndSetVolume(rdpsndDevicePlugin*, UINT32) { return TRUE; }  // gain is local policy, not the remote's
+    static UINT sndServerFormats(rdpsndDevicePlugin* d, const AUDIO_FORMAT*, size_t count) {
+        Impl* self = snd(d)->impl;
+        if (!self || !self->audio || count == 0) return CHANNEL_RC_OK;
+        try {
+            // The server spoke rdpsnd to us: only now is audio playback really negotiated.
+            self->audio->audioNegotiated();
+            bool changed = false;
+            {
+                std::lock_guard lk(self->mu);
+                changed = !self->caps.audioPlayback;
+                self->caps.audioPlayback = true;
+            }
+            if (changed) self->post([self] { self->publishCaps(); });
+        } catch (...) {
+        }
+        return CHANNEL_RC_OK;
+    }
+    static UINT VCAPITYPE sndEntry(PFREERDP_RDPSND_DEVICE_ENTRY_POINTS ep) {
+        if (!ep || !ep->rdpsnd || !ep->pRegisterRdpsndDevice) return ERROR_INVALID_PARAMETER;
+        Impl* self = of(freerdp_rdpsnd_get_context(ep->rdpsnd));
+        if (!self || !self->audio) return ERROR_INVALID_PARAMETER;
+        auto* d = static_cast<RwsSndDevice*>(calloc(1, sizeof(RwsSndDevice)));
+        if (!d) return CHANNEL_RC_NO_MEMORY;
+        d->impl = self;
+        d->base.FormatSupported = sndFormatSupported;
+        d->base.Open = sndOpen;
+        d->base.GetVolume = sndGetVolume;
+        d->base.SetVolume = sndSetVolume;
+        d->base.Play = sndPlay;
+        d->base.Close = sndClose;
+        d->base.Free = sndFree;
+        d->base.ServerFormatAnnounce = sndServerFormats;
+        ep->pRegisterRdpsndDevice(ep->rdpsnd, &d->base);
+        return CHANNEL_RC_OK;
+    }
+
+    // ---- drive redirection (§16.6): FreeRDP's drive device behind our guard ----
+    struct DriveHooks {
+        Impl* impl = nullptr;
+        pcIRPRequest irp = nullptr;
+        pcInitDevice init = nullptr;
+        pcFreeDevice free = nullptr;
+        bool readOnly = true;
+    };
+    static std::mutex& driveMu() {
+        static std::mutex m;
+        return m;
+    }
+    static std::unordered_map<DEVICE*, DriveHooks>& driveHooks() {
+        static std::unordered_map<DEVICE*, DriveHooks> m;
+        return m;
+    }
+    static std::optional<DriveHooks> hooksOf(DEVICE* d) {
+        std::lock_guard lk(driveMu());
+        auto it = driveHooks().find(d);
+        if (it == driveHooks().end()) return std::nullopt;
+        return it->second;
+    }
+    void markDriveActive() {
+        if (driveActive.exchange(true)) return;
+        post([this] {
+            refreshCaps();
+            publishCaps();
+        });
+    }
+    static UINT driveInit(DEVICE* d) {
+        const auto h = hooksOf(d);
+        if (!h) return ERROR_INVALID_PARAMETER;
+        // rdpdr initialises devices when the server reports the user logged on: the server is
+        // really speaking device redirection to us.
+        if (h->impl) h->impl->markDriveActive();
+        return h->init ? h->init(d) : CHANNEL_RC_OK;
+    }
+    static UINT driveFree(DEVICE* d) {
+        std::optional<DriveHooks> h;
+        {
+            std::lock_guard lk(driveMu());
+            auto it = driveHooks().find(d);
+            if (it != driveHooks().end()) {
+                h = it->second;
+                driveHooks().erase(it);
+            }
+        }
+        return (h && h->free) ? h->free(d) : CHANNEL_RC_OK;
+    }
+    static UINT driveIrp(DEVICE* d, IRP* irp) {
+        const auto h = hooksOf(d);
+        if (!h || !h->irp || !irp) return ERROR_INVALID_PARAMETER;
+        if (h->impl) h->impl->markDriveActive();
+        if (!h->readOnly) return h->irp(d, irp);
+        DriveIrpAction action = DriveIrpAction::DenyOther;
+        if (irp->input)
+            action = filterReadOnlyDriveIrp(irp->MajorFunction, std::span<std::uint8_t>(static_cast<std::uint8_t*>(Stream_Pointer(irp->input)), Stream_GetRemainingLength(irp->input)));
+        if (action == DriveIrpAction::Forward) return h->irp(d, irp);
+        if (h->impl) h->impl->driveDenied.fetch_add(1);
+        if (!irp->output || !Stream_EnsureRemainingCapacity(irp->output, 8)) return irp->Discard ? irp->Discard(irp) : ERROR_INTERNAL_ERROR;
+        irp->IoStatus = action == DriveIrpAction::DenyCreate ? STATUS_ACCESS_DENIED : STATUS_MEDIA_WRITE_PROTECTED;
+        switch (action) {
+            case DriveIrpAction::DenyCreate:  // DR_CREATE_RSP: FileId, Information
+            case DriveIrpAction::DenyWrite:   // DR_WRITE_RSP: Length, Padding
+                Stream_Write_UINT32(irp->output, 0);
+                Stream_Write_UINT8(irp->output, 0);
+                break;
+            default:  // DR_DRIVE_SET_INFORMATION_RSP and friends: Length
+                Stream_Write_UINT32(irp->output, 0);
+                break;
+        }
+        return irp->Complete(irp);
+    }
+    struct DriveRegisterTls {
+        Impl* impl = nullptr;
+        pcRegisterDevice original = nullptr;
+    };
+    static DriveRegisterTls& driveTls() {
+        static thread_local DriveRegisterTls t;
+        return t;
+    }
+    static UINT driveRegister(DEVMAN* devman, DEVICE* device) {
+        DriveRegisterTls& t = driveTls();
+        if (!t.impl || !t.original || !device) return ERROR_INVALID_PARAMETER;
+        {
+            std::lock_guard lk(driveMu());
+            driveHooks()[device] = DriveHooks{t.impl, device->IRPRequest, device->Init, device->Free, t.impl->plan.driveReadOnly};
+        }
+        device->IRPRequest = driveIrp;
+        device->Init = driveInit;
+        device->Free = driveFree;
+        const UINT rc = t.original(devman, device);
+        if (rc != CHANNEL_RC_OK) {
+            std::lock_guard lk(driveMu());
+            driveHooks().erase(device);
+        }
+        return rc;
+    }
+    static UINT VCAPITYPE driveEntry(PDEVICE_SERVICE_ENTRY_POINTS ep) {
+        if (!ep || !ep->device || !ep->rdpcontext || !ep->RegisterDevice) return ERROR_INVALID_PARAMETER;
+        Impl* self = of(ep->rdpcontext);
+        const auto* drive = reinterpret_cast<const RDPDR_DRIVE*>(ep->device);
+        // Exactly the one directory core asked for: anything FreeRDP might add on its own
+        // (hot-plugged media, home directory, ...) is refused here.
+        if (!self || !self->plan.driveRedirection || ep->device->Type != RDPDR_DTYP_FILESYSTEM || !drive->Path ||
+            self->plan.drivePath != drive->Path) {
+            log::warn(kLog, "rdp.drive_refused");
+            return ERROR_ACCESS_DENIED;
+        }
+        auto real = reinterpret_cast<PDEVICE_SERVICE_ENTRY>(
+            freerdp_channels_load_static_addin_entry("drive", nullptr, "DeviceServiceEntry", 0));
+        if (!real) return ERROR_NOT_SUPPORTED;
+        DEVICE_SERVICE_ENTRY_POINTS wrapped = *ep;
+        DriveRegisterTls& t = driveTls();
+        const DriveRegisterTls saved = t;
+        t = DriveRegisterTls{self, ep->RegisterDevice};
+        wrapped.RegisterDevice = driveRegister;
+        const UINT rc = real(&wrapped);
+        t = saved;
+        return rc;
+    }
+
+    // FreeRDP resolves channel sub-plugins through ONE process-wide provider; ours adds the rdpsnd
+    // device and the guarded drive service and defers everything else to the built-in table.
+    static PVIRTUALCHANNELENTRY addinProvider(LPCSTR name, LPCSTR subsystem, LPCSTR type, DWORD flags) {
+        if (name && subsystem && std::strcmp(name, RDPSND_CHANNEL_NAME) == 0 && std::strcmp(subsystem, kRdpsndSubsystem) == 0)
+            return reinterpret_cast<PVIRTUALCHANNELENTRY>(reinterpret_cast<void (*)()>(sndEntry));
+        if (name && type && !subsystem && std::strcmp(name, "drive") == 0 && std::strcmp(type, "DeviceServiceEntry") == 0)
+            return reinterpret_cast<PVIRTUALCHANNELENTRY>(reinterpret_cast<void (*)()>(driveEntry));
+        return freerdp_channels_load_static_addin_entry(name, subsystem, type, flags);
     }
 
     // ---------- engine thread ----------
@@ -852,6 +1366,9 @@ struct RdpEngine::Impl {
             err = RdpError{{ErrorCode::Internal, "freerdp_client_context_new failed"}, RdpErrorKind::Other, 0};
         } else {
             reinterpret_cast<RwsContext*>(ctx)->impl = this;
+            // freerdp_client_context_new() installs the built-in provider; ours wraps it. Process-wide
+            // and idempotent (a worker runs one engine at a time).
+            (void)freerdp_register_addin_provider(addinProvider, 0);
             {
                 std::lock_guard lk(abortMu);
                 abortCtx = ctx;
@@ -867,7 +1384,7 @@ struct RdpEngine::Impl {
             instance->LogonErrorInfo = cbLogonErrorInfo;
             instance->ChooseSmartcard = nullptr;
             instance->GetAccessToken = nullptr;
-            instance->PresentGatewayMessage = nullptr;
+            instance->PresentGatewayMessage = cbGatewayMessage;
 
             if (!applyPlan()) {
                 err = RdpError{{ErrorCode::Internal, "failed to apply RDP settings"}, RdpErrorKind::Other, 0};
@@ -904,7 +1421,10 @@ struct RdpEngine::Impl {
                 }
                 ResetEvent(wake);
                 drain();
-                if (const auto nowT = std::chrono::steady_clock::now(); nowT - lastStats >= std::chrono::milliseconds(500)) {
+                const auto nowT = std::chrono::steady_clock::now();
+                checkDisplayTimeout(nowT);
+                checkClipboardTimeouts(nowT);
+                if (nowT - lastStats >= std::chrono::milliseconds(500)) {
                     lastStats = nowT;
                     updateByteStats();
                 }
@@ -947,6 +1467,21 @@ struct RdpEngine::Impl {
             ctx = nullptr;
             instance = nullptr;
         }
+        try {
+            if (audio) audio->audioClose();
+        } catch (...) {
+        }
+        // Nobody is left waiting on a clipboard answer; the callbacks are delivered synchronously
+        // because the queue is about to be discarded.
+        if (cb.onRemoteClipboardData) {
+            if (remoteInFlight) cb.onRemoteClipboardData(remoteInFlight->id, remoteInFlight->fmt, fail(ErrorCode::Unavailable, "disconnected"));
+            for (const auto& rq : remoteQueue) cb.onRemoteClipboardData(rq.id, rq.fmt, fail(ErrorCode::Unavailable, "disconnected"));
+        }
+        remoteInFlight.reset();
+        remoteQueue.clear();
+        remoteFormats.clear();
+        localPending.reset();
+        pendingDisplay.reset();
         {
             std::lock_guard lk(mu);
             queue.clear();
@@ -955,6 +1490,9 @@ struct RdpEngine::Impl {
             for (std::size_t i = 0; i < localClipUtf16.size(); ++i) v[i] = 0;
             localClipUtf16.clear();
             localClipSet = false;
+            localOffer = {};
+            caps.audioPlayback = caps.clipboardText = caps.clipboardHtml = caps.clipboardImages = false;
+            caps.driveRedirection = caps.dynamicResolution = caps.multiMonitor = false;
             lastError = err;
         }
         setState(ConnectionState::Disconnected, err);
@@ -978,7 +1516,8 @@ struct RdpEngine::Impl {
     }
 };
 
-RdpEngine::RdpEngine(IFrameSink& sink, RdpCallbacks callbacks) : impl_(std::make_unique<Impl>(sink, std::move(callbacks))) {}
+RdpEngine::RdpEngine(IFrameSink& sink, RdpCallbacks callbacks, IAudioSink* audio)
+    : impl_(std::make_unique<Impl>(sink, std::move(callbacks), audio)) {}
 
 RdpEngine::~RdpEngine() { stop(); }
 
@@ -990,6 +1529,7 @@ Status RdpEngine::start(const RdpConnectParams& params) {
         return fail(ErrorCode::AlreadyExists, "engine already started; create a new engine to reconnect");
     impl_->params = params;
     impl_->plan = *plan;
+    if (!impl_->audio) impl_->plan.audioPlayback = false;  // nowhere to play: do not negotiate rdpsnd
     impl_->wake = CreateEventA(nullptr, TRUE, FALSE, nullptr);
     if (!impl_->wake) return fail(ErrorCode::Internal, "cannot create wake event");
     try {
@@ -1149,15 +1689,35 @@ Status RdpEngine::sendCtrlAltDel() {
 }
 
 Status RdpEngine::requestResize(std::uint32_t width, std::uint32_t height, std::uint32_t scalePercent, bool force) {
-    Impl* d = impl_.get();
     width &= ~1u;
     if (!validDesktopSize(width, height) || scalePercent < 100 || scalePercent > 500)
         return fail(ErrorCode::InvalidArgument, "resize out of range");
-    if (d->state.load() != ConnectionState::Connected) return fail(ErrorCode::Unavailable, "not connected");
-    RdpCapabilities caps = capabilities();
-    if (!caps.dynamicResolution) return fail(ErrorCode::Unsupported, "display control not negotiated");
-    if (caps.dispMaxMonitorArea && static_cast<std::uint64_t>(width) * height > caps.dispMaxMonitorArea)
-        return fail(ErrorCode::ResourceExhausted, "requested size exceeds server monitor area limit");
+    MonitorRequest m;
+    m.rect = Rect{0, 0, static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)};
+    m.primary = true;
+    m.scalePercent = scalePercent;
+    return requestMonitorLayout({m}, force);
+}
+
+Status RdpEngine::requestMonitorLayout(const std::vector<MonitorRequest>& monitors, bool force) {
+    Impl* d = impl_.get();
+    if (monitors.empty()) return fail(ErrorCode::InvalidArgument, "no monitors");
+    if (d->state.load() != ConnectionState::Connected) {
+        // Still validate the shape so callers get InvalidArgument for nonsense even when offline.
+        if (auto plan = planMonitorLayout(monitors); !plan) return std::unexpected(plan.error());
+        return fail(ErrorCode::Unavailable, "not connected");
+    }
+    const RdpCapabilities caps = capabilities();
+    if (!caps.dynamicResolution) {
+        if (auto plan = planMonitorLayout(monitors); !plan) return std::unexpected(plan.error());
+        return fail(ErrorCode::Unsupported, "display control not negotiated");
+    }
+    if (monitors.size() > 1 && caps.dispMaxMonitors < monitors.size())
+        return fail(ErrorCode::Unsupported, "server does not allow this many monitors");
+    // MS-RDPEDISP: total area <= MaxNumMonitors * MaxMonitorAreaFactorA * MaxMonitorAreaFactorB.
+    const std::uint64_t maxArea = caps.dispMaxMonitorArea * std::max<std::uint64_t>(caps.dispMaxMonitors, 1);
+    auto plan = planMonitorLayout(monitors, caps.dispMaxMonitors, maxArea);
+    if (!plan) return std::unexpected(plan.error());
     // Run the guard + send on the engine thread and wait for the verdict.
     struct Reply {
         std::mutex m;
@@ -1166,24 +1726,8 @@ Status RdpEngine::requestResize(std::uint32_t width, std::uint32_t height, std::
         Status st;
     };
     auto reply = std::make_shared<Reply>();
-    auto posted = d->postIfConnected([d, width, height, scalePercent, force, reply] {
-        Status st;
-        const auto now = ResizeDebouncer::Clock::now();
-        rdpSettings* s = d->settings();
-        st = d->debouncer.admit(width, height, freerdp_settings_get_uint32(s, FreeRDP_DesktopWidth),
-                                freerdp_settings_get_uint32(s, FreeRDP_DesktopHeight), now, force);
-        if (st && !d->disp) st = fail(ErrorCode::Unsupported, "display control not negotiated");
-        if (st) {
-            DISPLAY_CONTROL_MONITOR_LAYOUT m{};
-            m.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY;
-            m.Width = width;
-            m.Height = height;
-            m.Orientation = ORIENTATION_LANDSCAPE;
-            m.DesktopScaleFactor = scalePercent;
-            m.DeviceScaleFactor = scalePercent >= 180 ? 180 : (scalePercent >= 140 ? 140 : 100);
-            if (d->disp->SendMonitorLayout(d->disp, 1, &m) == CHANNEL_RC_OK) d->debouncer.sent(now);
-            else st = fail(ErrorCode::IoError, "display control send failed");
-        }
+    auto posted = d->postIfConnected([d, mp = std::move(*plan), force, reply] {
+        Status st = d->sendDisplayLayout(mp, force);
         std::lock_guard lk(reply->m);
         reply->st = st;
         reply->done = true;
@@ -1192,17 +1736,13 @@ Status RdpEngine::requestResize(std::uint32_t width, std::uint32_t height, std::
     if (!posted) return posted;
     std::unique_lock lk(reply->m);
     if (!reply->cv.wait_for(lk, std::chrono::seconds(2), [&] { return reply->done; }))
-        return fail(ErrorCode::Timeout, "engine did not process resize request");
+        return fail(ErrorCode::Timeout, "engine did not process display request");
     return reply->st;
 }
 
-Status RdpEngine::requestMonitorLayout(const std::vector<MonitorRequest>& monitors) {
-    if (monitors.empty()) return fail(ErrorCode::InvalidArgument, "no monitors");
-    if (monitors.size() > 1)
-        return fail(ErrorCode::Unsupported, "RDP multi-monitor layouts are not supported by this build");
-    const MonitorRequest& m = monitors.front();
-    if (m.rect.w <= 0 || m.rect.h <= 0) return fail(ErrorCode::InvalidArgument, "invalid monitor rect");
-    return requestResize(static_cast<std::uint32_t>(m.rect.w), static_cast<std::uint32_t>(m.rect.h), m.scalePercent, true);
+MonitorLayout RdpEngine::monitorLayout() const {
+    std::lock_guard lk(impl_->mu);
+    return impl_->layout;
 }
 
 Status RdpEngine::setOutputSuppressed(bool suppressed) {
@@ -1225,6 +1765,49 @@ Status RdpEngine::requestRefresh() {
     });
 }
 
+Status RdpEngine::setClipboardOffer(const ClipFormatSet& formats) {
+    Impl* d = impl_.get();
+    if (d->state.load() != ConnectionState::Connected) return fail(ErrorCode::Unavailable, "not connected");
+    const RdpCapabilities caps = capabilities();
+    if (!caps.clipboardText) return fail(ErrorCode::Unsupported, "clipboard channel not negotiated");
+    if (formats.image && !caps.clipboardImages) return fail(ErrorCode::Unsupported, "clipboard images are not supported by this build");
+    {
+        std::lock_guard lk(d->mu);
+        wipeBytes(d->localClipUtf16);
+        d->localClipSet = false;
+        d->localOffer = formats;
+    }
+    return d->postIfConnected([d] { (void)d->clipSendFormatList(); });
+}
+
+Status RdpEngine::provideClipboardData(std::uint64_t requestId, Result<std::vector<std::uint8_t>> data) {
+    Impl* d = impl_.get();
+    auto shared = std::make_shared<Result<std::vector<std::uint8_t>>>(std::move(data));
+    return d->postIfConnected([d, requestId, shared] { d->answerLocalClip(requestId, std::move(*shared)); });
+}
+
+Result<std::uint64_t> RdpEngine::requestRemoteClipboard(ClipFormat format) {
+    Impl* d = impl_.get();
+    if (d->state.load() != ConnectionState::Connected) return fail(ErrorCode::Unavailable, "not connected");
+    if (!capabilities().clipboardText) return fail(ErrorCode::Unsupported, "clipboard channel not negotiated");
+    const std::uint64_t id = ++d->nextClipId;
+    auto st = d->postIfConnected([d, id, format] {
+        auto it = d->remoteFormats.find(format);
+        if (it == d->remoteFormats.end()) {
+            d->deliverRemote(id, format, fail(ErrorCode::NotFound, "format not offered by the remote clipboard"));
+            return;
+        }
+        if (d->remoteQueue.size() >= 16) {
+            d->deliverRemote(id, format, fail(ErrorCode::ResourceExhausted, "too many pending clipboard requests"));
+            return;
+        }
+        d->remoteQueue.push_back(Impl::RemoteClipReq{id, format, it->second.first, it->second.second});
+        d->pumpRemoteClip();
+    });
+    if (!st) return std::unexpected(st.error());
+    return id;
+}
+
 Status RdpEngine::setClipboardText(std::string_view utf8) {
     Impl* d = impl_.get();
     if (d->state.load() != ConnectionState::Connected) return fail(ErrorCode::Unavailable, "not connected");
@@ -1233,8 +1816,10 @@ Status RdpEngine::setClipboardText(std::string_view utf8) {
     if (!data) return std::unexpected(data.error());
     {
         std::lock_guard lk(d->mu);
+        wipeBytes(d->localClipUtf16);
         d->localClipUtf16 = std::move(*data);
         d->localClipSet = true;
+        d->localOffer = {};
     }
     return d->postIfConnected([d] { (void)d->clipSendFormatList(); });
 }
@@ -1244,8 +1829,9 @@ Status RdpEngine::clearClipboard() {
     if (d->state.load() != ConnectionState::Connected) return fail(ErrorCode::Unavailable, "not connected");
     {
         std::lock_guard lk(d->mu);
-        d->localClipUtf16.clear();
+        wipeBytes(d->localClipUtf16);
         d->localClipSet = false;
+        d->localOffer = {};
     }
     return d->postIfConnected([d] { (void)d->clipSendFormatList(); });
 }

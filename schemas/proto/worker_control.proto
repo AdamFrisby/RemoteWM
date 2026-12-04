@@ -402,7 +402,7 @@ message WindowRemoved { bytes session_id = 1; uint64 window_id = 2; }
 
 // Multi-monitor (25.5): the layout in effect on the single desktop surface.
 message RemoteMonitor {
-  Rect rect = 1;              // remote desktop pixels, primary at 0,0
+  Rect rect = 1;              // desktop-surface pixels (bounding box of all monitors at 0,0)
   bool primary = 2;
   uint32 scale_percent = 3;
 }
