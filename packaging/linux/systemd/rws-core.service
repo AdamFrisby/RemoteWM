@@ -1,0 +1,19 @@
+[Unit]
+Description=Remote Workspace Shell core daemon
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/rws-core
+Restart=on-failure
+RestartSec=2
+# Workers hold untrusted protocol parsers; keep core itself locked down.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/rws %h/.config/rws %t/rws
+RuntimeDirectory=rws
+
+[Install]
+WantedBy=default.target

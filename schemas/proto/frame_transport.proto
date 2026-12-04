@@ -1,0 +1,64 @@
+// Frame notifications (design 24.3). Pixels never travel over IPC: they live in the
+// shared-memory ring (libs/frame); these messages only announce and index it.
+syntax = "proto3";
+package rws.v1;
+
+import "common.proto";
+
+message FrameSurfaceCreated {
+  bytes surface_id = 1;
+  string shm_name = 2;      // POSIX shm name (or memfd passed by fd when empty)
+  uint32 width = 3;
+  uint32 height = 4;
+  uint32 stride = 5;        // bytes per row
+  PixelFormat pixel_format = 6;
+  uint32 buffer_count = 7;  // ring size
+  uint64 shm_size_bytes = 8;
+  uint64 generation = 9;    // increments whenever the surface is recreated (resize)
+  uint64 window_id = 10;    // non-zero when surface backs a seamless RemoteWindow
+  reserved 11 to 19;
+}
+
+message FrameSurfaceDestroyed {
+  bytes surface_id = 1;
+  uint64 generation = 2;
+}
+
+// At most 64 dirty rects; senders collapse to full=true beyond that.
+message FrameReady {
+  bytes surface_id = 1;
+  uint64 frame_sequence = 2;
+  repeated Rect dirty_rects = 3;
+  bool full = 4;
+  uint32 buffer_index = 5;
+  uint64 generation = 6;
+  uint64 capture_time_ns = 7;  // worker monotonic clock
+  reserved 8 to 15;
+}
+
+message CursorShape {
+  uint32 width = 1;   // <= 256
+  uint32 height = 2;  // <= 256
+  uint32 hotspot_x = 3;
+  uint32 hotspot_y = 4;
+  bytes bgra = 5;     // width*height*4, premultiplied BGRA, <= 262144 bytes
+}
+
+message CursorChanged {
+  bytes surface_id = 1;
+  oneof cursor {
+    CursorShape shape = 2;
+    bool hidden = 3;
+    bool system_default = 4;
+  }
+  bool warp = 5;          // remote-driven pointer warp to `position`
+  Point position = 6;
+}
+
+message RemoteDesktopResized {
+  bytes surface_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  uint32 scale_percent = 4;  // 0 = unknown
+  repeated Rect monitors = 5;
+}

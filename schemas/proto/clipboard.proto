@@ -1,0 +1,50 @@
+// Clipboard brokerage (design 16). Text only in P0. Contents are never logged.
+syntax = "proto3";
+package rws.v1;
+
+import "common.proto";
+
+enum ClipboardFormat {
+  CLIPBOARD_FORMAT_UNSPECIFIED = 0;
+  CLIPBOARD_FORMAT_TEXT_UTF8 = 1;
+  CLIPBOARD_FORMAT_HTML = 2;      // P1
+  CLIPBOARD_FORMAT_IMAGE_PNG = 3; // P1
+  CLIPBOARD_FORMAT_FILE_LIST = 4; // P2
+}
+
+message ClipboardFormatInfo {
+  ClipboardFormat format = 1;
+  uint64 size_bytes = 2;  // 0 = unknown until requested
+}
+
+// Announces availability; data is fetched lazily with ClipboardRequest.
+message ClipboardOffer {
+  bytes offer_id = 1;       // 16 random bytes
+  bytes origin_token = 2;   // opaque token identifying origin (loop suppression)
+  bytes origin_session_id = 3;  // empty = controller-local clipboard
+  bytes origin_endpoint_id = 4;
+  repeated ClipboardFormatInfo formats = 5;
+  TrustZone trust_zone = 6;
+  string trust_zone_name = 7;
+  uint64 total_size_bytes = 8;
+  uint64 monotonic_time_ns = 9;
+  bool sensitive = 10;      // e.g. password-manager hint; never persisted
+  reserved 11 to 19;
+}
+
+message ClipboardRequest {
+  bytes offer_id = 1;
+  ClipboardFormat format = 2;
+  uint64 max_bytes = 3;
+}
+
+message ClipboardData {
+  bytes offer_id = 1;
+  ClipboardFormat format = 2;
+  bytes data = 3;           // bounded by policy and IPC max message size
+  Error error = 4;          // set when the request was denied/failed
+}
+
+message ClipboardCleared {
+  bytes origin_token = 1;
+}

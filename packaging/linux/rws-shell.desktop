@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Remote Workspace Shell
+Comment=Spatial workspace for remote computers
+Exec=rws-shell
+Icon=rws-shell
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupWMClass=rws-shell

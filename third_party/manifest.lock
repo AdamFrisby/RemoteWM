@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "note": "Versions for the first seven entries are those found in the rws-dev image; others are unpinned (x.y) and must be pinned when verified. Updating this file is required by design 40.3.",
+  "components": [
+    {
+      "name": "Qt6",
+      "version": "6.10.2",
+      "license": "LGPL-3.0-only",
+      "linkage": "dynamic",
+      "purpose": "UI, event loop, local IPC (Base, Qml, Quick, Network)",
+      "scope": "shipping"
+    },
+    {
+      "name": "FreeRDP",
+      "version": "3.33.1",
+      "license": "Apache-2.0",
+      "linkage": "static-or-dynamic",
+      "purpose": "RDP protocol engine in rws-rdp-worker",
+      "scope": "shipping"
+    },
+    {
+      "name": "WinPR",
+      "version": "3.33.1",
+      "license": "Apache-2.0",
+      "linkage": "static-or-dynamic",
+      "purpose": "Windows portability layer used by FreeRDP",
+      "scope": "shipping"
+    },
+    {
+      "name": "SQLite",
+      "version": "3.46.1",
+      "license": "blessing (public domain)",
+      "linkage": "dynamic",
+      "purpose": "Local non-secret state",
+      "scope": "shipping"
+    },
+    {
+      "name": "libsodium",
+      "version": "1.0.18",
+      "license": "ISC",
+      "linkage": "dynamic",
+      "purpose": "Vault AEAD, RNG, secure memory",
+      "scope": "shipping"
+    },
+    {
+      "name": "protobuf",
+      "version": "3.21.12",
+      "license": "BSD-3-Clause",
+      "linkage": "dynamic",
+      "purpose": "IPC control message schemas",
+      "scope": "shipping"
+    },
+    {
+      "name": "OpenSSL",
+      "version": "3.5.5",
+      "license": "Apache-2.0",
+      "linkage": "dynamic",
+      "purpose": "TLS, certificate handling",
+      "scope": "shipping"
+    },
+    {
+      "name": "zlib",
+      "version": "1.3.x",
+      "license": "Zlib",
+      "linkage": "dynamic",
+      "purpose": "RFB/zlib decompression",
+      "scope": "shipping"
+    },
+    {
+      "name": "libjpeg-turbo",
+      "version": "3.x",
+      "license": "IJG AND BSD-3-Clause AND Zlib",
+      "linkage": "dynamic",
+      "purpose": "Tight/JPEG decoding",
+      "scope": "shipping"
+    },
+    {
+      "name": "libsecret",
+      "version": "0.21.x",
+      "license": "LGPL-2.1-or-later",
+      "linkage": "dynamic",
+      "purpose": "Linux Secret Service vault key sealing",
+      "scope": "shipping"
+    },
+    {
+      "name": "nlohmann-json",
+      "version": "3.x",
+      "license": "MIT",
+      "linkage": "header-only",
+      "purpose": "JSON import/export",
+      "scope": "shipping"
+    },
+    {
+      "name": "xkbcommon",
+      "version": "1.x",
+      "license": "MIT",
+      "linkage": "dynamic",
+      "purpose": "Keymap handling",
+      "scope": "shipping"
+    },
+    {
+      "name": "GoogleTest",
+      "version": "1.x",
+      "license": "BSD-3-Clause",
+      "linkage": "static",
+      "purpose": "Unit tests",
+      "scope": "test-only"
+    },
+    {
+      "name": "Xvnc (TigerVNC)",
+      "version": "system",
+      "license": "GPL-2.0-or-later",
+      "linkage": "process",
+      "purpose": "Test RFB server, separate process, never linked",
+      "scope": "test-only"
+    },
+    {
+      "name": "x11vnc",
+      "version": "system",
+      "license": "GPL-2.0-or-later",
+      "linkage": "process",
+      "purpose": "Test RFB server, separate process, never linked",
+      "scope": "test-only"
+    },
+    {
+      "name": "xrdp",
+      "version": "system",
+      "license": "Apache-2.0 AND GPL-2.0-or-later",
+      "linkage": "process",
+      "purpose": "Test RDP server, separate process, never linked",
+      "scope": "test-only"
+    }
+  ]
+}

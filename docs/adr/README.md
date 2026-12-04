@@ -1,0 +1,16 @@
+# Architecture decision records
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-cpp-qt.md) | C++23 with Qt 6 Quick | Accepted |
+| [0002](0002-process-per-session.md) | One worker process per remote session | Accepted |
+| [0003](0003-rdp-freerdp.md) | RDP via the FreeRDP library | Accepted |
+| [0004](0004-rfb-in-house.md) | In-house RFB (VNC) client | Accepted |
+| [0005](0005-credential-vault.md) | Credential vault | Accepted |
+| [0006](0006-stable-canvas.md) | Stable Canvas default resolution policy | Accepted |
+| [0007](0007-local-first-networking.md) | Local-first networking | Accepted |
+| [0008](0008-virtual-desktop-projection.md) | Virtual desktop projection | Proposed |
+| 0009 | Seamless application windows (experimental; written separately) | see file |
+
+Template: Context / Decision / Consequences / Status. Open decisions that still need ADRs are listed in design section 50.
+New ADRs take the next number; superseded ADRs are kept and marked.

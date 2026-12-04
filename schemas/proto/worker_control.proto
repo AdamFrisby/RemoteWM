@@ -1,0 +1,392 @@
+// Core <-> protocol worker control contract (design 23, 24.1, 24.2, 24.6).
+// Framing: u32 LE length + serialized envelope (libs/ipc).
+//   control channel:  CoreToWorker / WorkerToCore
+//   input channel:    InputEnvelope (high priority; may share the socket in P0)
+syntax = "proto3";
+package rws.v1;
+
+import "common.proto";
+import "frame_transport.proto";
+import "clipboard.proto";
+
+// ---------------- Input (23.3) ----------------
+
+enum InputEncodingPreference {
+  INPUT_ENCODING_PREFERENCE_UNSPECIFIED = 0;
+  INPUT_ENCODING_PREFERENCE_PHYSICAL = 1;  // scancode / HID usage
+  INPUT_ENCODING_PREFERENCE_UNICODE = 2;   // text injection
+  INPUT_ENCODING_PREFERENCE_KEYSYM = 3;    // layout-resolved symbol (RFB)
+}
+
+// Modifier bits for KeyboardEvent.active_modifiers / PointerEvent.active_modifiers.
+enum ModifierMask {
+  MODIFIER_MASK_NONE = 0;
+  MODIFIER_MASK_SHIFT = 1;
+  MODIFIER_MASK_CONTROL = 2;
+  MODIFIER_MASK_ALT = 4;
+  MODIFIER_MASK_SUPER = 8;
+  MODIFIER_MASK_ALTGR = 16;
+  MODIFIER_MASK_CAPS_LOCK = 32;
+  MODIFIER_MASK_NUM_LOCK = 64;
+  MODIFIER_MASK_SCROLL_LOCK = 128;
+}
+
+// Button bits for PointerEvent.buttons.
+enum PointerButtonMask {
+  POINTER_BUTTON_MASK_NONE = 0;
+  POINTER_BUTTON_MASK_LEFT = 1;
+  POINTER_BUTTON_MASK_RIGHT = 2;
+  POINTER_BUTTON_MASK_MIDDLE = 4;
+  POINTER_BUTTON_MASK_BACK = 8;
+  POINTER_BUTTON_MASK_FORWARD = 16;
+}
+
+message KeyboardEvent {  // field numbers fixed by design 23.3
+  bytes session_id = 1;
+  uint64 sequence = 2;
+  uint64 monotonic_time_ns = 3;
+  uint32 physical_usage = 4;      // USB HID usage (page 0x07) where possible
+  uint32 platform_scancode = 5;   // evdev/XKB keycode of the controller, labelled by platform
+  uint32 unicode_scalar = 6;
+  bool pressed = 7;
+  bool repeat = 8;
+  uint32 active_modifiers = 9;    // ModifierMask bits
+  InputEncodingPreference preference = 10;
+  uint32 keysym = 11;             // X11 keysym when known (0 = none)
+  uint64 window_id = 12;          // seamless: target remote window (optional)
+}
+
+message PointerEvent {
+  bytes session_id = 1;
+  uint64 sequence = 2;
+  uint64 monotonic_time_ns = 3;
+  // Absolute position in remote desktop pixels (already transformed from tile space).
+  sint32 x = 4;
+  sint32 y = 5;
+  uint32 buttons = 6;             // PointerButtonMask bits: full state after this event
+  sint32 wheel_delta_x = 7;       // 120 units per notch
+  sint32 wheel_delta_y = 8;
+  bool relative = 9;              // when true dx/dy are valid and x/y are ignored
+  sint32 dx = 10;
+  sint32 dy = 11;
+  uint32 active_modifiers = 12;
+  bytes surface_id = 13;          // optional: surface the coordinates refer to
+  uint64 window_id = 14;          // seamless: target remote window (optional)
+}
+
+message ReleaseAllInput {
+  bytes session_id = 1;
+}
+
+message InputEnvelope {
+  oneof event {
+    KeyboardEvent keyboard = 1;
+    PointerEvent pointer = 2;
+    ReleaseAllInput release_all = 3;
+  }
+  reserved 4 to 15;
+}
+
+// ---------------- Core -> Worker ----------------
+
+message WorkerHello {       // first message on the socket, sent by the WORKER
+  uint32 schema_version = 1;
+  uint32 min_schema_version = 2;
+  bytes session_id = 3;
+  bytes token = 4;          // per-launch one-time token (24.2)
+  Protocol protocol = 5;
+  string worker_version = 6;
+  uint32 pid = 7;           // informational; core verifies via SO_PEERCRED
+}
+
+message WorkerHelloReply {  // core's answer; on failure core disconnects after sending
+  uint32 schema_version = 1;  // negotiated
+  bool accepted = 2;
+  Error error = 3;
+  uint32 max_message_bytes = 4;
+}
+
+enum SecurityLevel {
+  SECURITY_LEVEL_UNSPECIFIED = 0;
+  SECURITY_LEVEL_REQUIRE_VERIFIED = 1;   // trusted chain or pinned fingerprint; fail closed
+  SECURITY_LEVEL_TRUST_ON_FIRST_USE = 2; // ask via PeerIdentityObserved, then pin
+  SECURITY_LEVEL_ALLOW_UNENCRYPTED = 3;  // explicit per-profile opt-in only (legacy VNC on trusted LAN)
+}
+
+message SecurityPolicy {
+  SecurityLevel level = 1;
+  bool require_nla = 2;                // RDP
+  bool allow_legacy_vnc_auth = 3;
+  bool require_encryption = 4;
+  string pinned_fingerprint_sha256 = 5;  // lowercase hex; empty = not pinned
+  reserved 6 to 15;
+}
+
+message DisplayRequest {
+  uint32 width = 1;
+  uint32 height = 2;
+  uint32 scale_percent = 3;  // 100 = 1x
+  uint32 color_depth = 4;    // 0 = default
+  repeated Rect monitors = 5;
+}
+
+message Connect {            // non-secret settings only
+  string host = 1;
+  uint32 port = 2;
+  string username = 3;
+  string domain = 4;
+  SessionMode session_mode = 5;
+  SecurityPolicy security = 6;
+  DisplayRequest display = 7;
+  map<string, string> protocol_options = 8;  // protocol-specific, non-secret
+  VisibilityTier initial_visibility = 9;
+  ClipboardPolicy clipboard_policy = 10;
+  AudioPolicy audio_policy = 11;
+  bytes endpoint_id = 12;
+  bytes connection_profile_id = 13;
+  uint32 connect_timeout_ms = 14;
+  bool view_only = 15;
+  string gateway_host = 16;
+  uint32 gateway_port = 17;
+  bool seamless_windows = 18;
+  reserved 19 to 31;
+}
+
+enum CredentialKind {
+  CREDENTIAL_KIND_UNSPECIFIED = 0;
+  CREDENTIAL_KIND_PASSWORD = 1;
+  CREDENTIAL_KIND_VNC_PASSWORD = 2;
+  CREDENTIAL_KIND_GATEWAY_PASSWORD = 3;
+  CREDENTIAL_KIND_OTP = 4;
+}
+
+// Reply to AuthenticationRequested. Production: the secret travels over the one-shot fd
+// channel (SCM_RIGHTS pipe/memfd) and this message only acknowledges it. `inline_secret`
+// exists for tests/fake workers and MUST be rejected by production workers unless
+// explicitly enabled.
+message ProvideCredential {
+  uint64 request_id = 1;           // echoes AuthenticationRequested.request_id
+  CredentialKind kind = 2;
+  string username = 3;
+  string domain = 4;
+  oneof secret {
+    bool credential_fd_passed = 5; // secret readable once from the fd sent alongside
+    bytes inline_secret = 6;       // SENSITIVE; tests only
+    bool cancelled = 7;            // user declined / no credential available
+  }
+}
+
+message CertificateDecision {
+  uint64 request_id = 1;           // echoes PeerIdentityObserved.request_id
+  bool accept = 2;
+  bool pin = 3;                    // remember fingerprint
+  string fingerprint_sha256 = 4;   // the fingerprint the decision applies to
+}
+
+enum DisconnectReason {
+  DISCONNECT_REASON_UNSPECIFIED = 0;
+  DISCONNECT_REASON_USER = 1;
+  DISCONNECT_REASON_POLICY = 2;
+  DISCONNECT_REASON_CONTROLLER_LOCK = 3;
+  DISCONNECT_REASON_SHUTDOWN = 4;
+  DISCONNECT_REASON_IDENTITY_REJECTED = 5;
+  DISCONNECT_REASON_ERROR = 6;
+}
+
+message Disconnect { DisconnectReason reason = 1; }
+message SetVisibility { VisibilityTier tier = 1; uint32 target_fps = 2; }
+message RequestResolution { DisplayRequest display = 1; }
+message RequestFullRefresh {}
+message SendSpecialKey { SpecialKey key = 1; }
+message SetClipboardPolicy { ClipboardPolicy policy = 1; }
+message SetAudioPolicy { AudioPolicy policy = 1; }
+message Shutdown { uint32 grace_ms = 1; }
+
+enum WindowAction {
+  WINDOW_ACTION_UNSPECIFIED = 0;
+  WINDOW_ACTION_FOCUS = 1;
+  WINDOW_ACTION_CLOSE = 2;
+  WINDOW_ACTION_MOVE = 3;      // uses rect.x/y
+  WINDOW_ACTION_RESIZE = 4;    // uses rect.width/height
+  WINDOW_ACTION_MOVE_RESIZE = 5;
+  WINDOW_ACTION_MINIMIZE = 6;
+  WINDOW_ACTION_MAXIMIZE = 7;
+  WINDOW_ACTION_RESTORE = 8;
+}
+
+message WindowCommand {
+  bytes session_id = 1;
+  uint64 window_id = 2;
+  WindowAction action = 3;
+  Rect rect = 4;               // remote pixels
+}
+
+message CoreToWorker {
+  uint64 sequence = 1;
+  oneof command {
+    WorkerHelloReply hello_reply = 10;
+    Connect connect = 11;
+    ProvideCredential provide_credential = 12;
+    CertificateDecision certificate_decision = 13;
+    Disconnect disconnect = 14;
+    SetVisibility set_visibility = 15;
+    RequestResolution request_resolution = 16;
+    RequestFullRefresh request_full_refresh = 17;
+    ReleaseAllInput release_all_input = 18;
+    SendSpecialKey send_special_key = 19;
+    SetClipboardPolicy set_clipboard_policy = 20;
+    ClipboardOffer offer_clipboard = 21;     // controller-side offer to the remote
+    ClipboardData clipboard_data = 22;       // answer to worker's ClipboardRequest
+    ClipboardRequest clipboard_request = 23; // core asks worker for remote data
+    SetAudioPolicy set_audio_policy = 24;
+    Shutdown shutdown = 25;
+    InputEnvelope input = 26;                // when input shares the control socket
+    WindowCommand window_command = 27;
+  }
+  reserved 28 to 63;
+}
+
+// ---------------- Worker -> Core (23.2) ----------------
+
+message WorkerReady {
+  Protocol protocol = 1;
+  string worker_version = 2;
+  string engine_version = 3;   // e.g. FreeRDP version
+}
+
+enum WorkerConnectionState {
+  WORKER_CONNECTION_STATE_UNSPECIFIED = 0;
+  WORKER_CONNECTION_STATE_IDLE = 1;
+  WORKER_CONNECTION_STATE_RESOLVING = 2;
+  WORKER_CONNECTION_STATE_CONNECTING = 3;
+  WORKER_CONNECTION_STATE_NEGOTIATING_SECURITY = 4;
+  WORKER_CONNECTION_STATE_AUTHENTICATING = 5;
+  WORKER_CONNECTION_STATE_CONNECTED = 6;
+  WORKER_CONNECTION_STATE_DISCONNECTING = 7;
+  WORKER_CONNECTION_STATE_DISCONNECTED = 8;
+  WORKER_CONNECTION_STATE_FAILED = 9;
+}
+
+message ConnectionStateChanged {
+  WorkerConnectionState state = 1;
+  Error error = 2;             // set for FAILED / abnormal DISCONNECTED
+  bool retryable = 3;
+  string detail = 4;           // non-secret human-readable detail
+}
+
+message PeerIdentityObserved {
+  uint64 request_id = 1;       // non-zero: worker is blocked awaiting CertificateDecision
+  PeerIdentity identity = 2;
+  bool matches_pinned = 3;
+  bool changed_from_pinned = 4;  // fail closed unless user accepts (IdentityBlocked)
+}
+
+message AuthenticationRequested {
+  uint64 request_id = 1;
+  CredentialKind kind = 2;
+  string username_hint = 3;
+  string domain_hint = 4;
+  bool previous_attempt_failed = 5;
+  string prompt = 6;           // server-provided prompt, bounded (<= 256 bytes)
+}
+
+message CapabilitiesChanged { Capabilities capabilities = 1; }
+
+message AudioFormatChanged {
+  uint32 sample_rate = 1;
+  uint32 channels = 2;
+  uint32 bits_per_sample = 3;
+  string codec = 4;            // "pcm_s16le" in P0
+  string shm_name = 5;         // audio ring, if any
+  bool playback_active = 6;
+}
+
+message MetricsUpdated {
+  uint64 frames_decoded = 1;
+  uint64 frames_published = 2;
+  uint64 frames_dropped = 3;
+  uint64 bytes_received = 4;
+  uint64 bytes_sent = 5;
+  uint32 round_trip_ms = 6;
+  uint32 decode_time_us_avg = 7;
+  uint32 input_latency_us_avg = 8;
+  uint32 current_fps_x10 = 9;
+  uint64 rss_bytes = 10;
+  reserved 11 to 31;
+}
+
+message RemoteSessionLocked { bool locked = 1; }
+
+message FatalProtocolError {
+  Error error = 1;
+  bool hostile_input_suspected = 2;
+}
+
+message WorkerExiting {
+  int32 exit_code = 1;
+  string reason = 2;
+}
+
+// Seamless application windows (ADR 0009).
+enum WindowStateFlag {
+  WINDOW_STATE_FLAG_NONE = 0;
+  WINDOW_STATE_FLAG_VISIBLE = 1;
+  WINDOW_STATE_FLAG_FOCUSED = 2;
+  WINDOW_STATE_FLAG_MINIMIZED = 4;
+  WINDOW_STATE_FLAG_MAXIMIZED = 8;
+  WINDOW_STATE_FLAG_FULLSCREEN = 16;
+  WINDOW_STATE_FLAG_MODAL = 32;
+  WINDOW_STATE_FLAG_POPUP = 64;         // menu/tooltip/override-redirect
+  WINDOW_STATE_FLAG_RESIZABLE = 128;
+  WINDOW_STATE_FLAG_DECORATED = 256;
+}
+
+message RemoteWindow {
+  uint64 window_id = 1;        // remote-assigned, unique within the session
+  bytes session_id = 2;
+  string title = 3;            // bounded (<= 512 bytes)
+  string app_id = 4;           // WM_CLASS / AppUserModelID / bundle id
+  Rect rect = 5;               // remote desktop pixels
+  uint32 state_flags = 6;      // WindowStateFlag bits
+  uint32 z_order = 7;          // 0 = topmost
+  bytes surface_id = 8;        // optional dedicated surface; empty = crop of desktop surface
+  uint64 parent_window_id = 9; // 0 = none
+  uint32 pid = 10;
+  reserved 11 to 19;
+}
+
+message WindowAdded { RemoteWindow window = 1; }
+message WindowChanged { RemoteWindow window = 1; }
+message WindowRemoved { bytes session_id = 1; uint64 window_id = 2; }
+
+message WorkerToCore {
+  uint32 schema_version = 1;
+  bytes session_id = 2;
+  uint64 sequence = 3;           // strictly increasing per worker launch
+  uint64 monotonic_time_ns = 4;
+  oneof event {
+    WorkerHello hello = 9;
+    WorkerReady worker_ready = 10;
+    ConnectionStateChanged connection_state_changed = 11;
+    PeerIdentityObserved peer_identity_observed = 12;
+    AuthenticationRequested authentication_requested = 13;
+    CapabilitiesChanged capabilities_changed = 14;
+    FrameSurfaceCreated frame_surface_created = 15;
+    FrameReady frame_ready = 16;
+    CursorChanged cursor_changed = 17;
+    ClipboardOffer clipboard_offer = 18;
+    AudioFormatChanged audio_format_changed = 19;
+    MetricsUpdated metrics_updated = 20;
+    RemoteDesktopResized remote_desktop_resized = 21;
+    RemoteSessionLocked remote_session_locked = 22;
+    FatalProtocolError fatal_protocol_error = 23;
+    WorkerExiting worker_exiting = 24;
+    ClipboardRequest clipboard_request = 25;  // remote wants controller data
+    ClipboardData clipboard_data = 26;        // answer to core's ClipboardRequest
+    FrameSurfaceDestroyed frame_surface_destroyed = 27;
+    WindowAdded window_added = 28;
+    WindowChanged window_changed = 29;
+    WindowRemoved window_removed = 30;
+  }
+  reserved 31 to 63;
+}

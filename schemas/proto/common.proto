@@ -1,0 +1,298 @@
+// RWS shared protobuf types. All IDs are 16 raw UUID bytes (rws::Uuid::toBytes()).
+syntax = "proto3";
+package rws.v1;
+
+// Bumped on any incompatible wire change. Peers negotiate in Hello messages.
+enum SchemaVersion {
+  SCHEMA_VERSION_UNSPECIFIED = 0;
+  SCHEMA_VERSION_CURRENT = 1;
+}
+
+// Mirrors rws::ErrorCode (libs/base result.h) with +1 offset so 0 = unspecified/OK.
+enum ErrorCode {
+  ERROR_CODE_OK = 0;
+  ERROR_CODE_UNKNOWN = 1;
+  ERROR_CODE_INVALID_ARGUMENT = 2;
+  ERROR_CODE_NOT_FOUND = 3;
+  ERROR_CODE_ALREADY_EXISTS = 4;
+  ERROR_CODE_PERMISSION_DENIED = 5;
+  ERROR_CODE_UNAUTHENTICATED = 6;
+  ERROR_CODE_IDENTITY_MISMATCH = 7;
+  ERROR_CODE_UNSUPPORTED = 8;
+  ERROR_CODE_UNAVAILABLE = 9;
+  ERROR_CODE_TIMEOUT = 10;
+  ERROR_CODE_PROTOCOL_ERROR = 11;
+  ERROR_CODE_RESOURCE_EXHAUSTED = 12;
+  ERROR_CODE_IO_ERROR = 13;
+  ERROR_CODE_INTERNAL = 14;
+  ERROR_CODE_CANCELLED = 15;
+  ERROR_CODE_LOCKED = 16;
+}
+
+message Error {
+  ErrorCode code = 1;
+  string message = 2;  // never contains secrets, clipboard text or keystrokes
+}
+
+enum SessionMode {  // design 23.1
+  SESSION_MODE_UNKNOWN = 0;
+  SESSION_MODE_SESSION = 1;
+  SESSION_MODE_CONSOLE_MIRROR = 2;
+  SESSION_MODE_CURRENT_SESSION_SHARE = 3;
+}
+
+enum VisibilityTier {  // design 14.3
+  VISIBILITY_TIER_UNSPECIFIED = 0;
+  VISIBILITY_TIER_FOCUSED = 1;
+  VISIBILITY_TIER_VISIBLE = 2;
+  VISIBILITY_TIER_THUMBNAIL = 3;
+  VISIBILITY_TIER_HIDDEN_PERSISTENT = 4;
+  VISIBILITY_TIER_SHIELDED = 5;
+  VISIBILITY_TIER_DISCONNECTED = 6;
+}
+
+enum SessionState {  // design 14.1
+  SESSION_STATE_UNSPECIFIED = 0;
+  SESSION_STATE_OFFLINE = 1;
+  SESSION_STATE_WAKING = 2;
+  SESSION_STATE_PROBING = 3;
+  SESSION_STATE_AUTHENTICATING = 4;
+  SESSION_STATE_AUTH_REQUIRED = 5;
+  SESSION_STATE_IDENTITY_BLOCKED = 6;
+  SESSION_STATE_CONNECTING = 7;
+  SESSION_STATE_CONNECTED_FOCUSED = 8;
+  SESSION_STATE_CONNECTED_BACKGROUND = 9;
+  SESSION_STATE_OUTPUT_SUPPRESSED = 10;
+  SESSION_STATE_RECONNECTING = 11;
+  SESSION_STATE_DISCONNECTING = 12;
+}
+
+enum PersistencePolicy {  // design 14.2
+  PERSISTENCE_POLICY_UNSPECIFIED = 0;
+  PERSISTENCE_POLICY_MANUAL = 1;
+  PERSISTENCE_POLICY_WHILE_VISIBLE = 2;
+  PERSISTENCE_POLICY_WHILE_WORKSPACE_ACTIVE = 3;
+  PERSISTENCE_POLICY_MAINTAIN_WHILE_CONTROLLER_LOGGED_IN = 4;
+  PERSISTENCE_POLICY_ALWAYS_CONNECTED_WHILE_APP_RUNS = 5;
+  PERSISTENCE_POLICY_SENSITIVE_DISCONNECT_ON_LOCK = 6;
+  PERSISTENCE_POLICY_NEVER_AUTO_CONNECT = 7;
+}
+
+enum OsFamily {
+  OS_FAMILY_UNKNOWN = 0;
+  OS_FAMILY_WINDOWS = 1;
+  OS_FAMILY_LINUX = 2;
+  OS_FAMILY_MACOS = 3;
+  OS_FAMILY_OTHER = 4;
+}
+
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_RDP = 1;
+  PROTOCOL_VNC = 2;
+  PROTOCOL_COMPANION_RFB = 3;  // companion-tunnelled RFB projection
+  PROTOCOL_FAKE = 15;          // test/simulated worker
+}
+
+enum TrustZone {
+  TRUST_ZONE_UNSPECIFIED = 0;
+  TRUST_ZONE_PERSONAL = 1;
+  TRUST_ZONE_WORK = 2;
+  TRUST_ZONE_RESTRICTED = 3;
+  TRUST_ZONE_UNTRUSTED = 4;
+  TRUST_ZONE_CUSTOM = 5;  // see accompanying trust_zone_name
+}
+
+enum DesktopProjectionMode {  // design 9.7
+  DESKTOP_PROJECTION_MODE_UNSUPPORTED = 0;
+  DESKTOP_PROJECTION_MODE_ACTIVE_ONLY = 1;
+  DESKTOP_PROJECTION_MODE_INDEPENDENT = 2;
+  DESKTOP_PROJECTION_MODE_DEDICATED_VIRTUAL_OUTPUT = 3;
+}
+
+enum ProjectionState {  // design 8.13 lifecycle
+  PROJECTION_STATE_UNSPECIFIED = 0;
+  PROJECTION_STATE_UNAVAILABLE = 1;
+  PROJECTION_STATE_PERMISSION_REQUIRED = 2;
+  PROJECTION_STATE_READY = 3;
+  PROJECTION_STATE_STARTING = 4;
+  PROJECTION_STATE_LIVE = 5;
+  PROJECTION_STATE_SUSPENDED = 6;
+  PROJECTION_STATE_STALE = 7;
+  PROJECTION_STATE_UNBOUND = 8;
+  PROJECTION_STATE_STOPPED = 9;
+  PROJECTION_STATE_ERROR = 10;
+}
+
+enum PixelFormat {
+  PIXEL_FORMAT_UNSPECIFIED = 0;
+  PIXEL_FORMAT_BGRA8888 = 1;  // premultiplied not implied; alpha ignored for desktops
+  PIXEL_FORMAT_BGRX8888 = 2;
+  PIXEL_FORMAT_RGBA8888 = 3;
+}
+
+enum SpecialKey {
+  SPECIAL_KEY_UNSPECIFIED = 0;
+  SPECIAL_KEY_SECURE_ATTENTION = 1;  // Ctrl+Alt+Del
+  SPECIAL_KEY_SUPER = 2;
+  SPECIAL_KEY_ALT_TAB = 3;
+  SPECIAL_KEY_ALT_F4 = 4;
+  SPECIAL_KEY_PRINT_SCREEN = 5;
+  SPECIAL_KEY_CTRL_ESC = 6;
+  SPECIAL_KEY_LOCK_SCREEN = 7;
+}
+
+message Size {
+  uint32 width = 1;
+  uint32 height = 2;
+}
+
+message Point {
+  sint32 x = 1;
+  sint32 y = 2;
+}
+
+message Rect {
+  sint32 x = 1;
+  sint32 y = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+}
+
+// Normalised 0..1 rectangle (zones, tile placement).
+message RectF {
+  double x = 1;
+  double y = 2;
+  double width = 3;
+  double height = 4;
+}
+
+// ---- Capability object (design 9.5) ----
+
+message VideoCapabilities {
+  bool dynamic_resolution = 1;
+  bool multi_monitor = 2;
+  bool remote_cursor = 3;
+  bool relative_pointer = 4;
+  uint32 max_width = 5;
+  uint32 max_height = 6;
+}
+
+enum SecureAttentionSupport {
+  SECURE_ATTENTION_SUPPORT_NONE = 0;
+  SECURE_ATTENTION_SUPPORT_NATIVE = 1;
+  SECURE_ATTENTION_SUPPORT_BROKERED = 2;
+}
+
+message InputCapabilities {
+  bool unicode_text = 1;
+  bool physical_scancodes = 2;
+  SecureAttentionSupport secure_attention_sequence = 3;
+  bool keysyms = 4;
+}
+
+message ClipboardCapabilities {
+  bool text = 1;
+  bool html = 2;
+  bool images = 3;
+  bool files = 4;
+}
+
+message AudioCapabilities {
+  bool playback = 1;
+  bool capture = 2;
+}
+
+enum ServerSidePersistence {
+  SERVER_SIDE_PERSISTENCE_UNKNOWN = 0;
+  SERVER_SIDE_PERSISTENCE_NO = 1;
+  SERVER_SIDE_PERSISTENCE_YES = 2;
+  SERVER_SIDE_PERSISTENCE_POLICY_DEPENDENT = 3;
+}
+
+message PersistenceCapabilities {  // "session" block in 9.5
+  ServerSidePersistence server_side_persistence = 1;
+  bool suppress_output = 2;
+}
+
+enum IdentityStability {
+  IDENTITY_STABILITY_NONE = 0;
+  IDENTITY_STABILITY_PROVIDER_SESSION = 1;
+  IDENTITY_STABILITY_ACROSS_RECONNECT = 2;
+  IDENTITY_STABILITY_ACROSS_REBOOT = 3;
+  IDENTITY_STABILITY_COMPANION_MARKER = 4;
+}
+
+message VirtualDesktopCapabilities {
+  bool enumerate = 1;
+  repeated DesktopProjectionMode projection_modes = 2;
+  bool multiple_simultaneous = 3;
+  IdentityStability stable_identity = 4;
+  bool requires_companion = 5;
+  bool changes_physical_console = 6;
+  uint32 max_simultaneous = 7;  // 0 = unknown
+  bool input_isolation = 8;
+}
+
+message SecurityCapabilities {  // "identity" block in 9.5
+  bool encrypted_transport = 1;
+  bool peer_verified = 2;
+}
+
+message Capabilities {
+  bytes session_id = 1;
+  Protocol protocol = 2;
+  SessionMode mode = 3;
+  VideoCapabilities video = 4;
+  InputCapabilities input = 5;
+  ClipboardCapabilities clipboard = 6;
+  AudioCapabilities audio = 7;
+  PersistenceCapabilities session = 8;
+  VirtualDesktopCapabilities virtual_desktops = 9;
+  SecurityCapabilities identity = 10;
+  bool seamless_windows = 11;  // remote application windows can be enumerated/projected
+  reserved 12 to 31;
+}
+
+// Observed peer identity (TLS certificate / SSH-style host key fingerprint).
+message PeerIdentity {
+  string fingerprint_sha256 = 1;  // lowercase hex
+  string subject = 2;
+  string issuer = 3;
+  int64 not_before_unix = 4;
+  int64 not_after_unix = 5;
+  bool chain_trusted = 6;
+  bool hostname_matches = 7;
+  bool encrypted_transport = 8;
+}
+
+// ---- Policies shared by core API and worker control ----
+
+enum ClipboardDirection {
+  CLIPBOARD_DIRECTION_DISABLED = 0;
+  CLIPBOARD_DIRECTION_TO_REMOTE = 1;
+  CLIPBOARD_DIRECTION_FROM_REMOTE = 2;
+  CLIPBOARD_DIRECTION_BIDIRECTIONAL = 3;
+}
+
+message ClipboardPolicy {
+  ClipboardDirection direction = 1;
+  uint64 max_bytes = 2;       // 0 = product default
+  bool explicit_paste_only = 3;
+  bool allow_text = 4;
+  reserved 5 to 15;
+}
+
+enum AudioMode {
+  AUDIO_MODE_DISABLED = 0;
+  AUDIO_MODE_FOLLOW_FOCUS = 1;
+  AUDIO_MODE_PINNED = 2;
+  AUDIO_MODE_MUTED = 3;
+}
+
+message AudioPolicy {
+  AudioMode mode = 1;
+  bool playback_enabled = 2;
+  bool capture_enabled = 3;
+  float volume = 4;  // 0..1
+}

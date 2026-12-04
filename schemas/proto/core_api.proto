@@ -1,0 +1,568 @@
+// Core local API for shell and CLI (design 30.2). Framing: u32 LE length + envelope.
+//   client -> core: ClientToCore     core -> client: CoreToClient
+// Requests carry a client-chosen non-zero request_id echoed by exactly one Response.
+// StateEvent messages are unsolicited (request_id absent) after Subscribe.
+syntax = "proto3";
+package rws.v1;
+
+import "common.proto";
+import "frame_transport.proto";
+import "clipboard.proto";
+import "worker_control.proto";
+
+// ---------------- Domain objects ----------------
+
+message WakeOnLanConfig {
+  string mac_address = 1;         // "aa:bb:cc:dd:ee:ff"
+  string broadcast_address = 2;   // empty = subnet broadcast of selected interface
+  uint32 port = 3;                // 0 = 9
+  bytes relay_id = 4;             // optional relay/companion that emits the packet
+  string relay_address = 5;       // host:port of relay when not a registered relay
+  uint32 wake_timeout_s = 6;
+  bool secure_on_configured = 7;  // SecureOn password lives in the vault
+}
+
+message ConnectionProfile {
+  bytes id = 1;
+  bytes endpoint_id = 2;
+  string name = 3;
+  Protocol protocol = 4;
+  string host = 5;                // empty = endpoint address list
+  uint32 port = 6;                // 0 = protocol default
+  SessionMode session_mode = 7;
+  bytes credential_id = 8;        // reference only
+  string username = 9;
+  string domain = 10;
+  SecurityPolicy security = 11;
+  DisplayRequest display = 12;
+  ClipboardPolicy clipboard_policy = 13;
+  AudioPolicy audio_policy = 14;
+  PersistencePolicy persistence_policy = 15;
+  string keyboard_profile = 16;
+  string quality_profile = 17;
+  map<string, string> protocol_options = 18;
+  string gateway_host = 19;
+  uint32 gateway_port = 20;
+  bool is_default = 21;
+  bool seamless_windows = 22;
+  reserved 23 to 39;
+}
+
+message Endpoint {
+  bytes id = 1;
+  string display_name = 2;
+  string alias = 3;
+  OsFamily os_family = 4;
+  TrustZone trust_zone = 5;
+  string trust_zone_name = 6;
+  uint32 slot = 7;                // direct-switch slot, 0 = none
+  string colour = 8;              // "#rrggbb" host colour
+  repeated string addresses = 9;
+  WakeOnLanConfig wake_on_lan = 10;
+  repeated ConnectionProfile profiles = 11;
+  bytes companion_id = 12;
+  repeated string tags = 13;
+  string notes = 14;
+  string last_fingerprint_sha256 = 15;
+  EndpointStatus status = 16;     // read-only; ignored on upsert
+  string icon = 17;
+  reserved 18 to 39;
+}
+
+enum Reachability {
+  REACHABILITY_UNKNOWN = 0;
+  REACHABILITY_OFFLINE = 1;
+  REACHABILITY_WAKING = 2;
+  REACHABILITY_REACHABLE = 3;
+}
+
+message EndpointStatus {
+  Reachability reachability = 1;
+  int64 last_seen_unix_ms = 2;
+  repeated bytes session_ids = 3;
+  Error last_error = 4;
+}
+
+message SurfaceInfo {             // lets the shell map frames directly
+  bytes surface_id = 1;
+  bytes session_id = 2;
+  FrameSurfaceCreated shm = 3;    // shm name, dimensions, stride, format, ring size
+  uint64 last_frame_sequence = 4;
+  uint32 scale_percent = 5;
+  bytes projection_id = 6;        // set when surface is a projected virtual desktop
+}
+
+message Session {
+  bytes id = 1;
+  bytes endpoint_id = 2;
+  bytes connection_profile_id = 3;
+  SessionState state = 4;
+  VisibilityTier visibility = 5;
+  Capabilities capabilities = 6;
+  repeated SurfaceInfo surfaces = 7;
+  Error last_error = 8;
+  PeerIdentity peer_identity = 9;
+  MetricsUpdated metrics = 10;
+  bool remote_locked = 11;
+  bool input_enabled = 12;
+  uint32 reconnect_attempt = 13;
+  int64 connected_since_unix_ms = 14;
+  uint32 worker_pid = 15;
+  uint64 pending_auth_request_id = 16;      // non-zero in AUTH_REQUIRED
+  uint64 pending_identity_request_id = 17;  // non-zero in IDENTITY_BLOCKED
+  repeated RemoteWindow windows = 18;
+  reserved 19 to 39;
+}
+
+enum FitMode {
+  FIT_MODE_UNSPECIFIED = 0;
+  FIT_MODE_CONTAIN = 1;
+  FIT_MODE_COVER = 2;
+  FIT_MODE_STRETCH = 3;
+  FIT_MODE_ONE_TO_ONE = 4;
+  FIT_MODE_MATCH_REMOTE = 5;      // request remote resolution = tile size
+}
+
+message Zone {
+  bytes id = 1;
+  string name = 2;
+  string display_key = 3;         // parent display or display-group key in the topology
+  RectF rect = 4;                 // normalised to parent
+  bool floating = 5;
+}
+
+message Tile {
+  bytes id = 1;
+  bytes endpoint_id = 2;
+  bytes connection_profile_id = 3;
+  bytes session_id = 4;           // runtime
+  bytes surface_id = 5;           // optional specific surface
+  bytes projection_id = 6;        // optional projected virtual desktop
+  bytes zone_id = 7;
+  RectF rect = 8;                 // normalised within zone
+  int32 z_order = 9;
+  FitMode fit_mode = 10;
+  bool zoomed = 11;
+  VisibilityTier visibility = 12; // runtime
+  bool audio_pinned = 13;
+  bool label_visible = 14;
+  bool input_eligible = 15;
+  bool layout_locked = 16;
+  reserved 17 to 31;
+}
+
+message Workspace {
+  bytes id = 1;
+  string name = 2;
+  bytes topology_profile_id = 3;
+  string topology_class = 4;      // flexible topology class when no fixed profile
+  repeated Zone zones = 5;
+  repeated Tile tiles = 6;
+  bytes preferred_focus_tile_id = 7;
+  PersistencePolicy activation_policy = 8;
+  AudioMode audio_mode = 9;
+  ClipboardPolicy clipboard_override = 10;
+  bool privacy_mode = 11;
+  bool protected_layout = 12;
+  uint32 slot = 13;
+  bool active = 14;               // runtime
+  reserved 15 to 31;
+}
+
+message DisplayInfo {
+  string key = 1;                 // stable-ish identifier (EDID hash / connector)
+  string name = 2;
+  string manufacturer = 3;
+  string model = 4;
+  string serial = 5;
+  Rect geometry = 6;              // logical coordinates
+  double scale = 7;
+  bool primary = 8;
+  Size physical_mm = 9;
+  uint32 refresh_mhz = 10;
+  uint32 rotation_degrees = 11;
+}
+
+message DisplayTopology {
+  repeated DisplayInfo displays = 1;
+}
+
+message TopologyProfile {
+  bytes id = 1;
+  string name = 2;
+  string fingerprint = 3;
+  DisplayTopology topology = 4;
+  repeated Zone zones = 5;
+  bool active = 6;                // runtime
+  map<string, bytes> workspace_mapping = 7;  // rule key -> workspace id
+}
+
+message VirtualDesktop {          // design 8.13 descriptor
+  bytes id = 1;
+  bytes endpoint_id = 2;
+  string provider_id = 3;         // opaque platform/provider id
+  string display_name = 4;
+  string provider = 5;
+  int32 ordinal_hint = 6;         // display only; never bind by ordinal
+  bool active = 7;
+  DesktopProjectionMode mode = 8;
+  bool changes_physical_console = 9;
+  bool multiple_simultaneous = 10;
+  string permission_state = 11;
+  IdentityStability identity_stability = 12;
+  int64 last_observed_unix_ms = 13;
+}
+
+message Projection {
+  bytes id = 1;
+  string alias = 2;
+  bytes endpoint_id = 3;
+  string provider_id = 4;
+  bytes virtual_desktop_id = 5;
+  string rebind_policy = 6;
+  DesktopProjectionMode requested_mode = 7;
+  DesktopProjectionMode negotiated_mode = 8;
+  Size canonical_size = 9;
+  uint32 scale_percent = 10;
+  ProjectionState state = 11;
+  bytes session_id = 12;
+  bytes surface_id = 13;
+  Protocol transport = 14;
+  TrustZone trust_zone = 15;
+  Error last_error = 16;
+  reserved 17 to 31;
+}
+
+message CredentialInfo {          // metadata only; never secret material
+  bytes id = 1;
+  string name = 2;
+  string username = 3;
+  string domain = 4;
+  CredentialKind kind = 5;
+  repeated bytes allowed_endpoint_ids = 6;
+  int64 last_validated_unix_ms = 7;
+  bool has_secret = 8;
+}
+
+// SENSITIVE: never log, never persist outside the vault, zeroise after use.
+message SecretEntry {
+  bytes secret = 1;
+  bool sensitive = 2;             // must be true; receivers reject otherwise
+}
+
+message AuditEvent {
+  uint64 id = 1;
+  int64 unix_ms = 2;
+  string category = 3;
+  string action = 4;
+  bytes endpoint_id = 5;
+  bytes session_id = 6;
+  string detail = 7;              // non-secret
+}
+
+// ---------------- Handshake ----------------
+
+enum ClientKind {
+  CLIENT_KIND_UNSPECIFIED = 0;
+  CLIENT_KIND_SHELL = 1;
+  CLIENT_KIND_CLI = 2;
+  CLIENT_KIND_TEST = 3;
+  CLIENT_KIND_AUTOMATION = 4;
+}
+
+message Hello {
+  uint32 schema_version = 1;
+  uint32 min_schema_version = 2;
+  ClientKind client_kind = 3;
+  string client_version = 4;
+  bytes token = 5;                // optional per-launch token (shell launched by core)
+}
+
+message HelloReply {
+  uint32 schema_version = 1;      // negotiated
+  string core_version = 2;
+  uint32 max_message_bytes = 3;
+  bytes controller_id = 4;
+}
+
+// ---------------- Requests ----------------
+
+message GetStatusRequest {}
+message GetStatusResponse {
+  string core_version = 1;
+  bool vault_locked = 2;
+  bool controller_locked = 3;
+  bool shield_active = 4;
+  bytes active_workspace_id = 5;
+  bytes active_topology_profile_id = 6;
+  FocusState focus = 7;
+  uint32 endpoint_count = 8;
+  uint32 connected_session_count = 9;
+  int64 uptime_ms = 10;
+  bool shell_attached = 11;
+}
+
+message ListEndpointsRequest {}
+message ListEndpointsResponse { repeated Endpoint endpoints = 1; }
+message GetEndpointRequest {
+  oneof selector {
+    bytes id = 1;
+    string alias_or_name = 2;
+  }
+}
+message GetEndpointResponse { Endpoint endpoint = 1; }
+message ListWorkspacesRequest {}
+message ListWorkspacesResponse { repeated Workspace workspaces = 1; }
+message ListTopologiesRequest {}
+message ListTopologiesResponse { repeated TopologyProfile topologies = 1; }
+message ListSessionsRequest {}
+message ListSessionsResponse { repeated Session sessions = 1; }
+message ListProjectionsRequest {}
+message ListProjectionsResponse { repeated Projection projections = 1; }
+message ListVirtualDesktopsRequest { bytes endpoint_id = 1; bool refresh = 2; }
+message ListVirtualDesktopsResponse {
+  repeated VirtualDesktop desktops = 1;
+  VirtualDesktopCapabilities capabilities = 2;
+}
+message ListCredentialsRequest {}
+message ListCredentialsResponse { repeated CredentialInfo credentials = 1; }
+message GetDiagnosticsRequest { bool include_audit = 1; uint32 audit_limit = 2; }
+message GetDiagnosticsResponse {
+  map<string, int64> counters = 1;
+  repeated SessionMetrics session_metrics = 2;
+  repeated AuditEvent audit = 3;
+  string json = 4;                // redacted free-form diagnostic document
+}
+message SessionMetrics { bytes session_id = 1; MetricsUpdated metrics = 2; }
+
+message UpsertEndpointRequest { Endpoint endpoint = 1; }   // nil id = create
+message UpsertEndpointResponse { Endpoint endpoint = 1; }
+message DeleteEndpointRequest { bytes id = 1; }
+message UpsertWorkspaceRequest { Workspace workspace = 1; }
+message UpsertWorkspaceResponse { Workspace workspace = 1; }
+message DeleteWorkspaceRequest { bytes id = 1; }
+message UpsertTopologyRequest { TopologyProfile topology = 1; }
+message UpsertTopologyResponse { TopologyProfile topology = 1; }
+message UpsertProjectionRequest { Projection projection = 1; }
+message UpsertProjectionResponse { Projection projection = 1; }
+message DeleteProjectionRequest { bytes id = 1; }
+
+// Secret entry: metadata + SecretEntry in one message; the whole request is sensitive.
+// `prompt_in_shell` asks core to have the shell run its secure prompt instead.
+message SetCredentialRequest {
+  CredentialInfo credential = 1;  // nil id = create
+  oneof source {
+    SecretEntry secret = 2;
+    bool prompt_in_shell = 3;
+  }
+  bytes for_session_id = 4;       // optional: also answers that session's pending auth
+  uint64 auth_request_id = 5;
+  bool remember = 6;
+}
+message SetCredentialResponse { CredentialInfo credential = 1; }
+message DeleteCredentialRequest { bytes id = 1; }
+
+message UnlockVaultRequest { SecretEntry passphrase = 1; }
+
+message CertificateDecisionRequest {
+  bytes session_id = 1;
+  CertificateDecision decision = 2;
+}
+
+message InvokeCommandRequest {    // design 23.4 command registry
+  string command_id = 1;          // e.g. "session.connect"
+  map<string, string> args = 2;   // e.g. {"endpoint": "<alias-or-id>"}
+  bool wait = 3;                  // respond after completion instead of acceptance
+}
+message InvokeCommandResponse {
+  bool accepted = 1;
+  map<string, string> result = 2;
+}
+
+message WindowCommandRequest { WindowCommand command = 1; }
+
+message SubscribeRequest {
+  bool include_snapshot = 1;      // first StateEvent is a full Snapshot
+  bool frame_notifications = 2;   // FrameReady / CursorChanged (shell only)
+  bool audit = 3;
+}
+message UnsubscribeRequest {}
+
+message ExportRequest {
+  bytes workspace_id = 1;         // empty = everything
+  bool include_endpoints = 2;
+}
+message ExportResponse { string json = 1; }   // never contains secrets
+message ImportRequest { string json = 1; bool dry_run = 2; bool overwrite = 3; }
+message ImportResponse {
+  uint32 endpoints_imported = 1;
+  uint32 workspaces_imported = 2;
+  repeated string warnings = 3;
+}
+
+// Shell -> core reports and input routing.
+message FocusState {
+  bytes workspace_id = 1;
+  bytes tile_id = 2;
+  bytes session_id = 3;           // empty = controller has focus
+  uint64 window_id = 4;           // seamless window, 0 = none
+  bool leader_active = 5;
+  bool input_captured = 6;
+}
+message ReportFocus { FocusState focus = 1; }
+message ReportDisplayTopology { DisplayTopology topology = 1; }
+message ReportLockState { bool controller_locked = 1; bool idle = 2; }
+message ReportTileGeometry {      // lets core derive visibility tiers / resolution requests
+  bytes tile_id = 1;
+  Size pixel_size = 2;
+  VisibilityTier visibility = 3;
+  double scale = 4;
+}
+
+message Empty {}
+
+message ClientToCore {
+  uint64 request_id = 1;          // 0 only for fire-and-forget (input, reports)
+  oneof request {
+    Hello hello = 10;
+    GetStatusRequest get_status = 11;
+    ListEndpointsRequest list_endpoints = 12;
+    GetEndpointRequest get_endpoint = 13;
+    ListWorkspacesRequest list_workspaces = 14;
+    ListTopologiesRequest list_topologies = 15;
+    ListSessionsRequest list_sessions = 16;
+    ListProjectionsRequest list_projections = 17;
+    ListVirtualDesktopsRequest list_virtual_desktops = 18;
+    GetDiagnosticsRequest get_diagnostics = 19;
+    ListCredentialsRequest list_credentials = 20;
+
+    UpsertEndpointRequest upsert_endpoint = 30;
+    DeleteEndpointRequest delete_endpoint = 31;
+    UpsertWorkspaceRequest upsert_workspace = 32;
+    DeleteWorkspaceRequest delete_workspace = 33;
+    SetCredentialRequest set_credential = 34;
+    DeleteCredentialRequest delete_credential = 35;
+    UpsertTopologyRequest upsert_topology = 36;
+    UpsertProjectionRequest upsert_projection = 37;
+    DeleteProjectionRequest delete_projection = 38;
+    UnlockVaultRequest unlock_vault = 39;
+    CertificateDecisionRequest certificate_decision = 40;
+
+    InvokeCommandRequest invoke_command = 50;
+    WindowCommandRequest window_command = 51;
+    SubscribeRequest subscribe = 52;
+    UnsubscribeRequest unsubscribe = 53;
+    ExportRequest export_data = 54;
+    ImportRequest import_data = 55;
+
+    InputEnvelope input = 70;             // routed to the session named in the event
+    ReportFocus report_focus = 71;
+    ReportDisplayTopology report_display_topology = 72;
+    ReportLockState report_lock_state = 73;
+    ReportTileGeometry report_tile_geometry = 74;
+    ClipboardOffer clipboard_offer = 75;  // controller-local clipboard changed
+    ClipboardRequest clipboard_request = 76;
+    ClipboardData clipboard_data = 77;
+  }
+  reserved 78 to 127;
+}
+
+message Response {
+  uint64 request_id = 1;
+  Error error = 2;                // code OK/absent = success
+  oneof result {
+    Empty ok = 9;
+    HelloReply hello = 10;
+    GetStatusResponse get_status = 11;
+    ListEndpointsResponse list_endpoints = 12;
+    GetEndpointResponse get_endpoint = 13;
+    ListWorkspacesResponse list_workspaces = 14;
+    ListTopologiesResponse list_topologies = 15;
+    ListSessionsResponse list_sessions = 16;
+    ListProjectionsResponse list_projections = 17;
+    ListVirtualDesktopsResponse list_virtual_desktops = 18;
+    GetDiagnosticsResponse get_diagnostics = 19;
+    ListCredentialsResponse list_credentials = 20;
+    UpsertEndpointResponse upsert_endpoint = 30;
+    UpsertWorkspaceResponse upsert_workspace = 32;
+    SetCredentialResponse set_credential = 34;
+    UpsertTopologyResponse upsert_topology = 36;
+    UpsertProjectionResponse upsert_projection = 37;
+    InvokeCommandResponse invoke_command = 50;
+    ExportResponse export_data = 54;
+    ImportResponse import_data = 55;
+    ClipboardData clipboard_data = 77;
+  }
+  reserved 78 to 127;
+}
+
+// ---------------- State events ----------------
+
+message Snapshot {
+  GetStatusResponse status = 1;
+  repeated Endpoint endpoints = 2;
+  repeated Workspace workspaces = 3;
+  repeated TopologyProfile topologies = 4;
+  repeated Session sessions = 5;
+  repeated Projection projections = 6;
+}
+
+message EndpointChanged { Endpoint endpoint = 1; bool removed = 2; }
+message SessionChanged { Session session = 1; bool removed = 2; }
+message WorkspaceChanged { Workspace workspace = 1; bool removed = 2; bool activated = 3; }
+message TopologyChanged { TopologyProfile topology = 1; bool removed = 2; }
+message FocusChanged { FocusState focus = 1; }
+message ShieldChanged { bool shield_active = 1; bool controller_locked = 2; bool vault_locked = 3; }
+message ProjectionChanged { Projection projection = 1; bool removed = 2; }
+message SurfaceChanged { SurfaceInfo surface = 1; bool removed = 2; }
+message CredentialPromptRequested {     // shell should run its secure prompt
+  bytes session_id = 1;
+  bytes endpoint_id = 2;
+  AuthenticationRequested request = 3;
+  bytes credential_id = 4;
+}
+message IdentityDecisionRequested {
+  bytes session_id = 1;
+  bytes endpoint_id = 2;
+  PeerIdentityObserved observed = 3;
+  string pinned_fingerprint_sha256 = 4;
+}
+message SessionFrameReady { bytes session_id = 1; FrameReady frame = 2; }
+message SessionCursorChanged { bytes session_id = 1; CursorChanged cursor = 2; }
+message Notification { string severity = 1; string text = 2; bytes endpoint_id = 3; }
+
+message StateEvent {
+  uint64 sequence = 1;
+  uint64 monotonic_time_ns = 2;
+  oneof event {
+    Snapshot snapshot = 10;
+    EndpointChanged endpoint_changed = 11;
+    SessionChanged session_changed = 12;
+    WorkspaceChanged workspace_changed = 13;
+    FocusChanged focus_changed = 14;
+    ShieldChanged shield_changed = 15;
+    ProjectionChanged projection_changed = 16;
+    ClipboardOffer clipboard_offer = 17;
+    AuditEvent audit = 18;
+    SurfaceChanged surface_changed = 19;
+    SessionFrameReady frame_ready = 20;
+    SessionCursorChanged cursor_changed = 21;
+    WindowAdded window_added = 22;
+    WindowChanged window_changed = 23;
+    WindowRemoved window_removed = 24;
+    TopologyChanged topology_changed = 25;
+    CredentialPromptRequested credential_prompt_requested = 26;
+    IdentityDecisionRequested identity_decision_requested = 27;
+    Notification notification = 28;
+    ClipboardRequest clipboard_request = 29;  // core asks shell for controller clipboard data
+    InvokeCommandRequest ui_command = 30;     // core asks shell to run a UI-only command
+  }
+  reserved 31 to 63;
+}
+
+message CoreToClient {
+  oneof message {
+    Response response = 1;
+    StateEvent event = 2;
+  }
+}

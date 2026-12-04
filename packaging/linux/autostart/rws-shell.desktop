@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Remote Workspace Shell (autostart)
+Exec=rws-shell
+X-GNOME-Autostart-enabled=true
+Hidden=false
