@@ -1,0 +1,1110 @@
+// rws-core: local API server, persistence wiring and command registry.
+#include "core.h"
+
+#include <algorithm>
+#include <filesystem>
+
+#include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QStandardPaths>
+#include <QThreadPool>
+
+#include "dev_sealer.h"
+#include "persist.h"
+#include "rws/base/log.h"
+#include "rws/ipc/auth.h"
+#include "rws/ipc/paths.h"
+#include "rws/network/probe.h"
+
+namespace rws::core {
+
+using session::SessionState;
+namespace {
+const char* kLog = "core.api";
+
+v1::ErrorCode protoCode(ErrorCode c) { return static_cast<v1::ErrorCode>(static_cast<int>(c) + 1); }
+
+std::string lowerCopy(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+std::string arg(const std::map<std::string, std::string>& a, const char* key) {
+    auto it = a.find(key);
+    return it == a.end() ? std::string() : it->second;
+}
+}  // namespace
+
+Core::Core(Options options, QObject* parent) : QObject(parent), options_(std::move(options)) {
+    uptime_.start();
+    controllerId_ = ControllerId::generate();
+}
+
+Core::~Core() {
+    stop();
+    QThreadPool::globalInstance()->waitForDone(5000);
+}
+
+Status Core::start() {
+    dataDir_ = options_.dataDir;
+    if (dataDir_.isEmpty()) {
+        const QByteArray xdg = qgetenv("XDG_DATA_HOME");
+        dataDir_ = (xdg.isEmpty() ? QDir::homePath() + "/.local/share" : QString::fromLocal8Bit(xdg)) + "/rws";
+    }
+    if (auto s = ipc::ensurePrivateDir(dataDir_); !s) return s;
+    storage::StoreOptions so;
+    so.appVersion = kCoreVersion;
+    auto store = storage::Store::open(std::filesystem::path(dataDir_.toStdString()) / "rws.sqlite", so);
+    if (!store) return std::unexpected(store.error());
+    store_ = std::move(*store);
+    if (auto id = store_->settings.value("core.controller_id"); id && *id) {
+        const auto doc = QJsonDocument::fromJson(QByteArray::fromStdString("[" + **id + "]"));
+        if (auto parsed = ControllerId::parse(doc.array().at(0).toString().toStdString())) controllerId_ = *parsed;
+    } else {
+        (void)store_->settings.set("core.controller_id", "\"" + controllerId_.toString() + "\"");
+    }
+    if (auto s = openVault(); !s) return s;
+    if (auto s = reloadFromStore(); !s) return s;
+    registerCommands();
+
+    socketPath_ = options_.socketPath.isEmpty() ? ipc::coreSocketPath() : options_.socketPath;
+    server_ = new ipc::Server(this);
+    connect(server_, &ipc::Server::newConnection, this, &Core::onClient);
+    connect(server_, &ipc::Server::peerRejected, this, [this](quint32 uid, qint32) {
+        count("clients_rejected_uid");
+        log::warn(kLog, "client.rejected_uid", {{"uid", uid}});
+    });
+    if (auto s = server_->listen(socketPath_); !s) return s;
+    log::info(kLog, "core.started",
+              {{"socket", socketPath_.toStdString()},
+               {"data_dir", dataDir_.toStdString()},
+               {"vault_sealer", options_.vaultSealer.toStdString()},
+               {"vault_unlocked", vault_ && vault_->isUnlocked()},
+               {"endpoints", endpoints_.size()}});
+    return {};
+}
+
+void Core::stop() {
+    if (stopped_) return;
+    stopped_ = true;
+    std::vector<std::string> keys;
+    for (auto& [k, s] : sessions_) keys.push_back(k);
+    for (const auto& k : keys)
+        if (auto* s = sessionByKey(k)) {
+            s->userStopped = true;
+            if (s->worker && s->proc) {  // orderly exit: Shutdown, then wait briefly before killing
+                v1::CoreToWorker m;
+                m.mutable_shutdown()->set_grace_ms(500);
+                sendToWorker(*s, m);
+                s->worker->flush(200);
+                QProcess* p = s->proc;
+                p->disconnect(this);
+                p->waitForFinished(1500);
+            }
+            teardownWorker(*s, false);
+            dropSurfaces(*s);
+            if (s->server) s->server->close();
+        }
+    if (server_) server_->close();
+    for (auto& [conn, c] : clients_) {
+        conn->disconnect(this);
+        conn->close();
+    }
+    clients_.clear();
+    if (vault_) vault_->lock();
+    log::info(kLog, "core.stopped");
+}
+
+Status Core::openVault() {
+    const std::filesystem::path dir(dataDir_.toStdString());
+    std::unique_ptr<vault::IKeySealer> sealer;
+    const std::string kind = options_.vaultSealer.toStdString();
+    if (kind == "secret-service") {
+        if (auto p = vault::SecretServiceSealer::probe(); !p) {
+            vaultError_ = "Secret Service unavailable: " + p.error().message;
+            log::warn(kLog, "vault.unavailable", {{"reason", vaultError_}});
+            return {};  // core runs with a locked vault; credentials need an explicit sealer choice
+        }
+        sealer = std::make_unique<vault::SecretServiceSealer>("default");
+    } else if (kind == "passphrase-stdin") {
+        *passphrase_ = options_.passphrase;
+        vault::secureZero(options_.passphrase.data(), options_.passphrase.size());
+        options_.passphrase.clear();
+        auto holder = passphrase_;
+        sealer = std::make_unique<vault::PassphraseSealer>(dir / "vault.key.sealed", [holder]() -> Result<vault::SecureBuffer> {
+            if (holder->empty()) return fail(ErrorCode::Locked, "vault passphrase not provided");
+            return vault::SecureBuffer::copyFromText(*holder);
+        });
+    } else if (kind == "insecure-dev-file") {
+        log::warn(kLog, "vault.insecure_dev_sealer",
+                  {{"warning", "vault key is stored UNPROTECTED on disk; tests and demos only"}});
+        sealer = std::make_unique<InsecureDevFileSealer>(dir / "vault.key.INSECURE");
+    } else {
+        return fail(ErrorCode::InvalidArgument, "unknown --vault-sealer value");
+    }
+    vault_ = std::make_unique<vault::Vault>(dir / "vault.bin", std::move(sealer));
+    auto st = vault_->fileExists() ? vault_->unlock() : vault_->create();
+    if (!st) {
+        vaultError_ = st.error().message;
+        log::warn(kLog, "vault.locked", {{"reason", vaultError_}});
+    }
+    if (kind == "passphrase-stdin" && vault_->isUnlocked()) {
+        vault::secureZero(passphrase_->data(), passphrase_->size());
+        passphrase_->clear();
+    }
+    return {};
+}
+
+Status Core::reloadFromStore() {
+    auto eps = persist::loadEndpoints(*store_);
+    if (!eps) return std::unexpected(eps.error());
+    endpoints_.clear();
+    std::vector<seamless::HostColorAssigner::Assignment> restore;
+    for (auto& e : *eps) {
+        if (auto rgb = seamless::Rgb::parseHex(e.colour()))
+            colors_.setOverride(persist::idFromBytes<EndpointId>(e.id()), *rgb);
+        endpoints_[e.id()] = std::move(e);
+    }
+    auto wss = persist::loadWorkspaces(*store_);
+    if (!wss) return std::unexpected(wss.error());
+    workspaces_.clear();
+    for (auto& w : *wss) workspaces_[w.id()] = std::move(w);
+    auto tops = persist::loadTopologies(*store_);
+    if (!tops) return std::unexpected(tops.error());
+    topologies_.clear();
+    for (auto& t : *tops) topologies_[t.id()] = std::move(t);
+    return {};
+}
+
+// ---------------- events ----------------
+
+void Core::broadcast(v1::StateEvent ev, Audience audience) {
+    ev.set_sequence(++eventSeq_);
+    ev.set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
+    v1::CoreToClient out;
+    *out.mutable_event() = std::move(ev);
+    for (auto& [conn, c] : clients_) {
+        if (!c.subscribed) continue;
+        if (audience == Audience::Frames && !c.frames) continue;
+        if (audience == Audience::Audit && !c.audit) continue;
+        (void)conn->send(out);
+    }
+}
+
+void Core::notify(const std::string& severity, const std::string& text, const std::string& endpointKey) {
+    v1::StateEvent ev;
+    ev.mutable_notification()->set_severity(severity);
+    ev.mutable_notification()->set_text(text);
+    ev.mutable_notification()->set_endpoint_id(endpointKey);
+    broadcast(std::move(ev));
+}
+
+void Core::audit(storage::AuditEventType type, const std::string& action, const std::string& endpointKey,
+                 const std::string& sessionKey, const std::map<std::string, std::string>& detail) {
+    QJsonObject meta;  // metadata only (§32.6): never content, secrets or keystrokes
+    meta["action"] = QString::fromStdString(action);
+    for (const auto& [k, v] : detail) meta[QString::fromStdString(k)] = QString::fromStdString(v.substr(0, 256));
+    storage::AuditEventRecord rec;
+    rec.type = type;
+    if (auto u = Uuid::fromBytes(endpointKey)) rec.endpointId = EndpointId{*u};
+    if (auto u = Uuid::fromBytes(sessionKey)) rec.sessionId = SessionId{*u};
+    rec.metadataJson = QJsonDocument(meta).toJson(QJsonDocument::Compact).toStdString();
+    if (store_) (void)store_->audit.append(rec);
+    count("audit_events");
+    v1::StateEvent ev;
+    auto* a = ev.mutable_audit();
+    a->set_unix_ms(persist::nowMs());
+    a->set_category(action.substr(0, action.find('.')));
+    a->set_action(action);
+    a->set_endpoint_id(endpointKey);
+    a->set_session_id(sessionKey);
+    a->set_detail(rec.metadataJson);
+    broadcast(std::move(ev), Audience::Audit);
+}
+
+v1::FocusState Core::focusState() const {
+    v1::FocusState f = reportedFocus_;
+    f.set_session_id(focused_);
+    f.set_workspace_id(activeWorkspace_);
+    if (focused_.empty()) {
+        f.clear_tile_id();
+        f.set_window_id(0);
+        f.set_input_captured(false);
+    } else if (f.tile_id().empty()) {
+        // Focus set by a command (slot/endpoint): name the tile showing that endpoint, preferring
+        // the active workspace, so shells can highlight it.
+        auto sit = sessions_.find(focused_);
+        if (sit != sessions_.end()) {
+            for (const auto& [wk, w] : workspaces_)
+                for (const auto& t : w.tiles())
+                    if (t.endpoint_id() == sit->second->endpointKey && (f.tile_id().empty() || wk == activeWorkspace_)) {
+                        f.set_tile_id(t.id());
+                        if (f.workspace_id().empty()) f.set_workspace_id(wk);
+                    }
+        }
+    }
+    return f;
+}
+
+void Core::fillStatus(v1::GetStatusResponse* out) const {
+    out->set_core_version(kCoreVersion);
+    out->set_vault_locked(!vault_ || !vault_->isUnlocked());
+    out->set_controller_locked(controllerLocked_);
+    out->set_shield_active(shieldActive());
+    out->set_active_workspace_id(activeWorkspace_);
+    *out->mutable_focus() = focusState();
+    out->set_endpoint_count(static_cast<std::uint32_t>(endpoints_.size()));
+    std::uint32_t connected = 0;
+    for (const auto& [k, s] : sessions_) connected += session::isConnected(s->sm.state()) ? 1 : 0;
+    out->set_connected_session_count(connected);
+    out->set_uptime_ms(uptime_.elapsed());
+    bool shell = false;
+    for (const auto& [conn, c] : clients_) shell = shell || (c.kind == v1::CLIENT_KIND_SHELL && c.helloDone);
+    out->set_shell_attached(shell);
+}
+
+v1::Endpoint Core::decorated(const v1::Endpoint& e) const {
+    v1::Endpoint out = e;
+    auto* st = out.mutable_status();
+    st->Clear();
+    for (const auto& [k, s] : sessions_) {
+        if (s->endpointKey != e.id()) continue;
+        st->add_session_ids(k);
+        if (session::isConnected(s->sm.state())) st->set_reachability(v1::REACHABILITY_REACHABLE);
+        else if (s->sm.state() == SessionState::Waking || s->sm.state() == SessionState::Probing)
+            st->set_reachability(v1::REACHABILITY_WAKING);
+        if (s->lastError.code() != v1::ERROR_CODE_OK) *st->mutable_last_error() = s->lastError;
+        if (s->connectedSinceMs) st->set_last_seen_unix_ms(s->connectedSinceMs);
+    }
+    return out;
+}
+
+v1::Workspace Core::decorated(const v1::Workspace& w) const {
+    v1::Workspace out = w;
+    out.set_active(w.id() == activeWorkspace_);
+    for (auto& t : *out.mutable_tiles()) {
+        for (const auto& [k, s] : sessions_) {
+            if (s->endpointKey != t.endpoint_id()) continue;
+            t.set_session_id(k);
+            t.set_visibility(session::isConnected(s->sm.state()) ? effectiveTier(*s) : v1::VISIBILITY_TIER_DISCONNECTED);
+        }
+    }
+    return out;
+}
+
+void Core::fillSnapshot(v1::Snapshot* out) {
+    fillStatus(out->mutable_status());
+    for (const auto& [k, e] : endpoints_) *out->add_endpoints() = decorated(e);
+    for (const auto& [k, w] : workspaces_) *out->add_workspaces() = decorated(w);
+    for (const auto& [k, t] : topologies_) *out->add_topologies() = t;
+    for (const auto& [k, s] : sessions_) *out->add_sessions() = toProto(*s);
+}
+
+void Core::publishEndpoint(const std::string& endpointKey, bool removed) {
+    auto it = endpoints_.find(endpointKey);
+    v1::StateEvent ev;
+    if (it != endpoints_.end()) *ev.mutable_endpoint_changed()->mutable_endpoint() = decorated(it->second);
+    else ev.mutable_endpoint_changed()->mutable_endpoint()->set_id(endpointKey);
+    ev.mutable_endpoint_changed()->set_removed(removed);
+    broadcast(std::move(ev));
+}
+
+// ---------------- edits ----------------
+
+const v1::Endpoint* Core::resolveEndpoint(const std::string& ref) const {
+    if (ref.empty()) {
+        auto it = sessions_.find(focused_);
+        if (it == sessions_.end()) return nullptr;
+        auto e = endpoints_.find(it->second->endpointKey);
+        return e == endpoints_.end() ? nullptr : &e->second;
+    }
+    if (auto u = Uuid::parse(ref)) {
+        auto e = endpoints_.find(u->toBytes());
+        if (e != endpoints_.end()) return &e->second;
+    }
+    for (const auto& [k, e] : endpoints_)
+        if (!e.alias().empty() && e.alias() == ref) return &e;
+    const v1::Endpoint* found = nullptr;
+    for (const auto& [k, e] : endpoints_) {
+        if (lowerCopy(e.display_name()) != lowerCopy(ref)) continue;
+        if (found) return nullptr;  // ambiguous
+        found = &e;
+    }
+    return found;
+}
+
+Result<v1::Endpoint> Core::upsertEndpoint(v1::Endpoint e) {
+    if (e.display_name().empty() || e.display_name().size() > 256)
+        return fail(ErrorCode::InvalidArgument, "endpoint display name is required (<= 256 bytes)");
+    if (e.profiles_size() > 32 || e.addresses_size() > 32 || e.tags_size() > 64)
+        return fail(ErrorCode::ResourceExhausted, "too many profiles/addresses/tags");
+    const bool create = e.id().empty() || persist::idFromBytes<EndpointId>(e.id()).isNil();
+    if (create) e.set_id(EndpointId::generate().value.toBytes());
+    else if (!endpoints_.count(e.id())) return fail(ErrorCode::NotFound, "no such endpoint");
+    e.clear_status();
+    for (auto& p : *e.mutable_profiles()) {
+        if (persist::idFromBytes<ConnectionProfileId>(p.id()).isNil())
+            p.set_id(ConnectionProfileId::generate().value.toBytes());
+        p.set_endpoint_id(e.id());
+    }
+    const auto id = persist::idFromBytes<EndpointId>(e.id());
+    if (auto rgb = seamless::Rgb::parseHex(e.colour())) {
+        colors_.setOverride(id, *rgb);
+        e.set_colour(rgb->toHex());
+    } else if (!e.colour().empty()) {
+        return fail(ErrorCode::InvalidArgument, "colour must be #rrggbb");
+    } else {
+        e.set_colour(colors_.colorFor(id).rgb.toHex());  // stable host colour, persisted on the endpoint
+    }
+    if (!create && e.last_fingerprint_sha256().empty())
+        e.set_last_fingerprint_sha256(endpoints_[e.id()].last_fingerprint_sha256());
+    if (auto s = persist::saveEndpoint(*store_, e); !s) return std::unexpected(s.error());
+    endpoints_[e.id()] = e;
+    if (auto* s = sessionForEndpoint(e.id()); s && s->sm.state() == SessionState::Offline) (void)ensureSession(e);
+    count(create ? "endpoints_created" : "endpoints_updated");
+    publishEndpoint(e.id());
+    return decorated(e);
+}
+
+Status Core::deleteEndpoint(const std::string& key) {
+    if (!endpoints_.count(key)) return fail(ErrorCode::NotFound, "no such endpoint");
+    if (auto* s = sessionForEndpoint(key)) removeSession(s->key);
+    const auto id = persist::idFromBytes<EndpointId>(key);
+    if (auto s = store_->endpoints.remove(id); !s) return s;
+    colors_.forget(id);
+    broker_.forgetEndpoint(id);
+    endpoints_.erase(key);
+    // Tiles referencing the endpoint were updated by storage (FK); refresh the cache.
+    if (auto wss = persist::loadWorkspaces(*store_)) {
+        for (auto& w : *wss) {
+            auto* tiles = w.mutable_tiles();
+            for (int i = tiles->size() - 1; i >= 0; --i)
+                if (tiles->Get(i).endpoint_id() == key) tiles->DeleteSubrange(i, 1);
+            (void)persist::saveWorkspace(*store_, w);
+            workspaces_[w.id()] = w;
+        }
+    }
+    publishEndpoint(key, true);
+    return {};
+}
+
+Result<v1::Workspace> Core::upsertWorkspace(v1::Workspace w) {
+    if (w.name().empty() || w.name().size() > 256) return fail(ErrorCode::InvalidArgument, "workspace name is required");
+    if (w.tiles_size() > 256 || w.zones_size() > 64) return fail(ErrorCode::ResourceExhausted, "too many tiles/zones");
+    if (persist::idFromBytes<WorkspaceId>(w.id()).isNil()) w.set_id(WorkspaceId::generate().value.toBytes());
+    for (auto& z : *w.mutable_zones())
+        if (persist::idFromBytes<ZoneId>(z.id()).isNil()) z.set_id(ZoneId::generate().value.toBytes());
+    for (auto& t : *w.mutable_tiles()) {
+        if (persist::idFromBytes<TileId>(t.id()).isNil()) t.set_id(TileId::generate().value.toBytes());
+        if (!t.endpoint_id().empty() && !endpoints_.count(t.endpoint_id()))
+            return fail(ErrorCode::InvalidArgument, "tile references an unknown endpoint");
+    }
+    if (auto s = persist::saveWorkspace(*store_, w); !s) return std::unexpected(s.error());
+    workspaces_[w.id()] = w;
+    v1::StateEvent ev;
+    *ev.mutable_workspace_changed()->mutable_workspace() = decorated(w);
+    broadcast(std::move(ev));
+    return decorated(w);
+}
+
+Result<v1::CredentialInfo> Core::setCredential(const v1::SetCredentialRequest& req) {
+    if (req.source_case() == v1::SetCredentialRequest::kPromptInShell) {
+        auto st = forwardUiCommand("credential.prompt", {});
+        if (!st) return std::unexpected(st.error());
+        return req.credential();
+    }
+    const bool hasSecret = req.source_case() == v1::SetCredentialRequest::kSecret;
+    if (hasSecret && !req.secret().sensitive())
+        return fail(ErrorCode::InvalidArgument, "secret entry must be marked sensitive");
+    if (hasSecret && (req.secret().secret().empty() || req.secret().secret().size() > 4096))
+        return fail(ErrorCode::InvalidArgument, "secret size out of range");
+    if (hasSecret && (!vault_ || !vault_->isUnlocked()))
+        return fail(ErrorCode::Locked, "credential vault is locked" + (vaultError_.empty() ? "" : ": " + vaultError_));
+
+    v1::CredentialInfo info = req.credential();
+    auto* target = req.for_session_id().empty() ? nullptr : sessionByKey(req.for_session_id());
+    if (!req.for_session_id().empty() && !target) return fail(ErrorCode::NotFound, "no such session");
+    const bool store = !target || req.remember();
+    const auto kind = info.kind() == v1::CREDENTIAL_KIND_VNC_PASSWORD ? vault::SecretKind::VncPassword
+                                                                      : vault::SecretKind::Password;
+    if (store) {
+        if (persist::idFromBytes<CredentialId>(info.id()).isNil()) info.set_id(CredentialId::generate().value.toBytes());
+        if (info.name().empty()) return fail(ErrorCode::InvalidArgument, "credential name is required");
+        if (auto s = persist::saveCredential(*store_, info); !s) return std::unexpected(s.error());
+        if (hasSecret) {
+            auto buf = vault::SecureBuffer::copyFromText(req.secret().secret());
+            if (!buf) return std::unexpected(buf.error());
+            auto put = vault_->put(persist::idFromBytes<CredentialId>(info.id()), kind, *buf);
+            if (!put) return std::unexpected(put.error());
+        }
+        info.set_has_secret(hasSecret);
+        count("credentials_stored");
+    }
+    if (target && hasSecret) {
+        SessionRt& s = *target;
+        if (s.sm.state() != SessionState::AuthRequired)
+            return fail(ErrorCode::InvalidArgument, "session is not waiting for a credential");
+        if (req.auth_request_id() != 0 && req.auth_request_id() != s.pendingAuth.request_id())
+            return fail(ErrorCode::InvalidArgument, "stale authentication request id");
+        if (store) {
+            s.profile.set_credential_id(info.id());
+            if (auto it = endpoints_.find(s.endpointKey); it != endpoints_.end()) {
+                for (auto& p : *it->second.mutable_profiles())
+                    if (p.id() == s.profile.id()) p.set_credential_id(info.id());
+                (void)persist::saveEndpoint(*store_, it->second);
+            }
+        }
+        s.lastError.Clear();
+        s.userStopped = false;
+        applyEvent(s, session::SessionEvent::UserResolvedAuth);
+        if (s.worker && s.helloOk && s.pendingAuth.request_id() != 0) {
+            v1::CoreToWorker m;
+            auto* pc = m.mutable_provide_credential();
+            pc->set_request_id(s.pendingAuth.request_id());
+            pc->set_kind(s.pendingAuth.kind());
+            pc->set_username(info.username().empty() ? s.profile.username() : info.username());
+            pc->set_domain(info.domain().empty() ? s.profile.domain() : info.domain());
+            pc->set_inline_secret(req.secret().secret());
+            sendToWorker(s, m);
+            vault::secureZero(pc->mutable_inline_secret()->data(), pc->inline_secret().size());
+        } else if (store) {
+            beginAttempt(s);
+        } else {
+            forceOffline(s);
+            publishSession(s);
+            return fail(ErrorCode::Unavailable, "worker is gone; store the credential (remember) and reconnect");
+        }
+        s.pendingAuth.Clear();
+        publishSession(s);
+    }
+    return info;
+}
+
+// ---------------- commands ----------------
+
+Status Core::forwardUiCommand(const std::string& id, const Args& args) {
+    v1::StateEvent ev;
+    ev.set_sequence(++eventSeq_);
+    ev.set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
+    ev.mutable_ui_command()->set_command_id(id);
+    for (const auto& [k, v] : args) (*ev.mutable_ui_command()->mutable_args())[k] = v;
+    v1::CoreToClient out;
+    *out.mutable_event() = std::move(ev);
+    int sent = 0;
+    for (auto& [conn, c] : clients_)
+        if (c.subscribed && c.kind == v1::CLIENT_KIND_SHELL && conn->send(out)) ++sent;
+    if (sent == 0) return fail(ErrorCode::Unavailable, "UI command needs an attached shell; none is subscribed");
+    return {};
+}
+
+void Core::registerCommands() {
+    (void)domain::registerBuiltinCommands(registry_);
+    auto extra = [&](const char* id, const char* title, domain::CommandCategory cat, bool endpointArg) {
+        domain::CommandDescriptor d;
+        d.id = id;
+        d.title = title;
+        d.category = cat;
+        if (endpointArg) {
+            domain::ArgSpec a;
+            a.name = "endpoint";
+            a.help = "endpoint reference";
+            d.args.push_back(a);
+        }
+        (void)registry_.registerCommand(std::move(d));
+    };
+    extra("endpoint.test", "Test endpoint reachability", domain::CommandCategory::Session, true);
+    extra("tile.focus.endpoint", "Focus endpoint", domain::CommandCategory::Tile, true);
+    extra("projection.stop", "Stop projection", domain::CommandCategory::Projection, false);
+    extra("projection.focus", "Focus projection", domain::CommandCategory::Projection, false);
+    extra("security.unshield", "Remove shield", domain::CommandCategory::Security, false);
+
+    auto endpointArg = [this](const Args& a) -> Result<const v1::Endpoint*> {
+        const auto* e = resolveEndpoint(arg(a, "endpoint"));
+        if (!e) return fail(ErrorCode::NotFound, "endpoint not found (or ambiguous / nothing focused)");
+        return e;
+    };
+    auto focusedOrArgSession = [this](const Args& a) -> SessionRt* {
+        if (arg(a, "endpoint").empty()) return sessionByKey(focused_);
+        const auto* e = resolveEndpoint(arg(a, "endpoint"));
+        return e ? sessionForEndpoint(e->id()) : nullptr;
+    };
+
+    handlers_["session.connect"] = [=, this](const Args& a, ResultMap* r) -> Status {
+        auto e = endpointArg(a);
+        if (!e) return std::unexpected(e.error());
+        auto st = connectEndpoint(**e, false);
+        if (st)
+            if (auto* s = sessionForEndpoint((*e)->id())) (*r)["session"] = s->id.toString();
+        return st;
+    };
+    handlers_["session.reconnect"] = [=, this](const Args& a, ResultMap*) -> Status {
+        auto e = endpointArg(a);
+        if (!e) return std::unexpected(e.error());
+        const v1::Endpoint copy = **e;
+        if (auto* s = sessionForEndpoint(copy.id())) disconnectSession(*s, v1::DISCONNECT_REASON_USER);
+        return connectEndpoint(copy, false);
+    };
+    handlers_["session.disconnect"] = [=, this](const Args& a, ResultMap*) -> Status {
+        auto* s = focusedOrArgSession(a);
+        if (!s) return fail(ErrorCode::NotFound, "no session for that endpoint");
+        return disconnectSession(*s, v1::DISCONNECT_REASON_USER);
+    };
+    handlers_["session.wake"] = [=, this](const Args& a, ResultMap* r) -> Status {
+        auto e = endpointArg(a);
+        if (!e) return std::unexpected(e.error());
+        return wake(**e, r);
+    };
+    handlers_["session.output.toggle"] = [=, this](const Args& a, ResultMap* r) -> Status {
+        auto* s = focusedOrArgSession(a);
+        if (!s || !session::isConnected(s->sm.state())) return fail(ErrorCode::Unavailable, "no connected session");
+        s->outputSuppressedByUser = !s->outputSuppressedByUser;
+        if (s->outputSuppressedByUser && focused_ == s->key) setFocus({});
+        applyVisibility(*s);
+        publishSession(*s);
+        (*r)["suppressed"] = s->outputSuppressedByUser ? "true" : "false";
+        return {};
+    };
+    handlers_["session.special_key.send"] = [this](const Args& a, ResultMap*) -> Status {
+        auto* s = sessionByKey(focused_);
+        if (!s || !inputEligible(*s)) return fail(ErrorCode::Unavailable, "no input-eligible focused session");
+        const std::string key = arg(a, "key").empty() ? "ctrl_alt_del" : arg(a, "key");
+        v1::SpecialKey k = v1::SPECIAL_KEY_UNSPECIFIED;
+        if (key == "ctrl_alt_del") k = v1::SPECIAL_KEY_SECURE_ATTENTION;
+        else if (key == "print_screen") k = v1::SPECIAL_KEY_PRINT_SCREEN;
+        else if (key == "super") k = v1::SPECIAL_KEY_SUPER;
+        else if (key == "alt_tab") k = v1::SPECIAL_KEY_ALT_TAB;
+        else return fail(ErrorCode::Unsupported, "special key '" + key + "' is not supported");
+        v1::CoreToWorker m;
+        m.mutable_send_special_key()->set_key(k);
+        return sendToWorker(*s, m) ? Status{} : fail(ErrorCode::Unavailable, "worker not reachable");
+    };
+    handlers_["security.shield"] = [this](const Args& a, ResultMap* r) -> Status {
+        // `enabled=true|false` (shell) or `state=on|off|toggle`; no argument = shield on.
+        const std::string state = arg(a, "state"), enabled = arg(a, "enabled");
+        const bool on = !enabled.empty() ? (enabled == "true" || enabled == "1")
+                                         : state == "toggle" ? !shieldManual_ : state != "off";
+        setShield(on, controllerLocked_);
+        (*r)["shield_active"] = shieldActive() ? "true" : "false";
+        return {};
+    };
+    handlers_["security.unshield"] = [this](const Args&, ResultMap* r) -> Status {
+        setShield(false, controllerLocked_);
+        (*r)["shield_active"] = shieldActive() ? "true" : "false";
+        if (shieldActive()) return fail(ErrorCode::Locked, "controller is locked; shield stays active");
+        return {};
+    };
+    handlers_["security.input.release"] = [this](const Args&, ResultMap*) -> Status {
+        for (auto& [k, s] : sessions_) releaseInput(*s);
+        setFocus({});
+        return {};
+    };
+    handlers_["tile.focus.clear"] = [this](const Args&, ResultMap*) -> Status {
+        setFocus({});
+        return {};
+    };
+    auto focusEndpoint = [this](const v1::Endpoint& e, ResultMap* r) -> Status {
+        if (shieldActive()) return fail(ErrorCode::Locked, "shield is active");
+        auto s = ensureSession(e);
+        if (!s) return std::unexpected(s.error());
+        setFocus((*s)->key);
+        (*r)["session"] = (*s)->id.toString();
+        (*r)["input_enabled"] = inputEligible(**s) ? "true" : "false";
+        return {};
+    };
+    handlers_["tile.focus.endpoint"] = [=, this](const Args& a, ResultMap* r) -> Status {
+        auto e = endpointArg(a);
+        if (!e) return std::unexpected(e.error());
+        return focusEndpoint(**e, r);
+    };
+    handlers_["tile.focus.slot"] = [=, this](const Args& a, ResultMap* r) -> Status {
+        const std::string slot = arg(a, "slot");
+        for (const auto& [k, e] : endpoints_)
+            if (e.slot() != 0 && std::to_string(e.slot()) == slot) return focusEndpoint(e, r);
+        return fail(ErrorCode::NotFound, "no endpoint in that slot");
+    };
+    handlers_["workspace.activate"] = [this](const Args& a, ResultMap* r) -> Status {
+        for (const auto& [k, w] : workspaces_) {
+            const bool bySlot = !arg(a, "slot").empty() && w.slot() != 0 && std::to_string(w.slot()) == arg(a, "slot");
+            const bool byName = !arg(a, "name").empty() && lowerCopy(w.name()) == lowerCopy(arg(a, "name"));
+            if (!bySlot && !byName) continue;
+            activeWorkspace_ = k;
+            v1::StateEvent ev;
+            *ev.mutable_workspace_changed()->mutable_workspace() = decorated(w);
+            ev.mutable_workspace_changed()->set_activated(true);
+            broadcast(std::move(ev));
+            (*r)["workspace"] = w.name();
+            return {};
+        }
+        return fail(ErrorCode::NotFound, "no such workspace");
+    };
+    handlers_["clipboard.paste"] = [this](const Args& a, ResultMap* r) { return clipboardPaste(a, r); };
+    handlers_["clipboard.clear"] = [this](const Args&, ResultMap*) -> Status {
+        clipboardClear();
+        return {};
+    };
+    handlers_["audio.follow_focus"] = [this](const Args&, ResultMap*) -> Status {
+        muteAll_ = false;
+        audioPinned_.clear();
+        applyAudio();
+        return {};
+    };
+    handlers_["audio.mute_all"] = [this](const Args&, ResultMap* r) -> Status {
+        muteAll_ = !muteAll_;
+        applyAudio();
+        (*r)["muted"] = muteAll_ ? "true" : "false";
+        return {};
+    };
+    handlers_["audio.pin.toggle"] = [this](const Args&, ResultMap* r) -> Status {
+        if (audioPinned_.empty() && focused_.empty()) return fail(ErrorCode::Unavailable, "no focused session to pin");
+        audioPinned_ = audioPinned_.empty() ? focused_ : std::string();
+        applyAudio();
+        (*r)["pinned"] = audioPinned_.empty() ? "false" : "true";
+        return {};
+    };
+    handlers_["endpoint.test"] = [=, this](const Args& a, ResultMap* r) -> Status {
+        auto e = endpointArg(a);
+        if (!e) return std::unexpected(e.error());
+        const v1::ConnectionProfile* p = nullptr;
+        for (const auto& cp : (*e)->profiles())
+            if (!p || cp.is_default()) p = &cp;
+        if (!p) return fail(ErrorCode::InvalidArgument, "endpoint has no connection profile");
+        if (p->protocol() == v1::PROTOCOL_FAKE) return fail(ErrorCode::Unsupported, "simulated endpoints cannot be probed");
+        auto [host, port] = targetOf(**e, *p);
+        network::ProbeOptions po;
+        po.timeout = std::chrono::milliseconds(800);  // short, bounded: runs on the core loop
+        auto res = network::tcpProbe(host, port, po);
+        if (!res) return std::unexpected(res.error());
+        (*r)["outcome"] = network::toString(res->outcome);
+        (*r)["service_reachable"] = res->serviceReachable() ? "true" : "false";
+        (*r)["host_alive"] = res->hostAlive() ? "true" : "false";
+        (*r)["elapsed_ms"] = std::to_string(res->elapsed.count());
+        return {};
+    };
+    // Presentation-only commands live in the shell; core forwards them when a shell is attached.
+    for (const char* id : {"workspace.overview", "workspace.edit.toggle", "workspace.layout.save", "palette.show",
+                           "tile.focus.direction", "tile.focus.previous", "tile.focus.cycle_recent", "tile.zoom.toggle",
+                           "tile.move", "tile.resize", "tile.peek", "tile.swap.direction", "tile.pip.toggle",
+                           "tile.fit.toggle", "input.capture.escape", "session.inspect", "projection.inspect",
+                           "clipboard.history"}) {
+        const std::string sid = id;
+        handlers_[sid] = [this, sid](const Args& a, ResultMap* r) -> Status {
+            auto st = forwardUiCommand(sid, a);
+            if (st) (*r)["forwarded_to"] = "shell";
+            return st;
+        };
+    }
+    // Everything else in the registry (power actions, file transfer, persistence toggle,
+    // projection.stop/focus) has no handler and reports Unsupported.
+}
+
+Status Core::invokeCommand(const v1::InvokeCommandRequest& req, v1::InvokeCommandResponse* out) {
+    const auto* d = registry_.lookup(req.command_id());
+    if (!d) return fail(ErrorCode::NotFound, "unknown command '" + req.command_id().substr(0, 64) + "'");
+    if (req.args_size() > 16) return fail(ErrorCode::InvalidArgument, "too many arguments");
+    Args all, declared;
+    for (const auto& [k, v] : req.args()) {
+        if (k.size() > 64 || v.size() > 1024) return fail(ErrorCode::InvalidArgument, "argument too large");
+        all[k] = v;
+        for (const auto& spec : d->args)
+            if (spec.name == k) declared[k] = v;
+    }
+    if (auto st = registry_.validateArgs(d->id, declared); !st) return st;
+    if (d->flags.requiresConfirm && arg(all, "confirm") != "true")
+        return fail(ErrorCode::PermissionDenied, "command requires explicit confirmation (confirm=true)");
+    auto h = handlers_.find(d->id);
+    count("commands_invoked");
+    if (h == handlers_.end()) {
+        count("commands_unsupported");
+        return fail(ErrorCode::Unsupported, "command '" + d->id + "' is not implemented by rws-core");
+    }
+    auto st = h->second(all, out->mutable_result());
+    log::info(kLog, "command.invoked", {{"command", d->id}, {"ok", st.has_value()}});
+    if (!st) return st;
+    auto acc = out->result().find("accepted");
+    out->set_accepted(acc == out->result().end() || acc->second != "false");
+    return {};
+}
+
+// ---------------- client connections ----------------
+
+void Core::onClient(ipc::Connection* conn) {
+    clients_[conn] = ClientState{conn};
+    count("clients_connected");
+    conn->onMessage<v1::ClientToCore>(this, [this, conn](const v1::ClientToCore& msg) {
+        auto it = clients_.find(conn);
+        if (it != clients_.end()) handleRequest(it->second, msg);
+    });
+    connect(conn, &ipc::Connection::protocolError, this, [this](const QString& reason) {
+        count("clients_protocol_errors");
+        log::warn(kLog, "client.protocol_error", {{"reason", reason.toStdString()}});
+    });
+    connect(conn, &ipc::Connection::disconnected, this, [this, conn] {
+        auto it = clients_.find(conn);
+        if (it == clients_.end()) return;
+        const bool wasShell = it->second.kind == v1::CLIENT_KIND_SHELL;
+        clients_.erase(it);
+        conn->deleteLater();
+        bool shellLeft = false;
+        for (auto& [c, st] : clients_) shellLeft = shellLeft || st.kind == v1::CLIENT_KIND_SHELL;
+        // The input source vanished: fail closed, release everything on the focused target.
+        if (wasShell && !shellLeft && !focused_.empty() && !stopped_) setFocus({});
+    });
+}
+
+void Core::sendResponse(ClientState& c, v1::Response&& r) {
+    v1::CoreToClient out;
+    *out.mutable_response() = std::move(r);
+    (void)c.conn->send(out);
+}
+
+void Core::sendError(ClientState& c, std::uint64_t requestId, const Error& e) {
+    if (requestId == 0) return;
+    v1::Response r;
+    r.set_request_id(requestId);
+    r.mutable_error()->set_code(protoCode(e.code));
+    r.mutable_error()->set_message(e.message);
+    sendResponse(c, std::move(r));
+}
+
+void Core::sendOk(ClientState& c, std::uint64_t requestId) {
+    if (requestId == 0) return;
+    v1::Response r;
+    r.set_request_id(requestId);
+    r.mutable_ok();
+    sendResponse(c, std::move(r));
+}
+
+void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
+    using R = v1::ClientToCore;
+    const std::uint64_t id = msg.request_id();
+    count("requests");
+    if (msg.request_case() == R::REQUEST_NOT_SET) {
+        c.conn->reject(QStringLiteral("request without a body"));
+        return;
+    }
+    if (!c.helloDone) {
+        if (msg.request_case() != R::kHello) {
+            c.conn->reject(QStringLiteral("hello required first"));
+            return;
+        }
+        auto ver = ipc::verifyClientHello(msg.hello());
+        if (!ver) {
+            sendError(c, id ? id : 1, ver.error());
+            c.conn->flush(200);
+            c.conn->reject(QStringLiteral("version negotiation failed"));
+            return;
+        }
+        c.helloDone = true;
+        c.kind = msg.hello().client_kind();
+        v1::Response r;
+        r.set_request_id(id);
+        r.mutable_hello()->set_schema_version(*ver);
+        r.mutable_hello()->set_core_version(kCoreVersion);
+        r.mutable_hello()->set_max_message_bytes(c.conn->maxMessageBytes());
+        r.mutable_hello()->set_controller_id(controllerId_.value.toBytes());
+        sendResponse(c, std::move(r));
+        return;
+    }
+    v1::Response r;
+    r.set_request_id(id);
+    auto done = [&](const Status& st) {
+        if (st) sendOk(c, id);
+        else sendError(c, id, st.error());
+    };
+
+    switch (msg.request_case()) {
+        case R::kHello:
+            c.conn->reject(QStringLiteral("duplicate hello"));
+            return;
+        case R::kGetStatus:
+            fillStatus(r.mutable_get_status());
+            break;
+        case R::kListEndpoints:
+            r.mutable_list_endpoints();
+            for (const auto& [k, e] : endpoints_) *r.mutable_list_endpoints()->add_endpoints() = decorated(e);
+            break;
+        case R::kGetEndpoint: {
+            const v1::Endpoint* e = nullptr;
+            if (msg.get_endpoint().selector_case() == v1::GetEndpointRequest::kId) {
+                auto it = endpoints_.find(msg.get_endpoint().id());
+                if (it != endpoints_.end()) e = &it->second;
+            } else if (!msg.get_endpoint().alias_or_name().empty()) {
+                e = resolveEndpoint(msg.get_endpoint().alias_or_name());
+            }
+            if (!e) return sendError(c, id, Error{ErrorCode::NotFound, "endpoint not found"});
+            *r.mutable_get_endpoint()->mutable_endpoint() = decorated(*e);
+            break;
+        }
+        case R::kListWorkspaces:
+            r.mutable_list_workspaces();
+            for (const auto& [k, w] : workspaces_) *r.mutable_list_workspaces()->add_workspaces() = decorated(w);
+            break;
+        case R::kListTopologies:
+            r.mutable_list_topologies();
+            for (const auto& [k, t] : topologies_) *r.mutable_list_topologies()->add_topologies() = t;
+            break;
+        case R::kListSessions:
+            r.mutable_list_sessions();
+            for (const auto& [k, s] : sessions_) *r.mutable_list_sessions()->add_sessions() = toProto(*s);
+            break;
+        case R::kListProjections:
+            r.mutable_list_projections();  // no projections can exist: publishing is not implemented in core
+            break;
+        case R::kListVirtualDesktops:
+        case R::kUpsertProjection:
+        case R::kDeleteProjection:
+            return sendError(c, id, Error{ErrorCode::Unsupported, "virtual-desktop projection is not integrated in rws-core yet"});
+        case R::kGetDiagnostics: {
+            auto* d = r.mutable_get_diagnostics();
+            for (const auto& [k, v] : counters_) (*d->mutable_counters())[k] = v;
+            (*d->mutable_counters())["clients"] = static_cast<std::int64_t>(clients_.size());
+            (*d->mutable_counters())["sessions"] = static_cast<std::int64_t>(sessions_.size());
+            for (const auto& [k, s] : sessions_) {
+                auto* m = d->add_session_metrics();
+                m->set_session_id(k);
+                *m->mutable_metrics() = s->metrics;
+            }
+            if (msg.get_diagnostics().include_audit()) {
+                storage::AuditQuery q;
+                q.limit = std::clamp<std::int64_t>(msg.get_diagnostics().audit_limit(), 1, 1000);
+                if (auto rows = store_->audit.query(q)) {
+                    for (const auto& row : *rows) {
+                        auto* a = d->add_audit();
+                        a->set_unix_ms(row.timestamp);
+                        const auto meta = QJsonDocument::fromJson(QByteArray::fromStdString(row.metadataJson)).object();
+                        const std::string action = meta.value("action").toString().toStdString();
+                        a->set_action(action);
+                        a->set_category(action.substr(0, action.find('.')));
+                        if (row.endpointId) a->set_endpoint_id(row.endpointId->value.toBytes());
+                        if (row.sessionId) a->set_session_id(row.sessionId->value.toBytes());
+                        a->set_detail(row.metadataJson);
+                    }
+                }
+            }
+            QJsonObject doc;
+            doc["core_version"] = kCoreVersion;
+            doc["vault_sealer"] = options_.vaultSealer;
+            doc["vault_unlocked"] = vault_ && vault_->isUnlocked();
+            doc["shield_active"] = shieldActive();
+            doc["clipboard"] = QJsonDocument::fromJson(QByteArray::fromStdString(broker_.diagnosticsJson())).object();
+            d->set_json(QJsonDocument(doc).toJson(QJsonDocument::Compact).toStdString());
+            break;
+        }
+        case R::kListCredentials: {
+            auto creds = persist::loadCredentials(*store_);
+            if (!creds) return sendError(c, id, creds.error());
+            std::vector<vault::RecordInfo> records;
+            if (vault_ && vault_->isUnlocked())
+                if (auto l = vault_->list()) records = *l;
+            r.mutable_list_credentials();
+            for (auto& ci : *creds) {
+                for (const auto& rec : records)
+                    if (rec.credentialId.value.toBytes() == ci.id()) ci.set_has_secret(true);
+                *r.mutable_list_credentials()->add_credentials() = ci;
+            }
+            break;
+        }
+        case R::kUpsertEndpoint: {
+            auto e = upsertEndpoint(msg.upsert_endpoint().endpoint());
+            if (!e) return sendError(c, id, e.error());
+            *r.mutable_upsert_endpoint()->mutable_endpoint() = *e;
+            break;
+        }
+        case R::kDeleteEndpoint:
+            return done(deleteEndpoint(msg.delete_endpoint().id()));
+        case R::kUpsertWorkspace: {
+            auto w = upsertWorkspace(msg.upsert_workspace().workspace());
+            if (!w) return sendError(c, id, w.error());
+            *r.mutable_upsert_workspace()->mutable_workspace() = *w;
+            break;
+        }
+        case R::kDeleteWorkspace: {
+            auto it = workspaces_.find(msg.delete_workspace().id());
+            if (it == workspaces_.end()) return sendError(c, id, Error{ErrorCode::NotFound, "no such workspace"});
+            if (auto st = store_->workspaces.remove(persist::idFromBytes<WorkspaceId>(it->first)); !st)
+                return sendError(c, id, st.error());
+            v1::StateEvent ev;
+            *ev.mutable_workspace_changed()->mutable_workspace() = it->second;
+            ev.mutable_workspace_changed()->set_removed(true);
+            if (activeWorkspace_ == it->first) activeWorkspace_.clear();
+            workspaces_.erase(it);
+            broadcast(std::move(ev));
+            return sendOk(c, id);
+        }
+        case R::kSetCredential: {
+            auto ci = setCredential(msg.set_credential());
+            if (!ci) return sendError(c, id, ci.error());
+            *r.mutable_set_credential()->mutable_credential() = *ci;
+            break;
+        }
+        case R::kDeleteCredential: {
+            const auto cid = persist::idFromBytes<CredentialId>(msg.delete_credential().id());
+            if (vault_ && vault_->isUnlocked()) (void)vault_->removeCredential(cid);
+            return done(store_->credentials.remove(cid));
+        }
+        case R::kUpsertTopology: {
+            v1::TopologyProfile t = msg.upsert_topology().topology();
+            if (t.name().empty()) return sendError(c, id, Error{ErrorCode::InvalidArgument, "topology name is required"});
+            if (persist::idFromBytes<TopologyProfileId>(t.id()).isNil()) t.set_id(TopologyProfileId::generate().value.toBytes());
+            if (auto st = persist::saveTopology(*store_, t); !st) return sendError(c, id, st.error());
+            topologies_[t.id()] = t;
+            v1::StateEvent ev;
+            *ev.mutable_topology_changed()->mutable_topology() = t;
+            broadcast(std::move(ev));
+            *r.mutable_upsert_topology()->mutable_topology() = t;
+            break;
+        }
+        case R::kUnlockVault: {
+            if (!vault_ || options_.vaultSealer != "passphrase-stdin")
+                return sendError(c, id, Error{ErrorCode::Unsupported, "vault sealer does not take a passphrase"});
+            if (!msg.unlock_vault().passphrase().sensitive() || msg.unlock_vault().passphrase().secret().size() > 1024)
+                return sendError(c, id, Error{ErrorCode::InvalidArgument, "passphrase entry must be marked sensitive"});
+            *passphrase_ = msg.unlock_vault().passphrase().secret();
+            auto st = vault_->isUnlocked() ? Status{} : (vault_->fileExists() ? vault_->unlock() : vault_->create());
+            vault::secureZero(passphrase_->data(), passphrase_->size());
+            passphrase_->clear();
+            if (st) {
+                vaultError_.clear();
+                v1::StateEvent ev;
+                ev.mutable_shield_changed()->set_shield_active(shieldActive());
+                ev.mutable_shield_changed()->set_controller_locked(controllerLocked_);
+                ev.mutable_shield_changed()->set_vault_locked(false);
+                broadcast(std::move(ev));
+            }
+            return done(st);
+        }
+        case R::kCertificateDecision:
+            return done(decideIdentity(msg.certificate_decision()));
+        case R::kInvokeCommand: {
+            auto st = invokeCommand(msg.invoke_command(), r.mutable_invoke_command());
+            if (!st) return sendError(c, id, st.error());
+            break;
+        }
+        case R::kWindowCommand: {
+            const auto& wc = msg.window_command().command();
+            auto* s = sessionByKey(wc.session_id());
+            if (!s || !s->windows.count(wc.window_id()))
+                return sendError(c, id, Error{ErrorCode::NotFound, "no such remote window"});
+            if (shieldActive() || !session::isConnected(s->sm.state()))
+                return sendError(c, id, Error{ErrorCode::Unavailable, "session is not available"});
+            if (s->agent) return done(agentWindowCommand(*s, wc));
+            v1::CoreToWorker m;
+            *m.mutable_window_command() = wc;
+            return done(sendToWorker(*s, m) ? Status{} : fail(ErrorCode::Unavailable, "worker not reachable"));
+        }
+        case R::kSubscribe: {
+            c.subscribed = true;
+            c.frames = msg.subscribe().frame_notifications();
+            c.audit = msg.subscribe().audit();
+            sendOk(c, id);
+            if (msg.subscribe().include_snapshot()) {
+                v1::CoreToClient out;
+                auto* ev = out.mutable_event();
+                ev->set_sequence(++eventSeq_);
+                ev->set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
+                fillSnapshot(ev->mutable_snapshot());
+                (void)c.conn->send(out);
+            }
+            return;
+        }
+        case R::kUnsubscribe:
+            c.subscribed = c.frames = c.audit = false;
+            return sendOk(c, id);
+        case R::kExportData: {
+            Result<std::string> json = msg.export_data().workspace_id().empty()
+                                           ? store_->exportJson()
+                                           : store_->exportWorkspaceJson(
+                                                 persist::idFromBytes<WorkspaceId>(msg.export_data().workspace_id()));
+            if (!json) return sendError(c, id, json.error());
+            r.mutable_export_data()->set_json(*json);
+            break;
+        }
+        case R::kImportData: {
+            if (msg.import_data().dry_run())
+                return sendError(c, id, Error{ErrorCode::Unsupported, "dry-run import is not implemented"});
+            for (const auto& [k, s] : sessions_)
+                if (s->sm.state() != SessionState::Offline)
+                    return sendError(c, id, Error{ErrorCode::Unavailable, "disconnect all sessions before importing"});
+            const auto before = endpoints_.size();
+            auto rep = store_->importJson(msg.import_data().json(), msg.import_data().overwrite()
+                                                                        ? storage::ImportMode::Replace
+                                                                        : storage::ImportMode::Merge);
+            if (!rep) return sendError(c, id, rep.error());
+            std::vector<std::string> keys;
+            for (auto& [k, s] : sessions_) keys.push_back(k);
+            for (const auto& k : keys) removeSession(k);
+            if (auto st = reloadFromStore(); !st) return sendError(c, id, st.error());
+            auto* ir = r.mutable_import_data();
+            ir->set_endpoints_imported(static_cast<std::uint32_t>(
+                msg.import_data().overwrite() ? endpoints_.size() : endpoints_.size() - std::min(before, endpoints_.size())));
+            ir->set_workspaces_imported(static_cast<std::uint32_t>(workspaces_.size()));
+            if (rep->unresolvedReferences > 0) ir->add_warnings("some tile/zone references could not be resolved");
+            v1::StateEvent ev;  // everything may have changed: resend a snapshot
+            fillSnapshot(ev.mutable_snapshot());
+            broadcast(std::move(ev));
+            break;
+        }
+        // ---- fire-and-forget reports and input ----
+        case R::kInput:
+            routeInput(msg.input());
+            return;
+        case R::kReportFocus: {
+            const auto& f = msg.report_focus().focus();
+            std::string key = f.session_id();
+            if (key.empty() && !f.tile_id().empty()) {
+                for (const auto& [wk, w] : workspaces_)
+                    for (const auto& t : w.tiles())
+                        if (t.id() == f.tile_id()) {
+                            // A focused tile whose endpoint is not connected yet still gets a
+                            // (offline) session so focus sticks and input starts once it is ready.
+                            auto eit = endpoints_.find(t.endpoint_id());
+                            if (eit == endpoints_.end()) continue;
+                            if (auto s = ensureSession(eit->second)) key = (*s)->key;
+                        }
+            }
+            setFocus(key, &f);
+            return sendOk(c, id);
+        }
+        case R::kReportDisplayTopology:
+            if (msg.report_display_topology().topology().displays_size() <= 32)
+                displayTopology_ = msg.report_display_topology().topology();
+            return sendOk(c, id);
+        case R::kReportLockState:
+            setShield(shieldManual_, msg.report_lock_state().controller_locked());
+            return sendOk(c, id);
+        case R::kReportTileGeometry: {
+            const auto& g = msg.report_tile_geometry();
+            std::string endpointKey;
+            for (const auto& [wk, w] : workspaces_)
+                for (const auto& t : w.tiles())
+                    if (t.id() == g.tile_id()) endpointKey = t.endpoint_id();
+            // Shells without persisted tiles may address a session (or endpoint) id directly.
+            if (endpointKey.empty())
+                if (auto* s = sessionByKey(g.tile_id())) endpointKey = s->endpointKey;
+            if (endpointKey.empty() && endpoints_.count(g.tile_id())) endpointKey = g.tile_id();
+            if (endpointKey.empty() || g.visibility() == v1::VISIBILITY_TIER_UNSPECIFIED ||
+                g.visibility() > v1::VISIBILITY_TIER_HIDDEN_PERSISTENT)
+                return sendError(c, id, Error{ErrorCode::InvalidArgument, "unknown tile or invalid visibility tier"});
+            tierByEndpoint_[endpointKey] = g.visibility();
+            if (auto* s = sessionForEndpoint(endpointKey)) {
+                s->requestedTier = g.visibility();
+                const auto before = s->sm.state();
+                applyVisibility(*s);
+                if (before != s->sm.state() || true) publishSession(*s);
+            }
+            return sendOk(c, id);
+        }
+        case R::kClipboardOffer:
+        case R::kClipboardRequest:
+        case R::kClipboardData:
+            count("controller_clipboard_unsupported");
+            return sendError(c, id, Error{ErrorCode::Unsupported, "controller-local clipboard bridging is not implemented in rws-core"});
+        default:
+            return sendError(c, id, Error{ErrorCode::Unsupported, "request not supported"});
+    }
+    if (id != 0) sendResponse(c, std::move(r));
+}
+
+}  // namespace rws::core
