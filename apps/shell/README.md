@@ -23,7 +23,7 @@ everything else only through `ShellBackend` (`src/shell_backend.h`).
 | `--screenshot out.png [--after-ms N] [--script "..."]` | Headless render (offscreen QPA, software scene graph), then exit. |
 
 Script steps are separated by `;`: `leader`, `key <Qt key sequence>`, `text <chars>`,
-`cmd <command-id> [k=v ...]`, `wait <ms>`. Example:
+`click <x> <y>`, `move <x> <y>` (window coordinates), `cmd <command-id> [k=v ...]`, `wait <ms>`. Example:
 
     rws-shell --demo --screenshot palette.png --script "leader; key P; text prod"
 

@@ -114,6 +114,10 @@ CoreBackend::CoreBackend(const QString& socketPath, QObject* parent)
 }
 
 CoreBackend::~CoreBackend() {
+    // Counts only (never contents): lets headless runs confirm that input reached the worker.
+    std::uint64_t workerBytesSent = 0;
+    for (const auto& [id, sess] : m_sessions) workerBytesSent += sess.metrics().bytes_sent();
+    rws::log::info("shell.core", "input_stats", {{"envelopes_sent", std::to_string(m_inputSequence)}, {"sessions_bytes_sent_metric", std::to_string(workerBytesSent)}});
     for (auto it = m_pendingEndpoints.begin(); it != m_pendingEndpoints.end(); ++it) wipe(it->secret);
     if (auto* reg = FrameSourceRegistry::instance())
         for (auto& [id, s] : m_surfaces) reg->remove(surfaceKey(id));
@@ -168,6 +172,9 @@ void CoreBackend::onDisconnected() {
     m_identity.clear();
     setCoreState(was ? S("lost") : S("connecting"));
     if (was) emit notification(S("error"), S("Lost connection to rws-core"), S("Tiles show their last frame and are not live. Input is not forwarded. Reconnecting…"));
+    m_focusId.clear();
+    m_focusSession.clear();
+    m_reportedTier.clear();
     setFocus({}, {});  // no input target while core is away
     setClipboardOffer({});
     refreshIdentityPrompt();
@@ -219,7 +226,7 @@ void CoreBackend::applySnapshot(const v1::Snapshot& snap) {
     m_activeWorkspace = snap.status().active_workspace_id();
     for (const auto& [id, w] : m_wsMap)
         if (w.active()) m_activeWorkspace = id;
-    m_focusTile = snap.status().focus().tile_id();
+    applyCoreFocus(snap.status().focus());
     setShielded(snap.status().shield_active() || snap.status().controller_locked());
     scheduleRebuild();
 }
@@ -295,10 +302,7 @@ void CoreBackend::onEvent(const v1::StateEvent& ev) {
         case E::kFocusChanged:
             if (!ev.focus_changed().focus().workspace_id().empty() && m_wsMap.count(ev.focus_changed().focus().workspace_id()))
                 m_activeWorkspace = ev.focus_changed().focus().workspace_id();
-            if (ev.focus_changed().focus().tile_id() != m_focusTile) {
-                if (!m_focusTile.empty()) m_previousTile = m_focusTile;
-                m_focusTile = ev.focus_changed().focus().tile_id();
-            }
+            applyCoreFocus(ev.focus_changed().focus());
             scheduleRebuild();
             break;
         case E::kShieldChanged: setShielded(ev.shield_changed().shield_active() || ev.shield_changed().controller_locked()); break;
@@ -492,14 +496,54 @@ void CoreBackend::rebuild() {
             if (t.zoomed()) maximised = hexId(t.id());
         }
     }
-    m_tiles.sync(tiles);
     m_zones.sync(zones);
+    if (tiles.isEmpty()) {
+        // Fresh install / empty workspace: show every endpoint that has a session (else all) in a default grid so a
+        // newly added endpoint is immediately visible. Nothing is persisted; ids are "auto:<endpoint>".
+        std::vector<const v1::Endpoint*> shown;
+        for (auto* e : ordered) if (sessionForEndpoint(e->id())) shown.push_back(e);
+        if (shown.empty()) shown = ordered;
+        if (shown.size() > 9) shown.resize(9);
+        const int n = static_cast<int>(shown.size());
+        const int cols = n <= 1 ? 1 : n <= 2 ? 2 : n <= 6 ? 3 : 3, rowsN = n == 0 ? 1 : (n + cols - 1) / cols;
+        for (int i = 0; i < n; ++i) {
+            const QString ep = hexId(shown[i]->id());
+            const int inRow = (i / cols == rowsN - 1) ? n - cols * (rowsN - 1) : cols;  // last row stretches
+            tiles.push_back(QVariantMap{{S("id"), S("auto:") + ep}, {S("endpointId"), ep}, {S("surfaceId"), endpoint(ep).value(S("surfaceId"))}, {S("displayId"), S("display-1")},
+                                        {S("zoneIndex"), i}, {S("x"), static_cast<double>(i % cols) / inRow}, {S("y"), static_cast<double>(i / cols) / rowsN},
+                                        {S("w"), 1.0 / inRow}, {S("h"), 1.0 / rowsN}, {S("fitMode"), S("contain")}});
+        }
+    }
+    for (QVariant& tv : tiles) {
+        QVariantMap t = tv.toMap();
+        if (m_fitOverride.contains(t.value(S("id")).toString())) { t[S("fitMode")] = m_fitOverride.value(t.value(S("id")).toString()); tv = t; }
+    }
+    m_tiles.sync(tiles);
     syncWorkspaces(wsRows, active ? hexId(active->id()) : QString());
-    setMaximisedTileId(maximised);
 
-    QString focus = hexId(m_focusTile);
+    // Core tracks focus per session; map it onto the tile showing that session.
+    if (m_tiles.indexOfId(m_focusId) < 0 && !m_focusSession.empty())
+        for (const QVariantMap& t : m_tiles.rows())
+            if (endpoint(t.value(S("endpointId")).toString()).value(S("sessionId")).toString() == hexId(m_focusSession)) { m_focusId = t.value(S("id")).toString(); break; }
+    QString focus = m_focusId;
     if (coreState() != S("connected") || m_tiles.indexOfId(focus) < 0) focus.clear();
-    setFocus(focus, m_tiles.indexOfId(hexId(m_previousTile)) >= 0 ? hexId(m_previousTile) : QString());
+    setFocus(focus, m_tiles.indexOfId(m_prevId) >= 0 ? m_prevId : QString());
+    if (maximised.isEmpty() && m_localMax && !focus.isEmpty()) maximised = focus;
+    setMaximisedTileId(maximised);
+    // Visibility tiers (§14.3) so core can throttle background sessions.
+    if (m_ready)
+        for (const QVariantMap& t : m_tiles.rows()) {
+            const QString id = t.value(S("id")).toString();
+            const int tier = id == focus ? v1::VISIBILITY_TIER_FOCUSED : (maximised.isEmpty() || maximised == id) ? v1::VISIBILITY_TIER_VISIBLE : v1::VISIBILITY_TIER_HIDDEN_PERSISTENT;
+            if (m_reportedTier.value(id, 0) == tier) continue;
+            m_reportedTier.insert(id, tier);
+            v1::ClientToCore msg;
+            auto* g = msg.mutable_report_tile_geometry();
+            g->set_tile_id(id.startsWith(S("auto:")) ? bytesId(id.mid(5)) : bytesId(id));  // auto tiles are addressed by endpoint id
+            g->set_visibility(static_cast<v1::VisibilityTier>(tier));
+            g->set_scale(1.0);
+            fire(msg);
+        }
 
     QVariantList projections;
     for (const auto& [id, p] : m_projectionsById) {
@@ -584,19 +628,25 @@ void CoreBackend::decideIdentity(const QString& sessionId, bool accept, bool pin
 
 // ---------------- reports ----------------
 
-void CoreBackend::reportFocus() {
-    v1::ClientToCore msg;
-    auto* f = msg.mutable_report_focus()->mutable_focus();
-    f->set_workspace_id(m_activeWorkspace);
-    f->set_tile_id(m_focusTile);
-    if (const v1::Workspace* w = activeWorkspace())
-        for (const auto& t : w->tiles())
-            if (t.id() == m_focusTile) {
-                if (!t.session_id().empty()) f->set_session_id(t.session_id());
-                else if (const v1::Session* s = sessionForEndpoint(t.endpoint_id())) f->set_session_id(s->id());
+void CoreBackend::applyCoreFocus(const v1::FocusState& f) {
+    m_focusSession = f.session_id();
+    QString next;
+    if (!f.tile_id().empty() && m_tiles.indexOfId(hexId(f.tile_id())) >= 0) next = hexId(f.tile_id());
+    else if (!f.session_id().empty())
+        for (const QVariantMap& t : m_tiles.rows())
+            if (endpoint(t.value(S("endpointId")).toString()).value(S("sessionId")).toString() == hexId(f.session_id())) {
+                // Keep the user's tile when several tiles show the same session.
+                if (next.isEmpty() || t.value(S("id")).toString() == m_focusId) next = t.value(S("id")).toString();
             }
-    fire(msg);
+    if (f.session_id().empty() && f.tile_id().empty()) next.clear();
+    else if (next.isEmpty()) return;  // tile not known yet; rebuild() resolves it from m_focusSession
+    if (next != m_focusId) {
+        if (!m_focusId.isEmpty()) m_prevId = m_focusId;
+        m_focusId = next;
+    }
 }
+
+void CoreBackend::reportFocus() {}
 
 void CoreBackend::reportTopology() {
     v1::ClientToCore msg;
@@ -623,15 +673,43 @@ void CoreBackend::reportTopology() {
 }
 
 void CoreBackend::setLocalFocus(const QString& tileId) {
-    const std::string next = tileId.isEmpty() ? std::string() : bytesId(tileId);
-    if (next == m_focusTile) return;
-    if (!m_focusTile.empty()) {
-        releaseAllInput(hexId(m_focusTile));
-        m_previousTile = m_focusTile;
+    if (tileId == m_focusId) return;
+    if (!m_focusId.isEmpty()) {
+        releaseAllInput(m_focusId);
+        m_prevId = m_focusId;
     }
-    m_focusTile = next;
-    reportFocus();
+    m_focusId = tileId;
+    const QString ep = m_tiles.byId(tileId).value(S("endpointId")).toString();
+    m_focusSession = tileId.isEmpty() ? std::string() : bytesId(endpoint(ep).value(S("sessionId")).toString());
+    // Core owns the safe transition and input eligibility; it answers with FocusChanged.
+    if (tileId.isEmpty()) coreCommand("tile.focus.clear", {}, S("Clear focus"));
+    else coreCommand("tile.focus.endpoint", {{"endpoint", ep.toStdString()}}, S("Focus"));
     rebuild();
+}
+
+bool CoreBackend::focusDirectionLocal(const QString& dir) {
+    const QVariantMap cur = m_tiles.byId(m_focusId);
+    if (cur.isEmpty()) {
+        if (m_tiles.count() == 0) return false;
+        setLocalFocus(m_tiles.get(0).value(S("id")).toString());
+        return true;
+    }
+    auto num = [](const QVariantMap& m, const char* k) { return m.value(QString::fromLatin1(k)).toDouble(); };
+    const double cx = num(cur, "x") + num(cur, "w") / 2, cy = num(cur, "y") + num(cur, "h") / 2;
+    const double dx = dir == S("left") ? -1 : dir == S("right") ? 1 : 0, dy = dir == S("up") ? -1 : dir == S("down") ? 1 : 0;
+    QString best;
+    double bestScore = 1e9;
+    for (const QVariantMap& t : m_tiles.rows()) {
+        if (t.value(S("id")) == cur.value(S("id"))) continue;
+        const double ox = num(t, "x") + num(t, "w") / 2 - cx, oy = num(t, "y") + num(t, "h") / 2 - cy;
+        const double along = ox * dx + oy * dy, across = std::abs(ox * dy) + std::abs(oy * dx);
+        if (along <= 1e-6) continue;
+        const double score = along + across * 2;
+        if (score < bestScore) { bestScore = score; best = t.value(S("id")).toString(); }
+    }
+    if (best.isEmpty()) return false;
+    setLocalFocus(best);
+    return true;
 }
 
 // ---------------- commands ----------------
@@ -666,21 +744,40 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
         const QString ep = args.value(S("endpointId")).toString();
         for (const QVariantMap& t : m_tiles.rows())
             if (t.value(S("endpointId")).toString() == ep) { setLocalFocus(t.value(S("id")).toString()); return true; }
-        const int slot = endpoint(ep).value(S("slot")).toInt();
-        if (slot > 0) return coreCommand("tile.focus.slot", {{"slot", std::to_string(slot)}}, S("Focus endpoint"));
-        emit notification(S("warn"), S("Not in this workspace"), endpoint(ep).value(S("name")).toString() + S(" has no tile in the active workspace and no slot"));
-        return false;
+        return coreCommand("tile.focus.endpoint", {{"endpoint", ep.toStdString()}}, S("Focus endpoint"));
     }
-    if (id == S("focus.clear")) { setLocalFocus({}); return coreCommand("tile.focus.clear", {}, S("Clear focus")); }
-    if (id == S("focus.slot")) return coreCommand("tile.focus.slot", {{"slot", std::to_string(args.value(S("slot")).toInt())}}, S("Focus slot"));
-    if (id == S("focus.direction")) return coreCommand("tile.focus.direction", {{"direction", dir}}, S("Focus direction"));
-    if (id == S("focus.previous")) return coreCommand("tile.focus.previous", {}, S("Previous endpoint"));
-    if (id == S("focus.cycleRecent")) return coreCommand("tile.focus.cycle_recent", {}, S("Cycle endpoints"));
-    if (id == S("input.escape")) return coreCommand("input.capture.escape", {}, S("Release input"));
-    if (id == S("tile.maximise.toggle")) return coreCommand("tile.zoom.toggle", {}, S("Maximise"));
+    if (id == S("focus.clear")) { m_localMax = false; setLocalFocus({}); return true; }
+    if (id == S("focus.slot")) {
+        const int slot = args.value(S("slot")).toInt();
+        for (const QVariantMap& t : m_tiles.rows())  // visible in this workspace: focus that tile directly
+            if (endpoint(t.value(S("endpointId")).toString()).value(S("slot")).toInt() == slot) { setLocalFocus(t.value(S("id")).toString()); return true; }
+        return coreCommand("tile.focus.slot", {{"slot", std::to_string(slot)}}, S("Focus slot"));
+    }
+    // Directional / recency focus and temporary geometry are presentation state: core only forwards these to the shell.
+    if (id == S("focus.direction")) return focusDirectionLocal(args.value(S("direction")).toString());
+    if (id == S("focus.previous")) { if (m_prevId.isEmpty() || m_tiles.indexOfId(m_prevId) < 0) return false; setLocalFocus(QString(m_prevId)); return true; }
+    if (id == S("focus.cycleRecent")) {
+        if (m_tiles.count() == 0) return false;
+        setLocalFocus(m_tiles.get((m_tiles.indexOfId(m_focusId) + 1) % m_tiles.count()).value(S("id")).toString());
+        return true;
+    }
+    if (id == S("input.escape")) { if (!m_focusId.isEmpty()) releaseAllInput(m_focusId); return true; }
+    if (id == S("tile.maximise.toggle")) {
+        if (m_focusId.isEmpty()) { emit notification(S("warn"), S("No target"), S("Focus a tile to maximise it")); return false; }
+        m_localMax = !m_localMax;  // temporary geometry (§11.2): never written to the workspace
+        rebuild();
+        return true;
+    }
+    if (id == S("tile.fit.cycle")) {
+        static const QStringList modes{S("contain"), S("cover"), S("oneToOne"), S("stretch")};
+        const QVariantMap t = m_tiles.byId(m_focusId);
+        if (t.isEmpty()) return false;
+        m_fitOverride.insert(m_focusId, modes[(modes.indexOf(t.value(S("fitMode")).toString()) + 1) % modes.size()]);
+        rebuild();
+        return true;
+    }
     if (id == S("tile.swap")) return coreCommand("tile.swap.direction", {{"direction", dir}}, S("Swap tile"));
     if (id == S("tile.resize")) return coreCommand("tile.resize", {{"direction", dir}}, S("Resize tile"));
-    if (id == S("tile.fit.cycle")) return coreCommand("tile.fit.toggle", {}, S("Fit mode"));
     if (id == S("tile.peek") || id == S("tile.move") || id == S("tile.pip.toggle") || id == S("clipboard.history") || id == S("clipboard.clear") || id == S("projection.inspect"))
         return coreCommand(id.toStdString(), {}, id);
     if (id == S("workspace.lock.toggle")) return coreCommand("workspace.edit.toggle", {}, S("Workspace edit lock"));
@@ -808,19 +905,20 @@ static quint32 modifierMask(int qtMods) {
     return m;
 }
 
-void CoreBackend::sendKey(const QString& target, int qtKey, quint32 nativeScanCode, int modifiers, bool pressed) {
+void CoreBackend::sendKey(const QString& target, int qtKey, quint32 nativeScanCode, int modifiers, bool pressed, quint32 unicode) {
     Q_UNUSED(qtKey);
     quint64 window = 0;
     const std::string sid = resolveTarget(target, &window);
     if (sid.empty() || shielded()) return;
     const rws::input::Usage usage = rws::input::qtNativeScancodeLinuxToUsage(nativeScanCode);
-    if (usage == rws::input::kNoUsage && nativeScanCode == 0) return;  // no physical identity: do not guess a key
+    if (usage == rws::input::kNoUsage && nativeScanCode == 0 && unicode == 0) return;  // no identity at all: do not guess a key
     v1::ClientToCore msg;
     auto* k = msg.mutable_input()->mutable_keyboard();
     k->set_session_id(sid);
     k->set_sequence(++m_inputSequence);
     k->set_physical_usage(usage);
     k->set_platform_scancode(nativeScanCode);
+    if (unicode >= 0x20 && unicode != 0x7f && unicode <= 0x10FFFF) k->set_unicode_scalar(unicode);  // text fallback for workers without a usage mapping
     k->set_pressed(pressed);
     k->set_active_modifiers(modifierMask(modifiers));
     k->set_window_id(window);

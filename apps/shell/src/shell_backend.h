@@ -87,8 +87,9 @@ public:
     // Returns false when the command is unknown/unsupported/disabled; the backend also emits notification().
     Q_INVOKABLE virtual bool invokeCommand(const QString& id, const QVariantMap& args = {}) = 0;
     // target: tile id, or "window:<remoteWindowId>" in seamless mode.
+    // unicode: scalar the key produced (0 = none), a fallback for keys without a physical mapping.
     // qtKey: Qt::Key; nativeScanCode: platform scancode (0 if unknown); modifiers: Qt::KeyboardModifiers.
-    virtual void sendKey(const QString& target, int qtKey, quint32 nativeScanCode, int modifiers, bool pressed) = 0;
+    virtual void sendKey(const QString& target, int qtKey, quint32 nativeScanCode, int modifiers, bool pressed, quint32 unicode = 0) = 0;
     // kind: 0 move, 1 press, 2 release, 3 wheel. x,y in remote framebuffer pixels. buttons: Qt::MouseButtons
     // currently down; button: the Qt::MouseButton that changed (press/release).
     Q_INVOKABLE virtual void sendPointer(const QString& target, int kind, double x, double y, int buttons, int button,

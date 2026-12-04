@@ -540,7 +540,7 @@ bool DemoBackend::invokeCommand(const QString& rawId, const QVariantMap& rawArgs
     return unsupported(S("Unknown command"), id);
 }
 
-void DemoBackend::sendKey(const QString& target, int, quint32, int, bool) {
+void DemoBackend::sendKey(const QString& target, int, quint32, int, bool, quint32) {
     ++m_keyEvents;  // contents intentionally not recorded
     m_lastTarget = target;
 }

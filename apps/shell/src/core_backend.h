@@ -21,7 +21,7 @@ public:
     ~CoreBackend() override;
 
     bool invokeCommand(const QString& id, const QVariantMap& args = {}) override;
-    void sendKey(const QString& target, int qtKey, quint32 nativeScanCode, int modifiers, bool pressed) override;
+    void sendKey(const QString& target, int qtKey, quint32 nativeScanCode, int modifiers, bool pressed, quint32 unicode = 0) override;
     void sendPointer(const QString& target, int kind, double x, double y, int buttons, int button, double wheelDx, double wheelDy) override;
     void releaseAllInput(const QString& target) override;
     QString addEndpoint(const QVariantMap& spec) override;
@@ -60,6 +60,8 @@ private:
     void syncSurface(const rws::v1::SurfaceInfo& s, bool removed);
     void dropSessionSurfaces(const std::string& sessionId, const rws::v1::Session* keep);
     void reportFocus();
+    void applyCoreFocus(const rws::v1::FocusState& f);
+    bool focusDirectionLocal(const QString& dir);
     void reportTopology();
     void setLocalFocus(const QString& tileId);
     void finishEndpointCredential(const QString& requestId);
@@ -81,7 +83,11 @@ private:
     std::map<std::string, rws::v1::RemoteWindow> m_windows;  // key: session bytes + ':' + window id
     std::map<std::string, rws::v1::IdentityDecisionRequested> m_identity;  // by session id
     std::map<std::string, Surface> m_surfaces;  // by surface id bytes
-    std::string m_activeWorkspace, m_focusTile, m_previousTile;
+    std::string m_activeWorkspace, m_focusSession;
+    QString m_focusId, m_prevId;  // tile model ids ("auto:<endpoint>" for the default grid)
+    bool m_localMax = false;
+    QHash<QString, QString> m_fitOverride;
+    QHash<QString, int> m_reportedTier;
     QHash<QString, QRect> m_windowGeometry;  // local overrides after the user moved/resized a seamless window
     QHash<QString, PendingEndpoint> m_pendingEndpoints;
     rws::v1::ClipboardOffer m_lastOffer;

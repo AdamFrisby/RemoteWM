@@ -245,16 +245,24 @@ bool ShellController::handleKey(QKeyEvent* ev, const QString& windowId) {
         if (pressed) emit localKey(ev->key(), mods, ev->text());
         return true;
     }
+    const QList<uint> ucs = ev->text().toUcs4();
+    const quint32 unicode = ucs.size() == 1 ? ucs.first() : 0;
     if (!windowId.isEmpty()) {
-        m_backend->sendKey(S("window:") + windowId, ev->key(), ev->nativeScanCode(), mods, pressed);
+        m_backend->sendKey(S("window:") + windowId, ev->key(), ev->nativeScanCode(), mods, pressed, unicode);
         return true;
     }
     if (m_inputOwner == S("RemoteFocused") && !ev->isAutoRepeat())
-        m_backend->sendKey(m_ownerTile, ev->key(), ev->nativeScanCode(), mods, pressed);
+        m_backend->sendKey(m_ownerTile, ev->key(), ev->nativeScanCode(), mods, pressed, unicode);
     return true;  // NoTarget: keys go nowhere, never to "the tile under the pointer" (§12.4)
 }
 
 bool ShellController::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::WindowDeactivate && qobject_cast<QQuickWindow*>(watched)) {
+        // Keys released while another application has focus would otherwise stay down on the remote (§12.5).
+        if (m_inputOwner == S("RemoteFocused") && !m_ownerTile.isEmpty()) m_backend->releaseAllInput(m_ownerTile);
+        if (m_leader.pending()) { m_leader.cancel(); leaderStateMaybeChanged(); }
+        return false;
+    }
     if (event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease) return false;
     auto* window = qobject_cast<QQuickWindow*>(watched);
     if (!window) return false;

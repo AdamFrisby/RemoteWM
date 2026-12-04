@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QKeyEvent>
 #include <QKeySequence>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -67,6 +68,19 @@ public:
                 args.insert(k, isInt ? QVariant(n) : QVariant(v));
             }
             if (!parts.isEmpty()) m_shell->invoke(parts[0], args);
+        } else if (verb == QLatin1String("click") || verb == QLatin1String("move")) {
+            const QStringList xy = rest.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (xy.size() == 2) {
+                const QPointF pos(xy[0].toDouble(), xy[1].toDouble());
+                QMouseEvent mv(QEvent::MouseMove, pos, m_window->mapToGlobal(pos), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(m_window, &mv);
+                if (verb == QLatin1String("click")) {
+                    QMouseEvent press(QEvent::MouseButtonPress, pos, m_window->mapToGlobal(pos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(m_window, &press);
+                    QMouseEvent release(QEvent::MouseButtonRelease, pos, m_window->mapToGlobal(pos), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(m_window, &release);
+                }
+            }
         } else if (verb == QLatin1String("wait")) {
             delay = std::max(0, rest.toInt());
         } else if (!verb.isEmpty()) {
@@ -119,7 +133,7 @@ int main(int argc, char** argv) {
     QCommandLineOption demoOpt(QStringLiteral("demo"), QStringLiteral("Run against the built-in demo backend (no rws-core needed)."));
     QCommandLineOption shotOpt(QStringLiteral("screenshot"), QStringLiteral("Render headlessly, write a PNG and exit."), QStringLiteral("png"));
     QCommandLineOption afterOpt(QStringLiteral("after-ms"), QStringLiteral("Delay before the script/screenshot (default 600)."), QStringLiteral("ms"), QStringLiteral("600"));
-    QCommandLineOption scriptOpt(QStringLiteral("script"), QStringLiteral("Steps separated by ';': leader | key <seq> | text <chars> | cmd <id> [k=v] | wait <ms>."), QStringLiteral("script"));
+    QCommandLineOption scriptOpt(QStringLiteral("script"), QStringLiteral("Steps separated by ';': leader | key <seq> | text <chars> | click <x> <y> | move <x> <y> | cmd <id> [k=v] | wait <ms>."), QStringLiteral("script"));
     QCommandLineOption sizeOpt(QStringLiteral("size"), QStringLiteral("Window size WxH (default 2560x1080 for screenshots)."), QStringLiteral("WxH"));
     QCommandLineOption leaderOpt(QStringLiteral("leader"), QStringLiteral("Leader chord, e.g. Ctrl+Space (default) or F13."), QStringLiteral("chord"));
     QCommandLineOption socketOpt(QStringLiteral("socket"), QStringLiteral("rws-core socket path (default: $RWS_CORE_SOCKET or the runtime dir)."), QStringLiteral("path"));

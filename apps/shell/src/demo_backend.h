@@ -15,7 +15,7 @@ public:
     ~DemoBackend() override;
 
     bool invokeCommand(const QString& id, const QVariantMap& args = {}) override;
-    void sendKey(const QString& target, int qtKey, quint32 nativeScanCode, int modifiers, bool pressed) override;
+    void sendKey(const QString& target, int qtKey, quint32 nativeScanCode, int modifiers, bool pressed, quint32 unicode = 0) override;
     void sendPointer(const QString& target, int kind, double x, double y, int buttons, int button, double wheelDx, double wheelDy) override;
     void releaseAllInput(const QString& target) override;
     QString addEndpoint(const QVariantMap& spec) override;
