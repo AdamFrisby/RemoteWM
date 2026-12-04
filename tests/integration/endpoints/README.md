@@ -57,11 +57,13 @@ mounted binary). If `build/seamless` itself was deleted and recreated, the bind 
 Without the binary the endpoints start normally and `verify` skips the seamless checks. The agent binds
 container loopback (`127.0.0.1:5951`) and has no option to listen elsewhere; `seamless-forward.py`
 (test fixture only) relays container port 5950 to it, and compose publishes that on host 127.0.0.1 only.
-The agent is unauthenticated and serves one client at a time: a second client waits until the first disconnects
-(so while a demo `rws-core` is connected, a second client on the same port gets no `hello`).
+The agent is unauthenticated and serves up to four controllers at once, each with its own streams; one of
+them owns input injection (the first that asks), the others are observers until it disconnects. So a test tool
+can connect while a demo `rws-core` is connected; it gets hello, snapshot and frames, and `"input":false` with a
+reason in its `hello_ack`. A fifth connection gets a hello with `"error":"busy"` and is closed.
 A v1 controller keeps working against these agents (the hello line is still `"version":1`); v2 features start
 only after the controller's own `hello` request. For a private agent instance on the same desktop (what `verify`
-uses when the port is busy): `docker exec -i -u rws -e DISPLAY=:1 rws-endpoints-vnc-linux-1 /opt/rws-seamless/rws-seamless-agent --stdio`.
+uses when all four slots are taken): `docker exec -i -u rws -e DISPLAY=:1 rws-endpoints-vnc-linux-1 /opt/rws-seamless/rws-seamless-agent --stdio`.
 Input injected through an agent really types/clicks in that shared test desktop.
 `xclock`/`xeyes` refuse input focus (WM_HINTS), so a `focus` request raises them but they never report `focused`.
 
@@ -85,8 +87,11 @@ The current `vnc-tls` certificate can be read with
   frame channel with its own strict parser: every mapped window delivers a complete keyframe whose rects decode
   (zlib) to exactly the window's size, the label window's own stream is dominated by the endpoint colour and
   delivers a delta within seconds (it ticks), `sync` flow control is answered, and a `set_tier` plus a harmless
-  `pointer` move are acknowledged. If the published port is busy it runs the same checks through
-  `docker exec ... --stdio` and says so in the OK line. `verify` also checks the X extensions per endpoint.
+  `pointer` move are acknowledged (as an input observer the pointer request must be refused with
+  `not_input_owner`). Then: `xeyes` (static) is paused and raised again and must be resent in full without a
+  refresh request, and a second controller connects while the first stays up and must get hello, snapshot,
+  keyframes of every window and an explicit "input is owned by another controller". If the agent refuses the
+  connection (all slots taken) the checks run through `docker exec ... --stdio` and the OK line says so. `verify` also checks the X extensions per endpoint.
 - `verify/rdp_probe.py` — stdlib-only X.224 negotiation + TLS handshake from the host; reports which
   security protocol the server selects.
 - `verify/rdp_login.sh` — runs `xfreerdp3` inside the endpoint image (`--network host`) under Xvfb,

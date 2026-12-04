@@ -48,7 +48,9 @@ Current implementation status (stated plainly):
   the integration tests under Xvfb + openbox (covered window shows only its own colour, resize produces a new
   generation, off-screen part is streamed, close ends the stream, xterm menu is a child surface with its own
   stream, keys typed into a covered unfocused window arrive there and only there, tiers bound the frame rate, a
-  slow consumer is not flooded) and against the dockerised endpoints (`scripts/endpoints.sh verify`).
+  slow consumer is not flooded, static windows are resent in full on a tier raise, printable ASCII + Latin-1 +
+  AltGr levels typed into `cat` arrive byte for byte with no key left down, four controllers stream
+  independently and a fifth is refused) and against the dockerised endpoints (`scripts/endpoints.sh verify`).
   Wiring the sink to `rws::frame` rings in core and presenting them in the shell is outside `libs/seamless`.
 - Honest reporting: the agent's hello keeps `mode: region_carved` and only *offers* `per_window_pixels`. The
   controller asks for the frame channel only when it has a frame sink, and `AgentClient::capabilities()` reports
@@ -108,15 +110,16 @@ the capability panel can distinguish "the agent says so" from "observed working"
   list and be viewable; pointer coordinates are window-local and bounded by the window and the screen; a key
   press is **not** injected unless the window manager confirmed the target as the active window (otherwise it
   would be typed into another application); a click is not injected while something else covers that point;
-  there is still no command execution and no kill request. On disconnect or SIGTERM the agent releases every
-  key and button it holds and removes its temporary key mapping.
+  there is still no command execution and no kill request. Only one controller at a time may inject input.
+  On disconnect of that controller, focus change or SIGTERM the agent releases every key and button it holds
+  and removes its temporary key mappings.
 - **Input is logged as metadata only.** The agent logs one line per second of activity with the window id and
   event counts (`input injected: window=0x.. pointer_events=N key_events=M refused=K`), never keysyms, text or
   coordinates. `AgentClient` logs nothing about input.
 - **Screen-content exposure.** Per-window capture lets the controller read windows that are covered or
   off-screen in the remote session, i.e. more than a viewer of the remote desktop would see. That is the point
-  of the tier, and it is why the capture only starts on the controller's explicit request and stops (windows
-  un-redirected) when that controller disconnects.
+  of the tier, and it is why the capture only starts on a controller's explicit request and stops (windows
+  un-redirected) when the last streaming controller disconnects.
 
 ## Agent protocol v2 (per-window streams and input)
 
@@ -140,9 +143,66 @@ the capability panel can distinguish "the agent says so" from "observed working"
   window waits, so an update always carries the latest contents. Frames are only produced while the agent's
   output buffer is empty and fewer than 3 `sync` markers are unacknowledged by the controller (`sync_ack`), so
   a slow link or consumer lowers the frame rate instead of queueing stale frames.
+- Keyframes. Besides a new generation, the agent sends a full keyframe of a window (a) to every controller
+  right after that controller's hello (also for windows mapped later), (b) when a controller raises the
+  window's tier from `paused` to any streaming tier, and (c) on `refresh`. (b) exists because a window without
+  damage (xeyes with a resting pointer, an idle terminal) would otherwise stay blank after HIDDEN -> VISIBLE:
+  there is nothing for Damage to report, and the controller may have dropped its copy while the window was
+  hidden. `AgentClient::setStreamTier` additionally queues a `refresh` behind the `set_tier` whenever it goes
+  from Paused - or from no tier requested yet on this connection - to a streaming tier, so the behaviour does
+  not depend on the agent build. Changes between streaming tiers do not resend the window. A sink that replaces
+  its buffer without a tier change must call `requestKeyframe`.
 - Input requests `pointer` (move/down/up/wheel at window-local coordinates) and `key` (X11 keysym, down/up,
-  optional modifier mask). Keysym to keycode uses the server's keyboard mapping; Shift is added for level-2
-  symbols; a symbol the layout lacks is bound to a spare keycode temporarily.
+  modifier mask, optional physical key `code`).
+- Keys (the rules the agent applies; `tools/seamless-agent/input.h`):
+  - The keysym is what the user produced and is authoritative for character keys. The agent searches the
+    server's *current* keymap on shift levels 1-4 (plain, Shift, AltGr, AltGr+Shift) and makes the modifier
+    state fit around the press: Shift/AltGr that the level needs and that is not down is pressed for the
+    duration of the key; Shift/AltGr that is down but would produce another character (controller and
+    endpoint layouts differ) is lifted for the duration of the key and pressed again. Caps Lock and Num Lock
+    state of the server are taken into account.
+  - Modifier keys sent by the controller (the user holds Shift, then types letters) are ordinary key presses
+    that stay down until released; a key that needs Shift then finds it down and nothing is added twice.
+    `mods` reports modifiers the controller considers held: Control/Alt/Super are held around the press when
+    not down; Shift from `mods` only matters for non-character keys (Shift+Tab). With Control/Alt/Super
+    involved, the Shift state of a *letter* is left exactly as the controller has it (Ctrl+C is never turned
+    into Ctrl+Shift+C or back).
+  - A key whose modifiers had to be synthesized is tapped (press + release at once), so server-side
+    auto-repeat can never repeat it with other modifiers; the controller's own repeats tap it again.
+  - Releases are paired with presses by `code` when given, else by keysym, else by "a held keycode that
+    carries this keysym on some level" (Shift released before the key: down `>`, up `.`). A key-down for a
+    keycode that is still down releases it first (the X server ignores a second press).
+  - A keysym the keymap lacks is bound to one of up to 16 spare keycodes (all levels). The binding is kept
+    while in use and removed after 2 s without use, on disconnect and on exit. It is deliberately *not*
+    removed right after the key event: the client fetches the keymap only when it processes MappingNotify and
+    would no longer find the symbol. A slot is not rebound within 150 ms of its last use for the same reason.
+  - Nothing stays down: everything held is released when typing moves to another window, when the window the
+    keys were typed into loses the focus, when the input owner disconnects, and on SIGTERM.
+
+## Several controllers per agent
+
+Decision: **up to 4 concurrent controllers with independent stream state; input injection is exclusive**.
+
+- Socket transports accept up to `kMaxControllers` (4) connections. Every controller gets hello + snapshot at
+  once and the same window diffs. Stream state is per controller: its own Damage object per window, tier,
+  keyframe flag, rate clock, flow-control window and pixel encoding; pausing or raising a window in one
+  controller does not touch the others. Windows stay redirected while at least one controller streams.
+- Input is owned by one controller: the first whose hello asks for it gets `hello_ack "input":true`. Later
+  ones are observers: `"input":false` with `reason` "input is owned by another controller ...", and their
+  `pointer`/`key` requests fail with `not_input_owner`. Window-manager requests (focus, close, move) are not
+  restricted. When the owner disconnects, everything it held down is released and the oldest observer that
+  asked for input is promoted and told so with `{"type":"input_owner","input":true}`; `AgentClient` then
+  reports `inputInjection` and emits `CapabilitiesChanged`.
+- Why exclusive input rather than shared: XTEST has one pointer and one keyboard. Two writers would interleave
+  drags and key sequences and corrupt each other's modifier state (one holds Shift while the other types);
+  the agent could no longer guarantee "no modifier left stuck" for either. Observers cover the real needs
+  (a test tool next to core, core reconnecting before its old socket is gone - the new connection streams
+  immediately and inherits input the moment the old one is closed).
+- A connection beyond the limit is answered with a hello carrying `"error":"busy"` and a `reason`, then
+  closed. `AgentClient` reports it as `ConnectionChanged{Backoff, Unavailable, "seamless agent refused the
+  connection (busy): ..."}` and keeps backing off. Nothing waits silently in the listen queue any more.
+- Limits: `--stdio` is one controller by nature. Ownership passes only when the owner's connection closes;
+  an owner that is connected but idle keeps input (there is no takeover request).
 
 ## Input mapping
 
@@ -209,7 +269,13 @@ session, so a window on a non-visible remote virtual desktop has no pixels and m
   (without focusing it) because XTEST cannot target a window that is not on top at that point.
 - Flow control is per connection (3 batches in flight), not per window; a huge keyframe can delay other windows
   for one batch. Compression is zlib level 1 per rect: cheap, not tuned for video or photographic content.
-- One controller per agent at a time (a second connection waits), as before.
+- At most 4 controllers per agent and one input owner (see "Several controllers per agent"); no takeover of
+  input from a connected owner.
+- Key injection: only group 1 of the keymap is used (a second XKB group is not switched to); dead-key
+  sequences are not composed (the character is bound to a spare keycode instead); Unicode keysyms outside the
+  keymap depend on the application accepting a temporarily mapped keycode. Without `code`, a release whose
+  keysym sits on a different key than its press on the endpoint's layout cannot be paired and the key stays
+  down until the next press of it, a focus change or disconnect.
 - Occlusion flags are computed from window rectangles, so shaped or translucent windows are over-reported as covering.
 - A request `result` means "delivered to the window manager / injected"; the effect is confirmed only by later
   window events.

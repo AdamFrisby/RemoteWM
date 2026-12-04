@@ -109,11 +109,19 @@ public:
     // Windows without an entry in streams() must still be shown as a crop of the desktop (RegionCarved).
     std::vector<WindowStreamInfo> streams() const;
     // Update-rate tier of one window's stream. Unsupported unless the frame channel was negotiated.
+    // Raising a window to a streaming tier from Paused - or setting a streaming tier for the first time on
+    // this connection - also requests a keyframe, so a window that produces no damage (an idle terminal) is
+    // repainted in full within one frame interval instead of staying blank. Changing between streaming tiers
+    // does not resend the window.
     Result<std::uint64_t> setStreamTier(RemoteWindowId id, StreamTier tier);
-    // Asks the agent to resend the whole window (e.g. after the sink lost its buffer).
+    // Asks the agent to resend the whole window (e.g. after the sink lost or replaced its buffer while the
+    // tier stayed the same).
     Result<std::uint64_t> requestKeyframe(RemoteWindowId id);
     // Pointer / key input for a window; coordinates are window-local client-area pixels. The agent focuses and
-    // raises the window first where needed. Unsupported unless capabilities().inputInjection.
+    // raises the window first where needed. Unsupported unless capabilities().inputInjection (the agent gives
+    // input to one controller at a time; an observer gets it - and a CapabilitiesChanged - when the owner leaves).
+    // Keys: send the keysym the user produced plus, when known, KeyInput::code (physical key) so that the
+    // release always finds its press; see KeyInput in protocol.h for the modifier rules.
     // Pointer moves are unacknowledged (returned id 0) and only the latest queued move per window is kept.
     Result<std::uint64_t> sendPointer(RemoteWindowId id, const PointerInput& input);
     Result<std::uint64_t> sendKey(RemoteWindowId id, const KeyInput& input);
@@ -162,6 +170,8 @@ private:
     Hello hello_;                                   // worker only: last agent hello
     bool framesNegotiated_ = false;                 // under mutex_
     bool inputNegotiated_ = false;                  // under mutex_
+    std::map<RemoteWindowId, StreamTier> tierAsked_;  // under mutex_: last tier requested per window on this connection
+    std::string inputNote_;                         // worker only: why input injection is not available
     bool cursorNegotiated_ = false;                 // worker only
     bool framesVerified_ = false;                   // worker only: a frame was decoded on this connection
     bool framesDisabled_ = false;                   // worker only: frame channel misbehaved; stay RegionCarved

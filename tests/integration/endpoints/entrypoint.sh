@@ -11,6 +11,9 @@ as_rws() { runuser -u rws -- env HOME=/home/rws USER=rws "$@"; }
 
 prep_x() {
   mkdir -p /tmp/.X11-unix /tmp/.ICE-unix; chmod 1777 /tmp/.X11-unix /tmp/.ICE-unix
+  # `docker restart` keeps the container filesystem: a lock left by the previous X server would make the new
+  # one refuse to start ("Server is already active for display 1"). Nothing else runs at this point.
+  rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
   mkdir -p /home/rws/.vnc /shared; chown -R rws:rws /home/rws; chmod 755 /shared
 }
 

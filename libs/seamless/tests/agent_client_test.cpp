@@ -365,6 +365,31 @@ TEST(AgentClientV2, StreamsFramesIntoTheSinkAndReportsPerWindowCaptureOnlyOnceFr
     EXPECT_EQ(t->kind, Request::Kind::SetTier);
     EXPECT_EQ(t->tier, StreamTier::Background);
     EXPECT_EQ(t->req, *tier);
+    // The first streaming tier asked for on a connection implies a keyframe request (unacknowledged)...
+    auto implied = parseRequest(agent.readLine());
+    ASSERT_TRUE(implied);
+    EXPECT_EQ(implied->kind, Request::Kind::Refresh);
+    EXPECT_EQ(implied->window, 5u);
+    EXPECT_EQ(implied->req, 0u);
+    // ...a change between streaming tiers does not, pausing does not, and raising from Paused does again:
+    // a window without damage must be delivered in full when it becomes visible.
+    ASSERT_TRUE(c.setStreamTier(5, StreamTier::Visible));
+    ASSERT_TRUE(c.setStreamTier(5, StreamTier::Paused));
+    ASSERT_TRUE(c.setStreamTier(5, StreamTier::Interactive));
+    std::vector<Request> seq;
+    for (int i = 0; i < 4; ++i) {
+        auto r = parseRequest(agent.readLine());
+        ASSERT_TRUE(r);
+        seq.push_back(*r);
+    }
+    EXPECT_EQ(seq[0].kind, Request::Kind::SetTier);
+    EXPECT_EQ(seq[0].tier, StreamTier::Visible);
+    EXPECT_EQ(seq[1].kind, Request::Kind::SetTier);
+    EXPECT_EQ(seq[1].tier, StreamTier::Paused);
+    EXPECT_EQ(seq[2].kind, Request::Kind::SetTier);
+    EXPECT_EQ(seq[2].tier, StreamTier::Interactive);
+    EXPECT_EQ(seq[3].kind, Request::Kind::Refresh);
+    EXPECT_EQ(seq[3].window, 5u);
     PointerInput mv;
     mv.x = 7;
     mv.y = 8;
@@ -383,6 +408,7 @@ TEST(AgentClientV2, StreamsFramesIntoTheSinkAndReportsPerWindowCaptureOnlyOnceFr
     KeyInput k;
     k.keysym = 0x61;
     k.modifiers = kModControl;
+    k.code = 38;  // physical key identity travels with the keysym
     auto key = c.sendKey(5, k);
     ASSERT_TRUE(key);
     EXPECT_NE(*key, 0u);
@@ -562,4 +588,69 @@ TEST(AgentClientV2, BinaryBeforeNegotiationAndUnrequestedFramesAreProtocolErrors
         EXPECT_TRUE(sink.get(5).damage.empty());
         EXPECT_EQ(sink.get(5).px[0], std::byte{0});
     }
+}
+
+TEST(AgentClientV2, ExplicitRefusalIsReportedAndInputOwnershipCanArriveLater) {
+    FakeAgent agent;
+    RecordingSink sink;
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), {}, {}, fast());
+    c.setFrameSink(&sink);
+    ASSERT_TRUE(c.start());
+    std::vector<AgentClientEvent> ev;
+
+    // 1. The agent is full: a hello with an error token is a refusal, not a session.
+    agent.accept();
+    Hello busy = helloV2();
+    busy.mode = SeamlessMode::Unsupported;
+    busy.caps.clear();
+    busy.error = "busy";
+    busy.reason = "too many controllers are connected to this agent (limit 4)";
+    agent.say(encode(busy));
+    auto refused = [&] {
+        for (const auto& e : ev)
+            if (auto* s = std::get_if<ConnectionChanged>(&e))
+                if (s->error.code == ErrorCode::Unavailable && s->error.message.find("refused") != std::string::npos &&
+                    s->error.message.find("too many controllers") != std::string::npos)
+                    return true;
+        return false;
+    };
+    ASSERT_TRUE(pump(c, ev, refused));
+    for (const auto& e : ev) {
+        if (auto* s = std::get_if<ConnectionChanged>(&e)) { EXPECT_NE(s->state, AgentConnectionState::Connected); }
+    }
+    agent.hangup();
+
+    // 2. Reconnect as an observer: frames yes, input owned by somebody else (said with a reason).
+    agent.accept();
+    DesktopSnapshot s;
+    s.desktopWidth = 800;
+    s.desktopHeight = 600;
+    s.windows = {win(5, "five")};
+    agent.say(encode(helloV2()) + encode(s));
+    auto req = parseRequest(agent.readLine());
+    ASSERT_TRUE(req);
+    ASSERT_EQ(req->kind, Request::Kind::Hello);
+    EXPECT_TRUE(req->hello.input);
+    HelloAck ack;
+    ack.req = req->req;
+    ack.frames = true;
+    ack.encoding = PixelEncoding::Zlib;
+    ack.input = false;
+    ack.reason = "input is owned by another controller";
+    agent.say(encode(ack));
+    ASSERT_TRUE(until([&] {
+        const auto caps = c.capabilities();
+        return caps.mode == SeamlessMode::RegionCarved && !caps.limits.empty() &&
+               caps.limits.back().find("owned by another controller") != std::string::npos;
+    }));
+    EXPECT_FALSE(c.capabilities().inputInjection);
+    EXPECT_EQ(c.sendKey(5, KeyInput{0x61, true, 0}).error().code, ErrorCode::Unsupported);
+    EXPECT_TRUE(c.setStreamTier(5, StreamTier::Visible)) << "an observer still controls its own streams";
+
+    // 3. The owner left: the agent promotes this connection.
+    agent.say(encode(InputOwner{true, {}}));
+    ASSERT_TRUE(until([&] { return c.capabilities().inputInjection; }));
+    EXPECT_TRUE(c.sendKey(5, KeyInput{0x61, true, 0}));
+    for (const auto& l : c.capabilities().limits) EXPECT_EQ(l.find("Input injection"), std::string::npos) << l;
+    c.stop();
 }

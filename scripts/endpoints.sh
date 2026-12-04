@@ -68,10 +68,10 @@ verify() {
   if "${run[@]}" 127.0.0.1 13390 rws wrongpw1 nla '#0f6a6a' /out/neg.png >/dev/null 2>&1; then
     echo "FAIL 127.0.0.1:13390 accepted a wrong password"; rc=1; else echo "OK   127.0.0.1:13390 rejects a wrong password"; fi
   rm -f "$OUT/neg.png"
-  echo "== Seamless window agents (ADR 0009; stdlib client on the host: window list, focus, per-window streams, input) =="
+  echo "== Seamless window agents (ADR 0009; stdlib client on the host: window list, focus, per-window streams, input, static keyframe, 2nd controller) =="
   if [ -x "${RWS_SEAMLESS_BIN:-$ROOT/build/seamless/bin}/rws-seamless-agent" ]; then
-    # The agent serves one controller at a time; when the port is busy (a demo core is connected) the same
-    # checks run against a private agent instance inside the container (--exec).
+    # The agent serves up to four controllers at once (one owns input), so the checks run next to a connected
+    # demo core; only if every slot is taken do they fall back to a private agent instance in the container (--exec).
     local e name colour sport title
     for e in "${ENDPOINTS[@]}"; do
       IFS='|' read -r name _ _ _ _ _ _ colour sport <<<"$e"

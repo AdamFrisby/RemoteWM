@@ -78,31 +78,51 @@ bool Capture::ensureShm() {
     return true;
 }
 
-void Capture::start(PixelEncoding encoding) {
+void Capture::addConsumer(ConsumerId id, PixelEncoding encoding) {
     if (!available_) return;
-    encoder_.setEncoding(encoding);
-    active_ = true;
-    cursorDirty_ = true;
-    xcb_xfixes_select_cursor_input(x_.c, x_.root, XCB_XFIXES_CURSOR_NOTIFY_MASK_DISPLAY_CURSOR);
-    ensureShm();
+    const bool first = consumers_.empty();
+    Consumer& c = consumers_[id];
+    c.encoder.setEncoding(encoding);
+    c.cursorDirty = true;
+    if (first) {
+        xcb_xfixes_select_cursor_input(x_.c, x_.root, XCB_XFIXES_CURSOR_NOTIFY_MASK_DISPLAY_CURSOR);
+        ensureShm();
+    }
+}
+
+void Capture::dropView(Win& w, ConsumerId id, bool windowGone) {
+    auto it = w.views.find(id);
+    if (it == w.views.end()) return;
+    if (it->second.damage) {
+        damageIndex_.erase(it->second.damage);
+        if (!windowGone) xcb_damage_destroy(x_.c, it->second.damage);  // destroyed with the window otherwise
+    }
+    w.views.erase(it);
 }
 
 void Capture::release(Win& w, bool windowGone) {
     if (w.pixmap) xcb_free_pixmap(x_.c, w.pixmap);
     w.pixmap = 0;
-    if (w.damage) xcb_damage_destroy(x_.c, w.damage);  // already gone with the window: the error is ignored
-    w.damage = 0;
+    while (!w.views.empty()) dropView(w, w.views.begin()->first, windowGone);
     if (w.redirected && !windowGone) xcb_composite_unredirect_window(x_.c, w.id, XCB_COMPOSITE_REDIRECT_AUTOMATIC);
     w.redirected = false;
 }
 
-void Capture::stop() {
-    if (!active_) return;
-    for (auto& [_, w] : wins_) release(w, false);
-    wins_.clear();
-    xcb_xfixes_select_cursor_input(x_.c, x_.root, 0);
+void Capture::removeConsumer(ConsumerId id) {
+    if (consumers_.erase(id) == 0) return;
+    if (consumers_.empty()) {  // nobody watches any more: windows go back to being drawn directly
+        for (auto& [_, w] : wins_) release(w, false);
+        wins_.clear();
+        damageIndex_.clear();
+        xcb_xfixes_select_cursor_input(x_.c, x_.root, 0);
+    } else {
+        for (auto& [_, w] : wins_) dropView(w, id, false);
+    }
     xcb_flush(x_.c);
-    active_ = false;
+}
+
+void Capture::stop() {
+    while (!consumers_.empty()) removeConsumer(consumers_.begin()->first);
 }
 
 void Capture::nameWindow(Win& w, const RemoteWindow& model) {
@@ -136,12 +156,12 @@ void Capture::nameWindow(Win& w, const RemoteWindow& model) {
     w.depth = pg->depth;
     w.modelW = model.rect.w;
     w.modelH = model.rect.h;
-    ++w.generation;  // new backing storage: the controller gets a new buffer and a keyframe
-    w.full = true;
+    ++w.generation;  // new backing storage: every controller gets a new buffer and a keyframe
+    for (auto& [_, v] : w.views) v.full = true;
 }
 
 void Capture::sync(const std::map<RemoteWindowId, RemoteWindow>& known) {
-    if (!active_) return;
+    if (!active()) return;
     xcb_connection_t* c = x_.c;
     for (const auto& [id, m] : known) {
         const bool capturable = m.state.mapped && !m.state.minimised && m.type != WindowType::Dock &&
@@ -163,9 +183,16 @@ void Capture::sync(const std::map<RemoteWindowId, RemoteWindow>& known) {
         Win& w = it->second;
         if (!w.redirected) {
             xcb_composite_redirect_window(c, w.id, XCB_COMPOSITE_REDIRECT_AUTOMATIC);
-            w.damage = xcb_generate_id(c);
-            xcb_damage_create(c, w.damage, w.id, XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
             w.redirected = true;
+        }
+        for (auto& [cid, consumer] : consumers_) {
+            if (w.views.contains(cid)) continue;
+            View v;  // starts with a keyframe: a consumer that just joined has seen nothing of this window
+            v.damage = xcb_generate_id(c);
+            xcb_damage_create(c, v.damage, w.id, XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
+            damageIndex_[v.damage] = {w.id, cid};
+            if (auto t = consumer.tiers.find(w.id); t != consumer.tiers.end()) v.tier = t->second;
+            w.views.emplace(cid, v);
         }
         w.focusedOrPopup = m.state.focused || m.state.overrideRedirect;
         if (!w.unsupported && (w.pixmap == 0 || m.rect.w != w.modelW || m.rect.h != w.modelH)) nameWindow(w, m);
@@ -175,6 +202,8 @@ void Capture::sync(const std::map<RemoteWindowId, RemoteWindow>& known) {
         release(it->second, true);
         it = wins_.erase(it);
     }
+    for (auto& [_, consumer] : consumers_)
+        std::erase_if(consumer.tiers, [&](const auto& t) { return !known.contains(t.first); });
     xcb_flush(c);
 }
 
@@ -183,46 +212,65 @@ bool Capture::handleEvent(const xcb_generic_event_t* ev) {
     const std::uint8_t type = ev->response_type & 0x7f;
     if (type == damageEvent_ + XCB_DAMAGE_NOTIFY) {
         const auto* d = reinterpret_cast<const xcb_damage_notify_event_t*>(ev);
-        if (auto it = wins_.find(d->drawable); it != wins_.end()) it->second.dirty = true;
+        if (auto ix = damageIndex_.find(d->damage); ix != damageIndex_.end())
+            if (auto it = wins_.find(ix->second.first); it != wins_.end())
+                if (auto v = it->second.views.find(ix->second.second); v != it->second.views.end()) v->second.dirty = true;
         return true;
     }
     if (type == xfixesEvent_ + XCB_XFIXES_CURSOR_NOTIFY) {
-        cursorDirty_ = true;
+        for (auto& [_, c] : consumers_) c.cursorDirty = true;
         return true;
     }
     return false;
 }
 
-bool Capture::setTier(RemoteWindowId id, StreamTier tier) {
-    auto it = wins_.find(static_cast<xcb_window_t>(id));
-    if (it == wins_.end()) return false;
-    it->second.tier = tier;
+bool Capture::setTier(ConsumerId id, RemoteWindowId window, StreamTier tier) {
+    auto c = consumers_.find(id);
+    if (c == consumers_.end()) return false;
+    const auto win = static_cast<xcb_window_t>(window);
+    c->second.tiers[win] = tier;
+    auto it = wins_.find(win);
+    if (it == wins_.end()) return true;  // no stream right now (unmapped / minimised): applied when it gets one
+    auto v = it->second.views.find(id);
+    if (v == it->second.views.end()) return true;
+    const bool focused = it->second.focusedOrPopup;
+    // Raised from a tier without updates: resend everything. Damage alone cannot be trusted to do it - a
+    // static window has none, and the controller may have dropped its copy while the stream was hidden.
+    if (maxFramesPerSecond(v->second.tier, focused) == 0 && maxFramesPerSecond(tier, focused) != 0) {
+        v->second.full = true;
+        v->second.lastSent = 0;  // not rate-limited against frames of the previous visible period
+    }
+    v->second.tier = tier;
     return true;
 }
 
-bool Capture::refresh(RemoteWindowId id) {
-    auto it = wins_.find(static_cast<xcb_window_t>(id));
+bool Capture::refresh(ConsumerId id, RemoteWindowId window) {
+    auto it = wins_.find(static_cast<xcb_window_t>(window));
     if (it == wins_.end()) return false;
-    it->second.full = true;
+    auto v = it->second.views.find(id);
+    if (v == it->second.views.end()) return false;
+    v->second.full = true;
     return true;
 }
 
-bool Capture::due(const Win& w, std::uint64_t now, std::uint64_t* at) const {
-    if (!(w.full || w.dirty) || w.pixmap == 0 || w.unsupported) return false;
-    const std::uint32_t fps = maxFramesPerSecond(w.tier, w.focusedOrPopup);
+bool Capture::due(const Win& w, const View& v, std::uint64_t now, std::uint64_t* at) const {
+    if (!(v.full || v.dirty) || w.pixmap == 0 || w.unsupported) return false;
+    const std::uint32_t fps = maxFramesPerSecond(v.tier, w.focusedOrPopup);
     if (fps == 0) return false;
-    const std::uint64_t when = w.lastSent == 0 ? now : w.lastSent + 1000 / fps;
+    const std::uint64_t when = v.lastSent == 0 ? now : v.lastSent + 1000 / fps;
     if (at) *at = when;
     return true;
 }
 
-int Capture::timeoutMs(std::uint64_t now) const {
-    if (!active_) return -1;
-    if (cursorDirty_) return 0;
+int Capture::timeoutMs(ConsumerId id, std::uint64_t now) const {
+    auto c = consumers_.find(id);
+    if (c == consumers_.end()) return -1;
+    if (c->second.cursorDirty) return 0;
     std::uint64_t best = UINT64_MAX;
     for (const auto& [_, w] : wins_) {
+        auto v = w.views.find(id);
         std::uint64_t at = 0;
-        if (due(w, now, &at)) best = std::min(best, at);
+        if (v != w.views.end() && due(w, v->second, now, &at)) best = std::min(best, at);
     }
     if (best == UINT64_MAX) return -1;
     return best <= now ? 0 : static_cast<int>(std::min<std::uint64_t>(best - now, 1000));
@@ -251,19 +299,20 @@ const std::uint8_t* Capture::readBand(const Win& w, std::uint32_t x, std::uint32
     return data;
 }
 
-bool Capture::captureWindow(Win& w, std::string& out) {
+bool Capture::captureWindow(Win& w, View& v, Consumer& consumer, std::string& out) {
+    FrameEncoder& encoder_ = consumer.encoder;
     xcb_connection_t* c = x_.c;
-    const bool key = w.full;
+    const bool key = v.full;
     std::vector<Rect> rects;
     const Rect bounds{0, 0, static_cast<std::int32_t>(w.width), static_cast<std::int32_t>(w.height)};
     // Clear the damage BEFORE reading pixels: anything drawn while we read is reported again.
     if (key) {
-        xcb_damage_subtract(c, w.damage, XCB_NONE, XCB_NONE);
+        xcb_damage_subtract(c, v.damage, XCB_NONE, XCB_NONE);
         rects.push_back(bounds);
     } else {
         const xcb_xfixes_region_t region = xcb_generate_id(c);
         xcb_xfixes_create_region(c, region, 0, nullptr);
-        xcb_damage_subtract(c, w.damage, XCB_NONE, region);
+        xcb_damage_subtract(c, v.damage, XCB_NONE, region);
         auto r = own(xcb_xfixes_fetch_region_reply(c, xcb_xfixes_fetch_region(c, region), nullptr));
         xcb_xfixes_destroy_region(c, region);
         if (r) {
@@ -277,8 +326,8 @@ bool Capture::captureWindow(Win& w, std::string& out) {
             else for (std::size_t i = 0; i < n; ++i) add(rs[i]);
         }
     }
-    w.dirty = false;
-    w.full = false;
+    v.dirty = false;
+    v.full = false;
     if (rects.empty()) return false;
 
     std::string frame;
@@ -316,8 +365,8 @@ bool Capture::captureWindow(Win& w, std::string& out) {
     return true;
 }
 
-void Capture::sendCursor(std::string& out) {
-    cursorDirty_ = false;
+void Capture::sendCursor(Consumer& consumer, std::string& out) {
+    consumer.cursorDirty = false;
     auto r = own(xcb_xfixes_get_cursor_image_reply(x_.c, xcb_xfixes_get_cursor_image(x_.c), nullptr));
     if (!r || r->width == 0 || r->height == 0) return;
     const auto n = static_cast<std::size_t>(xcb_xfixes_get_cursor_image_cursor_image_length(r.get()));
@@ -330,22 +379,24 @@ void Capture::sendCursor(std::string& out) {
     img.hotY = std::min<std::uint32_t>(r->yhot, img.height - 1);
     img.bgra.resize(static_cast<std::size_t>(img.width) * img.height * 4);
     std::memcpy(img.bgra.data(), xcb_xfixes_get_cursor_image_cursor_image(r.get()), img.bgra.size());  // ARGB32 LE = B,G,R,A
-    out += encodeCursor(img, encoder_.encoding(), limits_);  // empty when larger than the cap: not sent
+    out += encodeCursor(img, consumer.encoder.encoding(), limits_);  // empty when larger than the cap: not sent
 }
 
-void Capture::pump(std::uint64_t now, std::string& out, std::size_t budget) {
-    if (!active_) return;
-    if (cursorDirty_) sendCursor(out);
-    std::vector<Win*> ready;
+void Capture::pump(ConsumerId id, std::uint64_t now, std::string& out, std::size_t budget) {
+    auto c = consumers_.find(id);
+    if (c == consumers_.end()) return;
+    if (c->second.cursorDirty) sendCursor(c->second, out);
+    std::vector<std::pair<Win*, View*>> ready;
     for (auto& [_, w] : wins_) {
+        auto v = w.views.find(id);
         std::uint64_t at = 0;
-        if (due(w, now, &at) && at <= now) ready.push_back(&w);
+        if (v != w.views.end() && due(w, v->second, now, &at) && at <= now) ready.emplace_back(&w, &v->second);
     }
-    std::sort(ready.begin(), ready.end(), [](const Win* a, const Win* b) { return a->lastSent < b->lastSent; });
-    for (Win* w : ready) {
+    std::sort(ready.begin(), ready.end(), [](const auto& a, const auto& b) { return a.second->lastSent < b.second->lastSent; });
+    for (auto& [w, v] : ready) {
         if (out.size() >= budget) break;
-        captureWindow(*w, out);
-        w->lastSent = now;
+        captureWindow(*w, *v, c->second, out);
+        v->lastSent = now;
     }
 }
 

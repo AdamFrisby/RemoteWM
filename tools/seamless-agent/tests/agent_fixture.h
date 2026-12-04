@@ -129,6 +129,8 @@ protected:
                     ADD_FAILURE() << "agent sent unparsable line: " << msg.error().message << "\n" << *line;
                     return false;
                 }
+                if (!gotHello_ && !std::holds_alternative<Hello>(*msg))
+                    ADD_FAILURE() << "the agent's first line must be its hello, got: " << *line;
                 if (auto* h = std::get_if<Hello>(&*msg)) {
                     hello_ = *h;
                     gotHello_ = true;

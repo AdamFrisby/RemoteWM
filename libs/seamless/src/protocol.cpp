@@ -294,7 +294,19 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
         if (auto st = parseDesktop(j, lim, h.desktopWidth, h.desktopHeight); !st) return std::unexpected(st.error());
         RWS_TRY(maxVer, getInt(j, "max_version", 1, 1000000, kProtocolVersion));
         h.maxVersion = static_cast<int>(maxVer);
+        RWS_TRY(error, getString(j, "error", 48, false));
+        RWS_TRY(reason, getString(j, "reason", 256, false));
+        h.error = sanitizeDisplayText(error);
+        h.reason = sanitizeDisplayText(reason);
         return AgentMessage{std::move(h)};
+    }
+    if (type == "input_owner") {
+        InputOwner o;
+        RWS_TRY(input, getBool(j, "input", false));
+        o.input = input;
+        RWS_TRY(reason, getString(j, "reason", 256, false));
+        o.reason = sanitizeDisplayText(reason);
+        return AgentMessage{std::move(o)};
     }
     if (type == "sync") {
         RWS_TRY(seq, getInt(j, "seq", 1, static_cast<std::int64_t>(kMaxId)));
@@ -439,6 +451,8 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
         r.key.down = down->boolean();
         RWS_TRY(mods, getInt(j, "mods", 0, 15, 0));
         r.key.modifiers = static_cast<std::uint32_t>(mods);
+        RWS_TRY(code, getInt(j, "code", 0, 0xffffffffll, 0));
+        r.key.code = static_cast<std::uint32_t>(code);
     }
     if (r.kind == Request::Kind::MoveResize) {
         RWS_TRY(x, getInt(j, "x", -lim.maxCoordinate, lim.maxCoordinate));
@@ -460,9 +474,12 @@ std::string encode(const Hello& h) {
         caps += text(c, Limits{}.maxCapBytes);
     }
     const std::string maxVer = h.maxVersion > h.version ? ",\"max_version\":" + std::to_string(h.maxVersion) : std::string();
+    std::string refusal;
+    if (!h.error.empty()) refusal = ",\"error\":" + text(h.error, 48) + ",\"reason\":" + text(h.reason, 256);
     return "{\"type\":\"hello\",\"version\":" + std::to_string(h.version) + maxVer + ",\"agent\":" +
            text(h.agent, Limits{}.maxAgentBytes) + ",\"mode\":" + quote(toString(h.mode)) + ",\"caps\":[" + caps +
-           "],\"desktop\":{\"w\":" + std::to_string(h.desktopWidth) + ",\"h\":" + std::to_string(h.desktopHeight) + "}}\n";
+           "],\"desktop\":{\"w\":" + std::to_string(h.desktopWidth) + ",\"h\":" + std::to_string(h.desktopHeight) + "}" +
+           refusal + "}\n";
 }
 
 std::string encode(const DesktopSnapshot& s) {
@@ -498,6 +515,11 @@ std::string encode(const HelloAck& a) {
     if (!a.reason.empty()) out += ",\"reason\":" + text(a.reason, 256);
     return out + "}\n";
 }
+std::string encode(const InputOwner& m) {
+    std::string out = std::string("{\"type\":\"input_owner\",\"input\":") + (m.input ? "true" : "false");
+    if (!m.reason.empty()) out += ",\"reason\":" + text(m.reason, 256);
+    return out + "}\n";
+}
 std::string encode(const Sync& m) { return "{\"type\":\"sync\",\"seq\":" + std::to_string(m.seq) + "}\n"; }
 std::string encode(const Request& r) {
     std::string out = std::string("{\"type\":") + quote(toString(r.kind)) + ",\"req\":" + std::to_string(r.req);
@@ -520,7 +542,7 @@ std::string encode(const Request& r) {
     }
     if (r.kind == Request::Kind::Key)
         out += ",\"keysym\":" + std::to_string(r.key.keysym) + ",\"down\":" + (r.key.down ? "true" : "false") +
-               ",\"mods\":" + std::to_string(r.key.modifiers);
+               ",\"mods\":" + std::to_string(r.key.modifiers) + (r.key.code ? ",\"code\":" + std::to_string(r.key.code) : std::string());
     if (r.kind == Request::Kind::MoveResize)
         out += ",\"x\":" + std::to_string(r.rect.x) + ",\"y\":" + std::to_string(r.rect.y) + ",\"w\":" +
                std::to_string(r.rect.w) + ",\"h\":" + std::to_string(r.rect.h);

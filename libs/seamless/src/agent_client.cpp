@@ -136,6 +136,7 @@ void AgentClient::dropWindows() {
         std::lock_guard lock(mutex_);
         evs = tracker_.reset();
         outbox_.clear();
+        tierAsked_.clear();
         framesNegotiated_ = inputNegotiated_ = false;
         capsChanged = caps_.mode != SeamlessMode::Unsupported;
         caps_ = SeamlessCapabilities::unsupported("Seamless agent not connected.");
@@ -224,7 +225,20 @@ Result<std::uint64_t> AgentClient::setStreamTier(RemoteWindowId id, StreamTier t
     r.kind = Request::Kind::SetTier;
     r.window = id;
     r.tier = tier;
-    return enqueueV2(std::move(r), false, true);
+    auto req = enqueueV2(std::move(r), false, true);
+    if (!req) return req;
+    bool keyframe = false;
+    {
+        std::lock_guard lock(mutex_);
+        auto it = tierAsked_.find(id);
+        // From "no updates" (or from nothing we asked for on this connection) to a streaming tier: the window
+        // must be delivered in full even if it never changes again.
+        keyframe = tier != StreamTier::Paused && (it == tierAsked_.end() || it->second == StreamTier::Paused);
+        if (it != tierAsked_.end()) it->second = tier;
+        else if (tierAsked_.size() < options_.limits.maxWindows * 2) tierAsked_.emplace(id, tier);
+    }
+    if (keyframe) (void)requestKeyframe(id);  // queued right behind the set_tier; best effort (the agent does it too)
+    return req;
 }
 Result<std::uint64_t> AgentClient::requestKeyframe(RemoteWindowId id) {
     Request r;
@@ -343,6 +357,7 @@ void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t de
     if (!framesNote_.empty() && caps.mode != SeamlessMode::PerWindowCapture) caps.limits.push_back(framesNote_);
     {
         std::lock_guard lock(mutex_);
+        if (!inputNegotiated_ && !inputNote_.empty()) caps.limits.push_back(inputNote_);
         caps.inputInjection = inputNegotiated_;
         caps.cursorShape = cursorNegotiated_ && framesNegotiated_;
         caps_ = caps;
@@ -512,8 +527,16 @@ bool AgentClient::session(int fd, Error& why) {
             }
             if (auto* h = std::get_if<Hello>(&*msg)) {
                 if (gotHello) { why = {ErrorCode::ProtocolError, "duplicate hello"}; return true; }
+                if (!h->error.empty()) {
+                    // Explicit refusal (e.g. every controller slot of the agent is taken): report why and
+                    // back off; the connection was never usable, so the backoff is not reset.
+                    why = {ErrorCode::Unavailable, "seamless agent refused the connection (" + h->error + ")" +
+                                                       (h->reason.empty() ? std::string() : ": " + h->reason)};
+                    return false;
+                }
                 gotHello = true;
                 hello_ = *h;
+                inputNote_.clear();
                 if (!framesDisabled_) framesNote_.clear();
                 askedFrames = sink_ != nullptr && options_.perWindowCapture && !framesDisabled_ && hasCap("per_window_pixels");
                 askedInput = options_.inputInjection && hasCap("input");
@@ -549,6 +572,23 @@ bool AgentClient::session(int fd, Error& why) {
                     inputNegotiated_ = ack->input && askedInput;
                 }
                 cursorNegotiated_ = ack->cursor;
+                if (askedInput && !ack->input)
+                    inputNote_ = "Input injection is not available on this agent connection" +
+                                 (ack->reason.empty() ? std::string() : " (" + ack->reason + ")") + ".";
+                publishCapabilities(hello_.desktopWidth, hello_.desktopHeight);
+                continue;
+            }
+            if (auto* owner = std::get_if<InputOwner>(&*msg)) {
+                // The agent passed input ownership to (or took it from) this connection. Only meaningful after
+                // we asked for input; a grant nobody asked for is ignored.
+                if (!gotAck || !askedInput) continue;
+                {
+                    std::lock_guard lock(mutex_);
+                    inputNegotiated_ = owner->input;
+                }
+                inputNote_ = owner->input ? std::string()
+                                          : "Input injection was withdrawn by the agent" +
+                                                (owner->reason.empty() ? std::string() : " (" + owner->reason + ")") + ".";
                 publishCapabilities(hello_.desktopWidth, hello_.desktopHeight);
                 continue;
             }
@@ -572,7 +612,11 @@ bool AgentClient::session(int fd, Error& why) {
                 continue;
             }
             for (const auto& e : evs)
-                if (e.kind == WindowEvent::Kind::Removed) closeStream(e.tracked.window.id);
+                if (e.kind == WindowEvent::Kind::Removed) {
+                    closeStream(e.tracked.window.id);
+                    std::lock_guard lock(mutex_);
+                    tierAsked_.erase(e.tracked.window.id);
+                }
             emitWindowEvents(std::move(evs));
         }
         if (framer.failed()) {

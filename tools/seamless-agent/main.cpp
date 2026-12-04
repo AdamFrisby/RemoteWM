@@ -10,6 +10,11 @@
 // and type into the session. v2 features are only honoured after the controller's own `hello` request.
 // It can never kill a client: only WM-mediated close (_NET_CLOSE_WINDOW / WM_DELETE_WINDOW) exists.
 // Input requests are logged as metadata (window id, counts); key symbols are never logged.
+//
+// CONTROLLERS: up to kMaxControllers connections are served at once (socket transports), each with its own
+// stream state (tiers, keyframes, flow control, encoding). Input injection is exclusive: the first controller
+// that asks for it owns it, the others are observers and are promoted in connection order when the owner
+// leaves. A connection beyond the limit gets a hello carrying "error":"busy" and is closed - never a hang.
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -176,7 +181,7 @@ DesktopSnapshot collect(X& x) {
 
 Hello makeHello(X& x, const DesktopSnapshot& s, const Capture& capture, const Input& input) {
     Hello h;
-    h.agent = "rws-seamless-agent/0.2 (x11)";
+    h.agent = "rws-seamless-agent/0.3 (x11)";
     h.maxVersion = kProtocolVersionMax;
     h.desktopWidth = std::max(1, s.desktopWidth);
     h.desktopHeight = std::max(1, s.desktopHeight);
@@ -189,6 +194,7 @@ Hello makeHello(X& x, const DesktopSnapshot& s, const Capture& capture, const In
     if (x.supports("_NET_CLIENT_LIST_STACKING")) h.caps.emplace_back("occlusion");
     if (x.supports("_NET_ACTIVE_WINDOW")) h.caps.emplace_back("focus");
     h.caps.emplace_back("close");  // _NET_CLOSE_WINDOW or WM_DELETE_WINDOW; per-window refusal is reported in result
+    h.caps.emplace_back("multi_controller");
     // v2 OFFERS. The mode stays region_carved: per-window capture only starts when a controller asks for it
     // with its own hello, and the controller only reports it once frames really arrive.
     if (capture.available()) { h.caps.emplace_back("per_window_pixels"); h.caps.emplace_back("cursor"); }
@@ -249,7 +255,10 @@ std::string execute(X& x, const Request& r, const std::map<RemoteWindowId, Remot
 // One controller connection. Output is non-blocking and buffered: control messages are always queued, frames
 // are only produced while the buffer is empty, so a slow link delays frames instead of piling them up.
 struct Client {
+    int id = 0;
     int in = -1, out = -1;
+    bool dead = false;         // reaped at the end of the loop iteration
+    bool wantsInput = false;   // asked for input while another controller owned it (observer, promoted later)
     std::string outbuf;
     std::size_t outOff = 0;
     LineFramer framer{64 * 1024};  // requests are tiny
@@ -344,37 +353,38 @@ int main(int argc, char** argv) {
     if (!input.available()) std::fputs("rws-seamless-agent: input injection unavailable: no XTEST extension\n", stderr);
 
     int listener = -1;
-    Client client;
+    std::vector<std::unique_ptr<Client>> clients;  // oldest first
+    int nextClientId = 1;
+    int inputOwner = 0;  // Client::id of the controller that may inject input (0 = nobody)
     if (transport == Transport::Stdio) {
-        client.in = STDIN_FILENO;
-        client.out = STDOUT_FILENO;
-        setNonBlocking(client.out);
+        // The one stdio controller joins `clients` after it has been greeted (below).
     } else if (transport == Transport::Unix) {
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;
         if (unixPath.size() >= sizeof addr.sun_path) return usage();
         std::memcpy(addr.sun_path, unixPath.c_str(), unixPath.size());
         ::unlink(unixPath.c_str());
-        listener = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        listener = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
         const mode_t old = ::umask(0177);  // socket is owner-only
         const int rc = ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr);
         ::umask(old);
-        if (listener < 0 || rc != 0 || ::listen(listener, 1) != 0) { std::perror("rws-seamless-agent: unix listen"); return 1; }
+        if (listener < 0 || rc != 0 || ::listen(listener, 8) != 0) { std::perror("rws-seamless-agent: unix listen"); return 1; }
     } else {
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_port = htons(static_cast<std::uint16_t>(tcpPort));
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // loopback only, by design not configurable
-        listener = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        listener = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
         const int one = 1;
         ::setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-        if (listener < 0 || ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || ::listen(listener, 1) != 0) {
+        if (listener < 0 || ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || ::listen(listener, 8) != 0) {
             std::perror("rws-seamless-agent: tcp listen");
             return 1;
         }
     }
 
     std::map<RemoteWindowId, RemoteWindow> known;
+    DesktopSnapshot current;  // the model the controllers have been told about (windows bottom-to-top)
     std::int32_t desktopW = 1, desktopH = 1;
     std::uint64_t seq = 0;
     bool dirty = false;
@@ -384,27 +394,38 @@ int main(int argc, char** argv) {
     RemoteWindowId loggedWindow = 0;
     std::uint64_t logSince = 0;
 
-    auto sendFull = [&]() -> bool {
+    auto broadcast = [&](const std::string& line) {
+        for (auto& c : clients)
+            if (!c->dead && !c->send(line)) c->dead = true;
+    };
+    // Re-reads the desktop and tells every connected controller what changed (one shared model, so a new
+    // controller's snapshot and the others' diffs describe the same state).
+    auto refreshModel = [&]() {
         DesktopSnapshot s = collect(x);
-        s.seq = ++seq;
         desktopW = std::max(1, s.desktopWidth);
         desktopH = std::max(1, s.desktopHeight);
-        known.clear();
-        for (const auto& w : s.windows) known[w.id] = w;
-        const bool ok = client.send(encode(s));
-        capture.sync(known);
-        return ok;
+        std::map<RemoteWindowId, RemoteWindow> next;
+        for (const auto& w : s.windows) next[w.id] = w;
+        for (const auto& [id, w] : known)
+            if (!next.contains(id)) broadcast(encode(WindowRemoved{++seq, id}));
+        for (const auto& w : s.windows) {  // bottom-to-top
+            auto it = known.find(w.id);
+            if (it == known.end()) broadcast(encode(WindowAdded{++seq, w}));
+            else if (!(it->second == w)) broadcast(encode(WindowChanged{++seq, w}));
+        }
+        known = std::move(next);
+        current = std::move(s);
+        capture.sync(known);  // after the JSON: a window is always announced before its first frame
+        input.focusCheck();   // keys held for a window that lost the focus are released
     };
-    auto greet = [&]() -> bool {
-        DesktopSnapshot s = collect(x);
-        if (!client.send(encode(makeHello(x, s, capture, input)))) return false;
-        return sendFull();
+    auto sendSnapshot = [&](Client& c) -> bool {
+        current.seq = ++seq;
+        return c.send(encode(current));
     };
-    auto dropClient = [&]() {
-        capture.stop();
-        input.releaseAll();
-        if (transport != Transport::Stdio && client.in >= 0) ::close(client.in);
-        client = Client{};
+    // hello + snapshot for a connection that is not in `clients` yet (so it gets no diffs before its snapshot).
+    auto greet = [&](Client& c) -> bool {
+        refreshModel();
+        return c.send(encode(makeHello(x, current, capture, input))) && sendSnapshot(c);
     };
     auto flushInputLog = [&](std::uint64_t now) {
         if (loggedPointer + loggedKeys + loggedRefused == 0 || now < logSince + 1000) return;
@@ -412,8 +433,35 @@ int main(int argc, char** argv) {
                      static_cast<unsigned long long>(loggedWindow), loggedPointer, loggedKeys, loggedRefused);
         loggedPointer = loggedKeys = loggedRefused = 0;
     };
+    // Removes dead connections: their streams end, and what the input owner held down is released. Input then
+    // passes to the oldest observer that asked for it. Returns false when the agent should exit (stdio).
+    auto reap = [&]() -> bool {
+        for (bool again = true; again;) {
+            again = false;
+            for (auto it = clients.begin(); it != clients.end();) {
+                Client& c = **it;
+                if (!c.dead) { ++it; continue; }
+                capture.removeConsumer(c.id);
+                if (inputOwner == c.id) { input.releaseAll(); inputOwner = 0; }
+                if (transport != Transport::Stdio && c.in >= 0) ::close(c.in);
+                std::fprintf(stderr, "rws-seamless-agent: controller #%d disconnected (%zu left)\n", c.id, clients.size() - 1);
+                it = clients.erase(it);
+            }
+            if (inputOwner == 0)
+                for (auto& c : clients) {
+                    if (c->dead || !c->wantsInput) continue;
+                    c->wantsInput = false;
+                    c->input = true;
+                    inputOwner = c->id;
+                    std::fprintf(stderr, "rws-seamless-agent: controller #%d now owns input\n", c->id);
+                    if (!c->send(encode(InputOwner{true, {}}))) { c->dead = true; again = true; }
+                    break;
+                }
+        }
+        return transport != Transport::Stdio || !clients.empty();
+    };
     // Returns the error token ("" = ok) of one v2 request.
-    auto executeV2 = [&](const Request& r) -> std::string {
+    auto executeV2 = [&](Client& client, const Request& r) -> std::string {
         if (r.kind == Request::Kind::Hello) {
             if (client.v2) return "already_negotiated";
             if (r.hello.version < 2) return "unsupported_version";
@@ -429,13 +477,22 @@ int main(int argc, char** argv) {
                     ack.reason = capture.unavailableReason();
                 }
             }
-            if (r.hello.input) ack.input = client.input = input.available();
-            std::fprintf(stderr, "rws-seamless-agent: controller hello v%d: frames=%s (%s%s) input=%s\n", r.hello.version,
-                         ack.frames ? "on" : "off", toString(ack.encoding), capture.usesShm() ? ", shm" : ", getimage",
-                         ack.input ? "on" : "off");
+            if (r.hello.input && input.available()) {
+                if (inputOwner == 0 || inputOwner == client.id) {
+                    inputOwner = client.id;
+                    ack.input = client.input = true;
+                } else {  // observer: streams and window requests work, typing/clicking is the owner's
+                    client.wantsInput = true;
+                    ack.reason += std::string(ack.reason.empty() ? "" : "; ") +
+                                  "input is owned by another controller; this connection observes until that one disconnects";
+                }
+            }
+            std::fprintf(stderr, "rws-seamless-agent: controller #%d hello v%d: frames=%s (%s%s) input=%s\n", client.id,
+                         r.hello.version, ack.frames ? "on" : "off", toString(ack.encoding), capture.usesShm() ? ", shm" : ", getimage",
+                         ack.input ? "on" : client.wantsInput ? "observer" : "off");
             if (!client.send(encode(ack))) return "io";
-            if (ack.frames) {  // binary messages may follow the ack from here on
-                capture.start(ack.encoding);
+            if (ack.frames) {  // binary messages may follow the ack from here on; every window starts with a keyframe
+                capture.addConsumer(client.id, ack.encoding);
                 capture.sync(known);
             }
             return "-";  // already answered with hello_ack
@@ -449,10 +506,11 @@ int main(int argc, char** argv) {
         if (r.kind == Request::Kind::SetTier || r.kind == Request::Kind::Refresh) {
             if (!client.frames) return "unsupported";
             if (it == known.end()) return "not_found";
-            const bool ok = r.kind == Request::Kind::SetTier ? capture.setTier(r.window, r.tier) : capture.refresh(r.window);
+            const bool ok = r.kind == Request::Kind::SetTier ? capture.setTier(client.id, r.window, r.tier)
+                                                             : capture.refresh(client.id, r.window);
             return ok ? "" : "not_streamed";
         }
-        if (!client.input) return "unsupported";
+        if (!client.input) return client.wantsInput ? "not_input_owner" : "unsupported";
         if (it == known.end()) return "not_found";
         if (!it->second.state.mapped || it->second.state.minimised) return "not_viewable";
         const std::uint64_t now = nowMs();
@@ -476,137 +534,150 @@ int main(int argc, char** argv) {
             if (!dirty) { dirty = true; dirtySince = nowMs(); }
         }
     };
+    auto serve = [&](Client& client) {
+        char buf[4096];
+        const ssize_t got = ::read(client.in, buf, sizeof buf);
+        bool drop = got <= 0 && !(got < 0 && (errno == EINTR || errno == EAGAIN));
+        if (got > 0 && !client.framer.feed(std::string_view(buf, static_cast<std::size_t>(got)))) drop = true;
+        while (!drop) {
+            auto line = client.framer.next();
+            if (!line) { drop = client.framer.failed(); break; }
+            auto req = parseRequest(*line);
+            if (!req) {
+                // Malformed input from the controller side: answer, and hang up if it keeps coming.
+                if (++client.badRequests > 16 || !client.send(encode(RequestResult{0, false, "bad_request"}))) drop = true;
+                continue;
+            }
+            std::string err;
+            switch (req->kind) {
+                case Request::Kind::Snapshot:
+                    refreshModel();
+                    if (!sendSnapshot(client)) drop = true;
+                    break;
+                case Request::Kind::Hello:
+                case Request::Kind::SetTier:
+                case Request::Kind::Refresh:
+                case Request::Kind::Pointer:
+                case Request::Kind::Key:
+                case Request::Kind::SyncAck:
+                    err = executeV2(client, *req);
+                    break;
+                default:
+                    err = execute(x, *req, known);
+                    break;
+            }
+            if (err == "io") { drop = true; continue; }
+            if (err == "-") continue;
+            // "req":0 marks a request whose result nobody waits for (pointer moves): stay quiet unless it failed.
+            const bool quiet = req->req == 0 && err.empty() &&
+                               (req->kind == Request::Kind::Pointer || req->kind == Request::Kind::Key ||
+                                req->kind == Request::Kind::Refresh);
+            if (!quiet && !client.send(encode(RequestResult{req->req, err.empty(), err}))) drop = true;
+        }
+        if (drop) client.dead = true;
+    };
+    auto shutdownAll = [&]() {
+        capture.stop();
+        input.releaseAll();
+    };
 
     if (transport == Transport::Stdio) {
-        if (!greet()) return 0;
-        if (once) { client.flushBlocking(5000); return 0; }
+        auto c = std::make_unique<Client>();
+        c->id = nextClientId++;
+        c->in = STDIN_FILENO;
+        c->out = STDOUT_FILENO;
+        setNonBlocking(c->out);
+        if (!greet(*c)) return 0;  // hello is always the first line a controller sees
+        if (once) { c->flushBlocking(5000); return 0; }
+        clients.push_back(std::move(c));
     }
 
-    bool readable = false, acceptable = false;
+    std::vector<pollfd> fds;
+    std::vector<int> readableIds;
+    bool acceptable = false;
     for (;;) {
-        if (gTerminate) { capture.stop(); input.releaseAll(); return 0; }
+        if (gTerminate) { shutdownAll(); return 0; }
         if (xcb_connection_has_error(x.c)) { std::fputs("rws-seamless-agent: X connection lost\n", stderr); return 1; }
 
-        if (acceptable && !client.connected()) {
-            const int c = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);  // one controller at a time
-            if (c >= 0) {
-                client.in = client.out = c;
-                if (!greet()) dropClient();
-                else if (once) { client.flushBlocking(5000); return 0; }
-                dirty = false;
+        while (acceptable) {
+            const int fd = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+            if (fd < 0) break;
+            auto c = std::make_unique<Client>();
+            c->in = c->out = fd;
+            if (clients.size() >= kMaxControllers) {
+                // Explicit refusal instead of leaving the connection unanswered in the listen queue.
+                Hello h;
+                h.agent = "rws-seamless-agent/0.3 (x11)";
+                h.maxVersion = kProtocolVersionMax;
+                h.desktopWidth = desktopW;
+                h.desktopHeight = desktopH;
+                h.error = "busy";
+                h.reason = "too many controllers are connected to this agent (limit " + std::to_string(kMaxControllers) + ")";
+                c->send(encode(h));
+                c->flushBlocking(200);
+                ::shutdown(fd, SHUT_WR);
+                ::close(fd);
+                std::fputs("rws-seamless-agent: refused a controller: all controller slots are taken\n", stderr);
+                continue;
             }
+            c->id = nextClientId++;
+            if (!greet(*c)) { ::close(fd); continue; }
+            if (once) { c->flushBlocking(5000); return 0; }
+            std::fprintf(stderr, "rws-seamless-agent: controller #%d connected (%zu connected)\n", c->id, clients.size() + 1);
+            clients.push_back(std::move(c));
+            dirty = false;
         }
-        if (readable && client.in >= 0) {
-            char buf[4096];
-            const ssize_t got = ::read(client.in, buf, sizeof buf);
-            bool drop = got <= 0 && !(got < 0 && (errno == EINTR || errno == EAGAIN));
-            if (got > 0 && !client.framer.feed(std::string_view(buf, static_cast<std::size_t>(got)))) drop = true;
-            while (!drop) {
-                auto line = client.framer.next();
-                if (!line) { drop = client.framer.failed(); break; }
-                auto req = parseRequest(*line);
-                if (!req) {
-                    // Malformed input from the controller side: answer, and hang up if it keeps coming.
-                    if (++client.badRequests > 16 || !client.send(encode(RequestResult{0, false, "bad_request"}))) drop = true;
-                    continue;
-                }
-                std::string err;
-                switch (req->kind) {
-                    case Request::Kind::Snapshot:
-                        if (!sendFull()) drop = true;
-                        break;
-                    case Request::Kind::Hello:
-                    case Request::Kind::SetTier:
-                    case Request::Kind::Refresh:
-                    case Request::Kind::Pointer:
-                    case Request::Kind::Key:
-                    case Request::Kind::SyncAck:
-                        err = executeV2(*req);
-                        break;
-                    default:
-                        err = execute(x, *req, known);
-                        break;
-                }
-                if (err == "io") { drop = true; continue; }
-                if (err == "-") continue;
-                // "req":0 marks a request whose result nobody waits for (pointer moves): stay quiet unless it failed.
-                const bool quiet = req->req == 0 && err.empty() &&
-                                   (req->kind == Request::Kind::Pointer || req->kind == Request::Kind::Key ||
-                                    req->kind == Request::Kind::Refresh);
-                if (!quiet && !client.send(encode(RequestResult{req->req, err.empty(), err}))) drop = true;
-            }
-            if (drop) {
-                if (transport == Transport::Stdio) { capture.stop(); input.releaseAll(); return 0; }  // controller went away
-                dropClient();
-            }
-        }
-        readable = acceptable = false;
+        for (int id : readableIds)
+            for (auto& c : clients)
+                if (c->id == id && !c->dead) { serve(*c); break; }
+        acceptable = false;
+        readableIds.clear();
+        if (!reap()) { shutdownAll(); return 0; }
 
         drainX();
         if (capture.takeResyncRequest() && !dirty) { dirty = true; dirtySince = nowMs() - 30; }
         // Window-list changes are coalesced (30 ms) and sent as a diff.
         if (dirty && nowMs() >= dirtySince + 30) {
             dirty = false;
-            if (client.connected()) {
-                DesktopSnapshot s = collect(x);
-                desktopW = std::max(1, s.desktopWidth);
-                desktopH = std::max(1, s.desktopHeight);
-                std::map<RemoteWindowId, RemoteWindow> next;
-                for (const auto& w : s.windows) next[w.id] = w;
-                bool ok = true;
-                for (const auto& [id, w] : known)
-                    if (!next.contains(id)) ok = ok && client.send(encode(WindowRemoved{++seq, id}));
-                for (const auto& w : s.windows) {  // bottom-to-top
-                    auto it = known.find(w.id);
-                    if (it == known.end()) ok = ok && client.send(encode(WindowAdded{++seq, w}));
-                    else if (!(it->second == w)) ok = ok && client.send(encode(WindowChanged{++seq, w}));
-                }
-                known = std::move(next);
-                capture.sync(known);  // after the JSON: a window is always announced before its first frame
-                if (!ok) {
-                    if (transport == Transport::Stdio) return 0;
-                    dropClient();
-                }
-            }
+            if (!clients.empty()) refreshModel();
         }
-        // Frames: only while nothing is waiting to be written (back-pressure: latest contents win).
-        // End to end, at most kMaxUnackedSyncs batches are in flight (the controller acknowledges each one).
-        if (client.mayStream()) {
+        // Frames: only while nothing is waiting to be written to that controller (back-pressure: latest
+        // contents win). End to end, at most kMaxUnackedSyncs batches are in flight per controller.
+        for (auto& c : clients) {
+            if (c->dead || !c->mayStream()) continue;
             std::string frames;
-            capture.pump(nowMs(), frames, 4u << 20);
-            if (!frames.empty()) frames += encode(Sync{++client.syncSent});
-            if (!frames.empty() && !client.send(frames)) {
-                if (transport == Transport::Stdio) return 0;
-                dropClient();
-            }
+            capture.pump(c->id, nowMs(), frames, 4u << 20);
+            if (!frames.empty()) frames += encode(Sync{++c->syncSent});
+            if (!frames.empty() && !c->send(frames)) c->dead = true;
         }
-        if (client.connected() && !client.flush()) {
-            if (transport == Transport::Stdio) return 0;
-            dropClient();
-        }
+        for (auto& c : clients)
+            if (!c->dead && !c->flush()) c->dead = true;
+        if (!reap()) { shutdownAll(); return 0; }
         flushInputLog(nowMs());
+        input.idle(nowMs());
         drainX();  // events that arrived while we were waiting for replies above
         xcb_flush(x.c);
 
-        pollfd fds[4];
-        nfds_t n = 0;
-        fds[n++] = {xcb_get_file_descriptor(x.c), POLLIN, 0};
-        int inIdx = -1, lsIdx = -1, outIdx = -1;
-        if (client.in >= 0) { inIdx = static_cast<int>(n); fds[n++] = {client.in, POLLIN, 0}; }
-        if (listener >= 0 && !client.connected()) { lsIdx = static_cast<int>(n); fds[n++] = {listener, POLLIN, 0}; }
-        if (client.connected() && !client.drained()) { outIdx = static_cast<int>(n); fds[n++] = {client.out, POLLOUT, 0}; }
+        fds.clear();
+        fds.push_back({xcb_get_file_descriptor(x.c), POLLIN, 0});
+        if (listener >= 0) fds.push_back({listener, POLLIN, 0});
+        const std::size_t firstClient = fds.size();
         int timeout = 1000;  // also bounds how long an event buffered inside xcb can go unnoticed
+        const std::uint64_t now = nowMs();
+        for (auto& c : clients) {
+            fds.push_back({c->in, POLLIN, 0});
+            fds.push_back({c->out, static_cast<short>(c->drained() ? 0 : POLLOUT), 0});
+            if (c->mayStream())
+                if (const int t = capture.timeoutMs(c->id, now); t >= 0) timeout = std::min(timeout, t);
+        }
         if (dirty) {
-            const std::uint64_t due = dirtySince + 30, now = nowMs();
+            const std::uint64_t due = dirtySince + 30;
             timeout = std::min(timeout, now >= due ? 0 : static_cast<int>(due - now));
         }
-        if (client.mayStream()) {
-            const int t = capture.timeoutMs(nowMs());
-            if (t >= 0) timeout = std::min(timeout, t);
-        }
-        if (poll(fds, n, timeout) < 0 && errno != EINTR) return 1;
-        readable = inIdx >= 0 && (fds[inIdx].revents & (POLLIN | POLLHUP | POLLERR));
-        acceptable = lsIdx >= 0 && (fds[lsIdx].revents & POLLIN);
-        (void)outIdx;
+        if (const int t = input.timeoutMs(now); t >= 0) timeout = std::min(timeout, t);
+        if (poll(fds.data(), fds.size(), timeout) < 0 && errno != EINTR) return 1;
+        acceptable = listener >= 0 && (fds[1].revents & POLLIN);
+        for (std::size_t i = 0; i < clients.size(); ++i)
+            if (fds[firstClient + 2 * i].revents & (POLLIN | POLLHUP | POLLERR)) readableIds.push_back(clients[i]->id);
     }
 }

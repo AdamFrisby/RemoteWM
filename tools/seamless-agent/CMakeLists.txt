@@ -13,11 +13,12 @@ target_link_libraries(rws-seamless-agent PRIVATE rws::seamless PkgConfig::RWS_AG
 
 rws_add_test(rws_seamless_agent_integration_tests
   SOURCES tests/agent_integration_test.cpp tests/per_window_integration_test.cpp
-  DEPS rws::seamless LABELS integration)
+          tests/controllers_keys_integration_test.cpp
+  DEPS rws::seamless PkgConfig::RWS_AGENT_XCB LABELS integration)
 if(TARGET rws_seamless_agent_integration_tests)
   add_dependencies(rws_seamless_agent_integration_tests rws-seamless-agent)
   target_include_directories(rws_seamless_agent_integration_tests PRIVATE tests)
   target_compile_definitions(rws_seamless_agent_integration_tests PRIVATE
     RWS_AGENT_PATH="$<TARGET_FILE:rws-seamless-agent>")
-  set_tests_properties(rws_seamless_agent_integration_tests PROPERTIES TIMEOUT 300)
+  set_tests_properties(rws_seamless_agent_integration_tests PROPERTIES TIMEOUT 600)
 endif()

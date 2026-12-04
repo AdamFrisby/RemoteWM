@@ -4,14 +4,18 @@
    seamless_check.py HOST PORT [--exec CONTAINER] [--min-windows N] [--expect-title SUBSTR]... [--focus]
                                [--per-window] [--stream-title SUBSTR --stream-colour '#rrggbb']
 
-The agent serves ONE controller at a time. If the TCP port is busy (e.g. a demo rws-core is connected, so no
-hello arrives) and --exec is given, the same checks run against a private agent instance started inside the
-container with `docker exec ... rws-seamless-agent --stdio` (same binary, same X display).
+The agent serves up to four controllers at once (one of them owns input, the others observe), so this check
+normally runs next to a connected demo rws-core. Only if the agent refuses the connection (hello with
+"error":"busy": all slots taken) or sends no hello at all, and --exec is given, the same checks run against a
+private agent instance started inside the container with `docker exec ... rws-seamless-agent --stdio`.
 
 --per-window negotiates protocol v2 and checks the binary frame channel: every mapped window delivers a
 complete keyframe that decodes to exactly width*height*4 bytes, the ticking label window then delivers a
 delta, tiers and (harmless) pointer injection are acknowledged, and the window named by --stream-title is
-dominated by --stream-colour in ITS OWN stream."""
+dominated by --stream-colour in ITS OWN stream. It then checks that a static window (xeyes) is resent in full
+when its tier is raised from paused, and (TCP only) that a second controller is served concurrently: it gets
+hello, snapshot and its own keyframes while the first connection stays up, and is told that input is owned
+by another controller."""
 import argparse, json, os, select, socket, struct, subprocess, sys, time, zlib
 
 MAX_DIM, MAX_MSG = 8192, 16 << 20
@@ -138,6 +142,8 @@ def colour_share(px, w, h, rgb, tol=24):
 
 def check(c, a, where, via):
     hello = c.recv_json(3.0)
+    if hello.get("type") == "hello" and hello.get("error"):
+        raise Busy(f"{hello.get('error')}: {hello.get('reason', '')}")
     if hello.get("type") != "hello" or hello.get("version") != 1 or hello.get("mode") != "region_carved":
         return f"unexpected hello {hello}"
     snap = c.recv_json()
@@ -175,14 +181,19 @@ def check(c, a, where, via):
         while True:
             ack = c.recv_json()
             if ack.get("type") == "hello_ack": break
-        if not (ack.get("frames") and ack.get("input") and ack.get("version") == 2 and ack.get("req") == 10):
-            return f"per-window capture / input not acknowledged: {ack}"
+        if not (ack.get("frames") and ack.get("version") == 2 and ack.get("req") == 10):
+            return f"per-window capture not acknowledged: {ack}"
+        # Input is exclusive: when another controller (a demo rws-core) owns it we are an observer, and the
+        # agent has to say so.
+        owner = bool(ack.get("input"))
+        if not owner and "owned by another controller" not in ack.get("reason", ""):
+            return f"input not acknowledged and no ownership reason given: {ack}"
         c.binary = True
         want = {w["id"] for w in top if "mapped" in w["state"] and "minimised" not in w["state"]}
         label = next((w for w in top if a.stream_title and a.stream_title in w["title"]), None)
         if a.stream_title and label is None:
             return f"no window titled *{a.stream_title}* for the stream colour check"
-        surf, keyed, deltas, cursor, results, sent_input = {}, set(), {}, 0, {}, False
+        surf, keyed, deltas, cursor, results, sent_input, keycount = {}, set(), {}, 0, {}, False, {}
         deadline = time.time() + 15
         def done():
             return (want <= keyed and 11 in results and 12 in results and
@@ -214,7 +225,7 @@ def check(c, a, where, via):
                     o = ((y + row) * w + x) * 4
                     s["px"][o:o + rw * 4] = data[row * rw * 4:(row + 1) * rw * 4]
             if flags & F_END:
-                if flags & F_KEY: keyed.add(win)
+                if flags & F_KEY: keyed.add(win); keycount[win] = keycount.get(win, 0) + 1
                 else: deltas[win] = deltas.get(win, 0) + 1
                 if not sent_input and label is not None and label["id"] in keyed:
                     # Harmless requests: a tier change and a pointer move over the label window.
@@ -226,14 +237,18 @@ def check(c, a, where, via):
                     any_id = next(iter(want))
                     c.send({"type": "set_tier", "req": 11, "id": any_id, "tier": "visible"})
                     c.send({"type": "pointer", "req": 12, "id": any_id, "action": "move", "x": 1, "y": 1})
-        for r in (11, 12):
-            if not results[r].get("ok"):
-                return f"request {r} refused: {results[r]}"
+        if not results[11].get("ok"):
+            return f"set_tier refused: {results[11]}"
+        if owner and not results[12].get("ok"):
+            return f"pointer move refused: {results[12]}"
+        if not owner and results[12].get("error") != "not_input_owner":
+            return f"an observer's pointer request must be refused with not_input_owner: {results[12]}"
         for win in want:
             mw, s = wins[win], surf[win]
             if (s["w"], s["h"]) != (mw["w"], mw["h"]):
                 return f"stream of '{mw['title']}' is {s['w']}x{s['h']}, window is {mw['w']}x{mw['h']}"
-        note = f"per-window: {len(keyed)} keyframes ({ack.get('encoding')}), cursor msgs {cursor}, tier+pointer ok"
+        note = (f"per-window: {len(keyed)} keyframes ({ack.get('encoding')}), cursor msgs {cursor}, "
+                + ("tier+pointer ok" if owner else "tier ok, input observer (owned by another controller)"))
         if label is not None:
             s = surf[label["id"]]
             rgb = tuple(int(a.stream_colour[i:i + 2], 16) for i in (1, 3, 5))
@@ -242,6 +257,73 @@ def check(c, a, where, via):
                 return f"stream of '{label['title']}' is only {share:.0%} {a.stream_colour}"
             note += f", '{label['title']}' stream {s['w']}x{s['h']} is {share:.0%} {a.stream_colour} and ticking"
         notes.append(note)
+
+        # A static window (xeyes: no damage while the pointer rests) must be resent in full when its tier is
+        # raised from paused - without a refresh request.
+        def pump(seconds, stop=lambda: False):
+            end = time.time() + seconds
+            while time.time() < end and not stop():
+                try:
+                    m = c.recv(max(0.05, end - time.time()))
+                except TimeoutError:
+                    return
+                if m[0] == "json":
+                    j = m[1]
+                    if j["type"] == "sync": c.send({"type": "sync_ack", "req": j["seq"]})
+                    elif j["type"] == "result": results[j["req"]] = j
+                elif m[1] == 1:
+                    win, _gen, _w, _h, flags, _rects = parse_frame(m[2])
+                    if flags & F_END and flags & F_KEY: keycount[win] = keycount.get(win, 0) + 1
+        static = next((w for w in top if "xeyes" in w["title"] and w["id"] in want), None)
+        if static is not None:
+            sid = static["id"]
+            c.send({"type": "set_tier", "req": 13, "id": sid, "tier": "paused"})
+            pump(3, lambda: 13 in results)
+            pump(0.4)
+            before = keycount.get(sid, 0)
+            t0 = time.time()
+            c.send({"type": "set_tier", "req": 14, "id": sid, "tier": "visible"})
+            pump(3, lambda: keycount.get(sid, 0) > before)
+            if keycount.get(sid, 0) <= before:
+                return f"static window '{static['title']}' got no keyframe after its tier was raised from paused"
+            notes.append(f"static '{static['title']}' resent in full {int((time.time() - t0) * 1000)} ms after tier raise")
+            c.send({"type": "set_tier", "req": 15, "id": sid, "tier": "auto"})
+
+        # A second controller is served while this one stays connected (TCP only: --stdio has one client).
+        if a.second is not None:
+            try:
+                c2 = a.second()
+            except OSError as e:
+                return f"second controller: connect: {e}"
+            try:
+                h2 = c2.recv_json(3.0)
+                if h2.get("type") != "hello" or h2.get("error"):
+                    return f"second controller was not served: {h2}"
+                s2 = c2.recv_json(3.0)
+                if s2.get("type") != "snapshot" or len(s2.get("windows", [])) < len(top):
+                    return f"second controller got no snapshot: {str(s2)[:200]}"
+                c2.send({"type": "hello", "req": 1, "version": 2, "frames": True, "input": True, "encodings": ["zlib"]})
+                while True:
+                    a2 = c2.recv_json(3.0)
+                    if a2.get("type") == "hello_ack": break
+                if not a2.get("frames"):
+                    return f"second controller got no frame channel: {a2}"
+                if a2.get("input") or "owned by another controller" not in a2.get("reason", ""):
+                    return f"second controller must be an input observer with a reason: {a2}"
+                c2.binary = True
+                got, end = set(), time.time() + 6
+                while not want <= got and time.time() < end:
+                    m = c2.recv(max(0.1, end - time.time()))
+                    if m[0] == "bin" and m[1] == 1:
+                        win, _gen, _w, _h, flags, _rects = parse_frame(m[2])
+                        if flags & F_END and flags & F_KEY: got.add(win)
+                    elif m[0] == "json" and m[1]["type"] == "sync":
+                        c2.send({"type": "sync_ack", "req": m[1]["seq"]})
+                if not want <= got:
+                    return f"second controller is missing keyframes for {[wins[i]['title'] for i in want - got]}"
+                notes.append(f"2nd controller served concurrently ({len(got)} keyframes, input observer)")
+            finally:
+                c2.closer()
     d = hello["desktop"]
     extra = ("; " + "; ".join(notes)) if notes else ""
     print(f"OK   {where} seamless agent{via}: {hello.get('agent')} {hello['mode']} max_version={hello.get('max_version', 1)} "
@@ -262,7 +344,7 @@ def main():
     where = f"{a.host}:{a.port}"
     attempts = [("", lambda: Conn.tcp(a.host, a.port)[0])]
     if a.container:
-        attempts.append((f" (port busy: another controller is connected; checked via docker exec {a.container})",
+        attempts.append((f" (all controller slots of the published agent are taken; checked via docker exec {a.container})",
                          lambda: Conn.docker(a.container)))
     err = "no attempt"
     for i, (via, opener) in enumerate(attempts):
@@ -270,17 +352,19 @@ def main():
             c = opener()
         except OSError as e:
             print(f"FAIL {where} seamless: connect: {e}"); return 1
+        a.second = (lambda: Conn.tcp(a.host, a.port)[0]) if i == 0 else None
         try:
             if i == 0 and a.container:
-                # Peek: a busy agent accepts nothing, so no hello arrives.
+                # Peek: an agent that cannot serve us either refuses explicitly (hello with "error") or, if
+                # it is an old single-controller build, sends nothing.
                 try:
                     c._fill(time.time() + 3.0)
-                except TimeoutError:
-                    raise Busy()
+                except (TimeoutError, EOFError):
+                    raise Busy("no hello")
             err = check(c, a, where, via)
-        except Busy:
-            err = "port busy"
-            continue
+        except Busy as b:
+            err = f"agent busy ({b})"
+            if i + 1 < len(attempts): continue
         except (OSError, EOFError, ValueError, KeyError, TimeoutError, zlib.error) as e:
             err = str(e) or type(e).__name__
         finally:

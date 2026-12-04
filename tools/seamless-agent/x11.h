@@ -27,6 +27,10 @@ inline std::uint64_t nowMs() {
 
 struct X {
     xcb_connection_t* c = nullptr;
+    X() = default;
+    X(const X&) = delete;
+    X& operator=(const X&) = delete;
+    ~X() { if (c) xcb_disconnect(c); }
     xcb_screen_t* screen = nullptr;
     xcb_window_t root = 0;
     std::map<std::string, xcb_atom_t> atoms;

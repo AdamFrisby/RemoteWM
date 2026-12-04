@@ -380,3 +380,42 @@ TEST(ProtocolV2, HostileV2RequestsAndAcksAreRejected) {
     EXPECT_EQ(ack.encoding, PixelEncoding::Zlib);
     EXPECT_EQ(ack.reason.find('\x1b'), std::string::npos);
 }
+
+TEST(ProtocolV3Additions, RefusalHelloInputOwnerAndKeyCodeRoundTrip) {
+    Hello h{1, "rws-seamless-agent/0.3", SeamlessMode::Unsupported, {}, 1920, 1080};
+    h.maxVersion = 2;
+    h.error = "busy";
+    h.reason = "too many controllers (limit 4)";
+    auto parsed = parseAgentMessage(std::string_view(encode(h)).substr(0, encode(h).size() - 1));
+    ASSERT_TRUE(parsed);
+    const auto& back = std::get<Hello>(*parsed);
+    EXPECT_EQ(back.error, "busy");
+    EXPECT_EQ(back.reason, h.reason);
+    // An ordinary hello carries no error.
+    Hello ok{1, "a", SeamlessMode::RegionCarved, {"window_list"}, 10, 10};
+    const std::string okLine = encode(ok);
+    EXPECT_EQ(okLine.find("error"), std::string::npos);
+    EXPECT_TRUE(std::get<Hello>(*parseAgentMessage(std::string_view(okLine).substr(0, okLine.size() - 1))).error.empty());
+
+    const std::string ownerLine = encode(InputOwner{true, "owner left"});
+    auto owner = parseAgentMessage(std::string_view(ownerLine).substr(0, ownerLine.size() - 1));
+    ASSERT_TRUE(owner);
+    EXPECT_TRUE(std::get<InputOwner>(*owner).input);
+    EXPECT_EQ(std::get<InputOwner>(*owner).reason, "owner left");
+    EXPECT_FALSE(parseAgentMessage(R"({"type":"input_owner","input":1})"));
+
+    Request key;
+    key.kind = Request::Kind::Key;
+    key.req = 3;
+    key.window = 7;
+    key.key = KeyInput{0x3e, true, kModShift, 60};
+    const std::string keyLine = encode(key);
+    auto k = parseRequest(std::string_view(keyLine).substr(0, keyLine.size() - 1));
+    ASSERT_TRUE(k);
+    EXPECT_EQ(*k, key);
+    EXPECT_EQ(k->key.code, 60u);
+    // "code" is optional and bounded.
+    EXPECT_EQ(parseRequest(R"({"type":"key","req":1,"id":5,"keysym":97,"down":true})")->key.code, 0u);
+    EXPECT_FALSE(parseRequest(R"({"type":"key","req":1,"id":5,"keysym":97,"down":true,"code":4294967296})"));
+    EXPECT_FALSE(parseRequest(R"({"type":"key","req":1,"id":5,"keysym":97,"down":true,"code":-1})"));
+}

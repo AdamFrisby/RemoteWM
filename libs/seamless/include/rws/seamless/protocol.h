@@ -8,6 +8,13 @@
 //       and the extra caps OFFER v2. Nothing of v2 happens until the controller asks for it (below).
 //     {"type":"hello_ack","req":1,"version":2,"frames":true,"encoding":"zlib","input":true,"cursor":true}
 //       After this line (and only if "frames" is true) binary messages may appear between JSON lines.
+//     {"type":"hello",...,"mode":"unsupported","caps":[],"error":"busy","reason":"too many controllers (4)"}
+//       REFUSAL: a hello that carries "error" means the agent will not serve this connection and closes it
+//       right after this line (e.g. all kMaxControllers controller slots are taken). Never a silent hang.
+//     {"type":"input_owner","input":true}
+//       Input injection is exclusive: one controller owns it (hello_ack "input":true), further controllers are
+//       observers ("input":false plus a "reason"). When the owner disconnects the oldest observer that asked
+//       for input is promoted and told so with this line (v1 clients skip unknown types).
 //     {"type":"sync","seq":4}
 //       Flow control of the frame channel: sent after each batch of frames. The controller answers
 //       {"type":"sync_ack","req":4} once everything before it has been processed; the agent keeps at most
@@ -25,7 +32,11 @@
 //     {"type":"refresh","req":0,"id":123}      resend the whole window (keyframe) on its next update
 //     {"type":"pointer","req":0,"id":123,"action":"move"|"down"|"up"|"wheel","x":10,"y":20,"button":1,
 //      "dx":0,"dy":-1}         x,y are WINDOW-LOCAL client-area pixels; "req":0 = no result wanted
-//     {"type":"key","req":9,"id":123,"keysym":97,"down":true,"mods":0}       X11 keysym; mods = KeyModifier bits
+//     {"type":"key","req":9,"id":123,"keysym":97,"down":true,"mods":0,"code":38}
+//       X11 keysym of the character/key the user produced (keysym is authoritative for character keys: the agent
+//       synthesizes Shift/AltGr itself). mods = KeyModifier bits the controller reports as held; "code" (optional)
+//       is the controller's physical key identity and pairs a release with its press even when the keysym
+//       differs (Shift released before the key).
 //       set_tier / refresh / pointer / key are refused with "hello_required" before the controller's hello and with
 //       "unsupported" when the agent lacks the extension. The agent logs input requests as metadata only
 //       (window id, counts), never keysyms.
@@ -76,7 +87,13 @@ struct Hello {
     std::vector<std::string> caps;
     std::int32_t desktopWidth = 0, desktopHeight = 0;
     int maxVersion = kProtocolVersion;  // "max_version"; >= 2 offers the v2 controller hello
+    // Refusal (see above): non-empty `error` token ("busy") + human-readable reason; the agent then hangs up.
+    std::string error{}, reason{};
 };
+// The agent serves at most this many controllers at once (independent streams; one of them owns input).
+inline constexpr std::size_t kMaxControllers = 4;
+// Unsolicited: this connection gained (or lost) the exclusive right to inject input.
+struct InputOwner { bool input = false; std::string reason{}; };
 // Agent's answer to the controller's v2 hello: what is actually switched on for this connection.
 struct HelloAck {
     std::uint64_t req = 0;
@@ -94,7 +111,7 @@ struct WindowChanged { std::uint64_t seq = 0; RemoteWindow window; };
 struct WindowRemoved { std::uint64_t seq = 0; RemoteWindowId id = 0; };
 struct RequestResult { std::uint64_t req = 0; bool ok = false; std::string error; };
 
-using AgentMessage = std::variant<Hello, DesktopSnapshot, WindowAdded, WindowChanged, WindowRemoved, RequestResult, HelloAck, Sync>;
+using AgentMessage = std::variant<Hello, DesktopSnapshot, WindowAdded, WindowChanged, WindowRemoved, RequestResult, HelloAck, Sync, InputOwner>;
 
 // Per-window update-rate tier of the frame stream. The agent never exceeds the tier's rate and always sends
 // the latest contents (damage accumulates while a window waits; nothing is queued).
@@ -103,8 +120,10 @@ enum class StreamTier : std::uint8_t {
     Interactive,  // up to 60 fps
     Visible,      // up to 15 fps
     Background,   // up to 2 fps
-    Paused,       // no updates until the tier changes (the next update then carries all changes)
+    Paused,       // no updates until the tier changes
 };
+// Raising a window from Paused to any streaming tier makes the agent send a full keyframe next (so a window
+// that produces no damage is never left blank); so does a controller hello and every new generation.
 const char* toString(StreamTier) noexcept;
 std::optional<StreamTier> streamTierFromString(std::string_view) noexcept;
 std::uint32_t maxFramesPerSecond(StreamTier tier, bool focusedOrPopup) noexcept;
@@ -119,9 +138,18 @@ struct PointerInput {
     bool operator==(const PointerInput&) const = default;
 };
 struct KeyInput {
+    constexpr KeyInput() = default;
+    constexpr KeyInput(std::uint32_t keysym_, bool down_, std::uint32_t modifiers_ = 0, std::uint32_t code_ = 0)
+        : keysym(keysym_), down(down_), modifiers(modifiers_), code(code_) {}
     std::uint32_t keysym = 0;     // X11 keysym (Latin-1 code points, 0xffXX function keys, 0x01000000+U for Unicode)
     bool down = true;
-    std::uint32_t modifiers = 0;  // KeyModifier bits to hold around a key-down in addition to keys already down
+    // KeyModifier bits the controller reports as held for this key-down. Control/Alt/Super are held around the
+    // press when not already down. Shift is decided by the keysym for character keys ('>' gets Shift, 'a' does
+    // not, whatever this says) and honoured for other keys (Shift+Tab, Shift+Left).
+    std::uint32_t modifiers = 0;
+    // Optional physical key identity chosen by the controller (scancode / native keycode, 0 = none). A key-up
+    // with the same code releases what the key-down with that code pressed, whatever its keysym is by then.
+    std::uint32_t code = 0;
     bool operator==(const KeyInput&) const = default;
 };
 struct ControllerHello {
@@ -159,6 +187,7 @@ std::string encode(const WindowRemoved&);
 std::string encode(const RequestResult&);
 std::string encode(const HelloAck&);
 std::string encode(const Sync&);
+std::string encode(const InputOwner&);
 std::string encode(const Request&);
 
 // Removes C0/C1-style control bytes and Unicode bidi override/isolate controls from text that will be
