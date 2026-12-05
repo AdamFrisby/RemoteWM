@@ -18,7 +18,7 @@ set(RWS_SANITIZE "" CACHE STRING "Sanitizers, e.g. address,undefined")
 # (a module's dependencies must be listed too). Default: everything present.
 set(RWS_ALL_MODULES
     libs/base libs/domain libs/frame schemas/proto libs/ipc
-    libs/layout libs/input libs/storage libs/vault libs/network libs/wol
+    libs/layout libs/input libs/desktop libs/storage libs/vault libs/network libs/wol
     libs/clipboard libs/audio libs/projection libs/seamless libs/session libs/telemetry libs/platform libs/render
     workers/vnc workers/rdp
     apps/core apps/cli apps/companion apps/shell
