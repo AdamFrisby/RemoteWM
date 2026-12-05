@@ -37,6 +37,8 @@ enum ChangeBits : std::uint32_t {
     kChangedParent = 1u << 4,   // parent / attachedTo
     kChangedOther = 1u << 5,    // appId, pid, type, frame extents
     kChangedRole = 1u << 6,
+    kChangedMeta = 1u << 7,         // v3: class/instance, role, transient-for, size hints, icon serial, desktop file
+    kChangedFocusClient = 1u << 8,  // v3: RemoteWindow::focusClient
 };
 
 struct TrackedWindow {

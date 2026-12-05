@@ -85,6 +85,12 @@ SeamlessCapabilities SeamlessCapabilities::fromAgent(SeamlessMode claimedMode, c
     c.minimise = has("minimise");
     c.occlusionFlags = has("occlusion");
     c.popupTracking = has("popups");
+    c.multiInput = has("multi_input");
+    c.presence = has("presence");
+    c.windowMeta = has("window_meta");
+    c.icons = has("icons");
+    c.apps = has("apps");
+    c.stats = has("stats");
     c.mode = claimedMode;
     if (claimedMode == SeamlessMode::RailNative) {
         // An agent cannot grant RAIL; that is negotiated by the RDP engine.

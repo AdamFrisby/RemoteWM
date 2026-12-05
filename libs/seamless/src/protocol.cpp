@@ -1,6 +1,8 @@
 #include "rws/seamless/protocol.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 
 #include "json_min.h"
 
@@ -35,7 +37,7 @@ bool depthOk(std::string_view s, int maxDepth) {
 Result<json> parseObject(std::string_view line, const Limits& lim) {
     if (line.size() > lim.maxMessageBytes) return fail(ErrorCode::ResourceExhausted, "message too large");
     if (!depthOk(line, lim.maxDepth)) return fail(ErrorCode::ResourceExhausted, "message nested too deeply");
-    json j = json::parse(line, lim.maxDepth, lim.maxWindows * 40 + 256);
+    json j = json::parse(line, lim.maxDepth, lim.maxWindows * 64 + 256);
     if (j.is_discarded()) return bad("malformed JSON");
     if (!j.is_object()) return bad("message is not an object");
     return j;
@@ -76,6 +78,35 @@ Result<std::string> getString(const json& o, const char* key, std::size_t maxByt
     const auto& s = v->str();
     if (s.size() > maxBytes) return fail(ErrorCode::ResourceExhausted, std::string("string too long: ") + key);
     return s;
+}
+
+Result<bool> getBool(const json& o, const char* key, bool dflt) {
+    const json* v = member(o, key);
+    if (!v) return dflt;
+    if (!v->is_boolean()) return bad(std::string("not a boolean: ") + key);
+    return v->boolean();
+}
+
+// A finite number in [lo, hi]; integers are accepted.
+Result<double> getNumber(const json& v, const char* what, double lo, double hi) {
+    if (!v.is_number()) return bad(std::string("not a number: ") + what);
+    const double d = v.number();
+    if (!std::isfinite(d) || d < lo || d > hi) return bad(std::string("out of range: ") + what);
+    return d;
+}
+
+// Optional [w,h] pair of non-negative dimensions.
+Result<Size> getSize(const json& o, const char* key, std::int32_t maxDim) {
+    const json* v = member(o, key);
+    if (!v) return Size{};
+    if (!v->is_array() || v->size() != 2) return bad(std::string("must be [w,h]: ") + key);
+    std::int32_t out[2];
+    for (std::size_t i = 0; i < 2; ++i) {
+        const json& e = (*v)[i];
+        if (!e.is_number_unsigned() || e.u64() > static_cast<std::uint64_t>(maxDim)) return bad(std::string("size out of range: ") + key);
+        out[i] = static_cast<std::int32_t>(e.u64());
+    }
+    return Size{out[0], out[1]};
 }
 
 #define RWS_TRY(var, expr)                         \
@@ -129,6 +160,7 @@ Result<RemoteWindow> parseWindow(const json& o, const Limits& lim) {
             else if (s == "modal") w.state.modal = true;
             else if (s == "override_redirect") w.state.overrideRedirect = true;
             else if (s == "occluded") w.state.occluded = true;
+            else if (s == "urgent") w.state.urgent = true;
             // unknown flags are ignored (forward compatibility)
         }
     }
@@ -139,6 +171,32 @@ Result<RemoteWindow> parseWindow(const json& o, const Limits& lim) {
     if (w.parent == w.id) w.parent = 0;
     RWS_TRY(type, getString(o, "type", 32, false));
     w.type = type.empty() ? WindowType::Normal : windowTypeFromString(type);
+    // v3 metadata: every key optional.
+    RWS_TRY(cls, getString(o, "class", lim.maxAppIdBytes, false));
+    w.wmClass = sanitizeDisplayText(cls);
+    RWS_TRY(inst, getString(o, "instance", lim.maxAppIdBytes, false));
+    w.wmInstance = sanitizeDisplayText(inst);
+    RWS_TRY(role, getString(o, "role", lim.maxRoleBytes, false));
+    w.role = sanitizeDisplayText(role);
+    RWS_TRY(tf, getInt(o, "transient_for", 0, static_cast<std::int64_t>(kMaxId), 0));
+    w.transientFor = static_cast<RemoteWindowId>(tf);
+    if (w.transientFor == w.id) w.transientFor = 0;
+    RWS_TRY(modal, getBool(o, "modal", false));
+    RWS_TRY(urgent, getBool(o, "urgent", false));
+    if (modal) w.state.modal = true;
+    if (urgent) w.state.urgent = true;
+    RWS_TRY(hmin, getSize(o, "min", lim.maxDimension));
+    RWS_TRY(hmax, getSize(o, "max", lim.maxDimension));
+    RWS_TRY(hinc, getSize(o, "inc", lim.maxDimension));
+    RWS_TRY(hbase, getSize(o, "base", lim.maxDimension));
+    w.hints = SizeHints{hmin, hmax, hinc, hbase};
+    RWS_TRY(icon, getInt(o, "icon", 0, 0xffffffffll, 0));
+    w.iconSerial = static_cast<std::uint32_t>(icon);
+    RWS_TRY(df, getString(o, "desktop_file", lim.maxDesktopIdBytes, false));
+    w.desktopFile = sanitizeDisplayText(df);
+    RWS_TRY(fc, getString(o, "focus_client", lim.maxClientIdBytes, false));
+    if (!fc.empty() && !validClientId(fc, lim)) return bad("focus_client is not a client id");
+    w.focusClient = fc;
     return w;
 }
 
@@ -161,7 +219,9 @@ std::string clip(std::string_view s, std::size_t max) {
 
 std::string text(std::string_view s, std::size_t max) { return quote(clip(toValidUtf8(s), max)); }
 
-std::string windowJson(const RemoteWindow& w) {
+std::string sizeJson(Size s) { return "[" + std::to_string(s.w) + "," + std::to_string(s.h) + "]"; }
+
+std::string windowJson(const RemoteWindow& w, int version) {
     const Limits lim;
     std::string st;
     auto flag = [&](bool on, const char* name) {
@@ -177,12 +237,30 @@ std::string windowJson(const RemoteWindow& w) {
     flag(w.state.modal, "modal");
     flag(w.state.overrideRedirect, "override_redirect");
     flag(w.state.occluded, "occluded");
+    if (version >= 3) flag(w.state.urgent, "urgent");
     auto n = [](auto v) { return std::to_string(v); };
+    std::string v3;
+    if (version >= 3) {
+        if (!w.wmClass.empty()) v3 += ",\"class\":" + text(w.wmClass, lim.maxAppIdBytes);
+        if (!w.wmInstance.empty()) v3 += ",\"instance\":" + text(w.wmInstance, lim.maxAppIdBytes);
+        if (!w.role.empty()) v3 += ",\"role\":" + text(w.role, lim.maxRoleBytes);
+        if (w.transientFor != 0 && w.transientFor != w.id) v3 += ",\"transient_for\":" + n(w.transientFor);
+        if (w.state.modal) v3 += ",\"modal\":true";
+        if (w.state.urgent) v3 += ",\"urgent\":true";
+        auto dim = [&](Size s) { return Size{std::clamp(s.w, 0, lim.maxDimension), std::clamp(s.h, 0, lim.maxDimension)}; };
+        if (w.hints.min != Size{}) v3 += ",\"min\":" + sizeJson(dim(w.hints.min));
+        if (w.hints.max != Size{}) v3 += ",\"max\":" + sizeJson(dim(w.hints.max));
+        if (w.hints.inc != Size{}) v3 += ",\"inc\":" + sizeJson(dim(w.hints.inc));
+        if (w.hints.base != Size{}) v3 += ",\"base\":" + sizeJson(dim(w.hints.base));
+        if (w.iconSerial != 0) v3 += ",\"icon\":" + n(w.iconSerial);
+        if (!w.desktopFile.empty()) v3 += ",\"desktop_file\":" + text(w.desktopFile, lim.maxDesktopIdBytes);
+        if (validClientId(w.focusClient, lim)) v3 += ",\"focus_client\":" + quote(w.focusClient);
+    }
     return "{\"id\":" + n(w.id) + ",\"title\":" + text(w.title, lim.maxTitleBytes) + ",\"app\":" +
            text(w.appId, lim.maxAppIdBytes) + ",\"pid\":" + n(w.pid) + ",\"x\":" + n(w.rect.x) + ",\"y\":" +
            n(w.rect.y) + ",\"w\":" + n(w.rect.w) + ",\"h\":" + n(w.rect.h) + ",\"frame\":[" + n(w.frame.left) + "," +
            n(w.frame.right) + "," + n(w.frame.top) + "," + n(w.frame.bottom) + "],\"state\":[" + st +
-           "],\"stack\":" + n(w.stacking) + ",\"parent\":" + n(w.parent) + ",\"type\":" + quote(toString(w.type)) + "}";
+           "],\"stack\":" + n(w.stacking) + ",\"parent\":" + n(w.parent) + ",\"type\":" + quote(toString(w.type)) + v3 + "}";
 }
 }  // namespace
 
@@ -200,6 +278,15 @@ const char* toString(Request::Kind k) noexcept {
         case Request::Kind::Key: return "key";
         case Request::Kind::Refresh: return "refresh";
         case Request::Kind::SyncAck: return "sync_ack";
+        case Request::Kind::Maximise: return "maximise";
+        case Request::Kind::Restore: return "restore";
+        case Request::Kind::Fullscreen: return "fullscreen";
+        case Request::Kind::Unfullscreen: return "unfullscreen";
+        case Request::Kind::Resize: return "resize";
+        case Request::Kind::GetIcon: return "get_icon";
+        case Request::Kind::ListApps: return "list_apps";
+        case Request::Kind::Launch: return "launch";
+        case Request::Kind::SubscribeStats: return "subscribe_stats";
     }
     return "?";
 }
@@ -240,13 +327,138 @@ const char* pointerActionName(PointerInput::Action a) {
     }
     return "move";
 }
-Result<bool> getBool(const json& o, const char* key, bool dflt) {
+
+// A desktop entry id: bounded, printable ASCII without '/', not starting with '.', ending in ".desktop".
+bool validDesktopId(std::string_view id, const Limits& lim) {
+    if (id.size() <= 8 || id.size() > lim.maxDesktopIdBytes || id.front() == '.' || !id.ends_with(".desktop")) return false;
+    for (const char ch : id) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c <= 0x20 || c >= 0x7f || c == '/' || c == '\\' || c == '"') return false;
+    }
+    return true;
+}
+
+Result<ClientInfo> parseClient(const json& o, const Limits& lim) {
+    if (!o.is_object()) return bad("client is not an object");
+    ClientInfo c;
+    RWS_TRY(id, getString(o, "id", lim.maxClientIdBytes, true));
+    if (!validClientId(id, lim)) return bad("invalid client id");
+    c.id = id;
+    RWS_TRY(name, getString(o, "name", lim.maxClientNameBytes, false));
+    c.name = sanitizeDisplayText(name);
+    RWS_TRY(color, getString(o, "color", 7, false));
+    if (!color.empty() && !validClientColor(color)) return bad("client color must be #rrggbb");
+    c.color = color;
+    RWS_TRY(input, getBool(o, "input", false));
+    RWS_TRY(self, getBool(o, "self", false));
+    c.input = input;
+    c.self = self;
+    return c;
+}
+
+std::string clientJson(std::string_view id, std::string_view name, std::string_view color) {
+    const Limits lim;
+    return "\"id\":" + quote(validClientId(id, lim) ? std::string(id) : std::string("invalid")) + ",\"name\":" +
+           text(name, lim.maxClientNameBytes) + ",\"color\":" + quote(validClientColor(color) ? std::string(color) : std::string("#808080"));
+}
+
+// Base64 "icon data" member -> bytes of at most maxBytes.
+Result<std::vector<std::uint8_t>> getBase64(const json& o, const char* key, std::size_t maxBytes, bool required) {
     const json* v = member(o, key);
-    if (!v) return dflt;
-    if (!v->is_boolean()) return bad(std::string("not a boolean: ") + key);
-    return v->boolean();
+    if (!v) {
+        if (required) return bad(std::string("missing field: ") + key);
+        return std::vector<std::uint8_t>{};
+    }
+    if (!v->is_string()) return bad(std::string("not a string: ") + key);
+    return base64Decode(v->str(), maxBytes);
+}
+
+std::string number(double d) {
+    if (!std::isfinite(d)) d = 0;
+    char buf[40];
+    std::snprintf(buf, sizeof buf, "%.2f", d);
+    return buf;
 }
 }  // namespace
+
+bool validClientId(std::string_view id, const Limits& lim) noexcept {
+    if (id.empty() || id.size() > lim.maxClientIdBytes) return false;
+    for (const char c : id)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) return false;
+    return true;
+}
+bool validClientColor(std::string_view c) noexcept {
+    if (c.size() != 7 || c[0] != '#') return false;
+    for (std::size_t i = 1; i < 7; ++i)
+        if (!((c[i] >= '0' && c[i] <= '9') || (c[i] >= 'a' && c[i] <= 'f') || (c[i] >= 'A' && c[i] <= 'F'))) return false;
+    return true;
+}
+
+std::string base64Encode(std::span<const std::uint8_t> in) {
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((in.size() + 2) / 3 * 4);
+    std::size_t i = 0;
+    for (; i + 2 < in.size(); i += 3) {
+        const std::uint32_t v = (std::uint32_t{in[i]} << 16) | (std::uint32_t{in[i + 1]} << 8) | in[i + 2];
+        out += {tbl[v >> 18], tbl[(v >> 12) & 63], tbl[(v >> 6) & 63], tbl[v & 63]};
+    }
+    if (i + 1 == in.size()) {
+        const std::uint32_t v = std::uint32_t{in[i]} << 16;
+        out += {tbl[v >> 18], tbl[(v >> 12) & 63], '=', '='};
+    } else if (i + 2 == in.size()) {
+        const std::uint32_t v = (std::uint32_t{in[i]} << 16) | (std::uint32_t{in[i + 1]} << 8);
+        out += {tbl[v >> 18], tbl[(v >> 12) & 63], tbl[(v >> 6) & 63], '='};
+    }
+    return out;
+}
+
+Result<std::vector<std::uint8_t>> base64Decode(std::string_view in, std::size_t maxBytes) {
+    if (in.size() % 4 != 0) return bad("base64: length is not a multiple of 4");
+    if (in.size() / 4 > maxBytes / 3 + 1) return fail(ErrorCode::ResourceExhausted, "base64: data too large");
+    std::size_t pad = 0;
+    if (!in.empty() && in.back() == '=') pad = in[in.size() - 2] == '=' ? 2 : 1;
+    const std::size_t outSize = in.size() / 4 * 3 - pad;
+    if (outSize > maxBytes) return fail(ErrorCode::ResourceExhausted, "base64: data too large");
+    auto val = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    std::vector<std::uint8_t> out;
+    out.reserve(outSize);
+    for (std::size_t i = 0; i < in.size(); i += 4) {
+        const bool last = i + 4 == in.size();
+        int v[4];
+        for (std::size_t k = 0; k < 4; ++k) {
+            const char c = in[i + k];
+            if (c == '=' && last && k >= 4 - pad) { v[k] = 0; continue; }
+            v[k] = val(c);
+            if (v[k] < 0) return bad("base64: invalid character");
+        }
+        const std::uint32_t w = (static_cast<std::uint32_t>(v[0]) << 18) | (static_cast<std::uint32_t>(v[1]) << 12) |
+                                (static_cast<std::uint32_t>(v[2]) << 6) | static_cast<std::uint32_t>(v[3]);
+        const std::size_t n = last ? 3 - pad : 3;
+        // Canonical form: the bits that padding discards must be zero.
+        if (last && ((pad == 1 && (w & 0xff)) || (pad == 2 && (w & 0xffff)))) return bad("base64: non-canonical padding");
+        if (n > 0) out.push_back(static_cast<std::uint8_t>(w >> 16));
+        if (n > 1) out.push_back(static_cast<std::uint8_t>(w >> 8));
+        if (n > 2) out.push_back(static_cast<std::uint8_t>(w));
+    }
+    return out;
+}
+
+std::optional<Size> pngDimensions(std::span<const std::uint8_t> b) noexcept {
+    static constexpr std::uint8_t sig[] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+    if (b.size() < 24 || !std::equal(std::begin(sig), std::end(sig), b.begin())) return std::nullopt;
+    auto be = [&](std::size_t o) { return (std::uint32_t{b[o]} << 24) | (std::uint32_t{b[o + 1]} << 16) | (std::uint32_t{b[o + 2]} << 8) | b[o + 3]; };
+    const std::uint32_t w = be(16), h = be(20);
+    if (w == 0 || h == 0 || w > 0x7fffffff || h > 0x7fffffff) return std::nullopt;
+    return Size{static_cast<std::int32_t>(w), static_cast<std::int32_t>(h)};
+}
 
 std::string sanitizeDisplayText(std::string_view s) {
     std::string out;
@@ -307,6 +519,138 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
         RWS_TRY(reason, getString(j, "reason", 256, false));
         o.reason = sanitizeDisplayText(reason);
         return AgentMessage{std::move(o)};
+    }
+    if (type == "presence") {
+        Presence p;
+        const json* cs = member(j, "clients");
+        if (!cs || !cs->is_array()) return bad("missing clients");
+        if (cs->size() > lim.maxClients) return fail(ErrorCode::ResourceExhausted, "too many clients");
+        for (const json& cj : cs->items()) {
+            RWS_TRY(c, parseClient(cj, lim));
+            p.clients.push_back(std::move(c));
+        }
+        return AgentMessage{std::move(p)};
+    }
+    if (type == "focus_owner") {
+        FocusOwner f;
+        RWS_TRY(id, getInt(j, "id", 0, static_cast<std::int64_t>(kMaxId)));
+        f.id = static_cast<RemoteWindowId>(id);
+        RWS_TRY(client, getString(j, "client", lim.maxClientIdBytes, false));
+        if (!client.empty() && !validClientId(client, lim)) return bad("focus_owner: invalid client id");
+        f.client = client;
+        return AgentMessage{std::move(f)};
+    }
+    if (type == "icon") {
+        WindowIcon ic;
+        RWS_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
+        RWS_TRY(id, getInt(j, "id", 1, static_cast<std::int64_t>(kMaxId)));
+        RWS_TRY(serial, getInt(j, "serial", 0, 0xffffffffll, 0));
+        RWS_TRY(w, getInt(j, "w", 1, lim.maxIconExtent));
+        RWS_TRY(h, getInt(j, "h", 1, lim.maxIconExtent));
+        RWS_TRY(format, getString(j, "format", 16, true));
+        if (format != "argb32") return bad("icon: unknown format");
+        const std::size_t bytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4;
+        RWS_TRY(data, getBase64(j, "data", bytes, true));
+        if (data.size() != bytes) return bad("icon: data does not match w*h*4");
+        ic.req = static_cast<std::uint64_t>(req);
+        ic.id = static_cast<RemoteWindowId>(id);
+        ic.serial = static_cast<std::uint32_t>(serial);
+        ic.width = static_cast<std::int32_t>(w);
+        ic.height = static_cast<std::int32_t>(h);
+        ic.argb = std::move(data);
+        return AgentMessage{std::move(ic)};
+    }
+    if (type == "apps") {
+        AppList l;
+        RWS_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
+        l.req = static_cast<std::uint64_t>(req);
+        RWS_TRY(more, getBool(j, "more", false));
+        l.more = more;
+        const json* as = member(j, "apps");
+        if (!as || !as->is_array()) return bad("missing apps");
+        if (as->size() > lim.maxAppsPerMessage) return fail(ErrorCode::ResourceExhausted, "too many apps in one message");
+        l.apps.reserve(as->size());
+        for (const json& aj : as->items()) {
+            if (!aj.is_object()) return bad("app is not an object");
+            AppEntry a;
+            RWS_TRY(id, getString(aj, "id", lim.maxDesktopIdBytes, true));
+            if (!validDesktopId(id, lim)) return bad("invalid app id");
+            a.id = id;
+            RWS_TRY(name, getString(aj, "name", lim.maxAppNameBytes, false));
+            RWS_TRY(generic, getString(aj, "generic", lim.maxAppNameBytes, false));
+            RWS_TRY(comment, getString(aj, "comment", lim.maxAppCommentBytes, false));
+            a.name = sanitizeDisplayText(name);
+            a.genericName = sanitizeDisplayText(generic);
+            a.comment = sanitizeDisplayText(comment);
+            if (const json* cats = member(aj, "categories")) {
+                if (!cats->is_array()) return bad("categories must be an array");
+                if (cats->size() > lim.maxAppCategories) return fail(ErrorCode::ResourceExhausted, "too many categories");
+                for (const json& c : cats->items()) {
+                    if (!c.is_string()) return bad("category not a string");
+                    if (c.str().size() > lim.maxAppCategoryBytes) return fail(ErrorCode::ResourceExhausted, "category too long");
+                    a.categories.push_back(sanitizeDisplayText(c.str()));
+                }
+            }
+            RWS_TRY(format, getString(aj, "icon_format", 16, false));
+            if (member(aj, "icon")) {
+                RWS_TRY(iw, getInt(aj, "icon_w", 1, lim.maxIconExtent));
+                RWS_TRY(ih, getInt(aj, "icon_h", 1, lim.maxIconExtent));
+                a.iconWidth = static_cast<std::int32_t>(iw);
+                a.iconHeight = static_cast<std::int32_t>(ih);
+                if (format == "png") {
+                    RWS_TRY(data, getBase64(aj, "icon", lim.maxPngIconBytes, true));
+                    const auto dim = pngDimensions(data);
+                    if (!dim || dim->w != a.iconWidth || dim->h != a.iconHeight) return bad("app icon: not a PNG of the declared size");
+                    a.iconFormat = IconFormat::Png;
+                    a.icon = std::move(data);
+                } else if (format == "argb32") {
+                    const std::size_t bytes = static_cast<std::size_t>(iw) * static_cast<std::size_t>(ih) * 4;
+                    RWS_TRY(data, getBase64(aj, "icon", bytes, true));
+                    if (data.size() != bytes) return bad("app icon: data does not match icon_w*icon_h*4");
+                    a.iconFormat = IconFormat::Argb32;
+                    a.icon = std::move(data);
+                } else {
+                    return bad("app icon: unknown format");
+                }
+            }
+            for (const auto& prev : l.apps)
+                if (prev.id == a.id) return bad("duplicate app id");
+            l.apps.push_back(std::move(a));
+        }
+        return AgentMessage{std::move(l)};
+    }
+    if (type == "stats") {
+        HostStats st;
+        const json* load = member(j, "load");
+        if (!load || !load->is_array() || load->size() != 3) return bad("stats: load must be [1m,5m,15m]");
+        double l[3];
+        for (std::size_t i = 0; i < 3; ++i) {
+            RWS_TRY(v, getNumber((*load)[i], "load", 0, 1e6));
+            l[i] = v;
+        }
+        st.load1 = l[0]; st.load5 = l[1]; st.load15 = l[2];
+        RWS_TRY(cpus, getInt(j, "cpus", 0, 65536, 0));
+        st.cpus = static_cast<std::uint32_t>(cpus);
+        if (const json* pct = member(j, "cpu_pct")) {
+            RWS_TRY(v, getNumber(*pct, "cpu_pct", 0, 100));
+            st.cpuPercent = v;
+        }
+        constexpr std::int64_t kMaxBytes = std::int64_t{1} << 53;
+        RWS_TRY(mt, getInt(j, "mem_total", 0, kMaxBytes, 0));
+        RWS_TRY(ma, getInt(j, "mem_available", 0, kMaxBytes, 0));
+        RWS_TRY(sto, getInt(j, "swap_total", 0, kMaxBytes, 0));
+        RWS_TRY(sf, getInt(j, "swap_free", 0, kMaxBytes, 0));
+        RWS_TRY(up, getInt(j, "uptime_s", 0, kMaxBytes, 0));
+        st.memTotal = static_cast<std::uint64_t>(mt);
+        st.memAvailable = static_cast<std::uint64_t>(ma);
+        st.swapTotal = static_cast<std::uint64_t>(sto);
+        st.swapFree = static_cast<std::uint64_t>(sf);
+        st.uptimeSeconds = static_cast<std::uint64_t>(up);
+        RWS_TRY(host, getString(j, "hostname", lim.maxHostnameBytes, false));
+        st.hostname = sanitizeDisplayText(host);
+        RWS_TRY(windows, getInt(j, "windows", 0, 0xffffff, 0));
+        st.windows = static_cast<std::uint32_t>(windows);
+        return AgentMessage{std::move(st)};
     }
     if (type == "sync") {
         RWS_TRY(seq, getInt(j, "seq", 1, static_cast<std::int64_t>(kMaxId)));
@@ -391,10 +735,30 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
     else if (type == "key") r.kind = Request::Kind::Key;
     else if (type == "refresh") r.kind = Request::Kind::Refresh;
     else if (type == "sync_ack") r.kind = Request::Kind::SyncAck;
+    else if (type == "maximise") r.kind = Request::Kind::Maximise;
+    else if (type == "restore") r.kind = Request::Kind::Restore;
+    else if (type == "fullscreen") r.kind = Request::Kind::Fullscreen;
+    else if (type == "unfullscreen") r.kind = Request::Kind::Unfullscreen;
+    else if (type == "resize") r.kind = Request::Kind::Resize;
+    else if (type == "get_icon") r.kind = Request::Kind::GetIcon;
+    else if (type == "list_apps") r.kind = Request::Kind::ListApps;
+    else if (type == "launch") r.kind = Request::Kind::Launch;
+    else if (type == "subscribe_stats") r.kind = Request::Kind::SubscribeStats;
     else return fail(ErrorCode::Unsupported, "unknown request type");
     RWS_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
     r.req = static_cast<std::uint64_t>(req);
-    if (r.kind == Request::Kind::Snapshot) return r;
+    if (r.kind == Request::Kind::Snapshot || r.kind == Request::Kind::ListApps) return r;
+    if (r.kind == Request::Kind::Launch) {
+        RWS_TRY(app, getString(j, "app", lim.maxDesktopIdBytes, true));
+        if (!validDesktopId(app, lim)) return bad("invalid app id");
+        r.app = app;
+        return r;
+    }
+    if (r.kind == Request::Kind::SubscribeStats) {
+        RWS_TRY(ms, getInt(j, "interval_ms", 0, 0xffffffffll));
+        r.intervalMs = ms == 0 ? 0 : static_cast<std::uint32_t>(std::clamp<std::int64_t>(ms, kMinStatsIntervalMs, kMaxStatsIntervalMs));
+        return r;
+    }
     if (r.kind == Request::Kind::SyncAck) {
         if (r.req == 0) return bad("sync_ack without seq");
         return r;
@@ -412,6 +776,13 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
                 if (!e.is_string()) return bad("encoding not a string");
                 if (const auto pe = pixelEncodingFromString(e.str())) r.hello.encodings.push_back(*pe);  // unknown: ignored
             }
+        }
+        if (r.hello.version >= 3) {  // a v3 controller must say who it is
+            const json* cj = member(j, "client");
+            if (!cj) return bad("hello: version 3 requires client");
+            RWS_TRY(c, parseClient(*cj, lim));
+            if (c.color.empty()) return bad("hello: client color missing");
+            r.hello.client = ClientIdentity{c.id, c.name, c.color};
         }
         return r;
     }
@@ -454,6 +825,16 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
         RWS_TRY(code, getInt(j, "code", 0, 0xffffffffll, 0));
         r.key.code = static_cast<std::uint32_t>(code);
     }
+    if (r.kind == Request::Kind::Resize) {
+        RWS_TRY(w, getInt(j, "w", 1, lim.maxDimension));
+        RWS_TRY(h, getInt(j, "h", 1, lim.maxDimension));
+        r.rect = Rect{0, 0, static_cast<std::int32_t>(w), static_cast<std::int32_t>(h)};
+    } else if (r.kind == Request::Kind::Maximise) {  // work area is optional; a half-given one is an error
+        RWS_TRY(w, getInt(j, "w", 0, lim.maxDimension, 0));
+        RWS_TRY(h, getInt(j, "h", 0, lim.maxDimension, 0));
+        if ((w == 0) != (h == 0)) return bad("maximise: w and h must be given together");
+        r.rect = Rect{0, 0, static_cast<std::int32_t>(w), static_cast<std::int32_t>(h)};
+    }
     if (r.kind == Request::Kind::MoveResize) {
         RWS_TRY(x, getInt(j, "x", -lim.maxCoordinate, lim.maxCoordinate));
         RWS_TRY(y, getInt(j, "y", -lim.maxCoordinate, lim.maxCoordinate));
@@ -482,23 +863,23 @@ std::string encode(const Hello& h) {
            refusal + "}\n";
 }
 
-std::string encode(const DesktopSnapshot& s) {
+std::string encode(const DesktopSnapshot& s, int version) {
     std::string ws;
     std::size_t count = 0;
     for (const auto& w : s.windows) {
         if (count++ >= Limits{}.maxWindows) break;
         if (!ws.empty()) ws += ',';
-        ws += windowJson(w);
+        ws += windowJson(w, version);
     }
     return "{\"type\":\"snapshot\",\"seq\":" + std::to_string(s.seq) + ",\"desktop\":{\"w\":" +
            std::to_string(s.desktopWidth) + ",\"h\":" + std::to_string(s.desktopHeight) + "},\"windows\":[" + ws + "]}\n";
 }
 
-std::string encode(const WindowAdded& m) {
-    return "{\"type\":\"window_added\",\"seq\":" + std::to_string(m.seq) + ",\"window\":" + windowJson(m.window) + "}\n";
+std::string encode(const WindowAdded& m, int version) {
+    return "{\"type\":\"window_added\",\"seq\":" + std::to_string(m.seq) + ",\"window\":" + windowJson(m.window, version) + "}\n";
 }
-std::string encode(const WindowChanged& m) {
-    return "{\"type\":\"window_changed\",\"seq\":" + std::to_string(m.seq) + ",\"window\":" + windowJson(m.window) + "}\n";
+std::string encode(const WindowChanged& m, int version) {
+    return "{\"type\":\"window_changed\",\"seq\":" + std::to_string(m.seq) + ",\"window\":" + windowJson(m.window, version) + "}\n";
 }
 std::string encode(const WindowRemoved& m) {
     return "{\"type\":\"window_removed\",\"seq\":" + std::to_string(m.seq) + ",\"id\":" + std::to_string(m.id) + "}\n";
@@ -520,6 +901,63 @@ std::string encode(const InputOwner& m) {
     if (!m.reason.empty()) out += ",\"reason\":" + text(m.reason, 256);
     return out + "}\n";
 }
+std::string encode(const Presence& p) {
+    std::string cs;
+    std::size_t count = 0;
+    for (const auto& c : p.clients) {
+        if (count++ >= Limits{}.maxClients) break;
+        if (!cs.empty()) cs += ',';
+        cs += "{" + clientJson(c.id, c.name, c.color) + ",\"input\":" + (c.input ? "true" : "false") +
+              (c.self ? ",\"self\":true" : "") + "}";
+    }
+    return "{\"type\":\"presence\",\"clients\":[" + cs + "]}\n";
+}
+std::string encode(const FocusOwner& f) {
+    return "{\"type\":\"focus_owner\",\"id\":" + std::to_string(f.id) + ",\"client\":" +
+           quote(validClientId(f.client) ? f.client : std::string()) + "}\n";
+}
+std::string encode(const WindowIcon& i) {
+    return "{\"type\":\"icon\",\"req\":" + std::to_string(i.req) + ",\"id\":" + std::to_string(i.id) + ",\"serial\":" +
+           std::to_string(i.serial) + ",\"w\":" + std::to_string(i.width) + ",\"h\":" + std::to_string(i.height) +
+           ",\"format\":\"argb32\",\"data\":\"" + base64Encode(i.argb) + "\"}\n";
+}
+std::string encode(const AppList& l) {
+    const Limits lim;
+    std::string apps;
+    std::size_t count = 0;
+    for (const auto& a : l.apps) {
+        if (count >= lim.maxAppsPerMessage) break;
+        std::string e = "{\"id\":" + text(a.id, lim.maxDesktopIdBytes) + ",\"name\":" + text(a.name, lim.maxAppNameBytes);
+        if (!a.genericName.empty()) e += ",\"generic\":" + text(a.genericName, lim.maxAppNameBytes);
+        if (!a.comment.empty()) e += ",\"comment\":" + text(a.comment, lim.maxAppCommentBytes);
+        if (!a.categories.empty()) {
+            std::string cats;
+            std::size_t n = 0;
+            for (const auto& c : a.categories) {
+                if (n++ >= lim.maxAppCategories) break;
+                cats += (cats.empty() ? "" : ",") + text(c, lim.maxAppCategoryBytes);
+            }
+            e += ",\"categories\":[" + cats + "]";
+        }
+        if (a.iconFormat != IconFormat::None && !a.icon.empty())
+            e += std::string(",\"icon_format\":") + (a.iconFormat == IconFormat::Png ? "\"png\"" : "\"argb32\"") + ",\"icon_w\":" +
+                 std::to_string(a.iconWidth) + ",\"icon_h\":" + std::to_string(a.iconHeight) + ",\"icon\":\"" + base64Encode(a.icon) + "\"";
+        e += "}";
+        if (apps.size() + e.size() + 128 > lim.maxMessageBytes) break;
+        if (!apps.empty()) apps += ',';
+        apps += e;
+        ++count;
+    }
+    return "{\"type\":\"apps\",\"req\":" + std::to_string(l.req) + (l.more ? ",\"more\":true" : "") + ",\"apps\":[" + apps + "]}\n";
+}
+std::string encode(const HostStats& s) {
+    return "{\"type\":\"stats\",\"load\":[" + number(std::clamp(s.load1, 0.0, 1e6)) + "," + number(std::clamp(s.load5, 0.0, 1e6)) + "," +
+           number(std::clamp(s.load15, 0.0, 1e6)) + "],\"cpus\":" + std::to_string(std::min<std::uint32_t>(s.cpus, 65536)) +
+           ",\"cpu_pct\":" + number(std::clamp(s.cpuPercent, 0.0, 100.0)) + ",\"mem_total\":" + std::to_string(s.memTotal) +
+           ",\"mem_available\":" + std::to_string(s.memAvailable) + ",\"swap_total\":" + std::to_string(s.swapTotal) +
+           ",\"swap_free\":" + std::to_string(s.swapFree) + ",\"uptime_s\":" + std::to_string(s.uptimeSeconds) +
+           ",\"hostname\":" + text(s.hostname, Limits{}.maxHostnameBytes) + ",\"windows\":" + std::to_string(s.windows) + "}\n";
+}
 std::string encode(const Sync& m) { return "{\"type\":\"sync\",\"seq\":" + std::to_string(m.seq) + "}\n"; }
 std::string encode(const Request& r) {
     std::string out = std::string("{\"type\":") + quote(toString(r.kind)) + ",\"req\":" + std::to_string(r.req);
@@ -528,9 +966,17 @@ std::string encode(const Request& r) {
         std::string encs;
         for (auto e : r.hello.encodings) encs += (encs.empty() ? "" : ",") + quote(toString(e));
         return out + ",\"version\":" + std::to_string(r.hello.version) + ",\"frames\":" + (r.hello.frames ? "true" : "false") +
-               ",\"input\":" + (r.hello.input ? "true" : "false") + ",\"encodings\":[" + encs + "]}\n";
+               ",\"input\":" + (r.hello.input ? "true" : "false") + ",\"encodings\":[" + encs + "]" +
+               (r.hello.version >= 3 ? ",\"client\":{" + clientJson(r.hello.client.id, r.hello.client.name, r.hello.client.color) + "}"
+                                     : std::string()) +
+               "}\n";
     }
+    if (r.kind == Request::Kind::ListApps) return out + "}\n";
+    if (r.kind == Request::Kind::Launch) return out + ",\"app\":" + text(r.app, Limits{}.maxDesktopIdBytes) + "}\n";
+    if (r.kind == Request::Kind::SubscribeStats) return out + ",\"interval_ms\":" + std::to_string(r.intervalMs) + "}\n";
     if (r.kind != Request::Kind::Snapshot) out += ",\"id\":" + std::to_string(r.window);
+    if (r.kind == Request::Kind::Resize || (r.kind == Request::Kind::Maximise && r.rect.w > 0 && r.rect.h > 0))
+        out += ",\"w\":" + std::to_string(r.rect.w) + ",\"h\":" + std::to_string(r.rect.h);
     if (r.kind == Request::Kind::SetTier) out += std::string(",\"tier\":") + quote(toString(r.tier));
     if (r.kind == Request::Kind::Pointer) {
         out += std::string(",\"action\":") + quote(pointerActionName(r.pointer.action)) + ",\"x\":" + std::to_string(r.pointer.x) +

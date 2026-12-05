@@ -33,6 +33,21 @@ struct FrameExtents {
     bool operator==(const FrameExtents&) const = default;
 };
 
+struct Size {
+    std::int32_t w = 0, h = 0;
+    bool empty() const noexcept { return w <= 0 || h <= 0; }
+    bool operator==(const Size&) const = default;
+};
+
+// WM_NORMAL_HINTS of a window (protocol v3), client-area pixels. A {0,0} member means "not set".
+// A size the window accepts is base + n * inc (per axis, n >= 0), within [min, max].
+struct SizeHints {
+    Size min, max, inc, base;
+    bool operator==(const SizeHints&) const = default;
+};
+// The nearest size not larger than `wanted` that the hints accept (never below min, or 1x1).
+Size constrainSize(const SizeHints& hints, Size wanted) noexcept;
+
 enum class WindowType : std::uint8_t {
     Normal, Dialog, Utility, Toolbar, Splash,
     Menu, DropdownMenu, PopupMenu, Tooltip, Combo, Notification, Dnd,
@@ -52,6 +67,8 @@ struct WindowState {
     // Some part of the window is covered by a window above it on the remote desktop.
     // In RegionCarved mode the covered part shows the covering window's pixels.
     bool occluded = false;
+    // Protocol v3: the window asks for attention (WM_HINTS urgency / _NET_WM_STATE_DEMANDS_ATTENTION).
+    bool urgent = false;
     bool operator==(const WindowState&) const = default;
 };
 
@@ -68,6 +85,17 @@ struct RemoteWindow {
     std::uint32_t stacking = 0;      // 0 = bottom-most
     RemoteWindowId parent = 0;       // transient-for / owner, 0 = none
     WindowType type = WindowType::Normal;
+    // --- Protocol v3 metadata (ADR 0010). Empty / zero when the agent or the negotiated version lacks it. ---
+    std::string wmClass;             // WM_CLASS class (the same source as appId)
+    std::string wmInstance;          // WM_CLASS instance
+    std::string role;                // WM_WINDOW_ROLE
+    RemoteWindowId transientFor = 0; // WM_TRANSIENT_FOR target window, 0 = none
+    SizeHints hints;
+    std::uint32_t iconSerial = 0;    // changes whenever the window's icon changes; 0 = the window has no icon
+    std::string desktopFile;         // best-effort desktop entry id ("firefox.desktop"), "" = unknown
+    // Id of the client (controller) that last gave this window the remote keyboard focus; "" = nobody / the
+    // endpoint itself / a controller without an identity (v1, v2).
+    std::string focusClient;
     bool operator==(const RemoteWindow&) const = default;
 
     Rect frameRect() const noexcept;  // rect grown by frame extents

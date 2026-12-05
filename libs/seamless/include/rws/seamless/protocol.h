@@ -1,8 +1,10 @@
 // Seamless agent wire protocol (ADR 0009): newline-delimited JSON, one object per line, UTF-8; protocol v2
-// adds a negotiated binary frame channel (frame_codec.h), stream tiers and input injection.
+// adds a negotiated binary frame channel (frame_codec.h), stream tiers and input injection; protocol v3
+// (ADR 0010, specified in full further down) adds client identity, multi-client input, presence and focus
+// ownership, extended window metadata, icons, window-state requests, an app catalogue and host statistics.
 //
 //   agent -> controller
-//     {"type":"hello","version":1,"max_version":2,"agent":"rws-seamless-agent/0.2","mode":"region_carved",
+//     {"type":"hello","version":1,"max_version":3,"agent":"rws-seamless-agent/0.4","mode":"region_carved",
 //      "caps":["window_list","focus",...,"per_window_pixels","input","cursor"],"desktop":{"w":1920,"h":1080}}
 //       The hello line is always sent in v1 form ("version":1) so v1 controllers keep working; "max_version"
 //       and the extra caps OFFER v2. Nothing of v2 happens until the controller asks for it (below).
@@ -43,6 +45,93 @@
 //   <window> = {"id":123,"title":"..","app":"XTerm","pid":42,"x":0,"y":0,"w":640,"h":480,
 //               "frame":[l,r,t,b],"state":["mapped","focused",...],"stack":3,"parent":0,"type":"normal"}
 //
+// ---------------------------------------------------------------------------------------------------------
+// PROTOCOL v3 (ADR 0010, desktop mode) - additive over v2. This comment is the wire spec of record.
+//
+// Negotiation. A v3 agent's hello line still says "version":1 and carries "max_version":3 plus the caps
+// "multi_input","presence","window_meta","icons","apps","stats". A controller asks for v3 with
+//     {"type":"hello","req":1,"version":3,"frames":true,"input":true,"encodings":["zlib","raw"],
+//      "client":{"id":"<1..64 chars of [A-Za-z0-9._-]>","name":"laptop","color":"#rrggbb"}}
+//   "client" is REQUIRED for version >= 3 (a v3 hello without a valid one is a bad request) and ignored for
+//   version 2. The agent answers {"type":"hello_ack","req":1,"version":3,...} ("version" = min(asked, 3)) and
+//   then, in this order: a `presence` line, a full `snapshot` in v3 form (the snapshot that preceded the hello
+//   was in v2 form), and a `focus_owner` line. Nothing of v3 is sent to, or accepted from, a connection whose
+//   hello_ack said version < 3: v1/v2 controllers see exactly the v2 wire.
+//   v3 requests answer "hello_required" before the hello, "unsupported_version" on a v2 connection.
+//
+// Input (v3). Input is not exclusive for v3 controllers: every v3 controller that asked for input gets
+//   hello_ack "input":true and may send pointer/key. `input_owner` and exclusive ownership remain only among
+//   v2 controllers (a v2 owner and v3 controllers inject side by side). The agent serialises all injection
+//   into the one X session: it focuses/raises the addressed window first, and when the injecting client
+//   changes it first releases every key (modifiers last) and button the previous client still holds, so no
+//   modifier leaks from one client's typing into another's. A key-up from a client that is no longer the
+//   injecting client is answered ok and ignored. A pointer move/wheel while ANOTHER client holds a button down
+//   is refused with "pointer_busy" (the drag in progress wins); a button-down takes the pointer over.
+//
+//   agent -> controller (v3 connections only)
+//     {"type":"presence","clients":[{"id":"..","name":"..","color":"#rrggbb","input":true,"self":true},...]}
+//       Every v3 controller connected right now (at most kMaxControllers), sent to all of them whenever one
+//       joins or leaves. "self" marks the receiving connection. v1/v2 controllers are not listed.
+//     {"type":"focus_owner","id":123,"client":"<client id>"}
+//       Sent whenever the remote keyboard focus moves to another window or its owning client changes.
+//       "id":0 = no window has the focus. "client" is the client whose focus / pointer button-down / key-down
+//       request caused the window to be focused (also when it re-asserts focus on the already focused
+//       window), "" when the focus changed on the endpoint itself or through a v1/v2 controller.
+//     <window> gains (each key is OMITTED when it has its default: "" / 0 / false / [0,0]):
+//       "class":"firefox","instance":"Navigator"   WM_CLASS ("app" stays and equals "class")
+//       "role":"browser"                           WM_WINDOW_ROLE
+//       "transient_for":123                        WM_TRANSIENT_FOR window (0 / absent = none)
+//       "modal":true,"urgent":true                 also present as "modal" / "urgent" in "state"
+//       "min":[w,h],"max":[w,h],"inc":[w,h],"base":[w,h]   WM_NORMAL_HINTS, client-area px ("base" is an
+//                                                  addition to the ADR sketch: resize increments count from it)
+//       "icon":17                                  icon serial: changes when the icon changes, 0 = no icon
+//       "desktop_file":"firefox.desktop"           best effort
+//       "focus_client":"<client id>"               client that last focused this window (see focus_owner);
+//                                                  kept while the window is unfocused, "" once the endpoint
+//                                                  itself focuses it or that client disconnects
+//       "state" may contain "maximised" for a window the AGENT maximised without the WM (see maximise).
+//     {"type":"icon","req":7,"id":123,"serial":17,"w":48,"h":48,"format":"argb32","data":"<base64>"}
+//       Answer to get_icon, followed by the usual {"type":"result","req":7,"ok":true}. The image is the
+//       _NET_WM_ICON entry nearest to 48 px (smallest one >= 48, else the largest), box-filtered down to at most
+//       64x64. "data" is w*h*4 bytes, rows top to bottom, each pixel B,G,R,A (little-endian 0xAARRGGBB,
+//       NOT premultiplied). A window without an icon answers result "no_icon" and no icon line.
+//     {"type":"apps","req":9,"more":true,"apps":[{"id":"firefox.desktop","name":"Firefox",
+//        "generic":"Web Browser","comment":"..","categories":["Network"],
+//        "icon":"<base64>","icon_format":"png"|"argb32","icon_w":48,"icon_h":48}]}
+//       Answer to list_apps. DEVIATION from the ADR sketch: the catalogue is PAGED - several `apps` lines with
+//       the same req, every one but the last carrying "more":true, each line well under the message size cap;
+//       the {"type":"result"} line follows the last page. "icon" is optional. For "png" it is a complete PNG
+//       file no larger than 64x64 px (icon_w/icon_h repeat its IHDR size); for "argb32" it is icon_w*icon_h*4
+//       bytes in the pixel format of `icon`. At most Limits::maxApps entries in total.
+//     {"type":"stats","load":[0.42,0.30,0.25],"cpus":16,"cpu_pct":7.5,"mem_total":..,"mem_available":..,
+//      "swap_total":..,"swap_free":..,"uptime_s":..,"hostname":"..","windows":12}
+//       Memory in bytes; cpu_pct is the busy share (0..100) of all CPUs since the previous stats line of this
+//       connection (since the subscription for the first one); "windows" counts managed top-level windows.
+//   controller -> agent (v3 connections only)
+//     {"type":"maximise","req":5,"id":123,"w":2560,"h":1380}
+//       w,h = the requesting client's work area (optional; absent/0 = "as large as the endpoint allows").
+//       When the WM implements _NET_WM_STATE maximisation AND the size the WM would give the window fits the
+//       work area (or none was given) the WM maximises it. Otherwise the agent itself resizes the window to
+//       min(work area, endpoint work area) (size hints honoured), moves it to the endpoint work area's origin
+//       so that all of it stays clickable, and reports "maximised" in the window state until a restore, a
+//       resize / move_resize request, or the window's size changing by other means.
+//     {"type":"restore","req":5,"id":123}        undo maximise: back to the pre-maximise size. No-op (ok) otherwise.
+//     {"type":"fullscreen"|"unfullscreen","req":5,"id":123}      _NET_WM_STATE_FULLSCREEN; "unsupported" without it
+//     {"type":"resize","req":6,"id":123,"w":800,"h":600}
+//       Client-area size only; the agent applies the size hints (constrainSize) and never moves the window,
+//       except to pull it back inside the desktop when it would otherwise hang off-screen (where pointer
+//       input cannot reach). Clears a maximised state. The effect shows up as window_changed for everybody.
+//     {"type":"get_icon","req":7,"id":123}
+//     {"type":"list_apps","req":9}
+//     {"type":"launch","req":10,"app":"firefox.desktop"}
+//       Starts a catalogue entry BY ID ONLY: the id must be one the catalogue lists ("unknown_app" otherwise;
+//       ids are never turned into paths). The entry's Exec line is split per the Desktop Entry spec, field
+//       codes are stripped, and the program is exec'd directly (no shell) as the agent's user in its own
+//       session (setsid). Errors: "unknown_app", "exec_failed". The agent logs the app id only.
+//     {"type":"subscribe_stats","req":11,"interval_ms":2000}
+//       Periodic `stats` lines for this connection; one is sent right away. 0 = stop; otherwise clamped to
+//       [1000, 3600000].
+//
 // There is deliberately NO kill/terminate request. Everything the agent sends is remote input: parsing is
 // strict and bounded (Limits); any violation is ErrorCode::ProtocolError / ResourceExhausted and the
 // caller should drop the agent connection.
@@ -50,6 +139,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -63,7 +153,7 @@
 namespace rws::seamless {
 
 inline constexpr int kProtocolVersion = 1;     // version of the agent's hello line (always 1, see above)
-inline constexpr int kProtocolVersionMax = 2;  // highest version this library speaks (controller hello)
+inline constexpr int kProtocolVersionMax = 3;  // highest version this library speaks (controller hello)
 
 struct Limits {
     std::size_t maxMessageBytes = 1u << 20;
@@ -78,6 +168,21 @@ struct Limits {
     std::int32_t maxDimension = 32767;    // w,h bound (also desktop size)
     std::int32_t maxFrameExtent = 1024;
     std::int32_t maxWheelSteps = 32;
+    // --- protocol v3 ---
+    std::size_t maxClients = 16;            // presence entries
+    std::size_t maxClientIdBytes = 64;      // [A-Za-z0-9._-]+
+    std::size_t maxClientNameBytes = 64;
+    std::size_t maxRoleBytes = 128;
+    std::size_t maxDesktopIdBytes = 255;    // desktop entry id ("org.foo.Bar.desktop")
+    std::int32_t maxIconExtent = 64;        // icon width / height
+    std::size_t maxPngIconBytes = 48 * 1024;
+    std::size_t maxApps = 1024;             // whole catalogue (all pages)
+    std::size_t maxAppsPerMessage = 256;
+    std::size_t maxAppNameBytes = 128;      // name, generic name
+    std::size_t maxAppCommentBytes = 256;
+    std::size_t maxAppCategories = 16;
+    std::size_t maxAppCategoryBytes = 48;
+    std::size_t maxHostnameBytes = 255;
 };
 
 struct Hello {
@@ -86,7 +191,7 @@ struct Hello {
     SeamlessMode mode = SeamlessMode::Unsupported;
     std::vector<std::string> caps;
     std::int32_t desktopWidth = 0, desktopHeight = 0;
-    int maxVersion = kProtocolVersion;  // "max_version"; >= 2 offers the v2 controller hello
+    int maxVersion = kProtocolVersion;  // "max_version"; >= 2 offers the v2 controller hello, >= 3 the v3 one
     // Refusal (see above): non-empty `error` token ("busy") + human-readable reason; the agent then hangs up.
     std::string error{}, reason{};
 };
@@ -97,7 +202,7 @@ struct InputOwner { bool input = false; std::string reason{}; };
 // Agent's answer to the controller's v2 hello: what is actually switched on for this connection.
 struct HelloAck {
     std::uint64_t req = 0;
-    int version = kProtocolVersionMax;
+    int version = 2;      // 2 or 3: what this connection speaks from now on (min of asked and supported)
     bool frames = false;  // binary frame channel is on from the next byte
     PixelEncoding encoding = PixelEncoding::Raw;
     bool input = false;   // pointer / key requests are honoured
@@ -111,7 +216,67 @@ struct WindowChanged { std::uint64_t seq = 0; RemoteWindow window; };
 struct WindowRemoved { std::uint64_t seq = 0; RemoteWindowId id = 0; };
 struct RequestResult { std::uint64_t req = 0; bool ok = false; std::string error; };
 
-using AgentMessage = std::variant<Hello, DesktopSnapshot, WindowAdded, WindowChanged, WindowRemoved, RequestResult, HelloAck, Sync, InputOwner>;
+
+// ---- Protocol v3 (see the spec above) ----------------------------------------------------------------------
+// A controller's identity. id: 1..Limits::maxClientIdBytes of [A-Za-z0-9._-] (e.g. a UUID), stable per client
+// installation; name: display name; color: "#rrggbb" (lower or upper case hex).
+struct ClientIdentity {
+    std::string id, name, color;
+    bool operator==(const ClientIdentity&) const = default;
+};
+bool validClientId(std::string_view id, const Limits& limits = {}) noexcept;
+bool validClientColor(std::string_view color) noexcept;  // exactly "#rrggbb"
+struct ClientInfo {
+    std::string id, name, color;
+    bool input = false;  // this client may inject input
+    bool self = false;   // this entry is the receiving connection
+    bool operator==(const ClientInfo&) const = default;
+};
+struct Presence { std::vector<ClientInfo> clients; };
+// Remote keyboard focus: window (0 = none) and the client that caused it ("" = endpoint / unknown).
+struct FocusOwner {
+    RemoteWindowId id = 0;
+    std::string client;
+    bool operator==(const FocusOwner&) const = default;
+};
+// A window icon: w*h*4 bytes, rows top to bottom, pixels B,G,R,A (little-endian 0xAARRGGBB), not premultiplied.
+struct WindowIcon {
+    std::uint64_t req = 0;
+    RemoteWindowId id = 0;
+    std::uint32_t serial = 0;
+    std::int32_t width = 0, height = 0;
+    std::vector<std::uint8_t> argb;
+    bool operator==(const WindowIcon&) const = default;
+};
+enum class IconFormat : std::uint8_t { None, Png, Argb32 };
+struct AppEntry {
+    std::string id;       // desktop entry id; the only thing `launch` accepts
+    std::string name, genericName, comment;
+    std::vector<std::string> categories;
+    IconFormat iconFormat = IconFormat::None;
+    std::int32_t iconWidth = 0, iconHeight = 0;
+    std::vector<std::uint8_t> icon;  // Png: a PNG file (<= 64x64); Argb32: iconWidth*iconHeight*4 bytes as WindowIcon
+    bool operator==(const AppEntry&) const = default;
+};
+struct AppList {
+    std::uint64_t req = 0;
+    std::vector<AppEntry> apps;
+    bool more = false;  // further pages with the same req follow
+};
+struct HostStats {
+    double load1 = 0, load5 = 0, load15 = 0;
+    std::uint32_t cpus = 0;
+    double cpuPercent = 0;  // 0..100, all CPUs
+    std::uint64_t memTotal = 0, memAvailable = 0, swapTotal = 0, swapFree = 0;  // bytes
+    std::uint64_t uptimeSeconds = 0;
+    std::string hostname;
+    std::uint32_t windows = 0;
+    bool operator==(const HostStats&) const = default;
+};
+inline constexpr std::uint32_t kMinStatsIntervalMs = 1000, kMaxStatsIntervalMs = 3600 * 1000;
+
+using AgentMessage = std::variant<Hello, DesktopSnapshot, WindowAdded, WindowChanged, WindowRemoved, RequestResult, HelloAck, Sync,
+                                  InputOwner, Presence, FocusOwner, WindowIcon, AppList, HostStats>;
 
 // Per-window update-rate tier of the frame stream. The agent never exceeds the tier's rate and always sends
 // the latest contents (damage accumulates while a window waits; nothing is queued).
@@ -153,22 +318,31 @@ struct KeyInput {
     bool operator==(const KeyInput&) const = default;
 };
 struct ControllerHello {
-    int version = kProtocolVersionMax;
+    int version = 2;      // 3 requires `client` (see the v3 spec above)
     bool frames = false;
     bool input = false;
     std::vector<PixelEncoding> encodings;  // accepted, in order of preference
+    ClientIdentity client{};               // version >= 3 only
     bool operator==(const ControllerHello&) const = default;
 };
 
 struct Request {
-    enum class Kind { Focus, Raise, Close, MoveResize, Minimise, Snapshot, Hello, SetTier, Pointer, Key, Refresh, SyncAck } kind = Kind::Focus;
+    enum class Kind {
+        Focus, Raise, Close, MoveResize, Minimise, Snapshot, Hello, SetTier, Pointer, Key, Refresh, SyncAck,
+        // v3
+        Maximise, Restore, Fullscreen, Unfullscreen, Resize, GetIcon, ListApps, Launch, SubscribeStats,
+    } kind = Kind::Focus;
     std::uint64_t req = 0;  // SyncAck: the acknowledged sync seq
     RemoteWindowId window = 0;
-    Rect rect;  // MoveResize only: requested client rect in remote px
+    // MoveResize: requested client rect in remote px. Resize: rect.w/h = size. Maximise: rect.w/h = the
+    // requesting client's work area (0,0 = not given). x,y are unused (0) for Resize / Maximise.
+    Rect rect;
     StreamTier tier = StreamTier::Auto;  // SetTier
     PointerInput pointer{};              // Pointer
     KeyInput key{};                      // Key
     ControllerHello hello{};             // Hello
+    std::string app{};                   // Launch: desktop entry id
+    std::uint32_t intervalMs = 0;        // SubscribeStats (0 = stop)
     bool operator==(const Request&) const = default;
 };
 const char* toString(Request::Kind) noexcept;
@@ -180,15 +354,31 @@ Result<Request> parseRequest(std::string_view line, const Limits& limits = {});
 // Encoders return one line INCLUDING the trailing '\n'. Strings are truncated to the default caps on a
 // UTF-8 boundary and invalid UTF-8 is replaced, so a well-behaved agent never trips the parser.
 std::string encode(const Hello&);
-std::string encode(const DesktopSnapshot&);
-std::string encode(const WindowAdded&);
-std::string encode(const WindowChanged&);
+// Window-carrying messages take the wire version of the receiving connection: with `version` < 3 the v3 window
+// keys are left out (exactly the v2 wire). v3 keys with default values are always omitted.
+std::string encode(const DesktopSnapshot&, int version = kProtocolVersionMax);
+std::string encode(const WindowAdded&, int version = kProtocolVersionMax);
+std::string encode(const WindowChanged&, int version = kProtocolVersionMax);
 std::string encode(const WindowRemoved&);
 std::string encode(const RequestResult&);
 std::string encode(const HelloAck&);
 std::string encode(const Sync&);
 std::string encode(const InputOwner&);
+std::string encode(const Presence&);
+std::string encode(const FocusOwner&);
+std::string encode(const WindowIcon&);
+// One page. Entries are dropped from the end when the line would exceed Limits{}.maxMessageBytes; callers that
+// page (the agent) keep lines far smaller than that.
+std::string encode(const AppList&);
+std::string encode(const HostStats&);
 std::string encode(const Request&);
+
+// Standard base64 (RFC 4648, with padding). The decoder is strict: no whitespace, canonical padding, and
+// ResourceExhausted when the decoded size would exceed `maxBytes`.
+std::string base64Encode(std::span<const std::uint8_t> bytes);
+Result<std::vector<std::uint8_t>> base64Decode(std::string_view text, std::size_t maxBytes);
+// Width/height from the IHDR of a PNG file; nullopt when `bytes` does not start like a PNG.
+std::optional<Size> pngDimensions(std::span<const std::uint8_t> bytes) noexcept;
 
 // Removes C0/C1-style control bytes and Unicode bidi override/isolate controls from text that will be
 // rendered in local chrome (title spoofing defence). Exposed for tests.

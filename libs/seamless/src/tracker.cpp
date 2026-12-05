@@ -143,6 +143,10 @@ std::vector<WindowEvent> WindowTracker::rebuild() {
         if (a.parent != b.parent || o.attachedTo != t.attachedTo) bits |= kChangedParent;
         if (a.appId != b.appId || a.pid != b.pid || a.type != b.type || a.frame != b.frame) bits |= kChangedOther;
         if (o.role != t.role) bits |= kChangedRole;
+        if (a.wmClass != b.wmClass || a.wmInstance != b.wmInstance || a.role != b.role || a.transientFor != b.transientFor ||
+            a.hints != b.hints || a.iconSerial != b.iconSerial || a.desktopFile != b.desktopFile)
+            bits |= kChangedMeta;
+        if (a.focusClient != b.focusClient) bits |= kChangedFocusClient;
         if (bits != 0) changed.push_back({WindowEvent::Kind::Changed, bits, t});
     }
     tracked_ = std::move(next);

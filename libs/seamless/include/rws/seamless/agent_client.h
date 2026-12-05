@@ -1,4 +1,4 @@
-// Controller-side client for rws-seamless-agent (ADR 0009). Qt-free; owns one worker thread.
+// Controller-side client for rws-seamless-agent (ADR 0009, protocol v3: ADR 0010). Qt-free; owns one worker thread.
 // Connects over loopback TCP or a unix socket (the agent is unauthenticated, so non-loopback TCP is refused:
 // reach remote agents through the companion channel or an SSH tunnel that terminates on loopback).
 #pragma once
@@ -8,7 +8,9 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -47,6 +49,11 @@ struct AgentClientOptions {
     bool inputInjection = true;   // negotiate pointer/key injection when the agent offers it
     bool preferRawPixels = false; // ask for uncompressed pixels (loopback / same-host agents)
     FrameLimits frameLimits{};
+    // Protocol v3 (ADR 0010). With a valid identity (validClientId / validClientColor) and an agent that offers
+    // "max_version" >= 3 the client negotiates v3: multi-client input, presence, focus ownership, window
+    // metadata, icons, maximise/resize, app catalogue, host statistics. With an empty id (the default) the
+    // client behaves exactly as before (v2). An invalid identity makes start() fail with InvalidArgument.
+    ClientIdentity client{};
 };
 
 // One live per-window pixel stream (thread-safe snapshot, see AgentClient::streams()).
@@ -65,7 +72,21 @@ const char* toString(AgentConnectionState) noexcept;
 struct ConnectionChanged { AgentConnectionState state = AgentConnectionState::Stopped; Error error{}; };
 struct CapabilitiesChanged { SeamlessCapabilities capabilities; std::int32_t desktopWidth = 0, desktopHeight = 0; };
 struct RequestCompleted { RequestResult result; };
-using AgentClientEvent = std::variant<ConnectionChanged, CapabilitiesChanged, WindowEvent, RequestCompleted>;
+// --- Protocol v3 events (only on a connection that negotiated v3) ---
+// Who is attached to the agent right now (v3 controllers; `self` marks this client). Empty on disconnect.
+struct PresenceChanged { std::vector<ClientInfo> clients; };
+// The remote keyboard focus moved or changed hands. window 0 = nothing focused; client "" = the endpoint
+// itself / a v1-v2 controller. `self`: client is this AgentClient's own identity.
+struct FocusOwnerChanged { RemoteWindowId window = 0; std::string client; bool self = false; };
+// Answer to requestIcon() (a RequestCompleted with the same req follows).
+struct WindowIconReceived { WindowIcon icon; };
+// Answer to listApps(): the whole catalogue (pages already joined; a RequestCompleted with the same req follows).
+struct AppsListed { std::uint64_t req = 0; std::vector<AppEntry> apps; };
+// Periodic host statistics after subscribeStats().
+struct HostStatsUpdated { HostStats stats; };
+// NOTE: alternatives are only ever appended; consumers should use std::get_if / a visitor with a catch-all.
+using AgentClientEvent = std::variant<ConnectionChanged, CapabilitiesChanged, WindowEvent, RequestCompleted, PresenceChanged,
+                                      FocusOwnerChanged, WindowIconReceived, AppsListed, HostStatsUpdated>;
 
 class AgentClient {
 public:
@@ -126,6 +147,37 @@ public:
     Result<std::uint64_t> sendPointer(RemoteWindowId id, const PointerInput& input);
     Result<std::uint64_t> sendKey(RemoteWindowId id, const KeyInput& input);
 
+    // --- Protocol v3 (ADR 0010): desktop mode ---------------------------------------------------------------
+    // Everything below returns Unsupported unless this connection negotiated v3 (protocolVersion() == 3, i.e.
+    // AgentClientOptions::client is set and the agent offers v3) and Unavailable while not connected.
+    // With v3, sendPointer / sendKey work for every client at once (capabilities().multiInput); the agent
+    // serialises them and attributes the resulting focus change to the sender (FocusOwnerChanged,
+    // RemoteWindow::focusClient).
+    int protocolVersion() const;                 // 0 while not connected, else 1, 2 or 3
+    std::vector<ClientInfo> presence() const;    // last PresenceChanged
+    FocusOwner focusOwner() const;               // last FocusOwnerChanged ({0,""} when unknown)
+    std::optional<HostStats> hostStats() const;  // last HostStatsUpdated of this connection
+    // Shared window state. The effect arrives as WindowEvent::Changed (geometry / state) for every client.
+    // maximise: `workArea` is this client's work area in px ({} = as large as the endpoint allows); the window
+    // ends up no larger than it and is reported with state.maximised. restore undoes it.
+    Result<std::uint64_t> maximise(RemoteWindowId id, Size workArea = {});
+    Result<std::uint64_t> restore(RemoteWindowId id);
+    Result<std::uint64_t> setFullscreen(RemoteWindowId id, bool fullscreen);
+    // Client-area size only (the remote position is never changed on behalf of a client); the agent applies
+    // the window's size hints (see constrainSize / RemoteWindow::hints to predict the result).
+    Result<std::uint64_t> resize(RemoteWindowId id, Size size);
+    // Fetch the window's icon (RemoteWindow::iconSerial != 0): WindowIconReceived, then RequestCompleted.
+    // A window without an icon completes with error "no_icon".
+    Result<std::uint64_t> requestIcon(RemoteWindowId id);
+    // Desktop-entry catalogue: AppsListed, then RequestCompleted. launchApp starts an entry by its id
+    // (AppEntry::id; InvalidArgument for anything that cannot be an id); errors "unknown_app", "exec_failed".
+    Result<std::uint64_t> listApps();
+    Result<std::uint64_t> launchApp(std::string_view desktopId);
+    // Periodic HostStatsUpdated every `intervalMs` (clamped to [1000, 3600000]); 0 stops. The subscription is
+    // remembered and re-established after a reconnect. May be called before the connection is up (returns 0
+    // then; otherwise the request id).
+    Result<std::uint64_t> subscribeStats(std::uint32_t intervalMs);
+
 private:
     void run();
     bool session(int fd, Error& why);
@@ -136,6 +188,7 @@ private:
     void dropWindows();
     Result<std::uint64_t> enqueue(Request::Kind kind, SeamlessAction action, RemoteWindowId id, const Rect& rect);
     Result<std::uint64_t> enqueueV2(Request request, bool needInput, bool acknowledged);
+    Result<std::uint64_t> enqueueV3(Request request);
     bool handleFrame(const std::string& payload, Error& why);
     void closeStream(RemoteWindowId id);
     void closeAllStreams();
@@ -176,6 +229,13 @@ private:
     bool framesVerified_ = false;                   // worker only: a frame was decoded on this connection
     bool framesDisabled_ = false;                   // worker only: frame channel misbehaved; stay RegionCarved
     std::string framesNote_;                        // worker only: why per-window capture is not in use
+    int version_ = 0;                               // under mutex_: negotiated protocol version of this connection
+    std::vector<ClientInfo> presence_;              // under mutex_
+    FocusOwner focusOwner_;                         // under mutex_
+    std::optional<HostStats> hostStats_;            // under mutex_
+    std::uint32_t statsIntervalMs_ = 0;             // under mutex_: wanted subscription (survives reconnects)
+    std::uint64_t appsReq_ = 0;                     // worker only: catalogue pages being collected
+    std::vector<AppEntry> appsPending_;             // worker only
     std::uint64_t nextReq_ = 1;
     bool stopping_ = false;
     bool started_ = false;

@@ -182,7 +182,7 @@ DesktopSnapshot collect(X& x) {
 Hello makeHello(X& x, const DesktopSnapshot& s, const Capture& capture, const Input& input) {
     Hello h;
     h.agent = "rws-seamless-agent/0.3 (x11)";
-    h.maxVersion = kProtocolVersionMax;
+    h.maxVersion = 2;
     h.desktopWidth = std::max(1, s.desktopWidth);
     h.desktopHeight = std::max(1, s.desktopHeight);
     if (!x.ewmhWm || !(x.supports("_NET_CLIENT_LIST_STACKING") || x.supports("_NET_CLIENT_LIST"))) {
@@ -608,7 +608,7 @@ int main(int argc, char** argv) {
                 // Explicit refusal instead of leaving the connection unanswered in the listen queue.
                 Hello h;
                 h.agent = "rws-seamless-agent/0.3 (x11)";
-                h.maxVersion = kProtocolVersionMax;
+                h.maxVersion = 2;
                 h.desktopWidth = desktopW;
                 h.desktopHeight = desktopH;
                 h.error = "busy";

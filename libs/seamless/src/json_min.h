@@ -23,10 +23,15 @@ public:
     bool is_boolean() const noexcept { return type_ == Type::Bool; }
     bool is_number_unsigned() const noexcept { return type_ == Type::UInt; }
     bool is_number_integer() const noexcept { return type_ == Type::UInt || type_ == Type::Int; }
+    bool is_number() const noexcept { return type_ == Type::UInt || type_ == Type::Int || type_ == Type::Double; }
 
     bool boolean() const noexcept { return bool_; }
     std::uint64_t u64() const noexcept { return uint_; }   // valid for UInt
     std::int64_t i64() const noexcept { return int_; }     // valid for Int (negative values)
+    // Any number as a double (may be +-inf for an out-of-range literal; callers range-check).
+    double number() const noexcept {
+        return type_ == Type::UInt ? static_cast<double>(uint_) : type_ == Type::Int ? static_cast<double>(int_) : double_;
+    }
     const std::string& str() const noexcept { return string_; }
     const std::vector<json>& items() const noexcept { return array_; }
     std::size_t size() const noexcept { return type_ == Type::Array ? array_.size() : object_.size(); }
@@ -39,6 +44,7 @@ private:
     bool bool_ = false;
     std::uint64_t uint_ = 0;
     std::int64_t int_ = 0;
+    double double_ = 0;
     std::string string_;
     std::vector<json> array_;
     std::vector<std::pair<std::string, json>> object_;

@@ -40,6 +40,16 @@ struct SeamlessCapabilities {
     bool popupTracking = false;         // override-redirect menus/popups are reported
     bool inputInjection = false;        // agent injects pointer/key input per window (protocol v2, acknowledged)
     bool cursorShape = false;           // agent sends the remote cursor image on the frame channel
+    // Protocol v3 (ADR 0010). fromAgent() sets these from the caps the agent OFFERS; AgentClient reports them
+    // only once the agent acknowledged version 3 for this connection (protocolVersion == 3).
+    int protocolVersion = 0;            // negotiated: 0 unknown / not connected, 1, 2 or 3
+    bool multiInput = false;            // every input-capable v3 controller injects (no exclusive owner)
+    bool presence = false;              // presence + focus_owner broadcasts, per-window focusClient
+    bool windowMeta = false;            // class/instance/role/transient/urgent/size hints/desktop file
+    bool icons = false;                 // per-window icon serial + requestIcon()
+    bool apps = false;                  // desktop-entry catalogue + launch by id
+    bool stats = false;                 // host statistics subscription
+    bool windowStates = false;          // maximise / restore / fullscreen / resize requests (implied by v3)
     std::string agent;                  // agent identification string (remote-claimed)
     std::vector<std::string> limits;    // human-readable, shown in the capability panel
 

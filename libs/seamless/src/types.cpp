@@ -49,6 +49,25 @@ Rect RemoteWindow::frameRect() const noexcept {
     return Rect{s(x), s(y), s(w), s(h)};
 }
 
+Size constrainSize(const SizeHints& hints, Size wanted) noexcept {
+    auto axis = [](std::int32_t v, std::int32_t mn, std::int32_t mx, std::int32_t inc, std::int32_t base) {
+        mn = std::max<std::int32_t>(mn, 1);
+        v = std::max(v, mn);
+        if (mx >= mn) v = std::min(v, mx);
+        if (inc > 1) {
+            if (base <= 0) base = mn;  // ICCCM: the minimum size stands in for a missing base size
+            if (v >= base) {
+                std::int32_t r = base + ((v - base) / inc) * inc;
+                if (r < mn && (mx < mn || r <= mx - inc)) r += inc;
+                v = std::max(r, 1);
+            }
+        }
+        return v;
+    };
+    return Size{axis(wanted.w, hints.min.w, hints.max.w, hints.inc.w, hints.base.w),
+                axis(wanted.h, hints.min.h, hints.max.h, hints.inc.h, hints.base.h)};
+}
+
 void computeOcclusion(std::vector<RemoteWindow>& windows) noexcept {
     auto visible = [](const RemoteWindow& w) { return w.state.mapped && !w.state.minimised; };
     for (auto& w : windows) {

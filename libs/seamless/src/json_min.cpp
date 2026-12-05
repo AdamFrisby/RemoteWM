@@ -1,5 +1,8 @@
 #include "json_min.h"
 
+#include <algorithm>
+#include <cstdlib>
+
 namespace rws::seamless::detail {
 
 namespace {
@@ -148,9 +151,14 @@ private:
             if (i_ >= s_.size() || s_[i_] < '0' || s_[i_] > '9') return false;
             while (i_ < s_.size() && s_[i_] >= '0' && s_[i_] <= '9') ++i_;
         }
-        (void)start;
-        // The protocol only uses integers; anything else is kept as an opaque "Double" (value not needed).
-        if (!integer || overflow || (neg && mag > (1ull << 63))) { v.type_ = json::Type::Double; return true; }
+        // Integers are exact; everything else (fractions, exponents, out-of-range integers) is a double. The
+        // token is at most a few bytes of validated JSON number syntax, so strtod on a bounded copy is safe.
+        if (!integer || overflow || (neg && mag > (1ull << 63))) {
+            v.type_ = json::Type::Double;
+            const std::string token(s_.substr(start, std::min<std::size_t>(i_ - start, 64)));
+            v.double_ = std::strtod(token.c_str(), nullptr);
+            return true;
+        }
         if (neg && mag != 0) {
             v.type_ = json::Type::Int;
             v.int_ = mag == (1ull << 63) ? INT64_MIN : -static_cast<std::int64_t>(mag);
