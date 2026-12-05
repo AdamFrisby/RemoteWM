@@ -24,9 +24,12 @@ WindowManager::WindowManager(QQmlEngine* engine, WorkspaceController* workspace,
       m_workspace(workspace),
       m_shell(shell),
       m_options(options),
-      m_component(engine) {
+      m_component(engine),
+      m_desktopComponent(engine) {
     m_component.loadFromModule("Rws.Shell", "DisplayWindow");
+    m_desktop = shell->desktopMode();
     connect(workspace, &WorkspaceController::topologyApplied, this, &WindowManager::syncWindows);
+    connect(shell, &ShellController::modeChanged, this, &WindowManager::modeChanged);
 }
 
 WindowManager::~WindowManager() {
@@ -101,6 +104,7 @@ bool WindowManager::start(std::optional<L::Topology> simulated) {
         return false;
     }
     m_simulated = simulated.has_value();
+    m_started = true;
     if (!m_simulated) {
         auto* app = qGuiApp;
         connect(app, &QGuiApplication::screenAdded, this, [this](QScreen* s) {
@@ -130,6 +134,31 @@ bool WindowManager::start(std::optional<L::Topology> simulated) {
     return true;
 }
 
+void WindowManager::modeChanged() {
+    if (m_shell->desktopMode() == m_desktop)
+        return;
+    m_desktop = m_shell->desktopMode();
+    if (!m_started)
+        return;  // start() creates the right kind
+    // One surface per display either way; only the component differs. Sessions, layout and focus are untouched.
+    for (Entry& e : m_entries)
+        if (e.window) {
+            e.window->hide();
+            e.window->deleteLater();
+        }
+    m_entries.clear();
+    syncWindows();
+    if (m_entries.empty() && !m_fallingBack) {
+        // The other mode's window cannot be created (broken QML): never leave the user without a window.
+        m_fallingBack = true;
+        rws::log::error("shell.windows", "mode_switch_failed", {{"reason", m_error.left(300).toStdString()}});
+        emit m_shell->backend()->notification(S("error"), S("Display mode"),
+                                              S("Cannot show that mode: ") + m_error.left(200));
+        m_shell->setMode(m_desktop ? S("tiles") : S("desktop"));  // re-enters and rebuilds the previous kind
+        m_fallingBack = false;
+    }
+}
+
 void WindowManager::screensChanged() {
     if (m_simulated)
         return;
@@ -145,13 +174,16 @@ void WindowManager::simulateDisplayChange(const L::Topology& t) {
 }
 
 QQuickWindow* WindowManager::createWindow(int displayIndex) {
-    QObject* obj = m_component.createWithInitialProperties(
+    QQmlComponent& component = m_desktop ? m_desktopComponent : m_component;
+    if (m_desktop && m_desktopComponent.status() == QQmlComponent::Null)
+        m_desktopComponent.loadFromModule("Rws.Shell", "DesktopWindow");
+    QObject* obj = component.createWithInitialProperties(
         {{S("displayIndex"), displayIndex},
          {S("fullscreenMode"), m_options.fullscreen || m_options.fill || m_simulated}},
         m_engine->rootContext());
     auto* w = qobject_cast<QQuickWindow*>(obj);
     if (!w) {
-        m_error = m_component.errorString();
+        m_error = component.errorString();
         rws::log::error("shell.windows", "window_create_failed", {{"reason", m_error.left(300).toStdString()}});
         delete obj;
         return nullptr;

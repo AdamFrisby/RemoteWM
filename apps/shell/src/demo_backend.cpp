@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "rws/base/log.h"
+#include "rws/input/keymap.h"
 #include "rws/layout/zones.h"
 #include "rws/render/frame_source_registry.h"
 
@@ -136,8 +137,12 @@ DemoBackend::DemoBackend(const L::Topology& desk, QObject* parent) : ShellBacken
 
 DemoBackend::~DemoBackend() {
     if (auto* reg = FrameSourceRegistry::instance())
+    {
         for (const Endpoint& e : m_eps)
             reg->remove(S("surface:") + e.id);
+        for (const DeskWin& w : m_desk)
+            reg->remove(S("surface:demo-win-") + w.id);
+    }
 }
 
 void DemoBackend::addDemoEndpoint(Endpoint e, int variant) {
@@ -348,6 +353,10 @@ void DemoBackend::publishWorkspaces() {
 }
 
 void DemoBackend::publishWindows() {
+    if (m_desktopDemo) {
+        publishDeskWindows();
+        return;
+    }
     QVariantList rows;
     for (const Win& w : m_wins) {
         const Endpoint* e = ep(w.endpointId);
@@ -666,9 +675,30 @@ bool DemoBackend::invokeCommand(const QString& id, const QVariantMap& args) {
     return unsupported(S("Unknown command"), id);
 }
 
-void DemoBackend::sendKey(const rws::SessionId& session, const rws::input::KeyEvent&, quint64) {
+void DemoBackend::sendKey(const rws::SessionId& session, const rws::input::KeyEvent& ev, quint64 windowId) {
     ++m_keyEvents;  // contents intentionally not recorded
     m_lastSession = idString(session);
+    if (!m_desktopDemo || !windowId)
+        return;
+    // Desktop demo: the addressed window takes the remote focus for this client, and printable keys show up in
+    // its (synthetic) content so that typing is visible.
+    for (DeskWin& w : m_desk) {
+        if (w.number != windowId)
+            continue;
+        m_lastKeyWindow = w.id;
+        const bool refocus = w.focusClient != S("demo-self");
+        w.focusClient = S("demo-self");
+        if (ev.pressed && ev.unicode >= 0x20 && ev.unicode != 0x7f && w.typed.size() < 200) {
+            const char32_t c = ev.unicode;
+            w.typed += QString::fromUcs4(&c, 1);
+            renderDeskWin(w);
+        } else if (ev.pressed && ev.usage == rws::input::key::Backspace && !w.typed.isEmpty()) {
+            w.typed.chop(1);
+            renderDeskWin(w);
+        }
+        if (refocus)
+            publishDeskWindows();
+    }
 }
 
 void DemoBackend::sendPointer(const rws::SessionId& session, const rws::input::PointerEvent& ev, quint32, quint64,
@@ -745,6 +775,27 @@ void DemoBackend::submitSecret(const QString& requestId, const QString& secret) 
 }
 
 void DemoBackend::windowCommand(const QString& id, const QString& action, const QRect& rect) {
+    if (m_desktopDemo) {
+        DeskWin* d = deskWin(id);
+        if (!d)
+            return;
+        if (action == S("close"))
+            removeDeskWin(id);
+        else if (action == S("focus")) {
+            for (DeskWin& o : m_desk)  // one remote focus per endpoint and client
+                if (o.endpointId == d->endpointId && o.focusClient == S("demo-self"))
+                    o.focusClient.clear();
+            d->focusClient = S("demo-self");
+            d->urgent = false;
+        } else if (action == S("resize") || action == S("moveResize"))
+            applySize(id, S("resize"), rect.size());
+        else if (action == S("maximise") || action == S("restore"))
+            applySize(id, action, {});
+        else
+            return;
+        publishDeskWindows();
+        return;
+    }
     Win* w = win(id);
     if (!w)
         return;
@@ -790,6 +841,10 @@ void DemoBackend::tickSecond() {
     }
     if (changed)
         publishEndpoints();
+    if (m_desktopDemo) {
+        tickDesktop();
+        return;
+    }
     // A window that appears and closes on its own (remote-initiated lifecycle).
     if (m_seconds % 8 == 3 && !win(S("w-win-browser"))) {
         if (Endpoint* e = ep(S("winbox")); e && e->source)

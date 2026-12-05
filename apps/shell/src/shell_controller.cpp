@@ -117,6 +117,7 @@ in::RouterConfig defaultConfig() {
     c.keymap.bind({in::key::N, 0}, {"workspace.switcher", {}});
     c.keymap.bind({in::key::T, 0}, {"layout.zones.edit", {}});
     c.keymap.bind({in::key::X, 0}, {"view.seamless.toggle", {}});
+    c.keymap.bind({in::key::D, in::ModShift}, {"view.mode.toggle", {}});
     c.keymap.bind({in::key::Backspace, 0}, {"security.shield", {{"state", "toggle"}}});
     c.keymap.bind({in::key::B, 0}, {"input.capture.toggle", {}});
     c.keymap.bind({in::key::Enter, in::ModShift}, {"tile.remote_resize", {}});
@@ -340,6 +341,9 @@ const std::vector<ShellController::CommandDef>& ShellController::commandDefs() c
         {S("tile.remote_resize"), S("Resize remote desktop to this tile (one-off)"), S("Tile"), {}},
         {S("layout.zones.edit"), S("Edit zones / templates"), S("Tile"), {}},
         {S("view.seamless.toggle"), S("Seamless windows mode"), S("Tile"), {}},
+        {S("view.mode.toggle"), S("Desktop mode / tile workspace"), S("Navigate"), {}},
+        {S("view.mode.desktop"), S("Desktop mode (window manager)"), S("Navigate"), {}},
+        {S("view.mode.tiles"), S("Tile workspace mode"), S("Navigate"), {}},
         {S("workspace.layout.save"), S("Save layout"), S("Tile"), {}},
         {S("workspace.layout.revert"), S("Revert layout / clear temporary geometry"), S("Tile"), {}},
         {S("workspace.layout.export"), S("Export layout as JSON"), S("Tile"), {}},
@@ -417,7 +421,57 @@ QVariantList ShellController::commandList() const {
                                   {S("enabled"), reason.isEmpty()},
                                   {S("reason"), reason}});
     }
+    if (m_desktop && m_desktopHooks)
+        for (const QVariant& v : m_desktopHooks->desktopCommands()) {
+            const QVariantMap c = v.toMap();
+            out.push_back(QVariantMap{{S("id"), c.value(S("id"))},
+                                      {S("title"), c.value(S("title"))},
+                                      {S("category"), S("Desktop")},
+                                      {S("keys"), QString()},
+                                      {S("binding"), c.value(S("binding"))},
+                                      {S("enabled"), true},
+                                      {S("reason"), QString()}});
+        }
     return out;
+}
+
+bool ShellController::setMode(const QString& mode) {
+    const bool desktop = mode == S("desktop");
+    if (!desktop && mode != S("tiles"))
+        return false;
+    if (desktop == m_desktop)
+        return true;
+    closeAllExcept(nullptr);
+    if (m_seamless) {  // seamless top-level windows and the desktop surface are alternatives
+        m_seamless = false;
+    }
+    m_desktop = desktop;
+    m_desktopUi = false;
+    m_activeWindow.clear();
+    m_uiDisplay = -1;
+    m_backend->setSeamlessActive(desktop);  // per-window streams run while their windows are shown
+    syncTarget();
+    if (m_adapter && m_inhibitHostShortcuts && desktop != m_adapter->shortcutsInhibited() &&
+        m_inputOwner != S("RemoteFocused") && m_inputOwner != S("RemoteExclusive"))
+        (void)m_adapter->setSystemShortcutsInhibited(desktop);  // the desktop's own shortcuts need the keys too
+    emit modeChanged();
+    emit uiChanged();
+    emit inputOwnerChanged();
+    emit leaderConfigChanged();
+    return true;
+}
+
+void ShellController::setDesktopUiActive(bool active) {
+    if (active == m_desktopUi)
+        return;
+    m_desktopUi = active;
+    emit uiChanged();
+}
+
+void ShellController::releaseHeldInput() {
+    execute(m_router.appDeactivated(nowNs()));
+    m_staleMods = m_physMods;
+    updateLeaderState(nullptr);
 }
 
 QVariantList ShellController::leaderHints() const {
@@ -713,7 +767,19 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
         }
         return m_backend->setWorkspaceProtected(ws.value(S("id")).toString(), !ws.value(S("layoutProtected")).toBool());
     }
+    if (id == S("view.mode.toggle") || id == S("view.mode.desktop") || id == S("view.mode.tiles"))
+        return setMode(id == S("view.mode.toggle") ? (m_desktop ? S("tiles") : S("desktop"))
+                                                    : id == S("view.mode.desktop") ? S("desktop") : S("tiles"));
+    if (id.startsWith(S("desktop.")))
+        return m_desktop && m_desktopHooks && m_desktopHooks->desktopCommand(id, args);
+    if (m_desktop && m_desktopHooks && id == S("workspace.overview"))
+        return m_desktopHooks->desktopCommand(S("desktop.overview"), args);
     if (id == S("view.seamless.toggle")) {
+        if (m_desktop) {
+            emit m_backend->notification(S("info"), S("Seamless windows"),
+                                         S("Desktop mode already shows remote windows; switch to the tile workspace first"));
+            return false;
+        }
         m_seamless = !m_seamless;
         if (!m_seamless)
             m_activeWindow.clear();
@@ -974,6 +1040,8 @@ void ShellController::execute(const in::Actions& actions) {
             const bool toWindow =
                 !m_activeWindow.isEmpty() &&
                 m_backend->remoteWindows()->byId(m_activeWindow).value(S("sessionId")).toString() == session;
+            if (toWindow && m_desktop && k->event.pressed)
+                emit windowKeySent(m_activeWindow);  // before sending: the notice is about who held the focus
             m_backend->sendKey(k->target, k->event, toWindow ? windowNumber(m_activeWindow) : 0);
         } else if (const auto* p = std::get_if<in::SendPointer>(&action)) {
             const QString session = idString(p->target);
@@ -1020,7 +1088,9 @@ void ShellController::execute(const in::Actions& actions) {
             m_inputOwner = S(in::toString(owner));
             ownerChanged = true;
             if (m_adapter && m_inhibitHostShortcuts) {
-                const bool remote = owner == in::Ownership::RemoteFocused || owner == in::Ownership::RemoteExclusive;
+                // Desktop mode keeps host shortcuts inhibited throughout: Alt+Tab, Meta+… are its own.
+                const bool remote = m_desktop || owner == in::Ownership::RemoteFocused ||
+                                    owner == in::Ownership::RemoteExclusive;
                 if (remote != m_adapter->shortcutsInhibited())
                     (void)m_adapter->setSystemShortcutsInhibited(remote);
             }
@@ -1087,9 +1157,9 @@ void ShellController::syncSessions() {
 
 void ShellController::syncTarget() {
     QString session;
-    if (m_seamless && !m_activeWindow.isEmpty())
+    if (windowInput() && !m_activeWindow.isEmpty())
         session = m_backend->remoteWindows()->byId(m_activeWindow).value(S("sessionId")).toString();
-    else
+    else if (!m_desktop)  // desktop mode has no tiles: without an active window nothing owns input
         session = m_workspace->sessionForTile(m_workspace->focusedTileId());
     std::optional<rws::SessionId> desired;
     if (!session.isEmpty())
@@ -1183,6 +1253,11 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
             m_physMods &= ~ownBit;
         m_staleMods &= ~ownBit;  // released, or freshly pressed (the router forwards this press to the target)
     }
+    // Desktop mode: the window manager sees keys first. Its shortcuts never reach a remote; the Leader, native text
+    // entry, the shell's own dialogs and exclusive capture take precedence over it.
+    if (m_desktop && m_desktopHooks && !m_router.leader().pending() && !shellUiActive() &&
+        !m_captured && m_desktopHooks->desktopKey(rawEv, qtKey, qtModifiers))
+        return true;
     in::KeyEvent ev = rawEv;
     const in::KeyChord leader = m_router.leader().config().leader;
     const bool leaderChord = ev.pressed && ev.usage == leader.key &&
@@ -1239,7 +1314,7 @@ bool ShellController::eventFilter(QObject* watched, QEvent* event) {
             if (display.isValid()) {
                 if (m_adapter)
                     m_adapter->setWindow(window);
-                if (!m_activeWindow.isEmpty()) {
+                if (!m_activeWindow.isEmpty() && !m_desktop) {
                     m_activeWindow.clear();
                     syncTarget();
                 }
@@ -1250,10 +1325,18 @@ bool ShellController::eventFilter(QObject* watched, QEvent* event) {
             }
             return false;
         }
+        case QEvent::Enter:
+            // Desktop mode: the transient UI (launcher, switcher, palette) follows the pointer's display.
+            if (m_desktop && window->property("rwsDisplayIndex").isValid())
+                setUiDisplay(window->property("rwsDisplayIndex").toInt());
+            return false;
         case QEvent::MouseMove:
         case QEvent::MouseButtonPress:
         case QEvent::MouseButtonRelease:
         case QEvent::Wheel: {
+            if (m_desktop && event->type() == QEvent::MouseButtonPress &&
+                window->property("rwsDisplayIndex").isValid())
+                setUiDisplay(window->property("rwsDisplayIndex").toInt());
             if (!(m_captured && m_relative))
                 return false;
             // Relative (raw) pointer: deltas only, pointer pinned to the window centre; nothing reaches local chrome.
@@ -1366,7 +1449,9 @@ void ShellController::tilePointer(const QString& tileId, int kind, double rx, do
 
 void ShellController::windowPointer(const QString& windowId, int kind, double rx, double ry, int, int button,
                                     double wheelDx, double wheelDy) {
-    if (m_backend->shielded() || !m_seamless)
+    if (m_backend->shielded() || !windowInput())
+        return;
+    if (m_desktop && (m_router.leader().pending() || localUiActive()))
         return;
     const QVariantMap win = m_backend->remoteWindows()->byId(windowId);
     if (win.isEmpty())
@@ -1380,8 +1465,9 @@ void ShellController::windowPointer(const QString& windowId, int kind, double rx
     } else {
         if (kind == 1 && windowId != m_activeWindow) {
             windowActivated(windowId);
-            return;
-        }  // the activating click is not forwarded
+            if (!m_desktop || windowId != m_activeWindow)
+                return;  // seamless: the activating click is not forwarded; desktop mode passes it on like a WM
+        }
         if (windowId != m_activeWindow)
             return;
     }
@@ -1393,7 +1479,7 @@ void ShellController::windowPointer(const QString& windowId, int kind, double rx
 
 void ShellController::windowActivated(const QString& windowId) {
     const QVariantMap row = m_backend->remoteWindows()->byId(windowId);
-    if (!m_seamless || windowId == m_activeWindow || row.isEmpty() || row.value(S("popup")).toBool())
+    if (!windowInput() || windowId == m_activeWindow || row.isEmpty() || row.value(S("popup")).toBool())
         return;
     m_activeWindow = windowId;
     m_backend->windowCommand(windowId, S("focus"));

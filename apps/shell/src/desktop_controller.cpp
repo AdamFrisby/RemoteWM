@@ -1,0 +1,2010 @@
+#include "desktop_controller.h"
+
+#include <QDateTime>
+#include <QFile>
+#include <QGuiApplication>
+#include <QKeySequence>
+#include <QMutex>
+#include <QQmlEngine>
+#include <QQuickImageProvider>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <algorithm>
+#include <cmath>
+
+#include "qt_input.h"
+#include "rws/base/log.h"
+#include "rws/render/frame_source_registry.h"
+
+namespace D = rws::desktop;
+namespace in = rws::input;
+
+namespace {
+QString S(const char* s) {
+    return QString::fromUtf8(s);
+}
+std::string str(const QString& s) {
+    return s.toStdString();
+}
+QString qs(const std::string& s) {
+    return QString::fromStdString(s);
+}
+QRectF toQRect(const D::Rect& r) {
+    return QRectF(r.x, r.y, r.w, r.h);
+}
+constexpr int kMaxWindows = 512;  // rows come from endpoints: bound what is modelled
+
+// Thumbnails for the software scene graph: frames are snapshotted on the GUI thread (frame sources are GUI-thread
+// only) and handed to the image provider, which may run on a loader thread.
+struct ThumbCache {
+    QMutex mutex;
+    QHash<QString, QImage> images;
+};
+ThumbCache& thumbCache() {
+    static ThumbCache c;
+    return c;
+}
+class WindowImageProvider final : public QQuickImageProvider {
+public:
+    WindowImageProvider() : QQuickImageProvider(QQuickImageProvider::Image) {}
+    QImage requestImage(const QString& id, QSize* size, const QSize& requested) override {
+        const QString key = id.section(QLatin1Char('?'), 0, 0);
+        QImage img;
+        {
+            QMutexLocker lock(&thumbCache().mutex);
+            img = thumbCache().images.value(key);
+        }
+        if (img.isNull()) {
+            img = QImage(2, 2, QImage::Format_RGB32);
+            img.fill(Qt::black);
+        }
+        if (requested.isValid() && !requested.isEmpty())
+            img = img.scaled(requested, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        if (size)
+            *size = img.size();
+        return img;
+    }
+};
+
+struct DefaultBinding {
+    const char* keys;
+    const char* command;
+    const char* title;
+    const char* argKey = nullptr;
+    int arg = 0;
+};
+// KDE / Windows-like defaults. Data, not code: a "keymap" list in the desktop state replaces it.
+const DefaultBinding kDefaultKeymap[] = {
+    {"Alt+Tab", "desktop.switcher.next", "Switch window"},
+    {"Alt+Shift+Tab", "desktop.switcher.previous", "Switch window (backwards)"},
+    {"Alt+`", "desktop.switcher.sameapp", "Switch between windows of this application"},
+    {"Meta+Tab", "desktop.overview", "Overview"},
+    {"Meta+W", "desktop.overview", "Overview"},
+    {"Meta+D", "desktop.show", "Show desktop"},
+    {"Alt+F1", "desktop.launcher", "Application launcher"},
+    {"Alt+F4", "desktop.window.close", "Close window"},
+    {"Alt+F3", "desktop.window.menu", "Window menu"},
+    {"Meta+Left", "desktop.window.snap.left", "Snap left"},
+    {"Meta+Right", "desktop.window.snap.right", "Snap right"},
+    {"Meta+Up", "desktop.window.snap.up", "Maximise / snap up"},
+    {"Meta+Down", "desktop.window.snap.down", "Restore / minimise"},
+    {"Meta+PgUp", "desktop.window.maximise", "Maximise / restore"},
+    {"Meta+PgDown", "desktop.window.minimise", "Minimise"},
+    {"Meta+Shift+Left", "desktop.window.to_display.previous", "Move window to the previous display"},
+    {"Meta+Shift+Right", "desktop.window.to_display.next", "Move window to the next display"},
+    {"Alt+F7", "desktop.window.move", "Move window with the keyboard"},
+    {"Alt+F8", "desktop.window.resize", "Resize window with the keyboard"},
+    {"Meta+Ctrl+Left", "desktop.switch.previous", "Previous desktop"},
+    {"Meta+Ctrl+Right", "desktop.switch.next", "Next desktop"},
+    {"Meta+Ctrl+Shift+Left", "desktop.window.to_desktop.previous", "Move window to the previous desktop"},
+    {"Meta+Ctrl+Shift+Right", "desktop.window.to_desktop.next", "Move window to the next desktop"},
+    {"Meta+Ctrl+D", "desktop.add", "New desktop"},
+    {"Meta+Ctrl+F4", "desktop.remove", "Remove this desktop"},
+    {"Meta+1", "desktop.switch", "Desktop 1", "index", 1},
+    {"Meta+2", "desktop.switch", "Desktop 2", "index", 2},
+    {"Meta+3", "desktop.switch", "Desktop 3", "index", 3},
+    {"Meta+4", "desktop.switch", "Desktop 4", "index", 4},
+    {"Meta+5", "desktop.switch", "Desktop 5", "index", 5},
+    {"Meta+6", "desktop.switch", "Desktop 6", "index", 6},
+    {"Meta+7", "desktop.switch", "Desktop 7", "index", 7},
+    {"Meta+8", "desktop.switch", "Desktop 8", "index", 8},
+    {"Meta+9", "desktop.switch", "Desktop 9", "index", 9},
+    {"Meta+Shift+1", "desktop.window.to_desktop", "Move window to desktop 1", "index", 1},
+    {"Meta+Shift+2", "desktop.window.to_desktop", "Move window to desktop 2", "index", 2},
+    {"Meta+Shift+3", "desktop.window.to_desktop", "Move window to desktop 3", "index", 3},
+    {"Meta+Shift+4", "desktop.window.to_desktop", "Move window to desktop 4", "index", 4},
+    {"Meta+Shift+5", "desktop.window.to_desktop", "Move window to desktop 5", "index", 5},
+    {"Meta+Shift+6", "desktop.window.to_desktop", "Move window to desktop 6", "index", 6},
+    {"Meta+Shift+7", "desktop.window.to_desktop", "Move window to desktop 7", "index", 7},
+    {"Meta+Shift+8", "desktop.window.to_desktop", "Move window to desktop 8", "index", 8},
+    {"Meta+Shift+9", "desktop.window.to_desktop", "Move window to desktop 9", "index", 9},
+};
+
+struct PaletteCommand {
+    const char* id;
+    const char* title;
+};
+const PaletteCommand kPaletteCommands[] = {
+    {"desktop.overview", "Desktop: overview of all windows"},
+    {"desktop.show", "Desktop: show desktop"},
+    {"desktop.launcher", "Desktop: application launcher"},
+    {"desktop.switcher.next", "Desktop: switch window"},
+    {"desktop.window.maximise", "Window: maximise / restore (shared)"},
+    {"desktop.window.minimise", "Window: minimise (local)"},
+    {"desktop.window.close", "Window: close (shared)"},
+    {"desktop.window.snap.left", "Window: snap left"},
+    {"desktop.window.snap.right", "Window: snap right"},
+    {"desktop.window.ontop", "Window: always on top on / off"},
+    {"desktop.window.sticky", "Window: on all desktops on / off"},
+    {"desktop.window.move", "Window: move with the keyboard"},
+    {"desktop.window.resize", "Window: resize with the keyboard"},
+    {"desktop.switch.next", "Desktop: next virtual desktop"},
+    {"desktop.switch.previous", "Desktop: previous virtual desktop"},
+    {"desktop.add", "Desktop: new virtual desktop"},
+    {"desktop.remove", "Desktop: remove this virtual desktop"},
+    {"desktop.layout.apply", "Desktop: apply my layout (send stored sizes)"},
+};
+
+D::Placement placementFromRow(const QVariantMap& r) {
+    D::Placement p;
+    p.id = str(r.value(S("id")).toString());
+    p.endpointId = str(r.value(S("endpointId")).toString());
+    p.appKey = str(r.value(S("appKey")).toString());
+    p.titleKey = str(r.value(S("titleKey")).toString());
+    p.ordinal = std::clamp(r.value(S("ordinal")).toInt(), 0, 4096);
+    p.topology = str(r.value(S("topology")).toString());
+    p.displayId = r.value(S("displayId")).toInt();
+    p.pos = {r.value(S("x")).toInt(), r.value(S("y")).toInt()};
+    p.size = {std::clamp(r.value(S("w")).toInt(), 0, 16384), std::clamp(r.value(S("h")).toInt(), 0, 16384)};
+    p.desktop = r.value(S("desktop")).toInt();
+    p.snap = D::snapSlotFromString(str(r.value(S("snap")).toString()));
+    p.minimised = r.value(S("minimised")).toBool();
+    p.maximised = r.value(S("maximised")).toBool();
+    p.lastUsedMs = r.value(S("lastUsedMs")).toLongLong();
+    return p;
+}
+}  // namespace
+
+void DesktopController::installImageProvider(QQmlEngine* engine) {
+    if (engine && !engine->imageProvider(S("rwswindow")))
+        engine->addImageProvider(S("rwswindow"), new WindowImageProvider);
+}
+
+DesktopController::DesktopController(ShellBackend* backend, WorkspaceController* workspace, ShellController* shell,
+                                     QObject* parent)
+    : QObject(parent), m_backend(backend), m_workspace(workspace), m_shell(shell) {
+    m_model.setFrameMetrics({30, 2});
+    m_settings = {{S("taskbarPosition"), S("bottom")},
+                  {S("taskbarHeight"), 44},
+                  {S("groupTaskbar"), true},
+                  {S("showHostLabels"), true},
+                  {S("switcherAllDesktops"), false}};
+    buildKeymap();
+    m_saveTimer.setSingleShot(true);
+    m_saveTimer.setInterval(600);
+    connect(&m_saveTimer, &QTimer::timeout, this, &DesktopController::flushPersistence);
+    m_resizeTimer.setSingleShot(true);
+    m_resizeTimer.setInterval(50);
+    connect(&m_resizeTimer, &QTimer::timeout, this, [this] {
+        // Trailing edge of the resize throttle: the newest wanted size goes out.
+        const D::Window* w = m_model.find(str(m_resize.id));
+        if (!w || !w->pendingSize)
+            return;
+        const QSize want(w->pendingSize->w, w->pendingSize->h);
+        if (want != m_resize.lastSent) {
+            m_resize.lastSent = want;
+            sendSize(m_resize.id, S("resize"), want);
+            m_resizeTimer.start();
+        }
+    });
+
+    // The backend's model changes row by row; look at it once it has settled.
+    const auto queueSync = [this] {
+        if (m_syncQueued || !m_active)
+            return;
+        m_syncQueued = true;
+        QMetaObject::invokeMethod(this, &DesktopController::syncNow, Qt::QueuedConnection);
+    };
+    VariantListModel* rows = backend->remoteWindows();
+    connect(rows, &QAbstractItemModel::rowsInserted, this, queueSync);
+    connect(rows, &QAbstractItemModel::rowsRemoved, this, queueSync);
+    connect(rows, &QAbstractItemModel::rowsMoved, this, queueSync);
+    connect(rows, &QAbstractItemModel::dataChanged, this, queueSync);
+    connect(rows, &QAbstractItemModel::modelReset, this, queueSync);
+    connect(backend, &ShellBackend::endpointsChanged, this, queueSync);
+    connect(backend, &ShellBackend::windowIconChanged, this, queueSync);
+    connect(backend, &ShellBackend::presenceChanged, this, queueSync);
+    connect(backend, &ShellBackend::hostStatsChanged, this, [this] {
+        if (!m_active)
+            return;
+        m_hosts = m_backend->hostStats();
+        emit hostsChanged();
+    });
+    connect(backend, &ShellBackend::appsChanged, this, [this](const QString& endpointId) {
+        emit appsChanged(endpointId);
+        if (m_active)
+            publish();  // pinned entries pick up their catalogue icons
+    });
+    connect(workspace, &WorkspaceController::topologyApplied, this, [this] {
+        if (m_active) {
+            syncDisplays();
+            syncNow();
+        }
+    });
+    connect(shell, &ShellController::modeChanged, this, [this] { setActive(m_shell->desktopMode()); });
+    connect(shell, &ShellController::windowKeySent, this, &DesktopController::noteSharedTyping);
+    if (auto* app = qGuiApp)
+        connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
+            if (s == Qt::ApplicationActive)
+                return;
+            m_metaDown = m_metaUsed = false;  // the releases went to another application
+            m_consumedKeys.clear();
+            switcherCancel();
+        });
+    shell->setDesktopHooks(this);
+    setActive(shell->desktopMode());
+}
+
+DesktopController::~DesktopController() {
+    flushPersistence();
+    m_shell->setDesktopHooks(nullptr);
+}
+
+// ---------------- activation of the mode, displays ----------------
+
+void DesktopController::setActive(bool active) {
+    if (active == m_active)
+        return;
+    if (!active) {
+        flushPersistence();
+        switcherCancel();
+        m_overview = false;
+        m_keyboardMode.clear();
+        m_panelActive = false;
+        m_active = false;
+        // The model is rebuilt from the backend and the placement history the next time the mode is entered.
+        for (const D::Window& w : std::vector<D::Window>(m_model.windows()))
+            m_model.remove(w.id);
+        m_meta.clear();
+        m_backendRows.clear();
+        m_withheld.clear();
+        m_withheldMaximise.clear();
+        m_tiers.clear();
+        m_rows.sync({});
+        m_taskbarRows.clear();
+        m_shell->setDesktopUiActive(false);
+        emit taskbarEntriesChanged();
+        emit activeChanged();
+        emit overviewChanged();
+        emit layoutPendingChanged();
+        return;
+    }
+    m_active = true;
+    m_initialSync = true;
+    m_cascade = 0;
+    m_topology.clear();
+    syncDisplays();
+    m_hosts = m_backend->hostStats();
+    emit hostsChanged();
+    emit activeChanged();
+    syncNow();
+}
+
+void DesktopController::syncDisplays() {
+    const rws::layout::Topology& topo = m_workspace->topology();
+    std::vector<D::Display> displays, nominal;
+    const int strut = std::clamp(m_settings.value(S("taskbarHeight")).toInt(), 0, 200);
+    const bool top = m_settings.value(S("taskbarPosition")).toString() == S("top");
+    for (std::size_t i = 0; i < topo.displays.size() && i < 16; ++i) {
+        const auto& l = topo.displays[i].logical;
+        D::Display d;
+        d.id = static_cast<int>(i);
+        d.geometry = {static_cast<int>(std::lround(l.x)), static_cast<int>(std::lround(l.y)),
+                      static_cast<int>(std::lround(l.w)), static_cast<int>(std::lround(l.h))};
+        d.primary = topo.displays[i].primary;
+        nominal.push_back(d);
+        // A windowed desktop surface is smaller than its display: windows live inside what is really there.
+        const QSizeF s = m_surfaceSizes.value(d.id);
+        if (s.width() >= 64 && s.height() >= 64) {
+            d.geometry.w = static_cast<int>(std::lround(s.width()));
+            d.geometry.h = static_cast<int>(std::lround(s.height()));
+        }
+        (top ? d.strutTop : d.strutBottom) = strut;
+        displays.push_back(d);
+    }
+    if (displays.empty())
+        return;
+    const QString fingerprint = qs(D::topologyFingerprint(nominal));
+    const bool changed = fingerprint != m_topology;
+    if (changed && !m_topology.isEmpty())
+        flushPersistence();  // what is pending belongs to the old arrangement
+    m_model.setDisplays(displays);
+    if (changed) {
+        m_topology = fingerprint;
+        loadState();
+        // A different arrangement: every window goes where history says it belongs there (exact or scaled);
+        // windows without history only stay reachable.
+        std::vector<D::Placement> history;
+        for (const QVariant& v : m_backend->windowPlacements(QString()))
+            history.push_back(placementFromRow(v.toMap()));
+        for (const D::Window& snapshot : std::vector<D::Window>(m_model.windows())) {
+            const auto meta = m_meta.constFind(qs(snapshot.id));
+            if (snapshot.popup || meta == m_meta.constEnd() || !meta->placed)
+                continue;
+            D::PlacementContext ctx;
+            ctx.displays = m_model.displays();
+            ctx.metrics = m_model.frameMetrics();
+            ctx.desktopCount = static_cast<int>(m_model.desktops().size());
+            ctx.currentDesktop = m_model.currentDesktop();
+            ctx.currentSize = snapshot.shared.size;
+            ctx.onlyClient = false;  // a display change never resizes shared windows by itself
+            const D::PlacementDecision d = D::decidePlacement(
+                history, {str(meta->endpointId), str(meta->appKey), str(meta->titleKey), meta->ordinal}, ctx);
+            if (d.source == D::PlacementDecision::Source::Cascade)
+                continue;
+            D::Window* w = m_model.find(snapshot.id);
+            w->snap = D::SnapSlot::None;
+            w->restore.reset();
+            w->display = d.display;
+            m_model.moveTo(snapshot.id, d.pos);
+            m_model.moveWindowToDesktop(snapshot.id, d.desktop);
+            if (d.snap != D::SnapSlot::None)
+                m_model.snapTo(snapshot.id, d.snap, d.display);
+        }
+    }
+    m_model.clampAll();
+    ++m_displayRevision;
+    emit displaysChanged();
+    publish();
+}
+
+void DesktopController::setSurfaceSize(int displayId, qreal width, qreal height) {
+    const QSizeF s(width, height);
+    if (m_surfaceSizes.value(displayId) == s)
+        return;
+    m_surfaceSizes.insert(displayId, s);
+    if (m_active)
+        syncDisplays();
+}
+
+QRectF DesktopController::workArea(int displayId) const {
+    return toQRect(m_model.workArea(displayId));
+}
+
+QRectF DesktopController::displayRect(int displayId) const {
+    const D::Display* d = m_model.display(displayId);
+    return d ? toQRect(d->geometry) : QRectF();
+}
+
+QVariantMap DesktopController::frameMetrics() const {
+    return {{S("title"), m_model.frameMetrics().title}, {S("border"), m_model.frameMetrics().border}};
+}
+
+// ---------------- backend rows -> window model ----------------
+
+bool DesktopController::onlyClient(const QString& endpointId) const {
+    for (const QVariant& v : m_backend->presence(endpointId))
+        if (!v.toMap().value(S("self")).toBool())
+            return false;
+    return true;
+}
+
+QString DesktopController::endpointName(const QString& endpointId, const QVariantMap& row) const {
+    const QString n = row.value(S("endpointName")).toString();
+    return n.isEmpty() ? m_backend->endpoint(endpointId).value(S("name")).toString() : n;
+}
+
+QString DesktopController::hostColor(const QString& endpointId, const QVariantMap& row) const {
+    const QString c = row.value(S("hostColor")).toString();
+    if (!c.isEmpty())
+        return c;
+    const QString e = m_backend->endpoint(endpointId).value(S("colour")).toString();
+    return e.isEmpty() ? S("#7C89A6") : e;
+}
+
+void DesktopController::syncNow() {
+    m_syncQueued = false;
+    syncWindows();
+}
+
+void DesktopController::syncWindows() {
+    if (!m_active || m_model.displays().empty())
+        return;
+    const QVector<QVariantMap>& rows = m_backend->remoteWindows()->rows();
+    QHash<QString, QVariantMap> byId;
+    for (const QVariantMap& r : rows)
+        byId.insert(r.value(S("id")).toString(), r);
+    // The parent of a row: an explicit row id, or the transient-for window number on the same endpoint.
+    const auto parentOf = [&](const QVariantMap& r) -> QString {
+        const QString p = r.value(S("parentId")).toString();
+        if (!p.isEmpty())
+            return byId.contains(p) ? p : QString();
+        const QVariant t = r.value(S("transientFor"));
+        if (t.typeId() == QMetaType::QString && byId.contains(t.toString()))
+            return t.toString();
+        const quint64 n = t.toULongLong();
+        if (n == 0)
+            return {};
+        for (const QVariantMap& o : rows)
+            if (o.value(S("windowId")).toULongLong() == n && o.value(S("endpointId")) == r.value(S("endpointId")) &&
+                o.value(S("id")) != r.value(S("id")))
+                return o.value(S("id")).toString();
+        return {};
+    };
+    const auto sharedOf = [](const QVariantMap& r) {
+        D::SharedState s;
+        const int w = r.value(S("rw")).toInt() > 0 ? r.value(S("rw")).toInt() : r.value(S("sw")).toInt();
+        const int h = r.value(S("rh")).toInt() > 0 ? r.value(S("rh")).toInt() : r.value(S("sh")).toInt();
+        s.size = {std::clamp(w, 1, 16384), std::clamp(h, 1, 16384)};
+        s.maximised = r.value(S("maximised")).toBool() || r.value(S("state")).toString() == S("maximised");
+        s.fullscreen = r.value(S("fullscreen")).toBool();
+        s.urgent = r.value(S("urgent")).toBool();
+        s.title = str(r.value(S("title")).toString().left(512));
+        s.focusClient = str(r.value(S("focusClientId")).toString().left(128));
+        s.focusedByOther = r.value(S("focusedByOther")).toBool();
+        s.hints.min = {std::max(1, r.value(S("minW")).toInt()), std::max(1, r.value(S("minH")).toInt())};
+        s.hints.max = {std::max(0, r.value(S("maxW")).toInt()), std::max(0, r.value(S("maxH")).toInt())};
+        s.hints.inc = {std::max(0, r.value(S("incW")).toInt()), std::max(0, r.value(S("incH")).toInt())};
+        return s;
+    };
+
+    std::vector<D::Placement> history;
+    bool historyLoaded = false;
+    QStringList fresh;
+    // Parents before their transients and popups.
+    for (int pass = 0; pass < 3; ++pass)
+        for (const QVariantMap& r : rows) {
+            const QString id = r.value(S("id")).toString();
+            const QString parent = parentOf(r);
+            const bool popup = r.value(S("popup")).toBool() && !parent.isEmpty();
+            const int wantPass = parent.isEmpty() ? 0 : popup ? 2 : 1;
+            if (id.isEmpty() || wantPass != pass)
+                continue;
+            const D::SharedState shared = sharedOf(r);
+            if (D::Window* existing = m_model.find(str(id))) {
+                m_model.updateShared(existing->id, shared);
+                if (existing->popup && byId.contains(parent))
+                    existing->popupOffset = {r.value(S("rx")).toInt() - byId[parent].value(S("rx")).toInt(),
+                                             r.value(S("ry")).toInt() - byId[parent].value(S("ry")).toInt()};
+                Meta& meta = m_meta[id];
+                if (!shared.maximised && !shared.fullscreen && existing->snap == D::SnapSlot::None &&
+                    !existing->pendingSize)
+                    meta.normalSize = QSize(shared.size.w, shared.size.h);
+                continue;
+            }
+            if (static_cast<int>(m_model.windows().size()) >= kMaxWindows)
+                continue;
+            D::Window w;
+            w.id = str(id);
+            w.endpointId = str(r.value(S("endpointId")).toString());
+            w.shared = shared;
+            w.parentId = str(parent);
+            w.popup = popup;
+            w.modal = r.value(S("modal")).toBool();
+            Meta meta;
+            meta.endpointId = r.value(S("endpointId")).toString();
+            meta.appId = r.value(S("desktopFile")).toString().left(128);
+            meta.appKey = qs(D::makeAppKey(str(meta.appId), str(r.value(S("wmClass")).toString()),
+                                           str(r.value(S("instance")).toString()), str(r.value(S("app")).toString())));
+            meta.titleKey = qs(D::makeTitleKey(str(r.value(S("role")).toString()), shared.title));
+            meta.appName = r.value(S("app")).toString().left(64);
+            if (meta.appName.isEmpty())
+                meta.appName = meta.appKey.left(1).toUpper() + meta.appKey.mid(1);
+            meta.normalSize = QSize(shared.size.w, shared.size.h);
+            w.appKey = str(meta.appKey);
+            if (popup) {
+                w.popupOffset = {r.value(S("rx")).toInt() - byId[parent].value(S("rx")).toInt(),
+                                 r.value(S("ry")).toInt() - byId[parent].value(S("ry")).toInt()};
+                m_model.add(std::move(w));
+                m_meta.insert(id, meta);
+                continue;
+            }
+            if (const D::Window* p = parent.isEmpty() ? nullptr : m_model.find(str(parent))) {
+                // A dialog opens centred over its parent and shares its desktop.
+                const D::Rect pf = m_model.frameRect(*p);
+                const D::Size outer = m_model.frameMetrics().outer(shared.size);
+                w.pos = D::clampToReachable({pf.x + (pf.w - outer.w) / 2, pf.y + (pf.h - outer.h) / 2, outer.w, outer.h},
+                                            m_model.displays(), m_model.frameMetrics().title)
+                            .topLeft();
+                w.desktop = p->desktop;
+                w.sticky = p->sticky;
+                w.display = p->display;
+                const bool parentActive = m_model.active() == p->id;
+                m_model.add(std::move(w), parentActive && !m_initialSync);
+                m_meta.insert(id, meta);
+                continue;
+            }
+            if (!historyLoaded) {
+                for (const QVariant& v : m_backend->windowPlacements(QString()))
+                    history.push_back(placementFromRow(v.toMap()));
+                historyLoaded = true;
+            }
+            std::vector<int> used;
+            for (auto it = m_meta.constBegin(); it != m_meta.constEnd(); ++it)
+                if (it->placed && it->endpointId == meta.endpointId && it->appKey == meta.appKey)
+                    used.push_back(it->ordinal);
+            meta.ordinal = D::nextOrdinal(used);
+            meta.placed = true;
+            D::PlacementContext ctx;
+            ctx.displays = m_model.displays();
+            ctx.metrics = m_model.frameMetrics();
+            ctx.desktopCount = static_cast<int>(m_model.desktops().size());
+            ctx.currentDesktop = m_model.currentDesktop();
+            ctx.currentSize = shared.size;
+            ctx.onlyClient = onlyClient(meta.endpointId);
+            ctx.cascadeIndex = m_cascade;
+            const D::PlacementDecision d = D::decidePlacement(
+                history, {w.endpointId, w.appKey, str(meta.titleKey), meta.ordinal}, ctx);
+            if (d.source == D::PlacementDecision::Source::Cascade)
+                ++m_cascade;
+            w.pos = d.pos;
+            w.display = d.display;
+            w.desktop = d.desktop;
+            w.minimised = d.minimised;
+            const std::string wid = w.id;
+            m_model.add(std::move(w));
+            m_meta.insert(id, meta);
+            const bool mayApply = D::mayApplyStoredSize(ctx.onlyClient, false);
+            if (d.snap != D::SnapSlot::None) {
+                const D::GeometryRequest req = m_model.snapTo(wid, d.snap, d.display);
+                if (D::Window* placed = m_model.find(wid))
+                    placed->restore = D::Rect{d.pos.x, d.pos.y, m_model.frameMetrics().outer(d.storedSize).w,
+                                              m_model.frameMetrics().outer(d.storedSize).h};
+                if (req.ok && req.resize) {
+                    if (mayApply)
+                        sendSize(id, S("resize"), QSize(req.size.w, req.size.h));
+                    else
+                        m_withheld.insert(id, QSize(req.size.w, req.size.h));
+                }
+            } else if (d.requestSize && !d.maximised) {
+                const D::Size outer = m_model.frameMetrics().outer(*d.requestSize);
+                const D::GeometryRequest req = m_model.resizeTo(wid, {d.pos.x, d.pos.y, outer.w, outer.h});
+                if (req.ok && req.resize)
+                    sendSize(id, S("resize"), QSize(req.size.w, req.size.h));
+                m_meta[id].normalSize = QSize(req.size.w, req.size.h);
+            } else if (d.sizeWithheld && !d.maximised) {
+                m_withheld.insert(id, QSize(d.storedSize.w, d.storedSize.h));
+            }
+            if (d.maximised && !shared.maximised) {
+                if (mayApply)
+                    sendSize(id, S("maximise"),
+                             QSize(m_model.maximisedContentSize(d.display).w, m_model.maximisedContentSize(d.display).h));
+                else
+                    m_withheldMaximise.insert(id, true);
+            }
+            fresh << id;
+        }
+    for (const QVariantMap& r : rows)
+        m_backendRows.insert(r.value(S("id")).toString(), r);
+    // Windows that are gone (closed on the endpoint, by any client).
+    for (const D::Window& w : std::vector<D::Window>(m_model.windows())) {
+        const QString id = qs(w.id);
+        if (byId.contains(id))
+            continue;
+        m_switcher.windowRemoved(w.id);
+        m_model.remove(w.id);
+        m_meta.remove(id);
+        m_backendRows.remove(id);
+        m_withheld.remove(id);
+        m_withheldMaximise.remove(id);
+        m_tiers.remove(id);
+        m_dirtyPlacements.remove(id);
+        m_contentItems.remove(id);
+        if (m_overviewSelection == id)
+            m_overviewSelection.clear();
+    }
+    if (m_switcher.active() || !m_switcherState.isEmpty())
+        updateSwitcherState();
+    // Focus: a window that appears while the desktop is in use takes it (the user asked for it); at start-up the
+    // topmost window does, unless another client is working in it.
+    if (m_initialSync) {
+        if (!rows.isEmpty()) {
+            m_initialSync = false;
+            const std::vector<D::WindowId> stack = m_model.stacking(m_model.currentDesktop());
+            for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+                const D::Window* w = m_model.find(*it);
+                if (w && !w->popup && !w->shared.focusedByOther) {
+                    m_model.activate(*it);
+                    break;
+                }
+            }
+        }
+    } else {
+        for (const QString& id : fresh) {
+            const D::Window* w = m_model.find(str(id));
+            if (w && m_model.visible(*w))
+                m_model.activate(w->id);
+        }
+    }
+    emit layoutPendingChanged();
+    publish();
+}
+
+// ---------------- publishing ----------------
+
+QVariantMap DesktopController::windowRow(const D::Window& w, int z) const {
+    const QString id = qs(w.id);
+    const QVariantMap src = m_backendRows.value(id);
+    const Meta meta = m_meta.value(id);
+    const QString endpointId = qs(w.endpointId);
+    const D::Rect f = m_model.frameRect(w), area = m_model.contentRect(w);
+    const D::Presentation p = m_model.presentation(w);
+    const QVariantMap ep = m_backend->endpoint(endpointId);
+    const QString fresh = ep.value(S("freshness")).toString();
+    const bool own = src.value(S("pixelSource")).toString() == S("surface");
+    return QVariantMap{{S("id"), id},
+                       {S("endpointId"), endpointId},
+                       {S("endpointName"), endpointName(endpointId, src)},
+                       {S("hostColor"), hostColor(endpointId, src)},
+                       {S("title"), qs(w.shared.title)},
+                       {S("appKey"), qs(w.appKey)},
+                       {S("appName"), meta.appName},
+                       {S("iconUrl"), m_backend->windowIconUrl(id)},
+                       {S("desktop"), w.desktop},
+                       {S("minimised"), w.minimised},
+                       {S("maximised"), w.shared.maximised},
+                       {S("fullscreen"), w.shared.fullscreen},
+                       {S("active"), w.id == m_model.active()},
+                       {S("urgent"), w.shared.urgent},
+                       {S("focusedByOther"), w.shared.focusedByOther},
+                       {S("focusClientName"), src.value(S("focusClientName")).toString().left(64)},
+                       {S("focusClientColor"), src.value(S("focusClientColor")).toString().left(16)},
+                       {S("surfaceId"), src.value(S("surfaceId")).toString()},
+                       {S("x"), f.x},
+                       {S("y"), f.y},
+                       {S("w"), f.w},
+                       {S("h"), f.h},
+                       {S("z"), z},
+                       {S("sticky"), w.sticky},
+                       {S("alwaysOnTop"), w.alwaysOnTop},
+                       {S("displayId"), w.display},
+                       {S("visible"), m_model.visible(w)},
+                       {S("popup"), w.popup},
+                       {S("parentId"), qs(w.parentId)},
+                       {S("modal"), w.modal},
+                       {S("decorated"), m_model.decorated(w)},
+                       {S("snap"), w.snap == D::SnapSlot::None ? QString() : S(D::toString(w.snap))},
+                       {S("pending"), w.pendingSize.has_value()},
+                       {S("sizeWithheld"), m_withheld.contains(id) || m_withheldMaximise.contains(id)},
+                       {S("contentX"), p.dest.x},
+                       {S("contentY"), p.dest.y},
+                       {S("contentW"), p.dest.w},
+                       {S("contentH"), p.dest.h},
+                       {S("areaX"), area.x},
+                       {S("areaY"), area.y},
+                       {S("areaW"), area.w},
+                       {S("areaH"), area.h},
+                       {S("scale"), p.scale},
+                       {S("letterboxed"), p.letterboxed},
+                       {S("remoteW"), w.shared.size.w},
+                       {S("remoteH"), w.shared.size.h},
+                       {S("ownSurface"), own},
+                       {S("sourceX"), own ? 0 : src.value(S("sx")).toInt()},
+                       {S("sourceY"), own ? 0 : src.value(S("sy")).toInt()},
+                       {S("sourceW"), own ? 0 : src.value(S("sw")).toInt()},
+                       {S("sourceH"), own ? 0 : src.value(S("sh")).toInt()},
+                       {S("live"), fresh.isEmpty() || fresh == S("live") || fresh == S("quiet")},
+                       {S("minW"), w.shared.hints.min.w},
+                       {S("minH"), w.shared.hints.min.h}};
+}
+
+QString DesktopController::appIconUrl(const QString& endpointId, const QString& appId) const {
+    if (appId.isEmpty())
+        return {};
+    for (const QVariant& v : m_backend->apps(endpointId)) {
+        const QVariantMap a = v.toMap();
+        if (a.value(S("id")).toString() == appId)
+            return a.value(S("iconUrl")).toString();
+    }
+    return m_pinnedIcons.value(endpointId + QLatin1Char('|') + appId);
+}
+
+void DesktopController::publish() {
+    if (!m_active)
+        return;
+    const std::vector<D::WindowId> stack = m_model.stacking();
+    QHash<QString, int> z;
+    for (std::size_t i = 0; i < stack.size(); ++i)
+        z.insert(qs(stack[i]), static_cast<int>(i) + 1);
+    QVariantList rows;
+    std::vector<D::TaskbarWindow> running;
+    for (const D::Window& w : m_model.windows()) {
+        const QString id = qs(w.id);
+        rows.push_back(windowRow(w, z.value(id)));
+        if (w.popup || (!w.parentId.empty() && m_model.find(w.parentId)))
+            continue;
+        const Meta meta = m_meta.value(id);
+        D::TaskbarWindow t;
+        t.id = w.id;
+        t.endpointId = w.endpointId;
+        t.appKey = w.appKey;
+        t.appId = str(meta.appId);
+        t.appName = str(meta.appName);
+        t.urgent = w.shared.urgent;
+        running.push_back(std::move(t));
+    }
+    m_rows.sync(rows);
+
+    m_taskbar.setGrouped(m_settings.value(S("groupTaskbar")).toBool());
+    QVariantList entries;
+    for (const D::TaskbarEntry& e : m_taskbar.update(running, m_model.active())) {
+        const QString endpointId = qs(e.endpointId);
+        QStringList ids;
+        for (const D::WindowId& id : e.windowIds)
+            ids << qs(id);
+        const QVariantMap first = ids.isEmpty() ? QVariantMap{} : m_backendRows.value(ids.first());
+        QString icon = ids.isEmpty() ? QString() : m_backend->windowIconUrl(ids.first());
+        if (icon.isEmpty())
+            icon = appIconUrl(endpointId, qs(e.appId));
+        entries.push_back(QVariantMap{{S("key"), qs(e.key)},
+                                      {S("endpointId"), endpointId},
+                                      {S("endpointName"), endpointName(endpointId, first)},
+                                      {S("hostColor"), hostColor(endpointId, first)},
+                                      {S("appKey"), qs(e.appKey)},
+                                      {S("appId"), qs(e.appId)},
+                                      {S("name"), qs(e.name)},
+                                      {S("iconUrl"), icon},
+                                      {S("pinned"), e.pinned},
+                                      {S("running"), e.running},
+                                      {S("active"), e.active},
+                                      {S("urgent"), e.urgent},
+                                      {S("windowIds"), ids}});
+    }
+    if (entries != m_taskbarRows) {
+        m_taskbarRows = entries;
+        emit taskbarEntriesChanged();
+    }
+
+    QVariantList desktops;
+    for (std::size_t i = 0; i < m_model.desktops().size(); ++i)
+        desktops.push_back(QVariantMap{{S("index"), static_cast<int>(i)},
+                                       {S("name"), qs(m_model.desktops()[i].name)},
+                                       {S("windowCount"), m_model.windowCount(static_cast<int>(i))}});
+    const bool showing = m_model.showingDesktop();
+    if (desktops != m_desktopRows || showing != m_lastShowing) {
+        m_desktopRows = desktops;
+        m_lastShowing = showing;
+        emit desktopsChanged();
+    }
+    if (m_model.currentDesktop() != m_lastDesktop) {
+        m_switchDirection = m_model.currentDesktop() > m_lastDesktop ? 1 : -1;
+        m_lastDesktop = m_model.currentDesktop();
+        scheduleStateSave();
+        emit currentDesktopChanged();
+    }
+    applyActivation();
+    reportTiers();
+}
+
+void DesktopController::applyActivation() {
+    const QString id = activeId();
+    if (id != m_shell->targetWindowId()) {
+        if (id.isEmpty())
+            m_shell->windowDeactivated(m_shell->targetWindowId());
+        else
+            m_shell->windowActivated(id);  // remote focus + input target, through the shell's one input path
+    }
+    if (id != m_reportedWindow) {
+        m_reportedWindow = id;
+        m_sharedNoticeShown.clear();
+        if (const D::Window* w = m_model.find(str(id)))
+            m_shell->setUiDisplay(w->display);
+        emit activeWindowChanged();
+    }
+}
+
+void DesktopController::reportTiers() {
+    // Per-window stream tier: a window nobody can see (minimised, other desktop) is paused; minimise itself is
+    // never sent to the endpoint.
+    for (const D::Window& w : m_model.windows()) {
+        const QString id = qs(w.id);
+        if (m_backendRows.value(id).value(S("pixelSource")).toString() != S("surface"))
+            continue;
+        QString tier = S("visible");
+        if (!m_model.visible(w))
+            tier = S("hidden");
+        else if (w.id == m_model.active() || (w.popup && w.parentId == m_model.active()))
+            tier = S("focused");
+        if (m_tiers.value(id) != tier) {
+            m_tiers.insert(id, tier);
+            m_backend->reportWindowVisibility(id, tier);
+        }
+    }
+}
+
+// ---------------- persistence ----------------
+
+QVariantMap DesktopController::stateDocument() const {
+    QVariantList desktops, pinned;
+    for (const D::VirtualDesktop& d : m_model.desktops())
+        desktops.push_back(QVariantMap{{S("name"), qs(d.name)}});
+    for (const D::PinnedApp& p : m_taskbar.pinned())
+        pinned.push_back(QVariantMap{{S("endpointId"), qs(p.endpointId)},
+                                     {S("appId"), qs(p.appId)},
+                                     {S("name"), qs(p.name)},
+                                     {S("iconUrl"), m_pinnedIcons.value(qs(p.endpointId) + QLatin1Char('|') + qs(p.appId))}});
+    QStringList order;
+    for (const std::string& k : m_taskbar.order())
+        order << qs(k);
+    QVariantMap doc{{S("version"), 1},
+                    {S("desktops"), desktops},
+                    {S("current"), m_model.currentDesktop()},
+                    {S("pinned"), pinned},
+                    {S("taskbarOrder"), order},
+                    {S("settings"), m_settings},
+                    {S("recentApps"), m_recentApps}};
+    if (!m_keymapOverride.isEmpty())
+        doc.insert(S("keymap"), m_keymapOverride);
+    return doc;
+}
+
+void DesktopController::loadState() {
+    const QVariantMap doc = m_backend->desktopState(m_topology);
+    std::vector<D::VirtualDesktop> desktops;
+    for (const QVariant& v : doc.value(S("desktops")).toList()) {
+        const QString name = v.toMap().value(S("name")).toString().left(64);
+        if (!name.isEmpty() && desktops.size() < static_cast<std::size_t>(D::WindowModel::kMaxDesktops))
+            desktops.push_back({str(name)});
+    }
+    if (desktops.empty())
+        desktops.push_back({"Desktop 1"});
+    m_model.setDesktops(desktops, doc.value(S("current")).toInt());
+    m_lastDesktop = m_model.currentDesktop();
+    std::vector<D::PinnedApp> pinned;
+    m_pinnedIcons.clear();
+    for (const QVariant& v : doc.value(S("pinned")).toList()) {
+        const QVariantMap p = v.toMap();
+        const QString ep = p.value(S("endpointId")).toString().left(128), app = p.value(S("appId")).toString().left(128);
+        pinned.push_back({str(ep), str(app), str(p.value(S("name")).toString().left(64))});
+        if (!p.value(S("iconUrl")).toString().isEmpty())
+            m_pinnedIcons.insert(ep + QLatin1Char('|') + app, p.value(S("iconUrl")).toString());
+    }
+    std::vector<std::string> order;
+    for (const QString& k : doc.value(S("taskbarOrder")).toStringList())
+        if (order.size() < 512)
+            order.push_back(str(k.left(300)));
+    m_taskbar.setOrder(order);
+    m_taskbar.setPinned(pinned);
+    const QVariantMap stored = doc.value(S("settings")).toMap();
+    for (auto it = stored.constBegin(); it != stored.constEnd(); ++it)
+        applySetting(it.key(), it.value());
+    m_recentApps.clear();
+    for (const QVariant& v : doc.value(S("recentApps")).toList())
+        if (m_recentApps.size() < 12 && !v.toMap().value(S("appId")).toString().isEmpty())
+            m_recentApps.push_back(v);
+    m_keymapOverride = doc.value(S("keymap")).toList();
+    buildKeymap();
+    m_stateDirty = false;
+    emit settingsChanged();
+    emit recentAppsChanged();
+    emit currentDesktopChanged();
+}
+
+void DesktopController::schedulePlacementSave(const QString& id) {
+    m_dirtyPlacements.insert(id);
+    m_saveTimer.start();
+}
+
+void DesktopController::savePlacement(const QString& id) {
+    const D::Window* w = m_model.find(str(id));
+    const auto meta = m_meta.constFind(id);
+    if (!w || meta == m_meta.constEnd() || !meta->placed || m_topology.isEmpty())
+        return;
+    // The free-floating geometry is what is remembered: a snapped or maximised window stores where it returns to.
+    D::Point pos = w->pos;
+    QSize size = meta->normalSize;
+    if (w->snap != D::SnapSlot::None && w->restore) {
+        pos = w->restore->topLeft();
+        const D::Size c = m_model.frameMetrics().content(w->restore->size());
+        size = QSize(c.w, c.h);
+    } else if (w->pendingSize) {
+        size = QSize(w->pendingSize->w, w->pendingSize->h);
+    }
+    if (m_withheld.contains(id) && w->snap == D::SnapSlot::None)
+        size = m_withheld.value(id);  // "my layout" keeps my size until I change it myself
+    const QString key = QStringList{meta->endpointId, meta->appKey, meta->titleKey, QString::number(meta->ordinal),
+                                    m_topology}.join(QLatin1Char('\x1f'));
+    m_backend->saveWindowPlacement(
+        {{S("id"), rws::shell::idString(rws::layout::deterministicUuid("rws-placement:" + key.toStdString()))},
+         {S("endpointId"), meta->endpointId},
+         {S("appKey"), meta->appKey},
+         {S("titleKey"), meta->titleKey},
+         {S("ordinal"), meta->ordinal},
+         {S("topology"), m_topology},
+         {S("displayId"), w->display},
+         {S("x"), pos.x},
+         {S("y"), pos.y},
+         {S("w"), size.width()},
+         {S("h"), size.height()},
+         {S("desktop"), w->desktop},
+         {S("snap"), w->snap == D::SnapSlot::None ? QString() : S(D::toString(w->snap))},
+         {S("minimised"), w->minimised},
+         {S("maximised"), w->shared.maximised || m_withheldMaximise.contains(id)},
+         {S("lastUsedMs"), QDateTime::currentMSecsSinceEpoch()}});
+}
+
+void DesktopController::flushPersistence() {
+    m_saveTimer.stop();
+    const QSet<QString> dirty = std::exchange(m_dirtyPlacements, {});
+    for (const QString& id : dirty)
+        savePlacement(id);
+    if (m_stateDirty && !m_topology.isEmpty()) {
+        m_stateDirty = false;
+        m_backend->saveDesktopState(m_topology, stateDocument());
+    }
+}
+
+// ---------------- window actions ----------------
+
+void DesktopController::sendSize(const QString& id, const QString& action, const QSize& size) {
+    m_backend->windowSizeCommand(id, action, size);
+}
+
+void DesktopController::requestGeometry(const QString& id, const D::GeometryRequest& req) {
+    if (!req.ok)
+        return;
+    m_withheld.remove(id);  // the user chose a size himself
+    m_withheldMaximise.remove(id);
+    if (req.resize)
+        sendSize(id, S("resize"), QSize(req.size.w, req.size.h));
+    emit layoutPendingChanged();
+}
+
+void DesktopController::activate(const QString& id) {
+    if (!m_active || !m_model.activate(str(id)).ok)
+        return;
+    if (m_overview) {
+        m_overview = false;
+        emit overviewChanged();
+        updateDesktopUi();
+    }
+    publish();
+}
+
+void DesktopController::restore(const QString& id) {
+    activate(id);
+    schedulePlacementSave(id);
+}
+
+void DesktopController::minimise(const QString& id) {
+    if (!m_model.setMinimised(str(id), true))
+        return;
+    schedulePlacementSave(id);
+    publish();
+}
+
+void DesktopController::toggleMinimise(const QString& id) {
+    const D::Window* w = m_model.find(str(id));
+    if (!w)
+        return;
+    if (!w->minimised && w->id == m_model.active() && m_model.visible(*w))
+        minimise(id);
+    else {
+        activate(id);
+        schedulePlacementSave(id);
+    }
+}
+
+void DesktopController::close(const QString& id) {
+    if (m_model.find(str(id)))
+        m_backend->windowCommand(id, S("close"));  // shared: the window goes away for every client
+}
+
+void DesktopController::maximise(const QString& id, bool on) {
+    const D::Window* w = m_model.find(str(id));
+    if (!w || w->popup)
+        return;
+    m_withheld.remove(id);
+    m_withheldMaximise.remove(id);
+    if (on) {
+        const D::Size s = m_model.maximisedContentSize(w->display);
+        sendSize(id, S("maximise"), QSize(s.w, s.h));
+    } else {
+        sendSize(id, S("restore"), {});
+    }
+    schedulePlacementSave(id);
+    emit layoutPendingChanged();
+}
+
+void DesktopController::toggleMaximise(const QString& id) {
+    if (const D::Window* w = m_model.find(str(id)))
+        maximise(id, !w->shared.maximised);
+}
+
+void DesktopController::showDesktop() {
+    m_model.toggleShowDesktop();
+    publish();
+}
+
+void DesktopController::setAlwaysOnTop(const QString& id, bool on) {
+    if (m_model.setAlwaysOnTop(str(id), on))
+        publish();
+}
+
+void DesktopController::setSticky(const QString& id, bool on) {
+    if (!m_model.setSticky(str(id), on))
+        return;
+    schedulePlacementSave(id);
+    publish();
+}
+
+void DesktopController::moveWindow(const QString& id, qreal x, qreal y) {
+    if (!m_model.moveTo(str(id), {static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y))}))
+        return;
+    schedulePlacementSave(id);
+    publish();
+}
+
+void DesktopController::snap(const QString& id, const QString& slotName) {
+    const D::Window* w = m_model.find(str(id));
+    if (!w || w->popup)
+        return;
+    if (slotName == S("maximised")) {
+        maximise(id, true);
+        return;
+    }
+    const D::SnapSlot slot = D::snapSlotFromString(str(slotName));
+    if (w->shared.maximised)
+        sendSize(id, S("restore"), {});
+    requestGeometry(id, slot == D::SnapSlot::None ? m_model.unsnap(str(id)) : m_model.snapTo(str(id), slot));
+    schedulePlacementSave(id);
+    publish();
+}
+
+void DesktopController::snapKey(const QString& id, const QString& direction) {
+    const D::Window* w = m_model.find(str(id));
+    if (!w || w->popup)
+        return;
+    const D::SnapKey key = direction == S("left")    ? D::SnapKey::Left
+                           : direction == S("right") ? D::SnapKey::Right
+                           : direction == S("up")    ? D::SnapKey::Up
+                                                     : D::SnapKey::Down;
+    const D::KeySnap k =
+        D::keyboardSnap(w->snap, w->shared.maximised, key, D::isUltrawide(m_model.workArea(w->display)));
+    using A = D::KeySnap::Action;
+    switch (k.action) {
+        case A::None:
+            break;
+        case A::Snap:
+            snap(id, S(D::toString(k.slot)));
+            break;
+        case A::Restore:
+            if (w->shared.maximised)
+                maximise(id, false);
+            else
+                snap(id, S("none"));
+            break;
+        case A::Maximise:
+            maximise(id, true);
+            break;
+        case A::Minimise:
+            minimise(id);
+            break;
+    }
+}
+
+// ---------------- pointer move / resize ----------------
+
+void DesktopController::setSnapPreview(const QVariantMap& p) {
+    if (p == m_snapPreview)
+        return;
+    m_snapPreview = p;
+    emit snapPreviewChanged();
+}
+
+void DesktopController::beginDrag(const QString& id, qreal px, qreal py) {
+    const D::Window* w = m_model.find(str(id));
+    if (!w || w->popup || w->shared.fullscreen)
+        return;
+    m_model.activate(w->id);
+    const D::Rect before = m_model.frameRect(*w);
+    const double fx = before.w > 0 ? std::clamp((px - before.x) / before.w, 0.0, 1.0) : 0.5;
+    m_drag = {id, QPointF(px - before.x, py - before.y), false};
+    m_dragReleases = w->shared.maximised || w->snap != D::SnapSlot::None;
+    m_dragFraction = fx;
+    publish();
+}
+
+void DesktopController::dragTo(const QString& id, qreal px, qreal py) {
+    if (m_drag.id != id)
+        return;
+    D::Window* w = m_model.find(str(id));
+    if (!w)
+        return;
+    if (m_dragReleases) {
+        // Pulling a maximised or snapped window off its slot: it returns to its free size under the pointer.
+        m_dragReleases = false;
+        const Meta meta = m_meta.value(id);
+        D::Size content{meta.normalSize.width(), meta.normalSize.height()};
+        if (w->shared.maximised) {
+            D::SharedState s = w->shared;  // shown restored at once; the endpoint's answer confirms it
+            s.maximised = false;
+            sendSize(id, S("restore"), {});
+            m_model.updateShared(w->id, s);
+            w = m_model.find(str(id));
+            if (w->snap != D::SnapSlot::None)
+                requestGeometry(id, m_model.unsnap(w->id));
+            else if (!(content == w->shared.size))
+                w->pendingSize = content;
+        } else {
+            const D::GeometryRequest req = m_model.unsnap(w->id);
+            requestGeometry(id, req);
+            content = req.size;
+        }
+        const D::Size outer = m_model.frameMetrics().outer(content);
+        m_drag.grab = QPointF(outer.w * m_dragFraction, std::min<qreal>(m_drag.grab.y(), m_model.frameMetrics().title));
+        w = m_model.find(str(id));
+    }
+    m_drag.moved = true;
+    const D::Point pointer{static_cast<int>(std::lround(px)), static_cast<int>(std::lround(py))};
+    D::Point pos{static_cast<int>(std::lround(px - m_drag.grab.x())), static_cast<int>(std::lround(py - m_drag.grab.y()))};
+    pos.y = std::max(pos.y, m_model.workArea(m_model.displayAt(pointer)).y);  // the title bar never leaves the top
+    m_model.moveTo(w->id, pos);
+    if (const auto edge = D::detectEdgeSnap(pointer, m_model.displays()))
+        setSnapPreview({{S("visible"), true},
+                        {S("displayId"), edge->display},
+                        {S("slot"), S(D::toString(edge->slot))},
+                        {S("x"), edge->preview.x},
+                        {S("y"), edge->preview.y},
+                        {S("w"), edge->preview.w},
+                        {S("h"), edge->preview.h}});
+    else
+        setSnapPreview({});
+    publish();
+}
+
+void DesktopController::endDrag(const QString& id, qreal px, qreal py) {
+    if (m_drag.id != id)
+        return;
+    const bool moved = m_drag.moved;
+    m_drag = {};
+    const D::Window* w = m_model.find(str(id));
+    if (!w) {
+        setSnapPreview({});
+        return;
+    }
+    if (moved) {
+        const D::Point pointer{static_cast<int>(std::lround(px)), static_cast<int>(std::lround(py))};
+        if (const auto edge = D::detectEdgeSnap(pointer, m_model.displays())) {
+            if (edge->slot == D::SnapSlot::Maximised) {
+                if (D::Window* m = m_model.find(str(id)))
+                    m->display = edge->display;
+                maximise(id, true);
+            } else {
+                requestGeometry(id, m_model.snapTo(w->id, edge->slot, edge->display));
+            }
+        } else {
+            const D::Rect f = m_model.frameRect(*w);
+            const D::Rect c = D::clampToReachable(f, m_model.displays(), m_model.frameMetrics().title);
+            if (!(c == f))
+                m_model.moveTo(w->id, c.topLeft());
+        }
+        schedulePlacementSave(id);
+    }
+    setSnapPreview({});
+    publish();
+}
+
+void DesktopController::beginResize(const QString& id, int edges) {
+    const D::Window* w = m_model.find(str(id));
+    if (!w || w->popup || w->shared.maximised || w->shared.fullscreen)
+        return;
+    m_model.activate(w->id);
+    m_resize = {id, m_model.frameRect(*w), static_cast<unsigned>(edges) & 15u, QSize()};
+    publish();
+}
+
+void DesktopController::resizeBy(const QString& id, qreal dx, qreal dy) {
+    const D::Window* w = m_model.find(str(id));
+    if (!w || m_resize.id != id || m_resize.edges == 0)
+        return;
+    const D::Rect frame =
+        D::resizeFrame(m_resize.start, m_resize.edges, static_cast<int>(std::lround(dx)),
+                       static_cast<int>(std::lround(dy)), w->shared.hints, m_model.frameMetrics());
+    const D::GeometryRequest req = m_model.resizeTo(w->id, frame);
+    if (!req.ok)
+        return;
+    m_withheld.remove(id);
+    const QSize want(req.size.w, req.size.h);
+    // Leading edge now, the rest throttled: an endpoint is not asked for every pointer step.
+    if (!m_resizeTimer.isActive() && want != m_resize.lastSent && req.resize) {
+        m_resize.lastSent = want;
+        sendSize(id, S("resize"), want);
+        m_resizeTimer.start();
+    }
+    publish();
+}
+
+void DesktopController::endResize(const QString& id) {
+    if (m_resize.id != id)
+        return;
+    m_resizeTimer.stop();
+    const D::Window* w = m_model.find(str(id));
+    if (w && w->pendingSize) {
+        const QSize want(w->pendingSize->w, w->pendingSize->h);
+        if (want != m_resize.lastSent)
+            sendSize(id, S("resize"), want);
+        // An endpoint that never answers must not leave the frame showing a size the window does not have.
+        const D::Size expected = *w->pendingSize;
+        QTimer::singleShot(2500, this, [this, id, expected] {
+            D::Window* still = m_model.find(str(id));
+            if (still && still->pendingSize && *still->pendingSize == expected && m_resize.id != id) {
+                still->pendingSize.reset();
+                publish();
+            }
+        });
+    }
+    m_resize = {};
+    schedulePlacementSave(id);
+    emit layoutPendingChanged();
+    publish();
+}
+
+// ---------------- desktops ----------------
+
+void DesktopController::switchDesktop(int index) {
+    if (!m_model.setCurrentDesktop(index))
+        return;
+    publish();
+}
+
+void DesktopController::addDesktop() {
+    if (m_model.addDesktop() < 0)
+        return;
+    scheduleStateSave();
+    publish();
+}
+
+void DesktopController::removeDesktop(int index) {
+    if (!m_model.removeDesktop(index))
+        return;
+    for (const D::Window& w : m_model.windows())
+        if (m_meta.value(qs(w.id)).placed)
+            m_dirtyPlacements.insert(qs(w.id));
+    scheduleStateSave();
+    publish();
+}
+
+void DesktopController::renameDesktop(int index, const QString& name) {
+    if (!m_model.renameDesktop(index, str(name.trimmed().left(64))))
+        return;
+    scheduleStateSave();
+    publish();
+}
+
+void DesktopController::moveDesktop(int from, int to) {
+    if (!m_model.moveDesktop(from, to))
+        return;
+    m_lastDesktop = m_model.currentDesktop();
+    for (const D::Window& w : m_model.windows())
+        if (m_meta.value(qs(w.id)).placed)
+            m_dirtyPlacements.insert(qs(w.id));
+    scheduleStateSave();
+    emit currentDesktopChanged();
+    publish();
+}
+
+void DesktopController::moveWindowToDesktop(const QString& id, int index) {
+    if (!m_model.moveWindowToDesktop(str(id), index))
+        return;
+    schedulePlacementSave(id);
+    publish();
+}
+
+// ---------------- task bar, launcher, settings ----------------
+
+void DesktopController::pin(const QString& endpointId, const QString& appId) {
+    QString name, icon;
+    for (const QVariant& v : m_backend->apps(endpointId))
+        if (v.toMap().value(S("id")).toString() == appId) {
+            name = v.toMap().value(S("name")).toString();
+            icon = v.toMap().value(S("iconUrl")).toString();
+        }
+    if (name.isEmpty())  // pinned from a running window: use the name it is shown under
+        for (auto it = m_meta.constBegin(); it != m_meta.constEnd(); ++it)
+            if (it->endpointId == endpointId && (it->appId == appId || it->appKey == qs(D::Taskbar::appKeyForAppId(str(appId)))))
+                name = it->appName;
+    if (!m_taskbar.pin({str(endpointId.left(128)), str(appId.left(128)), str(name.left(64))}))
+        return;
+    if (!icon.isEmpty())
+        m_pinnedIcons.insert(endpointId + QLatin1Char('|') + appId, icon);
+    scheduleStateSave();
+    publish();
+}
+
+void DesktopController::unpin(const QString& endpointId, const QString& appId) {
+    if (!m_taskbar.unpin(str(endpointId), str(appId)))
+        return;
+    m_pinnedIcons.remove(endpointId + QLatin1Char('|') + appId);
+    scheduleStateSave();
+    publish();
+}
+
+void DesktopController::launch(const QString& endpointId, const QString& appId) {
+    if (endpointId.isEmpty() || appId.isEmpty())
+        return;
+    m_backend->launchApp(endpointId, appId);  // by catalogue id only
+    QVariantMap entry{{S("endpointId"), endpointId}, {S("appId"), appId}, {S("name"), appId}, {S("iconUrl"), QString()}};
+    for (const QVariant& v : m_backend->apps(endpointId))
+        if (v.toMap().value(S("id")).toString() == appId) {
+            entry.insert(S("name"), v.toMap().value(S("name")));
+            entry.insert(S("iconUrl"), v.toMap().value(S("iconUrl")));
+        }
+    for (qsizetype i = m_recentApps.size() - 1; i >= 0; --i) {
+        const QVariantMap r = m_recentApps[i].toMap();
+        if (r.value(S("endpointId")) == endpointId && r.value(S("appId")) == appId)
+            m_recentApps.removeAt(i);
+    }
+    m_recentApps.prepend(entry);
+    while (m_recentApps.size() > 12)
+        m_recentApps.removeLast();
+    scheduleStateSave();
+    emit recentAppsChanged();
+}
+
+void DesktopController::reorderTaskbar(const QString& key, int toIndex) {
+    if (!m_taskbar.reorder(str(key), toIndex))
+        return;
+    scheduleStateSave();
+    publish();
+}
+
+QVariantList DesktopController::apps(const QString& endpointId) {
+    const QVariantList list = m_backend->apps(endpointId);
+    if (list.isEmpty() && !m_appsRequested.contains(endpointId)) {
+        m_appsRequested.insert(endpointId);
+        m_backend->requestApps(endpointId);  // answers with appsChanged(endpointId)
+    }
+    return list;
+}
+
+bool DesktopController::applySetting(const QString& key, const QVariant& value) {
+    QVariant v;
+    if (key == S("taskbarPosition")) {
+        if (value.toString() != S("top") && value.toString() != S("bottom"))
+            return false;
+        v = value.toString();
+    } else if (key == S("taskbarHeight")) {
+        v = std::clamp(value.toInt(), 28, 72);
+    } else if (key == S("groupTaskbar") || key == S("showHostLabels") || key == S("switcherAllDesktops")) {
+        v = value.toBool();
+    } else {
+        return false;
+    }
+    if (m_settings.value(key) == v)
+        return false;
+    m_settings.insert(key, v);
+    return true;
+}
+
+void DesktopController::setSetting(const QString& key, const QVariant& value) {
+    if (!applySetting(key, value))
+        return;
+    scheduleStateSave();
+    emit settingsChanged();
+    if (m_active && (key == S("taskbarPosition") || key == S("taskbarHeight")))
+        syncDisplays();  // the strut changed: work areas, maximised and snapped frames follow
+    else
+        publish();
+}
+
+void DesktopController::setPanelActive(bool active) {
+    if (active == m_panelActive)
+        return;
+    m_panelActive = active;
+    updateDesktopUi();
+    emit panelActiveChanged();
+}
+
+QString DesktopController::panelUrl(const QString& name) const {
+    static const QRegularExpression safe(S("^[A-Za-z]{1,40}$"));
+    if (!safe.match(name).hasMatch())
+        return {};
+    const QString path = S(":/qt/qml/Rws/Shell/") + name + S(".qml");
+    return QFile::exists(path) ? S("qrc") + path : QString();
+}
+
+// ---------------- thumbnails ----------------
+
+void DesktopController::registerContentItem(const QString& windowId, QQuickItem* item) {
+    if (item && !windowId.isEmpty())
+        m_contentItems.insert(windowId, item);
+}
+
+void DesktopController::unregisterContentItem(const QString& windowId, QQuickItem* item) {
+    if (m_contentItems.value(windowId) == item)
+        m_contentItems.remove(windowId);
+}
+
+QVariantMap DesktopController::thumbnailInfo(const QString& windowId) const {
+    const QVariantMap row = m_backendRows.value(windowId);
+    const D::Window* w = m_model.find(str(windowId));
+    if (row.isEmpty() || !w)
+        return {};
+    const bool own = row.value(S("pixelSource")).toString() == S("surface");
+    return {{S("surfaceId"), row.value(S("surfaceId"))},
+            {S("sourceRect"), own ? QRectF() : QRectF(row.value(S("sx")).toInt(), row.value(S("sy")).toInt(),
+                                                      row.value(S("sw")).toInt(), row.value(S("sh")).toInt())},
+            {S("width"), w->shared.size.w},
+            {S("height"), w->shared.size.h}};
+}
+
+QVariant DesktopController::thumbnailSource(const QString& windowId) const {
+    const QVariantMap info = thumbnailInfo(windowId);
+    if (info.isEmpty())
+        return QString();
+    if (QQuickWindow::sceneGraphBackend() != S("software")) {
+        QQuickItem* item = m_contentItems.value(windowId).data();
+        return item ? QVariant::fromValue(item) : QVariant(QString());
+    }
+    // Software scene graph: no item textures. Snapshot the latest frame for the image provider.
+    auto source = rws::render::FrameSourceRegistry::instance()->find(info.value(S("surfaceId")).toString());
+    if (!source)
+        return QString();
+    QImage shot;
+    if (const auto view = source->acquireLatest()) {
+        if (rws::render::validateFrame(*view)) {
+            const QImage whole(view->data, static_cast<int>(view->width), static_cast<int>(view->height),
+                               static_cast<qsizetype>(view->stride), QImage::Format_RGB32);
+            const QRect crop = info.value(S("sourceRect")).toRectF().toRect();
+            const QImage part = crop.isEmpty() ? whole : whole.copy(crop.intersected(whole.rect()));
+            if (!part.isNull())
+                shot = part.scaled(part.size().boundedTo(QSize(640, 400)), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+        source->release();
+    }
+    if (shot.isNull())
+        return QString();
+    {
+        QMutexLocker lock(&thumbCache().mutex);
+        if (thumbCache().images.size() > 256)
+            thumbCache().images.clear();
+        thumbCache().images.insert(windowId, shot);
+    }
+    return S("image://rwswindow/%1?%2").arg(windowId).arg(++m_thumbRevision);
+}
+
+// ---------------- title-bar menu ----------------
+
+QVariantList DesktopController::windowMenu(const QString& id) const {
+    const D::Window* w = m_model.find(str(id));
+    if (!w || w->popup)
+        return {};
+    const auto item = [](const char* action, const QString& label, bool checked = false, bool enabled = true,
+                         const QVariant& arg = {}) {
+        return QVariantMap{{S("action"), S(action)}, {S("label"), label},     {S("checked"), checked},
+                           {S("enabled"), enabled},  {S("separator"), false}, {S("arg"), arg}};
+    };
+    const QVariantMap sep{{S("separator"), true}, {S("action"), QString()}, {S("label"), QString()},
+                          {S("checked"), false},  {S("enabled"), false},    {S("arg"), QVariant()}};
+    const bool max = w->shared.maximised;
+    QVariantList out{item("maximise", max ? S("Restore  (shared)") : S("Maximise  (shared)")),
+                     item("minimise", S("Minimise  (only here)")),
+                     item("move", S("Move"), false, !max),
+                     item("resize", S("Resize"), false, !max),
+                     sep,
+                     item("snap", S("Snap left"), w->snap == D::SnapSlot::Left, true, S("left")),
+                     item("snap", S("Snap right"), w->snap == D::SnapSlot::Right, true, S("right")),
+                     sep,
+                     item("alwaysOnTop", S("Always on top"), w->alwaysOnTop),
+                     item("sticky", S("On all desktops"), w->sticky)};
+    for (std::size_t i = 0; i < m_model.desktops().size(); ++i)
+        out.push_back(item("toDesktop", S("Move to ") + qs(m_model.desktops()[i].name), false,
+                           w->sticky || w->desktop != static_cast<int>(i), static_cast<int>(i)));
+    if (m_withheld.contains(id) || m_withheldMaximise.contains(id)) {
+        out.push_back(sep);
+        out.push_back(item("applyLayout", S("Apply my layout  (resizes for everyone)")));
+    }
+    out.push_back(sep);
+    out.push_back(item("close", S("Close  (shared)")));
+    return out;
+}
+
+void DesktopController::windowAction(const QString& id, const QString& action, const QVariant& arg) {
+    const D::Window* w = m_model.find(str(id));
+    if (!w)
+        return;
+    if (action == S("maximise") || action == S("restore"))
+        toggleMaximise(id);
+    else if (action == S("minimise"))
+        minimise(id);
+    else if (action == S("close"))
+        close(id);
+    else if (action == S("alwaysOnTop"))
+        setAlwaysOnTop(id, !w->alwaysOnTop);
+    else if (action == S("sticky"))
+        setSticky(id, !w->sticky);
+    else if (action == S("toDesktop"))
+        moveWindowToDesktop(id, arg.toInt());
+    else if (action == S("snap"))
+        snap(id, w->snap == D::snapSlotFromString(str(arg.toString())) ? S("none") : arg.toString());
+    else if (action == S("applyLayout"))
+        applyMyLayout();
+    else if (action == S("move") || action == S("resize")) {
+        activate(id);
+        setKeyboardMode(action);
+    }
+}
+
+void DesktopController::applyMyLayout() {
+    // Explicit: stored sizes go to the endpoints although another client is attached (every client follows).
+    const QHash<QString, QSize> sizes = std::exchange(m_withheld, {});
+    const QHash<QString, bool> maximise = std::exchange(m_withheldMaximise, {});
+    for (auto it = sizes.constBegin(); it != sizes.constEnd(); ++it) {
+        D::Window* w = m_model.find(str(it.key()));
+        if (!w || maximise.contains(it.key()))
+            continue;
+        if (w->snap == D::SnapSlot::None) {
+            const D::Size outer = m_model.frameMetrics().outer({it->width(), it->height()});
+            const D::GeometryRequest req = m_model.resizeTo(w->id, {w->pos.x, w->pos.y, outer.w, outer.h});
+            if (req.ok && req.resize)
+                sendSize(it.key(), S("resize"), QSize(req.size.w, req.size.h));
+        } else {
+            sendSize(it.key(), S("resize"), *it);
+        }
+    }
+    for (auto it = maximise.constBegin(); it != maximise.constEnd(); ++it)
+        if (const D::Window* w = m_model.find(str(it.key()))) {
+            const D::Size s = m_model.maximisedContentSize(w->display);
+            sendSize(it.key(), S("maximise"), QSize(s.w, s.h));
+        }
+    emit layoutPendingChanged();
+    publish();
+}
+
+// ---------------- Alt+Tab, overview, keyboard move ----------------
+
+void DesktopController::updateDesktopUi() {
+    m_shell->setDesktopUiActive(m_active &&
+                                (m_switcher.active() || m_overview || !m_keyboardMode.isEmpty() || m_panelActive));
+}
+
+void DesktopController::updateSwitcherState() {
+    QVariantMap state;
+    if (m_switcher.active()) {
+        QVariantList items;
+        for (const D::WindowId& id : m_switcher.candidates())
+            if (const D::Window* w = m_model.find(id))
+                items.push_back(windowRow(*w, 0));
+        const D::Switcher::Mode mode = m_switcher.options().mode;
+        state = {{S("open"), true},
+                 {S("index"), m_switcher.index()},
+                 {S("mode"), mode == D::Switcher::Mode::SameApp ? S("sameapp")
+                             : mode == D::Switcher::Mode::Apps  ? S("apps")
+                                                                : S("windows")},
+                 {S("items"), items}};
+    }
+    if (state == m_switcherState)
+        return;
+    m_switcherState = state;
+    emit switcherChanged();
+    updateDesktopUi();
+}
+
+void DesktopController::beginSwitcher(D::Switcher::Mode mode, bool backward, std::uint32_t heldMods) {
+    if (m_switcher.active()) {
+        m_switcher.step(backward ? -1 : 1);
+        updateSwitcherState();
+        return;
+    }
+    if (m_overview)
+        closeOverview();
+    D::Switcher::Options options;
+    options.mode = mode;
+    options.currentDesktopOnly = !m_settings.value(S("switcherAllDesktops")).toBool();
+    if (!m_switcher.begin(m_model, options, backward))
+        return;
+    m_switcherMods = heldMods & (in::ModAlt | in::ModSuper | in::ModCtrl);
+    updateSwitcherState();
+}
+
+void DesktopController::switcherStep(int delta) {
+    m_switcher.step(delta);
+    updateSwitcherState();
+}
+
+void DesktopController::switcherSelect(int index) {
+    m_switcher.select(index);
+    updateSwitcherState();
+}
+
+void DesktopController::switcherCommit() {
+    const auto chosen = m_switcher.commit();
+    m_switcherMods = 0;
+    updateSwitcherState();
+    if (chosen)
+        activate(qs(*chosen));
+}
+
+void DesktopController::switcherCancel() {
+    if (!m_switcher.active())
+        return;
+    m_switcher.cancel();
+    m_switcherMods = 0;
+    updateSwitcherState();
+}
+
+void DesktopController::showOverview() {
+    if (!m_active)
+        return;
+    if (m_overview) {
+        closeOverview();
+        return;
+    }
+    switcherCancel();
+    setKeyboardMode({});
+    m_overview = true;
+    m_overviewSelection = activeId();
+    emit overviewChanged();
+    updateDesktopUi();
+}
+
+void DesktopController::closeOverview() {
+    if (!m_overview)
+        return;
+    m_overview = false;
+    emit overviewChanged();
+    updateDesktopUi();
+}
+
+void DesktopController::overviewActivate(const QString& id) {
+    closeOverview();
+    activate(id);
+}
+
+void DesktopController::setKeyboardMode(const QString& mode) {
+    const QString next = m_model.active().empty() ? QString() : mode;
+    if (next == m_keyboardMode)
+        return;
+    if (!m_keyboardMode.isEmpty() && !activeId().isEmpty()) {
+        if (m_keyboardMode == S("resize"))
+            endResize(activeId());
+        schedulePlacementSave(activeId());
+    }
+    m_keyboardMode = next;
+    if (next == S("resize"))
+        m_keyboardDelta = {};
+    emit keyboardModeChanged();
+    updateDesktopUi();
+}
+
+void DesktopController::keyboardNudge(int qtKey, bool fine) {
+    const QString id = activeId();
+    const D::Window* w = m_model.find(str(id));
+    if (!w)
+        return;
+    const int step = fine ? 1 : 24;
+    const int dx = qtKey == Qt::Key_Left ? -step : qtKey == Qt::Key_Right ? step : 0;
+    const int dy = qtKey == Qt::Key_Up ? -step : qtKey == Qt::Key_Down ? step : 0;
+    if (m_keyboardMode == S("move")) {
+        const D::Rect f = m_model.frameRect(*w);
+        const D::Rect c = D::clampToReachable({f.x + dx, f.y + dy, f.w, f.h}, m_model.displays(),
+                                              m_model.frameMetrics().title);
+        m_model.moveTo(w->id, c.topLeft());
+        publish();
+    } else if (m_keyboardMode == S("resize")) {
+        if (m_resize.id != id) {
+            beginResize(id, D::EdgeRight | D::EdgeBottom);
+            m_keyboardDelta = {};
+        }
+        // Whole increments for windows that only take them (terminals).
+        const int ix = std::max(1, w->shared.hints.inc.w), iy = std::max(1, w->shared.hints.inc.h);
+        m_keyboardDelta += QPoint(dx == 0 ? 0 : (dx > 0 ? 1 : -1) * std::max(step, ix),
+                                  dy == 0 ? 0 : (dy > 0 ? 1 : -1) * std::max(step, iy));
+        resizeBy(id, m_keyboardDelta.x(), m_keyboardDelta.y());
+    }
+}
+
+// ---------------- keys ----------------
+
+void DesktopController::buildKeymap() {
+    m_bindings.clear();
+    const auto add = [this](const QString& keys, const QString& command, const QString& title, const QVariantMap& args) {
+        const QKeySequence seq = QKeySequence::fromString(keys, QKeySequence::PortableText);
+        if (seq.count() != 1 || seq[0].key() == Qt::Key_unknown || !command.startsWith(S("desktop.")))
+            return;
+        const in::KeyChord chord = rws::shell::chordFromQt(seq[0].key(), seq[0].keyboardModifiers());
+        if (chord.key == in::kNoUsage || m_bindings.size() >= 256)
+            return;
+        m_bindings.push_back({chord, keys, command, title, args});
+    };
+    if (!m_keymapOverride.isEmpty()) {
+        for (const QVariant& v : m_keymapOverride) {
+            const QVariantMap b = v.toMap();
+            add(b.value(S("keys")).toString().left(64), b.value(S("command")).toString().left(64),
+                b.value(S("title")).toString().left(80), b.value(S("args")).toMap());
+        }
+    }
+    if (m_bindings.empty())
+        for (const DefaultBinding& b : kDefaultKeymap)
+            add(S(b.keys), S(b.command), S(b.title), b.argKey ? QVariantMap{{S(b.argKey), b.arg}} : QVariantMap{});
+    emit keymapChanged();
+}
+
+QVariantList DesktopController::keymap() const {
+    QVariantList out;
+    for (const Binding& b : m_bindings)
+        out.push_back(QVariantMap{{S("keys"), b.keys}, {S("command"), b.command}, {S("args"), b.args}, {S("title"), b.title}});
+    return out;
+}
+
+QVariantList DesktopController::desktopCommands() const {
+    QVariantList out;
+    for (const PaletteCommand& c : kPaletteCommands) {
+        QString binding;
+        for (const Binding& b : m_bindings)
+            if (b.command == S(c.id) && binding.isEmpty())
+                binding = b.keys;
+        out.push_back(QVariantMap{{S("id"), S(c.id)}, {S("title"), S(c.title)}, {S("binding"), binding}});
+    }
+    return out;
+}
+
+bool DesktopController::desktopKey(const in::KeyEvent& ev, int qtKey, int) {
+    if (!m_active)
+        return false;
+    const std::uint32_t own = in::modifierBitFor(ev.usage);
+    // Meta is the window manager's modifier: it is never forwarded. Tapped on its own it opens the launcher.
+    if (own & in::ModSuper) {
+        if (ev.pressed) {
+            if (!ev.repeat) {
+                m_metaDown = true;
+                m_metaUsed = false;
+            }
+        } else {
+            const bool tap = m_metaDown && !m_metaUsed;
+            m_metaDown = false;
+            if (m_switcher.active() && (m_switcherMods & in::ModSuper))
+                switcherCommit();
+            else if (tap && !m_switcher.active() && m_keyboardMode.isEmpty()) {
+                if (m_overview)
+                    closeOverview();
+                emit launcherRequested();
+            }
+        }
+        return true;
+    }
+    if (m_metaDown && ev.pressed)
+        m_metaUsed = true;
+    const bool shift = (ev.modifiers & in::ModShift) != 0;
+
+    if (m_switcher.active()) {
+        if (!ev.pressed) {
+            if (own & m_switcherMods)
+                switcherCommit();  // the modifier that held the switcher open was released
+            return true;
+        }
+        if (own)
+            return true;
+        switch (qtKey) {
+            case Qt::Key_Tab:
+            case Qt::Key_QuoteLeft:
+                switcherStep(shift ? -1 : 1);
+                break;
+            case Qt::Key_Backtab:
+            case Qt::Key_Left:
+            case Qt::Key_Up:
+                switcherStep(-1);
+                break;
+            case Qt::Key_Right:
+            case Qt::Key_Down:
+                switcherStep(1);
+                break;
+            case Qt::Key_Escape:
+                switcherCancel();
+                break;
+            case Qt::Key_Return:
+            case Qt::Key_Enter:
+            case Qt::Key_Space:
+                switcherCommit();
+                break;
+            default:
+                break;
+        }
+        return true;
+    }
+    if (!m_keyboardMode.isEmpty()) {
+        if (ev.pressed && !own) {
+            if (qtKey == Qt::Key_Left || qtKey == Qt::Key_Right || qtKey == Qt::Key_Up || qtKey == Qt::Key_Down)
+                keyboardNudge(qtKey, shift);
+            else if (qtKey == Qt::Key_Return || qtKey == Qt::Key_Enter || qtKey == Qt::Key_Escape)
+                setKeyboardMode({});
+        }
+        return true;
+    }
+
+    // The window manager's own shortcuts. Physical keys (usages), so that Shift+digit and layouts do not matter.
+    if (ev.pressed && !own) {
+        const std::uint32_t mods =
+            (ev.modifiers & (in::ModShift | in::ModCtrl | in::ModAlt | in::ModSuper)) | (m_metaDown ? in::ModSuper : 0u);
+        for (const Binding& b : m_bindings) {
+            if (b.chord.key != ev.usage || b.chord.mods != mods)
+                continue;
+            m_consumedKeys.insert(ev.usage);
+            if (ev.repeat && !b.command.startsWith(S("desktop.switcher")))
+                return true;
+            // The remote saw Alt / Ctrl / Shift go down before the chord was complete: let go of them there.
+            if (mods & (in::ModShift | in::ModCtrl | in::ModAlt))
+                m_shell->releaseHeldInput();
+            m_chordMods = mods;
+            desktopCommand(b.command, b.args);
+            m_chordMods = 0;
+            return true;
+        }
+    }
+    if (!ev.pressed && m_consumedKeys.remove(ev.usage))
+        return true;
+
+    if (m_overview) {
+        if (ev.pressed && !own) {
+            QStringList ids;  // the windows the overview shows, in its order
+            for (const D::Window& w : m_model.windows())
+                if (!w.popup && m_model.shownOn(w, m_model.currentDesktop()) &&
+                    (w.parentId.empty() || !m_model.find(w.parentId)))
+                    ids << qs(w.id);
+            const int at = static_cast<int>(ids.indexOf(m_overviewSelection));
+            const int n = static_cast<int>(ids.size());
+            const auto select = [&](int i) {
+                if (n > 0) {
+                    m_overviewSelection = ids[((i % n) + n) % n];
+                    emit overviewChanged();
+                }
+            };
+            switch (qtKey) {
+                case Qt::Key_Escape:
+                    closeOverview();
+                    break;
+                case Qt::Key_Return:
+                case Qt::Key_Enter:
+                case Qt::Key_Space:
+                    if (at >= 0)
+                        overviewActivate(m_overviewSelection);
+                    break;
+                case Qt::Key_Right:
+                case Qt::Key_Down:
+                case Qt::Key_Tab:
+                    select(at + 1);
+                    break;
+                case Qt::Key_Left:
+                case Qt::Key_Up:
+                case Qt::Key_Backtab:
+                    select(at < 0 ? n - 1 : at - 1);
+                    break;
+                default:
+                    if (qtKey >= Qt::Key_1 && qtKey <= Qt::Key_9)
+                        switchDesktop(qtKey - Qt::Key_1);
+                    break;
+            }
+        }
+        return true;
+    }
+    // With Meta held nothing reaches a remote: it never saw Meta go down, so the key would arrive bare.
+    if (m_metaDown) {
+        if (ev.pressed)
+            m_consumedKeys.insert(ev.usage);
+        return true;
+    }
+    return false;
+}
+
+bool DesktopController::desktopCommand(const QString& id, const QVariantMap& args) {
+    if (!m_active)
+        return false;
+    const QString win = args.contains(S("window")) ? args.value(S("window")).toString() : activeId();
+    const D::Window* w = m_model.find(str(win));
+    const int current = m_model.currentDesktop(), count = static_cast<int>(m_model.desktops().size());
+    const auto needWindow = [&] { return w != nullptr; };
+    if (id == S("desktop.switcher.next") || id == S("desktop.switcher.previous")) {
+        beginSwitcher(D::Switcher::Mode::Windows, id.endsWith(S("previous")), m_chordMods);
+    } else if (id == S("desktop.switcher.sameapp")) {
+        beginSwitcher(D::Switcher::Mode::SameApp, false, m_chordMods);
+    } else if (id == S("desktop.switcher.apps")) {
+        beginSwitcher(D::Switcher::Mode::Apps, false, m_chordMods);
+    } else if (id == S("desktop.overview")) {
+        showOverview();
+    } else if (id == S("desktop.show")) {
+        showDesktop();
+    } else if (id == S("desktop.launcher")) {
+        emit launcherRequested();
+    } else if (id == S("desktop.layout.apply")) {
+        applyMyLayout();
+    } else if (id == S("desktop.add")) {
+        addDesktop();
+        switchDesktop(static_cast<int>(m_model.desktops().size()) - 1);
+    } else if (id == S("desktop.remove")) {
+        removeDesktop(args.contains(S("index")) ? args.value(S("index")).toInt() - 1 : current);
+    } else if (id == S("desktop.switch")) {
+        switchDesktop(args.value(S("index")).toInt() - 1);  // 1-based, as on the keys
+    } else if (id == S("desktop.switch.next")) {
+        switchDesktop(std::min(current + 1, count - 1));
+    } else if (id == S("desktop.switch.previous")) {
+        switchDesktop(std::max(current - 1, 0));
+    } else if (id == S("desktop.window.close")) {
+        if (!needWindow())
+            return false;
+        close(win);
+    } else if (id == S("desktop.window.maximise")) {
+        if (!needWindow())
+            return false;
+        toggleMaximise(win);
+    } else if (id == S("desktop.window.minimise")) {
+        if (!needWindow())
+            return false;
+        minimise(win);
+    } else if (id == S("desktop.window.menu")) {
+        if (!needWindow())
+            return false;
+        emit windowMenuRequested(win);
+    } else if (id == S("desktop.window.move") || id == S("desktop.window.resize")) {
+        if (!needWindow() || w->shared.maximised)
+            return false;
+        activate(win);
+        setKeyboardMode(id.endsWith(S("move")) ? S("move") : S("resize"));
+    } else if (id == S("desktop.window.ontop")) {
+        if (!needWindow())
+            return false;
+        setAlwaysOnTop(win, !w->alwaysOnTop);
+    } else if (id == S("desktop.window.sticky")) {
+        if (!needWindow())
+            return false;
+        setSticky(win, !w->sticky);
+    } else if (id.startsWith(S("desktop.window.snap."))) {
+        if (!needWindow())
+            return false;
+        const QString what = id.mid(20);
+        if (what == S("left") || what == S("right") || what == S("up") || what == S("down"))
+            snapKey(win, what);
+        else
+            snap(win, what);
+    } else if (id == S("desktop.window.to_desktop")) {
+        if (!needWindow())
+            return false;
+        moveWindowToDesktop(win, args.value(S("index")).toInt() - 1);
+    } else if (id == S("desktop.window.to_desktop.next") || id == S("desktop.window.to_desktop.previous")) {
+        if (!needWindow())
+            return false;
+        const int target = std::clamp(w->desktop + (id.endsWith(S("next")) ? 1 : -1), 0, count - 1);
+        moveWindowToDesktop(win, target);
+        switchDesktop(target);  // follow the window
+        activate(win);
+    } else if (id == S("desktop.window.to_display.next") || id == S("desktop.window.to_display.previous")) {
+        const int n = static_cast<int>(m_model.displays().size());
+        if (!needWindow() || n < 2)
+            return false;
+        int at = 0;
+        for (int i = 0; i < n; ++i)
+            if (m_model.displays()[static_cast<std::size_t>(i)].id == w->display)
+                at = i;
+        const D::Display& to = m_model.displays()[static_cast<std::size_t>((at + (id.endsWith(S("next")) ? 1 : n - 1)) % n)];
+        if (w->snap != D::SnapSlot::None) {
+            requestGeometry(win, m_model.snapTo(w->id, w->snap, to.id));
+        } else if (w->shared.maximised) {
+            m_model.find(w->id)->display = to.id;
+            maximise(win, true);  // the other display's work area
+        } else {
+            // Same relative place on the other display.
+            const D::Rect from = m_model.workArea(w->display), f = m_model.frameRect(*w), ta = to.workArea();
+            const D::Rect moved{ta.x + (f.x - from.x) * ta.w / std::max(1, from.w),
+                                ta.y + (f.y - from.y) * ta.h / std::max(1, from.h), f.w, f.h};
+            m_model.moveTo(w->id, D::clampToReachable(moved, {to}, m_model.frameMetrics().title).topLeft());
+        }
+        schedulePlacementSave(win);
+        publish();
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void DesktopController::noteSharedTyping(const QString& windowId) {
+    // ADR 0010 decision 4: typing into a window another client is focused on is allowed, and said once.
+    const QVariantMap row = m_backendRows.value(windowId);
+    if (!row.value(S("focusedByOther")).toBool() || m_sharedNoticeShown.contains(windowId))
+        return;
+    m_sharedNoticeShown.insert(windowId);
+    const QString name = row.value(S("focusClientName")).toString().left(64);
+    emit m_backend->notification(S("info"), S("Shared with ") + (name.isEmpty() ? S("another client") : name),
+                                 S("“%1” also has their focus. You are both typing into it; the last key wins.")
+                                     .arg(row.value(S("title")).toString().left(80)));
+    emit sharedTypingNoticed(windowId, name);
+}

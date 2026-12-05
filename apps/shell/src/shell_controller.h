@@ -19,8 +19,24 @@
 class QKeyEvent;
 class QQuickWindow;
 
+// Desktop mode (ADR 0010) plugs its window manager in here: the DesktopController sees keys before the input
+// router does and owns the "desktop.*" commands. ShellController stays the only path to the backend's input.
+class DesktopHooks {
+public:
+    virtual ~DesktopHooks() = default;
+    // A key event before routing. True = consumed by the window manager: it never reaches a remote.
+    virtual bool desktopKey(const rws::input::KeyEvent& ev, int qtKey, int qtModifiers) = 0;
+    // Run a "desktop.*" command; false when unknown or not possible.
+    virtual bool desktopCommand(const QString& id, const QVariantMap& args) = 0;
+    // Palette rows for the window manager: [{id, title, binding}].
+    virtual QVariantList desktopCommands() const = 0;
+};
+
 class ShellController : public QObject {
     Q_OBJECT
+    // Display mode: "tiles" (the tile workspace) | "desktop" (window manager for remote windows, ADR 0010).
+    Q_PROPERTY(QString mode READ mode NOTIFY modeChanged)
+    Q_PROPERTY(bool desktopMode READ desktopMode NOTIFY modeChanged)
     Q_PROPERTY(QString view READ view NOTIFY uiChanged)  // "workspace" | "overview"
     Q_PROPERTY(bool paletteOpen READ paletteOpen NOTIFY uiChanged)
     Q_PROPERTY(QString paletteMode READ paletteMode NOTIFY uiChanged)  // "commands" | "specialKeys"
@@ -74,11 +90,24 @@ public:
     QString editEndpointId() const { return m_editEndpoint; }
     QString enrolEndpointId() const { return m_enrolEndpoint; }
     bool seamless() const { return m_seamless; }
+    QString mode() const { return m_desktop ? QStringLiteral("desktop") : QStringLiteral("tiles"); }
+    bool desktopMode() const { return m_desktop; }
+    // Switches the display mode ("tiles" | "desktop"). Input focus is dropped; the window manager rebuilds the
+    // per-display windows on modeChanged().
+    Q_INVOKABLE bool setMode(const QString& mode);
+    void setDesktopHooks(DesktopHooks* hooks) { m_desktopHooks = hooks; }
+    // Releases whatever the current target holds (a window-manager chord used modifiers the remote saw go down).
+    void releaseHeldInput();
     int uiDisplay() const;
-    bool localUiActive() const {
+    // The shell's own transient UI (palette, dialogs, overview of the tile workspace).
+    bool shellUiActive() const {
         return m_view != QLatin1String("workspace") || m_palette || m_inspector || m_zoneEdit || m_workspaces ||
                m_addEndpoint || m_identity || m_enrol;
     }
+    bool localUiActive() const { return shellUiActive() || m_desktopUi; }
+    // Desktop mode: one of the window manager's overlays (switcher, overview, launcher, a panel popup) holds the
+    // keyboard, so nothing is forwarded to a remote while it is up.
+    Q_INVOKABLE void setDesktopUiActive(bool active);
     bool leaderPending() const { return m_leaderPending; }
     bool hudVisible() const { return m_hud; }
     QString leaderLabel() const;
@@ -102,6 +131,7 @@ public:
     void setFollowWindowActivation(bool follow) { m_followActivation = follow; }
     Q_INVOKABLE void setUiDisplay(int displayIndex);
     rws::input::InputRouter& router() { return m_router; }
+    ShellBackend* backend() const { return m_backend; }
 
     // Run a command by stable id — the one path for Leader bindings, the palette, buttons and rws-core.
     Q_INVOKABLE bool invoke(const QString& id, const QVariantMap& args = {});
@@ -129,6 +159,9 @@ public:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 signals:
+    void modeChanged();
+    // A key press was forwarded to this remote window (desktop mode: "shared with <name>" notice).
+    void windowKeySent(const QString& windowId);
     void uiChanged();
     void leaderChanged();
     void leaderConfigChanged();
@@ -185,6 +218,10 @@ private:
     QString m_editEndpoint, m_enrolEndpoint;
     QString m_pointerWindow;  // seamless window (or popup) the pointer event being routed came from
     bool m_seamless = false, m_followActivation = true;
+    bool m_desktopUi = false;
+    bool m_desktop = false;  // desktop mode: remote windows are items of the per-display desktop surfaces
+    DesktopHooks* m_desktopHooks = nullptr;
+    bool windowInput() const { return m_seamless || m_desktop; }  // remote windows can own input
     int m_uiDisplay = -1;
     QString m_inspectorEndpoint;
     QString m_inputOwner = QStringLiteral("NoTarget"), m_targetEndpoint;

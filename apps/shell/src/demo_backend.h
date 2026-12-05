@@ -10,6 +10,8 @@
 #include "rws/render/test_pattern_source.h"
 #include "shell_backend.h"
 
+class DemoAppSource;  // painted application window with its own surface (demo_desktop.cpp)
+
 class DemoBackend : public ShellBackend {
     Q_OBJECT
 public:
@@ -33,6 +35,35 @@ public:
     QString addEndpoint(const QVariantMap& spec) override;
     void submitSecret(const QString& requestId, const QString& secret) override;
     void windowCommand(const QString& windowId, const QString& action, const QRect& rect = {}) override;
+
+    // ---- Desktop mode (ADR 0010): synthetic application windows with their own surfaces, a simulated second
+    // client, host stats, application catalogues, launch, and placement / desktop state kept in memory. ----
+    // While on, remoteWindows holds the desktop demo's windows instead of the seamless test-pattern crops.
+    void setDesktopDemo(bool on);
+    bool desktopDemo() const { return m_desktopDemo; }
+    void reportWindowVisibility(const QString& windowId, const QString& tier) override;
+    QVariantMap clientIdentity() const override;
+    QVariantList hostStats() const override;
+    QVariantList presence(const QString& endpointId) const override;
+    QVariantList apps(const QString& endpointId) const override;
+    void requestApps(const QString& endpointId) override;
+    void launchApp(const QString& endpointId, const QString& appId) override;
+    QVariantList windowPlacements(const QString& topology) const override;
+    void saveWindowPlacement(const QVariantMap& placement) override;
+    void deleteWindowPlacement(const QString& id) override;
+    QVariantMap desktopState(const QString& topology) const override;
+    void saveDesktopState(const QString& topology, const QVariantMap& state) override;
+    void windowSizeCommand(const QString& windowId, const QString& action, const QSize& size = {}) override;
+    // The simulated second client ("Studio desktop") focuses a window ("" = it lets go). It also does so on its
+    // own every few seconds unless autonomous behaviour is switched off (tests, screenshots).
+    void simulateOtherClientFocus(const QString& windowId);
+    void setOtherClientAttached(bool attached);
+    void setAutonomous(bool on) { m_autonomous = on; }
+    // Delay before a size command takes effect, as an endpoint would need (0 = at once).
+    void setResponseDelayMs(int ms) { m_responseDelayMs = ms; }
+    QString windowTier(const QString& windowId) const { return m_tiers.value(windowId); }
+    QStringList sizeCommandLog() const { return m_sizeLog; }  // "<window>:<action>:<w>x<h>"
+    QString lastKeyWindow() const { return m_lastKeyWindow; }
 
     // Endpoint id for a demo alias ("forge", "winbox", …).
     static QString endpointId(const QString& alias);
@@ -60,7 +91,24 @@ private:
         QRect hint;
     };
 
+    struct DeskWin {
+        QString id, endpointId, kind, title, wmClass, desktopFile, role, parent, focusClient, typed;
+        quint64 number = 0;
+        QSize size, restoreSize, minSize{160, 120}, incSize;
+        bool maximised = false, urgent = false, modal = false;
+        std::shared_ptr<DemoAppSource> source;
+    };
+    DeskWin* deskWin(const QString& id);
+    QString addDeskWin(const QString& alias, const QString& kind, const QString& title, QSize size,
+                       const QString& fixedId = {});
+    void renderDeskWin(DeskWin& w);
+    void removeDeskWin(const QString& id);
+    void publishDeskWindows();
+    void applySize(const QString& id, const QString& action, QSize size);
+    void tickDesktop();
+
     Endpoint* ep(const QString& idOrAlias);
+    const Endpoint* ep(const QString& idOrAlias) const { return const_cast<DemoBackend*>(this)->ep(idOrAlias); }
     Endpoint* epForSession(const QString& sessionId);
     QString sessionId(const Endpoint& e) const;
     void addDemoEndpoint(Endpoint e, int variant);
@@ -91,4 +139,13 @@ private:
     QString m_lastSession;
     QSize m_lastResize;
     QSet<QString> m_pendingSecrets;
+    // desktop demo
+    std::vector<DeskWin> m_desk;
+    bool m_desktopDemo = false, m_otherAttached = true, m_autonomous = true;
+    int m_responseDelayMs = 90, m_deskCounter = 0;
+    quint64 m_deskNumber = 500;
+    QHash<QString, QString> m_tiers;
+    QHash<QString, QVariantMap> m_placements, m_desktopStates;
+    QStringList m_sizeLog;
+    QString m_lastKeyWindow;
 };

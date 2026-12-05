@@ -92,13 +92,14 @@ add_library(rws_shell_logic STATIC
   src/platform/native_capture.cpp src/platform/native_capture.h
   src/shell_settings.cpp src/shell_settings.h
   src/shell_backend.cpp src/shell_backend.h
-  src/demo_backend.cpp src/demo_backend.h
+  src/demo_backend.cpp src/demo_backend.h src/demo_desktop.cpp
+  src/desktop_controller.cpp src/desktop_controller.h
   src/core_backend.cpp src/core_backend.h
   src/workspace_controller.cpp src/workspace_controller.h
   src/shell_controller.cpp src/shell_controller.h
   src/window_manager.cpp src/window_manager.h)
 target_include_directories(rws_shell_logic PUBLIC src)
-target_link_libraries(rws_shell_logic PUBLIC rws::base rws::render rws::proto rws::ipc rws::input rws::layout Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick PRIVATE rws::build_flags)
+target_link_libraries(rws_shell_logic PUBLIC rws::base rws::render rws::proto rws::ipc rws::input rws::layout rws::desktop Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick PRIVATE rws::build_flags)
 
 set(RWS_SHELL_QML
   Theme.qml DisplayWindow.qml SeamlessHost.qml Tile.qml StateOverlay.qml Chip.qml Hatch.qml TopRail.qml OverviewView.qml CommandPalette.qml
@@ -111,6 +112,14 @@ foreach(f IN LISTS RWS_SHELL_QML)
   list(APPEND qml_paths qml/${f})
 endforeach()
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+# Desktop mode surface (stream "desktop-wm", ADR 0010): qml/desktop/*.qml, aliased flat like the rest of Rws.Shell.
+set(RWS_SHELL_DESKTOP_QML
+  DesktopWindow.qml WindowFrame.qml WindowThumbnail.qml AppIcon.qml AltTabSwitcher.qml DesktopOverview.qml
+  FallbackTaskbar.qml WindowMenu.qml)
+foreach(f IN LISTS RWS_SHELL_DESKTOP_QML)
+  set_source_files_properties(qml/desktop/${f} PROPERTIES QT_RESOURCE_ALIAS ${f})
+  list(APPEND qml_paths qml/desktop/${f})
+endforeach()
 include(qml/desktop/panel/panel.cmake)  # desktop-mode task bar and launcher (appends to qml_paths)
 # The QML module is a static library so the executable and the multi-window test share the real windows.
 qt_add_qml_module(rws_shell_qml STATIC URI Rws.Shell VERSION 1.0 QML_FILES ${qml_paths})
@@ -126,7 +135,7 @@ target_link_libraries(rws-shell PRIVATE rws_shell_logic rws_shell_qmlplugin rws:
 
 rws_add_test(rws_shell_tests
   SOURCES tests/test_main.cpp tests/fake_backend.h tests/layout_test.cpp tests/input_test.cpp tests/windows_test.cpp
-          tests/core_backend_test.cpp
+          tests/core_backend_test.cpp tests/desktop_test.cpp
   DEPS rws_shell_logic rws_shell_qmlplugin rws::frame)
 
 if(RWS_BUILD_TESTS AND RWS_SHELL_HAVE_WAYLAND)

@@ -1,0 +1,300 @@
+// Desktop mode (ADR 0010): the single QML-facing object of the window manager, context property `desktop`.
+// It binds rws::desktop (window model, snapping, placement matching, Alt+Tab, task bar grouping) to the shell:
+// remote windows come from backend.remoteWindows, input goes through ShellController (the same path seamless
+// windows use), shared-size requests go to backend.windowSizeCommand, and local state (position, virtual desktop,
+// stacking, minimised, …) never leaves this client except as placement history.
+//
+// Coordinates are the controller's logical desktop space (the display topology's coordinates). A desktop surface
+// for display N draws a window at (row.x - displayRect(N).x, row.y - displayRect(N).y).
+#pragma once
+#include <QElapsedTimer>
+#include <QHash>
+#include <QObject>
+#include <QPointer>
+#include <QQuickItem>
+#include <QRect>
+#include <QSet>
+#include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
+#include <memory>
+
+#include "rws/desktop/placement.h"
+#include "rws/desktop/switcher.h"
+#include "rws/desktop/taskbar.h"
+#include "rws/desktop/window_model.h"
+#include "shell_backend.h"
+#include "shell_controller.h"
+#include "variant_list_model.h"
+#include "workspace_controller.h"
+
+class QQmlEngine;
+
+class DesktopController : public QObject, public DesktopHooks {
+    Q_OBJECT
+    // window row: id, endpointId, endpointName, hostColor, title, appKey, iconUrl, desktop(int), minimised,
+    //   maximised, active (locally focused), urgent, focusedByOther, focusClientName, focusClientColor, surfaceId,
+    //   x, y, w, h (frame rectangle in desktop coordinates), z (higher = nearer), sticky, alwaysOnTop.
+    // Additions: appName, displayId, visible (on the current desktop and not minimised), popup, parentId, modal,
+    //   decorated, fullscreen, snap ("" | left | top-left | …), pending (a local resize awaits the endpoint),
+    //   sizeWithheld (history wants another size; see applyMyLayout), contentX/Y/W/H (where the pixels are drawn),
+    //   areaX/Y/W/H (the frame's content area), scale, letterboxed, remoteW, remoteH, ownSurface, sourceX/Y/W/H
+    //   (crop of surfaceId when !ownSurface), live (endpoint pixels are live), minW/minH.
+    Q_PROPERTY(VariantListModel* windows READ windows CONSTANT)
+    // [{key, endpointId, endpointName, hostColor, appKey, appId, name, iconUrl, pinned, running, active, urgent,
+    //   windowIds[]}]
+    Q_PROPERTY(QVariantList taskbarEntries READ taskbarEntries NOTIFY taskbarEntriesChanged)
+    Q_PROPERTY(QVariantList desktops READ desktops NOTIFY desktopsChanged)  // [{index, name, windowCount}]
+    Q_PROPERTY(int currentDesktop READ currentDesktop WRITE switchDesktop NOTIFY currentDesktopChanged)
+    Q_PROPERTY(QVariantList hosts READ hosts NOTIFY hostsChanged)  // backend.hostStats() rows
+    Q_PROPERTY(QVariantList recentApps READ recentApps NOTIFY recentAppsChanged)  // [{endpointId, appId, name, iconUrl}]
+    // {taskbarPosition("bottom"|"top"), taskbarHeight(int), groupTaskbar(bool), showHostLabels(bool),
+    //  switcherAllDesktops(bool)}
+    Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
+    // ---- additions to the contract ----
+    Q_PROPERTY(bool active READ active NOTIFY activeChanged)  // desktop mode is the current display mode
+    Q_PROPERTY(QString activeWindowId READ activeWindowId NOTIFY activeWindowChanged)
+    // {open, index, mode("windows"|"sameapp"|"apps"), items:[window rows]}
+    Q_PROPERTY(QVariantMap switcher READ switcher NOTIFY switcherChanged)
+    Q_PROPERTY(bool overviewOpen READ overviewOpen NOTIFY overviewChanged)
+    Q_PROPERTY(QString overviewSelection READ overviewSelection NOTIFY overviewChanged)
+    Q_PROPERTY(bool showingDesktop READ showingDesktop NOTIFY desktopsChanged)
+    // {visible, displayId, slot, x, y, w, h} while a title bar is dragged against a screen edge
+    Q_PROPERTY(QVariantMap snapPreview READ snapPreview NOTIFY snapPreviewChanged)
+    // "" | "move" | "resize": the active window is being moved / resized with the arrow keys
+    Q_PROPERTY(QString keyboardMode READ keyboardMode NOTIFY keyboardModeChanged)
+    // Stored sizes were not sent to the endpoints because another client is attached ("Apply my layout").
+    Q_PROPERTY(bool layoutPending READ layoutPending NOTIFY layoutPendingChanged)
+    Q_PROPERTY(QVariantList keymap READ keymap NOTIFY keymapChanged)  // [{keys, command, args, title}]
+    Q_PROPERTY(QVariantMap frameMetrics READ frameMetrics CONSTANT)  // {title, border}
+    Q_PROPERTY(QVariantMap clientIdentity READ clientIdentity NOTIFY hostsChanged)
+    // -1 / +1: direction of the last desktop switch (for the transition), with a counter that changes every time
+    Q_PROPERTY(int switchDirection READ switchDirection NOTIFY currentDesktopChanged)
+    // A panel popup or the launcher holds the keyboard (set by the desktop surface).
+    Q_PROPERTY(bool panelActive READ panelActive WRITE setPanelActive NOTIFY panelActiveChanged)
+    Q_PROPERTY(int displayRevision READ displayRevision NOTIFY displaysChanged)
+
+public:
+    DesktopController(ShellBackend* backend, WorkspaceController* workspace, ShellController* shell,
+                      QObject* parent = nullptr);
+    ~DesktopController() override;
+
+    VariantListModel* windows() { return &m_rows; }
+    QVariantList taskbarEntries() const { return m_taskbarRows; }
+    QVariantList desktops() const { return m_desktopRows; }
+    int currentDesktop() const { return m_model.currentDesktop(); }
+    QVariantList hosts() const { return m_hosts; }
+    QVariantList recentApps() const { return m_recentApps; }
+    QVariantMap settings() const { return m_settings; }
+    bool active() const { return m_active; }
+    QString activeWindowId() const { return QString::fromStdString(m_model.active()); }
+    QVariantMap switcher() const { return m_switcherState; }
+    bool overviewOpen() const { return m_overview; }
+    QString overviewSelection() const { return m_overviewSelection; }
+    bool showingDesktop() const { return m_model.showingDesktop(); }
+    QVariantMap snapPreview() const { return m_snapPreview; }
+    QString keyboardMode() const { return m_keyboardMode; }
+    bool layoutPending() const { return !m_withheld.isEmpty(); }
+    QVariantList keymap() const;
+    QVariantMap frameMetrics() const;
+    QVariantMap clientIdentity() const { return m_backend->clientIdentity(); }
+    int switchDirection() const { return m_switchDirection; }
+    bool panelActive() const { return m_panelActive; }
+    void setPanelActive(bool active);
+    int displayRevision() const { return m_displayRevision; }
+
+    // ---- contract: windows ----
+    Q_INVOKABLE void activate(const QString& id);
+    Q_INVOKABLE void toggleMinimise(const QString& id);  // task bar click: active -> minimise, else activate
+    Q_INVOKABLE void minimise(const QString& id);        // local only: the stream pauses, the endpoint is not told
+    Q_INVOKABLE void close(const QString& id);           // shared
+    Q_INVOKABLE void toggleMaximise(const QString& id);  // shared
+    Q_INVOKABLE void showDesktop();
+    Q_INVOKABLE void showOverview();  // toggles
+    // ---- contract: desktops ----
+    Q_INVOKABLE void switchDesktop(int index);
+    Q_INVOKABLE void addDesktop();
+    Q_INVOKABLE void removeDesktop(int index);
+    Q_INVOKABLE void renameDesktop(int index, const QString& name);
+    Q_INVOKABLE void moveWindowToDesktop(const QString& id, int index);
+    // ---- contract: task bar, launcher ----
+    Q_INVOKABLE void pin(const QString& endpointId, const QString& appId);
+    Q_INVOKABLE void unpin(const QString& endpointId, const QString& appId);
+    Q_INVOKABLE void launch(const QString& endpointId, const QString& appId);
+    Q_INVOKABLE void reorderTaskbar(const QString& key, int toIndex);
+    Q_INVOKABLE QVariantList apps(const QString& endpointId);
+    Q_INVOKABLE void setSetting(const QString& key, const QVariant& value);
+    // Work area (display minus the task bar strut) and whole rectangle of a display, desktop coordinates.
+    Q_INVOKABLE QRectF workArea(int displayId) const;
+    // Live thumbnail of a window for a QML item: the window's live content Item (use it as the sourceItem of a
+    // ShaderEffectSource), or — with the software scene graph, where that is unavailable — an image:// URL of
+    // its latest frame. "" when there is none. A RemoteSurface-based alternative: thumbnailInfo().
+    Q_INVOKABLE QVariant thumbnailSource(const QString& windowId) const;
+
+    // ---- additions ----
+    Q_INVOKABLE QRectF displayRect(int displayId) const;
+    // {surfaceId, sourceRect, width, height}: feed a RemoteSurface (see qml/desktop/WindowThumbnail.qml).
+    Q_INVOKABLE QVariantMap thumbnailInfo(const QString& windowId) const;
+    Q_INVOKABLE QVariantList presence(const QString& endpointId) const { return m_backend->presence(endpointId); }
+    Q_INVOKABLE void restore(const QString& id);  // un-minimise and activate
+    Q_INVOKABLE void setAlwaysOnTop(const QString& id, bool on);
+    Q_INVOKABLE void setSticky(const QString& id, bool on);  // on all desktops
+    Q_INVOKABLE void moveDesktop(int from, int to);
+    // slot: left | right | top-left | … | third-left | … | maximised | none (restore)
+    Q_INVOKABLE void snap(const QString& id, const QString& slot);
+    Q_INVOKABLE void snapKey(const QString& id, const QString& direction);  // left | right | up | down
+    // Title-bar drag (pointer in desktop coordinates). A snapped or maximised window is released first.
+    Q_INVOKABLE void beginDrag(const QString& id, qreal pointerX, qreal pointerY);
+    Q_INVOKABLE void dragTo(const QString& id, qreal pointerX, qreal pointerY);
+    Q_INVOKABLE void endDrag(const QString& id, qreal pointerX, qreal pointerY);
+    // Edge / corner resize. edges: 1 left | 2 right | 4 top | 8 bottom. The frame follows at once (pending size),
+    // the endpoint is asked for the content size (shared) and every client follows when it reports it.
+    Q_INVOKABLE void beginResize(const QString& id, int edges);
+    Q_INVOKABLE void resizeBy(const QString& id, qreal dx, qreal dy);
+    Q_INVOKABLE void endResize(const QString& id);
+    Q_INVOKABLE void moveWindow(const QString& id, qreal x, qreal y);  // frame top-left
+    // Title-bar context menu: [{action, label, checked, enabled, separator, arg}] and its dispatcher.
+    Q_INVOKABLE QVariantList windowMenu(const QString& id) const;
+    Q_INVOKABLE void windowAction(const QString& id, const QString& action, const QVariant& arg = {});
+    Q_INVOKABLE void applyMyLayout();  // send the stored sizes although another client is attached
+    // Alt+Tab from the pointer / tests.
+    Q_INVOKABLE void switcherStep(int delta);
+    Q_INVOKABLE void switcherSelect(int index);
+    Q_INVOKABLE void switcherCommit();
+    Q_INVOKABLE void switcherCancel();
+    Q_INVOKABLE void closeOverview();
+    Q_INVOKABLE void overviewActivate(const QString& id);
+    // The desktop surface of a display reports its size (a windowed surface is smaller than its display) and the
+    // live content item of each window it draws.
+    Q_INVOKABLE void setSurfaceSize(int displayId, qreal width, qreal height);
+    Q_INVOKABLE void registerContentItem(const QString& windowId, QQuickItem* item);
+    Q_INVOKABLE void unregisterContentItem(const QString& windowId, QQuickItem* item);
+    // qrc URL of a panel component ("Taskbar", "StartMenu") when the panel stream's files are built in, else "".
+    Q_INVOKABLE QString panelUrl(const QString& name) const;
+    Q_INVOKABLE void syncNow();  // read backend.remoteWindows now (it is otherwise read once it has settled)
+    Q_INVOKABLE bool runCommand(const QString& id, const QVariantMap& args = {}) { return desktopCommand(id, args); }
+
+    // DesktopHooks
+    bool desktopKey(const rws::input::KeyEvent& ev, int qtKey, int qtModifiers) override;
+    bool desktopCommand(const QString& id, const QVariantMap& args) override;
+    QVariantList desktopCommands() const override;
+
+    // Registers the image provider behind thumbnailSource()'s URL form.
+    static void installImageProvider(QQmlEngine* engine);
+    const rws::desktop::WindowModel& model() const { return m_model; }
+    QString topologyFingerprint() const { return m_topology; }
+    void flushPersistence();  // write pending placement / desktop-state saves now (tests, shutdown)
+    void setSaveDelayMs(int ms) { m_saveTimer.setInterval(ms); }
+
+signals:
+    void taskbarEntriesChanged();
+    void desktopsChanged();
+    void currentDesktopChanged();
+    void hostsChanged();
+    void appsChanged(const QString& endpointId);
+    void recentAppsChanged();
+    void settingsChanged();
+    void launcherRequested();  // Meta tapped on its own (or the launcher shortcut)
+    void activeChanged();
+    void activeWindowChanged();
+    void switcherChanged();
+    void overviewChanged();
+    void snapPreviewChanged();
+    void keyboardModeChanged();
+    void layoutPendingChanged();
+    void keymapChanged();
+    void panelActiveChanged();
+    void displaysChanged();
+    void windowMenuRequested(const QString& id);  // keyboard shortcut for the title-bar menu
+    void sharedTypingNoticed(const QString& windowId, const QString& clientName);  // the one-off "shared with" notice
+
+private:
+    struct Meta {
+        QString endpointId, appKey, titleKey, appName, appId;
+        QSize normalSize;  // content size while neither maximised nor snapped
+        int ordinal = 0;
+        bool placed = false;  // a top-level window with placement history (not a popup or a dialog)
+    };
+    struct Binding {
+        rws::input::KeyChord chord;
+        QString keys, command, title;
+        QVariantMap args;
+    };
+    struct Drag {
+        QString id;
+        QPointF grab;  // pointer offset inside the frame
+        bool moved = false;
+    };
+    struct Resize {
+        QString id;
+        rws::desktop::Rect start;
+        unsigned edges = 0;
+        QSize lastSent;
+    };
+
+    void setActive(bool active);
+    void syncDisplays();
+    void syncWindows();
+    void placeNew(rws::desktop::Window& w, Meta& meta, const QVariantMap& row, bool explicitApply);
+    void publish();
+    QVariantMap windowRow(const rws::desktop::Window& w, int z) const;
+    void applyActivation();
+    void reportTiers();
+    void loadState();
+    void scheduleStateSave() { m_stateDirty = true; m_saveTimer.start(); }
+    void schedulePlacementSave(const QString& id);
+    void savePlacement(const QString& id);
+    QVariantMap stateDocument() const;
+    void sendSize(const QString& id, const QString& action, const QSize& size);
+    void requestGeometry(const QString& id, const rws::desktop::GeometryRequest& req);
+    void maximise(const QString& id, bool on);
+    void beginSwitcher(rws::desktop::Switcher::Mode mode, bool backward, std::uint32_t heldMods);
+    void updateSwitcherState();
+    void updateDesktopUi();
+    void setKeyboardMode(const QString& mode);
+    void keyboardNudge(int qtKey, bool fine);
+    void setSnapPreview(const QVariantMap& p);
+    bool applySetting(const QString& key, const QVariant& value);
+    void buildKeymap();
+    bool onlyClient(const QString& endpointId) const;
+    QString endpointName(const QString& endpointId, const QVariantMap& row) const;
+    QString hostColor(const QString& endpointId, const QVariantMap& row) const;
+    QString appIconUrl(const QString& endpointId, const QString& appId) const;
+    void noteSharedTyping(const QString& windowId);
+    QString activeId() const { return QString::fromStdString(m_model.active()); }
+
+    ShellBackend* m_backend;
+    WorkspaceController* m_workspace;
+    ShellController* m_shell;
+    rws::desktop::WindowModel m_model;
+    rws::desktop::Switcher m_switcher;
+    rws::desktop::Taskbar m_taskbar;
+    VariantListModel m_rows;
+    QHash<QString, Meta> m_meta;
+    QHash<QString, QVariantMap> m_backendRows;  // last backend row per window
+    QHash<QString, QSize> m_withheld;           // stored size not applied: another client is attached
+    QHash<QString, bool> m_withheldMaximise;
+    QHash<QString, QString> m_tiers;
+    QHash<QString, QPointer<QQuickItem>> m_contentItems;
+    QHash<int, QSizeF> m_surfaceSizes;
+    QSet<QString> m_dirtyPlacements, m_sharedNoticeShown, m_appsRequested;
+    QHash<QString, QString> m_pinnedIcons;  // "endpoint|appId" -> iconUrl
+    QVariantList m_taskbarRows, m_desktopRows, m_hosts, m_recentApps;
+    QVariantMap m_settings, m_switcherState, m_snapPreview;
+    std::vector<Binding> m_bindings;
+    QString m_topology, m_overviewSelection, m_keyboardMode, m_reportedWindow;
+    QTimer m_saveTimer, m_resizeTimer;
+    Drag m_drag;
+    Resize m_resize;
+    QSet<quint32> m_consumedKeys;  // usages whose press the window manager consumed (their release is too)
+    std::uint32_t m_switcherMods = 0;
+    int m_switchDirection = 0, m_cascade = 0, m_displayRevision = 0;
+    bool m_active = false, m_overview = false, m_panelActive = false, m_stateDirty = false, m_initialSync = true;
+    bool m_metaDown = false, m_metaUsed = false, m_syncQueued = false, m_lastShowing = false, m_dragReleases = false;
+    int m_lastDesktop = 0;
+    double m_dragFraction = 0.5;
+    QPoint m_keyboardDelta;
+    std::uint32_t m_chordMods = 0;
+    QVariantList m_keymapOverride;
+    mutable quint64 m_thumbRevision = 0;
+};

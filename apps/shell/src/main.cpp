@@ -19,6 +19,7 @@
 
 #include "core_backend.h"
 #include "demo_backend.h"
+#include "desktop_controller.h"
 #include "qt_input.h"
 #include "rws/base/log.h"
 #include "rws/input/keymap.h"
@@ -144,12 +145,13 @@ std::optional<rws::layout::Topology> loadTopology(const QString& spec, QString* 
 class ScriptRunner : public QObject {
 public:
     ScriptRunner(QStringList steps, ShellBackend* backend, WorkspaceController* workspace, ShellController* shell,
-                 WindowManager* windows, std::function<void()> done)
+                 WindowManager* windows, DesktopController* desktop, std::function<void()> done)
         : m_steps(std::move(steps)),
           m_backend(backend),
           m_workspace(workspace),
           m_shell(shell),
           m_windows(windows),
+          m_desktop(desktop),
           m_done(std::move(done)) {}
     void next() {
         if (m_steps.isEmpty()) {
@@ -265,6 +267,38 @@ public:
                     r = QRect(parts[2].toInt(), parts[3].toInt(), parts[4].toInt(), parts[5].toInt());
                 m_backend->windowCommand(windowRow(parts[0]), parts[1], r);
             }
+        } else if (verb == QLatin1String("dwin")) {
+            // Desktop mode: dwin <id | title substring> <activate|minimise|restore|maximise|close|ontop|sticky|
+            //   move X Y|resize W H|snap SLOT|desktop N|otherfocus>
+            const QStringList parts = rest.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            const QString id = parts.isEmpty() ? QString() : desktopWindow(parts[0]);
+            const QString action = parts.value(1);
+            if (id.isEmpty() || action.isEmpty()) {
+                std::fprintf(stderr, "rws-shell: script: no desktop window for '%s'\n", qPrintable(rest));
+            } else if (action == QLatin1String("activate")) {
+                m_desktop->activate(id);
+            } else if (action == QLatin1String("restore")) {
+                m_desktop->restore(id);
+            } else if (action == QLatin1String("move") && parts.size() == 4) {
+                m_desktop->moveWindow(id, parts[2].toDouble(), parts[3].toDouble());
+            } else if (action == QLatin1String("resize") && parts.size() == 4) {
+                const QVariantMap row = m_desktop->windows()->byId(id);
+                const QVariantMap fm = m_desktop->frameMetrics();
+                const int border = fm.value(QStringLiteral("border")).toInt(), title = fm.value(QStringLiteral("title")).toInt();
+                m_desktop->beginResize(id, 2 | 8);
+                m_desktop->resizeBy(id, parts[2].toDouble() + 2 * border - row.value(QStringLiteral("w")).toDouble(),
+                                    parts[3].toDouble() + 2 * border + title - row.value(QStringLiteral("h")).toDouble());
+                m_desktop->endResize(id);
+            } else if (action == QLatin1String("snap") && parts.size() == 3) {
+                m_desktop->snap(id, parts[2]);
+            } else if (action == QLatin1String("desktop") && parts.size() == 3) {
+                m_desktop->moveWindowToDesktop(id, parts[2].toInt());
+            } else if (action == QLatin1String("otherfocus")) {
+                if (auto* demo = qobject_cast<DemoBackend*>(m_backend))
+                    demo->simulateOtherClientFocus(id);
+            } else {
+                m_desktop->windowAction(id, action == QLatin1String("ontop") ? QStringLiteral("alwaysOnTop") : action);
+            }
         } else if (verb == QLatin1String("wpointer")) {
             // wpointer <id | endpoint/title> <move|press|release> <x> <y>  (pixels of the window's pixel source)
             const QStringList parts = rest.split(QLatin1Char(' '), Qt::SkipEmptyParts);
@@ -313,6 +347,32 @@ public:
                                           {"desktops", static_cast<int>(e.value("virtualDesktops").toList().size())},
                                           {"surface", !e.value("surfaceId").toString().isEmpty()}});
             o.insert(QStringLiteral("remoteWindows"), wins);
+            o.insert(QStringLiteral("mode"), m_shell->mode());
+            if (m_shell->desktopMode()) {
+                QJsonArray dw;
+                for (const QVariantMap& w : m_desktop->windows()->rows())
+                    dw.push_back(QJsonObject{{"id", w.value("id").toString()},
+                                             {"title", w.value("title").toString()},
+                                             {"host", w.value("endpointName").toString()},
+                                             {"rect", QStringLiteral("%1,%2 %3x%4")
+                                                          .arg(w.value("x").toInt())
+                                                          .arg(w.value("y").toInt())
+                                                          .arg(w.value("w").toInt())
+                                                          .arg(w.value("h").toInt())},
+                                             {"desktop", w.value("desktop").toInt()},
+                                             {"z", w.value("z").toInt()},
+                                             {"active", w.value("active").toBool()},
+                                             {"minimised", w.value("minimised").toBool()},
+                                             {"maximised", w.value("maximised").toBool()},
+                                             {"snap", w.value("snap").toString()},
+                                             {"focusedByOther", w.value("focusedByOther").toBool()}});
+                o.insert(QStringLiteral("desktopWindows"), dw);
+                o.insert(QStringLiteral("currentDesktop"), m_desktop->currentDesktop());
+                o.insert(QStringLiteral("desktops"), static_cast<int>(m_desktop->desktops().size()));
+                o.insert(QStringLiteral("switcherOpen"), m_desktop->switcher().value("open").toBool());
+                o.insert(QStringLiteral("overviewOpen"), m_desktop->overviewOpen());
+                o.insert(QStringLiteral("taskbarEntries"), static_cast<int>(m_desktop->taskbarEntries().size()));
+            }
             o.insert(QStringLiteral("endpoints"), eps);
             o.insert(QStringLiteral("clipboardConfirmation"), m_backend->clipboardOffer().value("active").toBool());
             o.insert(QStringLiteral("enrol"), m_backend->enrolState().value("state").toString());
@@ -343,11 +403,21 @@ private:
                     return w.value(QStringLiteral("id")).toString();
         return spec;
     }
+    // A desktop-mode window by id or by a case-insensitive part of its title.
+    QString desktopWindow(const QString& spec) const {
+        if (!m_desktop->windows()->byId(spec).isEmpty())
+            return spec;
+        for (const QVariantMap& w : m_desktop->windows()->rows())
+            if (w.value(QStringLiteral("title")).toString().contains(spec, Qt::CaseInsensitive))
+                return w.value(QStringLiteral("id")).toString();
+        return {};
+    }
     QStringList m_steps;
     ShellBackend* m_backend;
     WorkspaceController* m_workspace;
     ShellController* m_shell;
     WindowManager* m_windows;
+    DesktopController* m_desktop;
     std::function<void()> m_done;
     int m_display = -1;
 };
@@ -389,7 +459,8 @@ int main(int argc, char** argv) {
                                        "<chars> | type <text> | typefile <path> | clip <text> | click <x> <y> | move <x> <y> | "
                                        "cmd <id> [k=v] | display <n> | topology <name|file> | activate <window> | "
                                        "window <window> <action> [x y w h] | wpointer <window> <move|press|release> "
-                                       "<x> <y> | "
+                                       "<x> <y> | dwin <window> <activate|minimise|restore|maximise|close|ontop|"
+                                       "sticky|move X Y|resize W H|snap SLOT|desktop N|otherfocus> | "
                                        "shot <png> | state [label] | wait <ms>.",
                                        "script");
     QCommandLineOption sizeOpt = opt("size",
@@ -427,7 +498,12 @@ int main(int argc, char** argv) {
         opt("inhibit-shortcuts",
             "Ask the platform to inhibit host shortcuts while a remote owns input (default in --fullscreen).");
     QCommandLineOption noGrabOpt = opt("no-inhibit-shortcuts", "Never ask the platform to inhibit host shortcuts.");
-    cli.addOptions({demoOpt, shotOpt, afterOpt, scriptOpt, sizeOpt, leaderOpt, socketOpt, ringOpt, fullOpt, displaysOpt,
+    QCommandLineOption modeOpt = opt("mode",
+                                     "Display mode: tiles (default: the tile workspace) or desktop (a window manager "
+                                     "whose windows are remote application windows; ADR 0010). <Leader> Shift+D "
+                                     "switches at run time.",
+                                     "tiles|desktop", "tiles");
+    cli.addOptions({modeOpt, demoOpt, shotOpt, afterOpt, scriptOpt, sizeOpt, leaderOpt, socketOpt, ringOpt, fullOpt, displaysOpt,
                     topologyOpt, debounceOpt, configOpt, contrastOpt, motionOpt, textScaleOpt, hoverOpt, grabOpt,
                     noGrabOpt});
     cli.process(app);
@@ -518,6 +594,20 @@ int main(int argc, char** argv) {
         }
         shell.setLeaderChord(chord);
     }
+    const QString mode = cli.value(modeOpt).toLower();
+    if (mode != QLatin1String("tiles") && mode != QLatin1String("desktop")) {
+        std::fprintf(stderr, "rws-shell: --mode must be tiles or desktop\n");
+        return 2;
+    }
+    if (auto* demoBackend = qobject_cast<DemoBackend*>(&backend)) {
+        // The demo has one set of synthetic windows per mode (connected first: the controller reads them).
+        if (screenshotMode)
+            demoBackend->setAutonomous(false);  // deterministic pictures: the second client only moves when told
+        QObject::connect(&shell, &ShellController::modeChanged, demoBackend,
+                         [demoBackend, &shell] { demoBackend->setDesktopDemo(shell.desktopMode()); });
+    }
+    DesktopController desktop(&backend, &workspace, &shell);
+    shell.setMode(mode);
     const bool fullscreen = cli.isSet(fullOpt);
     rws::shell::QtInputPlatformAdapter adapter(fullscreen);
     shell.setPlatformAdapter(&adapter, (fullscreen || cli.isSet(grabOpt)) && !cli.isSet(noGrabOpt));
@@ -528,6 +618,8 @@ int main(int argc, char** argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
     engine.rootContext()->setContextProperty(QStringLiteral("workspace"), &workspace);
     engine.rootContext()->setContextProperty(QStringLiteral("shell"), &shell);
+    engine.rootContext()->setContextProperty(QStringLiteral("desktop"), &desktop);
+    DesktopController::installImageProvider(&engine);
     engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);
     engine.rootContext()->setContextProperty(QStringLiteral("headless"), screenshotMode);
     // Accessibility options live in the Theme singleton so every component follows them.
@@ -556,7 +648,7 @@ int main(int argc, char** argv) {
     if (screenshotMode) {
         const QString out = cli.value(shotOpt);
         const QStringList steps = cli.value(scriptOpt).split(QLatin1Char(';'), Qt::SkipEmptyParts);
-        auto* runner = new ScriptRunner(steps, &backend, &workspace, &shell, &windows, [&windows, out] {
+        auto* runner = new ScriptRunner(steps, &backend, &workspace, &shell, &windows, &desktop, [&windows, out] {
             QTimer::singleShot(250, qApp, [&windows, out] {
                 const QImage img = windows.grabAll();
                 const bool ok = !img.isNull() && img.save(out);
@@ -570,7 +662,7 @@ int main(int argc, char** argv) {
     } else if (cli.isSet(scriptOpt)) {
         // Interactive run with a script (integration tests under a real display server): runs once, keeps going.
         const QStringList steps = cli.value(scriptOpt).split(QLatin1Char(';'), Qt::SkipEmptyParts);
-        auto* runner = new ScriptRunner(steps, &backend, &workspace, &shell, &windows, [] {});
+        auto* runner = new ScriptRunner(steps, &backend, &workspace, &shell, &windows, &desktop, [] {});
         runner->setParent(&app);
         QTimer::singleShot(std::max(0, cli.value(afterOpt).toInt()), runner, [runner] { runner->next(); });
     }

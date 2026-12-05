@@ -54,6 +54,7 @@ private:
         QPointer<QQuickWindow> window;
     };
     void syncWindows();
+    void modeChanged();  // tiles <-> desktop: the per-display windows are rebuilt from the other component
     void screensChanged();
     void watchScreen(QScreen* s);
     static QString displayKey(const rws::layout::DisplayInfo& d);
@@ -64,7 +65,10 @@ private:
     WorkspaceController* m_workspace;
     ShellController* m_shell;
     Options m_options;
-    QQmlComponent m_component;
+    QQmlComponent m_component;         // tile workspace window (DisplayWindow)
+    QQmlComponent m_desktopComponent;  // desktop surface (DesktopWindow, ADR 0010), loaded on first use
+    bool m_desktop = false;            // which of the two the current display windows are
+    bool m_started = false, m_fallingBack = false;
     std::vector<Entry> m_entries;
     QPointer<QObject> m_seamlessHost;
     bool m_simulated = false;
