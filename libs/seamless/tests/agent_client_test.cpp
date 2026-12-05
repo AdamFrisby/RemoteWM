@@ -7,6 +7,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -103,7 +104,12 @@ TEST(AgentClient, HelloSnapshotRequestsAndReconnect) {
     s.windows = {win(1, "one"), win(2, "two")};
     agent.say(encode(hello()) + encode(s));
     std::vector<AgentClientEvent> ev;
-    ASSERT_TRUE(pump(c, ev, [&] { return c.windows().size() == 2; }));
+    // (The tracker is updated before its events are queued one by one: wait for the events, not just the state.)
+    ASSERT_TRUE(pump(c, ev, [&] {
+        return c.windows().size() == 2 && std::count_if(ev.begin(), ev.end(), [](const AgentClientEvent& e) {
+                   return std::holds_alternative<WindowEvent>(e);
+               }) == 2;
+    }));
     EXPECT_EQ(c.state(), AgentConnectionState::Connected);
     EXPECT_EQ(c.capabilities().mode, SeamlessMode::RegionCarved);
     EXPECT_EQ(c.capabilities().provenance, Provenance::AgentReported);

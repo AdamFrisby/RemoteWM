@@ -139,8 +139,11 @@ public:
     // tier stayed the same).
     Result<std::uint64_t> requestKeyframe(RemoteWindowId id);
     // Pointer / key input for a window; coordinates are window-local client-area pixels. The agent focuses and
-    // raises the window first where needed. Unsupported unless capabilities().inputInjection (the agent gives
-    // input to one controller at a time; an observer gets it - and a CapabilitiesChanged - when the owner leaves).
+    // raises the window first where needed. Unsupported unless capabilities().inputInjection. On a v2
+    // connection the agent gives input to one v2 controller at a time (an observer gets it - and a
+    // CapabilitiesChanged - when the owner leaves); on a v3 connection every client injects (multiInput).
+    // Agent-side refusals arrive as RequestCompleted errors, e.g. "pointer_busy" (another client holds a
+    // pointer button), "occluded", "focus_failed", "not_viewable".
     // Keys: send the keysym the user produced plus, when known, KeyInput::code (physical key) so that the
     // release always finds its press; see KeyInput in protocol.h for the modifier rules.
     // Pointer moves are unacknowledged (returned id 0) and only the latest queued move per window is kept.

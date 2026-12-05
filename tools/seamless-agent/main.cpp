@@ -143,7 +143,16 @@ bool describe(X& x, xcb_window_t win, bool managed, RemoteWindow& w, Icons& icon
     readWindowMeta(x, win, w);
     if (managed) {
         w.iconSerial = icons.serial(x, win);
-        w.desktopFile = catalogue.desktopFileFor(w.wmClass, w.wmInstance);
+        // Best effort: what the toolkit says (GTK / KDE publish their application id), else WM_CLASS matching.
+        // Only ids the catalogue knows are reported, so the value is always something `launch` accepts.
+        for (const char* prop : {"_KDE_NET_WM_DESKTOP_FILE", "_GTK_APPLICATION_ID"}) {
+            std::string id = x.propBytes(win, x.atom(prop), 256);
+            if (const auto nul = id.find('\0'); nul != std::string::npos) id.resize(nul);
+            if (id.empty()) continue;
+            if (!id.ends_with(".desktop")) id += ".desktop";
+            if (catalogue.find(id)) { w.desktopFile = id; break; }
+        }
+        if (w.desktopFile.empty()) w.desktopFile = catalogue.desktopFileFor(w.wmClass, w.wmInstance);
     }
     if (!x.selected.contains(win)) {
         const std::uint32_t mask = XCB_EVENT_MASK_PROPERTY_CHANGE | XCB_EVENT_MASK_STRUCTURE_NOTIFY;

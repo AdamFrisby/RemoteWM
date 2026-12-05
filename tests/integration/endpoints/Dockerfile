@@ -12,6 +12,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libxcb1 libxcb-composite0 libxcb-damage0 libxcb-xfixes0 libxcb-shm0 libxcb-xtest0 zlib1g \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -s /bin/bash rws && echo 'rws:rwstest1' | chpasswd
+# Launcher entries for the seamless agent's app catalogue (protocol v3 list_apps / launch, ADR 0010): the X11
+# sample apps have no desktop entries of their own. xterm's entries (debian-xterm, debian-uxterm) come with the
+# package but name an icon that only exists as XPM, which the agent does not read: give it a PNG.
+COPY applications/ /usr/share/applications/
+RUN set -e; d=/usr/share/icons/hicolor/48x48/apps; mkdir -p "$d" /usr/share/icons/hicolor/128x128/apps; \
+    im=$(command -v magick || command -v convert); \
+    "$im" -size 48x48 xc:none -fill white -stroke '#204060' -strokewidth 3 -draw 'circle 24,24 24,4' \
+          -draw 'line 24,24 24,10' -draw 'line 24,24 34,28' "$d/rws-xclock.png"; \
+    "$im" -size 48x48 xc:none -fill white -stroke black -strokewidth 2 -draw 'ellipse 13,24 10,16 0,360' \
+          -draw 'ellipse 35,24 10,16 0,360' -fill black -draw 'circle 16,26 16,22' -draw 'circle 38,26 38,22' "$d/rws-xeyes.png"; \
+    "$im" -size 128x128 xc:'#3a3f4b' -fill '#d0ffd0' -draw 'rectangle 14,12 114,40' -fill '#f0a030' \
+          -draw 'rectangle 14,54 40,78' -draw 'rectangle 51,54 77,78' -draw 'rectangle 88,54 114,78' \
+          -draw 'rectangle 14,90 40,114' -draw 'rectangle 51,90 77,114' -draw 'rectangle 88,90 114,114' \
+          /usr/share/icons/hicolor/128x128/apps/rws-xcalc.png; \
+    [ -e "$d/mini.xterm.png" ] || ln -s xterm-color.png "$d/mini.xterm.png"
 COPY entrypoint.sh desktop.sh xrdp-config.py seamless-forward.py /opt/rws-endpoints/
 RUN chmod 755 /opt/rws-endpoints/*.sh
 ENTRYPOINT ["/opt/rws-endpoints/entrypoint.sh"]

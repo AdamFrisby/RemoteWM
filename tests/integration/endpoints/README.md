@@ -25,7 +25,7 @@ handy for input tests) and a green-on-black shell xterm (keyboard tests).
 
 ### Seamless window agents (ADR 0009)
 
-`vnc-linux`, `vnc-tls`, `vnc-none` and `rdp-shadow` also run `rws-seamless-agent` (protocol v1 + v2) against
+`vnc-linux`, `vnc-tls`, `vnc-none` and `rdp-shadow` also run `rws-seamless-agent` (protocol v1, v2 and v3) against
 their desktop, so clients get a real window list (label xterm, shell xterm, `xclock`, `xeyes` under openbox)
 and, when they negotiate protocol v2, **per-window pixel streams** (`PerWindowCapture`: XComposite + XDamage +
 MIT-SHM + XFixes cursor) and **input injection** (XTEST). All four X servers (three Xvnc, one Xvfb) have
@@ -67,6 +67,34 @@ uses when all four slots are taken): `docker exec -i -u rws -e DISPLAY=:1 rws-en
 Input injected through an agent really types/clicks in that shared test desktop.
 `xclock`/`xeyes` refuse input focus (WM_HINTS), so a `focus` request raises them but they never report `focused`.
 
+#### Protocol v3 (ADR 0010, desktop mode)
+
+A controller that sends the v3 hello with a client identity gets multi-client input (every v3 client may type
+and click; the agent attributes the remote focus to the client that caused it), presence, window metadata and
+icons, shared maximise/restore/resize, host statistics and the launcher catalogue. The image carries a handful
+of launchable desktop entries so `list_apps` / `launch` have something real to show:
+
+| Desktop entry id | Starts | Icon |
+|---|---|---|
+| `debian-xterm.desktop`, `debian-uxterm.desktop` | `xterm` / `uxterm` (from the xterm package) | 48 px PNG (passed through) |
+| `rws-shell.desktop` | `xterm -title "launched shell" ...` (quoted argument, `%F` field code) | 48 px PNG |
+| `rws-xclock.desktop`, `rws-xeyes.desktop` | `xclock -update 1`, `xeyes` | 48 px PNG |
+| `rws-xcalc.desktop` | `xcalc` | 128 px PNG (the agent scales it to 64 px ARGB) |
+| `display-im7.q16.desktop`, `xfreerdp.desktop` | package-provided (ImageMagick viewer; xfreerdp in an xterm) | as installed |
+
+The `rws-*.desktop` files live in `applications/` here and are copied to `/usr/share/applications`; their icons
+are drawn with ImageMagick at image build time. Launching by id starts the program as user `rws` on the shared
+test desktop, where it stays until it is closed or the endpoint is restarted.
+
+    python3 tests/integration/endpoints/verify/seamless_v3_check.py 127.0.0.1 15951 \
+        --expect-app debian-xterm.desktop --expect-app rws-xclock.desktop --expect-app rws-xcalc.desktop
+    # add: --launch rws-xcalc.desktop --launch-class XCalc   (really opens a calculator on that desktop)
+
+checks the v3 handshake, presence, window metadata, the catalogue and its icons, refusal of unknown ids,
+host statistics and a window icon. (`scripts/endpoints.sh verify` does not call it yet; it keeps running the
+v2 checks, which must stay green against a v3 agent.) v2 controllers keep exclusive input among themselves,
+exactly as described above, while v3 clients inject alongside.
+
 From inside another container (e.g. `RWS_DOCKER_ARGS="--network rws-endpoints" scripts/dev.sh ...`) the
 endpoints are reachable by service name on their native ports: `vnc-linux:5901`, `vnc-tls:5901`,
 `vnc-none:5901`, `rdp-xrdp:3389`, `rdp-shadow:3389`. With `--network host` use the 127.0.0.1 ports above.
@@ -82,7 +110,7 @@ The current `vnc-tls` certificate can be read with
   framebuffer, checks the dominant colour, re-fetches after 2 s and requires a change, writes a PNG.
   Also checks that a wrong password is rejected.
 - `verify/seamless_check.py` — stdlib-only seamless-agent client on the host: checks `hello` (v1 form,
-  `max_version` 2, caps `per_window_pixels` + `input`), the snapshot's window titles, and that `focus`+`raise`
+  `max_version` >= 2, caps `per_window_pixels` + `input`), the snapshot's window titles, and that `focus`+`raise`
   of an unfocused xterm is confirmed by a `window_changed`. Then it negotiates protocol v2 and checks the binary
   frame channel with its own strict parser: every mapped window delivers a complete keyframe whose rects decode
   (zlib) to exactly the window's size, the label window's own stream is dominated by the endpoint colour and

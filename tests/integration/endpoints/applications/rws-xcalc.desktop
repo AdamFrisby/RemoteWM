@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=XCalc
+GenericName=Calculator
+Comment=Scientific calculator (RWS test endpoint launcher entry)
+Exec=xcalc
+Icon=rws-xcalc
+Categories=Utility;Calculator;
+StartupWMClass=XCalc
