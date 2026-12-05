@@ -1388,6 +1388,28 @@ QJsonObject eventJson(const v1::StateEvent& e, std::string* human) {
         const auto& n = e.notification();
         set("notification", QJsonObject{{"severity", qs(n.severity())}, {"text", qs(n.text())}, {"endpoint_id", jid(n.endpoint_id())}},
             n.severity() + ": " + n.text());
+    } else if (e.has_host_stats_changed()) {
+        const auto& h = e.host_stats_changed().host();
+        set("host-stats",
+            QJsonObject{{"endpoint_id", jid(h.endpoint_id())}, {"online", h.online()}, {"hostname", qs(h.hostname())}, {"load1", h.load1()},
+                        {"cpu_percent", h.cpu_percent()}, {"mem_total", static_cast<double>(h.mem_total())},
+                        {"mem_available", static_cast<double>(h.mem_available())}, {"windows", static_cast<int>(h.windows())}},
+            "endpoint " + shortId(h.endpoint_id()) + (h.online() ? " load " + std::to_string(h.load1()).substr(0, 4) : " no stats"));
+    } else if (e.has_presence_changed()) {
+        const auto& p = e.presence_changed().presence();
+        std::string names;
+        QJsonArray clients;
+        for (const auto& cl : p.clients()) {
+            names += (names.empty() ? "" : ", ") + cl.name() + (cl.self() ? " (this client)" : "");
+            clients.push_back(QJsonObject{{"id", qs(cl.id())}, {"name", qs(cl.name())}, {"color", qs(cl.color())}, {"input", cl.input()}, {"self", cl.self()}});
+        }
+        set("presence", QJsonObject{{"endpoint_id", jid(p.endpoint_id())}, {"clients", clients}},
+            "endpoint " + shortId(p.endpoint_id()) + ": " + (names.empty() ? "nobody" : names));
+    } else if (e.has_client_identity_changed()) {
+        const auto& ci = e.client_identity_changed();
+        set("client-identity", QJsonObject{{"id", qs(ci.id())}, {"name", qs(ci.name())}, {"color", qs(ci.color())}}, ci.name() + " " + ci.color());
+    } else if (e.has_window_placements_changed()) {
+        set("window-placements", QJsonObject{}, "placement history changed");
     } else if (e.has_credential_prompt_requested()) {
         set("credential-prompt", QJsonObject{{"endpoint_id", jid(e.credential_prompt_requested().endpoint_id())},
                                              {"session_id", jid(e.credential_prompt_requested().session_id())}},

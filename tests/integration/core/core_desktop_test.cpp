@@ -221,11 +221,30 @@ TEST_F(DesktopTest, ClientIdentityIsGeneratedOnceDefaultsToTheHostAndIsEditable)
     EXPECT_EQ(identityOf(*client_).color(), "#0072b2");
     EXPECT_EQ(setIdentity(*client_, "", "default").client_identity().identity().color(), first.color());
 
-    // Another state directory is another client.
+    ASSERT_EQ(setIdentity(*client_, "", "#0072b2").error().code(), v1::ERROR_CODE_OK);
+    v1::ClientToCore exportReq;
+    exportReq.mutable_export_data();
+    const std::string exported = client_->request(exportReq).export_data().json();
+    ASSERT_NE(exported.find("client.id"), std::string::npos) << "the export carries the settings table";
+
+    // Another state directory is another client...
     stopCore();
     data_ = tmp_.path() + "/data-other";
     startCore();
-    EXPECT_NE(identityOf(*client_).id(), first.id());
+    const auto second = identityOf(*client_);
+    EXPECT_NE(second.id(), first.id());
+    // ...and stays one when it imports the first controller's export: a clone would be two clients with one id.
+    v1::ClientToCore importReq;
+    importReq.mutable_import_data()->set_json(exported);
+    importReq.mutable_import_data()->set_overwrite(true);
+    ASSERT_EQ(client_->request(importReq).error().code(), v1::ERROR_CODE_OK);
+    EXPECT_EQ(identityOf(*client_).id(), second.id());
+    EXPECT_EQ(identityOf(*client_).name(), second.name());
+    EXPECT_EQ(identityOf(*client_).color(), second.color());
+    stopCore();
+    startCore();
+    EXPECT_EQ(identityOf(*client_).id(), second.id());
+    EXPECT_EQ(identityOf(*client_).name(), second.name());
 }
 
 TEST_F(DesktopTest, PlacementHistoryAndDesktopStateAreStoredPerControllerAndAnnouncedToOtherClients) {

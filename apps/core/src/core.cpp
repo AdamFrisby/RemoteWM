@@ -506,6 +506,7 @@ Status Core::deleteEndpoint(const std::string& key) {
         if (pr->p.endpoint_id() == key) owned.push_back(pk);
     for (const auto& pk : owned) (void)deleteProjection(pk);
     desktopCache_.erase(key);
+    appsCache_.erase(key);
     if (auto* s = sessionForEndpoint(key)) removeSession(s->key);
     const auto id = persist::idFromBytes<EndpointId>(key);
     if (auto s = store_->endpoints.remove(id); !s) return s;
@@ -1342,9 +1343,20 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
                 if (s->sm.state() != SessionState::Offline)
                     return sendError(c, id, Error{ErrorCode::Unavailable, "disconnect all sessions before importing"});
             const auto before = endpoints_.size();
+            // An export carries the settings table: this controller must not take over the exporting
+            // controller's client identity (two clients with one id on the same agent).
+            std::map<std::string, std::optional<std::string>> identity;
+            for (const char* key : {"client.id", "client.name", "client.color"})
+                if (auto v = store_->settings.value(key)) identity[key] = *v;
             auto rep = store_->importJson(msg.import_data().json(), msg.import_data().overwrite()
                                                                         ? storage::ImportMode::Replace
                                                                         : storage::ImportMode::Merge);
+            for (const auto& [key, value] : identity) {
+                if (value) (void)store_->settings.set(key, *value);
+                else (void)store_->settings.remove(key);
+            }
+            loadClientIdentity();
+            appsCache_.clear();
             if (!rep) return sendError(c, id, rep.error());
             std::vector<std::string> keys;
             for (auto& [k, s] : sessions_) keys.push_back(k);
