@@ -19,7 +19,9 @@ PanelPopup {
         viewYear = d.getFullYear(); viewMonth = d.getMonth()
     }
     function goToday() { viewYear = now.getFullYear(); viewMonth = now.getMonth() }
-    function openAt(anchor) { goToday(); show(anchor); keys.forceActiveFocus() }
+    property Item restoreFocusTo: null
+    function openAt(anchor, focusBack) { goToday(); restoreFocusTo = focusBack || null; show(anchor); keys.forceActiveFocus() }
+    onClosed: { var back = restoreFocusTo; restoreFocusTo = null; if (back && keys.activeFocus) back.forceActiveFocus() }
 
     FocusScope {
         id: keys

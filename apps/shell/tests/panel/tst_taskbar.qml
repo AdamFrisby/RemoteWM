@@ -93,8 +93,10 @@ Item {
         }
         function test_jump_list_actions() {
             var jump = need(root, "jumpList")
+            verify(!bar.popupOpen)
             click(task("atlas|firefox"), Qt.RightButton)
             verify(jump.open)
+            verify(bar.popupOpen)
             var texts = menuTexts(jump)
             verify(texts.indexOf("New window") >= 0)
             verify(texts.indexOf("Unpin from task bar") >= 0)
@@ -273,6 +275,16 @@ Item {
             compare(need(root, "calendarTitle").text, "December 2026")
             keyClick(Qt.Key_Escape)
             verify(!cal.open)
+            // Opened from the keyboard, focus goes back to the clock.
+            clock.forceActiveFocus()
+            keyClick(Qt.Key_Return)
+            verify(cal.open)
+            verify(bar.popupOpen)
+            keyClick(Qt.Key_PageDown)
+            compare(need(root, "calendarTitle").text, "January 2027")
+            keyClick(Qt.Key_Escape)
+            verify(!cal.open)
+            verify(clock.activeFocus)
         }
         function test_start_overview_show_desktop() {
             var spy = createTemporaryObject(spyComponent, root, { target: mock, signalName: "launcherRequested" })
@@ -319,6 +331,8 @@ Item {
             mouseMove(t, t.width / 2 - 1, t.height / 2)
             mouseMove(t, t.width / 2, t.height / 2)
             tryCompare(preview, "open", true, 3000)
+            verify(!bar.popupOpen)                                // a hover preview does not claim the keyboard
+            verify(bar.hoverPopupOpen)
             compare(preview.entry.key, "forge|code")
             compare(preview.windows.map(function (w) { return w.id }), ["w4", "w5", "w6"])
             click(need(root, "previewClose-w5"))

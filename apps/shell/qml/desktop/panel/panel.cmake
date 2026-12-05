@@ -12,4 +12,5 @@ foreach(f IN LISTS RWS_SHELL_PANEL_QML)
   list(APPEND qml_paths ${CMAKE_CURRENT_LIST_DIR}/${f})
 endforeach()
 set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/PanelFormat.qml ${CMAKE_CURRENT_LIST_DIR}/PanelLogic.qml
+  ${CMAKE_CURRENT_LIST_DIR}/PanelContext.qml
   PROPERTIES QT_QML_SINGLETON_TYPE TRUE)

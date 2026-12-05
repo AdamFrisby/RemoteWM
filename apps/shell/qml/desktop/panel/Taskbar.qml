@@ -5,8 +5,7 @@ import QtQuick
 // goes through the injected `desktop` object (DesktopController); the bar keeps no window state of its own.
 FocusScope {
     id: bar
-    PanelContext { id: ctx }
-    property var desktop: ctx.value
+    property var desktop: PanelContext.value
     property Item overlay: null                  // layer for popups; default: the scene root
     property date now: new Date()
     property bool liveClock: true                // false: `now` is driven from outside (tests, screenshots)
@@ -24,7 +23,10 @@ FocusScope {
     readonly property int barHeight: Math.max(32, Math.min(72, Math.round(settings.taskbarHeight || 44)))
     readonly property bool showHostLabels: settings.showHostLabels !== false
     readonly property string popupEdge: position === "top" ? "below" : "above"
-    readonly property bool popupOpen: jumpList.open || barMenu.open || calendar.open || preview.open || hostPopup.open || renamePopup.open
+    // A popup that takes the keyboard is open (menus, calendar, rename, a pinned host card). Hover popups — window
+    // previews, host cards, tooltips — do not count: they must not take keys away from the remote window.
+    readonly property bool popupOpen: jumpList.open || barMenu.open || calendar.open || renamePopup.open || (hostPopup.open && hostPopup.modal)
+    readonly property bool hoverPopupOpen: preview.open || (hostPopup.open && !hostPopup.modal)
     readonly property Item sceneRoot: { var p = bar; while (p.parent) p = p.parent; return p }
     readonly property real pagerScreenW: screenWidth > 0 ? screenWidth : sceneRoot.width
     readonly property real pagerScreenH: screenHeight > 0 ? screenHeight : sceneRoot.height
@@ -407,7 +409,7 @@ FocusScope {
             width: Math.ceil(Math.max(timeMetrics.width, dateMetrics.width)) + 20
             checked: calendar.open
             accessibleName: PanelFormat.time(bar.now) + ", " + PanelFormat.longDate(bar.now)
-            onActivated: { var was = calendar.open; bar.closePopups(); if (!was) calendar.openAt(clockBtn) }
+            onActivated: { var was = calendar.open; bar.closePopups(); var hadFocus = bar.activeFocus; if (!was) calendar.openAt(clockBtn, hadFocus ? clockBtn : null) }
             TextMetrics { id: timeMetrics; font: timeText.font; text: "00:00" }
             TextMetrics { id: dateMetrics; font: dateText.font; text: "Wed 30 Sep" }
             Column {

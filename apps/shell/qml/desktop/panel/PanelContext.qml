@@ -1,8 +1,10 @@
+pragma Singleton
 import QtQuick
 
-// Resolves the `desktop` context property (DesktopController). Components declare `property var desktop` so the
-// object can be injected; that property would shadow the context property inside the component itself, so the
-// default is read here, where nothing shadows it.
+// The `desktop` context property (DesktopController), for components that take the object as an injectable
+// `property var desktop`. Such a property shadows the context property inside the component — and inside
+// everything instantiated from it — so the default is read here: a singleton lives directly under the engine's
+// root context, where nothing shadows the name.
 QtObject {
     readonly property var value: typeof desktop !== "undefined" ? desktop : null
 }

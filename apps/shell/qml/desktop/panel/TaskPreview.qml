@@ -87,7 +87,7 @@ PanelPopup {
                 // State of the window, over the thumbnail so every tile keeps the same geometry.
                 Rectangle {
                     visible: !!tile.modelData.minimised || !!tile.modelData.focusedByOther || !!tile.modelData.urgent
-                    x: tileThumb.x + 6; y: tileThumb.y + tileThumb.height - height - 6
+                    x: tileThumb.x + Math.round((tileThumb.width - width) / 2); y: tileThumb.y + tileThumb.height - height - 6
                     width: statusRow.implicitWidth + 12; height: 18; radius: 9
                     color: Theme.alpha(Theme.surface0, 0.9)
                     border.width: 1; border.color: tile.modelData.urgent ? Theme.alpha(Theme.warn, 0.7) : Theme.line

@@ -8,8 +8,7 @@ import QtQuick
 // The item is meant to fill the desktop surface (it catches outside clicks); the card sits next to the task bar.
 FocusScope {
     id: menu
-    PanelContext { id: ctx }
-    property var desktop: ctx.value
+    property var desktop: PanelContext.value
     property bool open: false
     property bool closeOnFocusLoss: true
     property int barInset: -1                 // gap to keep for the task bar; -1 = its height from the settings
@@ -28,7 +27,7 @@ FocusScope {
     readonly property bool listMode: search.text.trim() !== ""
     readonly property bool allMachines: selectedHost === ""
 
-    implicitWidth: 896
+    implicitWidth: 904
     implicitHeight: 640
     visible: open || card.opacity > 0.01
 
@@ -212,7 +211,15 @@ FocusScope {
         open = false
         closed()
     }
-    function toggle() { if (open) close(); else show() }
+    // One request, one toggle: the menu listens to desktop.launcherRequested itself and the desktop surface may
+    // forward the same signal by calling toggle(); calls that arrive together count once.
+    property double lastToggleMs: 0
+    function toggle() {
+        var t = Date.now()
+        if (t - lastToggleMs < 120) return
+        lastToggleMs = t
+        if (open) close(); else show()
+    }
     function launchItem(item, endpointId) {
         if (!item || !desktop) return
         var ep = endpointId || targetOf(item)
@@ -355,7 +362,7 @@ FocusScope {
         // ---- Machines ----
         Rectangle {
             id: side
-            width: 256; height: parent.height - 2; x: 1; y: 1
+            width: 264; height: parent.height - 2; x: 1; y: 1
             radius: card.radius - 1
             color: Theme.surface0
             Rectangle { anchors.right: parent.right; width: card.radius; height: parent.height; color: parent.color }   // square inner corners
@@ -419,7 +426,7 @@ FocusScope {
                             readonly property bool current: menu.selectedHost === key
                             readonly property color hostColor: host && host.hostColor ? host.hostColor : Theme.idle
                             objectName: "hostRow-" + key
-                            width: hostCol.width; height: 64; radius: Theme.radius
+                            width: hostCol.width; height: usable ? 82 : 60; radius: Theme.radius
                             color: current ? Theme.surface3 : hostMouse.containsMouse && usable ? Theme.surface2 : "transparent"
                             border.width: current ? 1 : 0; border.color: Theme.lineStrong
                             Accessible.role: Accessible.ListItem
@@ -430,7 +437,7 @@ FocusScope {
                             Accessible.onPressAction: menu.selectHost(key)
                             MouseArea { id: hostMouse; anchors.fill: parent; hoverEnabled: true; onClicked: menu.selectHost(hostRow.key) }
                             Rectangle {
-                                x: 12; y: 13; width: 22; height: 22; radius: 6
+                                x: 12; y: 12; width: 22; height: 22; radius: 6
                                 color: hostRow.host && hostRow.host.online ? hostRow.hostColor : "transparent"
                                 border.width: hostRow.host && hostRow.host.online ? 0 : 2; border.color: hostRow.hostColor
                                 opacity: hostRow.usable ? 1 : 0.6
@@ -442,27 +449,19 @@ FocusScope {
                                 }
                             }
                             Text {
-                                x: 46; y: 10; width: parent.width - 46 - 10 - (badge.visible ? badge.width + 6 : 0)
+                                x: 46; y: 10; width: parent.width - 46 - 10
                                 text: hostRow.host ? (hostRow.host.endpointName || "") : ""; elide: Text.ElideRight
                                 color: hostRow.usable ? Theme.text : Theme.textDim
                                 font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true
                             }
-                            Chip {
-                                id: badge
-                                objectName: "leastBadge-" + hostRow.key
-                                visible: menu.leastId === hostRow.key
-                                anchors.right: parent.right; anchors.rightMargin: 10; y: 10
-                                text: "LEAST LOADED"; bold: true
-                                fg: Theme.live; bg: Theme.alpha(Theme.live, 0.14)
-                            }
                             // Live load (1-minute load per CPU) and free memory; fixed slots so ticking values do not shift.
                             Item {
                                 visible: hostRow.usable
-                                x: 46; y: 36; width: parent.width - 46 - 10; height: 16
-                                LoadMeter { id: loadMeter; anchors.verticalCenter: parent.verticalCenter; width: 52; height: 4; value: PanelLogic.loadRatio(hostRow.host) }
+                                x: 46; y: 34; width: parent.width - 46 - 10; height: 16
+                                LoadMeter { id: loadMeter; anchors.verticalCenter: parent.verticalCenter; width: 56; height: 4; value: PanelLogic.loadRatio(hostRow.host) }
                                 Text {
-                                    anchors.left: loadMeter.right; anchors.leftMargin: 6; anchors.verticalCenter: parent.verticalCenter
-                                    text: hostRow.host ? PanelFormat.load(hostRow.host.load1) + "/" + (hostRow.host.cpus || 1) : ""
+                                    anchors.left: loadMeter.right; anchors.leftMargin: 7; anchors.verticalCenter: parent.verticalCenter
+                                    text: hostRow.host ? "load " + PanelFormat.load(hostRow.host.load1) : ""
                                     color: Theme.textDim; font.family: Theme.mono; font.pixelSize: Theme.fXs
                                 }
                                 Text {
@@ -471,9 +470,27 @@ FocusScope {
                                     color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fXs
                                 }
                             }
+                            Item {
+                                visible: hostRow.usable
+                                x: 46; y: 54; width: parent.width - 46 - 10; height: 18
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - (badge.visible ? badge.width + 6 : 0); elide: Text.ElideRight
+                                    text: hostRow.host ? PanelFormat.cpus(hostRow.host.cpus) + (badge.visible ? "" : " · " + PanelFormat.count(hostRow.host.windows || 0, "window")) : ""
+                                    color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs
+                                }
+                                Chip {
+                                    id: badge
+                                    objectName: "leastBadge-" + hostRow.key
+                                    visible: menu.leastId === hostRow.key
+                                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                    text: "LEAST LOADED"; bold: true
+                                    fg: Theme.live; bg: Theme.alpha(Theme.live, 0.14)
+                                }
+                            }
                             Text {
                                 visible: !hostRow.usable
-                                x: 46; y: 36; width: parent.width - 46 - 10; elide: Text.ElideRight
+                                x: 46; y: 33; width: parent.width - 46 - 10; elide: Text.ElideRight
                                 text: PanelLogic.hostReason(hostRow.host)
                                 color: Theme.warn; font.family: Theme.sans; font.pixelSize: Theme.fXs
                             }
