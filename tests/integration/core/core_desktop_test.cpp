@@ -142,8 +142,10 @@ public:
         proc_.setProcessEnvironment(env);
         proc_.setStandardOutputFile(QProcess::nullDevice());
         proc_.setStandardErrorFile(root + "/core.log");
-        proc_.start(QCoreApplication::applicationDirPath() + "/rws-core",
-                    {"--data-dir", data, "--socket", socket_, "--vault-sealer", "insecure-dev-file", "--log-level", "info"});
+        QStringList args{"--data-dir", data, "--socket", socket_, "--vault-sealer", "insecure-dev-file", "--log-level", "info"};
+        // The legacy-transport run gives every mock worker inline credentials (RWS_MOCK_WORKER_FLAGS is inherited).
+        if (legacyTransport()) args << "--allow-inline-worker-credentials";
+        proc_.start(QCoreApplication::applicationDirPath() + "/rws-core", args);
         if (!proc_.waitForStarted(5000)) return false;
         if (!waitFor([&] { return QFile::exists(socket_); }, 10000)) return false;
         api_ = std::make_unique<ApiClient>(socket_);
