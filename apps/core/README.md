@@ -183,6 +183,9 @@ and the received frame are wiped; clients should send them with `Client::sendSen
   drops); `seamless_agent=off` disables both. Projection sessions have no agent.
 - Effective capability: `Session.seamless_mode` / `EndpointStatus.seamless_mode` (`unsupported`, `region_carved`,
   `per_window_capture`: only after a frame was decoded), `seamless_detail`, `Session.seamless_input`.
+- Protocol v3 agents (ADR 0010): core identifies itself (`client.id/name/color`) in the hello and every attached
+  controller injects: `...; input=shared` and `Session.seamless_multi_input`. There is no observer role then. The
+  roles below are what an older agent, or a profile with `seamless_protocol=2`, still gives.
 - Several controllers (agent v0.3: up to 4 controllers, ONE input owner). Core's role is the tail of
   `EndpointStatus.seamless_detail`: `...; input=owner` | `input=observer: <reason>` | `input=unavailable: <reason>`
   (no agent, not connected, agent busy, agent without input). `Session.seamless_input` is true only for the owner with
@@ -333,6 +336,63 @@ and the received frame are wiped; clients should send them with `Client::sendSen
   `variant`, `topology_profile_id`. When the active topology changes, or a variant for it is saved, the active family
   switches by itself (`workspace_changed{activated}`). Deleting a topology leaves its variants unbound (never chosen).
 
+### Desktop mode (ADR 0010)
+
+Everything here is additive (field numbers 350–399); a shell that ignores it keeps working.
+
+- **Client identity.** Settings `client.id` (uuid, generated once per state directory), `client.name` (default: host
+  name), `client.color` (default: a palette colour derived from the id). `GetClientIdentity` /
+  `SetClientIdentity{name, color | "default"}` → `ClientIdentityResponse`; also `GetStatusResponse.client` (so it is
+  in the `Snapshot`) and the event `client_identity_changed`. A change reconnects the seamless agents (the identity
+  travels in the agent hello) and is audited (`client.identity_changed`).
+- **Window rows.** `RemoteWindow` gains `wm_class`, `wm_instance`, `role`, `transient_for`, `modal`, `urgent`,
+  `min/max/inc_width/height` (0 = unset), `icon_serial` (0 = no icon), `desktop_file`, `maximised`, `fullscreen`,
+  `meta_v3` (false: the agent is older and none of this is known) and the focus owner: `focus_client_id` = the client
+  that last focused the window on the endpoint ("" = nobody / the endpoint itself; kept while the window is
+  unfocused), `focus_client_name` / `focus_client_color` (from the agent's presence list; our own name / colour when
+  it is us), and `focused_by_other` = the window holds the remote keyboard focus right now AND another client gave
+  it. The comparison with `client.id` is made by core; colours are validated `#rrggbb` or empty.
+- **Shared window state.** `WindowCommand` actions `MAXIMIZE` (`rect.width/height` = the requesting client's work
+  area; 0 = as large as the endpoint allows), `RESTORE`, `FULLSCREEN`, `UNFULLSCREEN` and `RESIZE` (size only on a v3
+  agent). The result arrives as `window_changed` for every client of every controller. They need a v3 agent
+  (`UNSUPPORTED` otherwise; `RESIZE` falls back to a move_resize at the current position) and are refused under the
+  shield / controller lock (`UNAVAILABLE`) and for `view_only` profiles (`PERMISSION_DENIED`).
+- **`WindowCommand.desktop_mode`** marks a command of a desktop-mode client (position, minimise and stacking are
+  local to each client): `MOVE` is refused (`PERMISSION_DENIED`), `MOVE_RESIZE` loses its position, and `MINIMIZE`
+  never reaches the endpoint: core only pauses this controller's stream of that window, exactly as
+  `report_window_visibility{HIDDEN_PERSISTENT}` does (counter `desktop_local_minimise`); show it again with
+  `report_window_visibility{VISIBLE | FOCUSED}`. Without the flag every action behaves as before (seamless mode:
+  `MINIMIZE` minimises on the endpoint).
+- **Icons.** `GetWindowIcon{session_id, window_id}` → `{serial, width, height, format: "argb32", data}` (`width *
+  height * 4` bytes, rows top to bottom, B,G,R,A per pixel, straight alpha, at most 64x64). Cached by core per
+  serial; `serial = 0` and no data: the window has no icon. Fetch again when `RemoteWindow.icon_serial` changes.
+- **Launcher.** `ListApps{endpoint_id, refresh, without_icons, offset}` → a page of `AppInfo{id, name, generic_name,
+  comment, categories, icon, icon_format: "png" | "argb32", icon_width, icon_height}` with `total` and `next_offset`
+  (0 = last page; a response stays under ~3 MiB). Core caches the catalogue per endpoint (`from_cache`);
+  `refresh = true` asks the agent again. `LaunchApp{endpoint_id, app_id}` takes a catalogue id only (never a path or
+  a command line), is answered when the agent reports the outcome (`NOT_FOUND` for an unknown id), obeys the same
+  gate as the shared-state commands and is audited: action `app.launch`, type `AppLaunch`, metadata `{action, app}`
+  plus the endpoint and session ids. `Session.can_launch_apps`.
+- **Host status.** `GetHostStats{}` → one `HostStats` per session that has an agent (`online` = a v3 agent that
+  reports statistics, `agent_protocol`, `can_launch`, `hostname`, `load1/5/15`, `cpus`, `cpu_percent`, memory and
+  swap in bytes, `uptime_s`, `windows`, `sampled_unix_ms`: 0 = no sample yet). Subscribers that set
+  `SubscribeRequest.host_stats` get `host_stats_changed{host}` (what is known at subscribe time, then every sample;
+  a row with `agent_protocol = 0` means the agent is gone). Core asks the agents for statistics (every 2 s) only
+  while such a subscriber exists or within 15 s of a `GetHostStats`.
+- **Presence.** `ListPresence{endpoint_id | empty = all}` → per endpoint the controllers attached to its agent
+  (`id`, `name`, `color`, `input`, `self`); event `presence_changed{presence}` on every join / leave (an empty list:
+  the agent connection is gone).
+- **Placement history** (local to this controller; never sent to an endpoint): `ListWindowPlacements{
+  topology_fingerprint, endpoint_id}` (both optional filters), `PutWindowPlacement{placement}` (natural key:
+  endpoint, `app_key`, `title_key`, `ordinal`, `topology`; a put with the same key replaces the row and keeps its
+  id; the newest 2000 rows per endpoint are kept), `DeleteWindowPlacement{id | clear + optional filters}`. Other
+  clients of the same core get the content-free `window_placements_changed`. Rows go away with their endpoint.
+- **Desktop state**: one JSON object per topology fingerprint (virtual desktops, pinned apps, taskbar settings;
+  at most 256 KiB). `PutDesktopState{topology_fingerprint, json}`, `GetDesktopState{topology_fingerprint}` (`json`
+  empty = nothing stored; without a fingerprint: `all`, every stored document).
+- CLI: `rws client show|set-name|set-color`, `rws window list|maximise|restore|resize|fullscreen|unfullscreen`,
+  `rws app list|launch`, `rws host stats`, `rws presence [endpoint]`, `rws placement list|clear`.
+
 ## Audio (§17)
 
 `rws::audio::AudioPolicyCoordinator` owns the policy: follow focus by default, pins, mix, mute-all, mute on
@@ -377,7 +437,12 @@ probes for a simulated endpoint target `127.0.0.1:<port>`.
   needs `rws-seamless-agent` next to the test binary or `RWS_SEAMLESS_AGENT_BIN`),
   `core_rdp_features_test.cpp` (gateway, drive, audio state, displays, lazy / rich clipboard with the mock worker).
   `core_followup_test.cpp` (late window-surface subscribers, keyframes on tier raise and for a new presenter against
-  an in-process fake agent, workspace variants). `RWS_TEST_LEGACY_TRANSPORT=1` runs the whole suite with named rings, inline credentials
+  an in-process fake agent, workspace variants), `core_desktop_test.cpp` (ADR 0010: client identity, placement
+  history and desktop state; a protocol v2 agent keeps its behaviour and the v3 surface is `UNSUPPORTED`; two
+  controllers, this process and a real `rws-core` child with its own state directory, on ONE real
+  `rws-seamless-agent` under Xvfb + openbox: presence, per-client placements, shared resize / maximise, local
+  minimise, focus ownership by name and colour, both typing into one window, launch by id with its audit record
+  and shield gate, icons, host statistics, and the `rws` CLI against the same core). `RWS_TEST_LEGACY_TRANSPORT=1` runs the whole suite with named rings, inline credentials
   (core with `allowInlineWorkerCredentials`) and a client without `accepts_fd_rings`. Tests that need `rws-companion`, `rws`, Xvnc, the dockerised endpoints or D-Bus skip when
   those are not available. Real-endpoint smoke is opt-in via
   `RWS_SMOKE_VNC`, `RWS_SMOKE_RDP`, `RWS_SMOKE_PASSWORD`, `RWS_SMOKE_USER`, `RWS_SMOKE_VNC_AGENT`,

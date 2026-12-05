@@ -38,6 +38,8 @@ struct FakeCore : QObject {
     bool authRequired = false;
     std::string storedSecret;
     std::string enrolCode;
+    std::string clientName = "laptop", clientColor = "#0072b2";
+    int statsRequests = 0;
 
     explicit FakeCore(const QString& path) {
         auto add = [&](const char* id, const char* name, const char* alias, unsigned slot, v1::Protocol proto) {
@@ -163,6 +165,115 @@ struct FakeCore : QObject {
                     };
                 }
             }
+        } else if (m.has_get_client_identity() || m.has_set_client_identity()) {
+            if (m.has_set_client_identity() && m.set_client_identity().color() == "blue") {
+                error(v1::ERROR_CODE_INVALID_ARGUMENT, "client colour: expected #rrggbb or \"default\"");
+            } else {
+                if (m.has_set_client_identity() && !m.set_client_identity().name().empty()) clientName = m.set_client_identity().name();
+                if (m.has_set_client_identity() && !m.set_client_identity().color().empty()) clientColor = m.set_client_identity().color();
+                auto* ci = r->mutable_client_identity()->mutable_identity();
+                ci->set_id("0a0a0a0a-1111-4222-8333-444444444444");
+                ci->set_name(clientName);
+                ci->set_color(clientColor);
+            }
+        } else if (m.has_list_sessions()) {
+            auto* s = r->mutable_list_sessions()->add_sessions();
+            s->set_id(uuidBytes("99999999-0000-4000-8000-000000000009"));
+            s->set_endpoint_id(uuidBytes(kMac));
+            s->set_state(v1::SESSION_STATE_CONNECTED_BACKGROUND);
+            auto* w = s->add_windows();
+            w->set_window_id(4194310);
+            w->set_session_id(s->id());
+            w->set_title("Mozilla Firefox");
+            w->set_app_id("firefox");
+            w->set_wm_class("firefox");
+            w->mutable_rect()->set_width(1280);
+            w->mutable_rect()->set_height(800);
+            w->set_state_flags(v1::WINDOW_STATE_FLAG_VISIBLE | v1::WINDOW_STATE_FLAG_FOCUSED);
+            w->set_maximised(true);
+            w->set_focus_client_id("bbbbbbbb-0000-4000-8000-000000000002");
+            w->set_focus_client_name("home-desktop");
+            w->set_focus_client_color("#d55e00");
+            w->set_focused_by_other(true);
+            auto* w2 = s->add_windows();
+            w2->set_window_id(77);
+            w2->set_session_id(s->id());
+            w2->set_title("xterm");
+            w2->set_app_id("XTerm");
+            w2->mutable_rect()->set_width(484);
+            w2->mutable_rect()->set_height(316);
+            w2->set_state_flags(v1::WINDOW_STATE_FLAG_VISIBLE);
+            w2->set_focus_client_id("0a0a0a0a-1111-4222-8333-444444444444");
+            w2->set_focus_client_name("laptop");
+        } else if (m.has_window_command()) {
+            if (m.window_command().command().action() == v1::WINDOW_ACTION_FULLSCREEN) error(v1::ERROR_CODE_UNSUPPORTED, "fullscreen needs a protocol v3 seamless agent");
+            else r->mutable_ok();
+        } else if (m.has_list_apps()) {
+            auto* la = r->mutable_list_apps();
+            la->set_endpoint_id(m.list_apps().endpoint_id());
+            auto* a = la->add_apps();
+            a->set_id("firefox.desktop");
+            a->set_name("Firefox");
+            a->set_generic_name("Web Browser");
+            a->add_categories("Network");
+            a->add_categories("WebBrowser");
+            la->set_total(1);
+        } else if (m.has_launch_app()) {
+            if (m.launch_app().app_id() == "nope.desktop") error(v1::ERROR_CODE_NOT_FOUND, "the endpoint has no application with that id");
+            else r->mutable_ok();
+        } else if (m.has_get_host_stats()) {
+            ++statsRequests;
+            auto* h = r->mutable_get_host_stats()->add_hosts();
+            h->set_endpoint_id(uuidBytes(kMac));
+            h->set_online(true);
+            h->set_agent_protocol(3);
+            h->set_windows(2);
+            if (statsRequests >= 2) {  // the first answer has no sample yet
+                h->set_hostname("mac-mini.lan");
+                h->set_load1(0.42);
+                h->set_load5(0.3);
+                h->set_load15(0.25);
+                h->set_cpus(16);
+                h->set_cpu_percent(7.5);
+                h->set_mem_total(34359738368ull);
+                h->set_mem_available(17179869184ull);
+                h->set_uptime_s(7200);
+                h->set_sampled_unix_ms(1700000000000);
+            }
+            auto* old = r->mutable_get_host_stats()->add_hosts();
+            old->set_endpoint_id(uuidBytes(kWin));
+            old->set_agent_protocol(2);
+        } else if (m.has_list_presence()) {
+            auto* p = r->mutable_list_presence()->add_endpoints();
+            p->set_endpoint_id(uuidBytes(kMac));
+            auto* me = p->add_clients();
+            me->set_id("0a0a0a0a-1111-4222-8333-444444444444");
+            me->set_name("laptop");
+            me->set_color("#0072b2");
+            me->set_input(true);
+            me->set_self(true);
+            auto* them = p->add_clients();
+            them->set_id("bbbbbbbb-0000-4000-8000-000000000002");
+            them->set_name("home-desktop");
+            them->set_color("#d55e00");
+            them->set_input(true);
+        } else if (m.has_list_window_placements()) {
+            auto* p = r->mutable_list_window_placements()->add_placements();
+            p->set_id(uuidBytes("55555555-0000-4000-8000-000000000005"));
+            p->set_endpoint_id(uuidBytes(kMac));
+            p->set_app_key("firefox");
+            p->set_title_key("browser");
+            p->set_topology("topo-desk-0123456789abcdef");
+            p->set_display_id("DP-1");
+            p->set_x(100);
+            p->set_y(50);
+            p->set_width(1280);
+            p->set_height(900);
+            p->set_desktop(2);
+            p->set_snap("left");
+            p->set_maximised(true);
+        } else if (m.has_delete_window_placement()) {
+            r->mutable_delete_window_placement()->set_deleted(3);
         } else {
             error(v1::ERROR_CODE_UNSUPPORTED, "not implemented in fake core");
         }
@@ -682,6 +793,235 @@ TEST_F(CliTest, AudioPolicyAndEndOfDayCommands) {
     EXPECT_EQ(inv[4].command_id(), "policy.set");
     EXPECT_EQ(inv[4].args().at("key"), "lock_policy");
     EXPECT_EQ(inv[4].args().at("value"), "disconnect_all");
+}
+
+// ---------------------------------------------------------------- desktop mode (ADR 0010)
+
+TEST(Parse, DesktopModeCommands) {
+    struct Case {
+        QStringList args;
+        bool ok;
+    };
+    const std::vector<Case> cases{
+        {{"client", "show"}, true},
+        {{"client", "set-name", "laptop"}, true},
+        {{"client", "set-name"}, false},
+        {{"client", "set-color", "#112233"}, true},
+        {{"window", "list"}, true},
+        {{"window", "list", "mac"}, true},
+        {{"window", "maximise", "mac", "12"}, true},
+        {{"window", "maximise", "mac"}, false},
+        {{"window", "restore", "mac", "12"}, true},
+        {{"window", "resize", "mac", "12", "800x600"}, true},
+        {{"window", "resize", "mac", "12"}, false},
+        {{"window", "move", "mac", "12"}, false},
+        {{"app", "list", "mac"}, true},
+        {{"app", "list"}, false},
+        {{"app", "launch", "mac", "firefox.desktop"}, true},
+        {{"app", "launch", "mac"}, false},
+        {{"host", "stats"}, true},
+        {{"presence"}, true},
+        {{"presence", "mac"}, true},
+        {{"presence", "mac", "extra"}, false},
+        {{"placement", "list"}, true},
+        {{"placement", "clear"}, true},
+        {{"placement", "frob"}, false},
+    };
+    for (const auto& c : cases) {
+        auto parsed = parseArgs(c.args);
+        ASSERT_TRUE(parsed.has_value());
+        EXPECT_EQ(findCommand(parsed->positionals).has_value(), c.ok) << c.args.join(' ').toStdString();
+    }
+    auto opts = parseArgs({"placement", "list", "--endpoint", "mac", "--topology=abc"});
+    ASSERT_TRUE(opts.has_value());
+    EXPECT_EQ(opts->opt("endpoint"), "mac");
+    EXPECT_EQ(opts->opt("topology"), "abc");
+}
+
+TEST_F(CliTest, ClientIdentityShowAndSet) {
+    FakeCore core(sock());
+    auto show = runCli({"client", "show", "--json"});
+    ASSERT_EQ(show.code, kExitOk) << show.err;
+    EXPECT_EQ(show.json().object()["name"].toString(), "laptop");
+    EXPECT_EQ(show.json().object()["color"].toString(), "#0072b2");
+    EXPECT_EQ(show.json().object()["id"].toString(), "0a0a0a0a-1111-4222-8333-444444444444");
+    auto name = runCli({"client", "set-name", "work laptop"});
+    EXPECT_EQ(name.code, kExitOk) << name.err;
+    EXPECT_NE(name.out.find("work laptop"), std::string::npos);
+    ASSERT_TRUE(core.requests.back().has_set_client_identity());
+    EXPECT_EQ(core.requests.back().set_client_identity().name(), "work laptop");
+    EXPECT_EQ(core.requests.back().set_client_identity().color(), "");
+    auto color = runCli({"client", "set-color", "#D55E00"});
+    EXPECT_EQ(color.code, kExitOk) << color.err;
+    EXPECT_EQ(core.requests.back().set_client_identity().color(), "#D55E00");
+    EXPECT_EQ(core.requests.back().set_client_identity().name(), "");
+    auto bad = runCli({"client", "set-color", "blue"});
+    EXPECT_EQ(bad.code, kExitRejected);
+    EXPECT_NE(bad.err.find("#rrggbb"), std::string::npos) << bad.err;
+}
+
+TEST_F(CliTest, WindowListShowsHostAppSizeAndFocusOwner) {
+    FakeCore core(sock());
+    auto h = runCli({"window", "list"});
+    ASSERT_EQ(h.code, kExitOk) << h.err;
+    for (const char* needle : {"HOST", "APP", "SIZE", "FOCUS OWNER", "mac-mini", "firefox", "1280x800", "max,focused", "home-desktop",
+                               "4194310", "484x316", "laptop (this client)"})
+        EXPECT_NE(h.out.find(needle), std::string::npos) << needle << "\n" << h.out;
+    EXPECT_EQ(h.out.find("home-desktop (this client)"), std::string::npos);
+    auto j = runCli({"window", "list", "mac-mini", "--json"});
+    ASSERT_EQ(j.code, kExitOk) << j.err;
+    const auto arr = j.json().array();
+    ASSERT_EQ(arr.size(), 2);
+    const auto w = arr[0].toObject();
+    EXPECT_EQ(w["host"].toString(), "Mac Mini");
+    EXPECT_EQ(w["endpoint_id"].toString(), kMac);
+    EXPECT_EQ(w["window_id"].toDouble(), 4194310.0);
+    EXPECT_EQ(w["app"].toString(), "firefox");
+    EXPECT_EQ(w["width"].toInt(), 1280);
+    EXPECT_EQ(w["height"].toInt(), 800);
+    EXPECT_TRUE(w["maximised"].toBool());
+    EXPECT_TRUE(w["focused"].toBool());
+    EXPECT_EQ(w["focus_client_name"].toString(), "home-desktop");
+    EXPECT_EQ(w["focus_client_color"].toString(), "#d55e00");
+    EXPECT_TRUE(w["focused_by_other"].toBool());
+    EXPECT_FALSE(arr[1].toObject()["focused_by_other"].toBool());
+    // Another endpoint: nothing there.
+    auto none = runCli({"window", "list", "winbox", "--json"});
+    ASSERT_EQ(none.code, kExitOk);
+    EXPECT_EQ(none.json().array().size(), 0);
+    EXPECT_TRUE(core.invocations().empty());
+}
+
+TEST_F(CliTest, WindowMaximiseRestoreResizeSendSizeOnlyCommands) {
+    FakeCore core(sock());
+    auto lastCommand = [&] {
+        for (auto it = core.requests.rbegin(); it != core.requests.rend(); ++it)
+            if (it->has_window_command()) return it->window_command().command();
+        return v1::WindowCommand();
+    };
+    auto max = runCli({"window", "maximise", "mac-mini", "4194310", "--size", "2560x1380"});
+    ASSERT_EQ(max.code, kExitOk) << max.err;
+    EXPECT_EQ(lastCommand().action(), v1::WINDOW_ACTION_MAXIMIZE);
+    EXPECT_EQ(lastCommand().window_id(), 4194310u);
+    EXPECT_EQ(lastCommand().session_id(), uuidBytes("99999999-0000-4000-8000-000000000009"));
+    EXPECT_EQ(lastCommand().rect().width(), 2560u);
+    EXPECT_EQ(lastCommand().rect().height(), 1380u);
+    ASSERT_EQ(runCli({"window", "maximise", "mac-mini", "77"}).code, kExitOk);
+    EXPECT_EQ(lastCommand().rect().width(), 0u) << "no work area given: as large as the endpoint allows";
+    ASSERT_EQ(runCli({"window", "restore", "mac-mini", "0x4d"}).code, kExitOk);  // 0x4d = 77
+    EXPECT_EQ(lastCommand().action(), v1::WINDOW_ACTION_RESTORE);
+    EXPECT_EQ(lastCommand().window_id(), 77u);
+    auto resize = runCli({"window", "resize", "mac-mini", "77", "800x600", "--json"});
+    ASSERT_EQ(resize.code, kExitOk) << resize.err;
+    EXPECT_EQ(lastCommand().action(), v1::WINDOW_ACTION_RESIZE);
+    EXPECT_EQ(lastCommand().rect().width(), 800u);
+    EXPECT_EQ(lastCommand().rect().height(), 600u);
+    EXPECT_EQ(lastCommand().rect().x(), 0);
+    EXPECT_EQ(resize.json().object()["action"].toString(), "resize");
+
+    const auto sent = core.requests.size();
+    EXPECT_EQ(runCli({"window", "resize", "mac-mini", "77", "800"}).code, kExitUsage);
+    EXPECT_EQ(runCli({"window", "resize", "mac-mini", "77", "0x600"}).code, kExitUsage);
+    EXPECT_EQ(runCli({"window", "restore", "mac-mini", "77", "--size", "1x1"}).code, kExitUsage);
+    EXPECT_EQ(runCli({"window", "maximise", "mac-mini", "abc"}).code, kExitUsage);
+    auto missing = runCli({"window", "maximise", "mac-mini", "5"});
+    EXPECT_EQ(missing.code, kExitNotFound);
+    EXPECT_NE(missing.err.find("no window 5"), std::string::npos) << missing.err;
+    EXPECT_EQ(runCli({"window", "maximise", "winbox", "77"}).code, kExitNotFound) << "a window of another endpoint";
+    for (std::size_t i = sent; i < core.requests.size(); ++i) EXPECT_FALSE(core.requests[i].has_window_command());
+    auto unsupported = runCli({"window", "fullscreen", "mac-mini", "77"});
+    EXPECT_EQ(unsupported.code, kExitUnsupported);
+    EXPECT_NE(unsupported.err.find("protocol v3"), std::string::npos) << unsupported.err;
+}
+
+TEST_F(CliTest, AppListAndLaunchByIdOnly) {
+    FakeCore core(sock());
+    auto list = runCli({"app", "list", "mac-mini", "--refresh"});
+    ASSERT_EQ(list.code, kExitOk) << list.err;
+    for (const char* needle : {"firefox.desktop", "Firefox", "Web Browser", "Network,WebBrowser"})
+        EXPECT_NE(list.out.find(needle), std::string::npos) << needle;
+    ASSERT_TRUE(core.requests.back().has_list_apps());
+    EXPECT_TRUE(core.requests.back().list_apps().refresh());
+    EXPECT_TRUE(core.requests.back().list_apps().without_icons());
+    EXPECT_EQ(core.requests.back().list_apps().endpoint_id(), uuidBytes(kMac));
+    auto j = runCli({"app", "list", "mac-mini", "--json"});
+    ASSERT_EQ(j.code, kExitOk);
+    EXPECT_FALSE(core.requests.back().list_apps().refresh());
+    EXPECT_EQ(j.json().array()[0].toObject()["id"].toString(), "firefox.desktop");
+    EXPECT_EQ(j.json().array()[0].toObject()["categories"].toArray().size(), 2);
+
+    auto launch = runCli({"app", "launch", "winbox", "firefox.desktop"});
+    ASSERT_EQ(launch.code, kExitOk) << launch.err;
+    ASSERT_TRUE(core.requests.back().has_launch_app());
+    EXPECT_EQ(core.requests.back().launch_app().endpoint_id(), uuidBytes(kWin));
+    EXPECT_EQ(core.requests.back().launch_app().app_id(), "firefox.desktop");
+    EXPECT_NE(launch.out.find("Launched firefox.desktop on Windows Box"), std::string::npos) << launch.out;
+    auto nope = runCli({"app", "launch", "winbox", "nope.desktop"});
+    EXPECT_EQ(nope.code, kExitNotFound);
+    EXPECT_NE(nope.err.find("no application with that id"), std::string::npos) << nope.err;
+    EXPECT_EQ(runCli({"app", "launch", "ghost", "firefox.desktop"}).code, kExitNotFound);
+}
+
+TEST_F(CliTest, HostStatsWaitsForASampleAndPresenceListsClients) {
+    FakeCore core(sock());
+    auto stats = runCli({"host", "stats"});
+    ASSERT_EQ(stats.code, kExitOk) << stats.err;
+    EXPECT_GE(core.statsRequests, 2) << "polls until the agent delivered a sample";
+    for (const char* needle : {"HOST", "LOAD", "mac-mini", "mac-mini.lan", "0.42 0.30 0.25", "16", "7.5%", "16.0G/32.0G", "2h",
+                               "winbox", "(agent v2: no stats)"})
+        EXPECT_NE(stats.out.find(needle), std::string::npos) << needle << "\n" << stats.out;
+    auto j = runCli({"host", "stats", "--json"});
+    ASSERT_EQ(j.code, kExitOk);
+    const auto host = j.json().array()[0].toObject();
+    EXPECT_EQ(host["host"].toString(), "Mac Mini");
+    EXPECT_TRUE(host["online"].toBool());
+    EXPECT_TRUE(host["sampled"].toBool());
+    EXPECT_EQ(host["cpus"].toInt(), 16);
+    EXPECT_DOUBLE_EQ(host["mem_total"].toDouble(), 34359738368.0);
+    EXPECT_FALSE(j.json().array()[1].toObject()["sampled"].toBool());
+
+    auto presence = runCli({"presence", "mac-mini"});
+    ASSERT_EQ(presence.code, kExitOk) << presence.err;
+    for (const char* needle : {"CLIENT", "laptop", "#0072b2", "home-desktop", "#d55e00"})
+        EXPECT_NE(presence.out.find(needle), std::string::npos) << needle << "\n" << presence.out;
+    ASSERT_TRUE(core.requests.back().has_list_presence());
+    EXPECT_EQ(core.requests.back().list_presence().endpoint_id(), uuidBytes(kMac));
+    auto all = runCli({"presence", "--json"});
+    ASSERT_EQ(all.code, kExitOk);
+    EXPECT_EQ(core.requests.back().list_presence().endpoint_id(), "");
+    const auto clients = all.json().array()[0].toObject()["clients"].toArray();
+    ASSERT_EQ(clients.size(), 2);
+    EXPECT_TRUE(clients[0].toObject()["self"].toBool());
+    EXPECT_FALSE(clients[1].toObject()["self"].toBool());
+    EXPECT_EQ(clients[1].toObject()["name"].toString(), "home-desktop");
+}
+
+TEST_F(CliTest, PlacementListAndClear) {
+    FakeCore core(sock());
+    auto list = runCli({"placement", "list", "--topology", "topo-desk-0123456789abcdef"});
+    ASSERT_EQ(list.code, kExitOk) << list.err;
+    for (const char* needle : {"mac-mini", "firefox", "browser", "100,50 1280x900", "DP-1", "left,max", "topo-desk-012345"})
+        EXPECT_NE(list.out.find(needle), std::string::npos) << needle << "\n" << list.out;
+    ASSERT_TRUE(core.requests.back().has_list_window_placements());
+    EXPECT_EQ(core.requests.back().list_window_placements().topology_fingerprint(), "topo-desk-0123456789abcdef");
+    auto j = runCli({"placement", "list", "--endpoint", "mac-mini", "--json"});
+    ASSERT_EQ(j.code, kExitOk);
+    EXPECT_EQ(core.requests.back().list_window_placements().endpoint_id(), uuidBytes(kMac));
+    const auto p = j.json().array()[0].toObject();
+    EXPECT_EQ(p["app_key"].toString(), "firefox");
+    EXPECT_EQ(p["width"].toInt(), 1280);
+    EXPECT_EQ(p["desktop"].toInt(), 2);
+    EXPECT_TRUE(p["maximised"].toBool());
+    EXPECT_EQ(p["host"].toString(), "Mac Mini");
+
+    auto clear = runCli({"placement", "clear", "--endpoint", "winbox"});
+    ASSERT_EQ(clear.code, kExitOk) << clear.err;
+    ASSERT_TRUE(core.requests.back().has_delete_window_placement());
+    EXPECT_TRUE(core.requests.back().delete_window_placement().clear());
+    EXPECT_EQ(core.requests.back().delete_window_placement().endpoint_id(), uuidBytes(kWin));
+    EXPECT_EQ(core.requests.back().delete_window_placement().topology_fingerprint(), "");
+    EXPECT_NE(clear.out.find("Removed 3"), std::string::npos) << clear.out;
+    EXPECT_EQ(runCli({"placement", "clear", "--endpoint", "ghost"}).code, kExitNotFound);
 }
 
 TEST_F(CliTest, WatchPrintsEvents) {
