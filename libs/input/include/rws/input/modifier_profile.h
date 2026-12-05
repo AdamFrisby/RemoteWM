@@ -14,6 +14,8 @@ enum class ModifierPreset : std::uint8_t {
     Physical,       // preserve key positions (identity)
     NativeTarget,   // local Super -> Command (macOS) / Super (Linux) / Windows key: HID GUI on every target
     MacFromPc,      // PC keyboard driving macOS: Alt (next to space) -> Command, Super/Win -> Option
+    MacFromPcCtrlAsCommand,  // PC keyboard driving macOS, shortcut-preserving: Ctrl <-> Command (Ctrl+C acts as
+                             // Command+C; the Windows key becomes Control, Alt stays Option)
     PcFromMac,      // Mac keyboard driving Windows/Linux: Command -> Windows/Super, Option -> Alt
     PcFromMacCommandAsCtrl,  // variant: Command -> Ctrl, Ctrl -> Super, Option -> Alt (Cmd+C acts as Ctrl+C)
     Custom,

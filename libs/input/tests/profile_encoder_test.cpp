@@ -61,6 +61,22 @@ TEST(ModifierProfile, MacKeyboardControllingPc) {
     EXPECT_EQ(e.platformScancode, 0u);
 }
 
+TEST(ModifierProfile, PcKeyboardControllingMacCtrlAsCommand) {
+    auto p = makeModifierProfile(ModifierPreset::MacFromPcCtrlAsCommand, TargetOs::MacOs);
+    EXPECT_EQ(p.translateUsage(key::LeftCtrl), key::LeftGui);
+    EXPECT_EQ(p.translateUsage(key::RightCtrl), key::RightGui);
+    EXPECT_EQ(p.translateUsage(key::LeftGui), key::LeftCtrl);
+    EXPECT_EQ(p.translateUsage(key::LeftAlt), key::LeftAlt);  // Alt stays Option
+    // Ctrl+C on the PC keyboard arrives as Command+C; Win+C as Control+C (terminal interrupt).
+    auto e = p.translate(kev(key::C, true, ModCtrl));
+    EXPECT_EQ(e.modifiers, ModSuper);
+    e = p.translate(kev(key::C, true, ModSuper));
+    EXPECT_EQ(e.modifiers, ModCtrl);
+    // No-op for non-mac targets.
+    auto q = makeModifierProfile(ModifierPreset::MacFromPcCtrlAsCommand, TargetOs::Linux);
+    EXPECT_EQ(q.translateUsage(key::LeftCtrl), key::LeftCtrl);
+}
+
 TEST(ModifierProfile, CustomRemap) {
     ModifierProfile p;
     p.remap(key::RightCtrl, key::RightGui);

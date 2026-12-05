@@ -47,6 +47,7 @@ void ShellSettings::load() {
     m_textScale = std::clamp(a.value(S("text_scale")).toDouble(1.0), 0.8, 2.0);
     const QJsonObject in = root.value(S("input")).toObject();
     m_hoverFocus = in.value(S("hover_focus")).toBool(false);
+    m_swapCommandCtrl = in.value(S("swap_command_ctrl")).toBool(true);
     const QJsonObject presets = in.value(S("modifier_presets")).toObject();
     for (auto it = presets.begin(); it != presets.end() && m_modifierPresets.size() < 4096; ++it)
         m_modifierPresets.insert(it.key(), it.value().toString());
@@ -74,7 +75,7 @@ void ShellSettings::save() const {
                                          {S("reduced_motion"), m_reducedMotion},
                                          {S("large_target_overlay"), m_largeTarget},
                                          {S("text_scale"), m_textScale}}},
-        {S("input"), QJsonObject{{S("hover_focus"), m_hoverFocus}, {S("modifier_presets"), presets}}},
+        {S("input"), QJsonObject{{S("hover_focus"), m_hoverFocus}, {S("swap_command_ctrl"), m_swapCommandCtrl}, {S("modifier_presets"), presets}}},
         {S("seamless"), QJsonObject{{S("follow_remote_geometry"), m_followRemote}}},
         {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers}}}};
     if (!variants.isEmpty())  // legacy entries not imported into rws-core yet
@@ -97,6 +98,7 @@ RWS_SETTER(setHighContrast, m_highContrast, bool)
 RWS_SETTER(setReducedMotion, m_reducedMotion, bool)
 RWS_SETTER(setLargeTargetOverlay, m_largeTarget, bool)
 RWS_SETTER(setHoverFocus, m_hoverFocus, bool)
+RWS_SETTER(setSwapCommandCtrl, m_swapCommandCtrl, bool)
 RWS_SETTER(setFollowRemoteGeometry, m_followRemote, bool)
 RWS_SETTER(setLocalClipboardOffers, m_localClipboardOffers, bool)
 #undef RWS_SETTER
@@ -111,7 +113,7 @@ void ShellSettings::setTextScale(double v) {
 }
 
 void ShellSettings::setModifierPreset(const QString& endpointId, const QString& preset) {
-    if (m_modifierPresets.value(endpointId, S("physical")) == preset)
+    if (m_modifierPresets.value(endpointId) == preset)
         return;
     m_modifierPresets.insert(endpointId, preset);
     save();

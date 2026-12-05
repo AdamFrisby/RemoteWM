@@ -100,11 +100,35 @@ in::ModifierPreset presetFromName(const QString& n) {
         return in::ModifierPreset::NativeTarget;
     if (n == S("mac-from-pc"))
         return in::ModifierPreset::MacFromPc;
+    if (n == S("mac-ctrl-cmd"))
+        return in::ModifierPreset::MacFromPcCtrlAsCommand;
     if (n == S("pc-from-mac"))
         return in::ModifierPreset::PcFromMac;
     if (n == S("pc-from-mac-cmd-ctrl"))
         return in::ModifierPreset::PcFromMacCommandAsCtrl;
     return in::ModifierPreset::Physical;
+}
+
+// The preset in force for an endpoint: the user's choice, else the Command/Ctrl default (ShellSettings).
+QString effectivePreset(const ShellSettings* settings, const QVariantMap& ep) {
+    if (!settings)
+        return S("physical");
+    const QString chosen = settings->modifierPreset(ep.value(S("id")).toString());
+    if (!chosen.isEmpty())
+        return chosen;
+    if (!settings->swapCommandCtrl())
+        return S("physical");
+#ifdef Q_OS_MACOS
+    const bool controllerIsMac = true;
+#else
+    const bool controllerIsMac = false;
+#endif
+    const bool targetIsMac = targetOs(ep) == in::TargetOs::MacOs;
+    if (targetIsMac && !controllerIsMac)
+        return S("mac-ctrl-cmd");
+    if (!targetIsMac && controllerIsMac)
+        return S("pc-from-mac-cmd-ctrl");
+    return S("physical");
 }
 
 in::RouterConfig defaultConfig() {
@@ -364,6 +388,7 @@ const std::vector<ShellController::CommandDef>& ShellController::commandDefs() c
         {S("input.capture.toggle"), S("Capture pointer (exclusive input)"), S("Input"), {}},
         {S("input.hover_focus.toggle"), S("Hover focus (dwell) on / off"), S("Input"), {}},
         {S("input.modifiers.cycle"), S("Cycle modifier profile for this endpoint"), S("Input"), {}},
+        {S("input.swap_command_ctrl.toggle"), S("Swap Command and Ctrl with Mac endpoints on / off"), S("Input"), {}},
         {S("input.capabilities"), S("Show what the host lets the shell capture"), S("Input"), {}},
         {S("audio.follow_focus"), S("Audio follows focus"), S("Media & data"), {}},
         {S("audio.pin.toggle"), S("Pin focused audio"), S("Media & data"), {}},
@@ -822,14 +847,26 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
                                          : S("Off: click or use the keyboard to change focus"));
         return true;
     }
+    if (id == S("input.swap_command_ctrl.toggle")) {
+        if (!m_settings)
+            return false;
+        m_settings->setSwapCommandCtrl(!m_settings->swapCommandCtrl());
+        syncSessions();
+        emit m_backend->notification(S("info"), S("Command / Ctrl"),
+                                     m_settings->swapCommandCtrl()
+                                         ? S("On: Ctrl on this keyboard is Command on Mac endpoints (the Windows key "
+                                             "is Control). An endpoint's own modifier profile still wins.")
+                                         : S("Off: modifier keys keep their physical positions"));
+        return true;
+    }
     if (id == S("input.modifiers.cycle")) {
-        static const QStringList order{S("physical"), S("native"), S("mac-from-pc"), S("pc-from-mac"),
-                                       S("pc-from-mac-cmd-ctrl")};
+        static const QStringList order{S("physical"),    S("native"), S("mac-ctrl-cmd"), S("mac-from-pc"),
+                                       S("pc-from-mac"), S("pc-from-mac-cmd-ctrl")};
         const QVariantMap ep = targetEndpoint();
         if (!m_settings || ep.isEmpty())
             return false;
         const QString next =
-            order[(order.indexOf(m_settings->modifierPreset(ep.value(S("id")).toString())) + 1) % order.size()];
+            order[(order.indexOf(effectivePreset(m_settings, ep)) + 1) % order.size()];
         m_settings->setModifierPreset(ep.value(S("id")).toString(), next);
         emit m_backend->notification(S("info"), S("Modifier profile"), ep.value(S("name")).toString() + S(": ") + next);
         return true;
@@ -1134,7 +1171,7 @@ void ShellController::syncSessions() {
             continue;
         seen.insert(sid);
         const rws::SessionId session = idFrom<rws::SessionId>(sid);
-        const QString preset = m_settings ? m_settings->modifierPreset(e.value(S("id")).toString()) : S("physical");
+        const QString preset = effectivePreset(m_settings, e);
         if (m_presets.value(sid) != preset) {
             m_presets.insert(sid, preset);
             m_router.setModifierProfile(session, in::makeModifierProfile(presetFromName(preset), targetOs(e)));

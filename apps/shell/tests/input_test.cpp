@@ -247,6 +247,31 @@ TEST(Input, LeaderEscReleasesCaptureAndSpecialKeysUseTheLibrarySequences) {
     r.shell->closeTransient();
 }
 
+TEST(Input, CommandCtrlSwapIsTheDefaultForMacEndpoints) {
+    Rig r({"a", "mac"});
+    r.backend.ep("mac")->os = "macos";
+    r.backend.publish();
+    EXPECT_TRUE(r.settings.swapCommandCtrl());
+    ASSERT_TRUE(r.shell->invoke("tile.focus.slot", {{"slot", 2}}));
+    r.backend.log.clear();
+    r.tap(in::key::RightCtrl);  // Ctrl on the PC keyboard is Command on the Mac
+    EXPECT_EQ(r.keys("mac"), (QStringList{"key:mac:down:RightSuper:mods=8", "key:mac:up:RightSuper"}));
+    // Non-Mac endpoints are untouched.
+    ASSERT_TRUE(r.shell->invoke("tile.focus.slot", {{"slot", 1}}));
+    r.backend.log.clear();
+    r.tap(in::key::RightCtrl);
+    EXPECT_EQ(r.keys("a").filter("Super"), QStringList{});
+    EXPECT_FALSE(r.keys("a").isEmpty());
+    // Turning the setting off restores physical positions.
+    ASSERT_TRUE(r.shell->invoke("input.swap_command_ctrl.toggle"));
+    EXPECT_FALSE(r.settings.swapCommandCtrl());
+    ASSERT_TRUE(r.shell->invoke("tile.focus.slot", {{"slot", 2}}));
+    r.backend.log.clear();
+    r.tap(in::key::RightCtrl);
+    EXPECT_EQ(r.keys("mac").filter("Super"), QStringList{});
+    EXPECT_FALSE(r.keys("mac").isEmpty());
+}
+
 TEST(Input, ModifierProfilePerEndpointAndHoverFocusPolicy) {
     Rig r({"a", "mac"});
     r.backend.ep("mac")->os = "macos";

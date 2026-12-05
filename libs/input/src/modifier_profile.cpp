@@ -61,6 +61,14 @@ ModifierProfile makeModifierProfile(ModifierPreset preset, TargetOs target) {
                 p.remap(key::RightGui, key::RightAlt);
             }
             break;
+        case ModifierPreset::MacFromPcCtrlAsCommand:
+            if (target == TargetOs::MacOs) {
+                p.remap(key::LeftCtrl, key::LeftGui);
+                p.remap(key::RightCtrl, key::RightGui);
+                p.remap(key::LeftGui, key::LeftCtrl);
+                p.remap(key::RightGui, key::RightCtrl);
+            }
+            break;
         case ModifierPreset::PcFromMac:
             break;  // Command is HID GUI -> Windows/Super; Option is HID Alt -> Alt
         case ModifierPreset::PcFromMacCommandAsCtrl:

@@ -18,6 +18,7 @@ class ShellSettings : public QObject {
     Q_PROPERTY(double textScale READ textScale WRITE setTextScale NOTIFY changed)
     Q_PROPERTY(bool largeTargetOverlay READ largeTargetOverlay WRITE setLargeTargetOverlay NOTIFY changed)
     Q_PROPERTY(bool hoverFocus READ hoverFocus WRITE setHoverFocus NOTIFY changed)
+    Q_PROPERTY(bool swapCommandCtrl READ swapCommandCtrl WRITE setSwapCommandCtrl NOTIFY changed)
     Q_PROPERTY(bool followRemoteGeometry READ followRemoteGeometry WRITE setFollowRemoteGeometry NOTIFY changed)
     // Clipboard policy (§16): announce local copies to the broker as content-free offers (default on). The text
     // itself is only ever handed over by an explicit paste, whatever this says.
@@ -44,10 +45,14 @@ public:
     bool localClipboardOffers() const { return m_localClipboardOffers; }
     void setLocalClipboardOffers(bool v);
 
-    // Modifier preset per endpoint id ("physical" | "native" | "mac-from-pc" | "pc-from-mac" | "pc-from-mac-cmd-ctrl").
-    QString modifierPreset(const QString& endpointId) const {
-        return m_modifierPresets.value(endpointId, QStringLiteral("physical"));
-    }
+    // Modifier preset the user chose for an endpoint id ("physical" | "native" | "mac-from-pc" | "mac-ctrl-cmd" |
+    // "pc-from-mac" | "pc-from-mac-cmd-ctrl"); "" = no choice: the default applies (see swapCommandCtrl).
+    QString modifierPreset(const QString& endpointId) const { return m_modifierPresets.value(endpointId); }
+    // Default for endpoints without an explicit preset, on by default: when exactly one side is a Mac, Command
+    // and Ctrl trade places so the usual shortcut key works on both sides (Ctrl+C on a PC keyboard is Command+C
+    // on a Mac target; Command+C on a Mac keyboard is Ctrl+C on a PC target). Off = physical key positions.
+    bool swapCommandCtrl() const { return m_swapCommandCtrl; }
+    void setSwapCommandCtrl(bool v);
     void setModifierPreset(const QString& endpointId, const QString& preset);
 
     // Legacy `workspace_variants` ("<workspace id>|<topology profile id>" -> layout) awaiting their one-time
@@ -64,7 +69,7 @@ private:
     void save() const;
 
     QString m_path;
-    bool m_highContrast = false, m_reducedMotion = false, m_largeTarget = false, m_hoverFocus = false,
+    bool m_highContrast = false, m_reducedMotion = false, m_largeTarget = false, m_hoverFocus = false, m_swapCommandCtrl = true,
          m_followRemote = false, m_localClipboardOffers = true;
     double m_textScale = 1.0;
     QHash<QString, QString> m_modifierPresets;
