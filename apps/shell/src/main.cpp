@@ -1,4 +1,7 @@
 // rws-shell: Qt Quick workspace UI. `--demo` runs against DemoBackend; `--screenshot` renders headlessly.
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <QClipboard>
 #include <QCommandLineParser>
 #include <QFile>
@@ -16,9 +19,6 @@
 #include <QRegularExpression>
 #include <QSocketNotifier>
 #include <QTimer>
-#include <fcntl.h>
-#include <unistd.h>
-
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -289,14 +289,17 @@ public:
                     QCoreApplication::sendEvent(window, &release);
                 }
             }
-        } else if (verb == QLatin1String("press") || verb == QLatin1String("dragto") || verb == QLatin1String("release")) {
+        } else if (verb == QLatin1String("press") || verb == QLatin1String("dragto") ||
+                   verb == QLatin1String("release")) {
             // A held left button: press X Y; dragto X Y (repeatable); release X Y.
             const QStringList xy = rest.split(QLatin1Char(' '), Qt::SkipEmptyParts);
             if (xy.size() == 2) {
                 const QPointF pos(xy[0].toDouble(), xy[1].toDouble());
                 const bool move = verb == QLatin1String("dragto"), up = verb == QLatin1String("release");
-                QMouseEvent ev(move ? QEvent::MouseMove : up ? QEvent::MouseButtonRelease : QEvent::MouseButtonPress, pos,
-                               window->mapToGlobal(pos), move ? Qt::NoButton : Qt::LeftButton,
+                QMouseEvent ev(move ? QEvent::MouseMove
+                               : up ? QEvent::MouseButtonRelease
+                                    : QEvent::MouseButtonPress,
+                               pos, window->mapToGlobal(pos), move ? Qt::NoButton : Qt::LeftButton,
                                up ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
                 QCoreApplication::sendEvent(window, &ev);
             }
@@ -337,10 +340,12 @@ public:
             } else if (action == QLatin1String("resize") && parts.size() == 4) {
                 const QVariantMap row = m_desktop->windows()->byId(id);
                 const QVariantMap fm = m_desktop->frameMetrics();
-                const int border = fm.value(QStringLiteral("border")).toInt(), title = fm.value(QStringLiteral("title")).toInt();
+                const int border = fm.value(QStringLiteral("border")).toInt(),
+                          title = fm.value(QStringLiteral("title")).toInt();
                 m_desktop->beginResize(id, 2 | 8);
-                m_desktop->resizeBy(id, parts[2].toDouble() + 2 * border - row.value(QStringLiteral("w")).toDouble(),
-                                    parts[3].toDouble() + 2 * border + title - row.value(QStringLiteral("h")).toDouble());
+                m_desktop->resizeBy(
+                    id, parts[2].toDouble() + 2 * border - row.value(QStringLiteral("w")).toDouble(),
+                    parts[3].toDouble() + 2 * border + title - row.value(QStringLiteral("h")).toDouble());
                 m_desktop->endResize(id);
             } else if (action == QLatin1String("snap") && parts.size() == 3) {
                 m_desktop->snap(id, parts[2]);
@@ -408,38 +413,39 @@ public:
             if (m_shell->desktopMode()) {
                 QJsonArray dw;
                 for (const QVariantMap& w : m_desktop->windows()->rows())
-                    dw.push_back(QJsonObject{{"id", w.value("id").toString()},
-                                             {"title", w.value("title").toString()},
-                                             {"host", w.value("endpointName").toString()},
-                                             {"rect", QStringLiteral("%1,%2 %3x%4")
-                                                          .arg(w.value("x").toInt())
-                                                          .arg(w.value("y").toInt())
-                                                          .arg(w.value("w").toInt())
-                                                          .arg(w.value("h").toInt())},
-                                             {"desktop", w.value("desktop").toInt()},
-                                             {"z", w.value("z").toInt()},
-                                             {"active", w.value("active").toBool()},
-                                             {"minimised", w.value("minimised").toBool()},
-                                             {"maximised", w.value("maximised").toBool()},
-                                             {"snap", w.value("snap").toString()},
-                                             {"focusedByOther", w.value("focusedByOther").toBool()},
-                                             {"focusClient", w.value("focusClientName").toString()},
-                                             {"icon", !w.value("iconUrl").toString().isEmpty()},
-                                             {"visible", w.value("visible").toBool()},
-                                             {"live", w.value("live").toBool()},
-                                             {"sizeWithheld", w.value("sizeWithheld").toBool()},
-                                             {"remote", QStringLiteral("%1x%2")
-                                                            .arg(w.value("remoteW").toInt())
-                                                            .arg(w.value("remoteH").toInt())}});
+                    dw.push_back(QJsonObject{
+                        {"id", w.value("id").toString()},
+                        {"title", w.value("title").toString()},
+                        {"host", w.value("endpointName").toString()},
+                        {"rect", QStringLiteral("%1,%2 %3x%4")
+                                     .arg(w.value("x").toInt())
+                                     .arg(w.value("y").toInt())
+                                     .arg(w.value("w").toInt())
+                                     .arg(w.value("h").toInt())},
+                        {"desktop", w.value("desktop").toInt()},
+                        {"z", w.value("z").toInt()},
+                        {"active", w.value("active").toBool()},
+                        {"minimised", w.value("minimised").toBool()},
+                        {"maximised", w.value("maximised").toBool()},
+                        {"snap", w.value("snap").toString()},
+                        {"focusedByOther", w.value("focusedByOther").toBool()},
+                        {"focusClient", w.value("focusClientName").toString()},
+                        {"icon", !w.value("iconUrl").toString().isEmpty()},
+                        {"visible", w.value("visible").toBool()},
+                        {"live", w.value("live").toBool()},
+                        {"sizeWithheld", w.value("sizeWithheld").toBool()},
+                        {"remote",
+                         QStringLiteral("%1x%2").arg(w.value("remoteW").toInt()).arg(w.value("remoteH").toInt())}});
                 QJsonArray hosts;
                 for (const QVariant& v : m_desktop->hosts()) {
                     const QVariantMap h = v.toMap();
-                    hosts.push_back(QJsonObject{{"name", h.value("endpointName").toString()},
-                                                {"online", h.value("online").toBool()},
-                                                {"canLaunch", h.value("canLaunch").toBool()},
-                                                {"load1", h.value("load1").toDouble()},
-                                                {"memAvailableMiB", std::floor(h.value("memAvailable").toDouble() / 1048576)},
-                                                {"apps", static_cast<int>(m_desktop->apps(h.value("endpointId").toString()).size())}});
+                    hosts.push_back(QJsonObject{
+                        {"name", h.value("endpointName").toString()},
+                        {"online", h.value("online").toBool()},
+                        {"canLaunch", h.value("canLaunch").toBool()},
+                        {"load1", h.value("load1").toDouble()},
+                        {"memAvailableMiB", std::floor(h.value("memAvailable").toDouble() / 1048576)},
+                        {"apps", static_cast<int>(m_desktop->apps(h.value("endpointId").toString()).size())}});
                 }
                 o.insert(QStringLiteral("hosts"), hosts);
                 o.insert(QStringLiteral("layoutPending"), m_desktop->layoutPending());
@@ -457,7 +463,8 @@ public:
             o.insert(QStringLiteral("enrol"), m_backend->enrolState().value("state").toString());
             o.insert(QStringLiteral("audioMode"), m_backend->audio().value("mode").toString());
             o.insert(QStringLiteral("audioSource"), m_backend->audio().value("sourceName").toString());
-            o.insert(QStringLiteral("localClipboardChars"), static_cast<int>(QGuiApplication::clipboard()->text().size()));
+            o.insert(QStringLiteral("localClipboardChars"),
+                     static_cast<int>(QGuiApplication::clipboard()->text().size()));
             std::fprintf(stderr, "STATE %s%s\n", rest.isEmpty() ? "" : qPrintable(rest + QLatin1Char(' ')),
                          QJsonDocument(o).toJson(QJsonDocument::Compact).constData());
         } else if (verb == QLatin1String("echo")) {
@@ -537,17 +544,18 @@ int main(int argc, char** argv) {
         opt("screenshot",
             "Render headlessly, write a PNG of every shell window composed at its display position, and exit.", "png");
     QCommandLineOption afterOpt = opt("after-ms", "Delay before the script/screenshot (default 600).", "ms", "600");
-    QCommandLineOption scriptOpt = opt("script",
-                                       "Steps separated by ';': leader | key <seq> | hold <seq> | release <seq> | text "
-                                       "<chars> | type <text> | typefile <path> | clip <text> | click <x> <y> | move <x> <y> | "
-                                       "press <x> <y> | dragto <x> <y> | release <x> <y> | "
-                                       "cmd <id> [k=v] | display <n> | topology <name|file> | activate <window> | "
-                                       "window <window> <action> [x y w h] | wpointer <window> <move|press|release> "
-                                       "<x> <y> | dwin <window> <activate|minimise|restore|maximise|close|ontop|"
-                                       "sticky|move X Y|resize W H|snap SLOT|desktop N|otherfocus|othermax> | "
-                                       "shot <png> | state [label] | echo <marker> | wait <ms>. "
-                                       "'-' reads steps from standard input line by line while the shell runs.",
-                                       "script");
+    QCommandLineOption scriptOpt =
+        opt("script",
+            "Steps separated by ';': leader | key <seq> | hold <seq> | release <seq> | text "
+            "<chars> | type <text> | typefile <path> | clip <text> | click <x> <y> | move <x> <y> | "
+            "press <x> <y> | dragto <x> <y> | release <x> <y> | "
+            "cmd <id> [k=v] | display <n> | topology <name|file> | activate <window> | "
+            "window <window> <action> [x y w h] | wpointer <window> <move|press|release> "
+            "<x> <y> | dwin <window> <activate|minimise|restore|maximise|close|ontop|"
+            "sticky|move X Y|resize W H|snap SLOT|desktop N|otherfocus|othermax> | "
+            "shot <png> | state [label] | echo <marker> | wait <ms>. "
+            "'-' reads steps from standard input line by line while the shell runs.",
+            "script");
     QCommandLineOption sizeOpt = opt("size",
                                      "Size WxH of the primary display's window (windowed mode), or of the headless "
                                      "display for screenshots (default 2560x1080).",
@@ -588,9 +596,9 @@ int main(int argc, char** argv) {
                                      "whose windows are remote application windows; ADR 0010). <Leader> Shift+D "
                                      "switches at run time.",
                                      "tiles|desktop", "tiles");
-    cli.addOptions({modeOpt, demoOpt, shotOpt, afterOpt, scriptOpt, sizeOpt, leaderOpt, socketOpt, ringOpt, fullOpt, displaysOpt,
-                    topologyOpt, debounceOpt, configOpt, contrastOpt, motionOpt, textScaleOpt, hoverOpt, grabOpt,
-                    noGrabOpt});
+    cli.addOptions({modeOpt,     demoOpt,   shotOpt,      afterOpt,    scriptOpt,   sizeOpt,     leaderOpt,
+                    socketOpt,   ringOpt,   fullOpt,      displaysOpt, topologyOpt, debounceOpt, configOpt,
+                    contrastOpt, motionOpt, textScaleOpt, hoverOpt,    grabOpt,     noGrabOpt});
     cli.process(app);
 
     QSize size = screenshotMode ? QSize(2560, 1080) : QSize();

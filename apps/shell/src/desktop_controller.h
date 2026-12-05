@@ -263,6 +263,7 @@ private:
     bool applySetting(const QString& key, const QVariant& value);
     void buildKeymap();
     bool onlyClient(const QString& endpointId) const;
+    bool expectsNewWindow(const QString& endpointId) const;
     QString endpointName(const QString& endpointId, const QVariantMap& row) const;
     QString hostColor(const QString& endpointId, const QVariantMap& row) const;
     QString appIconUrl(const QString& endpointId, const QString& appId) const;
@@ -282,6 +283,7 @@ private:
     QHash<QString, QSize> m_withheld;           // stored size not applied: another client is attached
     QHash<QString, bool> m_withheldMaximise;
     QHash<QString, QString> m_tiers;
+    QHash<QString, QElapsedTimer> m_launchedAt, m_typedAt;  // per endpoint: this client's last launch / key
     QHash<QString, QString> m_sharedWith;  // active window -> the client whose remote focus our activation took
     QHash<QString, QPointer<QQuickItem>> m_contentItems;
     QHash<int, QSizeF> m_surfaceSizes;

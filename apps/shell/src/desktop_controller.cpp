@@ -411,6 +411,16 @@ QVariantMap DesktopController::frameMetrics() const {
 
 // ---------------- backend rows -> window model ----------------
 
+bool DesktopController::expectsNewWindow(const QString& endpointId) const {
+    if (onlyClient(endpointId))
+        return true;
+    const auto recent = [&](const QHash<QString, QElapsedTimer>& at, qint64 ms) {
+        const auto it = at.constFind(endpointId);
+        return it != at.constEnd() && it->isValid() && it->elapsed() < ms;
+    };
+    return recent(m_launchedAt, 15000) || recent(m_typedAt, 5000);
+}
+
 bool DesktopController::onlyClient(const QString& endpointId) const {
     for (const QVariant& v : m_backend->presence(endpointId))
         if (!v.toMap().value(S("self")).toBool())
@@ -646,7 +656,9 @@ void DesktopController::syncWindows() {
     } else {
         for (const QString& id : fresh) {
             const D::Window* w = m_model.find(str(id));
-            if (w && m_model.visible(*w))
+            // …when it is this client's window to take: with several clients on the endpoint, the one that
+            // launched it or is typing there gets the focus; the others only see it appear.
+            if (w && m_model.visible(*w) && expectsNewWindow(qs(w->endpointId)))
                 m_model.activate(w->id);
         }
     }
@@ -780,8 +792,8 @@ void DesktopController::publish() {
         for (const D::WindowId& id : e.windowIds)
             ids << qs(id);
         const QVariantMap first = ids.isEmpty() ? QVariantMap{} : m_backendRows.value(ids.first());
-        const QString icon = ids.isEmpty() ? appIconUrl(endpointId, qs(e.appId))
-                                           : windowIconUrl(ids.first(), endpointId, qs(e.appId));
+        const QString icon =
+            ids.isEmpty() ? appIconUrl(endpointId, qs(e.appId)) : windowIconUrl(ids.first(), endpointId, qs(e.appId));
         entries.push_back(QVariantMap{{S("key"), qs(e.key)},
                                       {S("endpointId"), endpointId},
                                       {S("endpointName"), endpointName(endpointId, first)},
@@ -1394,6 +1406,7 @@ void DesktopController::launch(const QString& endpointId, const QString& appId) 
     if (endpointId.isEmpty() || appId.isEmpty())
         return;
     m_backend->launchApp(endpointId, appId);  // by catalogue id only
+    m_launchedAt[endpointId].start();         // its window is ours to focus when it appears
     QVariantMap entry{
         {S("endpointId"), endpointId}, {S("appId"), appId}, {S("name"), appId}, {S("iconUrl"), QString()}};
     for (const QVariant& v : m_backend->apps(endpointId))
@@ -2084,6 +2097,7 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
 void DesktopController::noteSharedTyping(const QString& windowId) {
     // ADR 0010 decision 4: typing into a window another client is focused on is allowed, and said once.
     const QVariantMap row = m_backendRows.value(windowId);
+    m_typedAt[row.value(S("endpointId")).toString()].start();
     const bool other = row.value(S("focusedByOther")).toBool();
     if ((!other && !m_sharedWith.contains(windowId)) || m_sharedNoticeShown.contains(windowId))
         return;

@@ -420,7 +420,11 @@ TEST(AgentClientV3, RejectsAnInvalidIdentityAndDropsHostileV3Agents) {
         for (int i = 0; i < 100; ++i) l.apps.push_back(AppEntry{"p" + std::to_string(page) + "_" + std::to_string(i) + ".desktop", "x"});
         agent.say(encode(l));
     }
-    ASSERT_TRUE(pump(c, ev, [&] { return c.state() == AgentConnectionState::Stopped; }));
+    // The state can read Stopped one poll before the event that carries the reason is handed out: wait for both.
+    ASSERT_TRUE(pump(c, ev, [&] {
+        const auto* changed = last<ConnectionChanged>(ev);
+        return c.state() == AgentConnectionState::Stopped && changed && changed->error.code == ErrorCode::ResourceExhausted;
+    }));
     EXPECT_EQ(last<AppsListed>(ev), nullptr);
     const auto* conn = last<ConnectionChanged>(ev);
     ASSERT_NE(conn, nullptr);

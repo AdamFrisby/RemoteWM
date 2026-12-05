@@ -29,7 +29,22 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
   tunnel (Linux, Xvnc dedicated-virtual-output provider).
 - Seamless application windows (ADR 0009): each remote X11 window as its own local window with a host-coloured
   frame, streamed per window so overlapping remote windows do not bleed through, with input injection.
-- `rws` CLI, mTLS companion (relay wake, projection, tunnels), X11 seamless-window agent.
+- Desktop mode (ADR 0010, **experimental**): `rws-shell --mode desktop` is a window manager whose windows are
+  remote application windows from several hosts: host-coloured frames, task bar grouped per host and application,
+  launcher with each host's load, free memory and application catalogue, Alt+Tab and overview with live
+  thumbnails, snapping, virtual desktops, placement history per display arrangement. Several controllers can
+  attach to the same endpoints: position, minimise and stacking are local to each, size and maximise are shared,
+  and a window another client is focused on carries that client's colour and name. Run end to end against the
+  dockerised endpoints with two cores and two shells (below; evidence in the appendix of
+  [`docs/testing/traceability.md`](docs/testing/traceability.md)).
+- `rws` CLI, mTLS companion (relay wake, projection, tunnels), X11 seamless-window agent (protocol v1–v3).
+
+![Desktop mode: windows of four hosts in one window manager](docs/architecture/e2e-desktop-mode.png)
+
+Two controllers ("laptop" left, "desk" right) on the same endpoints: each has its own arrangement, the terminals
+the other one is typing in carry its colour and name.
+
+![Two clients on the same remote windows](docs/architecture/e2e-desktop-mode-two-clients.png)
 
 ### Known gaps (not exhaustive)
 
@@ -46,6 +61,14 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
 - Client-to-core secrets still travel inline on the per-user socket (wiped after use). The newer companion,
   seamless and RDP channel code has not had a security review; see
   [`docs/security/review-2026-12-05.md`](docs/security/review-2026-12-05.md).
+- Desktop mode has only been driven by scripts (offscreen, and Xvfb with `xdotool`), with both controllers on one
+  machine, against X11 test containers running xterm, xclock, xeyes and xcalc: no real desktop applications
+  (menus, popups, dialogs, real window icons), no real multi-monitor or HiDPI set-up, no slow links. A shell that
+  starts, and a window activated in it, takes the remote keyboard focus, so two clients see each other's focus
+  border move around; two clients resizing one window fight (last request wins). With another client attached
+  and a different display arrangement, every window offers "apply my size" because history is scaled. The
+  scaled presentation of a window maximised for another client's larger work area is tested with the demo
+  backend only. No Wayland / Windows / macOS agent, so desktop mode is X11 endpoints only.
 - No native GPU frame sharing, profile sync or controller handoff (design milestones 4–5).
 
 ### Try it
@@ -53,10 +76,13 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
     scripts/demo.sh up      # builds in the dev container, starts 5 dockerised RDP/VNC test endpoints + rws-core
     scripts/demo.sh shell   # opens the shell (Leader = Ctrl+Space; 1-5 focus, E review identity, X seamless windows)
                             # add --fullscreen to let Alt+Tab, Meta etc. reach the focused remote on Wayland
-    scripts/demo.sh down
+    scripts/demo.sh shell --mode desktop   # the same endpoints as one window manager (Meta = launcher, Alt+Tab,
+                            # Meta+arrows snap, Meta+Tab overview; <Leader> Shift+D switches mode at run time)
+    scripts/demo.sh up2 && scripts/demo.sh shell2 --mode desktop   # a second, independent client ("desk")
+    scripts/demo.sh down; scripts/demo.sh down2
 
 The demo uses isolated state and an unprotected development vault key; it never touches your real keyring.
-`rws-shell --demo` runs the UI alone against a simulated backend.
+`rws-shell --demo` (add `--mode desktop`) runs the UI alone against a simulated backend.
 
 ## Features (target, per the design)
 
@@ -66,6 +92,7 @@ The demo uses isolated state and an unprotected development vault key; it never 
 - Encrypted credential vault, lock shielding, clipboard trust zones, Wake-on-LAN
 - Virtual desktop projection (P1)
 - Seamless application windows with host-coloured frames: **experimental** (ADR 0009)
+- Desktop mode, a window manager for remote application windows shared by several controllers: **experimental** (ADR 0010)
 - Optional Linux "shell appliance" session using Cage
 
 ## Architecture
@@ -107,7 +134,7 @@ Full diagram: design section 20.1. Decisions: [`docs/adr/`](docs/adr/README.md).
 |---|---|
 | `apps/` | `shell` (Qt Quick UI), `core` (daemon), `cli`, `companion` |
 | `workers/` | `rdp` (FreeRDP), `vnc` (in-house RFB) |
-| `libs/` | domain, ipc, frame, layout, input, storage, vault, network, wol, clipboard, audio, projection, seamless, render, ... |
+| `libs/` | domain, ipc, frame, layout, input, desktop, storage, vault, network, wol, clipboard, audio, projection, seamless, render, ... |
 | `schemas/proto/` | Protobuf contracts |
 | `tools/`, `tests/` | Test servers/probes and cross-module tests |
 | `docs/` | Design, architecture, ADRs, security, testing, protocol |

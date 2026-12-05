@@ -9,10 +9,9 @@
 #include <QSize>
 #include <QVariantList>
 #include <QVariantMap>
+#include <functional>
 #include <optional>
 #include <vector>
-
-#include <functional>
 
 #include "rws/base/ids.h"
 #include "rws/input/types.h"

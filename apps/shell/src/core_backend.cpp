@@ -425,7 +425,7 @@ void CoreBackend::onDisconnected() {
     m_hostStats.clear();
     m_presence.clear();
     m_windowIcons.clear();
-    m_placementsLoaded = m_desktopStatesLoaded = false;
+    m_placementsLoaded = m_desktopStatesLoaded = m_presenceLoaded = false;
     for (auto& [ep, cat] : m_apps) {
         cat.pending = false;
         cat.loading.clear();
@@ -3430,6 +3430,10 @@ void CoreBackend::loadDesktopStore() {
             m_presence[p.endpoint_id()].assign(p.clients().begin(), p.clients().end());
             emit presenceChanged(hexId(p.endpoint_id()));
         }
+        // Who else is attached decides whether stored sizes may be sent (ADR 0010 decision 5): part of the store.
+        m_presenceLoaded = true;
+        m_storeEverLoaded = m_storeEverLoaded || desktopStoreLoaded();
+        emit windowPlacementsChanged();
     });
     v1::ClientToCore identity;
     identity.mutable_get_client_identity();

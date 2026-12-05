@@ -346,7 +346,7 @@ Everything here is additive (field numbers 350–399); a shell that ignores it k
   in the `Snapshot`) and the event `client_identity_changed`. A change reconnects the seamless agents (the identity
   travels in the agent hello) and is audited (`client.identity_changed`).
 - **Window rows.** `RemoteWindow` gains `wm_class`, `wm_instance`, `role`, `transient_for`, `modal`, `urgent`,
-  `min/max/inc_width/height` (0 = unset), `icon_serial` (0 = no icon), `desktop_file`, `maximised`, `fullscreen`,
+  `min/max/inc/base_width/height` (0 = unset; sizes a window accepts are base + n * inc), `icon_serial` (0 = no icon), `desktop_file`, `maximised`, `fullscreen`,
   `meta_v3` (false: the agent is older and none of this is known) and the focus owner: `focus_client_id` = the client
   that last focused the window on the endpoint ("" = nobody / the endpoint itself; kept while the window is
   unfocused), `focus_client_name` / `focus_client_color` (from the agent's presence list; our own name / colour when

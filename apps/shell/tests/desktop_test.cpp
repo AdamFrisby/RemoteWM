@@ -790,6 +790,27 @@ TEST(Desktop, AnotherClientsFocusIsShownAndTypingIntoItIsAnnouncedOnce) {
     EXPECT_TRUE(s.backend.only("window:y:focus").isEmpty());
 }
 
+// Two clients on one endpoint: a window that appears is focused by the client that asked for it (launched it,
+// or is typing there), not by every client at once - they would take the remote focus from each other.
+TEST(Desktop, ANewWindowTakesTheFocusOnlyOnTheClientThatAskedForIt) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
+    r.sync();
+    r.backend.addDesktopWindow("b", "forge", 12, {800, 600});
+    r.sync();
+    EXPECT_EQ(r.desktop->activeWindowId(), "b");  // the only client: every new window is its own
+    r.backend.setOtherClient("forge", true);
+    r.sync();
+    r.backend.addDesktopWindow("c", "forge", 13, {800, 600});
+    r.sync();
+    EXPECT_EQ(r.desktop->activeWindowId(), "b");  // somebody else's window: shown, not focused
+    EXPECT_TRUE(r.row("c").value("visible").toBool());
+    r.desktop->launch(FakeBackend::endpointId("forge"), "editor.desktop");
+    r.backend.addDesktopWindow("d", "forge", 14, {800, 600});
+    r.sync();
+    EXPECT_EQ(r.desktop->activeWindowId(), "d");  // launched from here
+}
+
 TEST(Desktop, TaskbarEntriesPinsLaunchAndTheirPersistence) {
     Rig r;
     const QString forge = FakeBackend::endpointId("forge"), mac = FakeBackend::endpointId("mac");

@@ -179,3 +179,35 @@ Conventions used when assigning status (conservative; the weaker status wins whe
 | VDESK-012 | P1 | Shipping platform adapters MUST use supported public APIs; undocumented Windows shell interfaces and private macOS Spaces/virtual-display APIs are prohibited without an approved exceptional ADR and compatibility/security programme. | libs/projection | partial | Missing: Windows/macOS adapters (honest Unsupported only: apps/companion/tests/endpoint_features_test.cpp CompanionProjectionPlatforms.UnsupportedPlatformsReportHonestReasons). Linux adapter uses Xvnc |
 | VDESK-013 | P1 | Provider capability and source identity MUST be revalidated after endpoint reboot, compositor restart, desktop reorder, permission change, and product update. | libs/projection | partial | Missing: endpoint reboot, compositor restart, permission change and update cases untested. Revalidation before every attach: tests/integration/core/core_companion_test.cpp (StaleProjectionIsReattachedWithBoundedRetriesAndUnboundWhenTheSourceIsGone); libs/projection/tests/projection_test.cpp (ManagerTest.VDESK013_*) |
 | VDESK-014 | P2 | Where a provider supports it, multiple inactive virtual desktops from one endpoint SHOULD be projectable and controllable simultaneously as distinct surfaces. | libs/projection | partial | Missing: core/companion test with several projections of one endpoint. Fake provider only: libs/projection/tests/projection_test.cpp (ManagerTest.VDESK014_MultipleIndependentProjectionsFromOneEndpoint) |
+
+## Appendix: ADR 0010 desktop mode (not part of the 147 design requirements)
+
+Status of the ADR 0010 feature list. "e2e" = observed on 2026-12-05 with the real `rws-shell` in desktop mode
+against real `rws-core` processes and the dockerised endpoints (`scripts/demo.sh up`, `up2`; agents 0.4 on
+linux-a, linux-b, lab, rdp-shadow), driven by `rws-shell --script -` on the offscreen platform (script verbs send
+real Qt key / mouse events to the window) and once under Xvfb with `xdotool`. Screenshots of those runs are in
+`docs/testing/e2e-desktop-mode/`. This is one scripted session, not a person on a live desktop.
+
+| Feature (ADR 0010) | Status | Evidence |
+|---|---|---|
+| Desktop surface per display, remote windows as framed items with host colour and real pixels | tested + e2e | apps/shell/tests/desktop_test.cpp (DesktopUi.*); e2e `01-four-hosts.jpg` (16 windows of 4 hosts) |
+| Window icons; fall back to the desktop entry's icon | e2e (fallback only) | The test endpoints' programs set no `_NET_WM_ICON`: only the catalogue fallback was observed. Window icons proper: tests/integration/core/core_desktop_test.cpp, apps/shell/tests/core_backend_test.cpp |
+| Task bar grouped per host / application, pager, hover previews with live thumbnails | tested + e2e | apps/shell/tests/panel; e2e `09-hover-preview.jpg`; pager per display on a simulated two-display topology |
+| Move (local), resize (shared), maximise (shared), snap, minimise (local), close (shared) | tested + e2e | libs/desktop/tests; desktop_test.cpp; e2e: title-bar drag and corner resize through mouse events, sizes confirmed with `rws window list`, `02-snapped.jpg`, `03-maximised.jpg`; close ended the remote process |
+| Keyboard and pointer input reach the addressed window | tested + e2e | core_desktop_test.cpp; e2e: commands typed into three hosts' xterms created files there (`docker exec ... ls`); shifted punctuation byte for byte through Xvfb + xdotool; xeyes follows the forwarded pointer |
+| Window-manager shortcuts never reach a remote, incl. their modifiers | tested | desktop_test.cpp (Desktop.ModifiersOfAShortcutNeverReachTheRemoteOthersArriveInOrder, WindowManagerShortcutsNeverReachARemoteOtherKeysDo). Not observable on the endpoints used in e2e |
+| Two clients: own positions, shared size, local minimise, other client's focus border and name, both type | tested + e2e | core_desktop_test.cpp (two cores on one agent); e2e with two cores + two shells: `04-other-client-focus.jpg`, README two-client picture; files written from both clients |
+| "Shared with <client>" notice | tested + e2e | desktop_test.cpp (AnotherClientsFocusIsShownAndTypingIntoItIsAnnouncedOnce); seen on both clients in e2e |
+| Placement history: restore positions / desktops / minimised on restart; sizes applied only when alone, else withheld with "Apply my layout"; separate layout per display topology | tested + e2e | libs/desktop/tests/placement_test.cpp; desktop_test.cpp; e2e: restart restored 16 windows, `05-apply-my-layout.jpg`, 1920x1080 vs 2560x1440 vs two-display fingerprints kept apart (`rws placement list`) |
+| Launcher: hosts with load / free memory, catalogues with icons, launch by id | tested + e2e | apps/shell/tests/panel/tst_startmenu.qml; core_desktop_test.cpp (audit, shield gate); e2e `06-launcher.jpg`, xcalc started on a chosen host and appeared on both clients |
+| Alt+Tab, overview, virtual desktops | tested + e2e | libs/desktop/tests/switcher_test.cpp; desktop_test.cpp; e2e `07-alt-tab.jpg`, `08-overview.jpg`, `10-second-desktop.jpg`, `12-xvfb-real-input-alt-tab.jpg` |
+| Mode switch tiles <-> desktop at run time keeps sessions | tested + e2e | desktop_test.cpp (DesktopsOverviewAndRunTimeModeSwitch); e2e: Leader Shift+D both ways, session ids and core uptime unchanged, `11-tiles-mode.jpg` |
+| Maximised window of another client's larger work area shown scaled / letterboxed | tested (demo backend only) | desktop_test.cpp; apps/shell/docs/screenshots/desktop-maximised-scaled.png. Not exercised e2e |
+| Fullscreen (shared), always-on-top, sticky, keyboard move / resize, window menu, pinned apps, task bar reorder, settings | tested (unit / offscreen) | desktop_test.cpp, apps/shell/tests/panel. Not exercised e2e |
+| Agent protocol v3 (presence, metadata, icons, catalogue, launch, stats, shared maximise / resize) | tested + verified | libs/seamless/tests; tools/seamless-agent integration tests; `scripts/endpoints.sh verify` runs tests/integration/endpoints/verify/seamless_v3_check.py per agent |
+
+Not verified anywhere: a person using it on a live Wayland / X11 session; real multi-monitor hardware (only a
+simulated topology); HiDPI scale factors other than 1 on the desktop surface; endpoints other than the X11 test
+containers (GTK / Qt applications, real `_NET_WM_ICON`, menus and popups of real applications were not part of the
+e2e run); two clients on different machines (both cores ran on one host); behaviour over a slow link.
+

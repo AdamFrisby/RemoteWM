@@ -74,8 +74,9 @@ public:
     // size only. Off (the default): the seamless-mode semantics, where minimise acts on the endpoint.
     Q_INVOKABLE void setDesktopMode(bool on) { m_desktopMode = on; }
     bool desktopMode() const { return m_desktopMode; }
-    // True once placements and desktop states of this connection are loaded (windowPlacementsChanged() fires then).
-    bool desktopStoreLoaded() const { return m_placementsLoaded && m_desktopStatesLoaded; }
+    // True once placements, desktop states and presence of this connection are loaded (windowPlacementsChanged()
+    // fires then).
+    bool desktopStoreLoaded() const { return m_placementsLoaded && m_desktopStatesLoaded && m_presenceLoaded; }
     bool desktopStoreReady() const override { return m_storeEverLoaded; }
 
 signals:
@@ -83,7 +84,6 @@ signals:
     void clientIdentityChanged();
 
 public:
-
     // Controller-local clipboard bridge (§16): when on, a local copy is announced to core's broker as a
     // content-free offer. The text itself only leaves this process on an explicit paste.
     void setLocalClipboardOffers(bool on) { m_offerLocalCopies = on; }
@@ -166,6 +166,7 @@ private:
     static QVariantMap placementRow(const rws::v1::WindowPlacement& p);
 
     rws::ipc::Client m_client;
+    bool m_presenceLoaded = false;
     bool m_storeEverLoaded = false;  // placements and desktop states were loaded at least once (kept across reconnects)
     bool m_ready = false;
     quint64 m_nextRequest = 1, m_inputSequence = 0;
@@ -188,7 +189,7 @@ private:
     std::string m_audioMode = "follow_focus";
     // clipboard
     bool m_offerLocalCopies = true, m_settingClipboard = false;
-    std::string m_localOfferId;        // offer announced for the current local clipboard content ("" = none)
+    std::string m_localOfferId;         // offer announced for the current local clipboard content ("" = none)
     bool m_localContentWanted = false;  // core asked for that offer's text; answered only on an explicit paste
     rws::v1::ClipboardConfirmationRequested m_confirmation;  // request_id 0 = none pending
     QTimer m_confirmationTimer;
@@ -205,21 +206,21 @@ private:
     // desktop mode (ADR 0010)
     bool m_desktopMode = false;
     rws::v1::ClientIdentity m_clientIdentity;
-    std::map<std::string, rws::v1::HostStats> m_hostStats;                      // by endpoint id bytes
-    std::map<std::string, std::vector<rws::v1::PresenceClient>> m_presence;     // by endpoint id bytes
+    std::map<std::string, rws::v1::HostStats> m_hostStats;                   // by endpoint id bytes
+    std::map<std::string, std::vector<rws::v1::PresenceClient>> m_presence;  // by endpoint id bytes
     struct AppCatalogue {
-        QVariantList rows;      // published
-        QVariantList loading;   // pages of the listing in flight
+        QVariantList rows;     // published
+        QVariantList loading;  // pages of the listing in flight
         bool pending = false;
     };
-    std::map<std::string, AppCatalogue> m_apps;                                 // by endpoint id bytes
+    std::map<std::string, AppCatalogue> m_apps;  // by endpoint id bytes
     struct WindowIconEntry {
-        quint32 serial = 0;     // serial the url belongs to
-        quint32 wanted = 0;     // serial being fetched (0 = none)
+        quint32 serial = 0;  // serial the url belongs to
+        quint32 wanted = 0;  // serial being fetched (0 = none)
         QString url;
     };
-    std::map<std::string, WindowIconEntry> m_windowIcons;                       // by window key
-    std::map<std::string, rws::v1::WindowPlacement> m_placements;               // by placement id bytes
-    std::map<std::string, QVariantMap> m_desktopStates;                         // by topology fingerprint
+    std::map<std::string, WindowIconEntry> m_windowIcons;          // by window key
+    std::map<std::string, rws::v1::WindowPlacement> m_placements;  // by placement id bytes
+    std::map<std::string, QVariantMap> m_desktopStates;            // by topology fingerprint
     bool m_placementsLoaded = false, m_desktopStatesLoaded = false;
 };
