@@ -211,6 +211,7 @@ signals:
 private:
     struct Meta {
         QString endpointId, appKey, titleKey, appName, appId;
+        QString placementId;  // history row of this topology the window was restored from (updated in place)
         QSize normalSize;  // content size while neither maximised nor snapped
         int ordinal = 0;
         bool placed = false;  // a top-level window with placement history (not a popup or a dialog)

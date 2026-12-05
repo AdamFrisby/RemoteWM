@@ -99,6 +99,141 @@ public:
         m_remoteWindows.sync(windows);
     }
 
+    // ---- desktop mode (ADR 0010) ----
+    // A window with its own surface and the v3 metadata. `extra` overrides / adds row fields (wmClass,
+    // desktopFile, parentId, popup, modal, minW, incW, maximised, …).
+    void addDesktopWindow(const QString& id, const QString& alias, quint64 number, QSize size,
+                          const QVariantMap& extra = {}) {
+        QVariantMap row{{"id", id},
+                        {"endpointId", endpointId(alias)},
+                        {"endpointName", alias},
+                        {"hostColor", alias == QLatin1String("mac") ? "#FFB74D" : "#4FC3F7"},
+                        {"sessionId", sessionIdFor(alias)},
+                        {"windowId", number},
+                        {"title", id},
+                        {"app", "App"},
+                        {"wmClass", "app"},
+                        {"state", "normal"},
+                        {"pixelSource", "surface"},
+                        {"surfaceId", QStringLiteral("surface:own-") + id},
+                        {"sx", 0},
+                        {"sy", 0},
+                        {"sw", size.width()},
+                        {"sh", size.height()},
+                        {"rx", 0},
+                        {"ry", 0},
+                        {"rw", size.width()},
+                        {"rh", size.height()},
+                        {"popup", false},
+                        {"parentId", QString()},
+                        {"maximised", false},
+                        {"focusedByOther", false}};
+        for (auto it = extra.constBegin(); it != extra.constEnd(); ++it)
+            row.insert(it.key(), it.value());
+        windows.push_back(row);
+        m_remoteWindows.sync(windows);
+    }
+    QVariantMap windowRow(const QString& id) const {
+        for (const QVariant& v : windows)
+            if (v.toMap().value("id").toString() == id)
+                return v.toMap();
+        return {};
+    }
+    void updateWindow(const QString& id, const QVariantMap& fields) {
+        for (QVariant& v : windows) {
+            QVariantMap row = v.toMap();
+            if (row.value("id").toString() != id)
+                continue;
+            for (auto it = fields.constBegin(); it != fields.constEnd(); ++it)
+                row.insert(it.key(), it.value());
+            v = row;
+        }
+        m_remoteWindows.sync(windows);
+    }
+    void removeWindow(const QString& id) {
+        windows.removeIf([&](const QVariant& v) { return v.toMap().value("id").toString() == id; });
+        m_remoteWindows.sync(windows);
+    }
+    // Another client attaches to / leaves an endpoint, and takes the remote focus of a window.
+    void setOtherClient(const QString& alias, bool attached) {
+        QVariantList list{QVariantMap{{"id", "me"}, {"name", "laptop"}, {"color", "#F5B83D"}, {"input", true}, {"self", true}}};
+        if (attached)
+            list.push_back(QVariantMap{{"id", "other"}, {"name", "home-desktop"}, {"color", "#FF7AC6"}, {"input", true}, {"self", false}});
+        presenceByEndpoint.insert(endpointId(alias), list);
+        emit presenceChanged(endpointId(alias));
+    }
+    void otherClientFocus(const QString& id, bool focused = true) {
+        updateWindow(id, {{"focusedByOther", focused},
+                          {"focusClientId", focused ? "other" : ""},
+                          {"focusClientName", focused ? "home-desktop" : ""},
+                          {"focusClientColor", focused ? "#FF7AC6" : ""}});
+    }
+    QVariantMap clientIdentity() const override { return {{"id", "me"}, {"name", "laptop"}, {"color", "#F5B83D"}}; }
+    QVariantList hostStats() const override { return stats; }
+    QVariantList presence(const QString& endpoint) const override { return presenceByEndpoint.value(endpoint); }
+    QVariantList apps(const QString& endpoint) const override { return catalogue.value(endpoint); }
+    void requestApps(const QString& endpoint) override { log << QStringLiteral("request_apps:") + endpoint; }
+    void launchApp(const QString& endpoint, const QString& appId) override {
+        QString alias = QStringLiteral("?");
+        for (const Ep& e : eps)
+            if (endpointId(e.alias) == endpoint)
+                alias = e.alias;
+        log << QStringLiteral("launch:%1:%2").arg(alias, appId);
+    }
+    QVariantList windowPlacements(const QString& topology) const override {
+        QVariantList out;
+        for (const QVariant& v : placements)
+            if (topology.isEmpty() || v.toMap().value("topology").toString() == topology)
+                out.push_back(v);
+        return out;
+    }
+    void saveWindowPlacement(const QVariantMap& p) override {
+        log << QStringLiteral("placement:%1#%2:%3,%4 %5x%6:d%7%8%9")
+                   .arg(p.value("appKey").toString())
+                   .arg(p.value("ordinal").toInt())
+                   .arg(p.value("x").toInt())
+                   .arg(p.value("y").toInt())
+                   .arg(p.value("w").toInt())
+                   .arg(p.value("h").toInt())
+                   .arg(p.value("desktop").toInt())
+                   .arg(p.value("minimised").toBool() ? ":min" : "", p.value("snap").toString().isEmpty()
+                                                                         ? QString()
+                                                                         : QStringLiteral(":") + p.value("snap").toString());
+        placements.removeIf([&](const QVariant& v) { return v.toMap().value("id") == p.value("id"); });
+        placements.push_back(p);
+    }
+    void deleteWindowPlacement(const QString& id) override {
+        placements.removeIf([&](const QVariant& v) { return v.toMap().value("id").toString() == id; });
+    }
+    QVariantMap desktopState(const QString& topology) const override { return desktopStates.value(topology); }
+    void saveDesktopState(const QString& topology, const QVariantMap& state) override {
+        log << QStringLiteral("desktop_state");
+        desktopStates.insert(topology, state);
+    }
+    void reportWindowVisibility(const QString& windowId, const QString& tier) override {
+        log << QStringLiteral("tier:%1:%2").arg(windowId, tier);
+        tiers.insert(windowId, tier);
+    }
+    // Shared-size commands are recorded; with applySizeCommands the "endpoint" carries them out at once.
+    void windowSizeCommand(const QString& windowId, const QString& action, const QSize& size) override {
+        log << QStringLiteral("size:%1:%2:%3x%4").arg(windowId, action).arg(size.width()).arg(size.height());
+        if (!applySizeCommands)
+            return;
+        const QVariantMap row = windowRow(windowId);
+        if (action == QLatin1String("resize"))
+            updateWindow(windowId, {{"rw", size.width()}, {"rh", size.height()}, {"sw", size.width()}, {"sh", size.height()}});
+        else if (action == QLatin1String("maximise"))
+            updateWindow(windowId, {{"maximised", true},
+                                    {"restoreW", row.value("maximised").toBool() ? row.value("restoreW") : row.value("rw")},
+                                    {"restoreH", row.value("maximised").toBool() ? row.value("restoreH") : row.value("rh")},
+                                    {"rw", size.width()},
+                                    {"rh", size.height()}});
+        else if (action == QLatin1String("restore"))
+            updateWindow(windowId, {{"maximised", false},
+                                    {"rw", row.contains("restoreW") ? row.value("restoreW") : row.value("rw")},
+                                    {"rh", row.contains("restoreH") ? row.value("restoreH") : row.value("rh")}});
+    }
+
     QString persistenceLabel() const override { return QStringLiteral("fake"); }
     void saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool activate) override {
         log << QStringLiteral("save_workspace:%1:%2 zones:%3 tiles")
@@ -194,6 +329,12 @@ public:
     void submitSecret(const QString&, const QString&) override {}
     void windowCommand(const QString& windowId, const QString& action, const QRect&) override {
         log << QStringLiteral("window:%1:%2").arg(windowId, action);
+        if (!applyWindowCommands)
+            return;
+        if (action == QLatin1String("close"))
+            removeWindow(windowId);
+        else if (action == QLatin1String("focus"))  // this client now holds the window's focus on the endpoint
+            updateWindow(windowId, {{"focusedByOther", false}, {"focusClientId", "me"}, {"focusClientName", "laptop"}});
     }
 
     // Entries with the given prefix, in order.
@@ -205,6 +346,11 @@ public:
         return out;
     }
 
+    QVariantList placements, stats;
+    QHash<QString, QVariantList> presenceByEndpoint, catalogue;
+    QHash<QString, QVariantMap> desktopStates;
+    QHash<QString, QString> tiers;
+    bool applySizeCommands = false, applyWindowCommands = false;
     std::vector<Ep> eps;
     std::vector<WorkspaceInfo> stored;
     std::vector<rws::layout::WorkspaceLayout> saved;

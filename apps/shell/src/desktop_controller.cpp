@@ -340,6 +340,9 @@ void DesktopController::syncDisplays() {
             ctx.onlyClient = false;  // a display change never resizes shared windows by itself
             const D::PlacementDecision d = D::decidePlacement(
                 history, {str(meta->endpointId), str(meta->appKey), str(meta->titleKey), meta->ordinal}, ctx);
+            // History rows belong to one topology: this window's row for the new one (if any) is the one to update.
+            m_meta[qs(snapshot.id)].placementId =
+                d.source == D::PlacementDecision::Source::Exact ? qs(d.placementId) : QString();
             if (d.source == D::PlacementDecision::Source::Cascade)
                 continue;
             D::Window* w = m_model.find(snapshot.id);
@@ -537,6 +540,8 @@ void DesktopController::syncWindows() {
                 history, {w.endpointId, w.appKey, str(meta.titleKey), meta.ordinal}, ctx);
             if (d.source == D::PlacementDecision::Source::Cascade)
                 ++m_cascade;
+            if (d.source == D::PlacementDecision::Source::Exact)
+                meta.placementId = qs(d.placementId);
             w.pos = d.pos;
             w.display = d.display;
             w.desktop = d.desktop;
@@ -904,8 +909,11 @@ void DesktopController::savePlacement(const QString& id) {
         size = m_withheld.value(id);  // "my layout" keeps my size until I change it myself
     const QString key = QStringList{meta->endpointId, meta->appKey, meta->titleKey, QString::number(meta->ordinal),
                                     m_topology}.join(QLatin1Char('\x1f'));
+    const QString rowId = !meta->placementId.isEmpty()
+                              ? meta->placementId
+                              : rws::shell::idString(rws::layout::deterministicUuid("rws-placement:" + key.toStdString()));
     m_backend->saveWindowPlacement(
-        {{S("id"), rws::shell::idString(rws::layout::deterministicUuid("rws-placement:" + key.toStdString()))},
+        {{S("id"), rowId},
          {S("endpointId"), meta->endpointId},
          {S("appKey"), meta->appKey},
          {S("titleKey"), meta->titleKey},
