@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates apps/shell/docs/screenshots/panel-*.png from the gallery (offscreen, software renderer, mock data).
-#   scripts/dev.sh apps/shell/tests/panel/capture.sh [path/to/rws-panel-gallery]
+#   scripts/dev.sh apps/shell/tests/panel/capture.sh [path/to/rws-panel-gallery [path/to/rws-shell]]
+# With rws-shell given, panel-in-shell-demo.png shows the panel inside the real desktop surface (demo backend).
 set -u
 BIN="${1:-build/panel-standalone/bin/rws-panel-gallery}"
 OUT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../docs/screenshots" && pwd)"
@@ -20,3 +21,7 @@ shot host host --crop 1280,-400,640,400
 shot overflow overflow --crop 0,-460,960,460
 shot high-contrast launcher-search --high-contrast
 QT_SCALE_FACTOR=1.5 shot scale-150 launcher --size 1600x900
+if [ -n "${2:-}" ]; then
+  "$2" --demo --mode desktop --screenshot "$OUT/panel-in-shell-demo.png" --after-ms 1500 --size 1920x1080 \
+    --script "cmd desktop.launcher; wait 600" 2>&1 | grep -v '^{' | grep -vi 'locale\|UTF-8'
+fi
