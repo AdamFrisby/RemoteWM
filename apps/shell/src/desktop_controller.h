@@ -47,7 +47,8 @@ class DesktopController : public QObject, public DesktopHooks {
     Q_PROPERTY(QVariantList desktops READ desktops NOTIFY desktopsChanged)  // [{index, name, windowCount}]
     Q_PROPERTY(int currentDesktop READ currentDesktop WRITE switchDesktop NOTIFY currentDesktopChanged)
     Q_PROPERTY(QVariantList hosts READ hosts NOTIFY hostsChanged)  // backend.hostStats() rows
-    Q_PROPERTY(QVariantList recentApps READ recentApps NOTIFY recentAppsChanged)  // [{endpointId, appId, name, iconUrl}]
+    Q_PROPERTY(
+        QVariantList recentApps READ recentApps NOTIFY recentAppsChanged)  // [{endpointId, appId, name, iconUrl}]
     // {taskbarPosition("bottom"|"top"), taskbarHeight(int), groupTaskbar(bool), showHostLabels(bool),
     //  switcherAllDesktops(bool)}
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
@@ -66,7 +67,7 @@ class DesktopController : public QObject, public DesktopHooks {
     // Stored sizes were not sent to the endpoints because another client is attached ("Apply my layout").
     Q_PROPERTY(bool layoutPending READ layoutPending NOTIFY layoutPendingChanged)
     Q_PROPERTY(QVariantList keymap READ keymap NOTIFY keymapChanged)  // [{keys, command, args, title}]
-    Q_PROPERTY(QVariantMap frameMetrics READ frameMetrics CONSTANT)  // {title, border}
+    Q_PROPERTY(QVariantMap frameMetrics READ frameMetrics CONSTANT)   // {title, border}
     Q_PROPERTY(QVariantMap clientIdentity READ clientIdentity NOTIFY hostsChanged)
     // -1 / +1: direction of the last desktop switch (for the transition), with a counter that changes every time
     Q_PROPERTY(int switchDirection READ switchDirection NOTIFY currentDesktopChanged)
@@ -212,7 +213,7 @@ private:
     struct Meta {
         QString endpointId, appKey, titleKey, appName, appId;
         QString placementId;  // history row of this topology the window was restored from (updated in place)
-        QSize normalSize;  // content size while neither maximised nor snapped
+        QSize normalSize;     // content size while neither maximised nor snapped
         int ordinal = 0;
         bool placed = false;  // a top-level window with placement history (not a popup or a dialog)
     };
@@ -242,7 +243,10 @@ private:
     void applyActivation();
     void reportTiers();
     void loadState();
-    void scheduleStateSave() { m_stateDirty = true; m_saveTimer.start(); }
+    void scheduleStateSave() {
+        m_stateDirty = true;
+        m_saveTimer.start();
+    }
     void schedulePlacementSave(const QString& id);
     void savePlacement(const QString& id);
     QVariantMap stateDocument() const;

@@ -1,6 +1,6 @@
-#include <gtest/gtest.h>
-
 #include "rws/desktop/taskbar.h"
+
+#include <gtest/gtest.h>
 
 using namespace rws::desktop;
 

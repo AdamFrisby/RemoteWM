@@ -184,8 +184,9 @@ Window {
         objectName: "applyLayoutButton"
         visible: desktop.layoutPending && root.isUi
         z: 3500
+        // Bottom-right of the work area: clear of title bars (also a maximised window's) and of the toasts.
         anchors.right: parent.right; anchors.rightMargin: 16
-        y: root.workRect.y - root.displayRect.y + 14
+        y: root.workRect.y - root.displayRect.y + root.workRect.height - height - 14
         height: 34; width: layoutRow.implicitWidth + 28; radius: 17
         color: layoutArea.containsMouse ? Theme.surface3 : Theme.surface1; border.width: 1; border.color: Theme.local
         Row {
@@ -317,6 +318,6 @@ Window {
     AddEndpointDialog { id: addEndpoint; anchors.fill: parent; z: 8000; visible: shell.addEndpointOpen && root.isUi }
     EnrolDialog { id: enrolDialog; anchors.fill: parent; z: 8000; visible: shell.enrolOpen && root.isUi }
     IdentityDialog { id: identityDialog; anchors.fill: parent; z: 8200; visible: shell.identityOpen && root.isUi }
-    Toasts { id: toastHost; anchors.right: parent.right; anchors.rightMargin: Theme.s4 + (inspector.visible ? inspector.width : 0); y: (root.barOnTop ? root.barHeight : 0) + Theme.s4 + (layoutChip.visible ? 44 : 0); z: 8100; visible: !backend.shielded && root.isUi }
+    Toasts { id: toastHost; anchors.right: parent.right; anchors.rightMargin: Theme.s4 + (inspector.visible ? inspector.width : 0); y: (root.barOnTop ? root.barHeight : 0) + Theme.s4; z: 8100; visible: !backend.shielded && root.isUi }
     ShieldCurtain { id: curtain; anchors.fill: parent; z: 9000 }
 }

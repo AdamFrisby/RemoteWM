@@ -21,8 +21,8 @@ struct Placement {
     int ordinal = 0;       // n-th window of the same app on the same endpoint
     std::string topology;  // topologyFingerprint() of the displays it was stored for
     int displayId = 0;
-    Point pos;     // frame top-left
-    Size size;     // content size (what the endpoint is asked for)
+    Point pos;  // frame top-left
+    Size size;  // content size (what the endpoint is asked for)
     int desktop = 0;
     SnapSlot snap = SnapSlot::None;
     bool minimised = false, maximised = false;
@@ -60,10 +60,10 @@ struct PlacementContext {
     FrameMetrics metrics;
     int desktopCount = 1;
     int currentDesktop = 0;
-    Size currentSize;          // the window's shared size right now
-    bool onlyClient = true;    // no other client is attached to the endpoint
+    Size currentSize;            // the window's shared size right now
+    bool onlyClient = true;      // no other client is attached to the endpoint
     bool explicitApply = false;  // "Apply my layout"
-    int cascadeIndex = 0;      // how many windows were cascaded before this one
+    int cascadeIndex = 0;        // how many windows were cascaded before this one
 };
 
 struct PlacementDecision {

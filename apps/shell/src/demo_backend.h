@@ -58,6 +58,12 @@ public:
     // own every few seconds unless autonomous behaviour is switched off (tests, screenshots).
     void simulateOtherClientFocus(const QString& windowId);
     void setOtherClientAttached(bool attached);
+    // The second client maximises a window for ITS (larger) work area: this client shows it scaled to fit.
+    void simulateOtherClientMaximise(const QString& windowId);
+    // A lived-in starting point for `rws-shell --demo --mode desktop`: three named desktops, pinned applications
+    // and a placement history written for a 1920x1080 display (other arrangements get it scaled). Not used by
+    // tests, which start from an empty history.
+    void seedDesktopDemo();
     void setAutonomous(bool on) { m_autonomous = on; }
     // Delay before a size command takes effect, as an endpoint would need (0 = at once).
     void setResponseDelayMs(int ms) { m_responseDelayMs = ms; }
@@ -146,6 +152,7 @@ private:
     quint64 m_deskNumber = 500;
     QHash<QString, QString> m_tiers;
     QHash<QString, QVariantMap> m_placements, m_desktopStates;
+    QVariantMap m_seedState;
     QStringList m_sizeLog;
     QString m_lastKeyWindow;
 };

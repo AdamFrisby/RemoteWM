@@ -37,8 +37,13 @@ const AppDef kApps[] = {
     {"org.kde.konsole.desktop", "Konsole", "Terminal", "System", "terminal", "konsole", {720, 440}},
     {"firefox.desktop", "Firefox", "Web Browser", "Network", "browser", "firefox", {980, 640}},
     {"org.kde.dolphin.desktop", "Dolphin", "File Manager", "System", "files", "dolphin", {760, 480}},
-    {"org.kde.plasma-systemmonitor.desktop", "System Monitor", "Resource Monitor", "System", "monitor",
-     "plasma-systemmonitor", {560, 380}},
+    {"org.kde.plasma-systemmonitor.desktop",
+     "System Monitor",
+     "Resource Monitor",
+     "System",
+     "monitor",
+     "plasma-systemmonitor",
+     {560, 380}},
     {"thunderbird.desktop", "Thunderbird", "Mail Client", "Network", "mail", "thunderbird", {900, 600}},
     {"org.kde.okular.desktop", "Okular", "Document Viewer", "Office", "document", "okular", {700, 820}},
     {"org.gnome.Calculator.desktop", "Calculator", "Calculator", "Utility", "calc", "gnome-calculator", {320, 440}},
@@ -123,7 +128,8 @@ QImage paintApp(const QString& kind, QSize size, const QString& title, const QCo
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
     const int W = img.width(), H = img.height();
-    const QFont mono = font("DejaVu Sans Mono", 12), sans = font("DejaVu Sans", 12), sansB = font("DejaVu Sans", 12, true);
+    const QFont mono = font("DejaVu Sans Mono", 12), sans = font("DejaVu Sans", 12),
+                sansB = font("DejaVu Sans", 12, true);
     const auto bar = [&](int x, int y, int w, int h, const QColor& c, int r = 3) {
         p.setPen(Qt::NoPen);
         p.setBrush(c);
@@ -138,9 +144,10 @@ QImage paintApp(const QString& kind, QSize size, const QString& title, const QCo
             p.setPen(QColor("#7C879C"));
             p.drawText(14, 24, S("LIBS / DESKTOP"));
             p.setFont(sans);
-            const char* files[] = {"include", "  geometry.h", "  placement.h", "  snap.h", "  switcher.h", "  taskbar.h",
-                                   "  window_model.h", "src", "  placement.cpp", "  snap.cpp", "  window_model.cpp",
-                                   "tests", "CMakeLists.txt"};
+            const char* files[] = {"include",         "  geometry.h", "  placement.h",      "  snap.h",
+                                   "  switcher.h",    "  taskbar.h",  "  window_model.h",   "src",
+                                   "  placement.cpp", "  snap.cpp",   "  window_model.cpp", "tests",
+                                   "CMakeLists.txt"};
             int y = 50;
             for (const char* f : files) {
                 const bool current = QLatin1String(f) == QLatin1String("  snap.cpp");
@@ -168,11 +175,12 @@ QImage paintApp(const QString& kind, QSize size, const QString& title, const QCo
             p.drawText(QRect(side, y - 14, 44, 18), Qt::AlignRight | Qt::AlignVCenter, QString::number(n++));
             const QString text = QString::fromLatin1(line);
             const QString trimmed = text.trimmed();
-            p.setPen(trimmed.startsWith(S("//"))                                          ? QColor("#6A9955")
-                     : trimmed.startsWith(S("if")) || trimmed.startsWith(S("return"))     ? QColor("#C586C0")
+            p.setPen(trimmed.startsWith(S("//"))                                      ? QColor("#6A9955")
+                     : trimmed.startsWith(S("if")) || trimmed.startsWith(S("return")) ? QColor("#C586C0")
                      : trimmed.startsWith(S("const")) || trimmed.startsWith(S("Rect")) ||
-                               trimmed.startsWith(S("Presentation")) || trimmed.startsWith(S("Size")) ? QColor("#6FB3FF")
-                                                                                          : QColor("#D4D9E4"));
+                             trimmed.startsWith(S("Presentation")) || trimmed.startsWith(S("Size"))
+                         ? QColor("#6FB3FF")
+                         : QColor("#D4D9E4"));
             p.drawText(side + 58, y, text);
             y += 19;
         }
@@ -192,10 +200,10 @@ QImage paintApp(const QString& kind, QSize size, const QString& title, const QCo
             if (y > H - 30)
                 break;
             const QString text = QString::fromLatin1(line);
-            p.setPen(text.startsWith(S("$"))             ? QColor("#E8ECF4")
-                     : text.contains(S("Passed"))        ? QColor("#42D9A0")
-                     : text.startsWith(S("100%"))        ? QColor("#42D9A0")
-                                                         : QColor("#9AA5BA"));
+            p.setPen(text.startsWith(S("$"))      ? QColor("#E8ECF4")
+                     : text.contains(S("Passed")) ? QColor("#42D9A0")
+                     : text.startsWith(S("100%")) ? QColor("#42D9A0")
+                                                  : QColor("#9AA5BA"));
             p.drawText(14, y, text);
             y += 19;
         }
@@ -260,8 +268,8 @@ QImage paintApp(const QString& kind, QSize size, const QString& title, const QCo
         p.fillRect(170, 0, W - 170, 40, QColor("#F4F5F8"));
         p.setPen(QColor("#6B7385"));
         p.drawText(186, 25, S("Home  ›  Projects  ›  RemoteWM"));
-        const char* names[] = {"apps", "cmake", "docker", "docs", "libs", "packaging", "schemas", "scripts",
-                               "tests", "tools", "workers", "README.md", "LICENSE", "CMakeLists.txt"};
+        const char* names[] = {"apps",    "cmake", "docker", "docs",    "libs",      "packaging", "schemas",
+                               "scripts", "tests", "tools",  "workers", "README.md", "LICENSE",   "CMakeLists.txt"};
         int i = 0;
         for (const char* nme : names) {
             const int col = i % std::max(1, (W - 190) / 110), row = i / std::max(1, (W - 190) / 110);
@@ -269,7 +277,8 @@ QImage paintApp(const QString& kind, QSize size, const QString& title, const QCo
             ++i;
             if (yy + 90 > H)
                 continue;
-            const bool folder = !QString::fromLatin1(nme).contains(QLatin1Char('.')) && QLatin1String(nme) != QLatin1String("LICENSE");
+            const bool folder =
+                !QString::fromLatin1(nme).contains(QLatin1Char('.')) && QLatin1String(nme) != QLatin1String("LICENSE");
             if (folder) {
                 bar(x + 22, yy + 4, 26, 10, accent.darker(115), 3);
                 bar(x + 22, yy + 9, 56, 42, accent, 5);
@@ -323,8 +332,13 @@ QImage paintApp(const QString& kind, QSize size, const QString& title, const QCo
         const int list = std::min(320, W / 2);
         p.fillRect(0, 0, list, H, QColor("#F4F5F8"));
         const char* from[] = {"Build bot", "Ada", "Release list", "Grace", "Security", "Linus", "Calendar"};
-        const char* subj[] = {"desktop-wm: 55 tests passed", "Re: snap thirds on the ultrawide", "0.2.0 release notes",
-                              "Placement history schema", "Review: launch by id", "Agent protocol v3", "Standup moved"};
+        const char* subj[] = {"desktop-wm: 55 tests passed",
+                              "Re: snap thirds on the ultrawide",
+                              "0.2.0 release notes",
+                              "Placement history schema",
+                              "Review: launch by id",
+                              "Agent protocol v3",
+                              "Standup moved"};
         for (int i = 0; i < 7 && 10 + i * 62 + 56 < H; ++i) {
             const int y = 10 + i * 62;
             if (i == 1)
@@ -351,7 +365,8 @@ QImage paintApp(const QString& kind, QSize size, const QString& title, const QCo
         bar(12, 12, W - 24, 70, QColor("#0D1016"), 8);
         p.setFont(font("DejaVu Sans Mono", 30));
         p.setPen(QColor("#E8ECF4"));
-        p.drawText(QRect(20, 12, W - 40, 70), Qt::AlignRight | Qt::AlignVCenter, typed.isEmpty() ? S("3440 / 3") : typed);
+        p.drawText(QRect(20, 12, W - 40, 70), Qt::AlignRight | Qt::AlignVCenter,
+                   typed.isEmpty() ? S("3440 / 3") : typed);
         const char* keys[] = {"7", "8", "9", "÷", "4", "5", "6", "×", "1", "2", "3", "−", "0", ".", "=", "+"};
         const int kw = (W - 24 - 3 * 8) / 4, kh = std::max(20, (H - 106 - 3 * 8) / 4);
         for (int i = 0; i < 16; ++i) {
@@ -370,7 +385,8 @@ QImage paintApp(const QString& kind, QSize size, const QString& title, const QCo
         p.drawText(px + 44, 84, title.section(S(" — "), 0, 0));
         bar(px + 44, 98, 120, 4, accent, 2);
         for (int k = 0; 130 + k * 20 < H - 10; ++k)
-            bar(px + 44, 130 + k * 20, (pw - 88) * (k % 7 == 6 ? 40 : 100 - (k % 4) * 3) / 100, 8, QColor("#D5D9E2"), 4);
+            bar(px + 44, 130 + k * 20, (pw - 88) * (k % 7 == 6 ? 40 : 100 - (k % 4) * 3) / 100, 8, QColor("#D5D9E2"),
+                4);
     }
     return img;
 }
@@ -491,49 +507,55 @@ void DemoBackend::publishDeskWindows() {
     for (const DeskWin& w : m_desk) {
         const Endpoint* e = ep(w.endpointId);
         const bool other = w.focusClient == S(kOther);
-        rows.push_back(QVariantMap{{S("id"), w.id},
-                                   {S("endpointId"), w.endpointId},
-                                   {S("endpointName"), e ? e->name : QString()},
-                                   {S("hostColor"), e ? e->colour : QString()},
-                                   {S("sessionId"), e ? sessionId(*e) : QString()},
-                                   {S("windowId"), w.number},
-                                   {S("title"), w.title},
-                                   {S("app"), appByKind(w.kind) ? QString::fromLatin1(appByKind(w.kind)->name) : w.kind},
-                                   {S("state"), S("normal")},
-                                   {S("pixelSource"), S("surface")},
-                                   {S("surfaceId"), S("surface:demo-win-") + w.id},
-                                   {S("sx"), 0},
-                                   {S("sy"), 0},
-                                   {S("sw"), w.size.width()},
-                                   {S("sh"), w.size.height()},
-                                   {S("rx"), 0},
-                                   {S("ry"), 0},
-                                   {S("rw"), w.size.width()},
-                                   {S("rh"), w.size.height()},
-                                   {S("popup"), false},
-                                   {S("parentId"), w.parent},
-                                   {S("z"), z++},
-                                   {S("wmClass"), w.wmClass},
-                                   {S("instance"), w.wmClass},
-                                   {S("role"), w.role},
-                                   {S("transientFor"), 0},
-                                   {S("modal"), w.modal},
-                                   {S("urgent"), w.urgent},
-                                   {S("maximised"), w.maximised},
-                                   {S("fullscreen"), false},
-                                   {S("minW"), w.minSize.width()},
-                                   {S("minH"), w.minSize.height()},
-                                   {S("maxW"), 0},
-                                   {S("maxH"), 0},
-                                   {S("incW"), w.incSize.width()},
-                                   {S("incH"), w.incSize.height()},
-                                   {S("iconSerial"), 0},
-                                   {S("desktopFile"), w.desktopFile},
-                                   {S("focusClientId"), w.focusClient == S(kSelf) ? S(kSelf) : other ? S(kOther) : QString()},
-                                   {S("focusClientName"),
-                                    other ? S(kOtherName) : w.focusClient.isEmpty() ? QString() : S("This client")},
-                                   {S("focusClientColor"), other ? S(kOtherColor) : w.focusClient.isEmpty() ? QString() : S("#F5B83D")},
-                                   {S("focusedByOther"), other}});
+        rows.push_back(
+            QVariantMap{{S("id"), w.id},
+                        {S("endpointId"), w.endpointId},
+                        {S("endpointName"), e ? e->name : QString()},
+                        {S("hostColor"), e ? e->colour : QString()},
+                        {S("sessionId"), e ? sessionId(*e) : QString()},
+                        {S("windowId"), w.number},
+                        {S("title"), w.title},
+                        {S("app"), appByKind(w.kind) ? QString::fromLatin1(appByKind(w.kind)->name) : w.kind},
+                        {S("state"), S("normal")},
+                        {S("pixelSource"), S("surface")},
+                        {S("surfaceId"), S("surface:demo-win-") + w.id},
+                        {S("sx"), 0},
+                        {S("sy"), 0},
+                        {S("sw"), w.size.width()},
+                        {S("sh"), w.size.height()},
+                        {S("rx"), 0},
+                        {S("ry"), 0},
+                        {S("rw"), w.size.width()},
+                        {S("rh"), w.size.height()},
+                        {S("popup"), false},
+                        {S("parentId"), w.parent},
+                        {S("z"), z++},
+                        {S("wmClass"), w.wmClass},
+                        {S("instance"), w.wmClass},
+                        {S("role"), w.role},
+                        {S("transientFor"), 0},
+                        {S("modal"), w.modal},
+                        {S("urgent"), w.urgent},
+                        {S("maximised"), w.maximised},
+                        {S("fullscreen"), false},
+                        {S("minW"), w.minSize.width()},
+                        {S("minH"), w.minSize.height()},
+                        {S("maxW"), 0},
+                        {S("maxH"), 0},
+                        {S("incW"), w.incSize.width()},
+                        {S("incH"), w.incSize.height()},
+                        {S("iconSerial"), 0},
+                        {S("desktopFile"), w.desktopFile},
+                        {S("focusClientId"), w.focusClient == S(kSelf) ? S(kSelf)
+                                             : other                   ? S(kOther)
+                                                                       : QString()},
+                        {S("focusClientName"), other                     ? S(kOtherName)
+                                               : w.focusClient.isEmpty() ? QString()
+                                                                         : S("This client")},
+                        {S("focusClientColor"), other                     ? S(kOtherColor)
+                                                : w.focusClient.isEmpty() ? QString()
+                                                                          : S("#F5B83D")},
+                        {S("focusedByOther"), other}});
     }
     m_remoteWindows.sync(rows);
 }
@@ -599,6 +621,68 @@ void DemoBackend::simulateOtherClientFocus(const QString& windowId) {
         publishDeskWindows();
 }
 
+void DemoBackend::simulateOtherClientMaximise(const QString& windowId) {
+    DeskWin* w = deskWin(windowId);
+    const Endpoint* e = w ? ep(w->endpointId) : nullptr;
+    if (!w || !e || !m_otherAttached)
+        return;
+    for (DeskWin& o : m_desk)
+        if (o.endpointId == w->endpointId && o.focusClient == S(kOther))
+            o.focusClient.clear();
+    w->focusClient = S(kOther);
+    applySize(windowId, S("maximise"), e->size - QSize(0, 30));  // its screen is the remote desktop's size
+}
+
+void DemoBackend::seedDesktopDemo() {
+    const QString topology = S("1920x1080+0+0");
+    struct Seed {
+        const char* alias;
+        const char* app;
+        QRect rect;  // frame position, content size
+        int desktop;
+    };
+    const Seed seeds[] = {{"forge", "org.kde.kate", {36, 28, 1040, 660}, 0},
+                          {"forge", "org.kde.konsole", {640, 548, 720, 440}, 0},
+                          {"macmini", "firefox", {880, 70, 900, 600}, 0},  // another size than the shared one
+                          {"winbox", "org.kde.dolphin", {1120, 500, 760, 480}, 0},
+                          {"forge", "org.kde.plasma-systemmonitor", {60, 610, 560, 380}, 0},
+                          {"macmini", "thunderbird", {420, 150, 900, 600}, 2}};
+    int n = 0;
+    for (const Seed& s : seeds) {
+        const QString id = S("demo-placement-%1").arg(++n);
+        m_placements.insert(id, {{S("id"), id},
+                                 {S("endpointId"), endpointId(S(s.alias))},
+                                 {S("appKey"), S(s.app)},
+                                 {S("titleKey"), QString()},
+                                 {S("ordinal"), 0},
+                                 {S("topology"), topology},
+                                 {S("displayId"), 0},
+                                 {S("x"), s.rect.x()},
+                                 {S("y"), s.rect.y()},
+                                 {S("w"), s.rect.width()},
+                                 {S("h"), s.rect.height()},
+                                 {S("desktop"), s.desktop},
+                                 {S("snap"), QString()},
+                                 {S("minimised"), false},
+                                 {S("maximised"), false},
+                                 {S("lastUsedMs"), 0}});
+    }
+    m_seedState = {
+        {S("version"), 1},
+        {S("desktops"), QVariantList{QVariantMap{{S("name"), S("Main")}}, QVariantMap{{S("name"), S("Build")}},
+                                     QVariantMap{{S("name"), S("Comms")}}}},
+        {S("current"), 0},
+        {S("pinned"), QVariantList{QVariantMap{{S("endpointId"), endpointId(S("forge"))},
+                                               {S("appId"), S("org.kde.konsole.desktop")},
+                                               {S("name"), S("Konsole")}},
+                                   QVariantMap{{S("endpointId"), endpointId(S("forge"))},
+                                               {S("appId"), S("firefox.desktop")},
+                                               {S("name"), S("Firefox")}},
+                                   QVariantMap{{S("endpointId"), endpointId(S("winbox"))},
+                                               {S("appId"), S("org.gnome.Calculator.desktop")},
+                                               {S("name"), S("Calculator")}}}}};
+}
+
 void DemoBackend::setOtherClientAttached(bool attached) {
     if (attached == m_otherAttached)
         return;
@@ -644,11 +728,17 @@ QVariantList DemoBackend::presence(const QString& endpointId_) const {
     const Endpoint* e = ep(endpointId_);
     if (!e || e->state != S("Live"))
         return {};
-    QVariantList out{QVariantMap{{S("id"), S(kSelf)}, {S("name"), S("This laptop")}, {S("color"), S("#F5B83D")},
-                                 {S("input"), true}, {S("self"), true}}};
+    QVariantList out{QVariantMap{{S("id"), S(kSelf)},
+                                 {S("name"), S("This laptop")},
+                                 {S("color"), S("#F5B83D")},
+                                 {S("input"), true},
+                                 {S("self"), true}}};
     if (m_otherAttached && (e->alias == S("forge") || e->alias == S("macmini")))
-        out.push_back(QVariantMap{{S("id"), S(kOther)}, {S("name"), S(kOtherName)}, {S("color"), S(kOtherColor)},
-                                  {S("input"), true}, {S("self"), false}});
+        out.push_back(QVariantMap{{S("id"), S(kOther)},
+                                  {S("name"), S(kOtherName)},
+                                  {S("color"), S(kOtherColor)},
+                                  {S("input"), true},
+                                  {S("self"), false}});
     return out;
 }
 
@@ -665,7 +755,8 @@ QVariantList DemoBackend::hostStats() const {
         const double cpu = live ? 9.0 + i * 4.0 + 7.0 * std::sin(phase) + 3.0 * std::sin(phase * 2.7) : 0.0;
         const qint64 gib = 1024ll * 1024 * 1024;
         const qint64 total = (e.alias == S("forge") ? 64 : e.alias == S("tensor") ? 256 : 16) * gib;
-        const qint64 used = live ? static_cast<qint64>(double(total) * (0.32 + 0.05 * i + 0.03 * std::sin(phase * 0.4))) : 0;
+        const qint64 used =
+            live ? static_cast<qint64>(double(total) * (0.32 + 0.05 * i + 0.03 * std::sin(phase * 0.4))) : 0;
         int windows = 0;
         for (const DeskWin& w : m_desk)
             windows += w.endpointId == e.id ? 1 : 0;
@@ -765,7 +856,8 @@ void DemoBackend::deleteWindowPlacement(const QString& id) {
 }
 
 QVariantMap DemoBackend::desktopState(const QString& topology) const {
-    return m_desktopStates.value(topology);
+    // Until the user changes something, every arrangement starts from the seeded demo state (if any).
+    return m_desktopStates.contains(topology) ? m_desktopStates.value(topology) : m_seedState;
 }
 
 void DemoBackend::saveDesktopState(const QString& topology, const QVariantMap& state) {

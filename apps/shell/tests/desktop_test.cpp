@@ -87,7 +87,8 @@ struct Rig {
         ev.modifiers = mods;
         if (!(mods & (in::ModCtrl | in::ModAlt | in::ModSuper)))
             ev.unicode = in::usLayoutChar(usage, mods & in::ModShift);
-        return shell.processKey(ev, rws::shell::usageToQtKey(usage), static_cast<int>(rws::shell::toQtMods(mods).toInt()),
+        return shell.processKey(ev, rws::shell::usageToQtKey(usage),
+                                static_cast<int>(rws::shell::toQtMods(mods).toInt()),
                                 ev.unicode ? QString::fromUcs4(&ev.unicode, 1) : QString());
     }
     void tap(in::Usage usage) {
@@ -115,9 +116,29 @@ TEST(Desktop, RowsCarryTheContractAndNewWindowsCascade) {
     r.sync();
     ASSERT_EQ(r.desktop->windows()->count(), 2);
     const QVariantMap a = r.row("a");
-    for (const char* field : {"id", "endpointId", "endpointName", "hostColor", "title", "appKey", "iconUrl", "desktop",
-                              "minimised", "maximised", "active", "urgent", "focusedByOther", "focusClientName",
-                              "focusClientColor", "surfaceId", "x", "y", "w", "h", "z", "sticky", "alwaysOnTop"})
+    for (const char* field : {"id",
+                              "endpointId",
+                              "endpointName",
+                              "hostColor",
+                              "title",
+                              "appKey",
+                              "iconUrl",
+                              "desktop",
+                              "minimised",
+                              "maximised",
+                              "active",
+                              "urgent",
+                              "focusedByOther",
+                              "focusClientName",
+                              "focusClientColor",
+                              "surfaceId",
+                              "x",
+                              "y",
+                              "w",
+                              "h",
+                              "z",
+                              "sticky",
+                              "alwaysOnTop"})
         EXPECT_TRUE(a.contains(field)) << field;
     EXPECT_EQ(a.value("appKey").toString(), "kate");
     EXPECT_EQ(a.value("endpointName").toString(), "forge");
@@ -197,7 +218,7 @@ TEST(Desktop, ResizeHonoursIncrementsAndThrottlesRequests) {
         r.desktop->resizeBy("t", i * 3, i * 2);  // 40 pointer steps in one go
     r.desktop->endResize("t");
     ASSERT_FALSE(r.sizes().isEmpty());
-    EXPECT_LE(r.sizes().size(), 3);  // leading edge + final, not one request per step
+    EXPECT_LE(r.sizes().size(), 3);                        // leading edge + final, not one request per step
     EXPECT_EQ(r.sizes().last(), "size:t:resize:760x460");  // 640 + 15*8, 384 + 4*19
 }
 
@@ -242,8 +263,8 @@ TEST(Desktop, MinimiseIsLocalAndPausesTheStreamCloseIsShared) {
     EXPECT_TRUE(r.row("b").value("minimised").toBool());
     EXPECT_FALSE(r.row("b").value("visible").toBool());
     EXPECT_TRUE(r.backend.only("window:b:").isEmpty());  // the endpoint is never told to minimise
-    EXPECT_EQ(r.backend.tiers.value("b"), "hidden");   // …but its stream pauses
-    EXPECT_EQ(r.desktop->activeWindowId(), "a");        // focus moves on
+    EXPECT_EQ(r.backend.tiers.value("b"), "hidden");     // …but its stream pauses
+    EXPECT_EQ(r.desktop->activeWindowId(), "a");         // focus moves on
     EXPECT_TRUE(r.backend.log.contains("window:a:focus"));
     r.desktop->toggleMinimise("b");  // task bar click on a minimised window
     EXPECT_FALSE(r.row("b").value("minimised").toBool());
@@ -315,7 +336,8 @@ TEST(Desktop, WindowManagerShortcutsNeverReachARemoteOtherKeysDo) {
     r.chord({in::key::LeftGui}, in::key::Left);  // Meta+Left: snap left
     EXPECT_EQ(r.row("a").value("snap").toString(), "left");
     EXPECT_EQ(r.frame("a"), QRect(0, 0, 960, 1080 - kBar));
-    EXPECT_EQ(r.sizes().last(), QString("size:a:resize:%1x%2").arg(960 - 2 * kBorder).arg(1080 - kBar - kTitle - 2 * kBorder));
+    EXPECT_EQ(r.sizes().last(),
+              QString("size:a:resize:%1x%2").arg(960 - 2 * kBorder).arg(1080 - kBar - kTitle - 2 * kBorder));
     EXPECT_TRUE(r.keysSent().isEmpty());  // neither Meta nor the arrow
     EXPECT_EQ(launcher.count(), 0);       // Meta was used in a chord: not a tap
     r.chord({in::key::LeftGui}, in::key::Up);
@@ -462,17 +484,53 @@ TEST(Desktop, PlacementIsRestoredFromHistoryAndSavedOnChange) {
     Rig r(topology({kFullHd}), false);
     const QString ep = FakeBackend::endpointId("forge");
     const QString topo = "1920x1080+0+0";
-    r.backend.desktopStates.insert(topo, {{"desktops", QVariantList{QVariantMap{{"name", "Main"}}, QVariantMap{{"name", "Side"}}}}});
-    r.backend.placements = {
-        QVariantMap{{"id", "p0"}, {"endpointId", ep}, {"appKey", "kate"}, {"titleKey", "kate"}, {"ordinal", 0},
-                    {"topology", topo}, {"displayId", 0}, {"x", 700}, {"y", 200}, {"w", 900}, {"h", 500},
-                    {"desktop", 0}, {"snap", ""}, {"minimised", false}, {"maximised", false}},
-        QVariantMap{{"id", "p1"}, {"endpointId", ep}, {"appKey", "kate"}, {"titleKey", "kate"}, {"ordinal", 1},
-                    {"topology", topo}, {"displayId", 0}, {"x", 100}, {"y", 100}, {"w", 640}, {"h", 480},
-                    {"desktop", 1}, {"snap", ""}, {"minimised", true}, {"maximised", false}},
-        QVariantMap{{"id", "p2"}, {"endpointId", ep}, {"appKey", "konsole"}, {"titleKey", ""}, {"ordinal", 0},
-                    {"topology", topo}, {"displayId", 0}, {"x", 50}, {"y", 60}, {"w", 640}, {"h", 380},
-                    {"desktop", 0}, {"snap", "right"}, {"minimised", false}, {"maximised", false}}};
+    r.backend.desktopStates.insert(
+        topo, {{"desktops", QVariantList{QVariantMap{{"name", "Main"}}, QVariantMap{{"name", "Side"}}}}});
+    r.backend.placements = {QVariantMap{{"id", "p0"},
+                                        {"endpointId", ep},
+                                        {"appKey", "kate"},
+                                        {"titleKey", "kate"},
+                                        {"ordinal", 0},
+                                        {"topology", topo},
+                                        {"displayId", 0},
+                                        {"x", 700},
+                                        {"y", 200},
+                                        {"w", 900},
+                                        {"h", 500},
+                                        {"desktop", 0},
+                                        {"snap", ""},
+                                        {"minimised", false},
+                                        {"maximised", false}},
+                            QVariantMap{{"id", "p1"},
+                                        {"endpointId", ep},
+                                        {"appKey", "kate"},
+                                        {"titleKey", "kate"},
+                                        {"ordinal", 1},
+                                        {"topology", topo},
+                                        {"displayId", 0},
+                                        {"x", 100},
+                                        {"y", 100},
+                                        {"w", 640},
+                                        {"h", 480},
+                                        {"desktop", 1},
+                                        {"snap", ""},
+                                        {"minimised", true},
+                                        {"maximised", false}},
+                            QVariantMap{{"id", "p2"},
+                                        {"endpointId", ep},
+                                        {"appKey", "konsole"},
+                                        {"titleKey", ""},
+                                        {"ordinal", 0},
+                                        {"topology", topo},
+                                        {"displayId", 0},
+                                        {"x", 50},
+                                        {"y", 60},
+                                        {"w", 640},
+                                        {"h", 380},
+                                        {"desktop", 0},
+                                        {"snap", "right"},
+                                        {"minimised", false},
+                                        {"maximised", false}}};
     r.enter();
     EXPECT_EQ(r.desktop->topologyFingerprint(), topo);
     r.backend.addDesktopWindow("k1", "forge", 11, {800, 600}, {{"wmClass", "kate"}, {"title", "a.txt - Kate"}});
@@ -524,9 +582,18 @@ TEST(Desktop, PlacementIsRestoredFromHistoryAndSavedOnChange) {
 TEST(Desktop, StoredSizesAreNotAppliedWhileAnotherClientIsAttached) {
     Rig r(topology({kFullHd}), false);
     const QString ep = FakeBackend::endpointId("forge");
-    r.backend.placements = {QVariantMap{{"id", "p0"}, {"endpointId", ep}, {"appKey", "kate"}, {"titleKey", ""},
-                                        {"ordinal", 0}, {"topology", "1920x1080+0+0"}, {"displayId", 0}, {"x", 700},
-                                        {"y", 200}, {"w", 900}, {"h", 500}, {"desktop", 0}}};
+    r.backend.placements = {QVariantMap{{"id", "p0"},
+                                        {"endpointId", ep},
+                                        {"appKey", "kate"},
+                                        {"titleKey", ""},
+                                        {"ordinal", 0},
+                                        {"topology", "1920x1080+0+0"},
+                                        {"displayId", 0},
+                                        {"x", 700},
+                                        {"y", 200},
+                                        {"w", 900},
+                                        {"h", 500},
+                                        {"desktop", 0}}};
     r.backend.setOtherClient("forge", true);
     r.enter();
     Spy pending(r.desktop.get(), &DesktopController::layoutPendingChanged);
@@ -561,9 +628,18 @@ TEST(Desktop, StoredSizesAreNotAppliedWhileAnotherClientIsAttached) {
 TEST(Desktop, HistoryFromAnotherTopologyIsScaledAndATopologyChangeReplaces) {
     Rig r(topology({kFullHd}), false);
     const QString ep = FakeBackend::endpointId("forge");
-    r.backend.placements = {QVariantMap{{"id", "p0"}, {"endpointId", ep}, {"appKey", "kate"}, {"titleKey", ""},
-                                        {"ordinal", 0}, {"topology", "3840x2160+0+0"}, {"displayId", 0}, {"x", 1000},
-                                        {"y", 400}, {"w", 1600}, {"h", 1000}, {"desktop", 0}}};
+    r.backend.placements = {QVariantMap{{"id", "p0"},
+                                        {"endpointId", ep},
+                                        {"appKey", "kate"},
+                                        {"titleKey", ""},
+                                        {"ordinal", 0},
+                                        {"topology", "3840x2160+0+0"},
+                                        {"displayId", 0},
+                                        {"x", 1000},
+                                        {"y", 400},
+                                        {"w", 1600},
+                                        {"h", 1000},
+                                        {"desktop", 0}}};
     r.enter();
     r.backend.addDesktopWindow("k", "forge", 11, {800, 600}, {{"wmClass", "kate"}});
     r.sync();
@@ -617,7 +693,8 @@ TEST(Desktop, AnotherClientsFocusIsShownAndTypingIntoItIsAnnouncedOnce) {
     // At start-up the window another client is working in is not the one that takes this client's focus.
     Rig s;
     s.backend.addDesktopWindow("x", "forge", 21, {800, 600});
-    s.backend.addDesktopWindow("y", "forge", 22, {800, 600}, {{"focusedByOther", true}, {"focusClientName", "home-desktop"}});
+    s.backend.addDesktopWindow("y", "forge", 22, {800, 600},
+                               {{"focusedByOther", true}, {"focusClientName", "home-desktop"}});
     s.shell.setMode("tiles");
     s.shell.setMode("desktop");
     s.sync();
@@ -628,13 +705,17 @@ TEST(Desktop, AnotherClientsFocusIsShownAndTypingIntoItIsAnnouncedOnce) {
 TEST(Desktop, TaskbarEntriesPinsLaunchAndTheirPersistence) {
     Rig r;
     const QString forge = FakeBackend::endpointId("forge"), mac = FakeBackend::endpointId("mac");
-    r.backend.catalogue.insert(forge, {QVariantMap{{"id", "firefox.desktop"}, {"name", "Firefox"}, {"iconUrl", "image://x/ff"}},
-                                       QVariantMap{{"id", "org.kde.konsole.desktop"}, {"name", "Konsole"}, {"iconUrl", ""}}});
-    r.backend.stats = {QVariantMap{{"endpointId", forge}, {"endpointName", "forge"}, {"cpuPct", 12.5}, {"online", true}}};
+    r.backend.catalogue.insert(
+        forge, {QVariantMap{{"id", "firefox.desktop"}, {"name", "Firefox"}, {"iconUrl", "image://x/ff"}},
+                QVariantMap{{"id", "org.kde.konsole.desktop"}, {"name", "Konsole"}, {"iconUrl", ""}}});
+    r.backend.stats = {
+        QVariantMap{{"endpointId", forge}, {"endpointName", "forge"}, {"cpuPct", 12.5}, {"online", true}}};
     Spy changed(r.desktop.get(), &DesktopController::taskbarEntriesChanged);
-    r.backend.addDesktopWindow("f1", "forge", 11, {800, 600}, {{"wmClass", "firefox"}, {"app", "Firefox"}, {"desktopFile", "firefox.desktop"}});
+    r.backend.addDesktopWindow("f1", "forge", 11, {800, 600},
+                               {{"wmClass", "firefox"}, {"app", "Firefox"}, {"desktopFile", "firefox.desktop"}});
     r.backend.addDesktopWindow("f2", "forge", 12, {800, 600}, {{"wmClass", "firefox"}, {"app", "Firefox"}});
-    r.backend.addDesktopWindow("m1", "mac", 13, {800, 600}, {{"wmClass", "firefox"}, {"app", "Firefox"}, {"urgent", true}});
+    r.backend.addDesktopWindow("m1", "mac", 13, {800, 600},
+                               {{"wmClass", "firefox"}, {"app", "Firefox"}, {"urgent", true}});
     r.sync();
     QVariantList e = r.desktop->taskbarEntries();
     ASSERT_EQ(e.size(), 2);  // grouped by (endpoint, application)
@@ -723,7 +804,8 @@ TEST(Desktop, DialogsFollowTheirParentAndPopupsArePlacedRelativeToIt) {
     r.sync();
     r.desktop->moveWindow("main", 200, 100);
     r.backend.addDesktopWindow("dlg", "forge", 12, {300, 200}, {{"transientFor", 11}, {"modal", true}});
-    r.backend.addDesktopWindow("menu", "forge", 13, {160, 220}, {{"popup", true}, {"parentId", "main"}, {"rx", 140}, {"ry", 130}});
+    r.backend.addDesktopWindow("menu", "forge", 13, {160, 220},
+                               {{"popup", true}, {"parentId", "main"}, {"rx", 140}, {"ry", 130}});
     r.sync();
     EXPECT_EQ(r.row("dlg").value("parentId").toString(), "main");
     EXPECT_EQ(r.frame("dlg").center().x(), r.frame("main").center().x());  // centred over its parent
@@ -839,7 +921,8 @@ TEST(Desktop, KeyboardMoveResizeMenuAndStacking) {
     for (const QVariant& v : r.desktop->windowMenu("b"))
         if (!v.toMap().value("separator").toBool())
             actions << v.toMap().value("action").toString();
-    for (const char* a : {"maximise", "minimise", "alwaysOnTop", "sticky", "toDesktop", "close", "move", "resize", "snap"})
+    for (const char* a :
+         {"maximise", "minimise", "alwaysOnTop", "sticky", "toDesktop", "close", "move", "resize", "snap"})
         EXPECT_TRUE(actions.contains(a)) << a;
     r.desktop->windowAction("b", "alwaysOnTop");
     EXPECT_TRUE(r.row("b").value("alwaysOnTop").toBool());
@@ -1158,7 +1241,7 @@ TEST(DesktopUi, ClickFocusesAndRoutesInputToThatWindow) {
     EXPECT_EQ(ui.desktop->activeWindowId(), "dw-forge-term");
     EXPECT_EQ(ui.shell.targetWindowId(), "dw-forge-term");
     EXPECT_TRUE(ui.row("dw-forge-term").value("active").toBool());
-    EXPECT_GT(ui.backend.forwardedPointerEvents(), pointerBefore);  // the click itself is passed on
+    EXPECT_GT(ui.backend.forwardedPointerEvents(), pointerBefore);               // the click itself is passed on
     EXPECT_EQ(ui.backend.lastPointer(), QPointF(300 - kBorder, 150 - kBorder));  // in the window's own pixels
     EXPECT_EQ(ui.backend.windowTier("dw-forge-term"), "focused");
     // Keys go to it…

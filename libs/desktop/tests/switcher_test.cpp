@@ -1,6 +1,7 @@
+#include "rws/desktop/switcher.h"
+
 #include <gtest/gtest.h>
 
-#include "rws/desktop/switcher.h"
 #include "test_support.h"
 
 using namespace rws::desktop;

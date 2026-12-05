@@ -247,6 +247,17 @@ public:
                     QCoreApplication::sendEvent(window, &release);
                 }
             }
+        } else if (verb == QLatin1String("press") || verb == QLatin1String("dragto") || verb == QLatin1String("release")) {
+            // A held left button: press X Y; dragto X Y (repeatable); release X Y.
+            const QStringList xy = rest.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (xy.size() == 2) {
+                const QPointF pos(xy[0].toDouble(), xy[1].toDouble());
+                const bool move = verb == QLatin1String("dragto"), up = verb == QLatin1String("release");
+                QMouseEvent ev(move ? QEvent::MouseMove : up ? QEvent::MouseButtonRelease : QEvent::MouseButtonPress, pos,
+                               window->mapToGlobal(pos), move ? Qt::NoButton : Qt::LeftButton,
+                               up ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(window, &ev);
+            }
         } else if (verb == QLatin1String("display")) {
             m_display = rest.toInt();
             m_shell->setUiDisplay(m_display);
@@ -293,9 +304,13 @@ public:
                 m_desktop->snap(id, parts[2]);
             } else if (action == QLatin1String("desktop") && parts.size() == 3) {
                 m_desktop->moveWindowToDesktop(id, parts[2].toInt());
-            } else if (action == QLatin1String("otherfocus")) {
-                if (auto* demo = qobject_cast<DemoBackend*>(m_backend))
-                    demo->simulateOtherClientFocus(id);
+            } else if (action == QLatin1String("otherfocus") || action == QLatin1String("othermax")) {
+                if (auto* demo = qobject_cast<DemoBackend*>(m_backend)) {  // the demo's second client acts
+                    if (action == QLatin1String("otherfocus"))
+                        demo->simulateOtherClientFocus(id);
+                    else
+                        demo->simulateOtherClientMaximise(id);
+                }
             } else {
                 m_desktop->windowAction(id, action == QLatin1String("ontop") ? QStringLiteral("alwaysOnTop") : action);
             }
@@ -457,10 +472,11 @@ int main(int argc, char** argv) {
     QCommandLineOption scriptOpt = opt("script",
                                        "Steps separated by ';': leader | key <seq> | hold <seq> | release <seq> | text "
                                        "<chars> | type <text> | typefile <path> | clip <text> | click <x> <y> | move <x> <y> | "
+                                       "press <x> <y> | dragto <x> <y> | release <x> <y> | "
                                        "cmd <id> [k=v] | display <n> | topology <name|file> | activate <window> | "
                                        "window <window> <action> [x y w h] | wpointer <window> <move|press|release> "
                                        "<x> <y> | dwin <window> <activate|minimise|restore|maximise|close|ontop|"
-                                       "sticky|move X Y|resize W H|snap SLOT|desktop N|otherfocus> | "
+                                       "sticky|move X Y|resize W H|snap SLOT|desktop N|otherfocus|othermax> | "
                                        "shot <png> | state [label] | wait <ms>.",
                                        "script");
     QCommandLineOption sizeOpt = opt("size",
@@ -603,6 +619,7 @@ int main(int argc, char** argv) {
         // The demo has one set of synthetic windows per mode (connected first: the controller reads them).
         if (screenshotMode)
             demoBackend->setAutonomous(false);  // deterministic pictures: the second client only moves when told
+        demoBackend->seedDesktopDemo();
         QObject::connect(&shell, &ShellController::modeChanged, demoBackend,
                          [demoBackend, &shell] { demoBackend->setDesktopDemo(shell.desktopMode()); });
     }

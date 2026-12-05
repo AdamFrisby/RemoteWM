@@ -65,8 +65,8 @@ Rect Display::workArea() const noexcept {
 }
 
 Rect snapRect(SnapSlot slot, const Rect& a) noexcept {
-    const int hw = a.w / 2, hh = a.h / 2;          // left / top halves; the right / bottom ones take the remainder
-    const int t1 = a.w / 3, t2 = a.w - a.w / 3;    // x offsets of the thirds' boundaries
+    const int hw = a.w / 2, hh = a.h / 2;        // left / top halves; the right / bottom ones take the remainder
+    const int t1 = a.w / 3, t2 = a.w - a.w / 3;  // x offsets of the thirds' boundaries
     switch (slot) {
         case SnapSlot::None:
         case SnapSlot::Maximised:
@@ -170,10 +170,15 @@ KeySnap keyboardSnap(SnapSlot current, bool maximised, SnapKey key, bool ultrawi
         case S::Maximised:
             return l ? snap(S::Left) : r ? snap(S::Right) : u ? maximise : minimise;
         case S::Left:
-            return l ? (ultrawide ? snap(S::ThirdLeft) : none) : r ? restore : u ? snap(S::TopLeft) : snap(S::BottomLeft);
+            return l   ? (ultrawide ? snap(S::ThirdLeft) : none)
+                   : r ? restore
+                   : u ? snap(S::TopLeft)
+                       : snap(S::BottomLeft);
         case S::Right:
-            return r ? (ultrawide ? snap(S::ThirdRight) : none)
-                     : l ? restore : u ? snap(S::TopRight) : snap(S::BottomRight);
+            return r   ? (ultrawide ? snap(S::ThirdRight) : none)
+                   : l ? restore
+                   : u ? snap(S::TopRight)
+                       : snap(S::BottomRight);
         case S::ThirdLeft:
             return l ? snap(S::TwoThirdsLeft) : r ? snap(S::ThirdCentre) : u ? maximise : restore;
         case S::ThirdRight:

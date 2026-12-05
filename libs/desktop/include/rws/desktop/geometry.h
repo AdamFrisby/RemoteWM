@@ -18,8 +18,8 @@ struct Size {
 
 struct Rect {
     int x = 0, y = 0, w = 0, h = 0;
-    int right() const { return x + w; }    // exclusive
-    int bottom() const { return y + h; }   // exclusive
+    int right() const { return x + w; }   // exclusive
+    int bottom() const { return y + h; }  // exclusive
     Point topLeft() const { return {x, y}; }
     Size size() const { return {w, h}; }
     Point centre() const { return {x + w / 2, y + h / 2}; }

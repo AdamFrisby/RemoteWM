@@ -330,8 +330,9 @@ GeometryRequest WindowModel::unsnap(const WindowId& id) {
     if (!w || w->snap == SnapSlot::None)
         return {};
     const Rect snapped = frameRect(*w);
-    Rect r = w->restore ? *w->restore : Rect{snapped.x, snapped.y, m_metrics.outer(w->shared.size).w,
-                                              m_metrics.outer(w->shared.size).h};
+    Rect r = w->restore
+                 ? *w->restore
+                 : Rect{snapped.x, snapped.y, m_metrics.outer(w->shared.size).w, m_metrics.outer(w->shared.size).h};
     r = clampFrame(r);
     w->snap = SnapSlot::None;
     w->restore.reset();

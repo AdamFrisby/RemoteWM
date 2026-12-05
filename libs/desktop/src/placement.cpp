@@ -211,8 +211,7 @@ PlacementDecision decidePlacement(const std::vector<Placement>& history, const W
     };
     const auto clampPos = [&](Point pos, Size content) {
         const Size outer = ctx.metrics.outer(content);
-        return clampToReachable({pos.x, pos.y, outer.w, outer.h}, ctx.displays,
-                                ctx.metrics.title + ctx.metrics.border)
+        return clampToReachable({pos.x, pos.y, outer.w, outer.h}, ctx.displays, ctx.metrics.title + ctx.metrics.border)
             .topLeft();
     };
 
@@ -243,7 +242,8 @@ PlacementDecision decidePlacement(const std::vector<Placement>& history, const W
         const double fx = static_cast<double>(to->geometry.w) / from->geometry.w;
         const double fy = static_cast<double>(to->geometry.h) / from->geometry.h;
         const Rect wa = to->workArea();
-        Size size{static_cast<int>(std::lround(nearest->size.w * fx)), static_cast<int>(std::lround(nearest->size.h * fy))};
+        Size size{static_cast<int>(std::lround(nearest->size.w * fx)),
+                  static_cast<int>(std::lround(nearest->size.h * fy))};
         const Size room = ctx.metrics.content(wa.size());
         size = {std::clamp(size.w, 1, std::max(1, room.w)), std::clamp(size.h, 1, std::max(1, room.h))};
         const Point pos{to->geometry.x + static_cast<int>(std::lround((nearest->pos.x - from->geometry.x) * fx)),

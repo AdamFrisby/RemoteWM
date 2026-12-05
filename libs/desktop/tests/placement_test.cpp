@@ -1,6 +1,7 @@
+#include "rws/desktop/placement.h"
+
 #include <gtest/gtest.h>
 
-#include "rws/desktop/placement.h"
 #include "test_support.h"
 
 using namespace rws::desktop;
@@ -150,9 +151,10 @@ TEST(Placement, MatchesOrdinalAndPrefersTheTitleKeyThenRecency) {
 TEST(Placement, NearestTopologyIsScaledProportionally) {
     // Stored on the 2560x1440 desk display at its centre-ish; now on a 1280x720 laptop (half the size).
     Placement desk = stored("desk", kDesk, {640, 360}, {1200, 800});
-    Placement other = stored("triple", {display(0, {0, 0, 1920, 1080}, true), display(1, {1920, 0, 1920, 1080}),
-                                        display(2, {3840, 0, 1920, 1080})},
-                             {4000, 100}, {800, 600});
+    Placement other = stored(
+        "triple",
+        {display(0, {0, 0, 1920, 1080}, true), display(1, {1920, 0, 1920, 1080}), display(2, {3840, 0, 1920, 1080})},
+        {4000, 100}, {800, 600});
     other.displayId = 2;
     const std::vector<Display> single{display(0, {0, 0, 2560, 1440}, true)};
     Placement near = stored("single", single, {640, 360}, {1200, 800});

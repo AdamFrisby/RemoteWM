@@ -27,7 +27,7 @@ struct SharedState {
 struct Window {
     WindowId id;
     std::string endpointId, appKey;
-    WindowId parentId;  // transient-for parent, or the window a popup belongs to ("" = top level)
+    WindowId parentId;   // transient-for parent, or the window a popup belongs to ("" = top level)
     bool popup = false;  // menu / tooltip: undecorated, placed relative to its parent, never activated
     bool modal = false;  // transient that blocks its parent
     Point popupOffset;   // popup: its top-left relative to the parent's content top-left, remote pixels
@@ -51,7 +51,7 @@ struct VirtualDesktop {
 
 struct ActivateResult {
     bool ok = false;
-    WindowId activated;                 // may differ from the request (modal child, popup's owner)
+    WindowId activated;                  // may differ from the request (modal child, popup's owner)
     std::optional<int> switchedDesktop;  // the current desktop changed to show it
     bool unminimised = false;
 };
@@ -89,15 +89,15 @@ public:
     bool updateShared(const WindowId& id, const SharedState& shared);
 
     // ---- geometry ----
-    Rect frameRect(const Window& w) const;     // outer rectangle (popup: where its pixels go)
-    Rect contentRect(const Window& w) const;   // area inside the decoration
+    Rect frameRect(const Window& w) const;             // outer rectangle (popup: where its pixels go)
+    Rect contentRect(const Window& w) const;           // area inside the decoration
     Presentation presentation(const Window& w) const;  // where the remote pixels are drawn, and at which scale
     bool decorated(const Window& w) const { return !w.popup && !w.shared.fullscreen; }
     bool moveTo(const WindowId& id, Point pos);  // transients move with it; leaves any snap slot
     // Local resize: the frame takes `frame` at once (pending size) until the endpoint confirms.
     GeometryRequest resizeTo(const WindowId& id, const Rect& frame);
     GeometryRequest snapTo(const WindowId& id, SnapSlot slot, std::optional<int> display = std::nullopt);
-    GeometryRequest unsnap(const WindowId& id);  // back to the frame it had before snapping
+    GeometryRequest unsnap(const WindowId& id);      // back to the frame it had before snapping
     Size maximisedContentSize(int displayId) const;  // what a maximise request asks the endpoint for
     // Keeps the title bar reachable on the current displays (after a topology change or a restore).
     void clampAll();
@@ -131,9 +131,9 @@ public:
     int addDesktop(std::string name = {});
     bool removeDesktop(int index);  // its windows move to the neighbour; the last desktop cannot be removed
     bool renameDesktop(int index, std::string name);
-    bool moveDesktop(int from, int to);  // reorder; windows stay on "their" desktop
+    bool moveDesktop(int from, int to);                       // reorder; windows stay on "their" desktop
     bool moveWindowToDesktop(const WindowId& id, int index);  // transients follow
-    int windowCount(int desktop) const;  // top-level windows shown there
+    int windowCount(int desktop) const;                       // top-level windows shown there
 
     static constexpr int kMaxDesktops = 20;
 

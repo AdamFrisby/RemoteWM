@@ -42,9 +42,8 @@ bool Taskbar::pin(PinnedApp app) {
 }
 
 bool Taskbar::unpin(std::string_view endpointId, std::string_view appId) {
-    const auto it = std::find_if(m_pinned.begin(), m_pinned.end(), [&](const PinnedApp& p) {
-        return p.endpointId == endpointId && p.appId == appId;
-    });
+    const auto it = std::find_if(m_pinned.begin(), m_pinned.end(),
+                                 [&](const PinnedApp& p) { return p.endpointId == endpointId && p.appId == appId; });
     if (it == m_pinned.end())
         return false;
     m_pinned.erase(it);
