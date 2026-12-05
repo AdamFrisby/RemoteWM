@@ -54,6 +54,35 @@ public:
     void setSeamlessActive(bool active) override;
     bool focusOnActivate() const override { return false; }  // core leaves focus at none (§11.1)
 
+    // ---- Desktop mode (ADR 0010) ----
+    QVariantMap clientIdentity() const override;
+    QVariantList hostStats() const override;
+    QVariantList presence(const QString& endpointId) const override;
+    QVariantList apps(const QString& endpointId) const override;
+    void requestApps(const QString& endpointId) override;
+    void launchApp(const QString& endpointId, const QString& appId) override;
+    QString windowIconUrl(const QString& windowId) const override;
+    QVariantList windowPlacements(const QString& topology) const override;
+    void saveWindowPlacement(const QVariantMap& placement) override;
+    void deleteWindowPlacement(const QString& id) override;
+    QVariantMap desktopState(const QString& topology) const override;
+    void saveDesktopState(const QString& topology, const QVariantMap& state) override;
+    void windowSizeCommand(const QString& windowId, const QString& action, const QSize& size = {}) override;
+    // The shell presents remote windows as a window manager (ADR 0010 section 2): every windowCommand() is then
+    // sent as a desktop-mode command - "minimise" is LOCAL (core only pauses this controller's stream of that
+    // window; un-minimise with reportWindowVisibility(id, "visible")), "move" is refused and "moveResize" is
+    // size only. Off (the default): the seamless-mode semantics, where minimise acts on the endpoint.
+    Q_INVOKABLE void setDesktopMode(bool on) { m_desktopMode = on; }
+    bool desktopMode() const { return m_desktopMode; }
+    // True once placements and desktop states of this connection are loaded (windowPlacementsChanged() fires then).
+    bool desktopStoreLoaded() const { return m_placementsLoaded && m_desktopStatesLoaded; }
+
+signals:
+    void desktopStateChanged(const QString& topology);  // loaded from core, or saved here
+    void clientIdentityChanged();
+
+public:
+
     // Controller-local clipboard bridge (§16): when on, a local copy is announced to core's broker as a
     // content-free offer. The text itself only leaves this process on an explicit paste.
     void setLocalClipboardOffers(bool on) { m_offerLocalCopies = on; }
@@ -128,6 +157,12 @@ private:
     QVariantMap endpointRow(const rws::v1::Endpoint& e) const;
     void refreshIdentityPrompt();
     bool identityChanged(const rws::v1::Session& s) const;
+    // desktop mode
+    void loadDesktopStore();
+    void loadPlacements();
+    void requestAppsPage(const std::string& endpointId, quint32 offset, bool refresh);
+    void syncWindowIcon(const std::string& key, const rws::v1::RemoteWindow& w);
+    static QVariantMap placementRow(const rws::v1::WindowPlacement& p);
 
     rws::ipc::Client m_client;
     bool m_ready = false;
@@ -165,4 +200,24 @@ private:
     QTimer m_rebuildTimer, m_pollTimer;
     std::string m_reviewEndpoint;       // endpoint whose identity the user asked to review
     bool m_reviewAwaitingCore = false;  // reconnect issued; waiting for core to present the identity
+    // desktop mode (ADR 0010)
+    bool m_desktopMode = false;
+    rws::v1::ClientIdentity m_clientIdentity;
+    std::map<std::string, rws::v1::HostStats> m_hostStats;                      // by endpoint id bytes
+    std::map<std::string, std::vector<rws::v1::PresenceClient>> m_presence;     // by endpoint id bytes
+    struct AppCatalogue {
+        QVariantList rows;      // published
+        QVariantList loading;   // pages of the listing in flight
+        bool pending = false;
+    };
+    std::map<std::string, AppCatalogue> m_apps;                                 // by endpoint id bytes
+    struct WindowIconEntry {
+        quint32 serial = 0;     // serial the url belongs to
+        quint32 wanted = 0;     // serial being fetched (0 = none)
+        QString url;
+    };
+    std::map<std::string, WindowIconEntry> m_windowIcons;                       // by window key
+    std::map<std::string, rws::v1::WindowPlacement> m_placements;               // by placement id bytes
+    std::map<std::string, QVariantMap> m_desktopStates;                         // by topology fingerprint
+    bool m_placementsLoaded = false, m_desktopStatesLoaded = false;
 };

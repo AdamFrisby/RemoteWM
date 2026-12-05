@@ -3,8 +3,13 @@
 // input, freshness / audio honesty, the clipboard confirmation and the local clipboard bridge.
 #include <gtest/gtest.h>
 
+#include <QBuffer>
 #include <QClipboard>
 #include <QDir>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -1464,4 +1469,612 @@ TEST(CoreBackendProjection, StaleTileShowsReattachProgressAndTheInspectorAsksBef
     ASSERT_TRUE(waitFor([&] { return f.core.commands("projection.publish") == 1; }));
     EXPECT_EQ(f.core.command("projection.publish")->args().at("confirm"), "true");
     EXPECT_EQ(f.core.command("projection.publish")->args().at("projection"), hex(proj).toStdString());
+}
+
+// ---------------- desktop mode (ADR 0010) ----------------
+
+namespace {
+// Plays the desktop-mode half of rws-core: a placement / desktop-state store, an app catalogue in two pages,
+// window icons, presence and host statistics.
+struct DesktopScript {
+    FakeCore& core;
+    std::map<std::string, v1::WindowPlacement> placements;
+    std::map<std::string, std::string> states;
+    std::vector<v1::AppInfo> apps;
+    std::map<quint64, v1::GetWindowIconResponse> icons;
+    std::vector<v1::EndpointPresence> presence;
+    v1::ClientIdentity identity;
+    bool launchFails = false;
+    int iconRequests = 0, appRequests = 0;
+
+    explicit DesktopScript(FakeCore& c) : core(c) {
+        identity.set_id("11111111-2222-4333-8444-555555555555");
+        identity.set_name("laptop");
+        identity.set_color("#0072b2");
+        *core.snapshot.mutable_status()->mutable_client() = identity;
+        core.script = [this](const v1::ClientToCore& m, std::vector<v1::StateEvent>*) { handle(m); };
+    }
+    // FakeCore answers everything it does not know with `ok`; requests handled here are answered here and the
+    // generic answer is suppressed by clearing the request id of the copy FakeCore looks at.
+    void handle(const v1::ClientToCore& m) {
+        v1::CoreToClient out;
+        auto* r = out.mutable_response();
+        r->set_request_id(m.request_id());
+        if (m.has_list_window_placements()) {
+            for (const auto& [id, p] : placements)
+                *r->mutable_list_window_placements()->add_placements() = p;
+        } else if (m.has_put_window_placement()) {
+            auto p = m.put_window_placement().placement();
+            for (auto it = placements.begin(); it != placements.end();) {
+                const auto& o = it->second;
+                if (o.endpoint_id() == p.endpoint_id() && o.app_key() == p.app_key() && o.title_key() == p.title_key() &&
+                    o.ordinal() == p.ordinal() && o.topology() == p.topology()) {
+                    if (p.id().empty())
+                        p.set_id(o.id());
+                    it = placements.erase(it);
+                } else
+                    ++it;
+            }
+            if (p.id().empty())
+                p.set_id(uuidBytes("placement-" + std::to_string(placements.size()) + p.app_key()));
+            p.set_last_used_unix_ms(1700000000000 + static_cast<qint64>(placements.size()));
+            placements[p.id()] = p;
+            *r->mutable_put_window_placement()->mutable_placement() = p;
+        } else if (m.has_delete_window_placement()) {
+            r->mutable_delete_window_placement()->set_deleted(
+                static_cast<quint32>(placements.erase(m.delete_window_placement().id())));
+        } else if (m.has_get_desktop_state()) {
+            for (const auto& [t, j] : states) {
+                auto* e = r->mutable_get_desktop_state()->add_all();
+                e->set_topology_fingerprint(t);
+                e->set_json(j);
+            }
+        } else if (m.has_put_desktop_state()) {
+            states[m.put_desktop_state().topology_fingerprint()] = m.put_desktop_state().json();
+            r->mutable_ok();
+        } else if (m.has_list_presence()) {
+            for (const auto& p : presence)
+                *r->mutable_list_presence()->add_endpoints() = p;
+        } else if (m.has_get_client_identity()) {
+            *r->mutable_client_identity()->mutable_identity() = identity;
+        } else if (m.has_list_apps()) {
+            ++appRequests;
+            auto* la = r->mutable_list_apps();
+            la->set_endpoint_id(m.list_apps().endpoint_id());
+            la->set_total(static_cast<quint32>(apps.size()));
+            const quint32 from = m.list_apps().offset();
+            const quint32 to = std::min<quint32>(from + 2, static_cast<quint32>(apps.size()));  // two per page
+            for (quint32 i = from; i < to; ++i)
+                *la->add_apps() = apps[i];
+            la->set_next_offset(to < apps.size() ? to : 0);
+        } else if (m.has_launch_app()) {
+            if (launchFails) {
+                r->mutable_error()->set_code(v1::ERROR_CODE_NOT_FOUND);
+                r->mutable_error()->set_message("the endpoint has no application with that id");
+            } else
+                r->mutable_ok();
+        } else if (m.has_get_window_icon()) {
+            ++iconRequests;
+            auto it = icons.find(m.get_window_icon().window_id());
+            auto* gi = r->mutable_get_window_icon();
+            if (it != icons.end())
+                *gi = it->second;
+            gi->set_session_id(m.get_window_icon().session_id());
+            gi->set_window_id(m.get_window_icon().window_id());
+        } else {
+            return;  // FakeCore's own answer
+        }
+        (void)core.conn->send(out);
+        const_cast<v1::ClientToCore&>(m).set_request_id(0);
+    }
+    static v1::GetWindowIconResponse solidIcon(quint32 serial, unsigned char b, unsigned char g, unsigned char r, unsigned char a) {
+        v1::GetWindowIconResponse icon;
+        icon.set_serial(serial);
+        icon.set_width(2);
+        icon.set_height(2);
+        icon.set_format("argb32");
+        std::string px;
+        for (int i = 0; i < 4; ++i) {
+            px.push_back(static_cast<char>(b));
+            px.push_back(static_cast<char>(g));
+            px.push_back(static_cast<char>(r));
+            px.push_back(static_cast<char>(a));
+        }
+        icon.set_data(px);
+        return icon;
+    }
+};
+
+QImage imageOfDataUrl(const QString& url) {
+    const QString prefix = QStringLiteral("data:image/png;base64,");
+    if (!url.startsWith(prefix))
+        return {};
+    QImage img;
+    img.loadFromData(QByteArray::fromBase64(url.mid(prefix.size()).toLatin1()), "PNG");
+    return img;
+}
+
+v1::StateEvent windowEvent(const std::string& session, quint64 id, const std::function<void(v1::RemoteWindow&)>& edit,
+                           bool added = false) {
+    v1::StateEvent ev;
+    auto* w = added ? ev.mutable_window_added()->mutable_window() : ev.mutable_window_changed()->mutable_window();
+    w->set_window_id(id);
+    w->set_session_id(session);
+    w->set_title("Mozilla Firefox");
+    w->set_app_id("firefox");
+    w->mutable_rect()->set_x(10);
+    w->mutable_rect()->set_y(20);
+    w->mutable_rect()->set_width(800);
+    w->mutable_rect()->set_height(600);
+    w->set_state_flags(v1::WINDOW_STATE_FLAG_VISIBLE);
+    edit(*w);
+    return ev;
+}
+}  // namespace
+
+TEST(CoreBackendDesktop, WindowRowsCarryV3MetadataFocusOwnerHostColourAndIcons) {
+    Fixture f;
+    DesktopScript desk(f.core);
+    desk.icons[7] = DesktopScript::solidIcon(17, 0x10, 0x20, 0xF0, 0xFF);  // B,G,R,A = a red-ish pixel
+    f.start();
+    EXPECT_TRUE(f.core.subscribe.host_stats());
+    EXPECT_EQ(f.backend->clientIdentity().value("name").toString(), QString("laptop"));
+    EXPECT_EQ(f.backend->clientIdentity().value("color").toString(), QString("#0072b2"));
+    EXPECT_EQ(f.backend->clientIdentity().value("id").toString(), QString("11111111-2222-4333-8444-555555555555"));
+
+    QStringList iconSignals;
+    QObject::connect(f.backend.get(), &ShellBackend::windowIconChanged, f.backend.get(),
+                     [&](const QString& id) { iconSignals.push_back(id); });
+    f.core.event(windowEvent(f.sess, 5, [](v1::RemoteWindow& w) { w.set_title("parent"); }, true));
+    f.core.event(windowEvent(
+        f.sess, 7,
+        [](v1::RemoteWindow& w) {
+            w.set_wm_class("firefox");
+            w.set_wm_instance("Navigator");
+            w.set_role("browser");
+            w.set_transient_for(5);
+            w.set_modal(true);
+            w.set_urgent(true);
+            w.set_maximised(true);
+            w.set_min_width(120);
+            w.set_min_height(80);
+            w.set_max_width(4000);
+            w.set_max_height(3000);
+            w.set_inc_width(8);
+            w.set_inc_height(16);
+            w.set_icon_serial(17);
+            w.set_desktop_file("firefox.desktop");
+            w.set_focus_client_id("aaaaaaaa-0000-4000-8000-000000000001");
+            w.set_focus_client_name("desktop");
+            w.set_focus_client_color("#D55E00");
+            w.set_focused_by_other(true);
+            w.set_state_flags(v1::WINDOW_STATE_FLAG_VISIBLE | v1::WINDOW_STATE_FLAG_FOCUSED);
+        },
+        true));
+    const QString id = hex(f.sess) + ":7";
+    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->count() == 2; }));
+    const QVariantMap row = f.backend->remoteWindows()->byId(id);
+    EXPECT_EQ(row.value("wmClass").toString(), QString("firefox"));
+    EXPECT_EQ(row.value("instance").toString(), QString("Navigator"));
+    EXPECT_EQ(row.value("role").toString(), QString("browser"));
+    EXPECT_EQ(row.value("transientFor").toString(), hex(f.sess) + ":5");
+    EXPECT_TRUE(row.value("modal").toBool());
+    EXPECT_TRUE(row.value("urgent").toBool());
+    EXPECT_TRUE(row.value("maximised").toBool());
+    EXPECT_FALSE(row.value("fullscreen").toBool());
+    EXPECT_EQ(row.value("minW").toInt(), 120);
+    EXPECT_EQ(row.value("minH").toInt(), 80);
+    EXPECT_EQ(row.value("maxW").toInt(), 4000);
+    EXPECT_EQ(row.value("maxH").toInt(), 3000);
+    EXPECT_EQ(row.value("incW").toInt(), 8);
+    EXPECT_EQ(row.value("incH").toInt(), 16);
+    EXPECT_EQ(row.value("iconSerial").toInt(), 17);
+    EXPECT_EQ(row.value("desktopFile").toString(), QString("firefox.desktop"));
+    EXPECT_EQ(row.value("focusClientId").toString(), QString("aaaaaaaa-0000-4000-8000-000000000001"));
+    EXPECT_EQ(row.value("focusClientName").toString(), QString("desktop"));
+    EXPECT_EQ(row.value("focusClientColor").toString(), QString("#D55E00"));
+    EXPECT_TRUE(row.value("focusedByOther").toBool());
+    EXPECT_TRUE(row.value("remoteFocused").toBool());
+    EXPECT_EQ(row.value("hostColor").toString(), QString("#4FC3F7"));
+    EXPECT_EQ(row.value("endpointName").toString(), QString("linux-a"));
+    // A window without v3 metadata: inert defaults.
+    const QVariantMap plain = f.backend->remoteWindows()->byId(hex(f.sess) + ":5");
+    EXPECT_EQ(plain.value("transientFor").toString(), QString());
+    EXPECT_FALSE(plain.value("focusedByOther").toBool());
+    EXPECT_EQ(plain.value("iconSerial").toInt(), 0);
+    EXPECT_EQ(f.backend->windowIconUrl(hex(f.sess) + ":5"), QString());
+
+    // The icon is fetched once per serial and offered as a PNG data URL.
+    ASSERT_TRUE(waitFor([&] { return !f.backend->windowIconUrl(id).isEmpty(); }));
+    EXPECT_EQ(iconSignals, QStringList{id});
+    QImage img = imageOfDataUrl(f.backend->windowIconUrl(id));
+    ASSERT_FALSE(img.isNull());
+    EXPECT_EQ(img.size(), QSize(2, 2));
+    EXPECT_EQ(img.pixelColor(1, 1), QColor(0xF0, 0x20, 0x10, 0xFF));
+    f.core.event(windowEvent(f.sess, 7, [](v1::RemoteWindow& w) {
+        w.set_icon_serial(17);
+        w.set_title("same icon, new title");
+    }));
+    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("title").toString() == "same icon, new title"; }));
+    spin(50);
+    EXPECT_EQ(desk.iconRequests, 1) << "cached by serial";
+    // A new serial: fetched again, the URL changes.
+    desk.icons[7] = DesktopScript::solidIcon(18, 0xF0, 0x20, 0x10, 0x80);
+    const QString before = f.backend->windowIconUrl(id);
+    f.core.event(windowEvent(f.sess, 7, [](v1::RemoteWindow& w) { w.set_icon_serial(18); }));
+    ASSERT_TRUE(waitFor([&] { return f.backend->windowIconUrl(id) != before; }));
+    EXPECT_EQ(desk.iconRequests, 2);
+    EXPECT_EQ(imageOfDataUrl(f.backend->windowIconUrl(id)).pixelColor(0, 0), QColor(0x10, 0x20, 0xF0, 0x80));
+    // The icon goes away with its serial, and with the window.
+    f.core.event(windowEvent(f.sess, 7, [](v1::RemoteWindow& w) { w.set_icon_serial(0); }));
+    ASSERT_TRUE(waitFor([&] { return f.backend->windowIconUrl(id).isEmpty(); }));
+    EXPECT_EQ(iconSignals.size(), 3);
+
+    // A garbage colour from another client never reaches the chrome.
+    f.core.event(windowEvent(f.sess, 7, [](v1::RemoteWindow& w) {
+        w.set_focus_client_id("x");
+        w.set_focus_client_color("red; background:url(x)");
+        w.set_focused_by_other(true);
+    }));
+    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("focusClientId").toString() == "x"; }));
+    EXPECT_EQ(f.backend->remoteWindows()->byId(id).value("focusClientColor").toString(), QString());
+
+    // "shared" is a role of its own (protocol v3: every controller injects) and is not view-only.
+    v1::StateEvent ee;
+    *ee.mutable_endpoint_changed()->mutable_endpoint() = f.core.snapshot.endpoints(0);
+    ee.mutable_endpoint_changed()->mutable_endpoint()->mutable_status()->set_seamless_detail(
+        "rws-seamless-agent/0.4 (verified, direct); input=shared: every attached controller may inject (protocol v3)");
+    f.core.event(ee);
+    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("inputRole").toString() == "shared"; }));
+    EXPECT_FALSE(f.backend->remoteWindows()->byId(id).value("viewOnly").toBool());
+    EXPECT_EQ(f.row(f.ep).value("seamlessInput").toString(), QString("shared"));
+}
+
+TEST(CoreBackendDesktop, SizeCommandsAreDesktopModeAndMinimiseIsLocalOnlyInDesktopMode) {
+    Fixture f;
+    DesktopScript desk(f.core);
+    f.start();
+    f.backend->setSeamlessActive(true);
+    f.core.event(windowEvent(f.sess, 7, [](v1::RemoteWindow&) {}, true));
+    const std::string wsurf = uuidBytes("wsurf-desktop");
+    auto wring = ring(800, 600);
+    f.core.surface(wsurf, f.sess, wring, 1, true, 7);
+    const QString id = hex(f.sess) + ":7";
+    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("pixelSource").toString() == "surface"; }));
+    const auto lastCommand = [&] { return f.core.last(v1::ClientToCore::kWindowCommand)->window_command().command(); };
+    const auto commands = [&] { return f.core.count([](const v1::ClientToCore& m) { return m.has_window_command(); }); };
+
+    // Shared state: maximise with this client's work area, resize (size only), restore, fullscreen.
+    f.backend->windowSizeCommand(id, "maximise", QSize(2560, 1380));
+    ASSERT_TRUE(waitFor([&] { return commands() == 1; }));
+    EXPECT_EQ(lastCommand().action(), v1::WINDOW_ACTION_MAXIMIZE);
+    EXPECT_TRUE(lastCommand().desktop_mode());
+    EXPECT_EQ(lastCommand().window_id(), 7u);
+    EXPECT_EQ(lastCommand().session_id(), f.sess);
+    EXPECT_EQ(lastCommand().rect().width(), 2560u);
+    EXPECT_EQ(lastCommand().rect().height(), 1380u);
+    f.backend->windowSizeCommand(id, "resize", QSize(1024, 768));
+    ASSERT_TRUE(waitFor([&] { return commands() == 2; }));
+    EXPECT_EQ(lastCommand().action(), v1::WINDOW_ACTION_RESIZE);
+    EXPECT_TRUE(lastCommand().desktop_mode());
+    EXPECT_EQ(lastCommand().rect().width(), 1024u);
+    EXPECT_EQ(lastCommand().rect().height(), 768u);
+    EXPECT_EQ(lastCommand().rect().x(), 0);
+    EXPECT_EQ(lastCommand().rect().y(), 0);
+    f.backend->windowSizeCommand(id, "restore");
+    ASSERT_TRUE(waitFor([&] { return commands() == 3; }));
+    EXPECT_EQ(lastCommand().action(), v1::WINDOW_ACTION_RESTORE);
+    f.backend->windowSizeCommand(id, "fullscreen");
+    ASSERT_TRUE(waitFor([&] { return commands() == 4; }));
+    EXPECT_EQ(lastCommand().action(), v1::WINDOW_ACTION_FULLSCREEN);
+    f.backend->windowSizeCommand(id, "unfullscreen");
+    ASSERT_TRUE(waitFor([&] { return commands() == 5; }));
+    EXPECT_EQ(lastCommand().action(), v1::WINDOW_ACTION_UNFULLSCREEN);
+    // Nothing that is not a shared-size action goes out through this call, and a resize needs a size.
+    f.backend->windowSizeCommand(id, "move", QSize(10, 10));
+    f.backend->windowSizeCommand(id, "minimise");
+    f.backend->windowSizeCommand(id, "resize");
+    f.backend->windowSizeCommand("nonsense", "maximise");
+    spin(60);
+    EXPECT_EQ(commands(), 5);
+
+    // Seamless mode (the default): minimise acts on the endpoint, exactly as before.
+    f.backend->windowCommand(id, "minimise");
+    ASSERT_TRUE(waitFor([&] { return commands() == 6; }));
+    EXPECT_EQ(lastCommand().action(), v1::WINDOW_ACTION_MINIMIZE);
+    EXPECT_FALSE(lastCommand().desktop_mode());
+
+    // Desktop mode: the same call is marked local (core pauses the stream, the endpoint is not touched), and
+    // showing the window again reports a visible tier even though nothing else changed.
+    f.backend->setDesktopMode(true);
+    f.backend->windowCommand(id, "minimise");
+    ASSERT_TRUE(waitFor([&] { return commands() == 7; }));
+    EXPECT_EQ(lastCommand().action(), v1::WINDOW_ACTION_MINIMIZE);
+    EXPECT_TRUE(lastCommand().desktop_mode());
+    const int visibilityBefore = f.core.count([](const v1::ClientToCore& m) { return m.has_report_window_visibility(); });
+    f.backend->reportWindowVisibility(id, "visible");
+    ASSERT_TRUE(waitFor([&] {
+        return f.core.count([](const v1::ClientToCore& m) { return m.has_report_window_visibility(); }) == visibilityBefore + 1;
+    }));
+    EXPECT_EQ(f.core.last(v1::ClientToCore::kReportWindowVisibility)->report_window_visibility().visibility(),
+              v1::VISIBILITY_TIER_VISIBLE);
+    f.backend->windowCommand(id, "moveResize", QRect(5, 6, 640, 480));
+    ASSERT_TRUE(waitFor([&] { return commands() == 8; }));
+    EXPECT_TRUE(lastCommand().desktop_mode()) << "core drops the position of a desktop-mode move_resize";
+}
+
+TEST(CoreBackendDesktop, PlacementsAndDesktopStateAreCachedLoadedOnceAndFollowCore) {
+    Fixture f;
+    DesktopScript desk(f.core);
+    v1::WindowPlacement stored;
+    stored.set_id(uuidBytes("stored"));
+    stored.set_endpoint_id(f.ep);
+    stored.set_app_key("xterm");
+    stored.set_title_key("shell");
+    stored.set_ordinal(1);
+    stored.set_topology("topo-desk");
+    stored.set_display_id("DP-1");
+    stored.set_x(100);
+    stored.set_y(200);
+    stored.set_width(640);
+    stored.set_height(480);
+    stored.set_desktop(2);
+    stored.set_snap("left");
+    stored.set_maximised(true);
+    stored.set_last_used_unix_ms(1700000000123);
+    desk.placements[stored.id()] = stored;
+    desk.states["topo-desk"] = R"({"desktops":4,"pinned":["firefox.desktop"],"taskbar":{"position":"bottom"}})";
+    desk.states["topo-broken"] = "[1,2]";  // not an object: ignored
+    f.start();
+    int placementSignals = 0;
+    QStringList stateSignals;
+    QObject::connect(f.backend.get(), &ShellBackend::windowPlacementsChanged, f.backend.get(), [&] { ++placementSignals; });
+    QObject::connect(f.backend.get(), &CoreBackend::desktopStateChanged, f.backend.get(),
+                     [&](const QString& t) { stateSignals.push_back(t); });
+    ASSERT_TRUE(waitFor([&] { return f.backend->desktopStoreLoaded(); }));
+    ASSERT_TRUE(waitFor([&] { return f.backend->windowPlacements("topo-desk").size() == 1; }));
+    const QVariantMap row = f.backend->windowPlacements("topo-desk").front().toMap();
+    EXPECT_EQ(row.value("id").toString(), hex(stored.id()));
+    EXPECT_EQ(row.value("endpointId").toString(), hex(f.ep));
+    EXPECT_EQ(row.value("appKey").toString(), QString("xterm"));
+    EXPECT_EQ(row.value("titleKey").toString(), QString("shell"));
+    EXPECT_EQ(row.value("ordinal").toInt(), 1);
+    EXPECT_EQ(row.value("topology").toString(), QString("topo-desk"));
+    EXPECT_EQ(row.value("displayId").toString(), QString("DP-1"));
+    EXPECT_EQ(row.value("x").toInt(), 100);
+    EXPECT_EQ(row.value("y").toInt(), 200);
+    EXPECT_EQ(row.value("w").toInt(), 640);
+    EXPECT_EQ(row.value("h").toInt(), 480);
+    EXPECT_EQ(row.value("desktop").toInt(), 2);
+    EXPECT_EQ(row.value("snap").toString(), QString("left"));
+    EXPECT_FALSE(row.value("minimised").toBool());
+    EXPECT_TRUE(row.value("maximised").toBool());
+    EXPECT_EQ(row.value("lastUsedMs").toLongLong(), 1700000000123);
+    EXPECT_TRUE(f.backend->windowPlacements("topo-laptop").isEmpty());
+    EXPECT_EQ(f.backend->windowPlacements("").size(), 1);
+    EXPECT_EQ(f.backend->desktopState("topo-desk").value("desktops").toInt(), 4);
+    EXPECT_EQ(f.backend->desktopState("topo-desk").value("pinned").toStringList(), QStringList{"firefox.desktop"});
+    EXPECT_EQ(f.backend->desktopState("topo-desk").value("taskbar").toMap().value("position").toString(), QString("bottom"));
+    EXPECT_TRUE(f.backend->desktopState("topo-broken").isEmpty());
+    EXPECT_TRUE(f.backend->desktopState("unknown").isEmpty());
+
+    // Saving answers from the cache at once and reaches core; the same natural key replaces the row.
+    QVariantMap p{{"endpointId", hex(f.ep)}, {"appKey", "firefox"}, {"titleKey", "browser"}, {"ordinal", 0},
+                  {"topology", "topo-laptop"}, {"displayId", "eDP-1"}, {"x", 30}, {"y", 40}, {"w", 1200}, {"h", 700},
+                  {"desktop", 1}, {"snap", ""}, {"minimised", true}, {"maximised", false}};
+    f.backend->saveWindowPlacement(p);
+    ASSERT_EQ(f.backend->windowPlacements("topo-laptop").size(), 1) << "visible before core answered";
+    ASSERT_TRUE(waitFor([&] { return desk.placements.size() == 2; }));
+    // The provisional row adopts the id core gave it.
+    ASSERT_TRUE(waitFor([&] {
+        return rws::Uuid::parse(f.backend->windowPlacements("topo-laptop").front().toMap().value("id").toString().toStdString()).has_value();
+    }));
+    const QString newId = f.backend->windowPlacements("topo-laptop").front().toMap().value("id").toString();
+    EXPECT_EQ(rws::Uuid::parse(newId.toStdString()).has_value(), true) << newId.toStdString();
+    const auto* put = f.core.last(v1::ClientToCore::kPutWindowPlacement);
+    ASSERT_TRUE(put);
+    EXPECT_EQ(put->put_window_placement().placement().app_key(), "firefox");
+    EXPECT_EQ(put->put_window_placement().placement().width(), 1200u);
+    EXPECT_TRUE(put->put_window_placement().placement().minimised());
+    EXPECT_EQ(put->put_window_placement().placement().topology(), "topo-laptop");
+    p["x"] = 99;
+    f.backend->saveWindowPlacement(p);
+    EXPECT_EQ(f.backend->windowPlacements("topo-laptop").size(), 1);
+    EXPECT_EQ(f.backend->windowPlacements("topo-laptop").front().toMap().value("x").toInt(), 99);
+    ASSERT_TRUE(waitFor([&] { return desk.placements.size() == 2 && desk.placements.begin()->second.x() + std::next(desk.placements.begin())->second.x() == 199; }));
+    // Incomplete rows never leave the shell.
+    const int puts = f.core.count([](const v1::ClientToCore& m) { return m.has_put_window_placement(); });
+    f.backend->saveWindowPlacement({{"endpointId", hex(f.ep)}, {"appKey", ""}, {"topology", "t"}});
+    f.backend->saveWindowPlacement({{"endpointId", hex(uuidBytes("no such endpoint"))}, {"appKey", "a"}, {"topology", "t"}});
+    f.backend->saveWindowPlacement({{"endpointId", hex(f.ep)}, {"appKey", "a"}, {"topology", ""}});
+    spin(60);
+    EXPECT_EQ(f.core.count([](const v1::ClientToCore& m) { return m.has_put_window_placement(); }), puts);
+
+    f.backend->deleteWindowPlacement(newId);
+    EXPECT_TRUE(f.backend->windowPlacements("topo-laptop").isEmpty());
+    ASSERT_TRUE(waitFor([&] { return desk.placements.size() == 1; }));
+
+    // Another client of the same core (the CLI) changed the history: the cache is reloaded.
+    desk.placements.clear();
+    const int before = placementSignals;
+    v1::StateEvent changed;
+    changed.mutable_window_placements_changed();
+    f.core.event(changed);
+    ASSERT_TRUE(waitFor([&] { return f.backend->windowPlacements("").isEmpty(); }));
+    EXPECT_GT(placementSignals, before);
+
+    // Desktop state: one JSON document per topology, written through.
+    f.backend->saveDesktopState("topo-laptop", {{"desktops", 2}, {"pinned", QStringList{"xterm.desktop"}}});
+    EXPECT_EQ(f.backend->desktopState("topo-laptop").value("desktops").toInt(), 2);
+    ASSERT_TRUE(waitFor([&] { return desk.states.count("topo-laptop") == 1; }));
+    const QJsonObject sent = QJsonDocument::fromJson(QByteArray::fromStdString(desk.states["topo-laptop"])).object();
+    EXPECT_EQ(sent.value("desktops").toInt(), 2);
+    EXPECT_EQ(sent.value("pinned").toArray().at(0).toString(), QString("xterm.desktop"));
+    EXPECT_EQ(stateSignals, QStringList{"topo-laptop"});  // (the initial load was announced before this test listened)
+    f.backend->saveDesktopState("", {{"x", 1}});
+    spin(40);
+    EXPECT_EQ(desk.states.count(""), 0u);
+}
+
+TEST(CoreBackendDesktop, HostStatsPresenceAppsAndLaunch) {
+    Fixture f;
+    DesktopScript desk(f.core);
+    v1::EndpointPresence initial;
+    initial.set_endpoint_id(f.ep);
+    auto* self = initial.add_clients();
+    self->set_id(desk.identity.id());
+    self->set_name("laptop");
+    self->set_color("#0072b2");
+    self->set_input(true);
+    self->set_self(true);
+    desk.presence.push_back(initial);
+    for (const char* name : {"Firefox", "Terminal", "Files"}) {
+        v1::AppInfo a;
+        a.set_id(QString::fromLatin1(name).toLower().toStdString() + ".desktop");
+        a.set_name(name);
+        a.set_generic_name(std::string("Generic ") + name);
+        a.set_comment("comment");
+        a.add_categories("Utility");
+        desk.apps.push_back(a);
+    }
+    {   // one icon as raw argb32, one as a PNG file, one broken
+        const auto argb = DesktopScript::solidIcon(1, 0x00, 0xFF, 0x00, 0xFF);
+        desk.apps[0].set_icon(argb.data());
+        desk.apps[0].set_icon_format("argb32");
+        desk.apps[0].set_icon_width(2);
+        desk.apps[0].set_icon_height(2);
+        QImage img(3, 3, QImage::Format_ARGB32);
+        img.fill(QColor(1, 2, 3));
+        QByteArray png;
+        QBuffer buf(&png);
+        buf.open(QIODevice::WriteOnly);
+        img.save(&buf, "PNG");
+        desk.apps[1].set_icon(png.toStdString());
+        desk.apps[1].set_icon_format("png");
+        desk.apps[1].set_icon_width(3);
+        desk.apps[1].set_icon_height(3);
+        desk.apps[2].set_icon("definitely not a png");
+        desk.apps[2].set_icon_format("png");
+    }
+    f.start();
+    // Presence: the listing at start, then events.
+    ASSERT_TRUE(waitFor([&] { return f.backend->presence(hex(f.ep)).size() == 1; }));
+    EXPECT_TRUE(f.backend->presence(hex(f.ep)).front().toMap().value("self").toBool());
+    QStringList presenceSignals;
+    QObject::connect(f.backend.get(), &ShellBackend::presenceChanged, f.backend.get(),
+                     [&](const QString& e) { presenceSignals.push_back(e); });
+    v1::StateEvent pc;
+    *pc.mutable_presence_changed()->mutable_presence() = initial;
+    auto* other = pc.mutable_presence_changed()->mutable_presence()->add_clients();
+    other->set_id("bbbbbbbb-0000-4000-8000-000000000002");
+    other->set_name("home-desktop");
+    other->set_color("not-a-colour");
+    other->set_input(true);
+    f.core.event(pc);
+    ASSERT_TRUE(waitFor([&] { return f.backend->presence(hex(f.ep)).size() == 2; }));
+    EXPECT_EQ(presenceSignals, QStringList{hex(f.ep)});
+    const QVariantMap them = f.backend->presence(hex(f.ep)).at(1).toMap();
+    EXPECT_EQ(them.value("name").toString(), QString("home-desktop"));
+    EXPECT_EQ(them.value("id").toString(), QString("bbbbbbbb-0000-4000-8000-000000000002"));
+    EXPECT_FALSE(them.value("self").toBool());
+    EXPECT_TRUE(them.value("input").toBool());
+    EXPECT_EQ(them.value("color").toString(), QString("#7C89A6")) << "an invalid colour falls back to neutral chrome";
+    EXPECT_TRUE(f.backend->presence(hex(uuidBytes("other endpoint"))).isEmpty());
+
+    // Host statistics: only endpoints with a v3 agent are rows.
+    int statSignals = 0;
+    QObject::connect(f.backend.get(), &ShellBackend::hostStatsChanged, f.backend.get(), [&] { ++statSignals; });
+    EXPECT_TRUE(f.backend->hostStats().isEmpty());
+    v1::StateEvent hs;
+    auto* h = hs.mutable_host_stats_changed()->mutable_host();
+    h->set_endpoint_id(f.ep);
+    h->set_session_id(f.sess);
+    h->set_agent_protocol(2);
+    f.core.event(hs);
+    ASSERT_TRUE(waitFor([&] { return statSignals == 1; }));
+    EXPECT_TRUE(f.backend->hostStats().isEmpty()) << "a v2 agent has no host status";
+    h->set_agent_protocol(3);
+    h->set_online(true);
+    h->set_can_launch(true);
+    h->set_hostname("linux-a.lan");
+    h->set_load1(0.42);
+    h->set_load5(0.30);
+    h->set_load15(0.25);
+    h->set_cpus(16);
+    h->set_cpu_percent(7.5);
+    h->set_mem_total(34359738368ull);
+    h->set_mem_available(17179869184ull);
+    h->set_swap_total(8589934592ull);
+    h->set_swap_free(8589934592ull);
+    h->set_uptime_s(86400);
+    h->set_windows(12);
+    h->set_sampled_unix_ms(1700000000000);
+    f.core.event(hs);
+    ASSERT_TRUE(waitFor([&] { return f.backend->hostStats().size() == 1; }));
+    const QVariantMap stats = f.backend->hostStats().front().toMap();
+    EXPECT_EQ(stats.value("endpointId").toString(), hex(f.ep));
+    EXPECT_EQ(stats.value("endpointName").toString(), QString("linux-a"));
+    EXPECT_EQ(stats.value("hostColor").toString(), QString("#4FC3F7"));
+    EXPECT_EQ(stats.value("hostname").toString(), QString("linux-a.lan"));
+    EXPECT_DOUBLE_EQ(stats.value("load1").toDouble(), 0.42);
+    EXPECT_DOUBLE_EQ(stats.value("load5").toDouble(), 0.30);
+    EXPECT_DOUBLE_EQ(stats.value("load15").toDouble(), 0.25);
+    EXPECT_EQ(stats.value("cpus").toInt(), 16);
+    EXPECT_DOUBLE_EQ(stats.value("cpuPct").toDouble(), 7.5);
+    EXPECT_DOUBLE_EQ(stats.value("memTotal").toDouble(), 34359738368.0);
+    EXPECT_DOUBLE_EQ(stats.value("memAvailable").toDouble(), 17179869184.0);
+    EXPECT_DOUBLE_EQ(stats.value("swapTotal").toDouble(), 8589934592.0);
+    EXPECT_DOUBLE_EQ(stats.value("swapFree").toDouble(), 8589934592.0);
+    EXPECT_EQ(stats.value("uptimeS").toLongLong(), 86400);
+    EXPECT_EQ(stats.value("windows").toInt(), 12);
+    EXPECT_TRUE(stats.value("online").toBool());
+    EXPECT_TRUE(stats.value("canLaunch").toBool());
+    // The agent went away.
+    h->Clear();
+    h->set_endpoint_id(f.ep);
+    f.core.event(hs);
+    ASSERT_TRUE(waitFor([&] { return f.backend->hostStats().isEmpty(); }));
+
+    // The catalogue arrives in pages and is published once, complete.
+    QStringList appSignals;
+    QObject::connect(f.backend.get(), &ShellBackend::appsChanged, f.backend.get(),
+                     [&](const QString& e) { appSignals.push_back(e); });
+    EXPECT_TRUE(f.backend->apps(hex(f.ep)).isEmpty());
+    f.backend->requestApps(hex(f.ep));
+    f.backend->requestApps(hex(f.ep));  // one listing at a time
+    ASSERT_TRUE(waitFor([&] { return appSignals.size() == 1; }));
+    EXPECT_EQ(desk.appRequests, 2) << "two pages of one listing";
+    const QVariantList apps = f.backend->apps(hex(f.ep));
+    ASSERT_EQ(apps.size(), 3);
+    const QVariantMap firefox = apps.at(0).toMap();
+    EXPECT_EQ(firefox.value("id").toString(), QString("firefox.desktop"));
+    EXPECT_EQ(firefox.value("name").toString(), QString("Firefox"));
+    EXPECT_EQ(firefox.value("generic").toString(), QString("Generic Firefox"));
+    EXPECT_EQ(firefox.value("comment").toString(), QString("comment"));
+    EXPECT_EQ(firefox.value("categories").toStringList(), QStringList{"Utility"});
+    EXPECT_EQ(imageOfDataUrl(firefox.value("iconUrl").toString()).pixelColor(0, 0), QColor(0, 0xFF, 0));
+    EXPECT_EQ(imageOfDataUrl(apps.at(1).toMap().value("iconUrl").toString()).size(), QSize(3, 3));
+    EXPECT_EQ(apps.at(2).toMap().value("iconUrl").toString(), QString()) << "a broken icon is dropped, the entry stays";
+    const auto* first = f.core.last(v1::ClientToCore::kListApps);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first->list_apps().offset(), 2u);
+    f.backend->requestApps(hex(uuidBytes("unknown endpoint")));
+    spin(40);
+    EXPECT_EQ(desk.appRequests, 2);
+
+    // Launch by id; a failure is a notification, never silence.
+    QStringList notes;
+    QObject::connect(f.backend.get(), &ShellBackend::notification, f.backend.get(),
+                     [&](const QString&, const QString& title, const QString& body) { notes.push_back(title + "|" + body); });
+    f.backend->launchApp(hex(f.ep), "firefox.desktop");
+    ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kLaunchApp) != nullptr; }));
+    EXPECT_EQ(f.core.last(v1::ClientToCore::kLaunchApp)->launch_app().app_id(), "firefox.desktop");
+    EXPECT_EQ(f.core.last(v1::ClientToCore::kLaunchApp)->launch_app().endpoint_id(), f.ep);
+    spin(60);
+    EXPECT_TRUE(notes.isEmpty());
+    desk.launchFails = true;
+    f.backend->launchApp(hex(f.ep), "nope.desktop");
+    ASSERT_TRUE(waitFor([&] { return notes.size() == 1; }));
+    EXPECT_TRUE(notes.front().contains("nope.desktop")) << notes.front().toStdString();
+    EXPECT_TRUE(notes.front().contains("no application with that id")) << notes.front().toStdString();
 }

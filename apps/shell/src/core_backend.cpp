@@ -1,8 +1,12 @@
 #include "core_backend.h"
 
+#include <QBuffer>
 #include <QClipboard>
 #include <QDateTime>
 #include <QGuiApplication>
+#include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMimeData>
 #include <QRegularExpression>
 #include <algorithm>
@@ -382,11 +386,14 @@ void CoreBackend::onConnected() {
         sub.mutable_subscribe()->set_frame_notifications(true);
         sub.mutable_subscribe()->set_accepts_fd_rings(true);  // become the ring reader: descriptors, not names
         sub.mutable_subscribe()->set_window_surfaces(true);   // per-window seamless surfaces
+        sub.mutable_subscribe()->set_host_stats(true);        // host_stats_changed (ADR 0010)
         request(sub, [this](const v1::Response& sr) {
-            if (sr.error().code() != v1::ERROR_CODE_OK)
+            if (sr.error().code() != v1::ERROR_CODE_OK) {
                 emit notification(S("error"), S("Subscribe failed"), errorText(sr.error()));
-            else
-                refreshCompanions();
+                return;
+            }
+            refreshCompanions();
+            loadDesktopStore();
         });
     });
 }
@@ -410,6 +417,23 @@ void CoreBackend::onDisconnected() {
     // may reuse generations), so nothing mapped now may be mistaken for a duplicate later.
     dropAllSurfaces();
     m_windowTiers.clear();
+    // Desktop mode: nothing of the lost connection is shown as current.
+    const bool hadStats = !m_hostStats.empty();
+    std::vector<std::string> presenceWas;
+    for (const auto& [ep, list] : m_presence)
+        presenceWas.push_back(ep);
+    m_hostStats.clear();
+    m_presence.clear();
+    m_windowIcons.clear();
+    m_placementsLoaded = m_desktopStatesLoaded = false;
+    for (auto& [ep, cat] : m_apps) {
+        cat.pending = false;
+        cat.loading.clear();
+    }
+    if (hadStats)
+        emit hostStatsChanged();
+    for (const auto& ep : presenceWas)
+        emit presenceChanged(hexId(ep));
     for (auto& [id, d] : m_desktops)
         d.pending = false;
     m_focusSession.clear();
@@ -473,8 +497,15 @@ void CoreBackend::applySnapshot(const v1::Snapshot& snap) {
     for (const auto& [sid, s] : m_sessions) {
         for (const auto& su : s.surfaces())
             syncSurface(su, false, nullptr);
-        for (const auto& w : s.windows())
-            m_windows[s.id() + ':' + std::to_string(w.window_id())] = w;
+        for (const auto& w : s.windows()) {
+            const std::string key = s.id() + ':' + std::to_string(w.window_id());
+            m_windows[key] = w;
+            syncWindowIcon(key, w);
+        }
+    }
+    if (snap.status().has_client() && snap.status().client().SerializeAsString() != m_clientIdentity.SerializeAsString()) {
+        m_clientIdentity = snap.status().client();
+        emit clientIdentityChanged();
     }
     m_activeWorkspace = snap.status().active_workspace_id();
     for (const auto& [id, w] : m_wsMap)
@@ -713,23 +744,49 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, rws::ipc::ReceivedFds& fds) 
             break;
         }
         case E::kWindowAdded:
-            m_windows[ev.window_added().window().session_id() + ':' +
-                      std::to_string(ev.window_added().window().window_id())] = ev.window_added().window();
+        case E::kWindowChanged: {
+            const v1::RemoteWindow& w =
+                ev.has_window_added() ? ev.window_added().window() : ev.window_changed().window();
+            const std::string key = w.session_id() + ':' + std::to_string(w.window_id());
+            m_windows[key] = w;
+            syncWindowIcon(key, w);
             scheduleRebuild();
             break;
-        case E::kWindowChanged:
-            m_windows[ev.window_changed().window().session_id() + ':' +
-                      std::to_string(ev.window_changed().window().window_id())] = ev.window_changed().window();
-            scheduleRebuild();
-            break;
+        }
         case E::kWindowRemoved: {
             const std::string key =
                 ev.window_removed().session_id() + ':' + std::to_string(ev.window_removed().window_id());
             m_windows.erase(key);
             m_windowTiers.erase(key);
+            m_windowIcons.erase(key);
             scheduleRebuild();
             break;
         }
+        case E::kHostStatsChanged: {
+            const v1::HostStats& h = ev.host_stats_changed().host();
+            if (h.agent_protocol() == 0 && !h.online())
+                m_hostStats.erase(h.endpoint_id());  // the agent is gone
+            else
+                m_hostStats[h.endpoint_id()] = h;
+            emit hostStatsChanged();
+            break;
+        }
+        case E::kPresenceChanged: {
+            const v1::EndpointPresence& p = ev.presence_changed().presence();
+            if (p.clients_size() == 0)
+                m_presence.erase(p.endpoint_id());
+            else
+                m_presence[p.endpoint_id()].assign(p.clients().begin(), p.clients().end());
+            emit presenceChanged(hexId(p.endpoint_id()));
+            break;
+        }
+        case E::kClientIdentityChanged:
+            m_clientIdentity = ev.client_identity_changed();
+            emit clientIdentityChanged();
+            break;
+        case E::kWindowPlacementsChanged:
+            loadPlacements();  // another client of this core (CLI) changed the history
+            break;
         case E::kClipboardOffer:
             m_lastOffer = ev.clipboard_offer();
             break;
@@ -835,8 +892,9 @@ const v1::Workspace* CoreBackend::activeWorkspace() const {
 }
 
 namespace {
-// EndpointStatus.seamless_detail = "<why>; input=owner|observer|unavailable[: reason]". The trailing part is the
-// seamless input role core holds on the endpoint's agent; anything else after "input=" is not a role.
+// EndpointStatus.seamless_detail = "<why>; input=owner|shared|observer|unavailable[: reason]". The trailing part is
+// the seamless input role core holds on the endpoint's agent ("shared": a protocol v3 agent, every attached
+// controller injects, ADR 0010); anything else after "input=" is not a role.
 struct SeamlessDetail {
     QString detail, input, reason;
 };
@@ -850,7 +908,7 @@ SeamlessDetail parseSeamlessDetail(const std::string& raw) {
     const QString tail = text.mid(at + 8);
     const int colon = tail.indexOf(QLatin1Char(':'));
     const QString role = (colon < 0 ? tail : tail.left(colon)).trimmed();
-    if (role != S("owner") && role != S("observer") && role != S("unavailable")) {
+    if (role != S("owner") && role != S("shared") && role != S("observer") && role != S("unavailable")) {
         out.detail = text.left(160);
         return out;
     }
@@ -1544,9 +1602,51 @@ void CoreBackend::rebuild() {
         }
         const int rw = static_cast<int>(w.rect().width()), rh = static_cast<int>(w.rect().height());
         QString inputRole;  // the seamless input role core holds on this endpoint's agent
-        if (const auto eit = m_epMap.find(sit->second.endpoint_id()); eit != m_epMap.end())
+        QString hostColor = S("#7C89A6"), endpointName;
+        if (const auto eit = m_epMap.find(sit->second.endpoint_id()); eit != m_epMap.end()) {
             inputRole = parseSeamlessDetail(eit->second.status().seamless_detail()).input;
+            static const QRegularExpression colourRe(S("^#[0-9a-fA-F]{6}$"));
+            if (colourRe.match(Q(eit->second.colour())).hasMatch())
+                hostColor = Q(eit->second.colour());
+            endpointName = Q(eit->second.display_name()).left(80);
+        }
+        // Desktop mode (ADR 0010). transientFor: the row id of the WM_TRANSIENT_FOR window ("" = none / unknown).
+        QString transientFor;
+        if (w.transient_for() != 0) {
+            const auto tit = m_windows.find(w.session_id() + ':' + std::to_string(w.transient_for()));
+            if (tit != m_windows.end())
+                transientFor = rowId(tit->second);
+        }
+        const bool maximised = w.maximised() || (w.state_flags() & v1::WINDOW_STATE_FLAG_MAXIMIZED) != 0;
+        const bool fullscreen = w.fullscreen() || (w.state_flags() & v1::WINDOW_STATE_FLAG_FULLSCREEN) != 0;
+        const auto hint = [](quint32 v) { return static_cast<int>(std::min<quint32>(v, 32767)); };
+        static const QRegularExpression clientColourRe(S("^#[0-9a-fA-F]{6}$"));
+        const QString focusColour =
+            clientColourRe.match(Q(w.focus_client_color())).hasMatch() ? Q(w.focus_client_color()) : QString();
         wins.push_back(QVariantMap{
+            {S("wmClass"), Q(w.wm_class()).left(128)},
+            {S("instance"), Q(w.wm_instance()).left(128)},
+            {S("role"), Q(w.role()).left(128)},
+            {S("transientFor"), transientFor},
+            {S("modal"), w.modal() || (w.state_flags() & v1::WINDOW_STATE_FLAG_MODAL) != 0},
+            {S("urgent"), w.urgent()},
+            {S("maximised"), maximised},
+            {S("fullscreen"), fullscreen},
+            {S("minW"), hint(w.min_width())},
+            {S("minH"), hint(w.min_height())},
+            {S("maxW"), hint(w.max_width())},
+            {S("maxH"), hint(w.max_height())},
+            {S("incW"), hint(w.inc_width())},
+            {S("incH"), hint(w.inc_height())},
+            {S("iconSerial"), static_cast<int>(w.icon_serial())},
+            {S("desktopFile"), Q(w.desktop_file()).left(255)},
+            {S("focusClientId"), Q(w.focus_client_id()).left(64)},
+            {S("focusClientName"), Q(w.focus_client_name()).left(64)},
+            {S("focusClientColor"), focusColour},
+            {S("focusedByOther"), w.focused_by_other()},
+            {S("remoteFocused"), (w.state_flags() & v1::WINDOW_STATE_FLAG_FOCUSED) != 0},
+            {S("hostColor"), hostColor},
+            {S("endpointName"), endpointName},
             {S("id"), rowId(w)},
             {S("endpointId"), hexId(sit->second.endpoint_id())},
             {S("sessionId"), hexId(w.session_id())},
@@ -3020,6 +3120,11 @@ void CoreBackend::windowCommand(const QString& windowId, const QString& action, 
     c->set_session_id(sid);
     c->set_window_id(wid);
     c->set_action(*it);
+    c->set_desktop_mode(m_desktopMode);
+    // Desktop mode: minimise is local. Core pauses this window's stream; remember the tier it now has so that
+    // reportWindowVisibility(id, "visible") is sent (not deduplicated) when the window is shown again.
+    if (m_desktopMode && *it == v1::WINDOW_ACTION_MINIMIZE)
+        m_windowTiers[sid + ':' + std::to_string(wid)] = v1::VISIBILITY_TIER_HIDDEN_PERSISTENT;
     if (*it == v1::WINDOW_ACTION_MOVE || *it == v1::WINDOW_ACTION_RESIZE || *it == v1::WINDOW_ACTION_MOVE_RESIZE) {
         c->mutable_rect()->set_x(std::clamp(rect.x(), -16384, 16384));
         c->mutable_rect()->set_y(std::clamp(rect.y(), -16384, 16384));
@@ -3030,6 +3135,445 @@ void CoreBackend::windowCommand(const QString& windowId, const QString& action, 
         fire(msg);
         return;
     }  // focus follows every activation: keep it quiet
+    request(msg, [this, action](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK)
+            emit notification(S("warn"), S("Remote window: ") + action, errorText(r.error()));
+    });
+}
+
+// ---------------- desktop mode (ADR 0010) ----------------
+
+namespace {
+// w*h*4 bytes, rows top to bottom, B,G,R,A per pixel (little-endian 0xAARRGGBB), straight alpha -> PNG data URL.
+QString argbToDataUrl(const std::string& data, quint32 width, quint32 height) {
+    if (width == 0 || height == 0 || width > 256 || height > 256 ||
+        data.size() != static_cast<std::size_t>(width) * height * 4)
+        return {};
+    QImage img(static_cast<int>(width), static_cast<int>(height), QImage::Format_ARGB32);
+    for (quint32 y = 0; y < height; ++y) {
+        auto* line = reinterpret_cast<QRgb*>(img.scanLine(static_cast<int>(y)));
+        const auto* src = reinterpret_cast<const unsigned char*>(data.data()) + static_cast<std::size_t>(y) * width * 4;
+        for (quint32 x = 0; x < width; ++x, src += 4)
+            line[x] = qRgba(src[2], src[1], src[0], src[3]);
+    }
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    if (!img.save(&buffer, "PNG"))
+        return {};
+    return S("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+}
+// A PNG file as sent by the agent: only passed on when it really decodes as a small image.
+QString pngToDataUrl(const std::string& data) {
+    const QByteArray bytes = QByteArray::fromStdString(data);
+    if (bytes.size() > 96 * 1024 || !bytes.startsWith("\x89PNG\r\n\x1a\n"))
+        return {};
+    QImage img;
+    if (!img.loadFromData(bytes, "PNG") || img.isNull() || img.width() > 256 || img.height() > 256)
+        return {};
+    return S("data:image/png;base64,") + QString::fromLatin1(bytes.toBase64());
+}
+}  // namespace
+
+QVariantMap CoreBackend::clientIdentity() const {
+    if (m_clientIdentity.id().empty())
+        return {};
+    return {{S("id"), Q(m_clientIdentity.id())},
+            {S("name"), Q(m_clientIdentity.name())},
+            {S("color"), Q(m_clientIdentity.color())}};
+}
+
+QVariantList CoreBackend::hostStats() const {
+    QVariantList rows;
+    for (const auto& [ep, h] : m_hostStats) {
+        if (h.agent_protocol() < 3)
+            continue;  // one row per endpoint with a v3 agent
+        const auto eit = m_epMap.find(ep);
+        static const QRegularExpression colourRe(S("^#[0-9a-fA-F]{6}$"));
+        const QString colour =
+            eit != m_epMap.end() && colourRe.match(Q(eit->second.colour())).hasMatch() ? Q(eit->second.colour())
+                                                                                       : S("#7C89A6");
+        rows.push_back(QVariantMap{{S("endpointId"), hexId(ep)},
+                                   {S("endpointName"), eit != m_epMap.end() ? Q(eit->second.display_name()).left(80) : QString()},
+                                   {S("hostColor"), colour},
+                                   {S("hostname"), Q(h.hostname()).left(255)},
+                                   {S("load1"), h.load1()},
+                                   {S("load5"), h.load5()},
+                                   {S("load15"), h.load15()},
+                                   {S("cpus"), static_cast<int>(h.cpus())},
+                                   {S("cpuPct"), h.cpu_percent()},
+                                   {S("memTotal"), static_cast<double>(h.mem_total())},
+                                   {S("memAvailable"), static_cast<double>(h.mem_available())},
+                                   {S("swapTotal"), static_cast<double>(h.swap_total())},
+                                   {S("swapFree"), static_cast<double>(h.swap_free())},
+                                   {S("uptimeS"), static_cast<double>(h.uptime_s())},
+                                   {S("windows"), static_cast<int>(h.windows())},
+                                   {S("sampled"), h.sampled_unix_ms() != 0},
+                                   {S("online"), h.online()},
+                                   {S("canLaunch"), h.can_launch()}});
+    }
+    return rows;
+}
+
+QVariantList CoreBackend::presence(const QString& endpointId) const {
+    QVariantList rows;
+    const auto it = m_presence.find(bytesId(endpointId));
+    if (it == m_presence.end())
+        return rows;
+    static const QRegularExpression colourRe(S("^#[0-9a-fA-F]{6}$"));
+    for (const auto& c : it->second)
+        rows.push_back(QVariantMap{{S("id"), Q(c.id()).left(64)},
+                                   {S("name"), Q(c.name()).left(64)},
+                                   {S("color"), colourRe.match(Q(c.color())).hasMatch() ? Q(c.color()) : S("#7C89A6")},
+                                   {S("input"), c.input()},
+                                   {S("self"), c.self()}});
+    return rows;
+}
+
+QVariantList CoreBackend::apps(const QString& endpointId) const {
+    const auto it = m_apps.find(bytesId(endpointId));
+    return it == m_apps.end() ? QVariantList{} : it->second.rows;
+}
+
+void CoreBackend::requestApps(const QString& endpointId) {
+    const std::string ep = bytesId(endpointId);
+    if (!m_ready || !m_epMap.count(ep))
+        return;
+    AppCatalogue& cat = m_apps[ep];
+    if (cat.pending)
+        return;
+    cat.pending = true;
+    cat.loading.clear();
+    requestAppsPage(ep, 0, true);
+}
+
+void CoreBackend::requestAppsPage(const std::string& endpointId, quint32 offset, bool refresh) {
+    v1::ClientToCore msg;
+    msg.mutable_list_apps()->set_endpoint_id(endpointId);
+    msg.mutable_list_apps()->set_refresh(refresh);
+    msg.mutable_list_apps()->set_offset(offset);
+    request(msg, [this, endpointId, offset](const v1::Response& r) {
+        AppCatalogue& cat = m_apps[endpointId];
+        if (r.error().code() != v1::ERROR_CODE_OK) {
+            cat.pending = false;
+            cat.loading.clear();
+            emit notification(S("warn"), S("Applications"), errorText(r.error()));
+            emit appsChanged(hexId(endpointId));  // the cached list (possibly empty) stands
+            return;
+        }
+        for (const auto& a : r.list_apps().apps()) {
+            if (cat.loading.size() >= 2048)
+                break;
+            QStringList categories;
+            for (const auto& c : a.categories())
+                categories.push_back(Q(c).left(48));
+            const QString icon = a.icon().empty()                 ? QString()
+                                 : a.icon_format() == "png"       ? pngToDataUrl(a.icon())
+                                 : a.icon_format() == "argb32"    ? argbToDataUrl(a.icon(), a.icon_width(), a.icon_height())
+                                                                  : QString();
+            cat.loading.push_back(QVariantMap{{S("id"), Q(a.id()).left(255)},
+                                              {S("name"), Q(a.name()).left(128)},
+                                              {S("generic"), Q(a.generic_name()).left(128)},
+                                              {S("comment"), Q(a.comment()).left(256)},
+                                              {S("categories"), categories},
+                                              {S("iconUrl"), icon}});
+        }
+        const quint32 next = r.list_apps().next_offset();
+        if (next > offset && cat.loading.size() < 2048) {
+            requestAppsPage(endpointId, next, false);  // further pages of the same listing
+            return;
+        }
+        cat.rows = std::move(cat.loading);
+        cat.loading.clear();
+        cat.pending = false;
+        emit appsChanged(hexId(endpointId));
+    });
+}
+
+void CoreBackend::launchApp(const QString& endpointId, const QString& appId) {
+    const std::string ep = bytesId(endpointId);
+    if (!m_ready || !m_epMap.count(ep) || appId.isEmpty()) {
+        emit notification(S("warn"), S("Launch"), S("Not connected to rws-core, or unknown endpoint"));
+        return;
+    }
+    v1::ClientToCore msg;
+    msg.mutable_launch_app()->set_endpoint_id(ep);
+    msg.mutable_launch_app()->set_app_id(appId.left(255).toStdString());
+    request(msg, [this, appId](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK)
+            emit notification(S("warn"), S("Launch ") + appId.left(80), errorText(r.error()));
+    });
+}
+
+// Icons are fetched as soon as a window reports a (new) icon serial and cached per serial.
+void CoreBackend::syncWindowIcon(const std::string& key, const v1::RemoteWindow& w) {
+    const quint32 serial = w.icon_serial();
+    auto it = m_windowIcons.find(key);
+    if (serial == 0) {
+        if (it != m_windowIcons.end()) {
+            const bool had = !it->second.url.isEmpty();
+            m_windowIcons.erase(it);
+            if (had)
+                emit windowIconChanged(hexId(w.session_id()) + QLatin1Char(':') + QString::number(w.window_id()));
+        }
+        return;
+    }
+    if (!m_ready)
+        return;
+    WindowIconEntry& e = m_windowIcons[key];
+    if (e.serial == serial || e.wanted == serial)
+        return;
+    e.wanted = serial;
+    v1::ClientToCore msg;
+    msg.mutable_get_window_icon()->set_session_id(w.session_id());
+    msg.mutable_get_window_icon()->set_window_id(w.window_id());
+    const QString rowId = hexId(w.session_id()) + QLatin1Char(':') + QString::number(w.window_id());
+    request(msg, [this, key, serial, rowId](const v1::Response& r) {
+        auto found = m_windowIcons.find(key);
+        if (found == m_windowIcons.end())
+            return;  // the window is gone
+        WindowIconEntry& entry = found->second;
+        if (entry.wanted == serial)
+            entry.wanted = 0;
+        if (r.error().code() != v1::ERROR_CODE_OK || !r.has_get_window_icon())
+            return;  // keep what is shown; a later serial change asks again
+        const auto& icon = r.get_window_icon();
+        const QString url =
+            icon.serial() == 0 || icon.format() != "argb32" ? QString() : argbToDataUrl(icon.data(), icon.width(), icon.height());
+        entry.serial = icon.serial() != 0 ? icon.serial() : serial;
+        if (entry.url != url) {
+            entry.url = url;
+            emit windowIconChanged(rowId);
+        }
+        // The icon changed again while this one was on its way.
+        if (const auto wit = m_windows.find(key); wit != m_windows.end() && wit->second.icon_serial() != entry.serial)
+            syncWindowIcon(key, wit->second);
+    });
+}
+
+QString CoreBackend::windowIconUrl(const QString& windowId) const {
+    quint64 wid = 0;
+    const std::string sid = resolveWindow(windowId, &wid);
+    if (sid.empty())
+        return {};
+    const auto it = m_windowIcons.find(sid + ':' + std::to_string(wid));
+    return it == m_windowIcons.end() ? QString() : it->second.url;
+}
+
+QVariantMap CoreBackend::placementRow(const v1::WindowPlacement& p) {
+    return {{S("id"), hexId(p.id())},
+            {S("endpointId"), hexId(p.endpoint_id())},
+            {S("appKey"), Q(p.app_key())},
+            {S("titleKey"), Q(p.title_key())},
+            {S("ordinal"), static_cast<int>(p.ordinal())},
+            {S("topology"), Q(p.topology())},
+            {S("displayId"), Q(p.display_id())},
+            {S("x"), p.x()},
+            {S("y"), p.y()},
+            {S("w"), static_cast<int>(p.width())},
+            {S("h"), static_cast<int>(p.height())},
+            {S("desktop"), p.desktop()},
+            {S("snap"), Q(p.snap())},
+            {S("minimised"), p.minimised()},
+            {S("maximised"), p.maximised()},
+            {S("lastUsedMs"), static_cast<double>(p.last_used_unix_ms())}};
+}
+
+void CoreBackend::loadPlacements() {
+    if (!m_ready)
+        return;
+    v1::ClientToCore msg;
+    msg.mutable_list_window_placements();
+    request(msg, [this](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK)
+            return;
+        m_placements.clear();
+        for (const auto& p : r.list_window_placements().placements())
+            m_placements[p.id()] = p;
+        m_placementsLoaded = true;
+        emit windowPlacementsChanged();
+    });
+}
+
+// Once per connection: the placement history, every topology's desktop state, who is attached where and the
+// host statistics known so far (changes then arrive as events).
+void CoreBackend::loadDesktopStore() {
+    loadPlacements();
+    v1::ClientToCore states;
+    states.mutable_get_desktop_state();
+    request(states, [this](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK)
+            return;
+        QStringList changed;
+        for (const auto& st : r.get_desktop_state().all()) {
+            const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(st.json()));
+            if (!doc.isObject())
+                continue;
+            m_desktopStates[st.topology_fingerprint()] = doc.object().toVariantMap();
+            changed.push_back(Q(st.topology_fingerprint()));
+        }
+        m_desktopStatesLoaded = true;
+        for (const QString& t : changed)
+            emit desktopStateChanged(t);
+        emit windowPlacementsChanged();  // "the desktop store is loaded" for consumers of the base interface
+    });
+    v1::ClientToCore presence;
+    presence.mutable_list_presence();
+    request(presence, [this](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK)
+            return;
+        for (const auto& p : r.list_presence().endpoints()) {
+            m_presence[p.endpoint_id()].assign(p.clients().begin(), p.clients().end());
+            emit presenceChanged(hexId(p.endpoint_id()));
+        }
+    });
+    v1::ClientToCore identity;
+    identity.mutable_get_client_identity();
+    request(identity, [this](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK || !r.has_client_identity())
+            return;
+        m_clientIdentity = r.client_identity().identity();
+        emit clientIdentityChanged();
+    });
+}
+
+QVariantList CoreBackend::windowPlacements(const QString& topology) const {
+    QVariantList rows;
+    const std::string want = topology.toStdString();
+    for (const auto& [id, p] : m_placements)
+        if (want.empty() || p.topology() == want)
+            rows.push_back(placementRow(p));
+    return rows;
+}
+
+void CoreBackend::saveWindowPlacement(const QVariantMap& placement) {
+    const std::string ep = bytesId(placement.value(S("endpointId")).toString());
+    const std::string appKey = placement.value(S("appKey")).toString().left(256).toStdString();
+    const std::string topology = placement.value(S("topology")).toString().left(256).toStdString();
+    if (!m_ready || !m_epMap.count(ep) || appKey.empty() || topology.empty())
+        return;
+    v1::ClientToCore msg;
+    auto* p = msg.mutable_put_window_placement()->mutable_placement();
+    if (const QString id = placement.value(S("id")).toString(); !id.isEmpty())
+        if (const std::string bytes = bytesId(id); bytes.size() == 16)
+            p->set_id(bytes);
+    p->set_endpoint_id(ep);
+    p->set_app_key(appKey);
+    p->set_title_key(placement.value(S("titleKey")).toString().left(256).toStdString());
+    p->set_ordinal(static_cast<quint32>(std::clamp(placement.value(S("ordinal")).toInt(), 0, 4096)));
+    p->set_topology(topology);
+    p->set_display_id(placement.value(S("displayId")).toString().left(256).toStdString());
+    p->set_x(std::clamp(placement.value(S("x")).toInt(), -1000000, 1000000));
+    p->set_y(std::clamp(placement.value(S("y")).toInt(), -1000000, 1000000));
+    p->set_width(static_cast<quint32>(std::clamp(placement.value(S("w")).toInt(), 0, 65535)));
+    p->set_height(static_cast<quint32>(std::clamp(placement.value(S("h")).toInt(), 0, 65535)));
+    p->set_desktop(placement.value(S("desktop")).toInt());
+    p->set_snap(placement.value(S("snap")).toString().left(64).toStdString());
+    p->set_minimised(placement.value(S("minimised")).toBool());
+    p->set_maximised(placement.value(S("maximised")).toBool());
+    // The cache answers windowPlacements() at once: replace the row with the same natural key now, and adopt
+    // the stored row (its id, timestamp) when core answers.
+    v1::WindowPlacement local = *p;
+    local.set_last_used_unix_ms(QDateTime::currentMSecsSinceEpoch());
+    for (auto it = m_placements.begin(); it != m_placements.end();) {
+        const auto& o = it->second;
+        const bool sameKey = o.endpoint_id() == local.endpoint_id() && o.app_key() == local.app_key() &&
+                             o.title_key() == local.title_key() && o.ordinal() == local.ordinal() &&
+                             o.topology() == local.topology();
+        if (sameKey || (!local.id().empty() && it->first == local.id())) {
+            if (local.id().empty())
+                local.set_id(o.id());
+            it = m_placements.erase(it);
+        } else
+            ++it;
+    }
+    const std::string provisional = local.id().empty() ? "pending:" + std::to_string(m_nextRequest) : local.id();
+    if (local.id().empty())
+        local.set_id(provisional);
+    m_placements[provisional] = local;
+    request(msg, [this, provisional](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK || !r.has_put_window_placement()) {
+            m_placements.erase(provisional);
+            emit notification(S("warn"), S("Window placement not saved"), errorText(r.error()));
+            emit windowPlacementsChanged();
+            return;
+        }
+        const auto& stored = r.put_window_placement().placement();
+        if (provisional != stored.id())
+            m_placements.erase(provisional);
+        m_placements[stored.id()] = stored;
+        if (provisional != stored.id())
+            emit windowPlacementsChanged();  // the row got its id
+    });
+}
+
+void CoreBackend::deleteWindowPlacement(const QString& id) {
+    const std::string bytes = bytesId(id);
+    if (!m_ready || bytes.size() != 16)
+        return;
+    m_placements.erase(bytes);
+    v1::ClientToCore msg;
+    msg.mutable_delete_window_placement()->set_id(bytes);
+    request(msg, [this](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK && r.error().code() != v1::ERROR_CODE_NOT_FOUND)
+            loadPlacements();  // the cache is wrong: take core's
+    });
+    emit windowPlacementsChanged();
+}
+
+QVariantMap CoreBackend::desktopState(const QString& topology) const {
+    const auto it = m_desktopStates.find(topology.toStdString());
+    return it == m_desktopStates.end() ? QVariantMap{} : it->second;
+}
+
+void CoreBackend::saveDesktopState(const QString& topology, const QVariantMap& state) {
+    const std::string key = topology.left(256).toStdString();
+    if (key.empty())
+        return;
+    const QByteArray json = QJsonDocument(QJsonObject::fromVariantMap(state)).toJson(QJsonDocument::Compact);
+    if (json.size() > 256 * 1024) {
+        emit notification(S("warn"), S("Desktop state not saved"), S("The document is too large"));
+        return;
+    }
+    m_desktopStates[key] = state;
+    emit desktopStateChanged(topology);
+    if (!m_ready)
+        return;
+    v1::ClientToCore msg;
+    msg.mutable_put_desktop_state()->set_topology_fingerprint(key);
+    msg.mutable_put_desktop_state()->set_json(json.toStdString());
+    request(msg, [this](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK)
+            emit notification(S("warn"), S("Desktop state not saved"), errorText(r.error()));
+    });
+}
+
+// Shared window state (size, maximised, fullscreen): always a desktop-mode command, so it can never move a window.
+void CoreBackend::windowSizeCommand(const QString& windowId, const QString& action, const QSize& size) {
+    quint64 wid = 0;
+    const std::string sid = resolveWindow(windowId, &wid);
+    if (sid.empty() || !m_ready)
+        return;
+    static const QHash<QString, v1::WindowAction> actions{{S("maximise"), v1::WINDOW_ACTION_MAXIMIZE},
+                                                          {S("restore"), v1::WINDOW_ACTION_RESTORE},
+                                                          {S("resize"), v1::WINDOW_ACTION_RESIZE},
+                                                          {S("fullscreen"), v1::WINDOW_ACTION_FULLSCREEN},
+                                                          {S("unfullscreen"), v1::WINDOW_ACTION_UNFULLSCREEN}};
+    const auto it = actions.find(action);
+    if (it == actions.end())
+        return;
+    if (*it == v1::WINDOW_ACTION_RESIZE && (size.width() < 1 || size.height() < 1))
+        return;
+    v1::ClientToCore msg;
+    auto* c = msg.mutable_window_command()->mutable_command();
+    c->set_session_id(sid);
+    c->set_window_id(wid);
+    c->set_action(*it);
+    c->set_desktop_mode(true);
+    if ((*it == v1::WINDOW_ACTION_RESIZE || *it == v1::WINDOW_ACTION_MAXIMIZE) && size.width() > 0 && size.height() > 0) {
+        c->mutable_rect()->set_width(static_cast<quint32>(std::clamp(size.width(), 1, 16384)));
+        c->mutable_rect()->set_height(static_cast<quint32>(std::clamp(size.height(), 1, 16384)));
+    }
     request(msg, [this, action](const v1::Response& r) {
         if (r.error().code() != v1::ERROR_CODE_OK)
             emit notification(S("warn"), S("Remote window: ") + action, errorText(r.error()));
