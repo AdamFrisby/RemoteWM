@@ -98,6 +98,15 @@ RWS_TABLE(AuditEventRecord, "audit_events", " ORDER BY timestamp DESC, event_id"
 RWS_TABLE(SettingRecord, "settings", " ORDER BY key",
           C("key", key), C("value_json", valueJson), C("updated_at", updatedAt))
 
+RWS_TABLE(WindowPlacementRecord, "window_placements", " ORDER BY last_used_at DESC, placement_id",
+          C("placement_id", id), C("endpoint_id", endpointId), C("app_key", appKey), C("title_key", titleKey),
+          C("ordinal", ordinal), C("topology", topology), C("display_id", displayId), C("x", x), C("y", y),
+          C("width", width), C("height", height), C("desktop", desktop), C("snap", snap),
+          C("minimised", minimised), C("maximised", maximised), C("last_used_at", lastUsedAt))
+
+RWS_TABLE(DesktopStateRecord, "desktop_state", " ORDER BY topology",
+          C("topology", topology), C("state_json", stateJson), C("updated_at", updatedAt))
+
 namespace {
 template <typename R>
 AnyTable any(bool audit = false) {
@@ -145,6 +154,8 @@ const std::vector<AnyTable>& allTables() {
         any<WorkspaceRecord>(),
         any<ZoneRecord>(),
         any<TileRecord>(),
+        any<WindowPlacementRecord>(),
+        any<DesktopStateRecord>(),
         any<AuditEventRecord>(true),
     };
     return tables;

@@ -90,6 +90,8 @@ template class Repository<ProjectionRecord, ProjectionId>;
 template class Repository<KnownIdentityRecord, Uuid>;
 template class Repository<AuditEventRecord, Uuid>;
 template class Repository<SettingRecord, std::string>;
+template class Repository<WindowPlacementRecord, Uuid>;
+template class Repository<DesktopStateRecord, std::string>;
 
 // ---- endpoints ---------------------------------------------------------------
 Result<EndpointRecord> EndpointRepository::findByAlias(std::string_view alias) const {
@@ -245,6 +247,74 @@ Result<std::optional<std::string>> SettingRepository::value(std::string_view key
     if (!rows) return std::unexpected(rows.error());
     if (rows->empty()) return std::optional<std::string>{};
     return std::optional<std::string>{rows->front().valueJson};
+}
+
+// ---- desktop mode: placements --------------------------------------------------------
+Result<WindowPlacementRecord> WindowPlacementRepository::find(const EndpointId& endpoint, std::string_view appKey,
+                                                              std::string_view titleKey, std::int32_t ordinal,
+                                                              std::string_view topology) const {
+    return one("endpoint_id=? AND app_key=? AND title_key=? AND ordinal=? AND topology=?",
+               {toValue(endpoint), sv(appKey), sv(titleKey), iv(ordinal), sv(topology)});
+}
+
+Result<WindowPlacementRecord> WindowPlacementRepository::put(WindowPlacementRecord r, std::int64_t maxPerEndpoint) {
+    if (r.appKey.empty() || r.topology.empty()) return fail(ErrorCode::InvalidArgument, "placement needs an app key and a topology");
+    if (r.appKey.size() > 256 || r.titleKey.size() > 256 || r.topology.size() > 256 || r.displayId.size() > 256 || r.snap.size() > 64)
+        return fail(ErrorCode::InvalidArgument, "placement key too long");
+    if (maxPerEndpoint < 1) return fail(ErrorCode::InvalidArgument, "maxPerEndpoint must be >= 1");
+    auto tx = Transaction::begin(*db_);
+    if (!tx) return std::unexpected(tx.error());
+    auto existing = find(r.endpointId, r.appKey, r.titleKey, r.ordinal, r.topology);
+    if (!existing && existing.error().code != ErrorCode::NotFound) return std::unexpected(existing.error());
+    if (r.id.isNil()) r.id = existing ? existing->id : Uuid::generate();
+    else if (existing && existing->id != r.id) {
+        // The caller re-keyed one of its rows onto a natural key another row holds: that row is replaced.
+        if (auto s = remove(existing->id); !s) return std::unexpected(s.error());
+    }
+    if (r.lastUsedAt == 0) r.lastUsedAt = nowMs();
+    if (auto s = upsert(r); !s) return std::unexpected(s.error());
+    if (auto p = pruneEndpoint(r.endpointId, maxPerEndpoint); !p) return std::unexpected(p.error());
+    if (auto s = tx->commit(); !s) return std::unexpected(s.error());
+    return r;
+}
+
+Result<std::vector<WindowPlacementRecord>> WindowPlacementRepository::listForTopology(std::string_view topology) const {
+    if (topology.empty()) return list();
+    return where("topology=? ORDER BY last_used_at DESC, placement_id", {sv(topology)});
+}
+Result<std::vector<WindowPlacementRecord>> WindowPlacementRepository::listForEndpoint(const EndpointId& id) const {
+    return where("endpoint_id=? ORDER BY last_used_at DESC, placement_id", {toValue(id)});
+}
+
+Result<std::int64_t> WindowPlacementRepository::pruneEndpoint(const EndpointId& id, std::int64_t keep) {
+    if (keep < 0) return fail(ErrorCode::InvalidArgument, "keep must be >= 0");
+    if (auto s = db_->run("DELETE FROM window_placements WHERE placement_id IN ("
+                          "SELECT placement_id FROM window_placements WHERE endpoint_id=?1 "
+                          "ORDER BY last_used_at DESC, placement_id LIMIT -1 OFFSET ?2)",
+                          {toValue(id), iv(keep)});
+        !s)
+        return std::unexpected(s.error());
+    return db_->changes();
+}
+
+Result<std::int64_t> WindowPlacementRepository::clear(const std::optional<EndpointId>& endpoint, std::string_view topology) {
+    if (auto s = db_->run("DELETE FROM window_placements WHERE (?1 IS NULL OR endpoint_id=?1) AND (?2 IS NULL OR topology=?2)",
+                          {toValue(endpoint), topology.empty() ? Value{} : sv(topology)});
+        !s)
+        return std::unexpected(s.error());
+    return db_->changes();
+}
+
+// ---- desktop mode: per-topology state -----------------------------------------------
+Status DesktopStateRepository::set(std::string_view topology, std::string_view stateJson) {
+    if (topology.empty() || topology.size() > 256) return fail(ErrorCode::InvalidArgument, "desktop state needs a topology fingerprint");
+    return upsert(DesktopStateRecord{std::string(topology), std::string(stateJson), nowMs()});
+}
+Result<std::optional<std::string>> DesktopStateRepository::value(std::string_view topology) const {
+    auto rows = where("topology=?", {sv(topology)});
+    if (!rows) return std::unexpected(rows.error());
+    if (rows->empty()) return std::optional<std::string>{};
+    return std::optional<std::string>{rows->front().stateJson};
 }
 
 }  // namespace rws::storage

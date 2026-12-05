@@ -60,6 +60,8 @@ public:
     KnownIdentityRepository knownIdentities;
     AuditRepository audit;
     SettingRepository settings;
+    WindowPlacementRepository windowPlacements;
+    DesktopStateRepository desktopStates;
 
     // Versioned JSON of all non-secret state ({"format":"rws-export","format_version":1,...}).
     Result<std::string> exportJson(const ExportOptions& options = {});

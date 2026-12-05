@@ -153,4 +153,30 @@ public:
     Result<std::optional<std::string>> value(std::string_view key) const;  // nullopt when unset
 };
 
+// Desktop-mode placement history (ADR 0010 §5). One row per natural key
+// (endpoint, app key, title key, ordinal, topology); bounded per endpoint.
+class WindowPlacementRepository : public Repository<WindowPlacementRecord, Uuid> {
+public:
+    using Repository::Repository;
+    static constexpr std::int64_t kMaxPerEndpoint = 2000;
+    // Insert, or replace the row holding the same natural key (its id is kept unless `record.id` names
+    // another existing row, which is then re-keyed). Fills id / lastUsedAt, then prunes the endpoint's
+    // history to `maxPerEndpoint` (oldest lastUsedAt first). Returns the stored record.
+    Result<WindowPlacementRecord> put(WindowPlacementRecord record, std::int64_t maxPerEndpoint = kMaxPerEndpoint);
+    Result<WindowPlacementRecord> find(const EndpointId&, std::string_view appKey, std::string_view titleKey,
+                                       std::int32_t ordinal, std::string_view topology) const;
+    // Newest first. Empty topology = every topology.
+    Result<std::vector<WindowPlacementRecord>> listForTopology(std::string_view topology) const;
+    Result<std::vector<WindowPlacementRecord>> listForEndpoint(const EndpointId&) const;
+    Result<std::int64_t> pruneEndpoint(const EndpointId&, std::int64_t keep);  // rows deleted
+    Result<std::int64_t> clear(const std::optional<EndpointId>& endpoint = {}, std::string_view topology = {});  // rows deleted
+};
+
+class DesktopStateRepository : public Repository<DesktopStateRecord, std::string> {
+public:
+    using Repository::Repository;
+    Status set(std::string_view topology, std::string_view stateJson);  // InvalidArgument when not valid JSON
+    Result<std::optional<std::string>> value(std::string_view topology) const;  // nullopt when unset
+};
+
 }  // namespace rws::storage

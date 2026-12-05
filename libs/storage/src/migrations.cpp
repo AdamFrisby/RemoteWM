@@ -234,6 +234,37 @@ CREATE INDEX vdd_endpoint ON virtual_desktop_descriptors(endpoint_id, ordinal);
 CREATE UNIQUE INDEX vdd_provider ON virtual_desktop_descriptors(endpoint_id, provider_id) WHERE provider_id IS NOT NULL;
 )sql";
 
+// v3: desktop mode (ADR 0010). Placement history and per-topology desktop state are local to this controller.
+const char* kV3 = R"sql(
+CREATE TABLE window_placements (
+    placement_id BLOB PRIMARY KEY CHECK (length(placement_id) = 16),
+    endpoint_id BLOB NOT NULL REFERENCES endpoints(endpoint_id) ON DELETE CASCADE,
+    app_key TEXT NOT NULL,
+    title_key TEXT NOT NULL DEFAULT '',
+    ordinal INTEGER NOT NULL DEFAULT 0 CHECK (ordinal >= 0),
+    topology TEXT NOT NULL,
+    display_id TEXT NOT NULL DEFAULT '',
+    x INTEGER NOT NULL,
+    y INTEGER NOT NULL,
+    width INTEGER NOT NULL CHECK (width >= 0),
+    height INTEGER NOT NULL CHECK (height >= 0),
+    desktop INTEGER NOT NULL DEFAULT 0,
+    snap TEXT NOT NULL DEFAULT '',
+    minimised INTEGER NOT NULL DEFAULT 0,
+    maximised INTEGER NOT NULL DEFAULT 0,
+    last_used_at INTEGER NOT NULL,
+    UNIQUE (endpoint_id, app_key, title_key, ordinal, topology)
+) WITHOUT ROWID;
+CREATE INDEX window_placements_topology ON window_placements(topology, last_used_at);
+CREATE INDEX window_placements_recent ON window_placements(endpoint_id, last_used_at);
+
+CREATE TABLE desktop_state (
+    topology TEXT PRIMARY KEY,
+    state_json TEXT NOT NULL CHECK (json_valid(state_json)),
+    updated_at INTEGER NOT NULL
+) WITHOUT ROWID;
+)sql";
+
 std::filesystem::path backupPathFor(const std::filesystem::path& db, int version) {
     return std::filesystem::path(db.string() + ".bak-v" + std::to_string(version));
 }
@@ -244,6 +275,7 @@ const std::vector<Migration>& builtinMigrations() {
     static const std::vector<Migration> migrations = {
         {1, "baseline", [](Database& db) { return db.exec(kV1); }},
         {2, "relays_companions_seamless", [](Database& db) { return db.exec(kV2); }},
+        {3, "desktop_mode_placements", [](Database& db) { return db.exec(kV3); }},
     };
     return migrations;
 }

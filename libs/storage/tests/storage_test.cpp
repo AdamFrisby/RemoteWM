@@ -699,3 +699,199 @@ TEST_F(StorageTest, Benchmark1000Endpoints100Workspaces) {
     EXPECT_LT(aliasLookups, 1000.0);
     EXPECT_LT(loadWorkspaces, 1000.0);
 }
+
+// ---- desktop mode (ADR 0010): placement history and per-topology desktop state ----
+
+namespace {
+WindowPlacementRecord makePlacement(const EndpointId& ep, const std::string& app, const std::string& title, int ordinal,
+                                    const std::string& topology, int x = 10) {
+    WindowPlacementRecord p;
+    p.endpointId = ep;
+    p.appKey = app;
+    p.titleKey = title;
+    p.ordinal = ordinal;
+    p.topology = topology;
+    p.displayId = "DP-1";
+    p.x = x;
+    p.y = 20;
+    p.width = 800;
+    p.height = 600;
+    p.desktop = 1;
+    p.snap = "left";
+    p.maximised = true;
+    return p;
+}
+}  // namespace
+
+TEST_F(StorageTest, MigrationV3CreatesDesktopTables) {
+    {
+        StoreOptions o;
+        o.migrations = {builtinMigrations()[0], builtinMigrations()[1]};
+        auto old = open(o);
+        ASSERT_TRUE(old);
+        EXPECT_EQ(*old->schemaVersion(), 2);
+        EXPECT_FALSE(tableExists(old->db(), "window_placements"));
+        ASSERT_OK(old->endpoints.insert(makeEndpoint("kept")));
+    }
+    auto store = open();
+    ASSERT_TRUE(store);
+    EXPECT_GE(*store->schemaVersion(), 3);
+    EXPECT_TRUE(tableExists(store->db(), "window_placements"));
+    EXPECT_TRUE(tableExists(store->db(), "desktop_state"));
+    EXPECT_EQ(*store->endpoints.count(), 1);
+}
+
+TEST_F(StorageTest, WindowPlacementPutFindListAndNaturalKey) {
+    auto store = open();
+    ASSERT_TRUE(store);
+    auto a = makeEndpoint("a"), b = makeEndpoint("b");
+    ASSERT_OK(store->endpoints.insert(a));
+    ASSERT_OK(store->endpoints.insert(b));
+
+    auto p1 = store->windowPlacements.put(makePlacement(a.id, "firefox", "browser", 0, "topo-1"));
+    ASSERT_OK(p1);
+    EXPECT_FALSE(p1->id.isNil());
+    EXPECT_GT(p1->lastUsedAt, 0);
+    auto got = store->windowPlacements.get(p1->id);
+    ASSERT_OK(got);
+    EXPECT_EQ(*got, *p1);
+
+    // Same natural key: the row is replaced in place and keeps its id.
+    auto again = makePlacement(a.id, "firefox", "browser", 0, "topo-1", 333);
+    again.minimised = true;
+    auto p1b = store->windowPlacements.put(again);
+    ASSERT_OK(p1b);
+    EXPECT_EQ(p1b->id, p1->id);
+    EXPECT_EQ(*store->windowPlacements.count(), 1);
+    auto found = store->windowPlacements.find(a.id, "firefox", "browser", 0, "topo-1");
+    ASSERT_OK(found);
+    EXPECT_EQ(found->x, 333);
+    EXPECT_TRUE(found->minimised);
+    EXPECT_TRUE(found->maximised);
+    EXPECT_EQ(found->snap, "left");
+    EXPECT_EQ(found->displayId, "DP-1");
+
+    // Every component of the key distinguishes rows.
+    ASSERT_OK(store->windowPlacements.put(makePlacement(a.id, "firefox", "browser", 1, "topo-1")));
+    ASSERT_OK(store->windowPlacements.put(makePlacement(a.id, "firefox", "", 0, "topo-1")));
+    ASSERT_OK(store->windowPlacements.put(makePlacement(a.id, "xterm", "browser", 0, "topo-1")));
+    ASSERT_OK(store->windowPlacements.put(makePlacement(a.id, "firefox", "browser", 0, "topo-2")));
+    ASSERT_OK(store->windowPlacements.put(makePlacement(b.id, "firefox", "browser", 0, "topo-1")));
+    EXPECT_EQ(*store->windowPlacements.count(), 6);
+    EXPECT_EQ(store->windowPlacements.listForTopology("topo-1")->size(), 5u);
+    EXPECT_EQ(store->windowPlacements.listForTopology("topo-2")->size(), 1u);
+    EXPECT_EQ(store->windowPlacements.listForTopology("")->size(), 6u);
+    EXPECT_EQ(store->windowPlacements.listForEndpoint(b.id)->size(), 1u);
+    EXPECT_EQ(store->windowPlacements.find(a.id, "nope", "", 0, "topo-1").error().code, ErrorCode::NotFound);
+
+    // Re-keying a row onto another row's natural key replaces that row.
+    auto moved = *found;
+    moved.ordinal = 1;
+    ASSERT_OK(store->windowPlacements.put(moved));
+    EXPECT_EQ(*store->windowPlacements.count(), 5);
+    EXPECT_EQ(store->windowPlacements.find(a.id, "firefox", "browser", 1, "topo-1")->id, found->id);
+
+    // Validation.
+    EXPECT_EQ(store->windowPlacements.put(makePlacement(a.id, "", "t", 0, "topo-1")).error().code, ErrorCode::InvalidArgument);
+    EXPECT_EQ(store->windowPlacements.put(makePlacement(a.id, "app", "t", 0, "")).error().code, ErrorCode::InvalidArgument);
+    EXPECT_FALSE(store->windowPlacements.put(makePlacement(EndpointId::generate(), "app", "t", 0, "topo-1")).has_value());  // FK
+    auto negative = makePlacement(a.id, "app", "t", 0, "topo-1");
+    negative.width = -1;
+    EXPECT_FALSE(store->windowPlacements.put(negative).has_value());
+
+    // remove / clear.
+    ASSERT_OK(store->windowPlacements.remove(found->id));
+    EXPECT_EQ(store->windowPlacements.remove(found->id).error().code, ErrorCode::NotFound);
+    EXPECT_EQ(*store->windowPlacements.clear(a.id, "topo-2"), 1);
+    EXPECT_EQ(*store->windowPlacements.clear(b.id), 1);
+    EXPECT_EQ(*store->windowPlacements.clear(), 2);
+    EXPECT_EQ(*store->windowPlacements.count(), 0);
+}
+
+TEST_F(StorageTest, WindowPlacementHistoryIsBoundedPerEndpoint) {
+    auto store = open();
+    ASSERT_TRUE(store);
+    auto a = makeEndpoint("a"), b = makeEndpoint("b");
+    ASSERT_OK(store->endpoints.insert(a));
+    ASSERT_OK(store->endpoints.insert(b));
+    ASSERT_OK(store->windowPlacements.put(makePlacement(b.id, "other", "", 0, "topo")));
+    for (int i = 0; i < 12; ++i) {
+        auto p = makePlacement(a.id, "app" + std::to_string(i), "", 0, "topo");
+        p.lastUsedAt = 1000 + i;
+        ASSERT_OK(store->windowPlacements.put(p, 5));
+    }
+    auto rows = store->windowPlacements.listForEndpoint(a.id);
+    ASSERT_OK(rows);
+    ASSERT_EQ(rows->size(), 5u);  // the five newest survive, newest first
+    EXPECT_EQ(rows->front().appKey, "app11");
+    EXPECT_EQ(rows->back().appKey, "app7");
+    EXPECT_EQ(store->windowPlacements.listForEndpoint(b.id)->size(), 1u);  // other endpoints untouched
+    // Refreshing an old row keeps it.
+    auto old = makePlacement(a.id, "app7", "", 0, "topo");
+    old.lastUsedAt = 5000;
+    ASSERT_OK(store->windowPlacements.put(old, 5));
+    ASSERT_OK(store->windowPlacements.put(makePlacement(a.id, "fresh", "", 0, "topo"), 5));
+    rows = store->windowPlacements.listForEndpoint(a.id);
+    ASSERT_EQ(rows->size(), 5u);
+    EXPECT_TRUE(store->windowPlacements.find(a.id, "app7", "", 0, "topo").has_value());
+    EXPECT_FALSE(store->windowPlacements.find(a.id, "app8", "", 0, "topo").has_value());
+    EXPECT_EQ(*store->windowPlacements.pruneEndpoint(a.id, 0), 5);
+}
+
+TEST_F(StorageTest, WindowPlacementsCascadeWithEndpointAndSurviveReopen) {
+    auto a = makeEndpoint("a"), b = makeEndpoint("b");
+    {
+        auto store = open();
+        ASSERT_TRUE(store);
+        ASSERT_OK(store->endpoints.insert(a));
+        ASSERT_OK(store->endpoints.insert(b));
+        ASSERT_OK(store->windowPlacements.put(makePlacement(a.id, "x", "", 0, "t")));
+        ASSERT_OK(store->windowPlacements.put(makePlacement(b.id, "x", "", 0, "t")));
+        ASSERT_OK(store->desktopStates.set("t", R"({"desktops":4,"pinned":["firefox.desktop"]})"));
+    }
+    auto store = open();
+    ASSERT_TRUE(store);
+    EXPECT_EQ(*store->windowPlacements.count(), 2);
+    ASSERT_OK(store->endpoints.remove(a.id));
+    auto rows = store->windowPlacements.list();
+    ASSERT_OK(rows);
+    ASSERT_EQ(rows->size(), 1u);
+    EXPECT_EQ(rows->front().endpointId, b.id);
+    EXPECT_EQ(**store->desktopStates.value("t"), R"({"desktops":4,"pinned":["firefox.desktop"]})");
+}
+
+TEST_F(StorageTest, DesktopStatePerTopology) {
+    auto store = open();
+    ASSERT_TRUE(store);
+    EXPECT_FALSE(store->desktopStates.value("t1")->has_value());
+    ASSERT_OK(store->desktopStates.set("t1", R"({"desktops":2})"));
+    ASSERT_OK(store->desktopStates.set("t2", R"({"desktops":3})"));
+    ASSERT_OK(store->desktopStates.set("t1", R"({"desktops":5})"));
+    EXPECT_EQ(**store->desktopStates.value("t1"), R"({"desktops":5})");
+    EXPECT_EQ(**store->desktopStates.value("t2"), R"({"desktops":3})");
+    EXPECT_EQ(*store->desktopStates.count(), 2);
+    EXPECT_FALSE(store->desktopStates.set("t1", "not json").has_value());
+    EXPECT_EQ(store->desktopStates.set("", "{}").error().code, ErrorCode::InvalidArgument);
+    EXPECT_EQ(**store->desktopStates.value("t1"), R"({"desktops":5})");
+    ASSERT_OK(store->desktopStates.remove("t1"));
+    EXPECT_FALSE(store->desktopStates.value("t1")->has_value());
+}
+
+TEST_F(StorageTest, ExportImportCarriesDesktopTables) {
+    auto store = open();
+    ASSERT_TRUE(store);
+    auto a = makeEndpoint("a");
+    ASSERT_OK(store->endpoints.insert(a));
+    auto p = store->windowPlacements.put(makePlacement(a.id, "firefox", "browser", 2, "topo"));
+    ASSERT_OK(p);
+    ASSERT_OK(store->desktopStates.set("topo", R"({"desktops":2})"));
+    auto json = store->exportJson();
+    ASSERT_OK(json);
+    ASSERT_OK(store->windowPlacements.clear());
+    ASSERT_OK(store->desktopStates.remove("topo"));
+    ASSERT_OK(store->importJson(*json));
+    auto back = store->windowPlacements.get(p->id);
+    ASSERT_OK(back);
+    EXPECT_EQ(*back, *p);
+    EXPECT_EQ(**store->desktopStates.value("topo"), R"({"desktops":2})");
+}

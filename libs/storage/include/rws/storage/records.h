@@ -240,6 +240,32 @@ struct SettingRecord {
     bool operator==(const SettingRecord&) const = default;
 };
 
+// Desktop mode (ADR 0010 §5): where THIS controller last presented a remote window. Local presentation
+// state only; nothing here is ever sent to the endpoint except an explicitly applied size.
+struct WindowPlacementRecord {
+    Uuid id;                     // generated on put when nil
+    EndpointId endpointId;
+    std::string appKey;          // desktop file / WM_CLASS derived key
+    std::string titleKey;        // role or normalised title ("" = any)
+    std::int32_t ordinal = 0;    // n-th window with the same (app, title) key
+    std::string topology;        // display-topology fingerprint
+    std::string displayId;
+    std::int32_t x = 0, y = 0, width = 0, height = 0;
+    std::int32_t desktop = 0;    // virtual desktop index
+    std::string snap;            // snap slot ("" = none)
+    bool minimised = false;
+    bool maximised = false;
+    std::int64_t lastUsedAt = 0; // filled on put when 0
+    bool operator==(const WindowPlacementRecord&) const = default;
+};
+
+struct DesktopStateRecord {  // one JSON document per display topology (virtual desktops, pinned apps, taskbar)
+    std::string topology;
+    std::string stateJson = "{}";
+    std::int64_t updatedAt = 0;
+    bool operator==(const DesktopStateRecord&) const = default;
+};
+
 struct WorkspaceBundle {  // saved/loaded atomically
     WorkspaceRecord workspace;
     std::vector<ZoneRecord> zones;

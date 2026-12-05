@@ -7,7 +7,7 @@ namespace rws::storage {
 Store::Store(std::unique_ptr<Database> db)
     : endpoints(*db), endpointAddresses(*db), wakeProfiles(*db), credentials(*db), connectionProfiles(*db),
       topologies(*db), workspaces(*db), zones(*db), tiles(*db), relays(*db), companions(*db), virtualDesktops(*db),
-      projections(*db), knownIdentities(*db), audit(*db), settings(*db), db_(std::move(db)) {}
+      projections(*db), knownIdentities(*db), audit(*db), settings(*db), windowPlacements(*db), desktopStates(*db), db_(std::move(db)) {}
 
 Result<std::unique_ptr<Store>> Store::open(const std::filesystem::path& path, const StoreOptions& options) {
     OpenOptions oo;
