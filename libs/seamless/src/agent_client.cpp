@@ -73,6 +73,10 @@ Status AgentClient::start() {
     } else if (endpoint_.path.empty() || endpoint_.path.size() >= sizeof(sockaddr_un{}.sun_path)) {
         return fail(ErrorCode::InvalidArgument, "invalid unix socket path");
     }
+    if (!options_.client.id.empty() && (!validClientId(options_.client.id, options_.limits) ||
+                                        !validClientColor(options_.client.color) ||
+                                        options_.client.name.size() > options_.limits.maxClientNameBytes))
+        return fail(ErrorCode::InvalidArgument, "invalid client identity (id: [A-Za-z0-9._-]{1,64}, color: #rrggbb)");
     wakeFd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (wakeFd_ < 0) return fail(ErrorCode::IoError, "eventfd failed");
     stopping_ = false;
@@ -128,8 +132,10 @@ void AgentClient::setState(AgentConnectionState s, Error e) {
 
 void AgentClient::dropWindows() {
     std::vector<WindowEvent> evs;
-    bool capsChanged = false;
+    bool capsChanged = false, presenceChanged = false;
     closeAllStreams();
+    appsReq_ = 0;
+    appsPending_.clear();
     framesVerified_ = false;
     cursorNegotiated_ = false;
     {
@@ -138,10 +144,16 @@ void AgentClient::dropWindows() {
         outbox_.clear();
         tierAsked_.clear();
         framesNegotiated_ = inputNegotiated_ = false;
+        version_ = 0;
+        presenceChanged = !presence_.empty();
+        presence_.clear();
+        focusOwner_ = {};
+        hostStats_.reset();
         capsChanged = caps_.mode != SeamlessMode::Unsupported;
         caps_ = SeamlessCapabilities::unsupported("Seamless agent not connected.");
     }
     emitWindowEvents(std::move(evs));
+    if (presenceChanged) emit(AgentClientEvent{PresenceChanged{}});
     if (capsChanged) emit(AgentClientEvent{CapabilitiesChanged{capabilities(), 0, 0}});
 }
 
@@ -205,6 +217,96 @@ Result<std::uint64_t> AgentClient::enqueueV2(Request r, bool needInput, bool ack
             if (outbox_.size() >= options_.maxPendingRequests) return fail(ErrorCode::ResourceExhausted, "too many pending requests");
             outbox_.push_back(Outgoing{encode(r), move ? r.window : 0});
         }
+    }
+    wake();
+    return req;
+}
+
+Result<std::uint64_t> AgentClient::enqueueV3(Request r) {
+    std::uint64_t req = 0;
+    {
+        std::lock_guard lock(mutex_);
+        if (state_ != AgentConnectionState::Connected) return fail(ErrorCode::Unavailable, "seamless agent not connected");
+        if (version_ != 3) return fail(ErrorCode::Unsupported, "seamless agent connection does not speak protocol v3");
+        if (outbox_.size() >= options_.maxPendingRequests) return fail(ErrorCode::ResourceExhausted, "too many pending requests");
+        r.req = req = nextReq_++;
+        outbox_.push_back(Outgoing{encode(r), 0});
+    }
+    wake();
+    return req;
+}
+
+int AgentClient::protocolVersion() const { std::lock_guard lock(mutex_); return version_; }
+std::vector<ClientInfo> AgentClient::presence() const { std::lock_guard lock(mutex_); return presence_; }
+FocusOwner AgentClient::focusOwner() const { std::lock_guard lock(mutex_); return focusOwner_; }
+std::optional<HostStats> AgentClient::hostStats() const { std::lock_guard lock(mutex_); return hostStats_; }
+
+namespace {
+Result<Request> windowRequest(Request::Kind kind, RemoteWindowId id, Size size = {}) {
+    if (id == 0) return fail(ErrorCode::InvalidArgument, "invalid seamless request");
+    Request r;
+    r.kind = kind;
+    r.window = id;
+    r.rect = Rect{0, 0, size.w, size.h};
+    return r;
+}
+}  // namespace
+
+Result<std::uint64_t> AgentClient::maximise(RemoteWindowId id, Size workArea) {
+    const std::int32_t maxDim = options_.limits.maxDimension;
+    if (workArea.w < 0 || workArea.h < 0 || (workArea.w == 0) != (workArea.h == 0))
+        return fail(ErrorCode::InvalidArgument, "invalid work area");
+    auto r = windowRequest(Request::Kind::Maximise, id, Size{std::min(workArea.w, maxDim), std::min(workArea.h, maxDim)});
+    if (!r) return std::unexpected(r.error());
+    return enqueueV3(std::move(*r));
+}
+Result<std::uint64_t> AgentClient::restore(RemoteWindowId id) {
+    auto r = windowRequest(Request::Kind::Restore, id);
+    if (!r) return std::unexpected(r.error());
+    return enqueueV3(std::move(*r));
+}
+Result<std::uint64_t> AgentClient::setFullscreen(RemoteWindowId id, bool fullscreen) {
+    auto r = windowRequest(fullscreen ? Request::Kind::Fullscreen : Request::Kind::Unfullscreen, id);
+    if (!r) return std::unexpected(r.error());
+    return enqueueV3(std::move(*r));
+}
+Result<std::uint64_t> AgentClient::resize(RemoteWindowId id, Size size) {
+    if (size.w < 1 || size.h < 1 || size.w > options_.limits.maxDimension || size.h > options_.limits.maxDimension)
+        return fail(ErrorCode::InvalidArgument, "invalid window size");
+    auto r = windowRequest(Request::Kind::Resize, id, size);
+    if (!r) return std::unexpected(r.error());
+    return enqueueV3(std::move(*r));
+}
+Result<std::uint64_t> AgentClient::requestIcon(RemoteWindowId id) {
+    auto r = windowRequest(Request::Kind::GetIcon, id);
+    if (!r) return std::unexpected(r.error());
+    return enqueueV3(std::move(*r));
+}
+Result<std::uint64_t> AgentClient::listApps() {
+    Request r;
+    r.kind = Request::Kind::ListApps;
+    return enqueueV3(std::move(r));
+}
+Result<std::uint64_t> AgentClient::launchApp(std::string_view desktopId) {
+    if (!validDesktopId(desktopId, options_.limits)) return fail(ErrorCode::InvalidArgument, "not a desktop entry id");
+    Request r;
+    r.kind = Request::Kind::Launch;
+    r.app = std::string(desktopId);
+    return enqueueV3(std::move(r));
+}
+Result<std::uint64_t> AgentClient::subscribeStats(std::uint32_t intervalMs) {
+    if (intervalMs != 0) intervalMs = std::clamp(intervalMs, kMinStatsIntervalMs, kMaxStatsIntervalMs);
+    std::uint64_t req = 0;
+    {
+        std::lock_guard lock(mutex_);
+        statsIntervalMs_ = intervalMs;
+        if (state_ != AgentConnectionState::Connected || version_ != 3) return std::uint64_t{0};  // remembered
+        if (outbox_.size() >= options_.maxPendingRequests) return fail(ErrorCode::ResourceExhausted, "too many pending requests");
+        Request r;
+        r.kind = Request::Kind::SubscribeStats;
+        r.intervalMs = intervalMs;
+        r.req = req = nextReq_++;
+        outbox_.push_back(Outgoing{encode(r), 0});
     }
     wake();
     return req;
@@ -284,6 +386,15 @@ Result<std::uint64_t> AgentClient::send(const Request& r) {
         case Request::Kind::Refresh: return requestKeyframe(r.window);
         case Request::Kind::Pointer: return sendPointer(r.window, r.pointer);
         case Request::Kind::Key: return sendKey(r.window, r.key);
+        case Request::Kind::Maximise: return maximise(r.window, Size{r.rect.w, r.rect.h});
+        case Request::Kind::Restore: return restore(r.window);
+        case Request::Kind::Fullscreen: return setFullscreen(r.window, true);
+        case Request::Kind::Unfullscreen: return setFullscreen(r.window, false);
+        case Request::Kind::Resize: return resize(r.window, Size{r.rect.w, r.rect.h});
+        case Request::Kind::GetIcon: return requestIcon(r.window);
+        case Request::Kind::ListApps: return listApps();
+        case Request::Kind::Launch: return launchApp(r.app);
+        case Request::Kind::SubscribeStats: return subscribeStats(r.intervalMs);
         case Request::Kind::Snapshot:
         case Request::Kind::Hello:
         case Request::Kind::SyncAck: break;
@@ -359,6 +470,16 @@ void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t de
         std::lock_guard lock(mutex_);
         if (!inputNegotiated_ && !inputNote_.empty()) caps.limits.push_back(inputNote_);
         caps.inputInjection = inputNegotiated_;
+        // v3 features are reported once the agent acknowledged version 3, never on the offer alone.
+        caps.protocolVersion = version_;
+        const bool v3 = version_ == 3;
+        caps.multiInput = caps.multiInput && v3 && inputNegotiated_;
+        caps.presence = caps.presence && v3;
+        caps.windowMeta = caps.windowMeta && v3;
+        caps.icons = caps.icons && v3;
+        caps.apps = caps.apps && v3;
+        caps.stats = caps.stats && v3;
+        caps.windowStates = v3 && caps.mode != SeamlessMode::Unsupported;
         caps.cursorShape = cursorNegotiated_ && framesNegotiated_;
         caps_ = caps;
     }
@@ -466,7 +587,7 @@ bool AgentClient::session(int fd, Error& why) {
     StreamFramer framer(options_.limits.maxMessageBytes, options_.frameLimits.maxBinaryMessageBytes);
     bool gotHello = false, gotAck = false;
     std::uint64_t helloReq = 0;
-    bool askedFrames = false, askedInput = false;
+    bool askedFrames = false, askedInput = false, askedV3 = false;
     const std::uint64_t helloDeadline = nowMs() + options_.helloTimeoutMs;
     std::string writing;
     std::size_t written = 0;
@@ -540,9 +661,13 @@ bool AgentClient::session(int fd, Error& why) {
                 if (!framesDisabled_) framesNote_.clear();
                 askedFrames = sink_ != nullptr && options_.perWindowCapture && !framesDisabled_ && hasCap("per_window_pixels");
                 askedInput = options_.inputInjection && hasCap("input");
-                if (h->maxVersion >= 2 && (askedFrames || askedInput)) {
+                askedV3 = h->maxVersion >= 3 && !options_.client.id.empty();
+                { std::lock_guard lock(mutex_); version_ = 1; }
+                if (h->maxVersion >= 2 && (askedFrames || askedInput || askedV3)) {
                     Request r;
                     r.kind = Request::Kind::Hello;
+                    r.hello.version = askedV3 ? 3 : 2;
+                    if (askedV3) r.hello.client = options_.client;
                     r.hello.frames = askedFrames;
                     r.hello.input = askedInput;
                     r.hello.encodings = options_.preferRawPixels ? std::vector{PixelEncoding::Raw, PixelEncoding::Zlib}
@@ -551,7 +676,7 @@ bool AgentClient::session(int fd, Error& why) {
                     r.req = helloReq = nextReq_++;
                     outbox_.push_front(Outgoing{encode(r), 0});
                 } else {
-                    askedFrames = askedInput = false;
+                    askedFrames = askedInput = askedV3 = false;
                 }
                 setState(AgentConnectionState::Connected);
                 publishCapabilities(h->desktopWidth, h->desktopHeight);
@@ -570,6 +695,14 @@ bool AgentClient::session(int fd, Error& why) {
                     std::lock_guard lock(mutex_);
                     framesNegotiated_ = ack->frames;
                     inputNegotiated_ = ack->input && askedInput;
+                    version_ = askedV3 && ack->version >= 3 ? 3 : 2;
+                    if (version_ == 3 && statsIntervalMs_ != 0) {  // re-establish the remembered subscription
+                        Request sub;
+                        sub.kind = Request::Kind::SubscribeStats;
+                        sub.intervalMs = statsIntervalMs_;
+                        sub.req = nextReq_++;
+                        outbox_.push_back(Outgoing{encode(sub), 0});
+                    }
                 }
                 cursorNegotiated_ = ack->cursor;
                 if (askedInput && !ack->input)
@@ -590,6 +723,42 @@ bool AgentClient::session(int fd, Error& why) {
                                           : "Input injection was withdrawn by the agent" +
                                                 (owner->reason.empty() ? std::string() : " (" + owner->reason + ")") + ".";
                 publishCapabilities(hello_.desktopWidth, hello_.desktopHeight);
+                continue;
+            }
+            // v3 messages are only meaningful on a connection that negotiated v3; anything else is ignored.
+            if (auto* p = std::get_if<Presence>(&*msg)) {
+                { std::lock_guard lock(mutex_); if (version_ != 3) continue; presence_ = p->clients; }
+                emit(AgentClientEvent{PresenceChanged{std::move(p->clients)}});
+                continue;
+            }
+            if (auto* f = std::get_if<FocusOwner>(&*msg)) {
+                { std::lock_guard lock(mutex_); if (version_ != 3) continue; focusOwner_ = *f; }
+                emit(AgentClientEvent{FocusOwnerChanged{f->id, f->client, !f->client.empty() && f->client == options_.client.id}});
+                continue;
+            }
+            if (auto* icon = std::get_if<WindowIcon>(&*msg)) {
+                { std::lock_guard lock(mutex_); if (version_ != 3) continue; }
+                emit(AgentClientEvent{WindowIconReceived{std::move(*icon)}});
+                continue;
+            }
+            if (auto* apps = std::get_if<AppList>(&*msg)) {
+                { std::lock_guard lock(mutex_); if (version_ != 3) continue; }
+                if (apps->req != appsReq_) { appsReq_ = apps->req; appsPending_.clear(); }
+                if (appsPending_.size() + apps->apps.size() > options_.limits.maxApps) {
+                    why = {ErrorCode::ResourceExhausted, "agent sent too many apps"};
+                    return true;
+                }
+                for (auto& a : apps->apps) appsPending_.push_back(std::move(a));
+                if (!apps->more) {
+                    emit(AgentClientEvent{AppsListed{appsReq_, std::move(appsPending_)}});
+                    appsPending_.clear();
+                    appsReq_ = 0;
+                }
+                continue;
+            }
+            if (auto* stats = std::get_if<HostStats>(&*msg)) {
+                { std::lock_guard lock(mutex_); if (version_ != 3) continue; hostStats_ = *stats; }
+                emit(AgentClientEvent{HostStatsUpdated{std::move(*stats)}});
                 continue;
             }
             if (auto* sync = std::get_if<Sync>(&*msg)) {

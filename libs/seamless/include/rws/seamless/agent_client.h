@@ -173,9 +173,10 @@ public:
     // (AppEntry::id; InvalidArgument for anything that cannot be an id); errors "unknown_app", "exec_failed".
     Result<std::uint64_t> listApps();
     Result<std::uint64_t> launchApp(std::string_view desktopId);
-    // Periodic HostStatsUpdated every `intervalMs` (clamped to [1000, 3600000]); 0 stops. The subscription is
-    // remembered and re-established after a reconnect. May be called before the connection is up (returns 0
-    // then; otherwise the request id).
+    // Periodic HostStatsUpdated every `intervalMs` (clamped to [1000, 3600000]); 0 stops. The wish is remembered:
+    // it is (re-)established whenever a connection negotiates v3, so it may be called at any time, also before
+    // start(). Returns the request id when the request went out now, 0 when it was only remembered (not
+    // connected, or the connection is not v3 - see capabilities().stats).
     Result<std::uint64_t> subscribeStats(std::uint32_t intervalMs);
 
 private:

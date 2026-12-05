@@ -11,4 +11,5 @@ target_include_directories(rws_seamless PRIVATE ${ZLIB_INCLUDE_DIRS})
 rws_add_test(rws_seamless_tests
   SOURCES tests/tracker_test.cpp tests/host_color_test.cpp tests/geometry_test.cpp tests/policy_test.cpp
           tests/protocol_test.cpp tests/agent_client_test.cpp tests/frame_codec_test.cpp
+          tests/protocol_v3_test.cpp tests/agent_client_v3_test.cpp
   DEPS rws::seamless)

@@ -328,15 +328,7 @@ const char* pointerActionName(PointerInput::Action a) {
     return "move";
 }
 
-// A desktop entry id: bounded, printable ASCII without '/', not starting with '.', ending in ".desktop".
-bool validDesktopId(std::string_view id, const Limits& lim) {
-    if (id.size() <= 8 || id.size() > lim.maxDesktopIdBytes || id.front() == '.' || !id.ends_with(".desktop")) return false;
-    for (const char ch : id) {
-        const auto c = static_cast<unsigned char>(ch);
-        if (c <= 0x20 || c >= 0x7f || c == '/' || c == '\\' || c == '"') return false;
-    }
-    return true;
-}
+bool validDesktopIdImpl(std::string_view id, const Limits& lim);
 
 Result<ClientInfo> parseClient(const json& o, const Limits& lim) {
     if (!o.is_object()) return bad("client is not an object");
@@ -380,6 +372,19 @@ std::string number(double d) {
     return buf;
 }
 }  // namespace
+
+namespace {
+// A desktop entry id: bounded, printable ASCII without '/', not starting with '.', ending in ".desktop".
+bool validDesktopIdImpl(std::string_view id, const Limits& lim) {
+    if (id.size() <= 8 || id.size() > lim.maxDesktopIdBytes || id.front() == '.' || !id.ends_with(".desktop")) return false;
+    for (const char ch : id) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c <= 0x20 || c >= 0x7f || c == '/' || c == '\\' || c == '"') return false;
+    }
+    return true;
+}
+}  // namespace
+bool validDesktopId(std::string_view id, const Limits& lim) noexcept { return validDesktopIdImpl(id, lim); }
 
 bool validClientId(std::string_view id, const Limits& lim) noexcept {
     if (id.empty() || id.size() > lim.maxClientIdBytes) return false;

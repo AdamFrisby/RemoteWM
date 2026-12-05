@@ -226,6 +226,9 @@ struct ClientIdentity {
 };
 bool validClientId(std::string_view id, const Limits& limits = {}) noexcept;
 bool validClientColor(std::string_view color) noexcept;  // exactly "#rrggbb"
+// A desktop entry id as `launch` accepts it: 9..Limits::maxDesktopIdBytes printable ASCII characters without
+// space, '/', '\\' or '"', not starting with '.', ending in ".desktop".
+bool validDesktopId(std::string_view id, const Limits& limits = {}) noexcept;
 struct ClientInfo {
     std::string id, name, color;
     bool input = false;  // this client may inject input
