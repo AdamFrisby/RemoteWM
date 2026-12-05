@@ -11,6 +11,7 @@
 | [0007](0007-local-first-networking.md) | Local-first networking | Accepted |
 | [0008](0008-virtual-desktop-projection.md) | Virtual desktop projection | Proposed |
 | 0009 | Seamless application windows (experimental; written separately) | see file |
+| 0010 | Desktop mode: RWS as a window manager for remote application windows (multi-client, local placement) | accepted |
 
 Template: Context / Decision / Consequences / Status. Open decisions that still need ADRs are listed in design section 50.
 New ADRs take the next number; superseded ADRs are kept and marked.

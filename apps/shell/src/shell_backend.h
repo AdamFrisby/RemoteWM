@@ -201,6 +201,59 @@ public:
     // Seamless window commands. action: focus | close | minimise | maximise | restore | move | resize | moveResize
     // (rect in remote desktop pixels for the last three).
     Q_INVOKABLE virtual void windowCommand(const QString& windowId, const QString& action, const QRect& rect = {}) = 0;
+    // ---- Desktop mode (ADR 0010). Defaults are inert so backends adopt these independently. ----
+    // This controller's identity as other clients see it: {id, name, color("#rrggbb")}.
+    Q_INVOKABLE virtual QVariantMap clientIdentity() const { return {}; }
+    // Host status rows, one per endpoint with a v3 agent: {endpointId, endpointName, hostColor, hostname,
+    //   load1, load5, load15, cpus, cpuPct, memTotal, memAvailable (bytes), swapTotal, swapFree, uptimeS,
+    //   windows, online(bool), canLaunch(bool)}. Changes are announced with hostStatsChanged().
+    Q_INVOKABLE virtual QVariantList hostStats() const { return {}; }
+    // Other controllers attached to an endpoint: [{id, name, color, input(bool), self(bool)}].
+    Q_INVOKABLE virtual QVariantList presence(const QString& endpointId) const {
+        Q_UNUSED(endpointId);
+        return {};
+    }
+    // Application catalogue of an endpoint (cached; requestApps() refreshes and fires appsChanged(endpointId)):
+    //   [{id, name, generic, comment, categories[], iconUrl ("" = none; an image:// or data: URL)}].
+    Q_INVOKABLE virtual QVariantList apps(const QString& endpointId) const {
+        Q_UNUSED(endpointId);
+        return {};
+    }
+    Q_INVOKABLE virtual void requestApps(const QString& endpointId) { Q_UNUSED(endpointId); }
+    // Launch a catalogue entry on an endpoint. Outcome arrives as a notification on failure.
+    Q_INVOKABLE virtual void launchApp(const QString& endpointId, const QString& appId) {
+        Q_UNUSED(endpointId);
+        Q_UNUSED(appId);
+    }
+    // Icon of a remote window as an image URL ("" = none yet; windowIconChanged(windowId) fires when it arrives).
+    Q_INVOKABLE virtual QString windowIconUrl(const QString& windowId) const {
+        Q_UNUSED(windowId);
+        return {};
+    }
+    // Local placement history for a display-topology fingerprint ("" = all). Row: {id, endpointId, appKey,
+    //   titleKey, ordinal, topology, displayId, x, y, w, h, desktop, snap, minimised, maximised, lastUsedMs}.
+    Q_INVOKABLE virtual QVariantList windowPlacements(const QString& topology) const {
+        Q_UNUSED(topology);
+        return {};
+    }
+    Q_INVOKABLE virtual void saveWindowPlacement(const QVariantMap& placement) { Q_UNUSED(placement); }
+    Q_INVOKABLE virtual void deleteWindowPlacement(const QString& id) { Q_UNUSED(id); }
+    // One JSON-able document per topology: virtual desktops, pinned apps, taskbar settings.
+    Q_INVOKABLE virtual QVariantMap desktopState(const QString& topology) const {
+        Q_UNUSED(topology);
+        return {};
+    }
+    Q_INVOKABLE virtual void saveDesktopState(const QString& topology, const QVariantMap& state) {
+        Q_UNUSED(topology);
+        Q_UNUSED(state);
+    }
+    // Shared-size window commands (ADR 0010): action maximise | restore | resize | fullscreen | unfullscreen;
+    // size = the requesting client's work area (maximise) or the wanted size (resize).
+    Q_INVOKABLE virtual void windowSizeCommand(const QString& windowId, const QString& action, const QSize& size = {}) {
+        Q_UNUSED(windowId);
+        Q_UNUSED(action);
+        Q_UNUSED(size);
+    }
     // Ask to review the identity an endpoint presented: fills identityPrompt (reconnecting first when the backend
     // holds no pending decision). The prompt is only ever raised by this explicit request.
     Q_INVOKABLE virtual void reviewIdentity(const QString& endpointId) { Q_UNUSED(endpointId); }
@@ -221,6 +274,11 @@ signals:
     void identityPromptChanged();
     void companionsChanged();
     void enrolStateChanged();
+    void hostStatsChanged();
+    void presenceChanged(const QString& endpointId);
+    void appsChanged(const QString& endpointId);
+    void windowIconChanged(const QString& windowId);
+    void windowPlacementsChanged();
     // The backend's notion of the input focus changed without the shell asking (CLI, another client, reconnect).
     void focusChangedExternally(const QString& sessionId, const QString& tileId, quint64 windowId);
     // Core asked the shell to run a UI-only command; ShellController executes it.
