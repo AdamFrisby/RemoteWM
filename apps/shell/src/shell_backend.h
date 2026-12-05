@@ -236,6 +236,10 @@ public:
         Q_UNUSED(topology);
         return {};
     }
+    // False while windowPlacements() / desktopState() are still being loaded (a backend that fetches them
+    // asynchronously); windowPlacementsChanged() fires when they are there. The window manager places no window
+    // and saves nothing before that: it would cascade windows that have history and overwrite stored state.
+    virtual bool desktopStoreReady() const { return true; }
     Q_INVOKABLE virtual void saveWindowPlacement(const QVariantMap& placement) { Q_UNUSED(placement); }
     Q_INVOKABLE virtual void deleteWindowPlacement(const QString& id) { Q_UNUSED(id); }
     // One JSON-able document per topology: virtual desktops, pinned apps, taskbar settings.

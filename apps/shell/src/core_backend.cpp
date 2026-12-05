@@ -3393,6 +3393,7 @@ void CoreBackend::loadPlacements() {
         for (const auto& p : r.list_window_placements().placements())
             m_placements[p.id()] = p;
         m_placementsLoaded = true;
+        m_storeEverLoaded = m_storeEverLoaded || desktopStoreLoaded();
         emit windowPlacementsChanged();
     });
 }
@@ -3415,6 +3416,7 @@ void CoreBackend::loadDesktopStore() {
             changed.push_back(Q(st.topology_fingerprint()));
         }
         m_desktopStatesLoaded = true;
+        m_storeEverLoaded = m_storeEverLoaded || desktopStoreLoaded();
         for (const QString& t : changed)
             emit desktopStateChanged(t);
         emit windowPlacementsChanged();  // "the desktop store is loaded" for consumers of the base interface

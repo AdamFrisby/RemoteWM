@@ -266,6 +266,7 @@ private:
     QString endpointName(const QString& endpointId, const QVariantMap& row) const;
     QString hostColor(const QString& endpointId, const QVariantMap& row) const;
     QString appIconUrl(const QString& endpointId, const QString& appId) const;
+    QString windowIconUrl(const QString& id, const QString& endpointId, const QString& appId) const;
     void noteSharedTyping(const QString& windowId);
     QString activeId() const { return QString::fromStdString(m_model.active()); }
 
@@ -281,9 +282,10 @@ private:
     QHash<QString, QSize> m_withheld;           // stored size not applied: another client is attached
     QHash<QString, bool> m_withheldMaximise;
     QHash<QString, QString> m_tiers;
+    QHash<QString, QString> m_sharedWith;  // active window -> the client whose remote focus our activation took
     QHash<QString, QPointer<QQuickItem>> m_contentItems;
     QHash<int, QSizeF> m_surfaceSizes;
-    QSet<QString> m_dirtyPlacements, m_sharedNoticeShown, m_appsRequested;
+    QSet<QString> m_dirtyPlacements, m_sharedNoticeShown, m_appsRequested, m_onlineHosts;
     QHash<QString, QString> m_pinnedIcons;  // "endpoint|appId" -> iconUrl
     QVariantList m_taskbarRows, m_desktopRows, m_hosts, m_recentApps;
     QVariantMap m_settings, m_switcherState, m_snapPreview;
@@ -295,6 +297,7 @@ private:
     QSet<quint32> m_consumedKeys;  // usages whose press the window manager consumed (their release is too)
     std::uint32_t m_switcherMods = 0;
     int m_switchDirection = 0, m_cascade = 0, m_displayRevision = 0;
+    bool m_storeReady = false;  // the backend's placement history and desktop state are loaded
     bool m_active = false, m_overview = false, m_panelActive = false, m_stateDirty = false, m_initialSync = true;
     bool m_metaDown = false, m_metaUsed = false, m_syncQueued = false, m_lastShowing = false, m_dragReleases = false;
     int m_lastDesktop = 0;

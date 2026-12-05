@@ -76,6 +76,7 @@ public:
     bool desktopMode() const { return m_desktopMode; }
     // True once placements and desktop states of this connection are loaded (windowPlacementsChanged() fires then).
     bool desktopStoreLoaded() const { return m_placementsLoaded && m_desktopStatesLoaded; }
+    bool desktopStoreReady() const override { return m_storeEverLoaded; }
 
 signals:
     void desktopStateChanged(const QString& topology);  // loaded from core, or saved here
@@ -165,6 +166,7 @@ private:
     static QVariantMap placementRow(const rws::v1::WindowPlacement& p);
 
     rws::ipc::Client m_client;
+    bool m_storeEverLoaded = false;  // placements and desktop states were loaded at least once (kept across reconnects)
     bool m_ready = false;
     quint64 m_nextRequest = 1, m_inputSequence = 0;
     QHash<quint64, Reply> m_replies;

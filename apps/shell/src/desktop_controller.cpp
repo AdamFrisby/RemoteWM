@@ -218,7 +218,32 @@ DesktopController::DesktopController(ShellBackend* backend, WorkspaceController*
         if (!m_active)
             return;
         m_hosts = m_backend->hostStats();
+        // A host whose agent (re)appeared: its catalogue may be asked for again (window icons fall back to it).
+        QSet<QString> online;
+        bool appeared = false;
+        for (const QVariant& v : std::as_const(m_hosts)) {
+            const QVariantMap h = v.toMap();
+            const QString ep = h.value(S("endpointId")).toString();
+            if (!h.value(S("online")).toBool())
+                continue;
+            online.insert(ep);
+            if (!m_onlineHosts.contains(ep) && m_backend->apps(ep).isEmpty())
+                appeared = m_appsRequested.remove(ep) || appeared;
+        }
+        m_onlineHosts = online;
         emit hostsChanged();
+        if (appeared)
+            publish();
+    });
+    // Placement history and desktop state arrive asynchronously from a real core: start (again) once they are in.
+    connect(backend, &ShellBackend::windowPlacementsChanged, this, [this] {
+        if (!m_active || m_storeReady || !m_backend->desktopStoreReady())
+            return;
+        m_storeReady = true;
+        m_topology.clear();  // read the stored desktop state of this arrangement now
+        syncDisplays();
+        updateDesktopUi();
+        syncNow();
     });
     connect(backend, &ShellBackend::appsChanged, this, [this](const QString& endpointId) {
         emit appsChanged(endpointId);
@@ -280,6 +305,7 @@ void DesktopController::setActive(bool active) {
         return;
     }
     m_active = true;
+    m_storeReady = m_backend->desktopStoreReady();
     m_initialSync = true;
     m_cascade = 0;
     m_topology.clear();
@@ -411,7 +437,7 @@ void DesktopController::syncNow() {
 }
 
 void DesktopController::syncWindows() {
-    if (!m_active || m_model.displays().empty())
+    if (!m_active || !m_storeReady || m_model.displays().empty())
         return;
     const QVector<QVariantMap>& rows = m_backend->remoteWindows()->rows();
     QHash<QString, QVariantMap> byId;
@@ -647,7 +673,7 @@ QVariantMap DesktopController::windowRow(const D::Window& w, int z) const {
                        {S("title"), qs(w.shared.title)},
                        {S("appKey"), qs(w.appKey)},
                        {S("appName"), meta.appName},
-                       {S("iconUrl"), m_backend->windowIconUrl(id)},
+                       {S("iconUrl"), windowIconUrl(id, endpointId, meta.appId)},
                        {S("desktop"), w.desktop},
                        {S("minimised"), w.minimised},
                        {S("maximised"), w.shared.maximised},
@@ -696,6 +722,13 @@ QVariantMap DesktopController::windowRow(const D::Window& w, int z) const {
                        {S("minH"), w.shared.hints.min.h}};
 }
 
+// A window's own icon (_NET_WM_ICON), else the icon of its desktop entry in the host's catalogue (xterm and many
+// older programs set no window icon), else "" (the frame draws a letter).
+QString DesktopController::windowIconUrl(const QString& id, const QString& endpointId, const QString& appId) const {
+    const QString own = m_backend->windowIconUrl(id);
+    return own.isEmpty() ? appIconUrl(endpointId, appId) : own;
+}
+
 QString DesktopController::appIconUrl(const QString& endpointId, const QString& appId) const {
     if (appId.isEmpty())
         return {};
@@ -722,6 +755,12 @@ void DesktopController::publish() {
         if (w.popup || (!w.parentId.empty() && m_model.find(w.parentId)))
             continue;
         const Meta meta = m_meta.value(id);
+        // The catalogue supplies the icon of a window that has none: ask for it once per host.
+        if (!meta.appId.isEmpty() && !m_appsRequested.contains(meta.endpointId) &&
+            m_backend->windowIconUrl(id).isEmpty() && m_backend->apps(meta.endpointId).isEmpty()) {
+            m_appsRequested.insert(meta.endpointId);
+            m_backend->requestApps(meta.endpointId);
+        }
         D::TaskbarWindow t;
         t.id = w.id;
         t.endpointId = w.endpointId;
@@ -741,9 +780,8 @@ void DesktopController::publish() {
         for (const D::WindowId& id : e.windowIds)
             ids << qs(id);
         const QVariantMap first = ids.isEmpty() ? QVariantMap{} : m_backendRows.value(ids.first());
-        QString icon = ids.isEmpty() ? QString() : m_backend->windowIconUrl(ids.first());
-        if (icon.isEmpty())
-            icon = appIconUrl(endpointId, qs(e.appId));
+        const QString icon = ids.isEmpty() ? appIconUrl(endpointId, qs(e.appId))
+                                           : windowIconUrl(ids.first(), endpointId, qs(e.appId));
         entries.push_back(QVariantMap{{S("key"), qs(e.key)},
                                       {S("endpointId"), endpointId},
                                       {S("endpointName"), endpointName(endpointId, first)},
@@ -793,6 +831,12 @@ void DesktopController::applyActivation() {
             m_shell->windowActivated(id);  // remote focus + input target, through the shell's one input path
     }
     if (id != m_reportedWindow) {
+        // Activating a window takes the remote focus, so by the first key the endpoint already names us as its
+        // focus owner: remember whose focus it was, for the "shared with" notice (decision 4).
+        m_sharedWith.clear();
+        const QVariantMap row = m_backendRows.value(id);
+        if (row.value(S("focusedByOther")).toBool())
+            m_sharedWith.insert(id, row.value(S("focusClientName")).toString().left(64));
         m_reportedWindow = id;
         m_sharedNoticeShown.clear();
         if (const D::Window* w = m_model.find(str(id)))
@@ -939,6 +983,11 @@ void DesktopController::savePlacement(const QString& id) {
 
 void DesktopController::flushPersistence() {
     m_saveTimer.stop();
+    if (!m_storeReady) {  // nothing was read yet: nothing of ours may replace what is stored
+        m_dirtyPlacements.clear();
+        m_stateDirty = false;
+        return;
+    }
     const QSet<QString> dirty = std::exchange(m_dirtyPlacements, {});
     for (const QString& id : dirty)
         savePlacement(id);
@@ -2035,10 +2084,11 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
 void DesktopController::noteSharedTyping(const QString& windowId) {
     // ADR 0010 decision 4: typing into a window another client is focused on is allowed, and said once.
     const QVariantMap row = m_backendRows.value(windowId);
-    if (!row.value(S("focusedByOther")).toBool() || m_sharedNoticeShown.contains(windowId))
+    const bool other = row.value(S("focusedByOther")).toBool();
+    if ((!other && !m_sharedWith.contains(windowId)) || m_sharedNoticeShown.contains(windowId))
         return;
     m_sharedNoticeShown.insert(windowId);
-    const QString name = row.value(S("focusClientName")).toString().left(64);
+    const QString name = other ? row.value(S("focusClientName")).toString().left(64) : m_sharedWith.take(windowId);
     emit m_backend->notification(S("info"), S("Shared with ") + (name.isEmpty() ? S("another client") : name),
                                  S("“%1” also has their focus. You are both typing into it; the last key wins.")
                                      .arg(row.value(S("title")).toString().left(80)));

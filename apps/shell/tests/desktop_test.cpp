@@ -771,6 +771,13 @@ TEST(Desktop, AnotherClientsFocusIsShownAndTypingIntoItIsAnnouncedOnce) {
     r.desktop->activate("b");  // this client takes the remote focus back
     r.sync();
     EXPECT_FALSE(r.row("b").value("focusedByOther").toBool());
+    // By the first key the endpoint already names this client as the focus owner (that is what activating does
+    // on a real agent): the notice still names the client the focus was taken from, once.
+    r.tap(in::key::H);
+    EXPECT_EQ(noticed.count(), 2);
+    EXPECT_EQ(noticed.last().value(1).toString(), "home-desktop");
+    r.tap(in::key::I);
+    EXPECT_EQ(noticed.count(), 2);
     // At start-up the window another client is working in is not the one that takes this client's focus.
     Rig s;
     s.backend.addDesktopWindow("x", "forge", 21, {800, 600});

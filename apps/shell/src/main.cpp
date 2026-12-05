@@ -13,7 +13,13 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
+#include <QRegularExpression>
+#include <QSocketNotifier>
 #include <QTimer>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <cmath>
 #include <cstdio>
 #include <memory>
 
@@ -153,9 +159,42 @@ public:
           m_windows(windows),
           m_desktop(desktop),
           m_done(std::move(done)) {}
+    // --script -: steps arrive on standard input, a line at a time, while the shell runs (end of input ends the
+    // script). Lets a test drive a running shell step by step, e.g. two shells against the same endpoints.
+    void readFromStdin() {
+        m_streaming = true;
+        ::fcntl(0, F_SETFL, ::fcntl(0, F_GETFL) | O_NONBLOCK);
+        auto* notifier = new QSocketNotifier(0, QSocketNotifier::Read, this);
+        connect(notifier, &QSocketNotifier::activated, this, [this, notifier] {
+            char buf[4096];
+            for (;;) {
+                const ssize_t n = ::read(0, buf, sizeof buf);
+                if (n > 0) {
+                    m_input.append(buf, static_cast<qsizetype>(n));
+                    continue;
+                }
+                if (n == 0) {  // end of input
+                    notifier->setEnabled(false);
+                    m_streaming = false;
+                }
+                break;
+            }
+            if (m_input.size() > (1 << 20))
+                m_input.clear();
+            for (qsizetype nl; (nl = m_input.indexOf('\n')) >= 0; m_input.remove(0, nl + 1))
+                m_steps += QString::fromUtf8(m_input.left(nl)).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+            if (m_idle && (!m_steps.isEmpty() || !m_streaming)) {
+                m_idle = false;
+                next();
+            }
+        });
+    }
     void next() {
         if (m_steps.isEmpty()) {
-            m_done();
+            if (m_streaming)
+                m_idle = true;  // more steps may arrive
+            else
+                m_done();
             return;
         }
         const QString step = m_steps.takeFirst().trimmed();
@@ -173,6 +212,9 @@ public:
             return true;
         };
         QKeyCombination kc;
+        // "release 640 600" lets go of the pointer button, "release Alt+Tab" of keys.
+        static const QRegularExpression xyRe(QStringLiteral("^-?[0-9.]+\\s+-?[0-9.]+$"));
+        const bool pointerRelease = verb == QLatin1String("release") && xyRe.match(rest).hasMatch();
         if (!window && verb != QLatin1String("wait")) {
             std::fprintf(stderr, "rws-shell: script: no window for step '%s'\n", qPrintable(step));
         } else if (verb == QLatin1String("leader")) {
@@ -185,7 +227,7 @@ public:
         } else if (verb == QLatin1String("hold")) {
             if (parseKey(&kc))
                 sendChord(window, kc, true, false);
-        } else if (verb == QLatin1String("release")) {
+        } else if (verb == QLatin1String("release") && !pointerRelease) {
             if (parseKey(&kc))
                 sendChord(window, kc, false, true);
         } else if (verb == QLatin1String("text")) {
@@ -380,7 +422,29 @@ public:
                                              {"minimised", w.value("minimised").toBool()},
                                              {"maximised", w.value("maximised").toBool()},
                                              {"snap", w.value("snap").toString()},
-                                             {"focusedByOther", w.value("focusedByOther").toBool()}});
+                                             {"focusedByOther", w.value("focusedByOther").toBool()},
+                                             {"focusClient", w.value("focusClientName").toString()},
+                                             {"icon", !w.value("iconUrl").toString().isEmpty()},
+                                             {"visible", w.value("visible").toBool()},
+                                             {"live", w.value("live").toBool()},
+                                             {"sizeWithheld", w.value("sizeWithheld").toBool()},
+                                             {"remote", QStringLiteral("%1x%2")
+                                                            .arg(w.value("remoteW").toInt())
+                                                            .arg(w.value("remoteH").toInt())}});
+                QJsonArray hosts;
+                for (const QVariant& v : m_desktop->hosts()) {
+                    const QVariantMap h = v.toMap();
+                    hosts.push_back(QJsonObject{{"name", h.value("endpointName").toString()},
+                                                {"online", h.value("online").toBool()},
+                                                {"canLaunch", h.value("canLaunch").toBool()},
+                                                {"load1", h.value("load1").toDouble()},
+                                                {"memAvailableMiB", std::floor(h.value("memAvailable").toDouble() / 1048576)},
+                                                {"apps", static_cast<int>(m_desktop->apps(h.value("endpointId").toString()).size())}});
+                }
+                o.insert(QStringLiteral("hosts"), hosts);
+                o.insert(QStringLiteral("layoutPending"), m_desktop->layoutPending());
+                o.insert(QStringLiteral("activeWindow"), m_desktop->activeWindowId());
+                o.insert(QStringLiteral("desktopTopology"), m_desktop->topologyFingerprint());
                 o.insert(QStringLiteral("desktopWindows"), dw);
                 o.insert(QStringLiteral("currentDesktop"), m_desktop->currentDesktop());
                 o.insert(QStringLiteral("desktops"), static_cast<int>(m_desktop->desktops().size()));
@@ -396,6 +460,8 @@ public:
             o.insert(QStringLiteral("localClipboardChars"), static_cast<int>(QGuiApplication::clipboard()->text().size()));
             std::fprintf(stderr, "STATE %s%s\n", rest.isEmpty() ? "" : qPrintable(rest + QLatin1Char(' ')),
                          QJsonDocument(o).toJson(QJsonDocument::Compact).constData());
+        } else if (verb == QLatin1String("echo")) {
+            std::fprintf(stderr, "ECHO %s\n", qPrintable(rest));  // a marker a driving test can wait for
         } else if (verb == QLatin1String("wait")) {
             delay = std::max(0, rest.toInt());
         } else if (!verb.isEmpty()) {
@@ -434,6 +500,8 @@ private:
     WindowManager* m_windows;
     DesktopController* m_desktop;
     std::function<void()> m_done;
+    QByteArray m_input;
+    bool m_streaming = false, m_idle = false;
     int m_display = -1;
 };
 
@@ -477,7 +545,8 @@ int main(int argc, char** argv) {
                                        "window <window> <action> [x y w h] | wpointer <window> <move|press|release> "
                                        "<x> <y> | dwin <window> <activate|minimise|restore|maximise|close|ontop|"
                                        "sticky|move X Y|resize W H|snap SLOT|desktop N|otherfocus|othermax> | "
-                                       "shot <png> | state [label] | wait <ms>.",
+                                       "shot <png> | state [label] | echo <marker> | wait <ms>. "
+                                       "'-' reads steps from standard input line by line while the shell runs.",
                                        "script");
     QCommandLineOption sizeOpt = opt("size",
                                      "Size WxH of the primary display's window (windowed mode), or of the headless "
@@ -664,7 +733,9 @@ int main(int argc, char** argv) {
 
     if (screenshotMode) {
         const QString out = cli.value(shotOpt);
-        const QStringList steps = cli.value(scriptOpt).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        QStringList steps = cli.value(scriptOpt).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        if (cli.value(scriptOpt).trimmed() == QLatin1String("-"))
+            steps.clear();
         auto* runner = new ScriptRunner(steps, &backend, &workspace, &shell, &windows, &desktop, [&windows, out] {
             QTimer::singleShot(250, qApp, [&windows, out] {
                 const QImage img = windows.grabAll();
@@ -675,12 +746,18 @@ int main(int argc, char** argv) {
             });
         });
         runner->setParent(&app);
+        if (cli.value(scriptOpt).trimmed() == QLatin1String("-"))
+            runner->readFromStdin();
         QTimer::singleShot(std::max(0, cli.value(afterOpt).toInt()), runner, [runner] { runner->next(); });
     } else if (cli.isSet(scriptOpt)) {
         // Interactive run with a script (integration tests under a real display server): runs once, keeps going.
-        const QStringList steps = cli.value(scriptOpt).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        QStringList steps = cli.value(scriptOpt).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        if (cli.value(scriptOpt).trimmed() == QLatin1String("-"))
+            steps.clear();
         auto* runner = new ScriptRunner(steps, &backend, &workspace, &shell, &windows, &desktop, [] {});
         runner->setParent(&app);
+        if (cli.value(scriptOpt).trimmed() == QLatin1String("-"))
+            runner->readFromStdin();
         QTimer::singleShot(std::max(0, cli.value(afterOpt).toInt()), runner, [runner] { runner->next(); });
     }
     return app.exec();
