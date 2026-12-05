@@ -111,6 +111,7 @@ foreach(f IN LISTS RWS_SHELL_QML)
   list(APPEND qml_paths qml/${f})
 endforeach()
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+include(qml/desktop/panel/panel.cmake)  # desktop-mode task bar and launcher (appends to qml_paths)
 # The QML module is a static library so the executable and the multi-window test share the real windows.
 qt_add_qml_module(rws_shell_qml STATIC URI Rws.Shell VERSION 1.0 QML_FILES ${qml_paths})
 
@@ -150,3 +151,5 @@ if(RWS_BUILD_TESTS AND RWS_SHELL_HAVE_WAYLAND)
             "${CMAKE_CURRENT_BINARY_DIR}/wayland-kwin-test")
   set_tests_properties(rws_shell_wayland_kwin PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT 120)
 endif()
+
+include(tests/panel/panel_tests.cmake)  # rws_panel_tests (QtQuickTest) and rws-panel-gallery
