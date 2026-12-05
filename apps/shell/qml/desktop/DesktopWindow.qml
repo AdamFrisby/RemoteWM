@@ -75,8 +75,8 @@ Window {
         target: desktop
         function onLauncherRequested() {
             if (!root.isUi) return
-            if (root.startItem) root.startItem.toggle()
-            else fallbackLauncher.open = !fallbackLauncher.open
+            // The panel's StartMenu listens to this signal itself; only the built-in fallback is driven from here.
+            if (!root.startItem) fallbackLauncher.open = !fallbackLauncher.open
         }
         function onWindowMenuRequested(id) {
             var w = desktop.windows.byId(id)
@@ -222,8 +222,8 @@ Window {
             readonly property string url: root.usePanel ? desktop.panelUrl("Taskbar") : ""
             active: url !== ""
             source: url
-            // The controller is injected explicitly: the panel's own lookup of the context property is a fallback.
-            onLoaded: { item.desktop = desktop; item.overlay = popupLayer }
+            // The panel reads the `desktop` context property itself (PanelContext): nothing is injected here.
+            onLoaded: item.overlay = popupLayer
         }
         Loader {
             id: fallbackBar
@@ -232,6 +232,9 @@ Window {
             sourceComponent: Component { FallbackTaskbar {} }
         }
         Binding { target: panelBar.item; property: "startMenuOpen"; value: root.launcherOpen; when: panelBar.status === Loader.Ready }
+        // The pager draws window rows (desktop coordinates) relative to this display's rectangle.
+        Binding { target: panelBar.item; property: "screenX"; value: root.displayRect.x; when: panelBar.status === Loader.Ready }
+        Binding { target: panelBar.item; property: "screenY"; value: root.displayRect.y; when: panelBar.status === Loader.Ready }
         Binding { target: panelBar.item; property: "screenWidth"; value: root.width; when: panelBar.status === Loader.Ready }
         Binding { target: panelBar.item; property: "screenHeight"; value: root.height; when: panelBar.status === Loader.Ready }
     }
@@ -246,7 +249,6 @@ Window {
         readonly property string url: root.usePanel ? desktop.panelUrl("StartMenu") : ""
         active: url !== "" && root.isUi
         source: url
-        onLoaded: item.desktop = desktop
     }
     Item {
         id: fallbackLauncher

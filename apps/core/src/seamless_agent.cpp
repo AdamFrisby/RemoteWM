@@ -86,6 +86,8 @@ v1::RemoteWindow toProtoWindow(const seamless::TrackedWindow& t, const std::stri
     out.set_max_height(dim(w.hints.max.h));
     out.set_inc_width(dim(w.hints.inc.w));
     out.set_inc_height(dim(w.hints.inc.h));
+    out.set_base_width(dim(w.hints.base.w));
+    out.set_base_height(dim(w.hints.base.h));
     out.set_icon_serial(w.iconSerial);
     out.set_desktop_file(w.desktopFile.substr(0, 255));
     out.set_maximised(w.state.maximised);

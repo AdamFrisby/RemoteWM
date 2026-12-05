@@ -211,15 +211,9 @@ FocusScope {
         open = false
         closed()
     }
-    // One request, one toggle: the menu listens to desktop.launcherRequested itself and the desktop surface may
-    // forward the same signal by calling toggle(); calls that arrive together count once.
-    property double lastToggleMs: 0
-    function toggle() {
-        var t = Date.now()
-        if (t - lastToggleMs < 120) return
-        lastToggleMs = t
-        if (open) close(); else show()
-    }
+    // The menu listens to desktop.launcherRequested itself (see the Connections above): that signal is the one
+    // way it is toggled; the desktop surface does not forward it.
+    function toggle() { if (open) close(); else show() }
     function launchItem(item, endpointId) {
         if (!item || !desktop) return
         var ep = endpointId || targetOf(item)

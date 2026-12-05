@@ -139,8 +139,20 @@ TEST(Snap, SizeHints) {
     EXPECT_EQ(applySizeHints({5000, 5000}, h), (Size{1000, 5000}));
     h.inc = {9, 18};  // a terminal: whole character cells above the minimum
     EXPECT_EQ(applySizeHints({300, 300}, h), (Size{200 + 99, 100 + 198}));
-    h.max = {100, 50};  // inconsistent hints: the minimum wins
-    EXPECT_EQ(applySizeHints({500, 500}, h), (Size{200, 100}));
+    h.max = {100, 50};  // inconsistent hints (max < min): the maximum is ignored
+    EXPECT_EQ(applySizeHints({150, 60}, h), (Size{200, 100}));
+    EXPECT_EQ(applySizeHints({500, 500}, h), (Size{200 + 297, 100 + 396}));
+    // xterm: base = borders + scrollbar, one cell = 6x13, minimum = base + one cell. Increments count from the
+    // base size, not from the minimum (the agent's rule; `base` is forwarded by core for this).
+    SizeHints x;
+    x.base = {19, 4};
+    x.inc = {6, 13};
+    x.min = {25, 17};
+    EXPECT_EQ(applySizeHints({499, 316}, x), (Size{19 + 80 * 6, 4 + 24 * 13}));
+    EXPECT_EQ(applySizeHints({504, 329}, x), (Size{19 + 80 * 6, 4 + 25 * 13}));
+    x.min = {30, 20};  // a minimum off the lattice: the first lattice size at or above it
+    EXPECT_EQ(applySizeHints({1, 1}, x), (Size{31, 30}));
+    EXPECT_EQ(applySizeHints({32, 31}, x), (Size{31, 30}));
 }
 
 TEST(Snap, FitContentNeverUpscalesAndCentres) {

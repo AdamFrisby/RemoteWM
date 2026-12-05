@@ -1642,6 +1642,8 @@ TEST(CoreBackendDesktop, WindowRowsCarryV3MetadataFocusOwnerHostColourAndIcons) 
             w.set_max_height(3000);
             w.set_inc_width(8);
             w.set_inc_height(16);
+            w.set_base_width(19);
+            w.set_base_height(4);
             w.set_icon_serial(17);
             w.set_desktop_file("firefox.desktop");
             w.set_focus_client_id("aaaaaaaa-0000-4000-8000-000000000001");
@@ -1668,6 +1670,8 @@ TEST(CoreBackendDesktop, WindowRowsCarryV3MetadataFocusOwnerHostColourAndIcons) 
     EXPECT_EQ(row.value("maxH").toInt(), 3000);
     EXPECT_EQ(row.value("incW").toInt(), 8);
     EXPECT_EQ(row.value("incH").toInt(), 16);
+    EXPECT_EQ(row.value("baseW").toInt(), 19);
+    EXPECT_EQ(row.value("baseH").toInt(), 4);
     EXPECT_EQ(row.value("iconSerial").toInt(), 17);
     EXPECT_EQ(row.value("desktopFile").toString(), QString("firefox.desktop"));
     EXPECT_EQ(row.value("focusClientId").toString(), QString("aaaaaaaa-0000-4000-8000-000000000001"));

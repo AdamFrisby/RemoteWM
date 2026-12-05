@@ -48,8 +48,12 @@ public:
     const std::vector<seamless::AppList>& pages();
     // Best-effort desktop entry id for a window's WM_CLASS; "" when nothing matches.
     std::string desktopFileFor(const std::string& wmClass, const std::string& wmInstance);
-    // Starts the entry. Returns an error token ("" = started): "unknown_app", "exec_failed".
-    std::string launch(std::string_view id);
+    // Starts the entry without waiting for the program: returns an error token ("unknown_app", "exec_failed")
+    // or "" with *reportFd set to a non-blocking descriptor the caller owns. That descriptor reaches end of file
+    // once the program was exec'd and delivers an errno (an int) when the exec failed; see launchOutcome().
+    std::string launch(std::string_view id, int* reportFd);
+    // Outcome of a started launch: 1 = the program runs, 0 = the exec failed, -1 = not known yet.
+    static int launchOutcome(int reportFd);
 
 private:
     void scan();

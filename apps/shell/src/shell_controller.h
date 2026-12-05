@@ -30,6 +30,10 @@ public:
     virtual bool desktopCommand(const QString& id, const QVariantMap& args) = 0;
     // Palette rows for the window manager: [{id, title, binding}].
     virtual QVariantList desktopCommands() const = 0;
+    // True when the held modifiers (rws::input Mod* bits of Shift / Ctrl / Alt) could still become one of the
+    // window manager's shortcuts ("Alt" before "Alt+Tab"). ShellController then holds such a modifier back from
+    // the remote until the next key decides, so a remote never sees a bare modifier tap around a shortcut.
+    virtual bool desktopChordPrefix(std::uint32_t /*heldMods*/) const { return false; }
 };
 
 class ShellController : public QObject {
@@ -156,6 +160,10 @@ public:
     bool handleKey(QKeyEvent* ev);
     // Same, from already-normalised values (tests and the Qt path share this).
     bool processKey(const rws::input::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text);
+    // Desktop mode: modifier presses held back from the remote (see DesktopHooks::desktopChordPrefix) are sent
+    // now, in order. Called before anything else the remote must see them for (a key, a click, the wheel).
+    void flushDeferredModifiers();
+    int deferredModifierCount() const { return static_cast<int>(m_deferredMods.size()); }
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 signals:
@@ -210,6 +218,13 @@ private:
     QElapsedTimer m_clock;
     QTimer m_tick;
     bool m_hud = false, m_leaderPending = false;
+    struct DeferredKey {
+        rws::input::KeyEvent ev;
+        int qtKey = 0, qtModifiers = 0;
+    };
+    bool routeKey(const rws::input::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text);
+    std::vector<DeferredKey> m_deferredMods;  // modifier presses not yet sent: they may start a WM shortcut
+    QSet<quint32> m_swallowedMods;            // modifier usages whose press a WM shortcut used up (release too)
     std::uint32_t m_physMods = 0,
                   m_staleMods = 0;  // modifier bits physically held / held but never sent to the current target
     QString m_view = QStringLiteral("workspace"), m_paletteMode = QStringLiteral("commands");
@@ -231,8 +246,8 @@ private:
     QString m_hoverTile;
     bool m_captured = false, m_relative = false;
     double m_relAccumX = 0, m_relAccumY = 0;  // fractional relative motion not yet sent
-    QHash<QString, bool> m_eligible;    // session id -> can receive input
-    QHash<QString, QString> m_presets;  // session id -> modifier preset applied
+    QHash<QString, bool> m_eligible;          // session id -> can receive input
+    QHash<QString, QString> m_presets;        // session id -> modifier preset applied
     FocusReport m_lastReport;
     bool m_haveReport = false;
     QPointF m_lastGlobalPos;

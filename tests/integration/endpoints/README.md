@@ -91,8 +91,8 @@ test desktop, where it stays until it is closed or the endpoint is restarted.
     # add: --launch rws-xcalc.desktop --launch-class XCalc   (really opens a calculator on that desktop)
 
 checks the v3 handshake, presence, window metadata, the catalogue and its icons, refusal of unknown ids,
-host statistics and a window icon. (`scripts/endpoints.sh verify` does not call it yet; it keeps running the
-v2 checks, which must stay green against a v3 agent.) v2 controllers keep exclusive input among themselves,
+host statistics and a window icon. `scripts/endpoints.sh verify` runs it (without `--launch`) for every agent,
+after the v2 checks, which must stay green against a v3 agent; it needs one free controller slot. v2 controllers keep exclusive input among themselves,
 exactly as described above, while v3 clients inject alongside.
 
 From inside another container (e.g. `RWS_DOCKER_ARGS="--network rws-endpoints" scripts/dev.sh ...`) the

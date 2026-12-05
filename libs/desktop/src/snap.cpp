@@ -42,17 +42,26 @@ SnapSlot snapSlotFromString(std::string_view name) noexcept {
 }
 
 Size applySizeHints(Size wanted, const SizeHints& hints) noexcept {
-    const int minW = std::max(1, hints.min.w), minH = std::max(1, hints.min.h);
-    int w = std::max(wanted.w, minW), h = std::max(wanted.h, minH);
-    if (hints.max.w > 0)
-        w = std::min(w, std::max(hints.max.w, minW));
-    if (hints.max.h > 0)
-        h = std::min(h, std::max(hints.max.h, minH));
-    if (hints.inc.w > 1)
-        w = minW + (w - minW) / hints.inc.w * hints.inc.w;
-    if (hints.inc.h > 1)
-        h = minH + (h - minH) / hints.inc.h * hints.inc.h;
-    return {w, h};
+    // Mirrors rws::seamless::constrainSize (what the agent applies), so the frame predicts the size it will get.
+    const auto axis = [](int v, int mn, int mx, int inc, int base) {
+        mn = std::max(mn, 1);
+        v = std::max(v, mn);
+        if (mx >= mn)
+            v = std::min(v, mx);
+        if (inc > 1) {
+            if (base <= 0)
+                base = mn;  // ICCCM: the minimum size stands in for a missing base size
+            if (v >= base) {
+                int r = base + (v - base) / inc * inc;
+                if (r < mn && (mx < mn || r <= mx - inc))
+                    r += inc;
+                v = std::max(r, 1);
+            }
+        }
+        return v;
+    };
+    return {axis(wanted.w, hints.min.w, hints.max.w, hints.inc.w, hints.base.w),
+            axis(wanted.h, hints.min.h, hints.max.h, hints.inc.h, hints.base.h)};
 }
 
 Rect Display::workArea() const noexcept {

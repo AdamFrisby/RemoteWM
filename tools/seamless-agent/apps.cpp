@@ -424,7 +424,9 @@ std::string AppCatalogue::desktopFileFor(const std::string& wmClass, const std::
     return found;
 }
 
-std::string AppCatalogue::launch(std::string_view id) {
+std::string AppCatalogue::launch(std::string_view id, int* reportFd) {
+    if (!reportFd) return "exec_failed";
+    *reportFd = -1;
     const DesktopApp* app = find(id);
     if (!app) return "unknown_app";
     std::vector<std::string> argv = parseExec(app->exec, app->entry.name, app->path);
@@ -464,14 +466,22 @@ std::string AppCatalogue::launch(std::string_view id) {
         ::_exit(127);
     }
     ::close(report[1]);
+    // Only the intermediate child is waited for (it forks once and exits); the program's exec is reported through
+    // the pipe, which the caller watches from its event loop, so a slow start never stalls the agent.
     int status = 0;
     while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) { ::close(report[0]); return "exec_failed"; }
+    (void)::fcntl(report[0], F_SETFL, ::fcntl(report[0], F_GETFL) | O_NONBLOCK);
+    *reportFd = report[0];
+    return "";
+}
+
+int AppCatalogue::launchOutcome(int reportFd) {
     int err = 0;
-    pollfd p{report[0], POLLIN, 0};
-    bool failed = !WIFEXITED(status) || WEXITSTATUS(status) != 0;
-    if (!failed && ::poll(&p, 1, 2000) > 0) failed = ::read(report[0], &err, sizeof err) > 0;  // EOF = exec happened
-    ::close(report[0]);
-    return failed ? "exec_failed" : "";
+    const ssize_t n = ::read(reportFd, &err, sizeof err);
+    if (n == 0) return 1;                                    // end of file: close-on-exec closed it, the program runs
+    if (n > 0) return 0;                                     // the child reported why exec failed
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : 0;
 }
 
 }  // namespace rws::agent

@@ -1638,6 +1638,8 @@ void CoreBackend::rebuild() {
             {S("maxH"), hint(w.max_height())},
             {S("incW"), hint(w.inc_width())},
             {S("incH"), hint(w.inc_height())},
+            {S("baseW"), hint(w.base_width())},
+            {S("baseH"), hint(w.base_height())},
             {S("iconSerial"), static_cast<int>(w.icon_serial())},
             {S("desktopFile"), Q(w.desktop_file()).left(255)},
             {S("focusClientId"), Q(w.focus_client_id()).left(64)},

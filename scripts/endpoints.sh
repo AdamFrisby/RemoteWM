@@ -68,7 +68,7 @@ verify() {
   if "${run[@]}" 127.0.0.1 13390 rws wrongpw1 nla '#0f6a6a' /out/neg.png >/dev/null 2>&1; then
     echo "FAIL 127.0.0.1:13390 accepted a wrong password"; rc=1; else echo "OK   127.0.0.1:13390 rejects a wrong password"; fi
   rm -f "$OUT/neg.png"
-  echo "== Seamless window agents (ADR 0009; stdlib client on the host: window list, focus, per-window streams, input, static keyframe, 2nd controller) =="
+  echo "== Seamless window agents (ADR 0009 v2 checks: window list, focus, per-window streams, input, static keyframe, 2nd controller; ADR 0010 v3 checks) =="
   if [ -x "${RWS_SEAMLESS_BIN:-$ROOT/build/seamless/bin}/rws-seamless-agent" ]; then
     # The agent serves up to four controllers at once (one owns input), so the checks run next to a connected
     # demo core; only if every slot is taken do they fall back to a private agent instance in the container (--exec).
@@ -82,6 +82,10 @@ verify() {
       python3 "$DIR/verify/seamless_check.py" 127.0.0.1 "$sport" --exec "rws-endpoints-$name-1" \
           --expect-title "$title" --expect-title xclock --expect-title xeyes --focus \
           --per-window --stream-title "$title" --stream-colour "$colour" || rc=1
+      # Protocol v3 (ADR 0010, desktop mode): handshake with a client identity, presence, window metadata and
+      # icons, the launcher catalogue, refusal of unknown ids, host statistics. Needs one free controller slot.
+      python3 "$DIR/verify/seamless_v3_check.py" 127.0.0.1 "$sport" --expect-app debian-xterm.desktop \
+          --expect-app rws-xclock.desktop --expect-app rws-xcalc.desktop || rc=1
       # X server prerequisites of per-window capture and input injection.
       local ext; ext=$(docker exec -u rws -e DISPLAY=:1 "rws-endpoints-$name-1" xdpyinfo 2>/dev/null | grep -cE '^ +(Composite|DAMAGE|XFIXES|XTEST|MIT-SHM)$' || true)
       if [ "$ext" = 5 ]; then echo "OK   $name X server has Composite, DAMAGE, XFIXES, XTEST, MIT-SHM"

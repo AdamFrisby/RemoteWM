@@ -308,10 +308,9 @@ TEST(Desktop, AltTabWalksMruOrderAndCommitsWhenAltIsReleased) {
     EXPECT_FALSE(r.desktop->switcher().value("open").toBool());
     EXPECT_EQ(r.desktop->activeWindowId(), "a");
     EXPECT_EQ(r.shell.targetWindowId(), "a");
-    // No Tab ever reached a remote, and the Alt the old window saw go down was released there.
-    for (const QString& k : r.keysSent())
-        EXPECT_FALSE(k.contains(":Tab")) << k.toStdString();
-    EXPECT_FALSE(r.backend.only("release_all:forge").isEmpty());
+    // Nothing ever reached a remote: no Tab, and not the Alt / Shift either (they were held back until the
+    // shortcut used them up), so there is nothing to release there.
+    EXPECT_TRUE(r.keysSent().isEmpty()) << r.keysSent().join(' ').toStdString();
     // A quick Alt+Tab toggles between the two most recent windows.
     r.chord({in::key::LeftAlt}, in::key::Tab);
     EXPECT_EQ(r.desktop->activeWindowId(), "c");
@@ -363,6 +362,88 @@ TEST(Desktop, WindowManagerShortcutsNeverReachARemoteOtherKeysDo) {
     EXPECT_TRUE(r.backend.log.contains("window:a:close"));
     for (const QString& k : r.keysSent())
         EXPECT_FALSE(k.contains(":F4")) << k.toStdString();
+}
+
+// A modifier that may begin a window-manager shortcut is held back until the next key decides, so the remote
+// never sees a bare Alt / Ctrl / Shift tap around a shortcut (which opens menus in many applications).
+TEST(Desktop, ModifiersOfAShortcutNeverReachTheRemoteOthersArriveInOrder) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
+    r.backend.addDesktopWindow("b", "forge", 12, {800, 600});
+    r.sync();
+    r.desktop->activate("a");
+    r.backend.log.clear();
+    const auto names = [&r] {
+        QStringList out;
+        for (const QString& k : r.keysSent())
+            out << k.section(':', 2, 3);
+        return out;
+    };
+    // Alt+Tab: nothing at all is sent, not even Alt, and no release-all is needed.
+    r.key(in::key::LeftAlt, true);
+    EXPECT_EQ(r.shell.deferredModifierCount(), 1);
+    EXPECT_TRUE(r.keysSent().isEmpty());
+    r.tap(in::key::Tab);
+    EXPECT_TRUE(r.desktop->switcher().value("open").toBool());
+    r.key(in::key::LeftAlt, false);  // the held-back Alt still commits the switcher
+    EXPECT_FALSE(r.desktop->switcher().value("open").toBool());
+    EXPECT_EQ(r.desktop->activeWindowId(), "b");
+    EXPECT_TRUE(r.keysSent().isEmpty()) << r.keysSent().join(' ').toStdString();
+    EXPECT_EQ(r.shell.deferredModifierCount(), 0);
+    // Ctrl before Meta+Ctrl+Right (next desktop): neither Ctrl nor the rest.
+    while (r.desktop->desktops().size() < 2)
+        r.desktop->addDesktop();
+    r.desktop->switchDesktop(0);
+    r.key(in::key::LeftCtrl, true);
+    r.key(in::key::LeftGui, true);
+    r.tap(in::key::Right);
+    r.key(in::key::LeftGui, false);
+    r.key(in::key::LeftCtrl, false);
+    EXPECT_EQ(r.desktop->currentDesktop(), 1);
+    EXPECT_TRUE(r.keysSent().isEmpty()) << r.keysSent().join(' ').toStdString();
+    r.desktop->switchDesktop(0);
+    r.desktop->activate("b");
+    r.backend.log.clear();
+    // Alt+X is not a shortcut: Alt goes first, then X, then the releases, exactly as typed.
+    r.key(in::key::LeftAlt, true);
+    r.tap(in::key::X);
+    r.key(in::key::LeftAlt, false);
+    EXPECT_EQ(names(), (QStringList{"down:LeftAlt", "down:X", "up:X", "up:LeftAlt"}));
+    r.backend.log.clear();
+    // Shift+A, with auto-repeat of the held modifier in between.
+    r.key(in::key::LeftShift, true);
+    r.key(in::key::LeftShift, true, true);
+    r.tap(in::key::A);
+    r.key(in::key::LeftShift, false);
+    EXPECT_EQ(names(), (QStringList{"down:LeftShift", "down:A", "up:A", "up:LeftShift"}));
+    r.backend.log.clear();
+    // A modifier pressed and released on its own is a tap the remote does get (Alt alone focuses a menu bar).
+    r.tap(in::key::LeftAlt);
+    EXPECT_EQ(names(), (QStringList{"down:LeftAlt", "up:LeftAlt"}));
+    r.backend.log.clear();
+    // Shift+click: the remote sees Shift before the button.
+    r.key(in::key::LeftShift, true);
+    EXPECT_TRUE(r.keysSent().isEmpty());
+    r.shell.windowPointer("b", 1, 20, 20, 0, Qt::LeftButton, 0, 0);
+    r.shell.windowPointer("b", 2, 20, 20, 0, Qt::LeftButton, 0, 0);
+    r.key(in::key::LeftShift, false);
+    QStringList order;
+    for (const QString& l : r.backend.log)
+        if (l.startsWith("key:") || l.startsWith("ptr:"))
+            order << l.section(':', 0, 0) + ":" + l.section(':', 2, 2);
+    ASSERT_GE(order.size(), 3);
+    EXPECT_EQ(order.first(), "key:down");
+    EXPECT_EQ(order.at(1), "ptr:press");
+    EXPECT_EQ(order.last(), "key:up");
+    r.backend.log.clear();
+    // A modifier already sent when the shortcut completes (Alt+X, then Tab) is released on the remote.
+    r.key(in::key::LeftAlt, true);
+    r.tap(in::key::X);
+    r.tap(in::key::Tab);
+    r.key(in::key::LeftAlt, false);
+    EXPECT_TRUE(r.backend.log.contains("release_all:forge"));
+    for (const QString& k : r.keysSent())
+        EXPECT_FALSE(k.contains(":Tab")) << k.toStdString();
 }
 
 TEST(Desktop, LeaderStillWorksAndTheKeymapIsData) {

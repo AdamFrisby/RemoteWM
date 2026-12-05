@@ -697,7 +697,33 @@ int main(int argc, char** argv) {
         }));
         return c.send(encode(st));
     };
-    // Returns the error token ("" = ok, "-" = already answered, "io" = connection dead) of one v3 request.
+    // Launches whose exec has not been confirmed yet. Their report pipes are part of the poll set.
+    struct PendingLaunch {
+        int client;
+        std::uint64_t req;
+        int fd;
+        std::uint64_t deadline;
+        std::string app;
+    };
+    std::vector<PendingLaunch> launches;
+    auto settleLaunches = [&]() {
+        const std::uint64_t now = nowMs();
+        for (auto it = launches.begin(); it != launches.end();) {
+            int outcome = AppCatalogue::launchOutcome(it->fd);
+            if (outcome < 0 && now >= it->deadline) outcome = 1;  // forked and still not exec'd: do not hold the answer
+            if (outcome < 0) { ++it; continue; }
+            ::close(it->fd);
+            std::fprintf(stderr, "rws-seamless-agent: controller #%d launch app=%s: %s\n", it->client, it->app.c_str(),
+                         outcome ? "started" : "exec_failed");
+            for (auto& c : clients)
+                if (c->id == it->client && !c->dead &&
+                    !c->send(encode(RequestResult{it->req, outcome != 0, outcome ? "" : "exec_failed"})))
+                    c->dead = true;
+            it = launches.erase(it);
+        }
+    };
+    // Returns the error token ("" = ok, "-" = already answered or answered later, "io" = connection dead) of one
+    // v3 request.
     auto executeV3 = [&](Client& client, const Request& r) -> std::string {
         if (!client.v2) return "hello_required";
         if (client.version < 3) return "unsupported_version";
@@ -712,11 +738,18 @@ int main(int argc, char** argv) {
             }
             case Request::Kind::Launch: {
                 catalogue.refresh();
-                const std::string err = catalogue.launch(r.app);
+                if (launches.size() >= 32) return "exec_failed";  // far more starts in flight than anybody clicks
+                int fd = -1;
+                const std::string err = catalogue.launch(r.app, &fd);
                 // The id only: it names an installed desktop entry; what that entry executes is never logged.
-                std::fprintf(stderr, "rws-seamless-agent: controller #%d launch app=%s: %s\n", client.id,
-                             catalogue.find(r.app) ? r.app.c_str() : "(unknown id)", err.empty() ? "started" : err.c_str());
-                return err;
+                if (!err.empty()) {
+                    std::fprintf(stderr, "rws-seamless-agent: controller #%d launch app=%s: %s\n", client.id,
+                                 catalogue.find(r.app) ? r.app.c_str() : "(unknown id)", err.c_str());
+                    return err;
+                }
+                // The result is sent when the exec is known to have happened (settleLaunches): the loop goes on.
+                launches.push_back({client.id, r.req, fd, nowMs() + 2000, r.app});
+                return "-";
             }
             case Request::Kind::SubscribeStats:
                 client.statsIntervalMs = r.intervalMs;
@@ -960,6 +993,7 @@ int main(int argc, char** argv) {
             if (!frames.empty()) frames += encode(Sync{++c->syncSent});
             if (!frames.empty() && !c->send(frames)) c->dead = true;
         }
+        settleLaunches();
         for (auto& c : clients)
             if (!c->dead && !c->flush()) c->dead = true;
         if (!reap()) { shutdownAll(); return 0; }
@@ -987,6 +1021,10 @@ int main(int argc, char** argv) {
             timeout = std::min(timeout, now >= due ? 0 : static_cast<int>(due - now));
         }
         if (const int t = input.timeoutMs(now); t >= 0) timeout = std::min(timeout, t);
+        for (const PendingLaunch& l : launches) {  // after the clients: their indices above stay valid
+            fds.push_back({l.fd, POLLIN, 0});
+            timeout = std::min(timeout, l.deadline > now ? static_cast<int>(std::min<std::uint64_t>(l.deadline - now, 1000)) : 0);
+        }
         if (poll(fds.data(), fds.size(), timeout) < 0 && errno != EINTR) return 1;
         acceptable = listener >= 0 && (fds[1].revents & POLLIN);
         for (std::size_t i = 0; i < clients.size(); ++i)

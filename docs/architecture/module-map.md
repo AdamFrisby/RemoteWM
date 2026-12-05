@@ -14,7 +14,7 @@ No toolchain is assumed on the host. Everything builds/tests inside the `rws-dev
     scripts/dev.sh ctest --test-dir build/<name> --output-on-failure
 
 `RWS_MODULES` selects which module directories are configured (list a module's dependencies too);
-default is all. Use a private build directory `build/<name>` per work stream. `-DRWS_SANITIZE=address,undefined` enables sanitizers.
+default (unset or empty) is all. Use a private build directory `build/<name>` per work stream. `-DRWS_SANITIZE=address,undefined` enables sanitizers.
 Container notes: runs as your uid, repo mounted at the same absolute path, `QT_QPA_PLATFORM=offscreen` by default,
 no network namespaces shared with the host unless `RWS_DOCKER_ARGS="--network host"`.
 Available in the image: Qt 6 (base, declarative, private headers, shadertools), FreeRDP 3 + WinPR dev, SQLite3,
@@ -30,7 +30,7 @@ xrdp, TigerVNC (Xvnc), x11vnc, Xvfb, openbox, xterm, xdotool, ImageMagick, clang
   public headers in `libs/<m>/include/rws/<m>/`, namespace `rws::<m>`, tests in `libs/<m>/tests/` registered with
   `rws_add_test(rws_<m>_tests SOURCES ... DEPS rws::<m>)` (GTest; label `integration` for tests needing servers).
 - Qt policy: domain/logic libraries are Qt-free standard C++ (`base, domain, frame, layout, input, storage, vault,
-  wol, network, clipboard, audio, projection`, protocol engines). QtCore/QtNetwork are allowed in `libs/ipc`,
+  wol, network, clipboard, audio, projection, desktop`, protocol engines). QtCore/QtNetwork are allowed in `libs/ipc`,
   `apps/core`, `apps/cli`, `apps/companion` and worker executables (event loop, local sockets, processes).
   QtQuick only in `apps/shell` and `libs/render`.
 - Licensing: project is MIT. No GPL code linked or copied into shipping targets (design §21.5, §49.8).
@@ -38,7 +38,10 @@ xrdp, TigerVNC (Xvnc), x11vnc, Xvfb, openbox, xterm, xdotool, ImageMagick, clang
 - Treat all remote protocol and IPC input as hostile: bounds-check, cap sizes, checked arithmetic (§26.10, §32.5).
 - Unsupported features are reported as `ErrorCode::Unsupported` / capability false. Never fake success (§40.1).
 - Only edit files inside directories you own. Do not edit the top-level `CMakeLists.txt`, `cmake/`, or other modules;
-  report needed cross-module changes instead. Do not run `git add/commit/push` (the integrator commits).
+  report needed cross-module changes instead (the integration stream owns the whole tree and makes them).
+- Each stream commits and pushes its own paths: `git add` only the files you own (never `git add -A`), small
+  commits with a module prefix in the subject, `git pull --rebase` when a push is rejected. Never rewrite published
+  history and never commit build output, secrets or screenshots other than the documented ones.
 
 ## Ownership
 
@@ -50,6 +53,7 @@ xrdp, TigerVNC (Xvnc), x11vnc, Xvfb, openbox, xterm, xdotool, ImageMagick, clang
 | `libs/domain` | Domain model, capabilities, session state machine, command registry (§8, §9, §14, §23.4) |
 | `libs/layout` | Zones, topology fingerprint/match, remap, directional focus, fit, coordinate transforms (§11, §27) |
 | `libs/input` | Leader/ownership state machines, key state tracking, modifier profiles, key maps, pointer (§12, §13, §28) |
+| `libs/desktop` | Desktop-mode window-manager logic, Qt-free: window model, stacking/MRU, virtual desktops, snap geometry, placement matching, Alt+Tab, task bar grouping (ADR 0010) |
 | `libs/storage` | SQLite schema/migrations/repositories/import-export (§29) |
 | `libs/vault` | Credential vault, secure buffers, OS sealing, one-shot delivery (§15) |
 | `libs/wol`, `libs/network`, `apps/companion` | Wake-on-LAN, reachability, relay companion (§18, §31) |
@@ -59,9 +63,13 @@ xrdp, TigerVNC (Xvnc), x11vnc, Xvfb, openbox, xterm, xdotool, ImageMagick, clang
 | `apps/core` | `rws-core` daemon (§20.2) |
 | `apps/cli` | `rws` CLI (§30) |
 | `apps/shell`, `libs/render` | `rws-shell` Qt Quick UI (§10, §12, §21.3) |
+| `apps/shell/src/desktop_controller.*`, `apps/shell/qml/desktop/*.qml` | Desktop mode window manager: binds `libs/desktop` to QML, window frames, switcher, overview (ADR 0010) |
+| `apps/shell/qml/desktop/panel/**`, `apps/shell/tests/panel` | Desktop mode panel: task bar, launcher, pager, host status (ADR 0010); talks only to the `desktop` object |
+| `apps/shell/src/core_backend.*`, `apps/core/src/desktop.cpp` | Desktop mode core surface: client identity, placement history, launcher, host statistics, presence (ADR 0010) |
 | `tools/*`, `tests/*` | Each subdirectory independently owned (auto-discovered by CMake) |
 | `docs`, `packaging`, `.github`, `third_party` | Docs, ADRs, CI, packaging |
-| `libs/seamless` | Seamless application windows: remote windows as local host-coloured windows (ADR 0009) |
+| `libs/seamless`, `tools/seamless-agent` | Seamless application windows: agent protocol v1–v3, per-window capture, input injection, `rws-seamless-agent` (ADR 0009, ADR 0010) |
+| `scripts/demo.sh`, `scripts/endpoints.sh`, `tests/integration/endpoints` | Dockerised test endpoints and the end-to-end demo (integration stream) |
 
 ## Working rules for concurrent work streams (phase 2 onward)
 

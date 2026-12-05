@@ -31,14 +31,17 @@ enum class SnapSlot : std::uint8_t {
 const char* toString(SnapSlot slot) noexcept;
 SnapSlot snapSlotFromString(std::string_view name) noexcept;  // unknown -> None
 
-// ICCCM-style size hints mirrored from the endpoint. max 0 = unbounded, inc 0/1 = any size.
+// ICCCM-style size hints mirrored from the endpoint. max 0 = unbounded, inc 0/1 = any size, base 0 = unset
+// (increments then count from the minimum size, as ICCCM says).
 struct SizeHints {
     Size min{1, 1};
     Size max{0, 0};
     Size inc{0, 0};
+    Size base{0, 0};
     friend bool operator==(const SizeHints&, const SizeHints&) = default;
 };
-// The nearest size the window accepts: clamped to min/max, rounded down to whole increments above the minimum.
+// The nearest size the window accepts: clamped to min/max, rounded down to base + n * inc (never below the
+// minimum). The same rule the agent applies (rws::seamless::constrainSize), so a frame predicts the size it gets.
 Size applySizeHints(Size wanted, const SizeHints& hints) noexcept;
 
 struct Display {

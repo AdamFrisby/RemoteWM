@@ -44,18 +44,19 @@ Item {
             compare(opened.count, 1)
             tryCompare(need(root, "searchField"), "activeFocus", true)
             verify(menu.flat.length > 0)
-            wait(150)
             mock.launcherRequested()                          // the start button toggles
             verify(!menu.open)
         }
-        function test_forwarded_launcher_request_counts_once() {
-            // The desktop surface also reacts to launcherRequested and calls toggle(): still one toggle.
-            mock.launcherRequested(); menu.toggle()
+        function test_every_launcher_request_toggles_once() {
+            // desktop.launcherRequested is the only path (the desktop surface does not forward it): no debounce.
+            mock.launcherRequested()
             verify(menu.open)
-            wait(150)
-            menu.toggle(); mock.launcherRequested()
+            mock.launcherRequested()
             verify(!menu.open)
-            wait(150)
+            menu.toggle()
+            verify(menu.open)
+            menu.toggle()
+            verify(!menu.open)
             menu.show(); menu.show()
             verify(menu.open)
             menu.close()

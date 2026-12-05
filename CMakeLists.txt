@@ -15,7 +15,8 @@ set(RWS_SANITIZE "" CACHE STRING "Sanitizers, e.g. address,undefined")
 
 # Every module is an independent subdirectory. Configure a subset with e.g.
 #   -DRWS_MODULES="libs/base;libs/layout"
-# (a module's dependencies must be listed too). Default: everything present.
+# (a module's dependencies must be listed too). Default (empty): everything present. The default is deliberately
+# not stored in the cache, so an existing build tree picks up modules added later.
 set(RWS_ALL_MODULES
     libs/base libs/domain libs/frame schemas/proto libs/ipc
     libs/layout libs/input libs/desktop libs/storage libs/vault libs/network libs/wol
@@ -23,7 +24,10 @@ set(RWS_ALL_MODULES
     workers/vnc workers/rdp
     apps/core apps/cli apps/companion apps/shell
     tools tests)
-set(RWS_MODULES "${RWS_ALL_MODULES}" CACHE STRING "Modules to configure")
+set(RWS_MODULES "" CACHE STRING "Modules to configure (empty = all)")
+if(NOT RWS_MODULES)
+  set(RWS_MODULES "${RWS_ALL_MODULES}")
+endif()
 
 include(RwsHelpers)
 if(RWS_BUILD_TESTS)

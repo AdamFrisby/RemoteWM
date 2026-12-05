@@ -448,6 +448,7 @@ void DesktopController::syncWindows() {
         s.hints.min = {std::max(1, r.value(S("minW")).toInt()), std::max(1, r.value(S("minH")).toInt())};
         s.hints.max = {std::max(0, r.value(S("maxW")).toInt()), std::max(0, r.value(S("maxH")).toInt())};
         s.hints.inc = {std::max(0, r.value(S("incW")).toInt()), std::max(0, r.value(S("incH")).toInt())};
+        s.hints.base = {std::max(0, r.value(S("baseW")).toInt()), std::max(0, r.value(S("baseH")).toInt())};
         return s;
     };
 
@@ -1763,6 +1764,15 @@ QVariantList DesktopController::desktopCommands() const {
         out.push_back(QVariantMap{{S("id"), S(c.id)}, {S("title"), S(c.title)}, {S("binding"), binding}});
     }
     return out;
+}
+
+bool DesktopController::desktopChordPrefix(std::uint32_t heldMods) const {
+    if (!m_active || heldMods == 0 || m_panelActive)
+        return false;
+    for (const Binding& b : m_bindings)
+        if ((b.chord.mods & heldMods) == heldMods)
+            return true;
+    return false;
 }
 
 bool DesktopController::desktopKey(const in::KeyEvent& ev, int qtKey, int) {

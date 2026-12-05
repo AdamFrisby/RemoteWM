@@ -371,8 +371,10 @@ const std::vector<ShellController::CommandDef>& ShellController::commandDefs() c
         {S("clipboard.history"), S("Clipboard provenance"), S("Media & data"), {}},
         {S("clipboard.paste"), S("Paste into focused endpoint"), S("Media & data"), {}},
         {S("clipboard.copy_to_local"), S("Copy the remote clipboard to this computer"), S("Media & data"), {}},
-        {S("clipboard.local_offers.toggle"), S("Announce local copies to the clipboard broker on / off"),
-         S("Media & data"), {}},
+        {S("clipboard.local_offers.toggle"),
+         S("Announce local copies to the clipboard broker on / off"),
+         S("Media & data"),
+         {}},
         {S("clipboard.clear"), S("Clear clipboard"), S("Media & data"), {}},
         {S("clipboard.offer.accept"), S("Clipboard: allow pending transfer"), S("Media & data"), {}},
         {S("clipboard.offer.reject"), S("Clipboard: block pending transfer"), S("Media & data"), {}},
@@ -469,6 +471,10 @@ void ShellController::setDesktopUiActive(bool active) {
 }
 
 void ShellController::releaseHeldInput() {
+    // Modifiers still held back were never sent: there is nothing to release for them on the remote.
+    for (const DeferredKey& d : m_deferredMods)
+        m_swallowedMods.insert(d.ev.usage);
+    m_deferredMods.clear();
     execute(m_router.appDeactivated(nowNs()));
     m_staleMods = m_physMods;
     updateLeaderState(nullptr);
@@ -768,16 +774,18 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
         return m_backend->setWorkspaceProtected(ws.value(S("id")).toString(), !ws.value(S("layoutProtected")).toBool());
     }
     if (id == S("view.mode.toggle") || id == S("view.mode.desktop") || id == S("view.mode.tiles"))
-        return setMode(id == S("view.mode.toggle") ? (m_desktop ? S("tiles") : S("desktop"))
-                                                    : id == S("view.mode.desktop") ? S("desktop") : S("tiles"));
+        return setMode(id == S("view.mode.toggle")    ? (m_desktop ? S("tiles") : S("desktop"))
+                       : id == S("view.mode.desktop") ? S("desktop")
+                                                      : S("tiles"));
     if (id.startsWith(S("desktop.")))
         return m_desktop && m_desktopHooks && m_desktopHooks->desktopCommand(id, args);
     if (m_desktop && m_desktopHooks && id == S("workspace.overview"))
         return m_desktopHooks->desktopCommand(S("desktop.overview"), args);
     if (id == S("view.seamless.toggle")) {
         if (m_desktop) {
-            emit m_backend->notification(S("info"), S("Seamless windows"),
-                                         S("Desktop mode already shows remote windows; switch to the tile workspace first"));
+            emit m_backend->notification(
+                S("info"), S("Seamless windows"),
+                S("Desktop mode already shows remote windows; switch to the tile workspace first"));
             return false;
         }
         m_seamless = !m_seamless;
@@ -1089,8 +1097,8 @@ void ShellController::execute(const in::Actions& actions) {
             ownerChanged = true;
             if (m_adapter && m_inhibitHostShortcuts) {
                 // Desktop mode keeps host shortcuts inhibited throughout: Alt+Tab, Meta+… are its own.
-                const bool remote = m_desktop || owner == in::Ownership::RemoteFocused ||
-                                    owner == in::Ownership::RemoteExclusive;
+                const bool remote =
+                    m_desktop || owner == in::Ownership::RemoteFocused || owner == in::Ownership::RemoteExclusive;
                 if (remote != m_adapter->shortcutsInhibited())
                     (void)m_adapter->setSystemShortcutsInhibited(remote);
             }
@@ -1255,9 +1263,68 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
     }
     // Desktop mode: the window manager sees keys first. Its shortcuts never reach a remote; the Leader, native text
     // entry, the shell's own dialogs and exclusive capture take precedence over it.
-    if (m_desktop && m_desktopHooks && !m_router.leader().pending() && !shellUiActive() &&
-        !m_captured && m_desktopHooks->desktopKey(rawEv, qtKey, qtModifiers))
+    const bool wm = m_desktop && m_desktopHooks && !m_router.leader().pending() && !shellUiActive() && !m_captured;
+    if (!wm) {
+        flushDeferredModifiers();
+        m_swallowedMods.clear();
+        return routeKey(rawEv, qtKey, qtModifiers, text);
+    }
+    // A modifier that may begin a window-manager shortcut (Alt before Alt+Tab) is held back until the next key
+    // decides: the shortcut uses it up (the remote never sees it), anything else sends it first, in order. A
+    // click or the wheel sends it too (pointerEvent), and released on its own it reaches the remote as the tap
+    // it was. Without this the remote would see Alt go down and up around every Alt+Tab, which opens menus.
+    const std::uint32_t deferrable = ownBit & (in::ModShift | in::ModCtrl | in::ModAlt);
+    const auto deferredAt = [this](in::Usage usage) {
+        return std::find_if(m_deferredMods.begin(), m_deferredMods.end(),
+                            [usage](const DeferredKey& d) { return d.ev.usage == usage; });
+    };
+    if (deferrable && rawEv.pressed) {
+        if (deferredAt(rawEv.usage) != m_deferredMods.end())
+            return true;  // auto-repeat of a modifier that is held back
+        m_swallowedMods.remove(rawEv.usage);
+        if (!rawEv.repeat && m_deferredMods.size() < 8 &&
+            m_desktopHooks->desktopChordPrefix(m_physMods & (in::ModShift | in::ModCtrl | in::ModAlt))) {
+            if (!m_desktopHooks->desktopKey(rawEv, qtKey, qtModifiers))  // the WM tracks modifiers itself
+                m_deferredMods.push_back({rawEv, qtKey, qtModifiers});
+            return true;
+        }
+        flushDeferredModifiers();
+    } else if (deferrable) {
+        if (m_swallowedMods.remove(rawEv.usage)) {
+            m_desktopHooks->desktopKey(rawEv, qtKey, qtModifiers);  // e.g. Alt released: the switcher commits
+            return true;
+        }
+        flushDeferredModifiers();  // pressed and released on its own: the remote gets the tap
+    } else if (!ownBit && rawEv.pressed && !m_deferredMods.empty()) {
+        if (m_desktopHooks->desktopKey(rawEv, qtKey, qtModifiers)) {
+            for (const DeferredKey& d : m_deferredMods) {
+                m_swallowedMods.insert(d.ev.usage);
+                m_staleMods |= in::modifierBitFor(d.ev.usage);  // held, and no target ever saw it go down
+            }
+            m_deferredMods.clear();
+            return true;
+        }
+        flushDeferredModifiers();
+        return routeKey(rawEv, qtKey, qtModifiers, text);
+    }
+    if (m_desktopHooks->desktopKey(rawEv, qtKey, qtModifiers))
         return true;
+    return routeKey(rawEv, qtKey, qtModifiers, text);
+}
+
+void ShellController::flushDeferredModifiers() {
+    if (m_deferredMods.empty())
+        return;
+    const std::vector<DeferredKey> held = std::move(m_deferredMods);
+    m_deferredMods.clear();
+    for (const DeferredKey& d : held) {
+        m_staleMods &= ~in::modifierBitFor(d.ev.usage);
+        routeKey(d.ev, d.qtKey, d.qtModifiers, QString());
+    }
+}
+
+bool ShellController::routeKey(const in::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text) {
+    const std::uint32_t ownBit = in::modifierBitFor(rawEv.usage);
     in::KeyEvent ev = rawEv;
     const in::KeyChord leader = m_router.leader().config().leader;
     const bool leaderChord = ev.pressed && ev.usage == leader.key &&
@@ -1334,8 +1401,7 @@ bool ShellController::eventFilter(QObject* watched, QEvent* event) {
         case QEvent::MouseButtonPress:
         case QEvent::MouseButtonRelease:
         case QEvent::Wheel: {
-            if (m_desktop && event->type() == QEvent::MouseButtonPress &&
-                window->property("rwsDisplayIndex").isValid())
+            if (m_desktop && event->type() == QEvent::MouseButtonPress && window->property("rwsDisplayIndex").isValid())
                 setUiDisplay(window->property("rwsDisplayIndex").toInt());
             if (!(m_captured && m_relative))
                 return false;
@@ -1471,6 +1537,8 @@ void ShellController::windowPointer(const QString& windowId, int kind, double rx
         if (windowId != m_activeWindow)
             return;
     }
+    if (kind != 0)
+        flushDeferredModifiers();  // Shift+click, Ctrl+wheel: the remote must see the modifier first
     m_pointerWindow = windowId;
     pointerEvent(win.value(S("sessionId")).toString(), {}, win.value(S("windowId")).toULongLong(),
                  win.value(S("surfaceId")).toString(), kind, rx, ry, button, wheelDx, wheelDy);

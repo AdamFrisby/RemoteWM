@@ -426,6 +426,8 @@ message RemoteWindow {
   string focus_client_color = 368;  // "#rrggbb"
   bool focused_by_other = 369;      // focus_client_id is set and is not this core's client.id
   bool meta_v3 = 370;               // the fields above come from a v3 agent (false: only what v2 reports)
+  uint32 base_width = 371;          // WM_NORMAL_HINTS base size: accepted sizes are base + n * inc; 0 = unset
+  uint32 base_height = 372;         //   (the minimum size then stands in, as ICCCM says)
 }
 
 message WindowAdded { RemoteWindow window = 1; }
