@@ -81,6 +81,7 @@ struct ClientState {
     bool audit = false;
     bool fdRings = false;         // SubscribeRequest.accepts_fd_rings
     bool windowSurfaces = false;  // SubscribeRequest.window_surfaces
+    bool hostStats = false;       // SubscribeRequest.host_stats (ADR 0010)
     bool warnedFdOnly = false;    // told once (log + notification) that fd-only surfaces are withheld from it
     std::uint64_t subscribeOrder = 0;  // larger = subscribed later (ring reader election)
     v1::ClientKind kind = v1::CLIENT_KIND_UNSPECIFIED;
@@ -225,6 +226,25 @@ struct SessionRt {
     std::uint64_t agentPointerWindow = 0;
     std::int32_t agentPointerX = 0, agentPointerY = 0, agentWheelX = 0, agentWheelY = 0;
     QTimer* agentTimer = nullptr;
+    // ---- desktop mode (ADR 0010, desktop.cpp): what a protocol v3 agent adds
+    int agentProtocol = 0;        // negotiated seamless protocol version (0 = not connected)
+    bool agentMultiInput = false; // every input-capable controller injects: there is no observer role
+    bool agentApps = false, agentStats = false, agentIcons = false, agentPresence = false, agentWindowStates = false;
+    v1::HostStats hostStats;      // last sample (sampled_unix_ms == 0: none yet)
+    int statsIntervalSent = 0;    // stats subscription currently asked of the agent (ms, 0 = none)
+    std::vector<v1::PresenceClient> presence;
+    struct IconRt { std::uint32_t serial = 0, width = 0, height = 0; std::string argb; };
+    std::map<std::uint64_t, IconRt> windowIcons;  // by window id; bounded by the window count
+    // Requests to the agent that a core client is waiting on (by agent request id).
+    struct AgentPending {
+        enum class Kind { Launch, Apps, Icon } kind = Kind::Launch;
+        std::uint64_t clientSerial = 0, requestId = 0;
+        std::uint64_t window = 0;
+        bool withoutIcons = false;
+        std::uint32_t offset = 0;
+        qint64 deadlineMs = 0;
+    };
+    std::map<std::uint64_t, AgentPending> agentPending;
 
     std::uint64_t inputForwarded = 0;
     std::uint64_t inputDropped = 0;
@@ -476,6 +496,30 @@ private:
     Status reportWindowVisibility(const v1::ReportWindowVisibility& r);
     bool routeWindowInput(SessionRt& s, const v1::InputEnvelope& input);
     void agentReleaseInput(SessionRt& s);
+    // ---- desktop mode, ADR 0010 (desktop.cpp)
+    void loadClientIdentity();
+    v1::ClientIdentity clientIdentity() const;
+    Result<v1::ClientIdentity> setClientIdentity(const v1::SetClientIdentityRequest& req);
+    bool handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::ClientToCore& msg);  // false: not one of ours
+    void broadcastExcept(v1::StateEvent ev, const ClientState* except);
+    void stampWindow(const SessionRt& s, v1::RemoteWindow* w) const;   // focus client name / colour / focused_by_other
+    void agentCapabilities(SessionRt& s);          // (re)read the v3 capabilities of a connected agent
+    bool agentDesktopEvent(SessionRt& s, const void* agentClientEvent);  // true when the event was consumed
+    void agentRequestCompleted(SessionRt& s, std::uint64_t req, bool ok, const std::string& error);
+    void agentDesktopReset(SessionRt& s, const std::string& why);       // agent gone: fail waiters, drop caches
+    void publishPresence(const SessionRt& s);
+    void publishHostStats(const SessionRt& s);
+    v1::HostStats hostStatsOf(const SessionRt& s) const;
+    void updateStatsDemand();
+    void desktopTick();
+    void armDesktopTimer();
+    void fillAppsPage(const std::string& endpointKey, std::uint32_t offset, bool withoutIcons, bool fromCache,
+                      v1::ListAppsResponse* out) const;
+    void restampWindows(SessionRt& s);             // presence changed: names / colours of the focus owners
+    Status windowGate(const SessionRt& s) const;   // shield / lock / connected / view-only gate of endpoint-changing commands
+    Status launchApp(ClientState& c, std::uint64_t id, const v1::LaunchAppRequest& req);
+    Status listApps(ClientState& c, std::uint64_t id, const v1::ListAppsRequest& req, bool* deferred);
+    Status getWindowIcon(ClientState& c, std::uint64_t id, const v1::GetWindowIconRequest& req, bool* deferred);
     // RDP feature wiring (rdp_features.cpp): gateway pins, drive redirection, displays
     std::string gatewayPin(const std::string& profileId) const;
     Status setGatewayPin(const std::string& profileId, const std::string& fingerprint);
@@ -585,6 +629,13 @@ private:
     struct PendingConfirm { clipboard::EntryId entry = 0; std::string targetSession; qint64 deadlineMs = 0; };  // "" = controller
     std::map<std::uint64_t, PendingConfirm> confirms_;
     std::uint64_t confirmSeq_ = 0;
+
+    // desktop mode (ADR 0010)
+    v1::ClientIdentity client_;                 // this controller towards seamless agents (settings client.*)
+    bool clientColorIsDefault_ = true;
+    std::map<std::string, std::vector<v1::AppInfo>> appsCache_;  // launcher catalogue by endpoint id bytes
+    qint64 statsLeaseUntilMs_ = 0;              // GetHostStats keeps the agents' stats subscriptions alive until then
+    QTimer* desktopTimer_ = nullptr;            // pending agent replies / stats lease
 };
 
 }  // namespace rws::core

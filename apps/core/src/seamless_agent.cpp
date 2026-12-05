@@ -72,6 +72,25 @@ v1::RemoteWindow toProtoWindow(const seamless::TrackedWindow& t, const std::stri
     out.set_z_order(0xffffffffu - w.stacking);  // proto: smaller = closer to the top
     out.set_parent_window_id(w.parent ? w.parent : t.attachedTo);
     out.set_pid(w.pid);
+    // Protocol v3 metadata (ADR 0010); empty / zero from older agents. Remote-claimed: bounded again here.
+    const auto dim = [](std::int32_t v) { return static_cast<std::uint32_t>(std::clamp(v, 0, 32767)); };
+    out.set_wm_class(w.wmClass.substr(0, 128));
+    out.set_wm_instance(w.wmInstance.substr(0, 128));
+    out.set_role(w.role.substr(0, 128));
+    out.set_transient_for(w.transientFor);
+    out.set_modal(w.state.modal);
+    out.set_urgent(w.state.urgent);
+    out.set_min_width(dim(w.hints.min.w));
+    out.set_min_height(dim(w.hints.min.h));
+    out.set_max_width(dim(w.hints.max.w));
+    out.set_max_height(dim(w.hints.max.h));
+    out.set_inc_width(dim(w.hints.inc.w));
+    out.set_inc_height(dim(w.hints.inc.h));
+    out.set_icon_serial(w.iconSerial);
+    out.set_desktop_file(w.desktopFile.substr(0, 255));
+    out.set_maximised(w.state.maximised);
+    out.set_fullscreen(w.state.fullscreen);
+    out.set_focus_client_id(w.focusClient.substr(0, 64));
     return out;
 }
 
@@ -435,6 +454,10 @@ void Core::launchAgent(SessionRt& s, const seamless::AgentEndpoint& ep, bool rec
     sink->setPreferNamed(windowRingsNamed());
     seamless::AgentClientOptions opts;
     opts.reconnect = reconnect;
+    // Protocol v3 (ADR 0010): identify this controller so that the agent can share input, presence and focus
+    // ownership between clients. `seamless_protocol=2` in the profile keeps the v2 wire (one input owner).
+    if (auto pv = s.profile.protocol_options().find("seamless_protocol"); pv == s.profile.protocol_options().end() || pv->second != "2")
+        opts.client = seamless::ClientIdentity{client_.id(), client_.name(), client_.color()};
     auto agent = std::make_shared<seamless::AgentClient>(ep, s.id, persist::idFromBytes<EndpointId>(s.endpointKey), opts);
     agent->setFrameSink(sink.get());
     if (auto st = agent->start(); !st) {
@@ -507,6 +530,7 @@ void Core::stopAgent(SessionRt& s) {
     s.seamlessMode.clear();
     s.seamlessDetail.clear();
     if (s.caps.seamless_windows()) s.caps.set_seamless_windows(false);
+    agentDesktopReset(s, "the seamless agent connection was closed");
 }
 
 // ---------------------------------------------------------------- events from the agent
@@ -549,6 +573,7 @@ void Core::pollAgent(SessionRt& s) {
                 publishSession(s);
             }
             const bool down = c->state == seamless::AgentConnectionState::Stopped || c->state == seamless::AgentConnectionState::Backoff;
+            if (down) agentDesktopReset(s, "the seamless agent connection was lost");
             if (down && isBusy(c->error)) {
                 count("seamless_agent_busy");
                 log::warn(kLog, "agent.busy", {{"session", s.id.toString()}, {"hint", "the agent serves 4 controllers; retrying with backoff"}});
@@ -596,7 +621,21 @@ void Core::pollAgent(SessionRt& s) {
             const bool input = caps.mode == seamless::SeamlessMode::PerWindowCapture && caps.inputInjection;
             // Core's role among the agent's controllers. The client states why input is off in
             // caps.limits ("Input injection ..."); an agent that never offered input says nothing.
-            std::string state = "owner", reason;
+            // Protocol v3 with multi-client input: there is no owner / observer, every controller that
+            // negotiated input injects ("shared"). The v2 roles below only exist on older agents (or
+            // with seamless_protocol=2).
+            const bool v3Changed = s.agentProtocol != caps.protocolVersion || s.agentMultiInput != caps.multiInput ||
+                                   s.agentApps != caps.apps || s.agentStats != caps.stats || s.agentIcons != caps.icons ||
+                                   s.agentPresence != caps.presence || s.agentWindowStates != caps.windowStates;
+            s.agentProtocol = caps.protocolVersion;
+            s.agentMultiInput = caps.multiInput;
+            s.agentApps = caps.apps;
+            s.agentStats = caps.stats;
+            s.agentIcons = caps.icons;
+            s.agentPresence = caps.presence;
+            s.agentWindowStates = caps.windowStates;
+            std::string state = caps.multiInput ? "shared" : "owner", reason;
+            if (caps.multiInput && caps.inputInjection) reason = "every attached controller may inject (protocol v3)";
             if (!caps.inputInjection) {
                 std::string note;
                 for (const auto& l : caps.limits)
@@ -607,8 +646,8 @@ void Core::pollAgent(SessionRt& s) {
                                   : note.empty() ? "the agent does not offer input injection" : note;
             }
             const std::string was = s.seamlessInputState;
-            if (mode != s.seamlessMode || detail != s.seamlessDetail || input != s.seamlessInput || state != was || reason != s.seamlessInputReason) {
-                if (state != "owner") {  // nothing core pressed can stay down on our side of the books
+            if (v3Changed || mode != s.seamlessMode || detail != s.seamlessDetail || input != s.seamlessInput || state != was || reason != s.seamlessInputReason) {
+                if (state != "owner" && state != "shared") {  // nothing core pressed can stay down on our side of the books
                     s.agentKeysDown.clear();
                     s.agentButtons = 0;
                 }
@@ -627,12 +666,18 @@ void Core::pollAgent(SessionRt& s) {
                 }
                 publishSession(s);
                 publishEndpoint(s.endpointKey);
+                if (v3Changed) {
+                    s.statsIntervalSent = 0;
+                    updateStatsDemand();
+                    publishHostStats(s);
+                }
             }
         } else if (const auto* w = std::get_if<seamless::WindowEvent>(&ev)) {
             const std::uint64_t id = w->tracked.window.id;
             if (w->kind == seamless::WindowEvent::Kind::Removed) {
                 s.windowTiers.erase(id);
                 s.windowTiersApplied.erase(id);
+                s.windowIcons.erase(id);
                 if (s.windows.erase(id) == 0) continue;
                 v1::StateEvent out;
                 out.mutable_window_removed()->set_session_id(s.key);
@@ -642,12 +687,20 @@ void Core::pollAgent(SessionRt& s) {
                 if (s.windows.size() >= 1024 && !s.windows.count(id)) continue;
                 const bool isNew = !s.windows.count(id);
                 auto pw = toProtoWindow(w->tracked, s.key);
+                pw.set_meta_v3(s.agentProtocol >= 3);
+                stampWindow(s, &pw);
                 s.windows[id] = pw;
                 if (isNew) applyWindowTier(s, id);
                 broadcastWindow(s, pw, isNew);
             }
             count("seamless_window_events");
+        } else if (agentDesktopEvent(s, &ev)) {
+            // presence / focus owner / icon / app catalogue / host statistics (desktop.cpp)
         } else if (const auto* done = std::get_if<seamless::RequestCompleted>(&ev)) {
+            if (s.agentPending.count(done->result.req)) {
+                agentRequestCompleted(s, done->result.req, done->result.ok, done->result.error);
+                continue;
+            }
             if (s.agentInputReqs.erase(done->result.req) == 0) continue;
             count(done->result.ok ? "seamless_input_acked" : "seamless_input_rejected");
             if (!done->result.ok) {  // agent-supplied text: bounded, printable only; never the key itself
@@ -979,27 +1032,60 @@ Status Core::agentWindowCommand(SessionRt& s, const v1::WindowCommand& cmd) {
         rect.h = static_cast<std::int32_t>(current->second.rect().height());
     }
     const auto clampDim = [](std::uint32_t v) { return static_cast<std::int32_t>(std::min<std::uint32_t>(v, 32767)); };
+    // Shared window state of protocol v3 (ADR 0010): size, maximised, fullscreen. Size-only requests never
+    // carry a position, so no client can move a window another client arranged differently.
+    const bool v3 = s.agentProtocol >= 3 && s.agentWindowStates;
+    const bool desktop = cmd.desktop_mode();
+    const seamless::Size size{clampDim(cmd.rect().width()), clampDim(cmd.rect().height())};
+    const auto v3Only = [&](const char* what) -> Result<std::uint64_t> {
+        return fail(ErrorCode::Unsupported, std::string(what) + " needs a protocol v3 seamless agent on the endpoint");
+    };
+    auto sizeOnly = [&]() -> Result<std::uint64_t> {
+        if (size.empty()) return fail(ErrorCode::InvalidArgument, "resize needs a width and a height");
+        if (v3) return s.agent->resize(id, size);
+        rect.w = size.w;  // v2 agent: move_resize at the window's current remote position
+        rect.h = size.h;
+        return s.agent->moveResize(id, rect);
+    };
     switch (cmd.action()) {
         case v1::WINDOW_ACTION_FOCUS: r = s.agent->focus(id); break;
         case v1::WINDOW_ACTION_CLOSE: r = s.agent->close(id); break;
-        case v1::WINDOW_ACTION_MINIMIZE: r = s.agent->minimise(id); break;
+        case v1::WINDOW_ACTION_MINIMIZE:
+            if (desktop) {
+                // Minimised is LOCAL state of a desktop-mode client: the window stays as it is on the
+                // endpoint (and for every other client); this controller only stops its stream.
+                s.windowTiers[id] = v1::VISIBILITY_TIER_HIDDEN_PERSISTENT;
+                applyWindowTier(s, id);
+                count("desktop_local_minimise");
+                return {};
+            }
+            r = s.agent->minimise(id);
+            break;
         case v1::WINDOW_ACTION_MOVE:
+            if (desktop) return fail(ErrorCode::PermissionDenied, "desktop-mode clients never move a remote window (position is local)");
             rect.x = cmd.rect().x();
             rect.y = cmd.rect().y();
             r = s.agent->moveResize(id, rect);
             break;
         case v1::WINDOW_ACTION_RESIZE:
-            rect.w = clampDim(cmd.rect().width());
-            rect.h = clampDim(cmd.rect().height());
-            r = s.agent->moveResize(id, rect);
+            r = sizeOnly();
             break;
         case v1::WINDOW_ACTION_MOVE_RESIZE:
+            if (desktop) {  // the position is dropped
+                r = sizeOnly();
+                break;
+            }
             rect = seamless::Rect{cmd.rect().x(), cmd.rect().y(), clampDim(cmd.rect().width()), clampDim(cmd.rect().height())};
             r = s.agent->moveResize(id, rect);
             break;
-        default: break;  // maximize / restore: not offered by the agent client
+        case v1::WINDOW_ACTION_MAXIMIZE: r = v3 ? s.agent->maximise(id, size) : v3Only("maximise"); break;
+        case v1::WINDOW_ACTION_RESTORE: r = v3 ? s.agent->restore(id) : v3Only("restore"); break;
+        case v1::WINDOW_ACTION_FULLSCREEN: r = v3 ? s.agent->setFullscreen(id, true) : v3Only("fullscreen"); break;
+        case v1::WINDOW_ACTION_UNFULLSCREEN: r = v3 ? s.agent->setFullscreen(id, false) : v3Only("fullscreen"); break;
+        default: break;
     }
     if (!r) return std::unexpected(r.error());
+    count("seamless_window_commands");
     return {};
 }
 

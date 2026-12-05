@@ -69,6 +69,7 @@ Status Core::start() {
     } else {
         (void)store_->settings.set("core.controller_id", "\"" + controllerId_.toString() + "\"");
     }
+    loadClientIdentity();
     if (auto s = openVault(); !s) return s;
     if (auto s = reloadFromStore(); !s) return s;
     loadProjections();
@@ -348,6 +349,7 @@ void Core::fillStatus(v1::GetStatusResponse* out) const {
     out->set_lock_policy(std::string(domain::toString(lockPolicy_)));
     out->set_sleeping(sleeping_);
     out->set_end_of_day_policy(endOfDayPolicy_);
+    *out->mutable_client() = client_;
 }
 
 v1::Endpoint Core::decorated(const v1::Endpoint& e) const {
@@ -1262,9 +1264,19 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             auto* s = sessionByKey(wc.session_id());
             if (!s || !s->windows.count(wc.window_id()))
                 return sendError(c, id, Error{ErrorCode::NotFound, "no such remote window"});
-            if (shieldActive() || !session::isConnected(s->sm.state()))
+            // Desktop-mode minimise is local presentation state (pauses this controller's stream only).
+            const bool localMinimise = wc.desktop_mode() && wc.action() == v1::WINDOW_ACTION_MINIMIZE && s->agent;
+            if (!localMinimise && (shieldActive() || !session::isConnected(s->sm.state())))
                 return sendError(c, id, Error{ErrorCode::Unavailable, "session is not available"});
+            // The shared-state commands of ADR 0010 (and everything a desktop-mode client sends) also obey
+            // the view-only rule of input; the older actions keep their gate unchanged.
+            const bool sharedState = wc.action() == v1::WINDOW_ACTION_MAXIMIZE || wc.action() == v1::WINDOW_ACTION_RESTORE ||
+                                     wc.action() == v1::WINDOW_ACTION_FULLSCREEN || wc.action() == v1::WINDOW_ACTION_UNFULLSCREEN;
+            if (!localMinimise && (sharedState || wc.desktop_mode()))
+                if (auto gate = windowGate(*s); !gate) return done(gate);
             if (s->agent) return done(agentWindowCommand(*s, wc));
+            if (wc.desktop_mode() || wc.action() >= v1::WINDOW_ACTION_FULLSCREEN)
+                return sendError(c, id, Error{ErrorCode::Unsupported, "this session has no seamless agent"});
             v1::CoreToWorker m;
             *m.mutable_window_command() = wc;
             return done(sendToWorker(*s, m) ? Status{} : fail(ErrorCode::Unavailable, "worker not reachable"));
@@ -1275,6 +1287,7 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             c.audit = msg.subscribe().audit();
             c.fdRings = msg.subscribe().accepts_fd_rings();
             c.windowSurfaces = msg.subscribe().window_surfaces();
+            c.hostStats = msg.subscribe().host_stats();
             c.warnedFdOnly = false;
             sendOk(c, id);
             // The snapshot is this client's view: a legacy shell is not shown fd-only surfaces, a
@@ -1294,12 +1307,23 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             }
             updateWindowStreamDemand(c.windowSurfaces);  // a new presenter of rings that already exist gets keyframes
             sendPendingPrompts(c);
+            updateStatsDemand();
+            if (c.hostStats)  // what is known right now; samples follow as the agents report
+                for (const auto& [k, s] : sessions_)
+                    if (s->agent && s->projectionKey.empty()) {
+                        v1::CoreToClient out;
+                        out.mutable_event()->set_sequence(++eventSeq_);
+                        out.mutable_event()->set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
+                        *out.mutable_event()->mutable_host_stats_changed()->mutable_host() = hostStatsOf(*s);
+                        (void)c.conn->send(out);
+                    }
             return;
         }
         case R::kUnsubscribe: {
-            c.subscribed = c.frames = c.audit = c.fdRings = c.windowSurfaces = false;
+            c.subscribed = c.frames = c.audit = c.fdRings = c.windowSurfaces = c.hostStats = false;
             sendOk(c, id);
             clientUnsubscribed(c.serial);
+            updateStatsDemand();
             return;
         }
         case R::kExportData: {
@@ -1421,6 +1445,7 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
         case R::kClipboardData:
             return controllerClipboardData(c, id, msg.clipboard_data());
         default:
+            if (handleDesktopRequest(c, id, msg)) return;
             return sendError(c, id, Error{ErrorCode::Unsupported, "request not supported"});
     }
     if (id != 0) sendResponse(c, std::move(r));

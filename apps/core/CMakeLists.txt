@@ -15,6 +15,7 @@ add_library(rws_core_lib STATIC
   src/persist.cpp
   src/dev_sealer.cpp
   src/seamless_agent.cpp
+  src/desktop.cpp
   src/surfaces.cpp
   src/rdp_features.cpp)
 add_library(rws::core_lib ALIAS rws_core_lib)

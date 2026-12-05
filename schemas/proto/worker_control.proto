@@ -237,6 +237,10 @@ enum WindowAction {
   WINDOW_ACTION_MINIMIZE = 6;
   WINDOW_ACTION_MAXIMIZE = 7;
   WINDOW_ACTION_RESTORE = 8;
+  // desktop mode (ADR 0010), 350-399. MAXIMIZE takes rect.width/height = the requesting client's work area;
+  // RESIZE is size only on a v3 seamless agent.
+  WINDOW_ACTION_FULLSCREEN = 350;
+  WINDOW_ACTION_UNFULLSCREEN = 351;
 }
 
 message WindowCommand {
@@ -244,6 +248,11 @@ message WindowCommand {
   uint64 window_id = 2;
   WindowAction action = 3;
   Rect rect = 4;               // remote pixels
+  // desktop mode (ADR 0010), 350-399
+  // Issued by a desktop-mode client (position, minimise and stacking are local to each client): core refuses
+  // MOVE, treats MOVE_RESIZE as size only, and MINIMIZE never reaches the endpoint - it only pauses this
+  // window's stream for this controller (as ReportWindowVisibility HIDDEN_PERSISTENT does).
+  bool desktop_mode = 350;
 }
 
 message CoreToWorker {
@@ -394,6 +403,29 @@ message RemoteWindow {
   uint64 parent_window_id = 9; // 0 = none
   uint32 pid = 10;
   reserved 11 to 19;
+  // desktop mode (ADR 0010), 350-399: seamless agent protocol v3 metadata. All remote-claimed and bounded.
+  string wm_class = 350;        // WM_CLASS class
+  string wm_instance = 351;     // WM_CLASS instance
+  string role = 352;            // WM_WINDOW_ROLE
+  uint64 transient_for = 353;   // 0 = none
+  bool modal = 354;
+  bool urgent = 355;
+  uint32 min_width = 356;       // WM_NORMAL_HINTS; 0 = unset
+  uint32 min_height = 357;
+  uint32 max_width = 358;
+  uint32 max_height = 359;
+  uint32 inc_width = 360;
+  uint32 inc_height = 361;
+  uint32 icon_serial = 362;     // 0 = no icon; fetch with GetWindowIcon, refetch when it changes
+  string desktop_file = 363;    // best effort, e.g. "firefox.desktop"
+  bool maximised = 364;         // shared state (also WINDOW_STATE_FLAG_MAXIMIZED)
+  bool fullscreen = 365;        // shared state (also WINDOW_STATE_FLAG_FULLSCREEN)
+  // The client (controller) that last focused this window on the endpoint ("" = nobody / unknown).
+  string focus_client_id = 366;
+  string focus_client_name = 367;
+  string focus_client_color = 368;  // "#rrggbb"
+  bool focused_by_other = 369;      // focus_client_id is set and is not this core's client.id
+  bool meta_v3 = 370;               // the fields above come from a v3 agent (false: only what v2 reports)
 }
 
 message WindowAdded { RemoteWindow window = 1; }

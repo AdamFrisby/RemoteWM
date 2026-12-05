@@ -1543,8 +1543,350 @@ R<void> cmdDiagnostics(Ctx& c) {
     return {};
 }
 
+// ---------------------------------------------------------------- desktop mode (ADR 0010)
+
+QJsonObject toJson(const v1::ClientIdentity& c) {
+    return QJsonObject{{"id", qs(c.id())}, {"name", qs(c.name())}, {"color", qs(c.color())}};
+}
+QJsonObject toJson(const v1::RemoteWindow& w, const v1::Endpoint* host) {
+    return QJsonObject{{"window_id", static_cast<double>(w.window_id())},
+                       {"session_id", jid(w.session_id())},
+                       {"endpoint_id", host ? jid(host->id()) : QJsonValue()},
+                       {"host", host ? qs(host->display_name()) : QString()},
+                       {"title", qs(w.title())},
+                       {"app", qs(w.app_id())},
+                       {"wm_class", qs(w.wm_class())},
+                       {"wm_instance", qs(w.wm_instance())},
+                       {"role", qs(w.role())},
+                       {"desktop_file", qs(w.desktop_file())},
+                       {"x", w.rect().x()},
+                       {"y", w.rect().y()},
+                       {"width", static_cast<int>(w.rect().width())},
+                       {"height", static_cast<int>(w.rect().height())},
+                       {"minimised", (w.state_flags() & v1::WINDOW_STATE_FLAG_MINIMIZED) != 0},
+                       {"maximised", w.maximised() || (w.state_flags() & v1::WINDOW_STATE_FLAG_MAXIMIZED) != 0},
+                       {"fullscreen", w.fullscreen() || (w.state_flags() & v1::WINDOW_STATE_FLAG_FULLSCREEN) != 0},
+                       {"focused", (w.state_flags() & v1::WINDOW_STATE_FLAG_FOCUSED) != 0},
+                       {"popup", (w.state_flags() & v1::WINDOW_STATE_FLAG_POPUP) != 0},
+                       {"modal", w.modal()},
+                       {"urgent", w.urgent()},
+                       {"transient_for", static_cast<double>(w.transient_for())},
+                       {"icon_serial", static_cast<int>(w.icon_serial())},
+                       {"focus_client_id", qs(w.focus_client_id())},
+                       {"focus_client_name", qs(w.focus_client_name())},
+                       {"focus_client_color", qs(w.focus_client_color())},
+                       {"focused_by_other", w.focused_by_other()}};
+}
+
+R<std::vector<v1::Session>> listSessions(Ctx& c) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    req.mutable_list_sessions();
+    RWS_TRY(resp, c.core->call(req, "list sessions"));
+    return std::vector<v1::Session>(resp->list_sessions().sessions().begin(), resp->list_sessions().sessions().end());
+}
+
+R<std::pair<unsigned, unsigned>> parseSize(const QString& text, const std::string& what) {
+    const auto wh = text.toLower().split('x');
+    bool okW = false, okH = false;
+    const unsigned w = wh.value(0).toUInt(&okW), h = wh.value(1).toUInt(&okH);
+    if (wh.size() != 2 || !okW || !okH || w == 0 || h == 0 || w > 32767 || h > 32767)
+        return usageError(what + " expects <width>x<height>");
+    return std::make_pair(w, h);
+}
+
+R<void> cmdClient(Ctx& c, const std::string& verb) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    if (verb == "show") req.mutable_get_client_identity();
+    else if (verb == "set-name") req.mutable_set_client_identity()->set_name(c.operand(2).toStdString());
+    else req.mutable_set_client_identity()->set_color(c.operand(2).toStdString());
+    RWS_TRY(resp, c.core->call(req, "client " + verb));
+    const auto& ci = resp->client_identity().identity();
+    c.emitResult(toJson(ci), "id:     " + ci.id() + "\nname:   " + ci.name() + "\ncolor:  " + ci.color());
+    return {};
+}
+
+R<void> cmdWindowList(Ctx& c) {
+    RWS_TRY(eps, listEndpoints(c));
+    RWS_TRY(sessions, listSessions(c));
+    std::string only;
+    if (!c.operand(2).isEmpty()) {
+        RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+        only = e->id();
+    }
+    QJsonArray arr;
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& s : *sessions) {
+        if (!only.empty() && s.endpoint_id() != only) continue;
+        const v1::Endpoint* host = nullptr;
+        for (const auto& e : *eps)
+            if (e.id() == s.endpoint_id()) host = &e;
+        for (const auto& w : s.windows()) {
+            arr.push_back(toJson(w, host));
+            std::string state;
+            auto add = [&](bool on, const char* word) {
+                if (on) state += (state.empty() ? "" : ",") + std::string(word);
+            };
+            add(w.maximised() || (w.state_flags() & v1::WINDOW_STATE_FLAG_MAXIMIZED), "max");
+            add(w.fullscreen() || (w.state_flags() & v1::WINDOW_STATE_FLAG_FULLSCREEN), "full");
+            add(w.state_flags() & v1::WINDOW_STATE_FLAG_MINIMIZED, "min");
+            add(w.state_flags() & v1::WINDOW_STATE_FLAG_FOCUSED, "focused");
+            add(w.state_flags() & v1::WINDOW_STATE_FLAG_POPUP, "popup");
+            add(w.urgent(), "urgent");
+            const std::string owner = w.focus_client_id().empty() ? std::string()
+                                      : (w.focus_client_name().empty() ? w.focus_client_id().substr(0, 8) : w.focus_client_name()) +
+                                            (w.focused_by_other() ? "" : " (this client)");
+            rows.push_back({host ? (host->alias().empty() ? host->display_name() : host->alias()) : shortId(s.endpoint_id()),
+                            std::to_string(w.window_id()), !w.wm_class().empty() ? w.wm_class() : w.app_id(),
+                            std::to_string(w.rect().width()) + "x" + std::to_string(w.rect().height()), state, owner,
+                            w.title().substr(0, 60)});
+        }
+    }
+    c.emitResult(arr, rows.empty() ? "No remote windows (seamless windows need a connected session with a seamless agent).\n"
+                                   : table({"HOST", "WINDOW", "APP", "SIZE", "STATE", "FOCUS OWNER", "TITLE"}, rows));
+    return {};
+}
+
+R<void> cmdWindowAction(Ctx& c, const std::string& verb) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    bool ok = false;
+    const qulonglong wid = c.operand(3).toULongLong(&ok, 0);
+    if (!ok || wid == 0) return usageError("window " + verb + ": <window-id> is the number shown by `rws window list`");
+    RWS_TRY(sessions, listSessions(c));
+    const v1::Session* session = nullptr;
+    for (const auto& s : *sessions) {
+        if (s.endpoint_id() != e->id() || !s.projection_id().empty()) continue;
+        for (const auto& w : s.windows())
+            if (w.window_id() == wid) session = &s;
+    }
+    if (!session) return bad(kExitNotFound, "not-found", "no window " + std::to_string(wid) + " on " + e->display_name());
+    v1::ClientToCore req;
+    auto* cmd = req.mutable_window_command()->mutable_command();
+    cmd->set_session_id(session->id());
+    cmd->set_window_id(wid);
+    QString size = c.a.opt("size");
+    if (verb == "resize") size = c.operand(4);
+    if (verb == "maximise") cmd->set_action(v1::WINDOW_ACTION_MAXIMIZE);
+    else if (verb == "restore") cmd->set_action(v1::WINDOW_ACTION_RESTORE);
+    else if (verb == "fullscreen") cmd->set_action(v1::WINDOW_ACTION_FULLSCREEN);
+    else if (verb == "unfullscreen") cmd->set_action(v1::WINDOW_ACTION_UNFULLSCREEN);
+    else cmd->set_action(v1::WINDOW_ACTION_RESIZE);
+    if (!size.isEmpty()) {
+        if (verb != "resize" && verb != "maximise") return usageError("window " + verb + ": --size applies to maximise only");
+        RWS_TRY(wh, parseSize(size, verb == "resize" ? "window resize: <size>" : "window maximise: --size"));
+        cmd->mutable_rect()->set_width(wh->first);
+        cmd->mutable_rect()->set_height(wh->second);
+    }
+    RWS_TRY(resp, c.core->call(req, "window " + verb));
+    c.emitResult(QJsonObject{{"window_id", static_cast<double>(wid)}, {"endpoint_id", jid(e->id())}, {"action", qs(verb)}},
+                 "Window " + std::to_string(wid) + " on " + e->display_name() + ": " + verb + " requested");
+    return {};
+}
+
+R<void> cmdAppList(Ctx& c) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    v1::ClientToCore req;
+    req.mutable_list_apps()->set_endpoint_id(e->id());
+    req.mutable_list_apps()->set_refresh(c.a.has("refresh"));
+    req.mutable_list_apps()->set_without_icons(true);
+    RWS_TRY(t, c.waitTimeoutMs());
+    RWS_TRY(resp, c.core->call(req, "app list", *t));
+    QJsonArray arr;
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& a : resp->list_apps().apps()) {
+        std::string cats;
+        for (const auto& x : a.categories()) cats += (cats.empty() ? "" : ",") + x;
+        arr.push_back(QJsonObject{{"id", qs(a.id())},
+                                  {"name", qs(a.name())},
+                                  {"generic_name", qs(a.generic_name())},
+                                  {"comment", qs(a.comment())},
+                                  {"categories", jarr(a.categories(), [](const std::string& x) { return QJsonValue(qs(x)); })}});
+        rows.push_back({a.id(), a.name(), a.generic_name(), cats});
+    }
+    c.emitResult(arr, rows.empty() ? "No applications reported by " + e->display_name() + ".\n"
+                                   : table({"ID", "NAME", "GENERIC", "CATEGORIES"}, rows));
+    return {};
+}
+
+R<void> cmdAppLaunch(Ctx& c) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    v1::ClientToCore req;
+    req.mutable_launch_app()->set_endpoint_id(e->id());
+    req.mutable_launch_app()->set_app_id(c.operand(3).toStdString());
+    RWS_TRY(t, c.waitTimeoutMs());
+    RWS_TRY(resp, c.core->call(req, "app launch", *t));
+    c.emitResult(QJsonObject{{"endpoint_id", jid(e->id())}, {"app_id", c.operand(3)}, {"launched", true}},
+                 "Launched " + c.operand(3).toStdString() + " on " + e->display_name());
+    return {};
+}
+
+std::string bytesHuman(std::uint64_t b) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.1fG", static_cast<double>(b) / (1024.0 * 1024.0 * 1024.0));
+    return buf;
+}
+
+R<void> cmdHostStats(Ctx& c) {
+    RWS_TRY(eps, listEndpoints(c));
+    int budget = 4000;
+    if (c.a.options.contains("timeout")) {
+        RWS_TRY(t, c.waitTimeoutMs());
+        budget = *t;
+    }
+    // The first request makes core subscribe to the agents' statistics; poll until every agent that can
+    // report has delivered a sample (or the budget is spent).
+    QElapsedTimer timer;
+    timer.start();
+    v1::GetHostStatsResponse stats;
+    for (;;) {
+        v1::ClientToCore req;
+        req.mutable_get_host_stats();
+        RWS_TRY(resp, c.core->call(req, "host stats"));
+        stats = resp->get_host_stats();
+        bool waiting = false;
+        for (const auto& h : stats.hosts()) waiting = waiting || (h.online() && h.sampled_unix_ms() == 0);
+        if (!waiting || timer.elapsed() >= budget) break;
+        QThread::msleep(200);
+    }
+    QJsonArray arr;
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& h : stats.hosts()) {
+        const v1::Endpoint* host = nullptr;
+        for (const auto& e : *eps)
+            if (e.id() == h.endpoint_id()) host = &e;
+        const bool sampled = h.sampled_unix_ms() != 0;
+        arr.push_back(QJsonObject{{"endpoint_id", jid(h.endpoint_id())},
+                                  {"host", host ? qs(host->display_name()) : QString()},
+                                  {"online", h.online()},
+                                  {"sampled", sampled},
+                                  {"can_launch", h.can_launch()},
+                                  {"agent_protocol", static_cast<int>(h.agent_protocol())},
+                                  {"hostname", qs(h.hostname())},
+                                  {"load1", h.load1()},
+                                  {"load5", h.load5()},
+                                  {"load15", h.load15()},
+                                  {"cpus", static_cast<int>(h.cpus())},
+                                  {"cpu_percent", h.cpu_percent()},
+                                  {"mem_total", static_cast<double>(h.mem_total())},
+                                  {"mem_available", static_cast<double>(h.mem_available())},
+                                  {"swap_total", static_cast<double>(h.swap_total())},
+                                  {"swap_free", static_cast<double>(h.swap_free())},
+                                  {"uptime_s", static_cast<double>(h.uptime_s())},
+                                  {"windows", static_cast<int>(h.windows())}});
+        char load[48], cpu[16];
+        std::snprintf(load, sizeof load, "%.2f %.2f %.2f", h.load1(), h.load5(), h.load15());
+        std::snprintf(cpu, sizeof cpu, "%.1f%%", h.cpu_percent());
+        const std::string name = host ? (host->alias().empty() ? host->display_name() : host->alias()) : shortId(h.endpoint_id());
+        if (!sampled)
+            rows.push_back({name, h.hostname(), h.online() ? "(no sample yet)" : "(agent v" + std::to_string(h.agent_protocol()) + ": no stats)",
+                            "", "", "", "", std::to_string(h.windows())});
+        else
+            rows.push_back({name, h.hostname(), load, std::to_string(h.cpus()), cpu,
+                            bytesHuman(h.mem_total() - std::min(h.mem_total(), h.mem_available())) + "/" + bytesHuman(h.mem_total()),
+                            std::to_string(h.uptime_s() / 3600) + "h", std::to_string(h.windows())});
+    }
+    c.emitResult(arr, rows.empty() ? "No endpoint has a connected seamless agent.\n"
+                                   : table({"HOST", "HOSTNAME", "LOAD", "CPUS", "CPU", "MEM USED", "UPTIME", "WINDOWS"}, rows));
+    return {};
+}
+
+R<void> cmdPresence(Ctx& c) {
+    RWS_TRY(eps, listEndpoints(c));
+    v1::ClientToCore req;
+    req.mutable_list_presence();
+    if (!c.operand(1).isEmpty()) {
+        RWS_TRY(e, resolveEndpoint(c, c.operand(1)));
+        req.mutable_list_presence()->set_endpoint_id(e->id());
+    }
+    RWS_TRY(resp, c.core->call(req, "presence"));
+    QJsonArray arr;
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& p : resp->list_presence().endpoints()) {
+        const v1::Endpoint* host = nullptr;
+        for (const auto& e : *eps)
+            if (e.id() == p.endpoint_id()) host = &e;
+        const std::string name = host ? (host->alias().empty() ? host->display_name() : host->alias()) : shortId(p.endpoint_id());
+        QJsonArray clients;
+        for (const auto& cl : p.clients()) {
+            clients.push_back(QJsonObject{{"id", qs(cl.id())}, {"name", qs(cl.name())}, {"color", qs(cl.color())},
+                                          {"input", cl.input()}, {"self", cl.self()}});
+            rows.push_back({name, cl.name(), cl.color(), yn(cl.input()), yn(cl.self()), cl.id()});
+        }
+        arr.push_back(QJsonObject{{"endpoint_id", jid(p.endpoint_id())}, {"host", host ? qs(host->display_name()) : QString()},
+                                  {"clients", clients}});
+    }
+    c.emitResult(arr, rows.empty() ? "No presence information (needs a connected session with a protocol v3 seamless agent).\n"
+                                   : table({"HOST", "CLIENT", "COLOR", "INPUT", "SELF", "ID"}, rows));
+    return {};
+}
+
+R<void> cmdPlacement(Ctx& c, const std::string& verb) {
+    RWS_TRY(eps, listEndpoints(c));
+    std::string endpoint;
+    if (c.a.options.contains("endpoint")) {
+        RWS_TRY(e, resolveEndpoint(c, c.a.opt("endpoint")));
+        endpoint = e->id();
+    }
+    const std::string topology = c.a.opt("topology").toStdString();
+    v1::ClientToCore req;
+    if (verb == "clear") {
+        auto* d = req.mutable_delete_window_placement();
+        d->set_clear(true);
+        d->set_endpoint_id(endpoint);
+        d->set_topology_fingerprint(topology);
+        RWS_TRY(resp, c.core->call(req, "placement clear"));
+        const unsigned n = resp->delete_window_placement().deleted();
+        c.emitResult(QJsonObject{{"deleted", static_cast<int>(n)}}, "Removed " + std::to_string(n) + " stored placement(s)");
+        return {};
+    }
+    req.mutable_list_window_placements()->set_topology_fingerprint(topology);
+    req.mutable_list_window_placements()->set_endpoint_id(endpoint);
+    RWS_TRY(resp, c.core->call(req, "placement list"));
+    QJsonArray arr;
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& p : resp->list_window_placements().placements()) {
+        const v1::Endpoint* host = nullptr;
+        for (const auto& e : *eps)
+            if (e.id() == p.endpoint_id()) host = &e;
+        arr.push_back(QJsonObject{{"id", jid(p.id())},
+                                  {"endpoint_id", jid(p.endpoint_id())},
+                                  {"host", host ? qs(host->display_name()) : QString()},
+                                  {"app_key", qs(p.app_key())},
+                                  {"title_key", qs(p.title_key())},
+                                  {"ordinal", static_cast<int>(p.ordinal())},
+                                  {"topology", qs(p.topology())},
+                                  {"display_id", qs(p.display_id())},
+                                  {"x", p.x()},
+                                  {"y", p.y()},
+                                  {"width", static_cast<int>(p.width())},
+                                  {"height", static_cast<int>(p.height())},
+                                  {"desktop", p.desktop()},
+                                  {"snap", qs(p.snap())},
+                                  {"minimised", p.minimised()},
+                                  {"maximised", p.maximised()},
+                                  {"last_used_unix_ms", static_cast<double>(p.last_used_unix_ms())}});
+        std::string state = p.snap();
+        if (p.maximised()) state += (state.empty() ? "" : ",") + std::string("max");
+        if (p.minimised()) state += (state.empty() ? "" : ",") + std::string("min");
+        rows.push_back({host ? (host->alias().empty() ? host->display_name() : host->alias()) : shortId(p.endpoint_id()),
+                        p.app_key(), p.title_key(), std::to_string(p.ordinal()),
+                        std::to_string(p.x()) + "," + std::to_string(p.y()) + " " + std::to_string(p.width()) + "x" + std::to_string(p.height()),
+                        std::to_string(p.desktop()), p.display_id(), state, p.topology().substr(0, 16)});
+    }
+    c.emitResult(arr, rows.empty() ? "No stored window placements.\n"
+                                   : table({"HOST", "APP", "TITLE", "#", "GEOMETRY", "DESKTOP", "DISPLAY", "STATE", "TOPOLOGY"}, rows));
+    return {};
+}
+
 R<void> dispatch(Ctx& c, const CommandSpec& spec) {
     const std::string g = spec.group, v = spec.verb;
+    if (g == "client") return cmdClient(c, v);
+    if (g == "window") return v == "list" ? cmdWindowList(c) : cmdWindowAction(c, v);
+    if (g == "app") return v == "list" ? cmdAppList(c) : cmdAppLaunch(c);
+    if (g == "host") return cmdHostStats(c);
+    if (g == "presence") return cmdPresence(c);
+    if (g == "placement") return cmdPlacement(c, v);
     if (g == "status") return cmdStatus(c);
     if (g == "watch") return cmdWatch(c);
     if (g == "endpoint") {
@@ -1624,7 +1966,7 @@ const QSet<QString>& valueOptions() {
     static const QSet<QString> k{"socket", "timeout", "output", "name", "alias", "protocol", "host", "port",
                                  "username", "domain", "mode", "os", "trust-zone", "slot", "mac", "relay",
                                  "color", "kind", "count", "option", "scopes", "companion", "size", "gateway",
-                                 "gateway-username", "gateway-domain", "drive"};
+                                 "gateway-username", "gateway-domain", "drive", "topology", "endpoint"};
     return k;
 }
 const QSet<QString>& flagOptions() {
@@ -1747,6 +2089,22 @@ const std::vector<CommandSpec>& commandTable() {
         {"command", "invoke", 1, -1, "rws command invoke <command-id> [key=value ...] [--wait]"},
         {"credential", "set", 1, 1,
          "rws credential set <endpoint> [--username u] [--domain d] [--name n] [--kind k] [--password-stdin]"},
+        // desktop mode (ADR 0010)
+        {"client", "show", 0, 0, "rws client show                 (this controller as other clients of an endpoint see it)"},
+        {"client", "set-name", 1, 1, "rws client set-name <name>"},
+        {"client", "set-color", 1, 1, "rws client set-color <#rrggbb|default>"},
+        {"window", "list", 0, 1, "rws window list [<endpoint>]"},
+        {"window", "maximise", 2, 2, "rws window maximise <endpoint> <window-id> [--size WxH]   (size = this client's work area)"},
+        {"window", "restore", 2, 2, "rws window restore <endpoint> <window-id>"},
+        {"window", "resize", 3, 3, "rws window resize <endpoint> <window-id> <WxH>"},
+        {"window", "fullscreen", 2, 2, "rws window fullscreen <endpoint> <window-id>"},
+        {"window", "unfullscreen", 2, 2, "rws window unfullscreen <endpoint> <window-id>"},
+        {"app", "list", 1, 1, "rws app list <endpoint> [--refresh] [--timeout s]"},
+        {"app", "launch", 2, 2, "rws app launch <endpoint> <app-id>   (a catalogue id from `rws app list`, never a command line)"},
+        {"host", "stats", 0, 0, "rws host stats [--timeout s]"},
+        {"presence", "", 0, 1, "rws presence [<endpoint>]"},
+        {"placement", "list", 0, 0, "rws placement list [--endpoint e] [--topology fingerprint]"},
+        {"placement", "clear", 0, 0, "rws placement clear [--endpoint e] [--topology fingerprint]"},
     };
     return k;
 }

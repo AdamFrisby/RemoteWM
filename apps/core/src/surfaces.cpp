@@ -174,6 +174,7 @@ void Core::clientUnsubscribed(std::uint64_t serial) {
         newReader = ringReader_ != 0;  // the next fd-capable subscriber was just handed the rings
     }
     updateWindowStreamDemand(newReader);
+    updateStatsDemand();
 }
 
 }  // namespace rws::core

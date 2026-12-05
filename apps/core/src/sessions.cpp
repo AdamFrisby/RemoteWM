@@ -92,6 +92,9 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
     out.set_projection_id(s.projectionKey);
     out.set_seamless_mode(s.seamlessMode);
     out.set_seamless_input(s.seamlessInput);
+    out.set_seamless_protocol(static_cast<std::uint32_t>(std::max(0, s.agentProtocol)));
+    out.set_seamless_multi_input(s.agentMultiInput);
+    out.set_can_launch_apps(s.agentApps);
     out.set_state(static_cast<v1::SessionState>(static_cast<int>(s.sm.state()) + 1));
     out.set_visibility(session::isConnected(s.sm.state()) ? effectiveTier(s) : v1::VISIBILITY_TIER_DISCONNECTED);
     if (s.haveCaps) *out.mutable_capabilities() = s.caps;

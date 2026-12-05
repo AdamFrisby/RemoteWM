@@ -145,6 +145,10 @@ message Session {
   bool drive_read_only = 304;
   RemoteMonitorLayoutChanged monitor_layout = 305;  // last layout reported by the worker (multi-monitor, 25.5)
   DisplayRequestResult last_display_result = 306;   // outcome of the last session.resize / session.monitors.set
+  // desktop mode (ADR 0010), 350-399
+  uint32 seamless_protocol = 350;   // negotiated seamless agent protocol version (0 = no agent connected)
+  bool seamless_multi_input = 351;  // v3 agent: every input-capable controller injects (no single input owner)
+  bool can_launch_apps = 352;       // the agent offers the app catalogue and launch-by-id
 }
 
 // Honest per-session audio state (design 17.1 UI distinctions).
@@ -376,6 +380,8 @@ message GetStatusResponse {
   string lock_policy = 281;       // shielded_persistence | disconnect_sensitive | disconnect_all
   bool sleeping = 282;            // between PrepareForSleep(true) and resume
   string end_of_day_policy = 283; // keep | disconnect_all | disconnect_sensitive
+  // desktop mode (ADR 0010), 350-399
+  ClientIdentity client = 350;    // this controller's identity towards seamless agents
 }
 
 message ListEndpointsRequest {}
@@ -505,6 +511,10 @@ message SubscribeRequest {
   // The client presents per-window seamless surfaces (SurfaceInfo.shm.window_id != 0,
   // RemoteWindow.surface_id set). Without it windows stay crops of the desktop surface.
   bool window_surfaces = 301;
+  // desktop mode (ADR 0010), 350-399
+  // Receive host_stats_changed. Core keeps the agents' stats subscriptions alive while at least one
+  // subscriber wants them (or a GetHostStats was answered within the last few seconds).
+  bool host_stats = 350;
 }
 message UnsubscribeRequest {}
 
@@ -548,6 +558,131 @@ message ReportWindowVisibility {
 }
 
 message Empty {}
+
+// ---- Desktop mode (ADR 0010); core-desktop work stream ----
+
+// This controller as other controllers of an endpoint see it (seamless agent protocol v3 hello).
+message ClientIdentity {
+  string id = 1;                    // stable uuid string, generated once (setting client.id)
+  string name = 2;                  // setting client.name; default: host name
+  string color = 3;                 // "#rrggbb"; setting client.color; default derived from the id
+}
+message GetClientIdentityRequest {}
+message SetClientIdentityRequest {  // empty field = keep; the id cannot be changed
+  string name = 1;
+  string color = 2;                 // "#rrggbb", or "default" to return to the derived colour
+}
+message ClientIdentityResponse { ClientIdentity identity = 1; }
+
+message GetWindowIconRequest { bytes session_id = 1; uint64 window_id = 2; }
+message GetWindowIconResponse {     // answered when the agent delivered the icon (cached per serial)
+  bytes session_id = 1;
+  uint64 window_id = 2;
+  uint32 serial = 3;                // 0 = the window has no icon (width / height / data empty)
+  uint32 width = 4;
+  uint32 height = 5;
+  string format = 6;                // "argb32": width*height*4 bytes, B,G,R,A per pixel (little-endian ARGB), straight alpha
+  bytes data = 7;
+}
+
+message AppInfo {                   // one desktop entry of the endpoint's launcher catalogue
+  string id = 1;                    // e.g. "firefox.desktop"; the only thing LaunchApp takes
+  string name = 2;
+  string generic_name = 3;
+  string comment = 4;
+  repeated string categories = 5;
+  bytes icon = 6;                   // empty = none
+  string icon_format = 7;           // "png" | "argb32" (then icon_width * icon_height * 4 bytes)
+  uint32 icon_width = 8;
+  uint32 icon_height = 9;
+}
+message ListAppsRequest {
+  bytes endpoint_id = 1;
+  bool refresh = 2;                 // false: answer from core's cache when it has one
+  bool without_icons = 3;
+  uint32 offset = 4;                // paging: first entry wanted (see next_offset)
+}
+message ListAppsResponse {
+  bytes endpoint_id = 1;
+  repeated AppInfo apps = 2;        // a page: core keeps a response under ~3 MiB
+  bool from_cache = 3;
+  uint32 total = 4;                 // entries in the catalogue
+  uint32 next_offset = 5;           // 0 = this was the last page; else ask again with offset = next_offset
+}
+// Launch by catalogue id only (never a command line). Audited (endpoint, app id). Same gate as window
+// commands: refused under the shield / controller lock and for view-only profiles.
+message LaunchAppRequest { bytes endpoint_id = 1; string app_id = 2; }
+
+message HostStats {                 // one endpoint whose session has a seamless agent
+  bytes endpoint_id = 1;
+  bytes session_id = 2;
+  bool online = 3;                  // the agent is connected and reports stats (protocol v3 "stats")
+  bool can_launch = 4;              // the agent offers the app catalogue / launch
+  string hostname = 5;
+  double load1 = 6;
+  double load5 = 7;
+  double load15 = 8;
+  uint32 cpus = 9;
+  double cpu_percent = 10;
+  uint64 mem_total = 11;            // bytes
+  uint64 mem_available = 12;
+  uint64 swap_total = 13;
+  uint64 swap_free = 14;
+  uint64 uptime_s = 15;
+  uint32 windows = 16;
+  int64 sampled_unix_ms = 17;       // 0 = no sample yet
+  uint32 agent_protocol = 18;       // negotiated seamless protocol version (2 = old agent: no stats)
+}
+message GetHostStatsRequest {}      // also keeps the agents' stats subscriptions alive for ~15 s
+message GetHostStatsResponse { repeated HostStats hosts = 1; }
+message HostStatsChanged { HostStats host = 1; }   // only to SubscribeRequest.host_stats subscribers
+
+message PresenceClient {
+  string id = 1;
+  string name = 2;
+  string color = 3;
+  bool input = 4;                   // may inject input
+  bool self = 5;                    // this core
+}
+message EndpointPresence { bytes endpoint_id = 1; bytes session_id = 2; repeated PresenceClient clients = 3; }
+message ListPresenceRequest { bytes endpoint_id = 1; }   // empty = every endpoint with a v3 agent
+message ListPresenceResponse { repeated EndpointPresence endpoints = 1; }
+message PresenceChanged { EndpointPresence presence = 1; }
+
+// Placement history (ADR 0010 section 5): LOCAL presentation state of this controller.
+message WindowPlacement {
+  bytes id = 1;                     // empty on put = create or replace the row with the same natural key
+  bytes endpoint_id = 2;
+  string app_key = 3;
+  string title_key = 4;
+  uint32 ordinal = 5;
+  string topology = 6;              // display-topology fingerprint
+  string display_id = 7;
+  int32 x = 8;
+  int32 y = 9;
+  uint32 width = 10;
+  uint32 height = 11;
+  int32 desktop = 12;               // virtual desktop
+  string snap = 13;
+  bool minimised = 14;
+  bool maximised = 15;
+  int64 last_used_unix_ms = 16;     // 0 on put = now
+}
+message ListWindowPlacementsRequest { string topology_fingerprint = 1; bytes endpoint_id = 2; }  // both optional filters
+message ListWindowPlacementsResponse { repeated WindowPlacement placements = 1; }
+message PutWindowPlacementRequest { WindowPlacement placement = 1; }
+message PutWindowPlacementResponse { WindowPlacement placement = 1; }
+message DeleteWindowPlacementRequest {
+  bytes id = 1;                     // one row; or
+  bool clear = 2;                   // every row matching the optional filters below
+  bytes endpoint_id = 3;
+  string topology_fingerprint = 4;
+}
+message DeleteWindowPlacementResponse { uint32 deleted = 1; }
+message WindowPlacementsChanged {}  // rows were changed by ANOTHER client of this core (CLI, second shell)
+message GetDesktopStateRequest { string topology_fingerprint = 1; }
+message GetDesktopStateResponse { string topology_fingerprint = 1; string json = 2; }   // json "" = nothing stored
+message PutDesktopStateRequest { string topology_fingerprint = 1; string json = 2; }    // a JSON object, <= 256 KiB
 
 // ---- Relay / companion enrolment (design 18.3, 31.2); core work stream ----
 message RelayInfo {
@@ -642,6 +777,19 @@ message ClientToCore {
     DeleteTopologyRequest delete_topology = 283;
     // core integration (300-329)
     ReportWindowVisibility report_window_visibility = 300;
+    // desktop mode (ADR 0010), 350-399
+    GetClientIdentityRequest get_client_identity = 350;
+    SetClientIdentityRequest set_client_identity = 351;
+    GetWindowIconRequest get_window_icon = 352;
+    ListAppsRequest list_apps = 353;
+    LaunchAppRequest launch_app = 354;
+    GetHostStatsRequest get_host_stats = 355;
+    ListPresenceRequest list_presence = 356;
+    ListWindowPlacementsRequest list_window_placements = 357;
+    PutWindowPlacementRequest put_window_placement = 358;
+    DeleteWindowPlacementRequest delete_window_placement = 359;
+    GetDesktopStateRequest get_desktop_state = 360;
+    PutDesktopStateRequest put_desktop_state = 361;
   }
   reserved 78 to 127;
 }
@@ -674,6 +822,16 @@ message Response {
     // core work stream (280-299)
     RelayEnrolResponse relay_enrol = 280;
     ListRelaysResponse list_relays = 281;
+    // desktop mode (ADR 0010), 350-399
+    ClientIdentityResponse client_identity = 350;
+    GetWindowIconResponse get_window_icon = 352;
+    ListAppsResponse list_apps = 353;
+    GetHostStatsResponse get_host_stats = 355;
+    ListPresenceResponse list_presence = 356;
+    ListWindowPlacementsResponse list_window_placements = 357;
+    PutWindowPlacementResponse put_window_placement = 358;
+    DeleteWindowPlacementResponse delete_window_placement = 359;
+    GetDesktopStateResponse get_desktop_state = 360;
   }
   reserved 78 to 127;
 }
@@ -745,6 +903,11 @@ message StateEvent {
     // core integration (300-329)
     SessionMonitorLayoutChanged monitor_layout_changed = 300;
     SessionDisplayRequestResult display_request_result = 301;
+    // desktop mode (ADR 0010), 350-399
+    HostStatsChanged host_stats_changed = 350;
+    PresenceChanged presence_changed = 351;
+    ClientIdentity client_identity_changed = 352;
+    WindowPlacementsChanged window_placements_changed = 353;
   }
   reserved 31 to 63;
 }

@@ -994,7 +994,9 @@ protected:
             const auto st = client_->request(req).get_endpoint().endpoint().status();
             EXPECT_EQ(st.seamless_mode(), "per_window_capture");
             EXPECT_NE(st.seamless_detail().find(expectCompanion ? "via companion" : "direct"), std::string::npos) << st.seamless_detail();
-            EXPECT_NE(st.seamless_detail().find(inputOwned ? "input=owner" : "input=observer"), std::string::npos) << st.seamless_detail();
+            // v2 agent: owner / observer. v3 agent (ADR 0010): every controller injects ("shared").
+            const bool v3 = client_->session(sid)->seamless_protocol() >= 3;
+            EXPECT_NE(st.seamless_detail().find(v3 ? "input=shared" : inputOwned ? "input=owner" : "input=observer"), std::string::npos) << st.seamless_detail();
         }
         for (const auto& w : client_->session(sid)->windows())
             std::printf("[seamless] window %llu app='%s' title='%s' %ux%u flags=%u surface=%d\n", static_cast<unsigned long long>(w.window_id()),
@@ -1211,7 +1213,8 @@ TEST_F(SeamlessTest, ShiftedPunctuationTypedThroughCoreArrivesByteExact) {
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     ASSERT_TRUE(waitFor([&] { return client_->session(sid)->windows_size() >= 1 && !windowSurfaces(sid).empty() && client_->session(sid)->seamless_input(); }, 25000))
         << seamlessDetail(ep) << "\n" << seamlessLog();
-    EXPECT_NE(seamlessDetail(ep).find("input=owner"), std::string::npos) << seamlessDetail(ep);
+    EXPECT_NE(seamlessDetail(ep).find(client_->session(sid)->seamless_protocol() >= 3 ? "input=shared" : "input=owner"), std::string::npos)
+        << seamlessDetail(ep);
     const auto surfaces = windowSurfaces(sid);
     const std::uint64_t window = surfaces.begin()->first;
     focus(sid);
@@ -1326,7 +1329,8 @@ TEST_F(SeamlessTest, BusyAgentIsRetriedAndObserverInputIsDroppedUntilPromoted) {
         EXPECT_TRUE(fifth.busy());
     }
 
-    auto ep = addEndpoint("crowded", {{"seamless_agent", "tcp:" + std::to_string(desk.port())}});
+    // The single-input-owner roles are protocol v2: pin it (a v3 core shares input, see core_desktop_test.cpp).
+    auto ep = addEndpoint("crowded", {{"seamless_agent", "tcp:" + std::to_string(desk.port())}, {"seamless_protocol", "2"}});
     const std::string sid = connect(ep);
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     // Fifth controller: refused, reported, retried.

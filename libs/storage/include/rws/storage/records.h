@@ -221,6 +221,7 @@ enum class AuditEventType : std::int32_t {  // §32.6 — metadata only, never c
     ProjectionStart = 92, ProjectionStop = 93, ProjectionRebind = 94, ProjectionFailure = 95,
     ActiveOnlyDesktopActivation = 100,
     PolicyChange = 110,
+    AppLaunch = 120,  // desktop mode: launch by catalogue id on an endpoint (endpoint, app id)
 };
 
 struct AuditEventRecord {
