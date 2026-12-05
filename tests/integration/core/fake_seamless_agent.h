@@ -127,7 +127,7 @@ private:
         h.version = 1;
         h.agent = "fake-core-test/1";
         h.mode = SeamlessMode::RegionCarved;
-        h.caps = {"window_list", "focus", "raise", "close", "per_window_pixels", "input", "cursor"};
+        h.caps = {"window_list", "focus", "raise", "close", "minimise", "move_resize", "per_window_pixels", "input", "cursor"};
         h.desktopWidth = 800;
         h.desktopHeight = 600;
         h.maxVersion = 2;

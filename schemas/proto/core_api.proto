@@ -680,8 +680,13 @@ message DeleteWindowPlacementRequest {
 }
 message DeleteWindowPlacementResponse { uint32 deleted = 1; }
 message WindowPlacementsChanged {}  // rows were changed by ANOTHER client of this core (CLI, second shell)
-message GetDesktopStateRequest { string topology_fingerprint = 1; }
-message GetDesktopStateResponse { string topology_fingerprint = 1; string json = 2; }   // json "" = nothing stored
+message GetDesktopStateRequest { string topology_fingerprint = 1; }   // empty = every stored topology (see `all`)
+message DesktopState { string topology_fingerprint = 1; string json = 2; }
+message GetDesktopStateResponse {
+  string topology_fingerprint = 1;
+  string json = 2;                  // "" = nothing stored for that topology
+  repeated DesktopState all = 3;    // request without a fingerprint: every stored document (bounded to ~3 MiB)
+}
 message PutDesktopStateRequest { string topology_fingerprint = 1; string json = 2; }    // a JSON object, <= 256 KiB
 
 // ---- Relay / companion enrolment (design 18.3, 31.2); core work stream ----

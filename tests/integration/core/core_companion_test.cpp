@@ -2,6 +2,7 @@
 // with the real Xvnc provider and the real rws-vnc-worker, and the seamless agent reached
 // through the companion tunnel. Tests skip when a required program is not available.
 #include "core_fixture.h"
+#include "private_desktop.h"
 
 #include "rws/input/keymap.h"
 
@@ -773,72 +774,6 @@ TEST_F(CompanionTest, LegacyRelayStoreIsMigratedOnceKeepingIdentityPinsAndNames)
 }
 
 // ---------------------------------------------------------------- seamless: per-window streams
-
-// A private X desktop with its own rws-seamless-agent on a loopback TCP port: Xvfb + openbox +
-// xterms. Nobody else can hold a controller slot or input on it, so tests on it are deterministic.
-// The agent binary is `rws-seamless-agent` next to the test binary (configure `tools/seamless-agent`
-// into the build) or RWS_SEAMLESS_AGENT_BIN.
-class PrivateDesktop {
-public:
-    ~PrivateDesktop() { stop(); }
-    static QString agentBinary() {
-        const QString env = qEnvironmentVariable("RWS_SEAMLESS_AGENT_BIN");
-        if (!env.isEmpty()) return QFile::exists(env) ? env : QString();
-        const QString local = binDir() + "/rws-seamless-agent";
-        return QFile::exists(local) ? local : QString();
-    }
-    static bool available() { return !agentBinary().isEmpty() && haveProgram("Xvfb") && haveProgram("openbox") && haveProgram("xterm"); }
-    static const char* missing() { return "needs Xvfb, openbox, xterm and rws-seamless-agent (next to the test binary, or RWS_SEAMLESS_AGENT_BIN)"; }
-
-    bool start() {
-        // -displayfd picks a free display number and reports it once the server accepts clients.
-        xvfb_.setProcessChannelMode(QProcess::SeparateChannels);
-        xvfb_.setStandardErrorFile(QProcess::nullDevice());
-        xvfb_.start("Xvfb", {"-displayfd", "1", "-screen", "0", "1280x800x24", "-nolisten", "tcp"});
-        if (!xvfb_.waitForStarted(5000)) return false;
-        QByteArray line;
-        if (!waitFor([&] { line += xvfb_.readAllStandardOutput(); return line.contains('\n'); }, 15000)) return false;
-        env_ = QProcessEnvironment::systemEnvironment();
-        env_.insert("DISPLAY", ":" + QString::fromLatin1(line.trimmed()));
-        spawn("openbox", {});
-        pump(600);  // the agent wants an EWMH window manager
-        port_ = freeTcpPort();
-        spawn(agentBinary(), {"--listen-tcp", QString::number(port_)});
-        return waitFor([&] { return portOpen(port_); }, 10000);
-    }
-    void xterm(const QString& title, const QString& geometry, const QString& command) {
-        spawn("xterm", {"-T", title, "-geometry", geometry, "-e", "sh", "-c", command});
-    }
-    quint16 port() const { return port_; }
-    void stop() {
-        for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
-            (*it)->terminate();
-            if (!(*it)->waitForFinished(3000)) (*it)->kill();
-            (*it)->waitForFinished(2000);
-        }
-        children_.clear();
-        if (xvfb_.state() != QProcess::NotRunning) {
-            xvfb_.terminate();
-            if (!xvfb_.waitForFinished(5000)) xvfb_.kill();
-            xvfb_.waitForFinished(2000);
-        }
-    }
-
-private:
-    void spawn(const QString& program, const QStringList& args) {
-        auto p = std::make_unique<QProcess>();
-        p->setProcessEnvironment(env_);
-        p->setStandardOutputFile(QProcess::nullDevice());
-        p->setStandardErrorFile(QProcess::nullDevice());
-        p->start(program, args);
-        p->waitForStarted(5000);
-        children_.push_back(std::move(p));
-    }
-    QProcess xvfb_;
-    QProcessEnvironment env_;
-    std::vector<std::unique_ptr<QProcess>> children_;
-    quint16 port_ = 0;
-};
 
 // A bare controller connection to an agent: reads the agent's hello and answers with a v2 hello
 // (no frame channel) that asks for input or not. Stands in for "another controller" (a second core).

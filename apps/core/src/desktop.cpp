@@ -278,7 +278,21 @@ bool Core::handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::Clie
         }
         case R::kGetDesktopState: {
             const auto& topo = msg.get_desktop_state().topology_fingerprint();
-            if (topo.empty() || topo.size() > 256) return err(ErrorCode::InvalidArgument, "desktop state: topology fingerprint required");
+            if (topo.size() > 256) return err(ErrorCode::InvalidArgument, "desktop state: topology fingerprint too long");
+            if (topo.empty()) {  // every topology (a shell loads them once at start)
+                auto rows = store_->desktopStates.list();
+                if (!rows) return done(std::unexpected(rows.error()));
+                std::size_t bytes = 0;
+                auto* out = r.mutable_get_desktop_state();
+                for (const auto& row : *rows) {
+                    if (bytes + row.stateJson.size() > kMaxAppsPageBytes) break;
+                    bytes += row.stateJson.size();
+                    auto* e = out->add_all();
+                    e->set_topology_fingerprint(row.topology);
+                    e->set_json(row.stateJson);
+                }
+                break;
+            }
             auto v = store_->desktopStates.value(topo);
             if (!v) return done(std::unexpected(v.error()));
             r.mutable_get_desktop_state()->set_topology_fingerprint(topo);
@@ -385,8 +399,10 @@ void Core::publishPresence(const SessionRt& s) {
     broadcast(std::move(ev));
 }
 
-// Fills the "who focused this window" fields from the presence list. The comparison with our own
-// client id is core's: nothing the agent says can make a window look locally focused.
+// Fills the "who focused this window" fields from the presence list. focus_client_* name the client that
+// last focused the window (kept while it is unfocused); focused_by_other is true only while the window
+// HOLDS the remote keyboard focus and another client gave it. The comparison with our own client id
+// is core's: nothing the agent says can make a window look locally focused.
 void Core::stampWindow(const SessionRt& s, v1::RemoteWindow* w) const {
     w->clear_focus_client_name();
     w->clear_focus_client_color();
@@ -398,7 +414,7 @@ void Core::stampWindow(const SessionRt& s, v1::RemoteWindow* w) const {
         w->set_focus_client_color(client_.color());
         return;
     }
-    w->set_focused_by_other(true);
+    w->set_focused_by_other((w->state_flags() & v1::WINDOW_STATE_FLAG_FOCUSED) != 0);
     for (const auto& pc : s.presence)
         if (pc.id() == id) {
             w->set_focus_client_name(pc.name());
