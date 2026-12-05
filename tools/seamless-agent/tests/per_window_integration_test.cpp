@@ -160,7 +160,7 @@ TEST_F(PerWindowFixture, InputIsRefusedBeforeTheControllerHello) {
     startAgent();  // raw stdio protocol, no controller hello
     ASSERT_TRUE(waitFor([&] { return gotHello_ && byTitle("alpha"); }));
     EXPECT_EQ(hello_.version, 1) << "the hello line stays v1 so old controllers keep working";
-    EXPECT_EQ(hello_.maxVersion, 2);
+    EXPECT_EQ(hello_.maxVersion, 3) << "v2 and v3 are offered";
     EXPECT_EQ(hello_.mode, SeamlessMode::RegionCarved) << "per-window capture is offered, not claimed";
     Request key;
     key.kind = Request::Kind::Key;

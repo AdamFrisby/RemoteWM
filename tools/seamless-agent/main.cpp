@@ -12,9 +12,15 @@
 // Input requests are logged as metadata (window id, counts); key symbols are never logged.
 //
 // CONTROLLERS: up to kMaxControllers connections are served at once (socket transports), each with its own
-// stream state (tiers, keyframes, flow control, encoding). Input injection is exclusive: the first controller
-// that asks for it owns it, the others are observers and are promoted in connection order when the owner
-// leaves. A connection beyond the limit gets a hello carrying "error":"busy" and is closed - never a hang.
+// stream state (tiers, keyframes, flow control, encoding). A connection beyond the limit gets a hello carrying
+// "error":"busy" and is closed - never a hang.
+//   v2 controllers: input injection is exclusive among them - the first that asks owns it, the others observe
+//   and are promoted in connection order when the owner leaves.
+//   v3 controllers (ADR 0010, "clients" with an identity): every one that asks may inject; injection is
+//   serialised (input.h), the agent attributes focus changes to the client that caused them and broadcasts
+//   presence / focus_owner. v3 also adds window metadata, icons, maximise/restore/fullscreen/resize, the
+//   desktop-entry catalogue with launch-by-id (apps.h - the only way this agent starts a program) and host
+//   statistics. App ids are logged on launch; arguments never are.
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -31,21 +37,29 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "apps.h"
 #include "capture.h"
 #include "input.h"
+#include "meta.h"
 #include "rws/seamless/protocol.h"
+#include "stats.h"
 #include "x11.h"
 
 using namespace rws::seamless;
 using namespace rws::agent;
 
 namespace {
+
+constexpr const char* kAgentName = "rws-seamless-agent/0.4 (x11)";
+// A focus change is attributed to the client whose request asked for it at most this long ago.
+constexpr std::uint64_t kFocusCauseMs = 3000;
 
 volatile std::sig_atomic_t gTerminate = 0;
 void onTerminate(int) { gTerminate = 1; }
@@ -89,7 +103,7 @@ WindowType mapType(X& x, const std::vector<std::uint32_t>& types) {
 }
 
 // Reads one window. Returns false when the window vanished meanwhile.
-bool describe(X& x, xcb_window_t win, bool managed, RemoteWindow& w) {
+bool describe(X& x, xcb_window_t win, bool managed, RemoteWindow& w, Icons& icons, AppCatalogue& catalogue) {
     auto attrs = own(xcb_get_window_attributes_reply(x.c, xcb_get_window_attributes(x.c, win), nullptr));
     auto geom = own(xcb_get_geometry_reply(x.c, xcb_get_geometry(x.c, win), nullptr));
     auto pos = own(xcb_translate_coordinates_reply(x.c, xcb_translate_coordinates(x.c, win, x.root, 0, 0), nullptr));
@@ -126,6 +140,11 @@ bool describe(X& x, xcb_window_t win, bool managed, RemoteWindow& w) {
     const auto types = x.prop32(win, x.atom("_NET_WM_WINDOW_TYPE"), 8);
     w.type = types.empty() ? (managed ? (w.parent ? WindowType::Dialog : WindowType::Normal) : WindowType::Unknown)
                            : mapType(x, types);
+    readWindowMeta(x, win, w);
+    if (managed) {
+        w.iconSerial = icons.serial(x, win);
+        w.desktopFile = catalogue.desktopFileFor(w.wmClass, w.wmInstance);
+    }
     if (!x.selected.contains(win)) {
         const std::uint32_t mask = XCB_EVENT_MASK_PROPERTY_CHANGE | XCB_EVENT_MASK_STRUCTURE_NOTIFY;
         xcb_change_window_attributes(x.c, win, XCB_CW_EVENT_MASK, &mask);
@@ -134,7 +153,7 @@ bool describe(X& x, xcb_window_t win, bool managed, RemoteWindow& w) {
     return true;
 }
 
-DesktopSnapshot collect(X& x) {
+DesktopSnapshot collect(X& x, Icons& icons, AppCatalogue& catalogue) {
     DesktopSnapshot s;
     if (auto g = own(xcb_get_geometry_reply(x.c, xcb_get_geometry(x.c, x.root), nullptr))) {
         s.desktopWidth = g->width;
@@ -149,7 +168,7 @@ DesktopSnapshot collect(X& x) {
     std::uint32_t stack = 0;
     for (auto win : clients) {
         RemoteWindow w;
-        if (win == 0 || seen.contains(win) || !describe(x, win, true, w)) continue;
+        if (win == 0 || seen.contains(win) || !describe(x, win, true, w, icons, catalogue)) continue;
         seen.insert(win);
         w.stacking = stack++;
         w.state.focused = !active.empty() && active[0] == win;
@@ -166,7 +185,7 @@ DesktopSnapshot collect(X& x) {
             auto attrs = own(xcb_get_window_attributes_reply(x.c, xcb_get_window_attributes(x.c, kids[i]), nullptr));
             if (!attrs || !attrs->override_redirect || attrs->map_state != XCB_MAP_STATE_VIEWABLE) continue;
             RemoteWindow w;
-            if (!describe(x, kids[i], false, w) || w.rect.w <= 1 || w.rect.h <= 1) continue;
+            if (!describe(x, kids[i], false, w, icons, catalogue) || w.rect.w <= 1 || w.rect.h <= 1) continue;
             w.stacking = stack++;
             s.windows.push_back(std::move(w));
             ++popups;
@@ -181,8 +200,8 @@ DesktopSnapshot collect(X& x) {
 
 Hello makeHello(X& x, const DesktopSnapshot& s, const Capture& capture, const Input& input) {
     Hello h;
-    h.agent = "rws-seamless-agent/0.3 (x11)";
-    h.maxVersion = 2;
+    h.agent = kAgentName;
+    h.maxVersion = kProtocolVersionMax;
     h.desktopWidth = std::max(1, s.desktopWidth);
     h.desktopHeight = std::max(1, s.desktopHeight);
     if (!x.ewmhWm || !(x.supports("_NET_CLIENT_LIST_STACKING") || x.supports("_NET_CLIENT_LIST"))) {
@@ -199,6 +218,9 @@ Hello makeHello(X& x, const DesktopSnapshot& s, const Capture& capture, const In
     // with its own hello, and the controller only reports it once frames really arrive.
     if (capture.available()) { h.caps.emplace_back("per_window_pixels"); h.caps.emplace_back("cursor"); }
     if (input.available()) h.caps.emplace_back("input");
+    // v3 OFFERS (honoured for a controller whose hello says version 3 and who it is).
+    if (input.available()) h.caps.emplace_back("multi_input");
+    for (const char* cap : {"presence", "window_meta", "icons", "apps", "stats"}) h.caps.emplace_back(cap);
     return h;
 }
 
@@ -263,7 +285,12 @@ struct Client {
     std::size_t outOff = 0;
     LineFramer framer{64 * 1024};  // requests are tiny
     int badRequests = 0;
-    bool v2 = false, frames = false, input = false;
+    bool v2 = false, frames = false, input = false;  // v2: the controller's hello was accepted (version 2 or 3)
+    int version = 1;                                  // wire version of this connection: 1, 2 or 3
+    ClientIdentity ident;                             // v3 only
+    std::uint32_t statsIntervalMs = 0;                // v3 stats subscription (0 = none)
+    std::uint64_t statsDue = 0;
+    CpuSample cpuPrev;
     std::uint64_t syncSent = 0, syncAcked = 0;  // frame-channel flow control (protocol.h "sync")
     bool mayStream() const { return out >= 0 && frames && drained() && syncSent - syncAcked < kMaxUnackedSyncs; }
 
@@ -315,7 +342,9 @@ int usage() {
         "  DISPLAY selects the X server. --listen-tcp binds 127.0.0.1 only; there is no authentication:\n"
         "  carry the stream over the RWS companion channel or an SSH tunnel, never expose it on a network.\n"
         "  A controller that negotiates protocol v2 can receive per-window pixel streams (XComposite/XDamage)\n"
-        "  and inject pointer/key input into windows (XTEST).\n",
+        "  and inject pointer/key input into windows (XTEST). Protocol v3 adds multi-client input with focus\n"
+        "  attribution, window metadata and icons, maximise/resize, host statistics, and a catalogue of the\n"
+        "  installed desktop entries that controllers can launch BY ID (never an arbitrary command).\n",
         stderr);
     return 2;
 }
@@ -355,7 +384,7 @@ int main(int argc, char** argv) {
     int listener = -1;
     std::vector<std::unique_ptr<Client>> clients;  // oldest first
     int nextClientId = 1;
-    int inputOwner = 0;  // Client::id of the controller that may inject input (0 = nobody)
+    int inputOwner = 0;  // Client::id of the v2 controller that may inject input (0 = nobody); v3 controllers all may
     if (transport == Transport::Stdio) {
         // The one stdio controller joins `clients` after it has been greeted (below).
     } else if (transport == Transport::Unix) {
@@ -394,33 +423,122 @@ int main(int argc, char** argv) {
     RemoteWindowId loggedWindow = 0;
     std::uint64_t logSince = 0;
 
-    auto broadcast = [&](const std::string& line) {
-        for (auto& c : clients)
-            if (!c->dead && !c->send(line)) c->dead = true;
+    Icons icons;
+    AppCatalogue catalogue;
+    // v3 focus attribution. focusClient: per window, the client that last focused it. cause: the most recent
+    // focus-changing request, matched against the next focus change the X server reports.
+    std::map<RemoteWindowId, std::string> focusClient;
+    struct { RemoteWindowId window = 0; std::string client; std::uint64_t at = 0; } cause;
+    RemoteWindowId focusedWindow = 0;
+    std::string focusedBy;
+    // Windows the agent maximised itself (no / unsuitable WM maximisation): the size to go back to, the size
+    // asked for, and the size the window settled at (the state ends when its size changes by other means).
+    struct AgentMax { Size restore; Size target; Size applied; std::uint64_t at = 0; };
+    std::map<RemoteWindowId, AgentMax> agentMax;
+    std::uint64_t recheckAt = 0;  // a model refresh is wanted at this time (0 = none)
+
+    // One line per wire version, encoded at most once each.
+    auto broadcastVersioned = [&](const std::function<std::string(int)>& make, bool v3Only = false) {
+        std::string v2line, v3line;
+        for (auto& c : clients) {
+            if (c->dead || (v3Only && c->version < 3)) continue;
+            std::string& line = c->version >= 3 ? v3line : v2line;
+            if (line.empty()) line = make(c->version >= 3 ? 3 : 2);
+            if (!line.empty() && !c->send(line)) c->dead = true;
+        }
+    };
+    auto broadcastFocusOwner = [&]() {
+        broadcastVersioned([&](int) { return encode(FocusOwner{focusedWindow, focusedBy}); }, true);
+    };
+    auto sendPresence = [&]() {
+        for (auto& to : clients) {
+            if (to->dead || to->version < 3) continue;
+            Presence p;
+            for (auto& c : clients)
+                if (!c->dead && c->version >= 3) p.clients.push_back(ClientInfo{c->ident.id, c->ident.name, c->ident.color, c->input, c.get() == to.get()});
+            if (!to->send(encode(p))) to->dead = true;
+        }
     };
     // Re-reads the desktop and tells every connected controller what changed (one shared model, so a new
     // controller's snapshot and the others' diffs describe the same state).
     auto refreshModel = [&]() {
-        DesktopSnapshot s = collect(x);
+        DesktopSnapshot s = collect(x, icons, catalogue);
         desktopW = std::max(1, s.desktopWidth);
         desktopH = std::max(1, s.desktopHeight);
+        const std::uint64_t now = nowMs();
+        // Focus: who caused the window that is active now to be active?
+        RemoteWindowId active = 0;
+        for (const auto& w : s.windows)
+            if (w.state.focused) active = w.id;
+        bool focusChanged = false;
+        if (active != focusedWindow) {
+            focusedBy = active != 0 && cause.window == active && now - cause.at <= kFocusCauseMs ? cause.client : std::string();
+            focusedWindow = active;
+            if (active != 0) {
+                if (focusedBy.empty()) focusClient.erase(active);
+                else focusClient[active] = focusedBy;
+            }
+            focusChanged = true;
+        }
         std::map<RemoteWindowId, RemoteWindow> next;
-        for (const auto& w : s.windows) next[w.id] = w;
+        for (auto& w : s.windows) {
+            if (auto f = focusClient.find(w.id); f != focusClient.end()) w.focusClient = f->second;
+            if (auto m = agentMax.find(w.id); m != agentMax.end()) {
+                const Size size{w.rect.w, w.rect.h};
+                AgentMax& am = m->second;
+                if (am.applied.empty()) {  // settling: until the asked size shows up (or the WM had a second to decide otherwise)
+                    if (size == am.target || now >= am.at + 1000) am.applied = size;
+                    else recheckAt = am.at + 1000;
+                }
+                if (!am.applied.empty() && size != am.applied) agentMax.erase(m);  // resized by other means
+                else w.state.maximised = true;
+            }
+            next[w.id] = w;
+        }
+        for (auto it = focusClient.begin(); it != focusClient.end();) it = next.contains(it->first) ? std::next(it) : focusClient.erase(it);
+        for (auto it = agentMax.begin(); it != agentMax.end();) it = next.contains(it->first) ? std::next(it) : agentMax.erase(it);
         for (const auto& [id, w] : known)
-            if (!next.contains(id)) broadcast(encode(WindowRemoved{++seq, id}));
+            if (!next.contains(id)) {
+                const std::string line = encode(WindowRemoved{++seq, id});
+                broadcastVersioned([&](int) { return line; });
+            }
         for (const auto& w : s.windows) {  // bottom-to-top
             auto it = known.find(w.id);
-            if (it == known.end()) broadcast(encode(WindowAdded{++seq, w}));
-            else if (!(it->second == w)) broadcast(encode(WindowChanged{++seq, w}));
+            if (it == known.end()) {
+                const std::uint64_t n = ++seq;
+                broadcastVersioned([&](int version) { return encode(WindowAdded{n, w}, version); });
+            } else if (!(it->second == w)) {
+                const std::uint64_t n = ++seq;
+                // A change that only v3 can express (metadata, focus_client) is not sent to v1/v2 controllers.
+                const bool v2Visible = encode(WindowChanged{0, it->second}, 2) != encode(WindowChanged{0, w}, 2);
+                broadcastVersioned([&](int version) { return encode(WindowChanged{n, w}, version); }, !v2Visible);
+            }
         }
         known = std::move(next);
         current = std::move(s);
+        icons.forget(known);
+        if (focusChanged) broadcastFocusOwner();
         capture.sync(known);  // after the JSON: a window is always announced before its first frame
         input.focusCheck();   // keys held for a window that lost the focus are released
     };
     auto sendSnapshot = [&](Client& c) -> bool {
         current.seq = ++seq;
-        return c.send(encode(current));
+        return c.send(encode(current, c.version >= 3 ? 3 : 2));
+    };
+    // A request of `client` that focuses `window` (focus, pointer button-down, key-down) went through.
+    auto noteFocusIntent = [&](const Client& client, RemoteWindowId window) {
+        const std::string& who = client.ident.id;  // "" for v1/v2 controllers
+        cause.window = window;
+        cause.client = who;
+        cause.at = nowMs();
+        if (focusedWindow != window) return;  // the change itself is picked up by the next model refresh
+        if (focusedBy == who) return;
+        // The window already has the focus: it changes hands.
+        focusedBy = who;
+        if (who.empty()) focusClient.erase(window);
+        else focusClient[window] = who;
+        broadcastFocusOwner();
+        if (!dirty) { dirty = true; dirtySince = nowMs(); }  // window_changed with the new focus_client
     };
     // hello + snapshot for a connection that is not in `clients` yet (so it gets no diffs before its snapshot).
     auto greet = [&](Client& c) -> bool {
@@ -436,17 +554,38 @@ int main(int argc, char** argv) {
     // Removes dead connections: their streams end, and what the input owner held down is released. Input then
     // passes to the oldest observer that asked for it. Returns false when the agent should exit (stdio).
     auto reap = [&]() -> bool {
+        bool presenceChanged = false, focusGone = false, removed = false;
         for (bool again = true; again;) {
             again = false;
             for (auto it = clients.begin(); it != clients.end();) {
                 Client& c = **it;
                 if (!c.dead) { ++it; continue; }
                 capture.removeConsumer(c.id);
-                if (inputOwner == c.id) { input.releaseAll(); inputOwner = 0; }
+                input.clientGone(c.id);  // whatever it held down is released
+                if (inputOwner == c.id) inputOwner = 0;
+                if (c.version >= 3) {
+                    // Its focus attributions end unless another connection of the same client remains.
+                    const bool stillHere = std::any_of(clients.begin(), clients.end(), [&](const auto& o) {
+                        return o.get() != &c && !o->dead && o->version >= 3 && o->ident.id == c.ident.id;
+                    });
+                    if (!stillHere) {
+                        std::erase_if(focusClient, [&](const auto& e) { return e.second == c.ident.id; });
+                        if (cause.client == c.ident.id) cause = {};
+                        if (focusedBy == c.ident.id) { focusedBy.clear(); focusGone = true; }
+                        if (!dirty) { dirty = true; dirtySince = nowMs(); }
+                    }
+                    presenceChanged = true;
+                }
                 if (transport != Transport::Stdio && c.in >= 0) ::close(c.in);
                 std::fprintf(stderr, "rws-seamless-agent: controller #%d disconnected (%zu left)\n", c.id, clients.size() - 1);
                 it = clients.erase(it);
+                removed = true;
             }
+            if (presenceChanged) { presenceChanged = false; sendPresence(); again = true; }
+            if (focusGone) { focusGone = false; broadcastFocusOwner(); again = true; }
+            // Nobody is left who could type: also give back the temporary key mappings.
+            if (removed && std::none_of(clients.begin(), clients.end(), [](const auto& c) { return c->input; })) input.releaseAll();
+            removed = false;
             if (inputOwner == 0)
                 for (auto& c : clients) {
                     if (c->dead || !c->wantsInput) continue;
@@ -466,8 +605,11 @@ int main(int argc, char** argv) {
             if (client.v2) return "already_negotiated";
             if (r.hello.version < 2) return "unsupported_version";
             client.v2 = true;
+            client.version = std::min(r.hello.version, kProtocolVersionMax);
+            if (client.version >= 3) client.ident = r.hello.client;  // validated by the parser
             HelloAck ack;
             ack.req = r.req;
+            ack.version = client.version;
             if (r.hello.frames) {
                 if (capture.available()) {
                     ack.encoding = r.hello.encodings.empty() ? PixelEncoding::Zlib : r.hello.encodings.front();
@@ -478,7 +620,9 @@ int main(int argc, char** argv) {
                 }
             }
             if (r.hello.input && input.available()) {
-                if (inputOwner == 0 || inputOwner == client.id) {
+                if (client.version >= 3) {  // v3: every client injects; serialised and attributed
+                    ack.input = client.input = true;
+                } else if (inputOwner == 0 || inputOwner == client.id) {
                     inputOwner = client.id;
                     ack.input = client.input = true;
                 } else {  // observer: streams and window requests work, typing/clicking is the owner's
@@ -494,6 +638,13 @@ int main(int argc, char** argv) {
             if (ack.frames) {  // binary messages may follow the ack from here on; every window starts with a keyframe
                 capture.addConsumer(client.id, ack.encoding);
                 capture.sync(known);
+            }
+            if (client.version >= 3) {
+                // Who is here, the windows once more with their v3 metadata, and who holds the focus.
+                catalogue.refresh();  // desktop_file matching
+                sendPresence();
+                refreshModel();
+                if (!sendSnapshot(client) || !client.send(encode(FocusOwner{focusedWindow, focusedBy}))) return "io";
             }
             return "-";  // already answered with hello_ack
         }
@@ -516,12 +667,134 @@ int main(int argc, char** argv) {
         const std::uint64_t now = nowMs();
         if (loggedPointer + loggedKeys + loggedRefused == 0) logSince = now;
         loggedWindow = r.window;
-        const std::string err = r.kind == Request::Kind::Pointer ? input.pointer(it->second, r.pointer, desktopW, desktopH)
-                                                                 : input.key(it->second, r.key);
+        const std::string err = r.kind == Request::Kind::Pointer ? input.pointer(client.id, it->second, r.pointer, desktopW, desktopH)
+                                                                 : input.key(client.id, it->second, r.key);
+        // A click or a key press gives the window the remote focus (input.cpp): attribute it to this client.
+        if (err.empty() && !it->second.state.overrideRedirect &&
+            (r.kind == Request::Kind::Key ? r.key.down : r.pointer.action == PointerInput::Action::ButtonDown))
+            noteFocusIntent(client, r.window);
         if (!err.empty()) ++loggedRefused;
         else if (r.kind == Request::Kind::Pointer) ++loggedPointer;
         else ++loggedKeys;
         return err;
+    };
+    auto sendStats = [&](Client& c) -> bool {
+        HostStats st = readHostStats();
+        const CpuSample cpu = readCpuSample();
+        st.cpuPercent = cpuPercent(c.cpuPrev, cpu);
+        c.cpuPrev = cpu;
+        st.windows = static_cast<std::uint32_t>(std::count_if(known.begin(), known.end(), [](const auto& e) {
+            return !e.second.state.overrideRedirect && (e.second.state.mapped || e.second.state.minimised);
+        }));
+        return c.send(encode(st));
+    };
+    // Returns the error token ("" = ok, "-" = already answered, "io" = connection dead) of one v3 request.
+    auto executeV3 = [&](Client& client, const Request& r) -> std::string {
+        if (!client.v2) return "hello_required";
+        if (client.version < 3) return "unsupported_version";
+        switch (r.kind) {
+            case Request::Kind::ListApps: {
+                catalogue.refresh();
+                for (AppList page : catalogue.pages()) {
+                    page.req = r.req;
+                    if (!client.send(encode(page))) return "io";
+                }
+                return {};
+            }
+            case Request::Kind::Launch: {
+                catalogue.refresh();
+                const std::string err = catalogue.launch(r.app);
+                // The id only: it names an installed desktop entry; what that entry executes is never logged.
+                std::fprintf(stderr, "rws-seamless-agent: controller #%d launch app=%s: %s\n", client.id,
+                             catalogue.find(r.app) ? r.app.c_str() : "(unknown id)", err.empty() ? "started" : err.c_str());
+                return err;
+            }
+            case Request::Kind::SubscribeStats:
+                client.statsIntervalMs = r.intervalMs;
+                if (r.intervalMs == 0) return {};
+                client.cpuPrev = readCpuSample();
+                client.statsDue = nowMs() + r.intervalMs;
+                return sendStats(client) ? "" : "io";
+            default: break;
+        }
+        auto it = known.find(r.window);
+        if (it == known.end()) return "not_found";
+        const RemoteWindow& w = it->second;
+        if (w.state.overrideRedirect) return "unmanaged_window";
+        const auto win = static_cast<xcb_window_t>(r.window);
+        const Size size{w.rect.w, w.rect.h};
+        const bool wmMaximised = w.state.maximised && !agentMax.contains(r.window);
+        auto touch = [&] {
+            xcb_flush(x.c);
+            if (!dirty) { dirty = true; dirtySince = nowMs(); }
+        };
+        switch (r.kind) {
+            case Request::Kind::GetIcon: {
+                auto icon = icons.fetch(x, win);
+                if (!icon) return "no_icon";
+                icon->req = r.req;
+                return client.send(encode(*icon)) ? "" : "io";
+            }
+            case Request::Kind::Maximise: {
+                const Rect area = workArea(x, desktopW, desktopH);
+                // What the window can be at most here: the endpoint's work area less the WM frame.
+                const Size room{std::max(1, area.w - w.frame.left - w.frame.right), std::max(1, area.h - w.frame.top - w.frame.bottom)};
+                const bool given = r.rect.w > 0 && r.rect.h > 0;
+                if (wmMaximises(x) && (!given || (room.w <= r.rect.w && room.h <= r.rect.h))) {
+                    // The WM's own maximisation fits the client's work area: shared, native state.
+                    agentMax.erase(r.window);
+                    setWmState(x, win, true, "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ");
+                } else {
+                    const Size target = constrainSize(w.hints, Size{given ? std::min(r.rect.w, room.w) : room.w, given ? std::min(r.rect.h, room.h) : room.h});
+                    if (wmMaximised) setWmState(x, win, false, "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ");
+                    AgentMax am;
+                    if (auto old = agentMax.find(r.window); old != agentMax.end()) am.restore = old->second.restore;  // re-maximise for another work area
+                    else if (!wmMaximised) am.restore = size;  // (a WM-maximised window goes back to the WM's own saved size)
+                    am.target = target;
+                    am.applied = target == size && !wmMaximised ? size : Size{};
+                    am.at = nowMs();
+                    agentMax[r.window] = am;
+                    // At the work area's origin, so that every part of it can be reached by the pointer.
+                    resizeWindow(x, w, target, Point{area.x + w.frame.left, area.y + w.frame.top});
+                    recheckAt = am.at + 1000;
+                }
+                touch();
+                return {};
+            }
+            case Request::Kind::Restore:
+                if (auto m = agentMax.find(r.window); m != agentMax.end()) {
+                    const Size back = m->second.restore;
+                    agentMax.erase(m);
+                    if (!back.empty()) resizeWindow(x, w, constrainSize(w.hints, back), std::nullopt);
+                } else if (wmMaximised) {
+                    setWmState(x, win, false, "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ");
+                }
+                touch();
+                return {};
+            case Request::Kind::Fullscreen:
+            case Request::Kind::Unfullscreen:
+                if (!x.supports("_NET_WM_STATE") || !x.supports("_NET_WM_STATE_FULLSCREEN")) return "unsupported";
+                setWmState(x, win, r.kind == Request::Kind::Fullscreen, "_NET_WM_STATE_FULLSCREEN");
+                touch();
+                return {};
+            case Request::Kind::Resize: {
+                const Size target = constrainSize(w.hints, Size{r.rect.w, r.rect.h});
+                if (wmMaximised) setWmState(x, win, false, "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ");
+                agentMax.erase(r.window);
+                // Size only. The one exception: a window that would hang off the desktop is pulled back in,
+                // because the X pointer cannot reach what is off-screen.
+                const Rect frame{w.rect.x - w.frame.left, w.rect.y - w.frame.top, target.w + w.frame.left + w.frame.right,
+                                 target.h + w.frame.top + w.frame.bottom};
+                const std::int32_t fx = std::max(0, std::min(frame.x, desktopW - frame.w)), fy = std::max(0, std::min(frame.y, desktopH - frame.h));
+                std::optional<Point> position;
+                if (fx != frame.x || fy != frame.y) position = Point{fx + w.frame.left, fy + w.frame.top};
+                resizeWindow(x, w, target, position);
+                touch();
+                return {};
+            }
+            default: break;
+        }
+        return "bad_request";
     };
     auto drainX = [&]() {
         while (xcb_generic_event_t* raw = xcb_poll_for_event(x.c)) {
@@ -530,6 +803,10 @@ int main(int argc, char** argv) {
             if (type == 0) continue;  // error for a window that vanished: ignore
             if (type == XCB_MOTION_NOTIFY) continue;
             if (type == XCB_MAPPING_NOTIFY) { input.mappingChanged(); continue; }
+            if (type == XCB_PROPERTY_NOTIFY) {
+                const auto* pn = reinterpret_cast<const xcb_property_notify_event_t*>(ev.get());
+                if (pn->atom == x.atom("_NET_WM_ICON")) icons.propertyChanged(pn->window);  // new serial on the next refresh
+            }
             if (capture.handleEvent(ev.get())) continue;  // damage / cursor: pixels changed, the window list did not
             if (!dirty) { dirty = true; dirtySince = nowMs(); }
         }
@@ -562,8 +839,22 @@ int main(int argc, char** argv) {
                 case Request::Kind::SyncAck:
                     err = executeV2(client, *req);
                     break;
+                case Request::Kind::Maximise:
+                case Request::Kind::Restore:
+                case Request::Kind::Fullscreen:
+                case Request::Kind::Unfullscreen:
+                case Request::Kind::Resize:
+                case Request::Kind::GetIcon:
+                case Request::Kind::ListApps:
+                case Request::Kind::Launch:
+                case Request::Kind::SubscribeStats:
+                    err = executeV3(client, *req);
+                    break;
                 default:
                     err = execute(x, *req, known);
+                    if (err.empty() && req->kind == Request::Kind::Focus) noteFocusIntent(client, req->window);
+                    // A resize through the v2 request ends an agent-side maximised state as well.
+                    if (err.empty() && req->kind == Request::Kind::MoveResize) agentMax.erase(req->window);
                     break;
             }
             if (err == "io") { drop = true; continue; }
@@ -607,8 +898,8 @@ int main(int argc, char** argv) {
             if (clients.size() >= kMaxControllers) {
                 // Explicit refusal instead of leaving the connection unanswered in the listen queue.
                 Hello h;
-                h.agent = "rws-seamless-agent/0.3 (x11)";
-                h.maxVersion = 2;
+                h.agent = kAgentName;
+                h.maxVersion = kProtocolVersionMax;
                 h.desktopWidth = desktopW;
                 h.desktopHeight = desktopH;
                 h.error = "busy";
@@ -637,9 +928,19 @@ int main(int argc, char** argv) {
         drainX();
         if (capture.takeResyncRequest() && !dirty) { dirty = true; dirtySince = nowMs() - 30; }
         // Window-list changes are coalesced (30 ms) and sent as a diff.
+        if (recheckAt != 0 && nowMs() >= recheckAt) {
+            recheckAt = 0;
+            if (!dirty) { dirty = true; dirtySince = nowMs() - 30; }
+        }
         if (dirty && nowMs() >= dirtySince + 30) {
             dirty = false;
             if (!clients.empty()) refreshModel();
+        }
+        // Host statistics for the v3 controllers that subscribed.
+        for (auto& c : clients) {
+            if (c->dead || c->statsIntervalMs == 0 || nowMs() < c->statsDue) continue;
+            c->statsDue = nowMs() + c->statsIntervalMs;
+            if (!sendStats(*c)) c->dead = true;
         }
         // Frames: only while nothing is waiting to be written to that controller (back-pressure: latest
         // contents win). End to end, at most kMaxUnackedSyncs batches are in flight per controller.
@@ -669,7 +970,9 @@ int main(int argc, char** argv) {
             fds.push_back({c->out, static_cast<short>(c->drained() ? 0 : POLLOUT), 0});
             if (c->mayStream())
                 if (const int t = capture.timeoutMs(c->id, now); t >= 0) timeout = std::min(timeout, t);
+            if (c->statsIntervalMs != 0) timeout = std::min(timeout, c->statsDue > now ? static_cast<int>(std::min<std::uint64_t>(c->statsDue - now, 1000)) : 0);
         }
+        if (recheckAt != 0) timeout = std::min(timeout, recheckAt > now ? static_cast<int>(std::min<std::uint64_t>(recheckAt - now, 1000)) : 0);
         if (dirty) {
             const std::uint64_t due = dirtySince + 30;
             timeout = std::min(timeout, now >= due ? 0 : static_cast<int>(due - now));

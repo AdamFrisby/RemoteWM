@@ -14,6 +14,15 @@
 // A key whose modifiers had to be synthesized is tapped (press + release at once) so that server-side
 // auto-repeat can never repeat it with the wrong modifiers. Modifier keys the controller sends explicitly are
 // plain key presses and stay down until their release, a focus change, or the controller's disconnect.
+//
+// Several clients (protocol v3: every input-capable v3 controller, plus the v2 input owner) inject through
+// this one object into the one X session, strictly one request at a time. `client` identifies the sender:
+//   - keys held down belong to the client that pressed them. When another client presses a key or a button,
+//     everything the previous client still holds is released first (ordinary keys, then modifiers), so one
+//     client's Shift/Ctrl can never modify another client's input; the previous client's later key-ups are
+//     ignored;
+//   - while a client holds a pointer button, other clients' moves and wheel steps are refused ("pointer_busy");
+//     another client's button-down releases the held buttons and takes the pointer over.
 // Nothing in here logs key contents.
 #pragma once
 #include <functional>
@@ -31,8 +40,10 @@ public:
     bool available() const noexcept { return available_; }
 
     // Both return an error token ("" = injected). Coordinates are window-local client-area pixels.
-    std::string pointer(const seamless::RemoteWindow& w, const seamless::PointerInput& in, int desktopW, int desktopH);
-    std::string key(const seamless::RemoteWindow& w, const seamless::KeyInput& in);
+    std::string pointer(int client, const seamless::RemoteWindow& w, const seamless::PointerInput& in, int desktopW, int desktopH);
+    std::string key(int client, const seamless::RemoteWindow& w, const seamless::KeyInput& in);
+    // A client disconnected: whatever it still holds down is released.
+    void clientGone(int client);
 
     void mappingChanged() noexcept { mapStale_ = true; }
     // Releases every key and button this agent still holds down; with `restoreMapping` also removes the
@@ -69,6 +80,8 @@ private:
     void releaseCode(xcb_keycode_t code);
     void releaseKeys();
     void keyUp(const seamless::KeyInput& in);
+    void takeKeyboard(int client);
+    void releaseButtons();
     std::uint16_t serverModifiers();
     void sync();
     void fake(std::uint8_t type, std::uint8_t detail, std::int16_t x = 0, std::int16_t y = 0);
@@ -87,6 +100,8 @@ private:
     xcb_window_t keyTarget_ = 0;        // window the held keys belong to
     bool keyTargetManaged_ = false;
     std::uint32_t pressedButtons_ = 0;  // bit n = button n is down
+    int keyClient_ = 0;                 // client the held keys belong to
+    int buttonClient_ = 0;              // client the held buttons belong to
 };
 
 }  // namespace rws::agent

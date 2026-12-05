@@ -272,8 +272,32 @@ std::uint16_t Input::serverModifiers() {
     return q ? q->mask : std::uint16_t{0};
 }
 
-std::string Input::pointer(const RemoteWindow& w, const PointerInput& in, int desktopW, int desktopH) {
+void Input::takeKeyboard(int client) {
+    if (keyClient_ != client && !pressed_.empty()) releaseKeys();  // nothing of the previous client's leaks into this one's input
+    keyClient_ = client;
+}
+
+void Input::releaseButtons() {
+    for (std::uint8_t b = 1; b < 10; ++b)
+        if (pressedButtons_ & (1u << b)) fake(XCB_BUTTON_RELEASE, b);
+    pressedButtons_ = 0;
+}
+
+void Input::clientGone(int client) {
+    if (!available_) return;
+    if (keyClient_ == client) { releaseKeys(); keyTarget_ = 0; keyClient_ = 0; }
+    if (buttonClient_ == client) { releaseButtons(); buttonClient_ = 0; }
+    sync();
+}
+
+std::string Input::pointer(int client, const RemoteWindow& w, const PointerInput& in, int desktopW, int desktopH) {
     if (!available_) return "unsupported";
+    if (pressedButtons_ != 0 && buttonClient_ != client) {
+        // Another client is in the middle of a click / drag.
+        if (in.action == PointerInput::Action::ButtonUp) return {};  // its press was already released at the takeover
+        if (in.action != PointerInput::Action::ButtonDown) return "pointer_busy";
+        releaseButtons();
+    }
     if (in.x < 0 || in.y < 0 || in.x >= w.rect.w || in.y >= w.rect.h) return "out_of_bounds";
     const int rx = w.rect.x + in.x, ry = w.rect.y + in.y;
     // The X pointer cannot leave the screen: a point of a window that hangs off-screen is visible in the
@@ -300,6 +324,8 @@ std::string Input::pointer(const RemoteWindow& w, const PointerInput& in, int de
     switch (in.action) {
         case PointerInput::Action::Move: break;
         case PointerInput::Action::ButtonDown:
+            takeKeyboard(client);  // a click must not be modified by keys another client holds
+            buttonClient_ = client;
             fake(XCB_BUTTON_PRESS, in.button);
             pressedButtons_ |= 1u << in.button;
             break;
@@ -344,12 +370,13 @@ void Input::keyUp(const KeyInput& in) {
     sync();
 }
 
-std::string Input::key(const RemoteWindow& w, const KeyInput& in) {
+std::string Input::key(int client, const RemoteWindow& w, const KeyInput& in) {
     if (!available_) return "unsupported";
     if (!in.down) {
-        keyUp(in);
+        if (client == keyClient_) keyUp(in);  // else: released when the keyboard changed hands
         return {};
     }
+    takeKeyboard(client);
     const auto win = static_cast<xcb_window_t>(w.id);
     if (keyTarget_ != win) {  // typing moves to another window: nothing held for the old one may leak into it
         releaseKeys();
@@ -444,9 +471,8 @@ void Input::releaseAll(bool restoreMapping) {
     if (!available_) return;
     releaseKeys();
     keyTarget_ = 0;
-    for (std::uint8_t b = 1; b < 10; ++b)
-        if (pressedButtons_ & (1u << b)) fake(XCB_BUTTON_RELEASE, b);
-    pressedButtons_ = 0;
+    releaseButtons();
+    keyClient_ = buttonClient_ = 0;
     if (restoreMapping) restoreSpares();
     sync();
 }
