@@ -6,7 +6,7 @@ syntax = "proto3";
 package rws.companion.v1;
 
 // Independent permission scopes (design §31.3, VDESK-009). Implemented: HEALTH_READ, RELAY_WAKE,
-// VIRTUAL_DESKTOP_ENUMERATE, VIRTUAL_DESKTOP_PROJECT, VIRTUAL_OUTPUT_MANAGE, SEAMLESS_WINDOWS.
+// VIRTUAL_DESKTOP_ENUMERATE, VIRTUAL_DESKTOP_PROJECT, VIRTUAL_OUTPUT_MANAGE, SEAMLESS_WINDOWS, STREAM.
 // Every other scope answers STATUS_UNSUPPORTED.
 enum Scope {
   SCOPE_UNSPECIFIED = 0;
@@ -22,6 +22,7 @@ enum Scope {
   SCOPE_VIRTUAL_DESKTOP_PROJECT = 10;
   SCOPE_VIRTUAL_OUTPUT_MANAGE = 11;
   SCOPE_SEAMLESS_WINDOWS = 12;  // tunnel to the local rws-seamless-agent (ADR 0009)
+  SCOPE_STREAM = 13;            // RemoteWM native low-latency stream of the desktop (ADR 0013): view + input
 }
 
 enum StatusCode {
@@ -256,6 +257,27 @@ message OpenTunnelResponse {
   string tunnel_id = 1;  // audit correlation only
 }
 
+// ---- RemoteWM native stream (ADR 0013) ----
+// Arms one stream session on the endpoint (scope STREAM). The session secret is NEVER sent: both sides derive it
+// from THIS TLS connection, PSK = TLS-Exporter(label "EXPORTER-rws-stream-v1", context = session_id, 32 bytes),
+// so it is bound to the mutually pinned channel that carried the request. The endpoint answers once its sender
+// listens on `udp_port` (bespoke AEAD UDP transport, libs/stream); the sender accepts exactly one client that
+// proves the PSK, and ends when that client has been silent for a few seconds (or never arrives).
+message StartStreamRequest {
+  bytes session_id = 1;      // exactly 16 random bytes chosen by the controller (exporter context)
+  string codec = 2;          // requested codec name ("" = the endpoint's choice): tiles-zstd | tiles-lz4 | h264 | ...
+  uint32 max_fps = 3;        // 0 = the endpoint's default
+}
+
+message StartStreamResponse {
+  uint32 udp_port = 1;       // the sender's UDP port on the endpoint (the companion's address)
+  string transport = 2;      // "udp" (bespoke AEAD transport keyed from the exporter)
+  uint32 width = 3;          // captured desktop size
+  uint32 height = 4;
+  string codec = 5;          // what the sender will encode
+  string capture = 6;        // capture backend, e.g. "x11-xdamage-xshm", "dxgi-desktop-duplication"
+}
+
 message Request {
   uint32 protocol_version = 1;  // 1
   oneof body {
@@ -269,6 +291,7 @@ message Request {
     StopProjectionRequest stop_projection = 17;
     ProjectionStatusRequest projection_status = 18;
     OpenTunnelRequest open_tunnel = 19;
+    StartStreamRequest start_stream = 20;
   }
 }
 
@@ -285,5 +308,6 @@ message Response {
     StopProjectionResponse stop_projection = 17;
     ProjectionStatusResponse projection_status = 18;
     OpenTunnelResponse open_tunnel = 19;
+    StartStreamResponse start_stream = 20;
   }
 }

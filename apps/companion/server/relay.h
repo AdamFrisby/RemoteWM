@@ -21,6 +21,7 @@
 #include "rws/projection/provider.h"
 #include "rws/wol/sender.h"
 #include "state.h"
+#include "stream_service.h"
 #include "tls.h"
 
 namespace rws::companion {
@@ -71,6 +72,9 @@ struct RelayConfig {
     // seamless tunnels answer Unsupported.
     std::string seamlessAgentUnixSocket;
     std::uint16_t seamlessAgentTcpPort = 0;  // always 127.0.0.1
+
+    // RemoteWM native stream (ADR 0013, scope `stream`): disabled unless the config has a `stream` section.
+    StreamConfig stream;
 
     Status validate() const;
     static Result<RelayConfig> fromJson(const std::string& text);
@@ -216,6 +220,7 @@ private:
     std::map<std::string, std::deque<std::int64_t>> projectionStartTimes_;  // per controller
     int tunnels_ = 0;
     std::unique_ptr<ProjectionService> projection_;
+    std::unique_ptr<IStreamService> stream_;
 };
 
 // The provider this platform offers for `config` (Linux: Xvnc dedicated virtual outputs when

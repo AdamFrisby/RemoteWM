@@ -306,7 +306,7 @@ TEST_F(RelayTest, ScopesAreEnforcedAndUnimplementedOnesAreUnsupported) {
     // Unimplemented scopes cannot even be granted; the implemented endpoint scopes can.
     for (int unimplemented : {3, 4, 5, 6, 7, 8})
         EXPECT_EQ(store_->createEnrolmentCode({unimplemented}, std::chrono::seconds(60), clock_).error().code, ErrorCode::Unsupported);
-    EXPECT_TRUE(store_->createEnrolmentCode({1, 9, 10, 11, 12}, std::chrono::seconds(60), clock_));
+    EXPECT_TRUE(store_->createEnrolmentCode({1, 9, 10, 11, 12, 13}, std::chrono::seconds(60), clock_));
 }
 
 TEST_F(RelayTest, ChangedCompanionIdentityFailsClosed) {
@@ -328,6 +328,96 @@ TEST_F(RelayTest, RevokedControllerRejected) {
     ASSERT_TRUE(store_->revokeController(controllers->front().fingerprint.substr(0, 16)));
     EXPECT_EQ(client.wake(approved_).error().code, ErrorCode::Unauthenticated);
     EXPECT_EQ(udp_.drain(), 0);
+}
+
+// ADR 0013: start_stream (scope `stream`). A fake sender proves which secret reached it through fd 3 (SHA-256 prefix
+// in its READY line): it must equal the controller's exporter-derived secret, which never crosses the wire.
+TEST_F(RelayTest, StartStreamKeysTheSenderFromTheTlsExporterAndEnforcesTheScope) {
+    const auto script = dir_ / "fake-stream-host";
+    {
+        std::ofstream f(script);
+        f << "#!/bin/sh\nh=$(head -c 32 <&3 | sha256sum | cut -c1-16)\n"
+             "echo \"READY 4242 640 480 tiles-zstd fake-$h\" >&4\nexec 3<&- 4>&-\nexec sleep 30\n";
+    }
+    std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+    RelayConfig cfg;
+    cfg.name = "stream-relay";
+    cfg.listenAddress = "127.0.0.1";
+    cfg.port = 0;
+    cfg.ioTimeout = std::chrono::milliseconds(2000);
+    cfg.stream.enabled = true;
+    cfg.stream.display = ":99";
+    cfg.stream.hostPath = script.string();
+    RelayServer streamServer(cfg, *store_, [this] { return clock_.load(); });
+    auto port = streamServer.start();
+    ASSERT_TRUE(port) << port.error().message;
+    const cc::CompanionAddress addr{"127.0.0.1", *port, std::chrono::milliseconds(3000)};
+    auto enrolAt = [&](const std::vector<int>& scopes, const char* name) {
+        auto id = cc::generateIdentity(name);
+        cc::Client client(addr, *id);
+        auto code = store_->createEnrolmentCode(scopes, std::chrono::seconds(60), clock_);
+        EXPECT_TRUE(code);
+        auto r = client.enrol(code.value_or(""), name);
+        EXPECT_TRUE(r) << (r ? "" : r.error().message);
+        return client;
+    };
+    cc::StartStreamRequest req;
+    req.sessionId = SessionId::generate();
+
+    auto noScope = enrolAt({1}, "viewer");
+    auto denied = noScope.startStream(req);
+    ASSERT_FALSE(denied);
+    EXPECT_EQ(denied.error().code, ErrorCode::PermissionDenied);
+    EXPECT_THAT(denied.error().message, HasSubstr("stream"));
+
+    auto client = enrolAt({1, 13}, "streamer");
+    auto health = client.health();
+    ASSERT_TRUE(health);
+    EXPECT_THAT(health->implementedScopes, testing::Contains(cc::Scope::Stream));
+    EXPECT_THAT(health->grantedScopes, testing::Contains(cc::Scope::Stream));
+    auto started = client.startStream(req);
+    ASSERT_TRUE(started) << started.error().message;
+    EXPECT_EQ(started->udpPort, 4242);
+    EXPECT_EQ(started->width, 640u);
+    EXPECT_EQ(started->height, 480u);
+    EXPECT_EQ(started->codec, "tiles-zstd");
+    ASSERT_EQ(started->sessionSecret.size(), 32u);
+    const auto digest = tls::sha256(started->sessionSecret.view());
+    EXPECT_EQ(started->capture, "fake-" + tls::toHex(digest).substr(0, 16));
+    // A second session (new TLS connection, new session id) gets a different secret.
+    cc::StartStreamRequest req2;
+    req2.sessionId = SessionId::generate();
+    auto again = client.startStream(req2);
+    ASSERT_TRUE(again) << again.error().message;
+    EXPECT_NE(again->sessionSecret.view(), started->sessionSecret.view());
+    // Limits and validation.
+    cc::StartStreamRequest third;
+    third.sessionId = SessionId::generate();
+    EXPECT_EQ(client.startStream(third).error().code, ErrorCode::ResourceExhausted);  // max_sessions = 2
+    cc::StartStreamRequest badCodec;
+    badCodec.sessionId = SessionId::generate();
+    badCodec.codec = "mjpeg";
+    EXPECT_EQ(client.startStream(badCodec).error().code, ErrorCode::InvalidArgument);
+    EXPECT_FALSE(client.startStream(cc::StartStreamRequest{}));  // nil session id
+    // The audit log records the operation, never the secret.
+    const auto audit = auditLog();
+    EXPECT_THAT(audit, HasSubstr("stream.start"));
+    EXPECT_THAT(audit, testing::Not(HasSubstr(tls::toHex(std::span<const std::uint8_t>(
+                           reinterpret_cast<const std::uint8_t*>(started->sessionSecret.view().data()), 32)))));
+    streamServer.stop();  // terminates both fake senders
+}
+
+// The relay without a stream section answers Unsupported (scope granted, nothing to stream).
+TEST_F(RelayTest, StartStreamWithoutStreamConfigIsUnsupported) {
+    auto client = enrolled({1, 13}, "streamer");
+    cc::StartStreamRequest req;
+    req.sessionId = SessionId::generate();
+    auto r = client.startStream(req);
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error().code, ErrorCode::Unsupported);
+    auto health = client.health();
+    ASSERT_TRUE(health);
+    EXPECT_THAT(health->implementedScopes, testing::Not(testing::Contains(cc::Scope::Stream)));
 }
 
 TEST(RelayConfigTest, ParsesExampleAndRejectsBadInput) {

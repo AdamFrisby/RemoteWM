@@ -47,6 +47,18 @@ message SeamlessSection {
   uint32 agent_tcp_port = 2;     // agent --listen-tcp PORT; always dialled on 127.0.0.1
 }
 
+// RemoteWM native stream (ADR 0013, scope `stream`). Absent: start_stream answers Unsupported.
+// Linux rws-companion: one rws-stream-host process per session on `display`. rws-host: in-process capture.
+message StreamSection {
+  bool enabled = 1;
+  string display = 2;          // X display to capture (Linux; default $DISPLAY of the companion)
+  string host_path = 3;        // rws-stream-host executable (Linux; default: next to the companion binary)
+  uint32 udp_port = 4;         // fixed UDP port for the sender (0 = ephemeral; one session at a time when fixed)
+  string codec = 5;            // default codec (default tiles-zstd)
+  uint32 max_sessions = 6;     // concurrent stream sessions (default 2)
+  uint32 max_fps = 7;          // default 60
+}
+
 // $XDG_CONFIG_HOME/rws-companion/config.json
 message ConfigFile {
   string name = 1;
@@ -57,6 +69,7 @@ message ConfigFile {
   LimitsSection limits = 6;
   ProjectionSection projection = 7;
   SeamlessSection seamless = 8;
+  StreamSection stream = 9;
 }
 
 message ControllerRecord {

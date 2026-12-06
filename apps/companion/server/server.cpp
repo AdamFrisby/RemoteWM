@@ -137,6 +137,11 @@ Result<std::uint16_t> RelayServer::start() {
         auto provider = makePlatformProjectionProvider(config_, name);
         setProjectionProvider(std::move(provider), std::move(name));
     }
+    if (config_.stream.enabled && !stream_)
+        stream_ = makeProcessStreamService(config_.stream, [this](const std::string& fp) {
+            auto c = store_.findController(fp);
+            return c && c->has(pb::SCOPE_STREAM);
+        });
     auto ctx = tls::Context::create(store_.identity(), true);
     if (!ctx) return std::unexpected(ctx.error());
     ctx_ = *ctx;
@@ -174,6 +179,8 @@ void RelayServer::stop() {
     }
     std::unique_lock lock(mutex_);
     idle_.wait(lock, [this] { return active_ == 0; });
+    lock.unlock();
+    if (stream_) stream_->stopAll();
 }
 
 void RelayServer::acceptLoop() {
@@ -353,7 +360,8 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         h->set_unix_time_ms(now);
         for (int s : controller->scopes) h->add_granted_scopes(static_cast<pb::Scope>(s));
         for (int sc = 1; sc <= kScopeCount; ++sc)
-            if (scopeImplemented(sc)) h->add_implemented_scopes(static_cast<pb::Scope>(sc));
+            if (scopeImplemented(sc) && (sc != pb::SCOPE_STREAM || (stream_ && stream_->available(nullptr))))
+                h->add_implemented_scopes(static_cast<pb::Scope>(sc));
         return finish("health");
     }
 
@@ -612,6 +620,14 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         resp = reply(pb::STATUS_OK);
         resp.mutable_open_tunnel()->set_tunnel_id(tunnel.id);
         return finish("tunnel.open");
+    }
+
+    if (req.has_start_stream()) {
+        if (!requireScope(pb::SCOPE_STREAM)) return finish("stream.start");
+        std::string detail;
+        serveStartStream(req.start_stream(), conn, fp, stream_.get(), resp, detail);
+        if (!detail.empty()) audit.set("stream", detail);
+        return finish("stream.start");
     }
 
     if (req.has_scoped()) {

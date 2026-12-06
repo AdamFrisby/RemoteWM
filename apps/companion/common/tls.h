@@ -62,7 +62,9 @@ public:
     ~Connection();
 
     const std::string& peerFingerprint() const noexcept { return peerFingerprint_; }
-    Result<Bytes32> exportKeyingMaterial(std::string_view label);
+    // RFC 8446 7.5 exporter of this connection. `context` empty: exported without a context (enrolment);
+    // otherwise with that context value (stream session secrets: context = session id).
+    Result<Bytes32> exportKeyingMaterial(std::string_view label, std::string_view context = {});
     Status writeAll(std::span<const std::uint8_t> data);
     // Unavailable + "eof" if the peer closed before the first byte.
     Status readExact(std::span<std::uint8_t> out);
@@ -93,5 +95,7 @@ std::string normaliseEnrolCode(std::string_view code);  // strips '-'/' ', lower
 Bytes32 enrolKeyFromCode(std::string_view code);
 Bytes32 enrolProof(const Bytes32& enrolKey, std::string_view role, const Bytes32& exporter);
 inline constexpr std::string_view kEnrolExporterLabel = "EXPORTER-rws-companion-enrol";
+// ADR 0013: session secret of one native stream session (context = the 16-byte session id).
+inline constexpr std::string_view kStreamExporterLabel = "EXPORTER-rws-stream-v1";
 
 }  // namespace rws::companion::tls

@@ -53,6 +53,7 @@ Status RelayConfig::validate() const {
     if (!seamlessAgentUnixSocket.empty() && (seamlessAgentUnixSocket[0] != '/' || seamlessAgentUnixSocket.size() > 100))
         return fail(ErrorCode::InvalidArgument, "seamless.agent_unix_socket must be an absolute path of at most 100 chars");
     if (auto s = burst.validate(); !s) return s;
+    if (auto s = stream.validate(); !s) return s;
     return {};
 }
 
@@ -104,6 +105,17 @@ Result<RelayConfig> RelayConfig::fromJson(const std::string& text) {
     c.seamlessAgentUnixSocket = f.seamless().agent_unix_socket();
     if (f.seamless().agent_tcp_port() > 65535) return fail(ErrorCode::InvalidArgument, "config: seamless agent port out of range");
     c.seamlessAgentTcpPort = static_cast<std::uint16_t>(f.seamless().agent_tcp_port());
+    if (f.has_stream()) {
+        const auto& sc = f.stream();
+        c.stream.enabled = sc.enabled();
+        c.stream.display = sc.display();
+        c.stream.hostPath = sc.host_path();
+        if (sc.udp_port() > 65535) return fail(ErrorCode::InvalidArgument, "config: stream.udp_port out of range");
+        c.stream.udpPort = static_cast<std::uint16_t>(sc.udp_port());
+        if (!sc.codec().empty()) c.stream.codec = sc.codec();
+        if (sc.max_sessions()) c.stream.maxSessions = static_cast<int>(std::min<std::uint32_t>(sc.max_sessions(), 1000));
+        if (sc.max_fps()) c.stream.maxFps = std::min<std::uint32_t>(sc.max_fps(), 100000);
+    }
     if (auto s = c.validate(); !s) return std::unexpected(s.error());
     return c;
 }
@@ -148,6 +160,13 @@ std::string RelayConfig::exampleJson() {
   },
   "seamless": {
     "agent_unix_socket": ""
+  },
+  "stream": {
+    "enabled": true,
+    "display": ":0",
+    "udp_port": 0,
+    "codec": "tiles-zstd",
+    "max_sessions": 2
   }
 }
 )";

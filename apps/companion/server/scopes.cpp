@@ -8,7 +8,7 @@ namespace rws::companion {
 namespace {
 const char* const kScopeNames[] = {"",              "health",        "relay.wake",   "notification.read", "audio.capture",
                                    "file.transfer", "power",         "process.job",  "session.state",     "vdesktop.enumerate",
-                                   "vdesktop.project", "voutput.manage", "seamless"};
+                                   "vdesktop.project", "voutput.manage", "seamless",      "stream"};
 }  // namespace
 
 const char* scopeName(int scope) noexcept { return scope >= 1 && scope <= kScopeCount ? kScopeNames[scope] : "unknown"; }
@@ -17,8 +17,8 @@ int scopeFromName(std::string_view name) noexcept {
         if (name == kScopeNames[i]) return i;
     return 0;
 }
-// health, relay.wake, vdesktop.enumerate, vdesktop.project, voutput.manage, seamless.
-bool scopeImplemented(int scope) noexcept { return scope == 1 || scope == 2 || (scope >= 9 && scope <= 12); }
+// health, relay.wake, vdesktop.enumerate, vdesktop.project, voutput.manage, seamless, stream.
+bool scopeImplemented(int scope) noexcept { return scope == 1 || scope == 2 || (scope >= 9 && scope <= 13); }
 
 Result<std::vector<int>> parseScopeList(std::string_view list) {
     std::vector<int> out;

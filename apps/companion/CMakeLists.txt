@@ -41,6 +41,12 @@ target_include_directories(rws_companion_state PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(rws_companion_state PUBLIC rws::base rws_companion_common
                       PRIVATE rws_companion_state_proto rws::build_flags)
 
+# start_stream (ADR 0013): request handling + keying (portable); Linux process-per-session sender service.
+add_library(rws_companion_stream STATIC server/stream_service.cpp)
+target_include_directories(rws_companion_stream PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/server)
+target_link_libraries(rws_companion_stream PUBLIC rws::base rws_companion_common
+                      PRIVATE rws_companion_proto rws::build_flags)
+
 if(NOT TARGET rws::projection OR NOT TARGET rws::wol)
   message(STATUS "apps/companion: rws-companion skipped (needs libs/wol and libs/projection in RWS_MODULES)")
   return()
@@ -56,7 +62,8 @@ target_link_libraries(rws_companion_client PUBLIC rws::base rws::wol rws::projec
 # Relay implementation (library so tests can run it in-process) + executable.
 add_library(rws_companion_server STATIC server/config.cpp server/server.cpp server/projection_service.cpp)
 target_include_directories(rws_companion_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/server)
-target_link_libraries(rws_companion_server PUBLIC rws::base rws::wol rws::projection rws_companion_common rws_companion_state Threads::Threads
+target_link_libraries(rws_companion_server PUBLIC rws::base rws::wol rws::projection rws_companion_common rws_companion_state
+                      rws_companion_stream Threads::Threads
                       PRIVATE rws_companion_proto rws_companion_state_proto rws::build_flags)
 
 add_executable(rws-companion src/main.cpp)

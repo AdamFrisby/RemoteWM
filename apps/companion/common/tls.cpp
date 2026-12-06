@@ -364,9 +364,11 @@ Result<std::unique_ptr<Connection>> Connection::accept(Context& ctx, int fd, std
     return c;
 }
 
-Result<Bytes32> Connection::exportKeyingMaterial(std::string_view label) {
+Result<Bytes32> Connection::exportKeyingMaterial(std::string_view label, std::string_view context) {
     Bytes32 out{};
-    if (SSL_export_keying_material(ssl_, out.data(), out.size(), label.data(), label.size(), nullptr, 0, 0) != 1)
+    const auto* ctx = reinterpret_cast<const unsigned char*>(context.data());
+    if (SSL_export_keying_material(ssl_, out.data(), out.size(), label.data(), label.size(), context.empty() ? nullptr : ctx,
+                                   context.size(), context.empty() ? 0 : 1) != 1)
         return fail(ErrorCode::Internal, "TLS exporter failed");
     return out;
 }

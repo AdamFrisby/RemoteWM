@@ -51,6 +51,7 @@ enum class Scope {  // design §31.3; numeric values match companion.proto
     HealthRead = 1, RelayWake = 2, NotificationRead = 3, AudioCapture = 4, FileTransfer = 5, PowerActions = 6,
     ProcessJob = 7, SessionState = 8, VirtualDesktopEnumerate = 9, VirtualDesktopProject = 10, VirtualOutputManage = 11,
     SeamlessWindows = 12,  // tunnel to the endpoint's rws-seamless-agent
+    Stream = 13,           // RemoteWM native low-latency stream of the desktop (ADR 0013)
 };
 const char* toString(Scope) noexcept;                       // "health", "relay.wake", "vdesktop.project", "seamless", ...
 std::optional<Scope> scopeFromString(std::string_view) noexcept;
@@ -172,6 +173,23 @@ struct ProjectionStatus {
     std::uint64_t lastSeq = 0;                // pass as afterSeq next time
 };
 
+// ---- RemoteWM native stream (ADR 0013) ----
+
+struct StartStreamRequest {
+    SessionId sessionId;        // controller-chosen, never nil: the exporter context of the session secret
+    std::string codec;          // "" = the endpoint's choice
+    std::uint32_t maxFps = 0;   // 0 = the endpoint's default
+};
+
+struct StartedStream {
+    std::uint16_t udpPort = 0;  // on the companion's address
+    std::uint32_t width = 0, height = 0;
+    std::string codec, capture;
+    // 32 bytes: TLS-Exporter("EXPORTER-rws-stream-v1", context = session id) of the pinned mTLS connection that
+    // armed the session. Hand it to rws-stream-worker over the one-shot credential descriptor only.
+    SensitiveBytes sessionSecret;
+};
+
 // ---- Authenticated stream tunnel ----
 
 // What a tunnel may reach: only something the companion owns. There is no host/port target.
@@ -258,6 +276,12 @@ public:
     Status stopProjection(ProjectionId projection, const StopProjectionOptions& options = {});
     // Scope VirtualDesktopProject. Poll-based lifecycle feed (there is no server push).
     Result<ProjectionStatus> projectionStatus(std::uint64_t afterSeq = 0);
+
+    // --- Native stream (scope Stream). Arms one sender session on the endpoint and returns its UDP port and the
+    // session secret derived from this call's TLS connection. Errors: PermissionDenied (scope not granted),
+    // Unsupported (the endpoint offers no stream), Unavailable (no display / capture failed / session limit),
+    // plus the common connection errors.
+    Result<StartedStream> startStream(const StartStreamRequest& request);
 
     // --- Tunnel. Blocks until the companion has authorised the target and connected to it, then
     // returns a local single-accept loopback listener (see Tunnel). Scopes: VirtualDesktopProject

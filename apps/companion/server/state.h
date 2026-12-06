@@ -16,7 +16,7 @@
 namespace rws::companion {
 
 // Scope names used in the CLI/state files; numeric values are companion.proto Scope.
-inline constexpr int kScopeCount = 12;
+inline constexpr int kScopeCount = 13;
 const char* scopeName(int scope) noexcept;
 int scopeFromName(std::string_view name) noexcept;  // 0 if unknown
 // Parses a comma separated scope list. Besides the canonical names it accepts the group

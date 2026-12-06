@@ -50,7 +50,7 @@ std::unexpected<Error> fromWire(const pb::Response& r) {
 std::vector<Scope> scopes(const google::protobuf::RepeatedField<int>& in) {
     std::vector<Scope> out;
     for (int i = 0; i < in.size() && i < 32; ++i)
-        if (in.Get(i) >= 1 && in.Get(i) <= 12) out.push_back(static_cast<Scope>(in.Get(i)));
+        if (in.Get(i) >= 1 && in.Get(i) <= 13) out.push_back(static_cast<Scope>(in.Get(i)));
     return out;
 }
 
@@ -88,12 +88,13 @@ const char* toString(Scope s) noexcept {
         case Scope::VirtualDesktopProject: return "vdesktop.project";
         case Scope::VirtualOutputManage: return "voutput.manage";
         case Scope::SeamlessWindows: return "seamless";
+        case Scope::Stream: return "stream";
     }
     return "unknown";
 }
 
 std::optional<Scope> scopeFromString(std::string_view name) noexcept {
-    for (int i = 1; i <= 12; ++i)
+    for (int i = 1; i <= 13; ++i)
         if (name == toString(static_cast<Scope>(i))) return static_cast<Scope>(i);
     return std::nullopt;
 }
@@ -252,6 +253,40 @@ Result<HealthInfo> Client::health() {
     h.grantedScopes = scopes(resp->health().granted_scopes());
     h.implementedScopes = scopes(resp->health().implemented_scopes());
     return h;
+}
+
+Result<StartedStream> Client::startStream(const StartStreamRequest& request) {
+    if (request.sessionId.isNil()) return fail(ErrorCode::InvalidArgument, "stream session id must not be nil");
+    auto conn = openPinned(address_, identity_, pin_);
+    if (!conn) return std::unexpected(conn.error());
+    // The sender may have to start a capture process: allow it more than one ordinary round trip.
+    (*conn)->setIoTimeout(std::max(address_.timeout, std::chrono::milliseconds(10'000)));
+    const std::string sid = request.sessionId.value.toBytes();
+    pb::Request req;
+    req.set_protocol_version(1);
+    auto* r = req.mutable_start_stream();
+    r->set_session_id(sid);
+    r->set_codec(request.codec.substr(0, 32));
+    r->set_max_fps(request.maxFps);
+    auto resp = roundTrip(**conn, req);
+    if (!resp) return std::unexpected(resp.error());
+    if (resp->status() != pb::STATUS_OK) return fromWire(*resp);
+    if (!resp->has_start_stream()) return fail(ErrorCode::ProtocolError, "missing stream response");
+    const auto& ss = resp->start_stream();
+    if (ss.udp_port() == 0 || ss.udp_port() > 65535) return fail(ErrorCode::ProtocolError, "stream port out of range");
+    if (!ss.transport().empty() && ss.transport() != "udp") return fail(ErrorCode::Unsupported, "stream transport not supported: " + ss.transport().substr(0, 16));
+    // The session secret never travels: it is this very TLS connection's exporter (both ends compute it).
+    auto key = (*conn)->exportKeyingMaterial(tls::kStreamExporterLabel, sid);
+    if (!key) return std::unexpected(key.error());
+    StartedStream out;
+    out.udpPort = static_cast<std::uint16_t>(ss.udp_port());
+    out.width = ss.width();
+    out.height = ss.height();
+    out.codec = ss.codec().substr(0, 32);
+    out.capture = ss.capture().substr(0, 64);
+    out.sessionSecret = SensitiveBytes(std::string(reinterpret_cast<const char*>(key->data()), key->size()));
+    ::explicit_bzero(key->data(), key->size());
+    return out;
 }
 
 Status Client::requestScope(Scope scope) {
