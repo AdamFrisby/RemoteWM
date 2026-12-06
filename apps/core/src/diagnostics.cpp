@@ -65,6 +65,18 @@ void Core::installLogRing(std::size_t maxLines) {
     });
 }
 
+void Core::appendLogLine(const std::string& line) {
+    if (line.empty())
+        return;
+    std::fputs((line + "\n").c_str(), stderr);
+    std::lock_guard lock(g_ringMutex);
+    if (g_ringMax == 0)
+        return;
+    g_ring.push_back(line.substr(0, 2048));
+    while (g_ring.size() > g_ringMax)
+        g_ring.pop_front();
+}
+
 std::vector<std::string> Core::recentLogLines() {
     std::lock_guard lock(g_ringMutex);
     return {g_ring.begin(), g_ring.end()};

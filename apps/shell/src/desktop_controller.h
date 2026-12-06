@@ -189,6 +189,7 @@ public:
     bool desktopCommand(const QString& id, const QVariantMap& args) override;
     QVariantList desktopCommands() const override;
     bool desktopChordPrefix(std::uint32_t heldMods) const override;
+    QString contextEndpointId() const override;
 
     // Registers the image provider behind thumbnailSource()'s URL form.
     static void installImageProvider(QQmlEngine* engine);

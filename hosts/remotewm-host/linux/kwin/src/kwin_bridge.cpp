@@ -341,7 +341,8 @@ struct KWinBridge::Impl {
     }
     static int onOwnerChanged(sd_bus_message* m, void* data, sd_bus_error*) {
         const char *name = nullptr, *oldOwner = nullptr, *newOwner = nullptr;
-        if (sd_bus_message_read(m, "sss", &name, &oldOwner, &newOwner) >= 0 && newOwner && *newOwner) {
+        if (sd_bus_message_read(m, "sss", &name, &oldOwner, &newOwner) >= 0 && name &&
+            std::strcmp(name, "org.kde.KWin") == 0 && newOwner && *newOwner) {
             auto* impl = static_cast<Impl*>(data);
             impl->kwinOwner = newOwner;
             impl->lastPoll = 0;  // KWin (re)started: load the script again at the next process()
@@ -380,8 +381,10 @@ std::unique_ptr<KWinBridge> KWinBridge::start(std::string& error) {
     }
     sd_bus_match_signal(i.bus, &i.lockSlot, nullptr, "/ScreenSaver", "org.freedesktop.ScreenSaver", "ActiveChanged",
                         Impl::onActiveChanged, &i);
-    sd_bus_match_signal(i.bus, &i.ownerSlot, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-                        "NameOwnerChanged", Impl::onOwnerChanged, &i);
+    sd_bus_add_match(i.bus, &i.ownerSlot,
+                     "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
+                     "interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.KWin'",
+                     Impl::onOwnerChanged, &i);
     i.refreshKWinOwner();
     if (i.kwinOwner.empty()) {
         error = "KWin (org.kde.KWin) is not on the session bus";

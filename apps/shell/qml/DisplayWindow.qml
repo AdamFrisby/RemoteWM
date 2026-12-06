@@ -33,7 +33,7 @@ Window {
             if (backend.shielded) curtain.handleKey(key, mods, text)
             else if (shell.identityOpen) identityDialog.handleKey(key, mods, text)
             else if (shell.paletteOpen) palette.handleKey(key, mods, text)
-            else if (shell.addEndpointOpen || shell.enrolOpen) { if (key === Qt.Key_Escape) shell.closeTransient() }
+            else if (shell.addEndpointOpen || shell.enrolOpen || shell.onboardingOpen || shell.reportOpen) { if (key === Qt.Key_Escape) shell.closeTransient() }
             else if (shell.workspacesOpen) switcher.handleKey(key, mods, text)
             else if (shell.zoneEditOpen) zoneEditor.handleKey(key, mods, text)
             else if (shell.inspectorOpen) inspector.handleKey(key, mods, text)
@@ -127,6 +127,8 @@ Window {
     AddEndpointDialog { id: addEndpoint; anchors.fill: parent; z: 10; visible: shell.addEndpointOpen && root.isUi }
     EnrolDialog { id: enrolDialog; anchors.fill: parent; z: 10; visible: shell.enrolOpen && root.isUi }
     IdentityDialog { id: identityDialog; anchors.fill: parent; z: 12; visible: shell.identityOpen && root.isUi }
+    OnboardingDialog { anchors.fill: parent; z: 11; visible: shell.onboardingOpen && root.isUi }
+    ReportDialog { anchors.fill: parent; z: 11; visible: shell.reportOpen && root.isUi }
     Toasts { id: toastHost; anchors.right: parent.right; anchors.rightMargin: Theme.s4 + (inspector.visible ? inspector.width : 0); y: rail.height + banner.height + Theme.s4; z: 11; visible: !backend.shielded && root.isUi }
     TransferBadge { anchors.fill: parent; z: 13; visible: root.isUi }                 // file drag and drop (ADR 0012)
     TransferConfirmDialog { anchors.fill: parent; z: 14; visible: !!(typeof transfers !== "undefined" && transfers.confirmation.id) && root.isUi }

@@ -337,7 +337,9 @@ public:
 
     // Ring of recent structured log lines for the diagnostics bundle. Only remotewm-core's main
     // installs it (tests keep their own sink); lines are redacted again on export.
-    static void installLogRing(std::size_t maxLines = 400);
+    static void installLogRing(std::size_t maxLines = 2000);
+    // A line produced elsewhere (a worker's stderr): to stderr and the ring, as core's own lines.
+    static void appendLogLine(const std::string& line);
     static std::vector<std::string> recentLogLines();
 
 private:
@@ -388,6 +390,12 @@ private:
                const std::string& sessionKey, const std::map<std::string, std::string>& detail = {});
     Status reloadFromStore();
     Status openVault();
+    // Secret Service sealer: the keyring daemon may show a dialog (KWallet's "create a wallet" wizard, an unlock
+    // prompt) and block for as long as the user takes, so the vault is opened on a helper thread. Requests that need
+    // it (SetCredential with a secret, UnlockVault) and sessions asking for their saved credential wait meanwhile.
+    void startVaultOpen(const char* why);
+    void finishVaultOpen(std::unique_ptr<vault::Vault> vault, const std::string& error);
+    bool vaultOpening() const { return vaultOpening_; }
     Result<v1::Endpoint> upsertEndpoint(v1::Endpoint e);
     Status deleteEndpoint(const std::string& key);
     void bindCredential(const std::string& credentialKey, const std::string& endpointKey);
@@ -673,6 +681,15 @@ private:
     std::unique_ptr<storage::Store> store_;
     std::unique_ptr<vault::Vault> vault_;
     std::string vaultError_;
+    bool vaultOpening_ = false;
+    bool vaultOpenRedispatch_ = false;  // re-running requests that waited for an open: no second attempt
+    struct VaultWaiter {
+        std::uint64_t clientSerial = 0;
+        v1::ClientToCore request;  // holds a secret until replayed; wiped then
+    };
+    std::vector<VaultWaiter> vaultWaiters_;
+    // Sessions whose credential request waits for the vault to open: session key -> the request to answer then.
+    std::vector<std::pair<std::string, v1::AuthenticationRequested>> vaultWaitingSessions_;
     std::shared_ptr<std::string> passphrase_ = std::make_shared<std::string>();
 
     std::map<std::string, v1::Endpoint> endpoints_;  // by id bytes

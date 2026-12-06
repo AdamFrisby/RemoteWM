@@ -456,8 +456,16 @@ Status Core::launchWorker(SessionRt& s) {
     s.proc = proc;
     proc->setProgram(path);
     proc->setArguments({"--session-id", QString::fromStdString(s.id.toString()), "--ipc", sock, "--token-stdin"});
-    proc->setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    // Worker log lines (stderr) go to core's stderr (the journal under systemd) and into the ring that
+    // `remotewm diagnostics collect` / "Report a problem" bundle, redacted like core's own lines.
+    proc->setProcessChannelMode(QProcess::SeparateChannels);
     proc->setStandardOutputFile(QProcess::nullDevice());
+    connect(proc, &QProcess::readyReadStandardError, this, [proc] {
+        while (proc->canReadLine())
+            appendLogLine(proc->readLine(4096).trimmed().toStdString());
+        if (proc->bytesAvailable() > 4096)  // a line without end: do not let it grow
+            appendLogLine(proc->read(4096).toStdString());
+    });
     connect(proc, &QProcess::finished, this, [this, key, proc](int, QProcess::ExitStatus) {
         if (auto* sp = sessionByKey(key); sp && sp->proc == proc)
             onWorkerGone(*sp, true);
@@ -1254,6 +1262,14 @@ void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqI
     }
     const std::string credentialKey = gateway ? s.profile.gateway_credential_id() : s.profile.credential_id();
     const auto cred = persist::idFromBytes<CredentialId>(credentialKey);
+    if (!cred.isNil() && options_.vaultSealer == "secret-service" && !(vault_ && vault_->isUnlocked()) &&
+        !vaultOpenRedispatch_) {
+        startVaultOpen("session credential");
+        if (vaultOpening_) {  // the saved password is used once the keyring answered (finishVaultOpen)
+            vaultWaitingSessions_.emplace_back(s.key, reqIn);
+            return;
+        }
+    }
     if (cred.isNil() || !vault_ || !vault_->isUnlocked()) {
         prompt();
         return;

@@ -34,6 +34,10 @@ public:
     // window manager's shortcuts ("Alt" before "Alt+Tab"). ShellController then holds such a modifier back from
     // the remote until the next key decides, so a remote never sees a bare modifier tap around a shortcut.
     virtual bool desktopChordPrefix(std::uint32_t /*heldMods*/) const { return false; }
+    // The endpoint the user is looking at when nothing is focused the tile way: the active window's endpoint, else
+    // the endpoint whose remote desktop is the current virtual desktop ("" = none). Commands that act on "this
+    // endpoint" (inspect, edit, identity review, connect) use it in desktop mode.
+    virtual QString contextEndpointId() const { return {}; }
 };
 
 class ShellController : public QObject {
@@ -51,6 +55,13 @@ class ShellController : public QObject {
     Q_PROPERTY(bool addEndpointOpen READ addEndpointOpen NOTIFY uiChanged)
     Q_PROPERTY(bool identityOpen READ identityOpen NOTIFY uiChanged)
     Q_PROPERTY(bool enrolOpen READ enrolOpen NOTIFY uiChanged)
+    // First-run setup (onboarding.open) and "Report a problem" (support.report) dialogs.
+    Q_PROPERTY(bool onboardingOpen READ onboardingOpen NOTIFY uiChanged)
+    Q_PROPERTY(bool reportOpen READ reportOpen NOTIFY uiChanged)
+    // The next key press is captured as a Leader candidate (setup's "press the key you want") instead of routed.
+    Q_PROPERTY(bool capturingChord READ capturingChord NOTIFY uiChanged)
+    // The Leader as a Qt portable sequence ("Ctrl+Space"), for the settings file and the global-shortcut portal.
+    Q_PROPERTY(QString leaderSequence READ leaderSequence NOTIFY leaderConfigChanged)
     // Endpoint being edited in the add/edit dialog ("" = adding a new one) and the endpoint the enrol dialog
     // associates the companion with ("" = none: a wake relay).
     Q_PROPERTY(QString editEndpointId READ editEndpointId NOTIFY uiChanged)
@@ -91,6 +102,19 @@ public:
     bool addEndpointOpen() const { return m_addEndpoint; }
     bool identityOpen() const { return m_identity; }
     bool enrolOpen() const { return m_enrol; }
+    bool onboardingOpen() const { return m_onboarding; }
+    bool reportOpen() const { return m_report; }
+    bool capturingChord() const { return m_captureChord; }
+    QString leaderSequence() const;
+    // Sets the Leader from a Qt portable sequence ("Ctrl+Space", "F13", "CapsLock"); false when it is not a usable
+    // chord (no key, or a key the input layer cannot name).
+    Q_INVOKABLE bool setLeaderSequence(const QString& sequence);
+    // Setup: capture the next key press (with its modifiers) as chordCaptured(); Esc cancels.
+    Q_INVOKABLE void beginChordCapture();
+    Q_INVOKABLE void cancelChordCapture();
+    // The global Leader (desktop shortcut portal) fired: the same as pressing the Leader chord here, including
+    // <Leader><Leader> while the prefix is pending.
+    void globalLeaderPressed();
     QString editEndpointId() const { return m_editEndpoint; }
     QString enrolEndpointId() const { return m_enrolEndpoint; }
     bool seamless() const { return m_seamless; }
@@ -106,7 +130,7 @@ public:
     // The shell's own transient UI (palette, dialogs, overview of the tile workspace).
     bool shellUiActive() const {
         return m_view != QLatin1String("workspace") || m_palette || m_inspector || m_zoneEdit || m_workspaces ||
-               m_addEndpoint || m_identity || m_enrol;
+               m_addEndpoint || m_identity || m_enrol || m_onboarding || m_report;
     }
     bool localUiActive() const { return shellUiActive() || m_desktopUi; }
     // Desktop mode: one of the window manager's overlays (switcher, overview, launcher, a panel popup) holds the
@@ -180,6 +204,8 @@ signals:
     void leaderCancelled(const QString& reason);
     // Brief confirmation when the input target changes (§12.5 step 6).
     void targetConfirmed(const QString& tileId);
+    // beginChordCapture(): the key pressed. `sequence` is a Qt portable sequence ("" = cancelled / not usable).
+    void chordCaptured(const QString& sequence, const QString& label);
 
 private:
     struct CommandDef {
@@ -203,6 +229,8 @@ private:
                       int kind, double rx, double ry, int button, double wheelDx, double wheelDy);
     QString endpointForSession(const QString& sessionId) const;
     QVariantMap targetEndpoint() const;
+    // The tile focus, else (desktop mode) DesktopHooks::contextEndpointId().
+    QVariantMap contextEndpoint() const;
     quint64 windowNumber(const QString& windowId) const;
     std::uint64_t nowNs() const { return static_cast<std::uint64_t>(m_clock.nsecsElapsed()); }
     const std::vector<CommandDef>& commandDefs() const;
@@ -229,7 +257,8 @@ private:
                   m_staleMods = 0;  // modifier bits physically held / held but never sent to the current target
     QString m_view = QStringLiteral("workspace"), m_paletteMode = QStringLiteral("commands");
     bool m_palette = false, m_inspector = false, m_zoneEdit = false, m_workspaces = false, m_addEndpoint = false,
-         m_textEntry = false, m_identity = false, m_enrol = false;
+         m_textEntry = false, m_identity = false, m_enrol = false, m_onboarding = false, m_report = false,
+         m_captureChord = false;
     QString m_editEndpoint, m_enrolEndpoint;
     QString m_pointerWindow;  // seamless window (or popup) the pointer event being routed came from
     bool m_seamless = false, m_followActivation = true;

@@ -1,4 +1,7 @@
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Network)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Network Widgets)
+# Optional: session D-Bus (single instance, GlobalShortcuts portal for the global Leader, notifications, starting the
+# remotewm-core user service). Without it those report "unavailable".
+find_package(Qt6 QUIET COMPONENTS DBus)
 set(CMAKE_AUTOMOC ON)
 if(COMMAND qt_policy)
   qt_policy(SET QTP0001 NEW)
@@ -98,15 +101,26 @@ add_library(remotewm_shell_logic STATIC
   src/transfer_controller.cpp src/transfer_controller.h
   src/workspace_controller.cpp src/workspace_controller.h
   src/shell_controller.cpp src/shell_controller.h
-  src/window_manager.cpp src/window_manager.h)
+  src/window_manager.cpp src/window_manager.h
+  src/onboarding.cpp src/onboarding.h
+  src/problem_report.cpp src/problem_report.h
+  src/platform/desktop_integration.cpp src/platform/desktop_integration.h
+  src/platform/tray_icon.cpp src/platform/tray_icon.h)
 target_include_directories(remotewm_shell_logic PUBLIC src)
-target_link_libraries(remotewm_shell_logic PUBLIC remotewm::base remotewm::render remotewm::proto remotewm::ipc remotewm::input remotewm::layout remotewm::desktop Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick PRIVATE remotewm::build_flags)
+target_link_libraries(remotewm_shell_logic PUBLIC remotewm::base remotewm::render remotewm::proto remotewm::ipc remotewm::input remotewm::layout remotewm::desktop Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Network Qt6::Widgets PRIVATE remotewm::build_flags)
+if(TARGET Qt6::DBus)
+  target_link_libraries(remotewm_shell_logic PRIVATE Qt6::DBus)
+  target_compile_definitions(remotewm_shell_logic PRIVATE REMOTEWM_SHELL_HAVE_DBUS=1)
+else()
+  target_compile_definitions(remotewm_shell_logic PRIVATE REMOTEWM_SHELL_HAVE_DBUS=0)
+  message(STATUS "remotewm-shell: Qt6DBus not found: no global Leader, single instance or desktop notifications")
+endif()
 
 set(REMOTEWM_SHELL_QML
   Theme.qml DisplayWindow.qml SeamlessHost.qml Tile.qml StateOverlay.qml Chip.qml Hatch.qml TopRail.qml OverviewView.qml CommandPalette.qml
   LeaderHud.qml ZoneEditor.qml InspectorPanel.qml ShieldCurtain.qml Toasts.qml AddEndpointDialog.qml
   WorkspaceSwitcher.qml SeamlessWindow.qml SeamlessDock.qml PillButton.qml Field.qml KeyCap.qml
-  IdentityDialog.qml EnrolDialog.qml
+  IdentityDialog.qml EnrolDialog.qml OnboardingDialog.qml ReportDialog.qml
   TransferGlyph.qml TransferDropZone.qml LandingMarker.qml TransferBadge.qml TransferRow.qml TransfersTray.qml TransferConfirmDialog.qml)
 set(qml_paths)
 foreach(f IN LISTS REMOTEWM_SHELL_QML)

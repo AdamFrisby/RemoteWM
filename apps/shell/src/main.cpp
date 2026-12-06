@@ -2,11 +2,14 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <QApplication>
 #include <QClipboard>
 #include <QCommandLineParser>
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -18,8 +21,10 @@
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QSocketNotifier>
 #include <QSurfaceFormat>
+#include <QSysInfo>
 #include <QTimer>
 #include <cmath>
 #include <cstdio>
@@ -28,6 +33,10 @@
 #include "core_backend.h"
 #include "demo_backend.h"
 #include "desktop_controller.h"
+#include "onboarding.h"
+#include "platform/desktop_integration.h"
+#include "platform/tray_icon.h"
+#include "problem_report.h"
 #include "qt_input.h"
 #include "remotewm/base/log.h"
 #include "remotewm/input/keymap.h"
@@ -549,9 +558,14 @@ int main(int argc, char** argv) {
         QSurfaceFormat::setDefaultFormat(fmt);
     }
 
-    QGuiApplication app(argc, argv);
+    // QApplication (not QGuiApplication) for the tray icon's menu (Qt Widgets); the UI itself is Qt Quick.
+    QApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("remotewm-shell"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    // Wayland app_id / X11 WM_CLASS = the desktop file id: the compositor shows the right icon and name, and the
+    // portals attribute requests (the global Leader) to io.remotewm.Shell.
+    QGuiApplication::setDesktopFileName(QString::fromLatin1(DesktopIntegration::kAppId));
+    QGuiApplication::setWindowIcon(QIcon::fromTheme(QString::fromLatin1(DesktopIntegration::kAppId)));
     // REMOTEWM_LATENCY_STATS=1: per-frame relay/render/total latency summary every 10 s (docs/performance/latency.md).
     if (qgetenv("REMOTEWM_LATENCY_STATS") == "1") {
         auto* t = new QTimer(&app);
@@ -562,6 +576,7 @@ int main(int argc, char** argv) {
         t->start(10000);
     }
     remotewm::log::setProcessName("remotewm-shell");
+    ProblemReporter::installLogRing();  // "Report a problem" bundles the recent lines
 
     QCommandLineParser cli;
     cli.setApplicationDescription(QStringLiteral("RemoteWM"));
@@ -631,10 +646,29 @@ int main(int argc, char** argv) {
                                      "tiles (the tile workspace). Default: the mode used last, else desktop. <Leader> "
                                      "Shift+D switches at run time.",
                                      "desktop|tiles");
-    cli.addOptions({modeOpt,     demoOpt,   shotOpt,      afterOpt,    scriptOpt,   sizeOpt,     leaderOpt,
-                    socketOpt,   ringOpt,   fullOpt,      displaysOpt, topologyOpt, debounceOpt, configOpt,
-                    contrastOpt, motionOpt, textScaleOpt, hoverOpt,    grabOpt,     noGrabOpt});
+    QCommandLineOption onboardingOpt = opt("onboarding", "Open the setup (Leader key, first machine, clipboard).");
+    QCommandLineOption reportOpt = opt("report-problem", "Open \"Report a problem\" (bundle logs for a bug report).");
+    QCommandLineOption noTrayOpt = opt("no-tray", "No system tray icon.");
+    QCommandLineOption newInstanceOpt =
+        opt("new-instance", "Run even when another remotewm-shell of this user is running (tests).");
+    cli.addOptions({modeOpt,     demoOpt,   shotOpt,       afterOpt,  scriptOpt,    sizeOpt,
+                    leaderOpt,   socketOpt, ringOpt,       fullOpt,   displaysOpt,  topologyOpt,
+                    debounceOpt, configOpt, contrastOpt,   motionOpt, textScaleOpt, hoverOpt,
+                    grabOpt,     noGrabOpt, onboardingOpt, reportOpt, noTrayOpt,    newInstanceOpt});
     cli.process(app);
+    // An ordinary interactive start (not the demo, a screenshot or a scripted test run) is the user's desktop app.
+    const bool interactive = !cli.isSet(demoOpt) && !screenshotMode && !cli.isSet(scriptOpt);
+    DesktopIntegration desktopIntegration;
+    if (interactive && !cli.isSet(newInstanceOpt)) {
+        const QString forward = cli.isSet(onboardingOpt) ? QStringLiteral("onboarding.open")
+                                : cli.isSet(reportOpt)   ? QStringLiteral("support.report")
+                                                         : QString();
+        if (!desktopIntegration.claimInstance(forward)) {
+            std::fprintf(stderr, "remotewm-shell: already running; asked it to %s\n",
+                         forward.isEmpty() ? "come to the front" : qPrintable(forward));
+            return 0;
+        }
+    }
 
     QSize size = screenshotMode ? QSize(2560, 1080) : QSize();
     if (cli.isSet(sizeOpt)) {
@@ -703,8 +737,11 @@ int main(int argc, char** argv) {
 
     if (auto* core = qobject_cast<CoreBackend*>(&backend)) {
         core->setLocalClipboardOffers(settings.localClipboardOffers());
-        QObject::connect(&settings, &ShellSettings::changed, core,
-                         [core, &settings] { core->setLocalClipboardOffers(settings.localClipboardOffers()); });
+        core->setNewEndpointClipboard(settings.newEndpointClipboard());
+        QObject::connect(&settings, &ShellSettings::changed, core, [core, &settings] {
+            core->setLocalClipboardOffers(settings.localClipboardOffers());
+            core->setNewEndpointClipboard(settings.newEndpointClipboard());
+        });
     }
     WorkspaceController workspace(&backend, &settings);
     workspace.setDebounce(remotewm::layout::DebounceConfig{
@@ -721,6 +758,9 @@ int main(int argc, char** argv) {
             return 2;
         }
         shell.setLeaderChord(chord);
+    } else if (!settings.leader().isEmpty() && !shell.setLeaderSequence(settings.leader())) {
+        std::fprintf(stderr, "remotewm-shell: ignoring the saved Leader '%s' (not a usable key)\n",
+                     qPrintable(settings.leader()));
     }
     // --mode wins; otherwise the mode used last (shell settings), else desktop mode. Screenshots and the demo
     // keep no settings file, so without --mode they start in desktop mode too.
@@ -747,7 +787,12 @@ int main(int argc, char** argv) {
                      [&settings, &shell] { settings.setDisplayMode(shell.mode()); });
     const bool fullscreen = cli.isSet(fullOpt);
     remotewm::shell::QtInputPlatformAdapter adapter(fullscreen);
-    shell.setPlatformAdapter(&adapter, (fullscreen || cli.isSet(grabOpt)) && !cli.isSet(noGrabOpt));
+    // Host shortcuts (Alt+Tab, Meta, Alt+F4) reach a focused remote: on Wayland the compositor decides per window
+    // (keyboard-shortcuts-inhibit; KWin grants it, and its own escape shortcut stays), so it is requested in windowed
+    // mode too. On X11 only in full-screen mode: there it is a real keyboard grab.
+    const bool waylandSession = QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+    shell.setPlatformAdapter(
+        &adapter, (fullscreen || cli.isSet(grabOpt) || (waylandSession && !screenshotMode)) && !cli.isSet(noGrabOpt));
     shell.setFollowWindowActivation(!screenshotMode);
     app.installEventFilter(&shell);
 
@@ -777,11 +822,167 @@ int main(int argc, char** argv) {
     wopts.primaryOnly = cli.value(displaysOpt) == QLatin1String("primary");
     wopts.size = size;
     wopts.fill = screenshotMode;
+    // ---- desktop integration: report a problem, setup, global Leader, notifications, tray, core service ----
+    ProblemReporter::Sources reportSources;
+    WindowManager* windowsPtr = nullptr;  // the windows are created below, after these context properties
+    reportSources.screenshot = [&windowsPtr] { return windowsPtr ? windowsPtr->grabAll() : QImage(); };
+    reportSources.shellState = [&] {
+        QJsonObject o = windowsPtr ? stateJson(backend, workspace, shell, *windowsPtr) : QJsonObject();
+        QJsonArray eps;
+        for (const QVariantMap& e : backend.endpoints()->rows())
+            eps.push_back(QJsonObject{{"name", e.value("name").toString()},
+                                      {"kind", e.value("kind").toString()},
+                                      {"protocol", e.value("protocol").toString()},
+                                      {"sessionMode", e.value("sessionMode").toString()},
+                                      {"trustZone", e.value("trustZone").toString()},
+                                      {"state", e.value("state").toString()},
+                                      {"stateDetail", e.value("stateDetail").toString()},
+                                      {"freshness", e.value("freshness").toString()},
+                                      {"latencyMs", e.value("latencyMs").toInt()},
+                                      {"seamless", e.value("seamlessMode").toString()}});
+        o.insert(QStringLiteral("endpoints"), eps);
+        o.insert(QStringLiteral("coreState"), backend.coreState());
+        o.insert(QStringLiteral("mode"), shell.mode());
+        o.insert(QStringLiteral("leader"), shell.leaderSequence());
+        return o;
+    };
+    reportSources.versions = [&] {
+        QJsonArray screens;
+        for (QScreen* sc : QGuiApplication::screens())
+            screens.push_back(QJsonObject{{"name", sc->name()},
+                                          {"geometry", QStringLiteral("%1,%2 %3x%4")
+                                                           .arg(sc->geometry().x())
+                                                           .arg(sc->geometry().y())
+                                                           .arg(sc->geometry().width())
+                                                           .arg(sc->geometry().height())},
+                                          {"devicePixelRatio", sc->devicePixelRatio()},
+                                          {"refreshRate", sc->refreshRate()}});
+        return QJsonObject{{"shell", QCoreApplication::applicationVersion()},
+                           {"qt", QString::fromLatin1(qVersion())},
+                           {"qpa", QGuiApplication::platformName()},
+                           {"os", QSysInfo::prettyProductName()},
+                           {"kernel", QSysInfo::kernelVersion()},
+                           {"desktop", qEnvironmentVariable("XDG_CURRENT_DESKTOP")},
+                           {"sessionType", qEnvironmentVariable("XDG_SESSION_TYPE")},
+                           {"globalLeader", desktopIntegration.globalLeaderState()},
+                           {"inputCapabilities", QJsonArray::fromStringList(shell.inputDisclosure())},
+                           {"screens", screens}};
+    };
+    reportSources.redactions = [&backend](bool includeNames) {
+        std::vector<std::pair<QString, QString>> out;
+        int n = 0;
+        for (const QVariantMap& e : backend.endpoints()->rows()) {
+            const QString alias = QStringLiteral("endpoint-%1").arg(++n);
+            const QVariantMap spec = backend.endpointSpec(e.value(QStringLiteral("id")).toString());
+            if (!includeNames) {
+                out.emplace_back(e.value(QStringLiteral("name")).toString(), alias);
+                out.emplace_back(e.value(QStringLiteral("alias")).toString(), alias);
+            }
+            out.emplace_back(spec.value(QStringLiteral("host")).toString(), alias + QStringLiteral("-address"));
+            out.emplace_back(e.value(QStringLiteral("address")).toString(), alias + QStringLiteral("-address"));
+            out.emplace_back(spec.value(QStringLiteral("username")).toString(), QStringLiteral("user"));
+            out.emplace_back(spec.value(QStringLiteral("gatewayHost")).toString(), alias + QStringLiteral("-gateway"));
+        }
+        out.emplace_back(QDir::homePath(), QStringLiteral("~"));
+        out.emplace_back(qEnvironmentVariable("USER"), QStringLiteral("user"));
+        return out;
+    };
+    reportSources.cliPath = QCoreApplication::applicationDirPath() + QStringLiteral("/remotewm");
+    reportSources.coreSocket = cli.value(socketOpt);
+    ProblemReporter reporter(reportSources);
+    OnboardingController onboarding(&backend);
+    engine.rootContext()->setContextProperty(QStringLiteral("reporter"), &reporter);
+    engine.rootContext()->setContextProperty(QStringLiteral("onboarding"), &onboarding);
+    engine.rootContext()->setContextProperty(QStringLiteral("desktopIntegration"), &desktopIntegration);
+
     WindowManager windows(&engine, &workspace, &shell, wopts);
+    windowsPtr = &windows;
+
+    auto raiseWindows = [&windows, &shell](const QString& activationToken = QString()) {
+        const QList<QQuickWindow*> list = windows.displayWindows();
+        for (QQuickWindow* w : list) {
+            if (!w->isVisible())
+                w->show();
+            if (w->windowStates() & Qt::WindowMinimized)
+                w->setWindowStates(w->windowStates() & ~Qt::WindowMinimized);
+        }
+        QQuickWindow* w = windows.windowForDisplay(shell.uiDisplay());
+        if (!w && !list.isEmpty())
+            w = list.first();
+        if (w) {
+            // Wayland: an xdg-activation token (from the portal that delivered the shortcut) lets the compositor
+            // focus the window without counting it as focus stealing; Qt reads it from the environment once.
+            if (!activationToken.isEmpty())
+                qputenv("XDG_ACTIVATION_TOKEN", activationToken.toUtf8());
+            w->raise();
+            w->requestActivate();
+        }
+    };
+    QObject::connect(&desktopIntegration, &DesktopIntegration::commandRequested, &app,
+                     [&raiseWindows, &shell](const QString& command) {
+                         raiseWindows();
+                         if (!command.isEmpty())
+                             shell.invoke(command);
+                     });
+    if (interactive) {
+        // Global Leader: works while RemoteWM is in the background (KDE, GNOME 48+ and others with the portal).
+        const auto bindGlobal = [&desktopIntegration, &shell, &settings, &adapter] {
+            if (settings.globalLeader())
+                desktopIntegration.bindGlobalLeader(shell.leaderSequence(),
+                                                    QStringLiteral("RemoteWM Leader (command prefix; brings RemoteWM "
+                                                                   "to the front when it is in the background)"));
+            else
+                desktopIntegration.unbindGlobalLeader();
+            adapter.setGlobalShortcutState(desktopIntegration.globalLeaderState());
+        };
+        desktopIntegration.registerAppId();
+        bindGlobal();
+        QObject::connect(&shell, &ShellController::leaderConfigChanged, &desktopIntegration, bindGlobal);
+        QObject::connect(&settings, &ShellSettings::changed, &desktopIntegration, bindGlobal);
+        QObject::connect(&desktopIntegration, &DesktopIntegration::changed, &shell, [&] {
+            adapter.setGlobalShortcutState(desktopIntegration.globalLeaderState());
+            emit shell.inputOwnerChanged();  // the disclosure lines changed
+        });
+        QObject::connect(&desktopIntegration, &DesktopIntegration::globalLeaderActivated, &shell,
+                         [&raiseWindows, &shell](const QString& token) {
+                             if (QGuiApplication::applicationState() != Qt::ApplicationActive)
+                                 raiseWindows(token);
+                             shell.globalLeaderPressed();
+                         });
+        // Problems while RemoteWM is in the background reach the desktop's notifications too.
+        QObject::connect(&backend, &ShellBackend::notification, &desktopIntegration,
+                         [&desktopIntegration](const QString& level, const QString& title, const QString& body) {
+                             if ((level == QLatin1String("error") || level == QLatin1String("warn")) &&
+                                 QGuiApplication::applicationState() != Qt::ApplicationActive)
+                                 desktopIntegration.notify(level, title, body);
+                         });
+        transfers.setDesktopNotifier([&desktopIntegration](const QString& title, const QString& body) {
+            desktopIntegration.notify(QStringLiteral("info"), title, body);
+        });
+        // Packaged installs run core as a systemd user service; start it if this login has none yet.
+        if (qobject_cast<CoreBackend*>(&backend) && !cli.isSet(socketOpt))
+            QTimer::singleShot(1500, &desktopIntegration, [&backend, &desktopIntegration] {
+                if (backend.coreState() != QLatin1String("connected"))
+                    desktopIntegration.startCoreService();
+            });
+    }
+    std::unique_ptr<TrayIcon> tray;
+    if (interactive && settings.trayIcon() && !cli.isSet(noTrayOpt)) {
+        tray = std::make_unique<TrayIcon>(&backend, &shell, [&raiseWindows] { raiseWindows(); });
+        if (tray->available()) {
+            tray->setVisible(true);
+            QApplication::setQuitOnLastWindowClosed(false);  // closing the window keeps RemoteWM in the tray
+        }
+    }
+
     if (!windows.start(simulated)) {
         std::fprintf(stderr, "remotewm-shell: cannot create the shell windows: %s\n", qPrintable(windows.lastError()));
         return 3;
     }
+    if (interactive && (cli.isSet(onboardingOpt) || settings.onboardingDone() < 1))
+        QTimer::singleShot(300, &shell, [&shell] { shell.invoke(QStringLiteral("onboarding.open")); });
+    else if (cli.isSet(reportOpt))
+        QTimer::singleShot(300, &shell, [&shell] { shell.invoke(QStringLiteral("support.report")); });
 
     if (screenshotMode) {
         const QString out = cli.value(shotOpt);

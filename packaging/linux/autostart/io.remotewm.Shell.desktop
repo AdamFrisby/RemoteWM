@@ -1,6 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=RemoteWM (autostart)
+Name=RemoteWM
+Comment=Start the RemoteWM workspace at login
 Exec=remotewm-shell
+Icon=io.remotewm.Shell
+Terminal=false
 X-GNOME-Autostart-enabled=true
-Hidden=false
+X-KDE-autostart-phase=2

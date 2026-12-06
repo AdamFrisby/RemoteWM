@@ -3073,6 +3073,14 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
     p->set_drive_redirection(drive == S("rw")   ? v1::DRIVE_REDIRECTION_MODE_READ_WRITE
                              : drive == S("ro") ? v1::DRIVE_REDIRECTION_MODE_READ_ONLY
                                                 : v1::DRIVE_REDIRECTION_MODE_OFF);
+    // Clipboard channel of a new endpoint (the setup's "clipboard default"); an edit keeps what the profile has. The
+    // trust-zone matrix still decides every transfer, and nothing crosses without an explicit paste / copy.
+    if (!edit) {
+        const QString policy = spec.value(S("clipboard"), m_newEndpointClipboard).toString();
+        p->mutable_clipboard_policy()->set_direction(
+            static_cast<v1::ClipboardDirection>(newEndpointClipboardDirection(policy, zone)));
+        p->mutable_clipboard_policy()->set_allow_text(true);
+    }
     const QString requestId = S("add-%1").arg(m_nextRequest);
     m_pendingEndpoints.insert(requestId, std::move(pending));
     v1::ClientToCore msg;
@@ -3100,6 +3108,27 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
         finishEndpointCredential(requestId);
     });
     return requestId;
+}
+
+void CoreBackend::prepareVault() {
+    if (!m_ready)
+        return;
+    v1::ClientToCore msg;
+    msg.mutable_unlock_vault();  // no passphrase: the Secret Service sealer opens the vault through the wallet
+    request(msg, [this](const v1::Response& r) {
+        const auto code = r.error().code();
+        if (code != v1::ERROR_CODE_OK && code != v1::ERROR_CODE_UNSUPPORTED)  // unsupported: another sealer
+            emit notification(S("warn"), S("Credential vault locked"), errorText(r.error()));
+    });
+}
+
+int CoreBackend::newEndpointClipboardDirection(const QString& policy, const QString& zone) {
+    if (policy == S("off"))
+        return v1::CLIPBOARD_DIRECTION_DISABLED;
+    if (policy == S("on"))
+        return v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL;
+    // "zone" (default): Personal and Work both ways, Production off until enabled for that endpoint.
+    return zone == S("production") ? v1::CLIPBOARD_DIRECTION_DISABLED : v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL;
 }
 
 // requestId        : the endpoint's password (empty = none given / keep the stored one)

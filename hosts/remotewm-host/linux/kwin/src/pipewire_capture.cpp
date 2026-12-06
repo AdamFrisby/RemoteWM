@@ -54,7 +54,6 @@ std::unique_ptr<PipeWireLoop> PipeWireLoop::create(std::string& error) {
         error = "pw_loop_new failed";
         return nullptr;
     }
-    pw_loop_enter(l->loop_);
     l->context_ = pw_context_new(l->loop_, nullptr, 0);
     if (!l->context_) {
         error = "pw_context_new failed";
@@ -82,10 +81,8 @@ PipeWireLoop::~PipeWireLoop() {
         pw_core_disconnect(core_);
     if (context_)
         pw_context_destroy(context_);
-    if (loop_) {
-        pw_loop_leave(loop_);
+    if (loop_)
         pw_loop_destroy(loop_);
-    }
 }
 
 int PipeWireLoop::fd() const {
@@ -93,8 +90,13 @@ int PipeWireLoop::fd() const {
 }
 
 void PipeWireLoop::iterate() {
-    if (loop_)
-        pw_loop_iterate(loop_, 0);
+    if (!loop_)
+        return;
+    // Entered only for the iteration: pw_loop_enter takes the loop's lock for the calling thread, and the loop may be
+    // created on one thread and driven from another (remotewm-stream-host: main thread vs capture thread).
+    pw_loop_enter(loop_);
+    pw_loop_iterate(loop_, 0);
+    pw_loop_leave(loop_);
 }
 
 // ---- PipeWireStream ---------------------------------------------------------------------------------------------

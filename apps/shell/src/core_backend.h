@@ -49,6 +49,7 @@ public:
     QVariantMap endpointSpec(const QString& endpointId) const override;
     void refreshVirtualDesktops(const QString& endpointId, bool refresh) override;
     void enrolCompanion(const QVariantMap& spec, const QString& code) override;
+    void prepareVault() override;
     void refreshCompanions() override;
     void reportWindowVisibility(const QString& windowId, const QString& tier) override;
     void setSeamlessActive(bool active) override;
@@ -95,6 +96,10 @@ public:
     // Controller-local clipboard bridge (§16): when on, a local copy is announced to core's broker as a
     // content-free offer. The text itself only leaves this process on an explicit paste.
     void setLocalClipboardOffers(bool on) { m_offerLocalCopies = on; }
+    // Clipboard channel of endpoints added from now on (ShellSettings::newEndpointClipboard): "zone" | "off" | "on".
+    void setNewEndpointClipboard(const QString& policy) { m_newEndpointClipboard = policy; }
+    // The direction a new endpoint in `zone` ("personal" | "work" | "production") gets under `policy`.
+    static int newEndpointClipboardDirection(const QString& policy, const QString& zone);
 
     quint64 inputEnvelopesSent() const { return m_inputSequence; }
     // Diagnostics / tests: rings currently mapped, and how many were opened from a descriptor so far.
@@ -199,6 +204,7 @@ private:
     std::string m_audioMode = "follow_focus";
     // clipboard
     bool m_offerLocalCopies = true, m_settingClipboard = false;
+    QString m_newEndpointClipboard = QStringLiteral("zone");
     std::string m_localOfferId;         // offer announced for the current local clipboard content ("" = none)
     bool m_localContentWanted = false;  // core asked for that offer's text; answered only on an explicit paste
     remotewm::v1::ClipboardConfirmationRequested m_confirmation;  // request_id 0 = none pending

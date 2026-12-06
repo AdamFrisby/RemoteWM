@@ -2136,6 +2136,17 @@ bool DesktopController::desktopKey(const in::KeyEvent& ev, int qtKey, int) {
     return false;
 }
 
+QString DesktopController::contextEndpointId() const {
+    if (const QString active = activeWindowId(); !active.isEmpty())
+        if (const QString ep = m_rows.byId(active).value(S("endpointId")).toString(); !ep.isEmpty())
+            return ep;
+    const auto& desktops = m_model.desktops();
+    const int current = m_model.currentDesktop();
+    if (current >= 0 && current < static_cast<int>(desktops.size()))
+        return QString::fromStdString(desktops[static_cast<std::size_t>(current)].endpointId);
+    return {};
+}
+
 bool DesktopController::desktopCommand(const QString& id, const QVariantMap& args) {
     if (!m_active)
         return false;

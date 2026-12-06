@@ -1,0 +1,36 @@
+RemoteWM controller for Debian / Ubuntu / Kubuntu
+=================================================
+
+Install
+-------
+    sudo apt install ./remotewm_<version>_amd64.deb
+
+Then start "RemoteWM" from the application launcher. The first start opens the setup (Leader key, display mode,
+first machine, clipboard default); it can be reopened any time from the command palette (<Leader> P, "Set up
+RemoteWM") or from the launcher's "Set up RemoteWM…" action.
+
+What runs
+---------
+- remotewm-core: systemd user service (`systemctl --user status remotewm-core`). Enabled for every user by the
+  package; it starts with each graphical login and remotewm-shell starts it when it is not running.
+  Logs: `journalctl --user -u remotewm-core` (core and its protocol workers).
+- remotewm-shell: the workspace UI. Optional start at login (set in the setup; ~/.config/autostart).
+- remotewm: command-line client of the same core (`remotewm --help`).
+
+Credentials
+-----------
+Passwords live in an encrypted vault (~/.local/share/remotewm/vault.bin). Its key is kept by the desktop's Secret
+Service: on KDE Plasma that is KWallet (ksecretd), on GNOME the GNOME Keyring. With automatic login the wallet may
+be locked at login; the desktop then asks for the wallet password the first time RemoteWM needs a credential.
+
+Report a problem
+----------------
+Command palette > "Report a problem", or `remotewm-shell --report-problem`. The archive is written under
+~/.local/share/remotewm/reports/ and contains no passwords, keys, clipboard data or keystrokes; host names and user
+names are replaced by aliases unless you tick "include machine names".
+
+Remove
+------
+    sudo apt remove remotewm
+User data (~/.local/share/remotewm, ~/.config/remotewm) and the vault key in the wallet are kept; delete them by
+hand if you want them gone.

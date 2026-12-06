@@ -1,19 +1,33 @@
+# RemoteWM core daemon as a systemd USER service (design 35.1). Installed by the remotewm .deb to
+# /usr/lib/systemd/user/ and enabled globally (systemctl --global enable remotewm-core.service), so it starts with
+# every graphical login. remotewm-shell also starts it on demand (systemctl --user start) when it finds no core.
+#   systemctl --user status remotewm-core      journalctl --user -u remotewm-core
 [Unit]
-Description=RemoteWM core daemon
+Description=RemoteWM core daemon (sessions, vault, workers)
+Documentation=file:///usr/share/doc/remotewm/README.Debian
+# The vault key lives in the Secret Service (KWallet's ksecretd on Plasma, GNOME Keyring elsewhere) on the session
+# bus; start inside the graphical session so that bus and the keyring are there.
+PartOf=graphical-session.target
 After=graphical-session.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
-Type=simple
+# READY=1 is sent once the API socket ($XDG_RUNTIME_DIR/remotewm/core.sock) is listening.
+Type=notify
+NotifyAccess=main
 ExecStart=/usr/bin/remotewm-core
 Restart=on-failure
 RestartSec=2
-# Workers hold untrusted protocol parsers; keep core itself locked down.
+# Core asks its workers to shut down (500 ms grace) on SIGTERM; then the rest of the cgroup is killed.
+KillMode=mixed
+TimeoutStopSec=10
+# Workers hold untrusted protocol parsers and drop further privileges themselves (seccomp); core needs none.
 NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=%h/.local/share/remotewm %h/.config/remotewm %t/remotewm
-RuntimeDirectory=remotewm
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+UMask=0077
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target

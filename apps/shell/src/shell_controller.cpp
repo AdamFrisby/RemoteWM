@@ -3,6 +3,7 @@
 #include <QCursor>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QMouseEvent>
 #include <QQuickWindow>
 #include <algorithm>
@@ -383,6 +384,8 @@ const std::vector<ShellController::CommandDef>& ShellController::commandDefs() c
         {S("endpoint.add"), S("Add endpoint…"), S("Session"), {}},
         {S("endpoint.edit"), S("Edit endpoint (gateway, drive redirection, companion)…"), S("Session"), {}},
         {S("companion.enrol"), S("Enrol a companion or wake relay…"), S("Session"), {}},
+        {S("onboarding.open"), S("Set up RemoteWM (Leader key, first machine, clipboard)…"), S("Help"), {}},
+        {S("support.report"), S("Report a problem (logs, versions, screenshot)…"), S("Help"), {}},
         {S("projection.stop"), S("Stop projection (focused tile)"), S("Session"), {}},
         {S("identity.review"), S("Review server identity"), S("Session"), {}},
         {S("input.capture.toggle"), S("Capture pointer (exclusive input)"), S("Input"), {}},
@@ -543,12 +546,17 @@ void ShellController::setView(const QString& view) {
 
 void ShellController::closeAllExcept(bool* keep) {
     bool changed = false;
-    for (bool* f : {&m_palette, &m_inspector, &m_zoneEdit, &m_workspaces, &m_addEndpoint, &m_identity, &m_enrol})
+    for (bool* f : {&m_palette, &m_inspector, &m_zoneEdit, &m_workspaces, &m_addEndpoint, &m_identity, &m_enrol,
+                    &m_onboarding, &m_report})
         if (f != keep && *f) {
             *f = false;
             changed = true;
         }
-    if (!m_addEndpoint && !m_enrol && m_textEntry) {
+    if (!m_onboarding && m_captureChord) {
+        m_captureChord = false;
+        changed = true;
+    }
+    if (!m_addEndpoint && !m_enrol && !m_onboarding && !m_report && m_textEntry) {
         m_textEntry = false;
         changed = true;
     }
@@ -561,7 +569,8 @@ void ShellController::closeAllExcept(bool* keep) {
 }
 
 void ShellController::closeTransient() {
-    const bool any = m_palette || m_inspector || m_zoneEdit || m_workspaces || m_addEndpoint || m_identity || m_enrol;
+    const bool any = m_palette || m_inspector || m_zoneEdit || m_workspaces || m_addEndpoint || m_identity || m_enrol ||
+                     m_onboarding || m_report;
     closeAllExcept(nullptr);
     if (!any)
         setView(S("workspace"));
@@ -574,10 +583,18 @@ void ShellController::openInspector(const QString& endpointId) {
     emit uiChanged();
 }
 
+QVariantMap ShellController::contextEndpoint() const {
+    QVariantMap ep = m_workspace->focusedEndpoint();
+    if (ep.isEmpty() && m_desktop && m_desktopHooks)
+        if (const QString id = m_desktopHooks->contextEndpointId(); !id.isEmpty())
+            ep = m_backend->endpoint(id);
+    return ep;
+}
+
 QVariantMap ShellController::targetEndpoint() const {
     if (!m_targetEndpoint.isEmpty())
         return m_backend->endpoint(m_targetEndpoint);
-    return m_workspace->focusedEndpoint();
+    return contextEndpoint();
 }
 
 bool ShellController::invoke(const QString& rawId, const QVariantMap& rawArgs) {
@@ -665,12 +682,21 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
         setFlag(m_zoneEdit, true);
         return true;
     }
+    if (id == S("onboarding.open") || id == S("support.report")) {
+        bool& flag = id == S("onboarding.open") ? m_onboarding : m_report;
+        closeAllExcept(&flag);
+        setView(S("workspace"));
+        m_textEntry = true;
+        flag = true;
+        emit uiChanged();
+        return true;
+    }
     if (id == S("endpoint.add") || id == S("endpoint.edit")) {
         QString ep;
         if (id == S("endpoint.edit")) {
             ep = args.value(S("endpointId")).toString();
             if (ep.isEmpty())
-                ep = m_inspector ? m_inspectorEndpoint : m_workspace->focusedEndpoint().value(S("id")).toString();
+                ep = m_inspector ? m_inspectorEndpoint : contextEndpoint().value(S("id")).toString();
             // A projection is edited where it is published (the source endpoint's inspector), not here.
             if (m_backend->endpoint(ep).value(S("kind")).toString() == S("projection"))
                 ep = m_backend->endpoint(ep).value(S("sourceEndpointId")).toString();
@@ -712,12 +738,11 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
             return true;
         }
         // On an identity-blocked endpoint the review is the only useful action.
-        if (!args.contains(S("endpointId")) &&
-            !m_workspace->focusedEndpoint().value(S("identityState")).toString().isEmpty())
+        if (!args.contains(S("endpointId")) && !contextEndpoint().value(S("identityState")).toString().isEmpty())
             return invoke(S("identity.review"));
         QString ep = args.value(S("endpointId")).toString();
         if (ep.isEmpty())
-            ep = m_workspace->focusedEndpoint().value(S("id")).toString();
+            ep = contextEndpoint().value(S("id")).toString();
         if (ep.isEmpty() && m_backend->endpoints()->count() > 0)
             ep = m_backend->endpoints()->get(0).value(S("id")).toString();
         if (ep.isEmpty())
@@ -728,7 +753,7 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
     if (id == S("identity.review")) {
         QString ep = args.value(S("endpointId")).toString();
         if (ep.isEmpty())
-            ep = m_workspace->focusedEndpoint().value(S("id")).toString();
+            ep = contextEndpoint().value(S("id")).toString();
         if (ep.isEmpty())
             return false;
         m_backend->reviewIdentity(ep);  // the dialog opens when the backend has an identity to show
@@ -1263,6 +1288,56 @@ void ShellController::tick() {
         m_tick.stop();
 }
 
+QString ShellController::leaderSequence() const {
+    const in::KeyChord chord = m_router.leader().config().leader;
+    const int key = remotewm::shell::usageToQtKey(chord.key);
+    if (key == Qt::Key_unknown)
+        return {};
+    return QKeySequence(QKeyCombination(remotewm::shell::toQtMods(chord.mods), static_cast<Qt::Key>(key)))
+        .toString(QKeySequence::PortableText);
+}
+
+bool ShellController::setLeaderSequence(const QString& sequence) {
+    const QKeySequence seq = QKeySequence::fromString(sequence, QKeySequence::PortableText);
+    if (seq.count() != 1)
+        return false;
+    const in::KeyChord chord = remotewm::shell::chordFromQt(seq[0].key(), seq[0].keyboardModifiers());
+    if (chord.key == in::kNoUsage)
+        return false;
+    setLeaderChord(chord);
+    return true;
+}
+
+void ShellController::beginChordCapture() {
+    if (m_captureChord)
+        return;
+    m_captureChord = true;
+    emit uiChanged();
+}
+
+void ShellController::cancelChordCapture() {
+    if (!m_captureChord)
+        return;
+    m_captureChord = false;
+    emit uiChanged();
+    emit chordCaptured(QString(), QString());
+}
+
+void ShellController::globalLeaderPressed() {
+    if (m_backend->shielded() || m_captureChord)
+        return;
+    const in::KeyChord chord = m_router.leader().config().leader;
+    in::KeyEvent k;
+    k.usage = chord.key;
+    k.modifiers = chord.mods;
+    k.pressed = true;
+    k.timeNs = nowNs();
+    execute(m_router.onKey(k));
+    k.pressed = false;
+    execute(m_router.onKey(k));
+    updateLeaderState(nullptr);
+}
+
 void ShellController::enterLeader() {
     if (m_backend->shielded() || m_router.leader().pending())
         return;
@@ -1285,6 +1360,35 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
         const in::KeyEvent& ev = rawEv;
         if (ev.pressed && !ev.repeat)
             emit localKey(qtKey, qtModifiers, QString());
+        return true;
+    }
+    if (m_captureChord) {
+        // Setup: the next non-modifier press is the Leader candidate. A lone modifier press waits (it may start a
+        // chord); CapsLock / Hyper count as keys of their own (Caps-as-Hyper). Esc cancels.
+        static const QSet<int> modifierKeys{Qt::Key_Control, Qt::Key_Shift,   Qt::Key_Alt,    Qt::Key_Meta,
+                                            Qt::Key_AltGr,   Qt::Key_Super_L, Qt::Key_Super_R};
+        if (!rawEv.pressed || modifierKeys.contains(qtKey))
+            return true;
+        m_captureChord = false;
+        emit uiChanged();
+        if (qtKey == Qt::Key_Escape) {
+            emit chordCaptured(QString(), QString());
+            return true;
+        }
+        const bool hyper = qtKey == Qt::Key_Hyper_L || qtKey == Qt::Key_Hyper_R || qtKey == Qt::Key_CapsLock;
+        int key = remotewm::shell::usageToQtKey(rawEv.usage);
+        if (key == Qt::Key_unknown)
+            key = qtKey;
+        // A Hyper / Caps key carries its own modifier bit on some platforms: the chord is the key alone.
+        const Qt::KeyboardModifiers mods =
+            hyper ? Qt::NoModifier
+                  : (Qt::KeyboardModifiers(qtModifiers) &
+                     (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier));
+        const QString seq =
+            QKeySequence(QKeyCombination(mods, static_cast<Qt::Key>(key))).toString(QKeySequence::PortableText);
+        const in::KeyChord chord = remotewm::shell::chordFromQt(key, mods);
+        emit chordCaptured(chord.key == in::kNoUsage ? QString() : seq,
+                           chord.key == in::kNoUsage ? QString() : remotewm::shell::chordLabel(chord));
         return true;
     }
     // Physical modifier state, and which of those modifiers the current target never saw go down (held across a

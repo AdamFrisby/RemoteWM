@@ -310,7 +310,7 @@ PlatformInputCapabilities QtInputPlatformAdapter::capabilities() const {
     PlatformInputCapabilities c;
     c.mode = m_fullscreen ? ShortcutMode::FullscreenApplication : ShortcutMode::WindowedApplication;
     const bool xcb = m_platform == QLatin1String("xcb"), wayland = m_platform.startsWith(QLatin1String("wayland"));
-    c.globalShortcuts = false;  // XDG GlobalShortcuts portal is not implemented
+    c.globalShortcuts = m_globalState.startsWith(QLatin1String("bound"));  // XDG GlobalShortcuts portal (main)
 #if defined(Q_OS_LINUX)
     c.physicalScancodes = xcb || wayland;
 #endif
@@ -380,7 +380,7 @@ QStringList QtInputPlatformAdapter::disclosure() const {
                 "compositor has not granted it)");
         else
             out << QStringLiteral("Host shortcut inhibition: available, not requested");
-        out << QStringLiteral("Global shortcuts while unfocused: not available");
+        out << globalLine();
         if (!st.pointerLockAvailable)
             out << QStringLiteral("Pointer capture: not available (%1)")
                        .arg(QString::fromStdString(st.pointerLockReason));
@@ -400,13 +400,19 @@ QStringList QtInputPlatformAdapter::disclosure() const {
         out << (m_inhibitTried ? (m_inhibitWorked ? QStringLiteral("Host shortcut inhibition: granted")
                                                   : QStringLiteral("Host shortcut inhibition: refused by the platform"))
                                : QStringLiteral("Host shortcut inhibition: not requested"));
-        out << QStringLiteral("Global shortcuts while unfocused: not available");
+        out << globalLine();
         out << (c.inputCapture ? QStringLiteral("Pointer capture: available")
                                : QStringLiteral("Pointer capture: not available on this platform"));
     }
     for (const std::string& r : c.reservedShortcuts)
         out << QStringLiteral("Host keeps: ") + QString::fromStdString(r);
     return out;
+}
+
+QString QtInputPlatformAdapter::globalLine() const {
+    return m_globalState.isEmpty()
+               ? QStringLiteral("Global Leader while unfocused: not available")
+               : QStringLiteral("Global Leader while unfocused (GlobalShortcuts portal): ") + m_globalState;
 }
 
 Status QtInputPlatformAdapter::registerGlobalShortcut(const std::string&, KeyChord) {

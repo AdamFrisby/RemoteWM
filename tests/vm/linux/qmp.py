@@ -6,6 +6,7 @@
   qmp.py SOCK powerdown | quit | reset
   qmp.py SOCK key COMBO [COMBO...]       press key combos, e.g. ctrl-alt-t  ret  shift-f10  meta_l
   qmp.py SOCK type TEXT                  type text (US layout; letters, digits, punctuation, \\n = Return)
+  qmp.py SOCK typefile FILE              type the contents of FILE (a password: never on the command line)
   qmp.py SOCK move X Y [W H]             absolute pointer move to pixel X,Y of a W x H screen (default 1920x1080)
   qmp.py SOCK click X Y [BUTTON] [N] [W H]   move + click (left|right|middle), N clicks
   qmp.py SOCK drag X1 Y1 X2 Y2 [W H]     left-button drag
@@ -121,6 +122,12 @@ def main(argv):
             time.sleep(0.15)
     elif verb == "type":
         text = " ".join(a).encode().decode("unicode_escape")
+        for c in text:
+            q.keys(char_keys(c), hold=0.02)
+    elif verb == "typefile":
+        # The text (e.g. a password) comes from a file, never from argv: what a person would type.
+        with open(a[0], encoding="utf-8") as f:
+            text = f.read().rstrip("\n")
         for c in text:
             q.keys(char_keys(c), hold=0.02)
     elif verb == "move":

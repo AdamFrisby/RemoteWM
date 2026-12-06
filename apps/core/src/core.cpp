@@ -1,14 +1,18 @@
 // remotewm-core: local API server, persistence wiring and command registry.
 #include "core.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
 #include <QStandardPaths>
 #include <QThreadPool>
+#include <QTimer>
 #include <algorithm>
 #include <filesystem>
+#include <thread>
 
 #include "dev_sealer.h"
 #ifdef REMOTEWM_CORE_HAVE_DBUS
@@ -171,12 +175,14 @@ Status Core::openVault() {
     std::unique_ptr<vault::IKeySealer> sealer;
     const std::string kind = options_.vaultSealer.toStdString();
     if (kind == "secret-service") {
-        if (auto p = vault::SecretServiceSealer::probe(); !p) {
-            vaultError_ = "Secret Service unavailable: " + p.error().message;
-            log::warn(kLog, "vault.unavailable", {{"reason", vaultError_}});
-            return {};  // core runs with a locked vault; credentials need an explicit sealer choice
-        }
-        sealer = std::make_unique<vault::SecretServiceSealer>("default");
+        // Opened on a helper thread (startVaultOpen): the keyring may show a dialog, which must not hold up start-up
+        // (systemd's start timeout) or the event loop. A vault that does not exist yet is created when the first
+        // password is saved, so a login without RemoteWM set up never raises the keyring's "create a wallet" wizard.
+        if (std::filesystem::exists(dir / "vault.bin"))
+            QTimer::singleShot(0, this, [this] { startVaultOpen("start"); });
+        else
+            vaultError_ = "no vault yet: it is created when the first password is saved";
+        return {};
     } else if (kind == "passphrase-stdin") {
         *passphrase_ = options_.passphrase;
         vault::secureZero(options_.passphrase.data(), options_.passphrase.size());
@@ -206,6 +212,77 @@ Status Core::openVault() {
         passphrase_->clear();
     }
     return {};
+}
+
+void Core::startVaultOpen(const char* why) {
+    if (vaultOpening_ || (vault_ && vault_->isUnlocked()) || options_.vaultSealer != "secret-service" || stopped_)
+        return;
+    vaultOpening_ = true;
+    vaultError_ = "waiting for the desktop wallet (Secret Service): answer its prompt if one is shown";
+    log::info(kLog, "vault.opening", {{"why", std::string(why)}});
+    const std::filesystem::path file = std::filesystem::path(dataDir_.toStdString()) / "vault.bin";
+    QPointer<Core> self(this);
+    // Detached: a dialog nobody answers must not block shutdown; the result is dropped if core is gone by then.
+    std::thread([self, file] {
+        std::unique_ptr<vault::Vault> v;
+        std::string error;
+        if (auto p = vault::SecretServiceSealer::probe(); !p) {
+            error = "Secret Service unavailable: " + p.error().message;
+        } else {
+            v = std::make_unique<vault::Vault>(file, std::make_unique<vault::SecretServiceSealer>("default"));
+            auto st = v->fileExists() ? v->unlock() : v->create();
+            if (!st)
+                error = st.error().message;
+        }
+        auto holder = std::make_shared<std::unique_ptr<vault::Vault>>(std::move(v));
+        if (auto* app = QCoreApplication::instance())
+            QMetaObject::invokeMethod(
+                app,
+                [self, holder, error] {
+                    if (self)
+                        self->finishVaultOpen(std::move(*holder), error);
+                },
+                Qt::QueuedConnection);
+    }).detach();
+}
+
+void Core::finishVaultOpen(std::unique_ptr<vault::Vault> v, const std::string& error) {
+    vaultOpening_ = false;
+    if (stopped_)
+        return;
+    if (v)
+        vault_ = std::move(v);
+    const bool unlocked = vault_ && vault_->isUnlocked();
+    vaultError_ = unlocked ? std::string() : (error.empty() ? std::string("vault locked") : error);
+    if (unlocked)
+        log::info(kLog, "vault.opened");
+    else
+        log::warn(kLog, "vault.locked", {{"reason", vaultError_}});
+    v1::StateEvent ev;
+    ev.mutable_shield_changed()->set_shield_active(shieldActive());
+    ev.mutable_shield_changed()->set_controller_locked(controllerLocked_);
+    ev.mutable_shield_changed()->set_vault_locked(!unlocked);
+    broadcast(std::move(ev));
+    // Replay what waited, once: a failed open answers them with the reason instead of starting another attempt.
+    auto waiters = std::move(vaultWaiters_);
+    vaultWaiters_.clear();
+    auto sessions = std::move(vaultWaitingSessions_);
+    vaultWaitingSessions_.clear();
+    vaultOpenRedispatch_ = true;
+    for (auto& w : waiters) {
+        if (auto* c = clientBySerial(w.clientSerial))
+            handleRequest(*c, w.request);
+        if (w.request.has_set_credential() && w.request.set_credential().has_secret()) {
+            auto* sec = w.request.mutable_set_credential()->mutable_secret()->mutable_secret();
+            vault::secureZero(sec->data(), sec->size());
+        }
+    }
+    for (auto& [key, req] : sessions)
+        if (auto* s = sessionByKey(key))
+            onAuthRequested(*s, req);
+    vaultOpenRedispatch_ = false;
+    if (unlocked)
+        evaluatePersistence("vault unlocked", true);  // §14.2: connect automatically after vault unlock
 }
 
 Status Core::reloadFromStore() {
@@ -562,6 +639,20 @@ Result<v1::Endpoint> Core::upsertEndpoint(v1::Endpoint e) {
     endpoints_[e.id()] = e;
     if (auto* s = sessionForEndpoint(e.id()); s && s->sm.state() == SessionState::Offline)
         (void)ensureSession(e);
+    // A session that waits for a password, and the user just saved the endpoint with a credential linked (its
+    // settings dialog / the setup): connect again so the new credential is used, instead of leaving it waiting.
+    if (auto* s = sessionForEndpoint(e.id()); s && !create && s->sm.state() == SessionState::AuthRequired) {
+        bool linked = false;
+        for (const auto& p : e.profiles())
+            linked = linked || !p.credential_id().empty();
+        if (linked) {
+            log::info(kLog, "session.auth_retry_after_edit", {{"session", s->id.toString()}});
+            teardownWorker(*s, false);
+            forceOffline(*s);
+            (void)ensureSession(e);
+            (void)connectEndpoint(e, true);
+        }
+    }
     count(create ? "endpoints_created" : "endpoints_updated");
     publishEndpoint(e.id());
     return decorated(e);
@@ -1416,6 +1507,16 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
         case R::kDeleteWorkspace:
             return done(deleteWorkspace(msg.delete_workspace().id()));
         case R::kSetCredential: {
+            if (msg.set_credential().has_secret() && options_.vaultSealer == "secret-service" &&
+                !(vault_ && vault_->isUnlocked()) && !vaultOpenRedispatch_) {
+                startVaultOpen("credential");
+                if (vaultOpening_) {  // answered when the keyring answered (finishVaultOpen)
+                    vaultWaiters_.push_back({c.serial, msg});
+                    auto& sec = const_cast<std::string&>(msg.set_credential().secret().secret());
+                    vault::secureZero(sec.data(), sec.size());
+                    return;
+                }
+            }
             auto ci = setCredential(msg.set_credential());
             // The parsed request is a short-lived local of the IPC layer; wipe its secret bytes now.
             if (msg.set_credential().has_secret()) {
@@ -1441,6 +1542,20 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             break;
         }
         case R::kUnlockVault: {
+            if (options_.vaultSealer == "secret-service") {
+                // No passphrase: open (or create) the vault through the desktop wallet now, e.g. from the first-run
+                // setup, so its prompt shows up while the user expects it.
+                if (vault_ && vault_->isUnlocked())
+                    return done(Status{});
+                if (!vaultOpenRedispatch_) {
+                    startVaultOpen("unlock request");
+                    if (vaultOpening_) {
+                        vaultWaiters_.push_back({c.serial, msg});
+                        return;
+                    }
+                }
+                return sendError(c, id, Error{ErrorCode::Locked, "credential vault is locked: " + vaultError_});
+            }
             if (!vault_ || options_.vaultSealer != "passphrase-stdin")
                 return sendError(c, id, Error{ErrorCode::Unsupported, "vault sealer does not take a passphrase"});
             if (!msg.unlock_vault().passphrase().sensitive() || msg.unlock_vault().passphrase().secret().size() > 1024)

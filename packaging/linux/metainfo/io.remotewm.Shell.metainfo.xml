@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.remotewm.Shell</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>RemoteWM</name>
+  <summary>Keyboard-first workspace for your remote computers</summary>
+  <description>
+    <p>
+      RemoteWM shows many remote computers at once: as tiles of a spatial workspace, or as remote application
+      windows managed like local ones (Desktop mode). It speaks RDP and VNC to the servers a machine already has,
+      and the RemoteWM host for seamless windows, the lock screen and sign-in.
+    </p>
+    <ul>
+      <li>A Leader key that is never sent to a remote by accident, with a command palette for everything</li>
+      <li>Credentials in an encrypted vault whose key lives in the desktop's Secret Service (KWallet, GNOME Keyring)</li>
+      <li>Trust zones: clipboard and files never cross from Production without an explicit action</li>
+      <li>Reconnects on its own after network loss, sleep and endpoint reboots</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.remotewm.Shell.desktop</launchable>
+  <provides>
+    <binary>remotewm-shell</binary>
+    <binary>remotewm-core</binary>
+    <binary>remotewm</binary>
+  </provides>
+  <categories>
+    <category>Network</category>
+    <category>RemoteAccess</category>
+  </categories>
+  <keywords>
+    <keyword>RDP</keyword>
+    <keyword>VNC</keyword>
+    <keyword>remote desktop</keyword>
+  </keywords>
+  <requires>
+    <control>keyboard</control>
+  </requires>
+  <supports>
+    <control>pointing</control>
+  </supports>
+  <url type="homepage">https://github.com/AdamFrisby/RemoteWM</url>
+  <developer id="io.remotewm">
+    <name>RemoteWM contributors</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@PROJECT_VERSION@" date="@REMOTEWM_RELEASE_DATE@">
+      <description>
+        <p>First installable Linux controller package: systemd user service, first-run setup, KDE Plasma Wayland integration.</p>
+      </description>
+    </release>
+  </releases>
+</component>

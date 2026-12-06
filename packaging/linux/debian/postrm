@@ -1,0 +1,8 @@
+#!/bin/sh
+# remotewm postrm. User data (~/.local/share/remotewm: endpoints, encrypted vault; ~/.config/remotewm) and the vault
+# key in the Secret Service are never removed by the package: purge does not reach into home directories.
+set -e
+if [ "$1" = "purge" ] && command -v systemctl >/dev/null 2>&1; then
+  systemctl --global disable remotewm-core.service >/dev/null 2>&1 || true
+fi
+exit 0

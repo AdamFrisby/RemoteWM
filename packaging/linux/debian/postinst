@@ -1,0 +1,16 @@
+#!/bin/sh
+# remotewm postinst: enable the core user service for every user (it starts with the next graphical login;
+# remotewm-shell starts it on demand in sessions that are already running).
+set -e
+if [ "$1" = "configure" ]; then
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --global enable remotewm-core.service >/dev/null 2>&1 || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/share/icons/hicolor ]; then
+    gtk-update-icon-cache -q -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+  fi
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
+  fi
+fi
+exit 0

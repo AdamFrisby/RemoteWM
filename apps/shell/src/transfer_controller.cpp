@@ -581,8 +581,8 @@ void TransferController::notifyReceived(const QVariantMap& r) {
         copyToClipboard(id);  // "copy on Windows, paste here": the files are on this computer's clipboard now
     if (!m_osNotify)
         return;
-    const QString notifySend = QStandardPaths::findExecutable(S("notify-send"));
-    if (notifySend.isEmpty())
+    const QString notifySend = m_notifier ? QString() : QStandardPaths::findExecutable(S("notify-send"));
+    if (!m_notifier && notifySend.isEmpty())
         return;
     const int files = r.value(S("files")).toInt();
     const QString title = S("Received ") + QString::number(files) + (files == 1 ? S(" file") : S(" files")) +
@@ -590,7 +590,11 @@ void TransferController::notifyReceived(const QVariantMap& r) {
     const QString body = sizeText(r.value(S("totalBytes")).toDouble()) + S(" in ") +
                          r.value(S("stagingDir")).toString() +
                          (clipboardIn ? S("\nOn the clipboard: paste them anywhere.") : QString());
-    QProcess::startDetached(notifySend, {S("--app-name=Remote Workspace"), S("--icon=folder-download"), title, body});
+    if (m_notifier)
+        m_notifier(title, body);
+    else
+        QProcess::startDetached(notifySend,
+                                {S("--app-name=Remote Workspace"), S("--icon=folder-download"), title, body});
 }
 
 void TransferController::rebuildRows() {

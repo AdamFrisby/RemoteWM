@@ -1,9 +1,22 @@
 [Desktop Entry]
 Type=Application
 Name=RemoteWM
-Comment=Spatial workspace for remote computers
+GenericName=Remote Workspace
+Comment=Keyboard-first workspace for your remote computers (RDP, VNC, RemoteWM hosts)
 Exec=remotewm-shell
-Icon=remotewm-shell
+Icon=io.remotewm.Shell
 Terminal=false
 Categories=Network;RemoteAccess;
-StartupWMClass=remotewm-shell
+Keywords=remote;desktop;rdp;vnc;kvm;workspace;
+StartupNotify=true
+StartupWMClass=io.remotewm.Shell
+SingleMainWindow=true
+Actions=setup;report;
+
+[Desktop Action setup]
+Name=Set up RemoteWM…
+Exec=remotewm-shell --onboarding
+
+[Desktop Action report]
+Name=Report a problem…
+Exec=remotewm-shell --report-problem

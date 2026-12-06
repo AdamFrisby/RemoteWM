@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>RemoteWM</title>
+  <rect x="6" y="6" width="116" height="116" rx="22" fill="#131722"/>
+  <rect x="6.5" y="6.5" width="115" height="115" rx="21.5" fill="none" stroke="#3B4660"/>
+  <rect x="22" y="24" width="50" height="44" rx="6" fill="#1A2030" stroke="#F5B83D" stroke-width="5"/>
+  <rect x="80" y="24" width="26" height="20" rx="5" fill="#232B3D"/>
+  <rect x="80" y="50" width="26" height="18" rx="5" fill="#232B3D"/>
+  <rect x="22" y="76" width="84" height="28" rx="6" fill="#232B3D"/>
+  <circle cx="35" cy="90" r="5" fill="#42D9A0"/>
+  <rect x="46" y="87" width="46" height="6" rx="3" fill="#657089"/>
+</svg>

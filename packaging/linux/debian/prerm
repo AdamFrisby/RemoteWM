@@ -1,0 +1,16 @@
+#!/bin/sh
+# remotewm prerm: on removal stop running user instances of core and disable the global enablement. Upgrades keep
+# them running; the new binary is used from the next (re)start.
+set -e
+if [ "$1" = "remove" ] && command -v systemctl >/dev/null 2>&1; then
+  systemctl --global disable remotewm-core.service >/dev/null 2>&1 || true
+  for uid_dir in /run/user/*; do
+    uid=${uid_dir##*/}
+    [ -S "$uid_dir/bus" ] || continue
+    user=$(getent passwd "$uid" | cut -d: -f1) || continue
+    [ -n "$user" ] || continue
+    runuser -u "$user" -- env XDG_RUNTIME_DIR="$uid_dir" DBUS_SESSION_BUS_ADDRESS="unix:path=$uid_dir/bus" \
+      systemctl --user stop remotewm-core.service >/dev/null 2>&1 || true
+  done
+fi
+exit 0

@@ -186,6 +186,9 @@ public:
         Q_UNUSED(code);
     }
     Q_INVOKABLE virtual void refreshCompanions() {}
+    // Ask core to open (or create) its credential vault now: with the Secret Service sealer the desktop wallet may
+    // show its create / unlock dialog, which the setup wants to happen while the user expects it.
+    Q_INVOKABLE virtual void prepareVault() {}
     // Seamless mode is showing remote windows as local windows (per-window streams are paused otherwise).
     virtual void setSeamlessActive(bool active) { Q_UNUSED(active); }
     // Whether activating a workspace (or starting) focuses its primary tile. remotewm-core leaves focus at none on

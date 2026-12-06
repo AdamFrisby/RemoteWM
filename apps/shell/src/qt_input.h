@@ -42,7 +42,7 @@ QString chordLabel(const input::KeyChord& chord);  // "Ctrl+Space", "⇧ H"
 //    compositor actually put into effect is reported (it may ask the user, grant later, or suspend it).
 //    Built without wayland-client / wayland-scanner the backend is absent and everything is reported unavailable.
 //  - anything else: no capture.
-// Global shortcuts (XDG GlobalShortcuts portal) are not implemented and are reported as unsupported.
+// The global Leader (XDG GlobalShortcuts portal) is bound by DesktopIntegration; its state is reported here.
 class QtInputPlatformAdapter final : public input::IInputPlatformAdapter {
 public:
     explicit QtInputPlatformAdapter(bool fullscreenMode);
@@ -74,9 +74,12 @@ public:
     QString platformName() const { return m_platform; }
     // Human-readable disclosure of what the host keeps (INP-015).
     QStringList disclosure() const;
+    // DesktopIntegration::globalLeaderState() ("bound: Ctrl+Space", "unavailable: …"); "" = not attempted.
+    void setGlobalShortcutState(const QString& state) { m_globalState = state; }
 
 private:
-    QString m_platform;
+    QString globalLine() const;
+    QString m_platform, m_globalState;
     bool m_fullscreen = false;
     QPointer<QWindow> m_window;
     bool m_inhibited = false, m_inhibitTried = false, m_inhibitWorked = false;

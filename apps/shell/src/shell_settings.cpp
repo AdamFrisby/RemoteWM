@@ -53,11 +53,18 @@ void ShellSettings::load() {
     const QJsonObject in = root.value(S("input")).toObject();
     m_hoverFocus = in.value(S("hover_focus")).toBool(false);
     m_swapCommandCtrl = in.value(S("swap_command_ctrl")).toBool(true);
+    m_leader = in.value(S("leader")).toString().left(64);
+    m_leaderStyle = in.value(S("leader_style")).toString().left(16);
+    m_globalLeader = in.value(S("global_leader")).toBool(true);
     const QJsonObject presets = in.value(S("modifier_presets")).toObject();
     for (auto it = presets.begin(); it != presets.end() && m_modifierPresets.size() < 4096; ++it)
         m_modifierPresets.insert(it.key(), it.value().toString());
     m_followRemote = root.value(S("seamless")).toObject().value(S("follow_remote_geometry")).toBool(false);
     m_localClipboardOffers = root.value(S("clipboard")).toObject().value(S("offer_local_copies")).toBool(true);
+    const QString clip = root.value(S("clipboard")).toObject().value(S("new_endpoints")).toString();
+    m_newEndpointClipboard = clip == S("off") || clip == S("on") ? clip : S("zone");
+    m_onboardingDone = root.value(S("onboarding")).toObject().value(S("done_version")).toInt(0);
+    m_trayIcon = root.value(S("desktop")).toObject().value(S("tray_icon")).toBool(true);
     const QString mode = root.value(S("display")).toObject().value(S("mode")).toString();
     m_displayMode = mode == S("desktop") || mode == S("tiles") ? mode : QString();
     const QJsonObject variants = root.value(S("workspace_variants")).toObject();
@@ -83,9 +90,15 @@ void ShellSettings::save() const {
                                                       {S("text_scale"), m_textScale}}},
                      {S("input"), QJsonObject{{S("hover_focus"), m_hoverFocus},
                                               {S("swap_command_ctrl"), m_swapCommandCtrl},
+                                              {S("leader"), m_leader},
+                                              {S("leader_style"), m_leaderStyle},
+                                              {S("global_leader"), m_globalLeader},
                                               {S("modifier_presets"), presets}}},
                      {S("seamless"), QJsonObject{{S("follow_remote_geometry"), m_followRemote}}},
-                     {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers}}}};
+                     {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers},
+                                                  {S("new_endpoints"), m_newEndpointClipboard}}},
+                     {S("onboarding"), QJsonObject{{S("done_version"), m_onboardingDone}}},
+                     {S("desktop"), QJsonObject{{S("tray_icon"), m_trayIcon}}}};
     if (!m_displayMode.isEmpty())
         root.insert(S("display"), QJsonObject{{S("mode"), m_displayMode}});
     if (!variants.isEmpty())  // legacy entries not imported into remotewm-core yet
@@ -118,7 +131,28 @@ REMOTEWM_SETTER(setHoverFocus, m_hoverFocus, bool)
 REMOTEWM_SETTER(setSwapCommandCtrl, m_swapCommandCtrl, bool)
 REMOTEWM_SETTER(setFollowRemoteGeometry, m_followRemote, bool)
 REMOTEWM_SETTER(setLocalClipboardOffers, m_localClipboardOffers, bool)
+REMOTEWM_SETTER(setGlobalLeader, m_globalLeader, bool)
+REMOTEWM_SETTER(setTrayIcon, m_trayIcon, bool)
+REMOTEWM_SETTER(setOnboardingDone, m_onboardingDone, int)
 #undef REMOTEWM_SETTER
+
+void ShellSettings::setLeader(const QString& sequence, const QString& style) {
+    if (sequence == m_leader && style == m_leaderStyle)
+        return;
+    m_leader = sequence.left(64);
+    m_leaderStyle = style.left(16);
+    save();
+    emit changed();
+}
+
+void ShellSettings::setNewEndpointClipboard(const QString& v) {
+    const QString value = v == S("off") || v == S("on") ? v : S("zone");
+    if (value == m_newEndpointClipboard)
+        return;
+    m_newEndpointClipboard = value;
+    save();
+    emit changed();
+}
 
 void ShellSettings::setTextScale(double v) {
     v = std::clamp(v, 0.8, 2.0);

@@ -24,6 +24,12 @@ class ShellSettings : public QObject {
     // itself is only ever handed over by an explicit paste, whatever this says.
     Q_PROPERTY(bool localClipboardOffers READ localClipboardOffers WRITE setLocalClipboardOffers NOTIFY changed)
     Q_PROPERTY(QString path READ path CONSTANT)
+    Q_PROPERTY(QString leader READ leader NOTIFY changed)
+    Q_PROPERTY(QString leaderStyle READ leaderStyle NOTIFY changed)
+    Q_PROPERTY(bool globalLeader READ globalLeader WRITE setGlobalLeader NOTIFY changed)
+    Q_PROPERTY(QString newEndpointClipboard READ newEndpointClipboard WRITE setNewEndpointClipboard NOTIFY changed)
+    Q_PROPERTY(int onboardingDone READ onboardingDone WRITE setOnboardingDone NOTIFY changed)
+    Q_PROPERTY(bool trayIcon READ trayIcon WRITE setTrayIcon NOTIFY changed)
 
 public:
     explicit ShellSettings(const QString& path = {}, QObject* parent = nullptr);
@@ -48,6 +54,25 @@ public:
     // not given; with neither, desktop mode is the default (ADR 0011).
     QString displayMode() const { return m_displayMode; }
     void setDisplayMode(const QString& mode);
+
+    // Leader (§12.1), chosen in the first-run setup: a Qt portable key sequence ("Ctrl+Space", "F13", "CapsLock")
+    // and the style it was picked as ("chord" | "hyper" | "fkey" | "prefix"). "" = never chosen (Ctrl+Space).
+    QString leader() const { return m_leader; }
+    QString leaderStyle() const { return m_leaderStyle; }
+    Q_INVOKABLE void setLeader(const QString& sequence, const QString& style);
+    // Register the Leader with the desktop's global-shortcut service (XDG GlobalShortcuts portal) so it works while
+    // RemoteWM is not focused. Default on.
+    bool globalLeader() const { return m_globalLeader; }
+    void setGlobalLeader(bool v);
+    // Clipboard default for endpoints added from now on: "zone" (both directions for Personal and Work, off for
+    // Production; default), "off" (every new endpoint off), "on" (both directions, Production too).
+    QString newEndpointClipboard() const { return m_newEndpointClipboard; }
+    void setNewEndpointClipboard(const QString& v);
+    // First-run setup: the version of the setup the user finished (0 = never; the shell opens it at start).
+    int onboardingDone() const { return m_onboardingDone; }
+    void setOnboardingDone(int version);
+    bool trayIcon() const { return m_trayIcon; }
+    void setTrayIcon(bool v);
 
     // Modifier preset the user chose for an endpoint id ("physical" | "native" | "mac-from-pc" | "mac-ctrl-cmd" |
     // "pc-from-mac" | "pc-from-mac-cmd-ctrl"); "" = no choice: the default applies (see swapCommandCtrl).
@@ -77,6 +102,9 @@ private:
          m_swapCommandCtrl = true, m_followRemote = false, m_localClipboardOffers = true;
     double m_textScale = 1.0;
     QString m_displayMode;
+    QString m_leader, m_leaderStyle, m_newEndpointClipboard = QStringLiteral("zone");
+    bool m_globalLeader = true, m_trayIcon = true;
+    int m_onboardingDone = 0;
     QHash<QString, QString> m_modifierPresets;
     QHash<QString, QByteArray> m_variants;  // legacy, read-only: "<workspace>|<profile>" -> layout JSON
 };

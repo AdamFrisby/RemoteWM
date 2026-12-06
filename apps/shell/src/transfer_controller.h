@@ -100,6 +100,10 @@ public:
     void setDragExecutor(std::function<Qt::DropAction(QMimeData*)> exec) { m_dragExec = std::move(exec); }
     void setSpeculativeDelayMs(int ms) { m_specTimer.setInterval(ms); }
     void setDesktopNotifications(bool on) { m_osNotify = on; }
+    // Desktop notifications go through this when set (freedesktop D-Bus, DesktopIntegration); else notify-send.
+    void setDesktopNotifier(std::function<void(const QString& title, const QString& body)> f) {
+        m_notifier = std::move(f);
+    }
     void setMarkerTimings(int collapseMs, int removeMs) {
         m_collapseMs = collapseMs;
         m_removeMs = removeMs;
@@ -163,6 +167,7 @@ private:
     QTimer m_specTimer, m_tickTimer;
     int m_collapseMs = 4000, m_removeMs = 8000;
     bool m_osNotify = true;
+    std::function<void(const QString&, const QString&)> m_notifier;
     quint64 m_tagSeq = 0;
 
     // hover / speculative state

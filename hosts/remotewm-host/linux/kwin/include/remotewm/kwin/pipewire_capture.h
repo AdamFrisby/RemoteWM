@@ -5,8 +5,8 @@
 // SPA_META_VideoDamage when KWin provides it (else the whole frame counts as changed); the cursor from
 // SPA_META_Cursor when the stream was created with PointerMode::Metadata.
 //
-// THREADING: a PipeWireLoop and its streams belong to the thread that created them (no pw_thread_loop): the owner
-// polls fd() and calls iterate(). Callbacks run inside iterate().
+// THREADING: no pw_thread_loop. A PipeWireLoop and its streams are used by one thread at a time (they may be created on
+// one thread and then handed to another): the owner polls fd() and calls iterate(); callbacks run inside iterate().
 #pragma once
 #include <cstdint>
 #include <memory>

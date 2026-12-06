@@ -1,11 +1,20 @@
 // remotewm-core entry point. See `remotewm-core --help`.
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/socket.h>
+#include <sys/un.h>
+#endif
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <QSocketNotifier>
 #include <csignal>
+#include <cstddef>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
 
@@ -17,6 +26,35 @@ int g_sigPipe[2] = {-1, -1};
 void onSignal(int) {
     const char b = 1;
     (void)!::write(g_sigPipe[1], &b, 1);
+}
+
+#ifdef __linux__
+// systemd Type=notify (packaging/linux/systemd/remotewm-core.service): one datagram to $NOTIFY_SOCKET, no libsystemd.
+void sdNotify(const char* state) {
+    const char* path = std::getenv("NOTIFY_SOCKET");
+    if (!path || (path[0] != '/' && path[0] != '@') || std::strlen(path) >= sizeof(sockaddr_un::sun_path))
+        return;
+    const int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return;
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, path, std::strlen(path));
+    if (addr.sun_path[0] == '@')
+        addr.sun_path[0] = '\0';  // abstract namespace
+    (void)!::sendto(fd, state, std::strlen(state), MSG_NOSIGNAL, reinterpret_cast<const sockaddr*>(&addr),
+                    static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + std::strlen(path)));
+    ::close(fd);
+}
+#else
+void sdNotify(const char*) {}
+#endif
+
+// Packaged layout: workers live in <prefix>/libexec/remotewm, next to bin/ (build trees keep them beside core).
+QString defaultWorkerDir() {
+    const QString libexec = QCoreApplication::applicationDirPath() + QStringLiteral("/../libexec/remotewm");
+    return QFileInfo(libexec + QStringLiteral("/remotewm-vnc-worker")).isExecutable() ? QDir::cleanPath(libexec)
+                                                                                      : QString();
 }
 }  // namespace
 
@@ -33,7 +71,10 @@ int main(int argc, char** argv) {
     parser.addHelpOption();
     parser.addVersionOption();
     parser.addOption({"data-dir", "State directory (default $XDG_DATA_HOME/remotewm).", "dir"});
-    parser.addOption({"worker-dir", "Directory containing remotewm-*-worker (default: next to remotewm-core).", "dir"});
+    parser.addOption({"worker-dir",
+                      "Directory containing remotewm-*-worker (default: ../libexec/remotewm when installed, else next "
+                      "to remotewm-core).",
+                      "dir"});
     parser.addOption({"socket", "API socket path (default <runtime dir>/core.sock).", "path"});
     parser.addOption(
         {"vault-sealer",
@@ -56,7 +97,7 @@ int main(int argc, char** argv) {
     remotewm::core::Core::installLogRing();  // stderr + a bounded ring for `remotewm diagnostics collect`
     remotewm::core::Options opt;
     opt.dataDir = parser.value("data-dir");
-    opt.workerDir = parser.value("worker-dir");
+    opt.workerDir = parser.isSet("worker-dir") ? parser.value("worker-dir") : defaultWorkerDir();
     opt.socketPath = parser.value("socket");
     opt.vaultSealer = parser.value("vault-sealer");
     opt.allowInlineWorkerCredentials = parser.isSet("allow-inline-worker-credentials");
@@ -80,7 +121,9 @@ int main(int argc, char** argv) {
         auto* n = new QSocketNotifier(g_sigPipe[0], QSocketNotifier::Read, &app);
         QObject::connect(n, &QSocketNotifier::activated, &app, [&] { app.quit(); });
     }
+    sdNotify("READY=1");  // the API socket is listening
     const int rc = app.exec();
+    sdNotify("STOPPING=1");
     core.stop();
     return rc;
 }
