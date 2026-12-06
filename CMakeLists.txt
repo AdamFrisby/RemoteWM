@@ -20,8 +20,8 @@ set(RWS_SANITIZE "" CACHE STRING "Sanitizers, e.g. address,undefined")
 set(RWS_ALL_MODULES
     libs/base libs/domain libs/frame schemas/proto libs/ipc
     libs/layout libs/input libs/desktop libs/storage libs/vault libs/network libs/wol
-    libs/clipboard libs/audio libs/projection libs/transfer libs/seamless libs/session libs/telemetry libs/platform libs/render
-    workers/vnc workers/rdp
+    libs/clipboard libs/audio libs/projection libs/transfer libs/seamless libs/session libs/telemetry libs/platform libs/render libs/stream
+    workers/vnc workers/rdp workers/stream
     apps/core apps/cli apps/companion apps/shell
     tools tests)
 set(RWS_MODULES "" CACHE STRING "Modules to configure (empty = all)")
