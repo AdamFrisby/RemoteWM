@@ -23,6 +23,10 @@ class OnboardingController : public QObject {
     Q_PROPERTY(bool startAtLogin READ startAtLogin NOTIFY changed)
     // "kde" | "gnome" | "other" (XDG_CURRENT_DESKTOP), for desktop-specific advice.
     Q_PROPERTY(QString desktop READ desktop CONSTANT)
+    // The setup's page and its non-secret choices, kept here rather than in the dialog: a display hot-plug recreates
+    // the shell's windows (and their dialogs), and the setup must continue where it was. Never a password or code.
+    Q_PROPERTY(int page MEMBER m_page NOTIFY draftChanged)
+    Q_PROPERTY(QVariantMap draft MEMBER m_draft NOTIFY draftChanged)
 
 public:
     explicit OnboardingController(ShellBackend* backend, QObject* parent = nullptr);
@@ -36,13 +40,24 @@ public:
     // Connects the endpoint and follows its state until it is live, needs something, fails, or 30 s pass.
     Q_INVOKABLE void testEndpoint(const QString& endpointId);
     Q_INVOKABLE void cancelTest();
+    Q_INVOKABLE void resetDraft() {
+        m_page = 0;
+        m_draft.clear();
+        emit draftChanged();
+    }
+    Q_INVOKABLE void setDraftValue(const QString& key, const QVariant& value) {
+        if (m_draft.value(key) == value)
+            return;
+        m_draft.insert(key, value);
+        emit draftChanged();
+    }
 
     // XDG autostart entry for remotewm-shell ($XDG_CONFIG_HOME/autostart/io.remotewm.Shell.desktop).
     bool startAtLogin() const;
     Q_INVOKABLE bool setStartAtLogin(bool on);
 
-    // KDE Plasma: sets the keyboard option "Caps Lock is an additional Hyper" (kxkbrc) and asks the running
-    // keyboard daemon to reload. Returns "" on success, else what went wrong.
+    // KDE Plasma: sets the keyboard option "Caps Lock is an additional Hyper" in kxkbrc (keeping the user's layouts)
+    // with KConfig's change notification, which KWin applies at once. Returns "" on success, else what went wrong.
     Q_INVOKABLE QString applyCapsAsHyper();
 
     // Plain-language explanation for an endpoint state + detail (used by the test and by tests of this class).
@@ -53,6 +68,7 @@ public:
 
 signals:
     void probeChanged();
+    void draftChanged();
     void testChanged();
     void changed();
 
@@ -68,4 +84,6 @@ private:
     QTimer m_testTimer;
     QElapsedTimer m_testClock;
     QString m_configDir;
+    int m_page = 0;
+    QVariantMap m_draft;
 };

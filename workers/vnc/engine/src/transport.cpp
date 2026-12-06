@@ -71,6 +71,18 @@ Result<std::unique_ptr<TcpTransport>> TcpTransport::connect(const std::string& h
         }
         int one = 1;
         ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+#ifdef __linux__
+        // A path that silently stops delivering ends the connection within ~20-25 s (keepalive when idle,
+        // TCP_USER_TIMEOUT for unacknowledged data) so core reconnects instead of showing a frozen "Live" session
+        // for as long as TCP retransmits (soak finding, docs/testing/soak.md).
+        const int idle = 10, interval = 5, count = 3;
+        const unsigned userTimeoutMs = 20000;
+        ::setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+        ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+        ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
+        ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
+        ::setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &userTimeoutMs, sizeof(userTimeoutMs));
+#endif
         const bool loopback = sockaddrIsLoopback(ai->ai_addr);
         freeaddrinfo(res);
         return std::unique_ptr<TcpTransport>(new TcpTransport(fd, loopback));

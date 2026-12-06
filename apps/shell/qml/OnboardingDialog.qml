@@ -8,7 +8,7 @@ Item {
     id: dlg
     visible: shell.onboardingOpen
     readonly property var pages: ["welcome", "leader", "mode", "clipboard", "machine", "test", "done"]
-    property int page: 0
+    readonly property int page: onboarding.page
     readonly property string pageId: pages[page]
 
     // Leader page
@@ -40,7 +40,7 @@ Item {
     readonly property var test: onboarding.test
 
     function open() {
-        page = 0
+        onboarding.resetDraft()
         leaderStyle = settings.leaderStyle || "chord"
         leaderSeq = shell.leaderSequence || "Ctrl+Space"
         modeChoice = shell.mode
@@ -49,9 +49,36 @@ Item {
         onboarding.cancelTest()
         focusPage()
     }
+    // Choices survive a recreated window (display hot-plug): written to onboarding.draft, read back on creation.
+    readonly property var draftKeys: ["leaderStyle", "leaderSeq", "modeChoice", "clipChoice", "protocol", "sessionMode",
+                                      "trustZone", "allowUnencrypted", "addedName", "addedId"]
+    onLeaderStyleChanged: onboarding.setDraftValue("leaderStyle", leaderStyle)
+    onLeaderSeqChanged: onboarding.setDraftValue("leaderSeq", leaderSeq)
+    onModeChoiceChanged: onboarding.setDraftValue("modeChoice", modeChoice)
+    onClipChoiceChanged: onboarding.setDraftValue("clipChoice", clipChoice)
+    onProtocolChanged: onboarding.setDraftValue("protocol", protocol)
+    onSessionModeChanged: onboarding.setDraftValue("sessionMode", sessionMode)
+    onTrustZoneChanged: onboarding.setDraftValue("trustZone", trustZone)
+    onAllowUnencryptedChanged: onboarding.setDraftValue("allowUnencrypted", allowUnencrypted)
+    onAddedNameChanged: onboarding.setDraftValue("addedName", addedName)
+    onAddedIdChanged: onboarding.setDraftValue("addedId", addedId)
+    Component.onCompleted: {
+        created = true
+        if (!shell.onboardingOpen) return
+        var d = onboarding.draft
+        for (var i = 0; i < draftKeys.length; ++i)
+            if (d[draftKeys[i]] !== undefined) dlg[draftKeys[i]] = d[draftKeys[i]]
+        if (d.host !== undefined) hostField.text = d.host
+        if (d.name !== undefined) nameField.text = d.name
+        if (d.port !== undefined) portField.text = d.port
+        if (d.user !== undefined) userField.text = d.user
+    }
     // Reset on open / close of the setup itself (not when the UI moves to another display's window).
     readonly property bool active: shell.onboardingOpen
+    // A dialog created while the setup is open (its window was recreated) resumes from the draft instead.
+    property bool created: false
     onActiveChanged: {
+        if (!created) return
         if (active) { open(); return }
         secretField.input.clear(); codeField.input.clear(); shell.cancelChordCapture()
         // Closed after the first page: do not open it by itself again (the palette and the launcher still can).
@@ -73,7 +100,7 @@ Item {
         if (pageId === "leader" && delta > 0) applyLeader()
         if (pageId === "mode" && delta > 0) shell.setMode(modeChoice)
         if (pageId === "clipboard" && delta > 0) settings.newEndpointClipboard = clipChoice
-        page = next
+        onboarding.page = next
         if (pageId === "machine") backend.prepareVault()   // the wallet's dialog, if any, shows up now
         focusPage()
     }
@@ -91,8 +118,8 @@ Item {
     function styleIndex() { for (var i = 0; i < styles.length; ++i) if (styles[i].id === leaderStyle) return i; return 1 }
 
     function submitMachine() {
-        if (addedId !== "") { page = pages.indexOf("test"); onboarding.testEndpoint(addedId); focusPage(); return }
-        if (hostField.text.trim() === "") { page = pages.indexOf("done"); focusPage(); return }   // skip: no machine
+        if (addedId !== "") { onboarding.page = pages.indexOf("test"); onboarding.testEndpoint(addedId); focusPage(); return }
+        if (hostField.text.trim() === "") { onboarding.page = pages.indexOf("done"); focusPage(); return }   // skip: no machine
         var name = nameField.text.trim() !== "" ? nameField.text.trim() : hostField.text.trim()
         var spec = { name: name, protocol: protocol, host: hostField.text.trim(),
                      port: parseInt(portField.text) || (protocol === "RDP" ? 3389 : 5900), username: userField.text,
@@ -104,7 +131,7 @@ Item {
         secretField.input.clear()
         addedName = name
         pairPending = probe.hostAgent === true && codeField.input.text !== ""
-        page = pages.indexOf("test")
+        onboarding.page = pages.indexOf("test")
         focusPage()
     }
     // The new endpoint shows up in the model once core stored it: then pair (optional) and test.
@@ -386,10 +413,13 @@ Item {
                         Row {
                             spacing: 12
                             Field { id: hostField; width: 300; label: "Host name or address"; placeholder: "mini-pc-1.lan or 192.0.2.10"
+                                onTextChanged: onboarding.setDraftValue("host", text)
                                 onAccepted: { if (text.trim() !== "" && text.trim() === (dlg.probe.host || "") && dlg.probe.state === "done") dlg.go(1); else onboarding.probeHost(text) }
                                 input.onActiveFocusChanged: if (!input.activeFocus && text.trim() !== "" && text.trim() !== (dlg.probe.host || "")) onboarding.probeHost(text) }
-                            Field { id: nameField; width: 200; label: "Name"; placeholder: "optional"; onAccepted: dlg.go(1) }
-                            Field { id: portField; width: 80; label: "Port"; text: dlg.protocol === "RDP" ? "3389" : "5900"; validator: IntValidator { bottom: 1; top: 65535 } }
+                            Field { id: nameField; width: 200; label: "Name"; placeholder: "optional"; onAccepted: dlg.go(1)
+                                onTextChanged: onboarding.setDraftValue("name", text) }
+                            Field { id: portField; width: 80; label: "Port"; text: dlg.protocol === "RDP" ? "3389" : "5900"; validator: IntValidator { bottom: 1; top: 65535 }
+                                onTextChanged: onboarding.setDraftValue("port", text) }
                         }
                         // Probe results
                         Rectangle {
@@ -420,7 +450,8 @@ Item {
                         Seg { label: "Protocol"; options: [["RDP", "RDP"], ["VNC", "VNC"]]; value: dlg.protocol; onPicked: (v) => dlg.protocol = v }
                         Row {
                             spacing: 12
-                            Field { id: userField; width: 220; label: "User name"; placeholder: dlg.protocol === "RDP" ? "the account on that machine" : "optional"; onAccepted: dlg.go(1) }
+                            Field { id: userField; width: 220; label: "User name"; placeholder: dlg.protocol === "RDP" ? "the account on that machine" : "optional"; onAccepted: dlg.go(1)
+                                onTextChanged: onboarding.setDraftValue("user", text) }
                             Field { id: secretField; width: 300; label: "Password (kept in the encrypted vault)"; secret: true; onAccepted: dlg.go(1) }
                         }
                         Seg { label: "Show"; options: [["session", "Its own session"], ["console", "The physical screen"]]; value: dlg.sessionMode; onPicked: (v) => dlg.sessionMode = v }
