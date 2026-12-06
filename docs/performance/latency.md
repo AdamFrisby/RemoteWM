@@ -411,6 +411,12 @@ timestamps CLOCK_MONOTONIC ns (one clock across processes on one host, see the c
 
 ### Latency budget test (CI)
 
+Implemented in Phase B as `scripts/latency.sh budget` (`tools/latency-lab/budget.py`, limits in
+`tools/latency-lab/budget.json`). The limits there are regression guards ~2-3 ms above the Phase B measurement
+on the lab's software-rendered client display; the table below gives the targets they are meant to converge to.
+The rule `local_cursor` is enforced already. CI wiring needs a runner with Docker and `NET_ADMIN` for the lab
+container (not added to `.github`, owned by another stream).
+
 Run `scripts/latency.sh` restricted to the `loopback` and `lan` profiles, the `vnc` and `xrdp` servers and the
 `key`, `motion` and `anim` scenarios (about 15 minutes, 300 samples per cell) on a dedicated runner that is
 otherwise idle (load average < 2, recorded; fail the job as "inconclusive", not "failed", when the load
