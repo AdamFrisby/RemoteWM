@@ -442,6 +442,33 @@ void KWinBackend::pruneCaptures(std::uint64_t now) {
     }
 }
 
+kwin::RectF KWinBackend::streamOrigin(const kwin::KWinWindow& kw, std::int32_t bufW, std::int32_t bufH,
+                                      double s) const {
+    // Union of the frame and every popup whose transient chain leads to this window.
+    kwin::RectF u = kw.frame;
+    const auto& state = bridge_->state();
+    for (const auto& p : state.windows) {
+        if (!p.popup() || p.frame.w <= 0 || p.frame.h <= 0)
+            continue;
+        std::string parent = p.transientFor;
+        for (int depth = 0; depth < 8 && !parent.empty() && parent != kw.id; ++depth) {
+            const auto* pp = kwin::findWindow(state, parent);
+            parent = pp ? pp->transientFor : std::string();
+        }
+        if (parent != kw.id)
+            continue;
+        const double x0 = std::min(u.x, p.frame.x), y0 = std::min(u.y, p.frame.y);
+        const double x1 = std::max(u.x + u.w, p.frame.x + p.frame.w), y1 = std::max(u.y + u.h, p.frame.y + p.frame.h);
+        u = {x0, y0, x1 - x0, y1 - y0};
+    }
+    auto near = [&](const kwin::RectF& r) {
+        return std::abs(bufW - r.w * s) <= 2.0 && std::abs(bufH - r.h * s) <= 2.0;
+    };
+    if (!(u == kw.frame) && near(u))
+        return u;
+    return kw.frame;  // no popups, or KWin's buffer does not match the union: the frame's corner is the origin
+}
+
 std::optional<host::CapturedWindow> KWinBackend::captureWindow(const RemoteWindow& w) {
     if (!wl_ || !pw_ || !wl_->hasScreencast() || !bridge_)
         return std::nullopt;
@@ -506,14 +533,16 @@ std::optional<host::CapturedWindow> KWinBackend::captureWindow(const RemoteWindo
     if (!cap.pipewire->hasFrame())
         return std::nullopt;
     const auto& pw = *cap.pipewire;
-    // The window stream covers KWin's frame (decoration included); the protocol wants the client area.
+    // The window stream covers KWin's frame (decoration included) -- grown to the bounding box of the window's open
+    // popups (menus) while there are any. The protocol wants the client area.
     std::int32_t cx = 0, cy = 0, cw = pw.width(), ch = pw.height();
     if (!cap.region && kw->frame.w > 0 && kw->frame.h > 0) {
-        const double sx = pw.width() / kw->frame.w, sy = pw.height() / kw->frame.h;
-        cx = static_cast<std::int32_t>(std::lround((kw->client.x - kw->frame.x) * sx));
-        cy = static_cast<std::int32_t>(std::lround((kw->client.y - kw->frame.y) * sy));
-        cw = static_cast<std::int32_t>(std::lround(kw->client.w * sx));
-        ch = static_cast<std::int32_t>(std::lround(kw->client.h * sy));
+        const double s = scale();
+        const kwin::RectF origin = streamOrigin(*kw, pw.width(), pw.height(), s);
+        cx = static_cast<std::int32_t>(std::lround((kw->client.x - origin.x) * s));
+        cy = static_cast<std::int32_t>(std::lround((kw->client.y - origin.y) * s));
+        cw = static_cast<std::int32_t>(std::lround(kw->client.w * s));
+        ch = static_cast<std::int32_t>(std::lround(kw->client.h * s));
         cx = std::clamp(cx, 0, pw.width());
         cy = std::clamp(cy, 0, pw.height());
         cw = std::clamp(cw, 0, pw.width() - cx);

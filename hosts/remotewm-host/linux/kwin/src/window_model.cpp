@@ -157,7 +157,14 @@ bool publishable(const KWinWindow& w) noexcept {
 seamless::RemoteWindowId WindowIds::idFor(const std::string& uuid) {
     if (auto it = byUuid_.find(uuid); it != byUuid_.end())
         return it->second;
-    const auto id = next_++;
+    // Derived from KWin's UUID, so a window keeps its id when the agent restarts (controllers keep their placement);
+    // 31 bits keep it exact everywhere ids travel (JSON numbers, QML). Collisions and retired ids move on by one.
+    std::uint32_t h = 2166136261u;
+    for (unsigned char c : uuid)
+        h = (h ^ c) * 16777619u;
+    seamless::RemoteWindowId id = h & 0x7fffffffu;
+    while (id == 0 || byId_.count(id) || retired_.count(id))
+        id = (id + 1) & 0x7fffffffu;
     byUuid_.emplace(uuid, id);
     byId_.emplace(id, uuid);
     return id;
@@ -180,6 +187,7 @@ void WindowIds::retain(const std::vector<std::string>& alive) {
             continue;
         }
         byId_.erase(it->second);
+        retired_.insert(it->second);
         it = byUuid_.erase(it);
     }
 }

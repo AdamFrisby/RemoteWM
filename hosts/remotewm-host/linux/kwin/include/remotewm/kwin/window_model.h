@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -59,7 +60,7 @@ Result<KWinState> parseKWinState(std::string_view json);
 // Desktop, panel, notification / OSD windows and anything without a size are not published.
 bool publishable(const KWinWindow& w) noexcept;
 
-// Stable small ids for KWin's UUIDs (the protocol's window ids), never reused within a run.
+// Protocol window ids for KWin's UUIDs: a hash of the UUID (the same across agent restarts), never reused within a run.
 class WindowIds {
 public:
     seamless::RemoteWindowId idFor(const std::string& uuid);
@@ -71,7 +72,7 @@ public:
 private:
     std::map<std::string, seamless::RemoteWindowId> byUuid_;
     std::map<seamless::RemoteWindowId, std::string> byId_;
-    seamless::RemoteWindowId next_ = 1;
+    std::set<seamless::RemoteWindowId> retired_;
 };
 
 // Uniform scale used for the protocol's "desktop pixels" = logical coordinates * scale (the first screen's scale).

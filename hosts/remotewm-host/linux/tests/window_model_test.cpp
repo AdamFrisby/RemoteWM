@@ -56,6 +56,13 @@ TEST(KWinWindowModel, PublishesAppWindowsAndPopupsWithClientRectFrameAndState) {
     EXPECT_EQ(workArea(*s), (seamless::Rect{0, 0, 1920, 1026}));
 }
 
+TEST(KWinWindowModel, IdsFollowTheUuidAcrossAgentRestarts) {
+    WindowIds a, b;
+    EXPECT_EQ(a.idFor("{bcb2a7e7-769b-4372-b9e1-aba0230c32d5}"), b.idFor("{bcb2a7e7-769b-4372-b9e1-aba0230c32d5}"));
+    EXPECT_NE(a.idFor("{x}"), a.idFor("{y}"));
+    EXPECT_LE(a.idFor("{x}"), 0x7fffffffu);
+}
+
 TEST(KWinWindowModel, IdsAreStableAndForgottenWhenTheWindowGoes) {
     auto s = parseKWinState(kState);
     ASSERT_TRUE(s);

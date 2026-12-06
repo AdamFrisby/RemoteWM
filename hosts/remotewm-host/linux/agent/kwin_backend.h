@@ -99,6 +99,7 @@ private:
     std::string command(const seamless::RemoteWindow& w, const char* op, bool on = true);
     bool ensureActive(const kwin::KWinWindow& kw);
     bool coveredAt(const kwin::KWinWindow& kw, double lx, double ly) const;
+    kwin::RectF streamOrigin(const kwin::KWinWindow& kw, std::int32_t bufW, std::int32_t bufH, double s) const;
     void pumpWayland();
     void pruneCaptures(std::uint64_t now);
     void manageVirtualOutput(std::uint64_t now);

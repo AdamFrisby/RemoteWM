@@ -681,6 +681,16 @@ void Core::stopAgent(SessionRt& s) {
     s.perWindowSettled = false;
     if (s.caps.seamless_windows())
         s.caps.set_seamless_windows(false);
+    // The next agent connection starts from its own snapshot: windows of this one must not linger (an agent that
+    // restarted, e.g. remotewm-wayland-agent, may have lost windows meanwhile or numbered them differently).
+    for (const auto& [id, _] : s.windows) {
+        v1::StateEvent out;
+        out.mutable_window_removed()->set_session_id(s.key);
+        out.mutable_window_removed()->set_window_id(id);
+        broadcast(std::move(out));
+    }
+    s.windows.clear();
+    s.windowIcons.clear();
     agentDesktopReset(s, "the seamless agent connection was closed");
 }
 
