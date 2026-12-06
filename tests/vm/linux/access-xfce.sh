@@ -11,6 +11,13 @@ IFS= read -r vnc_pw || { echo "no VNC password on stdin" >&2; exit 1; }
 unset _login_pw
 
 # --- xrdp: the distro default config; PAM checks the account password. TLS with the generated snakeoil cert.
+# While the same user is logged in on the console, xfce4-session in the xrdp session finds the console session on
+# the shared systemd user D-Bus and exits at once (sesman: "Window manager ... exited quickly"); give the xrdp
+# session its own bus. ~/.xsession is only used by xrdp's startwm.sh (lightdm starts xfce.desktop directly).
+cat >"$HOME/.xsession" <<'EOF'
+unset DBUS_SESSION_BUS_ADDRESS
+exec dbus-run-session -- xfce4-session
+EOF
 sudo systemctl enable --now xrdp.service >/dev/null 2>&1
 sudo systemctl is-active xrdp.service >/dev/null && echo "xrdp: active on 3389 ($(xrdp --version 2>/dev/null | head -1))"
 

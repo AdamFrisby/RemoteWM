@@ -129,7 +129,7 @@ start_vm() { # [install]
   )
   [ "$mode" = install ] && args+=(-drive "file=$SEED,if=virtio,format=raw,readonly=on")
   echo "--- $(date -Is) start ($mode)" >>"$LOGS/qemu.log"
-  qemu-system-x86_64 "${args[@]}" 2>>"$LOGS/qemu.log" || die "qemu failed to start; see $LOGS/qemu.log"
+  qemu-system-x86_64 "${args[@]}" 2>>"$LOGS/qemu.log" 9>&- || die "qemu failed to start; see $LOGS/qemu.log"
   log "started (pid $(qemu_pid), $MEM, $CPUS vCPU); console VNC 127.0.0.1:$((5900 + VNC_DISPLAY)), SSH $SSH_PORT, RDP $RDP_PORT, VNC $VNC_PORT, agent $AGENT_PORT"
 }
 
@@ -229,9 +229,23 @@ cmd_create() {
   for t in qemu-system-x86_64 qemu-img genisoimage openssl python3 ssh ssh-keygen curl; do
     command -v "$t" >/dev/null || die "missing tool: $t"
   done
+  local t0=$SECONDS
+  # Resume: provisioning already finished (and powered off) but the post-install steps did not run.
+  if [ "$force" != --force ] && [ -f "$DISK" ] && grep -aq 'RWS: provisioning' "$LOGS/serial.log" 2>/dev/null \
+     && { is_running || grep -aq 'RWS-PROVISION-DONE' "$LOGS/serial.log"; }; then
+    if is_running; then
+      log "resuming: waiting for provisioning to finish and the VM to power off"
+      while is_running; do
+        grep -aq 'RWS-PROVISION-FAILED' "$LOGS/serial.log" && die "provisioning failed; see $LOGS/serial.log"
+        sleep 10
+      done
+    fi
+    grep -aq 'RWS-PROVISION-DONE' "$LOGS/serial.log" || die "VM powered off without finishing; see $LOGS/serial.log"
+    log "resuming after provisioning"
+    finish_create "$t0"; return 0
+  fi
   is_running && stop_vm
   mkdir -p "$LOGS" "$RUN"; rm -f "$INSTALLED"
-  local t0=$SECONDS
   ensure_secrets
   ensure_base_image
   build_seed
@@ -250,6 +264,11 @@ cmd_create() {
     sleep 15
   done
   grep -aq 'RWS-PROVISION-DONE' "$LOGS/serial.log" || die "VM powered off without finishing; see $LOGS/serial.log"
+  finish_create "$t0"
+}
+
+finish_create() {
+  local t0="$1"
   rm -f "$SEED"; rm -f "$QEMU_PID"
   touch "$INSTALLED"
   snapshot_save clean --force
@@ -312,7 +331,21 @@ cmd_access() {
   wait_session 120 || die "no active graphical session"
   scp_to "$script" "$USERNAME@127.0.0.1:/tmp/rws-access.sh"
   # Secrets travel on stdin only (line 1: user password, line 2: VNC password).
-  { cat "$PW_FILE"; cat "$VNCPW_FILE"; } | ssh_run "bash /tmp/rws-access.sh '$USERNAME'; rc=\$?; rm -f /tmp/rws-access.sh; exit \$rc"
+  local out="$LOGS/access.log" pid clicked=0
+  { cat "$PW_FILE"; cat "$VNCPW_FILE"; } | ssh_run "bash /tmp/rws-access.sh '$USERNAME'; rc=\$?; rm -f /tmp/rws-access.sh; exit \$rc" >"$out" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    # GNOME autologin: the first keyring write opens gnome-shell's "Choose password for new keyring" dialog.
+    # Answer it like an ordinary user, with real input: blank password, Continue, "Store unencrypted" Continue.
+    if [ "$clicked" = 0 ] && grep -q KEYRING-PROMPT-EXPECTED "$out"; then
+      sleep 5; qmp screendump "$LOGS/access-keyring-1.png" || true
+      qmp click 1065 676; sleep 2; qmp screendump "$LOGS/access-keyring-2.png" || true
+      qmp click 1065 636; clicked=1
+      log "answered the new-keyring dialog (screens: $LOGS/access-keyring-*.png)"
+    fi
+    sleep 1
+  done
+  cat "$out"; wait "$pid"
 }
 
 cmd_agent() {
@@ -320,8 +353,10 @@ cmd_agent() {
   [ -x "$bin/rws-seamless-agent" ] || die "no $bin/rws-seamless-agent"
   is_running || die "not running"
   ssh_run 'mkdir -p ~/.local/lib/rws' </dev/null
-  scp_to "$bin/rws-seamless-agent" "$TPL/agent-session.sh" "$USERNAME@127.0.0.1:.local/lib/rws/"
-  ssh_run 'bash ~/.local/lib/rws/agent-session.sh install' </dev/null
+  # Upload beside the running binary and rename over it (a running executable cannot be overwritten in place).
+  scp_to "$bin/rws-seamless-agent" "$USERNAME@127.0.0.1:.local/lib/rws/rws-seamless-agent.new"
+  scp_to "$TPL/agent-session.sh" "$USERNAME@127.0.0.1:.local/lib/rws/"
+  ssh_run 'cd ~/.local/lib/rws && mv -f rws-seamless-agent.new rws-seamless-agent && bash ./agent-session.sh install' </dev/null
 }
 
 cmd_ready() {

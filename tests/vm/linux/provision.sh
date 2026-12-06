@@ -119,6 +119,10 @@ EOF
     install -d /etc/lightdm/lightdm.conf.d
     printf '[Seat:*]\nautologin-user=%s\nautologin-user-timeout=0\nautologin-session=xfce\nuser-session=xfce\n' "$U" \
       >/etc/lightdm/lightdm.conf.d/50-rws-autologin.conf
+    # On 26.04 xubuntu-core's recommends drag in gdm3 + gnome-shell, and gdm3 wins the display manager slot.
+    echo /usr/sbin/lightdm >/etc/X11/default-display-manager
+    systemctl disable gdm3 2>/dev/null || true
+    ln -sf /usr/lib/systemd/system/lightdm.service /etc/systemd/system/display-manager.service
     getent group autologin >/dev/null || groupadd -r autologin
     usermod -aG autologin "$U"
     x="$H/.config/xfce4/xfconf/xfce-perchannel-xml"; install -d "$x"

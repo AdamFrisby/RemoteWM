@@ -41,12 +41,15 @@ case "${1:-}" in
     # GNOME (Wayland): gnome-remote-desktop desktop sharing of the logged-in session.
     add gnome-grd  rdp 13393 2 "$SECRETS/gnome-rws-password.txt" --mode current-session-share --username rws \
         --trust-zone lab --color '#e95420' --option seamless_agent=tcp:13453
+    # GNOME remote login (system gnome-remote-desktop -> GDM headless login session); guest 3390.
+    add gnome-login rdp 13395 5 "$SECRETS/gnome-rws-password.txt" --mode session --username rws \
+        --trust-zone lab --color '#77216f'
     # XFCE (X11): x11vnc on the console display + the seamless agent; xrdp gives a separate session.
     add xfce-vnc   vnc 15994 3 "$SECRETS/xfce-vnc-password.txt"  --mode console-mirror --allow-unencrypted \
         --trust-zone lab --color '#2284f2' --option seamless_agent=tcp:13454
     add xfce-xrdp  rdp 13394 4 "$SECRETS/xfce-rws-password.txt"  --mode session --username rws \
         --trust-zone lab --color '#7a3e9d'
-    for e in kde-krdp gnome-grd xfce-vnc xfce-xrdp; do rws endpoint connect "$e" >/dev/null 2>&1 || true; done
+    for e in kde-krdp gnome-grd gnome-login xfce-vnc xfce-xrdp; do rws endpoint connect "$e" >/dev/null 2>&1 || true; done
     sleep 3; rws endpoint list
     ;;
   shell) exec "$BIN/rws-shell" "${@:2}" ;;

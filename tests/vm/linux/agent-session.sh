@@ -17,8 +17,16 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 
 session_env() { # DISPLAY / XAUTHORITY of the graphical session
-  local env; env="$(systemctl --user show-environment 2>/dev/null || true)"
-  local d a
+  local env d a s
+  # An X11 console session (XFCE): its seat0 session names the display. xrdp sessions of the same user can
+  # overwrite DISPLAY in the systemd user environment, so this comes first.
+  for s in $(loginctl list-sessions --no-legend | awk -v u="$(id -un)" '$3==u && $4=="seat0"{print $1}'); do
+    if [ "$(loginctl show-session "$s" -p Type --value)" = x11 ]; then
+      d="$(loginctl show-session "$s" -p Display --value)"; a="$HOME/.Xauthority"
+      [ -n "$d" ] && { echo "DISPLAY=$d"; echo "XAUTHORITY=$a"; return; }
+    fi
+  done
+  env="$(systemctl --user show-environment 2>/dev/null || true)"
   d="$(sed -n 's/^DISPLAY=//p' <<<"$env")"; a="$(sed -n 's/^XAUTHORITY=//p' <<<"$env")"
   if [ -z "$d" ]; then # fall back to the session leader's environment
     local pid
@@ -62,7 +70,7 @@ EOF
 [Desktop Entry]
 Type=Application
 Name=RWS seamless agent (test)
-Exec=sh -c 'sleep 3; $LIB/agent-session.sh restart'
+Exec=sh -c '[ -n "\$XRDP_SESSION" ] && exit 0; sleep 3; $LIB/agent-session.sh restart'
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF
