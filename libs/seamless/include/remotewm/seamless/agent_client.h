@@ -250,7 +250,7 @@ private:
     void run();
     bool session(int fd, Error& why);
     int connectOnce(Error& why);
-    void emit(AgentClientEvent ev);
+    void emitEvent(AgentClientEvent ev);  // not emit(): Qt #defines that keyword
     void emitWindowEvents(std::vector<WindowEvent> evs);
     void setState(AgentConnectionState s, Error e = {});
     void dropWindows();

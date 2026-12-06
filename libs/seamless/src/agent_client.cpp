@@ -113,7 +113,7 @@ void AgentClient::wake() {
     if (wakeWriteFd_ >= 0) posix::signalWake({wakeFd_, wakeWriteFd_});
 }
 
-void AgentClient::emit(AgentClientEvent ev) {
+void AgentClient::emitEvent(AgentClientEvent ev) {
     if (callback_) callback_(ev);
     {
         std::lock_guard lock(mutex_);
@@ -127,7 +127,7 @@ void AgentClient::emit(AgentClientEvent ev) {
 }
 
 void AgentClient::emitWindowEvents(std::vector<WindowEvent> evs) {
-    for (auto& e : evs) emit(AgentClientEvent{std::move(e)});
+    for (auto& e : evs) emitEvent(AgentClientEvent{std::move(e)});
 }
 
 void AgentClient::setState(AgentConnectionState s, Error e) {
@@ -136,7 +136,7 @@ void AgentClient::setState(AgentConnectionState s, Error e) {
         if (state_ == s) return;
         state_ = s;
     }
-    emit(AgentClientEvent{ConnectionChanged{s, std::move(e)}});
+    emitEvent(AgentClientEvent{ConnectionChanged{s, std::move(e)}});
 }
 
 void AgentClient::dropWindows() {
@@ -162,8 +162,8 @@ void AgentClient::dropWindows() {
         caps_ = SeamlessCapabilities::unsupported("Seamless agent not connected.");
     }
     emitWindowEvents(std::move(evs));
-    if (presenceChanged) emit(AgentClientEvent{PresenceChanged{}});
-    if (capsChanged) emit(AgentClientEvent{CapabilitiesChanged{capabilities(), 0, 0}});
+    if (presenceChanged) emitEvent(AgentClientEvent{PresenceChanged{}});
+    if (capsChanged) emitEvent(AgentClientEvent{CapabilitiesChanged{capabilities(), 0, 0}});
 }
 
 std::vector<AgentClientEvent> AgentClient::drainEvents() {
@@ -299,7 +299,7 @@ detail::TransferLink* AgentClient::transferLink() {
     }
     std::lock_guard lock(transferMutex_);
     if (!transfers_)
-        transfers_ = std::make_unique<detail::TransferLink>(endpoint_, options_, [this](AgentClientEvent ev) { emit(std::move(ev)); });
+        transfers_ = std::make_unique<detail::TransferLink>(endpoint_, options_, [this](AgentClientEvent ev) { emitEvent(std::move(ev)); });
     return transfers_.get();
 }
 
@@ -595,7 +595,7 @@ void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t de
         caps.perWindowNegotiated = framesNegotiated_ && framesNote_.empty();
         caps_ = caps;
     }
-    emit(AgentClientEvent{CapabilitiesChanged{std::move(caps), desktopWidth, desktopHeight}});
+    emitEvent(AgentClientEvent{CapabilitiesChanged{std::move(caps), desktopWidth, desktopHeight}});
 }
 
 void AgentClient::closeStream(RemoteWindowId id) {
@@ -840,22 +840,22 @@ bool AgentClient::session(int fd, Error& why) {
             // v3 messages are only meaningful on a connection that negotiated v3; anything else is ignored.
             if (auto* pres = std::get_if<Presence>(&*msg)) {
                 { std::lock_guard lock(mutex_); if (version_ < 3) continue; presence_ = pres->clients; }
-                emit(AgentClientEvent{PresenceChanged{std::move(pres->clients)}});
+                emitEvent(AgentClientEvent{PresenceChanged{std::move(pres->clients)}});
                 continue;
             }
             if (auto* f = std::get_if<FocusOwner>(&*msg)) {
                 { std::lock_guard lock(mutex_); if (version_ < 3) continue; focusOwner_ = *f; }
-                emit(AgentClientEvent{FocusOwnerChanged{f->id, f->client, !f->client.empty() && f->client == options_.client.id}});
+                emitEvent(AgentClientEvent{FocusOwnerChanged{f->id, f->client, !f->client.empty() && f->client == options_.client.id}});
                 continue;
             }
             if (auto* icon = std::get_if<WindowIcon>(&*msg)) {
                 { std::lock_guard lock(mutex_); if (version_ < 3) continue; }
-                emit(AgentClientEvent{WindowIconReceived{std::move(*icon)}});
+                emitEvent(AgentClientEvent{WindowIconReceived{std::move(*icon)}});
                 continue;
             }
             if (auto* ds = std::get_if<DragSource>(&*msg)) {
                 { std::lock_guard lock(mutex_); if (version_ < 4) continue; }
-                emit(AgentClientEvent{DragSourceReady{*ds}});
+                emitEvent(AgentClientEvent{DragSourceReady{*ds}});
                 continue;
             }
             if (auto* apps = std::get_if<AppList>(&*msg)) {
@@ -867,7 +867,7 @@ bool AgentClient::session(int fd, Error& why) {
                 }
                 for (auto& a : apps->apps) appsPending_.push_back(std::move(a));
                 if (!apps->more) {
-                    emit(AgentClientEvent{AppsListed{appsReq_, std::move(appsPending_)}});
+                    emitEvent(AgentClientEvent{AppsListed{appsReq_, std::move(appsPending_)}});
                     appsPending_.clear();
                     appsReq_ = 0;
                 }
@@ -875,7 +875,7 @@ bool AgentClient::session(int fd, Error& why) {
             }
             if (auto* stats = std::get_if<HostStats>(&*msg)) {
                 { std::lock_guard lock(mutex_); if (version_ < 3) continue; hostStats_ = *stats; }
-                emit(AgentClientEvent{HostStatsUpdated{std::move(*stats)}});
+                emitEvent(AgentClientEvent{HostStatsUpdated{std::move(*stats)}});
                 continue;
             }
             if (auto* sync = std::get_if<Sync>(&*msg)) {
@@ -894,7 +894,7 @@ bool AgentClient::session(int fd, Error& why) {
             else if (auto* r = std::get_if<WindowRemoved>(&*msg)) { std::lock_guard lock(mutex_); evs = tracker_.remove(r->id); }
             else if (auto* res = std::get_if<RequestResult>(&*msg)) {
                 if (res->req == 0) continue;  // unsolicited / unacknowledged request: nothing to report
-                emit(AgentClientEvent{RequestCompleted{*res}});
+                emitEvent(AgentClientEvent{RequestCompleted{*res}});
                 continue;
             }
             for (const auto& e : evs)
