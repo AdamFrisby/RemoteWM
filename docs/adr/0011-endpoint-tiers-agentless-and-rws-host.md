@@ -1,0 +1,84 @@
+# ADR 0011: Endpoint tiers — agentless by default, an installed `rws-host` for the rest
+
+Status: accepted (2026-12-06). Builds on ADR 0008 (projection), 0009 (seamless windows), 0010 (desktop mode) and
+design §31 (optional companion).
+
+## Context
+
+Windows and macOS endpoints come in two kinds:
+
+- **Machines the operator may not install software on** (someone else's PC, a locked-down corporate laptop, a
+  lab box). They must work with nothing but the OS's built-in remote access: Remote Desktop on Windows,
+  Screen Sharing (VNC) on macOS.
+- **Machines the operator owns.** These may run an installed RWS executable that unlocks everything the
+  protocols cannot: per-window streaming for Desktop mode, multi-client presence, app catalogue and launch,
+  host stats, wake relay, virtual-desktop projection.
+
+Design §31.1 already says the companion enhances and never replaces RDP/VNC as the principal path.
+
+## Decisions
+
+1. **Tier 0 — Agentless.** Every endpoint works with only its built-in server:
+
+   | OS | Path | Desktop surface | Agentless extras |
+   |---|---|---|---|
+   | Windows Pro/Enterprise | RDP (FreeRDP worker) | the RDP session (its own logon session, not the console) | **RemoteApp (RAIL)**: seamless application windows with no install, when the host allows it |
+   | macOS | Screen Sharing (VNC worker, Apple auth) | the console | none |
+   | Linux | xrdp / VNC servers | as today | none |
+
+   In tiles mode an agentless endpoint is a tile as today. **In Desktop mode an agentless endpoint appears as its
+   own RWS virtual desktop**: one desktop per endpoint, named after it, showing the remote desktop full-area (a
+   "desktop window" that fills the work area and follows the Stable Canvas resolution policy). It is also
+   available as an ordinary framed window on any desktop. The taskbar shows it as one entry with the host
+   colour. Switching to that RWS desktop is how you "go to" that machine.
+
+2. **RemoteApp is the agentless seamless path on Windows.** The RDP worker negotiates the RAIL channel when the
+   endpoint profile asks for it (`seamless=rail`, or `auto`: try RAIL, fall back to full desktop). RAIL windows
+   become `RemoteWindow`s exactly like agent windows (region-carved: crops of the session surface, since RDP
+   renders RemoteApp windows into one surface), so Desktop mode needs no special case. Windows client editions
+   only serve unlisted RemoteApps when `TSAppAllowList\fDisabledAllowList=1` is set; that is a registry policy an
+   administrator sets, not a software install. Launching an app agentlessly = starting a RemoteApp by program
+   path/alias. Limitations stated honestly: one RDP connection per user on client Windows (a second client
+   disconnects the first, so no multi-client presence), no host stats, no app catalogue beyond what the user
+   types or has pinned.
+
+3. **Tier 1 — `rws-host`, one installed executable per OS** (Windows, macOS; on Linux the existing
+   `rws-companion` + `rws-seamless-agent` pair is the equivalent). It is the design §31 companion plus the
+   seamless agent in one per-user program:
+   - **transport and identity**: the existing companion protocol — one-time enrolment code, mTLS with pinned
+     keys, scopes (`health`, `seamless`, `projection`, `relay.wake`, …). The seamless agent protocol v3 and
+     projection RFB run only inside companion tunnels; nothing listens unauthenticated on the network.
+   - **seamless agent v3 backend**: window list/metadata, per-window capture, input injection, multi-client
+     presence and focus, icons, app catalogue, launch by id, host stats (ADR 0009/0010 protocol, unchanged).
+   - **per-user install, no administrator rights** where the OS allows it: Windows = a per-user install under
+     `%LOCALAPPDATA%\Programs\RWS Host` with a logon autostart entry and an uninstaller; macOS = an app bundle
+     run as a login item (Screen Recording + Accessibility permissions are requested from the user). An optional
+     elevated component (wake relay service, virtual display driver) is out of scope here and needs its own ADR.
+   - per-window capture must run in the interactive user session (never a Windows service in session 0).
+
+4. **Capability detection, never configuration first.** Core decides the tier per endpoint from what answers:
+   an enrolled companion/`rws-host` for that endpoint ⇒ tier 1 features; otherwise tier 0, and RAIL is tried
+   only when the profile allows it. The inspector shows the tier and what installing `rws-host` would add.
+   Losing the host (uninstalled, not running) degrades to tier 0 without breaking the desktop session.
+
+5. **If the protocol can do it, the host does not.** Clipboard, audio, multi-monitor, resize and drive
+   redirection stay on RDP/VNC even when `rws-host` is installed; `rws-host` only adds what RDP/VNC cannot.
+
+## Platform notes
+
+- **Windows `rws-host`**: Win32 + C++23, cross-compiled from the dev container with mingw-w64 (static, no
+  runtime installers). Window list via `EnumWindows` + WinEvent hooks; per-window pixels via `PrintWindow`
+  (`PW_RENDERFULLCONTENT`) with a DXGI/Windows.Graphics.Capture upgrade path; input via `SendInput` after
+  foregrounding the target (subject to UIPI: elevated windows cannot be driven from a non-elevated host — report
+  it); app catalogue from Start-menu shortcuts; stats from `GetSystemTimes`/`GlobalMemoryStatusEx`.
+- **macOS `rws-host`**: ScreenCaptureKit per-window capture, CGEvent input, Accessibility (AX) for window
+  metadata and actions, NSWorkspace/LaunchServices for the app catalogue and launch. Public APIs only (§31.5).
+  It cannot be built or tested on the Linux development host; it ships unverified until a Mac is available.
+- **Test bed**: a Windows 11 Enterprise evaluation VM under KVM (`scripts/winvm.sh`, images on
+  `/mnt/data/RemoteWM/vm`), with a clean snapshot (tier 0 only) and an `rws-host` overlay (tier 1).
+
+## Consequences
+
+- Agentless Windows gets seamless windows through RAIL; agentless macOS is full-desktop only.
+- `rws-host` is a security-sensitive component (it injects input and launches programs). It needs a security
+  review before anyone runs it on a machine that matters.
