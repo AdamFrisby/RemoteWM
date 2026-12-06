@@ -21,6 +21,10 @@
 //   presence / focus_owner. v3 also adds window metadata, icons, maximise/restore/fullscreen/resize, the
 //   desktop-entry catalogue with launch-by-id (apps.h - the only way this agent starts a program) and host
 //   statistics. App ids are logged on launch; arguments never are.
+//   v4 controllers (ADR 0012) transfer files (transfers.h: staged under ~/.cache/rws-host/drops, optionally a lazy
+//   FUSE view), inject native drops (XDND source, dnd.h) and catch drags that leave a window (XDND target). Bytes
+//   travel on dedicated transfer connections ("role":"transfer") that never take a controller slot. Transfers
+//   are logged as metadata (id, file count, bytes); file names never are.
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -46,10 +50,13 @@
 
 #include "apps.h"
 #include "capture.h"
+#include "dnd.h"
 #include "input.h"
 #include "meta.h"
 #include "rws/seamless/protocol.h"
+#include "rws/transfer/messages.h"
 #include "stats.h"
+#include "transfers.h"
 #include "x11.h"
 
 using namespace rws::seamless;
@@ -57,7 +64,7 @@ using namespace rws::agent;
 
 namespace {
 
-constexpr const char* kAgentName = "rws-seamless-agent/0.4 (x11)";
+constexpr const char* kAgentName = "rws-seamless-agent/0.5 (x11)";
 // A focus change is attributed to the client whose request asked for it at most this long ago.
 constexpr std::uint64_t kFocusCauseMs = 3000;
 
@@ -190,7 +197,7 @@ DesktopSnapshot collect(X& x, Icons& icons, AppCatalogue& catalogue) {
         const int n = xcb_query_tree_children_length(tree.get());
         int popups = 0;
         for (int i = 0; i < n && popups < 32 && s.windows.size() < lim.maxWindows; ++i) {
-            if (seen.contains(kids[i])) continue;
+            if (seen.contains(kids[i]) || x.internal.contains(kids[i])) continue;
             auto attrs = own(xcb_get_window_attributes_reply(x.c, xcb_get_window_attributes(x.c, kids[i]), nullptr));
             if (!attrs || !attrs->override_redirect || attrs->map_state != XCB_MAP_STATE_VIEWABLE) continue;
             RemoteWindow w;
@@ -207,7 +214,7 @@ DesktopSnapshot collect(X& x, Icons& icons, AppCatalogue& catalogue) {
     return s;
 }
 
-Hello makeHello(X& x, const DesktopSnapshot& s, const Capture& capture, const Input& input) {
+Hello makeHello(X& x, const DesktopSnapshot& s, const Capture& capture, const Input& input, const TransferHub& hub) {
     Hello h;
     h.agent = kAgentName;
     h.maxVersion = kProtocolVersionMax;
@@ -230,6 +237,12 @@ Hello makeHello(X& x, const DesktopSnapshot& s, const Capture& capture, const In
     // v3 OFFERS (honoured for a controller whose hello says version 3 and who it is).
     if (input.available()) h.caps.emplace_back("multi_input");
     for (const char* cap : {"presence", "window_meta", "icons", "apps", "stats"}) h.caps.emplace_back(cap);
+    // v4 OFFERS (ADR 0012): transfers need a staging directory; drop / drag-out drive the pointer with XTEST.
+    if (hub.available()) {
+        h.caps.emplace_back("transfer");
+        if (input.available()) { h.caps.emplace_back("drop_inject"); h.caps.emplace_back("drag_out"); }
+        if (hub.lazyAvailable()) h.caps.emplace_back("lazy_tree");
+    }
     return h;
 }
 
@@ -292,10 +305,15 @@ struct Client {
     bool wantsInput = false;   // asked for input while another controller owned it (observer, promoted later)
     std::string outbuf;
     std::size_t outOff = 0;
-    LineFramer framer{64 * 1024};  // requests are tiny
+    // Requests are tiny lines; transfer messages (v4, binary) only once the connection negotiated them.
+    StreamFramer framer{64 * 1024, rws::transfer::maxMessageBytes() + 64};
     int badRequests = 0;
     bool v2 = false, frames = false, input = false;  // v2: the controller's hello was accepted (version 2 or 3)
-    int version = 1;                                  // wire version of this connection: 1, 2 or 3
+    int version = 1;                                  // wire version of this connection: 1, 2, 3 or 4
+    bool transfer = false;                            // v4: transfer messages flow on this connection
+    bool transferOnly = false;                        // v4: dedicated transfer connection (no windows, frames, input)
+    bool greeted = true;                              // false while on probation (all controller slots taken)
+    std::uint64_t probationUntil = 0;
     ClientIdentity ident;                             // v3 only
     std::uint32_t statsIntervalMs = 0;                // v3 stats subscription (0 = none)
     std::uint64_t statsDue = 0;
@@ -338,6 +356,17 @@ struct Client {
         }
         return true;
     }
+};
+
+// A v4 drop that waits: for its transfer to be staged (no lazy tree), or for the target window to come up.
+struct PendingDrop {
+    int client = 0;
+    std::uint64_t req = 0;
+    RemoteWindowId window = 0;
+    Point point{};
+    rws::transfer::TransferId transfer{};
+    std::uint64_t startAt = 0;  // != 0: start the XDND drop at this time (after raising the window)
+    std::vector<std::string> paths;
 };
 
 void setNonBlocking(int fd) {
@@ -389,11 +418,17 @@ int main(int argc, char** argv) {
     if (!capture.available())
         std::fprintf(stderr, "rws-seamless-agent: per-window capture unavailable: %s\n", capture.unavailableReason().c_str());
     if (!input.available()) std::fputs("rws-seamless-agent: input injection unavailable: no XTEST extension\n", stderr);
+    TransferHub hub(std::getenv("RWS_AGENT_STAGING_DIR") ? std::getenv("RWS_AGENT_STAGING_DIR") : "");
+    if (!hub.available()) std::fprintf(stderr, "rws-seamless-agent: file transfers unavailable: %s\n", hub.unavailableReason().c_str());
+    Dnd dnd(x, [&input] { input.releaseHeldButtons(); });
+    for (xcb_window_t w : dnd.windows()) x.internal.insert(w);
 
     int listener = -1;
     std::vector<std::unique_ptr<Client>> clients;  // oldest first
     int nextClientId = 1;
     int inputOwner = 0;  // Client::id of the v2 controller that may inject input (0 = nobody); v3 controllers all may
+    std::vector<PendingDrop> pendingDrops;
+    rws::transfer::TransferId dragOutTransfer{};  // the drag-out the agent's catch window holds (null = none)
     if (transport == Transport::Stdio) {
         // The one stdio controller joins `clients` after it has been greeted (below).
     } else if (transport == Transport::Unix) {
@@ -450,7 +485,7 @@ int main(int argc, char** argv) {
     auto broadcastVersioned = [&](const std::function<std::string(int)>& make, bool v3Only = false) {
         std::string v2line, v3line;
         for (auto& c : clients) {
-            if (c->dead || (v3Only && c->version < 3)) continue;
+            if (c->dead || !c->greeted || c->transferOnly || (v3Only && c->version < 3)) continue;
             std::string& line = c->version >= 3 ? v3line : v2line;
             if (line.empty()) line = make(c->version >= 3 ? 3 : 2);
             if (!line.empty() && !c->send(line)) c->dead = true;
@@ -461,10 +496,10 @@ int main(int argc, char** argv) {
     };
     auto sendPresence = [&]() {
         for (auto& to : clients) {
-            if (to->dead || to->version < 3) continue;
+            if (to->dead || to->version < 3 || to->transferOnly) continue;
             Presence p;
             for (auto& c : clients)
-                if (!c->dead && c->version >= 3) p.clients.push_back(ClientInfo{c->ident.id, c->ident.name, c->ident.color, c->input, c.get() == to.get()});
+                if (!c->dead && c->version >= 3 && !c->transferOnly) p.clients.push_back(ClientInfo{c->ident.id, c->ident.name, c->ident.color, c->input, c.get() == to.get()});
             if (!to->send(encode(p))) to->dead = true;
         }
     };
@@ -552,7 +587,7 @@ int main(int argc, char** argv) {
     // hello + snapshot for a connection that is not in `clients` yet (so it gets no diffs before its snapshot).
     auto greet = [&](Client& c) -> bool {
         refreshModel();
-        return c.send(encode(makeHello(x, current, capture, input))) && sendSnapshot(c);
+        return c.send(encode(makeHello(x, current, capture, input, hub))) && sendSnapshot(c);
     };
     auto flushInputLog = [&](std::uint64_t now) {
         if (loggedPointer + loggedKeys + loggedRefused == 0 || now < logSince + 1000) return;
@@ -571,8 +606,10 @@ int main(int argc, char** argv) {
                 if (!c.dead) { ++it; continue; }
                 capture.removeConsumer(c.id);
                 input.clientGone(c.id);  // whatever it held down is released
+                hub.clientGone(c.id);    // its transfers wait for a new transfer connection
+                std::erase_if(pendingDrops, [&](const PendingDrop& d) { return d.client == c.id; });
                 if (inputOwner == c.id) inputOwner = 0;
-                if (c.version >= 3) {
+                if (c.version >= 3 && !c.transferOnly && c.greeted) {
                     // Its focus attributions end unless another connection of the same client remains.
                     const bool stillHere = std::any_of(clients.begin(), clients.end(), [&](const auto& o) {
                         return o.get() != &c && !o->dead && o->version >= 3 && o->ident.id == c.ident.id;
@@ -586,7 +623,8 @@ int main(int argc, char** argv) {
                     presenceChanged = true;
                 }
                 if (transport != Transport::Stdio && c.in >= 0) ::close(c.in);
-                std::fprintf(stderr, "rws-seamless-agent: controller #%d disconnected (%zu left)\n", c.id, clients.size() - 1);
+                std::fprintf(stderr, "rws-seamless-agent: %s #%d disconnected (%zu left)\n", c.transferOnly ? "transfer connection" : "controller",
+                             c.id, clients.size() - 1);
                 it = clients.erase(it);
                 removed = true;
             }
@@ -619,6 +657,21 @@ int main(int argc, char** argv) {
             HelloAck ack;
             ack.req = r.req;
             ack.version = client.version;
+            if (client.version >= 4 && r.hello.transferOnly) {
+                // Dedicated transfer connection: no windows, frames, input, presence. Leaves the controller slot free.
+                client.transferOnly = true;
+                client.transfer = ack.transfer = hub.available();
+                ack.lazy = hub.lazyAvailable();
+                if (!hub.available()) ack.reason = hub.unavailableReason();
+                std::fprintf(stderr, "rws-seamless-agent: #%d is a transfer connection (%s)\n", client.id, ack.transfer ? "ok" : "unavailable");
+                if (client.transfer) client.framer.enableBinary();
+                return client.send(encode(ack)) ? "-" : "io";
+            }
+            if (client.version >= 4 && r.hello.transfer && hub.available()) {
+                client.transfer = ack.transfer = true;
+                ack.lazy = hub.lazyAvailable();
+                client.framer.enableBinary();  // transfer messages may follow the hello line
+            }
             if (r.hello.frames) {
                 if (capture.available()) {
                     ack.encoding = r.hello.encodings.empty() ? PixelEncoding::Zlib : r.hello.encodings.front();
@@ -838,12 +891,139 @@ int main(int argc, char** argv) {
         }
         return "bad_request";
     };
+    // --- protocol v4 (ADR 0012) ---------------------------------------------------------------------------------
+    auto answer = [&](int clientId, std::uint64_t req, const std::string& err) {
+        for (auto& c : clients)
+            if (c->id == clientId && !c->dead && !c->send(encode(RequestResult{req, err.empty(), err}))) c->dead = true;
+    };
+    // Starts the XDND drop of `d` now (the window was raised, the paths are known).
+    auto startDrop = [&](PendingDrop d) {
+        auto it = known.find(d.window);
+        if (it == known.end()) { answer(d.client, d.req, "not_found"); return; }
+        const RemoteWindow& w = it->second;
+        const int rx = w.rect.x + d.point.x, ry = w.rect.y + d.point.y;
+        const int client = d.client;
+        const std::uint64_t req = d.req;
+        const std::string id = d.transfer.str();
+        const std::size_t count = d.paths.size();
+        const std::string err = dnd.startDrop(rx, ry, std::move(d.paths), [&, client, req, id, count](const std::string& e) {
+            std::fprintf(stderr, "rws-seamless-agent: controller #%d drop of %s (%zu items): %s\n", client, id.c_str(), count,
+                         e.empty() ? "delivered" : e.c_str());
+            answer(client, req, e);
+        });
+        if (!err.empty()) answer(client, req, err);
+    };
+    // Paths are known: raise the window first when something else covers the drop point, then start.
+    auto prepareDrop = [&](PendingDrop d) {
+        auto it = known.find(d.window);
+        if (it == known.end()) { answer(d.client, d.req, "not_found"); return; }
+        const RemoteWindow& w = it->second;
+        const auto win = static_cast<xcb_window_t>(w.id);
+        const int rx = w.rect.x + d.point.x, ry = w.rect.y + d.point.y;
+        auto under = own(xcb_translate_coordinates_reply(x.c, xcb_translate_coordinates(x.c, x.root, x.root, static_cast<std::int16_t>(rx),
+                                                                                          static_cast<std::int16_t>(ry)), nullptr));
+        const xcb_window_t top = x.topLevelOf(win);
+        if (!w.state.overrideRedirect && under && under->child != top) {
+            x.raise(win);
+            xcb_flush(x.c);
+            d.startAt = nowMs() + 150;
+            pendingDrops.push_back(std::move(d));
+            return;
+        }
+        startDrop(std::move(d));
+    };
+    hub.onIncomingFinished([&](const rws::transfer::TransferId& id, bool ok) {
+        std::vector<PendingDrop> ready;
+        for (auto it = pendingDrops.begin(); it != pendingDrops.end();) {
+            if (it->transfer == id && it->paths.empty() && it->startAt == 0) { ready.push_back(std::move(*it)); it = pendingDrops.erase(it); }
+            else ++it;
+        }
+        for (auto& d : ready) {
+            if (!ok) { answer(d.client, d.req, "transfer_failed"); continue; }
+            std::string err;
+            d.paths = hub.dropPaths(id, err);
+            if (d.paths.empty()) answer(d.client, d.req, err.empty() ? "transfer_failed" : err);
+            else prepareDrop(std::move(d));
+        }
+    });
+    auto executeV4 = [&](Client& client, const Request& r) -> std::string {
+        if (!client.v2) return "hello_required";
+        if (client.version < 4 || client.transferOnly) return "unsupported_version";
+        if (!hub.available() || !input.available()) return "unsupported";
+        if (r.kind == Request::Kind::DragOutEnd) {
+            auto id = rws::transfer::TransferId::parse(r.transfer);
+            if (!id || *id != dragOutTransfer) return "unknown_transfer";
+            dragOutTransfer = {};
+            const int cid = client.id;
+            const std::uint64_t req = r.req;
+            const std::string err = dnd.endCatch(r.dropped, [&, cid, req](const std::string& e) { answer(cid, req, e); });
+            return err.empty() ? "-" : err;
+        }
+        auto it = known.find(r.window);
+        if (it == known.end()) return "not_found";
+        const RemoteWindow& w = it->second;
+        if (!w.state.mapped || w.state.minimised) return "not_viewable";
+        if (r.kind == Request::Kind::Drop) {
+            auto id = rws::transfer::TransferId::parse(r.transfer);
+            if (!id) return "unknown_transfer";
+            if (r.point.x < 0 || r.point.y < 0 || r.point.x >= w.rect.w || r.point.y >= w.rect.h) return "out_of_bounds";
+            if (dnd.busy()) return "busy";
+            PendingDrop d{client.id, r.req, r.window, r.point, *id, 0, {}};
+            std::string err;
+            d.paths = hub.dropPaths(*id, err);
+            if (d.paths.empty()) {
+                if (err != "not_staged") return err.empty() ? "unknown_transfer" : err;
+                // No lazy tree: the drop happens once the transfer is staged ("drops when ready").
+                std::fprintf(stderr, "rws-seamless-agent: controller #%d drop of %s waits until staged\n", client.id, id->str().c_str());
+                pendingDrops.push_back(std::move(d));
+                return "-";
+            }
+            prepareDrop(std::move(d));
+            return "-";
+        }
+        // DragOut: the catch window goes where the remote pointer is (clamped to the desktop).
+        if (dnd.busy()) return "busy";
+        const int rx = std::clamp(w.rect.x + r.point.x, 0, desktopW - 1), ry = std::clamp(w.rect.y + r.point.y, 0, desktopH - 1);
+        const int cid = client.id;
+        const std::uint64_t req = r.req;
+        const std::string err = dnd.startCatch(rx, ry, [&, cid, req](const std::string& e, std::vector<std::string> paths) {
+            if (!e.empty()) { answer(cid, req, e); return; }
+            auto built = rws::transfer::buildManifest(paths);
+            if (!built) { answer(cid, req, built.error().code == rws::ErrorCode::ResourceExhausted ? "too_large" : "not_files"); return; }
+            if (built->manifest.entries.empty()) { answer(cid, req, "not_files"); return; }
+            auto source = rws::transfer::FdFileSource::openAll(*built);  // descriptors opened now, at drag time
+            if (!source) { answer(cid, req, "not_files"); return; }
+            const std::uint64_t files = built->manifest.fileCount(), bytes = built->manifest.totalBytes();
+            const std::size_t skipped = built->skipped.size();
+            dragOutTransfer = hub.addOutgoing(std::move(*built), *source);
+            std::fprintf(stderr, "rws-seamless-agent: controller #%d drag-out %s: %llu files, %llu bytes (%zu skipped)\n", cid,
+                         dragOutTransfer.str().c_str(), static_cast<unsigned long long>(files), static_cast<unsigned long long>(bytes), skipped);
+            for (auto& c : clients)
+                if (c->id == cid && !c->dead && !c->send(encode(DragSource{req, dragOutTransfer.str(), files, bytes}))) c->dead = true;
+            answer(cid, req, {});
+        });
+        return err.empty() ? "-" : err;
+    };
+    // Explicit refusal instead of leaving a connection unanswered.
+    auto refuseBusy = [&](Client& c) {
+        Hello h;
+        h.agent = kAgentName;
+        h.maxVersion = kProtocolVersionMax;
+        h.desktopWidth = desktopW;
+        h.desktopHeight = desktopH;
+        h.error = "busy";
+        h.reason = "too many controllers are connected to this agent (limit " + std::to_string(kMaxControllers) + ")";
+        c.send(encode(h));
+        c.flushBlocking(200);
+        std::fputs("rws-seamless-agent: refused a controller: all controller slots are taken\n", stderr);
+    };
     auto drainX = [&]() {
         while (xcb_generic_event_t* raw = xcb_poll_for_event(x.c)) {
             auto ev = own(raw);
             const int type = ev->response_type & 0x7f;
             if (type == 0) continue;  // error for a window that vanished: ignore
             if (type == XCB_MOTION_NOTIFY) continue;
+            if (dnd.handleEvent(ev.get())) continue;  // XDND client messages and selections
             if (type == XCB_MAPPING_NOTIFY) { input.mappingChanged(); continue; }
             if (type == XCB_PROPERTY_NOTIFY) {
                 const auto* pn = reinterpret_cast<const xcb_property_notify_event_t*>(ev.get());
@@ -859,15 +1039,43 @@ int main(int argc, char** argv) {
         bool drop = got <= 0 && !(got < 0 && (errno == EINTR || errno == EAGAIN));
         if (got > 0 && !client.framer.feed(std::string_view(buf, static_cast<std::size_t>(got)))) drop = true;
         while (!drop) {
-            auto line = client.framer.next();
-            if (!line) { drop = client.framer.failed(); break; }
+            auto item = client.framer.next();
+            if (!item) { drop = client.framer.failed(); break; }
+            if (auto* bin = std::get_if<BinaryMessage>(&*item)) {
+                // Only reachable once this connection negotiated transfers (binary is off before that).
+                if (!client.transfer || bin->type != static_cast<std::uint8_t>(BinaryType::Transfer)) { drop = true; break; }
+                auto m = rws::transfer::decode(std::span(reinterpret_cast<const std::uint8_t*>(bin->payload.data()), bin->payload.size()));
+                if (!m) {
+                    std::fprintf(stderr, "rws-seamless-agent: #%d sent a bad transfer message (%s)\n", client.id, m.error().message.c_str());
+                    drop = true;
+                    break;
+                }
+                hub.handle(client.id, *m);
+                continue;
+            }
+            const std::string* line = &std::get<std::string>(*item);
             auto req = parseRequest(*line);
+            if (!client.greeted) {
+                // Probation (all controller slots were taken): only a dedicated transfer connection may stay.
+                if (req && req->kind == Request::Kind::Hello && req->hello.version >= 4 && req->hello.transferOnly) {
+                    client.greeted = true;
+                    if (!client.send(encode(makeHello(x, current, capture, input, hub)))) { drop = true; break; }
+                } else {
+                    refuseBusy(client);
+                    drop = true;
+                    break;
+                }
+            }
             if (!req) {
                 // Malformed input from the controller side: answer, and hang up if it keeps coming.
                 if (++client.badRequests > 16 || !client.send(encode(RequestResult{0, false, "bad_request"}))) drop = true;
                 continue;
             }
             std::string err;
+            if (client.transferOnly && req->kind != Request::Kind::Hello) {
+                if (!client.send(encode(RequestResult{req->req, false, "unsupported"}))) drop = true;
+                continue;
+            }
             switch (req->kind) {
                 case Request::Kind::Snapshot:
                     refreshModel();
@@ -891,6 +1099,11 @@ int main(int argc, char** argv) {
                 case Request::Kind::Launch:
                 case Request::Kind::SubscribeStats:
                     err = executeV3(client, *req);
+                    break;
+                case Request::Kind::Drop:
+                case Request::Kind::DragOut:
+                case Request::Kind::DragOutEnd:
+                    err = executeV4(client, *req);
                     break;
                 default:
                     err = execute(x, *req, known);
@@ -937,20 +1150,21 @@ int main(int argc, char** argv) {
             if (fd < 0) break;
             auto c = std::make_unique<Client>();
             c->in = c->out = fd;
-            if (clients.size() >= kMaxControllers) {
-                // Explicit refusal instead of leaving the connection unanswered in the listen queue.
-                Hello h;
-                h.agent = kAgentName;
-                h.maxVersion = kProtocolVersionMax;
-                h.desktopWidth = desktopW;
-                h.desktopHeight = desktopH;
-                h.error = "busy";
-                h.reason = "too many controllers are connected to this agent (limit " + std::to_string(kMaxControllers) + ")";
-                c->send(encode(h));
-                c->flushBlocking(200);
+            const std::size_t controllers = static_cast<std::size_t>(
+                std::count_if(clients.begin(), clients.end(), [](const auto& k) { return !k->transferOnly; }));
+            if (clients.size() >= kMaxControllers + kMaxTransferConnections) {
+                refuseBusy(*c);
                 ::shutdown(fd, SHUT_WR);
                 ::close(fd);
-                std::fputs("rws-seamless-agent: refused a controller: all controller slots are taken\n", stderr);
+                continue;
+            }
+            if (controllers >= kMaxControllers) {
+                // Every controller slot is taken. A protocol v4 transfer connection says so in its first line
+                // (sent without waiting for our hello); anything else is refused with "busy" shortly.
+                c->id = nextClientId++;
+                c->greeted = false;
+                c->probationUntil = nowMs() + 1000;
+                clients.push_back(std::move(c));
                 continue;
             }
             c->id = nextClientId++;
@@ -994,6 +1208,35 @@ int main(int argc, char** argv) {
             if (!frames.empty() && !c->send(frames)) c->dead = true;
         }
         settleLaunches();
+        // Probation that timed out: refused like before transfer connections existed.
+        for (auto& c : clients)
+            if (!c->dead && !c->greeted && nowMs() >= c->probationUntil) { refuseBusy(*c); c->dead = true; }
+        // Transfers (v4). On a dedicated transfer connection up to ~1 MiB is queued at a time; on a main
+        // connection (stdio controllers) a transfer message only goes out when nothing else is waiting, so
+        // frames and control lines always go first.
+        if (hub.available()) {
+            hub.drainWake();
+            for (auto& c : clients) {
+                if (c->dead || !c->transfer) continue;
+                const std::size_t queued = c->outbuf.size() - c->outOff;
+                if (c->transferOnly ? queued >= (1u << 20) : !c->drained()) continue;
+                std::string out;
+                hub.produce(c->id, out, c->transferOnly ? (1u << 20) - queued : (256u << 10));
+                if (!out.empty() && !c->send(out)) c->dead = true;
+            }
+            hub.tick(nowMs());
+        }
+        dnd.tick(nowMs());
+        for (auto it = pendingDrops.begin(); it != pendingDrops.end();) {
+            if (it->startAt != 0 && nowMs() >= it->startAt) {
+                PendingDrop d = std::move(*it);
+                it = pendingDrops.erase(it);
+                d.startAt = 0;
+                startDrop(std::move(d));
+            } else {
+                ++it;
+            }
+        }
         for (auto& c : clients)
             if (!c->dead && !c->flush()) c->dead = true;
         if (!reap()) { shutdownAll(); return 0; }
@@ -1021,6 +1264,14 @@ int main(int argc, char** argv) {
             timeout = std::min(timeout, now >= due ? 0 : static_cast<int>(due - now));
         }
         if (const int t = input.timeoutMs(now); t >= 0) timeout = std::min(timeout, t);
+        if (const int t = dnd.timeoutMs(now); t >= 0) timeout = std::min(timeout, t);
+        for (const PendingDrop& d : pendingDrops)
+            if (d.startAt) timeout = std::min(timeout, d.startAt > now ? static_cast<int>(std::min<std::uint64_t>(d.startAt - now, 1000)) : 0);
+        for (const auto& c : clients)
+            if (!c->greeted) timeout = std::min(timeout, c->probationUntil > now ? static_cast<int>(std::min<std::uint64_t>(c->probationUntil - now, 1000)) : 0);
+        for (const auto& c : clients)  // more transfer data can go out as soon as the socket takes it
+            if (c->transfer && c->drained() && hub.hasOutput(c->id)) timeout = 0;
+        if (hub.available()) fds.push_back({hub.wakeFd(), POLLIN, 0});  // demand reads from lazy-tree readers
         for (const PendingLaunch& l : launches) {  // after the clients: their indices above stay valid
             fds.push_back({l.fd, POLLIN, 0});
             timeout = std::min(timeout, l.deadline > now ? static_cast<int>(std::min<std::uint64_t>(l.deadline - now, 1000)) : 0);

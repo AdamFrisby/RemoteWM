@@ -283,6 +283,13 @@ void Input::releaseButtons() {
     pressedButtons_ = 0;
 }
 
+void Input::releaseHeldButtons() {
+    if (!available_) return;
+    releaseButtons();
+    buttonClient_ = 0;
+    sync();
+}
+
 void Input::clientGone(int client) {
     if (!available_) return;
     if (keyClient_ == client) { releaseKeys(); keyTarget_ = 0; keyClient_ = 0; }

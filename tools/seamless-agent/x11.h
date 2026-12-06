@@ -37,6 +37,7 @@ struct X {
     std::set<xcb_atom_t> supported;
     bool ewmhWm = false;
     std::set<xcb_window_t> selected;
+    std::set<xcb_window_t> internal;  // windows the agent itself created (never reported to controllers)
 
     xcb_atom_t atom(const char* name) {
         auto it = atoms.find(name);

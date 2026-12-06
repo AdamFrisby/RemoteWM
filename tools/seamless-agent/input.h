@@ -49,6 +49,9 @@ public:
     // Releases every key and button this agent still holds down; with `restoreMapping` also removes the
     // temporary key mappings (controller gone / agent exiting).
     void releaseAll(bool restoreMapping = true);
+    // Releases the pointer buttons the agent holds down (protocol v4 drag-out: ends the remote drag over the
+    // agent's drop window), whoever pressed them.
+    void releaseHeldButtons();
     // The window the held keys were typed into is no longer the active window: release them (never leave a
     // modifier stuck in whatever got the focus).
     void focusCheck();
