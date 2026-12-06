@@ -198,11 +198,8 @@ Item {
             freshness: backend.shielded ? RemoteSurface.Shielded : item.live === true ? RemoteSurface.Live
                      : frame.ep.freshness === "blocked" ? RemoteSurface.Blocked : RemoteSurface.Stale
             live: item.live === true
-            localCursor: true          // the remote application's cursor shape, drawn locally (zero latency)
-            cursorTarget: remotePointer
             Accessible.ignored: true
             MouseArea {
-                id: remotePointer
                 anchors.fill: parent
                 hoverEnabled: true
                 acceptedButtons: Qt.AllButtons
@@ -214,17 +211,18 @@ Item {
                 // Drag out (ADR 0012): the pointer leaves the window with a button held -> core catches the remote
                 // drag; while it does, pointer events are not forwarded (the agent ends the remote drag itself).
                 readonly property var xfer: typeof transfers !== "undefined" ? transfers : null
-                readonly property bool outside: containsPress && !containsMouse
+                property bool outTried: false   // one drag-out attempt per press
                 onPositionChanged: (mouse) => {
                     if (xfer && xfer.dragOutActive) return
-                    if (xfer && (mouse.buttons & Qt.LeftButton) && !frame.popup && (mouse.x < 0 || mouse.y < 0 || mouse.x >= width || mouse.y >= height)) {
+                    if (xfer && !outTried && (mouse.buttons & Qt.LeftButton) && !frame.popup && (mouse.x < 0 || mouse.y < 0 || mouse.x >= width || mouse.y >= height)) {
+                        outTried = true
                         var edge = surface.mapToRemote(Math.max(0, Math.min(width - 1, mouse.x)), Math.max(0, Math.min(height - 1, mouse.y)), true)
                         xfer.beginDragOut(item.id, edge.x, edge.y, 1)
                         if (xfer.dragOutActive) return
                     }
                     send(0, mouse)
                 }
-                onPressed: (mouse) => { if (!frame.popup) desktop.activate(item.id); send(1, mouse) }   // click-to-focus, click passed on
+                onPressed: (mouse) => { outTried = false; if (!frame.popup) desktop.activate(item.id); send(1, mouse) }   // click-to-focus, click passed on
                 onReleased: (mouse) => {
                     if (xfer && xfer.dragOutActive) { xfer.dragOutButtonReleased(); return }
                     send(2, mouse)

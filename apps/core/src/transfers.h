@@ -126,7 +126,7 @@ struct TransferHub {
     QTimer* timer = nullptr;
     qint64 lastCleanupMs = -1;
     // Deferred DragOutRequest answers, by session key + agent request id.
-    struct PendingDragOut { std::uint64_t clientSerial = 0, requestId = 0; std::string sessionKey; std::uint64_t window = 0; qint64 deadlineMs = 0; };
+    struct PendingDragOut { std::uint64_t clientSerial = 0, requestId = 0; std::string sessionKey; std::uint64_t window = 0; qint64 deadlineMs = 0; std::uint32_t buttons = 0; };
     std::map<std::pair<std::string, std::uint64_t>, PendingDragOut> dragOuts;
     std::map<std::string, std::string> rdpOffered;  // session key -> key of its OFFERED rdp_clipboard_in transfer
 };

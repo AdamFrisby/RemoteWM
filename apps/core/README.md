@@ -19,6 +19,7 @@ audio policy, topology profiles, diagnostics. Static lib `rws_core_lib` + thin `
 | `src/clipboard.cpp` | broker integration, confirmations, controller-local clipboard bridge |
 | `src/topology.cpp` | topology profiles, display reports, matching (`rws::layout`) |
 | `src/diagnostics.cpp` | per-session counters, `GetDiagnostics`, redaction |
+| `src/transfers.cpp` | file drag and drop (ADR 0012 phase 2): transfers, policy, audit, agent drops / drag-out / relay, RDP file clipboard |
 
 ## Run
 
@@ -32,6 +33,7 @@ audio policy, topology profiles, diagnostics. Static lib `rws_core_lib` + thin `
 | `--worker-dir` | Where `rws-vnc-worker`, `rws-rdp-worker`, `rws-mock-worker` live (default: next to `rws-core`). |
 | `--socket` / `RWS_CORE_SOCKET` | API socket (default `<runtime dir>/core.sock`). |
 | `RWS_RUNTIME_DIR` / `XDG_RUNTIME_DIR` | Runtime dir for the API socket and per-session worker sockets. Keep it short. |
+| `$XDG_CACHE_HOME/rws/drops` | Files received from endpoints (drag-out, RDP clipboard files): `<id>/files/`, 0700, removed after 24 h (`Options::dropsDir`, `dropsMaxAgeS`). |
 | `--vault-sealer` | `secret-service` (default; if unavailable core runs with the vault locked), `passphrase-stdin` (one line on stdin, or `UnlockVaultRequest` later), `insecure-dev-file` (vault key UNPROTECTED on disk, logged as such; tests and demos only). |
 
 Build with the real build path (the `build/` symlink breaks automoc includes for `libs/ipc`):
@@ -442,6 +444,49 @@ Field range 400–449.
   --clipboard off|to-remote|from-remote|both`, `rws window close|minimise|focus|move`; `rws endpoint show` prints the
   tier, the RemoteApp state and an identity awaiting review.
 
+## File drag and drop (ADR 0012 phase 2)
+
+Field range 450–499 (`core_api.proto`, `worker_control.proto`). Transfers are core objects; the shell names local
+paths and never moves bytes.
+
+- `StartTransfer{local_paths | source_transfer_id, target_session_id | target_endpoint_id, target_window_id, x, y,
+  speculative, drop, transfer_id, auto_paste}` → `TransferResponse{transfer}`. `local_paths`: absolute local
+  paths (core opens them now; links and special files are skipped). `x, y`: window-local remote pixels, desktop
+  pixels with window 0 (an agent then takes the topmost window under the point). `speculative` (hover > 300 ms):
+  agents prefetch small files; commit with `transfer_id` + `drop`, or `CancelTransfer`. `transfer_id` of an
+  `OFFERED` transfer accepts files copied on an RDP endpoint. `source_transfer_id` (a FROM_REMOTE transfer, e.g. a
+  drag-out) makes a relay. Policy refusals are answered as a transfer in `REFUSED` with `error` / `error_text`
+  (`refused_shield`, `refused_view_only`, `unsupported_vnc`, `unsupported_rdp_files`, `refused_clipboard`,
+  `refused_zone`, `limit_exceeded`, `path_too_long`, `bad_path`, `nothing_to_send`); a request error (unknown
+  session, too many transfers) is an `Error`.
+- Trust zones: the clipboard matrix with `controller_trust_zone` for this computer. Denied → `REFUSED`; crossing
+  zones (or a zone that asks for itself) → `AWAITING_CONFIRMATION` + event `transfer_confirmation{transfer,
+  expires_in_ms}`; answer with `ConfirmTransfer{transfer_id, allow}` within `Options::transferConfirmTimeoutMs`
+  (60 s). Shield / lock cancel what hovers, waits or is on an RDP clipboard; dropped agent transfers keep hydrating.
+- `CancelTransfer{transfer_id}`, `ListTransfers{include_finished}` (the last 50 finished are kept), event
+  `transfer_changed{transfer, removed}` (throttled to ~5/s per transfer while bytes move).
+- Drag-out: `DragOut{session_id, window_id, x, y, buttons}` when the pointer leaves an agent window with a button
+  held; answered (≤ 6 s) with a FROM_REMOTE transfer once the agent caught the drag (`NOT_FOUND` "No drag left the
+  remote window", `UNSUPPORTED` for RDP / pre-v4 agents). Its `local_paths` appear as soon as the manifest is known
+  (start the local drag then); end with `EndDragOut{transfer_id, dropped}` (dropped = the remote source sees a copy;
+  not dropped and not relayed = the staging is deleted).
+- `Transfer`: `id_hex`, `direction`, `source` / `target` (`TransferParty`: endpoint, session, name, window,
+  title, zone, tier), `mechanism` (`agent_drop`, `agent_lazy_drop`, `rdp_paste`, `rdp_clipboard`, `agent_drag_out`,
+  `rdp_clipboard_in`, `relay`), `file_count`, `directory_count`, `top_level_count`, `total_bytes`, `first_name`
+  (display only), `state` (+ `state_detail`), `bytes_done`, `files_done`, `rate_bytes_per_s`, `eta_ms`, `error`,
+  `error_text`, `local_paths`, `staging_dir`, `drop_x/y`, `lazy`, `auto_paste`, `confirmation_text`,
+  `source_transfer_id`, `remote_reads`, `was_speculative`.
+- RDP: drop by paste needs the worker's `clipboard.files` capability (cliprdr file streams) and a profile clipboard
+  direction `to-remote|both`; files copied on the remote need `from-remote|both`. Profile option
+  `file_auto_paste=off` places dropped files on the remote clipboard without clicking / Ctrl+V. Worker messages:
+  `FileClipboardOffer` + `FileClipboardFds` (≤ 4 descriptors each) / `FileClipboardCancel` → `FileClipboardStatus`;
+  `RemoteFileList`, `RemoteFileRead` / `RemoteFileCancel` → `RemoteFileData`. The worker never opens a path.
+- Audit (`FileTransfer`): `file.transfer.start`, `file.transfer.end` (or `file.transfer.refused`) with transfer id,
+  direction, mechanism, endpoint ids, zones, files, bytes, bytes done, remote reads, outcome, reason;
+  `ClipboardCrossZone`: `file.transfer.confirmed` / `.declined`. Never file names.
+- CLI: `rws transfer list [--all] | show | cancel | confirm [--deny] | send <endpoint> <paths…> [--window id --at
+  x,y] [--auto-paste on|off] | relay <endpoint> <source> | accept <id> | drag-out <endpoint> <window> [--at x,y]`.
+
 ## Audio (§17)
 
 `rws::audio::AudioPolicyCoordinator` owns the policy: follow focus by default, pins, mix, mute-all, mute on
@@ -485,6 +530,10 @@ probes for a simulated endpoint target `127.0.0.1:<port>`.
   into `cat > file` byte for byte; busy agent retried, observer input dropped until promoted. The private desktop
   needs `rws-seamless-agent` next to the test binary or `RWS_SEAMLESS_AGENT_BIN`),
   `core_rdp_features_test.cpp` (gateway, drive, audio state, displays, lazy / rich clipboard with the mock worker).
+  `core_transfer_test.cpp` (ADR 0012: policy and audit without names, cross-zone confirmation, RDP drop by paste /
+  remote files pulled into the staging / disconnect mid-transfer with the mock worker's cliprdr simulation, and on
+  private X desktops with real agents and Qt XDND peers: drop with speculative start and cancel, drag-out into the
+  local staging relayed to a second endpoint, the agent gone mid-transfer).
   `core_followup_test.cpp` (late window-surface subscribers, keyframes on tier raise and for a new presenter against
   an in-process fake agent, workspace variants), `core_desktop_test.cpp` (ADR 0010: client identity, placement
   history and desktop state; a protocol v2 agent keeps its behaviour and the v3 surface is `UNSUPPORTED`; two

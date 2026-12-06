@@ -345,7 +345,9 @@ struct TransferOps {
         release(c, t);
         publish(c, t);
         // Local receives: a notification (the shell turns it into a desktop notification).
-        if (s == v1::TRANSFER_STATE_COMPLETE && t.t.direction() == v1::TRANSFER_DIRECTION_FROM_REMOTE && !t.relayOnly)
+        // (A drag-out is announced when its drag ends: until then the drop may still go to another remote window.)
+        if (s == v1::TRANSFER_STATE_COMPLETE && t.t.direction() == v1::TRANSFER_DIRECTION_FROM_REMOTE && !t.relayOnly &&
+            (t.kind != TransferRt::Kind::AgentDragOut || t.dragEnded))
             c.notify("info", "Received " + countText(t.t.file_count(), t.t.directory_count()) + " (" + humanBytes(t.t.total_bytes()) +
                                  ") from " + t.t.source().name(),
                      t.sourceEndpoint);
@@ -587,6 +589,7 @@ struct TransferOps {
                 }
             }
             auditStart(c, t);
+            t.speculative = false;  // committed (the drop commits a speculative offer on the agent too)
             if (t.dropWanted && t.t.target().window_id() && caps.dropInject) {
                 const bool lazy = caps.lazyTree;
                 t.t.set_lazy(lazy);
@@ -1096,7 +1099,10 @@ struct TransferOps {
         if (d.v == Verdict::Refuse) return c.sendError(cl, requestId, Error{ErrorCode::PermissionDenied, d.text});
         auto r = s->agent->dragOut(req.window_id(), seamless::Point{req.x(), req.y()}, req.buttons() & 7u);
         if (!r) return c.sendError(cl, requestId, r.error());
-        h.dragOuts[{s->key, *r}] = {cl.serial, requestId, s->key, req.window_id(), c.uptime_.elapsed() + kDragOutTimeoutMs};
+        // The agent owns the held button from now on (drag_out_end releases it over its catch window): core must
+        // not believe it is still down, or the next press would be swallowed as "no change".
+        s->agentButtons &= ~(req.buttons() & 7u);
+        h.dragOuts[{s->key, *r}] = {cl.serial, requestId, s->key, req.window_id(), c.uptime_.elapsed() + kDragOutTimeoutMs, req.buttons() & 7u};
         c.count("transfer_drag_outs");
     }
 
@@ -1152,6 +1158,10 @@ struct TransferOps {
         t.dragEnded = true;
         // Dropped onto another remote window of this shell: the local copy only feeds the relay.
         if (dropped && !t.dependents.empty()) t.relayOnly = true;
+        else if (dropped && t.t.state() == v1::TRANSFER_STATE_COMPLETE)
+            c.notify("info", "Received " + countText(t.t.file_count(), t.t.directory_count()) + " (" + humanBytes(t.t.total_bytes()) + ") from " +
+                                 t.t.source().name(),
+                     t.sourceEndpoint);
         if (!dropped && t.dependents.empty() && !t.finished() && t.t.state() != v1::TRANSFER_STATE_AWAITING_CONFIRMATION) {
             if (s && s->agent) (void)s->agent->cancelTransfer(t.wire);
             if (t.receiver) t.receiver->discard();
@@ -1207,6 +1217,7 @@ struct TransferOps {
                 return true;
             }
             t->hydrated = true;
+            if (t->speculative && !t->dropWanted) return true;  // prefetched ahead of a drop that may never come
             if (fin->direction == seamless::TransferDirection::FromAgent) {
                 if (!fin->stagedPath.empty()) t->t.set_staging_dir(fin->stagedPath);
                 finish(c, *t, v1::TRANSFER_STATE_COMPLETE, {}, {});
@@ -1225,6 +1236,9 @@ struct TransferOps {
             if (auto pit = h.dragOuts.find({s.key, req}); pit != h.dragOuts.end()) {
                 const auto pending = pit->second;
                 h.dragOuts.erase(pit);
+                // No drag left the window: the button is the user's again (their release goes to the window).
+                s.agentButtons |= pending.buttons;
+                s.agentPointerWindow = pending.window;
                 if (ClientState* cl = c.clientBySerial(pending.clientSerial))
                     c.sendError(*cl, pending.requestId,
                                 Error{done->result.error == "no_drag" ? ErrorCode::NotFound : ErrorCode::Unavailable, reasonText(cleanText(done->result.error, 64))});

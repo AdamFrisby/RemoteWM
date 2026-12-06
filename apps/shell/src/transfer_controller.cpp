@@ -184,10 +184,12 @@ QVariantMap TransferController::dragEnter(const QVariantMap& target, const QVari
     if (m_drag.target.valid() && (m_drag.target.windowRow != t.windowRow || m_drag.target.sessionId != t.sessionId)) cancelSpeculative();
     bool allLocal = false;
     m_drag.target = t;
-    m_drag.relaySource = sourceTransfer;
+    // Dragged out of a window of this same endpoint and back onto it: not a relay, a plain drop of the staged copy.
+    m_drag.relaySource = m_byId.value(sourceTransfer).value(S("sourceSessionId")).toString() == t.sessionId ? QString() : sourceTransfer;
+    const QString relaySource = m_drag.relaySource;
     m_drag.paths = localPaths(urls, &allLocal);
-    if (!allLocal && sourceTransfer.isEmpty()) m_drag.paths.clear();  // a drag with remote URLs is refused as a whole
-    const bool relay = !sourceTransfer.isEmpty();
+    if (!allLocal && relaySource.isEmpty()) m_drag.paths.clear();  // a drag with remote URLs is refused as a whole
+    const bool relay = !relaySource.isEmpty();
     QVariantMap d = describe(t, m_drag.paths, relay);
     m_drag.refused = d.value(S("kind")).toString() == S("refuse");
     d.insert(S("active"), true);
@@ -237,8 +239,11 @@ void TransferController::cancelSpeculative() {
 }
 
 bool TransferController::drop(const QVariantMap& target, const QVariantList& urls, qreal remoteX, qreal remoteY, qreal markerX,
-                              qreal markerY, const QString& sourceTransfer) {
+                              qreal markerY, const QString& sourceTransferIn) {
     const Target t = resolve(target);
+    // Back onto the endpoint it came from: drop the staged copy like any local files (see dragEnter).
+    const QString sourceTransfer =
+        m_byId.value(sourceTransferIn).value(S("sourceSessionId")).toString() == t.sessionId ? QString() : sourceTransferIn;
     bool allLocal = false;
     QStringList paths = localPaths(urls, &allLocal);
     if (!allLocal && sourceTransfer.isEmpty()) paths.clear();
@@ -476,7 +481,7 @@ void TransferController::startLocalDrag(const QVariantMap& row) {
             p.drawText(QRectF(32, 0, w - 38, 34), Qt::AlignVCenter | Qt::AlignLeft, QFontMetrics(f).elidedText(text, Qt::ElideMiddle, w - 40));
         }
         drag->setPixmap(pm);
-        drag->setHotSpot(QPoint(-14, -14));
+        drag->setHotSpot(QPoint(-14, 40));  // the card sits above-right of the pointer; the badge goes below it
         m_dragOut.text = S("Dragging ") + text;
         emit dragOutChanged();
         action = drag->exec(Qt::CopyAction, Qt::CopyAction);
@@ -485,9 +490,12 @@ void TransferController::startLocalDrag(const QVariantMap& row) {
 }
 
 void TransferController::finishDragOut(bool dropped) {
-    if (!m_dragOut.id.isEmpty()) m_backend->endDragOut(m_dragOut.id, dropped);
+    const QString id = m_dragOut.id;
+    if (!id.isEmpty()) m_backend->endDragOut(id, dropped);
     m_dragOut = DragOut{};
     emit dragOutChanged();
+    if (!dropped) m_notified.insert(id);  // declined: nothing arrived anywhere
+    QTimer::singleShot(0, this, &TransferController::rebuildRows);  // a completed drag-out is announced now (unless relayed)
 }
 
 // ---------------------------------------------------------------- rows, markers, notifications
@@ -523,8 +531,10 @@ void TransferController::rebuildRows() {
         m_byId.insert(id, r);
         const QString was = m_lastState.value(id);
         m_lastState.insert(id, state);
+        if (was.isEmpty() && finishedState(state)) m_notified.insert(id);  // known from before (reload): not news
         // Transitions: files arrived here; the drag-out manifest is known; a confirmation was answered elsewhere.
-        if (state == S("complete") && was != S("complete") && r.value(S("direction")).toString() == S("from_remote") &&
+        // (a drag-out is announced once its drag ended: the drop may still go to another remote window = a relay)
+        if (state == S("complete") && r.value(S("direction")).toString() == S("from_remote") && id != m_dragOut.id &&
             !m_notified.contains(id) && !r.value(S("stateDetail")).toString().startsWith(S("Relayed"))) {
             m_notified.insert(id);
             // A drag-out dropped on another remote window is a relay: no "received" notice for it.
@@ -534,7 +544,10 @@ void TransferController::rebuildRows() {
         }
         if (id == m_dragOut.id && !m_dragOut.started && !r.value(S("localPaths")).toStringList().isEmpty())
             QTimer::singleShot(0, this, [this, r] { startLocalDrag(r); });
-        if (id == m_dragOut.id && finishedState(state) && !m_dragOut.started) {
+        // A drag-out that failed before the local drag started: end the remote drag (declined) and forget it.
+        // (Complete is fine: the files are all here, the local drag still starts.)
+        if (id == m_dragOut.id && finishedState(state) && state != S("complete") && !m_dragOut.started) {
+            m_backend->endDragOut(id, false);
             m_dragOut = DragOut{};
             emit dragOutChanged();
         }

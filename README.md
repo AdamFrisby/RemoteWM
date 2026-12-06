@@ -53,6 +53,14 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
   rws-host shows is never taken over); Notepad, Calculator, Terminal and Explorer as framed windows streamed per
   window, launched from the start menu with the host's catalogue and statistics, two controllers at once.
 - RDP with H.264 (AVC420) when built against our FreeRDP + OpenH264 route: KDE's KRdp verified.
+- File drag and drop (ADR 0012, Desktop mode): local files dropped on a remote window arrive as a real drop in that
+  application — on Linux hosts with the agent (verified with Thunar in an XFCE VM, incl. a 1 GiB file the
+  application could read while it was still arriving), and on Windows without anything installed by "drop by
+  paste" through the RDP clipboard (verified into a RemoteApp Explorer folder and onto the desktop). Files dragged
+  out of a remote file manager land in a local application or in another host's window; files copied on Windows
+  can be fetched to this computer from the transfers tray. Cursor badge, landing marker, transfers tray and a
+  cross-zone confirmation; every transfer is checked and audited by core (never file names). Verified with real
+  drags under Xvfb (`tests/dnd-e2e/harness.sh`), not yet by a person on a live desktop.
 
 ![Desktop mode: windows of four hosts in one window manager](docs/architecture/e2e-desktop-mode.png)
 
@@ -66,6 +74,12 @@ Two controllers ("laptop" left, "desk" right) on the same endpoints: each has it
 the other one is typing in carry its colour and name.
 
 ![Two clients on the same remote windows](docs/architecture/e2e-desktop-mode-two-clients.png)
+
+File drag and drop: a 1 GiB drop on Thunar in an XFCE VM (the application already copies from the lazily filled
+files; landing marker and transfers tray), and drop by paste into a Windows 11 RemoteApp Explorer.
+
+![Dropping 1 GiB onto Thunar on a Linux host](docs/architecture/e2e-dnd-linux-1gib-lazy-drop.png)
+![Drop by paste into a Windows RemoteApp](docs/architecture/e2e-dnd-windows-remoteapp-paste.png)
 
 ### Known gaps (not exhaustive)
 

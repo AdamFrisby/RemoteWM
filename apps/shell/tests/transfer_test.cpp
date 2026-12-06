@@ -308,3 +308,21 @@ TEST(Transfers, QmlPiecesRenderWithRealRows) {
     pumpFor(20);
     EXPECT_TRUE(confirm->isVisible());
 }
+
+TEST(Transfers, ADragOutDroppedOnAnotherHostIsARelayOnItsOwnHostAPlainDrop) {
+    Rig r;
+    const QString src(32, QLatin1Char('a'));
+    r.backend.setTransfers({QVariantMap{{"id", src}, {"state", "complete"}, {"direction", "from_remote"}, {"files", 1},
+                                        {"sourceSessionId", FakeBackend::sessionIdFor("forge")}, {"sourceName", "forge"},
+                                        {"localPaths", QStringList{r.fileA}}, {"active", false}}});
+    // Onto another host: a relay (no paths, the source transfer).
+    ASSERT_TRUE(r.xfer.drop(Rig::win("win:7"), r.urls({r.fileA}), 310, 210, 5, 5, src));
+    QVariantMap req = r.backend.transferRequests.last().toMap();
+    EXPECT_EQ(req.value("sourceTransferId").toString(), src);
+    EXPECT_FALSE(req.contains("paths"));
+    // Back onto the host it came from: the staged copy is dropped like local files.
+    ASSERT_TRUE(r.xfer.drop(Rig::win("forge:5"), r.urls({r.fileA}), 10, 10, 5, 5, src));
+    req = r.backend.transferRequests.last().toMap();
+    EXPECT_FALSE(req.contains("sourceTransferId"));
+    EXPECT_EQ(req.value("paths").toStringList(), QStringList{r.fileA});
+}

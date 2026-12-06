@@ -16,9 +16,10 @@ Item {
         id: badge
         objectName: "transferBadge"
         visible: badgeLayer.shown
-        x: Math.min(badgeLayer.width - width - 6, badgeLayer.at.x + 20)
-        y: Math.min(badgeLayer.height - height - 6, badgeLayer.at.y + 22)
-        width: Math.min(380, row.implicitWidth + 22); height: row.implicitHeight + 16 + (prog.visible ? 6 : 0)
+        // below-right of the pointer, clear of the 32 px drag icon a source usually shows there
+        x: Math.max(6, Math.min(badgeLayer.width - width - 6, badgeLayer.at.x + 18))
+        y: badgeLayer.at.y + 40 + height < badgeLayer.height - 6 ? badgeLayer.at.y + 40 : badgeLayer.at.y - height - 46
+        width: Math.min(500, row.implicitWidth + 22); height: row.implicitHeight + 16 + (prog.visible ? 6 : 0)
         radius: Theme.radiusLg
         color: Theme.alpha(Theme.surface0, 0.96)
         border.width: 1.5; border.color: badgeLayer.tone
@@ -54,12 +55,12 @@ Item {
             Column {
                 anchors.verticalCenter: parent.verticalCenter; spacing: 2
                 Text {
-                    width: Math.min(implicitWidth, 320); elide: Text.ElideRight
+                    width: Math.min(implicitWidth, 440); elide: Text.ElideRight
                     text: badgeLayer.h.text || ""
                     color: badgeLayer.kind === "refuse" ? Theme.danger : Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true
                 }
                 Text {
-                    width: Math.min(implicitWidth, 320); elide: Text.ElideMiddle
+                    width: Math.min(implicitWidth, 440); elide: Text.ElideMiddle
                     text: badgeLayer.h.detail || ""
                     color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fSm
                 }

@@ -24,7 +24,7 @@ Item {
     x: row.mx || 0; y: row.my || 0
     visible: !!row.id
     z: 50
-    readonly property real cardW: collapsed ? chip.width : 268
+    readonly property real cardW: collapsed ? chip.width : 300
     readonly property real cardH: collapsed ? chip.height : card.height
     readonly property bool flipX: row.mx + 14 + cardW > boundsWidth - 6
     readonly property bool flipY: row.my + 14 + cardH > boundsHeight - 6
@@ -64,7 +64,8 @@ Item {
             anchors.centerIn: parent; spacing: 6
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: m.failed ? "!" : m.done || m.available ? "✓" : m.cancelled ? "×" : Math.round(m.progress * 100) + "%"
+                // "Available" still copying in the background keeps showing its progress
+                text: m.failed ? "!" : m.cancelled ? "×" : m.done || m.progress >= 1 ? "✓" : Math.round(m.progress * 100) + "%"
                 color: m.tone; font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true
             }
             Text {
@@ -82,7 +83,7 @@ Item {
         id: card
         visible: !m.collapsed
         x: m.flipX ? -width - 10 : 10; y: m.flipY ? -height - 10 : 10
-        width: 268; height: col.implicitHeight + 20; radius: Theme.radiusLg
+        width: 300; height: col.implicitHeight + 20; radius: Theme.radiusLg
         color: Theme.alpha(Theme.surface0, 0.95)
         border.width: 1; border.color: Theme.alpha(m.tone, 0.85)
         // dark halo: the card stays legible on bright remote content
@@ -96,7 +97,7 @@ Item {
                 Column {
                     width: parent.width - glyph.width - closeBtn.width - 18; spacing: 2
                     anchors.verticalCenter: parent.verticalCenter
-                    Text { width: parent.width; elide: Text.ElideMiddle; text: m.row.title || "Files"; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true }
+                    Text { width: parent.width; elide: Text.ElideRight; text: m.row.title || "Files"; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true }
                     Text {
                         width: parent.width; elide: Text.ElideRight
                         text: m.failed ? (m.row.errorText || "Failed") : m.waiting ? "Waiting for your confirmation" : m.available ? (m.row.lazy ? "Available" : (m.row.headline || "Available"))

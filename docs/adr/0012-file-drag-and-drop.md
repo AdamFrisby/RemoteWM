@@ -181,3 +181,91 @@ run `dragOut` when the pointer leaves a remote window with a button held and sta
 `TransferStarted{receiver}` (`topLevelPaths()`, staging root `$XDG_CACHE_HOME/rws/drops`, cleanup), call
 `endDragOut` once the local drop is decided, carry `rws::transfer` messages as bytes over core IPC to the RDP
 worker, and serve cliprdr `FileContents` from descriptors (README).
+
+## As built: Phase 2 (2026-12-06)
+
+Code: `apps/core/src/transfers.{h,cpp}` (orchestration, policy, audit; client contract in `apps/core/README.md`
+"File drag and drop"), proto field range 450–499 in `core_api.proto` and `worker_control.proto`,
+`workers/rdp/engine/{include/rws/rdp/file_clip.h,src/file_clip.cpp}` + the cliprdr callbacks in `engine.cpp` and
+`workers/rdp/worker/file_clip_bridge.h`, `apps/shell/src/transfer_controller.*` + `core_backend_transfers.cpp` and
+the QML `TransferDropZone`, `TransferBadge`, `LandingMarker`, `TransfersTray`, `TransferRow`, `TransferGlyph`,
+`TransferConfirmDialog`; CLI `rws transfer list|show|cancel|confirm|send|relay|accept|drag-out`.
+
+What was built and how it behaves:
+
+- **Transfers are core objects** (`Transfer`: id, direction to-remote / from-remote / relay, source and target party
+  with name, window, trust zone and tier, mechanism, counts, total, state, bytes, rate, ETA, error token + text,
+  staged paths). States: awaiting confirmation, speculative, preparing, transferring, **available** (the target
+  application has the files, bytes still moving), complete, failed, cancelled, refused, **offered** (files copied on
+  an RDP endpoint, fetched only when the user accepts). Finished transfers are kept (50) for the tray and the CLI.
+- **Policy before any byte moves**, in this order: shield / controller lock / sleep shield; view-only profile; the
+  route (VNC without an agent: "Not supported: VNC"; an RDP session without cliprdr file streams; clipboard
+  direction of the profile, since drop by paste rides the clipboard channel); manifest limits; then the clipboard
+  **trust matrix**: a denied cell refuses (`refused_zone`), crossing zones always asks (`transfer_confirmation`
+  event, 60 s, hosts / zones / count / size, never names), a zone that asks for itself (production) asks too.
+  Hover (speculative) never asks: it waits, and the dialog comes at the drop. Refusals are audited
+  (`file.transfer.refused`); allowed transfers get `file.transfer.start` / `.end` (transfer id, direction,
+  mechanism, endpoints, zones, files, bytes, bytes done, remote reads, outcome, reason) and confirmations
+  `file.transfer.confirmed` / `.declined`. No file names in audit records or logs.
+- **The shell never touches file bytes.** A Qt drop yields local paths (remote URLs refuse the whole drop); core
+  builds the manifest and opens every file itself at that moment (`FdFileSource::openAll` for agents, its own
+  `O_NOFOLLOW` descriptors for RDP).
+- **Tier 1 agents**: hover > 300 ms offers speculatively (only to agents: on RDP an announce would replace the
+  remote clipboard), leaving or Esc cancels (the agent deletes what it prefetched), the drop commits with
+  `drop(window, point)`; with `lazy_tree` the state goes *available* within milliseconds and hydration continues.
+  A drop on a whole-desktop tile picks the topmost window under the point. The agent assigns its own transfer id
+  (`TransferRt::wire`), so core's id and the agent's staging directory name differ.
+- **Drag-out**: when the pointer leaves an agent window with the left button held the shell sends `DragOut`; core
+  answers once the agent caught the drag (`drag_source`), pulls into `$XDG_CACHE_HOME/rws/drops/<id>/files`
+  (24 h cleanup every 10 min, `Options::dropsMaxAgeS`), and the transfer row carries the staged paths as soon as
+  the manifest is known; the shell then starts a `QDrag` (text/uri-list + `application/x-rws-transfer`) and ends
+  the remote drag with the outcome (`EndDragOut`: a completed copy, never a move). One attempt per press; a press
+  that only selected text ("no drag") gives the button back to the window silently.
+- **Relay A → B**: a drag-out dropped on another endpoint's window of the same shell becomes a relay. Agent targets
+  read through `RelaySource` (B's reads block on A's receiver; demand reads jump A's queue), RDP targets start when
+  A's files are staged. Dropped back onto the endpoint it came from, the staged copy is dropped as ordinary files.
+  **Deviation:** the controller-side "bounded cache" is the source transfer's staging (whole files, removed when
+  the relay finished), not a size-bounded cache.
+- **RDP (tier 0)**: core sends `FileClipboardOffer` (Windows-sanitised names, `<= 259` UTF-16 units per path) and
+  the descriptors four per `FileClipboardFds` (the IPC limit); the worker announces `FileGroupDescriptorW` +
+  `Preferred DropEffect` (copy) once it has all of them, answers the descriptor list, and serves
+  `FileContentsRequest` SIZE / RANGE from those descriptors only, clamped to the declared size (a grown file is
+  never read past it, a shrunk one fails the read). Drop by paste: activate the RemoteApp window, click at the drop
+  point, Ctrl+V (profile option `file_auto_paste=off` or `--auto-paste off` only places the files on the
+  clipboard). The client advertises `CB_STREAM_FILECLIP_ENABLED | CB_FILECLIP_NO_FILE_PATHS |
+  CB_HUGE_FILE_SUPPORT_ENABLED`. Completion = every file read to its end by the server; an application that skips
+  files (e.g. Windows' "don't copy" on a name clash) leaves the transfer *available* until the remote clipboard
+  changes or the user cancels — the descriptors stay open meanwhile. Remote → local: the server's descriptor list
+  is decoded strictly (count bounded by data length, names NUL-terminated, valid UTF-16, relative, no `..`, no
+  drive letters, no control characters) into an *offered* transfer; accepting it pulls ranges
+  (`RemoteFileRead` → `FileContentsRequest` RANGE, short answers completed) through a `transfer::Receiver` whose
+  SHA-256 check covers the staging only (cliprdr carries no hashes); the files then land on this computer's
+  clipboard (`text/uri-list` + `x-special/gnome-copied-files`) and a notification says so.
+- **Shell UX**: `TransferDropZone` on Desktop-mode frames (remote windows and agentless remote desktops) and tiles;
+  cursor badge per tier ("Drop on <host> — <window>", "Paste into <window> (RemoteApp)", "Paste into <host>
+  (Remote Desktop)", "Not supported: VNC", "Blocked: the shield is up", "Only local files can be dropped") with
+  count and size; landing marker in the target frame (follows it), "Available" / "Copying — drops when ready",
+  progress, size · rate · ETA, cancel, collapses to a chip with its percentage, error chips with the reason;
+  transfers tray in the task bar and the tiles top rail (progress ring, count, cancel / paste here / show / copy /
+  dismiss); confirmation dialog; drag-out card on the local drag; in-shell toast and `notify-send` for files that
+  arrive here (a drag-out is announced only after its drag ended and not when it was relayed).
+- **Not done / not verified**: Zone.Identifier and the Windows / macOS agents (Phase 3); speculative start for RDP;
+  drag-out of RDP windows (copy there and accept from the tray instead); pausing; drag-out on a Wayland
+  controller (only X11 / Xvfb); the OS notification (`notify-send` is absent from the test image: only the in-shell
+  toast was seen); drops on tiles (implemented, not exercised); whether Mousepad opened dropped files (the drops
+  completed; the editor was not inspected); lazy files of the Linux agent are
+  mode 0444 in the FUSE view, so a file manager that copies from it creates read-only copies (agent finding).
+
+Verified end to end (screenshots `docs/architecture/e2e-dnd-*.png`, harness `tests/dnd-e2e/harness.sh`: real
+`rws-core` + `rws-shell` in Desktop mode on Xvfb, real XDND drags with `xdotool` from a local Qt drag source):
+local files incl. a 1 GiB file dropped on Thunar in the XFCE VM (lazy: Thunar's own copy dialog read the FUSE view
+while hydration ran at ~120 MB/s; SHA-256 equal); drag-out of two
+files from Thunar (XFCE VM) into a local Qt target (SHA-256 equal) and relayed onto Thunar in another endpoint (a dockerised Linux desktop; SHA-256 equal);
+cross-zone confirmation; VNC refusal; Windows 11 (fresh `clean` clone): drop by paste into a RemoteApp Explorer
+folder (files, a nested folder, a non-ASCII name, the 1 GiB file at ~23 MB/s with Windows' own copy dialog and its
+name-clash dialog; SHA-256 equal over SSH), into the full desktop, and Windows → this computer (copied in a
+RemoteApp Explorer, accepted from the tray, SHA-256 equal). Tests: `rws_core_integration_tests` (`*Transfer*`:
+policy, audit, confirmation, RDP paste / pull / disconnect with the mock worker, agent drop + speculative cancel,
+drag-out + relay between two real agents with real Qt XDND peers, agent loss mid-transfer), `rws_rdp_engine_tests`
+(`FileClip*`), `rws_rdp_cliprdr_tests` (the engine's cliprdr callbacks against a fake server), `rws_shell_tests`
+(`Transfers*`).
