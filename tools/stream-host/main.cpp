@@ -1,7 +1,7 @@
 // remotewm-stream-host: Linux X11 sender of the RemoteWM native stream (ADR 0013). remotewm-companion launches one per
 // stream session (scope `stream`, apps/companion/server/stream_service.cpp); the lab runs it by hand.
 //
-//   remotewm-stream-host --display :1 [--listen 0.0.0.0:47700] [--transport udp|quic] [--codec
+//   remotewm-stream-host --display :1|wayland [--listen 0.0.0.0:47700] [--transport udp|quic] [--codec
 //   tiles-lz4|tiles-zstd|h264|hevc|av1]
 //                   [--sw] [--bitrate-kbps N] [--vbv-frames N] [--rc VBR|CBR|CQP] [--max-fps N] [--threads N]
 //                   udp:  --psk-file F | --psk-fd N   quic: --cert F --key F --peer-fingerprint HEX [--cc
@@ -10,6 +10,9 @@
 //                   [--ready-fd N]   write "READY <udp-port> <width> <height> <codec> <capture>\n" once listening
 //                   [--session]      serve one client, exit when it is gone (or never arrives)
 //                   [--console-policy show|withhold|handoff] [--greeter] [--run-as USER]   (ADR 0014, below)
+//
+// --display wayland (or wayland-N, or a Wayland socket path): KDE Plasma's KWin through its privileged screencast and
+// fake_input (ADR 0015, kwin_capture.h); needs the desktop file that grants them (remotewm-wayland-agent install).
 //
 // Console state (ADR 0014): the sender reports what seat0 shows (logind; console_state.h) in the stream's Status flags.
 //   withhold  the controller lacks scope `unlock`: while the session is locked or seat0 shows a greeter / another
@@ -35,6 +38,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <string>
 
 #include "console_state.h"
@@ -44,6 +49,9 @@
 #include "remotewm/stream/transport_factory.h"
 #include "remotewm/stream/wire.h"
 #include "x11_capture.h"
+#ifdef REMOTEWM_STREAMHOST_KWIN
+#include "kwin_capture.h"
+#endif
 
 using namespace remotewm;
 using namespace remotewm::stream;
@@ -52,6 +60,10 @@ using remotewm::streamhost::ConsoleProbe;
 using remotewm::streamhost::ConsoleView;
 using remotewm::streamhost::X11Capture;
 using remotewm::streamhost::X11Injector;
+#ifdef REMOTEWM_STREAMHOST_KWIN
+using remotewm::streamhost::KWinCapture;
+using remotewm::streamhost::KWinInjector;
+#endif
 
 namespace {
 
@@ -345,23 +357,74 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     o.send.log = [](const std::string& s) { std::fprintf(stderr, "remotewm-stream-host: %s\n", s.c_str()); };
 
-    auto cap = X11Capture::open(o.display);
-    if (!cap) {
-        std::fprintf(stderr, "remotewm-stream-host: %s\n", cap.error().message.c_str());
+    // ADR 0015: "--display wayland" (or wayland-N / a socket path) = KDE Plasma's KWin, else an X display.
+    const bool wayland = o.display == "wayland" || o.display.rfind("wayland-", 0) == 0 ||
+                         (!o.display.empty() && o.display.front() == '/');
+    std::unique_ptr<X11Capture> x11cap;
+    std::unique_ptr<X11Injector> x11inj;
+    std::unique_ptr<CaptureSource> inner;
+    std::function<void(const InputEvent&)> injectRaw;
+    std::function<void()> flushRaw = [] {};
+    std::string captureName = o.greeter ? "x11-xdamage-xshm-greeter" : "x11-xdamage-xshm";
+    if (wayland) {
+#ifdef REMOTEWM_STREAMHOST_KWIN
+        auto kcap = KWinCapture::open(o.display);
+        if (!kcap) {
+            std::fprintf(stderr, "remotewm-stream-host: %s\n", kcap.error().message.c_str());
+            return 3;
+        }
+        auto kinj = KWinInjector::open(o.display, (*kcap)->geometry());
+        if (!kinj) {
+            std::fprintf(stderr, "remotewm-stream-host: %s\n", kinj.error().message.c_str());
+            return 3;
+        }
+        std::shared_ptr<KWinInjector> injector(std::move(*kinj));
+        injectRaw = [injector](const InputEvent& e) { injector->handle(e); };
+        inner = std::move(*kcap);
+        captureName = "kwin-screencast";
+#else
+        std::fprintf(stderr, "remotewm-stream-host: built without KWin (Wayland) capture\n");
         return 3;
-    }
-    auto inj = X11Injector::open(o.display);
-    if (!inj) {
-        std::fprintf(stderr, "remotewm-stream-host: %s\n", inj.error().message.c_str());
-        return 3;
+#endif
+    } else {
+        auto cap = X11Capture::open(o.display);
+        if (!cap) {
+            std::fprintf(stderr, "remotewm-stream-host: %s\n", cap.error().message.c_str());
+            return 3;
+        }
+        auto inj = X11Injector::open(o.display);
+        if (!inj) {
+            std::fprintf(stderr, "remotewm-stream-host: %s\n", inj.error().message.c_str());
+            return 3;
+        }
+        x11cap = std::move(*cap);
+        x11inj = std::move(*inj);
+        inner = std::make_unique<X11Source>(*x11cap);
+        X11Injector* xi = x11inj.get();
+        injectRaw = [xi](const InputEvent& e) {
+            switch (e.kind) {
+                case InputKind::Key:
+                    xi->key(static_cast<std::uint32_t>(e.a), static_cast<std::uint32_t>(e.b), e.pressed);
+                    break;
+                case InputKind::PointerAbs:
+                    xi->pointer(e.a, e.b, e.c);
+                    break;
+                case InputKind::Wheel:
+                    xi->wheel(e.a, e.b);
+                    break;
+                case InputKind::ReleaseAll:
+                    xi->releaseAll();
+                    break;
+            }
+        };
+        flushRaw = [xi] { xi->flush(); };
     }
     if (!o.runAs.empty() && !dropPrivileges(o.runAs)) {
         std::fprintf(stderr, "remotewm-stream-host: cannot drop privileges to %s\n", o.runAs.c_str());
         return 3;
     }
-    X11Source x11(**cap);
     std::atomic<bool> inputOk{true};
-    ConsoleSource source(x11, o, inputOk);
+    ConsoleSource source(*inner, o, inputOk);
     {  // ADR 0014: started for a display seat0 does not show (handoff / greeter): say so instead of serving it.
         const auto d = source.decision();
         const bool wrong = o.greeter ? d.view != ConsoleView::Greeter
@@ -396,38 +459,23 @@ int main(int argc, char** argv) {
         tr = std::move(*t);
     }
     Transport& t = *tr;
-    std::fprintf(stderr, "remotewm-stream-host: %s, listening %s:%u (%s)\n", (*cap)->describe().c_str(),
+    std::fprintf(stderr, "remotewm-stream-host: %s, listening %s:%u (%s)\n", inner->describe().c_str(),
                  o.net.host.c_str(), boundPort, t.describe().c_str());
     if (o.readyFd >= 0) {
         char line[160];
-        const int n =
-            std::snprintf(line, sizeof line, "READY %u %u %u %s %s\n", boundPort, (*cap)->width(), (*cap)->height(),
-                          codecName(o.send.enc.codec), o.greeter ? "x11-xdamage-xshm-greeter" : "x11-xdamage-xshm");
+        const int n = std::snprintf(line, sizeof line, "READY %u %u %u %s %s\n", boundPort, inner->width(),
+                                    inner->height(), codecName(o.send.enc.codec), captureName.c_str());
         (void)!::write(o.readyFd, line, static_cast<std::size_t>(n));
         ::close(o.readyFd);
     }
 
-    X11Injector& injector = **inj;
     const auto exit = runSender(
         t, source,
         [&](const InputEvent& e) {
             if (!inputOk && e.kind != InputKind::ReleaseAll)
                 return;  // ADR 0014: nothing reaches a screen this controller may not see (or that is not on seat0)
-            switch (e.kind) {
-                case InputKind::Key:
-                    injector.key(static_cast<std::uint32_t>(e.a), static_cast<std::uint32_t>(e.b), e.pressed);
-                    break;
-                case InputKind::PointerAbs:
-                    injector.pointer(e.a, e.b, e.c);
-                    break;
-                case InputKind::Wheel:
-                    injector.wheel(e.a, e.b);
-                    break;
-                case InputKind::ReleaseAll:
-                    injector.releaseAll();
-                    break;
-            }
-            injector.flush();
+            injectRaw(e);
+            flushRaw();
         },
         o.send, gStop);
     std::fprintf(stderr, "remotewm-stream-host: ended (%s%s)\n", toString(exit),

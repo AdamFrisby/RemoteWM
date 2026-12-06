@@ -19,6 +19,17 @@ target_include_directories(remotewm_streamhost_console PUBLIC ${CMAKE_CURRENT_SO
 target_link_libraries(remotewm_streamhost_console PUBLIC remotewm::stream PkgConfig::REMOTEWM_STREAMHOST_SYSTEMD PRIVATE remotewm::build_flags)
 add_executable(remotewm-stream-host main.cpp x11_capture.cpp)
 target_link_libraries(remotewm-stream-host PRIVATE remotewm::stream remotewm_streamhost_console PkgConfig::REMOTEWM_STREAMHOST_X11 remotewm::build_flags)
+# ADR 0015: KDE Plasma (KWin) Wayland capture + input, when hosts/remotewm-host/linux built its KWin library.
+if(TARGET remotewm::kwin)
+  target_sources(remotewm-stream-host PRIVATE kwin_capture.cpp)
+  target_link_libraries(remotewm-stream-host PRIVATE remotewm::kwin)
+  target_compile_definitions(remotewm-stream-host PRIVATE REMOTEWM_STREAMHOST_KWIN=1)
+  remotewm_add_test(remotewm_streamhost_kwin_tests SOURCES tests/kwin_capture_test.cpp kwin_capture.cpp
+    DEPS remotewm::stream remotewm::kwin LABELS unit)
+  if(TARGET remotewm_streamhost_kwin_tests)
+    target_include_directories(remotewm_streamhost_kwin_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  endif()
+endif()
 # ADR 0014: root helper that starts a sender on the display manager greeter's X display for the user's companion.
 add_executable(remotewm-greeter-helper greeter_helper.cpp)
 target_link_libraries(remotewm-greeter-helper PRIVATE remotewm_streamhost_console remotewm::build_flags)

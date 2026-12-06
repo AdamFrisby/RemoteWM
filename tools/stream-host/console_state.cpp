@@ -50,7 +50,12 @@ ConsoleDecision decideConsole(const SeatFacts& seat, uid_t uid, const std::strin
         d.locked = anyUserDesktop;
         return d;
     }
-    if (!greeterMode && active->uid == uid && active->display == display) {
+    // ADR 0015: a Wayland sender ("wayland", "wayland-N", a socket path) serves the user's Wayland session, which
+    // logind lists without an X display.
+    const bool waylandSender =
+        display == "wayland" || display.rfind("wayland-", 0) == 0 || (!display.empty() && display.front() == '/');
+    const bool ourDisplay = waylandSender ? active->type == "wayland" : active->display == display;
+    if (!greeterMode && active->uid == uid && ourDisplay) {
         d.view = ConsoleView::Ours;
         d.locked = active->lockedHint || seat.screenSaverActive;
         d.flags = d.locked ? (kStatusSecureDesktop | kStatusLocked) : 0;

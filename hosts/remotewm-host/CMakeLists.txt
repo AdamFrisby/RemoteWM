@@ -35,6 +35,11 @@ endif()
 # macOS backend: its portable helpers + Linux unit tests everywhere else, the app bundle on APPLE (macos/).
 add_subdirectory(macos)
 
+# Linux Wayland backend (KDE Plasma / KWin, ADR 0015): remotewm-wayland-agent + the KWin pieces remotewm-stream-host uses.
+if(NOT APPLE)
+  add_subdirectory(linux)
+endif()
+
 # The Windows backend's pure key-injection decisions (windows/key_plan.h), unit-tested here.
 remotewm_add_test(remotewm_host_win_key_plan_tests SOURCES windows/tests/key_plan_test.cpp)
 if(TARGET remotewm_host_win_key_plan_tests)

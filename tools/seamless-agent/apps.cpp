@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -16,11 +17,18 @@
 #include <set>
 
 #include "image.h"
-#include "x11.h"
 
 using namespace remotewm::seamless;
 
 namespace remotewm::agent {
+
+namespace {
+std::uint64_t steadyMs() {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+}  // namespace
 
 namespace {
 constexpr std::size_t kMaxDesktopFileBytes = 128 * 1024;
@@ -373,7 +381,7 @@ std::string AppCatalogue::signature() const {
 }
 
 void AppCatalogue::refresh() {
-    const std::uint64_t now = nowMs();
+    const std::uint64_t now = steadyMs();
     if (scanned_ && now < lastCheck_ + 1000)
         return;
     lastCheck_ = now;

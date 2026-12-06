@@ -102,3 +102,24 @@ TEST(ConsoleState, AnotherUsersSessionIsNotOurs) {
     f.activeId.clear();  // VT switch in progress
     EXPECT_EQ(decideConsole(f, 1000, ":0", false).view, ConsoleView::Other);
 }
+
+// ADR 0015: a KWin sender (--display wayland) serves the user's Wayland session (logind: no X display, type wayland);
+// kscreenlocker sets LockedHint.
+TEST(ConsoleState, WaylandSenderServesTheUsersWaylandSession) {
+    SeatFacts f;
+    f.known = true;
+    f.activeId = "1";
+    f.sessions = {session("1", "user", "wayland", "", 1000)};
+    auto d = decideConsole(f, 1000, "wayland", false);
+    EXPECT_EQ(d.view, ConsoleView::Ours);
+    EXPECT_EQ(d.flags, 0);
+    f.sessions[0].lockedHint = true;
+    d = decideConsole(f, 1000, "wayland-0", false);
+    EXPECT_EQ(d.view, ConsoleView::Ours);
+    EXPECT_TRUE(d.locked);
+    EXPECT_EQ(d.flags, kStatusSecureDesktop | kStatusLocked);
+    // An X display never matches a Wayland session, and a Wayland sender never matches an X11 session.
+    EXPECT_EQ(decideConsole(f, 1000, ":0", false).view, ConsoleView::Other);
+    f.sessions[0].type = "x11";
+    EXPECT_EQ(decideConsole(f, 1000, "wayland", false).view, ConsoleView::Other);
+}
