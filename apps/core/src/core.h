@@ -716,7 +716,7 @@ private:
         std::uint64_t clientSerial = 0;
         bool lazy = false;  // size unknown at offer time: content is fetched only on paste
         bool hasText = true;
-        std::set<int> richFormats;  // v1::ClipboardFormat values other than text that the origin offers
+        std::set<int> richFormats{};  // v1::ClipboardFormat values other than text that the origin offers
     };
     std::map<clipboard::EntryId, OfferRef> offers_;  // broker entry -> origin worker offer
     struct Delivery {

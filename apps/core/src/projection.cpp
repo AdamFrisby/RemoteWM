@@ -625,14 +625,14 @@ Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result, 
         cc::StartProjectionRequest request;
         bool confirm = false;
         // results
-        Enumeration enumeration;
+        Enumeration enumeration{};
         v1::ProjectionState failState = v1::PROJECTION_STATE_ERROR;
         Error error{ErrorCode::Cancelled, "not run"};
         bool ok = false;
         bool inactive = false;  // the source is there, but attaching needs the user's confirmation
-        std::optional<pj::VirtualDesktopDescriptor> source;
-        std::optional<cc::StartedProjection> started;
-        std::unique_ptr<cc::Tunnel> tunnel;
+        std::optional<pj::VirtualDesktopDescriptor> source{};
+        std::optional<cc::StartedProjection> started{};
+        std::unique_ptr<cc::Tunnel> tunnel{};
     };
     auto job = std::make_shared<Job>(Job{companionClient(*comp, options_.relayTimeoutMs), {}, {}, {}});
     job->selector.provider = pr.p.provider();
@@ -742,8 +742,8 @@ Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result, 
         [this, job, key, epoch, endpointKey, reattach] {
             if (endpoints_.count(endpointKey))
                 adoptEnumeration(endpointKey, job->enumeration.report, job->enumeration.desktops);
-            auto* pr = projectionByKey(key);
-            if (!pr || pr->epoch != epoch) {  // stopped / deleted while starting: release what was attached
+            auto* live = projectionByKey(key);
+            if (!live || live->epoch != epoch) {  // stopped / deleted while starting: release what was attached
                 if (job->ok) {
                     job->tunnel.reset();
                     auto client = std::make_shared<cc::Client>(job->client);
@@ -753,34 +753,34 @@ Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result, 
                 return;
             }
             if (job->source) {
-                pr->p.set_changes_physical_console(job->source->changesPhysicalConsole);
-                pr->p.set_virtual_desktop_id(job->source->id.value.toBytes());
-                pr->p.set_source_name(cleanText(job->source->displayName));
+                live->p.set_changes_physical_console(job->source->changesPhysicalConsole);
+                live->p.set_virtual_desktop_id(job->source->id.value.toBytes());
+                live->p.set_source_name(cleanText(job->source->displayName));
             }
             if (!job->ok && reattach) {
                 count("projection_reattach_failures");
                 log::info(kLog, "projection.reattach_failed",
                           {{"projection", persist::idFromBytes<ProjectionId>(key).toString()},
                            {"code", toString(job->error.code)},
-                           {"attempt", static_cast<std::int64_t>(pr->reattachAttempt)}});
+                           {"attempt", static_cast<std::int64_t>(live->reattachAttempt)}});
                 const auto code = job->error.code;
                 if (job->inactive) {
                     // §14.8 ReadyButInactive: never switch the endpoint's active desktop to recover a frame.
                     count("projection_ready_but_inactive");
-                    setProjectionState(*pr, v1::PROJECTION_STATE_READY,
+                    setProjectionState(*live, v1::PROJECTION_STATE_READY,
                                        "ready_but_inactive: the source was found again after the transport was lost; "
                                        "attaching changes the "
                                        "endpoint's active desktop, publish with confirm=true to do so",
                                        nullptr, true);
                 } else if (code == ErrorCode::Unavailable || code == ErrorCode::Timeout ||
                            code == ErrorCode::ResourceExhausted || code == ErrorCode::AlreadyExists) {
-                    projectionReattachFailed(*pr,
+                    projectionReattachFailed(*live,
                                              job->error);  // companion / tunnel not back yet: next attempt, or give up
                 } else {
-                    setProjectionState(*pr, job->failState, "automatic re-attach stopped: " + job->error.message,
+                    setProjectionState(*live, job->failState, "automatic re-attach stopped: " + job->error.message,
                                        &job->error);
                     notify(job->failState == v1::PROJECTION_STATE_UNBOUND ? "warning" : "error",
-                           "Projection '" + pr->p.alias() + "' was not re-attached: " + cleanText(job->error.message),
+                           "Projection '" + live->p.alias() + "' was not re-attached: " + cleanText(job->error.message),
                            endpointKey);
                 }
                 return;
@@ -790,17 +790,17 @@ Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result, 
                 log::warn(kLog, "projection.start_failed",
                           {{"projection", persist::idFromBytes<ProjectionId>(key).toString()},
                            {"code", toString(job->error.code)}});
-                setProjectionState(*pr, job->failState, job->error.message, &job->error);
-                notify("error", "Projection '" + pr->p.alias() + "' did not start: " + cleanText(job->error.message),
+                setProjectionState(*live, job->failState, job->error.message, &job->error);
+                notify("error", "Projection '" + live->p.alias() + "' did not start: " + cleanText(job->error.message),
                        endpointKey);
                 return;
             }
             if (reattach) {
                 count("projection_reattaches");
-                setProjectionState(*pr, v1::PROJECTION_STATE_STARTING,
+                setProjectionState(*live, v1::PROJECTION_STATE_STARTING,
                                    "source revalidated; re-attaching through the companion");
             }
-            projectionAttach(*pr, std::move(*job->started), std::move(job->tunnel));
+            projectionAttach(*live, std::move(*job->started), std::move(job->tunnel));
         });
     if (!st)
         return st;
@@ -1159,12 +1159,12 @@ void Core::releaseProjectionTransport(ProjectionRt& pr, bool destroyOutput) {
                 return;
             }
             log::warn(kLog, "projection.remote_stop_failed", {{"code", toString(result->error().code)}});
-            if (auto* pr = projectionByKey(key); pr && destroyOutput) {
+            if (auto* live = projectionByKey(key); live && destroyOutput) {
                 Error e = result->error();
-                pr->p.mutable_last_error()->set_code(protoCode(e.code));
-                pr->p.mutable_last_error()->set_message("destroying the virtual output failed: " +
-                                                        cleanText(e.message));
-                publishProjection(*pr);
+                live->p.mutable_last_error()->set_code(protoCode(e.code));
+                live->p.mutable_last_error()->set_message("destroying the virtual output failed: " +
+                                                          cleanText(e.message));
+                publishProjection(*live);
             }
         });
 }

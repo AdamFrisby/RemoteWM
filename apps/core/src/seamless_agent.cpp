@@ -528,12 +528,12 @@ void Core::openAgentTunnel(SessionRt& s) {
             auto* sp = sessionByKey(key);
             if (!sp || sp->agentEpoch != epoch)
                 return;  // job (and its tunnel) just go away
-            const auto st = sp->sm.state();
-            const bool attempting =
-                sp->agentOnly &&
-                (st == session::SessionState::Probing || st == session::SessionState::Reconnecting ||
-                 st == session::SessionState::Authenticating || st == session::SessionState::Connecting);
-            if (!session::isConnected(st) && !attempting)
+            const auto sessionState = sp->sm.state();
+            const bool attempting = sp->agentOnly && (sessionState == session::SessionState::Probing ||
+                                                      sessionState == session::SessionState::Reconnecting ||
+                                                      sessionState == session::SessionState::Authenticating ||
+                                                      sessionState == session::SessionState::Connecting);
+            if (!session::isConnected(sessionState) && !attempting)
                 return;
             if (!job->tunnel) {
                 count("seamless_tunnel_failures");

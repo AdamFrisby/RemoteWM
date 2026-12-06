@@ -49,7 +49,8 @@ struct Window {
 
 struct VirtualDesktop {
     std::string name;
-    std::string endpointId;  // ADR 0011: non-empty = this desktop IS that endpoint's remote desktop (no other windows)
+    std::string
+        endpointId{};  // ADR 0011: non-empty = this desktop IS that endpoint's remote desktop (no other windows)
     friend bool operator==(const VirtualDesktop&, const VirtualDesktop&) = default;
 };
 

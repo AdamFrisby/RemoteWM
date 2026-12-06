@@ -851,14 +851,14 @@ private:
                 l->set_list_id(*id);
                 l->set_cleared(parts[0] == "files_clear");
                 for (int i = 1; i < parts.size(); ++i) {
-                    const QList<QByteArray> f = parts[i].split(':');
-                    if (f.size() < 2)
+                    const QList<QByteArray> fields = parts[i].split(':');
+                    if (fields.size() < 2)
                         continue;
                     auto* e = l->add_entries();
                     e->set_index(static_cast<std::uint32_t>(i - 1));
-                    e->set_path(f[0].toStdString());
-                    e->set_directory(f.size() >= 3 && f[2] == "d");
-                    e->set_size(e->directory() ? 0 : f[1].toULongLong());
+                    e->set_path(fields[0].toStdString());
+                    e->set_directory(fields.size() >= 3 && fields[2] == "d");
+                    e->set_size(e->directory() ? 0 : fields[1].toULongLong());
                     remoteSizes_.push_back(e->size());
                 }
                 send(m);

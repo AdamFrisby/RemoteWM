@@ -1103,12 +1103,15 @@ protected:
         EXPECT_TRUE(legacy.waitEvent([&](const v1::StateEvent& e) { return e.has_window_added() || e.has_snapshot(); },
                                      0, 5000));
         for (const auto& e : legacy.events()) {
-            if (e.has_surface_changed())
+            if (e.has_surface_changed()) {
                 EXPECT_EQ(e.surface_changed().surface().shm().window_id(), 0u);
-            if (e.has_window_added())
+            }
+            if (e.has_window_added()) {
                 EXPECT_TRUE(e.window_added().window().surface_id().empty());
-            if (e.has_window_changed())
+            }
+            if (e.has_window_changed()) {
                 EXPECT_TRUE(e.window_changed().window().surface_id().empty());
+            }
         }
         EXPECT_EQ(legacy.fdsSeen(), 0u);
 

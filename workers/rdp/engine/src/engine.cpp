@@ -2048,8 +2048,11 @@ struct RdpEngine::Impl {
         if (!cb.onRailWindowPixels)
             return;
         const std::int32_t ox = w.visible.x - w.window.x, oy = w.visible.y - w.window.y;
-        const std::int32_t vw = std::min<std::int64_t>(w.visible.w, std::int64_t{surface->mappedWidth} - ox);
-        const std::int32_t vh = std::min<std::int64_t>(w.visible.h, std::int64_t{surface->mappedHeight} - oy);
+        // Both mins are bounded by visible.w/h above and by -INT32_MAX below (mapped size >= 0), so they fit.
+        const auto vw =
+            static_cast<std::int32_t>(std::min<std::int64_t>(w.visible.w, std::int64_t{surface->mappedWidth} - ox));
+        const auto vh =
+            static_cast<std::int32_t>(std::min<std::int64_t>(w.visible.h, std::int64_t{surface->mappedHeight} - oy));
         if (ox < 0 || oy < 0 || vw <= 0 || vh <= 0 || vw > 8192 || vh > 8192)
             return;
         RailPixels& px = railPixels[w.id];

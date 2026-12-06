@@ -79,8 +79,9 @@ TEST_F(TransportTest, RingDescriptorReachesReaderLateSubscriberAndLegacyShellSee
     EXPECT_EQ(legacy->fdsSeen(), 0u);
     ASSERT_TRUE(legacy->events().front().has_snapshot());
     for (const auto& s : legacy->events().front().snapshot().sessions())
-        if (s.id() == sid)
+        if (s.id() == sid) {
             EXPECT_EQ(s.surfaces_size(), 0) << "snapshot must not list a surface the client cannot open";
+        }
     EXPECT_EQ(legacy->session(sid)->surfaces_size(), 0) << "ListSessions must not list it either";
     EXPECT_TRUE(legacy->waitEvent(
         [](const v1::StateEvent& e) {
@@ -136,8 +137,9 @@ TEST_F(TransportTest, RingDescriptorReachesReaderLateSubscriberAndLegacyShellSee
     EXPECT_EQ(cli->session(sid)->surfaces_size(), 1) << "non-shell clients keep the metadata";
     // session_changed sent to the legacy shell never lists the fd-only surface either.
     for (const auto& e : legacy->events())
-        if (e.has_session_changed() && e.session_changed().session().id() == sid)
+        if (e.has_session_changed() && e.session_changed().session().id() == sid) {
             EXPECT_EQ(e.session_changed().session().surfaces_size(), 0);
+        }
     EXPECT_EQ(legacy->session(sid)->surfaces_size(), 0);
 
     // The reader leaves: the remaining fd-capable subscriber takes over and gets descriptors again.

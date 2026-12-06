@@ -377,8 +377,9 @@ TEST_F(DndFixture, HostileNamesLandSanitisedInsideTheStagingDirectory) {
         EXPECT_TRUE(c.starts_with(files.string() + "/")) << c;
         EXPECT_EQ(e.path().filename().string().find('\n'), std::string::npos);
         EXPECT_EQ(e.path().filename().string().find("\xE2\x80\xAE"), std::string::npos);
-        if (e.is_regular_file())
+        if (e.is_regular_file()) {
             EXPECT_EQ(fs::status(e.path()).permissions() & fs::perms::owner_exec, fs::perms::none);
+        }
     }
     EXPECT_EQ(count, 6u);
     EXPECT_TRUE(fs::exists(files / ".._" / "a_b.txt"));

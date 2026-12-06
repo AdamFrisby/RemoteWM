@@ -929,12 +929,12 @@ struct SeamlessDetail {
 SeamlessDetail parseSeamlessDetail(const std::string& raw) {
     SeamlessDetail out;
     const QString text = Q(raw).left(400);
-    const int at = text.lastIndexOf(S("; input="));
+    const qsizetype at = text.lastIndexOf(S("; input="));
     out.detail = (at < 0 ? text : text.left(at)).left(160);
     if (at < 0)
         return out;
     const QString tail = text.mid(at + 8);
-    const int colon = tail.indexOf(QLatin1Char(':'));
+    const qsizetype colon = tail.indexOf(QLatin1Char(':'));
     const QString role = (colon < 0 ? tail : tail.left(colon)).trimmed();
     if (role != S("owner") && role != S("shared") && role != S("observer") && role != S("unavailable")) {
         out.detail = text.left(160);

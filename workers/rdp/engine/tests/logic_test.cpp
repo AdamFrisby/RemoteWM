@@ -334,8 +334,9 @@ TEST(GfxH264, ProbeIsConsistentWithLinkedFreeRdp) {
     EXPECT_EQ(a.built, b.built);
     EXPECT_EQ(a.decoder, b.decoder);
     EXPECT_FALSE(a.detail.empty());
-    if (!a.built)
+    if (!a.built) {
         EXPECT_FALSE(a.decoder);
+    }
 }
 
 // ---- capability refusals: terminal, explained, never retried ----

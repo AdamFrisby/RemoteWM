@@ -15,9 +15,9 @@ using namespace remotewm::rdp;
 
 struct Pdu {
     std::string kind;
-    std::vector<CLIPRDR_FORMAT> formats;
-    std::vector<std::string> formatNames;
-    std::vector<std::uint8_t> data;
+    std::vector<CLIPRDR_FORMAT> formats{};
+    std::vector<std::string> formatNames{};
+    std::vector<std::uint8_t> data{};
     UINT16 flags = 0;
     UINT32 formatId = 0, generalFlags = 0;
     CLIPRDR_FILE_CONTENTS_REQUEST fileRequest{};

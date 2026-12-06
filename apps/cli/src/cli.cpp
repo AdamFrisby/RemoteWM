@@ -839,10 +839,10 @@ R<void> cmdEndpointAdd(Ctx& c) {
         return usageError("endpoint add: --gateway-username / --gateway-domain need --gateway host[:port]");
     }
     if (a.options.contains("drive")) {
-        const QString mode = a.opt("drive").toLower();
-        if (mode == "ro")
+        const QString driveMode = a.opt("drive").toLower();
+        if (driveMode == "ro")
             p->set_drive_redirection(v1::DRIVE_REDIRECTION_MODE_READ_ONLY);
-        else if (mode == "rw")
+        else if (driveMode == "rw")
             p->set_drive_redirection(v1::DRIVE_REDIRECTION_MODE_READ_WRITE);
         else
             return usageError("endpoint add: --drive expects ro or rw");

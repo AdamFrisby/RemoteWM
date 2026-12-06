@@ -426,7 +426,9 @@ TEST(AgentClientV3, RejectsAnInvalidIdentityAndDropsHostileV3Agents) {
         R"({"type":"icon","req":1,"id":2,"serial":1,"w":4096,"h":4096,"format":"argb32","data":"AAAA"})",
         R"({"type":"apps","req":1,"apps":[{"id":"../../etc/passwd"}]})",
         R"({"type":"stats","load":[1e999,0,0]})",
-        R"({"type":"focus_owner","id":1,"client":"‮"})",
+        R"({"type":"focus_owner","id":1,"client":")"
+        "\xE2\x80\xAE"
+        R"("})",  // U+202E RLO, escaped (no raw bidi in source)
     };
     for (const auto& line : hostile) {
         FakeAgent agent;

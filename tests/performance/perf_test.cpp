@@ -65,6 +65,10 @@ bool waitFor(const std::function<bool()>& pred, int timeoutMs) {
 }
 
 // ---- /proc sampling ----
+double kbToMb(long kb) {
+    return static_cast<double>(kb) / 1024.0;
+}
+
 struct ProcSample {
     double cpuSeconds = 0;  // utime + stime
     long rssKb = 0, peakKb = 0;
@@ -405,7 +409,7 @@ TEST_F(PerfWorkload, EightSessionsCoreCpuRssAndInputLatency) {
         }
         QThread::usleep(300);
     }
-    const double wall = t.elapsed() / 1000.0;
+    const double wall = static_cast<double>(t.elapsed()) / 1000.0;
     const ProcSample after = sample(pid);
     const auto diag = api_->diagnostics();
     const v1::SessionMetrics* focused = nullptr;
@@ -429,7 +433,7 @@ TEST_F(PerfWorkload, EightSessionsCoreCpuRssAndInputLatency) {
         kSessions);
     std::printf(
         "[perf] core_cpu_percent_of_one_core=%.1f core_rss_mb=%.1f core_rss_peak_mb=%.1f core_fds=%d core_threads=%d\n",
-        cpuPct, after.rssKb / 1024.0, after.peakKb / 1024.0, after.fds, after.threads);
+        cpuPct, kbToMb(after.rssKb), kbToMb(after.peakKb), after.fds, after.threads);
     std::printf("[perf] frame_notifications_per_s=%.1f frames_relayed_total=%llu focused_relay_fps=%.1f\n",
                 static_cast<double>(api_->frameEvents - framesBefore) / wall,
                 static_cast<unsigned long long>(framesRelayed), focused->relay_fps_x10() / 10.0);
@@ -445,7 +449,7 @@ TEST_F(PerfWorkload, EightSessionsCoreCpuRssAndInputLatency) {
         static_cast<unsigned long long>(workerLatencyN ? workerLatencySum / workerLatencyN : 0), workerLatencyMax);
     std::printf(
         "[perf] workers_total_cpu_s=%.1f workers_total_rss_mb=%.1f (mock pattern painter, not a protocol decoder)\n",
-        workersCpu, workersRss / 1024.0);
+        workersCpu, kbToMb(workersRss));
 
     // Sanity bounds (generous: shared CI machines). The numbers above are what gets recorded.
     EXPECT_TRUE(waitAllConnected(5000)) << "every session must still be connected";
@@ -456,8 +460,9 @@ TEST_F(PerfWorkload, EightSessionsCoreCpuRssAndInputLatency) {
     EXPECT_LT(cpuPct, 60.0);
     EXPECT_LT(after.rssKb, 256 * 1024);
     for (const auto& m : diag.session_metrics())
-        if (m.visibility() == v1::VISIBILITY_TIER_HIDDEN_PERSISTENT)
+        if (m.visibility() == v1::VISIBILITY_TIER_HIDDEN_PERSISTENT) {
             EXPECT_EQ(m.relay_fps_x10(), 0u) << "hidden sessions are suppressed";
+        }
 }
 
 TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
@@ -494,8 +499,9 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
     // One ring per session: a named object in legacy mode, otherwise one sealed memfd held by core.
     auto ringCount = [&] { return legacyRings() ? ringsOf(sessionHex_).size() : memfdRingsOf(pid); };
     ASSERT_EQ(ringCount(), static_cast<std::size_t>(kSessions));
-    if (!legacyRings())
+    if (!legacyRings()) {
         ASSERT_TRUE(ringsOf(sessionHex_).empty()) << "memfd rings have no name anywhere";
+    }
     ASSERT_EQ(childrenOf(pid).size(), static_cast<std::size_t>(kSessions));
 
     int kills = 0, victim = 0;
@@ -523,7 +529,7 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
                 nextSample += 10000;
                 samples.push_back(sample(pid));
                 std::printf("[soak] t=%llds kills=%d core_rss_mb=%.1f core_fds=%d rings=%zu workers=%zu\n",
-                            static_cast<long long>(t.elapsed() / 1000), kills, samples.back().rssKb / 1024.0,
+                            static_cast<long long>(t.elapsed() / 1000), kills, kbToMb(samples.back().rssKb),
                             samples.back().fds, ringCount(), childrenOf(pid).size());
                 std::fflush(stdout);
             }
@@ -550,7 +556,7 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
     std::printf(
         "[soak] core_rss_mb baseline=%.1f end=%.1f peak=%.1f | core_fds baseline=%d end=%d | threads baseline=%d "
         "end=%d\n",
-        baseline.rssKb / 1024.0, end.rssKb / 1024.0, end.peakKb / 1024.0, baseline.fds, end.fds, baseline.threads,
+        kbToMb(baseline.rssKb), kbToMb(end.rssKb), kbToMb(end.peakKb), baseline.fds, end.fds, baseline.threads,
         end.threads);
     std::printf("[soak] rings=%zu (%s) worker_processes=%zu workers_ever=%zu\n", rings,
                 legacyRings() ? "named shm" : "sealed memfd in core", children.size(), everSeenWorkers.size());

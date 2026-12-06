@@ -817,8 +817,9 @@ TEST(CoreBackendSeamless, WindowWithItsOwnSurfaceGetsSurfaceLocalInputAndVisibil
         EXPECT_EQ(mk.unicode_scalar(), 0u);
         EXPECT_EQ(mk.active_modifiers(), static_cast<std::uint32_t>(remotewm::input::ModShift));
         EXPECT_EQ(mk.preference(), v1::INPUT_ENCODING_PREFERENCE_PHYSICAL);
-        if (target != 0)
+        if (target != 0) {
             EXPECT_EQ(mk.keysym(), 0xffe1u);  // Shift_L
+        }
     }
     remotewm::input::KeyEvent ke;
     ke.usage = remotewm::input::key::A;
@@ -1441,8 +1442,9 @@ TEST(CoreBackendProjection, StaleTileShowsReattachProgressAndTheInspectorAsksBef
     EXPECT_EQ(visibleProgress()->property("attempt").toInt(), 2);
     EXPECT_EQ(visibleProgress()->property("max").toInt(), 5);
     spin(300);
-    if (!shots.isEmpty())
+    if (!shots.isEmpty()) {
         EXPECT_TRUE(windows.grabAll().save(shots + "/core-projection-reattach.png"));
+    }
 
     // Ready but inactive: the inspector's "publish again" only asks; Y confirms, anything else cancels.
     pp->set_state(v1::PROJECTION_STATE_READY);
@@ -1473,8 +1475,9 @@ TEST(CoreBackendProjection, StaleTileShowsReattachProgressAndTheInspectorAsksBef
     EXPECT_TRUE(panel->property("attachConfirming").toBool());
     EXPECT_EQ(f.core.commands("projection.publish"), 0);
     spin(200);
-    if (!shots.isEmpty())
+    if (!shots.isEmpty()) {
         EXPECT_TRUE(windows.grabAll().save(shots + "/core-projection-confirm.png"));
+    }
     key(Qt::Key_N, "n");  // any other key: cancelled, nothing sent
     EXPECT_FALSE(panel->property("attachConfirming").toBool());
     EXPECT_TRUE(shell.inspectorOpen());
@@ -2151,7 +2154,7 @@ TEST(CoreBackendDesktop, AnUnavailableCatalogueIsNotAToastButOtherFailuresAre) {
                      [&](const QString& e) { appSignals.push_back(e); });
     for (const auto code : {v1::ERROR_CODE_UNAVAILABLE, v1::ERROR_CODE_UNSUPPORTED}) {
         desk.appsError = code;
-        const int before = appSignals.size();
+        const qsizetype before = appSignals.size();
         f.backend->requestApps(hex(f.ep));
         ASSERT_TRUE(waitFor([&] { return appSignals.size() == before + 1; }));
         spin(30);

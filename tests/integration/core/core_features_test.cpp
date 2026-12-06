@@ -1268,8 +1268,9 @@ TEST_F(CoreFeatureTest, DiagnosticsMetricsAndRedactedBundle) {
         EXPECT_EQ(blob.find(typed), std::string::npos) << "keystrokes";
         EXPECT_EQ(blob.find(addr), std::string::npos) << "address";
         EXPECT_EQ(blob.find(user), std::string::npos) << "user name";
-        if (!namesAllowed)
+        if (!namesAllowed) {
             EXPECT_EQ(blob.find(host), std::string::npos) << "host name";
+        }
     };
     scan(d.SerializeAsString(), "GetDiagnostics", false);
     dg.mutable_get_diagnostics()->set_include_names(true);

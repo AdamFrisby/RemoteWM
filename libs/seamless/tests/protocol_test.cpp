@@ -113,8 +113,9 @@ TEST(Protocol, SanitizeStripsControlsAndBidiOverrides) {
     EXPECT_EQ(sanitizeDisplayText("x\xE2\x81\xA6y\xE2\x81\xA9z"), "xyz");      // LRI / PDI
     EXPECT_EQ(sanitizeDisplayText("\xC2\x9B[31m"), "[31m");                    // C1 CSI
     EXPECT_EQ(sanitizeDisplayText("caf\xC3\xA9 \xE2\x80\x94 ok"), "caf\xC3\xA9 \xE2\x80\x94 ok");
-    auto r = parseAgentMessage(
-        R"({"type":"window_added","window":{"id":1,"title":"PROD‮\u0007 db","x":0,"y":0,"w":1,"h":1}})");
+    auto r = parseAgentMessage(R"({"type":"window_added","window":{"id":1,"title":"PROD)"
+                               "\xE2\x80\xAE"  // U+202E RLO, escaped
+                               R"(\u0007 db","x":0,"y":0,"w":1,"h":1}})");
     ASSERT_TRUE(r);
     EXPECT_EQ(std::get<WindowAdded>(*r).window.title, "PROD  db");
 }

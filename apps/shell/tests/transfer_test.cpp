@@ -62,11 +62,11 @@ struct Rig {
         folder = dir.path() + "/album";
         QDir().mkpath(folder);
         QFile a(fileA);
-        a.open(QIODevice::WriteOnly);
+        EXPECT_TRUE(a.open(QIODevice::WriteOnly)) << qPrintable(fileA);
         a.write(QByteArray(1500, 'a'));
         a.close();
         QFile b(fileB);
-        b.open(QIODevice::WriteOnly);
+        EXPECT_TRUE(b.open(QIODevice::WriteOnly)) << qPrintable(fileB);
         b.write(QByteArray(2500, 'b'));
         b.close();
     }

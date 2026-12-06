@@ -355,11 +355,11 @@ struct WindowIcon {
 enum class IconFormat : std::uint8_t { None, Png, Argb32 };
 struct AppEntry {
     std::string id;  // desktop entry id; the only thing `launch` accepts
-    std::string name, genericName, comment;
-    std::vector<std::string> categories;
+    std::string name, genericName{}, comment{};
+    std::vector<std::string> categories{};
     IconFormat iconFormat = IconFormat::None;
     std::int32_t iconWidth = 0, iconHeight = 0;
-    std::vector<std::uint8_t> icon;  // Png: a PNG file (<= 64x64); Argb32: iconWidth*iconHeight*4 bytes as WindowIcon
+    std::vector<std::uint8_t> icon{};  // Png: a PNG file (<= 64x64); Argb32: iconWidth*iconHeight*4 bytes as WindowIcon
     bool operator==(const AppEntry&) const = default;
 };
 struct AppList {
