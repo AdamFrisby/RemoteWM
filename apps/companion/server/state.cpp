@@ -17,6 +17,9 @@
 
 #include <google/protobuf/util/json_util.h>
 
+#ifdef interface
+#undef interface  // <windows.h> (objbase.h) defines it; companion_state.proto has a field of that name
+#endif
 #include "companion_state.pb.h"
 #include "state.h"
 #include "rws/base/ids.h"

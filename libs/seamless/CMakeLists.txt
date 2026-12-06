@@ -7,9 +7,10 @@ if(NOT TARGET rws::transfer)
   add_subdirectory(${CMAKE_SOURCE_DIR}/libs/transfer ${CMAKE_BINARY_DIR}/libs/transfer)
 endif()
 set(RWS_SEAMLESS_SOURCES src/types.cpp src/tracker.cpp src/host_color.cpp src/geometry.cpp src/policy.cpp src/protocol.cpp
-    src/capabilities.cpp src/json_min.cpp src/agent_client.cpp src/frame_codec.cpp)
+    src/capabilities.cpp src/json_min.cpp src/frame_codec.cpp)
 if(NOT WIN32)
-  list(APPEND RWS_SEAMLESS_SOURCES src/agent_transfer.cpp)  # AgentClient's transfer connection (POSIX sockets)
+  # AgentClient and its transfer connection (POSIX sockets). rws-host for Windows only needs the protocol codecs.
+  list(APPEND RWS_SEAMLESS_SOURCES src/agent_client.cpp src/agent_transfer.cpp)
 endif()
 rws_add_library(seamless
   SOURCES ${RWS_SEAMLESS_SOURCES}

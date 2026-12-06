@@ -21,6 +21,9 @@ namespace rws::host {
 namespace {
 
 constexpr const char* kLog = "host.agent";
+// rws-host speaks protocol v3 (ADR 0010). v4 (ADR 0012 file transfers) is not implemented by rws-host yet: it is
+// never offered, so v4 controllers negotiate v3 with it.
+constexpr int kEngineMaxVersion = 3;
 
 std::uint64_t nowMs() {
     using namespace std::chrono;
@@ -302,7 +305,7 @@ struct AgentEngine::Impl {
     Hello makeHello() const {
         Hello h;
         h.agent = b.agentName();
-        h.maxVersion = kProtocolVersionMax;
+        h.maxVersion = kEngineMaxVersion;
         h.desktopWidth = std::max(1, desktopW);
         h.desktopHeight = std::max(1, desktopH);
         h.mode = SeamlessMode::RegionCarved;
@@ -363,7 +366,7 @@ struct AgentEngine::Impl {
             if (client.v2) return "already_negotiated";
             if (r.hello.version < 2) return "unsupported_version";
             client.v2 = true;
-            client.version = std::min(r.hello.version, kProtocolVersionMax);
+            client.version = std::min(r.hello.version, kEngineMaxVersion);
             if (client.version >= 3) client.ident = r.hello.client;  // validated by the parser
             HelloAck ack;
             ack.req = r.req;

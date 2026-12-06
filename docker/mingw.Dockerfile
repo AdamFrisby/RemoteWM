@@ -41,5 +41,13 @@ RUN curl -fsSL -o pb.tgz https://github.com/protocolbuffers/protobuf/releases/do
     && cmake --build b -j"$(nproc)" && cmake --install b \
     && cd .. && rm -rf protobuf-3.${PROTOBUF_VERSION} pb.tgz
 
+# The cross runtime ships no protoc: point its CMake package at the host protoc (same version) so that
+# protobuf_generate() works unchanged when cross-compiling.
+RUN cfg=$(ls ${MINGW_PREFIX}/lib/cmake/protobuf/protobuf-config.cmake) && printf '%s\n' \
+      'if(NOT TARGET protobuf::protoc)' \
+      '  add_executable(protobuf::protoc IMPORTED)' \
+      '  set_target_properties(protobuf::protoc PROPERTIES IMPORTED_LOCATION /usr/bin/protoc)' \
+      'endif()' >> "$cfg" && tail -5 "$cfg"
+
 ENV CCACHE_DIR=/ccache
 WORKDIR /src

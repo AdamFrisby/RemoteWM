@@ -1,0 +1,401 @@
+// rws-host.exe - RWS endpoint host for Windows (ADR 0011 tier 1): the companion server side + the seamless agent
+// in one per-user program. See hosts/rws-host/README.md.
+//
+//   rws-host.exe                     run (the default; what the logon autostart entry starts)
+//   rws-host.exe --install [--port N] [--no-start]
+//   rws-host.exe --uninstall [--purge]
+//   rws-host.exe --enrol [--scopes health,seamless] [--ttl 600]
+//   rws-host.exe --list-controllers | --revoke FINGERPRINT | --fingerprint | --status | --version | --help
+//   Every command accepts --out FILE (write the output there instead of the console).
+//
+// Files: %LOCALAPPDATA%\Programs\RWS Host\rws-host.exe (installed copy), %LOCALAPPDATA%\RWS Host\config.json,
+// ...\state\ (identity key, enrolled controllers, pending codes, audit.log), ...\logs\rws-host.log.
+// Logs and audit are metadata only: never codes, keys, window titles or keystrokes.
+#include "win_util.h"
+
+#include <objbase.h>
+#include <shellapi.h>
+#include <tlhelp32.h>
+
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <mutex>
+#include <thread>
+
+#include "rws/base/log.h"
+#include "rws/host/companion_host.h"
+#include "rws/host/engine.h"
+#include "rws/host/net.h"
+#include "state.h"
+#include "win_backend.h"
+
+using namespace rws;
+using namespace rws::host;
+using namespace rws::host::win;
+namespace fs = std::filesystem;
+
+namespace {
+
+const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const wchar_t* kRunValue = L"RWS Host";
+const wchar_t* kUninstallKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RWSHost";
+
+// ---- output for CLI commands (a GUI-subsystem program has no console of its own) ----
+std::wstring gOutFile;
+bool gConsoleTried = false;
+
+void out(const std::string& text) {
+    if (!gOutFile.empty()) {
+        std::ofstream f(fs::path(gOutFile), std::ios::app | std::ios::binary);
+        f << text;
+        return;
+    }
+    HANDLE h = ::GetStdHandle(STD_OUTPUT_HANDLE);
+    if ((h == nullptr || h == INVALID_HANDLE_VALUE) && !gConsoleTried) {
+        gConsoleTried = true;
+        if (::AttachConsole(ATTACH_PARENT_PROCESS)) h = ::GetStdHandle(STD_OUTPUT_HANDLE);
+        if (h == nullptr || h == INVALID_HANDLE_VALUE)
+            h = ::CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE) ::SetStdHandle(STD_OUTPUT_HANDLE, h);
+    }
+    if (h == nullptr || h == INVALID_HANDLE_VALUE) return;
+    DWORD mode = 0, written = 0;
+    if (::GetConsoleMode(h, &mode)) {
+        const std::wstring w = toWide(text);
+        ::WriteConsoleW(h, w.data(), static_cast<DWORD>(w.size()), &written, nullptr);
+    } else {
+        ::WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+    }
+}
+
+int fail(const std::string& what) {
+    out("rws-host: " + what + "\n");
+    return 1;
+}
+
+std::int64_t unixMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+fs::path stateDir() { return dataDir() / L"state"; }
+fs::path logDir() { return dataDir() / L"logs"; }
+fs::path configPath() { return dataDir() / L"config.json"; }
+
+// ---- logging: JSON lines to %LOCALAPPDATA%\RWS Host\logs\rws-host.log, rotated at 5 MiB ----
+void setupFileLog() {
+    std::error_code ec;
+    fs::create_directories(logDir(), ec);
+    static std::mutex m;
+    static fs::path file = logDir() / L"rws-host.log";
+    log::setProcessName("rws-host");
+    log::setSink([](log::Level, std::string_view, std::string_view, const std::string& line) {
+        std::lock_guard lock(m);
+        std::error_code e;
+        if (fs::exists(file, e) && fs::file_size(file, e) > (5u << 20)) fs::rename(file, logDir() / L"rws-host.log.1", e);
+        std::ofstream f(file, std::ios::app | std::ios::binary);
+        f << line << '\n';
+    });
+}
+
+// ---- running instances ----
+std::vector<DWORD> otherInstances() {
+    std::vector<DWORD> pids;
+    HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return pids;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof pe;
+    const DWORD me = ::GetCurrentProcessId();
+    for (BOOL ok = ::Process32FirstW(snap, &pe); ok; ok = ::Process32NextW(snap, &pe))
+        if (pe.th32ProcessID != me && _wcsicmp(pe.szExeFile, L"rws-host.exe") == 0) pids.push_back(pe.th32ProcessID);
+    ::CloseHandle(snap);
+    return pids;
+}
+
+// Asks running instances of this user to quit (tray window WM_CLOSE in this session), then terminates what is
+// left of them (other sessions of the same user; a process of another user cannot be opened).
+void stopInstances() {
+    HWND w = nullptr;
+    while ((w = ::FindWindowExW(nullptr, w, L"RWSHostTrayWindow", nullptr)) != nullptr) ::PostMessageW(w, WM_CLOSE, 0, 0);
+    for (int i = 0; i < 30 && !otherInstances().empty(); ++i) ::Sleep(100);
+    for (DWORD pid : otherInstances()) {
+        HANDLE p = ::OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+        if (!p) continue;
+        ::TerminateProcess(p, 0);
+        ::WaitForSingleObject(p, 3000);
+        ::CloseHandle(p);
+    }
+}
+
+bool interactiveSession() {
+    HWINSTA ws = ::GetProcessWindowStation();
+    wchar_t name[256] = {};
+    DWORD n = 0;
+    return ws && ::GetUserObjectInformationW(ws, UOI_NAME, name, sizeof name, &n) && _wcsicmp(name, L"WinSta0") == 0;
+}
+
+bool regSetString(HKEY key, const wchar_t* name, const std::wstring& value) {
+    return ::RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()), static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t))) ==
+           ERROR_SUCCESS;
+}
+bool regSetDword(HKEY key, const wchar_t* name, DWORD value) {
+    return ::RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof value) == ERROR_SUCCESS;
+}
+
+bool startDetached(const fs::path& exe) {
+    std::wstring cmd = L"\"" + exe.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!::CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr,
+                          exe.parent_path().c_str(), &si, &pi))
+        return false;
+    ::CloseHandle(pi.hThread);
+    ::CloseHandle(pi.hProcess);
+    return true;
+}
+
+// ---- commands ----
+int cmdInstall(int port, bool start) {
+    const fs::path src = selfPath(), dir = installDir(), dst = dir / L"rws-host.exe";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) return fail("cannot create " + toUtf8(dir.wstring()));
+    stopInstances();  // an older copy may be running from the install location
+    if (fs::path(src).lexically_normal() != fs::path(dst).lexically_normal()) {
+        if (!::CopyFileW(src.c_str(), dst.c_str(), FALSE)) return fail("cannot copy to " + toUtf8(dst.wstring()) + " (error " + std::to_string(::GetLastError()) + ")");
+    }
+    fs::create_directories(stateDir(), ec);
+    fs::create_directories(logDir(), ec);
+    if (port > 0) {
+        std::ofstream cfg(configPath(), std::ios::binary | std::ios::trunc);
+        cfg << "{\n  \"port\": " << port << "\n}\n";
+    }
+    HKEY run = nullptr;
+    if (::RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &run, nullptr) != ERROR_SUCCESS ||
+        !regSetString(run, kRunValue, L"\"" + dst.wstring() + L"\"")) {
+        if (run) ::RegCloseKey(run);
+        return fail("cannot register the logon autostart entry");
+    }
+    ::RegCloseKey(run);
+    HKEY un = nullptr;
+    if (::RegCreateKeyExW(HKEY_CURRENT_USER, kUninstallKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &un, nullptr) == ERROR_SUCCESS) {
+        regSetString(un, L"DisplayName", L"RWS Host");
+        regSetString(un, L"DisplayVersion", toWide(kHostVersion));
+        regSetString(un, L"Publisher", L"Remote Workspace Shell");
+        regSetString(un, L"InstallLocation", dir.wstring());
+        regSetString(un, L"DisplayIcon", dst.wstring());
+        regSetString(un, L"UninstallString", L"\"" + dst.wstring() + L"\" --uninstall");
+        regSetString(un, L"QuietUninstallString", L"\"" + dst.wstring() + L"\" --uninstall");
+        SYSTEMTIME st;
+        ::GetLocalTime(&st);
+        wchar_t date[16];
+        swprintf(date, 16, L"%04u%02u%02u", st.wYear, st.wMonth, st.wDay);
+        regSetString(un, L"InstallDate", date);
+        regSetDword(un, L"NoModify", 1);
+        regSetDword(un, L"NoRepair", 1);
+        regSetDword(un, L"EstimatedSize", static_cast<DWORD>(fs::file_size(dst, ec) / 1024));
+        ::RegCloseKey(un);
+    }
+    out("Installed RWS Host to " + toUtf8(dst.wstring()) + "\n");
+    out("Autostart: HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\RWS Host (starts at logon in your desktop session)\n");
+    out("Uninstall: Settings > Apps, or \"" + toUtf8(dst.wstring()) + "\" --uninstall\n");
+    out("Port: " + std::to_string(port > 0 ? port : kDefaultHostPort) +
+        " (TCP, mutually authenticated TLS). Windows Firewall must allow inbound connections to this program;\n"
+        "an administrator can run once:\n  New-NetFirewallRule -DisplayName \"RWS Host\" -Direction Inbound -Action Allow -Program \"" +
+        toUtf8(dst.wstring()) + "\"\n");
+    if (start) {
+        if (interactiveSession()) out(startDetached(dst) ? "Started.\n" : "Could not start it now; it starts at the next logon.\n");
+        else out("Not started: this is not an interactive desktop session. It starts at the next logon of this user.\n");
+    }
+    out("Next: rws-host.exe --enrol   prints a one-time code for the controller (rws companion enrol <host>:<port> --code-stdin).\n");
+    return 0;
+}
+
+int cmdUninstall(bool purge) {
+    stopInstances();
+    HKEY run = nullptr;
+    if (::RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &run) == ERROR_SUCCESS) {
+        ::RegDeleteValueW(run, kRunValue);
+        ::RegCloseKey(run);
+    }
+    ::RegDeleteKeyW(HKEY_CURRENT_USER, kUninstallKey);
+    const fs::path dir = installDir();
+    std::error_code ec;
+    if (purge) fs::remove_all(dataDir(), ec);
+    const bool runningFromInstall = selfPath().parent_path().lexically_normal() == dir.lexically_normal();
+    if (runningFromInstall) {
+        // A running program cannot delete itself: a hidden cmd.exe removes the folder once we have exited.
+        wchar_t sys[MAX_PATH];
+        ::GetSystemDirectoryW(sys, MAX_PATH);
+        const fs::path cmdExe = fs::path(sys) / L"cmd.exe";
+        std::wstring cmd = L"\"" + cmdExe.wstring() + L"\" /c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + dir.wstring() + L"\"";
+        STARTUPINFOW si{};
+        si.cb = sizeof si;
+        PROCESS_INFORMATION pi{};
+        if (::CreateProcessW(cmdExe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, sys, &si, &pi)) {
+            ::CloseHandle(pi.hThread);
+            ::CloseHandle(pi.hProcess);
+        }
+    } else {
+        fs::remove_all(dir, ec);
+    }
+    out("RWS Host uninstalled (autostart and Apps entry removed, program folder " + toUtf8(dir.wstring()) + " removed).\n");
+    out(purge ? "Identity, enrolled controllers, configuration and logs were removed too.\n"
+              : "Identity, enrolled controllers, configuration and logs were kept in " + toUtf8(dataDir().wstring()) +
+                    " (use --uninstall --purge to remove them).\n");
+    return 0;
+}
+
+std::string hostName() { return ("rws-host " + computerName()).substr(0, 64); }
+
+Result<std::string> createCode(companion::StateStore& store, const std::string& scopesArg, long ttl) {
+    auto scopes = companion::parseScopeList(scopesArg);
+    if (!scopes) return std::unexpected(scopes.error());
+    auto code = store.createEnrolmentCode(*scopes, std::chrono::seconds(ttl), unixMs());
+    if (!code) return std::unexpected(code.error());
+    std::string granted;
+    for (int s : *scopes) granted += (granted.empty() ? "" : ",") + std::string(companion::scopeName(s));
+    return "Enrolment code (one-time, valid " + std::to_string(ttl) + " s): " + *code + "\nHost fingerprint: " + store.fingerprint() +
+           "\nScopes: " + granted + "\n";
+}
+
+int cmdEnrol(const std::string& scopes, long ttl) {
+    companion::StateStore store(stateDir(), hostScopeImplemented);
+    if (auto s = store.init(hostName()); !s) return fail(s.error().message);
+    auto text = createCode(store, scopes, ttl);
+    if (!text) return fail(text.error().message);
+    out(*text);
+    return 0;
+}
+
+int cmdRun() {
+    HANDLE single = ::CreateMutexW(nullptr, TRUE, L"Local\\RWSHost.Instance");
+    if (single && ::GetLastError() == ERROR_ALREADY_EXISTS) return 0;  // one per session
+    setupFileLog();
+    // Physical pixels everywhere (window rects, capture, SendInput).
+    using SetCtx = BOOL(WINAPI*)(HANDLE);
+    if (auto fn = reinterpret_cast<SetCtx>(reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"))))
+        fn(reinterpret_cast<HANDLE>(static_cast<LONG_PTR>(-4)));  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    net::init();
+    log::info("host", "starting", {{"version", kHostVersion}, {"interactive", interactiveSession()}});
+
+    HostServerConfig cfg;
+    cfg.name = hostName();
+    if (auto c = loadHostConfig(toUtf8(configPath().wstring()))) {
+        cfg = *c;
+        if (cfg.name == "rws-host") cfg.name = hostName();
+    } else if (c.error().code != ErrorCode::NotFound) {
+        log::error("host", "config.invalid", {{"error", c.error().message}});
+        return 1;
+    }
+    companion::StateStore store(stateDir(), hostScopeImplemented);
+    if (auto s = store.init(cfg.name); !s) {
+        log::error("host", "state.init_failed", {{"error", s.error().message}});
+        return 1;
+    }
+    WinBackend backend;
+    std::string err;
+    if (!backend.init(err)) {
+        log::error("host", "backend.init_failed", {{"error", err}});
+        return 1;
+    }
+    backend.setEnrolHandler([&store] {
+        auto text = createCode(store, "health,seamless", 600);
+        return text ? *text + "\nOn the controller: rws companion enrol <this computer>:<port> --code-stdin" : "Error: " + text.error().message;
+    });
+    AgentEngine engine(backend);
+    HostCompanionServer server(cfg, store, [&engine](SocketHandle s, const std::string& name) {
+        engine.addController(s, name);
+        return true;
+    });
+    auto port = server.start();
+    if (!port) {
+        log::error("host", "server.start_failed", {{"error", port.error().message}});
+        return 1;
+    }
+    log::info("host", "running", {{"port", *port}, {"fingerprint", store.fingerprint().substr(0, 16)}});
+    engine.run();
+    server.stop();
+    log::info("host", "stopped");
+    ::CoUninitialize();
+    if (single) ::CloseHandle(single);
+    return 0;
+}
+
+int usage() {
+    out("rws-host " + std::string(kHostVersion) + " - RWS endpoint host (companion + seamless agent) for Windows\n"
+        "  rws-host.exe                          run (normally started at logon)\n"
+        "  rws-host.exe --install [--port N] [--no-start]\n"
+        "                                        per-user install to %LOCALAPPDATA%\\Programs\\RWS Host + logon autostart\n"
+        "  rws-host.exe --uninstall [--purge]    remove it (--purge: also identity, controllers, config, logs)\n"
+        "  rws-host.exe --enrol [--scopes health,seamless] [--ttl 600]\n"
+        "                                        print a one-time enrolment code for a controller\n"
+        "  rws-host.exe --list-controllers | --revoke FINGERPRINT | --fingerprint | --status\n"
+        "  --out FILE                            write command output to FILE\n");
+    return 2;
+}
+
+}  // namespace
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    int argc = 0;
+    LPWSTR* wargv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
+    std::vector<std::string> args;
+    for (int i = 1; i < argc; ++i) args.push_back(toUtf8(wargv[i]));
+    ::LocalFree(wargv);
+    std::string cmd, scopes = "health,seamless", positional;
+    long ttl = 600;
+    int port = 0;
+    bool start = true, purge = false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto next = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
+        if (a == "--out") gOutFile = toWide(next());
+        else if (a == "--scopes") scopes = next();
+        else if (a == "--ttl") ttl = std::strtol(next().c_str(), nullptr, 10);
+        else if (a == "--port") port = std::atoi(next().c_str());
+        else if (a == "--no-start") start = false;
+        else if (a == "--purge") purge = true;
+        else if (a.starts_with("--") && cmd.empty()) cmd = a;
+        else if (!a.starts_with("--") && positional.empty()) positional = a;
+        else return usage();
+    }
+    if (port < 0 || port > 65535) return usage();
+    if (cmd.empty() || cmd == "--run") return cmdRun();
+    if (cmd == "--help" || cmd == "-h") { usage(); return 0; }
+    if (cmd == "--version") { out(std::string("rws-host ") + kHostVersion + "\n"); return 0; }
+    net::init();
+    if (cmd == "--install") return cmdInstall(port, start);
+    if (cmd == "--uninstall") return cmdUninstall(purge);
+    if (cmd == "--enrol") return cmdEnrol(scopes, ttl);
+    companion::StateStore store(stateDir(), hostScopeImplemented);
+    if (auto s = store.init(hostName()); !s) return fail(s.error().message);
+    if (cmd == "--fingerprint") { out(store.fingerprint() + "\n"); return 0; }
+    if (cmd == "--list-controllers") {
+        auto all = store.controllers();
+        if (!all) return fail(all.error().message);
+        for (const auto& c : *all) {
+            std::string sc;
+            for (int s : c.scopes) sc += (sc.empty() ? "" : ",") + std::string(companion::scopeName(s));
+            out(c.fingerprint + "  " + c.name + "  " + sc + "\n");
+        }
+        return 0;
+    }
+    if (cmd == "--revoke") {
+        if (auto s = store.revokeController(positional); !s) return fail(s.error().message);
+        out("revoked\n");
+        return 0;
+    }
+    if (cmd == "--status") {
+        const auto pids = otherInstances();
+        out(std::string("running: ") + (pids.empty() ? "no" : "yes (pid " + std::to_string(pids.front()) + ")") + "\n");
+        out("installed: " + std::string(fs::exists(installDir() / L"rws-host.exe") ? "yes, " + toUtf8(installDir().wstring()) : "no") + "\n");
+        out("data: " + toUtf8(dataDir().wstring()) + "\nfingerprint: " + store.fingerprint() + "\n");
+        auto all = store.controllers();
+        out("enrolled controllers: " + std::to_string(all ? all->size() : 0) + "\n");
+        return 0;
+    }
+    return usage();
+}
