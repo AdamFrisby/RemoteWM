@@ -24,6 +24,7 @@
 
 #include "rws/base/result.h"
 #include "rws/host/backend.h"
+#include "stream_service.h"
 
 namespace rws::companion {
 class StateStore;
@@ -38,7 +39,7 @@ namespace rws::host {
 inline constexpr const char* kHostVersion = "0.1.0";
 inline constexpr std::uint16_t kDefaultHostPort = 47810;
 
-// Scopes rws-host implements (companion.proto numbering): health (1) and seamless (12).
+// Scopes rws-host implements (companion.proto numbering): health (1), seamless (12) and stream (13, ADR 0013).
 bool hostScopeImplemented(int scope) noexcept;
 
 struct HostServerConfig {
@@ -48,6 +49,12 @@ struct HostServerConfig {
     std::chrono::milliseconds ioTimeout{5000};
     int maxConnections = 32;  // includes tunnels
     int maxTunnels = 8;
+    // RemoteWM native stream (ADR 0013): on by default for rws-host (config section "stream" overrides).
+    companion::StreamConfig stream = [] {
+        companion::StreamConfig c;
+        c.enabled = true;
+        return c;
+    }();
     Status validate() const;
 };
 
@@ -65,6 +72,8 @@ public:
 
     HostCompanionServer(HostServerConfig config, companion::StateStore& store, TunnelSink seamless, NowFn now = {});
     ~HostCompanionServer();
+    // The platform's stream sender (start_stream). Without one, start_stream answers Unsupported. Before start().
+    void setStreamService(std::shared_ptr<companion::IStreamService> s) { stream_ = std::move(s); }
     Result<std::uint16_t> start();  // the bound port
     void stop();                    // closes the listener and every connection (tunnels included), waits for them
 
@@ -87,6 +96,7 @@ private:
     std::condition_variable idle_;
     int active_ = 0;
     int tunnels_ = 0;
+    std::shared_ptr<companion::IStreamService> stream_;
 };
 
 }  // namespace rws::host

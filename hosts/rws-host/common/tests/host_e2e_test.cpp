@@ -378,3 +378,91 @@ TEST_F(HostE2ETwoSlots, AControllerBeyondTheLimitGetsAnExplicitBusyRefusal) {
 }
 
 }  // namespace
+
+// ADR 0013: start_stream on rws-host reaches the platform stream service with the session secret that the controller
+// derives from the same TLS connection (exporter), enforces scope `stream`, and answers Unsupported without a service.
+namespace {
+class FakeStreamService final : public companion::IStreamService {
+public:
+    bool available(std::string*) const override { return true; }
+    Result<companion::StreamSessionInfo> start(companion::StreamSessionArgs& a) override {
+        std::lock_guard lk(m);
+        secret.assign(reinterpret_cast<const char*>(a.secret.data()), a.secret.size());
+        owner = a.owner;
+        companion::StreamSessionInfo i;
+        i.udpPort = 7445;
+        i.width = 1280;
+        i.height = 800;
+        i.codec = a.codec.empty() ? "tiles-zstd" : a.codec;
+        i.capture = "fake";
+        return i;
+    }
+    void revokeOwner(const std::string&) override {}
+    void stopAll() override {}
+    int activeSessions() const override { return 0; }
+    std::mutex m;
+    std::string secret, owner;
+};
+}  // namespace
+
+TEST(HostStream, StartStreamKeysTheServiceFromTheExporterAndEnforcesTheScope) {
+    char tmpl[] = "/tmp/rws-host-stream-XXXXXX";
+    ASSERT_NE(::mkdtemp(tmpl), nullptr);
+    const std::filesystem::path dir = tmpl;
+    companion::StateStore store(dir / "host", hostScopeImplemented);
+    ASSERT_TRUE(store.init("stream-host"));
+    HostServerConfig cfg;
+    cfg.name = "stream-host";
+    cfg.listenAddress = "127.0.0.1";
+    cfg.port = 0;
+    auto fake = std::make_shared<FakeStreamService>();
+    {
+        HostCompanionServer server(cfg, store, {});
+        server.setStreamService(fake);
+        auto port = server.start();
+        ASSERT_TRUE(port) << port.error().message;
+        auto enrolAs = [&](const std::string& name, std::vector<int> scopes) {
+            auto cs = std::make_unique<cc::CompanionStore>(dir / ("ctl-" + name));
+            EXPECT_TRUE(cs->open(name));
+            auto code = store.createEnrolmentCode(scopes, 600s, unixMs());
+            EXPECT_TRUE(code);
+            auto rec = cs->enrolAndStore(*code, cc::CompanionAddress{"127.0.0.1", *port});
+            EXPECT_TRUE(rec);
+            auto c = *cs->clientFor(rec->companionId);
+            return std::make_pair(std::move(cs), std::move(c));
+        };
+        cc::StartStreamRequest req;
+        req.sessionId = SessionId::generate();
+        auto [vs, viewer] = enrolAs("viewer", {1, 12});
+        auto denied = viewer.startStream(req);
+        ASSERT_FALSE(denied);
+        EXPECT_EQ(denied.error().code, ErrorCode::PermissionDenied);
+        auto [ss, streamer] = enrolAs("streamer", {1, 12, 13});
+        auto h = streamer.health();
+        ASSERT_TRUE(h);
+        EXPECT_NE(std::find(h->implementedScopes.begin(), h->implementedScopes.end(), cc::Scope::Stream), h->implementedScopes.end());
+        auto started = streamer.startStream(req);
+        ASSERT_TRUE(started) << started.error().message;
+        EXPECT_EQ(started->udpPort, 7445);
+        EXPECT_EQ(started->capture, "fake");
+        std::lock_guard lk(fake->m);
+        EXPECT_EQ(fake->secret, std::string(started->sessionSecret.view()));
+        server.stop();
+    }
+    {
+        HostCompanionServer bare(cfg, store, {});  // no platform stream service
+        auto port = bare.start();
+        ASSERT_TRUE(port);
+        auto cs = std::make_unique<cc::CompanionStore>(dir / "ctl-bare");
+        ASSERT_TRUE(cs->open("bare"));
+        auto code = store.createEnrolmentCode({1, 13}, 600s, unixMs());
+        auto rec = cs->enrolAndStore(*code, cc::CompanionAddress{"127.0.0.1", *port});
+        ASSERT_TRUE(rec);
+        auto c = *cs->clientFor(rec->companionId);
+        cc::StartStreamRequest req;
+        req.sessionId = SessionId::generate();
+        EXPECT_EQ(c.startStream(req).error().code, ErrorCode::Unsupported);
+        bare.stop();
+    }
+    std::filesystem::remove_all(dir);
+}

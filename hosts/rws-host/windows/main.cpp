@@ -4,7 +4,7 @@
 //   rws-host.exe                     run (the default; what the logon autostart entry starts)
 //   rws-host.exe --install [--port N] [--no-start]
 //   rws-host.exe --uninstall [--purge]
-//   rws-host.exe --enrol [--scopes health,seamless] [--ttl 600]
+//   rws-host.exe --enrol [--scopes health,seamless,stream] [--ttl 600]
 //   rws-host.exe --list-controllers | --revoke FINGERPRINT | --fingerprint | --status | --version | --help
 //   Every command accepts --out FILE (write the output there instead of the console).
 //
@@ -29,6 +29,9 @@
 #include "rws/host/net.h"
 #include "state.h"
 #include "win_backend.h"
+#ifdef RWS_HOST_STREAM
+#include "stream_win.h"
+#endif
 
 using namespace rws;
 using namespace rws::host;
@@ -305,7 +308,7 @@ int cmdRun() {
         return 1;
     }
     backend.setEnrolHandler([&store] {
-        auto text = createCode(store, "health,seamless", 600);
+        auto text = createCode(store, "health,seamless,stream", 600);
         return text ? *text + "\nOn the controller: rws companion enrol <this computer>:<port> --code-stdin" : "Error: " + text.error().message;
     });
     AgentEngine engine(backend);
@@ -313,6 +316,14 @@ int cmdRun() {
         engine.addController(s, name);
         return true;
     });
+#ifdef RWS_HOST_STREAM
+    // RemoteWM native stream (ADR 0013): in-process DXGI sender; a controller that loses scope stream is cut off.
+    if (cfg.stream.enabled)
+        server.setStreamService(win::makeWinStreamService(cfg.stream, [&store](const std::string& fp) {
+            auto c = store.findController(fp);
+            return c && c->has(13);
+        }));
+#endif
     auto port = server.start();
     if (!port) {
         log::error("host", "server.start_failed", {{"error", port.error().message}});
@@ -333,7 +344,7 @@ int usage() {
         "  rws-host.exe --install [--port N] [--no-start]\n"
         "                                        per-user install to %LOCALAPPDATA%\\Programs\\RWS Host + logon autostart\n"
         "  rws-host.exe --uninstall [--purge]    remove it (--purge: also identity, controllers, config, logs)\n"
-        "  rws-host.exe --enrol [--scopes health,seamless] [--ttl 600]\n"
+        "  rws-host.exe --enrol [--scopes health,seamless,stream] [--ttl 600]\n"
         "                                        print a one-time enrolment code for a controller\n"
         "  rws-host.exe --list-controllers | --revoke FINGERPRINT | --fingerprint | --status\n"
         "  --out FILE                            write command output to FILE\n");
@@ -348,7 +359,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) args.push_back(toUtf8(wargv[i]));
     ::LocalFree(wargv);
-    std::string cmd, scopes = "health,seamless", positional;
+    std::string cmd, scopes = "health,seamless,stream", positional;
     long ttl = 600;
     int port = 0;
     bool start = true, purge = false;

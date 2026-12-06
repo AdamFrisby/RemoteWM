@@ -87,6 +87,7 @@ const char* opName(const pb::Request& req) {
     if (req.has_stop_projection()) return "projection.stop";
     if (req.has_projection_status()) return "projection.status";
     if (req.has_open_tunnel()) return "tunnel.open";
+    if (req.has_start_stream()) return "stream.start";
     return "other";
 }
 
@@ -102,7 +103,9 @@ int pollReadable(SocketHandle s, int timeoutMs) {
 
 }  // namespace
 
-bool hostScopeImplemented(int scope) noexcept { return scope == pb::SCOPE_HEALTH_READ || scope == pb::SCOPE_SEAMLESS_WINDOWS; }
+bool hostScopeImplemented(int scope) noexcept {
+    return scope == pb::SCOPE_HEALTH_READ || scope == pb::SCOPE_SEAMLESS_WINDOWS || scope == pb::SCOPE_STREAM;
+}
 
 Status HostServerConfig::validate() const {
     using namespace std::chrono_literals;
@@ -110,6 +113,7 @@ Status HostServerConfig::validate() const {
     if (ioTimeout < 100ms || ioTimeout > 60s) return fail(ErrorCode::InvalidArgument, "io timeout out of range");
     if (maxConnections < 1 || maxConnections > 256) return fail(ErrorCode::InvalidArgument, "max connections out of range");
     if (maxTunnels < 0 || maxTunnels > maxConnections) return fail(ErrorCode::InvalidArgument, "max tunnels out of range");
+    if (auto s = stream.validate(); !s) return s;
     return {};
 }
 
@@ -133,6 +137,17 @@ Result<HostServerConfig> loadHostConfig(const std::string& path) {
     if (f.port() != 0) c.port = static_cast<std::uint16_t>(f.port());
     if (f.limits().max_connections()) c.maxConnections = static_cast<int>(std::min<std::uint32_t>(f.limits().max_connections(), 100000));
     if (f.limits().max_tunnels()) c.maxTunnels = static_cast<int>(std::min<std::uint32_t>(f.limits().max_tunnels(), 100000));
+    if (f.has_stream()) {  // display / host_path are rws-companion (Linux) settings: rws-host captures its own console
+        const auto& sc = f.stream();
+        if (!sc.display().empty() || !sc.host_path().empty())
+            return fail(ErrorCode::InvalidArgument, "config: stream.display / stream.host_path are rws-companion settings");
+        if (sc.udp_port() > 65535) return fail(ErrorCode::InvalidArgument, "config: stream.udp_port out of range");
+        c.stream.enabled = sc.enabled();
+        c.stream.udpPort = static_cast<std::uint16_t>(sc.udp_port());
+        if (!sc.codec().empty()) c.stream.codec = sc.codec();
+        if (sc.max_sessions()) c.stream.maxSessions = static_cast<int>(std::min<std::uint32_t>(sc.max_sessions(), 1000));
+        if (sc.max_fps()) c.stream.maxFps = std::min<std::uint32_t>(sc.max_fps(), 100000);
+    }
     if (auto s = c.validate(); !s) return std::unexpected(s.error());
     return c;
 }
@@ -193,6 +208,8 @@ void HostCompanionServer::stop() {
     }
     std::unique_lock lock(mutex_);
     idle_.wait(lock, [this] { return active_ == 0; });
+    lock.unlock();
+    if (stream_) stream_->stopAll();
 }
 
 void HostCompanionServer::acceptLoop() {
@@ -367,7 +384,8 @@ std::string HostCompanionServer::handle(const std::string& bytes, tls::Connectio
         h->set_unix_time_ms(now);
         for (int s : controller->scopes) h->add_granted_scopes(static_cast<pb::Scope>(s));
         for (int sc = 1; sc <= companion::kScopeCount; ++sc)
-            if (hostScopeImplemented(sc)) h->add_implemented_scopes(static_cast<pb::Scope>(sc));
+            if (hostScopeImplemented(sc) && (sc != pb::SCOPE_STREAM || (stream_ && stream_->available(nullptr))))
+                h->add_implemented_scopes(static_cast<pb::Scope>(sc));
         return finish("health");
     }
 
@@ -434,6 +452,17 @@ std::string HostCompanionServer::handle(const std::string& bytes, tls::Connectio
         resp = reply(pb::STATUS_OK);
         resp.mutable_open_tunnel()->set_tunnel_id(tunnel.id);
         return finish("tunnel.open");
+    }
+
+    if (req.has_start_stream()) {  // ADR 0013: in-process sender keyed from this connection's TLS exporter
+        if (!controller->has(pb::SCOPE_STREAM)) {
+            resp = reply(pb::STATUS_PERMISSION_DENIED, "permission required: scope stream was not granted to this controller at enrolment");
+            return finish("stream.start");
+        }
+        std::string detail;
+        companion::serveStartStream(req.start_stream(), conn, fp, stream_.get(), resp, detail);
+        if (!detail.empty()) audit.set("stream", detail);
+        return finish("stream.start");
     }
 
     if (req.has_wake()) {

@@ -18,7 +18,7 @@ add_library(rws_host_core STATIC
 add_library(rws::host_core ALIAS rws_host_core)
 target_include_directories(rws_host_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/common/include)
 target_include_directories(rws_host_core PRIVATE ${ZLIB_INCLUDE_DIRS})
-target_link_libraries(rws_host_core PUBLIC rws::seamless rws::base rws_companion_state rws_companion_common
+target_link_libraries(rws_host_core PUBLIC rws::seamless rws::base rws_companion_state rws_companion_common rws_companion_stream
                       PRIVATE rws_companion_proto rws_companion_state_proto ${ZLIB_LIBRARIES} rws::build_flags)
 if(WIN32)
   target_link_libraries(rws_host_core PUBLIC ws2_32)
