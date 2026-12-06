@@ -80,6 +80,8 @@ Rectangle {
         anchors.right: parent.right; anchors.rightMargin: Theme.s3
         anchors.verticalCenter: parent.verticalCenter
         spacing: Theme.s2
+        // File drag and drop (ADR 0012): active and recent transfers (hidden while there are none).
+        TransfersTray { compact: true; edge: "below"; anchors.verticalCenter: parent.verticalCenter; height: 22 }
         Chip {
             visible: workspace.topologyState !== "stable"
             text: "DISPLAYS SETTLING…"; bold: true; fg: Theme.textOnAccent; bg: Theme.warn; anchors.verticalCenter: parent.verticalCenter

@@ -321,5 +321,7 @@ Window {
     EnrolDialog { id: enrolDialog; anchors.fill: parent; z: 8000; visible: shell.enrolOpen && root.isUi }
     IdentityDialog { id: identityDialog; anchors.fill: parent; z: 8200; visible: shell.identityOpen && root.isUi }
     Toasts { id: toastHost; anchors.right: parent.right; anchors.rightMargin: Theme.s4 + (inspector.visible ? inspector.width : 0); y: (root.barOnTop ? root.barHeight : 0) + Theme.s4; z: 8100; visible: !backend.shielded && root.isUi }
+    TransferBadge { anchors.fill: parent; z: 7600; visible: root.isUi }               // file drag and drop (ADR 0012)
+    TransferConfirmDialog { anchors.fill: parent; z: 8300; visible: !!(typeof transfers !== "undefined" && transfers.confirmation.id) && root.isUi }
     ShieldCurtain { id: curtain; anchors.fill: parent; z: 9000 }
 }

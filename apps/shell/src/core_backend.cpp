@@ -394,6 +394,7 @@ void CoreBackend::onConnected() {
             }
             refreshCompanions();
             loadDesktopStore();
+            loadTransfers();  // file drag and drop (ADR 0012)
         });
     });
 }
@@ -409,6 +410,10 @@ void CoreBackend::onDisconnected() {
     m_pendingEndpoints.clear();
     m_identity.clear();
     m_reviewEndpoint.clear();
+    if (!m_transfers.empty()) {  // they live in core; reloaded on reconnect
+        m_transfers.clear();
+        emit transfersChanged();
+    }
     setCoreState(was ? S("lost") : S("connecting"));
     if (was)
         emit notification(S("error"), S("Lost connection to rws-core"),
@@ -864,6 +869,8 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, rws::ipc::ReceivedFds& fds) 
                               Q(ev.notification().text()).left(160), {});
             break;
         }
+        case E::kTransferChanged:
+        case E::kTransferConfirmation: onTransferEvent(ev); break;  // file drag and drop (core_backend_transfers.cpp)
         case E::kUiCommand: {
             QVariantMap args;
             for (const auto& [k, v] : ev.ui_command().args())

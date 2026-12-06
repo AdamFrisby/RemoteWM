@@ -94,7 +94,8 @@ add_library(rws_shell_logic STATIC
   src/shell_backend.cpp src/shell_backend.h
   src/demo_backend.cpp src/demo_backend.h src/demo_desktop.cpp
   src/desktop_controller.cpp src/desktop_controller.h
-  src/core_backend.cpp src/core_backend.h
+  src/core_backend.cpp src/core_backend.h src/core_backend_transfers.cpp
+  src/transfer_controller.cpp src/transfer_controller.h
   src/workspace_controller.cpp src/workspace_controller.h
   src/shell_controller.cpp src/shell_controller.h
   src/window_manager.cpp src/window_manager.h)
@@ -105,7 +106,8 @@ set(RWS_SHELL_QML
   Theme.qml DisplayWindow.qml SeamlessHost.qml Tile.qml StateOverlay.qml Chip.qml Hatch.qml TopRail.qml OverviewView.qml CommandPalette.qml
   LeaderHud.qml ZoneEditor.qml InspectorPanel.qml ShieldCurtain.qml Toasts.qml AddEndpointDialog.qml
   WorkspaceSwitcher.qml SeamlessWindow.qml SeamlessDock.qml PillButton.qml Field.qml KeyCap.qml
-  IdentityDialog.qml EnrolDialog.qml)
+  IdentityDialog.qml EnrolDialog.qml
+  TransferGlyph.qml TransferDropZone.qml LandingMarker.qml TransferBadge.qml TransferRow.qml TransfersTray.qml TransferConfirmDialog.qml)
 set(qml_paths)
 foreach(f IN LISTS RWS_SHELL_QML)
   set_source_files_properties(qml/${f} PROPERTIES QT_RESOURCE_ALIAS ${f})
@@ -135,7 +137,7 @@ target_link_libraries(rws-shell PRIVATE rws_shell_logic rws_shell_qmlplugin rws:
 
 rws_add_test(rws_shell_tests
   SOURCES tests/test_main.cpp tests/fake_backend.h tests/layout_test.cpp tests/input_test.cpp tests/windows_test.cpp
-          tests/core_backend_test.cpp tests/desktop_test.cpp
+          tests/core_backend_test.cpp tests/desktop_test.cpp tests/transfer_test.cpp
   DEPS rws_shell_logic rws_shell_qmlplugin rws::frame)
 
 if(RWS_BUILD_TESTS AND RWS_SHELL_HAVE_WAYLAND)

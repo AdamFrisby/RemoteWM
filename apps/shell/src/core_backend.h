@@ -68,6 +68,14 @@ public:
     QVariantMap desktopState(const QString& topology) const override;
     void saveDesktopState(const QString& topology, const QVariantMap& state) override;
     void windowSizeCommand(const QString& windowId, const QString& action, const QSize& size = {}) override;
+    // ---- file drag and drop (ADR 0012; core_backend_transfers.cpp) ----
+    bool transfersSupported() const override { return m_ready; }
+    QVariantList transferRows() const override;
+    void startTransfer(const QVariantMap& request, const QString& tag) override;
+    void cancelTransfer(const QString& id) override;
+    void confirmTransfer(const QString& id, bool allow) override;
+    void dragOut(const QString& sessionId, quint64 windowId, int x, int y, int buttons, const QString& tag) override;
+    void endDragOut(const QString& id, bool dropped) override;
     // The shell presents remote windows as a window manager (ADR 0010 section 2): every windowCommand() is then
     // sent as a desktop-mode command - "minimise" is LOCAL (core only pauses this controller's stream of that
     // window; un-minimise with reportWindowVisibility(id, "visible")), "move" is refused and "moveResize" is
@@ -223,4 +231,9 @@ private:
     std::map<std::string, rws::v1::WindowPlacement> m_placements;  // by placement id bytes
     std::map<std::string, QVariantMap> m_desktopStates;            // by topology fingerprint
     bool m_placementsLoaded = false, m_desktopStatesLoaded = false;
+    // file drag and drop (core_backend_transfers.cpp)
+    void loadTransfers();
+    void onTransferEvent(const rws::v1::StateEvent& ev);
+    void storeTransfer(const rws::v1::Transfer& t, bool removed);
+    std::map<std::string, QVariantMap> m_transfers;  // by 32-hex id
 };

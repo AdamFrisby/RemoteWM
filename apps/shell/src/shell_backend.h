@@ -272,6 +272,38 @@ public:
     // merged into remoteWindows so input, focus and thumbnails take the one path every window takes.
     void setExtraWindowRows(const QVariantList& rows);
 
+    // ---- File drag and drop (ADR 0012) ----
+    // Transfer rows (TransferController documents the fields; `id` = 32 hex digits). A backend without transfers
+    // returns none and transfersSupported() false: drops on remote windows are then refused with a reason.
+    virtual bool transfersSupported() const { return false; }
+    virtual QVariantList transferRows() const { return {}; }
+    // request: paths (QStringList, local files), sessionId, windowId (remote window number, 0 = the desktop),
+    // x, y (window-local pixels; desktop pixels when windowId is 0), speculative, drop, transferId (commit /
+    // accept an existing transfer), sourceTransferId (relay), autoPaste ("" | on | off). The answer arrives as
+    // transferAnswer(tag, row, error).
+    virtual void startTransfer(const QVariantMap& request, const QString& tag) {
+        Q_UNUSED(request);
+        emit transferAnswer(tag, {}, QStringLiteral("File transfer is not available"));
+    }
+    virtual void cancelTransfer(const QString& id) { Q_UNUSED(id); }
+    virtual void confirmTransfer(const QString& id, bool allow) {
+        Q_UNUSED(id);
+        Q_UNUSED(allow);
+    }
+    // The pointer left remote window `windowId` of `sessionId` at window-local x,y with `buttons` held.
+    virtual void dragOut(const QString& sessionId, quint64 windowId, int x, int y, int buttons, const QString& tag) {
+        Q_UNUSED(sessionId);
+        Q_UNUSED(windowId);
+        Q_UNUSED(x);
+        Q_UNUSED(y);
+        Q_UNUSED(buttons);
+        emit transferAnswer(tag, {}, QStringLiteral("Drag out is not available"));
+    }
+    virtual void endDragOut(const QString& id, bool dropped) {
+        Q_UNUSED(id);
+        Q_UNUSED(dropped);
+    }
+
 signals:
     void endpointsChanged();
     void workspacesChanged();  // workspaceInfos() or activeWorkspaceId() changed
@@ -294,6 +326,10 @@ signals:
     void uiCommandRequested(const QString& id, const QVariantMap& args);
     // level: info | success | warn | error
     void notification(const QString& level, const QString& title, const QString& body);
+    // ---- File drag and drop (ADR 0012) ----
+    void transfersChanged();                                                       // transferRows() changed
+    void transferAnswer(const QString& tag, const QVariantMap& row, const QString& error);
+    void transferConfirmationRequested(const QVariantMap& row);                    // cross-zone: ask the user
 
 protected:
     void syncEndpoints(const QVariantList& rows);

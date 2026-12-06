@@ -1,5 +1,6 @@
 // Backend double for controller tests: records every effect the shell asks for, in order.
 #pragma once
+#include <functional>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QStringList>
@@ -18,6 +19,7 @@ public:
         QSize remote{1920, 1080};
         // ADR 0011: "agent" | "rail" | "" (agentless: shown as its own remote desktop in desktop mode)
         QString seamlessSource = QStringLiteral("agent");
+        QString tier;  // EndpointStatus.tier (ADR 0011): "" unknown | rws_host | agentless_rdp[_remoteapp] | agentless_vnc
     };
     FakeBackend() { setCoreState(QStringLiteral("connected")); }
 
@@ -67,7 +69,8 @@ public:
                                        {"remoteHeight", e.remote.height()},
                                        {"dynamicResolution", e.dynamicResolution},
                                        {"relativePointer", e.relativePointer},
-                                       {"seamlessSource", e.seamlessSource}});
+                                       {"seamlessSource", e.seamlessSource},
+                                       {"tier", e.tier}});
         syncEndpoints(rows);
     }
     void setShield(bool on) {
@@ -328,6 +331,39 @@ public:
         log << QStringLiteral("resize:%1:%2x%3").arg(aliasOfSession(s)).arg(px.width()).arg(px.height());
         return true;
     }
+    // ---- file drag and drop (ADR 0012): requests are logged; answers come from `transferResponder` (default: a
+    // row named after the request) or are held back when `holdTransferAnswers` (answer with answerTransfer()).
+    bool transfersSupported() const override { return transfersOn; }
+    QVariantList transferRows() const override { return transferList; }
+    void startTransfer(const QVariantMap& req, const QString& tag) override {
+        transferRequests.push_back(req);
+        log << QStringLiteral("transfer:%1").arg(tag);
+        if (holdTransferAnswers) {
+            heldTags.push_back(tag);
+            return;
+        }
+        answerTransfer(tag, transferResponder ? transferResponder(req) : QVariantMap{{"id", nextTransferId()}, {"state", req.value("speculative").toBool() ? "speculative" : "transferring"}});
+    }
+    void answerTransfer(const QString& tag, const QVariantMap& row, const QString& error = {}) { emit transferAnswer(tag, row, error); }
+    void cancelTransfer(const QString& id) override { log << QStringLiteral("transfer_cancel:") + id; }
+    void confirmTransfer(const QString& id, bool allow) override { log << QStringLiteral("transfer_confirm:%1:%2").arg(id).arg(allow); }
+    void dragOut(const QString& sessionId, quint64 windowId, int x, int y, int buttons, const QString& tag) override {
+        log << QStringLiteral("drag_out:%1:%2:%3,%4:%5").arg(sessionId).arg(windowId).arg(x).arg(y).arg(buttons);
+        heldTags.push_back(tag);
+    }
+    void endDragOut(const QString& id, bool dropped) override { log << QStringLiteral("end_drag_out:%1:%2").arg(id).arg(dropped); }
+    void setTransfers(const QVariantList& rows) {
+        transferList = rows;
+        emit transfersChanged();
+    }
+    void requestConfirmation(const QVariantMap& row) { emit transferConfirmationRequested(row); }
+    QString nextTransferId() { return QStringLiteral("%1").arg(++transferSeq, 32, 16, QLatin1Char('0')); }
+    bool transfersOn = true, holdTransferAnswers = false;
+    std::function<QVariantMap(const QVariantMap&)> transferResponder;
+    QVariantList transferRequests, transferList;
+    QStringList heldTags;
+    int transferSeq = 0;
+
     QString addEndpoint(const QVariantMap&) override { return {}; }
     void submitSecret(const QString&, const QString&) override {}
     void windowCommand(const QString& windowId, const QString& action, const QRect&) override {

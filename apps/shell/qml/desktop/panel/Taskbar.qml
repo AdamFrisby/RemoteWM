@@ -370,6 +370,8 @@ FocusScope {
         anchors.right: parent.right
         height: parent.height
         spacing: 0
+        // File drag and drop (ADR 0012): transfers tray (hidden while there are none).
+        TransfersTray { objectName: "transfersTray"; height: parent.height; edge: bar.popupEdge; overlay: bar.overlay }
         Row {
             id: tray
             height: parent.height

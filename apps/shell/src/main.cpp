@@ -27,6 +27,7 @@
 #include "core_backend.h"
 #include "demo_backend.h"
 #include "desktop_controller.h"
+#include "transfer_controller.h"
 #include "qt_input.h"
 #include "rws/base/log.h"
 #include "rws/input/keymap.h"
@@ -715,6 +716,8 @@ int main(int argc, char** argv) {
                          [demoBackend, &shell] { demoBackend->setDesktopDemo(shell.desktopMode()); });
     }
     DesktopController desktop(&backend, &workspace, &shell);
+    TransferController transfers(&backend);  // file drag and drop (ADR 0012)
+    transfers.setDesktopNotifications(!screenshotMode);
     shell.setMode(mode);
     QObject::connect(&shell, &ShellController::modeChanged, &settings, [&settings, &shell] { settings.setDisplayMode(shell.mode()); });
     const bool fullscreen = cli.isSet(fullOpt);
@@ -728,6 +731,7 @@ int main(int argc, char** argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("workspace"), &workspace);
     engine.rootContext()->setContextProperty(QStringLiteral("shell"), &shell);
     engine.rootContext()->setContextProperty(QStringLiteral("desktop"), &desktop);
+    engine.rootContext()->setContextProperty(QStringLiteral("transfers"), &transfers);
     DesktopController::installImageProvider(&engine);
     engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);
     engine.rootContext()->setContextProperty(QStringLiteral("headless"), screenshotMode);

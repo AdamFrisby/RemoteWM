@@ -45,6 +45,18 @@ Item {
 
     StateOverlay { anchors.fill: surface; ep: tile.ep }
 
+    // File drag and drop (ADR 0012): files dropped on a tile go to that endpoint's desktop at the drop point.
+    TransferDropZone {
+        anchors.fill: surface
+        enabled: !tile.thumbnail && !tile.isProjection
+        target: ({ sessionId: tile.ep.sessionId || "", endpointId: tile.item.endpointId || "" })
+        surface: surface
+    }
+    Repeater {
+        model: { var k = typeof transfers !== "undefined" && !tile.thumbnail ? transfers.markerKeys : []; var pre = "tile:" + (tile.ep.sessionId || "") + "|"; return k.filter(function (s) { return s.indexOf(pre) === 0 }) }
+        LandingMarker { required property var modelData; parent: surface; row: { transfers.markers; return transfers.marker(modelData.slice(modelData.lastIndexOf("|") + 1)) } }
+    }
+
     MouseArea {
         id: pointer
         anchors.fill: surface

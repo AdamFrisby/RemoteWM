@@ -208,9 +208,24 @@ Item {
                     var p = surface.mapToRemote(mouse.x, mouse.y, pressedButtons !== 0 && kind !== 1)
                     shell.windowPointer(item.id, kind, p.x, p.y, mouse.buttons, mouse.button, 0, 0)
                 }
-                onPositionChanged: (mouse) => send(0, mouse)
+                // Drag out (ADR 0012): the pointer leaves the window with a button held -> core catches the remote
+                // drag; while it does, pointer events are not forwarded (the agent ends the remote drag itself).
+                readonly property var xfer: typeof transfers !== "undefined" ? transfers : null
+                readonly property bool outside: containsPress && !containsMouse
+                onPositionChanged: (mouse) => {
+                    if (xfer && xfer.dragOutActive) return
+                    if (xfer && (mouse.buttons & Qt.LeftButton) && !frame.popup && (mouse.x < 0 || mouse.y < 0 || mouse.x >= width || mouse.y >= height)) {
+                        var edge = surface.mapToRemote(Math.max(0, Math.min(width - 1, mouse.x)), Math.max(0, Math.min(height - 1, mouse.y)), true)
+                        xfer.beginDragOut(item.id, edge.x, edge.y, 1)
+                        if (xfer.dragOutActive) return
+                    }
+                    send(0, mouse)
+                }
                 onPressed: (mouse) => { if (!frame.popup) desktop.activate(item.id); send(1, mouse) }   // click-to-focus, click passed on
-                onReleased: (mouse) => send(2, mouse)
+                onReleased: (mouse) => {
+                    if (xfer && xfer.dragOutActive) { xfer.dragOutButtonReleased(); return }
+                    send(2, mouse)
+                }
                 onWheel: (wheel) => {
                     var p = surface.mapToRemote(wheel.x, wheel.y)
                     shell.windowPointer(item.id, 3, p.x, p.y, wheel.buttons, 0, wheel.angleDelta.x, wheel.angleDelta.y)
@@ -218,6 +233,13 @@ Item {
             }
         }
         StateOverlay { anchors.fill: parent; ep: frame.ep; visible: !frame.popup && !(item.live === true) }
+
+        // File drag and drop (ADR 0012): local files dropped here go to this window; landing markers follow it.
+        TransferDropZone { anchors.fill: parent; enabled: !frame.popup; target: ({ windowId: item.id }); surface: surface }
+        Repeater {
+            model: { var k = typeof transfers !== "undefined" ? transfers.markerKeys : []; var pre = item.id + "|"; return k.filter(function (s) { return s.indexOf(pre) === 0 }) }
+            LandingMarker { required property var modelData; row: { transfers.markers; return transfers.marker(modelData.slice(modelData.lastIndexOf("|") + 1)) } }
+        }
 
         // Second inner border: another client holds this window's focus on the endpoint (ADR 0010 decision 4).
         Rectangle {

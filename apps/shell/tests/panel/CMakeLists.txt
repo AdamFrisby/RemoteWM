@@ -21,7 +21,7 @@ set(RWS_BUILD_TESTS ON)
 
 set(shell_qml ${CMAKE_CURRENT_SOURCE_DIR}/../../qml)
 set(qml_paths)
-foreach(f Theme.qml Chip.qml KeyCap.qml Hatch.qml)  # the shared shell components the panel uses
+foreach(f Theme.qml Chip.qml KeyCap.qml Hatch.qml TransfersTray.qml TransferRow.qml TransferGlyph.qml)  # the shared shell components the panel uses
   set_source_files_properties(${shell_qml}/${f} PROPERTIES QT_RESOURCE_ALIAS ${f})
   list(APPEND qml_paths ${shell_qml}/${f})
 endforeach()
