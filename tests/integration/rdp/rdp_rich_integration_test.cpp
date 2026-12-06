@@ -779,7 +779,8 @@ TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
     ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->clipboard().text(); }, 10s)) << core.dump();
     EXPECT_TRUE(core.caps()->clipboard().html());
     EXPECT_EQ(core.caps()->clipboard().images(), rdp::pngCodecBuilt());
-    EXPECT_FALSE(core.caps()->clipboard().files());
+    // xrdp streams clipboard files (CB_STREAM_FILECLIP_ENABLED): the worker offers drop by paste (ADR 0012).
+    EXPECT_TRUE(core.caps()->clipboard().files());
     RemoteClipboard remote;
     auto isOffer = [](const pb::WorkerToCore& e) { return e.has_clipboard_offer(); };
     auto isData = [](const pb::WorkerToCore& e) { return e.has_clipboard_data(); };

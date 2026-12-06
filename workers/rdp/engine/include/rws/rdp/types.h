@@ -191,6 +191,7 @@ struct RdpCapabilities {
     bool clipboardText = false;      // cliprdr channel ready
     bool clipboardHtml = false;      // cliprdr ready ("HTML Format" is a registered format)
     bool clipboardImages = false;    // cliprdr ready and the PNG codec is built in
+    bool clipboardFiles = false;     // cliprdr ready and the server streams files (CB_STREAM_FILECLIP_ENABLED)
     bool audioPlayback = false;      // rdpsnd negotiated: the server announced its audio formats
     bool driveRedirection = false;   // rdpdr channel connected with our drive registered
     bool driveReadOnly = false;

@@ -12,11 +12,21 @@
 
 #include "rws/base/result.h"
 #include "rws/rdp/audio.h"
+#include "rws/rdp/file_clip.h"
 #include "rws/rdp/frame_sink.h"
 #include "rws/rdp/rail.h"
 #include "rws/rdp/types.h"
 
 namespace rws::rdp {
+
+// Clipboard files (ADR 0012), what happened to an offer made with setClipboardFiles().
+enum class ClipFilesEvent {
+    Announced,       // the server took the format list (paste may follow)
+    AnnounceFailed,  // the server refused the format list
+    ListRequested,   // a paste started: the server asked for the FileGroupDescriptorW
+    Progress,        // FileContents served (bytes / reads / files read to their end)
+    Replaced,        // the offer left the remote clipboard (new remote copy, another local offer, channel closed)
+};
 
 // Every callback is invoked on the engine thread (never concurrently, never after stop()
 // returned). They must not throw and must not call RdpEngine::stop(). onCredentials and
@@ -65,6 +75,16 @@ struct RdpCallbacks {
     std::function<void(std::uint32_t windowId, std::uint32_t width, std::uint32_t height, const std::vector<Rect>& damage,
                        const std::uint8_t* bgrx, std::uint32_t stride)>
         onRailWindowPixels;
+    // ---- clipboard files (ADR 0012) ----
+    std::function<void(std::uint64_t offerId, ClipFilesEvent, std::uint64_t bytesServed, std::uint64_t reads,
+                       std::uint32_t filesTouched)>
+        onClipboardFilesEvent;
+    // The server's clipboard holds files (FileGroupDescriptorW, decoded and validated), or no longer does (empty
+    // list, error ""). error != "": a list was announced but could not be used. listSerial names the list for
+    // requestRemoteFile().
+    std::function<void(std::uint64_t listSerial, std::vector<ClipFileEntry> entries, std::string error)> onRemoteClipboardFiles;
+    // Answer to requestRemoteFile(): exactly the requested bytes (fewer only at the end of the file).
+    std::function<void(std::uint64_t requestId, Result<std::vector<std::uint8_t>>)> onRemoteFileData;
 };
 
 inline constexpr std::chrono::milliseconds kLocalClipboardAnswerTimeout{8000};
@@ -125,6 +145,15 @@ public:
     // Eager convenience: offers text only and answers requests from this copy.
     Status setClipboardText(std::string_view utf8);
     Status clearClipboard();
+    // ---- clipboard files (ADR 0012) ----
+    // Puts files on the remote clipboard (replaces any other offer): FileGroupDescriptorW + Preferred DropEffect
+    // (copy). The server reads them with FileContentsRequest, served from `source` on the engine thread, clamped to
+    // the declared sizes. Unsupported unless capabilities().clipboardFiles. Events: onClipboardFilesEvent.
+    Status setClipboardFiles(std::uint64_t offerId, std::vector<ClipFileEntry> entries, std::shared_ptr<ClipFileSource> source);
+    Status clearClipboardFiles(std::uint64_t offerId);  // takes it off the remote clipboard if it is still there
+    // Reads a range of a file of the server's current list (onRemoteClipboardFiles); the answer arrives through
+    // onRemoteFileData. length <= kMaxFileContentsChunk.
+    Result<std::uint64_t> requestRemoteFile(std::uint64_t listSerial, std::uint32_t index, std::uint64_t offset, std::uint32_t length);
 
     // ---- RemoteApp (RAIL, ADR 0011). Unavailable until the RAIL handshake completed. ----
     Status railExecute(std::uint64_t requestId, const RailExec& exec);  // validated with validateRailExec

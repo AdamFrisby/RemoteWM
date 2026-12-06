@@ -48,6 +48,8 @@
 #include "rws/rdp/rail.h"
 #include "rws/vault/credential_delivery.h"  // also brings vault::UniqueFd / SecureBuffer
 
+#include "file_clip_bridge.h"  // clipboard files, ADR 0012
+
 using namespace rws;
 namespace pb = rws::v1;
 using rdp::RdpEngine;
@@ -359,6 +361,12 @@ private:
             case pb::CoreToWorker::kInput: onInput(c.input()); break;
             case pb::CoreToWorker::kWindowCommand: onWindowCommand(c.window_command()); break;
             case pb::CoreToWorker::kLaunchRemoteApp: onLaunchRemoteApp(c.launch_remote_app()); break;
+            // clipboard files (ADR 0012): descriptors ride on FileClipboardFds
+            case pb::CoreToWorker::kFileClipboardOffer: files_.onOffer(c.file_clipboard_offer()); break;
+            case pb::CoreToWorker::kFileClipboardFds: files_.onFds(c.file_clipboard_fds(), fds); break;
+            case pb::CoreToWorker::kFileClipboardCancel: files_.onCancel(c.file_clipboard_cancel()); break;
+            case pb::CoreToWorker::kRemoteFileRead: files_.onRemoteRead(c.remote_file_read()); break;
+            case pb::CoreToWorker::kRemoteFileCancel: files_.onRemoteCancel(c.remote_file_cancel()); break;
             default: break;
         }
     }
@@ -573,6 +581,18 @@ private:
         cb.onLocalClipboardRequest = [this, epoch](std::uint64_t id, rdp::ClipFormat f) {
             toMain([this, epoch, id, f] { if (epoch == engineEpoch_) onRemotePasteRequest(id, f); });
         };
+        cb.onClipboardFilesEvent = [this, epoch](std::uint64_t id, rdp::ClipFilesEvent ev, std::uint64_t bytes, std::uint64_t reads,
+                                                 std::uint32_t touched) {
+            toMain([this, epoch, id, ev, bytes, reads, touched] { if (epoch == engineEpoch_) files_.onFilesEvent(id, ev, bytes, reads, touched); });
+        };
+        cb.onRemoteClipboardFiles = [this, epoch](std::uint64_t serial, std::vector<rdp::ClipFileEntry> entries, std::string error) {
+            auto shared = std::make_shared<std::vector<rdp::ClipFileEntry>>(std::move(entries));
+            toMain([this, epoch, serial, shared, error] { if (epoch == engineEpoch_) files_.onRemoteFiles(serial, std::move(*shared), error); });
+        };
+        cb.onRemoteFileData = [this, epoch](std::uint64_t id, Result<std::vector<std::uint8_t>> r) {
+            auto shared = std::make_shared<Result<std::vector<std::uint8_t>>>(std::move(r));
+            toMain([this, epoch, id, shared] { if (epoch == engineEpoch_) files_.onRemoteData(id, std::move(*shared)); });
+        };
         cb.onMonitorLayout = [this, epoch](const rdp::MonitorLayout& l) {
             toMain([this, epoch, l] { if (epoch == engineEpoch_) sendMonitorLayout(l); });
         };
@@ -675,6 +695,7 @@ private:
     void stopEngine(bool announce) {
         if (!engine_) return;
         ++engineEpoch_;  // drop queued callbacks of the old engine
+        files_.reset();
         credWaiter_.cancel();
         certWaiter_.cancel();
         (void)engine_->releaseAllKeys();
@@ -721,7 +742,8 @@ private:
         k->mutable_clipboard()->set_text(c.clipboardText);
         k->mutable_clipboard()->set_html(c.clipboardHtml);
         k->mutable_clipboard()->set_images(c.clipboardImages);
-        k->mutable_clipboard()->set_files(false);  // files travel through drive redirection, not cliprdr
+        // cliprdr file streams (ADR 0012): drop by paste and files copied on the remote, when the clipboard is on.
+        k->mutable_clipboard()->set_files(c.clipboardFiles && (clipToRemote() || clipFromRemote()));
         k->mutable_audio()->set_playback(c.audioPlayback);  // only once the server announced rdpsnd formats
         k->mutable_audio()->set_capture(false);
         k->set_drive_redirection(c.driveRedirection);
@@ -1492,6 +1514,8 @@ private:
     bool wantHidden_ = false;
     std::uint64_t publishedAtConnect_ = 0;
     pb::ClipboardPolicy clipPolicy_;
+    rdp_worker::FileClipBridge files_{{[this](pb::WorkerToCore& m) { send(m); }, [this] { return engine_.get(); },
+                                       [this] { return clipToRemote(); }, [this] { return clipFromRemote(); }}};
     std::string usernameHint_, gatewayUsernameHint_, remoteOfferId_, coreOfferId_;
     rdp::ClipFormatSet remoteOfferFormats_, coreOfferFormats_;
     struct ClipFetch {

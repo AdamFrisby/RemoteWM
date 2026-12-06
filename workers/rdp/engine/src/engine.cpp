@@ -72,6 +72,7 @@ struct RwsSndDevice {
 
 // Locally registered clipboard format ids (0xC000..0xFFFF is the registered-format range).
 constexpr UINT32 kLocalFmtHtml = 0xC0F0, kLocalFmtPng = 0xC0F1;
+constexpr UINT32 kLocalFmtFileGroup = 0xC0F2, kLocalFmtDropEffect = 0xC0F3;  // clipboard files (ADR 0012)
 constexpr const char* kFmtNameHtml = "HTML Format";
 constexpr const char* kFmtNamePng = "PNG";
 constexpr const char* kFmtNamePngMime = "image/png";
@@ -140,6 +141,7 @@ struct RdpEngine::Impl {
         ClipFormat fmt = ClipFormat::Text;
         UINT32 formatId = 0;
         bool png = false;  // image delivered as PNG (else CF_DIB)
+        bool fileList = false;  // the server's FileGroupDescriptorW (id 0: no caller waits; onRemoteClipboardFiles)
     };
     std::map<ClipFormat, std::pair<UINT32, bool>> remoteFormats;  // format -> (server format id, isPng)
     std::deque<RemoteClipReq> remoteQueue;
@@ -153,6 +155,32 @@ struct RdpEngine::Impl {
         std::chrono::steady_clock::time_point at{};
     };
     std::optional<LocalClipReq> localPending;
+    // clipboard files (ADR 0012; engine thread)
+    struct LocalFiles {
+        std::uint64_t offerId = 0;
+        std::vector<ClipFileEntry> entries;
+        std::shared_ptr<ClipFileSource> source;
+        FileServeTracker tracker;
+        bool announcePending = false;
+        std::chrono::steady_clock::time_point lastProgress{};
+    };
+    std::optional<LocalFiles> localFiles;
+    UINT32 serverClipFlags = 0;
+    std::uint64_t remoteListSerial = 0;
+    bool remoteHadFiles = false;
+    struct RemoteFileReq {
+        std::uint64_t id = 0, list = 0;
+        std::uint32_t index = 0;
+        std::uint64_t offset = 0;
+        std::uint32_t length = 0;
+        std::vector<std::uint8_t> buf;
+        UINT32 streamId = 0;
+    };
+    std::deque<RemoteFileReq> fileQueue;
+    std::optional<RemoteFileReq> fileInFlight;
+    std::chrono::steady_clock::time_point fileSentAt{};
+    UINT32 nextStreamId = 1;
+    std::atomic<std::uint64_t> nextFileReqId{0};
     // display (engine thread)
     std::optional<MonitorPlan> requestedPlan;  // last multi-monitor layout the server was asked for
     struct PendingDisplay {
@@ -857,6 +885,8 @@ struct RdpEngine::Impl {
                 clip->ServerFormatListResponse = cbClipServerFormatListResponse;
                 clip->ServerFormatDataRequest = cbClipServerFormatDataRequest;
                 clip->ServerFormatDataResponse = cbClipServerFormatDataResponse;
+                clip->ServerFileContentsRequest = cbClipServerFileContentsRequest;
+                clip->ServerFileContentsResponse = cbClipServerFileContentsResponse;
                 self->clip = clip;
             } else if (std::strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0) {
                 auto* rail = static_cast<RailClientContext*>(e->pInterface);
@@ -921,7 +951,7 @@ struct RdpEngine::Impl {
                 self->clipReady = false;
                 self->failClipboardRequests("clipboard channel closed");
                 std::lock_guard lk(self->mu);
-                self->caps.clipboardText = self->caps.clipboardHtml = self->caps.clipboardImages = false;
+                self->caps.clipboardText = self->caps.clipboardHtml = self->caps.clipboardImages = self->caps.clipboardFiles = false;
             } else {
                 if (std::strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0) {
                     std::lock_guard lk(self->mu);
@@ -952,6 +982,16 @@ struct RdpEngine::Impl {
     // ---- clipboard (§16.5, §25.7): text, HTML Format, images; lazy in both directions ----
     UINT clipSendFormatList() {
         if (!clip) return CHANNEL_RC_OK;
+        if (localFiles) {
+            std::string groupName = kFmtNameFileGroupW, effectName = kFmtNameDropEffect;
+            CLIPRDR_FORMAT fmts[2] = {{kLocalFmtFileGroup, groupName.data()}, {kLocalFmtDropEffect, effectName.data()}};
+            CLIPRDR_FORMAT_LIST list{};
+            list.common.msgType = CB_FORMAT_LIST;
+            list.numFormats = 2;
+            list.formats = fmts;
+            localFiles->announcePending = true;
+            return clip->ClientFormatList(clip, &list);
+        }
         ClipFormatSet offer;
         {
             std::lock_guard lk(mu);
@@ -987,6 +1027,7 @@ struct RdpEngine::Impl {
     }
 
     void deliverRemote(std::uint64_t id, ClipFormat fmt, Result<std::vector<std::uint8_t>> r) {
+        if (id == 0) return;  // internal request (the server's file list): nobody waits on it
         post([this, id, fmt, r = std::move(r)]() mutable {
             if (cb.onRemoteClipboardData) cb.onRemoteClipboardData(id, fmt, std::move(r));
         });
@@ -1016,6 +1057,193 @@ struct RdpEngine::Impl {
         remoteFormats.clear();
         localPending.reset();
         staleRemoteResponses = 0;
+        dropLocalFiles();
+        failRemoteFiles(why);
+        if (remoteHadFiles) {
+            remoteHadFiles = false;
+            const std::uint64_t serial = ++remoteListSerial;
+            post([this, serial] {
+                if (cb.onRemoteClipboardFiles) cb.onRemoteClipboardFiles(serial, {}, {});
+            });
+        }
+    }
+
+    // ---- clipboard files (ADR 0012) ----
+    void filesEvent(ClipFilesEvent ev) {
+        if (!localFiles) return;
+        const auto id = localFiles->offerId;
+        const auto bytes = localFiles->tracker.bytes(), reads = localFiles->tracker.reads();
+        const auto touched = localFiles->tracker.touched();
+        post([this, id, ev, bytes, reads, touched] {
+            if (cb.onClipboardFilesEvent) cb.onClipboardFilesEvent(id, ev, bytes, reads, touched);
+        });
+    }
+    void dropLocalFiles() {
+        if (!localFiles) return;
+        filesEvent(ClipFilesEvent::Replaced);
+        localFiles.reset();
+    }
+    void deliverFile(std::uint64_t id, Result<std::vector<std::uint8_t>> r) {
+        auto shared = std::make_shared<Result<std::vector<std::uint8_t>>>(std::move(r));
+        post([this, id, shared] {
+            if (cb.onRemoteFileData) cb.onRemoteFileData(id, std::move(*shared));
+        });
+    }
+    void failRemoteFiles(const char* why) {
+        if (fileInFlight) deliverFile(fileInFlight->id, fail(ErrorCode::Unavailable, why));
+        fileInFlight.reset();
+        for (const auto& rq : fileQueue) deliverFile(rq.id, fail(ErrorCode::Unavailable, why));
+        fileQueue.clear();
+    }
+    bool sendFileRequest(RemoteFileReq& rq) {
+        CLIPRDR_FILE_CONTENTS_REQUEST r{};
+        r.common.msgType = CB_FILECONTENTS_REQUEST;
+        rq.streamId = nextStreamId++;
+        r.streamId = rq.streamId;
+        r.listIndex = rq.index;
+        r.dwFlags = FILECONTENTS_RANGE;
+        const std::uint64_t pos = rq.offset + rq.buf.size();
+        r.nPositionLow = static_cast<UINT32>(pos);
+        r.nPositionHigh = static_cast<UINT32>(pos >> 32);
+        r.cbRequested = rq.length - static_cast<UINT32>(rq.buf.size());
+        r.haveClipDataId = FALSE;
+        fileSentAt = std::chrono::steady_clock::now();
+        return clip && clip->ClientFileContentsRequest && clip->ClientFileContentsRequest(clip, &r) == CHANNEL_RC_OK;
+    }
+    void pumpRemoteFiles() {
+        while (clip && clipReady && !fileInFlight && !fileQueue.empty()) {
+            RemoteFileReq rq = std::move(fileQueue.front());
+            fileQueue.pop_front();
+            if (rq.list != remoteListSerial || !remoteHadFiles) {
+                deliverFile(rq.id, fail(ErrorCode::Unavailable, "remote clipboard changed"));
+                continue;
+            }
+            if (!sendFileRequest(rq)) {
+                deliverFile(rq.id, fail(ErrorCode::IoError, "file request could not be sent"));
+                continue;
+            }
+            fileInFlight = std::move(rq);
+        }
+    }
+    // Engine thread: setClipboardFiles().
+    void offerFiles(std::uint64_t offerId, std::vector<ClipFileEntry> entries, std::shared_ptr<ClipFileSource> source) {
+        dropLocalFiles();
+        {
+            std::lock_guard lk(mu);
+            wipeBytes(localClipUtf16);
+            localClipSet = false;
+            localOffer = {};
+        }
+        LocalFiles lf;
+        lf.offerId = offerId;
+        std::vector<std::uint64_t> sizes;
+        std::vector<bool> dirs;
+        for (const auto& e : entries) {
+            sizes.push_back(e.directory ? 0 : e.size);
+            dirs.push_back(e.directory);
+        }
+        lf.tracker = FileServeTracker(std::move(sizes), std::move(dirs));
+        lf.entries = std::move(entries);
+        lf.source = std::move(source);
+        localFiles = std::move(lf);
+        if (clipSendFormatList() != CHANNEL_RC_OK) {
+            filesEvent(ClipFilesEvent::AnnounceFailed);
+            localFiles.reset();
+        }
+    }
+    // Engine thread: requestRemoteFile().
+    void queueRemoteFile(std::uint64_t id, std::uint64_t listSerial, std::uint32_t index, std::uint64_t offset, std::uint32_t length) {
+        if (fileQueue.size() >= 64) {
+            deliverFile(id, fail(ErrorCode::ResourceExhausted, "too many pending file reads"));
+            return;
+        }
+        RemoteFileReq rq;
+        rq.id = id;
+        rq.list = listSerial;
+        rq.index = index;
+        rq.offset = offset;
+        rq.length = length;
+        rq.buf.reserve(length);
+        fileQueue.push_back(std::move(rq));
+        pumpRemoteFiles();
+    }
+    static UINT cbClipServerFileContentsRequest(CliprdrClientContext* clip, const CLIPRDR_FILE_CONTENTS_REQUEST* req) {
+        Impl* self = clip ? static_cast<Impl*>(clip->custom) : nullptr;
+        if (!self || !req) return CHANNEL_RC_OK;
+        CLIPRDR_FILE_CONTENTS_RESPONSE resp{};
+        resp.common.msgType = CB_FILECONTENTS_RESPONSE;
+        resp.streamId = req->streamId;
+        auto failed = [&] {
+            resp.common.msgFlags = CB_RESPONSE_FAIL;
+            return clip->ClientFileContentsResponse(clip, &resp);
+        };
+        try {
+            if (!self->localFiles || req->listIndex >= self->localFiles->entries.size()) return failed();
+            auto& lf = *self->localFiles;
+            const ClipFileEntry& e = lf.entries[req->listIndex];
+            bool touchedNow = false;
+            std::vector<std::uint8_t> buf;
+            if (req->dwFlags & FILECONTENTS_SIZE) {
+                const std::uint64_t size = e.directory ? 0 : e.size;
+                buf.resize(8);
+                for (int i = 0; i < 8; ++i) buf[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(size >> (8 * i));
+                touchedNow = lf.tracker.sized(req->listIndex);
+            } else if (req->dwFlags & FILECONTENTS_RANGE) {
+                if (e.directory || !lf.source) return failed();
+                const std::uint64_t offset = (static_cast<std::uint64_t>(req->nPositionHigh) << 32) | req->nPositionLow;
+                auto r = clampFileRange(e.size, offset, req->cbRequested);
+                if (!r) return failed();
+                buf.resize(r->length);
+                if (r->length)
+                    if (auto st = lf.source->read(req->listIndex, r->offset, buf); !st) {
+                        log::warn(kLog, "rdp.clipboard_file_read_failed", {{"code", rws::toString(st.error().code)}});
+                        return failed();
+                    }
+                touchedNow = lf.tracker.served(req->listIndex, r->offset, r->length);
+            } else {
+                return failed();
+            }
+            resp.common.msgFlags = CB_RESPONSE_OK;
+            resp.common.dataLen = static_cast<UINT32>(4 + buf.size());
+            resp.cbRequested = static_cast<UINT32>(buf.size());
+            resp.requestedData = buf.data();
+            const UINT rc = clip->ClientFileContentsResponse(clip, &resp);
+            const auto now = std::chrono::steady_clock::now();
+            if (touchedNow || now - lf.lastProgress > std::chrono::milliseconds(100)) {
+                lf.lastProgress = now;
+                self->filesEvent(ClipFilesEvent::Progress);
+            }
+            return rc;
+        } catch (...) {
+            return failed();
+        }
+    }
+    static UINT cbClipServerFileContentsResponse(CliprdrClientContext* clip, const CLIPRDR_FILE_CONTENTS_RESPONSE* resp) {
+        Impl* self = clip ? static_cast<Impl*>(clip->custom) : nullptr;
+        if (!self || !resp || !self->fileInFlight || resp->streamId != self->fileInFlight->streamId) return CHANNEL_RC_OK;
+        try {
+            auto& rq = *self->fileInFlight;
+            if (!(resp->common.msgFlags & CB_RESPONSE_OK)) {
+                self->deliverFile(rq.id, fail(ErrorCode::IoError, "the server could not read the file"));
+                self->fileInFlight.reset();
+                self->pumpRemoteFiles();
+                return CHANNEL_RC_OK;
+            }
+            const std::size_t want = rq.length - rq.buf.size();
+            const std::size_t got = resp->requestedData ? std::min<std::size_t>(resp->cbRequested, want) : 0;
+            if (resp->cbRequested > want) log::warn(kLog, "rdp.clipboard_file_oversized_answer", {{"bytes", static_cast<std::uint64_t>(resp->cbRequested)}});
+            rq.buf.insert(rq.buf.end(), resp->requestedData, resp->requestedData + got);
+            if (got == 0 || rq.buf.size() == rq.length) {
+                self->deliverFile(rq.id, std::move(rq.buf));
+                self->fileInFlight.reset();
+            } else if (!self->sendFileRequest(rq)) {  // a short answer: ask for the rest
+                self->deliverFile(rq.id, fail(ErrorCode::IoError, "file request could not be sent"));
+                self->fileInFlight.reset();
+            }
+            self->pumpRemoteFiles();
+        } catch (...) {
+        }
+        return CHANNEL_RC_OK;
     }
     // Engine loop: nobody may wait forever on the other side of a clipboard exchange.
     void checkClipboardTimeouts(std::chrono::steady_clock::time_point now) {
@@ -1024,6 +1252,11 @@ struct RdpEngine::Impl {
             remoteInFlight.reset();
             ++staleRemoteResponses;  // its answer may still arrive: must not be matched to the next request
             pumpRemoteClip();
+        }
+        if (fileInFlight && now - fileSentAt >= kRemoteClipboardAnswerTimeout) {
+            deliverFile(fileInFlight->id, fail(ErrorCode::Timeout, "remote did not deliver file data"));
+            fileInFlight.reset();  // a late answer carries an old stream id and is ignored
+            pumpRemoteFiles();
         }
         if (localPending && now - localPending->at >= kLocalClipboardAnswerTimeout) {
             localPending.reset();
@@ -1039,7 +1272,8 @@ struct RdpEngine::Impl {
         general.capabilitySetType = CB_CAPSTYPE_GENERAL;
         general.capabilitySetLength = CB_CAPSTYPE_GENERAL_LEN;
         general.version = CB_CAPS_VERSION_2;
-        general.generalFlags = CB_USE_LONG_FORMAT_NAMES;
+        // File streams (ADR 0012): FileGroupDescriptorW without local paths, 64-bit offsets.
+        general.generalFlags = CB_USE_LONG_FORMAT_NAMES | CB_STREAM_FILECLIP_ENABLED | CB_FILECLIP_NO_FILE_PATHS | CB_HUGE_FILE_SUPPORT_ENABLED;
         CLIPRDR_CAPABILITIES capsPdu{};
         capsPdu.cCapabilitiesSets = 1;
         capsPdu.capabilitySets = reinterpret_cast<CLIPRDR_CAPABILITY_SET*>(&general);
@@ -1051,11 +1285,32 @@ struct RdpEngine::Impl {
             self->caps.clipboardText = true;
             self->caps.clipboardHtml = true;  // a registered format: any cliprdr peer can carry it
             self->caps.clipboardImages = pngCodecBuilt();
+            self->caps.clipboardFiles = (self->serverClipFlags & CB_STREAM_FILECLIP_ENABLED) != 0;
         }
         self->post([self] { self->publishCaps(); });
         return self->clipSendFormatList();
     }
-    static UINT cbClipServerCaps(CliprdrClientContext*, const CLIPRDR_CAPABILITIES*) { return CHANNEL_RC_OK; }
+    static UINT cbClipServerCaps(CliprdrClientContext* clip, const CLIPRDR_CAPABILITIES* caps) {
+        Impl* self = clip ? static_cast<Impl*>(clip->custom) : nullptr;
+        if (!self || !caps || !caps->capabilitySets) return CHANNEL_RC_OK;
+        const auto* set = reinterpret_cast<const BYTE*>(caps->capabilitySets);
+        for (UINT32 i = 0; i < std::min<UINT32>(caps->cCapabilitiesSets, 8); ++i) {
+            const auto* cs = reinterpret_cast<const CLIPRDR_CAPABILITY_SET*>(set);
+            if (cs->capabilitySetType == CB_CAPSTYPE_GENERAL) {
+                self->serverClipFlags = reinterpret_cast<const CLIPRDR_GENERAL_CAPABILITY_SET*>(cs)->generalFlags;
+                break;
+            }
+            set += sizeof(CLIPRDR_GENERAL_CAPABILITY_SET);
+        }
+        if (self->clipReady) {
+            {
+                std::lock_guard lk(self->mu);
+                self->caps.clipboardFiles = (self->serverClipFlags & CB_STREAM_FILECLIP_ENABLED) != 0;
+            }
+            self->post([self] { self->publishCaps(); });
+        }
+        return CHANNEL_RC_OK;
+    }
 
     static UINT cbClipServerFormatList(CliprdrClientContext* clip, const CLIPRDR_FORMAT_LIST* list) {
         Impl* self = clip ? static_cast<Impl*>(clip->custom) : nullptr;
@@ -1068,10 +1323,14 @@ struct RdpEngine::Impl {
             self->remoteFormats.clear();
             const UINT32 n = list->formats ? std::min<UINT32>(list->numFormats, 256) : 0;
             bool dib = false;
-            UINT32 pngId = 0;
+            UINT32 pngId = 0, fileGroupId = 0;
+            // Our files are no longer on the remote clipboard; queued file reads refer to the old list.
+            self->dropLocalFiles();
+            self->failRemoteFiles("remote clipboard changed");
             for (UINT32 i = 0; i < n; ++i) {
                 const CLIPRDR_FORMAT& f = list->formats[i];
                 const char* name = f.formatName;
+                if (name && std::strcmp(name, kFmtNameFileGroupW) == 0) fileGroupId = f.formatId;
                 if (f.formatId == CF_UNICODETEXT) self->remoteFormats[ClipFormat::Text] = {CF_UNICODETEXT, false};
                 else if (f.formatId == CF_DIB) dib = true;
                 else if (name && std::strcmp(name, kFmtNameHtml) == 0) self->remoteFormats[ClipFormat::Html] = {f.formatId, false};
@@ -1093,12 +1352,29 @@ struct RdpEngine::Impl {
             self->post([self, set] {
                 if (self->cb.onRemoteClipboardFormats) self->cb.onRemoteClipboardFormats(set);
             });
+            // Files on the server's clipboard: fetch the descriptor list now (metadata only; content stays lazy).
+            if (fileGroupId && (self->serverClipFlags & CB_STREAM_FILECLIP_ENABLED)) {
+                self->remoteQueue.push_back(RemoteClipReq{0, ClipFormat::Text, fileGroupId, false, true});
+                self->pumpRemoteClip();
+            } else if (self->remoteHadFiles) {
+                self->remoteHadFiles = false;
+                const std::uint64_t serial = ++self->remoteListSerial;
+                self->post([self, serial] {
+                    if (self->cb.onRemoteClipboardFiles) self->cb.onRemoteClipboardFiles(serial, {}, {});
+                });
+            }
             return rc;
         } catch (...) {
             return CHANNEL_RC_OK;
         }
     }
-    static UINT cbClipServerFormatListResponse(CliprdrClientContext*, const CLIPRDR_FORMAT_LIST_RESPONSE*) {
+    static UINT cbClipServerFormatListResponse(CliprdrClientContext* clip, const CLIPRDR_FORMAT_LIST_RESPONSE* resp) {
+        Impl* self = clip ? static_cast<Impl*>(clip->custom) : nullptr;
+        if (!self || !resp || !self->localFiles || !self->localFiles->announcePending) return CHANNEL_RC_OK;
+        self->localFiles->announcePending = false;
+        const bool ok = (resp->common.msgFlags & CB_RESPONSE_OK) != 0;
+        self->filesEvent(ok ? ClipFilesEvent::Announced : ClipFilesEvent::AnnounceFailed);
+        if (!ok) self->localFiles.reset();
         return CHANNEL_RC_OK;
     }
     static UINT cbClipServerFormatDataRequest(CliprdrClientContext* clip, const CLIPRDR_FORMAT_DATA_REQUEST* req) {
@@ -1107,6 +1383,19 @@ struct RdpEngine::Impl {
         try {
             std::vector<std::uint8_t> data;
             const UINT32 id = req->requestedFormatId;
+            if (self->localFiles) {  // only the file formats are on offer
+                if (id == kLocalFmtFileGroup) {
+                    auto list = encodeFileGroupDescriptor(self->localFiles->entries);
+                    if (!list) return self->clipRespond(false, data);
+                    self->filesEvent(ClipFilesEvent::ListRequested);
+                    return self->clipRespond(true, *list);
+                }
+                if (id == kLocalFmtDropEffect) {
+                    data = {static_cast<std::uint8_t>(kDropEffectCopy), 0, 0, 0};
+                    return self->clipRespond(true, data);
+                }
+                return self->clipRespond(false, data);
+            }
             ClipFormatSet offer;
             {
                 std::lock_guard lk(self->mu);
@@ -1182,6 +1471,21 @@ struct RdpEngine::Impl {
             }
             const RemoteClipReq rq = *self->remoteInFlight;
             self->remoteInFlight.reset();
+            if (rq.fileList) {
+                Result<std::vector<ClipFileEntry>> files = fail(ErrorCode::Unavailable, "the server did not deliver its file list");
+                if ((resp->common.msgFlags & CB_RESPONSE_OK) && resp->requestedFormatData)
+                    files = decodeFileGroupDescriptor(std::span<const std::uint8_t>(resp->requestedFormatData, resp->common.dataLen));
+                const std::uint64_t serial = ++self->remoteListSerial;
+                self->remoteHadFiles = files.has_value() && !files->empty();
+                auto shared = std::make_shared<Result<std::vector<ClipFileEntry>>>(std::move(files));
+                self->post([self, serial, shared] {
+                    if (!self->cb.onRemoteClipboardFiles) return;
+                    if (*shared) self->cb.onRemoteClipboardFiles(serial, std::move(**shared), {});
+                    else self->cb.onRemoteClipboardFiles(serial, {}, shared->error().message);
+                });
+                self->pumpRemoteClip();
+                return CHANNEL_RC_OK;
+            }
             Result<std::vector<std::uint8_t>> out = fail(ErrorCode::Unavailable, "remote clipboard data unavailable");
             const std::size_t len = resp->common.dataLen;
             if ((resp->common.msgFlags & CB_RESPONSE_OK) && resp->requestedFormatData) {
@@ -2346,7 +2650,10 @@ Status RdpEngine::setClipboardOffer(const ClipFormatSet& formats) {
         d->localClipSet = false;
         d->localOffer = formats;
     }
-    return d->postIfConnected([d] { (void)d->clipSendFormatList(); });
+    return d->postIfConnected([d] {
+        d->dropLocalFiles();
+        (void)d->clipSendFormatList();
+    });
 }
 
 Status RdpEngine::provideClipboardData(std::uint64_t requestId, Result<std::vector<std::uint8_t>> data) {
@@ -2390,7 +2697,39 @@ Status RdpEngine::setClipboardText(std::string_view utf8) {
         d->localClipSet = true;
         d->localOffer = {};
     }
-    return d->postIfConnected([d] { (void)d->clipSendFormatList(); });
+    return d->postIfConnected([d] {
+        d->dropLocalFiles();
+        (void)d->clipSendFormatList();
+    });
+}
+
+Status RdpEngine::setClipboardFiles(std::uint64_t offerId, std::vector<ClipFileEntry> entries, std::shared_ptr<ClipFileSource> source) {
+    Impl* d = impl_.get();
+    if (d->state.load() != ConnectionState::Connected) return fail(ErrorCode::Unavailable, "not connected");
+    if (!capabilities().clipboardFiles) return fail(ErrorCode::Unsupported, "the server does not stream clipboard files");
+    if (!source) return fail(ErrorCode::InvalidArgument, "no content source");
+    if (auto list = encodeFileGroupDescriptor(entries); !list) return std::unexpected(list.error());
+    auto shared = std::make_shared<std::vector<ClipFileEntry>>(std::move(entries));
+    return d->postIfConnected([d, offerId, shared, source] { d->offerFiles(offerId, std::move(*shared), source); });
+}
+
+Status RdpEngine::clearClipboardFiles(std::uint64_t offerId) {
+    Impl* d = impl_.get();
+    return d->postIfConnected([d, offerId] {
+        if (!d->localFiles || d->localFiles->offerId != offerId) return;
+        d->localFiles.reset();
+        (void)d->clipSendFormatList();  // an empty list: the files leave the remote clipboard
+    });
+}
+
+Result<std::uint64_t> RdpEngine::requestRemoteFile(std::uint64_t listSerial, std::uint32_t index, std::uint64_t offset, std::uint32_t length) {
+    Impl* d = impl_.get();
+    if (d->state.load() != ConnectionState::Connected) return fail(ErrorCode::Unavailable, "not connected");
+    if (length == 0 || length > kMaxFileContentsChunk) return fail(ErrorCode::InvalidArgument, "bad length");
+    const std::uint64_t id = ++d->nextFileReqId;
+    auto st = d->postIfConnected([d, id, listSerial, index, offset, length] { d->queueRemoteFile(id, listSerial, index, offset, length); });
+    if (!st) return std::unexpected(st.error());
+    return id;
 }
 
 Status RdpEngine::clearClipboard() {
@@ -2402,7 +2741,10 @@ Status RdpEngine::clearClipboard() {
         d->localClipSet = false;
         d->localOffer = {};
     }
-    return d->postIfConnected([d] { (void)d->clipSendFormatList(); });
+    return d->postIfConnected([d] {
+        d->dropLocalFiles();
+        (void)d->clipSendFormatList();
+    });
 }
 
 Status RdpEngine::railExecute(std::uint64_t requestId, const RailExec& exec) {

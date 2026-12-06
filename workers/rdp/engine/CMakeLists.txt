@@ -5,7 +5,7 @@ option(RWS_RDP_AUDIO_PULSE "Build the PulseAudio/PipeWire-pulse playback backend
 option(RWS_RDP_CLIPBOARD_PNG "Build clipboard image support (libpng) into the RDP worker" ON)
 
 rws_add_library(rdp_engine
-  SOURCES src/logic.cpp src/rail.cpp src/error_map.cpp src/engine.cpp src/settings_apply.cpp src/clip_convert.cpp src/png_codec.cpp
+  SOURCES src/logic.cpp src/rail.cpp src/error_map.cpp src/engine.cpp src/settings_apply.cpp src/clip_convert.cpp src/png_codec.cpp src/file_clip.cpp
           src/audio_player.cpp src/audio_pulse.cpp
   DEPS rws::base
   PRIVATE_DEPS PkgConfig::RWS_FREERDP)
@@ -25,5 +25,11 @@ else()
   message(STATUS "rws rdp: clipboard images disabled (libpng not found or disabled)")
 endif()
 rws_add_test(rws_rdp_engine_tests
-  SOURCES tests/logic_test.cpp tests/rich_test.cpp tests/audio_test.cpp tests/rail_test.cpp
+  SOURCES tests/logic_test.cpp tests/rich_test.cpp tests/audio_test.cpp tests/rail_test.cpp tests/file_clip_test.cpp
   DEPS rws::rdp_engine PkgConfig::RWS_FREERDP)
+# Clipboard files (ADR 0012) through the engine's real cliprdr callbacks against a fake server. The test TU
+# compiles src/engine.cpp itself (RdpEngine::Impl is private to it); the static library's engine.o is then not linked.
+rws_add_test(rws_rdp_cliprdr_tests
+  SOURCES tests/cliprdr_files_test.cpp
+  DEPS rws::rdp_engine PkgConfig::RWS_FREERDP)
+target_include_directories(rws_rdp_cliprdr_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
