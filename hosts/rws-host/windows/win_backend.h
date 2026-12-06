@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "apps.h"
+#include "key_plan.h"
 #include "rws/host/backend.h"
 #include "rws/host/load.h"
 
@@ -124,6 +125,8 @@ private:
     void moveTo(POINT screen);
     HKL targetLayout() const;
     std::string keyDown(HWND target, const seamless::KeyInput& in);
+    // Spreads out bursts of injected keys before each one goes in (key_plan.h InputPacer).
+    void pace(bool modifier, bool down);
 
     std::atomic<bool> changed_{true}, quit_{false};
     HANDLE wakeEvent_ = nullptr, netEvent_ = nullptr;
@@ -145,6 +148,7 @@ private:
     // input state
     std::vector<Held> held_;
     std::uint32_t buttons_ = 0;  // protocol button bits held
+    InputPacer pacer_;
     HCURSOR lastCursor_ = nullptr;
 };
 

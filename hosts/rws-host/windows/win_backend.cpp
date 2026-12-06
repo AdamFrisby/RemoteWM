@@ -4,7 +4,9 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 #include "rws/base/log.h"
 #include "tray.h"
@@ -666,7 +668,26 @@ std::optional<CursorImage> WinBackend::cursorImage(std::uint32_t knownSerial) {
 
 // ---- input ------------------------------------------------------------------------------------------------
 
+namespace {
+std::int64_t monotonicUs() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+void WinBackend::pace(bool modifier, bool down) {
+    if (pacer_.modifierAfterKeys(modifier)) {
+        // The window's thread first takes the keys in front of it (bounded: a hung target costs at most 100 ms).
+        const HWND fg = ::GetForegroundWindow();
+        DWORD_PTR result = 0;
+        if (fg) ::SendMessageTimeoutW(fg, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 100, &result);
+    }
+    if (const std::int64_t wait = pacer_.delayUs(modifier, down, monotonicUs()); wait > 0)
+        std::this_thread::sleep_for(std::chrono::microseconds(wait));
+    pacer_.injected(modifier, down, monotonicUs());
+}
+
 void WinBackend::sendKey(WORD vk, bool down, bool extended) {
+    pace(isModifierVk(vk) || vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU, down);  // key_plan.h
     INPUT in{};
     in.type = INPUT_KEYBOARD;
     in.ki.wVk = vk;
@@ -800,14 +821,16 @@ std::string WinBackend::keyDown(HWND, const KeyInput& in) {
     }
     const std::uint32_t cp = keysymToCodepoint(in.keysym);
     if (cp == 0 || cp > 0x10FFFF) return "unsupported_key";
-    // A key of the current layout that produces this character (with Shift / AltGr as it requires)?
-    SHORT scan = -1;
-    if (cp <= 0xFFFF) scan = ::VkKeyScanExW(static_cast<WCHAR>(cp), targetLayout());
-    const bool usable = scan != -1 && LOBYTE(scan) != 0xff && !(HIBYTE(scan) & 0x38);  // no Hankaku / layout-specific bits
-    const bool ctrlOrAltWanted = (in.modifiers & (kModControl | kModAlt | kModSuper)) != 0;
-    if (!usable) {
-        if (ctrlOrAltWanted) return "unsupported_key";  // a shortcut on a character the layout cannot type
-        // Type the character itself (UTF-16 units), independent of the layout.
+    // A key of the current layout that produces this character (with Shift / AltGr as it requires), or the
+    // character itself when the layout has none.
+    const SHORT scan = cp <= 0xFFFF ? ::VkKeyScanExW(static_cast<WCHAR>(cp), targetLayout()) : SHORT(-1);
+    const bool capsLock = (::GetKeyState(VK_CAPITAL) & 1) != 0;
+    const bool alpha = cp <= 0xFFFF && ::IsCharAlphaW(static_cast<WCHAR>(cp));
+    const bool shortcut = (in.modifiers & (kModControl | kModAlt | kModSuper)) != 0;
+    const CharKeyPlan plan = planCharKey(scan, capsLock, alpha, shiftHeld, shortcut);
+    if (plan.kind == CharKeyPlan::Kind::Unsupported) return "unsupported_key";  // a shortcut the layout cannot type
+    if (plan.kind == CharKeyPlan::Kind::Unicode) {
+        // Type the character itself (UTF-16 units), independent of the layout. A tap: nothing is held.
         wchar_t units[2];
         int n = 1;
         if (cp >= 0x10000) {
@@ -824,23 +847,18 @@ std::string WinBackend::keyDown(HWND, const KeyInput& in) {
                 ev[k].ki.wScan = static_cast<WORD>(units[i]);
                 ev[k].ki.dwFlags = KEYEVENTF_UNICODE | (k ? KEYEVENTF_KEYUP : 0);
             }
+            pace(false, true);
             ::SendInput(2, ev, sizeof(INPUT));
         }
         return {};
     }
-    const WORD vk = LOBYTE(scan);
-    const BYTE shiftState = HIBYTE(scan);
-    bool needShift = (shiftState & 1) != 0;
-    const bool needAltGr = (shiftState & 6) == 6;
-    // Caps Lock inverts Shift for letters.
-    if ((::GetKeyState(VK_CAPITAL) & 1) && ::IsCharAlphaW(static_cast<WCHAR>(cp))) needShift = !needShift;
-    // Shift: the character decides (the controller's Shift is honoured only for what it typed: 'A' vs 'a').
+    const WORD vk = plan.vk;
     std::vector<WORD> releasedShift;
-    if (needShift && !shiftHeld) around.push_back({VK_LSHIFT, false});
-    if (!needShift && shiftHeld)
+    if (plan.shift) around.push_back({VK_LSHIFT, false});
+    if (plan.releaseHeldShift)
         for (const auto& k : held_)
             if (k.vk == VK_LSHIFT || k.vk == VK_RSHIFT) releasedShift.push_back(k.vk);
-    if (needAltGr) {
+    if (plan.altGr) {
         if (!ctrlHeld) around.push_back({VK_LCONTROL, false});
         if (!altHeld) around.push_back({VK_RMENU, true});
     }

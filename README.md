@@ -94,8 +94,9 @@ files; landing marker and transfers tray), and drop by paste into a Windows 11 R
   projection of existing desktops, Windows and macOS providers are not implemented. Seamless agents exist for X11
   only (no Wayland or macOS agent). RDP RemoteApp works on client Windows only with the
   `TSAppAllowList\fDisabledAllowList=1` policy, with full program paths (no `||alias`), one session per user.
-- Tier 1 Windows (`rws-host`) without an RDP session is verified in one Windows 11 VM only, driven by scripts;
-  typing through the shell's `--script text` verb into rws-host windows loses Shift on some characters (open).
+- Tier 1 Windows (`rws-host`) without an RDP session is verified in one Windows 11 VM only, driven by scripts.
+  rws-host paces bursts of injected keys (Windows 11 Notepad read Shift late and typed `.` for `>` otherwise), so
+  a long burst of pasted-in key events goes in at roughly 50-100 characters per second.
 - RDP H.264 needs a FreeRDP built with it (`scripts/freerdp-h264.sh`, Cisco's OpenH264 binary downloaded by the
   user); Ubuntu's FreeRDP has none, and KRdp then refuses (reported, not retried). AVC444 and H.264 from GNOME /
   Windows were not exercised (both chose other codecs).

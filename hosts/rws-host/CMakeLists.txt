@@ -35,6 +35,12 @@ endif()
 # macOS backend: its portable helpers + Linux unit tests everywhere else, the app bundle on APPLE (macos/).
 add_subdirectory(macos)
 
+# The Windows backend's pure key-injection decisions (windows/key_plan.h), unit-tested here.
+rws_add_test(rws_host_win_key_plan_tests SOURCES windows/tests/key_plan_test.cpp)
+if(TARGET rws_host_win_key_plan_tests)
+  target_include_directories(rws_host_win_key_plan_tests PRIVATE windows)
+endif()
+
 if(TARGET rws::companion_client)
   rws_add_test(rws_host_tests
     SOURCES common/tests/host_e2e_test.cpp common/tests/core_test.cpp

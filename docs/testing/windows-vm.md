@@ -174,8 +174,17 @@ over (`quser` still shows `rwshost` Active on the console). Verified 2026-12-06:
 File Explorer as framed windows with icons (Calculator: none, packaged app), launched from the start menu with the
 real catalogue and host statistics, typing (Notepad, Terminal), maximise / restore, resize, close, two clients at
 once with presence and the other client's focus colour (`docs/testing/evidence/tier1-windows-*.png`).
-Open: the shell's `--script text` verb loses Shift on some characters typed into rws-host windows (`abc` for `AbC`,
-`.` for `>`), while `key Shift+A` / `key Shift+1` arrive right; the X11 agent gets the same script byte-exact.
+Fixed (2026-12-06): the shell's `--script text` verb lost Shift on some characters typed into Notepad (`AbC >x !Y`
+arrived as `AbC .x 1y`, `docs/testing/evidence/tier1-windows-notepad-text-burst-before.png`). The shell sent the
+right keysyms and rws-host injected the right Shift + key sequence (Windows Terminal got the same burst
+byte-exact); Windows 11 Notepad reads the modifier state late once its input backs up, so in a burst Shift was
+already up (or down) again when it got to the key. Interactive typing had the same exposure whenever key events
+arrived bunched up. rws-host now paces injected keys (`hosts/rws-host/windows/key_plan.h` `InputPacer`: a key
+press at most every 10 ms in a burst, a modifier change 40 ms after the keys before it, plus a sent `WM_NULL`);
+typing speed is never delayed. Burst-typed mixed case, symbols and held-Shift typing now arrive byte-exact
+(`docs/testing/evidence/tier1-windows-notepad-text-burst-paced.png`). Typing as `VK_PACKET` was tried and
+rejected: Notepad turned bursts of them into wrong characters. Note that Notepad's own autocorrect rewrites
+`MiXeD ` to `Mixed ` (also typed slowly): not an injection problem.
 
 ## How other tests should use it
 
