@@ -23,6 +23,8 @@ constexpr const char* kState =
  {"id":"{pan}","title":"","cls":"plasmashell","kind":"dock","frame":[0,1026,1920,54],"client":[0,1026,1920,54],"special":true},
  {"id":"{menu}","title":"","cls":"kate","inst":"kate","pid":7547,"kind":"popup_menu","frame":[640,317,239,473],
   "client":[640,317,239,473],"transientFor":"{bcb2}"},
+ {"id":"{lock}","title":"kwin_wayland","cls":"kwin_wayland","inst":"kwin_wayland","kind":"normal","frame":[0,0,1920,1080],
+  "client":[0,0,1920,1080]},
  {"id":"{note}","title":"plasmashell","cls":"org.kde.plasmashell","kind":"notification","frame":[1552,861,332,129],
   "client":[1552,861,332,129],"special":true}]})";
 }  // namespace
@@ -31,12 +33,12 @@ TEST(KWinWindowModel, PublishesAppWindowsAndPopupsWithClientRectFrameAndState) {
     auto s = parseKWinState(kState);
     ASSERT_TRUE(s) << s.error().message;
     EXPECT_EQ(s->serial, 7u);
-    ASSERT_EQ(s->windows.size(), 6u);
+    ASSERT_EQ(s->windows.size(), 7u);
     WindowIds ids;
     const auto snap = buildSnapshot(*s, ids);
     EXPECT_EQ(snap.desktopWidth, 1920);
     EXPECT_EQ(snap.desktopHeight, 1080);
-    ASSERT_EQ(snap.windows.size(), 3u);  // Konsole, Kate, the menu; not desktop / panel / notification
+    ASSERT_EQ(snap.windows.size(), 3u);  // Konsole, Kate, the menu; not desktop / panel / lock screen / notification
     const auto& konsole = snap.windows[0];
     EXPECT_EQ(konsole.appId, "org.kde.konsole");
     EXPECT_EQ(konsole.rect, (seamless::Rect{925, 498, 800, 440}));

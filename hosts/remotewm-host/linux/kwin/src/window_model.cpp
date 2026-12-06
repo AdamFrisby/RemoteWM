@@ -146,6 +146,10 @@ Result<KWinState> parseKWinState(std::string_view text) {
 bool publishable(const KWinWindow& w) noexcept {
     if (w.client.w < 1 || w.client.h < 1)
         return false;
+    // KWin's own windows (OSDs, the lock screen greeter shown while the session is locked): never app windows.
+    if (w.cls == "kwin_wayland" || w.cls.find("kscreenlocker") != std::string::npos ||
+        w.inst.find("kscreenlocker") != std::string::npos)
+        return false;
     if (w.popup())
         return true;
     if (w.kind == "normal" || w.kind == "dialog" || w.kind == "utility" || w.kind == "splash" || w.kind == "toolbar" ||

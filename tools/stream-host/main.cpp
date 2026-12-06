@@ -368,7 +368,7 @@ int main(int argc, char** argv) {
     std::string captureName = o.greeter ? "x11-xdamage-xshm-greeter" : "x11-xdamage-xshm";
     if (wayland) {
 #ifdef REMOTEWM_STREAMHOST_KWIN
-        auto kcap = KWinCapture::open(o.display);
+        auto kcap = KWinCapture::open(o.display, &gStop);
         if (!kcap) {
             std::fprintf(stderr, "remotewm-stream-host: %s\n", kcap.error().message.c_str());
             return 3;

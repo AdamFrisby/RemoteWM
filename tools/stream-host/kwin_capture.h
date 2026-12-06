@@ -7,6 +7,7 @@
 //            endpoint's layout makes the characters, else by keysym through the seat's XKB keymap
 // Both need the desktop file that grants the two KWin globals to remotewm-stream-host (remotewm-wayland-agent install).
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -24,8 +25,10 @@ std::uint32_t evdevFromSet1(std::uint32_t scancode) noexcept;
 
 class KWinCapture final : public stream::CaptureSource {
 public:
-    // `display`: "wayland", "wayland-0" or a socket path (see kwin::WaylandClient::connect).
-    static Result<std::unique_ptr<KWinCapture>> open(const std::string& display);
+    // `display`: "wayland", "wayland-0" or a socket path (see kwin::WaylandClient::connect). `ended` is set when
+    // KWin ends the screencast (the output went away, e.g. a monitor unplugged): the sender then stops and the
+    // controller re-arms a session on whatever output exists now.
+    static Result<std::unique_ptr<KWinCapture>> open(const std::string& display, std::atomic<bool>* ended = nullptr);
     ~KWinCapture() override;
 
     std::uint32_t width() const override;

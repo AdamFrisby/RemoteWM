@@ -5,6 +5,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <set>
 
@@ -85,14 +86,16 @@ struct KWinCapture::Impl {
     bool virtualOutput = false;
     std::int32_t lastW = 0, lastH = 0;
     bool geometryChanged = false;
+    std::atomic<bool>* ended = nullptr;
 };
 
 KWinCapture::KWinCapture() : impl_(std::make_unique<Impl>()) {}
 KWinCapture::~KWinCapture() = default;
 
-Result<std::unique_ptr<KWinCapture>> KWinCapture::open(const std::string& display) {
+Result<std::unique_ptr<KWinCapture>> KWinCapture::open(const std::string& display, std::atomic<bool>* ended) {
     std::unique_ptr<KWinCapture> c(new KWinCapture());
     Impl& i = *c->impl_;
+    i.ended = ended;
     std::string err;
     i.wl = kwin::WaylandClient::connect(display, err);
     if (!i.wl)
@@ -172,6 +175,10 @@ bool KWinCapture::pump() {
     Impl& i = *impl_;
     i.wl->prepare();
     i.pw->iterate();
+    const bool gone = !i.wl->connected() || i.sc->state() == kwin::ScreencastStream::State::Closed ||
+                      i.sc->state() == kwin::ScreencastStream::State::Failed || i.stream->failed();
+    if (gone && i.ended && !i.ended->exchange(true))
+        std::fprintf(stderr, "remotewm-stream-host: KWin ended the screencast of %s\n", i.outputName.c_str());
     if (i.stream->frameSerial() != seenSerial_ && !damaged_) {
         damaged_ = true;
         firstDamageNs_ = i.stream->lastFrameNs() ? i.stream->lastFrameNs() : monoNs();
