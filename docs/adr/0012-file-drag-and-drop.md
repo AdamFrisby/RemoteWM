@@ -70,7 +70,18 @@ Copy-then-drop makes a 2 GB drop wait minutes before the target app sees anythin
    - Windows tier 0 (RDP): clipboard file streams are already pull-on-demand (`FileContentsRequest` with
      offsets), so drop-by-paste is lazy by construction; RDP drive redirection is the fallback for apps that
      want a path.
-   - macOS and anything without a lazy mechanism: staged copy (the original model).
+   - macOS `rws-host`: a loopback-only WebDAV endpoint served by `rws-host` from the tunnelled transfer and
+     mounted with the OS's own WebDAV client (`mount_webdav`, no kernel extension), per-transfer random path and
+     credentials, read-only. Staged copy where that fails.
+   - anything without a lazy mechanism: staged copy (the original model).
+   - Host A → host B: B's on-demand reads are forwarded through core to A as they arrive (core keeps a bounded
+     cache, so a second reader does not re-fetch); nothing is fully staged on the controller first.
+   - Why not SSHFS/SFTP or WebDAV end to end: the transport stays the transfer protocol over the existing
+     authenticated channel (it serves only the manifest's files, so there is no browsable server filesystem to
+     secure); file-sharing protocols are used only as a local front-end on the receiving OS where that OS has a
+     built-in client. Windows' WebDAV redirector (WebClient) is avoided: it is not always running, has a default
+     50 MB file-size limit that needs admin to raise, and is on Microsoft's deprecation path; SSHFS needs
+     WinFsp/macFUSE installed with admin rights.
    - Local receive (remote → local drag): staged copy into the cache; the local `QDrag` starts as soon as the
      manifest arrives and small files are complete.
 2. **Always hydrate to completion in the background.** Apps such as Slack read files asynchronously (upload after
