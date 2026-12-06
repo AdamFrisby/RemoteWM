@@ -370,6 +370,13 @@ std::optional<CapturedWindow> SckCapture::capture(std::uint32_t id, Size px, std
     }
     CVPixelBufferRelease(buf);
     if (!ok) return std::nullopt;
+    if (s.lastSeq == 0 && std::getenv("RWS_HOST_MAC_DEBUG_FRAMES")) {
+        // Opt-in (VERIFY.md 8.4): the raw frame-info geometry, to check frameInfoMultiplier. Off by default: logs
+        // are metadata only.
+        log::info(kLog, "stream.frameinfo", {{"window", id}, {"content_w", contentRect.w}, {"content_h", contentRect.h},
+                                             {"scale_factor", scaleFactor}, {"multiplier", mult}, {"crop_w", content.w},
+                                             {"crop_h", content.h}, {"dirty_rects", dirty.size()}});
+    }
     out.width = content.w;
     out.height = content.h;
     if (std::getenv("RWS_HOST_MAC_NO_DAMAGE") || s.lastSeq == 0 || dirtyUnknown || content != s.lastContent) {
