@@ -73,7 +73,7 @@ std::unexpected<Error> fromWire(const pb::Response& r) {
 std::vector<Scope> scopes(const google::protobuf::RepeatedField<int>& in) {
     std::vector<Scope> out;
     for (int i = 0; i < in.size() && i < 32; ++i)
-        if (in.Get(i) >= 1 && in.Get(i) <= 13)
+        if (in.Get(i) >= 1 && in.Get(i) <= 15)
             out.push_back(static_cast<Scope>(in.Get(i)));
     return out;
 }
