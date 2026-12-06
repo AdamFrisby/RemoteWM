@@ -7,5 +7,10 @@ endif()
 find_package(Qt6 REQUIRED COMPONENTS Core Network)
 add_executable(remotewm-stream-worker worker/main.cpp)
 target_link_libraries(remotewm-stream-worker PRIVATE remotewm::stream remotewm::ipc remotewm::frame remotewm::vault_ipc remotewm::input Qt6::Core Qt6::Network remotewm::build_flags)
+if(WIN32)
+  target_link_libraries(remotewm-stream-worker PRIVATE winmm)  # timeBeginPeriod
+  remotewm_windows_executable(remotewm-stream-worker "RemoteWM stream session" GUI)
+  return()  # the latency bench plays core with POSIX process tools; Linux only
+endif()
 add_executable(remotewm-stream-bench bench/bench.cpp)
 target_link_libraries(remotewm-stream-bench PRIVATE remotewm::ipc remotewm::frame remotewm::vault_ipc Qt6::Core Qt6::Network remotewm::build_flags)

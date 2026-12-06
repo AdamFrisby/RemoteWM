@@ -1,6 +1,12 @@
 // remotewm-shell: Qt Quick workspace UI. `--demo` runs against DemoBackend; `--screenshot` renders headlessly.
+#ifdef _WIN32
+#include <windows.h>
+
+#include <thread>
+#else
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 
 #include <QApplication>
 #include <QClipboard>
@@ -55,11 +61,11 @@ namespace {
 
 namespace in = remotewm::input;
 
-// Synthetic key events carry the same native scancode a Linux platform plugin would deliver, so scripts take the
+// Synthetic key events carry the same native scancode the platform plugin would deliver, so scripts take the
 // production path (scancode -> HID usage -> InputRouter).
 void sendKey(QWindow* w, bool press, int key, Qt::KeyboardModifiers mods, const QString& text = {}) {
     const in::Usage usage = remotewm::shell::qtKeyToUsage(key);
-    const quint32 scancode = in::usageToQtNativeScancodeLinux(usage).value_or(0);
+    const quint32 scancode = remotewm::shell::nativeScancodeForUsage(usage);
     QKeyEvent ev(press ? QEvent::KeyPress : QEvent::KeyRelease, key, mods, scancode, 0, 0, press ? text : QString());
     QCoreApplication::sendEvent(w, &ev);
 }
@@ -174,6 +180,43 @@ public:
           m_done(std::move(done)) {}
     // --script -: steps arrive on standard input, a line at a time, while the shell runs (end of input ends the
     // script). Lets a test drive a running shell step by step, e.g. two shells against the same endpoints.
+#ifdef _WIN32
+    // Windows: no pollable stdin; a reader thread hands chunks to the GUI thread.
+    void readFromStdin() {
+        m_streaming = true;
+        QPointer<ScriptRunner> self(this);
+        std::thread([self] {
+            char buf[4096];
+            for (;;) {
+                DWORD n = 0;
+                const bool ok = ::ReadFile(::GetStdHandle(STD_INPUT_HANDLE), buf, sizeof buf, &n, nullptr) && n > 0;
+                const QByteArray chunk = ok ? QByteArray(buf, static_cast<qsizetype>(n)) : QByteArray();
+                QMetaObject::invokeMethod(
+                    QCoreApplication::instance(),
+                    [self, chunk, ok] {
+                        if (!self)
+                            return;
+                        if (ok)
+                            self->m_input.append(chunk);
+                        else
+                            self->m_streaming = false;
+                        if (self->m_input.size() > (1 << 20))
+                            self->m_input.clear();
+                        for (qsizetype nl; (nl = self->m_input.indexOf('\n')) >= 0; self->m_input.remove(0, nl + 1))
+                            self->m_steps +=
+                                QString::fromUtf8(self->m_input.left(nl)).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+                        if (self->m_idle && (!self->m_steps.isEmpty() || !self->m_streaming)) {
+                            self->m_idle = false;
+                            self->next();
+                        }
+                    },
+                    Qt::QueuedConnection);
+                if (!ok)
+                    return;
+            }
+        }).detach();
+    }
+#else
     void readFromStdin() {
         m_streaming = true;
         ::fcntl(0, F_SETFL, ::fcntl(0, F_GETFL) | O_NONBLOCK);
@@ -202,6 +245,7 @@ public:
             }
         });
     }
+#endif
     void next() {
         if (m_steps.isEmpty()) {
             if (m_streaming)

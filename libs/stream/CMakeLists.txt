@@ -17,8 +17,10 @@ if(WIN32)
   find_package(Threads REQUIRED)
   remotewm_add_library(stream
     SOURCES src/wire.cpp src/fec.cpp src/packetizer.cpp src/udp_transport.cpp src/parallel.cpp src/color.cpp
-            src/tile_codec.cpp src/codec_factory_tiles.cpp src/session.cpp src/sender.cpp
+            src/tile_codec.cpp src/codec_factory_tiles.cpp src/session.cpp src/sender.cpp src/transport_factory.cpp
+            src/keyfile.cpp
     DEPS remotewm::base Threads::Threads)
+  target_compile_definitions(remotewm_stream PRIVATE REMOTEWM_STREAM_NO_QUIC=1)
   target_include_directories(remotewm_stream PRIVATE ${REMOTEWM_STREAM_SODIUM_INCLUDE} ${REMOTEWM_STREAM_ZSTD_INCLUDE} ${REMOTEWM_STREAM_LZ4_INCLUDE})
   target_compile_definitions(remotewm_stream PRIVATE SODIUM_STATIC=1 NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
   target_link_libraries(remotewm_stream PRIVATE ${REMOTEWM_STREAM_SODIUM_LIB} ${REMOTEWM_STREAM_ZSTD_LIB} ${REMOTEWM_STREAM_LZ4_LIB} ws2_32 mswsock)

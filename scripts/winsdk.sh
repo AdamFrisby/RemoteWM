@@ -218,24 +218,29 @@ cmd_deploy() {
   local out="$BUILD/deploy/RemoteWM" q="$SDK/qt/windows" t="$SDK/llvm-mingw/x86_64-w64-mingw32/bin"
   rm -rf "$out"; mkdir -p "$out"
   local exe; for exe in remotewm-core remotewm-shell remotewm remotewm-rdp-worker remotewm-vnc-worker remotewm-stream-worker; do
-    [ -f "$BUILD/bin/$exe.exe" ] && cp "$BUILD/bin/$exe.exe" "$out/"
+    [ -f "$BUILD/bin/$exe.exe" ] || { echo "missing $BUILD/bin/$exe.exe" >&2; exit 1; }
+    "$SDK/llvm-mingw/bin/llvm-strip" -o "$out/$exe.exe" "$BUILD/bin/$exe.exe"
   done
-  cp "$t"/libc++.dll "$t"/libunwind.dll "$out/"
-  cp "$SDK"/prefix/bin/*.dll "$out/" 2>/dev/null || true
-  local m; for m in Core Gui Network Qml QmlMeta QmlModels QmlWorkerScript Quick QuickControls2 QuickControls2Impl \
-      QuickControls2Basic QuickControls2BasicStyleImpl QuickControls2Fusion QuickControls2FusionStyleImpl QuickTemplates2 \
-      QuickLayouts QuickShapes QuickEffects QuickDialogs2 QuickDialogs2Utils QuickDialogs2QuickImpl OpenGL Svg \
-      LabsPlatform LabsSettings Core5Compat ShaderTools; do
-    [ -f "$q/bin/Qt6$m.dll" ] && cp "$q/bin/Qt6$m.dll" "$out/"
+  cp "$t"/libc++.dll "$t"/libunwind.dll "$t"/libwinpthread-1.dll "$out/"  # newer than Qt's copies; they serve Qt too
+  cp "$SDK"/prefix/bin/*.dll "$out/"                       # FreeRDP / WinPR (Apache-2.0), FFmpeg (LGPL)
+  local f; for f in "$q"/bin/Qt6*.dll; do
+    case "$(basename "$f")" in Qt6Designer*|Qt6Help*|Qt6Test*|Qt6UiTools*|Qt6QmlLS*|Qt6LanguageServer*|Qt6QmlDom*|Qt6QmlCompiler*|Qt6QuickTest*) continue ;; esac
+    cp "$f" "$out/"
   done
   cp "$q/bin/d3dcompiler_47.dll" "$q/bin/opengl32sw.dll" "$out/" 2>/dev/null || true
-  local p; for p in platforms styles imageformats iconengines tls networkinformation; do
-    [ -d "$q/plugins/$p" ] && { mkdir -p "$out/plugins/$p"; cp "$q/plugins/$p"/*.dll "$out/plugins/$p/"; }
+  local p; for p in "$q"/plugins/*; do
+    case "$(basename "$p")" in designer|qmllint|qmlls|qmltooling|help|sqldrivers) continue ;; esac
+    cp -r "$p" "$out/plugins/" 2>/dev/null || { mkdir -p "$out/plugins"; cp -r "$p" "$out/plugins/"; }
   done
-  rm -f "$out"/plugins/*/*d.dll.debug 2>/dev/null || true
   cp -r "$q/qml" "$out/qml"
-  find "$out/qml" -name '*.debug' -delete 2>/dev/null || true
+  find "$out" \( -name '*.debug' -o -name '*.pdb' -o -name '*.a' -o -name '*.prl' \) -delete 2>/dev/null || true
   printf '[Paths]\nPlugins = plugins\nQmlImports = qml\n' > "$out/qt.conf"
+  cp "$ROOT/LICENSE" "$out/LICENSE.txt"
+  # Every DLL an executable or a deployed DLL imports must be in the tree or be a system DLL.
+  local missing; missing=$(cd "$out" && for f in *.exe *.dll; do "$SDK/llvm-mingw/bin/llvm-objdump" -p "$f" | sed -n 's/^\s*DLL Name: //p'; done |
+    sort -u | grep -viE '^(api-ms-win-|ext-ms-)' | grep -viE '^(kernel32|imagehlp|user32|gdi32|advapi32|shell32|ole32|oleaut32|ws2_32|bcrypt|crypt32|secur32|iphlpapi|psapi|wtsapi32|winmm|ntdll|ucrtbase|msvcrt|comdlg32|comctl32|dwmapi|uxtheme|imm32|version|winspool|shlwapi|setupapi|netapi32|userenv|mpr|dnsapi|d3d11|d3d12|dxgi|dcomp|opengl32|d3d9|dwrite|d2d1|mf|mfplat|mfuuid|mfreadwrite|wtsapi32|authz|ncrypt|rpcrt4|credui|winhttp|wininet|cfgmgr32|powrprof|propsys|shcore|winusb|hid|dbghelp|normaliz|wldap32|crypt32|cryptui|mscms|uiautomationcore|runtimeobject|windowscodecs|userenv|avrt|mmdevapi|dsound|ksuser|d3dcompiler_47|ninput|synchronization|wevtapi|tdh|dxva2|evr|mfplay)\.dll$|^winspool\.drv$' |
+    while read -r d; do [ -f "$out/$d" ] || echo "$d"; done)
+  [ -z "$missing" ] || { echo "deploy: missing DLLs: $missing" >&2; exit 1; }
   du -sh "$out"
 }
 cmd_zip() {

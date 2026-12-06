@@ -18,6 +18,9 @@ namespace remotewm::shell {
 // Physical key for an event. Linux platforms deliver the XKB keycode as nativeScanCode (layout independent);
 // events without one (synthetic events, input methods) fall back to the Qt key's US-layout position.
 input::Usage usageForEvent(const QKeyEvent& ev);
+// The QKeyEvent::nativeScanCode() this platform's Qt plugin delivers for a physical key (synthetic events in scripts
+// and tests): the XKB keycode on Linux, the set-1 make code | 0x100 for E0 keys on Windows (ADR 0016). 0 if none.
+quint32 nativeScancodeForUsage(input::Usage usage);
 input::Usage qtKeyToUsage(int qtKey);
 int usageToQtKey(input::Usage usage);  // Qt::Key_unknown when there is no equivalent
 // The key that types `c` on a US layout, with Shift when needed ('!' -> Shift+1, '>' -> Shift+Period, 'A' -> Shift+A).

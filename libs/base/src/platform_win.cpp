@@ -4,7 +4,9 @@
 #include <psapi.h>
 #include <sddl.h>
 
+#include <cstdlib>
 #include <memory>
+#include <string_view>
 
 #include "remotewm/base/platform.h"
 
@@ -70,6 +72,27 @@ std::string pathUtf8(const std::filesystem::path& p) {
 }
 std::filesystem::path pathFromUtf8(const std::string& utf8) {
     return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+}
+Status lowerProcessIntegrity() {
+    if (const char* v = std::getenv("REMOTEWM_WORKER_SANDBOX"); v && std::string_view(v) == "0")
+        return fail(ErrorCode::Unsupported, "worker sandbox disabled by REMOTEWM_WORKER_SANDBOX=0");
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, &token))
+        return fail(ErrorCode::PermissionDenied, "OpenProcessToken: " + std::to_string(::GetLastError()));
+    PSID low = nullptr;
+    BOOL ok = ::ConvertStringSidToSidW(L"S-1-16-4096", &low);  // SECURITY_MANDATORY_LOW_RID
+    if (ok) {
+        TOKEN_MANDATORY_LABEL tml{};
+        tml.Label.Attributes = SE_GROUP_INTEGRITY;
+        tml.Label.Sid = low;
+        ok = ::SetTokenInformation(token, TokenIntegrityLevel, &tml, sizeof tml + ::GetLengthSid(low));
+        ::LocalFree(low);
+    }
+    const DWORD err = ::GetLastError();
+    ::CloseHandle(token);
+    if (!ok)
+        return fail(ErrorCode::PermissionDenied, "SetTokenInformation(TokenIntegrityLevel): " + std::to_string(err));
+    return {};
 }
 std::string currentUserId() {
     auto user = currentUserSid();

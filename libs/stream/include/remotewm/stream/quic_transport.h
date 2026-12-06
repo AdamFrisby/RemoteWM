@@ -9,8 +9,6 @@
 //     app's redundancy instead (to compare retransmission-timer delay against redundancy under loss).
 //   * Congestion control: ngtcp2's CUBIC (default), BBRv2 or Reno; pacing by ngtcp2. ack delay 1 ms (default 25 ms).
 #pragma once
-#include <netinet/in.h>
-
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -19,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "remotewm/base/net.h"  // sockaddr_in (BSD headers / Winsock)
 #include "remotewm/stream/transport.h"
 
 namespace remotewm::stream {

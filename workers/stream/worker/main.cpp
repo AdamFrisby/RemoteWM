@@ -16,9 +16,11 @@
 //                         CLOCK_MONOTONIC); default: the worker's own receive time, like the other workers
 // Threads: the Qt main thread owns IPC; the engine thread owns the socket, the session, the decoder and the frame ring.
 // The engine never blocks on core; input reaches it through a mutex-protected queue and an eventfd.
-#include <poll.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
+#ifdef _WIN32
+#include <windows.h>
+// after windows.h
+#include <timeapi.h>
+#endif
 
 #include <QCoreApplication>
 #include <QTimer>
@@ -36,6 +38,9 @@
 #include "frame_transport.pb.h"
 #include "remotewm/base/ids.h"
 #include "remotewm/base/log.h"
+#include "remotewm/base/net.h"
+#include "remotewm/base/platform.h"
+#include "remotewm/base/posix.h"
 #include "remotewm/frame/frame_ring.h"
 #include "remotewm/input/keymap.h"
 #include "remotewm/ipc/auth.h"
@@ -118,10 +123,7 @@ public:
 
 private:
     void run();
-    void wake() {
-        std::uint64_t one = 1;
-        (void)!::write(efd_, &one, 8);
-    }
+    void wake() { posix::signalWake(wake_); }
     void writeTiming(const st::FrameTiming& t);
 
     Worker& worker_;
@@ -133,7 +135,11 @@ private:
     std::ofstream timing_;
     std::thread thread_;
     std::atomic<bool> stop_{false}, keyReq_{false};
-    int efd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    posix::WakeFd wake_ = [] {
+        posix::WakeFd w;
+        (void)posix::openWake(w);  // eventfd on Linux, a loopback socket pair on Windows
+        return w;
+    }();
     std::mutex m_;
     std::deque<st::InputEvent> input_;
     std::optional<frame::FrameRingWriter> writer_;
@@ -164,12 +170,18 @@ public:
         h->set_token(token_);
         h->set_protocol(kProtocolRemoteWMStream);
         h->set_worker_version(kWorkerVersion);
-        h->set_pid(static_cast<std::uint32_t>(getpid()));
+        h->set_pid(platform::processId());
         h->set_accepts_fd_credentials(true);
         h->set_publishes_fd_rings(true);
         stamp(m);
         (void)client_.sendSensitive(m);
         std::fill(token_.begin(), token_.end(), '\0');
+#ifdef _WIN32
+        if (auto low = platform::lowerProcessIntegrity(); low)  // sandbox step 2 (ADR 0016)
+            log::info(kLog, "worker.sandbox", {{"integrity", "low"}});
+        else
+            log::warn(kLog, "worker.sandbox_unavailable", {{"reason", low.error().message}});
+#endif
         metrics_.setInterval(1000);
         QObject::connect(&metrics_, &QTimer::timeout, qApp, [this] { sendMetrics(); });
         QTimer::singleShot(10000, qApp, [this] {
@@ -625,10 +637,16 @@ void Engine::run() {
     while (!stop_) {
         const std::uint64_t now = st::nowNs();
         std::uint64_t next = std::min({t.nextTimeoutNs(), up ? session.nextTimeoutNs() : UINT64_MAX, now + 5'000'000});
-        pollfd p[2] = {{t.fd(), POLLIN, 0}, {efd_, POLLIN, 0}};
         const std::uint64_t wait = next > now ? next - now : 0;  // ns resolution (QUIC pacing / NACK timers)
+#ifdef _WIN32
+        // WSAPoll: millisecond timeouts (rounded up; timeBeginPeriod(1) in main keeps them close to 1 ms).
+        net::PollFd p[2] = {net::pollFd(t.fd(), POLLIN), net::pollFd(wake_.readFd, POLLIN)};
+        net::poll(p, 2, static_cast<int>((wait + 999'999) / 1'000'000));
+#else
+        pollfd p[2] = {{t.fd(), POLLIN, 0}, {wake_.readFd, POLLIN, 0}};
         const timespec ts{static_cast<time_t>(wait / 1'000'000'000ull), static_cast<long>(wait % 1'000'000'000ull)};
         ::ppoll(p, 2, &ts, nullptr);
+#endif
         if (p[0].revents & POLLIN)
             t.onReadable();
         if (t.nextTimeoutNs() <= st::nowNs())
@@ -651,10 +669,8 @@ void Engine::run() {
             worker_.postState(pb::WORKER_CONNECTION_STATE_FAILED, "no answer from the sender (handshake timeout)");
             return;
         }
-        if (p[1].revents & POLLIN) {
-            std::uint64_t v;
-            (void)!::read(efd_, &v, 8);
-        }
+        if (p[1].revents & POLLIN)
+            posix::drainWake(wake_);
         std::deque<st::InputEvent> in;
         {
             std::lock_guard lk(m_);
@@ -762,6 +778,9 @@ void Engine::writeTiming(const st::FrameTiming& t) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    ::timeBeginPeriod(1);  // 1 ms scheduler / wait granularity for the frame loop (ADR 0013 latency budget)
+#endif
     QCoreApplication app(argc, argv);
     log::setProcessName("remotewm-stream-worker");
     QString ipcPath;

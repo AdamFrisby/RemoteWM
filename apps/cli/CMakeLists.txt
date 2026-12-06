@@ -8,6 +8,7 @@ target_link_libraries(remotewm_cli_lib PUBLIC remotewm::base remotewm::proto rem
 
 add_executable(remotewm src/main.cpp)
 target_link_libraries(remotewm PRIVATE remotewm_cli_lib remotewm::build_flags)
+remotewm_windows_executable(remotewm "RemoteWM command line")
 
 if(REMOTEWM_BUILD_TESTS)
   # Own main(): the fake core server needs a QCoreApplication.

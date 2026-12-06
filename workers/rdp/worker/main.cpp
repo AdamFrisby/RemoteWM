@@ -35,6 +35,7 @@
 #include "frame_transport.pb.h"
 #include "remotewm/base/ids.h"
 #include "remotewm/base/log.h"
+#include "remotewm/base/net.h"
 #include "remotewm/base/platform.h"
 #include "remotewm/base/posix.h"
 #include "remotewm/frame/frame_ring.h"
@@ -218,6 +219,14 @@ public:
         m.set_monotonic_time_ns(nowNs());
         (void)client_.sendSensitive(m);  // the serialised frame is zeroised once written
         wipe(*h->mutable_token());
+#ifdef _WIN32
+        // Sandbox step 2 (ADR 0016): from here on this process runs at Low integrity. Its pipe to core and anything
+        // core hands it keep working; the user's files, registry and medium-integrity processes do not.
+        if (auto low = platform::lowerProcessIntegrity(); low)
+            log::info(kLog, "worker.sandbox", {{"integrity", "low"}});
+        else
+            log::warn(kLog, "worker.sandbox_unavailable", {{"reason", low.error().message}});
+#endif
         wipe(token_);
         log::info(kLog, "worker.transport_mode",
                   {{"fd_rings", options_.fdRings}, {"inline_credentials", options_.allowInlineCredentials}});
@@ -1949,6 +1958,9 @@ void RingSink::destroySurface() {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     log::setProcessName("remotewm-rdp-worker");
+#ifdef _WIN32
+    net::startup();  // FreeRDP's sockets need WSAStartup, which its library leaves to the client (ADR 0016)
+#endif
     QString ipcPath;
     std::optional<SessionId> session;
     bool tokenStdin = false;

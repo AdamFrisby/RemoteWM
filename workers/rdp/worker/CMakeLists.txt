@@ -7,3 +7,4 @@ find_package(Qt6 REQUIRED COMPONENTS Core Network)
 add_executable(remotewm-rdp-worker main.cpp)
 target_link_libraries(remotewm-rdp-worker PRIVATE remotewm::rdp_engine remotewm::ipc remotewm::frame remotewm::input remotewm::vault_ipc Qt6::Core Qt6::Network
                       remotewm::build_flags)
+remotewm_windows_executable(remotewm-rdp-worker "RemoteWM RDP session" GUI)

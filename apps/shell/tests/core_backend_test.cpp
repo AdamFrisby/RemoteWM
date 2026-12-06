@@ -1463,8 +1463,7 @@ TEST(CoreBackendProjection, StaleTileShowsReattachProgressAndTheInspectorAsksBef
     ASSERT_TRUE(panel);
     const auto key = [&](Qt::Key k, const QString& text) {
         // The native scancode a Linux platform plugin delivers: the production path (scancode -> HID usage).
-        const quint32 scancode =
-            remotewm::input::usageToQtNativeScancodeLinux(remotewm::shell::qtKeyToUsage(k)).value_or(0);
+        const quint32 scancode = remotewm::shell::nativeScancodeForUsage(remotewm::shell::qtKeyToUsage(k));
         QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier, scancode, 0, 0, text);
         QCoreApplication::sendEvent(window, &press);
         QKeyEvent release(QEvent::KeyRelease, k, Qt::NoModifier, scancode, 0, 0);

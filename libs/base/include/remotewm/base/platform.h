@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <string>
 
+#include "remotewm/base/result.h"
+
 namespace remotewm::platform {
 
 // Zeroes memory in a way the optimiser may not remove (explicit_bzero / SecureZeroMemory).
@@ -30,6 +32,12 @@ std::filesystem::path pathFromUtf8(const std::string& utf8);
 // The calling user's identity as text: the uid on POSIX, the user SID string on Windows (for names of per-user
 // objects and for comparisons; never a secret).
 std::string currentUserId();
+
+// Worker self-sandboxing step (ADR 0016): on Windows the calling process drops its token to Low integrity (it can no
+// longer write to the user's files, registry or medium-integrity processes; handles it already holds keep working).
+// Call after the IPC handshake, before touching network data. Unsupported elsewhere (Linux workers are sandboxed
+// differently, AUTH-014). Skipped when REMOTEWM_WORKER_SANDBOX=0 (diagnostics only).
+Status lowerProcessIntegrity();
 
 // Restricts `path` (a file or directory this process just created) to the calling user: chmod 0600 / 0700 on POSIX,
 // a protected DACL granting only the current user (and nobody else, not even Administrators inheritance) on Windows.

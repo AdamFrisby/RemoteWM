@@ -53,5 +53,9 @@ public:
 bool waylandCaptureCompiledIn() noexcept;
 // nullptr unless this build has the Wayland component and the application runs on a Wayland platform.
 std::unique_ptr<NativeCaptureBackend> createWaylandCaptureBackend();
+#ifdef _WIN32
+// Low-level keyboard hook + ClipCursor / Raw Input (ADR 0016); nullptr unless Qt runs on its "windows" platform.
+std::unique_ptr<NativeCaptureBackend> createWindowsCaptureBackend();
+#endif
 
 }  // namespace remotewm::shell::platform

@@ -15,6 +15,7 @@
 #include "remotewm/network/probe.h"
 #include "remotewm/vault/credential_delivery.h"
 #include "remotewm/wol/sender.h"
+#include "worker_sandbox.h"
 
 namespace remotewm::core {
 
@@ -431,7 +432,7 @@ Status Core::launchWorker(SessionRt& s) {
             return fail(ErrorCode::InvalidArgument, "connection profile has no protocol");
     }
     const QString dir = options_.workerDir.isEmpty() ? QCoreApplication::applicationDirPath() : options_.workerDir;
-    const QString path = dir + "/" + exe;
+    const QString path = workerExecutablePath(dir, exe);
     if (!QFileInfo(path).isExecutable())
         return fail(ErrorCode::Unavailable, std::string("worker executable not found: ") + exe);
     auto token = ipc::generateToken();
@@ -461,6 +462,10 @@ Status Core::launchWorker(SessionRt& s) {
     // `remotewm diagnostics collect` / "Report a problem" bundle, redacted like core's own lines.
     proc->setProcessChannelMode(QProcess::SeparateChannels);
     proc->setStandardOutputFile(QProcess::nullDevice());
+    // canReadLine()/readLine() below work on the current read channel: it must be stderr, or nothing drains the
+    // pipe and a chatty worker (FreeRDP's WLog) blocks on a full stderr pipe.
+    proc->setReadChannel(QProcess::StandardError);
+    prepareWorkerProcess(proc);  // Windows: job object + process creation policies (ADR 0016)
     connect(proc, &QProcess::readyReadStandardError, this, [proc] {
         while (proc->canReadLine())
             appendLogLine(proc->readLine(4096).trimmed().toStdString());

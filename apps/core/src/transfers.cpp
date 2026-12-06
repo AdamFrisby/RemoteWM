@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QPointer>
+#include <QStandardPaths>
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -1581,6 +1582,11 @@ struct TransferOps {
 void Core::initTransfers() {
     transfers_ = std::make_shared<TransferHub>();
     QString dir = options_.dropsDir;
+#ifdef _WIN32
+    if (dir.isEmpty())
+        dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
+              QStringLiteral("/RemoteWM/cache/drops");
+#endif
     if (dir.isEmpty()) {
         const QByteArray xdg = qgetenv("XDG_CACHE_HOME");
         dir = (xdg.isEmpty() ? QDir::homePath() + "/.cache" : QString::fromLocal8Bit(xdg)) + "/remotewm/drops";

@@ -213,6 +213,14 @@ public:
         m.set_monotonic_time_ns(nowNs());
         (void)client_.sendSensitive(m);  // the serialised frame is zeroised once written
         wipe(*h->mutable_token());
+#ifdef _WIN32
+        // Sandbox step 2 (ADR 0016): from here on this process runs at Low integrity. Its pipe to core and anything
+        // core hands it keep working; the user's files, registry and medium-integrity processes do not.
+        if (auto low = platform::lowerProcessIntegrity(); low)
+            log::info(kLog, "worker.sandbox", {{"integrity", "low"}});
+        else
+            log::warn(kLog, "worker.sandbox_unavailable", {{"reason", low.error().message}});
+#endif
         wipe(token_);
         log::info(kLog, "worker.transport_mode",
                   {{"fd_rings", options_.fdRings}, {"inline_credentials", options_.allowInlineCredentials}});

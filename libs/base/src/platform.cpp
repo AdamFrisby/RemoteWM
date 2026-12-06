@@ -60,6 +60,9 @@ std::string pathUtf8(const std::filesystem::path& p) {
 std::filesystem::path pathFromUtf8(const std::string& utf8) {
     return std::filesystem::path(utf8);
 }
+Status lowerProcessIntegrity() {
+    return fail(ErrorCode::Unsupported, "integrity levels are a Windows concept");
+}
 std::string currentUserId() {
     return std::to_string(::getuid());
 }

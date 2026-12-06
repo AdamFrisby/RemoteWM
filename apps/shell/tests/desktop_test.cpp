@@ -1200,7 +1200,7 @@ struct Ui {
     static void key(QQuickWindow* w, bool press, int qtKey, Qt::KeyboardModifiers mods, const QString& text = {}) {
         const in::Usage usage = remotewm::shell::qtKeyToUsage(qtKey);
         QKeyEvent ev(press ? QEvent::KeyPress : QEvent::KeyRelease, qtKey, mods,
-                     in::usageToQtNativeScancodeLinux(usage).value_or(0), 0, 0, press ? text : QString());
+                     remotewm::shell::nativeScancodeForUsage(usage), 0, 0, press ? text : QString());
         QCoreApplication::sendEvent(w, &ev);
     }
 };

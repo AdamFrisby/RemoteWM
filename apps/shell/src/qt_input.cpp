@@ -135,10 +135,25 @@ QKeyCombination usChordForChar(char32_t c) {
     return QKeyCombination(Qt::NoModifier, Qt::Key_unknown);
 }
 
+quint32 nativeScancodeForUsage(Usage usage) {
+#if defined(Q_OS_WIN)
+    const auto rdp = input::usageToRdpScancode(usage);
+    return rdp ? (quint32{rdp->code} | (rdp->extended ? 0x100u : 0u)) : 0u;
+#else
+    return input::usageToQtNativeScancodeLinux(usage).value_or(0);
+#endif
+}
+
 Usage usageForEvent(const QKeyEvent& ev) {
 #if defined(Q_OS_LINUX)
     if (ev.nativeScanCode() != 0)
         if (const Usage u = qtNativeScancodeLinuxToUsage(ev.nativeScanCode()); u != kNoUsage)
+            return u;
+#elif defined(Q_OS_WIN)
+    // Qt on Windows: the set-1 make code in bits 0-7, 0x100 for the E0 (extended) prefix (ADR 0016).
+    if (const quint32 sc = ev.nativeScanCode(); sc != 0)
+        if (const Usage u = input::rdpScancodeToUsage(static_cast<std::uint8_t>(sc & 0xFF), (sc & 0x100) != 0);
+            u != kNoUsage)
             return u;
 #endif
     Usage u = qtKeyToUsage(ev.key());
@@ -259,6 +274,10 @@ QtInputPlatformAdapter::QtInputPlatformAdapter(bool fullscreenMode)
     : m_platform(QGuiApplication::platformName()), m_fullscreen(fullscreenMode) {
     if (m_platform.startsWith(QLatin1String("wayland")))
         m_native = platform::createWaylandCaptureBackend();
+#ifdef Q_OS_WIN
+    if (m_platform == QLatin1String("windows"))
+        m_native = platform::createWindowsCaptureBackend();
+#endif
     if (!m_native)
         return;
     m_native->onStateChanged = [this] {

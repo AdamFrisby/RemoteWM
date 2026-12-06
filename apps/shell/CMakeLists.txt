@@ -108,7 +108,12 @@ add_library(remotewm_shell_logic STATIC
   src/platform/tray_icon.cpp src/platform/tray_icon.h)
 target_include_directories(remotewm_shell_logic PUBLIC src)
 target_link_libraries(remotewm_shell_logic PUBLIC remotewm::base remotewm::render remotewm::proto remotewm::ipc remotewm::input remotewm::layout remotewm::desktop Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Network Qt6::Widgets PRIVATE remotewm::build_flags)
-if(TARGET Qt6::DBus)
+if(WIN32)
+  # Windows capture backend (ADR 0016): low-level keyboard hook, ClipCursor, Raw Input.
+  target_sources(remotewm_shell_logic PRIVATE src/platform/windows_capture.cpp)
+  target_link_libraries(remotewm_shell_logic PRIVATE user32)
+endif()
+if(TARGET Qt6::DBus AND NOT WIN32)  # no session bus on Windows
   target_link_libraries(remotewm_shell_logic PRIVATE Qt6::DBus)
   target_compile_definitions(remotewm_shell_logic PRIVATE REMOTEWM_SHELL_HAVE_DBUS=1)
 else()
@@ -148,11 +153,18 @@ endif()
 
 add_executable(remotewm-shell src/main.cpp)
 target_link_libraries(remotewm-shell PRIVATE remotewm_shell_logic remotewm_shell_qmlplugin remotewm::build_flags)
+remotewm_windows_executable(remotewm-shell "RemoteWM" GUI)
 
 remotewm_add_test(remotewm_shell_tests
   SOURCES tests/test_main.cpp tests/fake_backend.h tests/layout_test.cpp tests/input_test.cpp tests/windows_test.cpp
           tests/core_backend_test.cpp tests/desktop_test.cpp tests/transfer_test.cpp tests/onboarding_test.cpp
   DEPS remotewm_shell_logic remotewm_shell_qmlplugin remotewm::frame)
+if(WIN32 AND TARGET remotewm_shell_tests)
+  # Linux desktop integration (XDG autostart file, D-Bus global Leader, tar bundles) has no Windows equivalent yet
+  # (ADR 0016 phase 3).
+  set_tests_properties(remotewm_shell_tests PROPERTIES ENVIRONMENT
+    "GTEST_FILTER=-Onboarding.GlobalLeaderActsLikeThePhysicalLeaderIncludingDoubleLeader:Onboarding.StartAtLoginWritesAndRemovesTheAutostartEntry:ProblemReport.*")
+endif()
 
 if(REMOTEWM_BUILD_TESTS AND REMOTEWM_SHELL_HAVE_WAYLAND)
   # Protocol state transitions against an in-process mock compositor (libwayland-server): no display needed.

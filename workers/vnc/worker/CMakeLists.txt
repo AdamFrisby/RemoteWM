@@ -7,3 +7,4 @@ find_package(Qt6 REQUIRED COMPONENTS Core Network)
 add_executable(remotewm-vnc-worker main.cpp)
 target_link_libraries(remotewm-vnc-worker PRIVATE remotewm::rfb remotewm::ipc remotewm::frame remotewm::input remotewm::vault_ipc Qt6::Core Qt6::Network
                       remotewm::build_flags)
+remotewm_windows_executable(remotewm-vnc-worker "RemoteWM VNC session" GUI)

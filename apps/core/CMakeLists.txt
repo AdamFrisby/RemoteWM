@@ -20,7 +20,8 @@ add_library(remotewm_core_lib STATIC
   src/surfaces.cpp
   src/rdp_features.cpp
   src/transfers.cpp
-  src/stream.cpp)
+  src/stream.cpp
+  src/worker_sandbox.cpp)
 add_library(remotewm::core_lib ALIAS remotewm_core_lib)
 target_include_directories(remotewm_core_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(remotewm_core_lib
@@ -48,6 +49,7 @@ endif()
 
 add_executable(remotewm-core src/main.cpp)
 target_link_libraries(remotewm-core PRIVATE remotewm::core_lib remotewm::build_flags)
+remotewm_windows_executable(remotewm-core "RemoteWM core" GUI)
 
 # The mock worker and the core integration tests are owned by this work stream. `tools/` is
 # globbed by the top-level build (the guard inside makes a second inclusion a no-op);

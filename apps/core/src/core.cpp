@@ -59,6 +59,10 @@ Core::~Core() {
 
 Status Core::start() {
     dataDir_ = options_.dataDir;
+#ifdef _WIN32
+    if (dataDir_.isEmpty())  // %LOCALAPPDATA%\RemoteWM (ADR 0016): per user, not roaming (DPAPI blobs, pipes' state)
+        dataDir_ = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/RemoteWM");
+#endif
     if (dataDir_.isEmpty()) {
         const QByteArray xdg = qgetenv("XDG_DATA_HOME");
         const QString base = xdg.isEmpty() ? QDir::homePath() + "/.local/share" : QString::fromLocal8Bit(xdg);
