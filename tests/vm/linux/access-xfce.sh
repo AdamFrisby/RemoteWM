@@ -32,7 +32,7 @@ Description=x11vnc sharing the XFCE console display (RWS test VM)
 
 [Service]
 Environment=DISPLAY=:0
-ExecStart=/usr/bin/x11vnc -display :0 -auth %h/.Xauthority -rfbauth %h/.vnc/passwd -rfbport 5900 -forever -shared -xrandr -noxdamage -quiet
+ExecStart=/usr/bin/x11vnc -display :0 -auth %h/.Xauthority -rfbauth %h/.vnc/passwd -rfbport 5900 -forever -shared -xrandr -noxdamage
 Restart=always
 RestartSec=2
 EOF
@@ -40,7 +40,7 @@ cat >"$HOME/.config/autostart/rws-x11vnc.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=x11vnc console sharing (RWS test)
-Exec=systemctl --user restart rws-x11vnc.service
+Exec=sh -c '[ -n "$XRDP_SESSION" ] || systemctl --user restart rws-x11vnc.service'
 NoDisplay=true
 EOF
 systemctl --user daemon-reload

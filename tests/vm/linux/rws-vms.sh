@@ -37,7 +37,10 @@ case "${1:-}" in
     rws client set-name "$CLIENT_NAME" >/dev/null; rws client set-color "$CLIENT_COLOR" >/dev/null
     # KDE Plasma (Wayland): KRdp shares the logged-in session; agent on XWayland apps only.
     add kde-krdp   rdp 13392 1 "$SECRETS/kde-rws-password.txt"   --mode current-session-share --username rws \
-        --trust-zone lab --color '#1d99f3' --option seamless_agent=tcp:13452
+        --trust-zone lab --color '#1d99f3'
+    # KDE Plasma: Krfb (Plasma desktop sharing, VNC via the ScreenCast/RemoteDesktop portal) + agent on XWayland.
+    add kde-krfb   vnc 15992 6 "$SECRETS/kde-vnc-password.txt"   --mode console-mirror --allow-unencrypted \
+        --trust-zone lab --color '#3daee9' --option seamless_agent=tcp:13452
     # GNOME (Wayland): gnome-remote-desktop desktop sharing of the logged-in session.
     add gnome-grd  rdp 13393 2 "$SECRETS/gnome-rws-password.txt" --mode current-session-share --username rws \
         --trust-zone lab --color '#e95420' --option seamless_agent=tcp:13453
@@ -49,14 +52,14 @@ case "${1:-}" in
         --trust-zone lab --color '#2284f2' --option seamless_agent=tcp:13454
     add xfce-xrdp  rdp 13394 4 "$SECRETS/xfce-rws-password.txt"  --mode session --username rws \
         --trust-zone lab --color '#7a3e9d'
-    for e in kde-krdp gnome-grd gnome-login xfce-vnc xfce-xrdp; do rws endpoint connect "$e" >/dev/null 2>&1 || true; done
+    for e in kde-krdp kde-krfb gnome-grd gnome-login xfce-vnc xfce-xrdp; do rws endpoint connect "$e" >/dev/null 2>&1 || true; done
     sleep 3; rws endpoint list
     ;;
   shell) exec "$BIN/rws-shell" "${@:2}" ;;
   shot) # NAME SCRIPT [extra shell args]
     name=$2; script=$3; shift 3
     QT_QPA_PLATFORM=offscreen "$BIN/rws-shell" --size 1920x1080 --screenshot "$SHOTS/$name.png" --after-ms 1500 \
-      --script "$script" "$@" 2>&1 | grep '^STATE' | cut -c1-600 || true
+      --script "$script" "$@" 2>&1 | grep "^STATE" | cut -c1-"${RWS_VM_STATE_CHARS:-600}" || true
     echo "$SHOTS/$name.png" ;;
   rws) rws "${@:2}" ;;
   status) rws status; rws client show; rws endpoint list ;;

@@ -282,13 +282,13 @@ session_info() { # prints "<type> <state> <desktop>" of the test user's graphica
   ssh_run 'for s in $(loginctl list-sessions --no-legend | awk "{print \$1}"); do
       eval "$(loginctl show-session "$s" -p Type -p State -p Name -p Desktop -p Class | sed "s/=\(.*\)/=\"\1\"/")"
       [ "$Class" = user ] && [ "$Type" != tty ] && [ "$Type" != unspecified ] && echo "$Type $State ${Desktop:-?} session=$s"
-    done' </dev/null 2>/dev/null
+    done; true' </dev/null 2>/dev/null
 }
 
 wait_session() {
   local timeout="$1" t=0
   while [ "$t" -lt "$timeout" ]; do
-    session_info | grep -q active && return 0
+    session_info | grep active >/dev/null && return 0
     sleep 5; t=$((t + 5))
   done
   return 1
@@ -400,6 +400,7 @@ case "$verb" in
   revert) [ $# -eq 1 ] || usage 2; snapshot_revert "$1" ;;
   snapshots) qemu-img snapshot -l -U "$DISK" ;;
   access) cmd_access ;;
+  session) session_info ;;
   agent) cmd_agent "$@" ;;
   *) usage 2 ;;
 esac
