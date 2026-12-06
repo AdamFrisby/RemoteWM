@@ -1,6 +1,6 @@
 // FreeRDP 3 compatibility module (design §25.1): the ONLY translation unit that touches
 // FreeRDP/WinPR objects. Pinned/tested against FreeRDP 3.33.1.
-#include "rws/rdp/engine.h"
+#include "remotewm/rdp/engine.h"
 
 #include <algorithm>
 #include <atomic>
@@ -47,25 +47,25 @@
 #include <winpr/user.h>
 #include <winpr/wlog.h>
 
-#include "rws/base/log.h"
-#include "rws/rdp/logic.h"
+#include "remotewm/base/log.h"
+#include "remotewm/rdp/logic.h"
 #include "settings_apply.h"
 
-namespace rws::rdp {
+namespace remotewm::rdp {
 
 namespace {
 constexpr const char* kLog = "rdp.engine";
 
-struct RwsContext {
+struct RemoteWMContext {
     rdpClientContext common;  // must be first
     RdpEngine::Impl* impl;
 };
-struct RwsPointer {
+struct RemoteWMPointer {
     rdpPointer base;  // must be first
     BYTE* bgra;
 };
 
-struct RwsSndDevice {
+struct RemoteWMSndDevice {
     rdpsndDevicePlugin base;  // must be first
     RdpEngine::Impl* impl;
 };
@@ -225,14 +225,14 @@ struct RdpEngine::Impl {
 
     Impl(IFrameSink& s, RdpCallbacks c, IAudioSink* a) : sink(s), cb(std::move(c)), audio(a) {}
 
-    static Impl* of(rdpContext* c) { return c ? reinterpret_cast<RwsContext*>(c)->impl : nullptr; }
+    static Impl* of(rdpContext* c) { return c ? reinterpret_cast<RemoteWMContext*>(c)->impl : nullptr; }
     static Impl* of(freerdp* i) { return i ? of(i->context) : nullptr; }
 
     // ---------- helpers ----------
     void setState(ConnectionState s, const std::optional<RdpError>& err = std::nullopt) {
         state.store(s);
         log::info(kLog, "rdp.state", {{"state", toString(s)},
-                                      {"error", err ? rws::toString(err->error.code) : "none"},
+                                      {"error", err ? remotewm::toString(err->error.code) : "none"},
                                       {"kind", err ? toString(err->kind) : "none"}});
         if (cb.onState) cb.onState(s, err);
     }
@@ -342,7 +342,7 @@ struct RdpEngine::Impl {
                 return false;
         }
         rdpPointer proto{};
-        proto.size = sizeof(RwsPointer);
+        proto.size = sizeof(RemoteWMPointer);
         proto.New = cbPointerNew;
         proto.Free = cbPointerFree;
         proto.Set = cbPointerSet;
@@ -813,7 +813,7 @@ struct RdpEngine::Impl {
 
     // ---- pointer ----
     static BOOL cbPointerNew(rdpContext* c, rdpPointer* p) {
-        auto* rp = reinterpret_cast<RwsPointer*>(p);
+        auto* rp = reinterpret_cast<RemoteWMPointer*>(p);
         rp->bgra = nullptr;
         if (!c || !c->gdi) return FALSE;
         if (p->width == 0 || p->height == 0 || p->width > kMaxPointerDim || p->height > kMaxPointerDim) return TRUE;
@@ -830,13 +830,13 @@ struct RdpEngine::Impl {
         return TRUE;
     }
     static void cbPointerFree(rdpContext*, rdpPointer* p) {
-        auto* rp = reinterpret_cast<RwsPointer*>(p);
+        auto* rp = reinterpret_cast<RemoteWMPointer*>(p);
         free(rp->bgra);
         rp->bgra = nullptr;
     }
     static BOOL cbPointerSet(rdpContext* c, rdpPointer* p) {
         Impl* self = of(c);
-        auto* rp = reinterpret_cast<RwsPointer*>(p);
+        auto* rp = reinterpret_cast<RemoteWMPointer*>(p);
         if (!self || !rp->bgra || !self->cb.onPointerShape) return TRUE;
         try {
             PointerShape s;
@@ -1196,7 +1196,7 @@ struct RdpEngine::Impl {
                 buf.resize(r->length);
                 if (r->length)
                     if (auto st = lf.source->read(req->listIndex, r->offset, buf); !st) {
-                        log::warn(kLog, "rdp.clipboard_file_read_failed", {{"code", rws::toString(st.error().code)}});
+                        log::warn(kLog, "rdp.clipboard_file_read_failed", {{"code", remotewm::toString(st.error().code)}});
                         return failed();
                     }
                 touchedNow = lf.tracker.served(req->listIndex, r->offset, r->length);
@@ -1450,7 +1450,7 @@ struct RdpEngine::Impl {
             }
             wipeBytes(*data);
         }
-        if (!wire) log::info(kLog, "rdp.clipboard_not_provided", {{"code", rws::toString(wire.error().code)}});
+        if (!wire) log::info(kLog, "rdp.clipboard_not_provided", {{"code", remotewm::toString(wire.error().code)}});
         std::vector<std::uint8_t> none;
         (void)clipRespond(wire.has_value(), wire ? *wire : none);
     }
@@ -1515,7 +1515,7 @@ struct RdpEngine::Impl {
                     }
                 }
             }
-            if (!out) log::info(kLog, "rdp.clipboard_fetch_failed", {{"code", rws::toString(out.error().code)},
+            if (!out) log::info(kLog, "rdp.clipboard_fetch_failed", {{"code", remotewm::toString(out.error().code)},
                                                                     {"bytes", static_cast<std::uint64_t>(len)}});
             self->deliverRemote(rq.id, rq.fmt, std::move(out));
             self->pumpRemoteClip();
@@ -1999,8 +1999,8 @@ struct RdpEngine::Impl {
         return TRUE;
     }
 
-    // ---- audio (§25.8): our rdpsnd device plugin ("sys:rws"); PCM goes to the IAudioSink ----
-    static RwsSndDevice* snd(rdpsndDevicePlugin* d) { return reinterpret_cast<RwsSndDevice*>(d); }
+    // ---- audio (§25.8): our rdpsnd device plugin ("sys:remotewm"); PCM goes to the IAudioSink ----
+    static RemoteWMSndDevice* snd(rdpsndDevicePlugin* d) { return reinterpret_cast<RemoteWMSndDevice*>(d); }
     static BOOL sndFormatSupported(rdpsndDevicePlugin*, const AUDIO_FORMAT* f) {
         // Anything else is decoded to 16-bit PCM by FreeRDP's DSP before it reaches Play().
         return (f && f->wFormatTag == WAVE_FORMAT_PCM && f->wBitsPerSample == 16 && f->nChannels >= 1 && f->nChannels <= 8 &&
@@ -2059,7 +2059,7 @@ struct RdpEngine::Impl {
         if (!ep || !ep->rdpsnd || !ep->pRegisterRdpsndDevice) return ERROR_INVALID_PARAMETER;
         Impl* self = of(freerdp_rdpsnd_get_context(ep->rdpsnd));
         if (!self || !self->audio) return ERROR_INVALID_PARAMETER;
-        auto* d = static_cast<RwsSndDevice*>(calloc(1, sizeof(RwsSndDevice)));
+        auto* d = static_cast<RemoteWMSndDevice*>(calloc(1, sizeof(RemoteWMSndDevice)));
         if (!d) return CHANNEL_RC_NO_MEMORY;
         d->impl = self;
         d->base.FormatSupported = sndFormatSupported;
@@ -2215,7 +2215,7 @@ struct RdpEngine::Impl {
         RDP_CLIENT_ENTRY_POINTS ep{};
         ep.Size = sizeof(ep);
         ep.Version = RDP_CLIENT_INTERFACE_VERSION;
-        ep.ContextSize = sizeof(RwsContext);
+        ep.ContextSize = sizeof(RemoteWMContext);
         ep.GlobalInit = cbGlobalInit;
         ep.GlobalUninit = cbGlobalUninit;
         ep.ClientNew = cbClientNew;
@@ -2228,7 +2228,7 @@ struct RdpEngine::Impl {
         if (!ctx) {
             err = RdpError{{ErrorCode::Internal, "freerdp_client_context_new failed"}, RdpErrorKind::Other, 0};
         } else {
-            reinterpret_cast<RwsContext*>(ctx)->impl = this;
+            reinterpret_cast<RemoteWMContext*>(ctx)->impl = this;
             // freerdp_client_context_new() installs the built-in provider; ours wraps it. Process-wide
             // and idempotent (a worker runs one engine at a time).
             (void)freerdp_register_addin_provider(addinProvider, 0);
@@ -2840,4 +2840,4 @@ H264Support RdpEngine::h264Support() {
     return probed;
 }
 
-}  // namespace rws::rdp
+}  // namespace remotewm::rdp

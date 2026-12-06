@@ -4,11 +4,11 @@
 
 #include <string>
 
-#include "rws/layout/json.h"
-#include "rws/layout/solver.h"
-#include "rws/layout/topology.h"
+#include "remotewm/layout/json.h"
+#include "remotewm/layout/solver.h"
+#include "remotewm/layout/topology.h"
 
-namespace rws::layout::test {
+namespace remotewm::layout::test {
 
 inline Topology topo(const char* name) {
     auto t = standardTopology(name);
@@ -53,4 +53,4 @@ inline SolvedLayout solveOk(const WorkspaceLayout& ws, const TopologyProfile& p,
     return r ? *r : SolvedLayout{};
 }
 
-}  // namespace rws::layout::test
+}  // namespace remotewm::layout::test

@@ -14,9 +14,9 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 namespace {
 const char* kLog = "core.agentless";
@@ -434,30 +434,30 @@ void Core::fillTier(const v1::Endpoint& e, v1::EndpointStatus* st) const {
     const bool railWanted = rdp && (mode == "rail" || (mode == "auto" && p->remote_apps_size() > 0)) &&
                             !railFallback_.count(e.id()) && !railRefused;
     if (host) {
-        st->set_tier("rws_host");
-        st->set_tier_label("RWS Host");
+        st->set_tier("remotewm_host");
+        st->set_tier_label("RemoteWM Host");
     } else if (rdp && (railOn || railWanted)) {
         st->set_tier("agentless_rdp_remoteapp");
         st->set_tier_label("Agentless (RDP + RemoteApp)");
         st->set_tier_upgrade(
-            "Installing rws-host would add: per-window streaming (no overlap between windows), several controllers "
+            "Installing remotewm-host would add: per-window streaming (no overlap between windows), several controllers "
             "at once with presence, the host's application catalogue, host statistics and wake relay.");
     } else if (rdp) {
         st->set_tier("agentless_rdp");
         st->set_tier_label("Agentless (RDP)");
         st->set_tier_upgrade(
-            "Installing rws-host would add: the host's application windows as separate windows in Desktop mode, "
+            "Installing remotewm-host would add: the host's application windows as separate windows in Desktop mode, "
             "several controllers at once with presence, the application catalogue, host statistics and wake relay. "
             "Without installing anything, RemoteApp (seamless=rail) gives seamless windows where the host allows it.");
     } else if (vnc) {
         st->set_tier("agentless_vnc");
         st->set_tier_label("Agentless (VNC)");
         st->set_tier_upgrade(
-            "Installing rws-host would add: the host's application windows as separate windows in Desktop mode, "
+            "Installing remotewm-host would add: the host's application windows as separate windows in Desktop mode, "
             "several controllers at once with presence, the application catalogue, host statistics and wake relay.");
     }
     if (s && s->agent && s->seamlessMode != "unsupported" && !s->seamlessMode.empty()) st->set_seamless_source("agent");
     else if (railOn) st->set_seamless_source("rail");
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

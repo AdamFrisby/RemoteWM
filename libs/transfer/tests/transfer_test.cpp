@@ -6,14 +6,14 @@
 #include <filesystem>
 #include <thread>
 
-#include "rws/transfer/lazy_tree.h"
-#include "rws/transfer/receiver.h"
-#include "rws/transfer/sender.h"
+#include "remotewm/transfer/lazy_tree.h"
+#include "remotewm/transfer/receiver.h"
+#include "remotewm/transfer/sender.h"
 #include "test_util.h"
 
-using namespace rws;
-using namespace rws::transfer;
-using namespace rws::transfer::test;
+using namespace remotewm;
+using namespace remotewm::transfer;
+using namespace remotewm::transfer::test;
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 

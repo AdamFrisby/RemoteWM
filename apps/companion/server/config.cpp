@@ -8,9 +8,10 @@
 #include "companion_state.pb.h"
 
 #include "relay.h"
+#include "remotewm/base/legacy_paths.h"
 
-namespace rws::companion {
-namespace st = rws::companion::state::v1;
+namespace remotewm::companion {
+namespace st = remotewm::companion::state::v1;
 
 namespace {
 std::filesystem::path xdg(const char* var, const char* fallback) {
@@ -20,8 +21,18 @@ std::filesystem::path xdg(const char* var, const char* fallback) {
 }
 }  // namespace
 
-std::filesystem::path defaultConfigPath() { return xdg("XDG_CONFIG_HOME", ".config") / "rws-companion" / "config.json"; }
-std::filesystem::path defaultStateDir() { return xdg("XDG_STATE_HOME", ".local/state") / "rws-companion"; }
+// Directories from before the RemoteWM rename (rws-companion) move over once, so enrolled controllers and the
+// companion identity survive the upgrade.
+std::filesystem::path defaultConfigPath() {
+    const auto base = xdg("XDG_CONFIG_HOME", ".config");
+    (void)migrateLegacyPath(base / "rws-companion", base / "remotewm-companion");
+    return base / "remotewm-companion" / "config.json";
+}
+std::filesystem::path defaultStateDir() {
+    const auto base = xdg("XDG_STATE_HOME", ".local/state");
+    (void)migrateLegacyPath(base / "rws-companion", base / "remotewm-companion");
+    return base / "remotewm-companion";
+}
 
 Status RelayConfig::validate() const {
     using namespace std::chrono_literals;
@@ -172,4 +183,4 @@ std::string RelayConfig::exampleJson() {
 )";
 }
 
-}  // namespace rws::companion
+}  // namespace remotewm::companion

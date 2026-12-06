@@ -1,11 +1,11 @@
-#include "rws/desktop/window_model.h"
+#include "remotewm/desktop/window_model.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
 
-namespace rws::desktop {
+namespace remotewm::desktop {
 
 namespace {
 constexpr int kMaxDepth = 32;  // parent chains come from the endpoint: never trust them to terminate
@@ -751,4 +751,4 @@ int WindowModel::windowCount(int desktop) const {
     return n;
 }
 
-}  // namespace rws::desktop
+}  // namespace remotewm::desktop

@@ -1,4 +1,4 @@
-// rws CLI tests against an in-process fake core built on rws::ipc::Server.
+// remotewm CLI tests against an in-process fake core built on remotewm::ipc::Server.
 #include <atomic>
 #include <functional>
 #include <sstream>
@@ -16,11 +16,11 @@
 
 #include "cli.h"
 #include "core_api.pb.h"
-#include "rws/base/ids.h"
-#include "rws/ipc/server.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/ipc/server.h"
 
-using namespace rws;
-using namespace rws::cli;
+using namespace remotewm;
+using namespace remotewm::cli;
 
 namespace {
 
@@ -297,7 +297,7 @@ struct CliResult {
 
 struct CliTest : ::testing::Test {
     QTemporaryDir tmp;
-    QString sock() const { return tmp.path() + "/rws/core.sock"; }
+    QString sock() const { return tmp.path() + "/remotewm/core.sock"; }
 
     // Runs the CLI in a helper thread (it blocks on the socket) while this thread pumps
     // the fake core's event loop.
@@ -481,8 +481,8 @@ TEST(Resolve, AliasNameSlotPrefixAndAmbiguity) {
 TEST_F(CliTest, CoreNotRunningIsFriendlyAndDistinct) {
     auto r = runCli({"status"});
     EXPECT_EQ(r.code, kExitCoreNotRunning);
-    EXPECT_NE(r.err.find("rws-core is not running"), std::string::npos);
-    EXPECT_NE(r.err.find("RWS_CORE_SOCKET"), std::string::npos);
+    EXPECT_NE(r.err.find("remotewm-core is not running"), std::string::npos);
+    EXPECT_NE(r.err.find("REMOTEWM_CORE_SOCKET"), std::string::npos);
     auto j = runCli({"--json", "status"});
     EXPECT_EQ(j.code, kExitCoreNotRunning);
     EXPECT_EQ(j.json().object()["error"].toObject()["code"].toString(), "core-not-running");

@@ -1,13 +1,13 @@
-# RWS Windows cross-toolchain image (ADR 0011, rws-host for Windows).
+# RemoteWM Windows cross-toolchain image (ADR 0011, remotewm-host for Windows).
 # Ubuntu 26.04 like docker/dev.Dockerfile, plus mingw-w64 GCC (POSIX thread model: std::thread / std::mutex),
-# and the third-party libraries rws-host links, cross-built STATICALLY for x86_64-w64-mingw32 and cached in
+# and the third-party libraries remotewm-host links, cross-built STATICALLY for x86_64-w64-mingw32 and cached in
 # this image under /opt/mingw:
 #   - zlib      (Ubuntu's libz-mingw-w64-dev, static archive)
 #   - OpenSSL   (companion TLS 1.3 / Ed25519 / HMAC)
 #   - protobuf  (companion wire + state files; full runtime because the state files use the JSON mapping).
 #     The version matches the Ubuntu protobuf-compiler (3.21.12) so the host `protoc` generates code for it.
-# Build:  docker build -t rws-mingw -f docker/mingw.Dockerfile docker
-# Use:    scripts/winhost.sh build      (configures hosts/rws-host with hosts/rws-host/cmake/mingw-w64.cmake)
+# Build:  docker build -t remotewm-mingw -f docker/mingw.Dockerfile docker
+# Use:    scripts/winhost.sh build      (configures hosts/remotewm-host with hosts/remotewm-host/cmake/mingw-w64.cmake)
 FROM ubuntu:26.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -49,7 +49,7 @@ RUN cfg=$(ls ${MINGW_PREFIX}/lib/cmake/protobuf/protobuf-config.cmake) && printf
       '  set_target_properties(protobuf::protoc PROPERTIES IMPORTED_LOCATION /usr/bin/protoc)' \
       'endif()' >> "$cfg" && tail -5 "$cfg"
 
-# Native stream (ADR 0013, libs/stream in rws-host): libsodium (ISC; bespoke AEAD UDP transport), zstd (BSD-3-Clause
+# Native stream (ADR 0013, libs/stream in remotewm-host): libsodium (ISC; bespoke AEAD UDP transport), zstd (BSD-3-Clause
 # licence option) and LZ4 (BSD-2-Clause library) for the lossless tile codec. Static, cross-built like the above.
 # Kept as the LAST layer so the cached toolchain / OpenSSL / protobuf layers stay valid.
 ARG SODIUM_VERSION=1.0.20

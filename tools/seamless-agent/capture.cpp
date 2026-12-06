@@ -9,9 +9,9 @@
 #include <bit>
 #include <cstdio>
 
-using namespace rws::seamless;
+using namespace remotewm::seamless;
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 namespace {
 static_assert(std::endian::native == std::endian::little, "pixel conversion assumes a little-endian host");
@@ -68,7 +68,7 @@ bool Capture::ensureShm() {
     shmctl(id, IPC_RMID, nullptr);  // freed once both sides detach
     if (err) {  // e.g. X server in another IPC namespace or running as another user
         shmdt(addr);
-        std::fputs("rws-seamless-agent: MIT-SHM attach refused; reading window pixels with GetImage\n", stderr);
+        std::fputs("remotewm-seamless-agent: MIT-SHM attach refused; reading window pixels with GetImage\n", stderr);
         return false;
     }
     shmSeg_ = seg;
@@ -135,7 +135,7 @@ void Capture::nameWindow(Win& w, const RemoteWindow& model) {
     auto wg = own(xcb_get_geometry_reply(c, xcb_get_geometry(c, w.id), nullptr));
     if (!pg || !wg) { xcb_free_pixmap(c, pix); return; }
     if (pg->depth != 24 && pg->depth != 32) {
-        std::fprintf(stderr, "rws-seamless-agent: window 0x%x has depth %u; not streamed (desktop crop is used)\n",
+        std::fprintf(stderr, "remotewm-seamless-agent: window 0x%x has depth %u; not streamed (desktop crop is used)\n",
                      static_cast<unsigned>(w.id), static_cast<unsigned>(pg->depth));
         w.unsupported = true;
         xcb_free_pixmap(c, pix);
@@ -400,4 +400,4 @@ void Capture::pump(ConsumerId id, std::uint64_t now, std::string& out, std::size
     }
 }
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

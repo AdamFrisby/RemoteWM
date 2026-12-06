@@ -1,9 +1,9 @@
 // RFB client state machine and decoders, written from RFC 6143 and the community
 // rfbproto specification (Tight, VeNCrypt, ExtendedDesktopSize). No third-party VNC code.
-#include "rws/rfb/session.h"
+#include "remotewm/rfb/session.h"
 
 #include <zlib.h>
-#ifdef RWS_RFB_HAVE_TURBOJPEG
+#ifdef REMOTEWM_RFB_HAVE_TURBOJPEG
 #include <turbojpeg.h>
 #endif
 
@@ -11,11 +11,11 @@
 #include <cstdio>
 #include <cstring>
 
-#include "rws/base/log.h"
-#include "rws/rfb/apple_auth.h"
-#include "rws/rfb/des.h"
+#include "remotewm/base/log.h"
+#include "remotewm/rfb/apple_auth.h"
+#include "remotewm/rfb/des.h"
 
-namespace rws::rfb {
+namespace remotewm::rfb {
 namespace {
 
 struct Reader {
@@ -154,7 +154,7 @@ struct Session::Impl {
     Inflater zrle;
     std::array<Inflater, 4> tight;
     std::vector<std::uint8_t> scratch;
-#ifdef RWS_RFB_HAVE_TURBOJPEG
+#ifdef REMOTEWM_RFB_HAVE_TURBOJPEG
     tjhandle jpeg = nullptr;
     ~Impl() {
         if (jpeg) tjDestroy(jpeg);
@@ -163,7 +163,7 @@ struct Session::Impl {
 };
 
 bool jpegAvailable() noexcept {
-#ifdef RWS_RFB_HAVE_TURBOJPEG
+#ifdef REMOTEWM_RFB_HAVE_TURBOJPEG
     return true;
 #else
     return false;
@@ -435,15 +435,15 @@ Session::Step Session::step(Clock::time_point now) {
     return Step::Fail;
 }
 
-#define RWS_READER() Reader r{in_.data() + rpos_, in_.size() - rpos_}
-#define RWS_NEED(k) do { if (!r.have(k)) return Step::NeedMore; } while (0)
-#define RWS_PROTO(msg) failWith(FailureKind::ProtocolViolation, ErrorCode::ProtocolError, msg)
+#define REMOTEWM_READER() Reader r{in_.data() + rpos_, in_.size() - rpos_}
+#define REMOTEWM_NEED(k) do { if (!r.have(k)) return Step::NeedMore; } while (0)
+#define REMOTEWM_PROTO(msg) failWith(FailureKind::ProtocolViolation, ErrorCode::ProtocolError, msg)
 
 // ---------------------------------------------------------------- handshake
 
 Session::Step Session::stepVersion() {
-    RWS_READER();
-    RWS_NEED(12);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(12);
     const std::uint8_t* v = r.take(12);
     auto digit = [](std::uint8_t c) { return c >= '0' && c <= '9'; };
     if (std::memcmp(v, "RFB ", 4) != 0 || v[7] != '.' || v[11] != '\n' || !digit(v[4]) || !digit(v[5]) || !digit(v[6]) ||
@@ -471,8 +471,8 @@ bool Session::plaintextAllowed() const noexcept {
 }
 
 Session::Step Session::stepSecurityTypes() {
-    RWS_READER();
-    RWS_NEED(1);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(1);
     const std::size_t n = r.u8();
     if (n == 0) {
         pendingFailKind_ = FailureKind::ServerRefused;
@@ -481,7 +481,7 @@ Session::Step Session::stepSecurityTypes() {
         return Step::Progress;
     }
     if (n > cfg_.limits.maxSecurityTypes) return failWith(FailureKind::LimitExceeded, ErrorCode::ResourceExhausted, "too many security types");
-    RWS_NEED(n);
+    REMOTEWM_NEED(n);
     const std::uint8_t* types = r.take(n);
     rpos_ += r.pos;
     bool has19 = false, has2 = false, has1 = false, has30 = false, has33 = false;
@@ -519,8 +519,8 @@ Session::Step Session::stepSecurityTypes() {
 }
 
 Session::Step Session::stepSecurityType33() {
-    RWS_READER();
-    RWS_NEED(4);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(4);
     const std::uint32_t type = r.u32();
     rpos_ += r.pos;
     const auto& pol = cfg_.policy;
@@ -640,13 +640,13 @@ void Session::armApprovalWait() {
 }
 
 Session::Step Session::stepAppleDhParams() {
-    RWS_READER();
-    RWS_NEED(4);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(4);
     apple::DhServerParams p;
     p.generator = r.u16();
     const std::size_t keyLen = r.u16();
-    if (keyLen == 0 || keyLen > apple::kMaxDhKeyBytes) return RWS_PROTO("Apple Diffie-Hellman key size out of range");
-    RWS_NEED(2 * keyLen);
+    if (keyLen == 0 || keyLen > apple::kMaxDhKeyBytes) return REMOTEWM_PROTO("Apple Diffie-Hellman key size out of range");
+    REMOTEWM_NEED(2 * keyLen);
     const std::uint8_t* prime = r.take(keyLen);
     const std::uint8_t* pub = r.take(keyLen);
     p.prime.assign(prime, prime + keyLen);
@@ -673,14 +673,14 @@ Session::Step Session::stepAppleDhParams() {
 }
 
 Session::Step Session::stepAppleRsaKey() {
-    RWS_READER();
-    RWS_NEED(4);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(4);
     const std::uint32_t len = r.u32();
-    if (len < 2 + 4 + 1 || len > 2 + 4 + apple::kMaxRsaKeyDer + 64) return RWS_PROTO("Apple RSA key packet length out of range");
-    RWS_NEED(len);
+    if (len < 2 + 4 + 1 || len > 2 + 4 + apple::kMaxRsaKeyDer + 64) return REMOTEWM_PROTO("Apple RSA key packet length out of range");
+    REMOTEWM_NEED(len);
     const unsigned version = r.u16();
     const std::uint32_t keyLen = r.u32();
-    if (keyLen == 0 || keyLen > len - 6) return RWS_PROTO("Apple RSA key length inconsistent with its packet");
+    if (keyLen == 0 || keyLen > len - 6) return REMOTEWM_PROTO("Apple RSA key length inconsistent with its packet");
     const std::uint8_t* der = r.take(keyLen);
     r.take(len - 6 - keyLen);  // trailing byte(s), observed as one 0
     rpos_ += r.pos;
@@ -708,28 +708,28 @@ Session::Step Session::stepAppleRsaKey() {
 }
 
 Session::Step Session::stepAppleRsaAck() {
-    RWS_READER();
-    RWS_NEED(4);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(4);
     const std::uint32_t v = r.u32();
     rpos_ += r.pos;
-    if (v != 0) return RWS_PROTO("unexpected Apple RSA acknowledgement " + std::to_string(v));
+    if (v != 0) return REMOTEWM_PROTO("unexpected Apple RSA acknowledgement " + std::to_string(v));
     phase_ = Phase::SecurityResult;
     return Step::Progress;
 }
 
 Session::Step Session::stepFailReason() {
-    RWS_READER();
-    RWS_NEED(4);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(4);
     const std::uint32_t len = r.u32();
     const ErrorCode code = pendingFailKind_ == FailureKind::AuthenticationFailed ? ErrorCode::Unauthenticated : ErrorCode::Unavailable;
     if (len > cfg_.limits.maxReasonLength) return failWith(pendingFailKind_, code, "server refused (reason omitted: oversized)");
-    RWS_NEED(len);
+    REMOTEWM_NEED(len);
     return failWith(pendingFailKind_, code, "server: " + sanitise(r.take(len), len));
 }
 
 Session::Step Session::stepVncChallenge() {
-    RWS_READER();
-    RWS_NEED(16);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(16);
     const std::uint8_t* challenge = r.take(16);
     Credentials creds;
     CredentialRequest req{scheme_, false, encrypted_};
@@ -748,8 +748,8 @@ Session::Step Session::stepVncChallenge() {
 }
 
 Session::Step Session::stepVeNCryptVersion() {
-    RWS_READER();
-    RWS_NEED(2);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(2);
     const unsigned major = r.u8(), minor = r.u8();
     rpos_ += r.pos;
     if (major != 0 || minor < 2) return failWith(FailureKind::UnsupportedSecurity, ErrorCode::Unsupported, "unsupported VeNCrypt version");
@@ -760,8 +760,8 @@ Session::Step Session::stepVeNCryptVersion() {
 }
 
 Session::Step Session::stepVeNCryptAck() {
-    RWS_READER();
-    RWS_NEED(1);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(1);
     const unsigned ack = r.u8();
     rpos_ += r.pos;
     if (ack != 0) return failWith(FailureKind::UnsupportedSecurity, ErrorCode::Unsupported, "server rejected VeNCrypt version");
@@ -770,11 +770,11 @@ Session::Step Session::stepVeNCryptAck() {
 }
 
 Session::Step Session::stepVeNCryptSubtypes() {
-    RWS_READER();
-    RWS_NEED(1);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(1);
     const std::size_t n = r.u8();
-    if (n == 0) return RWS_PROTO("VeNCrypt offered no subtypes");
-    RWS_NEED(n * 4);
+    if (n == 0) return REMOTEWM_PROTO("VeNCrypt offered no subtypes");
+    REMOTEWM_NEED(n * 4);
     std::vector<std::uint32_t> subs(n);
     for (auto& s : subs) s = r.u32();
     rpos_ += r.pos;
@@ -828,8 +828,8 @@ Session::Step Session::stepVeNCryptSubtypes() {
 }
 
 Session::Step Session::stepVeNCryptSubAck() {
-    RWS_READER();
-    RWS_NEED(1);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(1);
     const unsigned ack = r.u8();
     rpos_ += r.pos;
     if (ack != 1) return failWith(FailureKind::UnsupportedSecurity, ErrorCode::Unsupported, "server rejected VeNCrypt subtype");
@@ -874,8 +874,8 @@ Status Session::tlsEstablished(const CertificateInfo& peer, Clock::time_point no
 }
 
 Session::Step Session::stepSecurityResult() {
-    RWS_READER();
-    RWS_NEED(4);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(4);
     const std::uint32_t result = r.u32();
     rpos_ += r.pos;
     if (result == 0) {
@@ -897,13 +897,13 @@ void Session::sendClientInit() {
 }
 
 Session::Step Session::stepServerInit(Clock::time_point now) {
-    RWS_READER();
-    RWS_NEED(24);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(24);
     const std::uint32_t w = r.u16(), h = r.u16();
     const PixelFormat serverPf = PixelFormat::parse(r.take(16));
     const std::uint32_t nameLen = r.u32();
     if (nameLen > cfg_.limits.maxNameLength) return failWith(FailureKind::LimitExceeded, ErrorCode::ResourceExhausted, "desktop name too long");
-    RWS_NEED(nameLen);
+    REMOTEWM_NEED(nameLen);
     const std::uint8_t* name = r.take(nameLen);
     caps_.desktopName = isUtf8(name, nameLen) ? std::string(reinterpret_cast<const char*>(name), nameLen) : latin1ToUtf8({name, nameLen});
     rpos_ += r.pos;
@@ -1275,12 +1275,12 @@ void Session::resizeObserved(bool replyToClient) {
 // ---------------------------------------------------------------- server messages
 
 Session::Step Session::stepMessage() {
-    RWS_READER();
-    RWS_NEED(1);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(1);
     const unsigned type = r.u8();
     switch (type) {
         case 0: {  // FramebufferUpdate
-            RWS_NEED(3);
+            REMOTEWM_NEED(3);
             r.u8();
             const std::uint32_t n = r.u16();
             if (n > cfg_.limits.maxRectsPerUpdate) return failWith(FailureKind::LimitExceeded, ErrorCode::ResourceExhausted, "too many rectangles");
@@ -1291,10 +1291,10 @@ Session::Step Session::stepMessage() {
             return Step::Progress;
         }
         case 1: {  // SetColourMapEntries
-            RWS_NEED(5);
+            REMOTEWM_NEED(5);
             r.u8();
             const std::uint32_t first = r.u16(), n = r.u16();
-            RWS_NEED(static_cast<std::size_t>(n) * 6);
+            REMOTEWM_NEED(static_cast<std::size_t>(n) * 6);
             for (std::uint32_t i = 0; i < n; ++i) {
                 const std::uint32_t red = r.u16() >> 8, green = r.u16() >> 8, blue = r.u16() >> 8;
                 codec_.setPaletteEntry(first + i, (red << 16) | (green << 8) | blue);
@@ -1307,7 +1307,7 @@ Session::Step Session::stepMessage() {
             sink_.bell();
             return Step::Progress;
         case 3: {  // ServerCutText
-            RWS_NEED(7);
+            REMOTEWM_NEED(7);
             r.take(3);
             std::uint32_t len = r.u32();
             const bool extended = extClipAdvertised_ && (len & 0x80000000u) != 0 && len != 0x80000000u;
@@ -1320,12 +1320,12 @@ Session::Step Session::stepMessage() {
                 return Step::Progress;
             }
             if (extended) {
-                RWS_NEED(len);
+                REMOTEWM_NEED(len);
                 const std::uint8_t* body = r.take(len);
                 rpos_ += r.pos;
                 return extendedClipboardMessage(body, len);
             }
-            RWS_NEED(len);
+            REMOTEWM_NEED(len);
             const std::uint8_t* text = r.take(len);
             rpos_ += r.pos;
             sink_.serverCutText(latin1ToUtf8({text, len}));
@@ -1346,12 +1346,12 @@ Session::Step Session::stepMessage() {
             }
             return Step::Progress;
         case 248: {  // ServerFence: 3 padding, U32 flags, U8 length, payload (<= 64)
-            RWS_NEED(8);
+            REMOTEWM_NEED(8);
             r.take(3);
             const std::uint32_t flags = r.u32();
             const std::size_t len = r.u8();
-            if (len > 64) return RWS_PROTO("fence payload too long");
-            RWS_NEED(len);
+            if (len > 64) return REMOTEWM_PROTO("fence payload too long");
+            REMOTEWM_NEED(len);
             const std::uint8_t* payload = r.take(len);
             rpos_ += r.pos;
             constexpr std::uint32_t kRequest = 1u << 31, kKnown = 0x7;  // BlockBefore | BlockAfter | SyncNext
@@ -1369,13 +1369,13 @@ Session::Step Session::stepMessage() {
             return Step::Progress;
         }
         case 250: {  // xvp: padding, version, code
-            RWS_NEED(3);
+            REMOTEWM_NEED(3);
             r.take(3);
             rpos_ += r.pos;
             log::info("rfb", "server_message.ignored", {{"type", type}});
             return Step::Progress;
         }
-        default: return RWS_PROTO("unknown server message type " + std::to_string(type));
+        default: return REMOTEWM_PROTO("unknown server message type " + std::to_string(type));
     }
 }
 
@@ -1395,8 +1395,8 @@ Session::Step Session::stepRectHeader(Clock::time_point now) {
         frameDone(now);
         return Step::Progress;
     }
-    RWS_READER();
-    RWS_NEED(12);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(12);
     rect_.x = r.u16();
     rect_.y = r.u16();
     rect_.w = r.u16();
@@ -1432,7 +1432,7 @@ Session::Step Session::stepRectHeader(Clock::time_point now) {
         case ZRLE:
         case Tight:
             if (static_cast<std::uint32_t>(rect_.x) + rect_.w > fbW_ || static_cast<std::uint32_t>(rect_.y) + rect_.h > fbH_)
-                return RWS_PROTO("rectangle outside framebuffer");
+                return REMOTEWM_PROTO("rectangle outside framebuffer");
             sub_ = Sub::RectBody;
             return Step::Progress;
         default: return failWith(FailureKind::Unsupported, ErrorCode::ProtocolError, "server used unadvertised encoding " + std::to_string(rectEnc_));
@@ -1467,11 +1467,11 @@ Session::Step Session::stepRectBody(Clock::time_point now) {
 }
 
 Session::Step Session::stepExtDesktopSize(Clock::time_point now) {
-    RWS_READER();
-    RWS_NEED(4);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(4);
     const std::size_t n = r.u8();
     r.take(3);
-    RWS_NEED(n * 16);
+    REMOTEWM_NEED(n * 16);
     std::vector<Screen> screens(n);
     for (auto& s : screens) {
         s.id = r.u32();
@@ -1518,11 +1518,11 @@ Session::Step Session::stepExtDesktopSize(Clock::time_point now) {
 }
 
 Session::Step Session::stepCursor(Clock::time_point now) {
-    RWS_READER();
+    REMOTEWM_READER();
     const std::size_t w = rect_.w, h = rect_.h, bpp = codec_.bpp();
     const std::size_t maskRow = (w + 7) / 8;
     const std::size_t need = w * h * bpp + maskRow * h;  // bounded: w,h <= maxCursorDimension
-    RWS_NEED(need);
+    REMOTEWM_NEED(need);
     const std::uint8_t* px = r.take(w * h * bpp);
     const std::uint8_t* mask = r.take(maskRow * h);
     rpos_ += r.pos;
@@ -1557,7 +1557,7 @@ void Session::sendExtendedClipboard(std::uint32_t flags, std::span<const std::ui
 }
 
 Session::Step Session::extendedClipboardMessage(const std::uint8_t* data, std::size_t size) {
-    if (size < 4) return RWS_PROTO("extended clipboard message too short");
+    if (size < 4) return REMOTEWM_PROTO("extended clipboard message too short");
     Reader r{data, size};
     const std::uint32_t flags = r.u32();
     // A caps message carries the caps bit plus every action the sender supports; all others one action.
@@ -1567,7 +1567,7 @@ Session::Step Session::extendedClipboardMessage(const std::uint8_t* data, std::s
         // carry one u32 per advertised format.
         std::size_t formats = 0;
         for (std::uint32_t bit = 0; bit < 16; ++bit) formats += (flags >> bit) & 1u;
-        if (r.avail() < formats * 4) return RWS_PROTO("extended clipboard caps truncated");
+        if (r.avail() < formats * 4) return REMOTEWM_PROTO("extended clipboard caps truncated");
         extClipServerFlags_ = flags;
         // Usable when the server takes announcements and asks for / hands over UTF-8 text.
         const std::uint32_t needed = kClipText | kClipRequest | kClipNotify | kClipProvide;
@@ -1621,7 +1621,7 @@ Session::Step Session::extendedClipboardMessage(const std::uint8_t* data, std::s
             Inflater z;
             if (!z.setInput(data + r.pos, r.avail())) return Step::Progress;
             std::uint8_t lenBytes[4];
-            if (!z.read(lenBytes, 4)) return RWS_PROTO("extended clipboard: corrupt zlib data");
+            if (!z.read(lenBytes, 4)) return REMOTEWM_PROTO("extended clipboard: corrupt zlib data");
             const std::uint32_t n = (static_cast<std::uint32_t>(lenBytes[0]) << 24) | (static_cast<std::uint32_t>(lenBytes[1]) << 16) |
                                     (static_cast<std::uint32_t>(lenBytes[2]) << 8) | lenBytes[3];
             if (n > cfg_.limits.maxCutTextLength) {
@@ -1629,7 +1629,7 @@ Session::Step Session::extendedClipboardMessage(const std::uint8_t* data, std::s
                 return Step::Progress;
             }
             std::string text(n, '\0');
-            if (n > 0 && !z.read(reinterpret_cast<std::uint8_t*>(text.data()), n)) return RWS_PROTO("extended clipboard: truncated text");
+            if (n > 0 && !z.read(reinterpret_cast<std::uint8_t*>(text.data()), n)) return REMOTEWM_PROTO("extended clipboard: truncated text");
             while (!text.empty() && text.back() == '\0') text.pop_back();
             std::string out;
             out.reserve(text.size());
@@ -1657,7 +1657,7 @@ void Session::fill(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint3
 
 // progress_ == UINT32_MAX marks "rect finished" for stepRectBody.
 Session::Step Session::decodeRaw() {
-    RWS_READER();
+    REMOTEWM_READER();
     const std::size_t rowBytes = static_cast<std::size_t>(rect_.w) * codec_.bpp();
     if (rowBytes == 0 || rect_.h == 0) {
         progress_ = UINT32_MAX;
@@ -1675,11 +1675,11 @@ Session::Step Session::decodeRaw() {
 }
 
 Session::Step Session::decodeCopyRect() {
-    RWS_READER();
-    RWS_NEED(4);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(4);
     const std::uint32_t sx = r.u16(), sy = r.u16();
     rpos_ += r.pos;
-    if (sx + rect_.w > fbW_ || sy + rect_.h > fbH_) return RWS_PROTO("CopyRect source outside framebuffer");
+    if (sx + rect_.w > fbW_ || sy + rect_.h > fbH_) return REMOTEWM_PROTO("CopyRect source outside framebuffer");
     const std::size_t bytes = static_cast<std::size_t>(rect_.w) * 4;
     if (bytes > 0) {
         if (sy < rect_.y) {
@@ -1693,13 +1693,13 @@ Session::Step Session::decodeCopyRect() {
 }
 
 Session::Step Session::decodeRre() {
-    RWS_READER();
+    REMOTEWM_READER();
     const std::size_t bpp = codec_.bpp();
     if (!rectHeaderDone_) {
-        RWS_NEED(4 + bpp);
+        REMOTEWM_NEED(4 + bpp);
         const std::uint32_t n = r.u32();
         const Bgra bg = codec_.readPixel(r.take(bpp));
-        if (n > static_cast<std::uint64_t>(rect_.w) * rect_.h) return RWS_PROTO("RRE sub-rectangle count exceeds rectangle area");
+        if (n > static_cast<std::uint64_t>(rect_.w) * rect_.h) return REMOTEWM_PROTO("RRE sub-rectangle count exceeds rectangle area");
         fill(rect_.x, rect_.y, rect_.w, rect_.h, bg);
         rpos_ += r.pos;
         rectHeaderDone_ = true;
@@ -1713,7 +1713,7 @@ Session::Step Session::decodeRre() {
     for (std::uint32_t i = 0; i < count; ++i) {
         const Bgra c = codec_.readPixel(r.take(bpp));
         const std::uint32_t x = r.u16(), y = r.u16(), w = r.u16(), h = r.u16();
-        if (x + w > rect_.w || y + h > rect_.h) return RWS_PROTO("RRE sub-rectangle outside rectangle");
+        if (x + w > rect_.w || y + h > rect_.h) return REMOTEWM_PROTO("RRE sub-rectangle outside rectangle");
         fill(rect_.x + x, rect_.y + y, w, h, c);
     }
     rpos_ += r.pos;
@@ -1733,7 +1733,7 @@ Session::Step Session::decodeHextile() {
     const std::size_t bpp = codec_.bpp();
     bool any = false;
     while (progress_ < total) {
-        RWS_READER();
+        REMOTEWM_READER();
         if (!r.have(1)) return any ? Step::Progress : Step::NeedMore;
         const std::uint32_t tx = (progress_ % tilesX) * 16u, ty = (progress_ / tilesX) * 16u;
         const std::uint32_t tw = std::min<std::uint32_t>(16u, rect_.w - tx), th = std::min<std::uint32_t>(16u, rect_.h - ty);
@@ -1758,7 +1758,7 @@ Session::Step Session::decodeHextile() {
                 if (flags & 16) fg = codec_.readPixel(r.take(bpp));
                 const unsigned xy = r.u8(), wh = r.u8();
                 const std::uint32_t sx = xy >> 4, sy = xy & 15, sw = (wh >> 4) + 1u, sh = (wh & 15) + 1u;
-                if (sx + sw > tw || sy + sh > th) return RWS_PROTO("Hextile sub-rectangle outside tile");
+                if (sx + sw > tw || sy + sh > th) return REMOTEWM_PROTO("Hextile sub-rectangle outside tile");
                 fill(ox + sx, oy + sy, sw, sh, fg);
             }
             hexBg_ = bg;
@@ -1773,17 +1773,17 @@ Session::Step Session::decodeHextile() {
 }
 
 Session::Step Session::decodeZrle() {
-    RWS_READER();
-    RWS_NEED(4);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(4);
     const std::uint32_t len = r.u32();
     if (len > cfg_.limits.maxCompressedBlock) return failWith(FailureKind::LimitExceeded, ErrorCode::ResourceExhausted, "ZRLE block too large");
-    RWS_NEED(len);
+    REMOTEWM_NEED(len);
     const std::uint8_t* data = r.take(len);
     rpos_ += r.pos;
     Inflater& z = impl_->zrle;
     if (!z.setInput(data, len)) return failWith(FailureKind::LimitExceeded, ErrorCode::ResourceExhausted, "zlib init failed");
     const std::size_t cp = codec_.cpixel();
-    auto bad = [this](const char* what) { return RWS_PROTO(std::string("ZRLE: ") + what); };
+    auto bad = [this](const char* what) { return REMOTEWM_PROTO(std::string("ZRLE: ") + what); };
     std::uint8_t buf[64 * 64 * 4];
     Bgra palette[128];
     for (std::uint32_t ty = 0; ty < rect_.h; ty += 64) {
@@ -1865,19 +1865,19 @@ Session::Step Session::decodeZrle() {
 }
 
 Session::Step Session::decodeTight() {
-    RWS_READER();
-    RWS_NEED(1);
+    REMOTEWM_READER();
+    REMOTEWM_NEED(1);
     const unsigned ctl = r.u8();
     const unsigned type = ctl >> 4;
     const std::size_t tp = codec_.tpixel();
-    auto bad = [this](const char* what) { return RWS_PROTO(std::string("Tight: ") + what); };
+    auto bad = [this](const char* what) { return REMOTEWM_PROTO(std::string("Tight: ") + what); };
     auto applyResets = [&] {
         for (unsigned i = 0; i < 4; ++i)
             if (ctl & (1u << i)) impl_->tight[i].reset();
     };
     if (rect_.w == 0 || rect_.h == 0) return bad("empty rectangle");
     if (type == 8) {  // fill
-        RWS_NEED(tp);
+        REMOTEWM_NEED(tp);
         const Bgra c = codec_.readTPixel(r.take(tp));
         rpos_ += r.pos;
         applyResets();
@@ -1890,16 +1890,16 @@ Session::Step Session::decodeTight() {
     const unsigned stream = type & 3;
     unsigned filter = 0;
     if (type & 4) {
-        RWS_NEED(1);
+        REMOTEWM_NEED(1);
         filter = r.u8();
     }
     Bgra palette[256];
     unsigned palN = 0;
     std::size_t rowBytes = static_cast<std::size_t>(rect_.w) * tp;
     if (filter == 1) {
-        RWS_NEED(1);
+        REMOTEWM_NEED(1);
         palN = r.u8() + 1u;
-        RWS_NEED(palN * tp);
+        REMOTEWM_NEED(palN * tp);
         for (unsigned i = 0; i < palN; ++i) palette[i] = codec_.readTPixel(r.take(tp));
         rowBytes = palN <= 2 ? (static_cast<std::size_t>(rect_.w) + 7) / 8 : rect_.w;
     } else if (filter == 2) {
@@ -1912,24 +1912,24 @@ Session::Step Session::decodeTight() {
     const std::uint8_t* zData = nullptr;
     std::size_t zLen = 0;
     if (dataLen < 12) {
-        RWS_NEED(static_cast<std::size_t>(dataLen));
+        REMOTEWM_NEED(static_cast<std::size_t>(dataLen));
         rawData = r.take(static_cast<std::size_t>(dataLen));
     } else {
         std::uint32_t len = 0;
-        RWS_NEED(1);
+        REMOTEWM_NEED(1);
         std::uint8_t b = r.u8();
         len = b & 0x7F;
         if (b & 0x80) {
-            RWS_NEED(1);
+            REMOTEWM_NEED(1);
             b = r.u8();
             len |= static_cast<std::uint32_t>(b & 0x7F) << 7;
             if (b & 0x80) {
-                RWS_NEED(1);
+                REMOTEWM_NEED(1);
                 len |= static_cast<std::uint32_t>(r.u8()) << 14;
             }
         }
         if (len > cfg_.limits.maxCompressedBlock) return failWith(FailureKind::LimitExceeded, ErrorCode::ResourceExhausted, "Tight block too large");
-        RWS_NEED(len);
+        REMOTEWM_NEED(len);
         zData = r.take(len);
         zLen = len;
     }
@@ -1967,37 +1967,37 @@ Session::Step Session::decodeTight() {
     return Step::Progress;
 }
 
-}  // namespace rws::rfb
+}  // namespace remotewm::rfb
 
-namespace rws::rfb {
+namespace remotewm::rfb {
 
 // Tight "JPEG" compression: compact length + a baseline JPEG of exactly the rectangle's size. Only
 // reachable when a quality level was advertised, which requires libturbojpeg (design §40.1).
 Session::Step Session::decodeTightJpeg(unsigned ctl) {
     if (!jpegAdvertised_)
         return failWith(FailureKind::Unsupported, ErrorCode::ProtocolError, "Tight JPEG sent although no quality level was advertised");
-#ifndef RWS_RFB_HAVE_TURBOJPEG
+#ifndef REMOTEWM_RFB_HAVE_TURBOJPEG
     (void)ctl;
     return failWith(FailureKind::Unsupported, ErrorCode::ProtocolError, "Tight JPEG is not supported by this build");
 #else
     Reader r{in_.data() + rpos_, in_.size() - rpos_};
     r.pos = 1;  // control byte (presence checked by decodeTight)
-    auto bad = [this](const std::string& what) { return RWS_PROTO("Tight JPEG: " + what); };
+    auto bad = [this](const std::string& what) { return REMOTEWM_PROTO("Tight JPEG: " + what); };
     std::uint32_t len = 0;
-    RWS_NEED(1);
+    REMOTEWM_NEED(1);
     std::uint8_t b = r.u8();
     len = b & 0x7F;
     if (b & 0x80) {
-        RWS_NEED(1);
+        REMOTEWM_NEED(1);
         b = r.u8();
         len |= static_cast<std::uint32_t>(b & 0x7F) << 7;
         if (b & 0x80) {
-            RWS_NEED(1);
+            REMOTEWM_NEED(1);
             len |= static_cast<std::uint32_t>(r.u8()) << 14;
         }
     }
     if (len > cfg_.limits.maxCompressedBlock) return failWith(FailureKind::LimitExceeded, ErrorCode::ResourceExhausted, "Tight JPEG block too large");
-    RWS_NEED(len);
+    REMOTEWM_NEED(len);
     const std::uint8_t* jpeg = r.take(len);
     rpos_ += r.pos;
     for (unsigned i = 0; i < 4; ++i)
@@ -2025,4 +2025,4 @@ Session::Step Session::decodeTightJpeg(unsigned ctl) {
 #endif
 }
 
-}  // namespace rws::rfb
+}  // namespace remotewm::rfb

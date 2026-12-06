@@ -1,4 +1,4 @@
-/* rws-latency-harness: the client-side half of the latency lab (docs/performance/latency.md).
+/* remotewm-latency-harness: the client-side half of the latency lab (docs/performance/latency.md).
  *
  * Runs on the X display where the CLIENT under test draws (an Xvfb). Finds the probe's magenta-bordered
  * screen inside the client's output, injects input with XTEST (t0, CLOCK_MONOTONIC), watches the client's
@@ -6,7 +6,7 @@
  * records t1 = when the first read that shows the marker value the input must produce returned (an upper
  * bound: the pixels were on the client's screen by then; the read itself takes ~50 us).
  *
- *   rws-latency-harness --scenario key|full|motion|burst|anim --layout probe-layout.json --out samples.csv
+ *   remotewm-latency-harness --scenario key|full|motion|burst|anim --layout probe-layout.json --out samples.csv
  *       [--meta meta.json] [--samples 500] [--gap-min-ms 25] [--gap-max-ms 60] [--timeout-ms 3000]
  *       [--click] [--burst-n 20] [--burst-ms 30] [--anim-s 20] [--calib-timeout-s 90]
  *

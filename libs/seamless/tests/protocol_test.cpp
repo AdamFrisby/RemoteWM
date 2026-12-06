@@ -1,9 +1,9 @@
-#include "rws/seamless/protocol.h"
+#include "remotewm/seamless/protocol.h"
 
 #include <gtest/gtest.h>
 
-using namespace rws::seamless;
-using rws::ErrorCode;
+using namespace remotewm::seamless;
+using remotewm::ErrorCode;
 
 namespace {
 RemoteWindow sample() {
@@ -32,7 +32,7 @@ std::string strip(std::string s) {
 }  // namespace
 
 TEST(Protocol, RoundTripAllAgentMessages) {
-    Hello h{1, "rws-seamless-agent/0.1", SeamlessMode::RegionCarved, {"window_list", "focus"}, 1920, 1080};
+    Hello h{1, "remotewm-seamless-agent/0.1", SeamlessMode::RegionCarved, {"window_list", "focus"}, 1920, 1080};
     auto r = parseAgentMessage(strip(encode(h)));
     ASSERT_TRUE(r) << r.error().message;
     const auto& h2 = std::get<Hello>(*r);
@@ -382,7 +382,7 @@ TEST(ProtocolV2, HostileV2RequestsAndAcksAreRejected) {
 }
 
 TEST(ProtocolV3Additions, RefusalHelloInputOwnerAndKeyCodeRoundTrip) {
-    Hello h{1, "rws-seamless-agent/0.3", SeamlessMode::Unsupported, {}, 1920, 1080};
+    Hello h{1, "remotewm-seamless-agent/0.3", SeamlessMode::Unsupported, {}, 1920, 1080};
     h.maxVersion = 2;
     h.error = "busy";
     h.reason = "too many controllers (limit 4)";

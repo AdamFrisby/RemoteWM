@@ -1,10 +1,10 @@
-// rws-seamless-agent — endpoint-side agent for X11 desktops (ADR 0009, protocol in rws/seamless/protocol.h and
-// rws/seamless/frame_codec.h). It reports the window list, executes polite window requests and, for a
+// remotewm-seamless-agent — endpoint-side agent for X11 desktops (ADR 0009, protocol in remotewm/seamless/protocol.h and
+// remotewm/seamless/frame_codec.h). It reports the window list, executes polite window requests and, for a
 // controller that negotiates protocol v2, streams each window's own pixels (capture.cpp) and injects pointer
 // and key input into windows (input.cpp).
 //
 // SECURITY: this agent has no authentication of its own. It speaks over stdio (default; intended to be
-// spawned through the authenticated companion channel or `ssh host rws-seamless-agent`), a 0600 unix socket,
+// spawned through the authenticated companion channel or `ssh host remotewm-seamless-agent`), a 0600 unix socket,
 // or a TCP socket bound to 127.0.0.1 ONLY (reach it through an SSH tunnel). It must never be exposed on a
 // LAN: anyone who can talk to it can enumerate window titles, focus/close/move windows, read window contents
 // and type into the session. v2 features are only honoured after the controller's own `hello` request.
@@ -21,7 +21,7 @@
 //   presence / focus_owner. v3 also adds window metadata, icons, maximise/restore/fullscreen/resize, the
 //   desktop-entry catalogue with launch-by-id (apps.h - the only way this agent starts a program) and host
 //   statistics. App ids are logged on launch; arguments never are.
-//   v4 controllers (ADR 0012) transfer files (transfers.h: staged under ~/.cache/rws-host/drops, optionally a lazy
+//   v4 controllers (ADR 0012) transfer files (transfers.h: staged under ~/.cache/remotewm-host/drops, optionally a lazy
 //   FUSE view), inject native drops (XDND source, dnd.h) and catch drags that leave a window (XDND target). Bytes
 //   travel on dedicated transfer connections ("role":"transfer") that never take a controller slot. Transfers
 //   are logged as metadata (id, file count, bytes); file names never are.
@@ -54,19 +54,19 @@
 #include "dnd.h"
 #include "input.h"
 #include "meta.h"
-#include "rws/seamless/protocol.h"
-#include "rws/transfer/messages.h"
+#include "remotewm/seamless/protocol.h"
+#include "remotewm/transfer/messages.h"
 #include "stats.h"
 #include "transfers.h"
 #include "window_filter.h"
 #include "x11.h"
 
-using namespace rws::seamless;
-using namespace rws::agent;
+using namespace remotewm::seamless;
+using namespace remotewm::agent;
 
 namespace {
 
-constexpr const char* kAgentName = "rws-seamless-agent/0.5 (x11)";
+constexpr const char* kAgentName = "remotewm-seamless-agent/0.5 (x11)";
 // A focus change is attributed to the client whose request asked for it at most this long ago.
 constexpr std::uint64_t kFocusCauseMs = 3000;
 
@@ -213,14 +213,14 @@ DesktopSnapshot collect(X& x, Icons& icons, AppCatalogue& catalogue) {
                 continue;
             RemoteWindow w;
             if (!describe(x, kids[i], false, w, icons, catalogue)) continue;
-            rws::agent::UnmanagedFacts facts;
+            remotewm::agent::UnmanagedFacts facts;
             facts.rect = w.rect;
             facts.rootWidth = s.desktopWidth;
             facts.rootHeight = s.desktopHeight;
             facts.type = w.type;
             facts.clientBase = kids[i] & ~idMask;
             facts.wmClientBase = wmBase;
-            if (rws::agent::ignoreUnmanaged(facts)) continue;
+            if (remotewm::agent::ignoreUnmanaged(facts)) continue;
             w.stacking = stack++;
             s.windows.push_back(std::move(w));
             ++popups;
@@ -325,7 +325,7 @@ struct Client {
     std::string outbuf;
     std::size_t outOff = 0;
     // Requests are tiny lines; transfer messages (v4, binary) only once the connection negotiated them.
-    StreamFramer framer{64 * 1024, rws::transfer::maxMessageBytes() + 64};
+    StreamFramer framer{64 * 1024, remotewm::transfer::maxMessageBytes() + 64};
     int badRequests = 0;
     bool v2 = false, frames = false, input = false;  // v2: the controller's hello was accepted (version 2 or 3)
     int version = 1;                                  // wire version of this connection: 1, 2, 3 or 4
@@ -383,7 +383,7 @@ struct PendingDrop {
     std::uint64_t req = 0;
     RemoteWindowId window = 0;
     Point point{};
-    rws::transfer::TransferId transfer{};
+    remotewm::transfer::TransferId transfer{};
     std::uint64_t startAt = 0;  // != 0: start the XDND drop at this time (after raising the window)
     std::uint64_t offerDeadline = 0;  // != 0: the transfer's Offer has not arrived yet (it travels on another connection)
     std::vector<std::string> paths;
@@ -396,9 +396,9 @@ void setNonBlocking(int fd) {
 
 int usage() {
     std::fputs(
-        "usage: rws-seamless-agent [--stdio | --listen-unix PATH | --listen-tcp PORT] [--once]\n"
+        "usage: remotewm-seamless-agent [--stdio | --listen-unix PATH | --listen-tcp PORT] [--once]\n"
         "  DISPLAY selects the X server. --listen-tcp binds 127.0.0.1 only; there is no authentication:\n"
-        "  carry the stream over the RWS companion channel or an SSH tunnel, never expose it on a network.\n"
+        "  carry the stream over the RemoteWM companion channel or an SSH tunnel, never expose it on a network.\n"
         "  A controller that negotiates protocol v2 can receive per-window pixel streams (XComposite/XDamage)\n"
         "  and inject pointer/key input into windows (XTEST). Protocol v3 adds multi-client input with focus\n"
         "  attribution, window metadata and icons, maximise/resize, host statistics, and a catalogue of the\n"
@@ -432,14 +432,14 @@ int main(int argc, char** argv) {
     sigaction(SIGINT, &sa, nullptr);
 
     X x;
-    if (!connectX(x)) { std::fputs("rws-seamless-agent: cannot connect to X display\n", stderr); return 1; }
+    if (!connectX(x)) { std::fputs("remotewm-seamless-agent: cannot connect to X display\n", stderr); return 1; }
     Capture capture(x);
     Input input(x);
     if (!capture.available())
-        std::fprintf(stderr, "rws-seamless-agent: per-window capture unavailable: %s\n", capture.unavailableReason().c_str());
-    if (!input.available()) std::fputs("rws-seamless-agent: input injection unavailable: no XTEST extension\n", stderr);
-    TransferHub hub(std::getenv("RWS_AGENT_STAGING_DIR") ? std::getenv("RWS_AGENT_STAGING_DIR") : "");
-    if (!hub.available()) std::fprintf(stderr, "rws-seamless-agent: file transfers unavailable: %s\n", hub.unavailableReason().c_str());
+        std::fprintf(stderr, "remotewm-seamless-agent: per-window capture unavailable: %s\n", capture.unavailableReason().c_str());
+    if (!input.available()) std::fputs("remotewm-seamless-agent: input injection unavailable: no XTEST extension\n", stderr);
+    TransferHub hub(std::getenv("REMOTEWM_AGENT_STAGING_DIR") ? std::getenv("REMOTEWM_AGENT_STAGING_DIR") : "");
+    if (!hub.available()) std::fprintf(stderr, "remotewm-seamless-agent: file transfers unavailable: %s\n", hub.unavailableReason().c_str());
     Dnd dnd(x, [&input] { input.releaseHeldButtons(); });
     for (xcb_window_t w : dnd.windows()) x.internal.insert(w);
 
@@ -448,7 +448,7 @@ int main(int argc, char** argv) {
     int nextClientId = 1;
     int inputOwner = 0;  // Client::id of the v2 controller that may inject input (0 = nobody); v3 controllers all may
     std::vector<PendingDrop> pendingDrops;
-    rws::transfer::TransferId dragOutTransfer{};  // the drag-out the agent's catch window holds (null = none)
+    remotewm::transfer::TransferId dragOutTransfer{};  // the drag-out the agent's catch window holds (null = none)
     if (transport == Transport::Stdio) {
         // The one stdio controller joins `clients` after it has been greeted (below).
     } else if (transport == Transport::Unix) {
@@ -461,7 +461,7 @@ int main(int argc, char** argv) {
         const mode_t old = ::umask(0177);  // socket is owner-only
         const int rc = ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr);
         ::umask(old);
-        if (listener < 0 || rc != 0 || ::listen(listener, 8) != 0) { std::perror("rws-seamless-agent: unix listen"); return 1; }
+        if (listener < 0 || rc != 0 || ::listen(listener, 8) != 0) { std::perror("remotewm-seamless-agent: unix listen"); return 1; }
     } else {
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
@@ -471,7 +471,7 @@ int main(int argc, char** argv) {
         const int one = 1;
         ::setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
         if (listener < 0 || ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || ::listen(listener, 8) != 0) {
-            std::perror("rws-seamless-agent: tcp listen");
+            std::perror("remotewm-seamless-agent: tcp listen");
             return 1;
         }
     }
@@ -611,7 +611,7 @@ int main(int argc, char** argv) {
     };
     auto flushInputLog = [&](std::uint64_t now) {
         if (loggedPointer + loggedKeys + loggedRefused == 0 || now < logSince + 1000) return;
-        std::fprintf(stderr, "rws-seamless-agent: input injected: window=0x%llx pointer_events=%u key_events=%u refused=%u\n",
+        std::fprintf(stderr, "remotewm-seamless-agent: input injected: window=0x%llx pointer_events=%u key_events=%u refused=%u\n",
                      static_cast<unsigned long long>(loggedWindow), loggedPointer, loggedKeys, loggedRefused);
         loggedPointer = loggedKeys = loggedRefused = 0;
     };
@@ -643,7 +643,7 @@ int main(int argc, char** argv) {
                     presenceChanged = true;
                 }
                 if (transport != Transport::Stdio && c.in >= 0) ::close(c.in);
-                std::fprintf(stderr, "rws-seamless-agent: %s #%d disconnected (%zu left)\n", c.transferOnly ? "transfer connection" : "controller",
+                std::fprintf(stderr, "remotewm-seamless-agent: %s #%d disconnected (%zu left)\n", c.transferOnly ? "transfer connection" : "controller",
                              c.id, clients.size() - 1);
                 it = clients.erase(it);
                 removed = true;
@@ -659,7 +659,7 @@ int main(int argc, char** argv) {
                     c->wantsInput = false;
                     c->input = true;
                     inputOwner = c->id;
-                    std::fprintf(stderr, "rws-seamless-agent: controller #%d now owns input\n", c->id);
+                    std::fprintf(stderr, "remotewm-seamless-agent: controller #%d now owns input\n", c->id);
                     if (!c->send(encode(InputOwner{true, {}}))) { c->dead = true; again = true; }
                     break;
                 }
@@ -683,7 +683,7 @@ int main(int argc, char** argv) {
                 client.transfer = ack.transfer = hub.available();
                 ack.lazy = hub.lazyAvailable();
                 if (!hub.available()) ack.reason = hub.unavailableReason();
-                std::fprintf(stderr, "rws-seamless-agent: #%d is a transfer connection (%s)\n", client.id, ack.transfer ? "ok" : "unavailable");
+                std::fprintf(stderr, "remotewm-seamless-agent: #%d is a transfer connection (%s)\n", client.id, ack.transfer ? "ok" : "unavailable");
                 if (client.transfer) client.framer.enableBinary();
                 return client.send(encode(ack)) ? "-" : "io";
             }
@@ -713,7 +713,7 @@ int main(int argc, char** argv) {
                                   "input is owned by another controller; this connection observes until that one disconnects";
                 }
             }
-            std::fprintf(stderr, "rws-seamless-agent: controller #%d hello v%d: frames=%s (%s%s) input=%s\n", client.id,
+            std::fprintf(stderr, "remotewm-seamless-agent: controller #%d hello v%d: frames=%s (%s%s) input=%s\n", client.id,
                          r.hello.version, ack.frames ? "on" : "off", toString(ack.encoding), capture.usesShm() ? ", shm" : ", getimage",
                          ack.input ? "on" : client.wantsInput ? "observer" : "off");
             if (!client.send(encode(ack))) return "io";
@@ -786,7 +786,7 @@ int main(int argc, char** argv) {
             if (outcome < 0 && now >= it->deadline) outcome = 1;  // forked and still not exec'd: do not hold the answer
             if (outcome < 0) { ++it; continue; }
             ::close(it->fd);
-            std::fprintf(stderr, "rws-seamless-agent: controller #%d launch app=%s: %s\n", it->client, it->app.c_str(),
+            std::fprintf(stderr, "remotewm-seamless-agent: controller #%d launch app=%s: %s\n", it->client, it->app.c_str(),
                          outcome ? "started" : "exec_failed");
             for (auto& c : clients)
                 if (c->id == it->client && !c->dead &&
@@ -816,7 +816,7 @@ int main(int argc, char** argv) {
                 const std::string err = catalogue.launch(r.app, &fd);
                 // The id only: it names an installed desktop entry; what that entry executes is never logged.
                 if (!err.empty()) {
-                    std::fprintf(stderr, "rws-seamless-agent: controller #%d launch app=%s: %s\n", client.id,
+                    std::fprintf(stderr, "remotewm-seamless-agent: controller #%d launch app=%s: %s\n", client.id,
                                  catalogue.find(r.app) ? r.app.c_str() : "(unknown id)", err.c_str());
                     return err;
                 }
@@ -927,7 +927,7 @@ int main(int argc, char** argv) {
         const std::string id = d.transfer.str();
         const std::size_t count = d.paths.size();
         const std::string err = dnd.startDrop(rx, ry, std::move(d.paths), [&, client, req, id, count](const std::string& e) {
-            std::fprintf(stderr, "rws-seamless-agent: controller #%d drop of %s (%zu items): %s\n", client, id.c_str(), count,
+            std::fprintf(stderr, "remotewm-seamless-agent: controller #%d drop of %s (%zu items): %s\n", client, id.c_str(), count,
                          e.empty() ? "delivered" : e.c_str());
             answer(client, req, e);
         });
@@ -952,7 +952,7 @@ int main(int argc, char** argv) {
         }
         startDrop(std::move(d));
     };
-    hub.onIncomingFinished([&](const rws::transfer::TransferId& id, bool ok) {
+    hub.onIncomingFinished([&](const remotewm::transfer::TransferId& id, bool ok) {
         std::vector<PendingDrop> ready;
         for (auto it = pendingDrops.begin(); it != pendingDrops.end();) {
             if (it->transfer == id && it->paths.empty() && it->startAt == 0 && it->offerDeadline == 0) { ready.push_back(std::move(*it)); it = pendingDrops.erase(it); }
@@ -971,7 +971,7 @@ int main(int argc, char** argv) {
         if (client.version < 4 || client.transferOnly) return "unsupported_version";
         if (!hub.available() || !input.available()) return "unsupported";
         if (r.kind == Request::Kind::DragOutEnd) {
-            auto id = rws::transfer::TransferId::parse(r.transfer);
+            auto id = remotewm::transfer::TransferId::parse(r.transfer);
             if (!id || *id != dragOutTransfer) return "unknown_transfer";
             dragOutTransfer = {};
             const int cid = client.id;
@@ -984,7 +984,7 @@ int main(int argc, char** argv) {
         const RemoteWindow& w = it->second;
         if (!w.state.mapped || w.state.minimised) return "not_viewable";
         if (r.kind == Request::Kind::Drop) {
-            auto id = rws::transfer::TransferId::parse(r.transfer);
+            auto id = remotewm::transfer::TransferId::parse(r.transfer);
             if (!id) return "unknown_transfer";
             if (r.point.x < 0 || r.point.y < 0 || r.point.x >= w.rect.w || r.point.y >= w.rect.h) return "out_of_bounds";
             if (dnd.busy()) return "busy";
@@ -1000,7 +1000,7 @@ int main(int argc, char** argv) {
             if (d.paths.empty()) {
                 if (err != "not_staged") return err.empty() ? "unknown_transfer" : err;
                 // No lazy tree: the drop happens once the transfer is staged ("drops when ready").
-                std::fprintf(stderr, "rws-seamless-agent: controller #%d drop of %s waits until staged\n", client.id, id->str().c_str());
+                std::fprintf(stderr, "remotewm-seamless-agent: controller #%d drop of %s waits until staged\n", client.id, id->str().c_str());
                 pendingDrops.push_back(std::move(d));
                 return "-";
             }
@@ -1014,15 +1014,15 @@ int main(int argc, char** argv) {
         const std::uint64_t req = r.req;
         const std::string err = dnd.startCatch(rx, ry, [&, cid, req](const std::string& e, std::vector<std::string> paths) {
             if (!e.empty()) { answer(cid, req, e); return; }
-            auto built = rws::transfer::buildManifest(paths);
-            if (!built) { answer(cid, req, built.error().code == rws::ErrorCode::ResourceExhausted ? "too_large" : "not_files"); return; }
+            auto built = remotewm::transfer::buildManifest(paths);
+            if (!built) { answer(cid, req, built.error().code == remotewm::ErrorCode::ResourceExhausted ? "too_large" : "not_files"); return; }
             if (built->manifest.entries.empty()) { answer(cid, req, "not_files"); return; }
-            auto source = rws::transfer::FdFileSource::openAll(*built);  // descriptors opened now, at drag time
+            auto source = remotewm::transfer::FdFileSource::openAll(*built);  // descriptors opened now, at drag time
             if (!source) { answer(cid, req, "not_files"); return; }
             const std::uint64_t files = built->manifest.fileCount(), bytes = built->manifest.totalBytes();
             const std::size_t skipped = built->skipped.size();
             dragOutTransfer = hub.addOutgoing(std::move(*built), *source);
-            std::fprintf(stderr, "rws-seamless-agent: controller #%d drag-out %s: %llu files, %llu bytes (%zu skipped)\n", cid,
+            std::fprintf(stderr, "remotewm-seamless-agent: controller #%d drag-out %s: %llu files, %llu bytes (%zu skipped)\n", cid,
                          dragOutTransfer.str().c_str(), static_cast<unsigned long long>(files), static_cast<unsigned long long>(bytes), skipped);
             for (auto& c : clients)
                 if (c->id == cid && !c->dead && !c->send(encode(DragSource{req, dragOutTransfer.str(), files, bytes}))) c->dead = true;
@@ -1041,7 +1041,7 @@ int main(int argc, char** argv) {
         h.reason = "too many controllers are connected to this agent (limit " + std::to_string(kMaxControllers) + ")";
         c.send(encode(h));
         c.flushBlocking(200);
-        std::fputs("rws-seamless-agent: refused a controller: all controller slots are taken\n", stderr);
+        std::fputs("remotewm-seamless-agent: refused a controller: all controller slots are taken\n", stderr);
     };
     auto drainX = [&]() {
         while (xcb_generic_event_t* raw = xcb_poll_for_event(x.c)) {
@@ -1070,9 +1070,9 @@ int main(int argc, char** argv) {
             if (auto* bin = std::get_if<BinaryMessage>(&*item)) {
                 // Only reachable once this connection negotiated transfers (binary is off before that).
                 if (!client.transfer || bin->type != static_cast<std::uint8_t>(BinaryType::Transfer)) { drop = true; break; }
-                auto m = rws::transfer::decode(std::span(reinterpret_cast<const std::uint8_t*>(bin->payload.data()), bin->payload.size()));
+                auto m = remotewm::transfer::decode(std::span(reinterpret_cast<const std::uint8_t*>(bin->payload.data()), bin->payload.size()));
                 if (!m) {
-                    std::fprintf(stderr, "rws-seamless-agent: #%d sent a bad transfer message (%s)\n", client.id, m.error().message.c_str());
+                    std::fprintf(stderr, "remotewm-seamless-agent: #%d sent a bad transfer message (%s)\n", client.id, m.error().message.c_str());
                     drop = true;
                     break;
                 }
@@ -1169,7 +1169,7 @@ int main(int argc, char** argv) {
     bool acceptable = false;
     for (;;) {
         if (gTerminate) { shutdownAll(); return 0; }
-        if (xcb_connection_has_error(x.c)) { std::fputs("rws-seamless-agent: X connection lost\n", stderr); return 1; }
+        if (xcb_connection_has_error(x.c)) { std::fputs("remotewm-seamless-agent: X connection lost\n", stderr); return 1; }
 
         while (acceptable) {
             const int fd = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
@@ -1200,7 +1200,7 @@ int main(int argc, char** argv) {
             c->id = nextClientId++;
             if (!greet(*c)) { ::close(fd); continue; }
             if (once) { c->flushBlocking(5000); return 0; }
-            std::fprintf(stderr, "rws-seamless-agent: controller #%d connected (%zu connected)\n", c->id, clients.size() + 1);
+            std::fprintf(stderr, "remotewm-seamless-agent: controller #%d connected (%zu connected)\n", c->id, clients.size() + 1);
             clients.push_back(std::move(c));
             dirty = false;
         }

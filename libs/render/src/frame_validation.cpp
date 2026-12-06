@@ -1,8 +1,8 @@
 #include <algorithm>
 
-#include "rws/render/frame_source.h"
+#include "remotewm/render/frame_source.h"
 
-namespace rws::render {
+namespace remotewm::render {
 
 bool validateFrame(const FrameView& v, std::string* why) {
     auto fail = [&](const char* m) {
@@ -46,4 +46,4 @@ std::optional<DirtyRect> clampDirtyRect(const DirtyRect& r, std::uint32_t width,
                      static_cast<std::int32_t>(y1 - y0)};
 }
 
-}  // namespace rws::render
+}  // namespace remotewm::render

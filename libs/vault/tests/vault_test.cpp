@@ -1,4 +1,4 @@
-// rws::vault tests. Requirement mapping (design §37.5):
+// remotewm::vault tests. Requirement mapping (design §37.5):
 //   AUTH-001 stored only through the broker ........ Vault.PutGet*, Vault.Persists*
 //   AUTH-002 vault key sealed via native store ...... SecretService.*, Sealer.Select*, Passphrase.*
 //   AUTH-003 no plaintext at rest ................... Scan.*
@@ -23,16 +23,16 @@
 #include <type_traits>
 #include <vector>
 
-#include "rws/base/log.h"
-#include "rws/vault/atomic_file.h"
-#include "rws/vault/key_sealer.h"
-#include "rws/vault/one_shot_channel.h"
-#include "rws/vault/record_crypto.h"
-#include "rws/vault/secure_buffer.h"
-#include "rws/vault/vault.h"
+#include "remotewm/base/log.h"
+#include "remotewm/vault/atomic_file.h"
+#include "remotewm/vault/key_sealer.h"
+#include "remotewm/vault/one_shot_channel.h"
+#include "remotewm/vault/record_crypto.h"
+#include "remotewm/vault/secure_buffer.h"
+#include "remotewm/vault/vault.h"
 
-using namespace rws;
-using namespace rws::vault;
+using namespace remotewm;
+using namespace remotewm::vault;
 namespace fs = std::filesystem;
 
 namespace {
@@ -58,10 +58,10 @@ bool contains(const std::vector<std::uint8_t>& hay, std::string_view needle) {
 class TempDir : public ::testing::Test {
 protected:
     void SetUp() override {
-        std::string tmpl = (fs::temp_directory_path() / "rws-vault-XXXXXX").string();
+        std::string tmpl = (fs::temp_directory_path() / "remotewm-vault-XXXXXX").string();
         ASSERT_NE(::mkdtemp(tmpl.data()), nullptr);
         dir = tmpl;
-        file = dir / "vault.rwsv";
+        file = dir / "vault.remotewmv";
     }
     void TearDown() override {
         testhooks::failNextWriteAfter(std::nullopt);
@@ -456,7 +456,7 @@ TEST_F(ControllerLockTest, DisconnectPoliciesAndForcedPurge) {
     v->onControllerUnlocked();
     ASSERT_TRUE(v->unlock());
 
-    Vault strict(dir / "strict.rwsv", std::make_unique<MemoryKeySealer>(), VaultOptions{true});
+    Vault strict(dir / "strict.remotewmv", std::make_unique<MemoryKeySealer>(), VaultOptions{true});
     ASSERT_TRUE(strict.create());
     EXPECT_FALSE(strict.onControllerLocked(ControllerLockPolicy::ShieldedPersistence).keyRetained);
     EXPECT_FALSE(strict.isUnlocked());
@@ -605,7 +605,7 @@ TEST(SecretService, SealUnsealEraseAgainstRealKeyring) {  // AUTH-002
     if (auto st = SecretServiceSealer::probe(); !st) {
         GTEST_SKIP() << "no Secret Service on the session bus: " << st.error().message;
     }
-    SecretServiceSealer sealer("rws-vault-unit-test-" + std::to_string(::getpid()));
+    SecretServiceSealer sealer("remotewm-vault-unit-test-" + std::to_string(::getpid()));
     auto key = SecureBuffer::random(kVaultKeyBytes);
     auto st = sealer.seal(*key);
     if (!st && st.error().code == ErrorCode::Locked) GTEST_SKIP() << "keyring is locked";
@@ -613,14 +613,14 @@ TEST(SecretService, SealUnsealEraseAgainstRealKeyring) {  // AUTH-002
     auto back = sealer.unseal();
     ASSERT_TRUE(back) << back.error().message;
     EXPECT_TRUE(back->constantTimeEquals(*key));
-    SecretServiceSealer other("rws-vault-unit-test-other-" + std::to_string(::getpid()));
+    SecretServiceSealer other("remotewm-vault-unit-test-other-" + std::to_string(::getpid()));
     EXPECT_EQ(other.unseal().error().code, ErrorCode::NotFound);
 
     // Whole vault through the OS store, across a simulated restart.
-    std::string tmpl = (fs::temp_directory_path() / "rws-vault-ss-XXXXXX").string();
+    std::string tmpl = (fs::temp_directory_path() / "remotewm-vault-ss-XXXXXX").string();
     ASSERT_NE(::mkdtemp(tmpl.data()), nullptr);
-    const fs::path file = fs::path(tmpl) / "vault.rwsv";
-    const std::string name = "rws-vault-unit-test-e2e-" + std::to_string(::getpid());
+    const fs::path file = fs::path(tmpl) / "vault.remotewmv";
+    const std::string name = "remotewm-vault-unit-test-e2e-" + std::to_string(::getpid());
     auto cred = CredentialId::generate();
     auto ep = EndpointId::generate();
     std::vector<EndpointId> allowed{ep};
@@ -696,12 +696,12 @@ TEST(OneShot, RejectsMalformedOversizedTruncatedAndExtraData) {
         return receiveSecret(UniqueFd(sv[1]), max, std::chrono::seconds(2));
     };
     EXPECT_EQ(raw({'X', 'W', 'S', '1', 1, 0, 0, 0, 'a'}).error().code, ErrorCode::ProtocolError);
-    EXPECT_EQ(raw({'R', 'W', 'S', '1', 0xff, 0xff, 0xff, 0x7f}).error().code, ErrorCode::ResourceExhausted);
-    EXPECT_EQ(raw({'R', 'W', 'S', '1', 4, 0, 0, 0, 'a', 'b', 'c', 'd'}, 3).error().code, ErrorCode::ResourceExhausted);
-    EXPECT_EQ(raw({'R', 'W', 'S', '1', 4, 0, 0, 0, 'a'}).error().code, ErrorCode::ProtocolError);
-    EXPECT_EQ(raw({'R', 'W', 'S', '1', 1, 0, 0, 0, 'a', 'b'}).error().code, ErrorCode::ProtocolError);
+    EXPECT_EQ(raw({'R', 'W', 'M', '1', 0xff, 0xff, 0xff, 0x7f}).error().code, ErrorCode::ResourceExhausted);
+    EXPECT_EQ(raw({'R', 'W', 'M', '1', 4, 0, 0, 0, 'a', 'b', 'c', 'd'}, 3).error().code, ErrorCode::ResourceExhausted);
+    EXPECT_EQ(raw({'R', 'W', 'M', '1', 4, 0, 0, 0, 'a'}).error().code, ErrorCode::ProtocolError);
+    EXPECT_EQ(raw({'R', 'W', 'M', '1', 1, 0, 0, 0, 'a', 'b'}).error().code, ErrorCode::ProtocolError);
     EXPECT_EQ(raw({'R', 'W'}).error().code, ErrorCode::ProtocolError);
-    EXPECT_TRUE(raw({'R', 'W', 'S', '1', 0, 0, 0, 0}));  // empty secret is legal
+    EXPECT_TRUE(raw({'R', 'W', 'M', '1', 0, 0, 0, 0}));  // empty secret is legal
 }
 
 TEST(OneShot, ReceiverTimesOutAndSenderSeesDeadPeer) {

@@ -1,4 +1,4 @@
-# rws-host for macOS (hosts/rws-host/macos): build the app bundle and run the rws-host tests on a macOS runner.
+# remotewm-host for macOS (hosts/remotewm-host/macos): build the app bundle and run the remotewm-host tests on a macOS runner.
 #
 # MANUAL ONLY (workflow_dispatch). macOS runner minutes on a private repository are billed at 10x the Linux rate,
 # so this must never run on push, pull_request or a schedule: do not add triggers. Start it from the Actions tab
@@ -44,32 +44,32 @@ jobs:
           cmake --version
 
       - name: Build (bundle, tests, probe)
-        run: hosts/rws-host/macos/build.sh "$RUNNER_TEMP/mac-host" "${{ inputs.build_type }}"
+        run: hosts/remotewm-host/macos/build.sh "$RUNNER_TEMP/mac-host" "${{ inputs.build_type }}"
 
       - name: Portable macOS helper tests
-        run: "$RUNNER_TEMP/mac-host/bin/rws_host_mac_tests"
+        run: "$RUNNER_TEMP/mac-host/bin/remotewm_host_mac_tests"
 
-      - name: rws-host core tests (fake backend, enrol -> mTLS tunnel -> protocol v3, end to end)
-        run: "$RUNNER_TEMP/mac-host/bin/rws_host_tests"
+      - name: remotewm-host core tests (fake backend, enrol -> mTLS tunnel -> protocol v3, end to end)
+        run: "$RUNNER_TEMP/mac-host/bin/remotewm_host_tests"
 
       - name: Bundle smoke test (no GUI session, no TCC)
         run: |
-          app="$RUNNER_TEMP/mac-host/bin/rws-host.app"
+          app="$RUNNER_TEMP/mac-host/bin/remotewm-host.app"
           plutil -lint "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :LSUIElement" "$app/Contents/Info.plist"
           codesign --verify --strict --verbose=2 "$app"
           codesign -d --entitlements - "$app"
-          otool -L "$app/Contents/MacOS/rws-host"
-          "$app/Contents/MacOS/rws-host" --version
-          "$app/Contents/MacOS/rws-host" --help || true
-          "$app/Contents/MacOS/rws-host" --enrol --ttl 60 | grep -q "Enrolment code"
-          "$app/Contents/MacOS/rws-host" --status
+          otool -L "$app/Contents/MacOS/remotewm-host"
+          "$app/Contents/MacOS/remotewm-host" --version
+          "$app/Contents/MacOS/remotewm-host" --help || true
+          "$app/Contents/MacOS/remotewm-host" --enrol --ttl 60 | grep -q "Enrolment code"
+          "$app/Contents/MacOS/remotewm-host" --status
 
       - name: Package
-        run: ditto -c -k --keepParent "$RUNNER_TEMP/mac-host/bin/rws-host.app" "$RUNNER_TEMP/rws-host-macos.zip"
+        run: ditto -c -k --keepParent "$RUNNER_TEMP/mac-host/bin/remotewm-host.app" "$RUNNER_TEMP/remotewm-host-macos.zip"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: rws-host-macos-unsigned
-          path: ${{ runner.temp }}/rws-host-macos.zip
+          name: remotewm-host-macos-unsigned
+          path: ${{ runner.temp }}/remotewm-host-macos.zip
           retention-days: 7

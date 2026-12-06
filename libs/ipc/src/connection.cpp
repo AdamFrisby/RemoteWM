@@ -1,4 +1,4 @@
-#include "rws/ipc/connection.h"
+#include "remotewm/ipc/connection.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -14,9 +14,9 @@
 #include <QElapsedTimer>
 #include <QPointer>
 
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::ipc {
+namespace remotewm::ipc {
 
 namespace {
 
@@ -522,4 +522,4 @@ void Connection::onDisconnected() {
     emit disconnected();
 }
 
-}  // namespace rws::ipc
+}  // namespace remotewm::ipc

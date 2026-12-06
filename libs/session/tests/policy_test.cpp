@@ -1,11 +1,11 @@
 #include <gtest/gtest.h>
 
-#include "rws/session/policy.h"
+#include "remotewm/session/policy.h"
 
-using namespace rws::session;
-using rws::domain::ControllerLockPolicy;
-using rws::domain::PersistencePolicy;
-using rws::domain::VisibilityTier;
+using namespace remotewm::session;
+using remotewm::domain::ControllerLockPolicy;
+using remotewm::domain::PersistencePolicy;
+using remotewm::domain::VisibilityTier;
 using S = SessionState;
 
 TEST(FramePolicy, TierTable) {

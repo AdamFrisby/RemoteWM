@@ -1,9 +1,9 @@
-#include "rws/wol/mac.h"
+#include "remotewm/wol/mac.h"
 
 #include <algorithm>
 #include <cstdio>
 
-namespace rws::wol {
+namespace remotewm::wol {
 namespace {
 int hexVal(char c) noexcept {
     if (c >= '0' && c <= '9') return c - '0';
@@ -60,4 +60,4 @@ Status MacAddress::validateWakeTarget() const {
     return {};
 }
 
-}  // namespace rws::wol
+}  // namespace remotewm::wol

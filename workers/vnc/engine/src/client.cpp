@@ -1,4 +1,4 @@
-#include "rws/rfb/client.h"
+#include "remotewm/rfb/client.h"
 
 #include <poll.h>
 #include <sys/eventfd.h>
@@ -6,10 +6,10 @@
 
 #include <algorithm>
 
-#include "rws/base/log.h"
-#include "rws/rfb/des.h"
+#include "remotewm/base/log.h"
+#include "remotewm/rfb/des.h"
 
-namespace rws::rfb {
+namespace remotewm::rfb {
 
 Client::Client(ClientConfig config, IFrameSink& sink, ISessionEvents& events)
     : cfg_(std::move(config)), sink_(sink), events_(events) {
@@ -249,4 +249,4 @@ void Client::run() {
     if (session.state() != SessionState::Failed) events_.stateChanged(SessionState::Closed, nullptr);
 }
 
-}  // namespace rws::rfb
+}  // namespace remotewm::rfb

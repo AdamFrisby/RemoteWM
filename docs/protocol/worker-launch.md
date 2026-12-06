@@ -1,16 +1,16 @@
-# Worker launch and runtime contract (binding for rws-core and all workers)
+# Worker launch and runtime contract (binding for remotewm-core and all workers)
 
 Design refs: §20.2, §23.2, §24. Messages are defined in `schemas/proto/worker_control.proto` /
-`frame_transport.proto`; transport is `rws::ipc` (u32-LE length-prefixed protobuf over a per-user Unix socket; messages may carry file
+`frame_transport.proto`; transport is `remotewm::ipc` (u32-LE length-prefixed protobuf over a per-user Unix socket; messages may carry file
 descriptors, see "Descriptors on the control channel"). The migration from the name/inline paths is complete
 (`docs/protocol/fd-transport-migration.md`, kept as a record): sealed memfd rings and one-shot credential descriptors
-are the defaults of `rws-vnc-worker`, `rws-rdp-worker` and `rws-mock-worker`.
+are the defaults of `remotewm-vnc-worker`, `remotewm-rdp-worker` and `remotewm-mock-worker`.
 
 ## Launch
-1. Core generates a session id and a random token (`rws::ipc::generateToken`), and listens with an `rws::ipc::Server`
-   on `rws::ipc::workerSocketPath(sessionId)`.
+1. Core generates a session id and a random token (`remotewm::ipc::generateToken`), and listens with an `remotewm::ipc::Server`
+   on `remotewm::ipc::workerSocketPath(sessionId)`.
 2. Core starts the worker executable found next to its own binary:
-   `rws-vnc-worker | rws-rdp-worker | rws-mock-worker  --session-id <uuid> --ipc <socket-path> --token-stdin`
+   `remotewm-vnc-worker | remotewm-rdp-worker | remotewm-mock-worker  --session-id <uuid> --ipc <socket-path> --token-stdin`
    and writes the token to the child's **stdin** as lowercase hex followed by `\n`, then closes stdin.
    Tokens and credentials never appear in argv or the environment.
 3. The worker connects, sends `WorkerToCore{hello}` (token, session id, schema version, `accepts_fd_credentials`,
@@ -25,14 +25,14 @@ The worker asks with `AuthenticationRequested` only when the protocol actually n
 `ProvideCredential`. **The secret never travels on the control channel** (security review 2026-12-05 finding 3,
 AUTH-006/007). The contract is the one-shot descriptor:
 
-1. Core calls `rws::vault::sendCredentialOneShot(workerConnection, coreToWorker, std::move(secret))`
-   (`rws/vault/credential_delivery.h`, target `rws::vault_ipc`). It creates a `rws::vault` one-shot channel (anonymous
+1. Core calls `remotewm::vault::sendCredentialOneShot(workerConnection, coreToWorker, std::move(secret))`
+   (`remotewm/vault/credential_delivery.h`, target `remotewm::vault_ipc`). It creates a `remotewm::vault` one-shot channel (anonymous
    one-directional AF_UNIX socketpair), sends `ProvideCredential{secret: credential_fd_passed = true}` with the channel's
    read end attached to **that very message** (exactly one descriptor, see "Descriptors on the control channel"), writes
-   the secret once (`"RWS1" | u32 length LE | bytes`, then EOF) and closes its end. Secrets are capped at 64 KiB.
-2. The worker takes the message's descriptors and calls `rws::vault::receiveCredential(provideCredential, fds)`, which
+   the secret once (`"RWM1" | u32 length LE | bytes`, then EOF) and closes its end. Secrets are capped at 64 KiB.
+2. The worker takes the message's descriptors and calls `remotewm::vault::receiveCredential(provideCredential, fds)`, which
    checks that exactly one descriptor is attached, that it is an AF_UNIX stream socket whose peer is the same uid, and
-   reads the secret straight into a `rws::vault::SecureBuffer` (mlock'd, zeroised on free). A channel that closes without
+   reads the secret straight into a `remotewm::vault::SecureBuffer` (mlock'd, zeroised on free). A channel that closes without
    a secret, a wrong descriptor count/kind, trailing data or a timeout (5 s) fails the authentication attempt; it is
    never retried on the same descriptor.
 3. The worker hands the bytes to the protocol library, wipes its own copy, and never logs it.
@@ -55,7 +55,7 @@ for `CertificateDecision` before authenticating when the security level requires
 does not match => worker reports the mismatch and disconnects (fail closed, UC-017). Core never auto-accepts a change.
 
 ## Frames
-The worker owns an `rws::frame::FrameRingWriter` per surface, created with **`FrameRingWriter::createMemfd(w, h, 3)`**:
+The worker owns an `remotewm::frame::FrameRingWriter` per surface, created with **`FrameRingWriter::createMemfd(w, h, 3)`**:
 an anonymous memfd, sized once and sealed with `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL` (security review 2026-12-05
 finding 4). The ring has no name anywhere; it can never be truncated or resized, so mapping it cannot SIGBUS.
 
@@ -65,7 +65,7 @@ finding 4). The ring has no name anywhere; it can never be truncated or resized,
   NEW ring (new memfd, `generation + 1`), announces it, then announces `FrameSurfaceDestroyed` for the old generation
   and destroys the old writer. Nothing needs unlinking, also not after a worker crash.
 - Core: rejects the worker unless exactly one descriptor is attached, `ring_fd_attached` is set, `shm_name` is empty
-  and `rws::frame::checkRingFd(fd, shm_size_bytes)` passes (sealed memfd of the announced size); this is mandatory for
+  and `remotewm::frame::checkRingFd(fd, shm_size_bytes)` passes (sealed memfd of the announced size); this is mandatory for
   a worker whose hello declared `publishes_fd_rings` (a named announcement is only taken from a worker that did not:
   test workers). It keeps the descriptor for the lifetime of the surface and forwards the announcement to the one
   **ring reader** (the latest subscriber with `SubscribeRequest.accepts_fd_rings`) as
@@ -75,18 +75,18 @@ finding 4). The ring has no name anywhere; it can never be truncated or resized,
   A `FrameSurfaceCreated` embedded in a message that carries no descriptor (`Snapshot`, `SessionChanged`) has
   `ring_fd_attached = false`; a late subscriber therefore receives, right after its `Snapshot`, one
   `surface_changed` event per live surface, each carrying that surface's descriptor.
-- Shell: opens the ring with `FrameRingReader::openFd(fd)` (via `rws::render::ShmFrameSource`), which refuses
+- Shell: opens the ring with `FrameRingReader::openFd(fd)` (via `remotewm::render::ShmFrameSource`), which refuses
   anything that is not a memfd with all three seals, whose size differs from the size implied by its header, or whose
   header fails validation, and treats all per-frame metadata as untrusted. Header and pixels are mapped read-only;
   only the 64 KiB control page (slot pin / frame acknowledgement) is mapped read-write.
 
 Pixel data never passes through protobuf. One ring has exactly one writer and ONE reader.
 The named POSIX-shm mode (`FrameRingWriter::create(name, ...)` / `FrameRingReader::open(name)`, `shm_name` non-empty)
-remains only for tests and local tools (`rws-frame-pattern`); `open(name)` accepts only objects owned by the calling
+remains only for tests and local tools (`remotewm-frame-pattern`); `open(name)` accepts only objects owned by the calling
 uid with mode `0600`. Production components neither create nor accept named rings.
 
 ## Descriptors on the control channel
-`rws::ipc::Connection` carries file descriptors with individual messages (`SCM_RIGHTS`):
+`remotewm::ipc::Connection` carries file descriptors with individual messages (`SCM_RIGHTS`):
 - Wire format: the u32-LE frame header holds the payload length in bits 0–28 and the number of attached descriptors
   (0–4) in bits 29–31; a message without descriptors is byte-identical to the plain length-prefixed format.
 - The sender writes a descriptor-carrying frame with its own `sendmsg()`, descriptors attached to the frame's first
@@ -98,7 +98,7 @@ uid with mode `0600`. Production components neither create nor accept named ring
 - Only two message kinds carry descriptors: `FrameSurfaceCreated` (1: the ring) on worker → core and inside
   `StateEvent.surface_changed` on core → shell, and `ProvideCredential{credential_fd_passed}` (1: the one-shot channel)
   on core → worker. A descriptor on any other message is ignored and closed.
-- `rws::ipc::sendFd/recvFd` (raw helpers) must not be used on a `Connection`'s socket.
+- `remotewm::ipc::sendFd/recvFd` (raw helpers) must not be used on a `Connection`'s socket.
 
 ## Input
 Shell -> core (`ClientToCore.input`) -> focused session's worker (`CoreToWorker.input`). Core drops input unless the

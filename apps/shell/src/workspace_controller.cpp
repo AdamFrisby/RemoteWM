@@ -7,13 +7,13 @@
 #include <algorithm>
 #include <cmath>
 
-#include "rws/base/log.h"
-#include "rws/layout/json.h"
+#include "remotewm/base/log.h"
+#include "remotewm/layout/json.h"
 
-namespace L = rws::layout;
-using rws::shell::fitName;
-using rws::shell::idFrom;
-using rws::shell::idString;
+namespace L = remotewm::layout;
+using remotewm::shell::fitName;
+using remotewm::shell::idFrom;
+using remotewm::shell::idString;
 
 namespace {
 QString S(const char* s) {
@@ -30,7 +30,7 @@ std::string capitalise(std::string s) {
 L::Rect toRect(const QRectF& r) {
     return {r.x(), r.y(), r.width(), r.height()};
 }
-QString errorText(const rws::Error& e) {
+QString errorText(const remotewm::Error& e) {
     return Q(e.message);
 }
 const L::ZoneEditOptions kEditOptions{};
@@ -66,7 +66,7 @@ WorkspaceController::WorkspaceController(ShellBackend* backend, ShellSettings* s
     connect(&m_animationTimer, &QTimer::timeout, this, [this] { feedGovernors(false); });
     connect(backend, &ShellBackend::endpointsChanged, this, &WorkspaceController::scheduleRebuild);
     connect(backend, &ShellBackend::workspacesChanged, this, [this] {
-        // The backend's answer is the truth from here on. It also arrives unasked: rws-core activates the
+        // The backend's answer is the truth from here on. It also arrives unasked: remotewm-core activates the
         // variant for the topology it was just told about (dock / undock), or the base when there is none.
         m_optimistic.clear();
         importLegacyVariants();
@@ -91,11 +91,11 @@ WorkspaceController::WorkspaceController(ShellBackend* backend, ShellSettings* s
 
 // ---------------- per-topology variants (DISP-005 / DISP-006) ----------------
 
-rws::WorkspaceId WorkspaceController::variantIdFor(const QString& baseId, const QString& profileId) {
-    return rws::WorkspaceId{L::deterministicUuid("variant:" + baseId.toStdString() + ":" + profileId.toStdString())};
+remotewm::WorkspaceId WorkspaceController::variantIdFor(const QString& baseId, const QString& profileId) {
+    return remotewm::WorkspaceId{L::deterministicUuid("variant:" + baseId.toStdString() + ":" + profileId.toStdString())};
 }
 
-const WorkspaceInfo* WorkspaceController::variantInfo(const QString& baseId, const rws::TopologyProfileId& profile) const {
+const WorkspaceInfo* WorkspaceController::variantInfo(const QString& baseId, const remotewm::TopologyProfileId& profile) const {
     for (const WorkspaceInfo& w : m_backend->workspaceInfos())
         if (w.variantOf == baseId && w.layout.preferredTopology && *w.layout.preferredTopology == profile)
             return &w;
@@ -141,7 +141,7 @@ void WorkspaceController::importLegacyVariants() {
             t.id = {};  // tile and zone ids are primary keys: the variant gets its own
         normaliseIds(*layout);
         m_importing.insert(key);
-        rws::log::info("shell.layout", "variant_import", {{"workspace", base.toStdString()}, {"topology", pid.toStdString()}});
+        remotewm::log::info("shell.layout", "variant_import", {{"workspace", base.toStdString()}, {"topology", pid.toStdString()}});
         m_backend->saveWorkspaceVariant(*layout, base, [this, key](bool ok) {
             m_importing.remove(key);
             if (ok && m_settings)
@@ -285,7 +285,7 @@ void WorkspaceController::handleTopologyActions(const std::vector<L::TopologyAct
                 emit topologyApplied();  // windows are reconciled synchronously and report their stages
                 rebuild();
                 const bool valid = focusBefore.isEmpty() || m_focused == focusBefore;
-                rws::log::info("shell.layout", "topology_applied",
+                remotewm::log::info("shell.layout", "topology_applied",
                                {{"displays", std::to_string(m_topology.displays.size())},
                                 {"profile", m_profile.name},
                                 {"remapped", m_remapped ? "true" : "false"},
@@ -351,8 +351,8 @@ L::Topology WorkspaceController::stageTopology() const {
 
 L::WorkspaceLayout WorkspaceController::automaticLayout(const QString& workspaceId, const QString& name) const {
     L::WorkspaceLayout out;
-    out.id = workspaceId.isEmpty() ? rws::WorkspaceId{L::deterministicUuid("rws-shell:automatic-workspace")}
-                                   : idFrom<rws::WorkspaceId>(workspaceId);
+    out.id = workspaceId.isEmpty() ? remotewm::WorkspaceId{L::deterministicUuid("remotewm-shell:automatic-workspace")}
+                                   : idFrom<remotewm::WorkspaceId>(workspaceId);
     out.name = name.isEmpty() ? std::string("Workspace 1") : name.toStdString();
     out.directSlot = 1;
     out.policy.layoutLocked = false;
@@ -404,10 +404,10 @@ L::WorkspaceLayout WorkspaceController::automaticLayout(const QString& workspace
             const L::Zone& z = (*zones)[std::min(i, zones->size() - 1)];
             L::TilePlacement t;
             const QString ep = shown[next].value(S("id")).toString();
-            t.id = rws::TileId{L::deterministicUuid("tile:" + out.id.toString() + ":" + ep.toStdString())};
-            t.endpoint = idFrom<rws::EndpointId>(ep);  // the row key: for a projection, the projection id
+            t.id = remotewm::TileId{L::deterministicUuid("tile:" + out.id.toString() + ":" + ep.toStdString())};
+            t.endpoint = idFrom<remotewm::EndpointId>(ep);  // the row key: for a projection, the projection id
             if (shown[next].value(S("kind")).toString() == S("projection")) {
-                t.projection = idFrom<rws::ProjectionId>(ep);
+                t.projection = idFrom<remotewm::ProjectionId>(ep);
                 t.sourceLabel = shown[next].value(S("sourceName")).toString().toStdString();
             }
             t.endpointAlias = shown[next].value(S("alias")).toString().toStdString();
@@ -439,7 +439,7 @@ L::WorkspaceLayout WorkspaceController::effectiveFor(const WorkspaceInfo& info, 
     };
     if (base.preferredTopology && *base.preferredTopology != m_profile.id) {
         // DISP-005: an independent layout for this topology, stored by the backend as a workspace of its own
-        // (`variantOf`). Chosen by the topology the shell is on, which is also the rule rws-core activates by.
+        // (`variantOf`). Chosen by the topology the shell is on, which is also the rule remotewm-core activates by.
         const WorkspaceInfo* stored = variantInfo(ws, m_profile.id);
         const QString vid = stored ? idString(stored->layout.id) : idString(variantIdFor(ws, pid));
         std::optional<L::WorkspaceLayout> v;
@@ -497,15 +497,15 @@ void WorkspaceController::storeTemp() {
 
 void WorkspaceController::applyTemp(L::TemporaryState& t) const {
     if (!m_focused.isEmpty())
-        t.focused = idFrom<rws::TileId>(m_focused);
+        t.focused = idFrom<remotewm::TileId>(m_focused);
     if (!m_maximised.isEmpty())
-        t.maximised = idFrom<rws::TileId>(m_maximised);
+        t.maximised = idFrom<remotewm::TileId>(m_maximised);
     if (!m_peek.isEmpty())
-        t.peek = idFrom<rws::TileId>(m_peek);
+        t.peek = idFrom<remotewm::TileId>(m_peek);
     for (const QString& p : m_pip)
-        t.pip.push_back(idFrom<rws::TileId>(p));
+        t.pip.push_back(idFrom<remotewm::TileId>(p));
     if (m_swap)
-        t.swap = std::make_pair(idFrom<rws::TileId>(m_swap->first), idFrom<rws::TileId>(m_swap->second));
+        t.swap = std::make_pair(idFrom<remotewm::TileId>(m_swap->first), idFrom<remotewm::TileId>(m_swap->second));
     t.overview = m_overview;
 }
 
@@ -523,7 +523,7 @@ void WorkspaceController::rebuild() {
     const QString focusBefore = m_focused, maxBefore = m_maximised, peekBefore = m_peek;
     const QStringList pipBefore = m_pip;
     const bool swapBefore = m_swap.has_value();
-    // rws-core activates a workspace with the input focus at none (§11.1) and never moves it on its own: with
+    // remotewm-core activates a workspace with the input focus at none (§11.1) and never moves it on its own: with
     // that backend the shell neither restores a remembered focus nor picks the primary tile.
     const bool autoFocus = m_backend->focusOnActivate();
     if (keyChanged) {
@@ -558,14 +558,14 @@ void WorkspaceController::rebuild() {
                 continue;
             L::Zone z;
             z.name = "Projection/" + pid.left(8).toStdString();
-            z.id = rws::ZoneId{L::deterministicUuid("zone:" + m_layout.id.toString() + "::" + z.name)};
+            z.id = remotewm::ZoneId{L::deterministicUuid("zone:" + m_layout.id.toString() + "::" + z.name)};
             z.display = primaryAlias(m_solveProfile);
             z.rect = L::NormRect{0.56 - 0.04 * extra, 0.50 - 0.05 * extra, 0.42, 0.46};
             z.floating = true;
             L::TilePlacement t;
-            t.id = rws::TileId{L::deterministicUuid("tile:" + m_layout.id.toString() + ":" + pid.toStdString())};
-            t.endpoint = idFrom<rws::EndpointId>(pid);
-            t.projection = idFrom<rws::ProjectionId>(pid);
+            t.id = remotewm::TileId{L::deterministicUuid("tile:" + m_layout.id.toString() + ":" + pid.toStdString())};
+            t.endpoint = idFrom<remotewm::EndpointId>(pid);
+            t.projection = idFrom<remotewm::ProjectionId>(pid);
             t.sourceLabel = e.value(S("sourceName")).toString().toStdString();
             t.zone = z.name;
             t.zoneId = z.id;
@@ -612,7 +612,7 @@ void WorkspaceController::rebuild() {
         m_focused = keep;
         auto r = L::solve(in);
         if (!r) {
-            rws::log::warn("shell.layout", "solve_failed", {{"reason", r.error().message}});
+            remotewm::log::warn("shell.layout", "solve_failed", {{"reason", r.error().message}});
             m_solved = {};
             return false;
         }
@@ -622,7 +622,7 @@ void WorkspaceController::rebuild() {
     auto visible = [&](const QString& id) {
         if (id.isEmpty())
             return false;
-        const auto* t = m_solved.find(idFrom<rws::TileId>(id));
+        const auto* t = m_solved.find(idFrom<remotewm::TileId>(id));
         return t && t->visible;
     };
     // Focus survives only on a tile that is still drawn (§27.4 step 8). A fresh workspace focuses its primary tile.
@@ -800,7 +800,7 @@ void WorkspaceController::setFocusInternal(const QString& tileId) {
         m_previous = m_focused;
     m_focused = tileId;
     if (!tileId.isEmpty())
-        m_history.touch(idFrom<rws::TileId>(tileId));
+        m_history.touch(idFrom<remotewm::TileId>(tileId));
     emit focusChanged();
 }
 
@@ -875,7 +875,7 @@ std::vector<L::FocusCandidate> focusCandidates(const L::SolvedLayout& solved, co
 
 QString WorkspaceController::neighbour(const QString& tileId, L::Direction d) const {
     const auto candidates = focusCandidates(m_solved, m_layout, m_history);
-    if (const auto hit = L::directionalFocus(candidates, idFrom<rws::TileId>(tileId), d))
+    if (const auto hit = L::directionalFocus(candidates, idFrom<remotewm::TileId>(tileId), d))
         return idString(*hit);
     return {};
 }
@@ -902,7 +902,7 @@ bool WorkspaceController::focusCycle(int step) {
         const auto order = L::slotOrder(candidates);
         return !order.empty() && focusTile(idString(order.front()));
     }
-    if (const auto next = L::cycleFocus(candidates, idFrom<rws::TileId>(m_focused), step))
+    if (const auto next = L::cycleFocus(candidates, idFrom<remotewm::TileId>(m_focused), step))
         return focusTile(idString(*next));
     return false;
 }
@@ -1048,13 +1048,13 @@ void WorkspaceController::setOverview(bool on) {
 // ---------------- saved geometry ----------------
 
 void WorkspaceController::normaliseIds(L::WorkspaceLayout& layout) {
-    // Zone and tile ids are primary keys in rws-core's store, so they must be unique per workspace.
+    // Zone and tile ids are primary keys in remotewm-core's store, so they must be unique per workspace.
     const std::string ws = layout.id.toString();
     for (auto& z : layout.zones)
-        z.id = rws::ZoneId{L::deterministicUuid("zone:" + ws + ":" + z.display + ":" + z.name)};
+        z.id = remotewm::ZoneId{L::deterministicUuid("zone:" + ws + ":" + z.display + ":" + z.name)};
     for (auto& t : layout.tiles) {
         if (t.id.isNil())
-            t.id = rws::TileId{L::deterministicUuid("tile:" + ws + ":" + t.endpoint.toString() + ":" + t.zone)};
+            t.id = remotewm::TileId{L::deterministicUuid("tile:" + ws + ":" + t.endpoint.toString() + ":" + t.zone)};
         for (const auto& z : layout.zones)
             if (z.name == t.zone)
                 t.zoneId = z.id;
@@ -1089,7 +1089,7 @@ bool WorkspaceController::commit(L::WorkspaceLayout layout, const QString& what)
         return false;
     }
     if (layout.id.isNil() || (m_auto && m_activeId.isEmpty()))
-        layout.id = rws::WorkspaceId::generate();
+        layout.id = remotewm::WorkspaceId::generate();
     const bool home = m_auto || (!m_variant && (!layout.preferredTopology || *layout.preferredTopology == m_profile.id));
     const bool newVariant = !home && !m_variant;
     if (newVariant)  // tile and zone ids are primary keys in the store: a variant never shares the base's
@@ -1184,7 +1184,7 @@ bool WorkspaceController::resizeDirection(const QString& direction) {
     std::vector<L::Zone> same, others;
     for (const auto& z : layout.zones)
         (z.display == zone->display ? same : others).push_back(z);
-    rws::ZoneId id;
+    remotewm::ZoneId id;
     for (const auto& z : same)
         if (z.name == zone->name)
             id = z.id;
@@ -1248,7 +1248,7 @@ bool WorkspaceController::revertLayout() {
 }
 
 bool WorkspaceController::exportLayout(QString* pathOut) {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + S("/rws/exports");
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + S("/remotewm/exports");
     QDir().mkpath(dir);
     QString name = Q(m_layout.name).toLower();
     name.replace(QRegularExpression(S("[^a-z0-9_-]+")), S("-"));
@@ -1306,11 +1306,11 @@ void WorkspaceController::pollGovernors() {
     for (auto& [session, g] : m_governors) {
         if (const auto req = g.gov.poll(t)) {
             ++m_resizeRequests;
-            rws::log::info("shell.layout", "remote_resize_requested",
+            remotewm::log::info("shell.layout", "remote_resize_requested",
                            {{"width", std::to_string(req->size.w)},
                             {"height", std::to_string(req->size.h)},
                             {"cause", std::to_string(static_cast<int>(req->cause))}});
-            m_backend->requestRemoteResize(idFrom<rws::SessionId>(session), QSize(req->size.w, req->size.h));
+            m_backend->requestRemoteResize(idFrom<remotewm::SessionId>(session), QSize(req->size.w, req->size.h));
         }
         if (const auto d = g.gov.nextDeadline(); d && (!next || *d < *next))
             next = *d;
@@ -1547,7 +1547,7 @@ bool WorkspaceController::editApplyTemplate(const QString& templateName) {
         return false;
     }
     m_edit.zones = std::move(*z);
-    m_edit.selected = m_edit.zones.empty() ? rws::ZoneId{} : m_edit.zones.front().id;
+    m_edit.selected = m_edit.zones.empty() ? remotewm::ZoneId{} : m_edit.zones.front().id;
     m_edit.templateName = templateName;
     editTouched();
     return true;

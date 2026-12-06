@@ -1,8 +1,8 @@
-// Desktop mode (ADR 0010) through rws-core:
+// Desktop mode (ADR 0010) through remotewm-core:
 //   - the local store (client identity, placement history, per-topology desktop state),
 //   - what an old (protocol v2) agent keeps doing and honestly cannot do,
 //   - TWO cores (= two clients, separate state directories; one in this process, one a real
-//     `rws-core` child process) attached to the SAME real rws-seamless-agent on a private Xvfb
+//     `remotewm-core` child process) attached to the SAME real remotewm-seamless-agent on a private Xvfb
 //     desktop: presence, per-client placements, shared size / maximise, focus ownership, shared
 //     input, launch by id, icons and host statistics.
 #include "fake_seamless_agent.h"  // before any Qt header
@@ -10,13 +10,13 @@
 #include "core_fixture.h"
 #include "private_desktop.h"
 
-#include "rws/input/keymap.h"
+#include "remotewm/input/keymap.h"
 
 #include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
 
-using namespace rws_core_test;
+using namespace remotewm_core_test;
 
 namespace {
 
@@ -126,26 +126,26 @@ std::optional<v1::HostStats> hostStatsOf(ApiClient& api, const std::string& endp
     return std::nullopt;
 }
 
-// A second controller: a real `rws-core` process with its own runtime and state directories.
+// A second controller: a real `remotewm-core` process with its own runtime and state directories.
 class SecondCore {
 public:
     ~SecondCore() { stop(); }
-    static bool available() { return QFile::exists(QCoreApplication::applicationDirPath() + "/rws-core"); }
+    static bool available() { return QFile::exists(QCoreApplication::applicationDirPath() + "/remotewm-core"); }
     bool start(const QString& root) {
         const QString runtime = root + "/run", data = root + "/data";
         QDir().mkpath(runtime);
         QFile::setPermissions(runtime, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
         socket_ = runtime + "/core.sock";
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert("RWS_RUNTIME_DIR", runtime);
-        env.remove("RWS_CORE_SOCKET");
+        env.insert("REMOTEWM_RUNTIME_DIR", runtime);
+        env.remove("REMOTEWM_CORE_SOCKET");
         proc_.setProcessEnvironment(env);
         proc_.setStandardOutputFile(QProcess::nullDevice());
         proc_.setStandardErrorFile(root + "/core.log");
         QStringList args{"--data-dir", data, "--socket", socket_, "--vault-sealer", "insecure-dev-file", "--log-level", "info"};
-        // The legacy-transport run gives every mock worker inline credentials (RWS_MOCK_WORKER_FLAGS is inherited).
+        // The legacy-transport run gives every mock worker inline credentials (REMOTEWM_MOCK_WORKER_FLAGS is inherited).
         if (legacyTransport()) args << "--allow-inline-worker-credentials";
-        proc_.start(QCoreApplication::applicationDirPath() + "/rws-core", args);
+        proc_.start(QCoreApplication::applicationDirPath() + "/remotewm-core", args);
         if (!proc_.waitForStarted(5000)) return false;
         if (!waitFor([&] { return QFile::exists(socket_); }, 10000)) return false;
         api_ = std::make_unique<ApiClient>(socket_);
@@ -475,16 +475,16 @@ TEST_F(DesktopTest, OldAgentKeepsV2BehaviourAndTheNewSurfaceIsHonestlyUnsupporte
 
 TEST_F(DesktopTest, TwoCoresShareOneAgentPresenceFocusSizeLaunchAndStats) {
     if (!PrivateDesktop::available()) GTEST_SKIP() << PrivateDesktop::missing();
-    if (!SecondCore::available()) GTEST_SKIP() << "rws-core binary not next to the test binary";
+    if (!SecondCore::available()) GTEST_SKIP() << "remotewm-core binary not next to the test binary";
 
     // The endpoint: a private X desktop with one terminal and a launcher entry of its own.
     const QString xdg = tmp_.path() + "/endpoint-xdg";
     QDir().mkpath(xdg + "/applications");
     const std::string typed = path("typed.txt");
     {
-        std::ofstream entry((xdg + "/applications/rws-test-term.desktop").toStdString());
-        entry << "[Desktop Entry]\nType=Application\nName=RWS Test Terminal\nGenericName=Terminal\nComment=launched by the desktop test\n"
-                 "Categories=System;TerminalEmulator;\nExec=xterm -T launched-by-rws -geometry 40x8+600+400 -e sleep 600 %U\n";
+        std::ofstream entry((xdg + "/applications/remotewm-test-term.desktop").toStdString());
+        entry << "[Desktop Entry]\nType=Application\nName=RemoteWM Test Terminal\nGenericName=Terminal\nComment=launched by the desktop test\n"
+                 "Categories=System;TerminalEmulator;\nExec=xterm -T launched-by-remotewm -geometry 40x8+600+400 -e sleep 600 %U\n";
     }
     PrivateDesktop desk;
     desk.setEnv("XDG_DATA_HOME", xdg);
@@ -492,10 +492,10 @@ TEST_F(DesktopTest, TwoCoresShareOneAgentPresenceFocusSizeLaunchAndStats) {
     desk.xterm("shared-term", "80x20+40+60", QString::fromStdString("cat > " + typed));
     const std::string agentAt = "tcp:" + std::to_string(desk.port());
 
-    // Client A: this process. Client B: a real rws-core process with its own state directory.
+    // Client A: this process. Client B: a real remotewm-core process with its own state directory.
     ASSERT_EQ(setIdentity(*client_, "laptop", "#0072b2").error().code(), v1::ERROR_CODE_OK);
     SecondCore coreB;
-    ASSERT_TRUE(coreB.start(tmp_.path() + "/second")) << "second rws-core did not start";
+    ASSERT_TRUE(coreB.start(tmp_.path() + "/second")) << "second remotewm-core did not start";
     ApiClient& a = *client_;
     ApiClient& b = coreB.api();
     ASSERT_EQ(setIdentity(b, "home-desktop", "#d55e00").error().code(), v1::ERROR_CODE_OK);
@@ -689,11 +689,11 @@ TEST_F(DesktopTest, TwoCoresShareOneAgentPresenceFocusSizeLaunchAndStats) {
         return w && !w->surface_id().empty();
     };
     ASSERT_TRUE(waitFor([&] { return streamReady(a, sidA) && streamReady(b, sidB); }, 20000)) << "per-window streams on both clients";
-    key(a, sidA, 'a', rws::input::key::A);
+    key(a, sidA, 'a', remotewm::input::key::A);
     ASSERT_TRUE(waitFor([&] { return a.counter("seamless_input_acked") >= 2; }, 10000));
-    key(b, sidB, 'b', rws::input::key::B);
+    key(b, sidB, 'b', remotewm::input::key::B);
     ASSERT_TRUE(waitFor([&] { return b.counter("seamless_input_acked") >= 2; }, 10000));
-    key(a, sidA, 0xff0d, rws::input::key::Enter);
+    key(a, sidA, 0xff0d, remotewm::input::key::Enter);
     auto typedText = [&] {
         std::ifstream in(typed);
         return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -711,9 +711,9 @@ TEST_F(DesktopTest, TwoCoresShareOneAgentPresenceFocusSizeLaunchAndStats) {
     ASSERT_EQ(apps.error().code(), v1::ERROR_CODE_OK) << apps.error().message();
     bool listed = false;
     for (const auto& app : apps.list_apps().apps())
-        if (app.id() == "rws-test-term.desktop") {
+        if (app.id() == "remotewm-test-term.desktop") {
             listed = true;
-            EXPECT_EQ(app.name(), "RWS Test Terminal");
+            EXPECT_EQ(app.name(), "RemoteWM Test Terminal");
             EXPECT_EQ(app.generic_name(), "Terminal");
             EXPECT_EQ(app.comment(), "launched by the desktop test");
             EXPECT_GE(app.categories_size(), 1);
@@ -733,24 +733,24 @@ TEST_F(DesktopTest, TwoCoresShareOneAgentPresenceFocusSizeLaunchAndStats) {
     EXPECT_EQ(a.request(launch, 15000).error().code(), v1::ERROR_CODE_NOT_FOUND);
     // Not under the shield.
     ASSERT_EQ(a.invoke("security.shield").error().code(), v1::ERROR_CODE_OK);
-    launch.mutable_launch_app()->set_app_id("rws-test-term.desktop");
+    launch.mutable_launch_app()->set_app_id("remotewm-test-term.desktop");
     EXPECT_EQ(a.request(launch).error().code(), v1::ERROR_CODE_UNAVAILABLE);
     EXPECT_EQ(windowCommand(a, sidA, win, v1::WINDOW_ACTION_MAXIMIZE, true, 800, 600).error().code(), v1::ERROR_CODE_UNAVAILABLE);
-    EXPECT_EQ(auditCount("app.launch", "rws-test-term.desktop"), 0);
+    EXPECT_EQ(auditCount("app.launch", "remotewm-test-term.desktop"), 0);
     ASSERT_EQ(a.invoke("security.unshield").error().code(), v1::ERROR_CODE_OK);
     ASSERT_TRUE(waitFor([&] { return !status().shield_active(); }));
-    EXPECT_FALSE(windowTitled(a, sidA, "launched-by-rws").has_value());
+    EXPECT_FALSE(windowTitled(a, sidA, "launched-by-remotewm").has_value());
     auto launched = a.request(launch, 15000);
     ASSERT_EQ(launched.error().code(), v1::ERROR_CODE_OK) << launched.error().message();
-    ASSERT_TRUE(waitFor([&] { return windowTitled(a, sidA, "launched-by-rws") && windowTitled(b, sidB, "launched-by-rws"); }, 20000))
+    ASSERT_TRUE(waitFor([&] { return windowTitled(a, sidA, "launched-by-remotewm") && windowTitled(b, sidB, "launched-by-remotewm"); }, 20000))
         << "the launched application's window must appear on both clients";
-    EXPECT_EQ(windowTitled(a, sidA, "launched-by-rws")->window_id(), windowTitled(b, sidB, "launched-by-rws")->window_id());
-    ASSERT_TRUE(waitFor([&] { return auditCount("app.launch", "rws-test-term.desktop") == 1; }));
+    EXPECT_EQ(windowTitled(a, sidA, "launched-by-remotewm")->window_id(), windowTitled(b, sidB, "launched-by-remotewm")->window_id());
+    ASSERT_TRUE(waitFor([&] { return auditCount("app.launch", "remotewm-test-term.desktop") == 1; }));
     for (const auto& e : a.events())
-        if (e.has_audit() && e.audit().action() == "app.launch" && e.audit().detail().find("rws-test-term") != std::string::npos) {
+        if (e.has_audit() && e.audit().action() == "app.launch" && e.audit().detail().find("remotewm-test-term") != std::string::npos) {
             EXPECT_EQ(e.audit().endpoint_id(), epA.id());
             const auto meta = QJsonDocument::fromJson(QByteArray::fromStdString(e.audit().detail())).object();
-            EXPECT_EQ(meta.value("app").toString(), QString("rws-test-term.desktop"));
+            EXPECT_EQ(meta.value("app").toString(), QString("remotewm-test-term.desktop"));
             EXPECT_EQ(meta.size(), 2) << "metadata only: the action and the app id";
         }
     EXPECT_EQ(a.counter("desktop_app_launch_ok"), 1);
@@ -790,7 +790,7 @@ TEST_F(DesktopTest, TwoCoresShareOneAgentPresenceFocusSizeLaunchAndStats) {
         ASSERT_EQ(irB.error().code(), v1::ERROR_CODE_OK) << irB.error().message();
         EXPECT_EQ(irB.get_window_icon().data(), ir.get_window_icon().data());
         // A window without an icon answers with serial 0, not with an error.
-        const auto plain = *windowTitled(a, sidA, "launched-by-rws");
+        const auto plain = *windowTitled(a, sidA, "launched-by-remotewm");
         if (plain.icon_serial() == 0) {
             icon.mutable_get_window_icon()->set_session_id(sidA);
             icon.mutable_get_window_icon()->set_window_id(plain.window_id());
@@ -838,39 +838,39 @@ TEST_F(DesktopTest, TwoCoresShareOneAgentPresenceFocusSizeLaunchAndStats) {
     }, 8000)) << "periodic";
 
     // ---- the CLI of client A shows the same picture.
-    if (QFile::exists(QCoreApplication::applicationDirPath() + "/rws")) {
-        auto rws = [&](const QStringList& args) {
+    if (QFile::exists(QCoreApplication::applicationDirPath() + "/remotewm")) {
+        auto remotewm = [&](const QStringList& args) {
             QProcess p;
-            p.start(QCoreApplication::applicationDirPath() + "/rws", QStringList{"--socket", core_->socketPath()} + args);
+            p.start(QCoreApplication::applicationDirPath() + "/remotewm", QStringList{"--socket", core_->socketPath()} + args);
             p.waitForStarted(5000);
             waitFor([&] { return p.state() == QProcess::NotRunning; }, 20000);
             return std::pair<int, std::string>(p.exitCode(), (p.readAllStandardOutput() + p.readAllStandardError()).toStdString());
         };
-        auto [rcList, windows] = rws({"window", "list"});
+        auto [rcList, windows] = remotewm({"window", "list"});
         EXPECT_EQ(rcList, 0) << windows;
         EXPECT_NE(windows.find("shared-host"), std::string::npos) << windows;
         EXPECT_NE(windows.find("shared-term"), std::string::npos) << windows;
-        EXPECT_NE(windows.find("launched-by-rws"), std::string::npos) << windows;
+        EXPECT_NE(windows.find("launched-by-remotewm"), std::string::npos) << windows;
         EXPECT_NE(windows.find("laptop (this client)"), std::string::npos) << windows;
-        auto [rcPresence, presence] = rws({"presence", "shared-host"});
+        auto [rcPresence, presence] = remotewm({"presence", "shared-host"});
         EXPECT_EQ(rcPresence, 0) << presence;
         EXPECT_NE(presence.find("home-desktop"), std::string::npos) << presence;
         EXPECT_NE(presence.find("#d55e00"), std::string::npos) << presence;
-        auto [rcStats, stats] = rws({"host", "stats"});
+        auto [rcStats, stats] = remotewm({"host", "stats"});
         EXPECT_EQ(rcStats, 0) << stats;
         EXPECT_NE(stats.find("shared-host"), std::string::npos) << stats;
-        auto [rcApps, appList] = rws({"app", "list", "shared-host"});
+        auto [rcApps, appList] = remotewm({"app", "list", "shared-host"});
         EXPECT_EQ(rcApps, 0) << appList;
-        EXPECT_NE(appList.find("rws-test-term.desktop"), std::string::npos) << appList;
-        auto [rcResize, resizeOut] = rws({"window", "resize", "shared-host", QString::number(win), "640x200"});
+        EXPECT_NE(appList.find("remotewm-test-term.desktop"), std::string::npos) << appList;
+        auto [rcResize, resizeOut] = remotewm({"window", "resize", "shared-host", QString::number(win), "640x200"});
         EXPECT_EQ(rcResize, 0) << resizeOut;
         EXPECT_TRUE(waitFor([&] { return windowOf(b, sidB, win)->rect().width() <= 640 && windowOf(b, sidB, win)->rect().width() > 600; }, 10000))
             << "a resize from the CLI of client A is seen by client B: " << windowOf(b, sidB, win)->rect().ShortDebugString();
-        auto [rcPlacement, placementOut] = rws({"placement", "list"});
+        auto [rcPlacement, placementOut] = remotewm({"placement", "list"});
         EXPECT_EQ(rcPlacement, 0) << placementOut;
         EXPECT_NE(placementOut.find("laptop-1x"), std::string::npos) << placementOut;
         EXPECT_EQ(placementOut.find("desk-3x"), std::string::npos) << "client B's placements are not client A's";
-        auto [rcClient, clientOut] = rws({"client", "show"});
+        auto [rcClient, clientOut] = remotewm({"client", "show"});
         EXPECT_EQ(rcClient, 0) << clientOut;
         EXPECT_NE(clientOut.find("laptop"), std::string::npos) << clientOut;
     }

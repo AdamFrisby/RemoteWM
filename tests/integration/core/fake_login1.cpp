@@ -1,4 +1,4 @@
-// rws-fake-login1: a tiny stand-in for systemd-logind and a desktop screensaver on a private
+// remotewm-fake-login1: a tiny stand-in for systemd-logind and a desktop screensaver on a private
 // D-Bus daemon, so the core's lock / sleep watcher is exercised over a real bus.
 // Owns org.freedesktop.login1 and org.freedesktop.ScreenSaver on the bus named by
 // DBUS_SESSION_BUS_ADDRESS, answers Manager.GetSessionByPID / GetSession with one session path,
@@ -40,14 +40,14 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     auto bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) {
-        std::fprintf(stderr, "rws-fake-login1: no bus\n");
+        std::fprintf(stderr, "remotewm-fake-login1: no bus\n");
         return 2;
     }
     Manager manager;
     if (!bus.registerService(QStringLiteral("org.freedesktop.login1")) ||
         !bus.registerService(QStringLiteral("org.freedesktop.ScreenSaver")) ||
         !bus.registerVirtualObject(QStringLiteral("/org/freedesktop/login1"), &manager)) {
-        std::fprintf(stderr, "rws-fake-login1: cannot own the names\n");
+        std::fprintf(stderr, "remotewm-fake-login1: cannot own the names\n");
         return 3;
     }
     auto emitSignal = [&](const char* path, const char* iface, const char* name, const QVariantList& args) {

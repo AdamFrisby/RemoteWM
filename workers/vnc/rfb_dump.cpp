@@ -1,4 +1,4 @@
-// rws-rfb-dump: diagnostic RFB client. Connects, runs N seconds, writes a PPM and stats.
+// remotewm-rfb-dump: diagnostic RFB client. Connects, runs N seconds, writes a PPM and stats.
 // The password is never accepted on argv; it is read from stdin (echo disabled on a TTY).
 #include <termios.h>
 #include <unistd.h>
@@ -11,13 +11,13 @@
 #include <string>
 #include <thread>
 
-#include "rws/base/log.h"
-#include "rws/rfb/client.h"
-#include "rws/rfb/des.h"
-#include "rws/rfb/memory_sink.h"
+#include "remotewm/base/log.h"
+#include "remotewm/rfb/client.h"
+#include "remotewm/rfb/des.h"
+#include "remotewm/rfb/memory_sink.h"
 
-using namespace rws;
-using namespace rws::rfb;
+using namespace remotewm;
+using namespace remotewm::rfb;
 
 namespace {
 
@@ -69,7 +69,7 @@ struct Events : ISessionEvents {
 
 int usage() {
     std::fprintf(stderr,
-                 "usage: rws-rfb-dump <host> <port> [--seconds N] [--out file.ppm] [--password-stdin] [--user NAME]\n"
+                 "usage: remotewm-rfb-dump <host> <port> [--seconds N] [--out file.ppm] [--password-stdin] [--user NAME]\n"
                  "       [--allow-none] [--trusted-tunnel] [--anon-tls] [--pin SHA256HEX | --insecure-accept-any-cert]\n"
                  "       [--native-format] [--encodings 16,5,0] [--tier focused|visible|thumbnail|hidden]\n"
                  "       [--apple-auth dh|rsa|off]   (macOS Screen Sharing: --user is the macOS account name)\n");
@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
                                     : t == "hidden" ? VisibilityTier::Hidden : VisibilityTier::Focused;
         } else return usage();
     }
-    log::setProcessName("rws-rfb-dump");
+    log::setProcessName("remotewm-rfb-dump");
     MemoryFrameSink sink;
     Client client(cfg, sink, events);
     if (auto st = client.start(); !st) {
@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
     const auto snap = sink.snapshot();
     std::printf("state=%s\n", toString(state));
     if (failure.kind != FailureKind::None)
-        std::printf("failure=%s code=%s message=%s\n", toString(failure.kind), rws::toString(failure.error.code), failure.error.message.c_str());
+        std::printf("failure=%s code=%s message=%s\n", toString(failure.kind), remotewm::toString(failure.error.code), failure.error.message.c_str());
     std::printf("desktop=\"%s\" size=%ux%u protocol=3.%d security=%s encrypted=%d identity_verified=%d\n", caps.desktopName.c_str(),
                 caps.width, caps.height, caps.protocolMinor, toString(caps.security), caps.encrypted, caps.serverIdentityVerified);
     if (!caps.serverKeySha256.empty()) std::printf("apple_rsa_host_key_sha256=%s\n", caps.serverKeySha256.c_str());

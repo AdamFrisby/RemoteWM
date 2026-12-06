@@ -1,4 +1,4 @@
-// Internal minimal JSON value (parse/dump) so rws::storage has no third-party JSON dependency.
+// Internal minimal JSON value (parse/dump) so remotewm::storage has no third-party JSON dependency.
 // Hostile input safe: depth-capped, no exceptions, invalid input → discarded value.
 #pragma once
 #include <charconv>
@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-namespace rws::storage::detail {
+namespace remotewm::storage::detail {
 
 class Json {
 public:
@@ -283,4 +283,4 @@ private:
     };
 };
 
-}  // namespace rws::storage::detail
+}  // namespace remotewm::storage::detail

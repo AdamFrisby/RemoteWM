@@ -1,11 +1,11 @@
-#include "rws/vault/secure_buffer.h"
+#include "remotewm/vault/secure_buffer.h"
 
 #include <sodium.h>
 
 #include <cstring>
 #include <utility>
 
-namespace rws::vault {
+namespace remotewm::vault {
 
 bool ensureCryptoInit() noexcept {
     static const bool ok = sodium_init() >= 0;
@@ -88,4 +88,4 @@ void SecureBuffer::release() noexcept {
     size_ = 0;
 }
 
-}  // namespace rws::vault
+}  // namespace remotewm::vault

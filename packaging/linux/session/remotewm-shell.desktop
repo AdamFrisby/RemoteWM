@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=RemoteWM Shell (appliance)
+Comment=RemoteWM as the sole maximised application under Cage
+Exec=/usr/bin/remotewm-shell-session
+Type=Application
+DesktopNames=RemoteWM

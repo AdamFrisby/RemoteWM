@@ -1,4 +1,4 @@
-#include "rws/stream/udp_transport.h"
+#include "remotewm/stream/udp_transport.h"
 
 #include <sodium.h>
 
@@ -17,14 +17,14 @@
 #include <unistd.h>
 #endif
 
-#include "rws/stream/packetizer.h"
-#include "rws/stream/wire.h"
+#include "remotewm/stream/packetizer.h"
+#include "remotewm/stream/wire.h"
 
-namespace rws::stream {
+namespace remotewm::stream {
 namespace {
 
 constexpr std::uint8_t kKindClientHello = 0xA1, kKindServerHello = 0xA2, kKindData = 0xD0;
-constexpr std::uint32_t kHelloMagic = 0x48535752;  // "RWSH"
+constexpr std::uint32_t kHelloMagic = 0x484D5752;  // "RWMH"
 constexpr std::size_t kClientBody = 72, kServerBody = 80, kMac = 32, kHelloPadded = 1200;
 constexpr std::size_t kDataHeader = 16, kTag = 16;
 constexpr std::uint8_t kAeadAesGcm = 1, kAeadChaCha = 2;
@@ -58,7 +58,7 @@ bool wouldBlockOrFull(int e) { return e == EAGAIN || e == ENOBUFS; }
 std::string socketErrorText(int e) { return std::strerror(e); }
 #endif
 
-rws::Status sodiumReady() {
+remotewm::Status sodiumReady() {
     if (sodium_init() < 0) return fail(ErrorCode::Internal, "libsodium init failed");
     return {};
 }
@@ -127,7 +127,7 @@ std::uint16_t UdpTransport::localPort() const {
 }
 
 static void deriveHsKey(UdpTransport::Keys& k) {
-    static constexpr char label[] = "rws-stream-v1 handshake";
+    static constexpr char label[] = "remotewm-stream-v1 handshake";
     crypto_generichash(k.hsKey.data(), 32, reinterpret_cast<const unsigned char*>(label), sizeof label - 1, k.psk.data(), 32);
 }
 
@@ -209,7 +209,7 @@ static bool deriveSessionKeys(UdpTransport::Keys& k, std::span<const std::uint8_
     std::array<std::uint8_t, 32> shared{};
     if (crypto_scalarmult(shared.data(), k.esk.data(), peerEpk.data()) != 0) return false;  // low-order point
     crypto_generichash_state st;
-    static constexpr char label[] = "rws-stream-v1 keys";
+    static constexpr char label[] = "remotewm-stream-v1 keys";
     crypto_generichash_init(&st, k.psk.data(), 32, 64);
     crypto_generichash_update(&st, reinterpret_cast<const unsigned char*>(label), sizeof label - 1);
     crypto_generichash_update(&st, shared.data(), 32);
@@ -422,7 +422,7 @@ void UdpTransport::onTimeout() {
     flush();
 }
 
-rws::Status UdpTransport::sealAndSend(std::span<const std::uint8_t> msg) {
+remotewm::Status UdpTransport::sealAndSend(std::span<const std::uint8_t> msg) {
     if (msg.size() > kMaxMessageBytes) return fail(ErrorCode::InvalidArgument, "message too large");
     std::array<std::uint8_t, kMaxDatagram> out{};
     out[0] = kKindData;
@@ -452,7 +452,7 @@ rws::Status UdpTransport::sealAndSend(std::span<const std::uint8_t> msg) {
     return {};
 }
 
-rws::Status UdpTransport::send(Channel ch, std::span<const std::uint8_t> msg, std::uint32_t) {
+remotewm::Status UdpTransport::send(Channel ch, std::span<const std::uint8_t> msg, std::uint32_t) {
     if (!established_) return fail(ErrorCode::Unavailable, "not established");
     if (ch == Channel::Video && options_.pacing.rateBitsPerSec) {
         videoQueue_.emplace_back(msg.begin(), msg.end());
@@ -489,4 +489,4 @@ void UdpTransport::flush() {
     stats_.queuedVideo = videoQueue_.size();
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

@@ -26,20 +26,20 @@
 
 #include "companion.pb.h"
 #include "relay.h"
-#include "rws/companion_client/client.h"
-#include "rws/projection/fake_provider.h"
-#include "rws/projection/platform_stubs.h"
-#include "rws/projection/xvnc_provider.h"
-#include "rws/rfb/des.h"
+#include "remotewm/companion_client/client.h"
+#include "remotewm/projection/fake_provider.h"
+#include "remotewm/projection/platform_stubs.h"
+#include "remotewm/projection/xvnc_provider.h"
+#include "remotewm/rfb/des.h"
 #include "tls.h"
-#ifdef RWS_HAVE_SEAMLESS
-#include "rws/seamless/agent_client.h"
+#ifdef REMOTEWM_HAVE_SEAMLESS
+#include "remotewm/seamless/agent_client.h"
 #endif
 
-using namespace rws;
-using namespace rws::companion;
-namespace cc = rws::companion_client;
-namespace pj = rws::projection;
+using namespace remotewm;
+using namespace remotewm::companion;
+namespace cc = remotewm::companion_client;
+namespace pj = remotewm::projection;
 using namespace std::chrono_literals;
 using testing::HasSubstr;
 using testing::Not;
@@ -130,7 +130,7 @@ struct ClosedProbe {
 class Harness {
 public:
     explicit Harness(RelayConfig cfg = {}, std::shared_ptr<pj::IVirtualDesktopProvider> provider = nullptr) {
-        char tmpl[] = "/tmp/rws-companion-endpoint-XXXXXX";
+        char tmpl[] = "/tmp/remotewm-companion-endpoint-XXXXXX";
         EXPECT_NE(::mkdtemp(tmpl), nullptr);
         dir = tmpl;
         store = std::make_unique<StateStore>(dir / "state");
@@ -345,7 +345,7 @@ TEST(CompanionProjection, DedicatedVirtualOutputThroughAuthenticatedTunnel) {
 
     // The provider is created by the test only so that it can observe process ids; the relay
     // drives it exactly as it drives the one it would create from the configuration.
-    char runTmpl[] = "/tmp/rws-companion-xvnc-XXXXXX";
+    char runTmpl[] = "/tmp/remotewm-companion-xvnc-XXXXXX";
     ASSERT_NE(::mkdtemp(runTmpl), nullptr);
     const std::string runDir = runTmpl;
     pj::XvncProviderConfig pc;
@@ -537,7 +537,7 @@ TEST(CompanionProjection, DestroyAfterPlainStopRemovesTheOutput) {
     EXPECT_FALSE(started->projection.isNil());
     EXPECT_EQ(started->negotiatedMode, pj::DesktopProjectionMode::DedicatedVirtualOutput);
     // [c]: keeps the pattern from matching the shell that runs pgrep.
-    auto xvncCount = [] { return std::system("pgrep -f 'Xvn[c].*RWS scratch' >/dev/null 2>&1") == 0; };
+    auto xvncCount = [] { return std::system("pgrep -f 'Xvn[c].*RemoteWM scratch' >/dev/null 2>&1") == 0; };
     EXPECT_TRUE(xvncCount());
     ASSERT_TRUE(client.stopProjection(started->projection));
     EXPECT_TRUE(xvncCount()) << "plain stop keeps the output";
@@ -688,7 +688,7 @@ TEST_F(CompanionScopes, TunnelsReachOnlyOwnedTargets) {
     // A raw request that names no owned target (here: only unknown fields, as a client trying
     // "host:port" would send) is refused. The protocol has no way to express an arbitrary address.
     {
-        namespace pb = rws::companion::v1;
+        namespace pb = remotewm::companion::v1;
         auto ctx = tls::Context::create(tls::Identity{h->identities[0].certificatePem, h->identities[0].privateKeyPem}, false);
         ASSERT_TRUE(ctx);
         for (const bool seamlessFalse : {false, true}) {
@@ -796,7 +796,7 @@ TEST(CompanionProjectionPlatforms, UnsupportedPlatformsReportHonestReasons) {
 class CompanionTunnel : public testing::Test {
 protected:
     void SetUp() override {
-        char tmpl[] = "/tmp/rws-companion-sock-XXXXXX";
+        char tmpl[] = "/tmp/remotewm-companion-sock-XXXXXX";
         ASSERT_NE(::mkdtemp(tmpl), nullptr);
         sockDir = tmpl;
         echo = std::make_unique<UnixEchoServer>(sockDir + "/agent.sock");
@@ -920,9 +920,9 @@ TEST_F(CompanionTunnel, EndsWhenTargetClosesOnCancelOnTimeoutAndOnRevocation) {
 }
 
 // -------------------------------------------------------------------------------------------------
-// Real rws-seamless-agent under Xvfb + openbox, reached by seamless::AgentClient through the tunnel.
+// Real remotewm-seamless-agent under Xvfb + openbox, reached by seamless::AgentClient through the tunnel.
 
-#ifdef RWS_HAVE_SEAMLESS
+#ifdef REMOTEWM_HAVE_SEAMLESS
 namespace {
 pid_t spawnWithDisplay(const std::vector<std::string>& argv, const std::string& display) {
     const pid_t pid = ::fork();
@@ -931,7 +931,7 @@ pid_t spawnWithDisplay(const std::vector<std::string>& argv, const std::string& 
     const int nul = ::open("/dev/null", O_RDWR);
     ::dup2(nul, STDIN_FILENO);
     ::dup2(nul, STDOUT_FILENO);
-    if (!::getenv("RWS_TEST_VERBOSE")) ::dup2(nul, STDERR_FILENO);
+    if (!::getenv("REMOTEWM_TEST_VERBOSE")) ::dup2(nul, STDERR_FILENO);
     for (int fd = 3; fd < 256; ++fd) ::close(fd);
     std::vector<char*> args;
     for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
@@ -954,7 +954,7 @@ void reap(pid_t pid) {
 TEST(CompanionSeamless, AgentHelloAndSnapshotArriveThroughTheTunnel) {
     for (const char* p : {"Xvfb", "openbox", "xterm"})
         if (!haveProgram(p)) GTEST_SKIP() << p << " not installed";
-    if (::access(RWS_AGENT_PATH, X_OK) != 0) GTEST_SKIP() << "rws-seamless-agent not built (" << RWS_AGENT_PATH << ")";
+    if (::access(REMOTEWM_AGENT_PATH, X_OK) != 0) GTEST_SKIP() << "remotewm-seamless-agent not built (" << REMOTEWM_AGENT_PATH << ")";
 
     int displayPipe[2];
     ASSERT_EQ(::pipe(displayPipe), 0);
@@ -991,11 +991,11 @@ TEST(CompanionSeamless, AgentHelloAndSnapshotArriveThroughTheTunnel) {
         spawnWithDisplay({"xterm", "-T", "tunnelled-alpha", "-geometry", "60x15+20+40", "-e", "sleep", "600"}, display));
     ::usleep(800 * 1000);
 
-    char tmpl[] = "/tmp/rws-companion-agent-XXXXXX";
+    char tmpl[] = "/tmp/remotewm-companion-agent-XXXXXX";
     ASSERT_NE(::mkdtemp(tmpl), nullptr);
     const std::string sockDir = tmpl, sock = sockDir + "/agent.sock";
     cleanup.dir = sockDir;
-    const pid_t agent = spawnWithDisplay({RWS_AGENT_PATH, "--listen-unix", sock}, display);
+    const pid_t agent = spawnWithDisplay({REMOTEWM_AGENT_PATH, "--listen-unix", sock}, display);
     cleanup.pids.push_back(agent);
     ASSERT_TRUE(waitUntil([&] { return ::access(sock.c_str(), F_OK) == 0; }, 30s))
         << "agent socket did not appear (agent " << (::waitpid(agent, nullptr, WNOHANG) == 0 ? "still starting" : "exited") << ")";
@@ -1139,12 +1139,12 @@ TEST(CompanionStoreTest, PersistsIdentityPinsAndScopesWithPrivatePermissions) {
 TEST(CompanionConfigTest, ParsesProjectionAndSeamlessSectionsAndScopeLists) {
     auto c = RelayConfig::fromJson(R"({
       "projection": { "outputs": [ { "name": "build", "session_command": ["openbox-session"] }, { "name": "docs" } ] },
-      "seamless": { "agent_unix_socket": "/run/user/1000/rws-seamless.sock" },
+      "seamless": { "agent_unix_socket": "/run/user/1000/remotewm-seamless.sock" },
       "limits": { "max_tunnels": 4, "projection_starts_per_minute": 10 } })");
     ASSERT_TRUE(c) << c.error().message;
     ASSERT_EQ(c->projectionOutputs.size(), 2u);
     EXPECT_EQ(c->projectionOutputs[0].sessionCommand, std::vector<std::string>{"openbox-session"});
-    EXPECT_EQ(c->seamlessAgentUnixSocket, "/run/user/1000/rws-seamless.sock");
+    EXPECT_EQ(c->seamlessAgentUnixSocket, "/run/user/1000/remotewm-seamless.sock");
     EXPECT_EQ(c->maxTunnels, 4);
     EXPECT_EQ(c->maxProjectionStartsPerMinute, 10);
     EXPECT_TRUE(RelayConfig::fromJson(RelayConfig::exampleJson()));

@@ -5,7 +5,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="$ROOT/tests/integration/endpoints"
-OUT="${RWS_ENDPOINTS_OUT:-$ROOT/build/endpoints}"
+OUT="${REMOTEWM_ENDPOINTS_OUT:-$ROOT/build/endpoints}"
 PW=rwstest1
 compose() { docker compose -f "$DIR/docker-compose.yml" "$@"; }
 
@@ -39,7 +39,7 @@ table() {
     if [ "$sport" = - ]; then sm=-; elif port_open "$sport"; then sm="127.0.0.1:$sport"; else sm="127.0.0.1:$sport DOWN"; fi
     printf '%-11s %-5s %-16s %-5s %-9s %-10s %-14s %-8s %-22s %s\n' "$name" "$proto" "127.0.0.1:$port" "$user" "$pw" "$state" "$size" "$colour" "$sm" "$sec"
   done
-  echo "(inside docker network 'rws-endpoints': <name>:5901 for VNC, <name>:3389 for RDP, <name>:5950 for the seamless agent)"
+  echo "(inside docker network 'remotewm-endpoints': <name>:5901 for VNC, <name>:3389 for RDP, <name>:5950 for the seamless agent)"
 }
 
 verify() {
@@ -61,7 +61,7 @@ verify() {
   python3 "$DIR/verify/rdp_probe.py" 127.0.0.1 13390 --expect nla || rc=1
   echo "== RDP (xfreerdp3 login under Xvfb, host network, screenshot) =="
   local run=(docker run --rm --network host -u "$(id -u):$(id -g)" -v "$DIR/verify:/verify:ro" -v "$OUT:/out"
-             --entrypoint /verify/rdp_login.sh rws-endpoints)
+             --entrypoint /verify/rdp_login.sh remotewm-endpoints)
   "${run[@]}" 127.0.0.1 13389 rws "$PW" tls '#8a3b12' /out/rdp-xrdp.png || rc=1
   "${run[@]}" 127.0.0.1 13390 rws "$PW" nla '#0f6a6a' /out/rdp-shadow.png || rc=1
   echo "-- negative: wrong password must not reach the desktop"
@@ -69,7 +69,7 @@ verify() {
     echo "FAIL 127.0.0.1:13390 accepted a wrong password"; rc=1; else echo "OK   127.0.0.1:13390 rejects a wrong password"; fi
   rm -f "$OUT/neg.png"
   echo "== Seamless window agents (ADR 0009 v2 checks: window list, focus, per-window streams, input, static keyframe, 2nd controller; ADR 0010 v3 checks) =="
-  if [ -x "${RWS_SEAMLESS_BIN:-$ROOT/build/seamless/bin}/rws-seamless-agent" ]; then
+  if [ -x "${REMOTEWM_SEAMLESS_BIN:-$ROOT/build/seamless/bin}/remotewm-seamless-agent" ]; then
     # The agent serves up to four controllers at once (one owns input), so the checks run next to a connected
     # demo core; only if every slot is taken do they fall back to a private agent instance in the container (--exec).
     local e name colour sport title
@@ -79,20 +79,20 @@ verify() {
       case "$name" in
         vnc-linux) title='LINUX-A' ;; vnc-tls) title='LINUX-B' ;; vnc-none) title='LAB' ;; rdp-shadow) title='LINUX-D' ;;
       esac
-      python3 "$DIR/verify/seamless_check.py" 127.0.0.1 "$sport" --exec "rws-endpoints-$name-1" \
+      python3 "$DIR/verify/seamless_check.py" 127.0.0.1 "$sport" --exec "remotewm-endpoints-$name-1" \
           --expect-title "$title" --expect-title xclock --expect-title xeyes --focus \
           --per-window --stream-title "$title" --stream-colour "$colour" || rc=1
       # Protocol v3 (ADR 0010, desktop mode): handshake with a client identity, presence, window metadata and
       # icons, the launcher catalogue, refusal of unknown ids, host statistics. Needs one free controller slot.
       python3 "$DIR/verify/seamless_v3_check.py" 127.0.0.1 "$sport" --expect-app debian-xterm.desktop \
-          --expect-app rws-xclock.desktop --expect-app rws-xcalc.desktop || rc=1
+          --expect-app remotewm-xclock.desktop --expect-app remotewm-xcalc.desktop || rc=1
       # X server prerequisites of per-window capture and input injection.
-      local ext; ext=$(docker exec -u rws -e DISPLAY=:1 "rws-endpoints-$name-1" xdpyinfo 2>/dev/null | grep -cE '^ +(Composite|DAMAGE|XFIXES|XTEST|MIT-SHM)$' || true)
+      local ext; ext=$(docker exec -u rws -e DISPLAY=:1 "remotewm-endpoints-$name-1" xdpyinfo 2>/dev/null | grep -cE '^ +(Composite|DAMAGE|XFIXES|XTEST|MIT-SHM)$' || true)
       if [ "$ext" = 5 ]; then echo "OK   $name X server has Composite, DAMAGE, XFIXES, XTEST, MIT-SHM"
       else echo "FAIL $name X server lacks one of Composite/DAMAGE/XFIXES/XTEST/MIT-SHM ($ext of 5 present)"; rc=1; fi
     done
   else
-    echo "SKIP seamless agents: rws-seamless-agent not built (build/seamless/bin); endpoints run without it"
+    echo "SKIP seamless agents: remotewm-seamless-agent not built (build/seamless/bin); endpoints run without it"
   fi
   echo "screenshots: $OUT"
   [ $rc = 0 ] && echo "ALL ENDPOINTS VERIFIED" || echo "VERIFICATION FAILED"
@@ -101,14 +101,14 @@ verify() {
 
 case "${1:-}" in
   up)
-    docker build -q -t rws-endpoints "$DIR" >/dev/null   # one image shared by all services
+    docker build -q -t remotewm-endpoints "$DIR" >/dev/null   # one image shared by all services
     compose up -d --remove-orphans
     wait_ports || { table; exit 1; }
     table ;;
   down)    compose down --remove-orphans ;;
   restart) shift; compose restart "$@"; wait_ports; table ;;
   status)  compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' || true; echo; table ;;
-  logs)    [ $# -ge 2 ] || { echo "usage: $0 logs <name>" >&2; exit 2; }; shift; compose logs --tail "${RWS_LOG_TAIL:-200}" "$@" ;;
+  logs)    [ $# -ge 2 ] || { echo "usage: $0 logs <name>" >&2; exit 2; }; shift; compose logs --tail "${REMOTEWM_LOG_TAIL:-200}" "$@" ;;
   verify)  wait_ports; verify ;;
   *) echo "usage: $0 up | down | status | logs <name> | verify | restart [name]" >&2; exit 2 ;;
 esac

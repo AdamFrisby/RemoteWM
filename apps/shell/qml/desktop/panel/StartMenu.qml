@@ -169,18 +169,18 @@ FocusScope {
             out.push({ title: category === "" ? "All applications" : category, items: list })
         }
         // Geometry of the result for keyboard movement and scrolling.
-        var all = [], rws = [], cr = [], ry = [], y = 0, perRow = q !== "" ? 1 : cols, ch = q !== "" ? 46 : (everywhere ? 112 : 96)
+        var all = [], rowList = [], cr = [], ry = [], y = 0, perRow = q !== "" ? 1 : cols, ch = q !== "" ? 46 : (everywhere ? 112 : 96)
         for (i = 0; i < out.length; ++i) {
             out[i].offset = all.length
             y += headerH
             for (k = 0; k < out[i].items.length; ++k) {
-                if (k % perRow === 0) { rws.push([]); ry.push(y + Math.floor(k / perRow) * ch) }
-                rws[rws.length - 1].push(all.length); cr.push(rws.length - 1)
+                if (k % perRow === 0) { rowList.push([]); ry.push(y + Math.floor(k / perRow) * ch) }
+                rowList[rowList.length - 1].push(all.length); cr.push(rowList.length - 1)
                 all.push(out[i].items[k])
             }
             y += Math.ceil(out[i].items.length / perRow) * ch + 6
         }
-        flat = all; rows = rws; cellRow = cr; rowY = ry; rowH = ch
+        flat = all; rows = rowList; cellRow = cr; rowY = ry; rowH = ch
         sections = out
         if (sel >= all.length) sel = Math.max(0, all.length - 1)
         ensureVisible()

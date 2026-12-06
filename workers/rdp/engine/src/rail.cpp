@@ -1,10 +1,10 @@
-#include "rws/rdp/rail.h"
+#include "remotewm/rdp/rail.h"
 
 #include <algorithm>
 #include <cctype>
 #include <limits>
 
-namespace rws::rdp {
+namespace remotewm::rdp {
 
 namespace {
 constexpr std::uint32_t kNoZ = std::numeric_limits<std::uint32_t>::max();
@@ -568,4 +568,4 @@ Result<std::vector<std::uint8_t>> railIconToBgra(const RailIconBits& ic) {
     return out;
 }
 
-}  // namespace rws::rdp
+}  // namespace remotewm::rdp

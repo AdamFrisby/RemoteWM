@@ -1,10 +1,10 @@
-/* rws-latency-probe: the remote-side half of the latency lab (docs/performance/latency.md).
+/* remotewm-latency-probe: the remote-side half of the latency lab (docs/performance/latency.md).
  *
  * An X11 window that reacts to input by immediately repainting a sequence-number marker (common.h) and logs,
  * per reaction, CLOCK_MONOTONIC at event receipt and at paint completion (after XSync, i.e. the X server has
  * executed the drawing and the remoting server can see it).
  *
- *   rws-latency-probe --mode key|motion|full|anim [--log FILE] [--layout FILE] [--geometry WxH+X+Y]
+ *   remotewm-latency-probe --mode key|motion|full|anim [--log FILE] [--layout FILE] [--geometry WxH+X+Y]
  *                     [--fps N] [--cell PX] [--title T]
  *
  *   key     every KeyPress: seq++ and repaint only the changed marker cells (small damage, "key echo")
@@ -150,7 +150,7 @@ static void on_signal(int s) { (void)s; quit = 1; }
 int main(int argc, char** argv) {
     const char* logpath = NULL;
     const char* geometry = NULL;
-    const char* title = "rws-latency-probe";
+    const char* title = "remotewm-latency-probe";
     double fps = 60.0;
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];

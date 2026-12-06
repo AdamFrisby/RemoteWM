@@ -185,7 +185,7 @@ Item {
                 Text {
                     width: 330; wrapMode: Text.WordWrap; anchors.bottom: parent.bottom
                     text: dialog.drive === "off" ? "No local folder is visible to the remote session."
-                        : "Redirects only rws-core's per-endpoint transfer folder, never your home directory." + (dialog.trustZone === "production" ? " In the production zone it is always read-only." : "")
+                        : "Redirects only remotewm-core's per-endpoint transfer folder, never your home directory." + (dialog.trustZone === "production" ? " In the production zone it is always read-only." : "")
                     color: dialog.drive === "rw" ? Theme.warn : Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fXs
                 }
             }

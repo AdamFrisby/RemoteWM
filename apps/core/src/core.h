@@ -1,4 +1,4 @@
-// rws-core (design §20.2): local API server, session manager / worker supervisor, focus and
+// remotewm-core (design §20.2): local API server, session manager / worker supervisor, focus and
 // input routing, shield / controller lock, wake, clipboard brokerage.
 // Single-threaded on the Qt event loop; blocking work (WoL bursts, TCP probes) runs on the
 // global thread pool and reports back through queued calls.
@@ -19,39 +19,39 @@
 #include <QTimer>
 
 #include "core_api.pb.h"
-#include "rws/audio/policy.h"
-#include "rws/base/ids.h"
-#include "rws/base/result.h"
-#include "rws/clipboard/broker.h"
-#include "rws/companion_client/client.h"
-#include "rws/network/async_runner.h"
-#include "rws/projection/types.h"
-#include "rws/session/policy.h"
-#include "rws/domain/commands.h"
-#include "rws/ipc/server.h"
-#include "rws/seamless/host_color.h"
-#include "rws/session/reconnect.h"
-#include "rws/session/state_machine.h"
-#include "rws/storage/store.h"
-#include "rws/vault/one_shot_channel.h"
-#include "rws/vault/secure_buffer.h"
-#include "rws/vault/vault.h"
+#include "remotewm/audio/policy.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/base/result.h"
+#include "remotewm/clipboard/broker.h"
+#include "remotewm/companion_client/client.h"
+#include "remotewm/network/async_runner.h"
+#include "remotewm/projection/types.h"
+#include "remotewm/session/policy.h"
+#include "remotewm/domain/commands.h"
+#include "remotewm/ipc/server.h"
+#include "remotewm/seamless/host_color.h"
+#include "remotewm/session/reconnect.h"
+#include "remotewm/session/state_machine.h"
+#include "remotewm/storage/store.h"
+#include "remotewm/vault/one_shot_channel.h"
+#include "remotewm/vault/secure_buffer.h"
+#include "remotewm/vault/vault.h"
 
-namespace rws::seamless {
+namespace remotewm::seamless {
 class AgentClient;
 struct AgentEndpoint;
 }
 
-namespace rws::core {
+namespace remotewm::core {
 // Quotes arguments into one Windows command line (CommandLineToArgvW rules; agentless.cpp).
 std::string windowsCommandLine(const std::vector<std::string>& args);
 
 inline constexpr const char* kCoreVersion = "0.1.0";
 
 struct Options {
-    QString dataDir;                              // empty: $XDG_DATA_HOME/rws (or ~/.local/share/rws)
+    QString dataDir;                              // empty: $XDG_DATA_HOME/remotewm (or ~/.local/share/remotewm)
     QString workerDir;                            // empty: directory of the running executable
-    QString socketPath;                           // empty: rws::ipc::coreSocketPath()
+    QString socketPath;                           // empty: remotewm::ipc::coreSocketPath()
     QString vaultSealer = "secret-service";       // secret-service | passphrase-stdin | insecure-dev-file
     std::string passphrase;                       // passphrase-stdin: read by main before start()
     int wakeProbeIntervalMs = 2000;
@@ -76,7 +76,7 @@ struct Options {
     // this client's capabilities right after connecting).
     int stableConnectionMs = 30000;
     int slowRetryFloorMs = 30000;                 // such refusals (and busy servers) are retried no faster than this
-    // File drag and drop (ADR 0012): local staging of remote files (empty: $XDG_CACHE_HOME/rws/drops), how long
+    // File drag and drop (ADR 0012): local staging of remote files (empty: $XDG_CACHE_HOME/remotewm/drops), how long
     // staged transfers are kept, and how long a cross-zone transfer waits for the user's confirmation.
     QString dropsDir;
     int dropsMaxAgeS = 24 * 3600;
@@ -86,7 +86,7 @@ struct Options {
     int streamConnectTimeoutMs = 12000;
 };
 
-class WindowRingSink;  // seamless_agent.cpp: IWindowFrameSink on rws::frame rings
+class WindowRingSink;  // seamless_agent.cpp: IWindowFrameSink on remotewm::frame rings
 struct TransferHub;    // transfers.h: file drag and drop (ADR 0012 phase 2)
 
 struct ClientState {
@@ -282,10 +282,10 @@ struct SessionRt {
 
     // ---- RemoteWM native stream, ADR 0013 (stream.cpp). Decided at every explicit connect: when the endpoint's
     // companion grants scope `stream`, attempts first arm a stream session on the companion and run
-    // rws-stream-worker; any failure before the stream is up falls back to the profile's own transport (RDP / VNC /
+    // remotewm-stream-worker; any failure before the stream is up falls back to the profile's own transport (RDP / VNC /
     // agent only) for the rest of this connection, without user action.
     bool streamWanted = false;
-    bool streamActive = false;     // the current worker is rws-stream-worker (profile.protocol() == RWS_STREAM)
+    bool streamActive = false;     // the current worker is remotewm-stream-worker (profile.protocol() == REMOTEWM_STREAM)
     std::string streamState;       // "" | starting | connecting | connected | fallback
     std::string streamDetail;      // transport description, or why it fell back
     v1::Protocol streamFallbackProtocol = v1::PROTOCOL_UNSPECIFIED;  // the profile's own protocol
@@ -325,7 +325,7 @@ public:
     // shield and the input target (none) are left for the user / the Unlock signal.
     void handlePrepareForSleep(bool sleeping);
 
-    // Ring of recent structured log lines for the diagnostics bundle. Only rws-core's main
+    // Ring of recent structured log lines for the diagnostics bundle. Only remotewm-core's main
     // installs it (tests keep their own sink); lines are redacted again on export.
     static void installLogRing(std::size_t maxLines = 400);
     static std::vector<std::string> recentLogLines();
@@ -735,4 +735,4 @@ private:
     std::shared_ptr<TransferHub> transfers_;    // file drag and drop (transfers.cpp)
 };
 
-}  // namespace rws::core
+}  // namespace remotewm::core

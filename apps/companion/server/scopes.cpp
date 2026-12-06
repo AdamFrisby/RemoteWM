@@ -1,9 +1,9 @@
-// Scope names and lists (companion.proto Scope), shared by rws-companion and rws-host.
+// Scope names and lists (companion.proto Scope), shared by remotewm-companion and remotewm-host.
 #include <algorithm>
 
 #include "state.h"
 
-namespace rws::companion {
+namespace remotewm::companion {
 
 namespace {
 const char* const kScopeNames[] = {"",              "health",        "relay.wake",   "notification.read", "audio.capture",
@@ -41,4 +41,4 @@ Result<std::vector<int>> parseScopeList(std::string_view list) {
     return out;
 }
 
-}  // namespace rws::companion
+}  // namespace remotewm::companion

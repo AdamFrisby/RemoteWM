@@ -1,4 +1,4 @@
-// rws-core integration tests for policy-level behaviour: relay wake, desktop lock / sleep over
+// remotewm-core integration tests for policy-level behaviour: relay wake, desktop lock / sleep over
 // a real D-Bus, persistence policies and visibility tiers, workspace activation and morning
 // restore, audio policy, clipboard brokerage, topology profiles and diagnostics.
 #include "core_fixture.h"
@@ -12,10 +12,10 @@
 #include <QTcpSocket>
 #include <QUdpSocket>
 
-#include "rws/wol/mac.h"
-#include "rws/wol/packet.h"
+#include "remotewm/wol/mac.h"
+#include "remotewm/wol/packet.h"
 
-using namespace rws_core_test;
+using namespace remotewm_core_test;
 
 namespace {
 
@@ -121,8 +121,8 @@ protected:
 // ---------------------------------------------------------------- 1. relay wake
 
 TEST_F(CoreFeatureTest, RelayEnrolmentAndWakeThroughRealCompanion) {
-    const QString companion = binDir() + "/rws-companion";
-    if (!QFile::exists(companion)) GTEST_SKIP() << "rws-companion not built (apps/companion not configured)";
+    const QString companion = binDir() + "/remotewm-companion";
+    if (!QFile::exists(companion)) GTEST_SKIP() << "remotewm-companion not built (apps/companion not configured)";
     subscribe(false);
     const quint16 relayPort = freeTcpPort(), udpPort = freeUdpPort(), probePort = freeTcpPort();
     const std::string approved = "02:00:00:aa:bb:01", unapproved = "02:00:00:aa:bb:02";
@@ -179,7 +179,7 @@ TEST_F(CoreFeatureTest, RelayEnrolmentAndWakeThroughRealCompanion) {
     EXPECT_EQ(relayInfo.name(), "lan");
     EXPECT_EQ(relayInfo.fingerprint_sha256().size(), 64u);
     EXPECT_NE(std::find(relayInfo.scopes().begin(), relayInfo.scopes().end(), "relay.wake"), relayInfo.scopes().end());
-    for (const char* f : {"companions.json", "controller_key.pem", "controller_cert.pem"}) {  // rws::companion_client::CompanionStore
+    for (const char* f : {"companions.json", "controller_key.pem", "controller_cert.pem"}) {  // remotewm::companion_client::CompanionStore
         struct stat st {};
         const std::string file = data_.toStdString() + "/companion/" + f;
         ASSERT_EQ(::stat(file.c_str(), &st), 0) << file;
@@ -191,8 +191,8 @@ TEST_F(CoreFeatureTest, RelayEnrolmentAndWakeThroughRealCompanion) {
     stopCore();
     startCore();
     subscribe(false);
-    if (QFile::exists(binDir() + "/rws")) {
-        auto listed = runProcess(binDir() + "/rws", {"--socket", core_->socketPath(), "relay", "list", "--json"});
+    if (QFile::exists(binDir() + "/remotewm")) {
+        auto listed = runProcess(binDir() + "/remotewm", {"--socket", core_->socketPath(), "relay", "list", "--json"});
         EXPECT_EQ(listed.exitCode, 0) << listed.err;
         EXPECT_NE(listed.out.find("\"lan\""), std::string::npos) << listed.out;
         EXPECT_NE(listed.out.find(relayInfo.fingerprint_sha256()), std::string::npos);
@@ -255,10 +255,10 @@ TEST_F(CoreFeatureTest, RelayEnrolmentAndWakeThroughRealCompanion) {
 // ---------------------------------------------------------------- 2. lock / sleep over a real bus
 
 TEST_F(CoreFeatureTest, DesktopLockAndSleepOverRealDBus) {
-    const QString helper = binDir() + "/rws-fake-login1";
+    const QString helper = binDir() + "/remotewm-fake-login1";
     const QString daemon = QStringLiteral("/usr/bin/dbus-daemon");
-    if (!QFile::exists(helper) || !QFile::exists(daemon)) GTEST_SKIP() << "needs dbus-daemon and rws-fake-login1 (Qt6DBus)";
-    static QTemporaryDir busDir("/tmp/rws-bus-XXXXXX");  // outlives the test: QtDBus keeps its connections
+    if (!QFile::exists(helper) || !QFile::exists(daemon)) GTEST_SKIP() << "needs dbus-daemon and remotewm-fake-login1 (Qt6DBus)";
+    static QTemporaryDir busDir("/tmp/remotewm-bus-XXXXXX");  // outlives the test: QtDBus keeps its connections
     const QString address = "unix:path=" + busDir.path() + "/bus";
     static QProcess bus;
     if (bus.state() == QProcess::NotRunning) {
@@ -763,7 +763,7 @@ TEST_F(CoreFeatureTest, AudioPolicyDirectivesFollowFocusPinMixMuteAndLock) {
 
 TEST_F(CoreFeatureTest, ClipboardBrokerEndToEnd) {
     subscribe(false);
-    const std::string T = "clip-TEXT-rws-4711-alpha", T2 = "clip-SECOND-rws-9931", C = "controller-CLIP-rws-5522";
+    const std::string T = "clip-TEXT-remotewm-4711-alpha", T2 = "clip-SECOND-remotewm-9931", C = "controller-CLIP-remotewm-5522";
     auto mk = [&](const char* name, v1::TrustZone zone) {
         return addEndpoint(name, {{"mock.control_file", path((std::string(name) + ".ctl").c_str())},
                                   {"mock.record_file", path((std::string(name) + ".rec").c_str())}},
@@ -959,7 +959,7 @@ TEST_F(CoreFeatureTest, TopologyProfilesZonesTilesPersistExportImport) {
         auto* d = t->add_displays();
         d->set_key(key);
         d->set_name(std::string("Display ") + key);
-        d->set_manufacturer("RWS");
+        d->set_manufacturer("RemoteWM");
         d->set_model(std::to_string(w) + "x" + std::to_string(h));
         d->set_serial(std::string("SN-") + key);
         d->mutable_geometry()->set_x(x);
@@ -1201,9 +1201,9 @@ TEST_F(CoreFeatureTest, DiagnosticsMetricsAndRedactedBundle) {
     scan(named.SerializeAsString(), "GetDiagnostics(include_names)", true);
 
     // The bundle the CLI writes (stored zip: plain bytes are searchable).
-    const QString rws = binDir() + "/rws";
-    if (!QFile::exists(rws)) {
-        std::printf("[diag] rws CLI not built; bundle scan skipped\n");
+    const QString remotewm = binDir() + "/remotewm";
+    if (!QFile::exists(remotewm)) {
+        std::printf("[diag] remotewm CLI not built; bundle scan skipped\n");
         return;
     }
     auto readAll = [](const QString& file) {
@@ -1211,7 +1211,7 @@ TEST_F(CoreFeatureTest, DiagnosticsMetricsAndRedactedBundle) {
         return f.open(QIODevice::ReadOnly) ? f.readAll().toStdString() : std::string();
     };
     const QString zip = tmp_.path() + "/bundle.zip", zipNamed = tmp_.path() + "/bundle-named.zip";
-    auto run = runProcess(rws, {"--socket", core_->socketPath(), "diagnostics", "collect", "--output", zip});
+    auto run = runProcess(remotewm, {"--socket", core_->socketPath(), "diagnostics", "collect", "--output", zip});
     ASSERT_EQ(run.exitCode, 0) << run.err;
     const std::string bundle = readAll(zip);
     ASSERT_GT(bundle.size(), 2000u);
@@ -1222,7 +1222,7 @@ TEST_F(CoreFeatureTest, DiagnosticsMetricsAndRedactedBundle) {
     EXPECT_NE(bundle.find("endpoint-1"), std::string::npos);
     scan(bundle, "bundle", false);
     scan(run.out, "cli output", false);
-    run = runProcess(rws, {"--socket", core_->socketPath(), "diagnostics", "collect", "--output", zipNamed, "--include-names"});
+    run = runProcess(remotewm, {"--socket", core_->socketPath(), "diagnostics", "collect", "--output", zipNamed, "--include-names"});
     ASSERT_EQ(run.exitCode, 0) << run.err;
     const std::string bundleNamed = readAll(zipNamed);
     EXPECT_NE(bundleNamed.find(host), std::string::npos);

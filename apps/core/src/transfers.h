@@ -8,12 +8,12 @@
 //   agent_drop / agent_lazy_drop  tier 1 agent: AgentClient::offerFiles (speculative on hover) + drop
 //   rdp_paste / rdp_clipboard     tier 0 RDP: cliprdr file list served from descriptors core passes to the worker,
 //                                 then click + Ctrl+V at the drop point ("drop by paste") unless disabled
-//   agent_drag_out                tier 1 agent -> $XDG_CACHE_HOME/rws/drops/<id>/files (the shell's QDrag)
+//   agent_drag_out                tier 1 agent -> $XDG_CACHE_HOME/remotewm/drops/<id>/files (the shell's QDrag)
 //   rdp_clipboard_in              RDP server clipboard files -> the same local staging (on the user's request)
 //   relay                         remote A -> remote B: B's reads are served from A's receiver (on demand)
 #pragma once
 // agent_client.h declares a member named `emit`; it must precede every Qt header.
-#include "rws/seamless/agent_client.h"
+#include "remotewm/seamless/agent_client.h"
 
 #include <cstdint>
 #include <deque>
@@ -27,13 +27,13 @@
 #include <QTimer>
 
 #include "core_api.pb.h"
-#include "rws/transfer/manifest.h"
-#include "rws/transfer/receiver.h"
-#include "rws/transfer/sender.h"
-#include "rws/transfer/staging.h"
+#include "remotewm/transfer/manifest.h"
+#include "remotewm/transfer/receiver.h"
+#include "remotewm/transfer/sender.h"
+#include "remotewm/transfer/staging.h"
 #include "worker_control.pb.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 // Serves a relay target's reads from the source transfer's receiver (blocking until the range arrived from
 // the source endpoint; demand reads jump the source's queue). Called on the target AgentClient's transfer thread.
@@ -121,7 +121,7 @@ struct TransferRt {
 struct TransferHub {
     std::map<std::string, std::unique_ptr<TransferRt>> items;  // by key
     std::deque<std::string> finishedOrder;                     // retention of finished transfers (oldest first)
-    std::shared_ptr<transfer::StagingRoot> drops;              // $XDG_CACHE_HOME/rws/drops
+    std::shared_ptr<transfer::StagingRoot> drops;              // $XDG_CACHE_HOME/remotewm/drops
     std::string dropsError;
     QTimer* timer = nullptr;
     qint64 lastCleanupMs = -1;
@@ -131,4 +131,4 @@ struct TransferHub {
     std::map<std::string, std::string> rdpOffered;  // session key -> key of its OFFERED rdp_clipboard_in transfer
 };
 
-}  // namespace rws::core
+}  // namespace remotewm::core

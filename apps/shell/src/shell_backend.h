@@ -1,5 +1,5 @@
 // The only thing the shell's controllers and QML talk to for data and side effects. DemoBackend implements it
-// with synthetic data, CoreBackend over rws-core IPC. The backend owns facts (endpoints, sessions, saved
+// with synthetic data, CoreBackend over remotewm-core IPC. The backend owns facts (endpoints, sessions, saved
 // workspaces, remote windows) and effects (input envelopes, reports, persistence). Presentation state — solved
 // tile geometry, focus, temporary zoom — lives in WorkspaceController; input ownership in ShellController.
 // No call here may block on the network (design §20.2).
@@ -13,15 +13,15 @@
 #include <optional>
 #include <vector>
 
-#include "rws/base/ids.h"
-#include "rws/input/types.h"
-#include "rws/layout/solver.h"
-#include "rws/layout/topology.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/input/types.h"
+#include "remotewm/layout/solver.h"
+#include "remotewm/layout/topology.h"
 #include "variant_list_model.h"
 
 // One saved workspace as the backend knows it. `layout` is the durable geometry (never mutated by the solver).
 struct WorkspaceInfo {
-    rws::layout::WorkspaceLayout layout;  // id, name, directSlot, preferredTopology (home profile), zones, tiles
+    remotewm::layout::WorkspaceLayout layout;  // id, name, directSlot, preferredTopology (home profile), zones, tiles
     QString trustZone = QStringLiteral("work");
     bool protectedZone = false;
     QString bannerText;
@@ -42,7 +42,7 @@ struct TileReport {
     QString tileId, endpointId;
     bool tilePersisted = false;
     QSize pixelSize;
-    rws::layout::VisibilityTier tier = rws::layout::VisibilityTier::HiddenPersistent;
+    remotewm::layout::VisibilityTier tier = remotewm::layout::VisibilityTier::HiddenPersistent;
     double scale = 1.0;
 };
 
@@ -112,21 +112,21 @@ public:
     // ---- saved workspaces and topology profiles ----
     const std::vector<WorkspaceInfo>& workspaceInfos() const { return m_workspaceInfos; }
     QString activeWorkspaceId() const { return m_activeWorkspaceId; }
-    const std::vector<rws::layout::TopologyProfile>& topologyProfiles() const { return m_profiles; }
-    // Where profiles/workspaces are stored, for the user ("rws-core", "memory only (demo)").
+    const std::vector<remotewm::layout::TopologyProfile>& topologyProfiles() const { return m_profiles; }
+    // Where profiles/workspaces are stored, for the user ("remotewm-core", "memory only (demo)").
     virtual QString persistenceLabel() const = 0;
     // Persist a workspace layout (create when the id is unknown to the backend). Asynchronous; failures arrive as
     // notification(). `activate` makes it the active workspace once stored.
-    virtual void saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool activate = false) = 0;
-    virtual void saveTopologyProfile(const rws::layout::TopologyProfile& profile) = 0;
+    virtual void saveWorkspace(const remotewm::layout::WorkspaceLayout& layout, bool activate = false) = 0;
+    virtual void saveTopologyProfile(const remotewm::layout::TopologyProfile& profile) = 0;
     // Upsert the variant of workspace `baseId` for the topology `layout.preferredTopology` (one per base and
     // topology; `layout.id` is the variant's own id). `done(ok)` runs once the backend has answered. The default
     // keeps variants in memory beside whatever the backend publishes (demo, tests).
-    virtual void saveWorkspaceVariant(const rws::layout::WorkspaceLayout& layout, const QString& baseId,
+    virtual void saveWorkspaceVariant(const remotewm::layout::WorkspaceLayout& layout, const QString& baseId,
                                       std::function<void(bool)> done = {});
     // Delete a stored workspace (used for variants: the base layout is shown again).
     virtual void deleteWorkspace(const QString& workspaceId);
-    // True when variants given to saveWorkspaceVariant() survive a restart (rws-core's store).
+    // True when variants given to saveWorkspaceVariant() survive a restart (remotewm-core's store).
     virtual bool variantsDurable() const { return false; }
     // Lock / unlock a saved workspace's layout against edits. Returns false when it cannot be changed.
     virtual bool setWorkspaceProtected(const QString& workspaceId, bool protect) {
@@ -144,19 +144,19 @@ public:
         Q_UNUSED(id);
         return {};
     }
-    // Input envelopes addressed to a session (already routed by rws::input::InputRouter). windowId: seamless target.
-    virtual void sendKey(const rws::SessionId& session, const rws::input::KeyEvent& ev, quint64 windowId) = 0;
-    // buttons: rws::input::buttonBit() mask held after this event. surfaceId: surface the coordinates refer to ("" =
+    // Input envelopes addressed to a session (already routed by remotewm::input::InputRouter). windowId: seamless target.
+    virtual void sendKey(const remotewm::SessionId& session, const remotewm::input::KeyEvent& ev, quint64 windowId) = 0;
+    // buttons: remotewm::input::buttonBit() mask held after this event. surfaceId: surface the coordinates refer to ("" =
     // desktop).
-    virtual void sendPointer(const rws::SessionId& session, const rws::input::PointerEvent& ev, quint32 buttons,
+    virtual void sendPointer(const remotewm::SessionId& session, const remotewm::input::PointerEvent& ev, quint32 buttons,
                              quint64 windowId, const QString& surfaceId) = 0;
-    virtual void releaseAllInput(const rws::SessionId& session) = 0;
+    virtual void releaseAllInput(const remotewm::SessionId& session) = 0;
     virtual void reportFocus(const FocusReport& focus) { Q_UNUSED(focus); }
     virtual void reportTileGeometry(const TileReport& tile) { Q_UNUSED(tile); }
-    virtual void reportTopology(const rws::layout::Topology& topology) { Q_UNUSED(topology); }
+    virtual void reportTopology(const remotewm::layout::Topology& topology) { Q_UNUSED(topology); }
     virtual void reportLockState(bool locked) { Q_UNUSED(locked); }
     // Explicit one-off remote resize (Stable Canvas, §11.7). Returns false when it cannot even be requested.
-    virtual bool requestRemoteResize(const rws::SessionId& session, const QSize& pixels) {
+    virtual bool requestRemoteResize(const remotewm::SessionId& session, const QSize& pixels) {
         Q_UNUSED(session);
         Q_UNUSED(pixels);
         return false;
@@ -187,7 +187,7 @@ public:
     Q_INVOKABLE virtual void refreshCompanions() {}
     // Seamless mode is showing remote windows as local windows (per-window streams are paused otherwise).
     virtual void setSeamlessActive(bool active) { Q_UNUSED(active); }
-    // Whether activating a workspace (or starting) focuses its primary tile. rws-core leaves focus at none on
+    // Whether activating a workspace (or starting) focuses its primary tile. remotewm-core leaves focus at none on
     // activation (§11.1), so its backend answers false and focus only ever follows an explicit choice.
     virtual bool focusOnActivate() const { return true; }
     // Per-window visibility of a seamless window that has its own surface. tier: focused | visible | hidden.
@@ -334,7 +334,7 @@ signals:
 protected:
     void syncEndpoints(const QVariantList& rows);
     void setWorkspaces(std::vector<WorkspaceInfo> infos, const QString& activeId);
-    void setTopologyProfiles(std::vector<rws::layout::TopologyProfile> profiles);
+    void setTopologyProfiles(std::vector<remotewm::layout::TopologyProfile> profiles);
     void setShielded(bool s);
     void setClipboardOffer(const QVariantMap& o);
     void setAudio(const QVariantMap& a);
@@ -347,7 +347,7 @@ protected:
 
     VariantListModel m_endpoints, m_projections, m_remoteWindows;
     std::vector<WorkspaceInfo> m_workspaceInfos;
-    std::vector<rws::layout::TopologyProfile> m_profiles;
+    std::vector<remotewm::layout::TopologyProfile> m_profiles;
     QString m_activeWorkspaceId;
 
 private:
@@ -360,9 +360,9 @@ private:
 };
 
 // Shared helpers.
-namespace rws::shell {
-QString idString(const rws::Uuid& u);
-std::optional<rws::Uuid> parseUuid(const QString& s);
+namespace remotewm::shell {
+QString idString(const remotewm::Uuid& u);
+std::optional<remotewm::Uuid> parseUuid(const QString& s);
 template <typename Id>
 Id idFrom(const QString& s) {
     if (auto u = parseUuid(s))
@@ -373,6 +373,6 @@ template <typename Id>
 QString idString(const Id& id) {
     return idString(id.value);
 }
-QString fitName(rws::layout::FitMode f);  // contain | cover | oneToOne | stretch
-rws::layout::FitMode fitFromName(const QString& name);
-}  // namespace rws::shell
+QString fitName(remotewm::layout::FitMode f);  // contain | cover | oneToOne | stretch
+remotewm::layout::FitMode fitFromName(const QString& name);
+}  // namespace remotewm::shell

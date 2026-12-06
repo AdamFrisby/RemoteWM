@@ -1,11 +1,11 @@
-#include "rws/seamless/host_color.h"
+#include "remotewm/seamless/host_color.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
 
-namespace rws::seamless {
+namespace remotewm::seamless {
 
 namespace {
 constexpr std::array<Rgb, 12> kPalette{{
@@ -170,4 +170,4 @@ void HostColorAssigner::restore(const std::vector<Assignment>& assignments) {
     }
 }
 
-}  // namespace rws::seamless
+}  // namespace remotewm::seamless

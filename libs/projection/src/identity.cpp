@@ -1,6 +1,6 @@
-#include "rws/projection/identity.h"
+#include "remotewm/projection/identity.h"
 
-namespace rws::projection {
+namespace remotewm::projection {
 
 const char* toString(RebindOutcome o) noexcept {
     switch (o) {
@@ -79,4 +79,4 @@ RebindResult resolveSource(const SourceSelector& sel, const std::vector<VirtualD
                        : "source identity not found");
 }
 
-}  // namespace rws::projection
+}  // namespace remotewm::projection

@@ -4,10 +4,10 @@
     budget.py <result dir> [budget.json]      exit 0 = within budget, 1 = over budget, 2 = inconclusive (load)
 
 Reads the analysis of a lab run (results/added.json, results/summary.json, cells/**/harness.json) and checks:
-  added      RWS minus native client, p50 and p95, per profile/server/scenario
-  input      RWS input path (t_recv - t0) p95 minus the native client's
-  drops      animation: RWS dropped-frame fraction minus native
-  cursor     the client display shows the remote cursor shape over an RWS surface (motion cells)
+  added      RemoteWM minus native client, p50 and p95, per profile/server/scenario
+  input      RemoteWM input path (t_recv - t0) p95 minus the native client's
+  drops      animation: RemoteWM dropped-frame fraction minus native
+  cursor     the client display shows the remote cursor shape over a RemoteWM surface (motion cells)
 A cell measured while the host's 1-minute load average exceeded `max_load` makes the verdict inconclusive
 instead of failed: latency numbers from a saturated runner say nothing about the code.
 """

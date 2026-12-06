@@ -10,62 +10,62 @@ endif()
 # ---- Optional Wayland capture component (keyboard-shortcuts-inhibit, pointer-constraints, relative-pointer) ----
 # AUTO: built when wayland-client, wayland-scanner and Qt's QPA headers (Qt6::GuiPrivate) are all present.
 # ON: required. OFF: never. Without it the shell reports these capabilities as unavailable on Wayland.
-set(RWS_SHELL_WAYLAND "AUTO" CACHE STRING "Wayland capture component of rws-shell: AUTO, ON or OFF")
-set_property(CACHE RWS_SHELL_WAYLAND PROPERTY STRINGS AUTO ON OFF)
-set(RWS_SHELL_HAVE_WAYLAND 0)
-set(rws_wayland_protocol_dir "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols")
-set(rws_wayland_protocols keyboard-shortcuts-inhibit-unstable-v1 pointer-constraints-unstable-v1 relative-pointer-unstable-v1)
-if(NOT RWS_SHELL_WAYLAND STREQUAL "OFF")
-  set(rws_wayland_missing)
+set(REMOTEWM_SHELL_WAYLAND "AUTO" CACHE STRING "Wayland capture component of remotewm-shell: AUTO, ON or OFF")
+set_property(CACHE REMOTEWM_SHELL_WAYLAND PROPERTY STRINGS AUTO ON OFF)
+set(REMOTEWM_SHELL_HAVE_WAYLAND 0)
+set(remotewm_wayland_protocol_dir "${PROJECT_SOURCE_DIR}/third_party/wayland-protocols")
+set(remotewm_wayland_protocols keyboard-shortcuts-inhibit-unstable-v1 pointer-constraints-unstable-v1 relative-pointer-unstable-v1)
+if(NOT REMOTEWM_SHELL_WAYLAND STREQUAL "OFF")
+  set(remotewm_wayland_missing)
   find_package(PkgConfig QUIET)
   if(PkgConfig_FOUND)
-    pkg_check_modules(RWS_WAYLAND_CLIENT QUIET IMPORTED_TARGET wayland-client)
-    pkg_check_modules(RWS_WAYLAND_SERVER QUIET IMPORTED_TARGET wayland-server)  # tests only (mock compositor)
+    pkg_check_modules(REMOTEWM_WAYLAND_CLIENT QUIET IMPORTED_TARGET wayland-client)
+    pkg_check_modules(REMOTEWM_WAYLAND_SERVER QUIET IMPORTED_TARGET wayland-server)  # tests only (mock compositor)
   endif()
-  if(NOT RWS_WAYLAND_CLIENT_FOUND)
-    list(APPEND rws_wayland_missing "wayland-client (pkg-config)")
+  if(NOT REMOTEWM_WAYLAND_CLIENT_FOUND)
+    list(APPEND remotewm_wayland_missing "wayland-client (pkg-config)")
   endif()
-  find_program(RWS_WAYLAND_SCANNER wayland-scanner)
-  if(NOT RWS_WAYLAND_SCANNER)
-    list(APPEND rws_wayland_missing "wayland-scanner")
+  find_program(REMOTEWM_WAYLAND_SCANNER wayland-scanner)
+  if(NOT REMOTEWM_WAYLAND_SCANNER)
+    list(APPEND remotewm_wayland_missing "wayland-scanner")
   endif()
   if(NOT TARGET Qt6::GuiPrivate)
     set(QT_NO_PRIVATE_MODULE_WARNING ON)  # only qpa/qplatformnativeinterface.h (the window's wl_surface) is used
     find_package(Qt6 QUIET COMPONENTS GuiPrivate)
   endif()
   if(NOT TARGET Qt6::GuiPrivate)
-    list(APPEND rws_wayland_missing "Qt6::GuiPrivate (QPA native interface headers)")
+    list(APPEND remotewm_wayland_missing "Qt6::GuiPrivate (QPA native interface headers)")
   endif()
-  foreach(proto IN LISTS rws_wayland_protocols)
-    if(NOT EXISTS "${rws_wayland_protocol_dir}/${proto}.xml")
-      list(APPEND rws_wayland_missing "${proto}.xml")
+  foreach(proto IN LISTS remotewm_wayland_protocols)
+    if(NOT EXISTS "${remotewm_wayland_protocol_dir}/${proto}.xml")
+      list(APPEND remotewm_wayland_missing "${proto}.xml")
     endif()
   endforeach()
-  if(NOT rws_wayland_missing)
-    set(RWS_SHELL_HAVE_WAYLAND 1)
-  elseif(RWS_SHELL_WAYLAND STREQUAL "ON")
-    message(FATAL_ERROR "RWS_SHELL_WAYLAND=ON but missing: ${rws_wayland_missing}")
+  if(NOT remotewm_wayland_missing)
+    set(REMOTEWM_SHELL_HAVE_WAYLAND 1)
+  elseif(REMOTEWM_SHELL_WAYLAND STREQUAL "ON")
+    message(FATAL_ERROR "REMOTEWM_SHELL_WAYLAND=ON but missing: ${remotewm_wayland_missing}")
   else()
-    message(STATUS "rws-shell: Wayland capture component disabled, missing: ${rws_wayland_missing}")
+    message(STATUS "remotewm-shell: Wayland capture component disabled, missing: ${remotewm_wayland_missing}")
   endif()
 endif()
 
-# rws_wayland_generate(<out-var> <client|server>): protocol glue from the vendored XML (third_party/wayland-protocols).
-function(rws_wayland_generate out_var side)
+# remotewm_wayland_generate(<out-var> <client|server>): protocol glue from the vendored XML (third_party/wayland-protocols).
+function(remotewm_wayland_generate out_var side)
   set(gen_dir "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
   file(MAKE_DIRECTORY "${gen_dir}")
   set(outputs)
-  foreach(proto IN LISTS rws_wayland_protocols)
-    set(xml "${rws_wayland_protocol_dir}/${proto}.xml")
+  foreach(proto IN LISTS remotewm_wayland_protocols)
+    set(xml "${remotewm_wayland_protocol_dir}/${proto}.xml")
     set(header "${gen_dir}/${proto}-${side}-protocol.h")
     add_custom_command(OUTPUT "${header}"
-      COMMAND "${RWS_WAYLAND_SCANNER}" ${side}-header "${xml}" "${header}"
+      COMMAND "${REMOTEWM_WAYLAND_SCANNER}" ${side}-header "${xml}" "${header}"
       DEPENDS "${xml}" VERBATIM)
     list(APPEND outputs "${header}")
     if(side STREQUAL "client")  # the interface tables are shared by both sides; generate them once
       set(code "${gen_dir}/${proto}-protocol.c")
       add_custom_command(OUTPUT "${code}"
-        COMMAND "${RWS_WAYLAND_SCANNER}" private-code "${xml}" "${code}"
+        COMMAND "${REMOTEWM_WAYLAND_SCANNER}" private-code "${xml}" "${code}"
         DEPENDS "${xml}" VERBATIM)
       list(APPEND outputs "${code}")
     endif()
@@ -73,19 +73,19 @@ function(rws_wayland_generate out_var side)
   set(${out_var} "${outputs}" PARENT_SCOPE)
 endfunction()
 
-if(RWS_SHELL_HAVE_WAYLAND)
-  message(STATUS "rws-shell: Wayland capture component enabled (wayland-client ${RWS_WAYLAND_CLIENT_VERSION})")
-  rws_wayland_generate(rws_wayland_client_glue client)
-  # Qt-free protocol core; the Qt glue (platform/wayland_capture_backend.cpp) is part of rws_shell_logic.
-  add_library(rws_shell_wayland STATIC ${rws_wayland_client_glue}
+if(REMOTEWM_SHELL_HAVE_WAYLAND)
+  message(STATUS "remotewm-shell: Wayland capture component enabled (wayland-client ${REMOTEWM_WAYLAND_CLIENT_VERSION})")
+  remotewm_wayland_generate(remotewm_wayland_client_glue client)
+  # Qt-free protocol core; the Qt glue (platform/wayland_capture_backend.cpp) is part of remotewm_shell_logic.
+  add_library(remotewm_shell_wayland STATIC ${remotewm_wayland_client_glue}
     src/platform/wayland_capture.cpp src/platform/wayland_capture.h)
-  set_target_properties(rws_shell_wayland PROPERTIES AUTOMOC OFF)
-  target_include_directories(rws_shell_wayland PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
-  target_link_libraries(rws_shell_wayland PUBLIC rws::base PkgConfig::RWS_WAYLAND_CLIENT PRIVATE rws::build_flags)
+  set_target_properties(remotewm_shell_wayland PROPERTIES AUTOMOC OFF)
+  target_include_directories(remotewm_shell_wayland PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
+  target_link_libraries(remotewm_shell_wayland PUBLIC remotewm::base PkgConfig::REMOTEWM_WAYLAND_CLIENT PRIVATE remotewm::build_flags)
 endif()
 
 # UI-independent shell logic (testable without a scene graph).
-add_library(rws_shell_logic STATIC
+add_library(remotewm_shell_logic STATIC
   src/variant_list_model.cpp src/variant_list_model.h
   src/fuzzy.cpp src/fuzzy.h
   src/qt_input.cpp src/qt_input.h
@@ -99,68 +99,68 @@ add_library(rws_shell_logic STATIC
   src/workspace_controller.cpp src/workspace_controller.h
   src/shell_controller.cpp src/shell_controller.h
   src/window_manager.cpp src/window_manager.h)
-target_include_directories(rws_shell_logic PUBLIC src)
-target_link_libraries(rws_shell_logic PUBLIC rws::base rws::render rws::proto rws::ipc rws::input rws::layout rws::desktop Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick PRIVATE rws::build_flags)
+target_include_directories(remotewm_shell_logic PUBLIC src)
+target_link_libraries(remotewm_shell_logic PUBLIC remotewm::base remotewm::render remotewm::proto remotewm::ipc remotewm::input remotewm::layout remotewm::desktop Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick PRIVATE remotewm::build_flags)
 
-set(RWS_SHELL_QML
+set(REMOTEWM_SHELL_QML
   Theme.qml DisplayWindow.qml SeamlessHost.qml Tile.qml StateOverlay.qml Chip.qml Hatch.qml TopRail.qml OverviewView.qml CommandPalette.qml
   LeaderHud.qml ZoneEditor.qml InspectorPanel.qml ShieldCurtain.qml Toasts.qml AddEndpointDialog.qml
   WorkspaceSwitcher.qml SeamlessWindow.qml SeamlessDock.qml PillButton.qml Field.qml KeyCap.qml
   IdentityDialog.qml EnrolDialog.qml
   TransferGlyph.qml TransferDropZone.qml LandingMarker.qml TransferBadge.qml TransferRow.qml TransfersTray.qml TransferConfirmDialog.qml)
 set(qml_paths)
-foreach(f IN LISTS RWS_SHELL_QML)
+foreach(f IN LISTS REMOTEWM_SHELL_QML)
   set_source_files_properties(qml/${f} PROPERTIES QT_RESOURCE_ALIAS ${f})
   list(APPEND qml_paths qml/${f})
 endforeach()
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
-# Desktop mode surface (stream "desktop-wm", ADR 0010): qml/desktop/*.qml, aliased flat like the rest of Rws.Shell.
-set(RWS_SHELL_DESKTOP_QML
+# Desktop mode surface (stream "desktop-wm", ADR 0010): qml/desktop/*.qml, aliased flat like the rest of RemoteWM.Shell.
+set(REMOTEWM_SHELL_DESKTOP_QML
   DesktopWindow.qml WindowFrame.qml WindowThumbnail.qml AppIcon.qml AltTabSwitcher.qml DesktopOverview.qml
   FallbackTaskbar.qml WindowMenu.qml)
-foreach(f IN LISTS RWS_SHELL_DESKTOP_QML)
+foreach(f IN LISTS REMOTEWM_SHELL_DESKTOP_QML)
   set_source_files_properties(qml/desktop/${f} PROPERTIES QT_RESOURCE_ALIAS ${f})
   list(APPEND qml_paths qml/desktop/${f})
 endforeach()
 include(qml/desktop/panel/panel.cmake)  # desktop-mode task bar and launcher (appends to qml_paths)
 # The QML module is a static library so the executable and the multi-window test share the real windows.
-qt_add_qml_module(rws_shell_qml STATIC URI Rws.Shell VERSION 1.0 QML_FILES ${qml_paths})
+qt_add_qml_module(remotewm_shell_qml STATIC URI RemoteWM.Shell VERSION 1.0 QML_FILES ${qml_paths})
 
-target_compile_definitions(rws_shell_logic PRIVATE RWS_SHELL_HAVE_WAYLAND=${RWS_SHELL_HAVE_WAYLAND})
-if(RWS_SHELL_HAVE_WAYLAND)
-  target_sources(rws_shell_logic PRIVATE src/platform/wayland_capture_backend.cpp)
-  target_link_libraries(rws_shell_logic PRIVATE rws_shell_wayland Qt6::GuiPrivate)
+target_compile_definitions(remotewm_shell_logic PRIVATE REMOTEWM_SHELL_HAVE_WAYLAND=${REMOTEWM_SHELL_HAVE_WAYLAND})
+if(REMOTEWM_SHELL_HAVE_WAYLAND)
+  target_sources(remotewm_shell_logic PRIVATE src/platform/wayland_capture_backend.cpp)
+  target_link_libraries(remotewm_shell_logic PRIVATE remotewm_shell_wayland Qt6::GuiPrivate)
 endif()
 
-add_executable(rws-shell src/main.cpp)
-target_link_libraries(rws-shell PRIVATE rws_shell_logic rws_shell_qmlplugin rws::build_flags)
+add_executable(remotewm-shell src/main.cpp)
+target_link_libraries(remotewm-shell PRIVATE remotewm_shell_logic remotewm_shell_qmlplugin remotewm::build_flags)
 
-rws_add_test(rws_shell_tests
+remotewm_add_test(remotewm_shell_tests
   SOURCES tests/test_main.cpp tests/fake_backend.h tests/layout_test.cpp tests/input_test.cpp tests/windows_test.cpp
           tests/core_backend_test.cpp tests/desktop_test.cpp tests/transfer_test.cpp
-  DEPS rws_shell_logic rws_shell_qmlplugin rws::frame)
+  DEPS remotewm_shell_logic remotewm_shell_qmlplugin remotewm::frame)
 
-if(RWS_BUILD_TESTS AND RWS_SHELL_HAVE_WAYLAND)
+if(REMOTEWM_BUILD_TESTS AND REMOTEWM_SHELL_HAVE_WAYLAND)
   # Protocol state transitions against an in-process mock compositor (libwayland-server): no display needed.
-  if(RWS_WAYLAND_SERVER_FOUND)
-    rws_wayland_generate(rws_wayland_server_glue server)
-    rws_add_test(rws_shell_wayland_tests
-      SOURCES tests/wayland_capture_test.cpp tests/mock_compositor.cpp tests/mock_compositor.h ${rws_wayland_server_glue}
-      DEPS rws_shell_wayland PkgConfig::RWS_WAYLAND_SERVER)
-    set_target_properties(rws_shell_wayland_tests PROPERTIES AUTOMOC OFF)
+  if(REMOTEWM_WAYLAND_SERVER_FOUND)
+    remotewm_wayland_generate(remotewm_wayland_server_glue server)
+    remotewm_add_test(remotewm_shell_wayland_tests
+      SOURCES tests/wayland_capture_test.cpp tests/mock_compositor.cpp tests/mock_compositor.h ${remotewm_wayland_server_glue}
+      DEPS remotewm_shell_wayland PkgConfig::REMOTEWM_WAYLAND_SERVER)
+    set_target_properties(remotewm_shell_wayland_tests PROPERTIES AUTOMOC OFF)
   endif()
-  # rws-shell under a real compositor (weston on Xvfb, input injected with xdotool). Exits 77 = skipped when
+  # remotewm-shell under a real compositor (weston on Xvfb, input injected with xdotool). Exits 77 = skipped when
   # weston, Xvfb or xdotool is missing or the compositor cannot start.
-  add_test(NAME rws_shell_wayland_compositor
-    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/wayland_compositor_test.sh" "$<TARGET_FILE:rws-shell>"
+  add_test(NAME remotewm_shell_wayland_compositor
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/wayland_compositor_test.sh" "$<TARGET_FILE:remotewm-shell>"
             "${CMAKE_CURRENT_BINARY_DIR}/wayland-compositor-test")
-  set_tests_properties(rws_shell_wayland_compositor PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT 120)
-  # rws-shell under headless KWin (`kwin_wayland --virtual`, private runtime/config): the shortcut inhibitor's
-  # lifetime. Skipped (77) where KWin is not installed, as in the rws-dev image.
-  add_test(NAME rws_shell_wayland_kwin
-    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/wayland_kwin_test.sh" "$<TARGET_FILE:rws-shell>"
+  set_tests_properties(remotewm_shell_wayland_compositor PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT 120)
+  # remotewm-shell under headless KWin (`kwin_wayland --virtual`, private runtime/config): the shortcut inhibitor's
+  # lifetime. Skipped (77) where KWin is not installed, as in the remotewm-dev image.
+  add_test(NAME remotewm_shell_wayland_kwin
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/wayland_kwin_test.sh" "$<TARGET_FILE:remotewm-shell>"
             "${CMAKE_CURRENT_BINARY_DIR}/wayland-kwin-test")
-  set_tests_properties(rws_shell_wayland_kwin PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT 120)
+  set_tests_properties(remotewm_shell_wayland_kwin PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT 120)
 endif()
 
-include(tests/panel/panel_tests.cmake)  # rws_panel_tests (QtQuickTest) and rws-panel-gallery
+include(tests/panel/panel_tests.cmake)  # remotewm_panel_tests (QtQuickTest) and remotewm-panel-gallery

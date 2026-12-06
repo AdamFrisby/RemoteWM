@@ -1,8 +1,8 @@
 // Test helper: owns or reads the X11 CLIPBOARD selection of the test display (Qt xcb platform).
-//   rws_x11_clip set-text <utf8>             own CLIPBOARD with text; prints READY; runs until killed
-//   rws_x11_clip set-image <w> <h> <rrggbb>  own CLIPBOARD with a solid image, pixel (0,0) = inverse colour
-//   rws_x11_clip set-html <html> <plain>     own CLIPBOARD with text/html + text/plain
-//   rws_x11_clip get <timeout-ms>            print what the current CLIPBOARD owner offers
+//   remotewm_x11_clip set-text <utf8>             own CLIPBOARD with text; prints READY; runs until killed
+//   remotewm_x11_clip set-image <w> <h> <rrggbb>  own CLIPBOARD with a solid image, pixel (0,0) = inverse colour
+//   remotewm_x11_clip set-html <html> <plain>     own CLIPBOARD with text/html + text/plain
+//   remotewm_x11_clip get <timeout-ms>            print what the current CLIPBOARD owner offers
 // Output of `get` (one item per line): "formats:<a>,<b>", "text:<hex utf8>", "html:<hex utf8>",
 // "image:<w>x<h>:<rrggbb at 1,1>:<rrggbb at 0,0>", or "empty".
 #include <cstdio>

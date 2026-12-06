@@ -1,8 +1,8 @@
-#include "rws/storage/store.h"
+#include "remotewm/storage/store.h"
 
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::storage {
+namespace remotewm::storage {
 
 Store::Store(std::unique_ptr<Database> db)
     : endpoints(*db), endpointAddresses(*db), wakeProfiles(*db), credentials(*db), connectionProfiles(*db),
@@ -45,4 +45,4 @@ Result<std::unique_ptr<Store>> Store::open(const std::filesystem::path& path, co
     return store;
 }
 
-}  // namespace rws::storage
+}  // namespace remotewm::storage

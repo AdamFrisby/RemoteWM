@@ -8,7 +8,7 @@ The defining workload is several simultaneous, untrusted network sessions. A sin
 
 ## Decision
 
-Each session runs in its own worker executable (`rws-rdp-worker`, `rws-vnc-worker`) supervised by `rws-core`. Control uses protobuf messages over local IPC; frames use shared-memory rings plus small notifications; input is a separate high-priority channel (PERF-002). Workers receive only their own session's credential via authenticated one-shot delivery and never see the vault or database. OS sandboxing (seccomp/namespaces, Job Objects, app sandbox) is a P1 hardening step (AUTH-014).
+Each session runs in its own worker executable (`remotewm-rdp-worker`, `remotewm-vnc-worker`) supervised by `remotewm-core`. Control uses protobuf messages over local IPC; frames use shared-memory rings plus small notifications; input is a separate high-priority channel (PERF-002). Workers receive only their own session's credential via authenticated one-shot delivery and never see the vault or database. OS sandboxing (seccomp/namespaces, Job Objects, app sandbox) is a P1 hardening step (AUTH-014).
 
 ## Consequences
 

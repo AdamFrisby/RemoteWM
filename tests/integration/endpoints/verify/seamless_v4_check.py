@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Protocol v4 check of a running rws-seamless-agent (ADR 0012, file drag and drop), stdlib only.
+"""Protocol v4 check of a running remotewm-seamless-agent (ADR 0012, file drag and drop), stdlib only.
 
     seamless_v4_check.py HOST PORT [--exec CONTAINER] [--user rws]
 
@@ -9,7 +9,7 @@ in a nested directory is offered and the agent pulls every byte by range reads, 
 (digest request) and reports Complete; a drop onto a window that is not XdndAware (the endpoints' X11 sample
 apps) is refused with "no_drop_target"; a drag_out without a drag answers "no_drag"; a second transfer is
 cancelled. With --exec the staged files are checked inside the container (sha256sum, mode, location under
-~/.cache/rws-host/drops). Prints one OK/FAIL line; exit status 0/1.
+~/.cache/remotewm-host/drops). Prints one OK/FAIL line; exit status 0/1.
 """
 import argparse, hashlib, json, os, socket, struct, subprocess, sys, time
 
@@ -103,7 +103,7 @@ def check(a):
         return f"transfer connection refused: {tack}"
 
     files = {2: os.urandom(1000), 4: os.urandom(300000)}
-    entries = [(1, "rws-v4-check", 1, 0), (2, "rws-v4-check/a.txt", 0, 1000), (3, "rws-v4-check/sub", 1, 0), (4, "rws-v4-check/sub/b.bin", 0, 300000)]
+    entries = [(1, "remotewm-v4-check", 1, 0), (2, "remotewm-v4-check/a.txt", 0, 1000), (3, "remotewm-v4-check/sub", 1, 0), (4, "remotewm-v4-check/sub/b.bin", 0, 300000)]
     tid = os.urandom(16)
     t.s.sendall(frame(offer(tid, entries)))
     served, digests, deadline = 0, 0, time.time() + 30
@@ -136,8 +136,8 @@ def check(a):
 
     if a.exec:
         sid = tid.hex()
-        cmd = (f"cd ~/.cache/rws-host/drops/{sid}/files/rws-v4-check && sha256sum a.txt sub/b.bin && stat -c %a a.txt "
-               f"&& stat -c %a ~/.cache/rws-host/drops/{sid} && test -e ~/.cache/rws-host/drops/{sid}/.complete")
+        cmd = (f"cd ~/.cache/remotewm-host/drops/{sid}/files/remotewm-v4-check && sha256sum a.txt sub/b.bin && stat -c %a a.txt "
+               f"&& stat -c %a ~/.cache/remotewm-host/drops/{sid} && test -e ~/.cache/remotewm-host/drops/{sid}/.complete")
         out = subprocess.run(["docker", "exec", "-u", a.user, a.exec, "sh", "-c", cmd], capture_output=True, text=True)
         lines = out.stdout.split("\n")
         if out.returncode != 0 or len(lines) < 4:
@@ -174,7 +174,7 @@ def check(a):
     notes.append("second transfer cancelled")
     if a.exec:
         time.sleep(1.0)
-        out = subprocess.run(["docker", "exec", "-u", a.user, a.exec, "sh", "-c", f"test ! -e ~/.cache/rws-host/drops/{tid2.hex()}"])
+        out = subprocess.run(["docker", "exec", "-u", a.user, a.exec, "sh", "-c", f"test ! -e ~/.cache/remotewm-host/drops/{tid2.hex()}"])
         if out.returncode != 0:
             return "cancelled transfer still staged"
         notes.append("its staging was removed")
@@ -186,7 +186,7 @@ def main():
     ap.add_argument("host")
     ap.add_argument("port", type=int)
     ap.add_argument("--exec", default="")
-    ap.add_argument("--user", default="rws")
+    ap.add_argument("--user", default="remotewm")
     a = ap.parse_args()
     try:
         r = check(a)

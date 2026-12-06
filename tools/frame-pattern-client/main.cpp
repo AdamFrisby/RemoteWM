@@ -1,11 +1,11 @@
-// rws-frame-pattern: test producer/consumer for the shared-memory framebuffer ring (rws::frame).
+// remotewm-frame-pattern: test producer/consumer for the shared-memory framebuffer ring (remotewm::frame).
 //
-//   rws-frame-pattern [--width W] [--height H] [--fps N] [--buffers 2|3] [--frames K] [--name /shm-name]
+//   remotewm-frame-pattern [--width W] [--height H] [--fps N] [--buffers 2|3] [--frames K] [--name /shm-name]
 //       Creates a ring, prints its shm name on stdout (first line), then publishes an animated pattern
 //       (colour bars + moving box + 7-segment frame counter) with partial dirty rects until SIGINT/SIGTERM
 //       or K frames. The ring is unlinked on exit.
 //
-//   rws-frame-pattern --read /shm-name [--out frame.ppm] [--wait-ms T]
+//   remotewm-frame-pattern --read /shm-name [--out frame.ppm] [--wait-ms T]
 //       Opens the ring as a reader and dumps the latest frame as binary PPM (default: stdout).
 //       NOTE: rings are single-reader; do not use --read on a ring another reader (the shell) is consuming.
 #include <signal.h>
@@ -20,9 +20,9 @@
 #include <thread>
 #include <vector>
 
-#include "rws/frame/frame_ring.h"
+#include "remotewm/frame/frame_ring.h"
 
-using namespace rws::frame;
+using namespace remotewm::frame;
 
 namespace {
 
@@ -86,15 +86,15 @@ Rect boxAt(std::uint64_t frame, std::uint32_t w, std::uint32_t h, std::uint32_t 
 
 int runWriter(std::uint32_t width, std::uint32_t height, double fps, std::uint32_t buffers, std::uint64_t maxFrames,
               std::string name) {
-    if (name.empty()) name = "/rws-pattern-" + std::to_string(::getpid());
+    if (name.empty()) name = "/remotewm-pattern-" + std::to_string(::getpid());
     auto ring = FrameRingWriter::create(name, width, height, buffers);
     if (!ring) {
-        std::fprintf(stderr, "rws-frame-pattern: create failed: %s\n", ring.error().message.c_str());
+        std::fprintf(stderr, "remotewm-frame-pattern: create failed: %s\n", ring.error().message.c_str());
         return 1;
     }
     std::printf("%s\n", ring->name().c_str());
     std::fflush(stdout);
-    std::fprintf(stderr, "rws-frame-pattern: %ux%u stride %u, %u buffers, %.1f fps\n", width, height, ring->stride(),
+    std::fprintf(stderr, "remotewm-frame-pattern: %ux%u stride %u, %u buffers, %.1f fps\n", width, height, ring->stride(),
                  buffers, fps);
 
     struct sigaction sa {};
@@ -138,13 +138,13 @@ int runWriter(std::uint32_t width, std::uint32_t height, double fps, std::uint32
         PublishInfo info;
         info.cursorSequence = 0;
         if (auto st = ring->publish(dirty, first, info); !st) {
-            std::fprintf(stderr, "rws-frame-pattern: publish failed: %s\n", st.error().message.c_str());
+            std::fprintf(stderr, "remotewm-frame-pattern: publish failed: %s\n", st.error().message.c_str());
             return 1;
         }
         next += period;
         std::this_thread::sleep_until(next);
     }
-    std::fprintf(stderr, "rws-frame-pattern: published %llu, acknowledged %llu, dropped %llu\n",
+    std::fprintf(stderr, "remotewm-frame-pattern: published %llu, acknowledged %llu, dropped %llu\n",
                  static_cast<unsigned long long>(ring->publishedFrame()),
                  static_cast<unsigned long long>(ring->acknowledgedFrame()),
                  static_cast<unsigned long long>(ring->droppedFrames()));
@@ -154,7 +154,7 @@ int runWriter(std::uint32_t width, std::uint32_t height, double fps, std::uint32
 int runReader(const std::string& name, const std::string& out, int waitMs) {
     auto ring = FrameRingReader::open(name);
     if (!ring) {
-        std::fprintf(stderr, "rws-frame-pattern: open failed: %s\n", ring.error().message.c_str());
+        std::fprintf(stderr, "remotewm-frame-pattern: open failed: %s\n", ring.error().message.c_str());
         return 1;
     }
     std::optional<FrameView> view;
@@ -183,27 +183,27 @@ int runReader(const std::string& name, const std::string& out, int waitMs) {
         }
         FILE* f = out.empty() || out == "-" ? stdout : std::fopen(out.c_str(), "wb");
         if (!f) {
-            std::fprintf(stderr, "rws-frame-pattern: cannot open %s\n", out.c_str());
+            std::fprintf(stderr, "remotewm-frame-pattern: cannot open %s\n", out.c_str());
             return 1;
         }
         std::fprintf(f, "P6\n%u %u\n255\n", w, h);
         std::fwrite(rgbData.data(), 1, rgbData.size(), f);
         if (f != stdout) std::fclose(f);
-        std::fprintf(stderr, "rws-frame-pattern: frame %llu (%ux%u, t=%llu ns, published %llu, dropped %llu)\n",
+        std::fprintf(stderr, "remotewm-frame-pattern: frame %llu (%ux%u, t=%llu ns, published %llu, dropped %llu)\n",
                      static_cast<unsigned long long>(seq), w, h, static_cast<unsigned long long>(ts),
                      static_cast<unsigned long long>(ring->publishedFrame()),
                      static_cast<unsigned long long>(ring->droppedFrames()));
         return 0;
     }
-    std::fprintf(stderr, "rws-frame-pattern: no intact frame available\n");
+    std::fprintf(stderr, "remotewm-frame-pattern: no intact frame available\n");
     return 2;
 }
 
 int usage() {
     std::fprintf(stderr,
-                 "usage: rws-frame-pattern [--width W] [--height H] [--fps N] [--buffers 2|3] [--frames K] "
+                 "usage: remotewm-frame-pattern [--width W] [--height H] [--fps N] [--buffers 2|3] [--frames K] "
                  "[--name /shm-name]\n"
-                 "       rws-frame-pattern --read /shm-name [--out frame.ppm] [--wait-ms T]\n");
+                 "       remotewm-frame-pattern --read /shm-name [--out frame.ppm] [--wait-ms T]\n");
     return 64;
 }
 

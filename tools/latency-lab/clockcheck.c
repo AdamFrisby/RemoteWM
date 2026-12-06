@@ -1,8 +1,8 @@
-/* rws-latency-clockcheck: verify that two processes (e.g. host and a docker container) read the same
+/* remotewm-latency-clockcheck: verify that two processes (e.g. host and a docker container) read the same
  * CLOCK_MONOTONIC, so timestamps logged on either side can be subtracted directly.
  *
- *   rws-latency-clockcheck serve <unix-socket-path>        (one side, e.g. inside the container)
- *   rws-latency-clockcheck probe <unix-socket-path> [N]    (other side, e.g. on the host)
+ *   remotewm-latency-clockcheck serve <unix-socket-path>        (one side, e.g. inside the container)
+ *   remotewm-latency-clockcheck probe <unix-socket-path> [N]    (other side, e.g. on the host)
  *
  * The prober sends a byte at t1, the server answers with its own CLOCK_MONOTONIC tc, the prober reads it at
  * t2. If the clocks are the same, t1 <= tc <= t2 for every exchange. Prints violations, the spread of

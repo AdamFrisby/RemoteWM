@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs the comparison matrix: stream (transports x codecs), VNC (Xvnc via rws-vnc-worker), RDP (freerdp-shadow via
-# rws-rdp-worker) per netem profile. Results: $OUT/results.jsonl (+ per-cell stream timing logs).
+# Runs the comparison matrix: stream (transports x codecs), VNC (Xvnc via remotewm-vnc-worker), RDP (freerdp-shadow via
+# remotewm-rdp-worker) per netem profile. Results: $OUT/results.jsonl (+ per-cell stream timing logs).
 #   matrix.sh [OUT] ; env PROFILES, CELLS, SAMPLES, GEOM
 set -uo pipefail
 cd "$(dirname "$0")"
@@ -24,8 +24,8 @@ CELLS_DEFAULT=(
   "quic-h264-vaapi|$QUIC_HOST --codec h264 --bitrate-kbps 60000 --vbv-frames 2|$QUIC_CLI --opt stream.codec=h264"
   "quic-bbr-tiles-zstd|$QUIC_HOST --cc bbr --codec tiles-zstd|$QUIC_CLI --opt stream.cc=bbr --opt stream.codec=tiles-zstd"
   "quic-streams-tiles-zstd|$QUIC_HOST --video-streams --codec tiles-zstd|$QUIC_CLI --opt stream.video_streams=true --opt stream.codec=tiles-zstd"
-  "vnc|-|--worker $B/rws-vnc-worker --port 5901 --secret-file $K/lab-password --allow-unencrypted"
-  "rdp|-|--worker $B/rws-rdp-worker --port 3389 --username rws --secret-file $K/lab-password"
+  "vnc|-|--worker $B/remotewm-vnc-worker --port 5901 --secret-file $K/lab-password --allow-unencrypted"
+  "rdp|-|--worker $B/remotewm-rdp-worker --port 3389 --username rws --secret-file $K/lab-password"
 )
 if [ -n "${CELLS:-}" ]; then
   sel=(); for c in "${CELLS_DEFAULT[@]}"; do for want in $CELLS; do [ "${c%%|*}" = "$want" ] && sel+=("$c"); done; done
@@ -41,10 +41,10 @@ for prof in $PROFILES; do
       extra=""; [[ $hostargs == *"--transport udp"* ]] && extra="--pace-mbps $(pace "$prof")"
       ./lab.sh host --listen 0.0.0.0:47700 $hostargs $extra >/dev/null
       sleep 0.5
-      worker="--worker $B/rws-stream-worker --port 47700 --opt stream.timing_log=$OUT/timing-$name-$prof.jsonl"
-      watch=(--watch "sender=$(./lab.sh pid rws-stream-host)")
+      worker="--worker $B/remotewm-stream-worker --port 47700 --opt stream.timing_log=$OUT/timing-$name-$prof.jsonl"
+      watch=(--watch "sender=$(./lab.sh pid remotewm-stream-host)")
     else
-      docker exec rws-stream-sender pkill -f rws-stream-host >/dev/null 2>&1 || true
+      docker exec remotewm-stream-sender pkill -f remotewm-stream-host >/dev/null 2>&1 || true
       case $name in rdp) watch=(--watch "sender=$(./lab.sh pid freerdp-shadow)");; esac
     fi
     watch+=(--watch "xvnc=$(./lab.sh pid Xvnc)")   # the X server (VNC: also the encoder)

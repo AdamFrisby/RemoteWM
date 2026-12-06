@@ -2,7 +2,7 @@
 
 #include "test_support.h"
 
-using namespace rws::desktop;
+using namespace remotewm::desktop;
 using Ids = std::vector<WindowId>;
 
 TEST(WindowModel, WorkAreaIsTheDisplayMinusStruts) {

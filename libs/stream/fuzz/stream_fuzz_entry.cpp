@@ -3,11 +3,11 @@
 #include <cstdint>
 #include <span>
 
-#include "rws/stream/codec.h"
-#include "rws/stream/packetizer.h"
-#include "rws/stream/wire.h"
+#include "remotewm/stream/codec.h"
+#include "remotewm/stream/packetizer.h"
+#include "remotewm/stream/wire.h"
 
-namespace rws::stream {
+namespace remotewm::stream {
 
 int fuzzStreamOne(const std::uint8_t* data, std::size_t size) {
     std::span<const std::uint8_t> in(data, size);
@@ -53,4 +53,4 @@ int fuzzStreamOne(const std::uint8_t* data, std::size_t size) {
     return 0;
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

@@ -1,13 +1,13 @@
 # workers/vnc — in-house RFB 3.8 client
 
-`engine/` is the sans-IO RFB engine (`rws::rfb`, ADR 0004), `worker/` the `rws-vnc-worker` process around it,
+`engine/` is the sans-IO RFB engine (`remotewm::rfb`, ADR 0004), `worker/` the `remotewm-vnc-worker` process around it,
 `testing/` the synthetic RFB server library used by the tests and by `tools/synthetic-rfb-server`, and
-`rfb_dump.cpp` a diagnostic client (`rws-rfb-dump`). No GPL VNC code is used or copied.
+`rfb_dump.cpp` a diagnostic client (`remotewm-rfb-dump`). No GPL VNC code is used or copied.
 
 ## macOS Screen Sharing (agentless Mac, ADR 0011)
 
 The worker talks to the VNC server built into macOS (System Settings › General › Sharing › Screen Sharing).
-**None of this has been tested against a real Mac.** The tests run against `rws-synthetic-rfb-server --mac`,
+**None of this has been tested against a real Mac.** The tests run against `remotewm-synthetic-rfb-server --mac`,
 which follows the same public descriptions as the client. A shared mistake would therefore not show up in the
 tests. See the checklist below.
 
@@ -81,7 +81,7 @@ the credentials are sent, the engine waits up to `SessionConfig::approvalTimeout
 
 ### Real-Mac checklist (not yet done)
 
-Run `rws-rfb-dump <mac> 5900 --trusted-tunnel --user <account> --password-stdin --seconds 20 --out mac.ppm` on a
+Run `remotewm-rfb-dump <mac> 5900 --trusted-tunnel --user <account> --password-stdin --seconds 20 --out mac.ppm` on a
 trusted LAN (add `--apple-auth rsa` for type 33). Then check each of the following:
 
 1. The offered security types (log `rfb` at debug, or tcpdump) are `30, 33, 36, 35` (plus 2 with "VNC viewers

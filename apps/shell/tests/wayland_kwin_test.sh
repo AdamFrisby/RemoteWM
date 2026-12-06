@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# rws-shell under KWin (the primary target compositor), headless: `kwin_wayland --virtual` in a private runtime,
+# remotewm-shell under KWin (the primary target compositor), headless: `kwin_wayland --virtual` in a private runtime,
 # config and home directory, so a running Plasma session is not touched.
 #
-#   wayland_kwin_test.sh <path-to-rws-shell> <work-dir>
+#   wayland_kwin_test.sh <path-to-remotewm-shell> <work-dir>
 #
 # Asserts on the wire (WAYLAND_DEBUG trace of the shell) that the keyboard-shortcuts-inhibit object is created
 # and confirmed active by KWin while a remote owns input, and destroyed in Leader mode, with local UI open,
@@ -10,8 +10,8 @@
 # lock is covered by wayland_compositor_test.sh (weston) instead; here a capture request must be refused cleanly.
 # Exit code 77 = skipped (kwin_wayland missing or it did not start).
 set -u
-SHELL_BIN="${1:?usage: $0 <rws-shell> <work-dir>}"
-WORK="${2:?usage: $0 <rws-shell> <work-dir>}"
+SHELL_BIN="${1:?usage: $0 <remotewm-shell> <work-dir>}"
+WORK="${2:?usage: $0 <remotewm-shell> <work-dir>}"
 
 skip() { echo "SKIP: $*"; exit 77; }
 command -v kwin_wayland >/dev/null 2>&1 || skip "kwin_wayland not found"
@@ -33,7 +33,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-SOCKET="rws-kwin-test"
+SOCKET="remotewm-kwin-test"
 kwin_wayland --virtual --socket "$SOCKET" --no-lockscreen --width 1280 --height 800 >"$WORK/kwin.log" 2>&1 &
 PIDS+=($!)
 for _ in $(seq 150); do [ -S "$RUN/$SOCKET" ] && break; sleep 0.1; done

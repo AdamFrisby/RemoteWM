@@ -16,11 +16,11 @@
 #include <random>
 #include <thread>
 
-#include "rws/seamless/agent_client.h"
+#include "remotewm/seamless/agent_client.h"
 
-using namespace rws::seamless;
-using rws::ErrorCode;
-namespace tr = rws::transfer;
+using namespace remotewm::seamless;
+using remotewm::ErrorCode;
+namespace tr = remotewm::transfer;
 namespace fs = std::filesystem;
 
 namespace {
@@ -29,7 +29,7 @@ struct FakeAgent {
     std::string path;
     int listener = -1;
     FakeAgent() {
-        path = ::testing::TempDir() + "/rws_fake_agent4_" + std::to_string(getpid()) + ".sock";
+        path = ::testing::TempDir() + "/remotewm_fake_agent4_" + std::to_string(getpid()) + ".sock";
         ::unlink(path.c_str());
         sockaddr_un sa{};
         sa.sun_family = AF_UNIX;
@@ -156,7 +156,7 @@ int acceptTransferConnection(FakeAgent& agent) {
 struct Scratch {
     std::string path;
     Scratch() {
-        path = fs::current_path().string() + "/rws-agent-v4-test-" + std::to_string(getpid()) + "-" + std::to_string(std::rand());
+        path = fs::current_path().string() + "/remotewm-agent-v4-test-" + std::to_string(getpid()) + "-" + std::to_string(std::rand());
         fs::create_directories(path);
     }
     ~Scratch() { fs::remove_all(path); }
@@ -180,7 +180,7 @@ std::vector<std::uint8_t> readFile(const std::string& p) {
 
 TEST(AgentClientV4, NegotiatesV4AndSendsDropAndDragOutRequests) {
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), rws::SessionId::generate(), rws::EndpointId::generate(), options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), options());
     std::vector<AgentClientEvent> ev;
     const auto id = tr::TransferId::random();
     EXPECT_EQ(c.drop(1, {1, 2}, id).error().code, ErrorCode::Unavailable);
@@ -223,7 +223,7 @@ TEST(AgentClientV4, NegotiatesV4AndSendsDropAndDragOutRequests) {
 
 TEST(AgentClientV4, V3AgentMeansNoTransfers) {
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), rws::SessionId::generate(), rws::EndpointId::generate(), options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), options());
     std::vector<AgentClientEvent> ev;
     ASSERT_TRUE(c.start());
     const int fd = agent.accept();
@@ -257,7 +257,7 @@ TEST(AgentClientV4, OfferedFilesReachTheAgentOverTheTransferConnection) {
     ASSERT_TRUE(source);
 
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), rws::SessionId::generate(), rws::EndpointId::generate(), options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), options());
     std::vector<AgentClientEvent> ev;
     ASSERT_TRUE(c.start());
     const int main = negotiate(agent, c, ev);
@@ -312,7 +312,7 @@ TEST(AgentClientV4, PulledDragOutContentArrivesAndCancelReachesTheAgent) {
     bool pulled = false;
 
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), rws::SessionId::generate(), rws::EndpointId::generate(), options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), options());
     std::vector<AgentClientEvent> ev;
     ASSERT_TRUE(c.start());
     const int main = negotiate(agent, c, ev);

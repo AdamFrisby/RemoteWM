@@ -1,4 +1,4 @@
-// Shared fixture: Xvfb + openbox + clients + rws-seamless-agent (integration tests, label: integration).
+// Shared fixture: Xvfb + openbox + clients + remotewm-seamless-agent (integration tests, label: integration).
 #pragma once
 #include <fcntl.h>
 #include <poll.h>
@@ -19,12 +19,12 @@
 
 #include <gtest/gtest.h>
 
-#include "rws/seamless/agent_client.h"
-#include "rws/seamless/protocol.h"
-#include "rws/seamless/tracker.h"
+#include "remotewm/seamless/agent_client.h"
+#include "remotewm/seamless/protocol.h"
+#include "remotewm/seamless/tracker.h"
 
 
-namespace rws::seamless::testing_support {
+namespace remotewm::seamless::testing_support {
 
 inline pid_t spawn(const std::vector<std::string>& argv, const std::string& display, int in = -1, int out = -1) {
     const pid_t pid = fork();
@@ -33,7 +33,7 @@ inline pid_t spawn(const std::vector<std::string>& argv, const std::string& disp
     if (in >= 0) dup2(in, STDIN_FILENO);
     const int nul = open("/dev/null", O_WRONLY);
     dup2(out >= 0 ? out : nul, STDOUT_FILENO);
-    if (!getenv("RWS_TEST_VERBOSE")) dup2(nul, STDERR_FILENO);
+    if (!getenv("REMOTEWM_TEST_VERBOSE")) dup2(nul, STDERR_FILENO);
     for (int fd = 3; fd < 256; ++fd) close(fd);
     std::vector<char*> args;
     for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
@@ -106,7 +106,7 @@ protected:
         int in[2], out[2];
         ASSERT_EQ(pipe(in), 0);
         ASSERT_EQ(pipe(out), 0);
-        agent_ = spawn({RWS_AGENT_PATH, "--stdio"}, display_, in[0], out[1]);
+        agent_ = spawn({REMOTEWM_AGENT_PATH, "--stdio"}, display_, in[0], out[1]);
         close(in[0]);
         close(out[1]);
         toAgent_ = in[1];
@@ -184,11 +184,11 @@ protected:
     std::vector<pid_t> clients_;
     int toAgent_ = -1, fromAgent_ = -1;
     LineFramer framer_;
-    WindowTracker tracker_{rws::SessionId::generate(), rws::EndpointId::generate()};
+    WindowTracker tracker_{remotewm::SessionId::generate(), remotewm::EndpointId::generate()};
     std::map<std::uint64_t, RequestResult> results_;
     Hello hello_;
     bool gotHello_ = false;
     int snapshots_ = 0, added_ = 0, removed_ = 0;
 };
 
-}  // namespace rws::seamless::testing_support
+}  // namespace remotewm::seamless::testing_support

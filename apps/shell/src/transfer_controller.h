@@ -11,7 +11,7 @@
 //   - the cross-zone confirmation (hosts, count, size; never names);
 //   - drag OUT of a remote window: when the pointer leaves a remote frame with a button held, core catches the
 //     remote drag; as soon as the manifest is known a local QDrag starts with the staged files (text/uri-list).
-//     Dropped on another remote window of this shell, the drop becomes a relay (application/x-rws-transfer);
+//     Dropped on another remote window of this shell, the drop becomes a relay (application/x-remotewm-transfer);
 //   - a desktop notification when files arrive on this computer.
 #pragma once
 #include <QElapsedTimer>
@@ -73,7 +73,7 @@ public:
     Q_INVOKABLE void dragMove(qreal sceneX, qreal sceneY);
     Q_INVOKABLE void dragLeave();
     // remoteX/Y: the drop point in remote pixels as RemoteSurface.mapToRemote() gives it; markerX/Y: where the landing
-    // marker goes inside the target's content area. sourceTransfer: the application/x-rws-transfer of a drag that
+    // marker goes inside the target's content area. sourceTransfer: the application/x-remotewm-transfer of a drag that
     // started in another remote window (relay). Returns false when the drop is refused (the badge said why).
     Q_INVOKABLE bool drop(const QVariantMap& target, const QVariantList& urls, qreal remoteX, qreal remoteY, qreal markerX,
                           qreal markerY, const QString& sourceTransfer = {});

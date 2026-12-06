@@ -6,9 +6,9 @@
 #include <cerrno>
 #include <cstring>
 
-#include "rws/stream/session.h"
+#include "remotewm/stream/session.h"
 
-namespace rws::stream {
+namespace remotewm::stream {
 
 Result<std::vector<std::uint8_t>> readKeyFile(const std::string& path) {
     const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -38,7 +38,7 @@ Result<std::vector<std::uint8_t>> readKeyFile(const std::string& path) {
     return key;
 }
 
-rws::Status writeNewKeyFile(const std::string& path) {
+remotewm::Status writeNewKeyFile(const std::string& path) {
     if (sodium_init() < 0) return fail(ErrorCode::Internal, "libsodium init failed");
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return fail(ErrorCode::IoError, "create " + path + ": " + std::strerror(errno));
@@ -55,4 +55,4 @@ rws::Status writeNewKeyFile(const std::string& path) {
     return {};
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

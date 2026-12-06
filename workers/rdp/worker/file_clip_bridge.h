@@ -1,4 +1,4 @@
-// rws-rdp-worker: clipboard files (ADR 0012 phase 2) between core and the engine. Qt thread only.
+// remotewm-rdp-worker: clipboard files (ADR 0012 phase 2) between core and the engine. Qt thread only.
 //
 // Controller -> remote: core sends FileClipboardOffer (the list) and FileClipboardFds (one descriptor per file,
 // opened by core at drag time). Once every descriptor is here the list goes onto the remote clipboard
@@ -20,15 +20,15 @@
 
 #include <QTimer>
 
-#include "rws/base/log.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/connection.h"
-#include "rws/rdp/engine.h"
+#include "remotewm/base/log.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/connection.h"
+#include "remotewm/rdp/engine.h"
 #include "worker_control.pb.h"
 
-namespace rws::rdp_worker {
+namespace remotewm::rdp_worker {
 
-namespace pb = rws::v1;
+namespace pb = remotewm::v1;
 
 // Descriptors opened by core, by list index. pread only; the engine thread reads, the Qt thread owns.
 class FdClipSource final : public rdp::ClipFileSource {
@@ -279,4 +279,4 @@ private:
     std::map<std::uint64_t, std::pair<std::string, std::uint64_t>> reads_;  // engine request -> (list id, core request)
 };
 
-}  // namespace rws::rdp_worker
+}  // namespace remotewm::rdp_worker

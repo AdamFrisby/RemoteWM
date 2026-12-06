@@ -19,11 +19,11 @@
 #include <fstream>
 #include <thread>
 
-#include "rws/rfb/client.h"
-#include "rws/rfb/des.h"
-#include "rws/rfb/memory_sink.h"
+#include "remotewm/rfb/client.h"
+#include "remotewm/rfb/des.h"
+#include "remotewm/rfb/memory_sink.h"
 
-using namespace rws::rfb;
+using namespace remotewm::rfb;
 using ms = std::chrono::milliseconds;
 namespace fs = std::filesystem;
 
@@ -103,7 +103,7 @@ protected:
         if (::access("/usr/bin/Xvnc", X_OK) != 0) GTEST_SKIP() << "Xvnc not installed";
         display_ = 70 + (static_cast<int>(::getpid()) % 300) + counter_++;
         port_ = static_cast<std::uint16_t>(15900 + display_);
-        dir_ = fs::temp_directory_path() / ("rws-xvnc-" + std::to_string(::getpid()) + "-" + std::to_string(display_));
+        dir_ = fs::temp_directory_path() / ("remotewm-xvnc-" + std::to_string(::getpid()) + "-" + std::to_string(display_));
         fs::create_directories(dir_);
     }
     void TearDown() override {
@@ -218,7 +218,7 @@ TEST_F(XvncTest, NoneAuthFramebufferInputAndResize) {
         << run(env + "xdotool getmouselocation 2>&1");
 
     // Key injection observed by a real X client (xterm -> shell `read`).
-    for (char ch : std::string("rws42ok")) {
+    for (char ch : std::string("remotewm42ok")) {
         client.sendKey(static_cast<std::uint32_t>(ch), true);
         client.sendKey(static_cast<std::uint32_t>(ch), false);
     }
@@ -228,7 +228,7 @@ TEST_F(XvncTest, NoneAuthFramebufferInputAndResize) {
         std::ifstream f(typed);
         std::string line;
         std::getline(f, line);
-        return line == "rws42ok";
+        return line == "remotewm42ok";
     })) << "typed file: " << run("cat '" + typed + "' 2>&1");
 
     // Resize via ExtendedDesktopSize / SetDesktopSize.
@@ -281,7 +281,7 @@ TEST_F(XvncTest, SetDesktopSizeRefusedByServerPolicyIsSettledAsFailure) {
     ASSERT_EQ(outcomes.size(), 1u);
     EXPECT_FALSE(outcomes[0].applied);
     ASSERT_FALSE(outcomes[0].status.has_value());
-    EXPECT_EQ(outcomes[0].status.error().code, rws::ErrorCode::PermissionDenied);
+    EXPECT_EQ(outcomes[0].status.error().code, remotewm::ErrorCode::PermissionDenied);
     EXPECT_EQ(outcomes[0].serverStatus, 1);  // "administratively prohibited"
     EXPECT_EQ(outcomes[0].width, 640);
     EXPECT_EQ(outcomes[0].height, 480);
@@ -551,7 +551,7 @@ TEST_F(XvncTest, VeNCryptX509VncWithPinning) {
         ASSERT_TRUE(client.start().has_value());
         ASSERT_TRUE(eventually([&] { return client.state() == SessionState::Failed; }));
         EXPECT_EQ(client.failure().kind, FailureKind::ServerIdentityRejected);
-        EXPECT_EQ(client.failure().error.code, rws::ErrorCode::IdentityMismatch);
+        EXPECT_EQ(client.failure().error.code, remotewm::ErrorCode::IdentityMismatch);
     }
 }
 

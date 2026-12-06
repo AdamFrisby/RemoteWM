@@ -1,11 +1,11 @@
-#include "rws/render/frame_latency.h"
+#include "remotewm/render/frame_latency.h"
 
 #include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <limits>
 
-namespace rws::render {
+namespace remotewm::render {
 
 std::int64_t monotonicNs() {
     timespec ts{};
@@ -83,4 +83,4 @@ std::string FrameLatencyStats::summary() const {
     return buf;
 }
 
-}  // namespace rws::render
+}  // namespace remotewm::render

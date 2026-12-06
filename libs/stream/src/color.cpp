@@ -1,10 +1,10 @@
-#include "rws/stream/color.h"
+#include "remotewm/stream/color.h"
 
 #include <algorithm>
 
-#include "rws/stream/parallel.h"
+#include "remotewm/stream/parallel.h"
 
-namespace rws::stream {
+namespace remotewm::stream {
 namespace {
 
 constexpr std::uint32_t kBand = 16;  // rows per parallel task (even)
@@ -120,4 +120,4 @@ void i420ToBgrx(const std::uint8_t* y, std::uint32_t ys, const std::uint8_t* u, 
     });
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

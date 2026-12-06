@@ -5,9 +5,9 @@
 
 #include "test_support.h"
 
-using namespace rws::rfb;
-using namespace rws::rfb::test;
-namespace enc = rws::rfb::encoding;
+using namespace remotewm::rfb;
+using namespace remotewm::rfb::test;
+namespace enc = remotewm::rfb::encoding;
 
 namespace {
 
@@ -15,7 +15,7 @@ struct Case {
     const char* name;
     Bytes stream;
     FailureKind expected;
-    rws::rfb::SessionConfig cfg = {};
+    remotewm::rfb::SessionConfig cfg = {};
 };
 
 // ServerCutText carrying an extended clipboard message: negative length, then flags + payload.
@@ -84,14 +84,14 @@ std::vector<Case> runningCases() {
     }
     add("tight invalid control", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0xA0), PV);
     {
-        rws::rfb::SessionConfig lossless;
+        remotewm::rfb::SessionConfig lossless;
         lossless.jpegQuality = -1;  // no quality level advertised: a JPEG rectangle is a server error
         c.push_back({"tight jpeg unadvertised", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x90), FailureKind::Unsupported, lossless});
-        rws::rfb::SessionConfig explicitList;
+        remotewm::rfb::SessionConfig explicitList;
         explicitList.encodings = {enc::Tight, enc::Raw};
         c.push_back({"tight jpeg with explicit lossless list", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x90), FailureKind::Unsupported, explicitList});
     }
-    if (rws::rfb::jpegAvailable()) {
+    if (remotewm::rfb::jpegAvailable()) {
         add("tight jpeg garbage", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x90).u8(8).raw(zgarbage()), PV);
         add("tight jpeg empty", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x90).u8(0), PV);
         add("tight jpeg SOI only", Bytes().update(1).rect(0, 0, 4, 4, enc::Tight).u8(0x90).u8(4).u8(0xFF).u8(0xD8).u8(0xFF).u8(0xD9), PV);
@@ -162,7 +162,7 @@ struct HsCase {
     const char* name;
     Bytes stream;
     FailureKind expected;
-    rws::ErrorCode code;
+    remotewm::ErrorCode code;
 };
 Bytes serverInit(unsigned w, unsigned h, std::uint32_t nameLen) {
     Bytes b;
@@ -177,7 +177,7 @@ Bytes serverInit(unsigned w, unsigned h, std::uint32_t nameLen) {
 }  // namespace
 
 TEST(Hostile, HandshakeTable) {
-    using rws::ErrorCode;
+    using remotewm::ErrorCode;
     std::vector<HsCase> cases;
     cases.push_back({"not rfb", Bytes().str("SSH-2.0-Open"), FailureKind::UnsupportedVersion, ErrorCode::ProtocolError});
     cases.push_back({"version 2.x", Bytes().str("RFB 002.000\n"), FailureKind::UnsupportedVersion, ErrorCode::Unsupported});
@@ -230,5 +230,5 @@ TEST(Hostile, HandshakeTimeout) {
     ASSERT_TRUE(s.nextDeadline().has_value());
     EXPECT_FALSE(s.tick(t0 + std::chrono::milliseconds(600)).has_value());
     EXPECT_EQ(s.failure().kind, FailureKind::Timeout);
-    EXPECT_EQ(s.failure().error.code, rws::ErrorCode::Timeout);
+    EXPECT_EQ(s.failure().error.code, remotewm::ErrorCode::Timeout);
 }

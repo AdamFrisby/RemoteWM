@@ -1,4 +1,4 @@
-// Desktop-entry catalogue and launcher of rws-seamless-agent (protocol v3: list_apps / launch, ADR 0010).
+// Desktop-entry catalogue and launcher of remotewm-seamless-agent (protocol v3: list_apps / launch, ADR 0010).
 //
 // The catalogue is built from the XDG application directories ($XDG_DATA_HOME/applications, then each
 // $XDG_DATA_DIRS entry + /applications; earlier directories win). Entries that a menu would not show are left
@@ -16,9 +16,9 @@
 #include <string_view>
 #include <vector>
 
-#include "rws/seamless/protocol.h"
+#include "remotewm/seamless/protocol.h"
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 struct DesktopApp {
     seamless::AppEntry entry;  // id, name, generic name, comment, categories; icon once resolved
@@ -68,4 +68,4 @@ private:
     std::map<std::pair<std::string, std::string>, std::string> classCache_;
 };
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

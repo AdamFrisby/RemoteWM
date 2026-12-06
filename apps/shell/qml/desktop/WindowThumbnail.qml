@@ -1,5 +1,5 @@
 import QtQuick
-import Rws.Render
+import RemoteWM.Render
 
 // Live thumbnail of one desktop-mode window: a second RemoteSurface on the window's own surface (or its crop of
 // the session surface), scaled to fit. Works with every scene graph backend, also for minimised windows and

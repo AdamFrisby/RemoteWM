@@ -6,14 +6,16 @@
 #include <cstring>
 #include <vector>
 
-#include "rws/base/log.h"
-#include "rws/vault/atomic_file.h"
-#include "rws/vault/key_sealer.h"
-#include "rws/vault/record_crypto.h"
+#include "remotewm/base/log.h"
+#include "remotewm/vault/atomic_file.h"
+#include "remotewm/vault/key_sealer.h"
+#include "remotewm/vault/record_crypto.h"
 
-namespace rws::vault {
+namespace remotewm::vault {
 namespace {
-constexpr char kSealMagic[8] = {'R', 'W', 'S', 'K', 'S', 'E', 'A', 'L'};
+constexpr char kSealMagic[8] = {'R', 'W', 'M', 'K', 'S', 'E', 'A', 'L'};
+// Sealed key files written before the RemoteWM rename (the magic is AEAD associated data, so it is read as stored).
+constexpr char kLegacySealMagic[8] = {'R', 'W', 'S', 'K', 'S', 'E', 'A', 'L'};
 constexpr std::uint32_t kSealVersion = 1;
 constexpr std::size_t kSaltBytes = crypto_pwhash_SALTBYTES;  // 16
 constexpr std::size_t kSealAdBytes = 8 + 4 + 8 + 8 + kSaltBytes;
@@ -91,7 +93,7 @@ Result<SecureBuffer> PassphraseSealer::unseal() {
     if (!provider_) return fail(ErrorCode::InvalidArgument, "no passphrase provider");
     auto blob = readPrivateFile(file_, 4096);
     if (!blob) return std::unexpected(blob.error());
-    if (blob->size() != kSealFileBytes || std::memcmp(blob->data(), kSealMagic, 8) != 0) {
+    if (blob->size() != kSealFileBytes || (std::memcmp(blob->data(), kSealMagic, 8) != 0 && std::memcmp(blob->data(), kLegacySealMagic, 8) != 0)) {
         return fail(ErrorCode::ProtocolError, "sealed key file malformed");
     }
     const std::uint8_t* p = blob->data();
@@ -150,7 +152,7 @@ Result<std::unique_ptr<IKeySealer>> selectSealer(const SealerOptions& options) {
             return fail(st.error().code,
                         "No OS secret store (Secret Service) is available: " + st.error().message +
                             ". Credentials will not be saved. Start a keyring service or explicitly "
-                            "enable the RWS passphrase vault lock.");
+                            "enable the RemoteWM passphrase vault lock.");
         }
         return std::make_unique<SecretServiceSealer>(options.vaultName);
     }
@@ -164,4 +166,4 @@ Result<std::unique_ptr<IKeySealer>> selectSealer(const SealerOptions& options) {
     return fail(ErrorCode::InvalidArgument, "unknown sealer preference");
 }
 
-}  // namespace rws::vault
+}  // namespace remotewm::vault

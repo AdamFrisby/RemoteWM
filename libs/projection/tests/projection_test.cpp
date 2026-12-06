@@ -1,12 +1,12 @@
 #include <gtest/gtest.h>
 
-#include "rws/projection/fake_provider.h"
-#include "rws/projection/manager.h"
-#include "rws/projection/platform_stubs.h"
+#include "remotewm/projection/fake_provider.h"
+#include "remotewm/projection/manager.h"
+#include "remotewm/projection/platform_stubs.h"
 
-using namespace rws;
-using namespace rws::projection;
-using enum rws::projection::ProjectionState;
+using namespace remotewm;
+using namespace remotewm::projection;
+using enum remotewm::projection::ProjectionState;
 using Mode = DesktopProjectionMode;
 
 // ---------- state machine (§8.13) ----------
@@ -110,13 +110,13 @@ TEST(ProjectionIdentity, VDESK005_AmbiguousStableIdIsUnbound) {
 }
 
 TEST(ProjectionIdentity, CompanionMarkerBindsWhenUniqueAndNeedsConfirmationWhenAmbiguous) {
-    SourceSelector sel{"p", "", "rws-marker-1", "Build", 0};
-    std::vector<VirtualDesktopDescriptor> now = {desc("Renamed", 3, "", "rws-marker-1"), desc("Code", 0, "", "rws-marker-2")};
+    SourceSelector sel{"p", "", "remotewm-marker-1", "Build", 0};
+    std::vector<VirtualDesktopDescriptor> now = {desc("Renamed", 3, "", "remotewm-marker-1"), desc("Code", 0, "", "remotewm-marker-2")};
     auto r = resolveSource(sel, now);
     ASSERT_EQ(r.outcome, RebindOutcome::Bound);
     EXPECT_EQ(r.descriptor->displayName, "Renamed");
     EXPECT_EQ(resolveSource(sel, now, RebindPolicy::StableIdOnly).outcome, RebindOutcome::Unbound);
-    now.push_back(desc("Clone", 4, "", "rws-marker-1"));
+    now.push_back(desc("Clone", 4, "", "remotewm-marker-1"));
     r = resolveSource(sel, now);
     EXPECT_EQ(r.outcome, RebindOutcome::NeedsConfirmation);
     EXPECT_FALSE(r.descriptor);
@@ -476,7 +476,7 @@ TEST_F(ManagerTest, FailureInjection_StartActivateEnumerate) {
     fake.addDesktop("Build", Mode::Independent, "guid-build");
     fake.addDesktop("Act", Mode::ActiveOnly, "g-act");
     auto id = publish("Build");
-    fake.failStart = rws::Error{ErrorCode::IoError, "boom"};
+    fake.failStart = remotewm::Error{ErrorCode::IoError, "boom"};
     EXPECT_EQ(mgr.start(id).error().code, ErrorCode::IoError);
     EXPECT_EQ(st(id), ProjectionState::Error);
     ASSERT_TRUE(mgr.start(id));                  // retry from ProjectionState::Error
@@ -485,19 +485,19 @@ TEST_F(ManagerTest, FailureInjection_StartActivateEnumerate) {
     EXPECT_EQ(st(id), ProjectionState::Error);
 
     auto act = publish("Act");
-    fake.failActivate = rws::Error{ErrorCode::Timeout, "no"};
+    fake.failActivate = remotewm::Error{ErrorCode::Timeout, "no"};
     EXPECT_EQ(mgr.start(act, {.confirmConsoleImpact = true}).error().code, ErrorCode::Timeout);
     EXPECT_EQ(st(act), ProjectionState::Error);
     EXPECT_EQ(fake.calls.start, 2);              // startProjection never reached for Act
 
-    fake.failEnumerate = rws::Error{ErrorCode::Unavailable, "gone"};
+    fake.failEnumerate = remotewm::Error{ErrorCode::Unavailable, "gone"};
     EXPECT_FALSE(mgr.rebind(act));
     EXPECT_EQ(st(act), Unavailable);
 
     ASSERT_TRUE(mgr.start(id));
     mgr.onFirstFrame(id);
     ASSERT_TRUE(mgr.stop(id));
-    fake.failStart = rws::Error{ErrorCode::NotFound, "deleted"};
+    fake.failStart = remotewm::Error{ErrorCode::NotFound, "deleted"};
     EXPECT_EQ(mgr.start(id).error().code, ErrorCode::NotFound);
     EXPECT_EQ(st(id), Unbound);
     for (const auto& [from, to] : seen) EXPECT_TRUE(canTransition(from, to)) << toString(from) << "->" << toString(to);

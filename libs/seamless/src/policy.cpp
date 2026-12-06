@@ -1,6 +1,6 @@
-#include "rws/seamless/policy.h"
+#include "remotewm/seamless/policy.h"
 
-namespace rws::seamless {
+namespace remotewm::seamless {
 
 GesturePolicy::GesturePolicy(RemoteWindowId window, SeamlessCapabilities caps, PolicyOptions options)
     : window_(window), caps_(std::move(caps)), options_(options) {}
@@ -158,4 +158,4 @@ PolicyOutput GesturePolicy::onTick(std::uint64_t nowMs) {
     return out;
 }
 
-}  // namespace rws::seamless
+}  // namespace remotewm::seamless

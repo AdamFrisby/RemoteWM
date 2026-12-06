@@ -11,7 +11,7 @@
 // Agent-facing pieces that need the AgentClient live at the end of seamless_agent.cpp's event loop
 // (pollAgent calls agentDesktopEvent / agentRequestCompleted here).
 // agent_client.h declares a member named `emit`; it must precede every Qt header.
-#include "rws/seamless/agent_client.h"
+#include "remotewm/seamless/agent_client.h"
 
 #include <cmath>
 
@@ -23,9 +23,9 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 namespace {
 const char* kLog = "core.desktop";
@@ -791,4 +791,4 @@ void Core::desktopTick() {
     if (!pending && statsLeaseUntilMs_ == 0 && desktopTimer_) desktopTimer_->stop();
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

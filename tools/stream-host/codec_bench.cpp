@@ -1,5 +1,5 @@
-// rws-stream-codec-bench: per-stage cost of each codec on this machine, no network, no X.
-//   rws-stream-codec-bench [--size 1920x1080] [--frames 60] [--codecs tiles-lz4,tiles-zstd,h264,hevc,av1,h264-sw]
+// remotewm-stream-codec-bench: per-stage cost of each codec on this machine, no network, no X.
+//   remotewm-stream-codec-bench [--size 1920x1080] [--frames 60] [--codecs tiles-lz4,tiles-zstd,h264,hevc,av1,h264-sw]
 // Workloads: "key" (a 9x16 glyph changes per frame), "full" (alternating full-screen text pages), "scroll" (6 px/frame).
 #include <cstdio>
 #include <random>
@@ -7,10 +7,10 @@
 #include <string>
 #include <vector>
 
-#include "rws/stream/codec.h"
-#include "rws/stream/packetizer.h"
+#include "remotewm/stream/codec.h"
+#include "remotewm/stream/packetizer.h"
 
-using namespace rws::stream;
+using namespace remotewm::stream;
 
 namespace {
 void page(std::vector<std::uint8_t>& px, std::uint32_t w, std::uint32_t h, unsigned seed, int scroll) {

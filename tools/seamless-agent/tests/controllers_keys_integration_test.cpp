@@ -1,4 +1,4 @@
-// Integration (Xvfb + openbox + rws-seamless-agent, label: integration):
+// Integration (Xvfb + openbox + remotewm-seamless-agent, label: integration):
 //  - a window that produces no damage is delivered in full when its stream tier is raised from Paused and
 //    when a new controller subscribes;
 //  - keys with modifiers arrive as typed (all shift levels, explicit modifier keys, symbols the keymap lacks,
@@ -16,8 +16,8 @@
 
 #include "per_window_fixture.h"
 
-using namespace rws::seamless;
-using namespace rws::seamless::testing_support;
+using namespace remotewm::seamless;
+using namespace remotewm::seamless::testing_support;
 using Clock = std::chrono::steady_clock;
 
 namespace {
@@ -432,7 +432,7 @@ TEST_F(ControllersKeysFixture, FourControllersStreamIndependentlyOneOwnsInputAnd
         bool explained = false;
         for (const auto& l : caps.limits) explained = explained || l.find("owned by another controller") != std::string::npos;
         EXPECT_TRUE(explained);
-        EXPECT_EQ(others[i]->sendKey(typed, KeyInput{'x', true, 0}).error().code, rws::ErrorCode::Unsupported);
+        EXPECT_EQ(others[i]->sendKey(typed, KeyInput{'x', true, 0}).error().code, remotewm::ErrorCode::Unsupported);
     }
     EXPECT_TRUE(client_->capabilities().inputInjection);
 
@@ -448,7 +448,7 @@ TEST_F(ControllersKeysFixture, FourControllersStreamIndependentlyOneOwnsInputAnd
             for (auto& e : fifth->drainEvents())
                 if (auto* s = std::get_if<ConnectionChanged>(&e)) {
                     EXPECT_NE(s->state, AgentConnectionState::Connected);
-                    if (s->error.code == rws::ErrorCode::Unavailable) reason = s->error.message;
+                    if (s->error.code == remotewm::ErrorCode::Unavailable) reason = s->error.message;
                 }
         }
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - asked).count();

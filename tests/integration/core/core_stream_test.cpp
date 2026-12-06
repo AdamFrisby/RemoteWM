@@ -1,8 +1,8 @@
 // ADR 0013: the RemoteWM native stream as a connection type, end to end with the REAL programs:
-// rws-core (in process) -> rws-companion (scope `stream`, start_stream keyed from the TLS exporter) ->
-// rws-stream-host on a private Xvfb desktop -> rws-stream-worker -> sealed-memfd ring -> this test (a shell).
+// remotewm-core (in process) -> remotewm-companion (scope `stream`, start_stream keyed from the TLS exporter) ->
+// remotewm-stream-host on a private Xvfb desktop -> remotewm-stream-worker -> sealed-memfd ring -> this test (a shell).
 // Plus the automatic fallback to the profile's transport (here the mock worker) when the stream cannot start.
-// Skips when a program is missing (configure libs/stream + workers/stream + tools/stream-host, rws-stream image).
+// Skips when a program is missing (configure libs/stream + workers/stream + tools/stream-host, remotewm-stream image).
 #include "core_fixture.h"
 
 #include <QFile>
@@ -12,7 +12,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 
-using namespace rws_core_test;
+using namespace remotewm_core_test;
 
 namespace {
 
@@ -43,7 +43,7 @@ protected:
         CoreTest::TearDown();
     }
     static bool prerequisites(std::string* missing) {
-        for (const char* f : {"/rws-companion", "/rws-stream-host", "/rws-stream-worker"})
+        for (const char* f : {"/remotewm-companion", "/remotewm-stream-host", "/remotewm-stream-worker"})
             if (!QFile::exists(binDir() + f)) return *missing = std::string(f) + " not built", false;
         for (const char* p : {"Xvfb", "xterm"})
             if (!haveProgram(p)) return *missing = std::string(p) + " not installed", false;
@@ -89,7 +89,7 @@ protected:
                                              << display_.toStdString() << R"("}})";
         companion_ = std::make_unique<QProcess>();
         companion_->setProcessChannelMode(QProcess::ForwardedErrorChannel);
-        companion_->start(binDir() + "/rws-companion", {"run", "--config", config_, "--state-dir", state_});
+        companion_->start(binDir() + "/remotewm-companion", {"run", "--config", config_, "--state-dir", state_});
         ASSERT_TRUE(companion_->waitForStarted(5000));
         ASSERT_TRUE(waitFor([&] { return portOpen(port_); }, 10000)) << "companion did not start listening";
     }
@@ -101,7 +101,7 @@ protected:
         companion_.reset();
     }
     std::string enrol(const QString& scopes) {
-        auto [rc, out] = run(binDir() + "/rws-companion", {"enrol-code", "--scopes", scopes, "--config", config_, "--state-dir", state_});
+        auto [rc, out] = run(binDir() + "/remotewm-companion", {"enrol-code", "--scopes", scopes, "--config", config_, "--state-dir", state_});
         EXPECT_EQ(rc, 0) << out;
         const auto m = QRegularExpression(R"(valid \d+ s\): (\S+))").match(QString::fromStdString(out));
         EXPECT_TRUE(m.hasMatch()) << out;
@@ -162,7 +162,7 @@ TEST_F(StreamTest, DesktopThroughNativeStreamKeyedByCompanionThenFallbackToProfi
     {
         const auto st = endpointStatus(ep);
         EXPECT_TRUE(st.stream_available());
-        EXPECT_EQ(st.tier(), "rws_host");
+        EXPECT_EQ(st.tier(), "remotewm_host");
     }
 
     // 1. The stream: companion arms a session, the worker proves the exporter-derived secret, frames arrive.
@@ -170,7 +170,7 @@ TEST_F(StreamTest, DesktopThroughNativeStreamKeyedByCompanionThenFallbackToProfi
     ASSERT_TRUE(waitEndpointState(ep, v1::SESSION_STATE_CONNECTED_BACKGROUND, 20000))
         << endpointStatus(ep).display_transport_detail() << " / " << (sessionOf(ep) ? sessionOf(ep)->last_error().message() : "");
     auto st = endpointStatus(ep);
-    EXPECT_EQ(st.display_transport(), "rws_stream") << st.display_transport_detail();
+    EXPECT_EQ(st.display_transport(), "remotewm_stream") << st.display_transport_detail();
     EXPECT_EQ(st.stream_state(), "connected");
     EXPECT_NE(st.display_transport_detail().find("x11-xdamage-xshm"), std::string::npos) << st.display_transport_detail();
     EXPECT_GE(client_->counter("stream_secrets_delivered"), 1);
@@ -225,8 +225,8 @@ TEST_F(StreamTest, DesktopThroughNativeStreamKeyedByCompanionThenFallbackToProfi
     ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE, 10000));
     // The sender serves one session: once its client is gone it ends by itself (session mode, ~6 s of silence).
-    EXPECT_TRUE(waitFor([&] { return std::system("pgrep -x rws-stream-host >/dev/null 2>&1") != 0; }, 12000))
-        << "rws-stream-host still running after its client left";
+    EXPECT_TRUE(waitFor([&] { return std::system("pgrep -x remotewm-stream-host >/dev/null 2>&1") != 0; }, 12000))
+        << "remotewm-stream-host still running after its client left";
 
     // 2. Fallback: the companion still grants `stream` but its stream is switched off -> start_stream answers
     //    Unsupported -> core uses the profile's own transport (mock worker) for this connection, no user action.

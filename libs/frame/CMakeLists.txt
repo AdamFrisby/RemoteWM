@@ -1,8 +1,8 @@
-rws_add_library(frame SOURCES src/dirty_rects.cpp src/frame_ring.cpp DEPS rws::base)
-find_library(RWS_LIBRT rt)
-if(RWS_LIBRT)
-  target_link_libraries(rws_frame PUBLIC ${RWS_LIBRT})
+remotewm_add_library(frame SOURCES src/dirty_rects.cpp src/frame_ring.cpp DEPS remotewm::base)
+find_library(REMOTEWM_LIBRT rt)
+if(REMOTEWM_LIBRT)
+  target_link_libraries(remotewm_frame PUBLIC ${REMOTEWM_LIBRT})
 endif()
 find_package(Threads REQUIRED)
-rws_add_test(rws_frame_tests SOURCES tests/dirty_rects_test.cpp tests/frame_ring_test.cpp
-             DEPS rws::frame Threads::Threads)
+remotewm_add_test(remotewm_frame_tests SOURCES tests/dirty_rects_test.cpp tests/frame_ring_test.cpp
+             DEPS remotewm::frame Threads::Threads)

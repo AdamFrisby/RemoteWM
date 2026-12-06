@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs rws-seamless-agent inside the test user's graphical session of an RWS Linux test VM.
+# Runs remotewm-seamless-agent inside the test user's graphical session of a RemoteWM Linux test VM.
 #   agent-session.sh install   (over SSH, by scripts/linuxvm.sh <vm> agent) write + start the user units
 #   agent-session.sh env       print the X display/auth the agent will use
 #   agent-session.sh status | logs | stop
@@ -11,7 +11,7 @@
 # The X display comes from the session: on XFCE the Xorg server (:0), on Plasma/GNOME Wayland XWayland
 # (KWin and Mutter export DISPLAY/XAUTHORITY into the systemd user environment).
 set -euo pipefail
-LIB="$HOME/.local/lib/rws"
+LIB="$HOME/.local/lib/remotewm"
 UNITS="$HOME/.config/systemd/user"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
@@ -42,23 +42,31 @@ session_env() { # DISPLAY / XAUTHORITY of the graphical session
 
 case "${1:-install}" in
   install)
+    # Before the RemoteWM rename the fixture was rws-seamless-agent in ~/.local/lib/rws: stop and remove it once (it
+    # holds guest ports 5950/5951).
+    if [ -e "$UNITS/rws-seamless-agent.service" ] || [ -d "$HOME/.local/lib/rws" ]; then
+      systemctl --user disable --now rws-seamless-agent.service rws-seamless-relay.service 2>/dev/null || true
+      rm -f "$UNITS/rws-seamless-agent.service" "$UNITS/rws-seamless-relay.service" \
+        "$HOME/.config/autostart/rws-seamless-agent.desktop"
+      rm -rf "$HOME/.local/lib/rws"
+    fi
     mkdir -p "$UNITS"
-    chmod 755 "$LIB/rws-seamless-agent"
+    chmod 755 "$LIB/remotewm-seamless-agent"
     session_env >"$LIB/agent.env"
-    cat >"$UNITS/rws-seamless-agent.service" <<EOF
+    cat >"$UNITS/remotewm-seamless-agent.service" <<EOF
 [Unit]
-Description=RWS seamless window agent (test fixture, loopback only)
+Description=RemoteWM seamless window agent (test fixture, loopback only)
 After=graphical-session.target
 
 [Service]
 EnvironmentFile=$LIB/agent.env
-ExecStart=$LIB/rws-seamless-agent --listen-tcp 5951
+ExecStart=$LIB/remotewm-seamless-agent --listen-tcp 5951
 Restart=always
 RestartSec=2
 EOF
-    cat >"$UNITS/rws-seamless-relay.service" <<'EOF'
+    cat >"$UNITS/remotewm-seamless-relay.service" <<'EOF'
 [Unit]
-Description=RWS test fixture: relay guest port 5950 to the loopback-bound seamless agent
+Description=RemoteWM test fixture: relay guest port 5950 to the loopback-bound seamless agent
 
 [Service]
 ExecStart=/usr/bin/socat TCP-LISTEN:5950,fork,reuseaddr TCP:127.0.0.1:5951
@@ -66,10 +74,10 @@ Restart=always
 EOF
     # Re-read the session environment and (re)start on every graphical login.
     mkdir -p "$HOME/.config/autostart"
-    cat >"$HOME/.config/autostart/rws-seamless-agent.desktop" <<EOF
+    cat >"$HOME/.config/autostart/remotewm-seamless-agent.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=RWS seamless agent (test)
+Name=RemoteWM seamless agent (test)
 Exec=$LIB/agent-session.sh autostart
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
@@ -79,7 +87,7 @@ EOF
   restart)
     session_env >"$LIB/agent.env"
     systemctl --user daemon-reload
-    systemctl --user restart rws-seamless-agent.service rws-seamless-relay.service
+    systemctl --user restart remotewm-seamless-agent.service remotewm-seamless-relay.service
     sleep 1; "$0" status
     ;;
   autostart) # from the XDG autostart entry (Plasma/GNOME run it through systemd's xdg-autostart-generator, which
@@ -87,8 +95,8 @@ EOF
     [ -n "${XRDP_SESSION:-}" ] && exit 0
     sleep 3; exec "$0" restart ;;
   env) session_env ;;
-  status) cat "$LIB/agent.env"; systemctl --user --no-pager status rws-seamless-agent.service rws-seamless-relay.service | grep -E 'Active|Main PID|seamless' || true ;;
-  logs) journalctl --user -u rws-seamless-agent.service --no-pager -n "${2:-50}" ;;
-  stop) systemctl --user stop rws-seamless-agent.service rws-seamless-relay.service ;;
+  status) cat "$LIB/agent.env"; systemctl --user --no-pager status remotewm-seamless-agent.service remotewm-seamless-relay.service | grep -E 'Active|Main PID|seamless' || true ;;
+  logs) journalctl --user -u remotewm-seamless-agent.service --no-pager -n "${2:-50}" ;;
+  stop) systemctl --user stop remotewm-seamless-agent.service remotewm-seamless-relay.service ;;
   *) echo "usage: $0 install|restart|autostart|env|status|logs|stop" >&2; exit 2 ;;
 esac

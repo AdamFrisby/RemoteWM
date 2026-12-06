@@ -3,11 +3,11 @@
 
 #include <cstring>
 
-#include "rws/rfb/des.h"
+#include "remotewm/rfb/des.h"
 #include "test_support.h"
 
-using namespace rws::rfb;
-using namespace rws::rfb::test;
+using namespace remotewm::rfb;
+using namespace remotewm::rfb::test;
 using ms = std::chrono::milliseconds;
 
 namespace {
@@ -151,7 +151,7 @@ TEST(SecurityPolicy, PlainVncOverNonLoopbackIsRefusedUnlessTrustedTunnel) {
         Hs h({}, /*loopback*/ false);
         EXPECT_FALSE(h.feed(Bytes().str("RFB 003.008\n").u8(1).u8(2)));
         EXPECT_EQ(h.s.failure().kind, FailureKind::InsecureTransportRefused);
-        EXPECT_EQ(h.s.failure().error.code, rws::ErrorCode::PermissionDenied);
+        EXPECT_EQ(h.s.failure().error.code, remotewm::ErrorCode::PermissionDenied);
         EXPECT_EQ(h.ev.credentialRequests, 0);  // password never requested
         const Bytes out = h.take();
         EXPECT_EQ(out.size(), 12u);  // only the version reply was sent; no type selection
@@ -194,7 +194,7 @@ TEST(SecurityPolicy, PasswordCallbackDeclineCancels) {
     for (int i = 0; i < 16; ++i) b.u8(1);
     EXPECT_FALSE(h.feed(b));
     EXPECT_EQ(h.s.failure().kind, FailureKind::AuthenticationCancelled);
-    EXPECT_EQ(h.s.failure().error.code, rws::ErrorCode::Cancelled);
+    EXPECT_EQ(h.s.failure().error.code, remotewm::ErrorCode::Cancelled);
 }
 
 TEST(VeNCrypt, X509VncNegotiationPinningAndInnerAuth) {
@@ -239,7 +239,7 @@ TEST(VeNCrypt, PinMismatchFailsClosedAndAnonTlsNeedsOptIn) {
         cert.der = {1};
         EXPECT_FALSE(h.s.tlsEstablished(cert, h.now).has_value());
         EXPECT_EQ(h.s.failure().kind, FailureKind::ServerIdentityRejected);
-        EXPECT_EQ(h.s.failure().error.code, rws::ErrorCode::IdentityMismatch);
+        EXPECT_EQ(h.s.failure().error.code, remotewm::ErrorCode::IdentityMismatch);
         EXPECT_EQ(h.ev.credentialRequests, 0);  // credentials are never sent to an unverified server
     }
     {
@@ -423,8 +423,8 @@ TEST(Input, RejectedBeforeRunning) {
     MemoryFrameSink sink;
     RecordingEvents ev;
     Session s({}, sink, ev);
-    EXPECT_EQ(s.sendKey(0x61, true).error().code, rws::ErrorCode::Unavailable);
-    EXPECT_EQ(s.sendPointer(1, 1, 0).error().code, rws::ErrorCode::Unavailable);
+    EXPECT_EQ(s.sendKey(0x61, true).error().code, remotewm::ErrorCode::Unavailable);
+    EXPECT_EQ(s.sendPointer(1, 1, 0).error().code, remotewm::ErrorCode::Unavailable);
     EXPECT_TRUE(s.output().empty());
 }
 

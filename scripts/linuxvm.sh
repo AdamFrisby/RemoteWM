@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux desktop test VMs under KVM for RWS interoperability tests (KDE Plasma, GNOME, XFCE).
+# Linux desktop test VMs under KVM for RemoteWM interoperability tests (KDE Plasma, GNOME, XFCE).
 #
 #   scripts/linuxvm.sh <vm> create [--force]   Ubuntu 26.04 cloud image + cloud-init, unattended; snapshot "clean"
 #   scripts/linuxvm.sh <vm> start | stop | status | info
@@ -10,7 +10,7 @@
 #   scripts/linuxvm.sh <vm> snapshot NAME [--force] | revert NAME | snapshots   (VM must be stopped)
 #   scripts/linuxvm.sh <vm> access             enable the DE's built-in remote access (KRdp / gnome-remote-desktop /
 #                                              xrdp + x11vnc) with the test user's credentials (tests/vm/linux/access-*.sh)
-#   scripts/linuxvm.sh <vm> agent [BUILD_BIN]  copy rws-seamless-agent into the VM and run it in the user's session
+#   scripts/linuxvm.sh <vm> agent [BUILD_BIN]  copy remotewm-seamless-agent into the VM and run it in the user's session
 #   scripts/linuxvm.sh ready                   write /mnt/data/RemoteWM/vm/LINUX-READY
 #
 # vm = kde | gnome | xfce. Everything lives in $LINUXVM_ROOT/linux-<vm>/ (default /mnt/data/RemoteWM/vm);
@@ -329,10 +329,10 @@ cmd_access() {
   [ -f "$script" ] || die "no $script"
   is_running || die "not running"
   wait_session 120 || die "no active graphical session"
-  scp_to "$script" "$USERNAME@127.0.0.1:/tmp/rws-access.sh"
+  scp_to "$script" "$USERNAME@127.0.0.1:/tmp/remotewm-access.sh"
   # Secrets travel on stdin only (line 1: user password, line 2: VNC password).
   local out="$LOGS/access.log" pid clicked=0
-  { cat "$PW_FILE"; cat "$VNCPW_FILE"; } | ssh_run "bash /tmp/rws-access.sh '$USERNAME'; rc=\$?; rm -f /tmp/rws-access.sh; exit \$rc" >"$out" 2>&1 &
+  { cat "$PW_FILE"; cat "$VNCPW_FILE"; } | ssh_run "bash /tmp/remotewm-access.sh '$USERNAME'; rc=\$?; rm -f /tmp/remotewm-access.sh; exit \$rc" >"$out" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     # GNOME autologin: the first keyring write opens gnome-shell's "Choose password for new keyring" dialog.
@@ -350,21 +350,21 @@ cmd_access() {
 
 cmd_agent() {
   local bin="${1:-/mnt/data/RemoteWM/build/linuxvm/bin}"
-  [ -x "$bin/rws-seamless-agent" ] || die "no $bin/rws-seamless-agent"
+  [ -x "$bin/remotewm-seamless-agent" ] || die "no $bin/remotewm-seamless-agent"
   is_running || die "not running"
-  ssh_run 'mkdir -p ~/.local/lib/rws' </dev/null
+  ssh_run 'mkdir -p ~/.local/lib/remotewm' </dev/null
   # Upload beside the running binary and rename over it (a running executable cannot be overwritten in place).
-  scp_to "$bin/rws-seamless-agent" "$USERNAME@127.0.0.1:.local/lib/rws/rws-seamless-agent.new"
-  scp_to "$TPL/agent-session.sh" "$USERNAME@127.0.0.1:.local/lib/rws/"
-  ssh_run 'cd ~/.local/lib/rws && mv -f rws-seamless-agent.new rws-seamless-agent && bash ./agent-session.sh install' </dev/null
+  scp_to "$bin/remotewm-seamless-agent" "$USERNAME@127.0.0.1:.local/lib/remotewm/remotewm-seamless-agent.new"
+  scp_to "$TPL/agent-session.sh" "$USERNAME@127.0.0.1:.local/lib/remotewm/"
+  ssh_run 'cd ~/.local/lib/remotewm && mv -f remotewm-seamless-agent.new remotewm-seamless-agent && bash ./agent-session.sh install' </dev/null
 }
 
 cmd_ready() {
   local out="$VMROOT/LINUX-READY" v
   {
-    echo "RWS Linux desktop test VMs (written $(date -Is)). Control: $ROOT/scripts/linuxvm.sh <vm> start|stop|status|ssh|info"
+    echo "RemoteWM Linux desktop test VMs (written $(date -Is)). Control: $ROOT/scripts/linuxvm.sh <vm> start|stop|status|ssh|info"
     echo "Docs: $ROOT/docs/testing/linux-vms.md   Test user: $USERNAME (passwordless sudo, SSH key only)"
-    echo "Host test client: $ROOT/tests/vm/linux/rws-vms.sh up|shell|status (state /mnt/data/RemoteWM/vm/rws-host-client)"
+    echo "Host test client: $ROOT/tests/vm/linux/remotewm-vms.sh up|shell|status (state /mnt/data/RemoteWM/vm/remotewm-host-client)"
     echo "Second client in the GNOME VM: $ROOT/tests/vm/linux/client-in-vm.sh gnome up|shell|status"
     for v in kde gnome xfce; do
       select_vm "$v"
@@ -372,13 +372,13 @@ cmd_ready() {
       echo "[$v] $(is_running && echo running || echo stopped); $MEM RAM; dir $DIR"
       case "$v" in
         kde) echo "  serves: RDP=KRdp 6.6 (needs H.264: unusable with Ubuntu FreeRDP), VNC=Krfb (portal consent after each login), agent on XWayland" ;;
-        gnome) echo "  serves: RDP=gnome-remote-desktop desktop sharing, 13395=grd remote login (GDM), VNC unused, agent on XWayland; 2nd RWS client in ~/rws" ;;
+        gnome) echo "  serves: RDP=gnome-remote-desktop desktop sharing, 13395=grd remote login (GDM), VNC unused, agent on XWayland; 2nd RemoteWM client in ~/remotewm" ;;
         xfce) echo "  serves: RDP=xrdp (new session), VNC=x11vnc (console :0), agent on Xorg :0" ;;
       esac
       echo "  SSH   127.0.0.1:$SSH_PORT  key $SSH_KEY"
       echo "  RDP   127.0.0.1:$RDP_PORT  user $USERNAME  password file $PW_FILE"
       echo "  VNC   127.0.0.1:$VNC_PORT  password file $VNCPW_FILE"
-      echo "  agent 127.0.0.1:$AGENT_PORT (rws-seamless-agent relay, guest port 5950)"
+      echo "  agent 127.0.0.1:$AGENT_PORT (remotewm-seamless-agent relay, guest port 5950)"
       [ "$EXTRA_FWDS" = - ] || echo "  extra $EXTRA_FWDS (host:guest)"
       echo "  console VNC 127.0.0.1:$((5900 + VNC_DISPLAY)), QMP $QMP_SOCK"
       [ -f "$DISK" ] && echo "  snapshots: $(qemu-img snapshot -l -U "$DISK" 2>/dev/null | awk 'NR>2{print $2}' | tr '\n' ' ')"

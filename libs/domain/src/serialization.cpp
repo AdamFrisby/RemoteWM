@@ -1,9 +1,9 @@
-#include "rws/domain/serialization.h"
+#include "remotewm/domain/serialization.h"
 
 #include <cmath>
 #include <limits>
 
-namespace rws::domain {
+namespace remotewm::domain {
 namespace {
 using nlohmann::json;
 
@@ -501,4 +501,4 @@ Result<json> parseJsonText(std::string_view text) {
     return j;
 }
 
-}  // namespace rws::domain
+}  // namespace remotewm::domain

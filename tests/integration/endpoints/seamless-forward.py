@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """TEST FIXTURE ONLY: forward <listen-port> on all container interfaces to 127.0.0.1:<target-port>.
 
-rws-seamless-agent deliberately binds 127.0.0.1 only and has no option to change that. Docker port
+remotewm-seamless-agent deliberately binds 127.0.0.1 only and has no option to change that. Docker port
 publishing cannot reach a container's loopback, so the test endpoints run this tiny forwarder; the compose
 file publishes the listen port on the HOST's 127.0.0.1 only. Never use this outside the test endpoints.
 """

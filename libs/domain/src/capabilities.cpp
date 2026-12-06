@@ -1,9 +1,9 @@
-#include "rws/domain/capabilities.h"
+#include "remotewm/domain/capabilities.h"
 
 #include <algorithm>
 #include <array>
 
-namespace rws::domain {
+namespace remotewm::domain {
 namespace {
 using nlohmann::json;
 
@@ -80,7 +80,7 @@ Result<const json*> section(const json& j, const char* key) {
     return &*it;
 }
 
-#define RWS_TRY(expr)                                   \
+#define REMOTEWM_TRY(expr)                                   \
     do {                                                \
         if (auto s_ = (expr); !s_) return std::unexpected(s_.error()); \
     } while (0)
@@ -129,60 +129,60 @@ json toJson(const RemoteSessionCapabilities& c) {
 Result<RemoteSessionCapabilities> capabilitiesFromJson(const json& j) {
     if (!j.is_object()) return fail(ErrorCode::InvalidArgument, "capability object must be a JSON object");
     RemoteSessionCapabilities c;
-    RWS_TRY(readString(j, "session_id", c.sessionId, "capabilities"));
+    REMOTEWM_TRY(readString(j, "session_id", c.sessionId, "capabilities"));
     std::string s;
-    RWS_TRY(readString(j, "protocol", s, "capabilities"));
+    REMOTEWM_TRY(readString(j, "protocol", s, "capabilities"));
     if (!s.empty() && !fromString(s, c.protocol)) return fail(ErrorCode::InvalidArgument, "unknown protocol");
     s.clear();
-    RWS_TRY(readString(j, "mode", s, "capabilities"));
+    REMOTEWM_TRY(readString(j, "mode", s, "capabilities"));
     if (!s.empty() && !fromString(s, c.mode)) return fail(ErrorCode::InvalidArgument, "unknown session mode");
 
     auto sec = section(j, "video");
     if (!sec) return std::unexpected(sec.error());
     if (const json* v = *sec) {
-        RWS_TRY(readBool(*v, "dynamic_resolution", c.video.dynamicResolution, "video"));
-        RWS_TRY(readBool(*v, "multi_monitor", c.video.multiMonitor, "video"));
-        RWS_TRY(readBool(*v, "remote_cursor", c.video.remoteCursor, "video"));
-        RWS_TRY(readBool(*v, "relative_pointer", c.video.relativePointer, "video"));
-        RWS_TRY(readDim(*v, "max_width", c.video.maxWidth, "video"));
-        RWS_TRY(readDim(*v, "max_height", c.video.maxHeight, "video"));
+        REMOTEWM_TRY(readBool(*v, "dynamic_resolution", c.video.dynamicResolution, "video"));
+        REMOTEWM_TRY(readBool(*v, "multi_monitor", c.video.multiMonitor, "video"));
+        REMOTEWM_TRY(readBool(*v, "remote_cursor", c.video.remoteCursor, "video"));
+        REMOTEWM_TRY(readBool(*v, "relative_pointer", c.video.relativePointer, "video"));
+        REMOTEWM_TRY(readDim(*v, "max_width", c.video.maxWidth, "video"));
+        REMOTEWM_TRY(readDim(*v, "max_height", c.video.maxHeight, "video"));
     }
     sec = section(j, "input");
     if (!sec) return std::unexpected(sec.error());
     if (const json* v = *sec) {
-        RWS_TRY(readBool(*v, "unicode_text", c.input.unicodeText, "input"));
-        RWS_TRY(readBool(*v, "physical_scancodes", c.input.physicalScancodes, "input"));
-        RWS_TRY(readString(*v, "secure_attention_sequence", c.input.secureAttentionSequence, "input"));
+        REMOTEWM_TRY(readBool(*v, "unicode_text", c.input.unicodeText, "input"));
+        REMOTEWM_TRY(readBool(*v, "physical_scancodes", c.input.physicalScancodes, "input"));
+        REMOTEWM_TRY(readString(*v, "secure_attention_sequence", c.input.secureAttentionSequence, "input"));
     }
     sec = section(j, "clipboard");
     if (!sec) return std::unexpected(sec.error());
     if (const json* v = *sec) {
-        RWS_TRY(readBool(*v, "text", c.clipboard.text, "clipboard"));
-        RWS_TRY(readBool(*v, "html", c.clipboard.html, "clipboard"));
-        RWS_TRY(readBool(*v, "images", c.clipboard.images, "clipboard"));
-        RWS_TRY(readBool(*v, "files", c.clipboard.files, "clipboard"));
+        REMOTEWM_TRY(readBool(*v, "text", c.clipboard.text, "clipboard"));
+        REMOTEWM_TRY(readBool(*v, "html", c.clipboard.html, "clipboard"));
+        REMOTEWM_TRY(readBool(*v, "images", c.clipboard.images, "clipboard"));
+        REMOTEWM_TRY(readBool(*v, "files", c.clipboard.files, "clipboard"));
     }
     sec = section(j, "audio");
     if (!sec) return std::unexpected(sec.error());
     if (const json* v = *sec) {
-        RWS_TRY(readBool(*v, "playback", c.audio.playback, "audio"));
-        RWS_TRY(readBool(*v, "capture", c.audio.capture, "audio"));
+        REMOTEWM_TRY(readBool(*v, "playback", c.audio.playback, "audio"));
+        REMOTEWM_TRY(readBool(*v, "capture", c.audio.capture, "audio"));
     }
     sec = section(j, "session");
     if (!sec) return std::unexpected(sec.error());
     if (const json* v = *sec) {
-        RWS_TRY(readString(*v, "server_side_persistence", c.persistence.serverSidePersistence, "session"));
-        RWS_TRY(readBool(*v, "suppress_output", c.persistence.suppressOutput, "session"));
+        REMOTEWM_TRY(readString(*v, "server_side_persistence", c.persistence.serverSidePersistence, "session"));
+        REMOTEWM_TRY(readBool(*v, "suppress_output", c.persistence.suppressOutput, "session"));
     }
     sec = section(j, "virtual_desktops");
     if (!sec) return std::unexpected(sec.error());
     if (const json* v = *sec) {
         auto& d = c.virtualDesktops;
-        RWS_TRY(readBool(*v, "enumerate", d.enumerate, "virtual_desktops"));
-        RWS_TRY(readBool(*v, "multiple_simultaneous", d.multipleSimultaneous, "virtual_desktops"));
-        RWS_TRY(readString(*v, "stable_identity", d.stableIdentity, "virtual_desktops"));
-        RWS_TRY(readBool(*v, "requires_companion", d.requiresCompanion, "virtual_desktops"));
-        RWS_TRY(readBool(*v, "changes_physical_console", d.changesPhysicalConsole, "virtual_desktops"));
+        REMOTEWM_TRY(readBool(*v, "enumerate", d.enumerate, "virtual_desktops"));
+        REMOTEWM_TRY(readBool(*v, "multiple_simultaneous", d.multipleSimultaneous, "virtual_desktops"));
+        REMOTEWM_TRY(readString(*v, "stable_identity", d.stableIdentity, "virtual_desktops"));
+        REMOTEWM_TRY(readBool(*v, "requires_companion", d.requiresCompanion, "virtual_desktops"));
+        REMOTEWM_TRY(readBool(*v, "changes_physical_console", d.changesPhysicalConsole, "virtual_desktops"));
         if (auto it = v->find("projection_modes"); it != v->end()) {
             if (!it->is_array() || it->size() > 8)
                 return fail(ErrorCode::InvalidArgument, "virtual_desktops.projection_modes must be a short array");
@@ -197,8 +197,8 @@ Result<RemoteSessionCapabilities> capabilitiesFromJson(const json& j) {
     sec = section(j, "identity");
     if (!sec) return std::unexpected(sec.error());
     if (const json* v = *sec) {
-        RWS_TRY(readBool(*v, "encrypted_transport", c.security.encryptedTransport, "identity"));
-        RWS_TRY(readBool(*v, "peer_verified", c.security.peerVerified, "identity"));
+        REMOTEWM_TRY(readBool(*v, "encrypted_transport", c.security.encryptedTransport, "identity"));
+        REMOTEWM_TRY(readBool(*v, "peer_verified", c.security.peerVerified, "identity"));
     }
     return c;
 }
@@ -313,4 +313,4 @@ std::vector<Feature> lostFeatures(const RemoteSessionCapabilities& before, const
     return out;
 }
 
-}  // namespace rws::domain
+}  // namespace remotewm::domain

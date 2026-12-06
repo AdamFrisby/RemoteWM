@@ -1,4 +1,4 @@
-#include "rws/domain/model.h"
+#include "remotewm/domain/model.h"
 
 #include <algorithm>
 #include <array>
@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <utility>
 
-namespace rws::domain {
+namespace remotewm::domain {
 namespace {
 
 std::string normalise(std::string_view s) {
@@ -42,7 +42,7 @@ bool parseOf(const std::array<std::pair<E, std::string_view>, N>& table, std::st
 template <typename E, std::size_t N>
 using Table = std::array<std::pair<E, std::string_view>, N>;
 
-#define RWS_ENUM_IMPL(E, tbl)                                                          \
+#define REMOTEWM_ENUM_IMPL(E, tbl)                                                          \
     std::string_view toString(E v) noexcept { return nameOf(tbl, v); }                 \
     bool fromString(std::string_view s, E& out) noexcept { return parseOf(tbl, s, out); }
 
@@ -155,29 +155,29 @@ constexpr Table<EndpointStatus, 13> kStatus{{
 
 }  // namespace
 
-RWS_ENUM_IMPL(OsFamily, kOs)
-RWS_ENUM_IMPL(Protocol, kProto)
-RWS_ENUM_IMPL(SessionMode, kMode)
-RWS_ENUM_IMPL(VisibilityTier, kTier)
-RWS_ENUM_IMPL(DisplayPolicy, kDisplay)
-RWS_ENUM_IMPL(FitMode, kFit)
-RWS_ENUM_IMPL(PersistencePolicy, kPersist)
-RWS_ENUM_IMPL(ControllerLockPolicy, kLock)
-RWS_ENUM_IMPL(FingerprintPolicy, kFp)
-RWS_ENUM_IMPL(AddressScope, kScope)
-RWS_ENUM_IMPL(AuthType, kAuth)
-RWS_ENUM_IMPL(ReauthPolicy, kReauth)
-RWS_ENUM_IMPL(PolicyRule, kRule)
-RWS_ENUM_IMPL(AudioPlaybackPolicy, kAudio)
-RWS_ENUM_IMPL(Orientation, kOrient)
-RWS_ENUM_IMPL(DesktopProjectionMode, kProjMode)
-RWS_ENUM_IMPL(DesktopProviderType, kProvider)
-RWS_ENUM_IMPL(PermissionState, kPerm)
-RWS_ENUM_IMPL(IdentityStability, kStab)
-RWS_ENUM_IMPL(ProjectionState, kProjState)
-RWS_ENUM_IMPL(ProjectionRoute, kRoute)
-RWS_ENUM_IMPL(AmbiguousSourcePolicy, kAmbig)
-RWS_ENUM_IMPL(EndpointStatus, kStatus)
+REMOTEWM_ENUM_IMPL(OsFamily, kOs)
+REMOTEWM_ENUM_IMPL(Protocol, kProto)
+REMOTEWM_ENUM_IMPL(SessionMode, kMode)
+REMOTEWM_ENUM_IMPL(VisibilityTier, kTier)
+REMOTEWM_ENUM_IMPL(DisplayPolicy, kDisplay)
+REMOTEWM_ENUM_IMPL(FitMode, kFit)
+REMOTEWM_ENUM_IMPL(PersistencePolicy, kPersist)
+REMOTEWM_ENUM_IMPL(ControllerLockPolicy, kLock)
+REMOTEWM_ENUM_IMPL(FingerprintPolicy, kFp)
+REMOTEWM_ENUM_IMPL(AddressScope, kScope)
+REMOTEWM_ENUM_IMPL(AuthType, kAuth)
+REMOTEWM_ENUM_IMPL(ReauthPolicy, kReauth)
+REMOTEWM_ENUM_IMPL(PolicyRule, kRule)
+REMOTEWM_ENUM_IMPL(AudioPlaybackPolicy, kAudio)
+REMOTEWM_ENUM_IMPL(Orientation, kOrient)
+REMOTEWM_ENUM_IMPL(DesktopProjectionMode, kProjMode)
+REMOTEWM_ENUM_IMPL(DesktopProviderType, kProvider)
+REMOTEWM_ENUM_IMPL(PermissionState, kPerm)
+REMOTEWM_ENUM_IMPL(IdentityStability, kStab)
+REMOTEWM_ENUM_IMPL(ProjectionState, kProjState)
+REMOTEWM_ENUM_IMPL(ProjectionRoute, kRoute)
+REMOTEWM_ENUM_IMPL(AmbiguousSourcePolicy, kAmbig)
+REMOTEWM_ENUM_IMPL(EndpointStatus, kStatus)
 
 std::string_view toPascalString(SessionMode m) noexcept {
     switch (m) {
@@ -310,4 +310,4 @@ bool projectionTransitionAllowed(ProjectionState from, ProjectionState to) noexc
     return false;
 }
 
-}  // namespace rws::domain
+}  // namespace remotewm::domain

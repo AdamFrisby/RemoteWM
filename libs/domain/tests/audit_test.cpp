@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
 
-#include "rws/domain/audit.h"
+#include "remotewm/domain/audit.h"
 
-using namespace rws;
-using namespace rws::domain;
+using namespace remotewm;
+using namespace remotewm::domain;
 
 TEST(Audit, TypeNamesRoundTrip) {
     for (int i = 0; i <= static_cast<int>(AuditEventType::PolicyChanged); ++i) {

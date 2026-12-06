@@ -13,16 +13,16 @@
 #include <random>
 #include <thread>
 
-#include "rws/frame/frame_ring.h"
+#include "remotewm/frame/frame_ring.h"
 
-using namespace rws::frame;
-using rws::ErrorCode;
+using namespace remotewm::frame;
+using remotewm::ErrorCode;
 
 namespace {
 
 std::string testName() {
     static std::atomic<unsigned> n{0};
-    return "/rws-test-" + std::to_string(::getpid()) + "-" + std::to_string(n++);
+    return "/remotewm-test-" + std::to_string(::getpid()) + "-" + std::to_string(n++);
 }
 
 std::uint32_t valueFor(std::uint64_t seq) { return static_cast<std::uint32_t>(seq * 2654435761u + 12345u); }
@@ -96,19 +96,19 @@ TEST(FrameRingGeometry, RejectsBadDimensions) {
 }
 
 TEST(FrameRingNames, Validation) {
-    EXPECT_TRUE(isValidRingName("/rws-abc-1"));
-    EXPECT_FALSE(isValidRingName("rws"));
+    EXPECT_TRUE(isValidRingName("/remotewm-abc-1"));
+    EXPECT_FALSE(isValidRingName("remotewm"));
     EXPECT_FALSE(isValidRingName("/"));
     EXPECT_FALSE(isValidRingName("/a/b"));
     EXPECT_FALSE(isValidRingName("/.."));
     EXPECT_FALSE(isValidRingName(std::string("/") + std::string(300, 'a')));
-    const auto sid = rws::SessionId::generate();
+    const auto sid = remotewm::SessionId::generate();
     const auto n1 = makeRingName(sid, 1), n2 = makeRingName(sid, 2);
     EXPECT_NE(n1, n2);
     EXPECT_TRUE(isValidRingName(n1));
-    EXPECT_EQ(n1.rfind("/rws-", 0), 0u);
+    EXPECT_EQ(n1.rfind("/remotewm-", 0), 0u);
     EXPECT_FALSE(FrameRingWriter::create("bad name", 4, 4));
-    EXPECT_EQ(FrameRingReader::open("/rws-test-does-not-exist").error().code, ErrorCode::NotFound);
+    EXPECT_EQ(FrameRingReader::open("/remotewm-test-does-not-exist").error().code, ErrorCode::NotFound);
 }
 
 TEST(FrameRing, CreateRejectsAndCleansUp) {
@@ -786,7 +786,7 @@ TEST(FrameRingMemfd, ReaderRejectsUnsealedWrongKindAndWrongSize) {
     auto makeCopy = [&](unsigned flags, std::uint64_t size, int seals) {
         auto w = FrameRingWriter::createMemfd(16, 16, 2);
         EXPECT_TRUE(w);
-        const int fd = ::memfd_create("rws-test", flags);
+        const int fd = ::memfd_create("remotewm-test", flags);
         EXPECT_GE(fd, 0);
         EXPECT_EQ(::ftruncate(fd, static_cast<off_t>(size)), 0);
         const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(size, geo->totalSize));
@@ -832,7 +832,7 @@ TEST(FrameRingMemfd, ReaderRejectsUnsealedWrongKindAndWrongSize) {
               ErrorCode::ProtocolError);
     // Sealed, right size, garbage header.
     {
-        const int fd = ::memfd_create("rws-test", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        const int fd = ::memfd_create("remotewm-test", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         ASSERT_GE(fd, 0);
         ASSERT_EQ(::ftruncate(fd, static_cast<off_t>(geo->totalSize)), 0);
         ASSERT_EQ(::fcntl(fd, F_ADD_SEALS, all), 0);
@@ -943,7 +943,7 @@ TEST(FrameRingMemfd, RelayCheckDoesNotConsume) {
     EXPECT_EQ(checkRingFd(w->fd(), bytes + 4096).error().code, ErrorCode::ProtocolError);
     EXPECT_NE(::fcntl(w->fd(), F_GETFD), -1) << "checkRingFd must not close the fd";
     EXPECT_EQ(checkRingFd(-1).error().code, ErrorCode::InvalidArgument);
-    const int unsealed = ::memfd_create("rws-test", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    const int unsealed = ::memfd_create("remotewm-test", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     ASSERT_GE(unsealed, 0);
     ASSERT_EQ(::ftruncate(unsealed, static_cast<off_t>(bytes)), 0);
     EXPECT_EQ(checkRingFd(unsealed, bytes).error().code, ErrorCode::ProtocolError);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""results.jsonl (rws-stream-bench) -> markdown tables. summarize.py FILE... [--profile P]"""
+"""results.jsonl (remotewm-stream-bench) -> markdown tables. summarize.py FILE... [--profile P]"""
 import json, sys, collections
 
 def f(x, d=1):

@@ -1,4 +1,4 @@
-// Shared helpers of the rws::transfer tests: a scratch directory next to the test's working directory (the
+// Shared helpers of the remotewm::transfer tests: a scratch directory next to the test's working directory (the
 // build tree on the data drive; never /tmp, which is RAM-backed on the dev machines).
 #pragma once
 #include <fcntl.h>
@@ -12,13 +12,13 @@
 #include <string>
 #include <vector>
 
-namespace rws::transfer::test {
+namespace remotewm::transfer::test {
 
 class ScratchDir {
 public:
     ScratchDir() {
-        const char* base = std::getenv("RWS_TEST_SCRATCH");
-        std::string tmpl = (base ? std::string(base) : std::filesystem::current_path().string()) + "/rws-transfer-test-XXXXXX";
+        const char* base = std::getenv("REMOTEWM_TEST_SCRATCH");
+        std::string tmpl = (base ? std::string(base) : std::filesystem::current_path().string()) + "/remotewm-transfer-test-XXXXXX";
         std::vector<char> buf(tmpl.begin(), tmpl.end());
         buf.push_back('\0');
         path_ = ::mkdtemp(buf.data());
@@ -53,4 +53,4 @@ inline std::vector<std::uint8_t> readFile(const std::string& path) {
     return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
 
-}  // namespace rws::transfer::test
+}  // namespace remotewm::transfer::test

@@ -7,12 +7,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "rws/wol/mac.h"
-#include "rws/wol/packet.h"
-#include "rws/wol/sender.h"
+#include "remotewm/wol/mac.h"
+#include "remotewm/wol/packet.h"
+#include "remotewm/wol/sender.h"
 
-using namespace rws;
-using namespace rws::wol;
+using namespace remotewm;
+using namespace remotewm::wol;
 
 namespace {
 struct UdpListener {
@@ -150,7 +150,7 @@ TEST(Sender, RejectsBadInput) {
     r.extraAddresses = {"example.com"};
     EXPECT_EQ(sendOnce(r).error().code, ErrorCode::InvalidArgument);
     r.extraAddresses.clear();
-    r.interfaceName = "rws-nonexistent0";
+    r.interfaceName = "remotewm-nonexistent0";
     EXPECT_EQ(sendOnce(r).error().code, ErrorCode::NotFound);
     r.interfaceName.clear();
     r.explicitTargets.clear();

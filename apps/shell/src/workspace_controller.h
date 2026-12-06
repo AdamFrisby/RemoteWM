@@ -1,4 +1,4 @@
-// Layout side of the shell (design §11, §27): local display topology -> topology profile -> rws::layout::solve ->
+// Layout side of the shell (design §11, §27): local display topology -> topology profile -> remotewm::layout::solve ->
 // per-display tile geometry. Owns focus (which tile), temporary geometry (maximise / peek / PiP / swap, never
 // written to the saved layout), the zone editor's working copy, the hot-plug debouncer and the per-session
 // remote-resize governors. Knows nothing about keys or pointers: ShellController follows focusChanged().
@@ -14,11 +14,11 @@
 #include <memory>
 #include <optional>
 
-#include "rws/layout/focus.h"
-#include "rws/layout/solver.h"
-#include "rws/layout/stability.h"
-#include "rws/layout/topology.h"
-#include "rws/layout/zones.h"
+#include "remotewm/layout/focus.h"
+#include "remotewm/layout/solver.h"
+#include "remotewm/layout/stability.h"
+#include "remotewm/layout/topology.h"
+#include "remotewm/layout/zones.h"
 #include "shell_backend.h"
 #include "shell_settings.h"
 
@@ -75,26 +75,26 @@ public:
     bool swapped() const { return m_swap.has_value(); }
     QString topologyName() const { return QString::fromStdString(m_profile.name); }
     QString topologyState() const {
-        return m_debouncer.state() == rws::layout::TopologyDebouncer::State::Stable ? QStringLiteral("stable")
+        return m_debouncer.state() == remotewm::layout::TopologyDebouncer::State::Stable ? QStringLiteral("stable")
                                                                                     : QStringLiteral("settling");
     }
     bool remapped() const { return m_remapped; }
     QString remapSummary() const { return m_remapSummary; }
 
     // ---- topology (§27.4) ----
-    void setDebounce(rws::layout::DebounceConfig cfg);
-    void setInitialTopology(const rws::layout::Topology& t);
+    void setDebounce(remotewm::layout::DebounceConfig cfg);
+    void setInitialTopology(const remotewm::layout::Topology& t);
     // The OS reported a display change. Debounced; windows and tiles follow once it settles.
-    void onDisplayChange(const rws::layout::Topology& t);
-    const rws::layout::Topology& topology() const { return m_topology; }
-    const rws::layout::TopologyProfile& profile() const { return m_profile; }
-    const rws::layout::MatchResult& match() const { return m_match; }
+    void onDisplayChange(const remotewm::layout::Topology& t);
+    const remotewm::layout::Topology& topology() const { return m_topology; }
+    const remotewm::layout::TopologyProfile& profile() const { return m_profile; }
+    const remotewm::layout::MatchResult& match() const { return m_match; }
     // Where the tiles of a display may go: the stage of that display's shell window, in global logical coordinates.
     Q_INVOKABLE void setStageRect(int displayIndex, qreal x, qreal y, qreal w, qreal h);
     QRectF stageRect(int displayIndex) const;
     // Last solve result (tests, diagnostics).
-    const rws::layout::SolvedLayout& solved() const { return m_solved; }
-    const rws::layout::WorkspaceLayout& effectiveLayout() const { return m_layout; }
+    const remotewm::layout::SolvedLayout& solved() const { return m_solved; }
+    const remotewm::layout::WorkspaceLayout& effectiveLayout() const { return m_layout; }
     bool layoutIsAutomatic() const { return m_auto; }
     bool layoutIsVariant() const { return m_variant; }
     // Id of the stored workspace whose layout is shown: the active workspace, or its variant for this topology.
@@ -176,48 +176,48 @@ private:
         int display = -1;
         std::string alias;
         double aspect = 16.0 / 9.0;
-        std::vector<rws::layout::Zone> zones;  // zones of `alias` only
-        rws::ZoneId selected;
+        std::vector<remotewm::layout::Zone> zones;  // zones of `alias` only
+        remotewm::ZoneId selected;
         QString templateName, message;
     };
     struct Governor {
-        rws::layout::ResizeGovernor gov;
-        rws::layout::PixelSize lastTile;
+        remotewm::layout::ResizeGovernor gov;
+        remotewm::layout::PixelSize lastTile;
     };
 
     void rebuild();  // effective layout + solve + publish
     void scheduleRebuild();
     void resolveActive();
     void selectProfile();
-    rws::layout::Topology stageTopology() const;
-    rws::layout::WorkspaceLayout automaticLayout(const QString& workspaceId, const QString& name) const;
+    remotewm::layout::Topology stageTopology() const;
+    remotewm::layout::WorkspaceLayout automaticLayout(const QString& workspaceId, const QString& name) const;
     // Effective layout of a saved workspace under the current profile; sets *solveProfile / *match accordingly.
-    rws::layout::WorkspaceLayout effectiveFor(const WorkspaceInfo& info, rws::layout::TopologyProfile* solveProfile,
-                                              rws::layout::MatchResult* match, bool* variant) const;
-    static rws::WorkspaceId variantIdFor(const QString& baseId, const QString& profileId);
-    const WorkspaceInfo* variantInfo(const QString& baseId, const rws::TopologyProfileId& profile) const;
+    remotewm::layout::WorkspaceLayout effectiveFor(const WorkspaceInfo& info, remotewm::layout::TopologyProfile* solveProfile,
+                                              remotewm::layout::MatchResult* match, bool* variant) const;
+    static remotewm::WorkspaceId variantIdFor(const QString& baseId, const QString& profileId);
+    const WorkspaceInfo* variantInfo(const QString& baseId, const remotewm::TopologyProfileId& profile) const;
     void importLegacyVariants();
     void publishWorkspaces();
     void publishDisplays();
-    void applyTemp(rws::layout::TemporaryState& t) const;
+    void applyTemp(remotewm::layout::TemporaryState& t) const;
     void setFocusInternal(const QString& tileId);
     Temp& temp();
     void storeTemp();
     void loadTemp();
     QString tempKey() const;
-    bool commit(rws::layout::WorkspaceLayout layout, const QString& what);
-    void materialiseZones(rws::layout::WorkspaceLayout& layout) const;
-    static void normaliseIds(rws::layout::WorkspaceLayout& layout);
-    void handleTopologyActions(const std::vector<rws::layout::TopologyAction>& actions);
+    bool commit(remotewm::layout::WorkspaceLayout layout, const QString& what);
+    void materialiseZones(remotewm::layout::WorkspaceLayout& layout) const;
+    static void normaliseIds(remotewm::layout::WorkspaceLayout& layout);
+    void handleTopologyActions(const std::vector<remotewm::layout::TopologyAction>& actions);
     void armTopologyTimer();
     void feedGovernors(bool animating);
     void pollGovernors();
     void reportTiers();
-    std::optional<rws::layout::Direction> parseDirection(const QString& d) const;
-    QString neighbour(const QString& tileId, rws::layout::Direction d) const;
-    const rws::layout::Zone* zoneOfTile(const rws::layout::WorkspaceLayout& l,
-                                        const rws::layout::TilePlacement& t) const;
-    std::string primaryAlias(const rws::layout::TopologyProfile& p) const;
+    std::optional<remotewm::layout::Direction> parseDirection(const QString& d) const;
+    QString neighbour(const QString& tileId, remotewm::layout::Direction d) const;
+    const remotewm::layout::Zone* zoneOfTile(const remotewm::layout::WorkspaceLayout& l,
+                                        const remotewm::layout::TilePlacement& t) const;
+    std::string primaryAlias(const remotewm::layout::TopologyProfile& p) const;
     void editTouched(const QString& message = {});
     std::chrono::milliseconds now() const { return std::chrono::milliseconds(m_clock.elapsed()); }
 
@@ -228,21 +228,21 @@ private:
     QElapsedTimer m_clock;
     QTimer m_rebuildTimer, m_topologyTimer, m_governorTimer, m_animationTimer;
 
-    rws::layout::Topology m_topology;
-    rws::layout::TopologyDebouncer m_debouncer;
-    rws::layout::TopologyProfile m_profile;  // selected for m_topology
-    rws::layout::MatchResult m_match;
+    remotewm::layout::Topology m_topology;
+    remotewm::layout::TopologyDebouncer m_debouncer;
+    remotewm::layout::TopologyProfile m_profile;  // selected for m_topology
+    remotewm::layout::MatchResult m_match;
     QHash<int, QRectF> m_stage;
 
     QString m_activeId;  // active workspace id ("" = automatic)
     const WorkspaceInfo* m_activeInfo = nullptr;
-    rws::layout::WorkspaceLayout m_layout;        // effective layout being shown
-    rws::layout::TopologyProfile m_solveProfile;  // profile the effective layout was saved for
-    rws::layout::MatchResult m_solveMatch;
-    rws::layout::SolvedLayout m_solved;
+    remotewm::layout::WorkspaceLayout m_layout;        // effective layout being shown
+    remotewm::layout::TopologyProfile m_solveProfile;  // profile the effective layout was saved for
+    remotewm::layout::MatchResult m_solveMatch;
+    remotewm::layout::SolvedLayout m_solved;
     bool m_auto = false, m_variant = false, m_remapped = false, m_overview = false;
     QString m_remapSummary;
-    QHash<QString, rws::layout::WorkspaceLayout> m_optimistic;  // saved but not yet echoed by the backend
+    QHash<QString, remotewm::layout::WorkspaceLayout> m_optimistic;  // saved but not yet echoed by the backend
     QSet<QString> m_importing;                                  // legacy shell.json variants being handed over
 
     QString m_focused, m_previous, m_maximised, m_peek;
@@ -250,7 +250,7 @@ private:
     std::optional<std::pair<QString, QString>> m_swap;
     QHash<QString, Temp> m_tempByKey;  // "<workspace>|<profile>" -> ephemeral state (§11.5 step 5)
     QString m_tempLoadedKey;
-    rws::layout::FocusHistory m_history;
+    remotewm::layout::FocusHistory m_history;
     QString m_pendingFocusEndpoint;
 
     Edit m_edit;
@@ -258,7 +258,7 @@ private:
     bool m_resizeFrozen = false;
     int m_resizeRequests = 0;
     QHash<QString, quint64> m_reportedTier;
-    QHash<QString, rws::layout::FitMode> m_autoFit;  // endpoint id -> fit chosen while the layout is automatic
+    QHash<QString, remotewm::layout::FitMode> m_autoFit;  // endpoint id -> fit chosen while the layout is automatic
     bool m_initialFocusPending = true;
     int m_tilesRevision = 0;
 };

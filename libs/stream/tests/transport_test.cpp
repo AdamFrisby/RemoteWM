@@ -1,10 +1,10 @@
 #include <gtest/gtest.h>
 
-#include "rws/stream/quic_transport.h"
-#include "rws/stream/udp_transport.h"
+#include "remotewm/stream/quic_transport.h"
+#include "remotewm/stream/udp_transport.h"
 #include "test_support.h"
 
-using namespace rws::stream;
+using namespace remotewm::stream;
 
 namespace {
 std::vector<std::uint8_t> psk(std::uint8_t v) { return std::vector<std::uint8_t>(32, v); }

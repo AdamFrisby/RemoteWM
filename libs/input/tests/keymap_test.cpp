@@ -2,9 +2,9 @@
 
 #include <set>
 
-#include "rws/input/keymap.h"
+#include "remotewm/input/keymap.h"
 
-using namespace rws::input;
+using namespace remotewm::input;
 
 TEST(Keymap, TableIsConsistent) {
     std::set<Usage> usages;

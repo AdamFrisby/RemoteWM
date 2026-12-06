@@ -2,11 +2,11 @@
 
 > **Status: complete.** Every call site listed below has been migrated and the defaults are flipped
 > (`kFdRingsByDefault = true`, `kInlineCredentialsByDefault = false` in both workers; the mock worker likewise).
-> rws-core refuses a worker that does not declare `accepts_fd_credentials` unless it was started with the test switch
+> remotewm-core refuses a worker that does not declare `accepts_fd_credentials` unless it was started with the test switch
 > `--allow-inline-worker-credentials`, hands ring descriptors to one ring reader, and neither announces nor lists
 > fd-only surfaces to a shell that subscribed without `accepts_fd_rings` (that shell gets a warning notification).
-> Still reachable for tests only: named rings (`rws-mock-worker --legacy-rings`, real workers with `--legacy-shm` / `RWS_FD_RINGS=0`,
-> `rws-frame-pattern`) and inline credentials (worker `--allow-inline-credentials` / mock `--legacy-credentials`
+> Still reachable for tests only: named rings (`remotewm-mock-worker --legacy-rings`, real workers with `--legacy-shm` / `REMOTEWM_FD_RINGS=0`,
+> `remotewm-frame-pattern`) and inline credentials (worker `--allow-inline-credentials` / mock `--legacy-credentials`
 > together with the core switch). The binding contract is `docs/protocol/worker-launch.md`; the rest of this document
 > is the record of what was changed.
 
@@ -31,7 +31,7 @@ stood on 2026-12-05.
 `ProvideCredential.credential_fd_passed` (field 5) already existed and is now the production variant;
 `inline_secret` (field 6) is test-only. No other message changed.
 
-### `rws::frame` (`rws/frame/frame_ring.h`)
+### `remotewm::frame` (`remotewm/frame/frame_ring.h`)
 
     static Result<FrameRingWriter> FrameRingWriter::createMemfd(uint32_t width, uint32_t height, uint32_t bufferCount = 3,
                                                                 PixelFormat = PixelFormat::Bgrx8888, uint32_t stride = 0);
@@ -42,12 +42,12 @@ stood on 2026-12-05.
     Status       checkRingFd(int fd, uint64_t announcedBytes = 0);    // relay-side check, does NOT consume fd
     unsigned     requiredRingSeals() noexcept;             // F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL
 
-`FrameRingWriter::create(name, ...)` / `FrameRingReader::open(name)` still work (tests, `rws-frame-pattern`);
+`FrameRingWriter::create(name, ...)` / `FrameRingReader::open(name)` still work (tests, `remotewm-frame-pattern`);
 `open(name)` now fails with `PermissionDenied` unless the object is owned by the caller and has mode `0600`.
 `name()` is empty for memfd rings. Everything else (begin/publish/acquire/release, layout, lock-free protocol)
 is unchanged.
 
-### `rws::ipc` (`rws/ipc/connection.h`, `client.h`, `framing.h`)
+### `remotewm::ipc` (`remotewm/ipc/connection.h`, `client.h`, `framing.h`)
 
     class ReceivedFds {                      // move-only owner of the fds of ONE message; closes what is not taken
         size_t size() const; bool empty() const;
@@ -65,7 +65,7 @@ is unchanged.
     // same three on Client: sendWithFds, sendSensitive, takeReceivedFds (also works for messages replayed after call())
     inline constexpr size_t kMaxFdsPerMessage = 4;
 
-Behavioural changes every user of `rws::ipc` should know:
+Behavioural changes every user of `remotewm::ipc` should know:
 
 - `Connection` no longer performs I/O through `QLocalSocket` (which would silently drop descriptors). It duplicates the
   socket's descriptor once connected and does all traffic itself (`sendmsg`/`recvmsg` + `QSocketNotifier`).
@@ -77,15 +77,15 @@ Behavioural changes every user of `rws::ipc` should know:
   byte-identical to before (hand-rolled framing in tests keeps working); the maximum frame length is now 2^29-1.
 - Descriptors that nobody takes during delivery are closed. **A queued connection to `messageReceived` cannot claim
   descriptors** (they are gone by the time the slot runs).
-- Do not call `rws::ipc::sendFd/recvFd` on a `Connection`'s socket any more (it desynchronises the framing).
+- Do not call `remotewm::ipc::sendFd/recvFd` on a `Connection`'s socket any more (it desynchronises the framing).
 
-### `rws::vault`
+### `remotewm::vault`
 
-    // rws::vault (Qt-free), rws/vault/one_shot_channel.h
+    // remotewm::vault (Qt-free), remotewm/vault/one_shot_channel.h
     Result<SecureBuffer> receiveCredentialOneShot(int fd, std::chrono::milliseconds timeout = 5s);   // consumes fd
     inline constexpr size_t kMaxCredentialOneShotBytes = 64 * 1024;
 
-    // NEW target rws::vault_ipc (links rws::vault + rws::ipc + rws::proto), rws/vault/credential_delivery.h
+    // NEW target remotewm::vault_ipc (links remotewm::vault + remotewm::ipc + remotewm::proto), remotewm/vault/credential_delivery.h
     Status sendCredentialOneShot(ipc::Connection&, const google::protobuf::MessageLite& requestMessage, SecureBuffer secret);
     Status sendCredentialOneShot(ipc::Connection&, v1::CoreToWorker& message, SecureBuffer secret);  // sets credential_fd_passed
     Status sendCredentialInlineForTests(ipc::Connection&, v1::CoreToWorker& message, SecureBuffer secret);
@@ -94,19 +94,19 @@ Behavioural changes every user of `rws::ipc` should know:
                                            InlineSecretPolicy = InlineSecretPolicy::Forbid,
                                            std::chrono::milliseconds timeout = 5s);
 
-`rws::vault_ipc` is defined in `libs/vault/CMakeLists.txt` only when `libs/ipc` was configured before `libs/vault`
-(true for the default module order; custom `RWS_MODULES` lists must keep `libs/ipc` ahead of `libs/vault`).
+`remotewm::vault_ipc` is defined in `libs/vault/CMakeLists.txt` only when `libs/ipc` was configured before `libs/vault`
+(true for the default module order; custom `REMOTEWM_MODULES` lists must keep `libs/ipc` ahead of `libs/vault`).
 
 ## 1. Build files
 
 | File | Change |
 |---|---|
-| `workers/vnc/worker/CMakeLists.txt`, `workers/rdp/worker/CMakeLists.txt` | add `rws::vault_ipc` to `target_link_libraries`; extend the guard: `if(NOT TARGET rws::ipc OR NOT TARGET rws::frame OR NOT TARGET rws::input OR NOT TARGET rws::vault_ipc)` |
-| `tools/mock-worker/CMakeLists.txt` | add `rws::vault_ipc` (guard likewise) |
-| `workers/vnc/CMakeLists.txt` (worker integration test), `tests/integration/rdp/CMakeLists.txt` | add `rws::vault_ipc` |
-| `apps/core/CMakeLists.txt` | add `rws::vault_ipc` next to `rws::vault` |
-| `libs/render`, `apps/shell` | nothing (already link `rws::frame` / `rws::ipc`) |
-| Stream build commands | any `RWS_MODULES` list that contains a worker or the mock worker now also needs `libs/vault` (after `libs/ipc`) |
+| `workers/vnc/worker/CMakeLists.txt`, `workers/rdp/worker/CMakeLists.txt` | add `remotewm::vault_ipc` to `target_link_libraries`; extend the guard: `if(NOT TARGET remotewm::ipc OR NOT TARGET remotewm::frame OR NOT TARGET remotewm::input OR NOT TARGET remotewm::vault_ipc)` |
+| `tools/mock-worker/CMakeLists.txt` | add `remotewm::vault_ipc` (guard likewise) |
+| `workers/vnc/CMakeLists.txt` (worker integration test), `tests/integration/rdp/CMakeLists.txt` | add `remotewm::vault_ipc` |
+| `apps/core/CMakeLists.txt` | add `remotewm::vault_ipc` next to `remotewm::vault` |
+| `libs/render`, `apps/shell` | nothing (already link `remotewm::frame` / `remotewm::ipc`) |
+| Stream build commands | any `REMOTEWM_MODULES` list that contains a worker or the mock worker now also needs `libs/vault` (after `libs/ipc`) |
 
 ## 2. Workers (`workers/vnc/worker/main.cpp`, `workers/rdp/worker/main.cpp`)
 
@@ -126,7 +126,7 @@ Before:
 
 After (`shared_ptr` because `toMain()` stores the lambda in a copyable `std::function`):
 
-    #include "rws/vault/credential_delivery.h"   // also brings rws::vault::UniqueFd
+    #include "remotewm/vault/credential_delivery.h"   // also brings remotewm::vault::UniqueFd
 
     struct SurfaceEvent {  // engine thread -> Qt thread
         std::shared_ptr<vault::UniqueFd> ringFd;   // duplicate of the sealed memfd; closed with the last copy of the event
@@ -278,7 +278,7 @@ message, so this is microseconds in practice and bounded by the 5 s timeout.
     worker.setInlinePolicy(allowInline ? vault::InlineSecretPolicy::AllowForTestsOnly : vault::InlineSecretPolicy::Forbid);
 
 Core never passes this flag. Prefer migrating the tests to the one-shot path (section 6) and not adding the flag to
-`rws-vnc-worker` / `rws-rdp-worker` at all; it is described here for the mock worker.
+`remotewm-vnc-worker` / `remotewm-rdp-worker` at all; it is described here for the mock worker.
 
 ## 3. Mock worker (`tools/mock-worker/main.cpp`)
 
@@ -517,7 +517,7 @@ serialised frame is zeroised.
 
 ## 5. Shell / render (`libs/render`, `apps/shell/src/core_backend.*`)
 
-### 5.1 `rws::render::ShmFrameSource`
+### 5.1 `remotewm::render::ShmFrameSource`
 
 Header, before:
 
@@ -550,7 +550,7 @@ Source:
 `CoreBackend::onMessage`, before:
 
     void CoreBackend::onMessage(const QByteArray& payload) {
-        auto parsed = rws::ipc::parseMessage<v1::CoreToClient>(payload);
+        auto parsed = remotewm::ipc::parseMessage<v1::CoreToClient>(payload);
         if (!parsed) return;
         ...
         } else if (parsed->has_event()) {
@@ -561,8 +561,8 @@ After (the existing `connect(&m_client, &Client::messageReceived, this, &CoreBac
 connection, which is what `takeReceivedFds()` needs; do not make it queued):
 
     void CoreBackend::onMessage(const QByteArray& payload) {
-        rws::ipc::ReceivedFds fds = m_client.takeReceivedFds();
-        auto parsed = rws::ipc::parseMessage<v1::CoreToClient>(payload);
+        remotewm::ipc::ReceivedFds fds = m_client.takeReceivedFds();
+        auto parsed = remotewm::ipc::parseMessage<v1::CoreToClient>(payload);
         if (!parsed) return;
         ...
         } else if (parsed->has_event()) {
@@ -580,15 +580,15 @@ connection, which is what `takeReceivedFds()` needs; do not make it queued):
     s.shmName = shm.shm_name();
     s.generation = shm.generation();
     std::string err;
-    s.source = shm.shm_name().empty() ? nullptr : rws::render::ShmFrameSource::open(shm.shm_name(), &err);
+    s.source = shm.shm_name().empty() ? nullptr : remotewm::render::ShmFrameSource::open(shm.shm_name(), &err);
     if (!s.source) {
-        rws::log::warn("shell.core", "surface_open_failed", {{"reason", err.empty() ? "no shm name (fd passing is not supported by the shell yet)" : err}});
+        remotewm::log::warn("shell.core", "surface_open_failed", {{"reason", err.empty() ? "no shm name (fd passing is not supported by the shell yet)" : err}});
         reg->remove(surfaceKey(id));
         return;
     }
     reg->add(surfaceKey(id), s.source);
 
-After (`rws::ipc::ReceivedFds* fds` is the new third parameter):
+After (`remotewm::ipc::ReceivedFds* fds` is the new third parameter):
 
     const auto& shm = info.shm();
     if (!shm.ring_fd_attached() || !fds) {
@@ -604,9 +604,9 @@ After (`rws::ipc::ReceivedFds* fds` is the new third parameter):
     if (s.source && s.generation == shm.generation()) return;      // duplicate announcement; `fds` closes itself
     std::string err = "surface announcement without exactly one descriptor";
     s.generation = shm.generation();
-    s.source = fds->size() == 1 ? rws::render::ShmFrameSource::openFd(fds->take(0), &err) : nullptr;
+    s.source = fds->size() == 1 ? remotewm::render::ShmFrameSource::openFd(fds->take(0), &err) : nullptr;
     if (!s.source) {
-        rws::log::warn("shell.core", "surface_open_failed", {{"reason", err}});
+        remotewm::log::warn("shell.core", "surface_open_failed", {{"reason", err}});
         reg->remove(surfaceKey(id));
         m_surfaces.erase(id);       // so a later, valid announcement of the same generation is not ignored
         return;
@@ -655,7 +655,7 @@ Assertions of the form `EXPECT_FALSE(frame::FrameRingReader::open(oldName).has_v
 `"ring not unlinked on exit"` have no equivalent: there is no name. Replace them with the positive property the memfd
 gives — a reader opened before the resize/exit stays valid: `EXPECT_TRUE(reader->acquireLatest(frame::AcquireMode::AllowRepeat))`
 after the worker has announced `FrameSurfaceDestroyed` / exited — and, if a leak check is wanted, assert that
-`/dev/shm` contains no `rws-<session>` entry.
+`/dev/shm` contains no `remotewm-<session>` entry.
 
 Credential, before:
 
@@ -701,7 +701,7 @@ No change required (named mode is kept for it). Optional: a `--memfd` mode is no
    would both write the control page of the same ring (pin/ack) and corrupt each other's view. This was already true
    with names; it becomes easier to hit because delivery is automatic. Restrict ring delivery to one shell
    (e.g. the first `CLIENT_KIND_SHELL` subscriber) until the ring grows per-reader control state.
-5. **Workers and the mock worker gain a dependency on `rws::vault` (libsodium)** through `rws::vault_ipc`, and module
+5. **Workers and the mock worker gain a dependency on `remotewm::vault` (libsodium)** through `remotewm::vault_ipc`, and module
    lists for partial builds grow accordingly (section 1).
 6. **The reader's descriptor is writable.** `F_SEAL_WRITE` cannot be applied (the worker keeps writable mappings),
    and the reader needs a writable mapping of the control page, so the shell holds an fd through which it *could*

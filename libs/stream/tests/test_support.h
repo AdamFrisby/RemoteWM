@@ -10,10 +10,10 @@
 #include <string>
 #include <vector>
 
-#include "rws/stream/packetizer.h"
-#include "rws/stream/transport.h"
+#include "remotewm/stream/packetizer.h"
+#include "remotewm/stream/transport.h"
 
-namespace rws::stream::test {
+namespace remotewm::stream::test {
 
 // Self-signed Ed25519 certificate + 0600 key in `dir`.
 inline void makeCert(const std::string& dir, const std::string& name) {
@@ -63,4 +63,4 @@ inline bool pump(std::vector<Transport*> ts, const std::function<bool()>& done, 
     return done();
 }
 
-}  // namespace rws::stream::test
+}  // namespace remotewm::stream::test

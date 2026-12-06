@@ -1,4 +1,4 @@
-// rws-core: local API server, persistence wiring and command registry.
+// remotewm-core: local API server, persistence wiring and command registry.
 #include "core.h"
 
 #include <algorithm>
@@ -12,17 +12,18 @@
 #include <QThreadPool>
 
 #include "dev_sealer.h"
-#ifdef RWS_CORE_HAVE_DBUS
+#ifdef REMOTEWM_CORE_HAVE_DBUS
 #include "lock_watcher.h"
 #endif
 #include "persist.h"
-#include "rws/base/log.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/framing.h"
-#include "rws/ipc/paths.h"
-#include "rws/network/probe.h"
+#include "remotewm/base/legacy_paths.h"
+#include "remotewm/base/log.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/framing.h"
+#include "remotewm/ipc/paths.h"
+#include "remotewm/network/probe.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 using session::SessionState;
 namespace {
@@ -55,12 +56,18 @@ Status Core::start() {
     dataDir_ = options_.dataDir;
     if (dataDir_.isEmpty()) {
         const QByteArray xdg = qgetenv("XDG_DATA_HOME");
-        dataDir_ = (xdg.isEmpty() ? QDir::homePath() + "/.local/share" : QString::fromLocal8Bit(xdg)) + "/rws";
+        const QString base = xdg.isEmpty() ? QDir::homePath() + "/.local/share" : QString::fromLocal8Bit(xdg);
+        dataDir_ = base + "/remotewm";
+        // State from before the RemoteWM rename lived in $XDG_DATA_HOME/rws: move it once (database, vault, companion
+        // identities and enrolments), never over an existing new directory.
+        (void)migrateLegacyPath((base + "/rws").toStdString(), dataDir_.toStdString());
     }
     if (auto s = ipc::ensurePrivateDir(dataDir_); !s) return s;
+    (void)migrateLegacyDatabase(std::filesystem::path(dataDir_.toStdString()) / "rws.sqlite",
+                                std::filesystem::path(dataDir_.toStdString()) / "remotewm.sqlite");
     storage::StoreOptions so;
     so.appVersion = kCoreVersion;
-    auto store = storage::Store::open(std::filesystem::path(dataDir_.toStdString()) / "rws.sqlite", so);
+    auto store = storage::Store::open(std::filesystem::path(dataDir_.toStdString()) / "remotewm.sqlite", so);
     if (!store) return std::unexpected(store.error());
     store_ = std::move(*store);
     if (auto id = store_->settings.value("core.controller_id"); id && *id) {
@@ -87,7 +94,7 @@ Status Core::start() {
         log::warn(kLog, "client.rejected_uid", {{"uid", uid}});
     });
     if (auto s = server_->listen(socketPath_); !s) return s;
-#ifdef RWS_CORE_HAVE_DBUS
+#ifdef REMOTEWM_CORE_HAVE_DBUS
     if (options_.watchDesktopLock) {
         auto* watcher = new LockWatcher({[this](bool locked) { handleControllerLock(locked); },
                                          [this](bool sleeping) { handlePrepareForSleep(sleeping); }},
@@ -1002,7 +1009,7 @@ Status Core::invokeCommand(const v1::InvokeCommandRequest& req, v1::InvokeComman
     count("commands_invoked");
     if (h == handlers_.end()) {
         count("commands_unsupported");
-        return fail(ErrorCode::Unsupported, "command '" + d->id + "' is not implemented by rws-core");
+        return fail(ErrorCode::Unsupported, "command '" + d->id + "' is not implemented by remotewm-core");
     }
     auto st = h->second(all, out->mutable_result());
     log::info(kLog, "command.invoked", {{"command", d->id}, {"ok", st.has_value()}});
@@ -1475,4 +1482,4 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
     if (id != 0) sendResponse(c, std::move(r));
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

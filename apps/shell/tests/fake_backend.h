@@ -6,8 +6,8 @@
 #include <QStringList>
 #include <ostream>
 
-#include "rws/input/keymap.h"
-#include "rws/layout/topology.h"
+#include "remotewm/input/keymap.h"
+#include "remotewm/layout/topology.h"
 #include "shell_backend.h"
 
 class FakeBackend : public ShellBackend {
@@ -19,19 +19,19 @@ public:
         QSize remote{1920, 1080};
         // ADR 0011: "agent" | "rail" | "" (agentless: shown as its own remote desktop in desktop mode)
         QString seamlessSource = QStringLiteral("agent");
-        QString tier;  // EndpointStatus.tier (ADR 0011): "" unknown | rws_host | agentless_rdp[_remoteapp] | agentless_vnc
+        QString tier;  // EndpointStatus.tier (ADR 0011): "" unknown | remotewm_host | agentless_rdp[_remoteapp] | agentless_vnc
     };
     FakeBackend() { setCoreState(QStringLiteral("connected")); }
 
     static QString endpointId(const QString& alias) {
-        return rws::shell::idString(rws::layout::deterministicUuid("fake-endpoint:" + alias.toStdString()));
+        return remotewm::shell::idString(remotewm::layout::deterministicUuid("fake-endpoint:" + alias.toStdString()));
     }
     static QString sessionIdFor(const QString& alias) {
-        return rws::shell::idString(rws::layout::deterministicUuid("fake-session:" + alias.toStdString()));
+        return remotewm::shell::idString(remotewm::layout::deterministicUuid("fake-session:" + alias.toStdString()));
     }
-    QString aliasOfSession(const rws::SessionId& s) const {
+    QString aliasOfSession(const remotewm::SessionId& s) const {
         for (const Ep& e : eps)
-            if (sessionIdFor(e.alias) == rws::shell::idString(s))
+            if (sessionIdFor(e.alias) == remotewm::shell::idString(s))
                 return e.alias;
         return QStringLiteral("?");
     }
@@ -241,7 +241,7 @@ public:
     }
 
     QString persistenceLabel() const override { return QStringLiteral("fake"); }
-    void saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool activate) override {
+    void saveWorkspace(const remotewm::layout::WorkspaceLayout& layout, bool activate) override {
         log << QStringLiteral("save_workspace:%1:%2 zones:%3 tiles")
                    .arg(QString::fromStdString(layout.name))
                    .arg(layout.zones.size())
@@ -259,10 +259,10 @@ public:
             stored.push_back(i);
         }
         if (activate)
-            activeId = rws::shell::idString(layout.id);
+            activeId = remotewm::shell::idString(layout.id);
         setWorkspaces(stored, activeId);
     }
-    void saveTopologyProfile(const rws::layout::TopologyProfile& p) override {
+    void saveTopologyProfile(const remotewm::layout::TopologyProfile& p) override {
         log << QStringLiteral("save_topology:") + QString::fromStdString(p.name);
         auto all = m_profiles;
         bool found = false;
@@ -279,26 +279,26 @@ public:
         log << QStringLiteral("cmd:") + id;
         if (id == QLatin1String("workspace.activate")) {
             for (const auto& w : stored)
-                if (rws::shell::idString(w.layout.id) == args.value("id").toString() ||
+                if (remotewm::shell::idString(w.layout.id) == args.value("id").toString() ||
                     (args.contains("slot") && w.layout.directSlot == args.value("slot").toInt()))
-                    activeId = rws::shell::idString(w.layout.id);
+                    activeId = remotewm::shell::idString(w.layout.id);
             setWorkspaces(stored, activeId);
         }
         if (id == QLatin1String("security.shield"))
             setShield(args.value("enabled").toBool());
         return true;
     }
-    void sendKey(const rws::SessionId& s, const rws::input::KeyEvent& ev, quint64 windowId) override {
-        const rws::input::KeyInfo* k = rws::input::keyInfo(ev.usage);
+    void sendKey(const remotewm::SessionId& s, const remotewm::input::KeyEvent& ev, quint64 windowId) override {
+        const remotewm::input::KeyInfo* k = remotewm::input::keyInfo(ev.usage);
         log << QStringLiteral("key:%1:%2:%3%4%5")
                    .arg(aliasOfSession(s), ev.pressed ? "down" : "up",
                         k ? QString::fromLatin1(k->name) : QStringLiteral("text"))
                    .arg(ev.pressed && ev.modifiers ? QStringLiteral(":mods=%1").arg(ev.modifiers) : QString(),
                         windowId ? QStringLiteral(":win=%1").arg(windowId) : QString());
     }
-    void sendPointer(const rws::SessionId& s, const rws::input::PointerEvent& ev, quint32 buttons, quint64 windowId,
+    void sendPointer(const remotewm::SessionId& s, const remotewm::input::PointerEvent& ev, quint32 buttons, quint64 windowId,
                      const QString& surfaceId) override {
-        using K = rws::input::PointerEvent::Kind;
+        using K = remotewm::input::PointerEvent::Kind;
         log << QStringLiteral("ptr:%1:%2:%3,%4:buttons=%5%6%7")
                    .arg(aliasOfSession(s), ev.kind == K::Move    ? "move"
                                            : ev.kind == K::Wheel ? "wheel"
@@ -310,7 +310,7 @@ public:
                    .arg(windowId ? QStringLiteral(":win=%1").arg(windowId) : QString(),
                         surfaceId.isEmpty() ? QString() : QStringLiteral(":") + surfaceId);
     }
-    void releaseAllInput(const rws::SessionId& s) override {
+    void releaseAllInput(const remotewm::SessionId& s) override {
         log << QStringLiteral("release_all:") + aliasOfSession(s);
     }
     void reportFocus(const FocusReport& f) override {
@@ -324,10 +324,10 @@ public:
         lastFocus = f;
     }
     void reportTileGeometry(const TileReport& t) override { tileReports.push_back(t); }
-    void reportTopology(const rws::layout::Topology& t) override {
+    void reportTopology(const remotewm::layout::Topology& t) override {
         log << QStringLiteral("topology:%1 displays").arg(t.displays.size());
     }
-    bool requestRemoteResize(const rws::SessionId& s, const QSize& px) override {
+    bool requestRemoteResize(const remotewm::SessionId& s, const QSize& px) override {
         log << QStringLiteral("resize:%1:%2x%3").arg(aliasOfSession(s)).arg(px.width()).arg(px.height());
         return true;
     }
@@ -392,7 +392,7 @@ public:
     bool applySizeCommands = false, applyWindowCommands = false;
     std::vector<Ep> eps;
     std::vector<WorkspaceInfo> stored;
-    std::vector<rws::layout::WorkspaceLayout> saved;
+    std::vector<remotewm::layout::WorkspaceLayout> saved;
     std::vector<TileReport> tileReports;
     QVariantList windows;
     QString activeId;

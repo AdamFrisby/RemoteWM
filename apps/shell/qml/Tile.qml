@@ -1,5 +1,5 @@
 import QtQuick
-import Rws.Render
+import RemoteWM.Render
 
 Item {
     id: tile
@@ -67,7 +67,7 @@ Item {
         hoverEnabled: true
         acceptedButtons: Qt.AllButtons
         // cursor: set by the RemoteSurface above (localCursor / cursorTarget)
-        // Item coordinates -> remote framebuffer pixel through rws::layout (computeFit + tileToRemote, §13.2):
+        // Item coordinates -> remote framebuffer pixel through remotewm::layout (computeFit + tileToRemote, §13.2):
         // (-1,-1) outside the content rectangle, clamped to the edge while a button is held (drag).
         function send(kind, mouse) {
             var p = surface.mapToRemote(mouse.x, mouse.y, pressedButtons !== 0 && kind !== 1)
@@ -175,7 +175,7 @@ Item {
             Chip {
                 visible: (!tile.compact || tile.thumbnail) && !tile.isProjection
                 // ADR 0013: the native stream shows the desktop (the profile's protocol is its fallback)
-                text: (tile.ep.displayTransport === "rws_stream" ? "STREAM" : (tile.ep.protocol || "")) + " · " + (tile.ep.sessionModeLabel || "")
+                text: (tile.ep.displayTransport === "remotewm_stream" ? "STREAM" : (tile.ep.protocol || "")) + " · " + (tile.ep.sessionModeLabel || "")
                 mono: true
                 fg: tile.ep.sessionMode === "console" ? Theme.warn : Theme.textDim
                 stroke: tile.ep.sessionMode === "console" ? Theme.alpha(Theme.warn, 0.5) : "transparent"

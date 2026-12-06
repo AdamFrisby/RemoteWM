@@ -5,12 +5,12 @@
 #include <cstring>
 #include <filesystem>
 
-#include "rws/transfer/manifest.h"
+#include "remotewm/transfer/manifest.h"
 #include "test_util.h"
 
-using namespace rws;
-using namespace rws::transfer;
-using namespace rws::transfer::test;
+using namespace remotewm;
+using namespace remotewm::transfer;
+using namespace remotewm::transfer::test;
 
 TEST(Sha256, NistVectors) {
     auto hex = [](std::string_view s) {

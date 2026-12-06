@@ -1,4 +1,4 @@
-#include "rws/storage/database.h"
+#include "remotewm/storage/database.h"
 
 #include <sqlite3.h>
 #include <sys/stat.h>
@@ -6,7 +6,7 @@
 #include <chrono>
 #include <cstring>
 
-namespace rws::storage {
+namespace remotewm::storage {
 
 std::int64_t nowMs() {
     using namespace std::chrono;
@@ -285,7 +285,7 @@ Status Database::backupTo(const std::filesystem::path& destination) {
 
 Result<Transaction> Transaction::begin(Database& db) {
     int depth = db.txDepth_ + 1;
-    Status s = depth == 1 ? db.exec("BEGIN IMMEDIATE") : db.exec("SAVEPOINT rws_sp_" + std::to_string(depth));
+    Status s = depth == 1 ? db.exec("BEGIN IMMEDIATE") : db.exec("SAVEPOINT remotewm_sp_" + std::to_string(depth));
     if (!s) return std::unexpected(s.error());
     db.txDepth_ = depth;
     return Transaction(&db, depth);
@@ -296,7 +296,7 @@ Transaction::~Transaction() { rollback(); }
 
 Status Transaction::commit() {
     if (!db_) return fail(ErrorCode::InvalidArgument, "transaction already finished");
-    Status s = depth_ == 1 ? db_->exec("COMMIT") : db_->exec("RELEASE rws_sp_" + std::to_string(depth_));
+    Status s = depth_ == 1 ? db_->exec("COMMIT") : db_->exec("RELEASE remotewm_sp_" + std::to_string(depth_));
     if (!s) {
         rollback();
         return s;
@@ -311,7 +311,7 @@ void Transaction::rollback() noexcept {
     if (depth_ == 1) {
         (void)db_->exec("ROLLBACK");
     } else {
-        const std::string sp = "rws_sp_" + std::to_string(depth_);
+        const std::string sp = "remotewm_sp_" + std::to_string(depth_);
         (void)db_->exec("ROLLBACK TO " + sp);
         (void)db_->exec("RELEASE " + sp);
     }
@@ -319,4 +319,4 @@ void Transaction::rollback() noexcept {
     db_ = nullptr;
 }
 
-}  // namespace rws::storage
+}  // namespace remotewm::storage

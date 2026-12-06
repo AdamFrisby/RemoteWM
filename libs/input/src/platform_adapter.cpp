@@ -1,6 +1,6 @@
-#include "rws/input/platform_adapter.h"
+#include "remotewm/input/platform_adapter.h"
 
-namespace rws::input {
+namespace remotewm::input {
 namespace {
 Status unsupported(const char* what) { return fail(ErrorCode::Unsupported, what); }
 }  // namespace
@@ -19,4 +19,4 @@ Status NullInputPlatformAdapter::setPointerCaptured(bool, bool) {
     return unsupported("pointer capture unavailable: no platform adapter");
 }
 
-}  // namespace rws::input
+}  // namespace remotewm::input

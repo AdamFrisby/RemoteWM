@@ -1,9 +1,9 @@
-// Integration: PerWindowCapture tier end to end. rws-seamless-agent on Xvfb + openbox, driven through the
+// Integration: PerWindowCapture tier end to end. remotewm-seamless-agent on Xvfb + openbox, driven through the
 // controller-side AgentClient with a recording IWindowFrameSink (label: integration).
 #include "per_window_fixture.h"
 
-using namespace rws::seamless;
-using namespace rws::seamless::testing_support;
+using namespace remotewm::seamless;
+using namespace remotewm::seamless::testing_support;
 
 namespace {
 

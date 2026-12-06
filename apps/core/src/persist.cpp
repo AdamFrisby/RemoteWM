@@ -6,7 +6,7 @@
 #include <QJsonDocument>
 #include <google/protobuf/util/json_util.h>
 
-namespace rws::core::persist {
+namespace remotewm::core::persist {
 
 std::int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
@@ -411,4 +411,4 @@ Status pinFingerprint(storage::Store& store, const ConnectionProfileId& profile,
     return store.knownIdentities.upsert(rec);
 }
 
-}  // namespace rws::core::persist
+}  // namespace remotewm::core::persist

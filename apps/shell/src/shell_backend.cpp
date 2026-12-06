@@ -30,7 +30,7 @@ void ShellBackend::setWorkspaces(std::vector<WorkspaceInfo> infos, const QString
     emit workspacesChanged();
 }
 
-void ShellBackend::saveWorkspaceVariant(const rws::layout::WorkspaceLayout& layout, const QString& baseId,
+void ShellBackend::saveWorkspaceVariant(const remotewm::layout::WorkspaceLayout& layout, const QString& baseId,
                                         std::function<void(bool)> done) {
     std::vector<WorkspaceInfo> infos;
     bool baseKnown = false;
@@ -71,7 +71,7 @@ void ShellBackend::deleteWorkspace(const QString& workspaceId) {
     setWorkspaces(std::move(infos), m_activeWorkspaceId);
 }
 
-void ShellBackend::setTopologyProfiles(std::vector<rws::layout::TopologyProfile> profiles) {
+void ShellBackend::setTopologyProfiles(std::vector<remotewm::layout::TopologyProfile> profiles) {
     m_profiles = std::move(profiles);
     emit topologyProfilesChanged();
 }
@@ -119,37 +119,37 @@ void ShellBackend::setIdentityPrompt(const QVariantMap& p) {
     emit identityPromptChanged();
 }
 
-namespace rws::shell {
-QString idString(const rws::Uuid& u) {
+namespace remotewm::shell {
+QString idString(const remotewm::Uuid& u) {
     return u.isNil() ? QString() : QString::fromStdString(u.toString());
 }
-std::optional<rws::Uuid> parseUuid(const QString& s) {
-    return rws::Uuid::parse(s.toStdString());
+std::optional<remotewm::Uuid> parseUuid(const QString& s) {
+    return remotewm::Uuid::parse(s.toStdString());
 }
-QString fitName(rws::layout::FitMode f) {
+QString fitName(remotewm::layout::FitMode f) {
     switch (f) {
-        case rws::layout::FitMode::Cover:
+        case remotewm::layout::FitMode::Cover:
             return QStringLiteral("cover");
-        case rws::layout::FitMode::OneToOne:
-        case rws::layout::FitMode::SmartPan:
+        case remotewm::layout::FitMode::OneToOne:
+        case remotewm::layout::FitMode::SmartPan:
             return QStringLiteral("oneToOne");
-        case rws::layout::FitMode::Stretch:
+        case remotewm::layout::FitMode::Stretch:
             return QStringLiteral("stretch");
-        case rws::layout::FitMode::Contain:
+        case remotewm::layout::FitMode::Contain:
             break;
     }
     return QStringLiteral("contain");
 }
-rws::layout::FitMode fitFromName(const QString& n) {
+remotewm::layout::FitMode fitFromName(const QString& n) {
     if (n == QLatin1String("cover"))
-        return rws::layout::FitMode::Cover;
+        return remotewm::layout::FitMode::Cover;
     if (n == QLatin1String("oneToOne"))
-        return rws::layout::FitMode::OneToOne;
+        return remotewm::layout::FitMode::OneToOne;
     if (n == QLatin1String("stretch"))
-        return rws::layout::FitMode::Stretch;
-    return rws::layout::FitMode::Contain;
+        return remotewm::layout::FitMode::Stretch;
+    return remotewm::layout::FitMode::Contain;
 }
-}  // namespace rws::shell
+}  // namespace remotewm::shell
 
 void ShellBackend::syncRemoteWindows(const QVariantList& rows) {
     m_backendWindowRows = rows;

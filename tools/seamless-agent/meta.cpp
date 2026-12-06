@@ -2,9 +2,9 @@
 
 #include "image.h"
 
-using namespace rws::seamless;
+using namespace remotewm::seamless;
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 void readWindowMeta(X& x, xcb_window_t win, RemoteWindow& w) {
     const Limits lim;
@@ -137,4 +137,4 @@ void resizeWindow(X& x, const RemoteWindow& w, Size size, std::optional<Point> p
     }
 }
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

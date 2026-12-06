@@ -1,4 +1,4 @@
-// rws-shell: Qt Quick workspace UI. `--demo` runs against DemoBackend; `--screenshot` renders headlessly.
+// remotewm-shell: Qt Quick workspace UI. `--demo` runs against DemoBackend; `--screenshot` renders headlessly.
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -30,13 +30,13 @@
 #include "desktop_controller.h"
 #include "transfer_controller.h"
 #include "qt_input.h"
-#include "rws/base/log.h"
-#include "rws/render/frame_latency.h"
-#include "rws/input/keymap.h"
-#include "rws/layout/json.h"
-#include "rws/render/frame_source_registry.h"
-#include "rws/render/remote_surface_item.h"
-#include "rws/render/shm_frame_source.h"
+#include "remotewm/base/log.h"
+#include "remotewm/render/frame_latency.h"
+#include "remotewm/input/keymap.h"
+#include "remotewm/layout/json.h"
+#include "remotewm/render/frame_source_registry.h"
+#include "remotewm/render/remote_surface_item.h"
+#include "remotewm/render/shm_frame_source.h"
 #include "shell_controller.h"
 #include "shell_settings.h"
 #include "window_manager.h"
@@ -44,12 +44,12 @@
 
 namespace {
 
-namespace in = rws::input;
+namespace in = remotewm::input;
 
 // Synthetic key events carry the same native scancode a Linux platform plugin would deliver, so scripts take the
 // production path (scancode -> HID usage -> InputRouter).
 void sendKey(QWindow* w, bool press, int key, Qt::KeyboardModifiers mods, const QString& text = {}) {
-    const in::Usage usage = rws::shell::qtKeyToUsage(key);
+    const in::Usage usage = remotewm::shell::qtKeyToUsage(key);
     const quint32 scancode = in::usageToQtNativeScancodeLinux(usage).value_or(0);
     QKeyEvent ev(press ? QEvent::KeyPress : QEvent::KeyRelease, key, mods, scancode, 0, 0, press ? text : QString());
     QCoreApplication::sendEvent(w, &ev);
@@ -70,7 +70,7 @@ void sendChord(QWindow* w, const QKeyCombination& kc, bool press = true, bool re
                 held |= mod;
             }
         QString text;
-        const in::Usage usage = rws::shell::qtKeyToUsage(kc.key());
+        const in::Usage usage = remotewm::shell::qtKeyToUsage(kc.key());
         if (!(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)))
             if (const char32_t c = in::usLayoutChar(usage, mods & Qt::ShiftModifier))
                 text = QString::fromUcs4(&c, 1);
@@ -129,20 +129,20 @@ QJsonObject stateJson(ShellBackend& backend, WorkspaceController& workspace, She
                        {"tiles", tiles}};
 }
 
-std::optional<rws::layout::Topology> loadTopology(const QString& spec, QString* error) {
-    if (auto t = rws::layout::standardTopology(spec.toStdString()))
+std::optional<remotewm::layout::Topology> loadTopology(const QString& spec, QString* error) {
+    if (auto t = remotewm::layout::standardTopology(spec.toStdString()))
         return *t;
     QFile f(spec);
     if (!f.open(QIODevice::ReadOnly) || f.size() > 1024 * 1024) {
         *error = QStringLiteral("'%1' is neither a standard topology (%2) nor a readable JSON file").arg(spec, [] {
             QStringList names;
-            for (const std::string& n : rws::layout::standardTopologyNames())
+            for (const std::string& n : remotewm::layout::standardTopologyNames())
                 names << QString::fromStdString(n);
             return names.join(QStringLiteral(", "));
         }());
         return std::nullopt;
     }
-    auto t = rws::layout::topologyFromJson(f.readAll().toStdString());
+    auto t = remotewm::layout::topologyFromJson(f.readAll().toStdString());
     if (!t || t->displays.empty()) {
         *error = QStringLiteral("cannot parse topology JSON: ") +
                  (t ? QStringLiteral("no displays") : QString::fromStdString(t.error().message));
@@ -209,7 +209,7 @@ public:
         auto parseKey = [&](QKeyCombination* out) {
             const QKeySequence seq = QKeySequence::fromString(rest, QKeySequence::PortableText);
             if (seq.count() < 1 || seq[0].key() == Qt::Key_unknown) {
-                std::fprintf(stderr, "rws-shell: script: cannot parse key '%s'\n", qPrintable(rest));
+                std::fprintf(stderr, "remotewm-shell: script: cannot parse key '%s'\n", qPrintable(rest));
                 return false;
             }
             *out = seq[0];
@@ -220,11 +220,11 @@ public:
         static const QRegularExpression xyRe(QStringLiteral("^-?[0-9.]+\\s+-?[0-9.]+$"));
         const bool pointerRelease = verb == QLatin1String("release") && xyRe.match(rest).hasMatch();
         if (!window && verb != QLatin1String("wait")) {
-            std::fprintf(stderr, "rws-shell: script: no window for step '%s'\n", qPrintable(step));
+            std::fprintf(stderr, "remotewm-shell: script: no window for step '%s'\n", qPrintable(step));
         } else if (verb == QLatin1String("leader")) {
             const in::KeyChord chord = m_shell->leaderChord();
-            sendChord(window, QKeyCombination(rws::shell::toQtMods(chord.mods),
-                                              static_cast<Qt::Key>(rws::shell::usageToQtKey(chord.key))));
+            sendChord(window, QKeyCombination(remotewm::shell::toQtMods(chord.mods),
+                                              static_cast<Qt::Key>(remotewm::shell::usageToQtKey(chord.key))));
         } else if (verb == QLatin1String("key")) {
             if (parseKey(&kc))
                 sendChord(window, kc);
@@ -237,7 +237,7 @@ public:
         } else if (verb == QLatin1String("text")) {
             for (const QChar c : rest) {
                 // The US-layout key and Shift state that type it ('!' is Shift+1, not "1"); anything else as before.
-                QKeyCombination chord = rws::shell::usChordForChar(c.unicode());
+                QKeyCombination chord = remotewm::shell::usChordForChar(c.unicode());
                 if (chord.key() == Qt::Key_unknown)
                     chord = QKeyCombination(c.isUpper() ? Qt::ShiftModifier : Qt::NoModifier,
                                             static_cast<Qt::Key>(c.isLetter() ? c.toUpper().unicode() : c.unicode()));
@@ -317,7 +317,7 @@ public:
             if (auto t = loadTopology(rest, &error))
                 m_windows->simulateDisplayChange(*t);
             else
-                std::fprintf(stderr, "rws-shell: script: %s\n", qPrintable(error));
+                std::fprintf(stderr, "remotewm-shell: script: %s\n", qPrintable(error));
         } else if (verb == QLatin1String("activate")) {
             m_shell->windowActivated(windowRow(rest));
         } else if (verb == QLatin1String("window")) {
@@ -336,7 +336,7 @@ public:
             const QString id = parts.isEmpty() ? QString() : desktopWindow(parts[0]);
             const QString action = parts.value(1);
             if (id.isEmpty() || action.isEmpty()) {
-                std::fprintf(stderr, "rws-shell: script: no desktop window for '%s'\n", qPrintable(rest));
+                std::fprintf(stderr, "remotewm-shell: script: no desktop window for '%s'\n", qPrintable(rest));
             } else if (action == QLatin1String("activate")) {
                 m_desktop->activate(id);
             } else if (action == QLatin1String("restore")) {
@@ -378,7 +378,7 @@ public:
         } else if (verb == QLatin1String("shot")) {
             const QImage img = m_windows->grabAll();
             if (img.isNull() || !img.save(rest))
-                std::fprintf(stderr, "rws-shell: script: failed to write %s\n", qPrintable(rest));
+                std::fprintf(stderr, "remotewm-shell: script: failed to write %s\n", qPrintable(rest));
         } else if (verb == QLatin1String("state")) {
             QJsonObject o = stateJson(*m_backend, *m_workspace, *m_shell, *m_windows);
             if (auto* demo = qobject_cast<DemoBackend*>(m_backend)) {
@@ -484,7 +484,7 @@ public:
         } else if (verb == QLatin1String("wait")) {
             delay = std::max(0, rest.toInt());
         } else if (!verb.isEmpty()) {
-            std::fprintf(stderr, "rws-shell: script: unknown step '%s'\n", qPrintable(step));
+            std::fprintf(stderr, "remotewm-shell: script: unknown step '%s'\n", qPrintable(step));
         }
         QTimer::singleShot(delay, this, [this] { next(); });
     }
@@ -541,29 +541,29 @@ int main(int argc, char** argv) {
     // on platforms without frame callbacks (xcb without _NET_WM_FRAME_DRAWN); remote frames are drawn at once.
     if (qEnvironmentVariableIsEmpty("QT_QPA_UPDATE_IDLE_TIME"))
         qputenv("QT_QPA_UPDATE_IDLE_TIME", "0");
-    // RWS_PRESENT=low-latency: swap interval 0 (no vsync wait in the render thread; the compositor still
+    // REMOTEWM_PRESENT=low-latency: swap interval 0 (no vsync wait in the render thread; the compositor still
     // composes tear-free on Wayland and composited X11). Opt-in until measured on real displays.
-    if (qgetenv("RWS_PRESENT") == "low-latency") {
+    if (qgetenv("REMOTEWM_PRESENT") == "low-latency") {
         QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
         fmt.setSwapInterval(0);
         QSurfaceFormat::setDefaultFormat(fmt);
     }
 
     QGuiApplication app(argc, argv);
-    QCoreApplication::setApplicationName(QStringLiteral("rws-shell"));
+    QCoreApplication::setApplicationName(QStringLiteral("remotewm-shell"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
-    // RWS_LATENCY_STATS=1: per-frame relay/render/total latency summary every 10 s (docs/performance/latency.md).
-    if (qgetenv("RWS_LATENCY_STATS") == "1") {
+    // REMOTEWM_LATENCY_STATS=1: per-frame relay/render/total latency summary every 10 s (docs/performance/latency.md).
+    if (qgetenv("REMOTEWM_LATENCY_STATS") == "1") {
         auto* t = new QTimer(&app);
         QObject::connect(t, &QTimer::timeout, [] {
-            rws::log::info("render", "frame_latency", {{"summary", rws::render::FrameLatencyStats::instance().summary()}});
+            remotewm::log::info("render", "frame_latency", {{"summary", remotewm::render::FrameLatencyStats::instance().summary()}});
         });
         t->start(10000);
     }
-    rws::log::setProcessName("rws-shell");
+    remotewm::log::setProcessName("remotewm-shell");
 
     QCommandLineParser cli;
-    cli.setApplicationDescription(QStringLiteral("Remote Workspace Shell"));
+    cli.setApplicationDescription(QStringLiteral("RemoteWM"));
     cli.addHelpOption();
     cli.addVersionOption();
     const auto opt = [](const char* name, const char* help, const char* value = nullptr, const char* def = nullptr) {
@@ -571,7 +571,7 @@ int main(int argc, char** argv) {
                                           QString::fromLatin1(value), def ? QString::fromLatin1(def) : QString())
                      : QCommandLineOption(QString::fromLatin1(name), QString::fromUtf8(help));
     };
-    QCommandLineOption demoOpt = opt("demo", "Run against the built-in demo backend (no rws-core needed).");
+    QCommandLineOption demoOpt = opt("demo", "Run against the built-in demo backend (no remotewm-core needed).");
     QCommandLineOption shotOpt =
         opt("screenshot",
             "Render headlessly, write a PNG of every shell window composed at its display position, and exit.", "png");
@@ -594,7 +594,7 @@ int main(int argc, char** argv) {
                                      "WxH");
     QCommandLineOption leaderOpt = opt("leader", "Leader chord, e.g. Ctrl+Space (default) or F13.", "chord");
     QCommandLineOption socketOpt =
-        opt("socket", "rws-core socket path (default: $RWS_CORE_SOCKET or the runtime dir).", "path");
+        opt("socket", "remotewm-core socket path (default: $REMOTEWM_CORE_SOCKET or the runtime dir).", "path");
     QCommandLineOption ringOpt = opt(
         "demo-ring", "With --demo: show this shared-memory frame ring in the first tile (renderer test).", "shm-name");
     QCommandLineOption fullOpt = opt("fullscreen",
@@ -612,7 +612,7 @@ int main(int argc, char** argv) {
             "name|file");
     QCommandLineOption debounceOpt = opt("debounce-ms", "Display hot-plug settle time (default 1500).", "ms", "1500");
     QCommandLineOption configOpt = opt("config",
-                                       "Shell settings file (default: $XDG_CONFIG_HOME/rws/shell.json; not used with "
+                                       "Shell settings file (default: $XDG_CONFIG_HOME/remotewm/shell.json; not used with "
                                        "--demo or --screenshot unless given).",
                                        "path");
     QCommandLineOption contrastOpt = opt("high-contrast", "High-contrast focus markers and chrome.");
@@ -642,27 +642,27 @@ int main(int argc, char** argv) {
     }
 
     // Display arrangement: simulated (named / file / headless single display) or the real screens.
-    std::optional<rws::layout::Topology> simulated;
+    std::optional<remotewm::layout::Topology> simulated;
     if (cli.isSet(topologyOpt)) {
         QString error;
         simulated = loadTopology(cli.value(topologyOpt), &error);
         if (!simulated) {
-            std::fprintf(stderr, "rws-shell: --topology: %s\n", qPrintable(error));
+            std::fprintf(stderr, "remotewm-shell: --topology: %s\n", qPrintable(error));
             return 2;
         }
     } else if (screenshotMode && QGuiApplication::screens().size() <= 1) {
-        rws::layout::DisplayInfo d;
+        remotewm::layout::DisplayInfo d;
         d.connector = "HEADLESS-1";
-        d.vendor = "RWS";
+        d.vendor = "RemoteWM";
         d.product = "Headless";
         d.name = "Headless";
         d.logical = {0, 0, static_cast<double>(size.width()), static_cast<double>(size.height())};
         d.pixels = {size.width(), size.height()};
         d.primary = true;
-        simulated = rws::layout::Topology{{d}};
+        simulated = remotewm::layout::Topology{{d}};
     }
 
-    rws::render::registerQmlTypes();
+    remotewm::render::registerQmlTypes();
     const bool demo = cli.isSet(demoOpt);
     std::unique_ptr<ShellBackend> backendOwner;
     if (demo)
@@ -672,16 +672,16 @@ int main(int argc, char** argv) {
     else
         backendOwner = std::make_unique<CoreBackend>(cli.value(socketOpt));
     ShellBackend& backend = *backendOwner;
-    std::shared_ptr<rws::render::ShmFrameSource> demoRing;
+    std::shared_ptr<remotewm::render::ShmFrameSource> demoRing;
     QTimer demoRingPoll;
     if (demo && cli.isSet(ringOpt)) {
         std::string err;
-        demoRing = rws::render::ShmFrameSource::open(cli.value(ringOpt).toStdString(), &err);
+        demoRing = remotewm::render::ShmFrameSource::open(cli.value(ringOpt).toStdString(), &err);
         if (!demoRing) {
-            std::fprintf(stderr, "rws-shell: cannot open ring: %s\n", err.c_str());
+            std::fprintf(stderr, "remotewm-shell: cannot open ring: %s\n", err.c_str());
             return 2;
         }
-        rws::render::FrameSourceRegistry::instance()->add(
+        remotewm::render::FrameSourceRegistry::instance()->add(
             QStringLiteral("surface:") + DemoBackend::endpointId(QStringLiteral("forge")), demoRing);
         QObject::connect(&demoRingPoll, &QTimer::timeout, [&] { demoRing->notifyFrameReady(); });
         demoRingPoll.start(16);
@@ -705,7 +705,7 @@ int main(int argc, char** argv) {
                          [core, &settings] { core->setLocalClipboardOffers(settings.localClipboardOffers()); });
     }
     WorkspaceController workspace(&backend, &settings);
-    workspace.setDebounce(rws::layout::DebounceConfig{
+    workspace.setDebounce(remotewm::layout::DebounceConfig{
         std::chrono::milliseconds(qBound(0, cli.value(debounceOpt).toInt(), 10000)),
         std::chrono::milliseconds(std::max(6000, 4 * qBound(0, cli.value(debounceOpt).toInt(), 10000)))});
     QObject::connect(&workspace, &WorkspaceController::notification, &backend, &ShellBackend::notification);
@@ -713,9 +713,9 @@ int main(int argc, char** argv) {
     if (cli.isSet(leaderOpt)) {
         const QKeySequence seq = QKeySequence::fromString(cli.value(leaderOpt), QKeySequence::PortableText);
         const in::KeyChord chord =
-            seq.count() == 1 ? rws::shell::chordFromQt(seq[0].key(), seq[0].keyboardModifiers()) : in::KeyChord{};
+            seq.count() == 1 ? remotewm::shell::chordFromQt(seq[0].key(), seq[0].keyboardModifiers()) : in::KeyChord{};
         if (chord.key == in::kNoUsage) {
-            std::fprintf(stderr, "rws-shell: invalid --leader chord\n");
+            std::fprintf(stderr, "remotewm-shell: invalid --leader chord\n");
             return 2;
         }
         shell.setLeaderChord(chord);
@@ -726,7 +726,7 @@ int main(int argc, char** argv) {
                          : !settings.displayMode().isEmpty() ? settings.displayMode()
                                                              : QStringLiteral("desktop");
     if (mode != QLatin1String("tiles") && mode != QLatin1String("desktop")) {
-        std::fprintf(stderr, "rws-shell: --mode must be tiles or desktop\n");
+        std::fprintf(stderr, "remotewm-shell: --mode must be tiles or desktop\n");
         return 2;
     }
     if (auto* demoBackend = qobject_cast<DemoBackend*>(&backend)) {
@@ -743,7 +743,7 @@ int main(int argc, char** argv) {
     shell.setMode(mode);
     QObject::connect(&shell, &ShellController::modeChanged, &settings, [&settings, &shell] { settings.setDisplayMode(shell.mode()); });
     const bool fullscreen = cli.isSet(fullOpt);
-    rws::shell::QtInputPlatformAdapter adapter(fullscreen);
+    remotewm::shell::QtInputPlatformAdapter adapter(fullscreen);
     shell.setPlatformAdapter(&adapter, (fullscreen || cli.isSet(grabOpt)) && !cli.isSet(noGrabOpt));
     shell.setFollowWindowActivation(!screenshotMode);
     app.installEventFilter(&shell);
@@ -758,7 +758,7 @@ int main(int argc, char** argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);
     engine.rootContext()->setContextProperty(QStringLiteral("headless"), screenshotMode);
     // Accessibility options live in the Theme singleton so every component follows them.
-    if (auto* theme = engine.singletonInstance<QObject*>("Rws.Shell", "Theme")) {
+    if (auto* theme = engine.singletonInstance<QObject*>("RemoteWM.Shell", "Theme")) {
         const auto apply = [theme, &settings] {
             theme->setProperty("highContrast", settings.highContrast());
             theme->setProperty("reducedMotion", settings.reducedMotion());
@@ -776,7 +776,7 @@ int main(int argc, char** argv) {
     wopts.fill = screenshotMode;
     WindowManager windows(&engine, &workspace, &shell, wopts);
     if (!windows.start(simulated)) {
-        std::fprintf(stderr, "rws-shell: cannot create the shell windows: %s\n", qPrintable(windows.lastError()));
+        std::fprintf(stderr, "remotewm-shell: cannot create the shell windows: %s\n", qPrintable(windows.lastError()));
         return 3;
     }
 
@@ -790,7 +790,7 @@ int main(int argc, char** argv) {
                 const QImage img = windows.grabAll();
                 const bool ok = !img.isNull() && img.save(out);
                 if (!ok)
-                    std::fprintf(stderr, "rws-shell: failed to write %s\n", qPrintable(out));
+                    std::fprintf(stderr, "remotewm-shell: failed to write %s\n", qPrintable(out));
                 QCoreApplication::exit(ok ? 0 : 4);
             });
         });

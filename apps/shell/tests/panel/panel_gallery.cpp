@@ -1,7 +1,7 @@
-// rws-panel-gallery: renders the desktop-mode panel (Taskbar + StartMenu) with MockDesktop data to a PNG.
-//   rws-panel-gallery --scene launcher --out panel-launcher.png [--size 1920x1080] [--crop x,y,w,h]
+// remotewm-panel-gallery: renders the desktop-mode panel (Taskbar + StartMenu) with MockDesktop data to a PNG.
+//   remotewm-panel-gallery --scene launcher --out panel-launcher.png [--size 1920x1080] [--crop x,y,w,h]
 //                     [--wait 900] [--high-contrast] [--qml path/to/Gallery.qml]
-// Offscreen + software renderer by default (same as rws-shell --screenshot); QT_SCALE_FACTOR=1.5 checks
+// Offscreen + software renderer by default (same as remotewm-shell --screenshot); QT_SCALE_FACTOR=1.5 checks
 // fractional scaling.
 #include <QCommandLineParser>
 #include <QFont>

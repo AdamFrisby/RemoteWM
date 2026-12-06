@@ -5,10 +5,10 @@
 #include <string>
 #include <vector>
 
-#include "rws/rfb/memory_sink.h"
-#include "rws/rfb/session.h"
+#include "remotewm/rfb/memory_sink.h"
+#include "remotewm/rfb/session.h"
 
-namespace rws::rfb::test {
+namespace remotewm::rfb::test {
 
 struct Bytes : std::vector<std::uint8_t> {
     Bytes& u8(unsigned v) { push_back(static_cast<std::uint8_t>(v)); return *this; }
@@ -97,4 +97,4 @@ struct Harness {
 
 inline constexpr Bgra A = 0xFF000000u;
 
-}  // namespace rws::rfb::test
+}  // namespace remotewm::rfb::test

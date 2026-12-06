@@ -1,7 +1,7 @@
-// Shared fixture for the rws-core integration tests: core lib in-process + real
-// rws-mock-worker subprocesses, temp runtime/data dirs, a real API client over the local socket.
+// Shared fixture for the remotewm-core integration tests: core lib in-process + real
+// remotewm-mock-worker subprocesses, temp runtime/data dirs, a real API client over the local socket.
 #pragma once
-#include "rws/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
+#include "remotewm/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
 
 #include <csignal>
 #include <deque>
@@ -26,21 +26,21 @@
 
 #include "core.h"
 #include "core_api.pb.h"
-#include "rws/base/log.h"
-#include "rws/ipc/auth.h"
+#include "remotewm/base/log.h"
+#include "remotewm/ipc/auth.h"
 #include <fcntl.h>
 #include <unistd.h>
 
-#include "rws/ipc/client.h"
-#include "rws/storage/testing.h"
-#include "rws/vault/one_shot_channel.h"
+#include "remotewm/ipc/client.h"
+#include "remotewm/storage/testing.h"
+#include "remotewm/vault/one_shot_channel.h"
 
-using namespace rws;
+using namespace remotewm;
 namespace fs = std::filesystem;
 
-namespace rws_core_test {
+namespace remotewm_core_test {
 
-inline const std::string kPassword = "hunter2-RWS-SECRET-9471";
+inline const std::string kPassword = "hunter2-RemoteWM-SECRET-9471";
 
 inline std::mutex g_logMutex;
 inline std::string g_logs;
@@ -49,10 +49,10 @@ inline std::string passwordHash() {
     return QCryptographicHash::hash(QByteArray::fromStdString(kPassword), QCryptographicHash::Sha256).toHex().toStdString();
 }
 
-// RWS_TEST_LEGACY_TRANSPORT=1 runs the whole suite in the pre-migration mode: mock workers use
+// REMOTEWM_TEST_LEGACY_TRANSPORT=1 runs the whole suite in the pre-migration mode: mock workers use
 // named shm rings + inline credentials (core started with allowInlineWorkerCredentials, i.e.
 // `--allow-inline-worker-credentials`) and the test client does not accept ring descriptors.
-inline bool legacyTransport() { return qEnvironmentVariableIntValue("RWS_TEST_LEGACY_TRANSPORT") == 1; }
+inline bool legacyTransport() { return qEnvironmentVariableIntValue("REMOTEWM_TEST_LEGACY_TRANSPORT") == 1; }
 
 inline int openFdCount() {
     int n = 0;
@@ -222,14 +222,14 @@ protected:
         ASSERT_TRUE(tmp_.isValid());
         runtime_ = tmp_.path() + "/run";
         data_ = tmp_.path() + "/data";
-        qputenv("RWS_RUNTIME_DIR", runtime_.toLocal8Bit());
-        qunsetenv("RWS_CORE_SOCKET");
-        if (legacyTransport()) qputenv("RWS_MOCK_WORKER_FLAGS", "--legacy-rings --legacy-credentials");
-        else qunsetenv("RWS_MOCK_WORKER_FLAGS");
+        qputenv("REMOTEWM_RUNTIME_DIR", runtime_.toLocal8Bit());
+        qunsetenv("REMOTEWM_CORE_SOCKET");
+        if (legacyTransport()) qputenv("REMOTEWM_MOCK_WORKER_FLAGS", "--legacy-rings --legacy-credentials");
+        else qunsetenv("REMOTEWM_MOCK_WORKER_FLAGS");
         // The real workers publish sealed memfds by default; the legacy run needs their named rings
         // too (its client cannot take descriptors).
-        if (legacyTransport()) qputenv("RWS_FD_RINGS", "0");
-        else qunsetenv("RWS_FD_RINGS");
+        if (legacyTransport()) qputenv("REMOTEWM_FD_RINGS", "0");
+        else qunsetenv("REMOTEWM_FD_RINGS");
         startCore();
     }
     void TearDown() override {
@@ -324,7 +324,7 @@ protected:
         EXPECT_EQ(client_->request(req).error().code(), v1::ERROR_CODE_OK);
     }
 
-    QTemporaryDir tmp_{"/tmp/rws-core-test-XXXXXX"};
+    QTemporaryDir tmp_{"/tmp/remotewm-core-test-XXXXXX"};
     v1::GetStatusResponse status() {
         v1::ClientToCore req;
         req.mutable_get_status();
@@ -380,4 +380,4 @@ protected:
     std::unique_ptr<ApiClient> client_;
 };
 
-}  // namespace rws_core_test
+}  // namespace remotewm_core_test

@@ -1,13 +1,13 @@
-// Extended window metadata, icons and shared window-state requests of rws-seamless-agent (protocol v3, ADR 0010).
+// Extended window metadata, icons and shared window-state requests of remotewm-seamless-agent (protocol v3, ADR 0010).
 #pragma once
 #include <map>
 #include <optional>
 #include <string>
 
-#include "rws/seamless/protocol.h"
+#include "remotewm/seamless/protocol.h"
 #include "x11.h"
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 // WM_CLASS (class + instance), WM_WINDOW_ROLE, WM_TRANSIENT_FOR, WM_NORMAL_HINTS (min/max/inc/base),
 // urgency (WM_HINTS UrgencyHint or _NET_WM_STATE_DEMANDS_ATTENTION). Everything is bounded and sanitised later
@@ -38,4 +38,4 @@ void setWmState(X& x, xcb_window_t win, bool add, const char* state1, const char
 // corner there (frame extents are accounted for).
 void resizeWindow(X& x, const seamless::RemoteWindow& w, seamless::Size size, std::optional<seamless::Point> position);
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

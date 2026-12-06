@@ -2,10 +2,10 @@
 // and served-read accounting.
 #include <gtest/gtest.h>
 
-#include "rws/rdp/file_clip.h"
+#include "remotewm/rdp/file_clip.h"
 
-using namespace rws;
-using namespace rws::rdp;
+using namespace remotewm;
+using namespace remotewm::rdp;
 
 namespace {
 std::uint32_t le32(const std::vector<std::uint8_t>& b, std::size_t at) {

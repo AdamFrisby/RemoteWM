@@ -1,4 +1,4 @@
-#include "rws/render/remote_surface_item.h"
+#include "remotewm/render/remote_surface_item.h"
 
 #include <QtQml/qqml.h>
 
@@ -12,15 +12,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#if RWS_RENDER_HAVE_RHI
+#if REMOTEWM_RENDER_HAVE_RHI
 #include <rhi/qrhi.h>
 #endif
 
-#include "rws/base/log.h"
-#include "rws/render/frame_latency.h"
-#include "rws/render/frame_source_registry.h"
+#include "remotewm/base/log.h"
+#include "remotewm/render/frame_latency.h"
+#include "remotewm/render/frame_source_registry.h"
 
-namespace rws::render {
+namespace remotewm::render {
 
 namespace {
 QImage defaultCursorImage() {
@@ -43,7 +43,7 @@ QImage defaultCursorImage() {
     return img;
 }
 
-#if RWS_RENDER_HAVE_RHI
+#if REMOTEWM_RENDER_HAVE_RHI
 // Persistent texture that uploads only the regions that changed (docs/performance/latency.md, Phase B item 4).
 // Staged on the render thread during sync (GUI thread blocked); uploaded in commitTextureOperations. The staged
 // QImage is a shallow copy of the item's CPU mirror: the GUI thread detaches only if it writes before the upload.
@@ -334,7 +334,7 @@ void RemoteSurfaceItem::pullFrame() {
         ++m_rejected;
         emit rejectedFramesChanged();
         if (m_rejected == 1 || m_rejected % 1000 == 0)
-            rws::log::warn("render", "frame_rejected", {{"reason", why}, {"count", std::to_string(m_rejected)}});
+            remotewm::log::warn("render", "frame_rejected", {{"reason", why}, {"count", std::to_string(m_rejected)}});
         return;
     }
     if (view->sequence == m_sequence && !m_image.isNull()) {  // cursor-only wake (or the idle safety poll)
@@ -446,7 +446,7 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
         m_syncedPublishNs.store(m_publishNs, std::memory_order_relaxed);
         m_syncedPullNs.store(m_pullNs, std::memory_order_release);
     }
-#if RWS_RENDER_HAVE_RHI
+#if REMOTEWM_RENDER_HAVE_RHI
     if (window()->rhi()) {
         // Persistent texture, only the changed regions are uploaded (§21.3 step 2).
         auto* tex = dynamic_cast<DirtyUploadTexture*>(node->texture());
@@ -545,7 +545,7 @@ void RemoteSurfaceItem::itemChange(ItemChange change, const ItemChangeData& valu
 }
 
 void registerQmlTypes() {
-    qmlRegisterType<RemoteSurfaceItem>("Rws.Render", 1, 0, "RemoteSurface");
+    qmlRegisterType<RemoteSurfaceItem>("RemoteWM.Render", 1, 0, "RemoteSurface");
 }
 
-}  // namespace rws::render
+}  // namespace remotewm::render

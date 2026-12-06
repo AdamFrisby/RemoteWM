@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 namespace {
 constexpr std::uint64_t kStatusTimeoutMs = 3000, kFinishedTimeoutMs = 30000, kRepositionMs = 150;
@@ -90,7 +90,7 @@ Dnd::Dnd(X& x, std::function<void()> releaseButtons) : x_(x), releaseButtons_(st
                       XCB_COPY_FROM_PARENT, XCB_CW_BACK_PIXMAP | XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK, vals);
     const std::uint32_t version = 5;
     xcb_change_property(x_.c, XCB_PROP_MODE_REPLACE, catchWin_, x_.atom("XdndAware"), XCB_ATOM_ATOM, 32, 1, &version);
-    const char* title = "rws-seamless-agent drag catcher";
+    const char* title = "remotewm-seamless-agent drag catcher";
     xcb_change_property(x_.c, XCB_PROP_MODE_REPLACE, catchWin_, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8,
                         static_cast<std::uint32_t>(std::strlen(title)), title);
     xcb_flush(x_.c);
@@ -295,7 +295,7 @@ void Dnd::finishEnd(const std::string& error) {
 }
 
 void Dnd::readDropData() {
-    auto r = own(xcb_get_property_reply(x_.c, xcb_get_property(x_.c, 1, catchWin_, x_.atom("RWS_DND_DATA"), XCB_GET_PROPERTY_TYPE_ANY, 0, 4u << 20),
+    auto r = own(xcb_get_property_reply(x_.c, xcb_get_property(x_.c, 1, catchWin_, x_.atom("REMOTEWM_DND_DATA"), XCB_GET_PROPERTY_TYPE_ANY, 0, 4u << 20),
                                         nullptr));
     if (!r || r->type == XCB_NONE) { finishCatch("not_files"); return; }
     if (r->type == x_.atom("INCR") || r->bytes_after > 0) { finishCatch("too_large"); return; }
@@ -303,7 +303,7 @@ void Dnd::readDropData() {
                                 static_cast<std::size_t>(xcb_get_property_value_length(r.get())));
     std::size_t skipped = 0;
     auto paths = pathsFromUriList(list, &skipped);
-    if (skipped) std::fprintf(stderr, "rws-seamless-agent: drag-out: %zu non-local or malformed URIs refused\n", skipped);
+    if (skipped) std::fprintf(stderr, "remotewm-seamless-agent: drag-out: %zu non-local or malformed URIs refused\n", skipped);
     if (paths.empty()) { finishCatch("not_files"); return; }
     finishCatch({}, std::move(paths));
 }
@@ -372,7 +372,7 @@ bool Dnd::handleEvent(const xcb_generic_event_t* ev) {
         if (tgt_.state == TgtState::WaitData && !tgt_.converted) {
             tgt_.converted = true;
             if (!tgt_.hasUris) finishCatch("not_files");
-            else xcb_convert_selection(x_.c, catchWin_, x_.atom("XdndSelection"), x_.atom("text/uri-list"), x_.atom("RWS_DND_DATA"), tgt_.time);
+            else xcb_convert_selection(x_.c, catchWin_, x_.atom("XdndSelection"), x_.atom("text/uri-list"), x_.atom("REMOTEWM_DND_DATA"), tgt_.time);
         }
         xcb_flush(x_.c);
         return true;
@@ -447,4 +447,4 @@ int Dnd::timeoutMs(std::uint64_t now) const {
     return due <= now ? 0 : static_cast<int>(std::min<std::uint64_t>(due - now, 1000));
 }
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 namespace {
 std::uint32_t be32(const std::uint8_t* p) {
@@ -153,4 +153,4 @@ Image fitWithin(const Image& src, std::int32_t maxExtent) {
     return out;
 }
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

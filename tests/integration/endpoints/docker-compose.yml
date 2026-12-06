@@ -1,17 +1,17 @@
-# RWS local test endpoints.  Use scripts/endpoints.sh rather than calling compose directly.
+# RemoteWM local test endpoints.  Use scripts/endpoints.sh rather than calling compose directly.
 # All ports are published on 127.0.0.1 only.  Containers also share the
-# `rws-endpoints` network, where they are reachable by service name on the
-# native ports (5901 / 3389), e.g. RWS_DOCKER_ARGS="--network rws-endpoints" scripts/dev.sh ...
-name: rws-endpoints
+# `remotewm-endpoints` network, where they are reachable by service name on the
+# native ports (5901 / 3389), e.g. REMOTEWM_DOCKER_ARGS="--network remotewm-endpoints" scripts/dev.sh ...
+name: remotewm-endpoints
 x-common: &common
-  image: rws-endpoints
+  image: remotewm-endpoints
   init: true
   restart: unless-stopped
   shm_size: 256m
   stop_grace_period: 2s
-  networks: [rws-endpoints]
-  # rws-seamless-agent built in rws-dev (same Ubuntu base). Optional: endpoints start without it.
-  volumes: ["${RWS_SEAMLESS_BIN:-../../../build/seamless/bin}:/opt/rws-seamless:ro"]
+  networks: [remotewm-endpoints]
+  # remotewm-seamless-agent built in remotewm-dev (same Ubuntu base). Optional: endpoints start without it.
+  volumes: ["${REMOTEWM_SEAMLESS_BIN:-../../../build/seamless/bin}:/opt/remotewm-seamless:ro"]
 services:
   vnc-linux:
     <<: *common
@@ -39,5 +39,5 @@ services:
     hostname: linux-d
     ports: ["127.0.0.1:13390:3389", "127.0.0.1:15960:5950"]
 networks:
-  rws-endpoints:
-    name: rws-endpoints
+  remotewm-endpoints:
+    name: remotewm-endpoints

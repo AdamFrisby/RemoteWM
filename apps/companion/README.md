@@ -1,4 +1,4 @@
-# rws-companion — endpoint companion
+# remotewm-companion — endpoint companion
 
 Implements design §8.11–8.13, §9.7, §18.3, §31 and Epics 2.6 / 4.8. One small authenticated
 service with three jobs, each behind its own permission scope:
@@ -8,7 +8,7 @@ service with three jobs, each behind its own permission scope:
    (`libs/projection`) and lets an enrolled controller enumerate, start and stop projections.
 3. **Authenticated stream tunnel** — carries a byte stream from the controller to a loopback
    target *the companion itself owns*: a projection's loopback-only RFB service, or the local
-   `rws-seamless-agent` socket. Nothing else.
+   `remotewm-seamless-agent` socket. Nothing else.
 
 It is **not** a general RDP/VNC proxy and it forwards no arbitrary packets or connections: a
 wake request can only name an allow-listed MAC, and a tunnel request can only name one of the
@@ -19,11 +19,11 @@ The companion is never required for ordinary RDP/VNC display and control (§31.1
 
 | Target | What |
 |---|---|
-| `rws-companion` | the companion executable |
-| `rws::companion_client` | Qt-free controller library (`rws/companion_client/client.h`): `Client` (enrol, wake, health, projection calls, `openTunnel`), `Tunnel`, `CompanionStore` |
-| `rws_companion_proto` | wire messages (`proto/companion.proto`) |
-| `rws_companion_state_proto` | on-disk config/state formats (`proto/companion_state.proto`, proto3 JSON) |
-| `rws_companion_common`, `rws_companion_server` | internal: TLS/framing/relay helpers, server logic incl. `ProjectionService` (linked by the tests) |
+| `remotewm-companion` | the companion executable |
+| `remotewm::companion_client` | Qt-free controller library (`remotewm/companion_client/client.h`): `Client` (enrol, wake, health, projection calls, `openTunnel`), `Tunnel`, `CompanionStore` |
+| `remotewm_companion_proto` | wire messages (`proto/companion.proto`) |
+| `remotewm_companion_state_proto` | on-disk config/state formats (`proto/companion_state.proto`, proto3 JSON) |
+| `remotewm_companion_common`, `remotewm_companion_server` | internal: TLS/framing/relay helpers, server logic incl. `ProjectionService` (linked by the tests) |
 
 No Qt is used anywhere (the module map allows QtCore/QtNetwork here; it was not needed).
 
@@ -46,13 +46,13 @@ The alternative on the table was libsodium `crypto_kx` + `secretstream`.
   the relay). TLS 1.3 only, session tickets/resumption disabled, one short-lived connection
   per call.
 
-**Enrolment (§31.2).** `rws-companion enrol-code` prints a one-time 128-bit code (the
-"code/QR or local command" step) and stores only `SHA-256("rws-companion-enrol-v1" || code)`.
+**Enrolment (§31.2).** `remotewm-companion enrol-code` prints a one-time 128-bit code (the
+"code/QR or local command" step) and stores only `SHA-256("remotewm-companion-enrol-v1" || code)`.
 The controller connects over TLS (neither side pinned yet) and both sides prove knowledge
 of the code *bound to this TLS channel*:
 
-    proof(role) = HMAC-SHA256(key = SHA-256("rws-companion-enrol-v1" || code),
-                              role || TLS-Exporter("EXPORTER-rws-companion-enrol", 32))
+    proof(role) = HMAC-SHA256(key = SHA-256("remotewm-companion-enrol-v1" || code),
+                              role || TLS-Exporter("EXPORTER-remotewm-companion-enrol", 32))
 
 The controller sends `proof("client")`; the relay answers `proof("server")`. A man in the
 middle terminates two different TLS sessions with two different exporter values (RFC 8446
@@ -72,7 +72,7 @@ covers a compromised or buggy client stack and satisfies WOL-005 independently o
 
 **What a successful wake call means.** `WakeResponse`/`WakeEmission` report *packet
 emission* only. It is never evidence the endpoint woke (WOL-002, §49.1); the controller must
-follow up with bounded TCP probes (`rws::network`).
+follow up with bounded TCP probes (`remotewm::network`).
 
 ## Scopes (§31.3, VDESK-009)
 
@@ -90,7 +90,7 @@ true — the controller-side `PermissionRequired` state. Nothing about the endpo
 | `vdesktop.enumerate` | 9 | provider capabilities, list desktop descriptors | implemented |
 | `vdesktop.project` | 10 | start / stop (transport only) / status of own projections; tunnel to own projection | implemented |
 | `voutput.manage` | 11 | **destroy** a virtual output (closes its applications) | implemented |
-| `seamless` | 12 | tunnel to the local `rws-seamless-agent` (window titles, focus/close/move requests) | implemented |
+| `seamless` | 12 | tunnel to the local `remotewm-seamless-agent` (window titles, focus/close/move requests) | implemented |
 | `stream` | 13 | RemoteWM native stream of the desktop (ADR 0013): sees the whole screen, injects keyboard and pointer | implemented (needs a `stream` config section) |
 
 `--scopes projection` is shorthand for `vdesktop.enumerate,vdesktop.project,voutput.manage`.
@@ -182,10 +182,10 @@ destruction). Neither side logs or audits it.
 `StartStreamResponse{udp_port, transport = "udp", width, height, codec, capture}` once the sender listens.
 
 - **Keying.** The session secret is never sent: both sides derive it from the very TLS connection that carried
-  the request, `PSK = TLS-Exporter("EXPORTER-rws-stream-v1", context = session_id, 32 bytes)` (RFC 8446 §7.5).
+  the request, `PSK = TLS-Exporter("EXPORTER-remotewm-stream-v1", context = session_id, 32 bytes)` (RFC 8446 §7.5).
   It is bound to the mutually pinned mTLS session; a second request (new connection, new session id) gets a
-  different secret. The controller hands it to `rws-stream-worker` over the one-shot credential descriptor; the
-  companion hands it to the sender through an inherited pipe (Linux) or memory (rws-host). It never appears on a
+  different secret. The controller hands it to `remotewm-stream-worker` over the one-shot credential descriptor; the
+  companion hands it to the sender through an inherited pipe (Linux) or memory (remotewm-host). It never appears on a
   command line, in the environment, a file, a log or the audit (which records `codec`, `udp_port`, `capture`).
 - **Transport.** The bespoke AEAD UDP transport of `libs/stream` (X25519 handshake authenticated by the PSK, then
   AES-256-GCM / ChaCha20-Poly1305 per datagram; every datagram that fails authentication is dropped before
@@ -194,15 +194,15 @@ destruction). Neither side logs or audits it.
   6 s (or never completes the handshake within 20 s). The companion terminates the sessions of a controller that
   loses the scope (checked every 2 s), and all of them when it stops. `stream.max_sessions` (default 2) bounds
   concurrent sessions (`STATUS_RATE_LIMITED` beyond).
-- **Linux** (`stream_service.cpp`): one `rws-stream-host` process per session on `stream.display`
+- **Linux** (`stream_service.cpp`): one `remotewm-stream-host` process per session on `stream.display`
   (`--psk-fd 3 --ready-fd 4 --session`; X11 XDamage + XShm capture, XTest input, lossless zstd tiles by default).
-  **rws-host on Windows**: the same request handler with an in-process DXGI Desktop Duplication sender.
+  **remotewm-host on Windows**: the same request handler with an in-process DXGI Desktop Duplication sender.
 - Config: `"stream": {"enabled": true, "display": ":0", "udp_port": 0, "codec": "tiles-zstd", "max_sessions": 2,
   "max_fps": 60}`. `udp_port` 0 = ephemeral; set a fixed port when a firewall / NAT forward is needed (then one
   session at a time). Without the section `start_stream` answers `STATUS_UNSUPPORTED` and `health` does not list
   the scope as implemented.
 
-## Controller library (`rws::companion_client`)
+## Controller library (`remotewm::companion_client`)
 
 All `Client` calls **block** (one TLS connection each, up to `CompanionAddress::timeout`;
 start/stop projection up to 20 s) and are meant for a worker thread; a `Client` may be used
@@ -219,7 +219,7 @@ from several threads at once. `Tunnel` is the only asynchronous object.
 listens on `127.0.0.1:<ephemeral>` (`localPort()`), accepts exactly **one** connection, closes
 the listener, and pumps bytes on its own thread; `TunnelOptions::onClosed` fires once on that
 thread with the reason (`LocalClosed`, `RemoteClosed`, `AcceptTimeout`, `Cancelled`, `Error`).
-Point the unmodified `rws-vnc-worker` (host `127.0.0.1`, that port, VncAuth with the returned
+Point the unmodified `remotewm-vnc-worker` (host `127.0.0.1`, that port, VncAuth with the returned
 password) or `seamless::AgentClient` (`AgentEndpoint::tcp(port)`, `reconnect = false`) at it.
 A tunnel never reconnects: open a new one (and, for RFB, restart the projection to obtain a
 fresh password) after it drops.
@@ -238,32 +238,34 @@ silent regeneration.
 
 ## Usage
 
-    rws-companion example-config > ~/.config/rws-companion/config.json   # then edit allowed_endpoints
-    rws-companion check-config
-    rws-companion run                                   # foreground; see packaging/rws-companion.service
-    rws-companion enrol-code --scopes health,relay.wake [--ttl 600]
-    rws-companion enrol-code --scopes health,projection,seamless
-    rws-companion list-controllers
-    rws-companion revoke <fingerprint-prefix>
-    rws-companion fingerprint
+    remotewm-companion example-config > ~/.config/remotewm-companion/config.json   # then edit allowed_endpoints
+    remotewm-companion check-config
+    remotewm-companion run                                   # foreground; see packaging/remotewm-companion.service
+    remotewm-companion enrol-code --scopes health,relay.wake [--ttl 600]
+    remotewm-companion enrol-code --scopes health,projection,seamless
+    remotewm-companion list-controllers
+    remotewm-companion revoke <fingerprint-prefix>
+    remotewm-companion fingerprint
     (all commands: --config PATH, --state-dir DIR)
 
-- Config: `$XDG_CONFIG_HOME/rws-companion/config.json` (default `~/.config/...`). Unknown keys
+- Config: `$XDG_CONFIG_HOME/remotewm-companion/config.json` (default `~/.config/...`). Unknown keys
   are rejected. Without a config no MAC is approved, no output is offered and no seamless
   agent is reachable. Projection and seamless sections:
 
       "projection": { "outputs": [ { "name": "build", "session_command": ["openbox-session"] } ] },
-      "seamless":   { "agent_unix_socket": "/run/user/1000/rws-seamless.sock" }
+      "seamless":   { "agent_unix_socket": "/run/user/1000/remotewm-seamless.sock" }
 
   `session_command` (optional argv, no shell) is started on the output with `DISPLAY` and
   `XAUTHORITY` set. Run the agent next to the companion, in the session whose windows it
-  should report: `rws-seamless-agent --listen-unix "$XDG_RUNTIME_DIR/rws-seamless.sock"`
+  should report: `remotewm-seamless-agent --listen-unix "$XDG_RUNTIME_DIR/remotewm-seamless.sock"`
   (0600 socket; or `--listen-tcp PORT` + `"agent_tcp_port"`, always dialled on 127.0.0.1).
-- State: `$XDG_STATE_HOME/rws-companion/` (default `~/.local/state/...`, mode 0700):
+- State: `$XDG_STATE_HOME/remotewm-companion/` (default `~/.local/state/...`, mode 0700):
   `cert.pem`, `key.pem` (0600), `companion_id`, `controllers.json`,
   `pending_enrolments.json`, `audit.log`. `enrol-code`/`revoke` take effect on the running
   relay immediately (state is re-read per request under `flock`).
-- Audit (§32.6): one JSON line per request in `audit.log` and on stderr via `rws::log` —
+- Before the RemoteWM rename these directories were `rws-companion`: when only the old one exists it is moved
+  to the new name once (identity and enrolled controllers survive).
+- Audit (§32.6): one JSON line per request in `audit.log` and on stderr via `remotewm::log` —
   timestamp, peer address, controller fingerprint prefix and name, operation, result, MAC,
   endpoint id, packet counts; for projection/tunnel operations (`projection.capabilities|list|
   start|stop|destroy|status`, `tunnel.open`, `tunnel.close`) the projection/source ids, mode,
@@ -343,7 +345,7 @@ values, new `oneof` members).
   holder of the controller's private key, since transport is mTLS).
 - The private key is a 0600 file, not sealed in an OS keystore.
 - No certificate rotation flow: re-enrol to change identity.
-- The systemd unit is a user-unit template (`@RWS_BINDIR@` placeholder); no installer
+- The systemd unit is a user-unit template (`@REMOTEWM_BINDIR@` placeholder); no installer
   integration and no system-service variant yet. Binding UDP ports 9/7 as a *sender* needs
   no privileges. Applications started by `session_command` inherit the unit's sandbox (see
   the comments in the unit for the drop-in that relaxes it).

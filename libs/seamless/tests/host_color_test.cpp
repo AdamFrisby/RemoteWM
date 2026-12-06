@@ -1,10 +1,10 @@
-#include "rws/seamless/host_color.h"
+#include "remotewm/seamless/host_color.h"
 
 #include <gtest/gtest.h>
 #include <set>
 
-using namespace rws::seamless;
-using rws::EndpointId;
+using namespace remotewm::seamless;
+using remotewm::EndpointId;
 
 TEST(HostColor, PaletteIsWellSeparatedIncludingDeuteranopia) {
     const auto p = HostColorAssigner::palette();

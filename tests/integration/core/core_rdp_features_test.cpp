@@ -1,11 +1,11 @@
-// Routing of the worker features rws-rdp-worker implements (gateway, drive redirection, audio
+// Routing of the worker features remotewm-rdp-worker implements (gateway, drive redirection, audio
 // output state, display / monitor requests, lazy + rich clipboard), exercised with the mock
 // worker so every hop through core is observable. Real-RDP verification lives in the smoke test.
 #include "core_fixture.h"
 
 #include <sys/stat.h>
 
-using namespace rws_core_test;
+using namespace remotewm_core_test;
 
 namespace {
 

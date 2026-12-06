@@ -1,5 +1,5 @@
 // Own minimal RFB server implementation (MIT) written from RFC 6143 / rfbproto.
-#include "rws/rfb_testing/synthetic_server.h"
+#include "remotewm/rfb_testing/synthetic_server.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -8,7 +8,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <zlib.h>
-#ifdef RWS_RFB_HAVE_TURBOJPEG
+#ifdef REMOTEWM_RFB_HAVE_TURBOJPEG
 #include <turbojpeg.h>
 #endif
 
@@ -26,12 +26,12 @@
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 
-#include "rws/rfb/apple_auth.h"
-#include "rws/rfb/des.h"
+#include "remotewm/rfb/apple_auth.h"
+#include "remotewm/rfb/des.h"
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace rws::rfb::testing {
+namespace remotewm::rfb::testing {
 namespace {
 
 using Bytes = std::vector<std::uint8_t>;
@@ -137,7 +137,7 @@ bool appleDhServer(Conn& c, std::uint16_t keyBytes, AppleCreds& out) {
 
 struct PkeyDel { void operator()(EVP_PKEY* k) const noexcept { EVP_PKEY_free(k); } };
 
-// Type 33: key request -> public key -> credential packet -> U32 0. Format: see rws/rfb/apple_auth.h.
+// Type 33: key request -> public key -> credential packet -> U32 0. Format: see remotewm/rfb/apple_auth.h.
 bool appleRsaServer(Conn& c, unsigned bits, AppleCreds& out) {
     std::uint8_t req[14];
     if (!c.recvAll(req, sizeof(req))) return false;
@@ -443,7 +443,7 @@ struct Encoder {
     }
     bool jpegRect([[maybe_unused]] Bytes& b, [[maybe_unused]] const Image& im, [[maybe_unused]] unsigned x, [[maybe_unused]] unsigned y,
                   [[maybe_unused]] unsigned w, [[maybe_unused]] unsigned h) {
-#ifdef RWS_RFB_HAVE_TURBOJPEG
+#ifdef REMOTEWM_RFB_HAVE_TURBOJPEG
         if (jpegWrongSize && w > 1) --w;
         std::vector<Bgra> region(static_cast<std::size_t>(w) * h);
         for (unsigned j = 0; j < h; ++j)
@@ -544,7 +544,7 @@ SyntheticServer::SyntheticServer(SyntheticServerOptions options) : opt_(std::mov
 SyntheticServer::~SyntheticServer() { stop(); }
 
 bool SyntheticServer::jpegSupported() noexcept {
-#ifdef RWS_RFB_HAVE_TURBOJPEG
+#ifdef REMOTEWM_RFB_HAVE_TURBOJPEG
     return true;
 #else
     return false;
@@ -1041,4 +1041,4 @@ void SyntheticServer::serve(int fd) {
     }
 }
 
-}  // namespace rws::rfb::testing
+}  // namespace remotewm::rfb::testing

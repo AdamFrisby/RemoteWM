@@ -7,9 +7,9 @@
 #include <cerrno>
 #include <cstring>
 
-#include "rws/transfer/sender.h"
+#include "remotewm/transfer/sender.h"
 
-namespace rws::transfer {
+namespace remotewm::transfer {
 
 // ---- FdFileSource ---------------------------------------------------------------------------------------------
 Result<std::shared_ptr<FdFileSource>> FdFileSource::openAll(const LocalManifest& local) {
@@ -57,4 +57,4 @@ Status FdFileSource::read(const Entry& entry, std::uint64_t offset, std::span<st
     return {};
 }
 
-}  // namespace rws::transfer
+}  // namespace remotewm::transfer

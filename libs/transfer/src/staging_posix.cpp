@@ -1,4 +1,4 @@
-#include "rws/transfer/staging.h"
+#include "remotewm/transfer/staging.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -12,7 +12,7 @@
 #include <ctime>
 #include <vector>
 
-namespace rws::transfer {
+namespace remotewm::transfer {
 
 namespace {
 constexpr int kDirFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
@@ -266,4 +266,4 @@ bool StagedTransfer::complete() const {
     return ::fstatat(dir_.get(), ".complete", &st, AT_SYMLINK_NOFOLLOW) == 0;
 }
 
-}  // namespace rws::transfer
+}  // namespace remotewm::transfer

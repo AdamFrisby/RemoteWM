@@ -9,10 +9,10 @@ DropArea {
     property Item surface: null           // RemoteSurface: maps the drop point to remote pixels
     readonly property var xfer: typeof transfers !== "undefined" ? transfers : null
     readonly property bool hovering: containsDrag
-    keys: ["text/uri-list", "application/x-rws-transfer"]
+    keys: ["text/uri-list", "application/x-remotewm-transfer"]
 
     function relayOf(ev) {
-        return ev.formats && ev.formats.indexOf("application/x-rws-transfer") >= 0 ? ev.getDataAsString("application/x-rws-transfer") : ""
+        return ev.formats && ev.formats.indexOf("application/x-remotewm-transfer") >= 0 ? ev.getDataAsString("application/x-remotewm-transfer") : ""
     }
     function scene(ev) { return zone.mapToItem(null, ev.x, ev.y) }
 

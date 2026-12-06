@@ -243,10 +243,10 @@ Rectangle {
             tone: panel.ep.hasCompanion ? Theme.text : Theme.textDim
         }
         KV { visible: !panel.isProjection && (panel.ep.tierLabel || "") !== ""; k: "Tier"; v: (panel.ep.tierLabel || "") + (panel.ep.railState === "refused" || panel.ep.railState === "fallback" ? " · RemoteApp " + panel.ep.railState + (panel.ep.railDetail ? ": " + panel.ep.railDetail : "") : "") }
-        KV { visible: !panel.isProjection && (panel.ep.tierUpgrade || "") !== ""; k: "With rws-host"; v: panel.ep.tierUpgrade || "" }
+        KV { visible: !panel.isProjection && (panel.ep.tierUpgrade || "") !== ""; k: "With remotewm-host"; v: panel.ep.tierUpgrade || "" }
         KV { visible: !panel.isProjection && ((panel.ep.displayTransport || "") !== "" || panel.ep.streamAvailable === true); k: "Display"
-             v: (panel.ep.displayTransport === "rws_stream" ? "RemoteWM stream" : panel.ep.displayTransport === "rdp" ? "RDP"
-                 : panel.ep.displayTransport === "vnc" ? "VNC" : panel.ep.displayTransport === "agent_only" ? "rws-host windows"
+             v: (panel.ep.displayTransport === "remotewm_stream" ? "RemoteWM stream" : panel.ep.displayTransport === "rdp" ? "RDP"
+                 : panel.ep.displayTransport === "vnc" ? "VNC" : panel.ep.displayTransport === "agent_only" ? "remotewm-host windows"
                  : (panel.ep.displayTransport || (panel.ep.streamAvailable ? "RemoteWM stream available" : "")))
                 + ((panel.ep.displayTransportDetail || "") !== "" ? " · " + panel.ep.displayTransportDetail : "") }
         KV { visible: !panel.isProjection && (panel.ep.seamlessMode || "") !== ""; k: "Seamless windows"; v: (panel.ep.seamlessMode || "").replace(/_/g, " ") + (panel.ep.seamlessDetail ? " · " + panel.ep.seamlessDetail : "") + (panel.ep.seamlessInput === "observer" ? " · view only (another controller owns input)" : panel.ep.seamlessInput === "unavailable" ? " · input unavailable" + (panel.ep.seamlessInputReason ? ": " + panel.ep.seamlessInputReason : "") : "") }

@@ -1,10 +1,10 @@
-#include "rws/desktop/placement.h"
+#include "remotewm/desktop/placement.h"
 
 #include <gtest/gtest.h>
 
 #include "test_support.h"
 
-using namespace rws::desktop;
+using namespace remotewm::desktop;
 
 namespace {
 const std::vector<Display> kDesk{display(0, {0, 0, 2560, 1440}, true, 40), display(1, {2560, 0, 1920, 1080})};

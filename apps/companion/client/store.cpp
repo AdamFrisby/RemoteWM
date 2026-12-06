@@ -13,10 +13,10 @@
 #include <google/protobuf/util/json_util.h>
 
 #include "companion_state.pb.h"
-#include "rws/companion_client/client.h"
+#include "remotewm/companion_client/client.h"
 
-namespace rws::companion_client {
-namespace st = rws::companion::state::v1;
+namespace remotewm::companion_client {
+namespace st = remotewm::companion::state::v1;
 namespace fs = std::filesystem;
 
 namespace {
@@ -232,4 +232,4 @@ Result<Client> CompanionStore::clientFor(std::string_view key) const {
     return Client(rec->address, identity_, rec->fingerprint);
 }
 
-}  // namespace rws::companion_client
+}  // namespace remotewm::companion_client

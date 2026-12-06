@@ -1,4 +1,4 @@
-#include "rws/network/probe.h"
+#include "remotewm/network/probe.h"
 
 #include <cerrno>
 #include <cstring>
@@ -10,7 +10,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-namespace rws::network {
+namespace remotewm::network {
 namespace {
 using SteadyClock = std::chrono::steady_clock;
 
@@ -113,4 +113,4 @@ Result<ProbeResult> tcpProbe(const std::string& host, std::uint16_t port, const 
     return out;
 }
 
-}  // namespace rws::network
+}  // namespace remotewm::network

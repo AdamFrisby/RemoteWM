@@ -3,9 +3,9 @@
 
 #include "test_support.h"
 
-using namespace rws::rfb;
-using namespace rws::rfb::test;
-namespace enc = rws::rfb::encoding;
+using namespace remotewm::rfb;
+using namespace remotewm::rfb::test;
+namespace enc = remotewm::rfb::encoding;
 
 namespace {
 
@@ -285,7 +285,7 @@ TEST(Decoder, PseudoEncodingsCursorDesktopSizeLastRect) {
 TEST(Decoder, ExtendedDesktopSizeAndSetDesktopSize) {
     Harness h(8, 8);
     EXPECT_FALSE(h.session.capabilities().resize);
-    EXPECT_EQ(h.session.requestDesktopSize(32, 16).error().code, rws::ErrorCode::Unsupported);
+    EXPECT_EQ(h.session.requestDesktopSize(32, 16).error().code, remotewm::ErrorCode::Unsupported);
     Bytes s;
     s.update(1).rect(0, 0, 8, 8, enc::ExtendedDesktopSize).u8(1).u8(0).u8(0).u8(0).u32(77).u16(0).u16(0).u16(8).u16(8).u32(0);
     ASSERT_TRUE(h.feed(s).has_value());
@@ -329,11 +329,11 @@ struct ResizeHarness : Harness {
 }  // namespace
 
 TEST(DesktopSizeRequest, EveryRefusalStatusSettlesOnceWithTheCurrentSize) {
-    const std::pair<unsigned, rws::ErrorCode> cases[] = {{1, rws::ErrorCode::PermissionDenied},
-                                                         {2, rws::ErrorCode::ResourceExhausted},
-                                                         {3, rws::ErrorCode::InvalidArgument},
-                                                         {4, rws::ErrorCode::Unknown},
-                                                         {0xFFFF, rws::ErrorCode::Unknown}};
+    const std::pair<unsigned, remotewm::ErrorCode> cases[] = {{1, remotewm::ErrorCode::PermissionDenied},
+                                                         {2, remotewm::ErrorCode::ResourceExhausted},
+                                                         {3, remotewm::ErrorCode::InvalidArgument},
+                                                         {4, remotewm::ErrorCode::Unknown},
+                                                         {0xFFFF, remotewm::ErrorCode::Unknown}};
     for (const auto& [status, code] : cases) {
         ResizeHarness h;
         ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
@@ -378,7 +378,7 @@ TEST(DesktopSizeRequest, AppliedDifferentSizeAndIndirectAnswers) {
         ASSERT_EQ(h.events.outcomes.size(), 1u);
         EXPECT_FALSE(h.events.outcomes[0].applied);
         ASSERT_FALSE(h.events.outcomes[0].status.has_value());
-        EXPECT_EQ(h.events.outcomes[0].status.error().code, rws::ErrorCode::Unavailable);
+        EXPECT_EQ(h.events.outcomes[0].status.error().code, remotewm::ErrorCode::Unavailable);
         EXPECT_EQ(h.events.outcomes[0].width, 24);
         EXPECT_EQ(h.events.outcomes[0].height, 12);
         EXPECT_EQ(h.session.capabilities().width, 24);  // the session follows what the server did
@@ -412,7 +412,7 @@ TEST(DesktopSizeRequest, NothingSentWhenUnsupportedInvalidOrOutstanding) {
         Harness h(8, 8);  // no ExtendedDesktopSize seen
         const auto st = h.session.requestDesktopSize(32, 16);
         ASSERT_FALSE(st.has_value());
-        EXPECT_EQ(st.error().code, rws::ErrorCode::Unsupported);
+        EXPECT_EQ(st.error().code, remotewm::ErrorCode::Unsupported);
         EXPECT_TRUE(h.session.output().empty());
     }
     {
@@ -421,7 +421,7 @@ TEST(DesktopSizeRequest, NothingSentWhenUnsupportedInvalidOrOutstanding) {
         Session s({}, sink, events);
         const auto st = s.requestDesktopSize(32, 16);
         ASSERT_FALSE(st.has_value());
-        EXPECT_EQ(st.error().code, rws::ErrorCode::Unavailable);
+        EXPECT_EQ(st.error().code, remotewm::ErrorCode::Unavailable);
     }
     SessionConfig cfg;
     cfg.limits.maxDimension = 1000;
@@ -430,14 +430,14 @@ TEST(DesktopSizeRequest, NothingSentWhenUnsupportedInvalidOrOutstanding) {
     for (auto [w, hh] : {std::pair<unsigned, unsigned>{0, 16}, {16, 0}, {1001, 16}, {16, 1001}, {1000, 501}}) {
         const auto st = h.session.requestDesktopSize(static_cast<std::uint16_t>(w), static_cast<std::uint16_t>(hh));
         ASSERT_FALSE(st.has_value()) << w << "x" << hh;
-        EXPECT_EQ(st.error().code, rws::ErrorCode::InvalidArgument) << w << "x" << hh;
+        EXPECT_EQ(st.error().code, remotewm::ErrorCode::InvalidArgument) << w << "x" << hh;
     }
     EXPECT_TRUE(h.session.output().empty());
     ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
     const auto sent = h.session.output().size();
     const auto second = h.session.requestDesktopSize(64, 32);  // replies carry no id: one at a time
     ASSERT_FALSE(second.has_value());
-    EXPECT_EQ(second.error().code, rws::ErrorCode::Unavailable);
+    EXPECT_EQ(second.error().code, remotewm::ErrorCode::Unavailable);
     EXPECT_EQ(h.session.output().size(), sent);
     ASSERT_TRUE(h.feed(extDesktopSize(1, 0, 32, 16)).has_value());
     ASSERT_EQ(h.events.outcomes.size(), 1u);  // only the request that was sent is settled by the session
@@ -461,7 +461,7 @@ TEST(DesktopSizeRequest, UnansweredRequestTimesOutOnceAndLateReplyIsOnlyAResize)
     const auto& o = h.events.outcomes[0];
     EXPECT_FALSE(o.applied);
     ASSERT_FALSE(o.status.has_value());
-    EXPECT_EQ(o.status.error().code, rws::ErrorCode::Timeout);
+    EXPECT_EQ(o.status.error().code, remotewm::ErrorCode::Timeout);
     EXPECT_EQ(o.width, 8);
     EXPECT_EQ(o.height, 8);
     EXPECT_EQ(h.session.state(), SessionState::Running);  // a slow server is not a dead session
@@ -480,7 +480,7 @@ TEST(DesktopSizeRequest, SessionFailureSettlesTheOutstandingRequest) {
         h.session.transportClosed("peer went away");
         ASSERT_EQ(h.events.outcomes.size(), 1u);
         EXPECT_FALSE(h.events.outcomes[0].applied);
-        EXPECT_EQ(h.events.outcomes[0].status.error().code, rws::ErrorCode::Unavailable);
+        EXPECT_EQ(h.events.outcomes[0].status.error().code, remotewm::ErrorCode::Unavailable);
         EXPECT_EQ(h.events.outcomes[0].width, 8);
         ASSERT_FALSE(h.events.states.empty());
         EXPECT_EQ(h.events.states.back(), SessionState::Failed);
@@ -492,7 +492,7 @@ TEST(DesktopSizeRequest, SessionFailureSettlesTheOutstandingRequest) {
         EXPECT_EQ(h.session.failure().kind, FailureKind::LimitExceeded);
         ASSERT_EQ(h.events.outcomes.size(), 1u);
         EXPECT_FALSE(h.events.outcomes[0].applied);
-        EXPECT_EQ(h.events.outcomes[0].status.error().code, rws::ErrorCode::Unavailable);
+        EXPECT_EQ(h.events.outcomes[0].status.error().code, remotewm::ErrorCode::Unavailable);
     }
 }
 
@@ -609,7 +609,7 @@ TEST(Decoder, ExtendedClipboardNegotiationAndUtf8BothWays) {
 }
 
 TEST(Decoder, ExtendedClipboardHostileInputsAreBounded) {
-    rws::rfb::SessionConfig cfg;
+    remotewm::rfb::SessionConfig cfg;
     cfg.limits.maxCutTextLength = 4096;
     Harness h(8, 8, PixelFormat::canonical(), cfg);
     ASSERT_TRUE(h.feed(extClip(kCaps | kText | kRequest | kNotify | kProvide, {0, 0, 0, 0})).has_value());
@@ -641,7 +641,7 @@ TEST(Decoder, ExtendedClipboardHostileInputsAreBounded) {
 
 TEST(Decoder, ExtendedClipboardNotAdvertisedOrUnusableFallsBackToLatin1) {
     {
-        rws::rfb::SessionConfig cfg;  // explicit list without the pseudo-encoding: nothing changes on the wire
+        remotewm::rfb::SessionConfig cfg;  // explicit list without the pseudo-encoding: nothing changes on the wire
         cfg.encodings = {encoding::Raw};
         Harness h(8, 8, PixelFormat::canonical(), cfg);
         Bytes s;
@@ -664,7 +664,7 @@ TEST(Decoder, ExtendedClipboardNotAdvertisedOrUnusableFallsBackToLatin1) {
 }
 
 TEST(Decoder, OversizedCutTextIsSkippedNotBuffered) {
-    rws::rfb::SessionConfig cfg;
+    remotewm::rfb::SessionConfig cfg;
     cfg.limits.maxCutTextLength = 16;
     Harness h(8, 8, PixelFormat::canonical(), cfg);
     Bytes s;

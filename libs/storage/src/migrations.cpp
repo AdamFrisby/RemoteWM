@@ -1,9 +1,9 @@
-#include "rws/storage/migrations.h"
+#include "remotewm/storage/migrations.h"
 
 #include <algorithm>
 #include <exception>
 
-namespace rws::storage {
+namespace remotewm::storage {
 
 namespace {
 
@@ -366,4 +366,4 @@ Status restoreBackup(const std::filesystem::path& dbPath, const std::filesystem:
     return {};
 }
 
-}  // namespace rws::storage
+}  // namespace remotewm::storage

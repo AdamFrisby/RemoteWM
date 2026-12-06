@@ -5,17 +5,17 @@
 #include <filesystem>
 #include <fstream>
 
-#include "rws/storage/store.h"
-#include "rws/storage/testing.h"
+#include "remotewm/storage/store.h"
+#include "remotewm/storage/testing.h"
 
-using namespace rws;
-using namespace rws::storage;
+using namespace remotewm;
+using namespace remotewm::storage;
 namespace fs = std::filesystem;
 
 #define ASSERT_OK(expr)                                                  \
     do {                                                                 \
-        auto&& rws_r = (expr);                                           \
-        ASSERT_TRUE(rws_r.has_value()) << rws_r.error().message;         \
+        auto&& remotewm_r = (expr);                                           \
+        ASSERT_TRUE(remotewm_r.has_value()) << remotewm_r.error().message;         \
     } while (0)
 
 namespace {
@@ -23,7 +23,7 @@ namespace {
 class StorageTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        dir_ = fs::temp_directory_path() / ("rws_storage_" + Uuid::generate().toString());
+        dir_ = fs::temp_directory_path() / ("remotewm_storage_" + Uuid::generate().toString());
         fs::create_directories(dir_);
         path_ = dir_ / "state.db";
     }
@@ -498,7 +498,7 @@ TEST_F(StorageTest, ExportImportRoundTrip) {
 
     auto json = store->exportJson({.includeAudit = true, .indent = 2});
     ASSERT_OK(json);
-    EXPECT_NE(json->find("\"format\": \"rws-export\""), std::string::npos);
+    EXPECT_NE(json->find("\"format\": \"remotewm-export\""), std::string::npos);
     EXPECT_NE(json->find("\"schema_version\": " + std::to_string(latestSchemaVersion())), std::string::npos);
     EXPECT_NE(json->find("\"displays\""), std::string::npos);  // policy JSON embedded structurally
 
@@ -531,20 +531,20 @@ TEST_F(StorageTest, ExportImportRoundTrip) {
 
     // Hostile / incompatible documents are rejected without touching state.
     EXPECT_EQ(o.importJson("{nope").error().code, ErrorCode::InvalidArgument);
-    EXPECT_EQ(o.importJson(R"({"format":"rws-export","format_version":99,"tables":{}})").error().code, ErrorCode::Unsupported);
-    EXPECT_EQ(o.importJson(R"({"format":"rws-export","format_version":1,"schema_version":9999,"tables":{}})").error().code,
+    EXPECT_EQ(o.importJson(R"({"format":"remotewm-export","format_version":99,"tables":{}})").error().code, ErrorCode::Unsupported);
+    EXPECT_EQ(o.importJson(R"({"format":"remotewm-export","format_version":1,"schema_version":9999,"tables":{}})").error().code,
               ErrorCode::Unsupported);
-    std::string dangling = R"({"format":"rws-export","format_version":1,"tables":{"connection_profiles":[{"profile_id":")" +
+    std::string dangling = R"({"format":"remotewm-export","format_version":1,"tables":{"connection_profiles":[{"profile_id":")" +
                            Uuid::generate().toString() + R"(","endpoint_id":")" + Uuid::generate().toString() +
                            R"(","name":"x","protocol":1,"session_mode":1}]}})";
     EXPECT_FALSE(o.importJson(dangling, ImportMode::Replace).has_value());
     EXPECT_FALSE(o.db().inTransaction());
     EXPECT_EQ(*o.endpoints.count(), 3);  // the failed Replace wiped nothing
-    std::string badType = R"({"format":"rws-export","format_version":1,"tables":{"endpoints":[{"endpoint_id":42}]}})";
+    std::string badType = R"({"format":"remotewm-export","format_version":1,"tables":{"endpoints":[{"endpoint_id":42}]}})";
     EXPECT_EQ(o.importJson(badType).error().code, ErrorCode::InvalidArgument);
     EXPECT_EQ(*o.endpoints.count(), 3);
 
-    // Single-workspace export/import (`rws workspace export`).
+    // Single-workspace export/import (`remotewm workspace export`).
     auto wsJson = store->exportWorkspaceJson(w.workspace.id);
     ASSERT_OK(wsJson);
     fs::path thirdPath = dir_ / "third.db";

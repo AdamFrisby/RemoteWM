@@ -2,13 +2,13 @@
 #include <gtest/gtest.h>
 
 #include "fake_backend.h"
-#include "rws/input/keymap.h"
+#include "remotewm/input/keymap.h"
 #include "shell_controller.h"
 #include "shell_settings.h"
 #include "workspace_controller.h"
 
-namespace in = rws::input;
-namespace L = rws::layout;
+namespace in = remotewm::input;
+namespace L = remotewm::layout;
 
 namespace {
 struct Rig {
@@ -44,8 +44,8 @@ struct Rig {
         const bool shift = mods & in::ModShift;
         if (!(mods & (in::ModCtrl | in::ModAlt | in::ModSuper)))
             ev.unicode = in::usLayoutChar(usage, shift);
-        const int qtKey = rws::shell::usageToQtKey(usage);
-        shell->processKey(ev, qtKey, static_cast<int>(rws::shell::toQtMods(mods).toInt()),
+        const int qtKey = remotewm::shell::usageToQtKey(usage);
+        shell->processKey(ev, qtKey, static_cast<int>(remotewm::shell::toQtMods(mods).toInt()),
                           ev.unicode ? QString::fromUcs4(&ev.unicode, 1) : QString());
     }
     void tap(in::Usage usage) {
@@ -204,7 +204,7 @@ TEST(Input, LeaderEscReleasesCaptureAndSpecialKeysUseTheLibrarySequences) {
     EXPECT_EQ(r.shell->inputOwner(), "RemoteFocused");
     EXPECT_FALSE(r.shell->pointerCaptured());
     EXPECT_FALSE(r.backend.lastFocus.inputCaptured);
-    // Send Special Key: the palette lists rws::input's sequences; unsupported ones are disabled with the reason.
+    // Send Special Key: the palette lists remotewm::input's sequences; unsupported ones are disabled with the reason.
     ASSERT_TRUE(r.shell->invoke("session.special_key.send"));
     EXPECT_EQ(r.shell->paletteMode(), "specialKeys");
     QVariantMap cad, vt;
@@ -340,7 +340,7 @@ TEST(Input, CommandsFromPaletteLeaderAndCoreShareOnePath) {
     r.leader();
     r.tap(in::key::Enter);  // tile.zoom.toggle
     EXPECT_FALSE(r.workspace.maximisedTileId().isEmpty());
-    emit r.backend.uiCommandRequested("tile.zoom.toggle", {});  // forwarded by rws-core (CLI)
+    emit r.backend.uiCommandRequested("tile.zoom.toggle", {});  // forwarded by remotewm-core (CLI)
     EXPECT_TRUE(r.workspace.maximisedTileId().isEmpty());
     ASSERT_TRUE(r.shell->invoke("tile.maximise.toggle"));  // legacy alias
     EXPECT_FALSE(r.workspace.maximisedTileId().isEmpty());
@@ -360,7 +360,7 @@ TEST(Input, CommandsFromPaletteLeaderAndCoreShareOnePath) {
     r.tap(in::key::D);
     EXPECT_EQ(r.backend.only("cmd:"), (QStringList{"cmd:session.disconnect"}));
     EXPECT_TRUE(r.backend.only("key:").filter("down:D").isEmpty());
-    // Focus requested by core (e.g. `rws focus`) is followed, with the safe transition.
+    // Focus requested by core (e.g. `remotewm focus`) is followed, with the safe transition.
     emit r.backend.focusChangedExternally(FakeBackend::sessionIdFor("b"), {}, 0);
     EXPECT_EQ(r.backend.endpoint(r.shell->targetEndpointId()).value("alias").toString(), "b");
 }
@@ -368,7 +368,7 @@ TEST(Input, CommandsFromPaletteLeaderAndCoreShareOnePath) {
 // Linux VM finding 7: the --script `text` verb typed '!' as '1' and '>' as '.': the chord must carry Shift and the
 // key that types the character on a US layout, and the text the synthetic event carries must be the character.
 TEST(Input, ScriptTextChordsCarryShiftForShiftedPunctuation) {
-    using rws::shell::usChordForChar;
+    using remotewm::shell::usChordForChar;
     struct Case { char32_t c; Qt::Key key; bool shift; };
     for (const Case& k : {Case{U'!', Qt::Key_1, true}, Case{U'>', Qt::Key_Period, true}, Case{U'~', Qt::Key_QuoteLeft, true},
                           Case{U'"', Qt::Key_Apostrophe, true}, Case{U'_', Qt::Key_Minus, true}, Case{U'A', Qt::Key_A, true},
@@ -377,8 +377,8 @@ TEST(Input, ScriptTextChordsCarryShiftForShiftedPunctuation) {
         const QKeyCombination kc = usChordForChar(k.c);
         EXPECT_EQ(kc.key(), k.key) << static_cast<unsigned>(k.c);
         EXPECT_EQ((kc.keyboardModifiers() & Qt::ShiftModifier) != 0, k.shift) << static_cast<unsigned>(k.c);
-        const auto usage = rws::shell::qtKeyToUsage(kc.key());
-        EXPECT_EQ(rws::input::usLayoutChar(usage, k.shift), k.c) << static_cast<unsigned>(k.c);
+        const auto usage = remotewm::shell::qtKeyToUsage(kc.key());
+        EXPECT_EQ(remotewm::input::usLayoutChar(usage, k.shift), k.c) << static_cast<unsigned>(k.c);
     }
     EXPECT_EQ(usChordForChar(U'é').key(), Qt::Key_unknown);
 }

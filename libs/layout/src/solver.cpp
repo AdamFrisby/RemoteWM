@@ -1,9 +1,9 @@
-#include "rws/layout/solver.h"
+#include "remotewm/layout/solver.h"
 
 #include <algorithm>
 #include <cmath>
 
-namespace rws::layout {
+namespace remotewm::layout {
 
 const char* toString(VisibilityTier t) noexcept {
     switch (t) {
@@ -355,4 +355,4 @@ Result<SolvedLayout> solve(const SolveInput& in) {
     return out;
 }
 
-}  // namespace rws::layout
+}  // namespace remotewm::layout

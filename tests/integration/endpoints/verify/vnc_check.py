@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal RFB 3.8 client (stdlib only) used to verify the RWS VNC test endpoints.
+"""Minimal RFB 3.8 client (stdlib only) used to verify the RemoteWM VNC test endpoints.
 
 Performs the handshake (None, VncAuth, VeNCrypt X509*/TLS* sub-types), reads
 ServerInit, fetches one or two full Raw framebuffer updates, optionally writes a

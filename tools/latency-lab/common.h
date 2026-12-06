@@ -5,8 +5,8 @@
  * squares; a lossy codec (JPEG, H.264, RemoteFX) keeps a 20 px black/white square decodable at its centre.
  * The probe window is outlined by a magenta border so the harness can find the remote screen inside any
  * client window, whatever the client's scaling and letterboxing. */
-#ifndef RWS_LATENCY_LAB_COMMON_H
-#define RWS_LATENCY_LAB_COMMON_H
+#ifndef REMOTEWM_LATENCY_LAB_COMMON_H
+#define REMOTEWM_LATENCY_LAB_COMMON_H
 #include <stdint.h>
 #include <time.h>
 

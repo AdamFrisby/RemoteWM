@@ -7,10 +7,10 @@
 #include "agent_fixture.h"
 #include "window_filter.h"
 
-using namespace rws::seamless;
-using namespace rws::seamless::testing_support;
-using rws::agent::ignoreUnmanaged;
-using rws::agent::UnmanagedFacts;
+using namespace remotewm::seamless;
+using namespace remotewm::seamless::testing_support;
+using remotewm::agent::ignoreUnmanaged;
+using remotewm::agent::UnmanagedFacts;
 
 namespace {
 UnmanagedFacts popup(Rect r) {

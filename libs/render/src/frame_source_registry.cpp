@@ -1,10 +1,10 @@
-#include "rws/render/frame_source_registry.h"
+#include "remotewm/render/frame_source_registry.h"
 
 #include <QCoreApplication>
 #include <QPointer>
 #include <QThread>
 
-namespace rws::render {
+namespace remotewm::render {
 
 FrameSourceRegistry* FrameSourceRegistry::instance() {
     static QPointer<FrameSourceRegistry> g;
@@ -50,4 +50,4 @@ std::shared_ptr<IFrameSource> FrameSourceRegistry::find(const QString& id) const
     return m_sources.value(id);
 }
 
-}  // namespace rws::render
+}  // namespace remotewm::render

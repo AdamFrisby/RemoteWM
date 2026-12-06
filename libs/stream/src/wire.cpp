@@ -1,10 +1,10 @@
-#include "rws/stream/wire.h"
+#include "remotewm/stream/wire.h"
 
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
 
-namespace rws::stream {
+namespace remotewm::stream {
 static_assert(std::endian::native == std::endian::little, "wire.h reads/writes integers in host order");
 
 const char* codecName(Codec c) noexcept {
@@ -338,4 +338,4 @@ std::optional<Config> parseConfig(std::span<const std::uint8_t> msg) noexcept {
     return c;
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

@@ -1,5 +1,5 @@
 import QtQuick
-import Rws.Render
+import RemoteWM.Render
 
 // One remote application window inside a desktop surface (ADR 0010). The frame, title bar and host chip are
 // drawn locally in the owning endpoint's host colour — never from remote pixels — so provenance is always

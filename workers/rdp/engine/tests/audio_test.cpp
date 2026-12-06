@@ -9,10 +9,10 @@
 #include <mutex>
 #include <thread>
 
-#include "rws/rdp/audio.h"
+#include "remotewm/rdp/audio.h"
 
-using namespace rws;
-using namespace rws::rdp;
+using namespace remotewm;
+using namespace remotewm::rdp;
 using namespace std::chrono_literals;
 
 namespace {

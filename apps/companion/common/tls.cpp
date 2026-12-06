@@ -33,7 +33,7 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
-namespace rws::companion::tls {
+namespace remotewm::companion::tls {
 namespace {
 
 struct BioDeleter { void operator()(BIO* b) const { BIO_free_all(b); } };
@@ -255,7 +255,7 @@ std::string normaliseEnrolCode(std::string_view code) {
     return out;
 }
 
-Bytes32 enrolKeyFromCode(std::string_view code) { return sha256("rws-companion-enrol-v1" + normaliseEnrolCode(code)); }
+Bytes32 enrolKeyFromCode(std::string_view code) { return sha256("remotewm-companion-enrol-v1" + normaliseEnrolCode(code)); }
 
 Bytes32 enrolProof(const Bytes32& key, std::string_view role, const Bytes32& exporter) {
     std::string msg(role);
@@ -553,4 +553,4 @@ Result<std::string> readFrame(Connection& c) {
     return payload;
 }
 
-}  // namespace rws::companion::tls
+}  // namespace remotewm::companion::tls

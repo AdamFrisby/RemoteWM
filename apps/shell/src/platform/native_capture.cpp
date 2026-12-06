@@ -1,6 +1,6 @@
 #include "platform/native_capture.h"
 
-namespace rws::shell::platform {
+namespace remotewm::shell::platform {
 
 const char* toString(CapturePhase p) noexcept {
     switch (p) {
@@ -14,7 +14,7 @@ const char* toString(CapturePhase p) noexcept {
     return "?";
 }
 
-#if !RWS_SHELL_HAVE_WAYLAND
+#if !REMOTEWM_SHELL_HAVE_WAYLAND
 // Built without wayland-client / wayland-scanner: the Wayland component does not exist in this binary.
 bool waylandCaptureCompiledIn() noexcept {
     return false;
@@ -24,4 +24,4 @@ std::unique_ptr<NativeCaptureBackend> createWaylandCaptureBackend() {
 }
 #endif
 
-}  // namespace rws::shell::platform
+}  // namespace remotewm::shell::platform

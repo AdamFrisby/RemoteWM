@@ -1,2 +1,2 @@
-add_executable(rws-rdp-dump rdp_dump.cpp)
-target_link_libraries(rws-rdp-dump PRIVATE rws::rdp_engine rws::build_flags)
+add_executable(remotewm-rdp-dump rdp_dump.cpp)
+target_link_libraries(remotewm-rdp-dump PRIVATE remotewm::rdp_engine remotewm::build_flags)

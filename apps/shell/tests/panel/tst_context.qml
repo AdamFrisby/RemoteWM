@@ -1,8 +1,8 @@
 import QtQuick
 import QtTest
-import Rws.Shell
+import RemoteWM.Shell
 
-// The components default to the `desktop` context property (set by panel_test_main.cpp here, by rws-shell in the
+// The components default to the `desktop` context property (set by panel_test_main.cpp here, by remotewm-shell in the
 // application) and an injected object replaces it.
 Item {
     id: root

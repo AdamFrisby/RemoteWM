@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=XEyes
+GenericName=Pointer follower
+Comment=Eyes that follow the pointer (RemoteWM test endpoint launcher entry)
+Exec=xeyes
+Icon=remotewm-xeyes
+Categories=Utility;Amusement;
+StartupWMClass=XEyes

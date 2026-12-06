@@ -1,8 +1,8 @@
-// Plays the role of rws-core for rws-rdp-worker (docs/protocol/worker-launch.md) against the
+// Plays the role of remotewm-core for remotewm-rdp-worker (docs/protocol/worker-launch.md) against the
 // freerdp-shadow server started by run_rdp_integration.sh.
 // Covers both frame transports (sealed memfd passed with the announcement / legacy named shm) and
 // both credential deliveries (one-shot descriptor / inline) of docs/protocol/fd-transport-migration.md.
-#include "rws/frame/frame_ring.h"  // before Qt headers (`slots` member)
+#include "remotewm/frame/frame_ring.h"  // before Qt headers (`slots` member)
 
 #include <gtest/gtest.h>
 
@@ -25,14 +25,14 @@
 
 #include "worker_control.pb.h"
 
-#include "rws/base/log.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/paths.h"
-#include "rws/ipc/server.h"
-#include "rws/vault/credential_delivery.h"
+#include "remotewm/base/log.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/paths.h"
+#include "remotewm/ipc/server.h"
+#include "remotewm/vault/credential_delivery.h"
 
-using namespace rws;
-namespace pb = rws::v1;
+using namespace remotewm;
+namespace pb = remotewm::v1;
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 
@@ -77,7 +77,7 @@ std::vector<std::string> fdLinks(qint64 pid) {
 }
 int ringMemfds(qint64 pid) {  // sealed frame-ring memfds the process holds (writer fd, or stray duplicates)
     int n = 0;
-    for (const auto& l : fdLinks(pid)) n += l.find("memfd:rws-frame-ring") != std::string::npos;
+    for (const auto& l : fdLinks(pid)) n += l.find("memfd:remotewm-frame-ring") != std::string::npos;
     return n;
 }
 std::string joined(const std::vector<std::string>& v) {
@@ -97,12 +97,12 @@ struct FakeCore {
     ipc::Connection* conn = nullptr;
     QProcess proc;
     std::vector<pb::WorkerToCore> events;
-    std::string password = env("RWS_RDP_TEST_PASSWORD");
+    std::string password = env("REMOTEWM_RDP_TEST_PASSWORD");
     // What a ProvideCredential carries. OneShot is the production contract.
     enum class Delivery { OneShot, Inline, FdFlagWithoutDescriptor };
     Delivery delivery = Delivery::OneShot;
     QStringList extraArgs;                 // e.g. --fd-rings, --legacy-shm, --forbid-inline-credentials
-    std::string envFdRings;                // RWS_FD_RINGS for the worker ("" = inherit the test's environment)
+    std::string envFdRings;                // REMOTEWM_FD_RINGS for the worker ("" = inherit the test's environment)
     std::map<std::uint64_t, vault::UniqueFd> ringFds;  // generation -> sealed memfd received with the announcement
     std::map<std::uint64_t, ino_t> ringInodes;         // generation -> identity of that memfd
     std::vector<pb::CredentialKind> credentialKinds;   // every AuthenticationRequested, in order
@@ -133,12 +133,12 @@ struct FakeCore {
         });
         if (!envFdRings.empty()) {
             QProcessEnvironment penv = QProcessEnvironment::systemEnvironment();
-            penv.insert("RWS_FD_RINGS", QString::fromStdString(envFdRings));
+            penv.insert("REMOTEWM_FD_RINGS", QString::fromStdString(envFdRings));
             proc.setProcessEnvironment(penv);
         }
         QStringList args = {"--session-id", QString::fromStdString(session.toString()), "--ipc", path, "--token-stdin"};
         args += extraArgs;
-        proc.start(QString::fromStdString(env("RWS_RDP_WORKER_BIN")), args);
+        proc.start(QString::fromStdString(env("REMOTEWM_RDP_WORKER_BIN")), args);
         ASSERT_TRUE(proc.waitForStarted(5000));
         QByteArray hex = QByteArray::fromStdString(token).toHex() + "\n";
         proc.write(hex);
@@ -156,13 +156,13 @@ struct FakeCore {
         auto* c = r.mutable_provide_credential();
         c->set_request_id(req.request_id());
         c->set_kind(req.kind());
-        c->set_username(req.kind() == pb::CREDENTIAL_KIND_GATEWAY_PASSWORD ? "gwuser" : env("RWS_RDP_TEST_USER"));
+        c->set_username(req.kind() == pb::CREDENTIAL_KIND_GATEWAY_PASSWORD ? "gwuser" : env("REMOTEWM_RDP_TEST_USER"));
         ASSERT_NE(conn, nullptr);
         r.set_sequence(++coreSeq);
         auto secret = vault::SecureBuffer::copyFromText(password);
         ASSERT_TRUE(secret.has_value());
         switch (delivery) {
-            case Delivery::OneShot: {  // what rws-core does: the secret never touches the control channel
+            case Delivery::OneShot: {  // what remotewm-core does: the secret never touches the control channel
                 const auto sent = vault::sendCredentialOneShot(*conn, r, std::move(*secret));
                 ASSERT_TRUE(sent.has_value()) << sent.error().message;
                 break;
@@ -223,9 +223,9 @@ struct FakeCore {
     void connect(const std::string& pin = {}) {
         pb::CoreToWorker m;
         auto* c = m.mutable_connect();
-        c->set_host(env("RWS_RDP_TEST_HOST"));
-        c->set_port(static_cast<std::uint32_t>(std::atoi(env("RWS_RDP_TEST_PORT").c_str())));
-        c->set_username(env("RWS_RDP_TEST_USER"));
+        c->set_host(env("REMOTEWM_RDP_TEST_HOST"));
+        c->set_port(static_cast<std::uint32_t>(std::atoi(env("REMOTEWM_RDP_TEST_PORT").c_str())));
+        c->set_username(env("REMOTEWM_RDP_TEST_USER"));
         c->mutable_security()->set_level(level);
         c->mutable_security()->set_require_nla(true);
         c->mutable_security()->set_pinned_fingerprint_sha256(pin);
@@ -297,12 +297,12 @@ struct FakeCore {
 
 bool ringPixelIs(frame::FrameRingReader& reader, std::uint32_t x, std::uint32_t y, int r, int g, int b) {
     auto view = reader.acquireLatest(frame::AcquireMode::AllowRepeat);
-    if (!view) { if (getenv("RWS_DBG")) std::fprintf(stderr, "no view published=%llu\n", (unsigned long long)reader.publishedFrame()); return false; }
+    if (!view) { if (getenv("REMOTEWM_DBG")) std::fprintf(stderr, "no view published=%llu\n", (unsigned long long)reader.publishedFrame()); return false; }
     bool ok = false;
-    if (getenv("RWS_DBG")) std::fprintf(stderr, "view %ux%u stride=%u bytes=%zu\n", view->width, view->height, view->stride, view->pixels.size());
+    if (getenv("REMOTEWM_DBG")) std::fprintf(stderr, "view %ux%u stride=%u bytes=%zu\n", view->width, view->height, view->stride, view->pixels.size());
     if (x < view->width && y < view->height) {
         const auto* p = reinterpret_cast<const std::uint8_t*>(view->pixels.data()) + static_cast<std::size_t>(y) * view->stride + x * 4;
-        if (getenv("RWS_DBG")) std::fprintf(stderr, "px %d %d %d seq=%llu\n", p[2], p[1], p[0], (unsigned long long)view->sequence);
+        if (getenv("REMOTEWM_DBG")) std::fprintf(stderr, "px %d %d %d seq=%llu\n", p[2], p[1], p[0], (unsigned long long)view->sequence);
         ok = std::abs(p[2] - r) <= 12 && std::abs(p[1] - g) <= 12 && std::abs(p[0] - b) <= 12;
     }
     reader.release();
@@ -312,8 +312,8 @@ bool ringPixelIs(frame::FrameRingReader& reader, std::uint32_t x, std::uint32_t 
 class RdpWorker : public ::testing::Test {
 protected:
     void SetUp() override {
-        if (env("RWS_RDP_TEST_PORT").empty() || env("RWS_RDP_WORKER_BIN").empty()) GTEST_SKIP() << "run via run_rdp_integration.sh";
-        sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+        if (env("REMOTEWM_RDP_TEST_PORT").empty() || env("REMOTEWM_RDP_WORKER_BIN").empty()) GTEST_SKIP() << "run via run_rdp_integration.sh";
+        sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
     }
 };
 
@@ -373,7 +373,7 @@ void fullSessionAsCore(RingMode mode) {
     EXPECT_GE(fr->frame_ready().frame_sequence(), 1u);
 
     // damage reaches the ring
-    sh(env("RWS_X11_SOLID_ROOT") + " cc3300");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " cc3300");
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0xcc, 0x33, 0x00); }, 10s));
 
     // capabilities: only what was negotiated; audio honestly false
@@ -401,7 +401,7 @@ void fullSessionAsCore(RingMode mode) {
     };
     pointer(222, 111, 0);
     EXPECT_TRUE(pump([&] { return sh("xdotool getmouselocation").find("x:222 y:111") != std::string::npos; }, 5s)) << sh("xdotool getmouselocation");
-    const std::string xevLog = env("RWS_RDP_TEST_XEV_LOG");
+    const std::string xevLog = env("REMOTEWM_RDP_TEST_XEV_LOG");
     const auto logBase = slurp(xevLog).size();
     pointer(150, 120, 0);
     pump([] { return false; }, 300ms);
@@ -436,7 +436,7 @@ void fullSessionAsCore(RingMode mode) {
         v.mutable_set_visibility()->set_tier(pb::VISIBILITY_TIER_FOCUSED);
         core.send(v);
     }
-    sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x33, 0x66, 0xcc); }, 10s));
 
     // metrics ~1 Hz
@@ -463,7 +463,7 @@ void fullSessionAsCore(RingMode mode) {
         EXPECT_FALSE(frame::FrameRingReader::open(sf.shm_name()).has_value()) << "ring not unlinked on exit";
     }
     EXPECT_FALSE(core.workerLog.contains(core.password.c_str())) << "secret in the worker log";
-    sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
 }
 }  // namespace
 
@@ -540,7 +540,7 @@ TEST_F(RdpWorker, D_Kill9AffectsOnlyOneSession) {
     ASSERT_TRUE(pump([&] { return a.proc.state() == QProcess::NotRunning && a.conn == nullptr; }, 8s));
 
     // session B: still connected, ring intact and still updating
-    sh(env("RWS_X11_SOLID_ROOT") + " 00aa44");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " 00aa44");
     EXPECT_TRUE(pump([&] { return ringPixelIs(*readerB, 800, 600, 0x00, 0xaa, 0x44); }, 10s));
     EXPECT_EQ(b.proc.state(), QProcess::Running);
     EXPECT_FALSE(b.sawState(pb::WORKER_CONNECTION_STATE_FAILED));
@@ -559,10 +559,10 @@ TEST_F(RdpWorker, D_Kill9AffectsOnlyOneSession) {
         EXPECT_TRUE(frame::unlinkRing(nameA).has_value());
         EXPECT_FALSE(frame::FrameRingReader::open(nameA).has_value());
     }
-    sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
 }
 
-// Replays rws-core's real message order (apps/core/src/sessions.cpp): first Connect without pin
+// Replays remotewm-core's real message order (apps/core/src/sessions.cpp): first Connect without pin
 // and without a TOFU level fails closed with the observed fingerprint; after the user trusts it
 // core sends a second Connect with the pin, and after CONNECTED: SetVisibility + RequestFullRefresh.
 TEST_F(RdpWorker, E_CoreOrderReconnectWithPinPublishesFrames) {
@@ -609,13 +609,13 @@ TEST_F(RdpWorker, E_CoreOrderReconnectWithPinPublishesFrames) {
         EXPECT_EQ(core.surface()->width(), 1024u);  // server-dictated size, not the requested default
         if (tier == pb::VISIBILITY_TIER_HIDDEN_PERSISTENT) {  // hidden got its initial frame; now becomes visible again
             pump([] { return false; }, 500ms);
-            sh(env("RWS_X11_SOLID_ROOT") + " 884400");
+            sh(env("REMOTEWM_X11_SOLID_ROOT") + " 884400");
             pump([] { return false; }, 500ms);
             pb::CoreToWorker v;
             v.mutable_set_visibility()->set_tier(pb::VISIBILITY_TIER_VISIBLE);
             core.send(v);
             EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x88, 0x44, 0x00); }, 10s)) << core.dump();
-            sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+            sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
             pump([] { return false; }, 300ms);
         }
     }
@@ -624,7 +624,7 @@ TEST_F(RdpWorker, E_CoreOrderReconnectWithPinPublishesFrames) {
 // ------------------------------------------------------------------------------------------
 // fd transport (docs/protocol/fd-transport-migration.md)
 
-// The transition switch: --fd-rings / --legacy-shm on the command line, RWS_FD_RINGS in the environment
+// The transition switch: --fd-rings / --legacy-shm on the command line, REMOTEWM_FD_RINGS in the environment
 // (the command line wins). The worker says in its hello what it is going to do.
 TEST_F(RdpWorker, F_RingModeSwitches) {
     struct Case { const char* envValue; QStringList args; bool expectFd; };
@@ -632,7 +632,7 @@ TEST_F(RdpWorker, F_RingModeSwitches) {
         {"1", {}, true}, {"0", {}, false}, {"1", {"--legacy-shm"}, false}, {"0", {"--fd-rings"}, true},
     };
     for (const auto& c : cases) {
-        SCOPED_TRACE(testing::Message() << "RWS_FD_RINGS=" << c.envValue << " args=" << c.args.join(' ').toStdString());
+        SCOPED_TRACE(testing::Message() << "REMOTEWM_FD_RINGS=" << c.envValue << " args=" << c.args.join(' ').toStdString());
         FakeCore core;
         core.envFdRings = c.envValue;
         core.extraArgs = c.args;
@@ -795,13 +795,13 @@ TEST_F(RdpWorker, H_InlineCredentialPolicy) {
 // speaks HTTP; the connection then fails at the gateway protocol, never falling back to a direct one.
 TEST_F(RdpWorker, I_GatewayCredentialUsesTheSameDelivery) {
     if (sh("command -v openssl").empty()) GTEST_SKIP() << "openssl not available";
-    const fs::path dir = fs::temp_directory_path() / ("rws-rdp-gw-" + std::to_string(getpid()));
+    const fs::path dir = fs::temp_directory_path() / ("remotewm-rdp-gw-" + std::to_string(getpid()));
     fs::create_directories(dir);
     struct Cleanup {
         fs::path d;
         ~Cleanup() { std::error_code ec; fs::remove_all(d, ec); }
     } cleanup{dir};
-    ASSERT_EQ(std::system(("openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=rws-test-gateway -keyout " + (dir / "key.pem").string() +
+    ASSERT_EQ(std::system(("openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=remotewm-test-gateway -keyout " + (dir / "key.pem").string() +
                            " -out " + (dir / "cert.pem").string() + " >/dev/null 2>&1").c_str()), 0);
     int serial = 0;
     const auto startGateway = [&](QProcess& gw) -> std::uint32_t {

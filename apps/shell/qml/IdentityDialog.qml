@@ -45,7 +45,7 @@ Item {
             Text {
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fMd
                 text: dialog.changed ? "The server presented a different identity from the one you pinned. The machine may have been reinstalled, or the connection may be intercepted. Nothing has been sent and no remote image is shown."
-                                     : "RWS has not connected to this server before. Compare the fingerprint with one read on the machine itself. Nothing is sent until you trust it."
+                                     : "RemoteWM has not connected to this server before. Compare the fingerprint with one read on the machine itself. Nothing is sent until you trust it."
             }
             Column {
                 visible: dialog.changed && (dialog.p.pinnedFingerprint || "") !== ""; spacing: 3

@@ -1,8 +1,8 @@
-#include "rws/seamless/tracker.h"
+#include "remotewm/seamless/tracker.h"
 
 #include <algorithm>
 
-namespace rws::seamless {
+namespace remotewm::seamless {
 
 WindowTracker::WindowTracker(SessionId session, EndpointId endpoint, TrackerOptions options)
     : session_(session), endpoint_(endpoint), options_(options) {}
@@ -157,4 +157,4 @@ std::vector<WindowEvent> WindowTracker::rebuild() {
     return out;
 }
 
-}  // namespace rws::seamless
+}  // namespace remotewm::seamless

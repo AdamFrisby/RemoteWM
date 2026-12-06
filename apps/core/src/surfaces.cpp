@@ -14,12 +14,12 @@
 // shell: it is neither announced to it nor listed in the Session.surfaces it is sent, and the
 // client is told once why (log line + a warning notification to that client). Per-window seamless
 // surfaces (shm.window_id != 0) are only announced to clients that set SubscribeRequest.window_surfaces.
-#include "rws/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
+#include "remotewm/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
 
 #include "core.h"
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::core {
+namespace remotewm::core {
 namespace {
 const char* kLog = "core.surface";
 }
@@ -177,4 +177,4 @@ void Core::clientUnsubscribed(std::uint64_t serial) {
     updateStatsDemand();
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

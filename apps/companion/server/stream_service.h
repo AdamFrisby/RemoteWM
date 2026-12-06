@@ -1,8 +1,8 @@
 // RemoteWM native stream (ADR 0013) on the endpoint side of the companion protocol: `start_stream` (scope `stream`).
-// Shared by rws-companion (Linux: one rws-stream-host process per session) and rws-host (in-process capture).
+// Shared by remotewm-companion (Linux: one remotewm-stream-host process per session) and remotewm-host (in-process capture).
 //
 // Keying: the session secret is the TLS exporter of the pinned mTLS connection that carried the request
-// (label "EXPORTER-rws-stream-v1", context = the controller's 16-byte session id). It is derived here, handed to
+// (label "EXPORTER-remotewm-stream-v1", context = the controller's 16-byte session id). It is derived here, handed to
 // the sender through an inherited pipe (process) or memory (in-process), and wiped; it never touches argv, the
 // environment, a file or a log. The sender accepts one client that proves it (bespoke AEAD UDP transport).
 #pragma once
@@ -12,10 +12,10 @@
 #include <memory>
 #include <string>
 
-#include "rws/base/result.h"
+#include "remotewm/base/result.h"
 #include "tls.h"
 
-namespace rws::companion {
+namespace remotewm::companion {
 
 namespace v1 {
 class StartStreamRequest;
@@ -25,7 +25,7 @@ class Response;
 struct StreamConfig {
     bool enabled = false;
     std::string display;          // Linux: X display (default $DISPLAY of the companion)
-    std::string hostPath;         // Linux: rws-stream-host (default: next to the running executable)
+    std::string hostPath;         // Linux: remotewm-stream-host (default: next to the running executable)
     std::uint16_t udpPort = 0;    // 0 = ephemeral
     std::string codec = "tiles-zstd";
     int maxSessions = 2;
@@ -70,11 +70,11 @@ void serveStartStream(const v1::StartStreamRequest& req, tls::Connection& conn, 
 bool validStreamCodecName(const std::string& name) noexcept;
 
 #ifndef _WIN32
-// Linux: spawns `rws-stream-host --display D --listen 0.0.0.0:PORT --session --psk-fd 3 --ready-fd 4 ...` per
+// Linux: spawns `remotewm-stream-host --display D --listen 0.0.0.0:PORT --session --psk-fd 3 --ready-fd 4 ...` per
 // session (secret through fd 3, "READY <port> <w> <h> <codec> <capture>" back on fd 4), reaps it, and kills the
 // sessions of a controller for which `authorised(owner)` turns false (checked every ~2 s).
 std::unique_ptr<IStreamService> makeProcessStreamService(StreamConfig config,
                                                          std::function<bool(const std::string& owner)> authorised);
 #endif
 
-}  // namespace rws::companion
+}  // namespace remotewm::companion

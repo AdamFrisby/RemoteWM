@@ -1,9 +1,9 @@
-#include "rws/storage/testing.h"
+#include "remotewm/storage/testing.h"
 
 #include <fstream>
 #include <iterator>
 
-namespace rws::storage {
+namespace remotewm::storage {
 
 namespace {
 std::string hexOf(const std::string& s) {
@@ -52,4 +52,4 @@ Result<std::vector<SecretHit>> scanForSecrets(const std::filesystem::path& dbPat
     return hits;
 }
 
-}  // namespace rws::storage
+}  // namespace remotewm::storage

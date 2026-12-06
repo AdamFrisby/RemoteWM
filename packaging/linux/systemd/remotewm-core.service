@@ -1,0 +1,19 @@
+[Unit]
+Description=RemoteWM core daemon
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/remotewm-core
+Restart=on-failure
+RestartSec=2
+# Workers hold untrusted protocol parsers; keep core itself locked down.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/remotewm %h/.config/remotewm %t/remotewm
+RuntimeDirectory=remotewm
+
+[Install]
+WantedBy=default.target

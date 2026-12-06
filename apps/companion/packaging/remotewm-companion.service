@@ -1,0 +1,44 @@
+# systemd USER unit template for the RemoteWM endpoint companion (design §31.5: Linux first):
+# Wake-on-LAN relay, virtual desktop projection host, authenticated stream tunnel.
+# Install:  cp remotewm-companion.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+#           systemctl --user enable --now remotewm-companion
+#           loginctl enable-linger "$USER"     # keep the relay running without a login session
+# Config:   ~/.config/remotewm-companion/config.json   (remotewm-companion example-config)
+# State:    ~/.local/state/remotewm-companion/         (identity, enrolled controllers, audit.log)
+#
+# Projection: the virtual outputs (Xvnc) and their `session_command` applications are children
+# of this unit. They are stopped with it (default KillMode=control-group) and they INHERIT the
+# sandbox below. For real desktop sessions on an output, relax it with a drop-in
+# (systemctl --user edit remotewm-companion):
+#     [Service]
+#     MemoryDenyWriteExecute=no     # browsers / JIT runtimes
+#     NoNewPrivileges=no            # sudo, polkit helpers inside the session
+#     UMask=0022
+# A user service is required for projection: it must run inside the user's own session
+# boundary (§31.5), never as a system service.
+# Seamless windows: run `remotewm-seamless-agent --listen-unix %t/remotewm-seamless.sock` in the desktop
+# session to be shared and set "seamless": {"agent_unix_socket": "/run/user/<uid>/remotewm-seamless.sock"}.
+[Unit]
+Description=RemoteWM endpoint companion (WoL relay, projection host, authenticated tunnel)
+Documentation=https://example.invalid/remotewm/companion
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=@REMOTEWM_BINDIR@/remotewm-companion run
+Restart=on-failure
+RestartSec=5
+# Secrets of the virtual outputs (one-time VNC password files, X authority) live in a private
+# 0700 directory under $XDG_RUNTIME_DIR.
+# Hardening (user units: only options that work unprivileged).
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=default.target

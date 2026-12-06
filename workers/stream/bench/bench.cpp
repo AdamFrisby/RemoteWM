@@ -1,8 +1,8 @@
-// rws-stream-bench: plays rws-core for ANY worker (rws-stream-worker, rws-vnc-worker, rws-rdp-worker) and measures
-// input-to-pixels latency against rws-stream-probe running on the remote X display. Same harness, same probe, same
+// remotewm-stream-bench: plays remotewm-core for ANY worker (remotewm-stream-worker, remotewm-vnc-worker, remotewm-rdp-worker) and measures
+// input-to-pixels latency against remotewm-stream-probe running on the remote X display. Same harness, same probe, same
 // ring hand-off for every protocol, so the numbers are directly comparable.
 //
-//   rws-stream-bench --worker <path> --host H --port P [--opt k=v]... [--secret-file F] [--username U] [--pin FP]
+//   remotewm-stream-bench --worker <path> --host H --port P [--opt k=v]... [--secret-file F] [--username U] [--pin FP]
 //                    [--allow-unencrypted] [--scenarios key,pointer,full,anim,typing] [--samples N] [--label L]
 //                    [--out results.jsonl] [--watch NAME=PID]... [--anim-seconds S] [--worker-env K=V]...
 //
@@ -37,16 +37,16 @@
 #include "frame_transport.pb.h"
 #include "worker_control.pb.h"
 
-#include "rws/base/ids.h"
-#include "rws/frame/frame_ring.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/connection.h"
-#include "rws/ipc/server.h"
-#include "rws/vault/credential_delivery.h"
-#include "rws/vault/secure_buffer.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/frame/frame_ring.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/connection.h"
+#include "remotewm/ipc/server.h"
+#include "remotewm/vault/credential_delivery.h"
+#include "remotewm/vault/secure_buffer.h"
 
-using namespace rws;
-namespace pb = rws::v1;
+using namespace remotewm;
+namespace pb = remotewm::v1;
 
 namespace {
 

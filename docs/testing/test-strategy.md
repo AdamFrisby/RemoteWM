@@ -6,7 +6,7 @@ Source: design 39. Test status per requirement lives in [traceability.md](tracea
 
 - **Unit**: domain validation, topology matching, layout solver, directional focus, Leader state machine, modifier
   cleanup, coordinate transforms, clipboard provenance, reconnect backoff, WoL packets, capability gating, vault
-  records, DB migrations. Registered with `rws_add_test`; label `unit`.
+  records, DB migrations. Registered with `remotewm_add_test`; label `unit`.
 - **Component**: shell with synthetic shared-memory surfaces, core with a mock worker, worker crash/restart, RDP
   adapter against controlled servers, RFB parser against a synthetic server, secure-store test keyrings, relay checks.
 - **Integration** (label `integration`): shell+core+worker, multiple sessions, monitor hotplug, lock events, audio

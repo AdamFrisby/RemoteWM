@@ -95,7 +95,7 @@ Item {
             Field { id: codeField; width: 330; label: "One-time enrolment code"; secret: true; onAccepted: dialog.submit() }
             Text {
                 width: parent.width; wrapMode: Text.WordWrap
-                text: "Shown once by `rws-companion enrol-code` on that machine. It is sent once to prove this controller and is not stored anywhere; the companion decides what the code grants."
+                text: "Shown once by `remotewm-companion enrol-code` on that machine. It is sent once to prove this controller and is not stored anywhere; the companion decides what the code grants."
                 color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs
             }
             Rectangle {

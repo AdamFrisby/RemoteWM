@@ -1,7 +1,7 @@
 // Input side of the shell (design §12, §13, §28): every key and pointer event goes through
-// rws::input::InputRouter; the actions it returns are the only things that reach a backend. Also owns the local
+// remotewm::input::InputRouter; the actions it returns are the only things that reach a backend. Also owns the local
 // UI state (overview, palette, dialogs) and the single command path shared by Leader bindings, the palette,
-// QML buttons and commands forwarded by rws-core.
+// QML buttons and commands forwarded by remotewm-core.
 #pragma once
 #include <QElapsedTimer>
 #include <QHash>
@@ -11,7 +11,7 @@
 #include <QVariantList>
 
 #include "qt_input.h"
-#include "rws/input/router.h"
+#include "remotewm/input/router.h"
 #include "shell_backend.h"
 #include "shell_settings.h"
 #include "workspace_controller.h"
@@ -25,12 +25,12 @@ class DesktopHooks {
 public:
     virtual ~DesktopHooks() = default;
     // A key event before routing. True = consumed by the window manager: it never reaches a remote.
-    virtual bool desktopKey(const rws::input::KeyEvent& ev, int qtKey, int qtModifiers) = 0;
+    virtual bool desktopKey(const remotewm::input::KeyEvent& ev, int qtKey, int qtModifiers) = 0;
     // Run a "desktop.*" command; false when unknown or not possible.
     virtual bool desktopCommand(const QString& id, const QVariantMap& args) = 0;
     // Palette rows for the window manager: [{id, title, binding}].
     virtual QVariantList desktopCommands() const = 0;
-    // True when the held modifiers (rws::input Mod* bits of Shift / Ctrl / Alt) could still become one of the
+    // True when the held modifiers (remotewm::input Mod* bits of Shift / Ctrl / Alt) could still become one of the
     // window manager's shortcuts ("Alt" before "Alt+Tab"). ShellController then holds such a modifier back from
     // the remote until the next key decides, so a remote never sees a bare modifier tap around a shortcut.
     virtual bool desktopChordPrefix(std::uint32_t /*heldMods*/) const { return false; }
@@ -126,18 +126,18 @@ public:
     void setTextEntryActive(bool a);
     QStringList inputDisclosure() const;
 
-    void setLeaderChord(rws::input::KeyChord chord);
-    rws::input::KeyChord leaderChord() const { return m_router.leader().config().leader; }
+    void setLeaderChord(remotewm::input::KeyChord chord);
+    remotewm::input::KeyChord leaderChord() const { return m_router.leader().config().leader; }
     void setLeaderTiming(std::uint64_t timeoutMs, std::uint64_t hudDelayMs);
     // Platform adapter for grabs/capture (nullptr in tests: grabs are then logical only).
-    void setPlatformAdapter(rws::shell::QtInputPlatformAdapter* adapter, bool inhibitHostShortcuts);
+    void setPlatformAdapter(remotewm::shell::QtInputPlatformAdapter* adapter, bool inhibitHostShortcuts);
     void nativeRelativeMotion(double dx, double dy);  // relative motion from the platform's pointer lock
     void setFollowWindowActivation(bool follow) { m_followActivation = follow; }
     Q_INVOKABLE void setUiDisplay(int displayIndex);
-    rws::input::InputRouter& router() { return m_router; }
+    remotewm::input::InputRouter& router() { return m_router; }
     ShellBackend* backend() const { return m_backend; }
 
-    // Run a command by stable id — the one path for Leader bindings, the palette, buttons and rws-core.
+    // Run a command by stable id — the one path for Leader bindings, the palette, buttons and remotewm-core.
     Q_INVOKABLE bool invoke(const QString& id, const QVariantMap& args = {});
     // Ranked palette entries {id,args,title,subtitle,binding,enabled,reason,kind}.
     Q_INVOKABLE QVariantList paletteSearch(const QString& query, int limit = 12) const;
@@ -145,7 +145,7 @@ public:
     Q_INVOKABLE QVariantList commandList() const;
     Q_INVOKABLE void closeTransient();  // close palette/switcher/zone editor/dialog/inspector/overview
     Q_INVOKABLE void openInspector(const QString& endpointId);
-    // Pointer over a tile's surface, already mapped to remote framebuffer pixels through rws::layout::tileToRemote
+    // Pointer over a tile's surface, already mapped to remote framebuffer pixels through remotewm::layout::tileToRemote
     // (x<0 => outside the content rectangle). kind: 0 move, 1 press, 2 release, 3 wheel.
     Q_INVOKABLE void tilePointer(const QString& tileId, int kind, double rx, double ry, int buttons, int button,
                                  double wheelDx, double wheelDy);
@@ -159,7 +159,7 @@ public:
     // Returns true when the event was consumed (not to be delivered to QML).
     bool handleKey(QKeyEvent* ev);
     // Same, from already-normalised values (tests and the Qt path share this).
-    bool processKey(const rws::input::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text);
+    bool processKey(const remotewm::input::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text);
     // Desktop mode: modifier presses held back from the remote (see DesktopHooks::desktopChordPrefix) are sent
     // now, in order. Called before anything else the remote must see them for (a key, a click, the wheel).
     void flushDeferredModifiers();
@@ -187,7 +187,7 @@ private:
     };
     void setFlag(bool& flag, bool value);
     void closeAllExcept(bool* keep);
-    void execute(const rws::input::Actions& actions);
+    void execute(const remotewm::input::Actions& actions);
     void syncSessions();
     void syncTarget();
     void reportFocus();
@@ -212,17 +212,17 @@ private:
     ShellBackend* m_backend;
     WorkspaceController* m_workspace;
     ShellSettings* m_settings;
-    mutable rws::input::InputRouter m_router;  // leader()/hover() accessors are non-const in the library
-    rws::shell::QtInputPlatformAdapter* m_adapter = nullptr;
+    mutable remotewm::input::InputRouter m_router;  // leader()/hover() accessors are non-const in the library
+    remotewm::shell::QtInputPlatformAdapter* m_adapter = nullptr;
     bool m_inhibitHostShortcuts = false;
     QElapsedTimer m_clock;
     QTimer m_tick;
     bool m_hud = false, m_leaderPending = false;
     struct DeferredKey {
-        rws::input::KeyEvent ev;
+        remotewm::input::KeyEvent ev;
         int qtKey = 0, qtModifiers = 0;
     };
-    bool routeKey(const rws::input::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text);
+    bool routeKey(const remotewm::input::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text);
     std::vector<DeferredKey> m_deferredMods;  // modifier presses not yet sent: they may start a WM shortcut
     QSet<quint32> m_swallowedMods;            // modifier usages whose press a WM shortcut used up (release too)
     std::uint32_t m_physMods = 0,

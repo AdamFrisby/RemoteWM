@@ -1,4 +1,4 @@
-#include "rws/stream/quic_transport.h"
+#include "remotewm/stream/quic_transport.h"
 
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -20,13 +20,13 @@
 #include <cerrno>
 #include <cstring>
 
-#include "rws/stream/packetizer.h"
-#include "rws/stream/wire.h"
+#include "remotewm/stream/packetizer.h"
+#include "remotewm/stream/wire.h"
 
-namespace rws::stream {
+namespace remotewm::stream {
 namespace {
 
-constexpr unsigned char kAlpn[] = "\x0crws-stream/1";
+constexpr unsigned char kAlpn[] = "\x11remotewm-stream/1";
 constexpr std::size_t kCidLen = 8;
 constexpr std::size_t kMaxUdpPayload = 1400;  // LAN Ethernet; real deployments rely on PMTUD
 constexpr std::uint64_t kAppErrorStale = 0x10;
@@ -301,7 +301,7 @@ Result<int> udpSocket() {
     return fd;
 }
 
-rws::Status checkKeyFile(const std::string& path) {
+remotewm::Status checkKeyFile(const std::string& path) {
     struct stat st{};
     if (::stat(path.c_str(), &st) != 0) return fail(ErrorCode::NotFound, "key " + path);
     if ((st.st_mode & 077) != 0 || st.st_uid != ::getuid()) return fail(ErrorCode::PermissionDenied, "private key must be 0600 and ours: " + path);
@@ -463,7 +463,7 @@ void QuicTransport::onTimeout() {
     flush();
 }
 
-rws::Status QuicTransport::send(Channel ch, std::span<const std::uint8_t> msg, std::uint32_t frameId) {
+remotewm::Status QuicTransport::send(Channel ch, std::span<const std::uint8_t> msg, std::uint32_t frameId) {
     auto& im = *impl_;
     if (!established_) return fail(ErrorCode::Unavailable, "not established");
     if (msg.empty() || msg.size() > kMaxMessageBytes) return fail(ErrorCode::InvalidArgument, "message size");
@@ -625,4 +625,4 @@ TransportStats QuicTransport::stats() const {
     return s;
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

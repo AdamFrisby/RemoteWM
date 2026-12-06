@@ -1,6 +1,6 @@
-// rws-companion persistent state and scopes: enrolled controllers (pinned certificate fingerprints + scopes),
+// remotewm-companion persistent state and scopes: enrolled controllers (pinned certificate fingerprints + scopes),
 // one-time enrolment codes, the endpoint's own TLS identity, the audit log. Portable (POSIX and Windows);
-// shared by rws-companion and rws-host (hosts/rws-host). Split out of relay.h so that it does not pull in
+// shared by remotewm-companion and remotewm-host (hosts/remotewm-host). Split out of relay.h so that it does not pull in
 // libs/wol or libs/projection.
 #pragma once
 #include <chrono>
@@ -10,10 +10,10 @@
 #include <string_view>
 #include <vector>
 
-#include "rws/base/result.h"
+#include "remotewm/base/result.h"
 #include "tls.h"
 
-namespace rws::companion {
+namespace remotewm::companion {
 
 // Scope names used in the CLI/state files; numeric values are companion.proto Scope.
 inline constexpr int kScopeCount = 13;
@@ -38,7 +38,7 @@ class StateStore {
 public:
     using ScopePredicate = bool (*)(int scope) noexcept;
     // `implemented` decides which scopes createEnrolmentCode() may grant (default: this companion's set;
-    // rws-host passes its own, smaller set).
+    // remotewm-host passes its own, smaller set).
     explicit StateStore(std::filesystem::path dir, ScopePredicate implemented = scopeImplemented);
     Status init(const std::string& companionName);
 
@@ -69,4 +69,4 @@ private:
     std::string fingerprint_;
 };
 
-}  // namespace rws::companion
+}  // namespace remotewm::companion

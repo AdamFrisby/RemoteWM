@@ -1,6 +1,6 @@
-// RWS shared protobuf types. All IDs are 16 raw UUID bytes (rws::Uuid::toBytes()).
+// RemoteWM shared protobuf types. All IDs are 16 raw UUID bytes (remotewm::Uuid::toBytes()).
 syntax = "proto3";
-package rws.v1;
+package remotewm.v1;
 
 // Bumped on any incompatible wire change. Peers negotiate in Hello messages.
 enum SchemaVersion {
@@ -8,7 +8,7 @@ enum SchemaVersion {
   SCHEMA_VERSION_CURRENT = 1;
 }
 
-// Mirrors rws::ErrorCode (libs/base result.h) with +1 offset so 0 = unspecified/OK.
+// Mirrors remotewm::ErrorCode (libs/base result.h) with +1 offset so 0 = unspecified/OK.
 enum ErrorCode {
   ERROR_CODE_OK = 0;
   ERROR_CODE_UNKNOWN = 1;
@@ -91,7 +91,7 @@ enum Protocol {
   PROTOCOL_RDP = 1;
   PROTOCOL_VNC = 2;
   PROTOCOL_COMPANION_RFB = 3;  // companion-tunnelled RFB projection
-  PROTOCOL_RWS_STREAM = 4;     // RemoteWM native low-latency stream (ADR 0013), rws-stream-worker
+  PROTOCOL_REMOTEWM_STREAM = 4;     // RemoteWM native low-latency stream (ADR 0013), remotewm-stream-worker
   PROTOCOL_FAKE = 15;          // test/simulated worker
 }
 

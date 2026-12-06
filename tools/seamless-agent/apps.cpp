@@ -18,9 +18,9 @@
 #include "image.h"
 #include "x11.h"
 
-using namespace rws::seamless;
+using namespace remotewm::seamless;
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 namespace {
 constexpr std::size_t kMaxDesktopFileBytes = 128 * 1024;
@@ -335,7 +335,7 @@ void AppCatalogue::scan() {
         const std::string x = lower(a.entry.name), y = lower(b.entry.name);
         return x != y ? x < y : a.entry.id < b.entry.id;
     });
-    std::fprintf(stderr, "rws-seamless-agent: app catalogue: %zu launchable desktop entries\n", apps_.size());
+    std::fprintf(stderr, "remotewm-seamless-agent: app catalogue: %zu launchable desktop entries\n", apps_.size());
 }
 
 const DesktopApp* AppCatalogue::find(std::string_view id) const {
@@ -484,4 +484,4 @@ int AppCatalogue::launchOutcome(int reportFd) {
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : 0;
 }
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FreeRDP 3 with H.264 (RDPGFX AVC420/AVC444) for rws-rdp-worker, built from source next to (not instead of)
+# FreeRDP 3 with H.264 (RDPGFX AVC420/AVC444) for remotewm-rdp-worker, built from source next to (not instead of)
 # the distro FreeRDP. Ubuntu 26.04's FreeRDP 3.33.1 is built without any H.264 decoder, which KRdp requires.
 #
 # Route (see third_party/manifest.lock and workers/rdp/README.md "H.264"):
@@ -8,24 +8,24 @@
 #   * The decoder is Cisco's prebuilt OpenH264 binary, fetched by the USER (`cisco` below). Only Cisco's binary
 #     carries Cisco's AVC patent licence; it must not be redistributed by us. A from-source libopenh264 (BSD,
 #     NO patent licence) is built only as a compile-time SDK and is never installed into the runtime prefix.
-#   * FreeRDP carries one RWS patch (third_party/patches/freerdp-3.33.1/): OpenH264 rejects the H.264 level 6.1
+#   * FreeRDP carries one RemoteWM patch (third_party/patches/freerdp-3.33.1/): OpenH264 rejects the H.264 level 6.1
 #     that KRdp's x264 signals, so the SPS level is clamped to 5.2 before decoding.
 #   * No FFmpeg, no GPL code.
 #
-#   scripts/freerdp-h264.sh image          build docker image rws-freerdp-h264 (FROM rws-dev, extra -dev packages)
+#   scripts/freerdp-h264.sh image          build docker image remotewm-freerdp-h264 (FROM remotewm-dev, extra -dev packages)
 #   scripts/freerdp-h264.sh fetch          download + sha256-verify FreeRDP and OpenH264 sources
-#   scripts/freerdp-h264.sh build          OpenH264 SDK + FreeRDP into $RWS_FREERDP_H264_ROOT/prefix
+#   scripts/freerdp-h264.sh build          OpenH264 SDK + FreeRDP into $REMOTEWM_FREERDP_H264_ROOT/prefix
 #   scripts/freerdp-h264.sh cisco          download Cisco's libopenh264 binary into prefix/lib (user action)
 #   scripts/freerdp-h264.sh worker <dir> [cmake args...]
 #                                          configure+build the RDP worker in <dir> against the prefix
-#   scripts/freerdp-h264.sh run <cmd...>   run a command in rws-freerdp-h264 with the prefix mounted
+#   scripts/freerdp-h264.sh run <cmd...>   run a command in remotewm-freerdp-h264 with the prefix mounted
 #   scripts/freerdp-h264.sh all            image fetch build cisco
-# Environment: RWS_FREERDP_H264_ROOT (default /mnt/data/RemoteWM/freerdp-h264), RWS_JOBS (default 8).
+# Environment: REMOTEWM_FREERDP_H264_ROOT (default /mnt/data/RemoteWM/freerdp-h264), REMOTEWM_JOBS (default 8).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-R="${RWS_FREERDP_H264_ROOT:-/mnt/data/RemoteWM/freerdp-h264}"
-JOBS="${RWS_JOBS:-8}"
-IMAGE=rws-freerdp-h264
+R="${REMOTEWM_FREERDP_H264_ROOT:-/mnt/data/RemoteWM/freerdp-h264}"
+JOBS="${REMOTEWM_JOBS:-8}"
+IMAGE=remotewm-freerdp-h264
 
 FREERDP_VERSION=3.33.1
 FREERDP_SHA256=6b6da1e7217f924b033da6896e70eb4c4a447c3900d03c0d10179062f0a7d495
@@ -38,7 +38,7 @@ CISCO_MD5=1859c0aaf825429cbf36f1f496c5e08c # the .so, as in Cisco's .signed.md5.
 
 in_image() {
   mkdir -p "$R"
-  RWS_DEV_IMAGE="$IMAGE" RWS_DOCKER_ARGS="${RWS_DOCKER_ARGS:-} -v $R:$R" "$ROOT/scripts/dev.sh" "$@"
+  REMOTEWM_DEV_IMAGE="$IMAGE" REMOTEWM_DOCKER_ARGS="${REMOTEWM_DOCKER_ARGS:-} -v $R:$R" "$ROOT/scripts/dev.sh" "$@"
 }
 
 fetch_one() { # url file sha256
@@ -95,7 +95,7 @@ case "$cmd" in
     cat <<EOF
 OpenH264 Video Codec provided by Cisco Systems, Inc.
 Downloading Cisco's prebuilt binary ${CISCO_URL}
-This binary is licensed to YOU by Cisco (BSD-2 + Cisco's H.264/AVC patent licence); it is not part of RWS
+This binary is licensed to YOU by Cisco (BSD-2 + Cisco's H.264/AVC patent licence); it is not part of RemoteWM
 and must not be redistributed with it. See http://www.openh264.org/BINARY_LICENSE.txt
 EOF
     mkdir -p "$R/cisco" "$R/prefix/lib"
@@ -112,8 +112,8 @@ EOF
   worker)
     dir="${1:?build dir}"; shift || true
     in_image cmake -S "$ROOT" -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-      -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DRWS_FREERDP_PREFIX="$R/prefix" \
-      -DRWS_MODULES="libs/base;schemas/proto;libs/ipc;libs/frame;libs/vault;libs/input;workers/rdp;tests" "$@"
+      -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DREMOTEWM_FREERDP_PREFIX="$R/prefix" \
+      -DREMOTEWM_MODULES="libs/base;schemas/proto;libs/ipc;libs/frame;libs/vault;libs/input;workers/rdp;tests" "$@"
     in_image cmake --build "$dir" -j"$JOBS" ;;
   run)
     in_image "$@" ;;

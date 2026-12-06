@@ -3,11 +3,11 @@
 
 #include <random>
 
-#include "rws/seamless/protocol.h"
-#include "rws/transfer/messages.h"
+#include "remotewm/seamless/protocol.h"
+#include "remotewm/transfer/messages.h"
 
-using namespace rws::seamless;
-using rws::ErrorCode;
+using namespace remotewm::seamless;
+using remotewm::ErrorCode;
 
 namespace {
 const std::string kId = "0123456789abcdef0123456789abcdef";
@@ -105,8 +105,8 @@ TEST(ProtocolV4, HostileRequestsAreRejected) {
 }
 
 TEST(ProtocolV4, TransferMessagesTravelAsBinaryType3) {
-    const auto id = rws::transfer::TransferId::random();
-    const auto payload = rws::transfer::encode(rws::transfer::ReadRequest{id, 1, 2, 3, 4, rws::transfer::Priority::Demand});
+    const auto id = remotewm::transfer::TransferId::random();
+    const auto payload = remotewm::transfer::encode(remotewm::transfer::ReadRequest{id, 1, 2, 3, 4, remotewm::transfer::Priority::Demand});
     const std::string wire = std::string("{\"type\":\"result\",\"req\":1,\"ok\":true}\n") + encodeTransferMessage(payload) + encode(Sync{1});
     StreamFramer f;
     f.enableBinary();
@@ -117,9 +117,9 @@ TEST(ProtocolV4, TransferMessagesTravelAsBinaryType3) {
     ASSERT_TRUE(b && std::holds_alternative<BinaryMessage>(*b));
     const auto& bin = std::get<BinaryMessage>(*b);
     EXPECT_EQ(bin.type, static_cast<std::uint8_t>(BinaryType::Transfer));
-    auto m = rws::transfer::decode(std::span(reinterpret_cast<const std::uint8_t*>(bin.payload.data()), bin.payload.size()));
+    auto m = remotewm::transfer::decode(std::span(reinterpret_cast<const std::uint8_t*>(bin.payload.data()), bin.payload.size()));
     ASSERT_TRUE(m);
-    EXPECT_EQ(std::get<rws::transfer::ReadRequest>(*m).offset, 3u);
+    EXPECT_EQ(std::get<remotewm::transfer::ReadRequest>(*m).offset, 3u);
     auto c = f.next();
     ASSERT_TRUE(c && std::holds_alternative<std::string>(*c));
 }

@@ -1,4 +1,4 @@
-#include "rws/transfer/receiver.h"
+#include "remotewm/transfer/receiver.h"
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cerrno>
 
-namespace rws::transfer {
+namespace remotewm::transfer {
 
 // ---- RangeSet -------------------------------------------------------------------------------------------------
 void RangeSet::add(std::uint64_t b, std::uint64_t e) {
@@ -488,4 +488,4 @@ bool Receiver::waitComplete(std::chrono::milliseconds timeout) const {
     return cv_.wait_for(lock, timeout, [&] { return state_ != State::Receiving; }) && state_ == State::Complete;
 }
 
-}  // namespace rws::transfer
+}  // namespace remotewm::transfer

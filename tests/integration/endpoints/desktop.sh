@@ -2,7 +2,7 @@
 # Populate the X display in $DISPLAY with a recognisable test desktop, then
 # become the window manager (so the "session" lives as long as openbox does).
 #   desktop.sh <root-colour> <label>
-COLOUR="${1:-#204060}"; LABEL="${2:-RWS TEST}"
+COLOUR="${1:-#204060}"; LABEL="${2:-RemoteWM TEST}"
 export LABEL
 xsetroot -solid "$COLOUR"
 (

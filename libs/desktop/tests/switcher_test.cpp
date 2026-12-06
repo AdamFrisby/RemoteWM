@@ -1,10 +1,10 @@
-#include "rws/desktop/switcher.h"
+#include "remotewm/desktop/switcher.h"
 
 #include <gtest/gtest.h>
 
 #include "test_support.h"
 
-using namespace rws::desktop;
+using namespace remotewm::desktop;
 using Ids = std::vector<WindowId>;
 
 namespace {

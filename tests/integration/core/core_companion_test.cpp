@@ -1,10 +1,10 @@
-// Companion-backed features against the REAL rws-companion: virtual desktop projection (UC-113)
-// with the real Xvnc provider and the real rws-vnc-worker, and the seamless agent reached
+// Companion-backed features against the REAL remotewm-companion: virtual desktop projection (UC-113)
+// with the real Xvnc provider and the real remotewm-vnc-worker, and the seamless agent reached
 // through the companion tunnel. Tests skip when a required program is not available.
 #include "core_fixture.h"
 #include "private_desktop.h"
 
-#include "rws/input/keymap.h"
+#include "remotewm/input/keymap.h"
 
 #include <QFile>
 #include <QProcess>
@@ -13,7 +13,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 
-using namespace rws_core_test;
+using namespace remotewm_core_test;
 
 namespace {
 
@@ -60,7 +60,7 @@ protected:
                                              << (extraJson.empty() ? "" : ",") << extraJson << "}";
         companion_ = std::make_unique<QProcess>();
         companion_->setProcessChannelMode(QProcess::ForwardedErrorChannel);
-        companion_->start(binDir() + "/rws-companion", {"run", "--config", config_, "--state-dir", state_});
+        companion_->start(binDir() + "/remotewm-companion", {"run", "--config", config_, "--state-dir", state_});
         ASSERT_TRUE(companion_->waitForStarted(5000));
         ASSERT_TRUE(waitFor([&] { return portOpen(port_); }, 10000)) << "companion did not start listening";
     }
@@ -72,7 +72,7 @@ protected:
         companion_.reset();
     }
     std::string enrolCode(const QString& scopes) {
-        auto [rc, out] = run(binDir() + "/rws-companion", {"enrol-code", "--scopes", scopes, "--config", config_, "--state-dir", state_});
+        auto [rc, out] = run(binDir() + "/remotewm-companion", {"enrol-code", "--scopes", scopes, "--config", config_, "--state-dir", state_});
         EXPECT_EQ(rc, 0) << out;
         const auto m = QRegularExpression(R"(valid \d+ s\): (\S+))").match(QString::fromStdString(out));
         EXPECT_TRUE(m.hasMatch()) << out;
@@ -109,19 +109,19 @@ protected:
     }
     static std::string uuid(const std::string& bytes) { return Uuid::fromBytes(bytes)->toString(); }
     static bool prerequisites(std::string* missing) {
-        for (const char* f : {"/rws-companion", "/rws-vnc-worker"})
+        for (const char* f : {"/remotewm-companion", "/remotewm-vnc-worker"})
             if (!QFile::exists(binDir() + f)) return *missing = std::string(f) + " not built", false;
         for (const char* p : {"Xvnc", "vncpasswd", "xterm"})
             if (!haveProgram(p)) return *missing = std::string(p) + " not installed", false;
         return true;
     }
-    std::string outputName() const { return "rwsct" + std::to_string(QCoreApplication::applicationPid()) + suffix_; }
+    std::string outputName() const { return "remotewmct" + std::to_string(QCoreApplication::applicationPid()) + suffix_; }
     static std::string outputsJson(const std::string& output) {
         return R"("projection":{"outputs":[{"name":")" + output +
                R"(","session_command":["xterm","-bg","white","-fg","black","-geometry","100x30+0+0"]}]})";
     }
     static bool outputAlive(const std::string& output) {
-        return std::system(("pgrep -f 'Xvn[c].*RWS " + output + "( |$)' >/dev/null 2>&1").c_str()) == 0;
+        return std::system(("pgrep -f 'Xvn[c].*RemoteWM " + output + "( |$)' >/dev/null 2>&1").c_str()) == 0;
     }
     // Companion with one Xvnc output, enrolled with the projection scopes and associated with a
     // new endpoint; the output's desktop is enumerated. Returns false (after failing) on any error.
@@ -167,15 +167,15 @@ protected:
 };
 
 TEST_F(CompanionTest, PublishVirtualDesktopThroughRealCompanionXvncAndVncWorker) {
-    for (const char* f : {"/rws-companion", "/rws-vnc-worker"})
+    for (const char* f : {"/remotewm-companion", "/remotewm-vnc-worker"})
         if (!QFile::exists(binDir() + f)) GTEST_SKIP() << f << " not built";
     for (const char* p : {"Xvnc", "vncpasswd", "xterm"})
         if (!haveProgram(p)) GTEST_SKIP() << p << " not installed";
     ASSERT_EQ(client_->request(subscribeRequest(true)).error().code(), v1::ERROR_CODE_OK);
-    const std::string output = "rwsct" + std::to_string(QCoreApplication::applicationPid());
+    const std::string output = "remotewmct" + std::to_string(QCoreApplication::applicationPid());
     const std::string outputs = R"("projection":{"outputs":[{"name":")" + output +
                                 R"(","session_command":["xterm","-bg","white","-fg","black","-geometry","100x30+0+0"]}]})";
-    auto outputAlive = [&] { return std::system(("pgrep -f 'Xvn[c].*RWS " + output + "' >/dev/null 2>&1").c_str()) == 0; };
+    auto outputAlive = [&] { return std::system(("pgrep -f 'Xvn[c].*RemoteWM " + output + "' >/dev/null 2>&1").c_str()) == 0; };
     startCompanion(outputs);
     if (HasFatalFailure()) return;
 
@@ -190,25 +190,25 @@ TEST_F(CompanionTest, PublishVirtualDesktopThroughRealCompanionXvncAndVncWorker)
         ASSERT_EQ(r.list_virtual_desktops().endpoints_size(), 1);
         EXPECT_NE(r.list_virtual_desktops().endpoints(0).unsupported_reason().find("no companion"), std::string::npos);
     }
-    // Enrol and associate through the CLI (`rws companion enrol` is the relay enrolment plus scopes).
-    const bool haveCli = QFile::exists(binDir() + "/rws");
+    // Enrol and associate through the CLI (`remotewm companion enrol` is the relay enrolment plus scopes).
+    const bool haveCli = QFile::exists(binDir() + "/remotewm");
     const QStringList cli{"--socket", core_->socketPath()};
     if (haveCli) {
         // A code that grants less than asked is reported (and still enrolled).
-        auto [shortRc, shortOut] = run(binDir() + "/rws", cli + QStringList{"companion", "enrol", "127.0.0.1:" + QString::number(port_),
+        auto [shortRc, shortOut] = run(binDir() + "/remotewm", cli + QStringList{"companion", "enrol", "127.0.0.1:" + QString::number(port_),
                                                                            "--code-stdin", "--scopes", "health,projection", "--name", "ws-companion"},
                                        QByteArray::fromStdString(enrolCode("health")) + "\n");
         EXPECT_NE(shortRc, 0) << shortOut;
         EXPECT_NE(shortOut.find("vdesktop.project"), std::string::npos) << shortOut;
-        auto [rc, out] = run(binDir() + "/rws", cli + QStringList{"companion", "enrol", "127.0.0.1:" + QString::number(port_), "--code-stdin",
+        auto [rc, out] = run(binDir() + "/remotewm", cli + QStringList{"companion", "enrol", "127.0.0.1:" + QString::number(port_), "--code-stdin",
                                                                   "--scopes", "health,projection", "--name", "ws-companion"},
                              QByteArray::fromStdString(enrolCode("health,projection")) + "\n");
         ASSERT_EQ(rc, 0) << out;
         EXPECT_NE(out.find("Enrolled companion ws-companion"), std::string::npos) << out;
-        auto [arc, aout] = run(binDir() + "/rws", cli + QStringList{"endpoint", "companion", "ws", "ws-companion"});
+        auto [arc, aout] = run(binDir() + "/remotewm", cli + QStringList{"endpoint", "companion", "ws", "ws-companion"});
         ASSERT_EQ(arc, 0) << aout;
         EXPECT_NE(aout.find("vdesktop.project"), std::string::npos) << aout;
-        auto [lrc, lout] = run(binDir() + "/rws", cli + QStringList{"relay", "list"});
+        auto [lrc, lout] = run(binDir() + "/remotewm", cli + QStringList{"relay", "list"});
         EXPECT_EQ(lrc, 0);
         EXPECT_NE(lout.find("ws-companion"), std::string::npos) << "the relay commands see the same store: " << lout;
     } else {
@@ -259,7 +259,7 @@ TEST_F(CompanionTest, PublishVirtualDesktopThroughRealCompanionXvncAndVncWorker)
     }
     EXPECT_FALSE(outputAlive()) << "enumerating must not start anything on the endpoint";
     if (haveCli) {
-        auto [rc, out] = run(binDir() + "/rws", cli + QStringList{"endpoint", "desktops", "ws"});
+        auto [rc, out] = run(binDir() + "/remotewm", cli + QStringList{"endpoint", "desktops", "ws"});
         EXPECT_EQ(rc, 0) << out;
         EXPECT_NE(out.find("Dedicated virtual output"), std::string::npos) << out;
         EXPECT_NE(out.find(desktop.display_name()), std::string::npos) << out;
@@ -295,8 +295,8 @@ TEST_F(CompanionTest, PublishVirtualDesktopThroughRealCompanionXvncAndVncWorker)
     // Publish: enumerate -> prove -> start -> tunnel -> ordinary VNC worker with the one-time password.
     const std::size_t mark = client_->events().size();
     std::string pid;
-    if (haveCli) {  // rws projection publish ... --wait: end to end through the CLI
-        auto [rc, out] = run(binDir() + "/rws",
+    if (haveCli) {  // remotewm projection publish ... --wait: end to end through the CLI
+        auto [rc, out] = run(binDir() + "/remotewm",
                              cli + QStringList{"--json", "projection", "publish", "ws", QString::fromStdString(desktop.display_name()), "--name",
                                                "ws / build", "--size", "800x600", "--wait", "--timeout", "60"},
                              {}, 70000);
@@ -304,7 +304,7 @@ TEST_F(CompanionTest, PublishVirtualDesktopThroughRealCompanionXvncAndVncWorker)
         const auto m = QRegularExpression(R"re("id"\s*:\s*"([0-9a-f-]{36})")re").match(QString::fromStdString(out));
         ASSERT_TRUE(m.hasMatch()) << out;
         pid = Uuid::parse(m.captured(1).toStdString())->toBytes();
-        auto [lrc, lout] = run(binDir() + "/rws", cli + QStringList{"projection", "list"});
+        auto [lrc, lout] = run(binDir() + "/remotewm", cli + QStringList{"projection", "list"});
         EXPECT_EQ(lrc, 0);
         EXPECT_NE(lout.find("ws / build"), std::string::npos) << lout;
         EXPECT_NE(lout.find("live"), std::string::npos) << lout;
@@ -378,7 +378,7 @@ TEST_F(CompanionTest, PublishVirtualDesktopThroughRealCompanionXvncAndVncWorker)
 
     // Focus + input like any other tile.
     if (haveCli) {
-        auto [rc, out] = run(binDir() + "/rws", cli + QStringList{"projection", "focus", "ws / build"});
+        auto [rc, out] = run(binDir() + "/remotewm", cli + QStringList{"projection", "focus", "ws / build"});
         ASSERT_EQ(rc, 0) << out;
     } else {
         auto foc = client_->invoke("projection.focus", {{"projection", "ws / build"}});
@@ -399,7 +399,7 @@ TEST_F(CompanionTest, PublishVirtualDesktopThroughRealCompanionXvncAndVncWorker)
 
     // Stop: only the transport closes; the output and its applications survive.
     if (haveCli) {
-        auto [rc, out] = run(binDir() + "/rws", cli + QStringList{"projection", "stop", "ws / build"});
+        auto [rc, out] = run(binDir() + "/remotewm", cli + QStringList{"projection", "stop", "ws / build"});
         ASSERT_EQ(rc, 0) << out;
         EXPECT_NE(out.find("output: kept"), std::string::npos) << out;
     } else {
@@ -441,7 +441,7 @@ TEST_F(CompanionTest, PublishVirtualDesktopThroughRealCompanionXvncAndVncWorker)
     ASSERT_TRUE(waitProjection(pid, v1::PROJECTION_STATE_UNBOUND)) << describe(pid);
     EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_OFFLINE);
     pump(500);
-    EXPECT_NE(std::system(("pgrep -f 'Xvn[c].*RWS " + output + "x' >/dev/null 2>&1").c_str()), 0)
+    EXPECT_NE(std::system(("pgrep -f 'Xvn[c].*RemoteWM " + output + "x' >/dev/null 2>&1").c_str()), 0)
         << "an unbound projection must not start some other desktop";
 
     // Delete: definition and transport session go away.
@@ -640,7 +640,7 @@ TEST_F(CompanionTest, CoreShutdownAsksTheCompanionToDetachAndKeepsTheOutput) {
 // controller-cert.pem, relays.json) is migrated exactly once: same controller identity (so the
 // companion still knows us), same pin, same scopes, the user's relay name kept.
 TEST_F(CompanionTest, LegacyRelayStoreIsMigratedOnceKeepingIdentityPinsAndNames) {
-    if (!QFile::exists(binDir() + "/rws-companion")) GTEST_SKIP() << "rws-companion not built";
+    if (!QFile::exists(binDir() + "/remotewm-companion")) GTEST_SKIP() << "remotewm-companion not built";
     startCompanion({});
     if (HasFatalFailure()) return;
     // An enrolment made with a controller identity that then only exists in the legacy layout.
@@ -958,7 +958,7 @@ protected:
             ASSERT_TRUE(reader.has_value()) << reader.error().message;
             EXPECT_GT(reader->geometry().width, 0u);
             WindowSurface ws{windows[wid], su};
-            if (isTerminal(windows[wid]) && (!shell || windows[wid].title().rfind("rws@", 0) == 0)) shell = ws;  // a window that takes keyboard focus
+            if (isTerminal(windows[wid]) && (!shell || windows[wid].title().rfind("remotewm@", 0) == 0)) shell = ws;  // a window that takes keyboard focus
             if (!any) any = ws;
         }
         // The session's desktop surface list is unchanged by window surfaces.
@@ -1021,7 +1021,7 @@ protected:
         ASSERT_TRUE(waitFor([&] { return client_->counter("seamless_input_acked") >= ackedBefore + 2; }, 10000))
             << "click not acknowledged; target='" << target.window.title() << "'\n" << seamlessLog();
         pump(300);  // the click focuses the window on the endpoint
-        for (char ch : std::string("echo rws")) {
+        for (char ch : std::string("echo remotewm")) {
             key(static_cast<std::uint32_t>(ch), true);
             key(static_cast<std::uint32_t>(ch), false);
         }
@@ -1067,26 +1067,26 @@ protected:
 };
 
 // Direct agent (`seamless_agent=tcp:PORT`). First next to a real VNC session of the dockerised endpoint
-// (needs RWS_DOCKER_ARGS="--network host"; override with RWS_SEAMLESS_VNC=host:port,
-// RWS_SEAMLESS_AGENT_PORT (comma list), RWS_SEAMLESS_PASSWORD). Those agents are shared: when every one
+// (needs REMOTEWM_DOCKER_ARGS="--network host"; override with REMOTEWM_SEAMLESS_VNC=host:port,
+// REMOTEWM_SEAMLESS_AGENT_PORT (comma list), REMOTEWM_SEAMLESS_PASSWORD). Those agents are shared: when every one
 // is full or its input belongs to another controller, the streams are still verified there and the
 // input assertions run against a private Xvfb desktop with its own agent, so they never depend on who
 // else is connected.
 TEST_F(SeamlessTest, PerWindowStreamsAndInputWithDirectAgent) {
-    const QByteArray vnc = qEnvironmentVariable("RWS_SEAMLESS_VNC", "127.0.0.1:15901").toLatin1();
+    const QByteArray vnc = qEnvironmentVariable("REMOTEWM_SEAMLESS_VNC", "127.0.0.1:15901").toLatin1();
     const quint16 vncPort = static_cast<quint16>(vnc.split(':').value(1).toUInt());
     // A dockerised agent whose input is free right now (the probe is a controller of its own and
     // gives the slot back when it goes out of scope).
     quint16 agentPort = 0;
-    if (QFile::exists(binDir() + "/rws-vnc-worker") && portOpen(vncPort))
-        for (const QString& p : qEnvironmentVariable("RWS_SEAMLESS_AGENT_PORT", "15951,15953,15960").split(',')) {
+    if (QFile::exists(binDir() + "/remotewm-vnc-worker") && portOpen(vncPort))
+        for (const QString& p : qEnvironmentVariable("REMOTEWM_SEAMLESS_AGENT_PORT", "15951,15953,15960").split(',')) {
             RawController probe;
             if (probe.open(static_cast<quint16>(p.toUInt())) && !probe.busy() && probe.ownsInput()) agentPort = static_cast<quint16>(p.toUInt());
             probe.close();
             if (agentPort != 0) break;
         }
     if (agentPort == 0 && !PrivateDesktop::available())
-        GTEST_SKIP() << "no dockerised endpoint with free input (run with RWS_DOCKER_ARGS=\"--network host\") and no private desktop: " << PrivateDesktop::missing();
+        GTEST_SKIP() << "no dockerised endpoint with free input (run with REMOTEWM_DOCKER_ARGS=\"--network host\") and no private desktop: " << PrivateDesktop::missing();
     ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
     auto legacy = std::make_unique<ApiClient>(core_->socketPath());
     ASSERT_TRUE(legacy->connectAndHello());
@@ -1097,7 +1097,7 @@ TEST_F(SeamlessTest, PerWindowStreamsAndInputWithDirectAgent) {
         auto* sc = cr.mutable_set_credential();
         sc->mutable_credential()->set_name("seamless-vnc");
         sc->mutable_credential()->set_kind(v1::CREDENTIAL_KIND_VNC_PASSWORD);
-        sc->mutable_secret()->set_secret(qEnvironmentVariable("RWS_SEAMLESS_PASSWORD", "rwstest1").toStdString());
+        sc->mutable_secret()->set_secret(qEnvironmentVariable("REMOTEWM_SEAMLESS_PASSWORD", "rwstest1").toStdString());
         sc->mutable_secret()->set_sensitive(true);
         auto cred = client_->request(cr);
         ASSERT_EQ(cred.error().code(), v1::ERROR_CODE_OK) << cred.error().message();
@@ -1123,8 +1123,8 @@ TEST_F(SeamlessTest, PerWindowStreamsAndInputWithDirectAgent) {
     }
     PrivateDesktop desk;
     ASSERT_TRUE(desk.start()) << "private Xvfb desktop / agent did not start";
-    desk.xterm("rws@private-a", "60x12+20+40", "sleep 600");
-    desk.xterm("rws@private-b", "50x10+500+300", "sleep 600");
+    desk.xterm("remotewm@private-a", "60x12+20+40", "sleep 600");
+    desk.xterm("remotewm@private-b", "50x10+500+300", "sleep 600");
     auto ep = addEndpoint("linux-private", {{"seamless_agent", "tcp:" + std::to_string(desk.port())}});
     const std::string sid = connect(ep);
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
@@ -1175,7 +1175,7 @@ TEST_F(SeamlessTest, ShiftedPunctuationTypedThroughCoreArrivesByteExact) {
         ASSERT_TRUE(settled()) << seamlessLog();
         pump(300);
     }
-    auto key = [&](std::uint32_t keysym, rws::input::Usage usage, bool pressed, std::uint32_t mods) {
+    auto key = [&](std::uint32_t keysym, remotewm::input::Usage usage, bool pressed, std::uint32_t mods) {
         v1::ClientToCore in;
         auto* k = in.mutable_input()->mutable_keyboard();
         k->set_session_id(sid);
@@ -1192,9 +1192,9 @@ TEST_F(SeamlessTest, ShiftedPunctuationTypedThroughCoreArrivesByteExact) {
     bool shiftDown = false;
     int shifted = 0;
     for (char c : text) {
-        const rws::input::KeyInfo* info = nullptr;
-        for (const auto& k : rws::input::keyTable()) {
-            if (!(k.flags & rws::input::KeyPrintable) || (k.flags & rws::input::KeyKeypad)) continue;
+        const remotewm::input::KeyInfo* info = nullptr;
+        for (const auto& k : remotewm::input::keyTable()) {
+            if (!(k.flags & remotewm::input::KeyPrintable) || (k.flags & remotewm::input::KeyKeypad)) continue;
             if (k.base == c || k.shifted == c) {
                 info = &k;
                 break;
@@ -1203,14 +1203,14 @@ TEST_F(SeamlessTest, ShiftedPunctuationTypedThroughCoreArrivesByteExact) {
         ASSERT_NE(info, nullptr) << "no US key for '" << c << "'";
         const bool shift = info->base != c;
         if (shift != shiftDown) {  // Shift is a key of its own, held across a run of shifted characters
-            key(kShiftL, rws::input::key::LeftShift, shift, shift ? v1::MODIFIER_MASK_SHIFT : 0);
+            key(kShiftL, remotewm::input::key::LeftShift, shift, shift ? v1::MODIFIER_MASK_SHIFT : 0);
             shiftDown = shift;
         }
         const std::uint32_t mods = shiftDown ? v1::MODIFIER_MASK_SHIFT : 0;
         key(static_cast<unsigned char>(c), info->usage, true, mods);
         if (shift && ++shifted % 3 == 0) {
             // A fast typist lets go of Shift first: the key's release then carries the unshifted symbol.
-            key(kShiftL, rws::input::key::LeftShift, false, 0);
+            key(kShiftL, remotewm::input::key::LeftShift, false, 0);
             shiftDown = false;
             key(static_cast<unsigned char>(info->base), info->usage, false, 0);
         } else {
@@ -1218,9 +1218,9 @@ TEST_F(SeamlessTest, ShiftedPunctuationTypedThroughCoreArrivesByteExact) {
         }
         ASSERT_TRUE(settled()) << "after '" << c << "'\n" << seamlessLog();
     }
-    if (shiftDown) key(kShiftL, rws::input::key::LeftShift, false, 0);
-    key(kReturn, rws::input::key::Enter, true, 0);
-    key(kReturn, rws::input::key::Enter, false, 0);
+    if (shiftDown) key(kShiftL, remotewm::input::key::LeftShift, false, 0);
+    key(kReturn, remotewm::input::key::Enter, true, 0);
+    key(kReturn, remotewm::input::key::Enter, false, 0);
     ASSERT_TRUE(settled()) << seamlessLog();
     EXPECT_EQ(client_->counter("seamless_input_rejected"), 0) << seamlessLog();
     EXPECT_EQ(client_->counter("seamless_input_send_failures"), 0);
@@ -1229,10 +1229,10 @@ TEST_F(SeamlessTest, ShiftedPunctuationTypedThroughCoreArrivesByteExact) {
 
     // Ctrl+D (Control as a key, 'd' with the Control modifier) is end of input, not a character:
     // cat exits, the terminal closes, the file is unchanged.
-    key(kControlL, rws::input::key::LeftCtrl, true, v1::MODIFIER_MASK_CONTROL);
-    key('d', rws::input::key::D, true, v1::MODIFIER_MASK_CONTROL);
-    key('d', rws::input::key::D, false, v1::MODIFIER_MASK_CONTROL);
-    key(kControlL, rws::input::key::LeftCtrl, false, 0);
+    key(kControlL, remotewm::input::key::LeftCtrl, true, v1::MODIFIER_MASK_CONTROL);
+    key('d', remotewm::input::key::D, true, v1::MODIFIER_MASK_CONTROL);
+    key('d', remotewm::input::key::D, false, v1::MODIFIER_MASK_CONTROL);
+    key(kControlL, remotewm::input::key::LeftCtrl, false, 0);
     EXPECT_TRUE(waitFor([&] {
         for (const auto& w : client_->session(sid)->windows())
             if (w.window_id() == window) return false;
@@ -1291,7 +1291,7 @@ TEST_F(SeamlessTest, BusyAgentIsRetriedAndObserverInputIsDroppedUntilPromoted) {
         k->set_session_id(sid);
         k->set_window_id(window);
         k->set_keysym('q');
-        k->set_physical_usage(rws::input::key::Q);
+        k->set_physical_usage(remotewm::input::key::Q);
         k->set_pressed(pressed);
         client_->fire(in);
     };
@@ -1324,23 +1324,23 @@ TEST_F(SeamlessTest, BusyAgentIsRetriedAndObserverInputIsDroppedUntilPromoted) {
     EXPECT_EQ(client_->counter("seamless_input_dropped_observer"), 6);
 }
 
-// The same through the endpoint's companion: openTunnel(seamlessAgent) of the real rws-companion,
+// The same through the endpoint's companion: openTunnel(seamlessAgent) of the real remotewm-companion,
 // configured to reach the dockerised agent. The session itself is a mock session: the agent
 // path does not depend on the desktop protocol.
 TEST_F(SeamlessTest, PerWindowStreamsAndInputThroughCompanionTunnel) {
-    if (!QFile::exists(binDir() + "/rws-companion")) GTEST_SKIP() << "rws-companion not built";
+    if (!QFile::exists(binDir() + "/remotewm-companion")) GTEST_SKIP() << "remotewm-companion not built";
     // The companion carries whatever agent it is configured with: a private one when possible (core is
-    // then certain to own input), else the shared dockerised agent (RWS_SEAMLESS_COMPANION_AGENT_PORT).
+    // then certain to own input), else the shared dockerised agent (REMOTEWM_SEAMLESS_COMPANION_AGENT_PORT).
     PrivateDesktop desk;
     const bool privateAgent = PrivateDesktop::available();
-    quint16 agentPort = static_cast<quint16>(qEnvironmentVariable("RWS_SEAMLESS_COMPANION_AGENT_PORT", "15952").toUInt());
+    quint16 agentPort = static_cast<quint16>(qEnvironmentVariable("REMOTEWM_SEAMLESS_COMPANION_AGENT_PORT", "15952").toUInt());
     if (privateAgent) {
         ASSERT_TRUE(desk.start()) << "private Xvfb desktop / agent did not start";
-        desk.xterm("rws@tunnel-a", "60x12+20+40", "sleep 600");
-        desk.xterm("rws@tunnel-b", "50x10+500+300", "sleep 600");
+        desk.xterm("remotewm@tunnel-a", "60x12+20+40", "sleep 600");
+        desk.xterm("remotewm@tunnel-b", "50x10+500+300", "sleep 600");
         agentPort = desk.port();
     } else if (!portOpen(agentPort)) {
-        GTEST_SKIP() << "dockerised seamless agent not reachable (run with RWS_DOCKER_ARGS=\"--network host\")";
+        GTEST_SKIP() << "dockerised seamless agent not reachable (run with REMOTEWM_DOCKER_ARGS=\"--network host\")";
     }
     ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
     auto legacy = std::make_unique<ApiClient>(core_->socketPath());
@@ -1372,16 +1372,16 @@ TEST_F(SeamlessTest, PerWindowStreamsAndInputThroughCompanionTunnel) {
 
 // ADR 0011 tier 1 without a desktop session: an endpoint whose companion granted `seamless` and whose profile is
 // RDP is served by the companion's seamless tunnel ALONE (no worker: on client Windows an RDP login would take over
-// the console rws-host captures). Windows, pixels and input arrive through the tunnel; losing the companion is a
+// the console remotewm-host captures). Windows, pixels and input arrive through the tunnel; losing the companion is a
 // transport loss with the usual reconnect; `session.connect desktop=true` opens the desktop session too, with a
 // warning.
 TEST_F(SeamlessTest, TierOneHostWithoutDesktopSessionUsesOnlyTheSeamlessTunnel) {
-    if (!QFile::exists(binDir() + "/rws-companion")) GTEST_SKIP() << "rws-companion not built";
+    if (!QFile::exists(binDir() + "/remotewm-companion")) GTEST_SKIP() << "remotewm-companion not built";
     if (!PrivateDesktop::available()) GTEST_SKIP() << "private Xvfb desktop / agent not available";
     PrivateDesktop desk;
     ASSERT_TRUE(desk.start()) << "private Xvfb desktop / agent did not start";
-    desk.xterm("rws@tier1-a", "60x12+20+40", "sleep 600");
-    desk.xterm("rws@tier1-b", "50x10+500+300", "sleep 600");
+    desk.xterm("remotewm@tier1-a", "60x12+20+40", "sleep 600");
+    desk.xterm("remotewm@tier1-b", "50x10+500+300", "sleep 600");
     ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
     auto legacy = std::make_unique<ApiClient>(core_->socketPath());
     ASSERT_TRUE(legacy->connectAndHello());
@@ -1400,7 +1400,7 @@ TEST_F(SeamlessTest, TierOneHostWithoutDesktopSessionUsesOnlyTheSeamlessTunnel) 
         v1::ClientToCore req;
         req.mutable_get_endpoint()->set_id(ep.id());
         const auto st = client_->request(req).get_endpoint().endpoint().status();
-        EXPECT_EQ(st.tier(), "rws_host");
+        EXPECT_EQ(st.tier(), "remotewm_host");
         EXPECT_EQ(st.seamless_source(), "agent");
         EXPECT_NE(st.seamless_detail().find("no desktop session"), std::string::npos) << st.seamless_detail();
     }
@@ -1461,7 +1461,7 @@ TEST_F(SeamlessTest, SeamlessModeIsPendingUntilAWindowWasStreamed) {
         req.mutable_get_endpoint()->set_id(ep.id());
         EXPECT_EQ(client_->request(req).get_endpoint().endpoint().status().seamless_mode(), "pending");
     }
-    desk.xterm("rws@first", "40x8+30+30", "sleep 600");
+    desk.xterm("remotewm@first", "40x8+30+30", "sleep 600");
     EXPECT_TRUE(waitFor([&] { return client_->session(sid)->seamless_mode() == "per_window_capture"; }, 20000))
         << client_->session(sid)->seamless_mode();
     ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
@@ -1469,11 +1469,11 @@ TEST_F(SeamlessTest, SeamlessModeIsPendingUntilAWindowWasStreamed) {
 
 // An endpoint with no connection profile at all is usable through its tier-1 companion.
 TEST_F(SeamlessTest, TierOneHostWithoutAnyConnectionProfile) {
-    if (!QFile::exists(binDir() + "/rws-companion")) GTEST_SKIP() << "rws-companion not built";
+    if (!QFile::exists(binDir() + "/remotewm-companion")) GTEST_SKIP() << "remotewm-companion not built";
     if (!PrivateDesktop::available()) GTEST_SKIP() << "private Xvfb desktop / agent not available";
     PrivateDesktop desk;
     ASSERT_TRUE(desk.start());
-    desk.xterm("rws@noprofile", "60x12+20+40", "sleep 600");
+    desk.xterm("remotewm@noprofile", "60x12+20+40", "sleep 600");
     ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
     startCompanion(R"("seamless":{"agent_tcp_port":)" + std::to_string(desk.port()) + "}");
     if (HasFatalFailure()) return;

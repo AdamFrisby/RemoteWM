@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Windows 11 test VM under KVM for RWS (ADR 0011 test bed: agentless RDP/RemoteApp and the Windows rws-host).
+# Windows 11 test VM under KVM for RemoteWM (ADR 0011 test bed: agentless RDP/RemoteApp and the Windows remotewm-host).
 #
 #   scripts/winvm.sh create [--force]      unattended install from the evaluation ISO, then snapshot "clean"
 #   scripts/winvm.sh start | stop | status
@@ -33,10 +33,10 @@ ADMIN_USER="${WINVM_ADMIN_USER:-rwsadmin}"
 STD_USER="${WINVM_STD_USER:-rwsuser}"
 RDP_PORT="${WINVM_RDP_PORT:-13391}"
 SSH_PORT="${WINVM_SSH_PORT:-12222}"
-# Extra host:guest TCP forwards (rws-host companion 7443 and agent 7444).
+# Extra host:guest TCP forwards (remotewm-host companion 7443 and agent 7444).
 EXTRA_FWDS="${WINVM_EXTRA_FWDS-13443:7443 13444:7444}"  # set empty to disable
-# Extra host:guest UDP forwards: rws-host's native stream (ADR 0013, config stream.udp_port 7445). Same port number on
-# both sides because rws-host announces its own port to the controller.
+# Extra host:guest UDP forwards: remotewm-host's native stream (ADR 0013, config stream.udp_port 7445). Same port number on
+# both sides because remotewm-host announces its own port to the controller.
 EXTRA_UDP_FWDS="${WINVM_EXTRA_UDP_FWDS-7445:7445}"
 VNC_DISPLAY="${WINVM_VNC_DISPLAY:-59}"
 OVMF_CODE="${WINVM_OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.ms.fd}"
@@ -245,17 +245,17 @@ snapshot_revert() {
 
 write_ready() {
   cat >"$READY" <<EOF
-RWS Windows 11 test VM ($GUEST_HOSTNAME) is installed and usable. Written $(date -Is).
+RemoteWM Windows 11 test VM ($GUEST_HOSTNAME) is installed and usable. Written $(date -Is).
 Control:   $ROOT/scripts/winvm.sh start|stop|status|ssh|rdp-info|snapshot|revert|autologon
 Started:   yes when this file was written (check: scripts/winvm.sh status)
 RDP:       127.0.0.1:$RDP_PORT (NLA; TCP+UDP)
 SSH:       127.0.0.1:$SSH_PORT  user $ADMIN_USER, key $SSH_KEY (key-only, PowerShell shell)
-Forwards:  $(for p in $EXTRA_FWDS; do printf '127.0.0.1:%s->guest %s  ' "${p%%:*}" "${p##*:}"; done)(reserved for rws-host)
+Forwards:  $(for p in $EXTRA_FWDS; do printf '127.0.0.1:%s->guest %s  ' "${p%%:*}" "${p##*:}"; done)(reserved for remotewm-host)
 Console:   VNC 127.0.0.1:$((5900 + VNC_DISPLAY)) (no password), QMP $QMP_SOCK
 Accounts:  $ADMIN_USER (Administrators, Remote Desktop Users)  password file $SECRETS/$ADMIN_USER.password
            $STD_USER  (Users, Remote Desktop Users)           password file $SECRETS/$STD_USER.password
 RemoteApp: unlisted programs allowed (fDisabledAllowList=1), e.g. xfreerdp3 /app:program:'C:\Windows\System32\notepad.exe' (full paths; the '||notepad' alias is not registered)
-Snapshots: $(ls "$SNAPS" 2>/dev/null | tr '\n' ' ')(clean = tier 0, no RWS software; revert needs the VM stopped)
+Snapshots: $(ls "$SNAPS" 2>/dev/null | tr '\n' ' ')(clean = tier 0, no RemoteWM software; revert needs the VM stopped)
 Docs:      $ROOT/docs/testing/windows-vm.md
 EOF
 }
@@ -358,14 +358,14 @@ cmd_rdp_check() { # [USER] [--app PROGRAM]
   local shot="$LOGS/rdp-check-$user.png"
   # The password goes in on stdin (xfreerdp3 /from-stdin), inside a throwaway dev container.
   if [ -z "$app" ]; then
-    RWS_DOCKER_ARGS="--network host -i" "$ROOT/scripts/dev.sh" \
+    REMOTEWM_DOCKER_ARGS="--network host -i" "$ROOT/scripts/dev.sh" \
       xfreerdp3 /auth-only /v:127.0.0.1:"$RDP_PORT" /u:"$user" /d: /cert:ignore /from-stdin:force /log-level:WARN \
       <"$SECRETS/$user.password"
     log "NLA auth-only login as $user: OK"
   else
     # Xvfb + xfreerdp3 in the container; RAIL windows appear as top-level X windows. stdin (the password) is
     # handed to the background xfreerdp3 explicitly (bash gives async jobs /dev/null otherwise).
-    RWS_DOCKER_ARGS="--network host -i -v $LOGS:$LOGS" "$ROOT/scripts/dev.sh" bash -c '
+    REMOTEWM_DOCKER_ARGS="--network host -i -v $LOGS:$LOGS" "$ROOT/scripts/dev.sh" bash -c '
       out="$1"; wait_s="$2"; shift 2
       Xvfb :77 -screen 0 1280x800x24 >/dev/null 2>&1 & xv=$!; export DISPLAY=:77; sleep 1
       exec 3<&0; xfreerdp3 "$@" <&3 >"${out%.png}.log" 2>&1 & fr=$!

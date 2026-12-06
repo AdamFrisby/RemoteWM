@@ -151,12 +151,12 @@ QtObject {
     }
     function defaultWindows() {
         return [
-            win("w1", "atlas", cAtlas, "RWS — desktop mode ADR · Mozilla Firefox", "firefox", "firefox.desktop", 0, 80, 60, 1180, 760, 9, { active: true }),
+            win("w1", "atlas", cAtlas, "RemoteWM — desktop mode ADR · Mozilla Firefox", "firefox", "firefox.desktop", 0, 80, 60, 1180, 760, 9, { active: true }),
             win("w2", "atlas", cAtlas, "Qt Quick input handling · Mozilla Firefox", "firefox", "firefox.desktop", 1, 240, 120, 1100, 700, 3),
             win("w3", "atlas", cAtlas, "adam@atlas: ~/Projects/RemoteWM", "konsole", "org.kde.konsole.desktop", 0, 1020, 420, 820, 520, 8),
             win("w4", "forge", cForge, "taskbar.qml — RemoteWM — Visual Studio Code", "code", "code.desktop", 0, 420, 180, 1240, 780, 7),
             win("w5", "forge", cForge, "desktop_controller.cpp — RemoteWM — Visual Studio Code", "code", "code.desktop", 1, 60, 60, 1300, 820, 5),
-            win("w6", "forge", cForge, "CMakeLists.txt — rws-agent — Visual Studio Code", "code", "code.desktop", 2, 200, 100, 1200, 800, 2, { minimised: true }),
+            win("w6", "forge", cForge, "CMakeLists.txt — remotewm-agent — Visual Studio Code", "code", "code.desktop", 2, 200, 100, 1200, 800, 2, { minimised: true }),
             win("w7", "forge", cForge, "ninja: build stopped — forge", "konsole", "org.kde.konsole.desktop", 1, 1380, 520, 500, 420, 4, { urgent: true }),
             win("w8", "pixel", cPixel, "release-notes.odt — LibreOffice Writer", "libreoffice-writer", "libreoffice-writer.desktop", 0, 300, 200, 900, 700, 1, { minimised: true }),
             win("w9", "forge", cForge, "build — Dolphin", "dolphin", "org.kde.dolphin.desktop", 2, 900, 240, 860, 560, 6, { focusedByOther: true, focusClientName: "home-desktop", focusClientColor: "#FF6FB5" })

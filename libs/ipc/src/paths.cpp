@@ -1,4 +1,4 @@
-#include "rws/ipc/paths.h"
+#include "remotewm/ipc/paths.h"
 
 #include <cerrno>
 #include <sys/stat.h>
@@ -7,18 +7,18 @@
 #include <QDir>
 #include <QFile>
 
-namespace rws::ipc {
+namespace remotewm::ipc {
 
 QString runtimeDir() {
-    const QByteArray over = qgetenv("RWS_RUNTIME_DIR");
+    const QByteArray over = qgetenv("REMOTEWM_RUNTIME_DIR");
     if (!over.isEmpty()) return QFile::decodeName(over);
     const QByteArray xdg = qgetenv("XDG_RUNTIME_DIR");
-    if (!xdg.isEmpty() && xdg.startsWith('/')) return QFile::decodeName(xdg) + QStringLiteral("/rws");
-    return QStringLiteral("/tmp/rws-%1").arg(static_cast<qulonglong>(::getuid()));
+    if (!xdg.isEmpty() && xdg.startsWith('/')) return QFile::decodeName(xdg) + QStringLiteral("/remotewm");
+    return QStringLiteral("/tmp/remotewm-%1").arg(static_cast<qulonglong>(::getuid()));
 }
 
 QString coreSocketPath() {
-    const QByteArray over = qgetenv("RWS_CORE_SOCKET");
+    const QByteArray over = qgetenv("REMOTEWM_CORE_SOCKET");
     if (!over.isEmpty()) return QFile::decodeName(over);
     return runtimeDir() + QStringLiteral("/core.sock");
 }
@@ -49,4 +49,4 @@ Status ensurePrivateDir(const QString& dir) {
     return {};
 }
 
-}  // namespace rws::ipc
+}  // namespace remotewm::ipc

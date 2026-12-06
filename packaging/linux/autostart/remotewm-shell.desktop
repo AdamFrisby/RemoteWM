@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=RemoteWM (autostart)
+Exec=remotewm-shell
+X-GNOME-Autostart-enabled=true
+Hidden=false

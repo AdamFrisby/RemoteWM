@@ -10,9 +10,9 @@
 #include <cmath>
 
 #include "demo_backend.h"
-#include "rws/render/frame_source_registry.h"
+#include "remotewm/render/frame_source_registry.h"
 
-using rws::render::FrameSourceRegistry;
+using remotewm::render::FrameSourceRegistry;
 
 namespace {
 QString S(const char* s) {
@@ -98,12 +98,12 @@ const char* kCode[] = {
 const char* kTerm[] = {
     "$ scripts/dev.sh ctest --test-dir build/desktop-wm",
     "Test project build/desktop-wm",
-    "    Start 1: rws_desktop_tests",
-    "1/3 Test #1: rws_desktop_tests ................   Passed    0.01 sec",
-    "    Start 2: rws_layout_tests",
-    "2/3 Test #2: rws_layout_tests .................   Passed    0.04 sec",
-    "    Start 3: rws_shell_tests",
-    "3/3 Test #3: rws_shell_tests ..................   Passed   11.87 sec",
+    "    Start 1: remotewm_desktop_tests",
+    "1/3 Test #1: remotewm_desktop_tests ................   Passed    0.01 sec",
+    "    Start 2: remotewm_layout_tests",
+    "2/3 Test #2: remotewm_layout_tests .................   Passed    0.04 sec",
+    "    Start 3: remotewm_shell_tests",
+    "3/3 Test #3: remotewm_shell_tests ..................   Passed   11.87 sec",
     "",
     "100% tests passed, 0 tests failed out of 3",
     "",
@@ -220,12 +220,12 @@ QImage paintApp(const QString& kind, QSize size, const QString& title, const QCo
         bar(8, 8, 190, 30, QColor("#F4F5F8"), 6);
         p.setFont(sans);
         p.setPen(QColor("#2B3140"));
-        p.drawText(20, 28, S("Remote Workspace Shell"));
+        p.drawText(20, 28, S("RemoteWM"));
         p.setPen(QColor("#6B7385"));
         p.drawText(214, 28, S("ADR 0010"));
         bar(84, 44, W - 168, 26, QColor("#FFFFFF"), 13);
         p.setPen(QColor("#6B7385"));
-        p.drawText(100, 62, S("https://docs.example/rws/desktop-mode"));
+        p.drawText(100, 62, S("https://docs.example/remotewm/desktop-mode"));
         for (int i = 0; i < 3; ++i)
             bar(14 + i * 22, 50, 14, 14, QColor("#C3C8D3"), 7);
         QLinearGradient g(0, 78, W, 240);
@@ -392,7 +392,7 @@ QImage paintApp(const QString& kind, QSize size, const QString& title, const QCo
 }
 }  // namespace
 
-class DemoAppSource final : public rws::render::IFrameSource {
+class DemoAppSource final : public remotewm::render::IFrameSource {
 public:
     void setImage(QImage img) {
         m_img = std::move(img);
@@ -400,10 +400,10 @@ public:
         if (m_wake)
             m_wake();
     }
-    std::optional<rws::render::FrameView> acquireLatest() override {
+    std::optional<remotewm::render::FrameView> acquireLatest() override {
         if (m_img.isNull())
             return std::nullopt;
-        rws::render::FrameView v;
+        remotewm::render::FrameView v;
         v.data = m_img.constBits();
         v.size = static_cast<std::size_t>(m_img.sizeInBytes());
         v.width = static_cast<std::uint32_t>(m_img.width());

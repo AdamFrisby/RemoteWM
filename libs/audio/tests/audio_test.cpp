@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
 
-#include "rws/audio/policy.h"
+#include "remotewm/audio/policy.h"
 
-using namespace rws;
-using namespace rws::audio;
+using namespace remotewm;
+using namespace remotewm::audio;
 
 namespace {
 struct Fixture : ::testing::Test {

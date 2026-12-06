@@ -44,8 +44,8 @@ struct Rig {
     Rig() {
         xfer.setDesktopNotifications(false);
         xfer.setSpeculativeDelayMs(30);
-        backend.add("forge", 1);  // rws_host (agent)
-        backend.ep("forge")->tier = "rws_host";
+        backend.add("forge", 1);  // remotewm_host (agent)
+        backend.ep("forge")->tier = "remotewm_host";
         backend.add("win", 2, "windows");
         backend.ep("win")->protocol = "RDP";
         backend.ep("win")->tier = "agentless_rdp_remoteapp";
@@ -203,7 +203,7 @@ TEST(Transfers, DragOutStartsALocalDragWithTheStagedFiles) {
     QMimeData seen;
     r.xfer.setDragExecutor([&](QMimeData* mime) {
         seen.setUrls(mime->urls());
-        seen.setData("application/x-rws-transfer", mime->data("application/x-rws-transfer"));
+        seen.setData("application/x-remotewm-transfer", mime->data("application/x-remotewm-transfer"));
         return Qt::CopyAction;
     });
     r.xfer.beginDragOut("forge:5", 799, 300, 1);
@@ -216,12 +216,12 @@ TEST(Transfers, DragOutStartsALocalDragWithTheStagedFiles) {
     pumpFor(20);
     EXPECT_TRUE(seen.urls().isEmpty()) << "no local drag before the manifest is known";
     row["state"] = "transferring";
-    row["localPaths"] = QStringList{"/cache/rws/drops/x/files/a.txt", "/cache/rws/drops/x/files/b"};
+    row["localPaths"] = QStringList{"/cache/remotewm/drops/x/files/a.txt", "/cache/remotewm/drops/x/files/b"};
     r.backend.setTransfers({row});
     ASSERT_TRUE(until([&] { return r.backend.log.contains("end_drag_out:" + id + ":1"); }));
     EXPECT_EQ(seen.urls().size(), 2);
-    EXPECT_EQ(seen.urls()[0].toLocalFile(), "/cache/rws/drops/x/files/a.txt");
-    EXPECT_EQ(seen.data("application/x-rws-transfer"), id.toLatin1()) << "another remote window of this shell can relay it";
+    EXPECT_EQ(seen.urls()[0].toLocalFile(), "/cache/remotewm/drops/x/files/a.txt");
+    EXPECT_EQ(seen.data("application/x-remotewm-transfer"), id.toLatin1()) << "another remote window of this shell can relay it";
     EXPECT_FALSE(r.xfer.dragOutActive());
 
     // Released before the files were known: nothing is dropped.
@@ -266,7 +266,7 @@ TEST(Transfers, QmlPiecesRenderWithRealRows) {
     engine.rootContext()->setContextProperty("transfers", &r.xfer);
     engine.loadData(R"(
         import QtQuick
-        import Rws.Shell
+        import RemoteWM.Shell
         Window {
             width: 900; height: 600; visible: true
             Rectangle { anchors.fill: parent; color: "#20242c" }

@@ -21,16 +21,16 @@
 
 #include "core_api.pb.h"
 #include "worker_control.pb.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/client.h"
-#include "rws/ipc/connection.h"
-#include "rws/ipc/fd_passing.h"
-#include "rws/ipc/framing.h"
-#include "rws/ipc/paths.h"
-#include "rws/ipc/server.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/client.h"
+#include "remotewm/ipc/connection.h"
+#include "remotewm/ipc/fd_passing.h"
+#include "remotewm/ipc/framing.h"
+#include "remotewm/ipc/paths.h"
+#include "remotewm/ipc/server.h"
 
-using namespace rws;
-using namespace rws::ipc;
+using namespace remotewm;
+using namespace remotewm::ipc;
 
 namespace {
 
@@ -47,7 +47,7 @@ bool spinUntil(const std::function<bool()>& pred, int timeoutMs = 3000) {
 
 struct Fixture : ::testing::Test {
     QTemporaryDir tmp;
-    QString sock() const { return tmp.path() + "/rws/core.sock"; }
+    QString sock() const { return tmp.path() + "/remotewm/core.sock"; }
 };
 
 v1::ClientToCore makeInvoke(std::uint64_t id, const std::string& cmd) {
@@ -183,7 +183,7 @@ TEST_F(Fixture, EndToEndRoundTripPermissionsAndPeerUid) {
     struct stat st {};
     ASSERT_EQ(::stat(QFile::encodeName(sock()).constData(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0600u);
-    ASSERT_EQ(::stat(QFile::encodeName(tmp.path() + "/rws").constData(), &st), 0);
+    ASSERT_EQ(::stat(QFile::encodeName(tmp.path() + "/remotewm").constData(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0700u);
 
     Connection* serverSide = nullptr;
@@ -339,7 +339,7 @@ TEST_F(Fixture, BlockingCallSkipsUnrelatedMessages) {
 
 TEST_F(Fixture, StaleSocketCleanedAndLiveSocketRespected) {
     // Create a stale socket file: bind without listen, then close.
-    ASSERT_TRUE(ensurePrivateDir(tmp.path() + "/rws"));
+    ASSERT_TRUE(ensurePrivateDir(tmp.path() + "/remotewm"));
     const QByteArray p = QFile::encodeName(sock());
     int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     sockaddr_un addr{};
@@ -986,22 +986,22 @@ TEST_F(Fixture, BlockingReceiveAndCallKeepDescriptors) {
 }
 
 TEST(Paths, DefaultsFollowRuntimeDir) {
-    qputenv("RWS_RUNTIME_DIR", "");
-    qunsetenv("RWS_RUNTIME_DIR");
-    qunsetenv("RWS_CORE_SOCKET");
+    qputenv("REMOTEWM_RUNTIME_DIR", "");
+    qunsetenv("REMOTEWM_RUNTIME_DIR");
+    qunsetenv("REMOTEWM_CORE_SOCKET");
     qputenv("XDG_RUNTIME_DIR", "/run/user/4242");
-    EXPECT_EQ(runtimeDir(), "/run/user/4242/rws");
-    EXPECT_EQ(coreSocketPath(), "/run/user/4242/rws/core.sock");
+    EXPECT_EQ(runtimeDir(), "/run/user/4242/remotewm");
+    EXPECT_EQ(coreSocketPath(), "/run/user/4242/remotewm/core.sock");
     const auto sid = SessionId::generate();
     const QString w = workerSocketPath(sid);
-    EXPECT_TRUE(w.startsWith("/run/user/4242/rws/w-"));
+    EXPECT_TRUE(w.startsWith("/run/user/4242/remotewm/w-"));
     EXPECT_TRUE(w.contains(QString::fromStdString(sid.toString())));
     EXPECT_LT(w.toUtf8().size(), 100);
     qunsetenv("XDG_RUNTIME_DIR");
-    EXPECT_EQ(runtimeDir(), QString("/tmp/rws-%1").arg(::getuid()));
-    qputenv("RWS_CORE_SOCKET", "/tmp/x.sock");
+    EXPECT_EQ(runtimeDir(), QString("/tmp/remotewm-%1").arg(::getuid()));
+    qputenv("REMOTEWM_CORE_SOCKET", "/tmp/x.sock");
     EXPECT_EQ(coreSocketPath(), "/tmp/x.sock");
-    qunsetenv("RWS_CORE_SOCKET");
+    qunsetenv("REMOTEWM_CORE_SOCKET");
 }
 
 int main(int argc, char** argv) {

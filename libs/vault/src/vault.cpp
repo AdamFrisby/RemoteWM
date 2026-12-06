@@ -1,16 +1,18 @@
-#include "rws/vault/vault.h"
+#include "remotewm/vault/vault.h"
 
 #include <sodium.h>
 
 #include <algorithm>
 #include <cstring>
 
-#include "rws/base/log.h"
-#include "rws/vault/atomic_file.h"
+#include "remotewm/base/log.h"
+#include "remotewm/vault/atomic_file.h"
 
-namespace rws::vault {
+namespace remotewm::vault {
 namespace {
-constexpr char kMagic[8] = {'R', 'W', 'S', 'V', 'A', 'U', 'L', 'T'};
+constexpr char kMagic[8] = {'R', 'W', 'M', 'V', 'A', 'U', 'L', 'T'};
+// Files written before the RemoteWM rename; accepted on read and rewritten with kMagic on the next save.
+constexpr char kLegacyMagic[8] = {'R', 'W', 'S', 'V', 'A', 'U', 'L', 'T'};
 constexpr std::size_t kHeaderBytes = 8 + 4 + 16 + 8 + 4;
 constexpr std::size_t kRecordFixedBytes = 4 + 1 + 16 + 16 + kNonceBytes + 4;
 constexpr std::size_t kMacBytes = 32;
@@ -159,7 +161,7 @@ Status Vault::unlock() {
     auto keys = Keys::derive(std::move(*master));
     if (!keys) return std::unexpected(keys.error());
 
-    if (bytes->size() < kHeaderBytes + kMacBytes || std::memcmp(bytes->data(), kMagic, 8) != 0) {
+    if (bytes->size() < kHeaderBytes + kMacBytes || (std::memcmp(bytes->data(), kMagic, 8) != 0 && std::memcmp(bytes->data(), kLegacyMagic, 8) != 0)) {
         return fail(ErrorCode::ProtocolError, "vault file malformed or truncated");
     }
     const std::size_t bodyLen = bytes->size() - kMacBytes;
@@ -373,4 +375,4 @@ void Vault::confirmUserPresence() {
     if (!controllerLocked_) reauthPending_ = false;
 }
 
-}  // namespace rws::vault
+}  // namespace remotewm::vault

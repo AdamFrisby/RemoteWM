@@ -1,4 +1,4 @@
-#include "rws/stream/packetizer.h"
+#include "remotewm/stream/packetizer.h"
 
 #include <time.h>
 #ifdef _WIN32
@@ -9,9 +9,9 @@
 #include <cmath>
 #include <cstring>
 
-#include "rws/stream/fec.h"
+#include "remotewm/stream/fec.h"
 
-namespace rws::stream {
+namespace remotewm::stream {
 
 std::uint64_t nowNs() noexcept {
 #ifdef _WIN32
@@ -298,4 +298,4 @@ std::optional<std::uint32_t> Reassembler::oldestIncomplete() const {
     return std::nullopt;
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

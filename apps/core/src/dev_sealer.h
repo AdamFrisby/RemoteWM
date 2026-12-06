@@ -3,9 +3,9 @@
 #pragma once
 #include <filesystem>
 
-#include "rws/vault/key_sealer.h"
+#include "remotewm/vault/key_sealer.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 class InsecureDevFileSealer final : public vault::IKeySealer {
 public:
@@ -19,4 +19,4 @@ private:
     std::filesystem::path file_;
 };
 
-}  // namespace rws::core
+}  // namespace remotewm::core

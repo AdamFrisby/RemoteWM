@@ -1,5 +1,5 @@
 #pragma once
-// `rws` command line client (design §30.1). All state comes from rws-core over the
+// `remotewm` command line client (design §30.1). All state comes from remotewm-core over the
 // local API; the CLI never reads the database or the vault.
 #include <functional>
 #include <iosfwd>
@@ -11,16 +11,16 @@
 #include <QString>
 #include <QStringList>
 
-#include "rws/base/result.h"
+#include "remotewm/base/result.h"
 
-namespace rws::cli {
+namespace remotewm::cli {
 
 // Stable process exit codes.
 enum ExitCode : int {
     kExitOk = 0,
     kExitFailure = 1,         // generic / I/O failure
     kExitUsage = 2,           // bad arguments
-    kExitCoreNotRunning = 3,  // cannot reach rws-core
+    kExitCoreNotRunning = 3,  // cannot reach remotewm-core
     kExitRejected = 4,        // core refused the request / command
     kExitUnsupported = 5,     // capability honestly absent
     kExitTimeout = 6,         // --wait or RPC deadline expired
@@ -68,7 +68,7 @@ struct Io {
     std::ostream* out = nullptr;
     std::ostream* err = nullptr;
     std::istream* in = nullptr;
-    QString envSocket;                 // value of RWS_CORE_SOCKET ("" = unset)
+    QString envSocket;                 // value of REMOTEWM_CORE_SOCKET ("" = unset)
     std::function<bool()> stdinIsTty;  // default: isatty(0)
     // No-echo prompt on the controlling terminal. Default implementation uses /dev/tty.
     std::function<Result<std::string>(const std::string& prompt)> promptSecret;
@@ -78,4 +78,4 @@ Io defaultIo();
 std::string usageText();
 int run(const QStringList& args, Io& io);
 
-}  // namespace rws::cli
+}  // namespace remotewm::cli

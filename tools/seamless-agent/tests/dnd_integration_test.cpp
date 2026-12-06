@@ -1,4 +1,4 @@
-// Integration (Xvfb + openbox + the real rws-seamless-agent + real Qt XDND peers, label: integration) of protocol
+// Integration (Xvfb + openbox + the real remotewm-seamless-agent + real Qt XDND peers, label: integration) of protocol
 // v4 (ADR 0012), driven through AgentClient:
 //  (a) the controller sends 3 files + a nested directory, the agent stages them and injects a drop into a real
 //      Qt window (Qt's own XDND target); the app receives file:// URLs of the staged files and reads them;
@@ -16,11 +16,11 @@
 #include <sstream>
 
 #include "per_window_fixture.h"
-#include "rws/transfer/messages.h"
+#include "remotewm/transfer/messages.h"
 
-using namespace rws::seamless;
-using namespace rws::seamless::testing_support;
-namespace tr = rws::transfer;
+using namespace remotewm::seamless;
+using namespace remotewm::seamless::testing_support;
+namespace tr = remotewm::transfer;
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
@@ -97,7 +97,7 @@ Report parseReport(const std::string& text) {
 
 // Serves deterministic bytes for a manifest built in memory (hostile-name test).
 struct PatternSource : tr::FileSource {
-    rws::Status read(const tr::Entry& e, std::uint64_t offset, std::span<std::uint8_t> out) override {
+    remotewm::Status read(const tr::Entry& e, std::uint64_t offset, std::span<std::uint8_t> out) override {
         for (std::size_t i = 0; i < out.size(); ++i) out[i] = static_cast<std::uint8_t>((e.id * 31 + offset + i) & 0xff);
         return {};
     }
@@ -114,19 +114,19 @@ protected:
     void SetUp() override {
         PerWindowFixture::SetUp();
         if (IsSkipped()) return;
-        if (!fs::exists(RWS_DND_TARGET_PATH) || !fs::exists(RWS_DND_SOURCE_PATH)) GTEST_SKIP() << "Qt test apps not built";
+        if (!fs::exists(REMOTEWM_DND_TARGET_PATH) || !fs::exists(REMOTEWM_DND_SOURCE_PATH)) GTEST_SKIP() << "Qt test apps not built";
         // Scratch space on the build tree's drive, never /tmp (RAM-backed on the dev machines).
-        scratch_ = fs::current_path().string() + "/rws-dnd-it-" + std::to_string(getpid());
+        scratch_ = fs::current_path().string() + "/remotewm-dnd-it-" + std::to_string(getpid());
         fs::remove_all(scratch_);
         fs::create_directories(scratch_);
-        staging_ = scratch_ + "/agent-cache/rws-host/drops";
-        setenv("RWS_AGENT_STAGING_DIR", staging_.c_str(), 1);
+        staging_ = scratch_ + "/agent-cache/remotewm-host/drops";
+        setenv("REMOTEWM_AGENT_STAGING_DIR", staging_.c_str(), 1);
     }
     void TearDown() override {
         client_.reset();
         PerWindowFixture::TearDown();
-        unsetenv("RWS_AGENT_STAGING_DIR");
-        unsetenv("RWS_AGENT_NO_LAZY");
+        unsetenv("REMOTEWM_AGENT_STAGING_DIR");
+        unsetenv("REMOTEWM_AGENT_NO_LAZY");
         // A lazy mount left behind by a failed test must not keep the directory busy.
         if (!scratch_.empty()) {
             (void)!std::system(("for m in $(grep -o '" + scratch_ + "[^ ]*' /proc/mounts 2>/dev/null); do fusermount3 -u -z \"$m\"; done").c_str());
@@ -139,7 +139,7 @@ protected:
         o.backoffInitialMs = 50;
         o.backoffMaxMs = 200;
         o.client = {"dnd-test", "DnD test", "#336699"};
-        client_ = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), rws::SessionId::generate(), rws::EndpointId::generate(), o);
+        client_ = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
         ASSERT_TRUE(client_->start());
         ASSERT_TRUE(until([&] { return client_->protocolVersion() == 4 && client_->capabilities().transfer; }))
             << "no v4: version " << client_->protocolVersion();
@@ -165,7 +165,7 @@ protected:
     const TransferFinished* finished(const tr::TransferId& id) const {
         return lastEvent<TransferFinished>([&](const TransferFinished& f) { return f.id == id; });
     }
-    std::string resultOf(const rws::Result<std::uint64_t>& req, int timeoutMs = 20000) {
+    std::string resultOf(const remotewm::Result<std::uint64_t>& req, int timeoutMs = 20000) {
         if (!req) return "local: " + req.error().message;
         if (!until([&] { return result(*req).has_value(); }, timeoutMs)) return "no result";
         return result(*req)->ok ? "ok" : result(*req)->error;
@@ -180,11 +180,11 @@ protected:
 };
 
 TEST_F(DndFixture, StagedFilesAndANestedDirectoryAreDroppedIntoARealQtTarget) {
-    setenv("RWS_AGENT_NO_LAZY", "1", 1);  // the staged path (lazy drops have their own test)
+    setenv("REMOTEWM_AGENT_NO_LAZY", "1", 1);  // the staged path (lazy drops have their own test)
     connectV4();
     EXPECT_FALSE(client_->capabilities().lazyTree);
     const std::string report = scratch_ + "/target.report";
-    app({RWS_DND_TARGET_PATH, "DropTarget", report});
+    app({REMOTEWM_DND_TARGET_PATH, "DropTarget", report});
     const RemoteWindowId target = windowOf("DropTarget");
     ASSERT_NE(target, 0u);
 
@@ -232,7 +232,7 @@ TEST_F(DndFixture, DragOutOfARealQtSourcePullsTheFilesByteExact) {
     writeFile(scratch_ + "/remote/alpha.bin", a);
     writeFile(scratch_ + "/remote/beta.txt", b);
     const std::string report = scratch_ + "/source.report";
-    app({RWS_DND_SOURCE_PATH, "DragSource", report, scratch_ + "/remote/alpha.bin", scratch_ + "/remote/beta.txt"});
+    app({REMOTEWM_DND_SOURCE_PATH, "DragSource", report, scratch_ + "/remote/alpha.bin", scratch_ + "/remote/beta.txt"});
     const RemoteWindowId source = windowOf("DragSource");
     ASSERT_NE(source, 0u);
     const auto w = find("DragSource");
@@ -289,7 +289,7 @@ TEST_F(DndFixture, DragOutOfARealQtSourcePullsTheFilesByteExact) {
 }
 
 TEST_F(DndFixture, CancelMidTransferRemovesTheAgentStaging) {
-    setenv("RWS_AGENT_NO_LAZY", "1", 1);
+    setenv("REMOTEWM_AGENT_NO_LAZY", "1", 1);
     connectV4();
     const std::string big = scratch_ + "/src/big.bin";
     {
@@ -314,13 +314,13 @@ TEST_F(DndFixture, CancelMidTransferRemovesTheAgentStaging) {
     EXPECT_EQ(finished(*id)->error, "cancelled");
     EXPECT_TRUE(until([&] { return !fs::exists(staging_ + "/" + id->str()); }, 10000)) << "agent kept the staged data";
     // A drop of a cancelled transfer is refused.
-    app({RWS_DND_TARGET_PATH, "DropTarget2", scratch_ + "/t2.report"});
+    app({REMOTEWM_DND_TARGET_PATH, "DropTarget2", scratch_ + "/t2.report"});
     const RemoteWindowId target = windowOf("DropTarget2");
     EXPECT_EQ(resultOf(client_->drop(target, {50, 50}, *id)), "unknown_transfer");
 }
 
 TEST_F(DndFixture, HostileNamesLandSanitisedInsideTheStagingDirectory) {
-    setenv("RWS_AGENT_NO_LAZY", "1", 1);
+    setenv("REMOTEWM_AGENT_NO_LAZY", "1", 1);
     connectV4();
     tr::Manifest m;
     m.entries = {tr::Entry{1, "..\xE2\x80\xAE", tr::EntryKind::Directory, 0, 0}, tr::Entry{2, "..\xE2\x80\xAE/a\nb.txt", tr::EntryKind::File, 10, 0},
@@ -353,7 +353,7 @@ TEST_F(DndFixture, LazyDropOfA512MiBFileIsAvailableAtOnceAndHydratesInTheBackgro
     connectV4();
     if (!client_->capabilities().lazyTree) GTEST_SKIP() << "the agent has no lazy tree here (FUSE unavailable: /dev/fuse or fusermount3)";
     const std::string report = scratch_ + "/lazy.report";
-    app({RWS_DND_TARGET_PATH, "LazyTarget", report, "--read", "4096"});
+    app({REMOTEWM_DND_TARGET_PATH, "LazyTarget", report, "--read", "4096"});
     const RemoteWindowId target = windowOf("LazyTarget");
     ASSERT_NE(target, 0u);
     const std::string big = scratch_ + "/src/big.bin";

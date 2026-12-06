@@ -9,7 +9,7 @@
 #include <QObject>
 #include <QString>
 
-namespace rws::core {
+namespace remotewm::core {
 
 class LockWatcher : public QObject {
     Q_OBJECT
@@ -32,4 +32,4 @@ private:
     Handlers handlers_;
 };
 
-}  // namespace rws::core
+}  // namespace remotewm::core

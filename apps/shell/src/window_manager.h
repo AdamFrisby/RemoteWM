@@ -14,7 +14,7 @@
 #include <optional>
 #include <vector>
 
-#include "rws/layout/topology.h"
+#include "remotewm/layout/topology.h"
 #include "shell_controller.h"
 #include "workspace_controller.h"
 
@@ -34,12 +34,12 @@ public:
     ~WindowManager() override;
 
     // Topology of the screens Qt reports right now.
-    static rws::layout::Topology topologyFromScreens(bool primaryOnly);
+    static remotewm::layout::Topology topologyFromScreens(bool primaryOnly);
     // Start with the real screens, or with a simulated topology (headless screenshots, tests, development): the
     // windows are then placed at the simulated display rectangles instead of on QScreens.
-    bool start(std::optional<rws::layout::Topology> simulated = std::nullopt);
+    bool start(std::optional<remotewm::layout::Topology> simulated = std::nullopt);
     // Simulated hot-plug: goes through the same debouncer as a real display change.
-    void simulateDisplayChange(const rws::layout::Topology& t);
+    void simulateDisplayChange(const remotewm::layout::Topology& t);
     bool simulated() const { return m_simulated; }
 
     QList<QQuickWindow*> displayWindows() const;
@@ -57,7 +57,7 @@ private:
     void modeChanged();  // tiles <-> desktop: the per-display windows are rebuilt from the other component
     void screensChanged();
     void watchScreen(QScreen* s);
-    static QString displayKey(const rws::layout::DisplayInfo& d);
+    static QString displayKey(const remotewm::layout::DisplayInfo& d);
     QQuickWindow* createWindow(int displayIndex);
     void placeWindow(QQuickWindow* w, int displayIndex, bool fresh);
 

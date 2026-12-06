@@ -1,6 +1,6 @@
 #include "x11_capture.h"
 
-#include "rws/stream/packetizer.h"  // before Xlib: X11 #defines None/Status
+#include "remotewm/stream/packetizer.h"  // before Xlib: X11 #defines None/Status
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -15,7 +15,7 @@
 #include <cstring>
 #include <set>
 
-namespace rws::streamhost {
+namespace remotewm::streamhost {
 
 struct X11Capture::Impl {
     Display* dpy = nullptr;
@@ -210,7 +210,7 @@ void X11Injector::key(std::uint32_t keysym, std::uint32_t keycode, bool pressed)
 void X11Injector::pointer(std::int32_t x, std::int32_t y, std::uint32_t buttons) {
     auto& im = *impl_;
     XTestFakeMotionEvent(im.dpy, -1, x, y, CurrentTime);
-    // rws::v1::PointerButtonMask: 1 left, 2 right, 4 middle, 8 back, 16 forward -> X buttons 1, 3, 2, 8, 9
+    // remotewm::v1::PointerButtonMask: 1 left, 2 right, 4 middle, 8 back, 16 forward -> X buttons 1, 3, 2, 8, 9
     static constexpr std::pair<std::uint32_t, unsigned> map[] = {{1, 1}, {2, 3}, {4, 2}, {8, 8}, {16, 9}};
     for (auto [bit, xb] : map)
         if ((buttons ^ im.buttons) & bit) XTestFakeButtonEvent(im.dpy, xb, (buttons & bit) ? True : False, CurrentTime);
@@ -241,4 +241,4 @@ void X11Injector::releaseAll() {
 
 void X11Injector::flush() { XFlush(impl_->dpy); }
 
-}  // namespace rws::streamhost
+}  // namespace remotewm::streamhost

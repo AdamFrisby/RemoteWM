@@ -1,4 +1,4 @@
-# RWS development/build/test image. Mirrors the host distro (Ubuntu 26.04) so
+# RemoteWM development/build/test image. Mirrors the host distro (Ubuntu 26.04) so
 # binaries built here run on the host against its runtime libraries.
 FROM ubuntu:26.04
 ENV DEBIAN_FRONTEND=noninteractive

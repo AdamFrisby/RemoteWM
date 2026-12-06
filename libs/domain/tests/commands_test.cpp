@@ -3,10 +3,10 @@
 #include <set>
 #include <stdexcept>
 
-#include "rws/domain/commands.h"
+#include "remotewm/domain/commands.h"
 
-using namespace rws;
-using namespace rws::domain;
+using namespace remotewm;
+using namespace remotewm::domain;
 
 TEST(Commands, BuiltinsCoverDesignList) {
     CommandRegistry r;

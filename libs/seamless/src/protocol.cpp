@@ -1,4 +1,4 @@
-#include "rws/seamless/protocol.h"
+#include "remotewm/seamless/protocol.h"
 
 #include <algorithm>
 #include <cmath>
@@ -6,7 +6,7 @@
 
 #include "json_min.h"
 
-namespace rws::seamless {
+namespace remotewm::seamless {
 
 namespace {
 using detail::json;
@@ -109,7 +109,7 @@ Result<Size> getSize(const json& o, const char* key, std::int32_t maxDim) {
     return Size{out[0], out[1]};
 }
 
-#define RWS_TRY(var, expr)                         \
+#define REMOTEWM_TRY(var, expr)                         \
     auto var##_r = (expr);                         \
     if (!var##_r) return std::unexpected(var##_r.error()); \
     auto& var = *var##_r
@@ -117,18 +117,18 @@ Result<Size> getSize(const json& o, const char* key, std::int32_t maxDim) {
 Result<RemoteWindow> parseWindow(const json& o, const Limits& lim) {
     if (!o.is_object()) return bad("window is not an object");
     RemoteWindow w;
-    RWS_TRY(id, getInt(o, "id", 1, static_cast<std::int64_t>(kMaxId)));
+    REMOTEWM_TRY(id, getInt(o, "id", 1, static_cast<std::int64_t>(kMaxId)));
     w.id = static_cast<RemoteWindowId>(id);
-    RWS_TRY(title, getString(o, "title", lim.maxTitleBytes, false));
+    REMOTEWM_TRY(title, getString(o, "title", lim.maxTitleBytes, false));
     w.title = sanitizeDisplayText(title);
-    RWS_TRY(app, getString(o, "app", lim.maxAppIdBytes, false));
+    REMOTEWM_TRY(app, getString(o, "app", lim.maxAppIdBytes, false));
     w.appId = sanitizeDisplayText(app);
-    RWS_TRY(pid, getInt(o, "pid", 0, 0xffffffffll, 0));
+    REMOTEWM_TRY(pid, getInt(o, "pid", 0, 0xffffffffll, 0));
     w.pid = static_cast<std::uint32_t>(pid);
-    RWS_TRY(x, getInt(o, "x", -lim.maxCoordinate, lim.maxCoordinate));
-    RWS_TRY(y, getInt(o, "y", -lim.maxCoordinate, lim.maxCoordinate));
-    RWS_TRY(ww, getInt(o, "w", 0, lim.maxDimension));
-    RWS_TRY(hh, getInt(o, "h", 0, lim.maxDimension));
+    REMOTEWM_TRY(x, getInt(o, "x", -lim.maxCoordinate, lim.maxCoordinate));
+    REMOTEWM_TRY(y, getInt(o, "y", -lim.maxCoordinate, lim.maxCoordinate));
+    REMOTEWM_TRY(ww, getInt(o, "w", 0, lim.maxDimension));
+    REMOTEWM_TRY(hh, getInt(o, "h", 0, lim.maxDimension));
     w.rect = Rect{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y), static_cast<std::int32_t>(ww),
                   static_cast<std::int32_t>(hh)};
     if (const json* f = member(o, "frame")) {
@@ -164,37 +164,37 @@ Result<RemoteWindow> parseWindow(const json& o, const Limits& lim) {
             // unknown flags are ignored (forward compatibility)
         }
     }
-    RWS_TRY(stack, getInt(o, "stack", 0, 0xffffff, 0));
+    REMOTEWM_TRY(stack, getInt(o, "stack", 0, 0xffffff, 0));
     w.stacking = static_cast<std::uint32_t>(stack);
-    RWS_TRY(parent, getInt(o, "parent", 0, static_cast<std::int64_t>(kMaxId), 0));
+    REMOTEWM_TRY(parent, getInt(o, "parent", 0, static_cast<std::int64_t>(kMaxId), 0));
     w.parent = static_cast<RemoteWindowId>(parent);
     if (w.parent == w.id) w.parent = 0;
-    RWS_TRY(type, getString(o, "type", 32, false));
+    REMOTEWM_TRY(type, getString(o, "type", 32, false));
     w.type = type.empty() ? WindowType::Normal : windowTypeFromString(type);
     // v3 metadata: every key optional.
-    RWS_TRY(cls, getString(o, "class", lim.maxAppIdBytes, false));
+    REMOTEWM_TRY(cls, getString(o, "class", lim.maxAppIdBytes, false));
     w.wmClass = sanitizeDisplayText(cls);
-    RWS_TRY(inst, getString(o, "instance", lim.maxAppIdBytes, false));
+    REMOTEWM_TRY(inst, getString(o, "instance", lim.maxAppIdBytes, false));
     w.wmInstance = sanitizeDisplayText(inst);
-    RWS_TRY(role, getString(o, "role", lim.maxRoleBytes, false));
+    REMOTEWM_TRY(role, getString(o, "role", lim.maxRoleBytes, false));
     w.role = sanitizeDisplayText(role);
-    RWS_TRY(tf, getInt(o, "transient_for", 0, static_cast<std::int64_t>(kMaxId), 0));
+    REMOTEWM_TRY(tf, getInt(o, "transient_for", 0, static_cast<std::int64_t>(kMaxId), 0));
     w.transientFor = static_cast<RemoteWindowId>(tf);
     if (w.transientFor == w.id) w.transientFor = 0;
-    RWS_TRY(modal, getBool(o, "modal", false));
-    RWS_TRY(urgent, getBool(o, "urgent", false));
+    REMOTEWM_TRY(modal, getBool(o, "modal", false));
+    REMOTEWM_TRY(urgent, getBool(o, "urgent", false));
     if (modal) w.state.modal = true;
     if (urgent) w.state.urgent = true;
-    RWS_TRY(hmin, getSize(o, "min", lim.maxDimension));
-    RWS_TRY(hmax, getSize(o, "max", lim.maxDimension));
-    RWS_TRY(hinc, getSize(o, "inc", lim.maxDimension));
-    RWS_TRY(hbase, getSize(o, "base", lim.maxDimension));
+    REMOTEWM_TRY(hmin, getSize(o, "min", lim.maxDimension));
+    REMOTEWM_TRY(hmax, getSize(o, "max", lim.maxDimension));
+    REMOTEWM_TRY(hinc, getSize(o, "inc", lim.maxDimension));
+    REMOTEWM_TRY(hbase, getSize(o, "base", lim.maxDimension));
     w.hints = SizeHints{hmin, hmax, hinc, hbase};
-    RWS_TRY(icon, getInt(o, "icon", 0, 0xffffffffll, 0));
+    REMOTEWM_TRY(icon, getInt(o, "icon", 0, 0xffffffffll, 0));
     w.iconSerial = static_cast<std::uint32_t>(icon);
-    RWS_TRY(df, getString(o, "desktop_file", lim.maxDesktopIdBytes, false));
+    REMOTEWM_TRY(df, getString(o, "desktop_file", lim.maxDesktopIdBytes, false));
     w.desktopFile = sanitizeDisplayText(df);
-    RWS_TRY(fc, getString(o, "focus_client", lim.maxClientIdBytes, false));
+    REMOTEWM_TRY(fc, getString(o, "focus_client", lim.maxClientIdBytes, false));
     if (!fc.empty() && !validClientId(fc, lim)) return bad("focus_client is not a client id");
     w.focusClient = fc;
     return w;
@@ -203,8 +203,8 @@ Result<RemoteWindow> parseWindow(const json& o, const Limits& lim) {
 Status parseDesktop(const json& o, const Limits& lim, std::int32_t& w, std::int32_t& h) {
     const json* d = member(o, "desktop");
     if (!d || !d->is_object()) return bad("missing desktop");
-    RWS_TRY(dw, getInt(*d, "w", 1, lim.maxDimension));
-    RWS_TRY(dh, getInt(*d, "h", 1, lim.maxDimension));
+    REMOTEWM_TRY(dw, getInt(*d, "w", 1, lim.maxDimension));
+    REMOTEWM_TRY(dh, getInt(*d, "h", 1, lim.maxDimension));
     w = static_cast<std::int32_t>(dw);
     h = static_cast<std::int32_t>(dh);
     return {};
@@ -336,16 +336,16 @@ bool validDesktopIdImpl(std::string_view id, const Limits& lim);
 Result<ClientInfo> parseClient(const json& o, const Limits& lim) {
     if (!o.is_object()) return bad("client is not an object");
     ClientInfo c;
-    RWS_TRY(id, getString(o, "id", lim.maxClientIdBytes, true));
+    REMOTEWM_TRY(id, getString(o, "id", lim.maxClientIdBytes, true));
     if (!validClientId(id, lim)) return bad("invalid client id");
     c.id = id;
-    RWS_TRY(name, getString(o, "name", lim.maxClientNameBytes, false));
+    REMOTEWM_TRY(name, getString(o, "name", lim.maxClientNameBytes, false));
     c.name = sanitizeDisplayText(name);
-    RWS_TRY(color, getString(o, "color", 7, false));
+    REMOTEWM_TRY(color, getString(o, "color", 7, false));
     if (!color.empty() && !validClientColor(color)) return bad("client color must be #rrggbb");
     c.color = color;
-    RWS_TRY(input, getBool(o, "input", false));
-    RWS_TRY(self, getBool(o, "self", false));
+    REMOTEWM_TRY(input, getBool(o, "input", false));
+    REMOTEWM_TRY(self, getBool(o, "self", false));
     c.input = input;
     c.self = self;
     return c;
@@ -490,16 +490,16 @@ std::string sanitizeDisplayText(std::string_view s) {
 }
 
 Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim) {
-    RWS_TRY(j, parseObject(line, lim));
-    RWS_TRY(type, getString(j, "type", 32, true));
+    REMOTEWM_TRY(j, parseObject(line, lim));
+    REMOTEWM_TRY(type, getString(j, "type", 32, true));
     if (type == "hello") {
         Hello h;
-        RWS_TRY(ver, getInt(j, "version", 0, 1000000));
+        REMOTEWM_TRY(ver, getInt(j, "version", 0, 1000000));
         if (ver != kProtocolVersion) return fail(ErrorCode::Unsupported, "unsupported agent protocol version");
         h.version = static_cast<int>(ver);
-        RWS_TRY(agent, getString(j, "agent", lim.maxAgentBytes, false));
+        REMOTEWM_TRY(agent, getString(j, "agent", lim.maxAgentBytes, false));
         h.agent = sanitizeDisplayText(agent);
-        RWS_TRY(mode, getString(j, "mode", 32, true));
+        REMOTEWM_TRY(mode, getString(j, "mode", 32, true));
         h.mode = seamlessModeFromString(mode);
         if (const json* caps = member(j, "caps")) {
             if (!caps->is_array()) return bad("caps must be an array");
@@ -512,19 +512,19 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
             }
         }
         if (auto st = parseDesktop(j, lim, h.desktopWidth, h.desktopHeight); !st) return std::unexpected(st.error());
-        RWS_TRY(maxVer, getInt(j, "max_version", 1, 1000000, kProtocolVersion));
+        REMOTEWM_TRY(maxVer, getInt(j, "max_version", 1, 1000000, kProtocolVersion));
         h.maxVersion = static_cast<int>(maxVer);
-        RWS_TRY(error, getString(j, "error", 48, false));
-        RWS_TRY(reason, getString(j, "reason", 256, false));
+        REMOTEWM_TRY(error, getString(j, "error", 48, false));
+        REMOTEWM_TRY(reason, getString(j, "reason", 256, false));
         h.error = sanitizeDisplayText(error);
         h.reason = sanitizeDisplayText(reason);
         return AgentMessage{std::move(h)};
     }
     if (type == "input_owner") {
         InputOwner o;
-        RWS_TRY(input, getBool(j, "input", false));
+        REMOTEWM_TRY(input, getBool(j, "input", false));
         o.input = input;
-        RWS_TRY(reason, getString(j, "reason", 256, false));
+        REMOTEWM_TRY(reason, getString(j, "reason", 256, false));
         o.reason = sanitizeDisplayText(reason);
         return AgentMessage{std::move(o)};
     }
@@ -534,31 +534,31 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
         if (!cs || !cs->is_array()) return bad("missing clients");
         if (cs->size() > lim.maxClients) return fail(ErrorCode::ResourceExhausted, "too many clients");
         for (const json& cj : cs->items()) {
-            RWS_TRY(c, parseClient(cj, lim));
+            REMOTEWM_TRY(c, parseClient(cj, lim));
             p.clients.push_back(std::move(c));
         }
         return AgentMessage{std::move(p)};
     }
     if (type == "focus_owner") {
         FocusOwner f;
-        RWS_TRY(id, getInt(j, "id", 0, static_cast<std::int64_t>(kMaxId)));
+        REMOTEWM_TRY(id, getInt(j, "id", 0, static_cast<std::int64_t>(kMaxId)));
         f.id = static_cast<RemoteWindowId>(id);
-        RWS_TRY(client, getString(j, "client", lim.maxClientIdBytes, false));
+        REMOTEWM_TRY(client, getString(j, "client", lim.maxClientIdBytes, false));
         if (!client.empty() && !validClientId(client, lim)) return bad("focus_owner: invalid client id");
         f.client = client;
         return AgentMessage{std::move(f)};
     }
     if (type == "icon") {
         WindowIcon ic;
-        RWS_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
-        RWS_TRY(id, getInt(j, "id", 1, static_cast<std::int64_t>(kMaxId)));
-        RWS_TRY(serial, getInt(j, "serial", 0, 0xffffffffll, 0));
-        RWS_TRY(w, getInt(j, "w", 1, lim.maxIconExtent));
-        RWS_TRY(h, getInt(j, "h", 1, lim.maxIconExtent));
-        RWS_TRY(format, getString(j, "format", 16, true));
+        REMOTEWM_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
+        REMOTEWM_TRY(id, getInt(j, "id", 1, static_cast<std::int64_t>(kMaxId)));
+        REMOTEWM_TRY(serial, getInt(j, "serial", 0, 0xffffffffll, 0));
+        REMOTEWM_TRY(w, getInt(j, "w", 1, lim.maxIconExtent));
+        REMOTEWM_TRY(h, getInt(j, "h", 1, lim.maxIconExtent));
+        REMOTEWM_TRY(format, getString(j, "format", 16, true));
         if (format != "argb32") return bad("icon: unknown format");
         const std::size_t bytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4;
-        RWS_TRY(data, getBase64(j, "data", bytes, true));
+        REMOTEWM_TRY(data, getBase64(j, "data", bytes, true));
         if (data.size() != bytes) return bad("icon: data does not match w*h*4");
         ic.req = static_cast<std::uint64_t>(req);
         ic.id = static_cast<RemoteWindowId>(id);
@@ -570,9 +570,9 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
     }
     if (type == "apps") {
         AppList l;
-        RWS_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
+        REMOTEWM_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
         l.req = static_cast<std::uint64_t>(req);
-        RWS_TRY(more, getBool(j, "more", false));
+        REMOTEWM_TRY(more, getBool(j, "more", false));
         l.more = more;
         const json* as = member(j, "apps");
         if (!as || !as->is_array()) return bad("missing apps");
@@ -581,12 +581,12 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
         for (const json& aj : as->items()) {
             if (!aj.is_object()) return bad("app is not an object");
             AppEntry a;
-            RWS_TRY(id, getString(aj, "id", lim.maxDesktopIdBytes, true));
+            REMOTEWM_TRY(id, getString(aj, "id", lim.maxDesktopIdBytes, true));
             if (!validDesktopId(id, lim)) return bad("invalid app id");
             a.id = id;
-            RWS_TRY(name, getString(aj, "name", lim.maxAppNameBytes, false));
-            RWS_TRY(generic, getString(aj, "generic", lim.maxAppNameBytes, false));
-            RWS_TRY(comment, getString(aj, "comment", lim.maxAppCommentBytes, false));
+            REMOTEWM_TRY(name, getString(aj, "name", lim.maxAppNameBytes, false));
+            REMOTEWM_TRY(generic, getString(aj, "generic", lim.maxAppNameBytes, false));
+            REMOTEWM_TRY(comment, getString(aj, "comment", lim.maxAppCommentBytes, false));
             a.name = sanitizeDisplayText(name);
             a.genericName = sanitizeDisplayText(generic);
             a.comment = sanitizeDisplayText(comment);
@@ -599,21 +599,21 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
                     a.categories.push_back(sanitizeDisplayText(c.str()));
                 }
             }
-            RWS_TRY(format, getString(aj, "icon_format", 16, false));
+            REMOTEWM_TRY(format, getString(aj, "icon_format", 16, false));
             if (member(aj, "icon")) {
-                RWS_TRY(iw, getInt(aj, "icon_w", 1, lim.maxIconExtent));
-                RWS_TRY(ih, getInt(aj, "icon_h", 1, lim.maxIconExtent));
+                REMOTEWM_TRY(iw, getInt(aj, "icon_w", 1, lim.maxIconExtent));
+                REMOTEWM_TRY(ih, getInt(aj, "icon_h", 1, lim.maxIconExtent));
                 a.iconWidth = static_cast<std::int32_t>(iw);
                 a.iconHeight = static_cast<std::int32_t>(ih);
                 if (format == "png") {
-                    RWS_TRY(data, getBase64(aj, "icon", lim.maxPngIconBytes, true));
+                    REMOTEWM_TRY(data, getBase64(aj, "icon", lim.maxPngIconBytes, true));
                     const auto dim = pngDimensions(data);
                     if (!dim || dim->w != a.iconWidth || dim->h != a.iconHeight) return bad("app icon: not a PNG of the declared size");
                     a.iconFormat = IconFormat::Png;
                     a.icon = std::move(data);
                 } else if (format == "argb32") {
                     const std::size_t bytes = static_cast<std::size_t>(iw) * static_cast<std::size_t>(ih) * 4;
-                    RWS_TRY(data, getBase64(aj, "icon", bytes, true));
+                    REMOTEWM_TRY(data, getBase64(aj, "icon", bytes, true));
                     if (data.size() != bytes) return bad("app icon: data does not match icon_w*icon_h*4");
                     a.iconFormat = IconFormat::Argb32;
                     a.icon = std::move(data);
@@ -633,63 +633,63 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
         if (!load || !load->is_array() || load->size() != 3) return bad("stats: load must be [1m,5m,15m]");
         double l[3];
         for (std::size_t i = 0; i < 3; ++i) {
-            RWS_TRY(v, getNumber((*load)[i], "load", 0, 1e6));
+            REMOTEWM_TRY(v, getNumber((*load)[i], "load", 0, 1e6));
             l[i] = v;
         }
         st.load1 = l[0]; st.load5 = l[1]; st.load15 = l[2];
-        RWS_TRY(cpus, getInt(j, "cpus", 0, 65536, 0));
+        REMOTEWM_TRY(cpus, getInt(j, "cpus", 0, 65536, 0));
         st.cpus = static_cast<std::uint32_t>(cpus);
         if (const json* pct = member(j, "cpu_pct")) {
-            RWS_TRY(v, getNumber(*pct, "cpu_pct", 0, 100));
+            REMOTEWM_TRY(v, getNumber(*pct, "cpu_pct", 0, 100));
             st.cpuPercent = v;
         }
         constexpr std::int64_t kMaxBytes = std::int64_t{1} << 53;
-        RWS_TRY(mt, getInt(j, "mem_total", 0, kMaxBytes, 0));
-        RWS_TRY(ma, getInt(j, "mem_available", 0, kMaxBytes, 0));
-        RWS_TRY(sto, getInt(j, "swap_total", 0, kMaxBytes, 0));
-        RWS_TRY(sf, getInt(j, "swap_free", 0, kMaxBytes, 0));
-        RWS_TRY(up, getInt(j, "uptime_s", 0, kMaxBytes, 0));
+        REMOTEWM_TRY(mt, getInt(j, "mem_total", 0, kMaxBytes, 0));
+        REMOTEWM_TRY(ma, getInt(j, "mem_available", 0, kMaxBytes, 0));
+        REMOTEWM_TRY(sto, getInt(j, "swap_total", 0, kMaxBytes, 0));
+        REMOTEWM_TRY(sf, getInt(j, "swap_free", 0, kMaxBytes, 0));
+        REMOTEWM_TRY(up, getInt(j, "uptime_s", 0, kMaxBytes, 0));
         st.memTotal = static_cast<std::uint64_t>(mt);
         st.memAvailable = static_cast<std::uint64_t>(ma);
         st.swapTotal = static_cast<std::uint64_t>(sto);
         st.swapFree = static_cast<std::uint64_t>(sf);
         st.uptimeSeconds = static_cast<std::uint64_t>(up);
-        RWS_TRY(host, getString(j, "hostname", lim.maxHostnameBytes, false));
+        REMOTEWM_TRY(host, getString(j, "hostname", lim.maxHostnameBytes, false));
         st.hostname = sanitizeDisplayText(host);
-        RWS_TRY(windows, getInt(j, "windows", 0, 0xffffff, 0));
+        REMOTEWM_TRY(windows, getInt(j, "windows", 0, 0xffffff, 0));
         st.windows = static_cast<std::uint32_t>(windows);
         return AgentMessage{std::move(st)};
     }
     if (type == "sync") {
-        RWS_TRY(seq, getInt(j, "seq", 1, static_cast<std::int64_t>(kMaxId)));
+        REMOTEWM_TRY(seq, getInt(j, "seq", 1, static_cast<std::int64_t>(kMaxId)));
         return AgentMessage{Sync{static_cast<std::uint64_t>(seq)}};
     }
     if (type == "hello_ack") {
         HelloAck a;
-        RWS_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
+        REMOTEWM_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
         a.req = static_cast<std::uint64_t>(req);
-        RWS_TRY(ver, getInt(j, "version", 2, 1000000));
+        REMOTEWM_TRY(ver, getInt(j, "version", 2, 1000000));
         a.version = static_cast<int>(ver);
-        RWS_TRY(frames, getBool(j, "frames", false));
-        RWS_TRY(input, getBool(j, "input", false));
-        RWS_TRY(cursor, getBool(j, "cursor", false));
+        REMOTEWM_TRY(frames, getBool(j, "frames", false));
+        REMOTEWM_TRY(input, getBool(j, "input", false));
+        REMOTEWM_TRY(cursor, getBool(j, "cursor", false));
         a.frames = frames;
         a.input = input;
         a.cursor = cursor;
-        RWS_TRY(transfer, getBool(j, "transfer", false));
-        RWS_TRY(lazy, getBool(j, "lazy", false));
+        REMOTEWM_TRY(transfer, getBool(j, "transfer", false));
+        REMOTEWM_TRY(lazy, getBool(j, "lazy", false));
         a.transfer = transfer;
         a.lazy = lazy;
-        RWS_TRY(enc, getString(j, "encoding", 16, false));
+        REMOTEWM_TRY(enc, getString(j, "encoding", 16, false));
         if (const auto e = pixelEncodingFromString(enc)) a.encoding = *e;
         else if (a.frames) return bad("hello_ack: unknown frame encoding");
-        RWS_TRY(reason, getString(j, "reason", 256, false));
+        REMOTEWM_TRY(reason, getString(j, "reason", 256, false));
         a.reason = sanitizeDisplayText(reason);
         return AgentMessage{std::move(a)};
     }
     if (type == "snapshot") {
         DesktopSnapshot s;
-        RWS_TRY(seq, getInt(j, "seq", 0, static_cast<std::int64_t>(kMaxId), 0));
+        REMOTEWM_TRY(seq, getInt(j, "seq", 0, static_cast<std::int64_t>(kMaxId), 0));
         s.seq = static_cast<std::uint64_t>(seq);
         if (auto st = parseDesktop(j, lim, s.desktopWidth, s.desktopHeight); !st) return std::unexpected(st.error());
         const json* ws = member(j, "windows");
@@ -697,7 +697,7 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
         if (ws->size() > lim.maxWindows) return fail(ErrorCode::ResourceExhausted, "too many windows");
         s.windows.reserve(ws->size());
         for (const json& wj : ws->items()) {
-            RWS_TRY(w, parseWindow(wj, lim));
+            REMOTEWM_TRY(w, parseWindow(wj, lim));
             for (const auto& prev : s.windows)
                 if (prev.id == w.id) return bad("duplicate window id in snapshot");
             s.windows.push_back(std::move(w));
@@ -705,39 +705,39 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
         return AgentMessage{std::move(s)};
     }
     if (type == "window_added" || type == "window_changed") {
-        RWS_TRY(seq, getInt(j, "seq", 0, static_cast<std::int64_t>(kMaxId), 0));
+        REMOTEWM_TRY(seq, getInt(j, "seq", 0, static_cast<std::int64_t>(kMaxId), 0));
         const json* wj = member(j, "window");
         if (!wj) return bad("missing window");
-        RWS_TRY(w, parseWindow(*wj, lim));
+        REMOTEWM_TRY(w, parseWindow(*wj, lim));
         if (type == "window_added") return AgentMessage{WindowAdded{static_cast<std::uint64_t>(seq), std::move(w)}};
         return AgentMessage{WindowChanged{static_cast<std::uint64_t>(seq), std::move(w)}};
     }
     if (type == "window_removed") {
-        RWS_TRY(seq, getInt(j, "seq", 0, static_cast<std::int64_t>(kMaxId), 0));
-        RWS_TRY(id, getInt(j, "id", 1, static_cast<std::int64_t>(kMaxId)));
+        REMOTEWM_TRY(seq, getInt(j, "seq", 0, static_cast<std::int64_t>(kMaxId), 0));
+        REMOTEWM_TRY(id, getInt(j, "id", 1, static_cast<std::int64_t>(kMaxId)));
         return AgentMessage{WindowRemoved{static_cast<std::uint64_t>(seq), static_cast<RemoteWindowId>(id)}};
     }
     if (type == "drag_source") {
         DragSource d;
-        RWS_TRY(req, getInt(j, "req", 1, static_cast<std::int64_t>(kMaxId)));
+        REMOTEWM_TRY(req, getInt(j, "req", 1, static_cast<std::int64_t>(kMaxId)));
         d.req = static_cast<std::uint64_t>(req);
-        RWS_TRY(transfer, getString(j, "transfer", 32, true));
+        REMOTEWM_TRY(transfer, getString(j, "transfer", 32, true));
         if (!validTransferId(transfer)) return bad("drag_source: invalid transfer id");
         d.transfer = transfer;
-        RWS_TRY(files, getInt(j, "files", 0, static_cast<std::int64_t>(std::min<std::uint64_t>(lim.maxDragFiles, kMaxId))));
-        RWS_TRY(bytes, getInt(j, "bytes", 0, static_cast<std::int64_t>(kMaxId)));
+        REMOTEWM_TRY(files, getInt(j, "files", 0, static_cast<std::int64_t>(std::min<std::uint64_t>(lim.maxDragFiles, kMaxId))));
+        REMOTEWM_TRY(bytes, getInt(j, "bytes", 0, static_cast<std::int64_t>(kMaxId)));
         d.files = static_cast<std::uint64_t>(files);
         d.bytes = static_cast<std::uint64_t>(bytes);
         return AgentMessage{std::move(d)};
     }
     if (type == "result") {
         RequestResult r;
-        RWS_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId)));
+        REMOTEWM_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId)));
         r.req = static_cast<std::uint64_t>(req);
         const json* ok = member(j, "ok");
         if (!ok || !ok->is_boolean()) return bad("missing ok");
         r.ok = ok->boolean();
-        RWS_TRY(err, getString(j, "error", 128, false));
+        REMOTEWM_TRY(err, getString(j, "error", 128, false));
         r.error = sanitizeDisplayText(err);
         return AgentMessage{std::move(r)};
     }
@@ -745,8 +745,8 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
 }
 
 Result<Request> parseRequest(std::string_view line, const Limits& lim) {
-    RWS_TRY(j, parseObject(line, lim));
-    RWS_TRY(type, getString(j, "type", 32, true));
+    REMOTEWM_TRY(j, parseObject(line, lim));
+    REMOTEWM_TRY(type, getString(j, "type", 32, true));
     Request r;
     if (type == "focus") r.kind = Request::Kind::Focus;
     else if (type == "raise") r.kind = Request::Kind::Raise;
@@ -773,17 +773,17 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
     else if (type == "drag_out") r.kind = Request::Kind::DragOut;
     else if (type == "drag_out_end") r.kind = Request::Kind::DragOutEnd;
     else return fail(ErrorCode::Unsupported, "unknown request type");
-    RWS_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
+    REMOTEWM_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
     r.req = static_cast<std::uint64_t>(req);
     if (r.kind == Request::Kind::Snapshot || r.kind == Request::Kind::ListApps) return r;
     if (r.kind == Request::Kind::Launch) {
-        RWS_TRY(app, getString(j, "app", lim.maxDesktopIdBytes, true));
+        REMOTEWM_TRY(app, getString(j, "app", lim.maxDesktopIdBytes, true));
         if (!validDesktopId(app, lim)) return bad("invalid app id");
         r.app = app;
         return r;
     }
     if (r.kind == Request::Kind::SubscribeStats) {
-        RWS_TRY(ms, getInt(j, "interval_ms", 0, 0xffffffffll));
+        REMOTEWM_TRY(ms, getInt(j, "interval_ms", 0, 0xffffffffll));
         r.intervalMs = ms == 0 ? 0 : static_cast<std::uint32_t>(std::clamp<std::int64_t>(ms, kMinStatsIntervalMs, kMaxStatsIntervalMs));
         return r;
     }
@@ -792,7 +792,7 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
         return r;
     }
     if (r.kind == Request::Kind::DragOutEnd) {
-        RWS_TRY(transfer, getString(j, "transfer", 32, true));
+        REMOTEWM_TRY(transfer, getString(j, "transfer", 32, true));
         if (!validTransferId(transfer)) return bad("drag_out_end: invalid transfer id");
         r.transfer = transfer;
         const json* drop = member(j, "drop");
@@ -801,10 +801,10 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
         return r;
     }
     if (r.kind == Request::Kind::Hello) {
-        RWS_TRY(ver, getInt(j, "version", 1, 1000000));
+        REMOTEWM_TRY(ver, getInt(j, "version", 1, 1000000));
         r.hello.version = static_cast<int>(ver);
-        RWS_TRY(frames, getBool(j, "frames", false));
-        RWS_TRY(input, getBool(j, "input", false));
+        REMOTEWM_TRY(frames, getBool(j, "frames", false));
+        REMOTEWM_TRY(input, getBool(j, "input", false));
         r.hello.frames = frames;
         r.hello.input = input;
         if (const json* encs = member(j, "encodings")) {
@@ -817,56 +817,56 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
         if (r.hello.version >= 3) {  // a v3 controller must say who it is
             const json* cj = member(j, "client");
             if (!cj) return bad("hello: version 3 requires client");
-            RWS_TRY(c, parseClient(*cj, lim));
+            REMOTEWM_TRY(c, parseClient(*cj, lim));
             if (c.color.empty()) return bad("hello: client color missing");
             r.hello.client = ClientIdentity{c.id, c.name, c.color};
         }
         if (r.hello.version >= 4) {
-            RWS_TRY(transfer, getBool(j, "transfer", false));
-            RWS_TRY(role, getString(j, "role", 16, false));
+            REMOTEWM_TRY(transfer, getBool(j, "transfer", false));
+            REMOTEWM_TRY(role, getString(j, "role", 16, false));
             if (!role.empty() && role != "transfer" && role != "controller") return bad("hello: unknown role");
             r.hello.transferOnly = role == "transfer";
             r.hello.transfer = transfer || r.hello.transferOnly;
         }
         return r;
     }
-    RWS_TRY(id, getInt(j, "id", 1, static_cast<std::int64_t>(kMaxId)));
+    REMOTEWM_TRY(id, getInt(j, "id", 1, static_cast<std::int64_t>(kMaxId)));
     r.window = static_cast<RemoteWindowId>(id);
     if (r.kind == Request::Kind::SetTier) {
-        RWS_TRY(tier, getString(j, "tier", 16, true));
+        REMOTEWM_TRY(tier, getString(j, "tier", 16, true));
         const auto t = streamTierFromString(tier);
         if (!t) return bad("unknown stream tier");
         r.tier = *t;
     } else if (r.kind == Request::Kind::Pointer) {
-        RWS_TRY(action, getString(j, "action", 8, true));
+        REMOTEWM_TRY(action, getString(j, "action", 8, true));
         if (action == "move") r.pointer.action = PointerInput::Action::Move;
         else if (action == "down") r.pointer.action = PointerInput::Action::ButtonDown;
         else if (action == "up") r.pointer.action = PointerInput::Action::ButtonUp;
         else if (action == "wheel") r.pointer.action = PointerInput::Action::Wheel;
         else return bad("unknown pointer action");
-        RWS_TRY(x, getInt(j, "x", -lim.maxCoordinate, lim.maxCoordinate));
-        RWS_TRY(y, getInt(j, "y", -lim.maxCoordinate, lim.maxCoordinate));
+        REMOTEWM_TRY(x, getInt(j, "x", -lim.maxCoordinate, lim.maxCoordinate));
+        REMOTEWM_TRY(y, getInt(j, "y", -lim.maxCoordinate, lim.maxCoordinate));
         r.pointer.x = static_cast<std::int32_t>(x);
         r.pointer.y = static_cast<std::int32_t>(y);
         if (r.pointer.action == PointerInput::Action::ButtonDown || r.pointer.action == PointerInput::Action::ButtonUp) {
-            RWS_TRY(button, getInt(j, "button", 1, 9));
+            REMOTEWM_TRY(button, getInt(j, "button", 1, 9));
             if (button >= 4 && button <= 7) return bad("wheel buttons must be sent as a wheel action");
             r.pointer.button = static_cast<std::uint8_t>(button);
         } else if (r.pointer.action == PointerInput::Action::Wheel) {
-            RWS_TRY(dx, getInt(j, "dx", -lim.maxWheelSteps, lim.maxWheelSteps, 0));
-            RWS_TRY(dy, getInt(j, "dy", -lim.maxWheelSteps, lim.maxWheelSteps, 0));
+            REMOTEWM_TRY(dx, getInt(j, "dx", -lim.maxWheelSteps, lim.maxWheelSteps, 0));
+            REMOTEWM_TRY(dy, getInt(j, "dy", -lim.maxWheelSteps, lim.maxWheelSteps, 0));
             r.pointer.wheelX = static_cast<std::int32_t>(dx);
             r.pointer.wheelY = static_cast<std::int32_t>(dy);
         }
     } else if (r.kind == Request::Kind::Drop || r.kind == Request::Kind::DragOut) {
-        RWS_TRY(x, getInt(j, "x", -lim.maxCoordinate, lim.maxCoordinate));
-        RWS_TRY(y, getInt(j, "y", -lim.maxCoordinate, lim.maxCoordinate));
+        REMOTEWM_TRY(x, getInt(j, "x", -lim.maxCoordinate, lim.maxCoordinate));
+        REMOTEWM_TRY(y, getInt(j, "y", -lim.maxCoordinate, lim.maxCoordinate));
         r.point = Point{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y)};
         if (r.kind == Request::Kind::DragOut) {
-            RWS_TRY(buttons, getInt(j, "buttons", 0, 7, 1));
+            REMOTEWM_TRY(buttons, getInt(j, "buttons", 0, 7, 1));
             r.buttons = static_cast<std::uint32_t>(buttons);
         } else {
-            RWS_TRY(transfer, getString(j, "transfer", 32, true));
+            REMOTEWM_TRY(transfer, getString(j, "transfer", 32, true));
             if (!validTransferId(transfer)) return bad("drop: invalid transfer id");
             r.transfer = transfer;
             if (const json* acts = member(j, "actions")) {
@@ -880,31 +880,31 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
             }
         }
     } else if (r.kind == Request::Kind::Key) {
-        RWS_TRY(keysym, getInt(j, "keysym", 1, 0x1fffffff));
+        REMOTEWM_TRY(keysym, getInt(j, "keysym", 1, 0x1fffffff));
         r.key.keysym = static_cast<std::uint32_t>(keysym);
         const json* down = member(j, "down");
         if (!down || !down->is_boolean()) return bad("missing down");
         r.key.down = down->boolean();
-        RWS_TRY(mods, getInt(j, "mods", 0, 15, 0));
+        REMOTEWM_TRY(mods, getInt(j, "mods", 0, 15, 0));
         r.key.modifiers = static_cast<std::uint32_t>(mods);
-        RWS_TRY(code, getInt(j, "code", 0, 0xffffffffll, 0));
+        REMOTEWM_TRY(code, getInt(j, "code", 0, 0xffffffffll, 0));
         r.key.code = static_cast<std::uint32_t>(code);
     }
     if (r.kind == Request::Kind::Resize) {
-        RWS_TRY(w, getInt(j, "w", 1, lim.maxDimension));
-        RWS_TRY(h, getInt(j, "h", 1, lim.maxDimension));
+        REMOTEWM_TRY(w, getInt(j, "w", 1, lim.maxDimension));
+        REMOTEWM_TRY(h, getInt(j, "h", 1, lim.maxDimension));
         r.rect = Rect{0, 0, static_cast<std::int32_t>(w), static_cast<std::int32_t>(h)};
     } else if (r.kind == Request::Kind::Maximise) {  // work area is optional; a half-given one is an error
-        RWS_TRY(w, getInt(j, "w", 0, lim.maxDimension, 0));
-        RWS_TRY(h, getInt(j, "h", 0, lim.maxDimension, 0));
+        REMOTEWM_TRY(w, getInt(j, "w", 0, lim.maxDimension, 0));
+        REMOTEWM_TRY(h, getInt(j, "h", 0, lim.maxDimension, 0));
         if ((w == 0) != (h == 0)) return bad("maximise: w and h must be given together");
         r.rect = Rect{0, 0, static_cast<std::int32_t>(w), static_cast<std::int32_t>(h)};
     }
     if (r.kind == Request::Kind::MoveResize) {
-        RWS_TRY(x, getInt(j, "x", -lim.maxCoordinate, lim.maxCoordinate));
-        RWS_TRY(y, getInt(j, "y", -lim.maxCoordinate, lim.maxCoordinate));
-        RWS_TRY(w, getInt(j, "w", 1, lim.maxDimension));
-        RWS_TRY(h, getInt(j, "h", 1, lim.maxDimension));
+        REMOTEWM_TRY(x, getInt(j, "x", -lim.maxCoordinate, lim.maxCoordinate));
+        REMOTEWM_TRY(y, getInt(j, "y", -lim.maxCoordinate, lim.maxCoordinate));
+        REMOTEWM_TRY(w, getInt(j, "w", 1, lim.maxDimension));
+        REMOTEWM_TRY(h, getInt(j, "h", 1, lim.maxDimension));
         r.rect = Rect{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y), static_cast<std::int32_t>(w),
                       static_cast<std::int32_t>(h)};
     }
@@ -1135,4 +1135,4 @@ std::optional<std::string> LineFramer::next() {
     return std::nullopt;
 }
 
-}  // namespace rws::seamless
+}  // namespace remotewm::seamless

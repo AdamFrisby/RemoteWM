@@ -1,8 +1,8 @@
-#include "rws/desktop/taskbar.h"
+#include "remotewm/desktop/taskbar.h"
 
 #include <gtest/gtest.h>
 
-using namespace rws::desktop;
+using namespace remotewm::desktop;
 
 namespace {
 TaskbarWindow win(const char* id, const char* endpoint, const char* app, const char* appId = "", bool urgent = false) {

@@ -1,4 +1,4 @@
-#include "rws/companion_client/client.h"
+#include "remotewm/companion_client/client.h"
 
 #include <algorithm>
 #include <atomic>
@@ -18,9 +18,9 @@
 #include "companion.pb.h"
 #include "tls.h"
 
-namespace rws::companion_client {
-namespace pb = rws::companion::v1;
-namespace tls = rws::companion::tls;
+namespace remotewm::companion_client {
+namespace pb = remotewm::companion::v1;
+namespace tls = remotewm::companion::tls;
 
 namespace {
 
@@ -305,7 +305,7 @@ Status Client::requestScope(Scope scope) {
 // Projection
 
 namespace {
-namespace pj = rws::projection;
+namespace pj = remotewm::projection;
 
 // Everything from the wire is clamped to the enum's range: a hostile companion cannot inject
 // out-of-range values into controller state.
@@ -596,4 +596,4 @@ Result<std::unique_ptr<Tunnel>> Client::openTunnel(const TunnelTarget& target, T
     return std::unique_ptr<Tunnel>(new Tunnel(std::move(impl)));
 }
 
-}  // namespace rws::companion_client
+}  // namespace remotewm::companion_client

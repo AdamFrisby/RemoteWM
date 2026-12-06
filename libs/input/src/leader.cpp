@@ -1,8 +1,8 @@
-#include "rws/input/leader.h"
+#include "remotewm/input/leader.h"
 
 #include <algorithm>
 
-namespace rws::input {
+namespace remotewm::input {
 
 const std::string* Command::arg(std::string_view name) const {
     for (const auto& a : args)
@@ -182,4 +182,4 @@ LeaderOutput LeaderStateMachine::onKey(const KeyEvent& ev, std::uint64_t nowNs) 
     return out;
 }
 
-}  // namespace rws::input
+}  // namespace remotewm::input

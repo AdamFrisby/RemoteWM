@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=XCalc
+GenericName=Calculator
+Comment=Scientific calculator (RemoteWM test endpoint launcher entry)
+Exec=xcalc
+Icon=remotewm-xcalc
+Categories=Utility;Calculator;
+StartupWMClass=XCalc

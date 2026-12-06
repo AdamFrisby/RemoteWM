@@ -1,4 +1,4 @@
-// Shared X11 (xcb) helpers of rws-seamless-agent.
+// Shared X11 (xcb) helpers of remotewm-seamless-agent.
 #pragma once
 #include <xcb/xcb.h>
 
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 template <typename T>
 using Reply = std::unique_ptr<T, decltype(&std::free)>;
@@ -113,4 +113,4 @@ struct X {
     }
 };
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

@@ -7,7 +7,7 @@ For every key/motion sample it lines up (all on CLOCK_MONOTONIC):
   t0        harness injects the input (XTEST)            t_in_wire  input leaves the client on the wire
   t_recv    probe receives the event                     t_paint    probe repaint finished (XSync)
   t_out     first server->client byte after t_paint      t_out_end  last server->client byte before t1
-  and, for RWS (strace): worker read of the update, worker -> core send, core read, core -> shell send,
+  and, for RemoteWM (strace): worker read of the update, worker -> core send, core read, core -> shell send,
   shell read, first shell write to the X server after that (the frame being drawn)
   t1        harness sees the new marker on the client's screen
 and prints the median and p95 of each consecutive stage.
@@ -100,9 +100,9 @@ def main():
     for line in open(os.path.join(d, "probe.log")):
         p = line.split()
         probe.setdefault(int(p[0]) % 4096, []).append((int(p[2]), int(p[3])))
-    worker = read_strace(os.path.join(d, "strace.rws-vnc-worker"), off) or read_strace(os.path.join(d, "strace.rws-rdp-worker"), off)
-    core = read_strace(os.path.join(d, "strace.rws-core"), off)
-    shell = read_strace(os.path.join(d, "strace.rws-shell"), off)
+    worker = read_strace(os.path.join(d, "strace.remotewm-vnc-worker"), off) or read_strace(os.path.join(d, "strace.remotewm-rdp-worker"), off)
+    core = read_strace(os.path.join(d, "strace.remotewm-core"), off)
+    shell = read_strace(os.path.join(d, "strace.remotewm-shell"), off)
     stages = {}
     names = []
 

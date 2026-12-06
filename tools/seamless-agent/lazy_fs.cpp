@@ -10,12 +10,12 @@
 #include <thread>
 #include <vector>
 
-#ifdef RWS_AGENT_FUSE
+#ifdef REMOTEWM_AGENT_FUSE
 #define FUSE_USE_VERSION FUSE_MAKE_VERSION(3, 12)
 #include <fuse3/fuse_lowlevel.h>
 #endif
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 namespace {
 std::string findFusermount() {
@@ -49,7 +49,7 @@ void lazyUnmount(const std::string& mountpoint) {
 }
 }  // namespace
 
-#ifdef RWS_AGENT_FUSE
+#ifdef REMOTEWM_AGENT_FUSE
 
 struct LazyMount::Impl {
     std::shared_ptr<transfer::LazyTree> tree;
@@ -189,7 +189,7 @@ std::unique_ptr<LazyMount> LazyMount::mount(std::shared_ptr<transfer::LazyTree> 
     m->impl_->tree = std::move(tree);
     m->mountpoint_ = mountpoint;
     // ro, no allow_other (only this user), no suid/dev/exec on anything in a drop.
-    const char* argv[] = {"rws-seamless-agent", "-o", "ro,nosuid,nodev,noexec,fsname=rws-drop,subtype=rws-drop,default_permissions"};
+    const char* argv[] = {"remotewm-seamless-agent", "-o", "ro,nosuid,nodev,noexec,fsname=remotewm-drop,subtype=remotewm-drop,default_permissions"};
     fuse_args args = FUSE_ARGS_INIT(3, const_cast<char**>(argv));
     m->impl_->se = fuse_session_new(&args, &ops, sizeof ops, m->impl_.get());
     fuse_opt_free_args(&args);
@@ -240,7 +240,7 @@ LazyMount::~LazyMount() {
     fuse_session_destroy(impl_->se);
 }
 
-#else  // !RWS_AGENT_FUSE
+#else  // !REMOTEWM_AGENT_FUSE
 
 struct LazyMount::Impl {};
 bool LazyMount::available(std::string* why) {
@@ -257,4 +257,4 @@ LazyMount::~LazyMount() = default;
 
 #endif
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

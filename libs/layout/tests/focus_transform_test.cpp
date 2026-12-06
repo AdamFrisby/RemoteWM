@@ -1,12 +1,12 @@
-#include "rws/layout/focus.h"
-#include "rws/layout/transform.h"
+#include "remotewm/layout/focus.h"
+#include "remotewm/layout/transform.h"
 #include "test_support.h"
 
-using namespace rws::layout;
-using namespace rws::layout::test;
+using namespace remotewm::layout;
+using namespace remotewm::layout::test;
 
 namespace {
-rws::TileId tid(const std::string& s) { return rws::TileId{deterministicUuid("t:" + s)}; }
+remotewm::TileId tid(const std::string& s) { return remotewm::TileId{deterministicUuid("t:" + s)}; }
 FocusCandidate cand(const std::string& s, Rect r, std::uint64_t seq = 0) { return FocusCandidate{tid(s), r, seq, std::nullopt}; }
 }  // namespace
 
@@ -64,7 +64,7 @@ TEST(Focus, SlotOrderHistoryAndLastTarget) {
     std::vector<FocusCandidate> c{cand("c", {2000, 0, 10, 10}), cand("a", {0, 0, 10, 10}), cand("b", {1000, 0, 10, 10}),
                                   cand("pinned", {5000, 0, 10, 10})};
     c[3].slot = 2;
-    EXPECT_EQ(slotOrder(c), (std::vector<rws::TileId>{tid("pinned"), tid("a"), tid("b"), tid("c")}));
+    EXPECT_EQ(slotOrder(c), (std::vector<remotewm::TileId>{tid("pinned"), tid("a"), tid("b"), tid("c")}));
     EXPECT_EQ(tileForSlot(c, 2), tid("pinned"));
     EXPECT_EQ(tileForSlot(c, 1), tid("a"));
     EXPECT_EQ(tileForSlot(c, 3), tid("b"));

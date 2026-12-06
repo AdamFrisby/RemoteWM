@@ -5,9 +5,9 @@ keyboard-addressable surface on a spatial workspace that survives dock/undock, s
 Desktop mode it manages the remote machines' application windows as local windows, so your whole fleet feels like one
 desk.
 
-Naming: the product is RemoteWM. Binaries, libraries and the code still use the `rws` prefix (`rws-core`,
-`rws-shell`, `rws` CLI) from the original working title, Remote Workspace Shell; the design documents use that title
-too.
+Naming: the product is RemoteWM, and binaries, libraries and the code use the `remotewm` prefix (`remotewm-core`,
+`remotewm-shell`, the `remotewm` CLI). The design documents still use the original working title, Remote Workspace Shell
+(formerly abbreviated RWS).
 
 **Status: early implementation; the Linux controller works end to end against Linux endpoints.** The design contract is
 [`docs/product/remote-workspace-shell-design.md`](docs/product/remote-workspace-shell-design.md); per-requirement
@@ -18,24 +18,24 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
 
 ### What works today
 
-- `rws-core` daemon: endpoint, workspace and per-display variant state in SQLite; encrypted credential vault;
+- `remotewm-core` daemon: endpoint, workspace and per-display variant state in SQLite; encrypted credential vault;
   process-per-session worker supervision with crash recovery; identity pinning with trust-on-first-use review;
   focus/input gating; lock and sleep shielding (logind / ScreenSaver); session persistence and visibility policies;
   audio and clipboard policy; Wake-on-LAN directly or through an enrolled relay; redacted diagnostics.
 - Transport: frames in sealed memfd rings passed by file descriptor; credentials delivered to workers over a
   one-shot descriptor.
-- `rws-vnc-worker`: in-house RFB 3.8 client (Raw/CopyRect/RRE/Hextile/ZRLE/Tight incl. JPEG, VncAuth, VeNCrypt
+- `remotewm-vnc-worker`: in-house RFB 3.8 client (Raw/CopyRect/RRE/Hextile/ZRLE/Tight incl. JPEG, VncAuth, VeNCrypt
   TLS/X509, UTF-8 clipboard, resize), verified against TigerVNC.
-- `rws-rdp-worker`: FreeRDP 3 (NLA/TLS, certificate pinning, input, clipboard, audio playback, multi-monitor,
+- `remotewm-rdp-worker`: FreeRDP 3 (NLA/TLS, certificate pinning, input, clipboard, audio playback, multi-monitor,
   dynamic resolution), verified against xrdp and FreeRDP shadow. See `workers/rdp/README.md` for the matrix.
-- `rws-shell`: Qt Quick workspace; geometry solved by the layout engine with one window per display and hot-plug;
+- `remotewm-shell`: Qt Quick workspace; geometry solved by the layout engine with one window per display and hot-plug;
   input through the tested router (Leader, slots, directional focus, safe focus transitions); overview, command
   palette, zone editor, identity review, shield curtain; Wayland shortcut inhibition and pointer lock.
 - Virtual desktop projection: publish an endpoint virtual output as a screen through the companion's authenticated
   tunnel (Linux, Xvnc dedicated-virtual-output provider).
 - Seamless application windows (ADR 0009): each remote X11 window as its own local window with a host-coloured
   frame, streamed per window so overlapping remote windows do not bleed through, with input injection.
-- Desktop mode (ADR 0010, **experimental**): `rws-shell --mode desktop` is a window manager whose windows are
+- Desktop mode (ADR 0010, **experimental**): `remotewm-shell --mode desktop` is a window manager whose windows are
   remote application windows from several hosts: host-coloured frames, task bar grouped per host and application,
   launcher with each host's load, free memory and application catalogue, Alt+Tab and overview with live
   thumbnails, snapping, virtual desktops, placement history per display arrangement. Several controllers can
@@ -43,14 +43,14 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
   and a window another client is focused on carries that client's colour and name. Run end to end against the
   dockerised endpoints with two cores and two shells (below; evidence in the appendix of
   [`docs/testing/traceability.md`](docs/testing/traceability.md)).
-- `rws` CLI, mTLS companion (relay wake, projection, tunnels), X11 seamless-window agent (protocol v1–v3).
+- `remotewm` CLI, mTLS companion (relay wake, projection, tunnels), X11 seamless-window agent (protocol v1–v3).
 - Agentless Windows (ADR 0011 tier 0), verified against a real Windows 11 VM over RDP: NLA login, typing and
   clicks, clipboard both ways, dynamic resolution; in Desktop mode the endpoint is its own virtual desktop (live
-  thumbnail in the pager and overview); **RemoteApp** (`rws remoteapp add`, `seamless=rail`): Notepad, Calculator
+  thumbnail in the pager and overview); **RemoteApp** (`remotewm remoteapp add`, `seamless=rail`): Notepad, Calculator
   and Explorer launched from the pinned list appear as framed windows streamed per window, with move, shared
-  resize / maximise, close, menus and typing. `rws-shell` now starts in Desktop mode unless told otherwise.
-- Windows with `rws-host` (ADR 0011 tier 1), verified against a Windows 11 VM: no RDP session at all (the console
-  rws-host shows is never taken over); Notepad, Calculator, Terminal and Explorer as framed windows streamed per
+  resize / maximise, close, menus and typing. `remotewm-shell` now starts in Desktop mode unless told otherwise.
+- Windows with `remotewm-host` (ADR 0011 tier 1), verified against a Windows 11 VM: no RDP session at all (the console
+  remotewm-host shows is never taken over); Notepad, Calculator, Terminal and Explorer as framed windows streamed per
   window, launched from the start menu with the host's catalogue and statistics, two controllers at once.
 - RDP with H.264 (AVC420) when built against our FreeRDP + OpenH264 route: KDE's KRdp verified.
 - File drag and drop (ADR 0012, Desktop mode): local files dropped on a remote window arrive as a real drop in that
@@ -62,13 +62,13 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
   cross-zone confirmation; every transfer is checked and audited by core (never file names). Verified with real
   drags under Xvfb (`tests/dnd-e2e/harness.sh`), not yet by a person on a live desktop.
 
-- **RemoteWM native stream** (ADR 0013): an endpoint whose `rws-companion` (Linux) or `rws-host` (Windows)
+- **RemoteWM native stream** (ADR 0013): an endpoint whose `remotewm-companion` (Linux) or `remotewm-host` (Windows)
   grants scope `stream` shows its desktop through a low-latency UDP stream instead of RDP/VNC — lossless zstd
   tiles, keyed from the companion's mTLS channel (TLS exporter; no secret on a wire, command line or file), input
   back over the same session, the remote cursor drawn locally. Falls back to the profile's RDP/VNC automatically
-  when the stream cannot start; `rws endpoint show` and the shell's inspector say which transport is in use and
+  when the stream cannot start; `remotewm endpoint show` and the shell's inspector say which transport is in use and
   why. Verified end to end on Linux X11 (tiles and Desktop mode, latency lab on a LAN profile: key echo 6.6 ms vs 14.6 ms over VNC and 12.1 ms (p95 41.6) over RDP through the same shell, full-screen change 19 ms vs 45 / 76 ms — [details](docs/performance/latency.md)) and against the
-  Windows 11 VM (DXGI Desktop Duplication in rws-host).
+  Windows 11 VM (DXGI Desktop Duplication in remotewm-host).
 
 ![Desktop mode: windows of four hosts in one window manager](docs/architecture/e2e-desktop-mode.png)
 
@@ -76,7 +76,7 @@ Windows 11 without anything installed: RemoteApp windows in Desktop mode (the Fi
 and the full remote desktop as its own virtual desktop.
 
 ![RemoteApp windows from Windows 11](docs/architecture/e2e-windows-remoteapp.png)
-![A Windows 11 desktop as an RWS virtual desktop](docs/architecture/e2e-windows-agentless-desktop.jpg)
+![A Windows 11 desktop as a RemoteWM virtual desktop](docs/architecture/e2e-windows-agentless-desktop.jpg)
 
 Two controllers ("laptop" left, "desk" right) on the same endpoints: each has its own arrangement, the terminals
 the other one is typing in carry its colour and name.
@@ -90,14 +90,14 @@ files; landing marker and transfers tray), and drop by paste into a Windows 11 R
 ![Drop by paste into a Windows RemoteApp](docs/architecture/e2e-dnd-windows-remoteapp-paste.png)
 
 The RemoteWM native stream (ADR 0013): a Linux desktop as its own virtual desktop in Desktop mode, and Windows 11
-through rws-host (DXGI capture) in a tile, with the last line typed through the stream.
+through remotewm-host (DXGI capture) in a tile, with the last line typed through the stream.
 
 ![A Linux desktop through the native stream in Desktop mode](docs/architecture/e2e-stream-desktop-mode.png)
 ![Windows 11 through the native stream: typing into Notepad](docs/architecture/e2e-stream-windows-notepad.jpg)
 
 ### Known gaps (not exhaustive)
 
-- Linux controller only. Windows has been tested as an agentless RDP endpoint and with rws-host in one Windows 11 VM (audio from
+- Linux controller only. Windows has been tested as an agentless RDP endpoint and with remotewm-host in one Windows 11 VM (audio from
   Windows did not negotiate there; multi-monitor not tried); macOS not at all.
 - The shell has been verified headlessly and under Xvfb/weston/headless KWin with synthetic and `xdotool` input,
   not by a person on a live desktop session. Wayland shortcut inhibition needs `--fullscreen` or
@@ -108,8 +108,8 @@ through rws-host (DXGI capture) in a tile, with the last line typed through the 
   projection of existing desktops, Windows and macOS providers are not implemented. Seamless agents exist for X11
   only (no Wayland or macOS agent). RDP RemoteApp works on client Windows only with the
   `TSAppAllowList\fDisabledAllowList=1` policy, with full program paths (no `||alias`), one session per user.
-- Tier 1 Windows (`rws-host`) without an RDP session is verified in one Windows 11 VM only, driven by scripts.
-  rws-host paces bursts of injected keys (Windows 11 Notepad read Shift late and typed `.` for `>` otherwise), so
+- Tier 1 Windows (`remotewm-host`) without an RDP session is verified in one Windows 11 VM only, driven by scripts.
+  remotewm-host paces bursts of injected keys (Windows 11 Notepad read Shift late and typed `.` for `>` otherwise), so
   a long burst of pasted-in key events goes in at roughly 50-100 characters per second.
 - RDP H.264 needs a FreeRDP built with it (`scripts/freerdp-h264.sh`, Cisco's OpenH264 binary downloaded by the
   user); Ubuntu's FreeRDP has none, and KRdp then refuses (reported, not retried). AVC444 and H.264 from GNOME /
@@ -124,7 +124,7 @@ through rws-host (DXGI capture) in a tile, with the last line typed through the 
   border move around; two clients resizing one window fight (last request wins). With another client attached
   and a different display arrangement, every window offers "apply my size" because history is scaled. The
   scaled presentation of a window maximised for another client's larger work area is tested with the demo
-  backend only. No Wayland or macOS agent: desktop mode is X11 endpoints, Windows with rws-host (tier 1) and
+  backend only. No Wayland or macOS agent: desktop mode is X11 endpoints, Windows with remotewm-host (tier 1) and
   RemoteApp windows.
 - Native stream (ADR 0013): bespoke UDP only (no QUIC session yet, no TCP fallback when UDP is blocked), no
   congestion/rate controller (fine on a LAN, not yet for Wi-Fi/WAN), lossless tiles only in the product path
@@ -132,12 +132,12 @@ through rws-host (DXGI capture) in a tile, with the last line typed through the 
   the stream (clipboard and files keep using the agent / RDP / VNC channels), Wayland capture not implemented, no
   fuzzing campaign or security review yet. A UDP port must be reachable on the endpoint (fixed `stream.udp_port`
   for firewalls / NAT forwards). On Windows: primary monitor only, the secure desktop (UAC, lock) pauses capture,
-  rws-host's banner and tray do not yet count stream viewers; latency to the VM was not measured.
+  remotewm-host's banner and tray do not yet count stream viewers; latency to the VM was not measured.
 - No native GPU frame sharing, profile sync or controller handoff (design milestones 4–5).
 
 ### Try it
 
-    scripts/demo.sh up      # builds in the dev container, starts 5 dockerised RDP/VNC test endpoints + rws-core
+    scripts/demo.sh up      # builds in the dev container, starts 5 dockerised RDP/VNC test endpoints + remotewm-core
     scripts/demo.sh shell   # opens the shell (Leader = Ctrl+Space; 1-5 focus, E review identity, X seamless windows)
                             # add --fullscreen to let Alt+Tab, Meta etc. reach the focused remote on Wayland
     scripts/demo.sh shell --mode desktop   # the same endpoints as one window manager (Meta = launcher, Alt+Tab,
@@ -146,7 +146,7 @@ through rws-host (DXGI capture) in a tile, with the last line typed through the 
     scripts/demo.sh down; scripts/demo.sh down2
 
 The demo uses isolated state and an unprotected development vault key; it never touches your real keyring.
-`rws-shell --demo` (add `--mode desktop`) runs the UI alone against a simulated backend.
+`remotewm-shell --demo` (add `--mode desktop`) runs the UI alone against a simulated backend.
 
 ## Features (target, per the design)
 
@@ -164,14 +164,14 @@ The demo uses isolated state and an unprotected development vault key; it never 
 ```mermaid
 flowchart TB
     User[Keyboard / Pointer / Displays / Audio]
-    Shell[rws-shell<br/>Qt Quick workspace UI]
-    Core[rws-core<br/>state, policy, vault, orchestration]
-    CLI[rws-cli]
-    RDP1[rws-rdp-worker<br/>session A]
-    VNC1[rws-vnc-worker<br/>session B]
+    Shell[remotewm-shell<br/>Qt Quick workspace UI]
+    Core[remotewm-core<br/>state, policy, vault, orchestration]
+    CLI[remotewm-cli]
+    RDP1[remotewm-rdp-worker<br/>session A]
+    VNC1[remotewm-vnc-worker<br/>session B]
     DB[(SQLite<br/>non-secret state)]
     Vault[(Encrypted vault<br/>OS-sealed key)]
-    Companion[rws-companion<br/>projection provider / relay]
+    Companion[remotewm-companion<br/>projection provider / relay]
     EP1[Windows endpoint]
     EP3[macOS / Linux endpoint]
     User <--> Shell
@@ -208,10 +208,10 @@ Conventions and ownership: [`docs/architecture/module-map.md`](docs/architecture
 
 ## Build, test
 
-No host toolchain is needed; everything runs in the `rws-dev` Docker image (Ubuntu 26.04, GCC 15, Qt 6, FreeRDP 3).
+No host toolchain is needed; everything runs in the `remotewm-dev` Docker image (Ubuntu 26.04, GCC 15, Qt 6, FreeRDP 3).
 
 ```sh
-docker build -t rws-dev -f docker/dev.Dockerfile docker     # or RWS_DEV_BUILD_IMAGE=1 scripts/dev.sh true
+docker build -t remotewm-dev -f docker/dev.Dockerfile docker     # or REMOTEWM_DEV_BUILD_IMAGE=1 scripts/dev.sh true
 scripts/build.sh dev            # configure + build preset "dev" -> build/dev
 scripts/test.sh dev             # ctest (add -LE integration to skip server-backed tests)
 scripts/build.sh asan && scripts/test.sh asan   # ASan + UBSan
@@ -220,7 +220,7 @@ scripts/check-licenses.sh; scripts/check-secrets.sh
 ```
 
 Presets: `dev` (RelWithDebInfo, Ninja, ccache), `asan`, `release`. Build a subset with
-`RWS_MODULES="libs/base;libs/layout" scripts/build.sh dev`. Raw equivalent:
+`REMOTEWM_MODULES="libs/base;libs/layout" scripts/build.sh dev`. Raw equivalent:
 `scripts/dev.sh cmake --preset dev`.
 
 ## Running binaries on the host
@@ -229,9 +229,9 @@ The image matches the host distro, so binaries in `build/<preset>/bin/` run dire
 the runtime libraries (Qt 6, FreeRDP 3, libsodium, SQLite) installed:
 
 ```sh
-build/dev/bin/rws-core &
-build/dev/bin/rws-shell        # on Wayland; use QT_QPA_PLATFORM=offscreen for headless
-build/dev/bin/rws --help
+build/dev/bin/remotewm-core &
+build/dev/bin/remotewm-shell        # on Wayland; use QT_QPA_PLATFORM=offscreen for headless
+build/dev/bin/remotewm --help
 ```
 
 Binary names follow the design; not all exist yet.

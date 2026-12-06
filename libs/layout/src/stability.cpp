@@ -1,9 +1,9 @@
-#include "rws/layout/stability.h"
+#include "remotewm/layout/stability.h"
 
 #include <algorithm>
 #include <cstdlib>
 
-namespace rws::layout {
+namespace remotewm::layout {
 
 ResizeGovernor::ResizeGovernor(StabilityPolicy policy, PixelSize canonical, ResizeConfig cfg)
     : policy_(policy), cfg_(cfg), remote_(canonical) {}
@@ -73,4 +73,4 @@ std::optional<ResizeRequest> ResizeGovernor::poll(Millis now) {
     return ResizeRequest{target, ResizeCause::AdaptiveFocus};
 }
 
-}  // namespace rws::layout
+}  // namespace remotewm::layout

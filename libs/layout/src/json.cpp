@@ -1,8 +1,8 @@
-#include "rws/layout/json.h"
+#include "remotewm/layout/json.h"
 
 #include <nlohmann/json.hpp>
 
-namespace rws::layout {
+namespace remotewm::layout {
 
 namespace {
 using nlohmann::json;
@@ -269,4 +269,4 @@ Result<WorkspaceLayout> workspaceFromJson(std::string_view text) {
     });
 }
 
-}  // namespace rws::layout
+}  // namespace remotewm::layout

@@ -7,9 +7,9 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 using session::SessionState;
 namespace {
@@ -323,4 +323,4 @@ Status Core::endOfDay(const Args& args, ResultMap* result) {
     return {};
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

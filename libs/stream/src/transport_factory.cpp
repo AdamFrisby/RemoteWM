@@ -1,6 +1,6 @@
-#include "rws/stream/transport_factory.h"
+#include "remotewm/stream/transport_factory.h"
 
-namespace rws::stream {
+namespace remotewm::stream {
 
 Result<std::unique_ptr<Transport>> makeServerTransport(const TransportSpec& s) {
     if (s.kind == "quic") {
@@ -28,4 +28,4 @@ Result<std::unique_ptr<Transport>> makeClientTransport(const TransportSpec& s) {
 
 bool reliableControl(const TransportSpec& s) { return s.kind == "quic" && !s.quic.inputDatagrams; }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

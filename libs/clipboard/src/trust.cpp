@@ -1,6 +1,6 @@
-#include "rws/clipboard/trust.h"
+#include "remotewm/clipboard/trust.h"
 
-namespace rws::clipboard {
+namespace remotewm::clipboard {
 
 const char* toString(TrustZone z) noexcept {
     switch (z) {
@@ -148,4 +148,4 @@ std::string sanitisePlainText(std::string_view in) {
     return out;
 }
 
-}  // namespace rws::clipboard
+}  // namespace remotewm::clipboard

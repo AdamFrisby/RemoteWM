@@ -10,9 +10,9 @@
     { "name": "dev", "displayName": "Development (RelWithDebInfo)", "inherits": "base",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" } },
     { "name": "asan", "displayName": "ASan + UBSan", "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "RWS_SANITIZE": "address,undefined" } },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "REMOTEWM_SANITIZE": "address,undefined" } },
     { "name": "release", "displayName": "Release", "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "RWS_WERROR": "ON" } }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "REMOTEWM_WERROR": "ON" } }
   ],
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev" },

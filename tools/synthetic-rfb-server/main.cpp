@@ -1,5 +1,5 @@
-// rws-synthetic-rfb-server: serves an animated test pattern over RFB on 127.0.0.1.
-// The VNC-auth / macOS account password comes from the RWS_SYNTHETIC_RFB_PASSWORD environment variable (never argv).
+// remotewm-synthetic-rfb-server: serves an animated test pattern over RFB on 127.0.0.1.
+// The VNC-auth / macOS account password comes from the REMOTEWM_SYNTHETIC_RFB_PASSWORD environment variable (never argv).
 // --mac imitates macOS Screen Sharing: "RFB 003.889", security types 30, 33, 36, 35 (Apple DH and RSA are verified
 // against --apple-user and the password; 35/36 are offered but never accepted), no Tight/ExtendedDesktopSize/
 // extended clipboard.
@@ -9,17 +9,17 @@
 #include <string>
 #include <thread>
 
-#include "rws/rfb_testing/synthetic_server.h"
+#include "remotewm/rfb_testing/synthetic_server.h"
 
-using namespace rws::rfb;
-using namespace rws::rfb::testing;
+using namespace remotewm::rfb;
+using namespace remotewm::rfb::testing;
 
 namespace {
 volatile std::sig_atomic_t g_stop = 0;
 void onSignal(int) { g_stop = 1; }
 int usage() {
     std::fprintf(stderr,
-                 "usage: rws-synthetic-rfb-server [--port N] [--size WxH] [--version 3.3|3.7|3.8|3.889] [--vnc-auth]\n"
+                 "usage: remotewm-synthetic-rfb-server [--port N] [--size WxH] [--version 3.3|3.7|3.8|3.889] [--vnc-auth]\n"
                  "  [--mac] [--apple-user NAME] [--security 30,33,2,...] [--approval-delay MS] [--extension-messages]\n"
                  "  [--encoding raw|rre|hextile|zrle|tight] [--format bgrx|rgb565|rgb565be|bgr233] [--ignore-set-pixel-format]\n"
                  "  [--static] [--no-cursor] [--no-resize] [--no-ext-clipboard] [--jpeg] [--quiet]\n"
@@ -51,10 +51,10 @@ int main(int argc, char** argv) {
             opt.enabledEncodings = {0, 5, 16};
             opt.extendedDesktopSize = false;
             opt.extendedClipboard = false;
-            if (opt.appleUsername.empty()) opt.appleUsername = "rws";
-            const char* pw = std::getenv("RWS_SYNTHETIC_RFB_PASSWORD");
+            if (opt.appleUsername.empty()) opt.appleUsername = "remotewm";
+            const char* pw = std::getenv("REMOTEWM_SYNTHETIC_RFB_PASSWORD");
             if (!pw) {
-                std::fprintf(stderr, "set RWS_SYNTHETIC_RFB_PASSWORD (the macOS account password to accept)\n");
+                std::fprintf(stderr, "set REMOTEWM_SYNTHETIC_RFB_PASSWORD (the macOS account password to accept)\n");
                 return 2;
             }
             opt.password = pw;
@@ -76,9 +76,9 @@ int main(int argc, char** argv) {
             opt.sendExtensionMessages = true;
         } else if (a == "--vnc-auth") {
             opt.vncAuth = true;
-            const char* pw = std::getenv("RWS_SYNTHETIC_RFB_PASSWORD");
+            const char* pw = std::getenv("REMOTEWM_SYNTHETIC_RFB_PASSWORD");
             if (!pw) {
-                std::fprintf(stderr, "set RWS_SYNTHETIC_RFB_PASSWORD\n");
+                std::fprintf(stderr, "set REMOTEWM_SYNTHETIC_RFB_PASSWORD\n");
                 return 2;
             }
             opt.password = pw;
@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
     }
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
-    std::fprintf(stderr, "rws-synthetic-rfb-server listening on 127.0.0.1:%u (%ux%u)\n", server.port(), opt.width, opt.height);
+    std::fprintf(stderr, "remotewm-synthetic-rfb-server listening on 127.0.0.1:%u (%ux%u)\n", server.port(), opt.width, opt.height);
     while (!g_stop) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     server.stop();
     return 0;

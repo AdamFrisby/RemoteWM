@@ -2,9 +2,9 @@
 // turns each directive into a SetAudioPolicy for the session's worker and publishes the
 // honest per-session state (play / mute / unavailable + why).
 #include "core.h"
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 namespace {
 const char* kLog = "core.audio";
@@ -181,4 +181,4 @@ void Core::registerAudioCommands() {
                     });
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

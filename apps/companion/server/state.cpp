@@ -22,10 +22,10 @@
 #endif
 #include "companion_state.pb.h"
 #include "state.h"
-#include "rws/base/ids.h"
+#include "remotewm/base/ids.h"
 
-namespace rws::companion {
-namespace st = rws::companion::state::v1;
+namespace remotewm::companion {
+namespace st = remotewm::companion::state::v1;
 namespace fs = std::filesystem;
 
 namespace {
@@ -296,4 +296,4 @@ void StateStore::audit(const std::string& line) const {
 #endif
 }
 
-}  // namespace rws::companion
+}  // namespace remotewm::companion

@@ -4,7 +4,7 @@
     python3 stream_chart.py <result dir> <out.png> [profile=lan]
 
 Reads <dir>/results/summary.csv (scripts/latency.sh analyze) and draws p50 bars with p95 whiskers per scenario for
-rws-tiles over the native stream, rws-tiles over VNC and RDP, the native viewers, and the local desktop baseline.
+remotewm-tiles over the native stream, remotewm-tiles over VNC and RDP, the native viewers, and the local desktop baseline.
 """
 import csv
 import os
@@ -20,10 +20,10 @@ profile = sys.argv[3] if len(sys.argv) > 3 else "lan"
 rows = list(csv.DictReader(open(os.path.join(resdir, "results", "summary.csv"))))
 
 series = [  # (server, client, label, colour)
-    ("stream", "rws-tiles", "RemoteWM stream (rws-shell)", "#1b9e77"),
-    ("vnc", "rws-tiles", "VNC (rws-shell)", "#7570b3"),
+    ("stream", "remotewm-tiles", "RemoteWM stream (remotewm-shell)", "#1b9e77"),
+    ("vnc", "remotewm-tiles", "VNC (remotewm-shell)", "#7570b3"),
     ("vnc", "vncviewer", "VNC (vncviewer)", "#b3b0d9"),
-    ("xrdp", "rws-tiles", "RDP xrdp (rws-shell)", "#d95f02"),
+    ("xrdp", "remotewm-tiles", "RDP xrdp (remotewm-shell)", "#d95f02"),
     ("xrdp", "xfreerdp", "RDP xrdp (xfreerdp3)", "#f2b27d"),
     ("vnc", "local", "local desktop", "#999999"),
 ]
@@ -61,7 +61,7 @@ for i, (srv, cli, label, colour) in enumerate(series):
 ax.set_xticks(range(len(scenarios)))
 ax.set_xticklabels([s[1] for s in scenarios])
 ax.set_ylabel("input → pixels on the client display, ms (bar p50, whisker p95)")
-ax.set_title(f"Native stream vs VNC vs RDP through rws-shell, {profile} profile (1920x1080, latency lab)")
+ax.set_title(f"Native stream vs VNC vs RDP through remotewm-shell, {profile} profile (1920x1080, latency lab)")
 ax.legend(fontsize=8, ncol=3, loc="upper left")
 ax.grid(axis="y", alpha=0.3)
 fig.tight_layout()

@@ -1,6 +1,6 @@
-#include "rws/projection/platform_stubs.h"
+#include "remotewm/projection/platform_stubs.h"
 
-namespace rws::projection {
+namespace remotewm::projection {
 
 const char* const kWindowsUnsupportedReason =
     "Windows: the supported public virtual-desktop interface covers window membership/movement only; it does "
@@ -39,4 +39,4 @@ std::unique_ptr<UnsupportedPlatformProvider> makeMacOsProvider() {
     return std::make_unique<UnsupportedPlatformProvider>(ProviderType::MacOsSpace, kMacOsUnsupportedReason);
 }
 
-}  // namespace rws::projection
+}  // namespace remotewm::projection

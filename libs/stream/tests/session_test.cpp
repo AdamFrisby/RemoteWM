@@ -1,10 +1,10 @@
 #include <gtest/gtest.h>
 
-#include "rws/stream/session.h"
-#include "rws/stream/udp_transport.h"
+#include "remotewm/stream/session.h"
+#include "remotewm/stream/udp_transport.h"
 #include "test_support.h"
 
-using namespace rws::stream;
+using namespace remotewm::stream;
 
 namespace {
 struct Sink : FrameSink {

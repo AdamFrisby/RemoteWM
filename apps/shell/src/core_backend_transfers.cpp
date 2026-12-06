@@ -6,21 +6,21 @@
 #include <QByteArray>
 #include <QStringList>
 
-#include "rws/base/ids.h"
+#include "remotewm/base/ids.h"
 
-namespace v1 = rws::v1;
+namespace v1 = remotewm::v1;
 
 namespace {
 QString S(const char* s) { return QString::fromLatin1(s); }
 QString Q(const std::string& s) { return QString::fromStdString(s); }
 QString uuidText(const std::string& bytes) {
     if (bytes.empty()) return {};
-    if (auto u = rws::Uuid::fromBytes(bytes)) return Q(u->toString());
+    if (auto u = remotewm::Uuid::fromBytes(bytes)) return Q(u->toString());
     return QString::fromLatin1(QByteArray::fromStdString(bytes).toHex());
 }
 std::string uuidBytes(const QString& text) {
     if (text.isEmpty()) return {};
-    if (auto u = rws::Uuid::parse(text.toStdString())) return u->toBytes();
+    if (auto u = remotewm::Uuid::parse(text.toStdString())) return u->toBytes();
     return QByteArray::fromHex(text.toLatin1()).toStdString();
 }
 std::string transferBytes(const QString& hex) {
@@ -143,7 +143,7 @@ void CoreBackend::onTransferEvent(const v1::StateEvent& ev) {
 
 void CoreBackend::startTransfer(const QVariantMap& req, const QString& tag) {
     if (!m_ready) {
-        emit transferAnswer(tag, {}, S("rws-core is not connected"));
+        emit transferAnswer(tag, {}, S("remotewm-core is not connected"));
         return;
     }
     v1::ClientToCore msg;
@@ -191,7 +191,7 @@ void CoreBackend::confirmTransfer(const QString& id, bool allow) {
 
 void CoreBackend::dragOut(const QString& sessionId, quint64 windowId, int x, int y, int buttons, const QString& tag) {
     if (!m_ready) {
-        emit transferAnswer(tag, {}, S("rws-core is not connected"));
+        emit transferAnswer(tag, {}, S("remotewm-core is not connected"));
         return;
     }
     v1::ClientToCore msg;

@@ -1,11 +1,11 @@
-#include "rws/input/encoders.h"
+#include "remotewm/input/encoders.h"
 
 #include <algorithm>
 #include <cstdlib>
 
-#include "rws/input/keymap.h"
+#include "remotewm/input/keymap.h"
 
-namespace rws::input {
+namespace remotewm::input {
 namespace {
 
 void pushUnicode(std::vector<RdpKeyEvent>& out, char32_t c, bool pressed) {
@@ -181,4 +181,4 @@ RfbPointerResult encodeRfbPointer(const PointerEvent& ev, std::uint8_t heldMask)
     return r;
 }
 
-}  // namespace rws::input
+}  // namespace remotewm::input

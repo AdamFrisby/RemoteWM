@@ -28,8 +28,8 @@ A drag is split into **source**, **transfer** and **drop**:
    - controller ↔ tier 0 Windows (RDP): clipboard file transfer (cliprdr `FileGroupDescriptorW` +
      `FileContentsRequest/Response`), served from file descriptors core opens and passes to the worker.
    - host A → host B: relayed through the controller (A → controller staging → B). Never host to host directly.
-   - local receive: `$XDG_CACHE_HOME/rws/drops/<transfer id>/`; remote receive: the agent's per-user staging dir
-     (`%LOCALAPPDATA%\RWS Host\drops\<id>`, `~/.cache/rws-host/drops/<id>`). Staged files are plain data: names
+   - local receive: `$XDG_CACHE_HOME/remotewm/drops/<transfer id>/`; remote receive: the agent's per-user staging dir
+     (`%LOCALAPPDATA%\RemoteWM Host\drops\<id>`, `~/.cache/remotewm-host/drops/<id>`). Staged files are plain data: names
      sanitised for the receiving OS (no traversal, no reserved names, no control characters, length limits),
      executable bits cleared, Zone.Identifier (Mark of the Web) set on Windows. Staging is cleaned after a
      configurable time (default 24 h) and on host uninstall.
@@ -54,7 +54,7 @@ A drag is split into **source**, **transfer** and **drop**:
   controller = refused. View-only sessions refuse drops.
 - Audit: transfer id, direction, endpoints, file count, total bytes, outcome. File names are not audited by
   default.
-- Nothing in a drop is ever executed or opened by RWS. The agent only writes inside its staging directory.
+- Nothing in a drop is ever executed or opened by RemoteWM. The agent only writes inside its staging directory.
 - Limits (defaults, configurable): 10 000 files, 20 GiB total, path depth 32, name 255 UTF-16 units.
 
 ## Amendment (2026-12-06): latency first — drop now, stream on demand
@@ -64,13 +64,13 @@ Copy-then-drop makes a 2 GB drop wait minutes before the target app sees anythin
 1. **Lazy share, scoped to one drop.** The receiving side exposes the dropped files immediately as a read-only,
    per-transfer virtual tree whose content is fetched on demand; the drop is injected at once. Reads block only
    until the requested range arrives; requested ranges jump the queue ahead of background prefetch.
-   - Windows `rws-host`: Cloud Files API placeholders (cfapi sync root under the per-user staging dir; per-user,
+   - Windows `remotewm-host`: Cloud Files API placeholders (cfapi sync root under the per-user staging dir; per-user,
      no administrator rights, Windows 10 1709+). `FETCH_DATA` callbacks are served from the controller.
    - Linux agent: a FUSE mount of the transfer tree in the user's session (`fusermount3`), read-only.
    - Windows tier 0 (RDP): clipboard file streams are already pull-on-demand (`FileContentsRequest` with
      offsets), so drop-by-paste is lazy by construction; RDP drive redirection is the fallback for apps that
      want a path.
-   - macOS `rws-host`: a loopback-only WebDAV endpoint served by `rws-host` from the tunnelled transfer and
+   - macOS `remotewm-host`: a loopback-only WebDAV endpoint served by `remotewm-host` from the tunnelled transfer and
      mounted with the OS's own WebDAV client (`mount_webdav`, no kernel extension), per-transfer random path and
      credentials, read-only. Staged copy where that fails.
    - anything without a lazy mechanism: staged copy (the original model).
@@ -112,7 +112,7 @@ Copy-then-drop makes a 2 GB drop wait minutes before the target app sees anythin
 - **Drag feedback.** While dragging over a remote window the cursor badge says what will happen ("Drop on
   Windows Workstation", "Paste into Slack (RemoteApp)", "Not supported: VNC") and shows the speculative-start
   progress for small drops.
-- Remote → local drops onto non-RWS local apps (Dolphin) cannot be overlaid on Wayland; progress shows in the
+- Remote → local drops onto non-RemoteWM local apps (Dolphin) cannot be overlaid on Wayland; progress shows in the
   tray and a desktop notification.
 
 ## Phasing
@@ -122,11 +122,11 @@ Copy-then-drop makes a 2 GB drop wait minutes before the target app sees anythin
    agent source/target + Linux FUSE lazy tree. Testable with Xvfb.
 2. Core orchestration, shell drop/drag UX (landing marker, transfers tray, cursor badge, speculative start),
    RDP clipboard files (on-demand FileContents) + drop-by-paste. Testable with the Windows VM.
-3. Windows `rws-host` (cfapi placeholders, OLE drop injection, drag-out) and macOS (staged).
+3. Windows `remotewm-host` (cfapi placeholders, OLE drop injection, drag-out) and macOS (staged).
 
 ## As built: Phase 1 (2026-12-06)
 
-Code: `libs/transfer` (README there is the API for Phase 2), protocol v4 in `libs/seamless/include/rws/seamless/
+Code: `libs/transfer` (README there is the API for Phase 2), protocol v4 in `libs/seamless/include/remotewm/seamless/
 protocol.h` (wire spec of record) and `AgentClient` (`offerFiles`, `drop`, `dragOut`, `endDragOut`,
 `pullTransfer`, `cancelTransfer`, events `DragSourceReady`, `TransferStarted/Progressed/Finished`), the X11 agent
 (`tools/seamless-agent/transfers.*`, `dnd.*`, `lazy_fs.*`).
@@ -145,7 +145,7 @@ Decisions and deviations from the text above:
   the receiver re-requesting what it lost (the in-process state survives; ranges are not persisted across an
   agent restart — a restarted agent starts a transfer over).
 - **Staging layout** `<root>/<id>/files/` (what a drop hands over), `.partial/<entry>`, `.complete`.
-  Agent root: `~/.cache/rws-host/drops` (or `$XDG_CACHE_HOME/rws-host/drops`; `RWS_AGENT_STAGING_DIR` for
+  Agent root: `~/.cache/remotewm-host/drops` (or `$XDG_CACHE_HOME/remotewm-host/drops`; `REMOTEWM_AGENT_STAGING_DIR` for
   tests). Cleanup: every 10 min, transfer directories older than 24 h; unfinished transfers without a
   transfer connection for 10 min are cancelled and deleted.
 - **Lazy tree (Linux).** A read-only FUSE file system (libfuse3 low-level API, multi-threaded, no
@@ -167,9 +167,9 @@ Decisions and deviations from the text above:
   collisions (they fail at staging instead of being renamed); per-transfer audit records (the agent logs id,
   counts and bytes only — core owns the audit record in Phase 2).
 
-Verified: unit tests (`rws_transfer_tests`, `rws_seamless_tests` incl. protocol v4 round trips, limits, fuzz and
-AgentClient transfers both ways against an in-process agent), a real FUSE mount (`rws_seamless_agent_lazy_fs_tests`),
-and Xvfb + openbox integration with real Qt XDND peers (`DndFixture` in `rws_seamless_agent_integration_tests`):
+Verified: unit tests (`remotewm_transfer_tests`, `remotewm_seamless_tests` incl. protocol v4 round trips, limits, fuzz and
+AgentClient transfers both ways against an in-process agent), a real FUSE mount (`remotewm_seamless_agent_lazy_fs_tests`),
+and Xvfb + openbox integration with real Qt XDND peers (`DndFixture` in `remotewm_seamless_agent_integration_tests`):
 staged drop of 3 files + a nested directory into a Qt target, drag-out of a Qt `QDrag` source pulled byte-exact
 (copy and cancel), cancel mid-transfer, hostile names, and a lazy 512 MiB drop that reached the app within a few
 milliseconds of the offer with its first 4 KiB readable at once while hydration continued (needs
@@ -179,18 +179,18 @@ Phase 2 (core + shell + RDP) must: open the dragged files and pass descriptors (
 `AgentClient::offerFiles` / `drop` (speculative offer on hover, `cancelTransfer` on leave / Esc), implement the
 policy checks (trust zones, confirmation, view-only refusal) and the audit record before anything is offered,
 run `dragOut` when the pointer leaves a remote window with a button held and start the local `QDrag` from
-`TransferStarted{receiver}` (`topLevelPaths()`, staging root `$XDG_CACHE_HOME/rws/drops`, cleanup), call
-`endDragOut` once the local drop is decided, carry `rws::transfer` messages as bytes over core IPC to the RDP
+`TransferStarted{receiver}` (`topLevelPaths()`, staging root `$XDG_CACHE_HOME/remotewm/drops`, cleanup), call
+`endDragOut` once the local drop is decided, carry `remotewm::transfer` messages as bytes over core IPC to the RDP
 worker, and serve cliprdr `FileContents` from descriptors (README).
 
 ## As built: Phase 2 (2026-12-06)
 
 Code: `apps/core/src/transfers.{h,cpp}` (orchestration, policy, audit; client contract in `apps/core/README.md`
 "File drag and drop"), proto field range 450–499 in `core_api.proto` and `worker_control.proto`,
-`workers/rdp/engine/{include/rws/rdp/file_clip.h,src/file_clip.cpp}` + the cliprdr callbacks in `engine.cpp` and
+`workers/rdp/engine/{include/remotewm/rdp/file_clip.h,src/file_clip.cpp}` + the cliprdr callbacks in `engine.cpp` and
 `workers/rdp/worker/file_clip_bridge.h`, `apps/shell/src/transfer_controller.*` + `core_backend_transfers.cpp` and
 the QML `TransferDropZone`, `TransferBadge`, `LandingMarker`, `TransfersTray`, `TransferRow`, `TransferGlyph`,
-`TransferConfirmDialog`; CLI `rws transfer list|show|cancel|confirm|send|relay|accept|drag-out`.
+`TransferConfirmDialog`; CLI `remotewm transfer list|show|cancel|confirm|send|relay|accept|drag-out`.
 
 What was built and how it behaves:
 
@@ -217,9 +217,9 @@ What was built and how it behaves:
   A drop on a whole-desktop tile picks the topmost window under the point. The agent assigns its own transfer id
   (`TransferRt::wire`), so core's id and the agent's staging directory name differ.
 - **Drag-out**: when the pointer leaves an agent window with the left button held the shell sends `DragOut`; core
-  answers once the agent caught the drag (`drag_source`), pulls into `$XDG_CACHE_HOME/rws/drops/<id>/files`
+  answers once the agent caught the drag (`drag_source`), pulls into `$XDG_CACHE_HOME/remotewm/drops/<id>/files`
   (24 h cleanup every 10 min, `Options::dropsMaxAgeS`), and the transfer row carries the staged paths as soon as
-  the manifest is known; the shell then starts a `QDrag` (text/uri-list + `application/x-rws-transfer`) and ends
+  the manifest is known; the shell then starts a `QDrag` (text/uri-list + `application/x-remotewm-transfer`) and ends
   the remote drag with the outcome (`EndDragOut`: a completed copy, never a move). One attempt per press; a press
   that only selected text ("no drag") gives the button back to the window silently.
 - **Relay A → B**: a drag-out dropped on another endpoint's window of the same shell becomes a relay. Agent targets
@@ -260,15 +260,15 @@ What was built and how it behaves:
   `docs/testing/evidence/xfce-lazy-drop-thunar-copy-0644.png`).
 
 Verified end to end (screenshots `docs/architecture/e2e-dnd-*.png`, harness `tests/dnd-e2e/harness.sh`: real
-`rws-core` + `rws-shell` in Desktop mode on Xvfb, real XDND drags with `xdotool` from a local Qt drag source):
+`remotewm-core` + `remotewm-shell` in Desktop mode on Xvfb, real XDND drags with `xdotool` from a local Qt drag source):
 local files incl. a 1 GiB file dropped on Thunar in the XFCE VM (lazy: Thunar's own copy dialog read the FUSE view
 while hydration ran at ~120 MB/s; SHA-256 equal); drag-out of two
 files from Thunar (XFCE VM) into a local Qt target (SHA-256 equal) and relayed onto Thunar in another endpoint (a dockerised Linux desktop; SHA-256 equal);
 cross-zone confirmation; VNC refusal; Windows 11 (fresh `clean` clone): drop by paste into a RemoteApp Explorer
 folder (files, a nested folder, a non-ASCII name, the 1 GiB file at ~23 MB/s with Windows' own copy dialog and its
 name-clash dialog; SHA-256 equal over SSH), into the full desktop, and Windows → this computer (copied in a
-RemoteApp Explorer, accepted from the tray, SHA-256 equal). Tests: `rws_core_integration_tests` (`*Transfer*`:
+RemoteApp Explorer, accepted from the tray, SHA-256 equal). Tests: `remotewm_core_integration_tests` (`*Transfer*`:
 policy, audit, confirmation, RDP paste / pull / disconnect with the mock worker, agent drop + speculative cancel,
-drag-out + relay between two real agents with real Qt XDND peers, agent loss mid-transfer), `rws_rdp_engine_tests`
-(`FileClip*`), `rws_rdp_cliprdr_tests` (the engine's cliprdr callbacks against a fake server), `rws_shell_tests`
+drag-out + relay between two real agents with real Qt XDND peers, agent loss mid-transfer), `remotewm_rdp_engine_tests`
+(`FileClip*`), `remotewm_rdp_cliprdr_tests` (the engine's cliprdr callbacks against a fake server), `remotewm_shell_tests`
 (`Transfers*`).

@@ -1,9 +1,9 @@
-// Wire contract between a controller (rws-core via rws::companion_client) and
-// rws-companion (design §18.3, §31). Transport: TLS 1.3 with mutually pinned
+// Wire contract between a controller (remotewm-core via remotewm::companion_client) and
+// remotewm-companion (design §18.3, §31). Transport: TLS 1.3 with mutually pinned
 // self-signed certificates; each message is a 4-byte big-endian length followed by
 // one serialized Request/Response (max 64 KiB).
 syntax = "proto3";
-package rws.companion.v1;
+package remotewm.companion.v1;
 
 // Independent permission scopes (design §31.3, VDESK-009). Implemented: HEALTH_READ, RELAY_WAKE,
 // VIRTUAL_DESKTOP_ENUMERATE, VIRTUAL_DESKTOP_PROJECT, VIRTUAL_OUTPUT_MANAGE, SEAMLESS_WINDOWS, STREAM.
@@ -21,7 +21,7 @@ enum Scope {
   SCOPE_VIRTUAL_DESKTOP_ENUMERATE = 9;
   SCOPE_VIRTUAL_DESKTOP_PROJECT = 10;
   SCOPE_VIRTUAL_OUTPUT_MANAGE = 11;
-  SCOPE_SEAMLESS_WINDOWS = 12;  // tunnel to the local rws-seamless-agent (ADR 0009)
+  SCOPE_SEAMLESS_WINDOWS = 12;  // tunnel to the local remotewm-seamless-agent (ADR 0009)
   SCOPE_STREAM = 13;            // RemoteWM native low-latency stream of the desktop (ADR 0013): view + input
 }
 
@@ -45,8 +45,8 @@ enum StatusCode {
 
 message EnrolRequest {
   string controller_name = 1;
-  // HMAC-SHA256(key = SHA-256("rws-companion-enrol-v1" || code),
-  //             "client" || TLS exporter(label "EXPORTER-rws-companion-enrol", 32 bytes))
+  // HMAC-SHA256(key = SHA-256("remotewm-companion-enrol-v1" || code),
+  //             "client" || TLS exporter(label "EXPORTER-remotewm-companion-enrol", 32 bytes))
   bytes proof = 2;
 }
 
@@ -89,14 +89,14 @@ message ScopedRequest {
 
 // ---- Virtual desktop projection (design §5.15, §8.13, §9.7; libs/projection types) ----
 
-enum ProjectionMode {  // numeric values match rws::projection::DesktopProjectionMode
+enum ProjectionMode {  // numeric values match remotewm::projection::DesktopProjectionMode
   PROJECTION_MODE_UNSUPPORTED = 0;
   PROJECTION_MODE_ACTIVE_ONLY = 1;
   PROJECTION_MODE_INDEPENDENT = 2;
   PROJECTION_MODE_DEDICATED_VIRTUAL_OUTPUT = 3;
 }
 
-enum Permission {  // numeric values match rws::projection::PermissionState
+enum Permission {  // numeric values match remotewm::projection::PermissionState
   PERMISSION_GRANTED = 0;
   PERMISSION_REQUIRED = 1;
   PERMISSION_DENIED = 2;
@@ -119,7 +119,7 @@ message ProjectionCapabilitiesResponse {
   bool can_create = 4;
   bool can_delete = 5;
   bool can_rename = 6;
-  uint32 identity_quality = 7;    // rws::projection::IdentityStability
+  uint32 identity_quality = 7;    // remotewm::projection::IdentityStability
   uint32 simultaneous_projection_limit = 8;
   bool input_isolation = 9;
   bool changes_physical_console = 10;
@@ -147,7 +147,7 @@ message DesktopDescriptor {
   string companion_marker = 3;
   string display_name = 4;
   string provider = 5;
-  uint32 provider_type = 6;       // rws::projection::ProviderType
+  uint32 provider_type = 6;       // remotewm::projection::ProviderType
   int32 ordinal_hint = 7;
   ProjectionMode mode = 8;
   bool active_known = 9;
@@ -155,7 +155,7 @@ message DesktopDescriptor {
   bool changes_physical_console = 11;
   bool supports_multiple_projections = 12;
   Permission permission = 13;
-  uint32 identity_stability = 14; // rws::projection::IdentityStability
+  uint32 identity_stability = 14; // remotewm::projection::IdentityStability
   bool stable_across_reboot = 15;
   string graphical_session = 16;
   int64 last_observed_unix_ms = 17;
@@ -249,7 +249,7 @@ message ProjectionStatusResponse {
 message OpenTunnelRequest {
   oneof target {
     string projection_id = 1;  // the caller's LIVE projection: its loopback RFB service
-    bool seamless_agent = 2;   // the configured local rws-seamless-agent socket
+    bool seamless_agent = 2;   // the configured local remotewm-seamless-agent socket
   }
 }
 
@@ -259,7 +259,7 @@ message OpenTunnelResponse {
 
 // ---- RemoteWM native stream (ADR 0013) ----
 // Arms one stream session on the endpoint (scope STREAM). The session secret is NEVER sent: both sides derive it
-// from THIS TLS connection, PSK = TLS-Exporter(label "EXPORTER-rws-stream-v1", context = session_id, 32 bytes),
+// from THIS TLS connection, PSK = TLS-Exporter(label "EXPORTER-remotewm-stream-v1", context = session_id, 32 bytes),
 // so it is bound to the mutually pinned channel that carried the request. The endpoint answers once its sender
 // listens on `udp_port` (bespoke AEAD UDP transport, libs/stream); the sender accepts exactly one client that
 // proves the PSK, and ends when that client has been silent for a few seconds (or never arrives).

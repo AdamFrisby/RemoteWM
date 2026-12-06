@@ -1,10 +1,10 @@
 #!/bin/bash
-# Entrypoint for the RWS test endpoint image.  Usage: entrypoint.sh <mode>
+# Entrypoint for the RemoteWM test endpoint image.  Usage: entrypoint.sh <mode>
 #   vnc-linux | vnc-tls | vnc-none | rdp-xrdp | rdp-shadow
 # Anything else is exec'd verbatim (used by the verification scripts).
 set -u
-D=/opt/rws-endpoints
-PASSWORD="${RWS_PASSWORD:-rwstest1}"
+D=/opt/remotewm-endpoints
+PASSWORD="${REMOTEWM_PASSWORD:-rwstest1}"
 MODE="${1:-}"
 
 as_rws() { runuser -u rws -- env HOME=/home/rws USER=rws "$@"; }
@@ -19,11 +19,11 @@ prep_x() {
 
 wait_display() { for _ in $(seq 1 100); do [ -S "/tmp/.X11-unix/X${1#:}" ] && return 0; sleep 0.1; done; return 1; }
 
-# Seamless window agent (ADR 0009) for the desktop on :1, if the binary is mounted at /opt/rws-seamless
+# Seamless window agent (ADR 0009) for the desktop on :1, if the binary is mounted at /opt/remotewm-seamless
 # (build/seamless/bin, see docker-compose.yml). The agent binds container loopback :5951; the test-only
 # forwarder exposes it as container port 5950, which compose publishes on the host's 127.0.0.1 only.
 start_seamless() {
-  local agent=/opt/rws-seamless/rws-seamless-agent
+  local agent=/opt/remotewm-seamless/remotewm-seamless-agent
   [ -x "$agent" ] || { echo "seamless agent not mounted at $agent (build it: see README); skipping" >&2; return 0; }
   as_rws env DISPLAY=:1 bash -c "sleep 2; while :; do '$agent' --listen-tcp 5951; sleep 1; done" &
   python3 "$D/seamless-forward.py" 5950 5951 &
@@ -50,7 +50,7 @@ case "$MODE" in
     run_xvnc 1920x1080 '#1f4e79' 'LINUX-A (VNC)' -SecurityTypes VncAuth ;;
   vnc-tls)
     mkdir -p /home/rws/.vnc /shared
-    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj '/CN=vnc-tls.rws.test' \
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj '/CN=vnc-tls.remotewm.test' \
         -addext 'subjectAltName=DNS:vnc-tls,DNS:localhost,IP:127.0.0.1' \
         -keyout /home/rws/.vnc/key.pem -out /home/rws/.vnc/cert.pem 2>/dev/null
     cp /home/rws/.vnc/cert.pem /shared/vnc-tls-cert.pem 2>/dev/null || true
@@ -64,16 +64,16 @@ case "$MODE" in
     rm -f /run/dbus/pid /run/xrdp/*.pid /var/run/xrdp*.pid
     dbus-daemon --system --fork 2>/dev/null || true
     # Self-signed TLS certificate readable by the (possibly unprivileged) xrdp process.
-    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj '/CN=rdp-xrdp.rws.test' \
-        -keyout /etc/xrdp/rws-key.pem -out /etc/xrdp/rws-cert.pem 2>/dev/null
-    chmod 644 /etc/xrdp/rws-cert.pem /etc/xrdp/rws-key.pem
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj '/CN=rdp-xrdp.remotewm.test' \
+        -keyout /etc/xrdp/remotewm-key.pem -out /etc/xrdp/remotewm-cert.pem 2>/dev/null
+    chmod 644 /etc/xrdp/remotewm-cert.pem /etc/xrdp/remotewm-key.pem
     python3 "$D/xrdp-config.py"
     cat > /etc/xrdp/startwm.sh <<'EOS'
 #!/bin/bash
-# RWS test session: no display manager / desktop environment, just openbox + xterms.
+# RemoteWM test session: no display manager / desktop environment, just openbox + xterms.
 export LANG=C.UTF-8
 if command -v dbus-launch >/dev/null; then eval "$(dbus-launch --sh-syntax)"; fi
-exec /opt/rws-endpoints/desktop.sh '#8a3b12' 'LINUX-C (RDP)'
+exec /opt/remotewm-endpoints/desktop.sh '#8a3b12' 'LINUX-C (RDP)'
 EOS
     chmod 755 /etc/xrdp/startwm.sh
     echo "rws:$PASSWORD" | chpasswd
@@ -85,7 +85,7 @@ EOS
     wait -n %2 %3 2>/dev/null || wait -n; echo "xrdp or sesman exited" >&2; exit 1 ;;
   rdp-shadow)
     prep_x
-    as_rws Xvfb :1 -screen 0 1600x900x24 -nolisten tcp -noreset ${RWS_SHADOW_XVFB_ARGS:-} &
+    as_rws Xvfb :1 -screen 0 1600x900x24 -nolisten tcp -noreset ${REMOTEWM_SHADOW_XVFB_ARGS:-} &
     wait_display :1 || exit 1
     as_rws env DISPLAY=:1 "$D/desktop.sh" '#0f6a6a' 'LINUX-D (RDP shadow)' &
     start_seamless
@@ -93,7 +93,7 @@ EOS
     as_rws winpr-hash -u rws -p "$PASSWORD" -f sam > /home/rws/shadow.sam
     chown rws:rws /home/rws/shadow.sam
     exec runuser -u rws -- env HOME=/home/rws USER=rws DISPLAY=:1 \
-        freerdp-shadow-cli /port:3389 /sam-file:/home/rws/shadow.sam -sec-tls -sec-rdp ${RWS_SHADOW_ARGS:-} ;;
+        freerdp-shadow-cli /port:3389 /sam-file:/home/rws/shadow.sam -sec-tls -sec-rdp ${REMOTEWM_SHADOW_ARGS:-} ;;
   *)
     exec "$@" ;;
 esac

@@ -13,7 +13,7 @@
 #include "platform/native_capture.h"
 #include "platform/wayland_capture.h"
 
-namespace rws::shell::platform {
+namespace remotewm::shell::platform {
 namespace {
 
 CapturePhase toPhase(WaylandCapture::Phase p) {
@@ -285,4 +285,4 @@ std::unique_ptr<NativeCaptureBackend> createWaylandCaptureBackend() {
     return std::make_unique<WaylandCaptureBackend>();
 }
 
-}  // namespace rws::shell::platform
+}  // namespace remotewm::shell::platform

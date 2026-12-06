@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Versions for the first seven entries are those found in the rws-dev image; others are unpinned (x.y) and must be pinned when verified. Updating this file is required by design 40.3.",
+  "note": "Versions for the first seven entries are those found in the remotewm-dev image; others are unpinned (x.y) and must be pinned when verified. Updating this file is required by design 40.3.",
   "components": [
     {
       "name": "Qt6",
@@ -15,7 +15,7 @@
       "version": "3.33.1",
       "license": "Apache-2.0",
       "linkage": "static-or-dynamic",
-      "purpose": "RDP protocol engine in rws-rdp-worker",
+      "purpose": "RDP protocol engine in remotewm-rdp-worker",
       "scope": "shipping"
     },
     {
@@ -110,8 +110,8 @@
       "name": "wayland-protocols (vendored XML: keyboard-shortcuts-inhibit-unstable-v1, pointer-constraints-unstable-v1, relative-pointer-unstable-v1)",
       "version": "unstable v1 protocol definitions, unmodified upstream files (third_party/wayland-protocols/)",
       "license": "MIT",
-      "linkage": "generated (wayland-scanner client glue compiled into rws-shell; server glue in tests only)",
-      "purpose": "Wayland host-shortcut inhibition, pointer lock and relative pointer in rws-shell (optional component)",
+      "linkage": "generated (wayland-scanner client glue compiled into remotewm-shell; server glue in tests only)",
+      "purpose": "Wayland host-shortcut inhibition, pointer lock and relative pointer in remotewm-shell (optional component)",
       "scope": "shipping"
     },
     {
@@ -119,7 +119,7 @@
       "version": "1.24.0",
       "license": "MIT",
       "linkage": "dynamic",
-      "purpose": "Wayland protocol runtime for the optional rws-shell capture component (already a dependency of Qt's Wayland platform plugin)",
+      "purpose": "Wayland protocol runtime for the optional remotewm-shell capture component (already a dependency of Qt's Wayland platform plugin)",
       "scope": "shipping"
     },
     {
@@ -127,7 +127,7 @@
       "version": "1.24.0",
       "license": "MIT",
       "linkage": "dynamic",
-      "purpose": "In-process mock compositor in rws_shell_wayland_tests",
+      "purpose": "In-process mock compositor in remotewm_shell_wayland_tests",
       "scope": "test-only"
     },
     {
@@ -135,7 +135,7 @@
       "version": "14.0.2",
       "license": "MIT",
       "linkage": "process",
-      "purpose": "Test Wayland compositor (rws_shell_wayland_compositor), separate process, never linked",
+      "purpose": "Test Wayland compositor (remotewm_shell_wayland_compositor), separate process, never linked",
       "scope": "test-only"
     },
     {
@@ -167,7 +167,7 @@
       "version": "3.33.1 (github.com/FreeRDP/FreeRDP tag 3.33.1, sha256 6b6da1e7217f924b033da6896e70eb4c4a447c3900d03c0d10179062f0a7d495) + third_party/patches/freerdp-3.33.1/0001-openh264-clamp-sps-level.patch",
       "license": "Apache-2.0",
       "linkage": "dynamic",
-      "purpose": "Alternative to the distro FreeRDP for rws-rdp-worker with RDPGFX H.264 (AVC420/AVC444) decode, needed by KDE KRdp. Built by scripts/freerdp-h264.sh (docker/freerdp-h264.Dockerfile) with WITH_OPENH264=ON WITH_OPENH264_LOADING=ON, no FFmpeg; worker built with -DRWS_FREERDP_PREFIX. Modified file: libfreerdp/codec/h264_openh264.c (SPS level clamp, see patch header)",
+      "purpose": "Alternative to the distro FreeRDP for remotewm-rdp-worker with RDPGFX H.264 (AVC420/AVC444) decode, needed by KDE KRdp. Built by scripts/freerdp-h264.sh (docker/freerdp-h264.Dockerfile) with WITH_OPENH264=ON WITH_OPENH264_LOADING=ON, no FFmpeg; worker built with -DREMOTEWM_FREERDP_PREFIX. Modified file: libfreerdp/codec/h264_openh264.c (SPS level clamp, see patch header)",
       "scope": "shipping"
     },
     {
@@ -182,24 +182,24 @@
       "name": "OpenH264 binary from Cisco (libopenh264.so.8)",
       "version": "2.6.0 (ciscobinary.openh264.org/libopenh264-2.6.0-linux64.8.so.bz2, sha256 27ab53323c110b76214c1c72222f459d17febbcd1e252136cadc292b0308d75b; .so md5 1859c0aaf825429cbf36f1f496c5e08c as in Cisco's signed md5 list)",
       "license": "BSD-2-Clause binary licence (openh264.org/BINARY_LICENSE.txt); H.264/AVC patent licence paid by Cisco, valid only for Cisco's binary downloaded by the user",
-      "linkage": "runtime-loaded (dlopen), never redistributed by RWS",
+      "linkage": "runtime-loaded (dlopen), never redistributed by RemoteWM",
       "purpose": "The H.264 decoder. Downloaded by the user (scripts/freerdp-h264.sh cisco) next to libfreerdp3; without it the worker reports H.264 unavailable and keeps the non-H.264 path",
       "scope": "user-installed"
     },
     {
       "name": "ngtcp2 + ngtcp2_crypto_ossl",
-      "version": "1.16.0 (Ubuntu 26.04 libngtcp2-16 / libngtcp2-crypto-ossl0 1.16.0-1ubuntu0.1, rws-stream image)",
+      "version": "1.16.0 (Ubuntu 26.04 libngtcp2-16 / libngtcp2-crypto-ossl0 1.16.0-1ubuntu0.1, remotewm-stream image)",
       "license": "MIT",
       "linkage": "dynamic",
-      "purpose": "QUIC transport of the native stream (libs/stream quic_transport.cpp, ADR 0013). Built into rws-stream-worker / rws-stream-host; the product path uses the bespoke UDP transport, QUIC is selectable (stream.transport=quic) and measured, not yet the default",
+      "purpose": "QUIC transport of the native stream (libs/stream quic_transport.cpp, ADR 0013). Built into remotewm-stream-worker / remotewm-stream-host; the product path uses the bespoke UDP transport, QUIC is selectable (stream.transport=quic) and measured, not yet the default",
       "scope": "shipping"
     },
     {
       "name": "OpenSSL (TLS 1.3 + QUIC TLS API for the stream)",
       "version": "3.5.5 (Ubuntu libssl3 3.5.5-1ubuntu3.8); Windows: the static OpenSSL 3.5 of docker/mingw.Dockerfile",
       "license": "Apache-2.0",
-      "linkage": "dynamic (Linux) / static (rws-host.exe)",
-      "purpose": "Companion mTLS (incl. the RFC 8446 exporter that keys the native stream: EXPORTER-rws-stream-v1) and ngtcp2_crypto_ossl for QUIC",
+      "linkage": "dynamic (Linux) / static (remotewm-host.exe)",
+      "purpose": "Companion mTLS (incl. the RFC 8446 exporter that keys the native stream: EXPORTER-remotewm-stream-v1) and ngtcp2_crypto_ossl for QUIC",
       "scope": "shipping"
     },
     {
@@ -207,14 +207,14 @@
       "version": "8.0.1, built by tools/stream-host/build-ffmpeg-lgpl.sh into /mnt/data/RemoteWM/stream/ffmpeg-lgpl (--disable-gpl --disable-nonfree --enable-shared; vaapi, libdrm, libopenh264)",
       "license": "LGPL-2.1-or-later",
       "linkage": "dynamic (RUNPATH to the build prefix)",
-      "purpose": "H.264/HEVC/AV1 VAAPI encode/decode and OpenH264 for the native stream's video codecs (not used by the default lossless tiles codec). libs/stream refuses at run time an FFmpeg whose avcodec_license() is not LGPL (Ubuntu's libavcodec is GPL). Not built into rws-host.exe",
+      "purpose": "H.264/HEVC/AV1 VAAPI encode/decode and OpenH264 for the native stream's video codecs (not used by the default lossless tiles codec). libs/stream refuses at run time an FFmpeg whose avcodec_license() is not LGPL (Ubuntu's libavcodec is GPL). Not built into remotewm-host.exe",
       "scope": "shipping"
     },
     {
       "name": "zstd",
       "version": "1.5.7 (Ubuntu libzstd 1.5.7+dfsg-3); Windows: see the mingw entry",
       "license": "BSD-3-Clause",
-      "linkage": "dynamic (Linux) / static (rws-host.exe)",
+      "linkage": "dynamic (Linux) / static (remotewm-host.exe)",
       "purpose": "Lossless 64x64 tile codec of the native stream (tiles-zstd, the default)",
       "scope": "shipping"
     },
@@ -222,7 +222,7 @@
       "name": "LZ4",
       "version": "1.10.0 (Ubuntu liblz4 1.10.0-8); Windows: see the mingw entry",
       "license": "BSD-2-Clause",
-      "linkage": "dynamic (Linux) / static (rws-host.exe)",
+      "linkage": "dynamic (Linux) / static (remotewm-host.exe)",
       "purpose": "Alternative tile codec of the native stream (tiles-lz4)",
       "scope": "shipping"
     },
@@ -238,16 +238,16 @@
       "name": "OpenH264 (native stream, through FFmpeg)",
       "version": "2.6.0 (libopenh264.so.8; dev image: Ubuntu libopenh264-8 2.6.0+dfsg-2build1)",
       "license": "BSD-2-Clause; H.264 patent licence only for Cisco's binary",
-      "linkage": "runtime-loaded: dynamic dependency of the LGPL libavcodec only (libopenh264 wrapper), never linked by RWS code; a shipping install must use Cisco's binary downloaded by the user (as for the FreeRDP route above)",
+      "linkage": "runtime-loaded: dynamic dependency of the LGPL libavcodec only (libopenh264 wrapper), never linked by RemoteWM code; a shipping install must use Cisco's binary downloaded by the user (as for the FreeRDP route above)",
       "purpose": "Software H.264 encode/decode of the native stream when VAAPI is unavailable (codec h264 with --sw); the default tiles codec does not need it",
       "scope": "user-installed"
     },
     {
-      "name": "libsodium, zstd, LZ4 (rws-host.exe, mingw static)",
+      "name": "libsodium, zstd, LZ4 (remotewm-host.exe, mingw static)",
       "version": "libsodium 1.0.20 (github jedisct1/libsodium 1.0.20-RELEASE), zstd 1.5.7 (github facebook/zstd v1.5.7, MT and legacy off), LZ4 1.10.0 (github lz4/lz4 v1.10.0); built in the last layer of docker/mingw.Dockerfile",
       "license": "ISC; BSD-3-Clause (zstd's BSD option of its dual licence); BSD-2-Clause (LZ4 library)",
-      "linkage": "static (rws-host.exe)",
-      "purpose": "Native stream sender inside rws-host on Windows (ADR 0013): AEAD UDP transport (libsodium), lossless tile codec (zstd, LZ4)",
+      "linkage": "static (remotewm-host.exe)",
+      "purpose": "Native stream sender inside remotewm-host on Windows (ADR 0013): AEAD UDP transport (libsodium), lossless tile codec (zstd, LZ4)",
       "scope": "shipping"
     }
   ]

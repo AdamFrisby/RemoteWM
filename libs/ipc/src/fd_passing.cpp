@@ -1,4 +1,4 @@
-#include "rws/ipc/fd_passing.h"
+#include "remotewm/ipc/fd_passing.h"
 
 #include <cerrno>
 #include <cstring>
@@ -8,7 +8,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-namespace rws::ipc {
+namespace remotewm::ipc {
 
 namespace {
 constexpr char kMarker = 'F';
@@ -104,4 +104,4 @@ Status setInheritable(int fd, bool inheritable) {
     return {};
 }
 
-}  // namespace rws::ipc
+}  // namespace remotewm::ipc

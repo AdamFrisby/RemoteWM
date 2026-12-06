@@ -11,10 +11,10 @@
 | [0007](0007-local-first-networking.md) | Local-first networking | Accepted |
 | [0008](0008-virtual-desktop-projection.md) | Virtual desktop projection | Proposed |
 | 0009 | Seamless application windows (experimental; written separately) | see file |
-| 0010 | Desktop mode: RWS as a window manager for remote application windows (multi-client, local placement) | accepted |
-| 0011 | Endpoint tiers: agentless (RDP/VNC, RemoteApp) by default, installed `rws-host` for owned machines | accepted |
+| 0010 | Desktop mode: RemoteWM as a window manager for remote application windows (multi-client, local placement) | accepted |
+| 0011 | Endpoint tiers: agentless (RDP/VNC, RemoteApp) by default, installed `remotewm-host` for owned machines | accepted |
 | 0012 | File drag and drop between local and remote windows (staged transfer, native drop injection, drop-by-paste fallback) | accepted |
-| 0013 | Native low-latency stream for hosts running rws-host (UDP, low-delay hardware encode, local cursor) | accepted, integrated |
+| 0013 | Native low-latency stream for hosts running remotewm-host (UDP, low-delay hardware encode, local cursor) | accepted, integrated |
 
 Template: Context / Decision / Consequences / Status. Open decisions that still need ADRs are listed in design section 50.
 New ADRs take the next number; superseded ADRs are kept and marked.

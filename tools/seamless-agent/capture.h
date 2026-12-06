@@ -1,4 +1,4 @@
-// Per-window pixel capture for rws-seamless-agent (ADR 0009, PerWindowCapture tier).
+// Per-window pixel capture for remotewm-seamless-agent (ADR 0009, PerWindowCapture tier).
 //
 // Each streamed window is redirected off-screen with XComposite (automatic redirection, so the desktop keeps
 // being drawn normally), its backing pixmap is named, XDamage tells us what changed and the changed rects are
@@ -16,11 +16,11 @@
 #include <string>
 #include <vector>
 
-#include "rws/seamless/frame_codec.h"
-#include "rws/seamless/protocol.h"
+#include "remotewm/seamless/frame_codec.h"
+#include "remotewm/seamless/protocol.h"
 #include "x11.h"
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 class Capture {
 public:
@@ -107,4 +107,4 @@ private:
     std::vector<std::uint8_t> scratch_;
 };
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

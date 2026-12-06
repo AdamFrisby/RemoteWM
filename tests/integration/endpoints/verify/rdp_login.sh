@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs INSIDE the rws-endpoints image (see scripts/endpoints.sh verify):
+# Runs INSIDE the remotewm-endpoints image (see scripts/endpoints.sh verify):
 # logs in with xfreerdp3 under Xvfb, screenshots the client window and checks
 # that the expected desktop colour is on screen and that the picture changes.
 #   rdp_login.sh HOST PORT USER PASSWORD SEC(tls|nla) EXPECT_COLOUR OUT.png

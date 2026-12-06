@@ -3,11 +3,11 @@
 #include <QGuiApplication>
 #include <QHash>
 
-#include "rws/input/keymap.h"
+#include "remotewm/input/keymap.h"
 
-namespace rws::shell {
+namespace remotewm::shell {
 
-using namespace rws::input;
+using namespace remotewm::input;
 
 namespace {
 struct KeyPair {
@@ -471,4 +471,4 @@ Status QtInputPlatformAdapter::setPointerCaptured(bool captured, bool relative) 
     return {};
 }
 
-}  // namespace rws::shell
+}  // namespace remotewm::shell

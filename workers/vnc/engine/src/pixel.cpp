@@ -1,11 +1,11 @@
-#include "rws/rfb/pixel.h"
+#include "remotewm/rfb/pixel.h"
 
 #include <bit>
 #include <cstring>
 
-namespace rws::rfb {
+namespace remotewm::rfb {
 
-static_assert(std::endian::native == std::endian::little, "rws_rfb assumes a little-endian host");
+static_assert(std::endian::native == std::endian::little, "remotewm_rfb assumes a little-endian host");
 
 PixelFormat PixelFormat::rgb565(bool be) {
     PixelFormat p;
@@ -208,4 +208,4 @@ void PixelCodec::writeTPixel(std::uint8_t* p, Bgra c) const noexcept {
     p[2] = static_cast<std::uint8_t>(c);
 }
 
-}  // namespace rws::rfb
+}  // namespace remotewm::rfb

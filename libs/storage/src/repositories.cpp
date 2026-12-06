@@ -1,8 +1,8 @@
-#include "rws/storage/repositories.h"
+#include "remotewm/storage/repositories.h"
 
 #include "table.h"
 
-namespace rws::storage {
+namespace remotewm::storage {
 
 using detail::tableDef;
 using detail::toValue;
@@ -317,4 +317,4 @@ Result<std::optional<std::string>> DesktopStateRepository::value(std::string_vie
     return std::optional<std::string>{rows->front().stateJson};
 }
 
-}  // namespace rws::storage
+}  // namespace remotewm::storage

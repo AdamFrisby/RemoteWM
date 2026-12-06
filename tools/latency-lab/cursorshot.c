@@ -1,6 +1,6 @@
-/* rws-latency-cursorshot: screenshot of an X display WITH the pointer composited in (Xvfb's GetImage hides the
+/* remotewm-latency-cursorshot: screenshot of an X display WITH the pointer composited in (Xvfb's GetImage hides the
  * software cursor). Shows which cursor a client displays over a remote surface (docs/performance/latency.md).
- *   rws-latency-cursorshot out.ppm [x y w h]     (crop optional; convert to PNG with ImageMagick) */
+ *   remotewm-latency-cursorshot out.ppm [x y w h]     (crop optional; convert to PNG with ImageMagick) */
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/Xfixes.h>

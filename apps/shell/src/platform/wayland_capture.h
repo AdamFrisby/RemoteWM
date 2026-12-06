@@ -6,7 +6,7 @@
 #include <functional>
 #include <string>
 
-#include "rws/base/result.h"
+#include "remotewm/base/result.h"
 
 struct wl_display;
 struct wl_event_queue;
@@ -22,7 +22,7 @@ struct zwp_pointer_constraints_v1;
 struct zwp_relative_pointer_manager_v1;
 struct zwp_relative_pointer_v1;
 
-namespace rws::shell::platform {
+namespace remotewm::shell::platform {
 
 class WaylandCapture {
 public:
@@ -99,4 +99,4 @@ private:
     Phase lockPhase_ = Phase::Off;
 };
 
-}  // namespace rws::shell::platform
+}  // namespace remotewm::shell::platform

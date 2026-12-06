@@ -1,11 +1,11 @@
-#include "rws/session/reconnect.h"
+#include "remotewm/session/reconnect.h"
 
 #include <algorithm>
 #include <cmath>
 #include <memory>
 #include <random>
 
-namespace rws::session {
+namespace remotewm::session {
 
 std::string_view toString(FailureCategory c) noexcept {
     switch (c) {
@@ -130,4 +130,4 @@ ReconnectDecision ReconnectScheduler::onFailure(FailureCategory category, Millis
     return d;
 }
 
-}  // namespace rws::session
+}  // namespace remotewm::session

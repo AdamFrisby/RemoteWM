@@ -1,8 +1,8 @@
-#include "rws/transfer/lazy_tree.h"
+#include "remotewm/transfer/lazy_tree.h"
 
 #include <map>
 
-namespace rws::transfer {
+namespace remotewm::transfer {
 
 LazyTree::LazyTree(std::shared_ptr<Receiver> receiver) : receiver_(std::move(receiver)) {
     nodes_.push_back(Node{kRootInode, kRootInode, "", true, 0, 0, 0, {}});
@@ -51,4 +51,4 @@ Result<std::size_t> LazyTree::read(std::uint64_t inode, std::uint64_t offset, st
     return receiver_->read(n->entry, offset, out, timeout);
 }
 
-}  // namespace rws::transfer
+}  // namespace remotewm::transfer

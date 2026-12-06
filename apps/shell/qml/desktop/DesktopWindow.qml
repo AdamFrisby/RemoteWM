@@ -14,10 +14,10 @@ Window {
     property bool fullscreenMode: false
     property bool usePanel: true                 // false: always use the built-in fallback task bar / launcher
     readonly property bool isUi: shell.uiDisplay === displayIndex
-    property int rwsDisplayIndex: displayIndex   // read by the shell's event filter
+    property int remotewmDisplayIndex: displayIndex   // read by the shell's event filter
     visible: false   // shown by the window manager once placed on its display
     color: Theme.bg
-    title: "Remote Workspace Shell — desktop" + (displayName !== "" ? " — " + displayName : "") + (backend.coreState === "demo" ? " — demo" : "")
+    title: "RemoteWM — desktop" + (displayName !== "" ? " — " + displayName : "") + (backend.coreState === "demo" ? " — demo" : "")
     flags: fullscreenMode ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 
     readonly property rect displayRect: { desktop.displayRevision; return desktop.displayRect(displayIndex) }
@@ -111,7 +111,7 @@ Window {
             anchors.right: parent.right; anchors.rightMargin: 22
             y: root.barOnTop ? parent.height - height - 18 : parent.height - root.barHeight - height - 18
             horizontalAlignment: Text.AlignRight
-            text: "Remote Workspace Shell\n" + ((desktop.desktops[desktop.currentDesktop] || {}).name || "") + (root.displayName !== "" ? "  ·  " + root.displayName : "")
+            text: "RemoteWM\n" + ((desktop.desktops[desktop.currentDesktop] || {}).name || "") + (root.displayName !== "" ? "  ·  " + root.displayName : "")
             color: Theme.alpha(Theme.text, 0.16); font.family: Theme.sans; font.pixelSize: Theme.fSm; font.letterSpacing: 0.6; lineHeight: 1.3
         }
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onPressed: root.closePopups() }
@@ -135,8 +135,8 @@ Window {
             visible: desktop.windows.count === 0 && !backend.shielded
             anchors.centerIn: parent
             horizontalAlignment: Text.AlignHCenter
-            text: backend.coreState === "connecting" ? "Waiting for rws-core…"
-                : backend.coreState === "lost" ? "Connection to rws-core lost · reconnecting"
+            text: backend.coreState === "connecting" ? "Waiting for remotewm-core…"
+                : backend.coreState === "lost" ? "Connection to remotewm-core lost · reconnecting"
                 : "No remote windows yet\nPress Meta or use the launcher to start an application on a host"
             color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fLg; lineHeight: 1.4
         }

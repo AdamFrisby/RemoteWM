@@ -4,12 +4,12 @@
 
 #include <thread>
 
-#include "rws/rfb/client.h"
-#include "rws/rfb/memory_sink.h"
-#include "rws/rfb_testing/synthetic_server.h"
+#include "remotewm/rfb/client.h"
+#include "remotewm/rfb/memory_sink.h"
+#include "remotewm/rfb_testing/synthetic_server.h"
 
-using namespace rws::rfb;
-using namespace rws::rfb::testing;
+using namespace remotewm::rfb;
+using namespace remotewm::rfb::testing;
 using ms = std::chrono::milliseconds;
 
 namespace {
@@ -116,7 +116,7 @@ TEST_P(HandshakeEncodingMatrix, ConnectsAndDecodesExactPattern) {
     EXPECT_TRUE(caps.remoteCursor);  // and sends a cursor shape
     EXPECT_EQ(f.cursor.width, 12);
     EXPECT_EQ(f.cursor.hotspotX, 2);
-    EXPECT_EQ(f.name, "rws-synthetic");
+    EXPECT_EQ(f.name, "remotewm-synthetic");
     const auto st = client.stats();
     switch (p.encoding) {
         case 0: EXPECT_GT(st.rectsRaw, 0u); break;
@@ -155,7 +155,7 @@ TEST(SyntheticServer, WrongPasswordIsAuthenticationFailed) {
         EXPECT_FALSE(client.waitForState(SessionState::Running, ms(5000)));
         EXPECT_EQ(client.state(), SessionState::Failed);
         EXPECT_EQ(client.failure().kind, FailureKind::AuthenticationFailed) << version;
-        EXPECT_EQ(client.failure().error.code, rws::ErrorCode::Unauthenticated);
+        EXPECT_EQ(client.failure().error.code, remotewm::ErrorCode::Unauthenticated);
     }
 }
 
@@ -468,10 +468,10 @@ TEST(SyntheticServerResize, AcceptedRequestSettlesAppliedWithTheNewSize) {
 }
 
 TEST(SyntheticServerResize, RefusalStatusesMapToDistinctErrors) {
-    const std::pair<std::uint16_t, rws::ErrorCode> cases[] = {{1, rws::ErrorCode::PermissionDenied},
-                                                              {2, rws::ErrorCode::ResourceExhausted},
-                                                              {3, rws::ErrorCode::InvalidArgument},
-                                                              {9, rws::ErrorCode::Unknown}};
+    const std::pair<std::uint16_t, remotewm::ErrorCode> cases[] = {{1, remotewm::ErrorCode::PermissionDenied},
+                                                              {2, remotewm::ErrorCode::ResourceExhausted},
+                                                              {3, remotewm::ErrorCode::InvalidArgument},
+                                                              {9, remotewm::ErrorCode::Unknown}};
     for (const auto& [status, code] : cases) {
         SyntheticServerOptions opt;
         opt.allowResize = false;
@@ -497,7 +497,7 @@ TEST(SyntheticServerResize, ServerWithoutExtendedDesktopSizeIsUnsupportedAndNoth
     ASSERT_EQ(run.outcomes.size(), 1u);
     EXPECT_FALSE(run.outcomes[0].applied);
     ASSERT_FALSE(run.outcomes[0].status.has_value());
-    EXPECT_EQ(run.outcomes[0].status.error().code, rws::ErrorCode::Unsupported);
+    EXPECT_EQ(run.outcomes[0].status.error().code, remotewm::ErrorCode::Unsupported);
     EXPECT_EQ(run.outcomes[0].width, 320);
     EXPECT_EQ(run.outcomes[0].height, 240);
     EXPECT_EQ(run.setDesktopSizeSeen, 0u);
@@ -512,7 +512,7 @@ TEST(SyntheticServerResize, ServerThatNeverAnswersTimesOutAndTheSessionSurvives)
     ASSERT_EQ(run.outcomes.size(), 1u);
     EXPECT_FALSE(run.outcomes[0].applied);
     ASSERT_FALSE(run.outcomes[0].status.has_value());
-    EXPECT_EQ(run.outcomes[0].status.error().code, rws::ErrorCode::Timeout);
+    EXPECT_EQ(run.outcomes[0].status.error().code, remotewm::ErrorCode::Timeout);
     EXPECT_EQ(run.outcomes[0].width, 320);
     EXPECT_EQ(run.outcomes[0].height, 240);
     EXPECT_EQ(run.setDesktopSizeSeen, 1u);  // it was asked
@@ -528,7 +528,7 @@ TEST(SyntheticServerResize, ServerGrantingAnotherSizeIsNotReportedAsApplied) {
     ASSERT_EQ(run.outcomes.size(), 1u);
     EXPECT_FALSE(run.outcomes[0].applied);
     ASSERT_FALSE(run.outcomes[0].status.has_value());
-    EXPECT_EQ(run.outcomes[0].status.error().code, rws::ErrorCode::Unavailable);
+    EXPECT_EQ(run.outcomes[0].status.error().code, remotewm::ErrorCode::Unavailable);
     EXPECT_EQ(run.outcomes[0].width, 384);
     EXPECT_EQ(run.outcomes[0].height, 288);
     EXPECT_EQ(run.caps.width, 384);

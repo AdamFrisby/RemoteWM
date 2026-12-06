@@ -1,8 +1,8 @@
-// Integration: rws-seamless-agent against Xvfb + openbox + xterms (needs those binaries; label: integration).
+// Integration: remotewm-seamless-agent against Xvfb + openbox + xterms (needs those binaries; label: integration).
 #include "agent_fixture.h"
 
-using namespace rws::seamless;
-using namespace rws::seamless::testing_support;
+using namespace remotewm::seamless;
+using namespace remotewm::seamless::testing_support;
 
 TEST_F(AgentFixture, ListsWindowsTracksLifecycleAndExecutesRequests) {
     xterm("alpha", "60x15+20+40");
@@ -110,13 +110,13 @@ TEST_F(AgentFixture, AgentClientAgainstRealAgentOverUnixSocket) {
     xterm("alpha", "60x15+20+40");
     xterm("beta", "50x12+600+300");
     usleep(800 * 1000);
-    const std::string sock = ::testing::TempDir() + "/rws_agent_" + std::to_string(getpid()) + ".sock";
-    agent_ = spawn({RWS_AGENT_PATH, "--listen-unix", sock}, display_);
+    const std::string sock = ::testing::TempDir() + "/remotewm_agent_" + std::to_string(getpid()) + ".sock";
+    agent_ = spawn({REMOTEWM_AGENT_PATH, "--listen-unix", sock}, display_);
 
     AgentClientOptions o;
     o.backoffInitialMs = 50;
     o.backoffMaxMs = 200;
-    AgentClient client(AgentEndpoint::unixSocket(sock), rws::SessionId::generate(), rws::EndpointId::generate(), o);
+    AgentClient client(AgentEndpoint::unixSocket(sock), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
     ASSERT_TRUE(client.start());  // the socket may not exist yet: the client retries with backoff
     std::vector<AgentClientEvent> events;
     auto find = [&](const std::string& title) -> std::optional<RemoteWindow> {
@@ -158,7 +158,7 @@ TEST_F(AgentFixture, AgentClientAgainstRealAgentOverUnixSocket) {
     reap(agent_);
     ASSERT_TRUE(pump([&] { return client.windows().empty(); }));
     EXPECT_EQ(client.capabilities().mode, SeamlessMode::Unsupported);
-    agent_ = spawn({RWS_AGENT_PATH, "--listen-unix", sock}, display_);
+    agent_ = spawn({REMOTEWM_AGENT_PATH, "--listen-unix", sock}, display_);
     ASSERT_TRUE(pump([&] { return find("alpha").has_value(); }));
     client.stop();
     unlink(sock.c_str());

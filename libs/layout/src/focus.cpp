@@ -1,11 +1,11 @@
-#include "rws/layout/focus.h"
+#include "remotewm/layout/focus.h"
 
 #include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <tuple>
 
-namespace rws::layout {
+namespace remotewm::layout {
 
 namespace {
 struct Scored {
@@ -135,4 +135,4 @@ std::uint64_t FocusHistory::seq(const TileId& id) const {
     return 0;
 }
 
-}  // namespace rws::layout
+}  // namespace remotewm::layout

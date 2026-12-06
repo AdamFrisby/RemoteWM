@@ -1,4 +1,4 @@
-// Per-window input injection for rws-seamless-agent (ADR 0009) via the XTEST extension.
+// Per-window input injection for remotewm-seamless-agent (ADR 0009) via the XTEST extension.
 // XTEST events go wherever the X server would send real input, so before a click or a key press the target
 // window is raised / focused through the window manager and the result is verified; a key press is NOT
 // injected when focus could not be confirmed (it would be typed into another window).
@@ -29,10 +29,10 @@
 #include <string>
 #include <vector>
 
-#include "rws/seamless/protocol.h"
+#include "remotewm/seamless/protocol.h"
 #include "x11.h"
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 class Input {
 public:
@@ -107,4 +107,4 @@ private:
     int buttonClient_ = 0;              // client the held buttons belong to
 };
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

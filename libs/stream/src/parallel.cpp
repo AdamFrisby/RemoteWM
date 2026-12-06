@@ -1,8 +1,8 @@
-#include "rws/stream/parallel.h"
+#include "remotewm/stream/parallel.h"
 
 #include <cstdint>
 
-namespace rws::stream {
+namespace remotewm::stream {
 
 ParallelFor::ParallelFor(std::size_t threads) {
     for (std::size_t i = 1; i < threads; ++i) workers_.emplace_back([this] { loop(); });
@@ -60,4 +60,4 @@ void ParallelFor::run(std::size_t n, const std::function<void(std::size_t)>& fn)
     n_ = 0;
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

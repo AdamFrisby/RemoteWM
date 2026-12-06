@@ -13,11 +13,11 @@
 #include <sstream>
 #include <thread>
 
-#include "rws/projection/manager.h"
-#include "rws/projection/xvnc_provider.h"
+#include "remotewm/projection/manager.h"
+#include "remotewm/projection/xvnc_provider.h"
 
-using namespace rws;
-using namespace rws::projection;
+using namespace remotewm;
+using namespace remotewm::projection;
 
 namespace {
 bool haveXvnc() { return std::system("command -v Xvnc >/dev/null 2>&1 && command -v vncpasswd >/dev/null 2>&1") == 0; }

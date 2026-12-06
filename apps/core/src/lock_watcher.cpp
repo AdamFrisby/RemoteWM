@@ -7,7 +7,7 @@
 #include <QDBusReply>
 #include <QStringList>
 
-namespace rws::core {
+namespace remotewm::core {
 
 QString LockWatcher::start() {
     QStringList connected;
@@ -51,4 +51,4 @@ QString LockWatcher::start() {
     return connected.join(QLatin1Char(','));
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

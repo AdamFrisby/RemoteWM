@@ -4,9 +4,9 @@
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
-    QCoreApplication::setApplicationName(QStringLiteral("rws"));
+    QCoreApplication::setApplicationName(QStringLiteral("remotewm"));
     QStringList args = QCoreApplication::arguments();
     args.removeFirst();
-    auto io = rws::cli::defaultIo();
-    return rws::cli::run(args, io);
+    auto io = remotewm::cli::defaultIo();
+    return remotewm::cli::run(args, io);
 }

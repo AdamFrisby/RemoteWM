@@ -2,10 +2,10 @@
 
 #include <random>
 
-#include "rws/transfer/messages.h"
+#include "remotewm/transfer/messages.h"
 
-using namespace rws;
-using namespace rws::transfer;
+using namespace remotewm;
+using namespace remotewm::transfer;
 
 namespace {
 std::vector<Message> samples() {

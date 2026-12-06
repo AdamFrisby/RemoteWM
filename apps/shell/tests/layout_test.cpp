@@ -1,15 +1,15 @@
-// Topology -> profile -> rws::layout::solve integration through WorkspaceController (design §11, §27, §38.3, §38.4).
+// Topology -> profile -> remotewm::layout::solve integration through WorkspaceController (design §11, §27, §38.3, §38.4).
 #include <gtest/gtest.h>
 
 #include <set>
 
 #include "demo_backend.h"
 #include "fake_backend.h"
-#include "rws/layout/json.h"
+#include "remotewm/layout/json.h"
 #include "shell_settings.h"
 #include "workspace_controller.h"
 
-namespace L = rws::layout;
+namespace L = remotewm::layout;
 
 namespace {
 L::Topology topo(const char* name) {
@@ -319,7 +319,7 @@ TEST(Layout, ZoneEditorUsesLayoutLibraryAndSavesThroughBackend) {
     EXPECT_EQ(saved.zones.size(), 3u);
     ASSERT_EQ(saved.tiles.size(), 3u);
     EXPECT_TRUE(saved.preferredTopology.has_value());  // bound to the topology it was made on
-    std::set<rws::ZoneId> zoneIds;
+    std::set<remotewm::ZoneId> zoneIds;
     for (const auto& z : saved.zones) {
         EXPECT_FALSE(z.id.isNil());
         zoneIds.insert(z.id);
@@ -393,7 +393,7 @@ TEST(Layout, KnownProfileIsReusedWhenTheDockRenamesConnectors) {
     ws.setDebounce(kFast);
     L::Topology t = topo("dual-4k");
     ws.setInitialTopology(t);
-    const rws::TopologyProfileId first = ws.profile().id;
+    const remotewm::TopologyProfileId first = ws.profile().id;
     ASSERT_EQ(backend.topologyProfiles().size(), 1u);
     for (auto& d : t.displays)
         d.connector = "DP-" + std::to_string(7 + (&d - t.displays.data()));  // dock re-enumerated

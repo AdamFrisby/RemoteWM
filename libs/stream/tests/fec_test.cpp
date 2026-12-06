@@ -2,10 +2,10 @@
 
 #include <random>
 
-#include "rws/stream/fec.h"
-#include "rws/stream/packetizer.h"
+#include "remotewm/stream/fec.h"
+#include "remotewm/stream/packetizer.h"
 
-using namespace rws::stream;
+using namespace remotewm::stream;
 
 TEST(StreamFec, RecoversAnyKOfKPlusM) {
     std::mt19937 rng(1);

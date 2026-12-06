@@ -1,4 +1,4 @@
-// rws-companion: endpoint companion — Wake-on-LAN relay, virtual desktop projection host and
+// remotewm-companion: endpoint companion — Wake-on-LAN relay, virtual desktop projection host and
 // authenticated stream tunnel (design §8.12, §18.3, §31, Epics 2.6 / 4.8).
 #include <chrono>
 #include <csignal>
@@ -8,17 +8,17 @@
 #include <vector>
 
 #include "relay.h"
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-using namespace rws;
-using namespace rws::companion;
+using namespace remotewm;
+using namespace remotewm::companion;
 
 namespace {
 
 int usage(FILE* out) {
     std::fputs(
-        "Usage: rws-companion <command> [options]\n"
-        "  run                      run the relay (foreground; see packaging/rws-companion.service)\n"
+        "Usage: remotewm-companion <command> [options]\n"
+        "  run                      run the relay (foreground; see packaging/remotewm-companion.service)\n"
         "  enrol-code               create a one-time enrolment code for a controller\n"
         "      --scopes LIST        comma separated; default 'health'. Scopes: health, relay.wake,\n"
         "                           vdesktop.enumerate, vdesktop.project, voutput.manage, seamless,\n"
@@ -31,14 +31,14 @@ int usage(FILE* out) {
         "  example-config           print an example config.json\n"
         "  check-config             validate the configuration file\n"
         "Common options:\n"
-        "  --config PATH            default $XDG_CONFIG_HOME/rws-companion/config.json\n"
-        "  --state-dir DIR          default $XDG_STATE_HOME/rws-companion\n",
+        "  --config PATH            default $XDG_CONFIG_HOME/remotewm-companion/config.json\n"
+        "  --state-dir DIR          default $XDG_STATE_HOME/remotewm-companion\n",
         out);
     return out == stderr ? 2 : 0;
 }
 
 int die(const Error& e) {
-    std::fprintf(stderr, "rws-companion: %s: %s\n", toString(e.code), e.message.c_str());
+    std::fprintf(stderr, "remotewm-companion: %s: %s\n", toString(e.code), e.message.c_str());
     return 1;
 }
 
@@ -69,12 +69,12 @@ int main(int argc, char** argv) {
     if (cmd == "help" || cmd == "--help" || cmd == "-h") return usage(stdout);
     if (cmd == "example-config") { std::fputs(RelayConfig::exampleJson().c_str(), stdout); return 0; }
 
-    log::setProcessName("rws-companion");
+    log::setProcessName("remotewm-companion");
     RelayConfig config;
     if (auto c = RelayConfig::loadFile(configPath)) config = std::move(*c);
     else if (c.error().code != ErrorCode::NotFound || cmd == "check-config") return die(c.error());
     else if (cmd == "run")
-        std::fprintf(stderr, "rws-companion: no config at %s; running with defaults (no MAC approved, no projection output, no seamless agent)\n",
+        std::fprintf(stderr, "remotewm-companion: no config at %s; running with defaults (no MAC approved, no projection output, no seamless agent)\n",
                      configPath.c_str());
     if (cmd == "check-config") { std::printf("ok: %zu allowed endpoint(s)\n", config.allowed.size()); return 0; }
 

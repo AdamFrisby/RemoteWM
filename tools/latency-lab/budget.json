@@ -1,7 +1,7 @@
 {
  "_comment": [
   "Latency budget for scripts/latency.sh budget (docs/performance/latency.md).",
-  "Limits are RWS minus the native client of the same server, in ms, on the lab's Xvfb + llvmpipe client display.",
+  "Limits are RemoteWM minus the native client of the same server, in ms, on the lab's Xvfb + llvmpipe client display.",
   "They are regression guards set ~2-3 ms above the Phase B measurement; the long-term targets on real",
   "hardware are added p50 <= 1 ms and p95 <= 2 ms (see the doc) and the limits are lowered as items land."
  ],
@@ -11,7 +11,7 @@
    "profile": "loopback",
    "server": "vnc",
    "scenario": "key",
-   "client": "rws-tiles",
+   "client": "remotewm-tiles",
    "added_p50_max": 8,
    "added_p95_max": 10,
    "input_p95_added_max": 1.0
@@ -20,7 +20,7 @@
    "profile": "lan",
    "server": "vnc",
    "scenario": "key",
-   "client": "rws-tiles",
+   "client": "remotewm-tiles",
    "added_p50_max": 8,
    "added_p95_max": 10,
    "input_p95_added_max": 1.0
@@ -29,7 +29,7 @@
    "profile": "loopback",
    "server": "vnc",
    "scenario": "motion",
-   "client": "rws-tiles",
+   "client": "remotewm-tiles",
    "added_p50_max": 8,
    "added_p95_max": 10,
    "input_p95_added_max": 1.0,
@@ -39,7 +39,7 @@
    "profile": "lan",
    "server": "vnc",
    "scenario": "motion",
-   "client": "rws-tiles",
+   "client": "remotewm-tiles",
    "added_p50_max": 8,
    "added_p95_max": 10,
    "input_p95_added_max": 1.0,
@@ -49,7 +49,7 @@
    "profile": "loopback",
    "server": "vnc",
    "scenario": "anim",
-   "client": "rws-tiles",
+   "client": "remotewm-tiles",
    "added_p50_max": 7,
    "added_p95_max": 9,
    "drop_frac_added_max": 0.005
@@ -58,7 +58,7 @@
    "profile": "lan",
    "server": "vnc",
    "scenario": "anim",
-   "client": "rws-tiles",
+   "client": "remotewm-tiles",
    "added_p50_max": 7,
    "added_p95_max": 9,
    "drop_frac_added_max": 0.005
@@ -67,7 +67,7 @@
    "profile": "loopback",
    "server": "xrdp",
    "scenario": "key",
-   "client": "rws-tiles",
+   "client": "remotewm-tiles",
    "added_p50_max": 9,
    "added_p95_max": 12,
    "input_p95_added_max": 1.0
@@ -76,7 +76,7 @@
    "profile": "lan",
    "server": "xrdp",
    "scenario": "key",
-   "client": "rws-tiles",
+   "client": "remotewm-tiles",
    "added_p50_max": 9,
    "added_p95_max": 12,
    "input_p95_added_max": 1.0
@@ -85,7 +85,7 @@
    "profile": "loopback",
    "server": "xrdp",
    "scenario": "motion",
-   "client": "rws-tiles",
+   "client": "remotewm-tiles",
    "added_p50_max": 9,
    "added_p95_max": 12,
    "local_cursor": true
@@ -94,7 +94,7 @@
    "profile": "lan",
    "server": "xrdp",
    "scenario": "motion",
-   "client": "rws-tiles",
+   "client": "remotewm-tiles",
    "added_p50_max": 9,
    "added_p95_max": 12,
    "local_cursor": true
@@ -103,7 +103,7 @@
    "profile": "loopback",
    "server": "vnc-agent",
    "scenario": "key",
-   "client": "rws-desktop",
+   "client": "remotewm-desktop",
    "added_p50_max": 0,
    "added_p95_max": 2,
    "input_p95_added_max": 1.0
@@ -112,7 +112,7 @@
    "profile": "lan",
    "server": "vnc-agent",
    "scenario": "key",
-   "client": "rws-desktop",
+   "client": "remotewm-desktop",
    "added_p50_max": 0,
    "added_p95_max": 2,
    "input_p95_added_max": 1.0
@@ -121,7 +121,7 @@
    "profile": "loopback",
    "server": "vnc-agent",
    "scenario": "motion",
-   "client": "rws-desktop",
+   "client": "remotewm-desktop",
    "added_p50_max": 0,
    "added_p95_max": 2,
    "local_cursor": true
@@ -130,7 +130,7 @@
    "profile": "lan",
    "server": "vnc-agent",
    "scenario": "motion",
-   "client": "rws-desktop",
+   "client": "remotewm-desktop",
    "added_p50_max": 0,
    "added_p95_max": 2,
    "local_cursor": true

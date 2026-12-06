@@ -17,11 +17,11 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
-#include "rws/transfer/messages.h"
-#include "rws/transfer/sanitize.h"
+#include "remotewm/base/log.h"
+#include "remotewm/transfer/messages.h"
+#include "remotewm/transfer/sanitize.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 namespace {
 const char* kLog = "core.transfer";
@@ -769,7 +769,7 @@ struct TransferOps {
             }
             if (dir != v1::CLIPBOARD_DIRECTION_TO_REMOTE && dir != v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL) {
                 refuse(c, t, "refused_clipboard", "Clipboard to the remote is off for " + t.t.target().name() +
-                                                      " (rws endpoint add --clipboard to-remote|both)");
+                                                      " (remotewm endpoint add --clipboard to-remote|both)");
                 return &t;
             }
             if (auto names = windowsNames(t.manifest); !names) {
@@ -1092,7 +1092,7 @@ struct TransferOps {
             const bool rdp = s->profile.protocol() == v1::PROTOCOL_RDP;
             return c.sendError(cl, requestId,
                                Error{ErrorCode::Unsupported, rdp ? "Drag out of RDP windows is not supported: copy the files there and accept them from the transfers tray"
-                                                                 : "Drag out needs an RWS agent with protocol v4 on the endpoint"});
+                                                                 : "Drag out needs a RemoteWM agent with protocol v4 on the endpoint"});
         }
         if (!h.drops) return c.sendError(cl, requestId, Error{ErrorCode::Unavailable, "no staging directory: " + h.dropsError});
         const Decision d = decide(c, s->endpointKey, {}, nullptr);
@@ -1370,7 +1370,7 @@ void Core::initTransfers() {
     QString dir = options_.dropsDir;
     if (dir.isEmpty()) {
         const QByteArray xdg = qgetenv("XDG_CACHE_HOME");
-        dir = (xdg.isEmpty() ? QDir::homePath() + "/.cache" : QString::fromLocal8Bit(xdg)) + "/rws/drops";
+        dir = (xdg.isEmpty() ? QDir::homePath() + "/.cache" : QString::fromLocal8Bit(xdg)) + "/remotewm/drops";
     }
     if (auto root = transfer::StagingRoot::open(dir.toStdString())) transfers_->drops = *root;
     else {
@@ -1524,4 +1524,4 @@ void Core::transfersShieldChanged() {
     }
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

@@ -4,12 +4,12 @@
 
 #include <filesystem>
 
-#include "rws/transfer/staging.h"
+#include "remotewm/transfer/staging.h"
 #include "test_util.h"
 
-using namespace rws;
-using namespace rws::transfer;
-using namespace rws::transfer::test;
+using namespace remotewm;
+using namespace remotewm::transfer;
+using namespace remotewm::transfer::test;
 namespace fs = std::filesystem;
 
 namespace {
@@ -26,14 +26,14 @@ Status writeAll(int fd, std::string_view s) {
 
 TEST(Staging, RootIsPrivateAndCreatedWithParents) {
     ScratchDir dir;
-    auto root = StagingRoot::open(dir / "cache/rws-host/drops");
+    auto root = StagingRoot::open(dir / "cache/remotewm-host/drops");
     ASSERT_TRUE(root) << root.error().message;
-    EXPECT_EQ(modeOf(dir / "cache/rws-host/drops"), 0700u);
-    EXPECT_EQ(modeOf(dir / "cache/rws-host"), 0700u);
+    EXPECT_EQ(modeOf(dir / "cache/remotewm-host/drops"), 0700u);
+    EXPECT_EQ(modeOf(dir / "cache/remotewm-host"), 0700u);
     // A root that is accessible to others is tightened.
-    ::chmod((dir / "cache/rws-host/drops").c_str(), 0755);
-    ASSERT_TRUE(StagingRoot::open(dir / "cache/rws-host/drops"));
-    EXPECT_EQ(modeOf(dir / "cache/rws-host/drops"), 0700u);
+    ::chmod((dir / "cache/remotewm-host/drops").c_str(), 0755);
+    ASSERT_TRUE(StagingRoot::open(dir / "cache/remotewm-host/drops"));
+    EXPECT_EQ(modeOf(dir / "cache/remotewm-host/drops"), 0700u);
     // A root that is a symlink is refused.
     fs::create_directory_symlink(dir / "cache", dir / "linkroot");
     EXPECT_FALSE(StagingRoot::open(dir / "linkroot"));

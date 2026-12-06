@@ -1,12 +1,12 @@
-# workers/stream — rws-stream-worker and rws-stream-bench
+# workers/stream — remotewm-stream-worker and remotewm-stream-bench
 
-## rws-stream-worker
+## remotewm-stream-worker
 
-Client side of the RemoteWM native stream (ADR 0013). Launched and driven exactly like `rws-vnc-worker` /
-`rws-rdp-worker` (`docs/protocol/worker-launch.md`):
+Client side of the RemoteWM native stream (ADR 0013). Launched and driven exactly like `remotewm-vnc-worker` /
+`remotewm-rdp-worker` (`docs/protocol/worker-launch.md`):
 
 ```
-rws-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin
+remotewm-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin
 ```
 
 * Hello declares `accepts_fd_credentials` and `publishes_fd_rings`; frames are published into a sealed-memfd
@@ -35,8 +35,8 @@ rws-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin
 
 ## Core integration (as built, ADR 0013 "As built (integration)")
 
-* `PROTOCOL_RWS_STREAM = 4` (`schemas/proto/common.proto`); rws-core launches `rws-stream-worker` for it.
-* rws-core uses the stream for an endpoint whose companion granted scope `stream` (profile option `stream=off`
+* `PROTOCOL_REMOTEWM_STREAM = 4` (`schemas/proto/common.proto`); remotewm-core launches `remotewm-stream-worker` for it.
+* remotewm-core uses the stream for an endpoint whose companion granted scope `stream` (profile option `stream=off`
   disables it): each attempt calls `companion_client::Client::startStream()` over the pinned mTLS channel, then
   sends `Connect{host = companion host, port = sender UDP port, stream.transport = udp}` and answers the worker's
   `AuthenticationRequested(PASSWORD)` with the TLS-exporter session secret over the one-shot descriptor
@@ -46,11 +46,11 @@ rws-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin
   for the lab), coalesces tile damage to <= 64 rectangles per `FrameReady`, forwards cursor visibility and ends a
   session whose sender has been silent for 5 s (retryable disconnect: core re-arms a session).
 
-## rws-stream-bench
+## remotewm-stream-bench
 
 Plays core for any worker binary (spawns it with a token on stdin, answers hello, sends `Connect`, delivers
 credentials over the one-shot descriptor, accepts TOFU certificates, maps the ring) and measures input-to-pixels
-latency against `rws-stream-probe` (tools/stream-host/probe) running on the remote display: key echo, pointer
+latency against `remotewm-stream-probe` (tools/stream-host/probe) running on the remote display: key echo, pointer
 feedback (remote-rendered), full-screen change, 60 fps animation and a typing burst, with network bytes (eth0),
 CPU of the worker and of watched sender processes, and GPU busy. See `tools/stream-host/lab/` for the two-container
 lab and `matrix.sh` for the full comparison.

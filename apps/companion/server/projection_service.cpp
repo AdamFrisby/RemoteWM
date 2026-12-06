@@ -2,12 +2,12 @@
 #include <algorithm>
 
 #include "relay.h"
-#include "rws/base/log.h"
-#include "rws/projection/platform_stubs.h"
-#include "rws/projection/xvnc_provider.h"
+#include "remotewm/base/log.h"
+#include "remotewm/projection/platform_stubs.h"
+#include "remotewm/projection/xvnc_provider.h"
 
-namespace rws::companion {
-namespace pj = rws::projection;
+namespace remotewm::companion {
+namespace pj = remotewm::projection;
 
 namespace {
 constexpr std::size_t kMaxEntries = 64;
@@ -219,4 +219,4 @@ ProjectionService::Snapshot ProjectionService::status(const std::string& owner, 
     return s;
 }
 
-}  // namespace rws::companion
+}  // namespace remotewm::companion

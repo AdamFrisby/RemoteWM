@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
 
-#include "rws/input/leader.h"
+#include "remotewm/input/leader.h"
 
-using namespace rws::input;
+using namespace remotewm::input;
 
 namespace {
 constexpr std::uint64_t ms = 1'000'000;

@@ -1,11 +1,11 @@
-# rws::stream — RemoteWM native low-latency stream (ADR 0013), wire format of record
+# remotewm::stream — RemoteWM native low-latency stream (ADR 0013), wire format of record
 
-Prototype status (2026-12-06). Qt-free C++23. Used by `tools/stream-host` (sender, will move into `rws-host`) and
-`workers/stream` (`rws-stream-worker`, client). Measured results: `docs/adr/0013-native-low-latency-stream.md`
+Prototype status (2026-12-06). Qt-free C++23. Used by `tools/stream-host` (sender, will move into `remotewm-host`) and
+`workers/stream` (`remotewm-stream-worker`, client). Measured results: `docs/adr/0013-native-low-latency-stream.md`
 "Prototype results".
 
 ```
- sender (rws-host)                                                  client (rws-stream-worker)
+ sender (remotewm-host)                                                  client (remotewm-stream-worker)
  X damage ─► XShm readback (damaged rects only) ─► encoder ─► packetiser+FEC ─► transport ═══► reassembler ─► decoder ─► frame ring ─► shell
                                     ▲                                              │                     │
  XTest ◄── input (seq, redundant) ◄─┴──────────── Feedback (NACK, loss, keyframe, RTT) ◄─────────────────┘
@@ -37,7 +37,7 @@ counts above the caps. Nothing allocates from an unchecked length.
 | 5 | CursorShape | S→C | `0 u8, w u16, h u16, hotX u16, hotY u16, 0 u16, serial u32, offset u32` + chunk (≤ 1152 B of premultiplied BGRA, w,h ≤ 128) |
 | 6 | Config | C→S | `codec u8 (0 = sender's choice), maxFps u16, bitrateKbps u32, serial u32` |
 
-**Frames.** An encoded frame is `FrameEnvelope` (56 B: magic `RWSV`, version 1, codec, flags, width, height,
+**Frames.** An encoded frame is `FrameEnvelope` (56 B: magic `RWMV`, version 1, codec, flags, width, height,
 damageNs, captureNs, encodeDoneNs, inputSeq, inputInjectNs) + codec payload, cut into 1152-byte data shards. Shard
 `i` belongs to block `i / 32`; a block has `k = min(32, remaining)` data shards; indices `≥ k` are parity. Only the
 frame's last data shard may be short. `frameBytes ≤ 24 MiB`, dimensions ≤ 8192. The envelope is inside the FEC
@@ -73,10 +73,10 @@ itself never waits for the network.
 ## Transports
 
 **Bespoke UDP** (`udp_transport.h`).
-* Handshake: `ClientHello = 0xA1 | "RWSH" ver=1 role=1 aeadOffer 0 | X25519 epk(32) | nonce(32) | MAC(32)` padded
-  to 1200 B (the reply is smaller: no amplification). `ServerHello = 0xA2 | "RWSH" 1 2 aeadChoice 0 | connId u32 |
-  epk | nonce | MAC`. `hsKey = BLAKE2b-256(key=PSK, "rws-stream-v1 handshake")`; client MAC over its body, server MAC
-  over ClientHello‖its body. Keys: `BLAKE2b-512(key=PSK, "rws-stream-v1 keys" ‖ X25519(esk, peer epk) ‖ bodies)`
+* Handshake: `ClientHello = 0xA1 | "RWMH" ver=1 role=1 aeadOffer 0 | X25519 epk(32) | nonce(32) | MAC(32)` padded
+  to 1200 B (the reply is smaller: no amplification). `ServerHello = 0xA2 | "RWMH" 1 2 aeadChoice 0 | connId u32 |
+  epk | nonce | MAC`. `hsKey = BLAKE2b-256(key=PSK, "remotewm-stream-v1 handshake")`; client MAC over its body, server MAC
+  over ClientHello‖its body. Keys: `BLAKE2b-512(key=PSK, "remotewm-stream-v1 keys" ‖ X25519(esk, peer epk) ‖ bodies)`
   → c→s ‖ s→c. Ephemeral secrets are wiped after derivation (forward secrecy); the PSK authenticates both sides.
 * Data: `0xD0 | 0 0 0 | connId u32 | counter u64` (16 B, AAD) ‖ AEAD(app message) ‖ tag 16. Nonce = direction u32 ‖
   counter. AES-256-GCM when both ends have AES-NI, else ChaCha20-Poly1305-IETF (libsodium). 1024-packet replay
@@ -87,7 +87,7 @@ itself never waits for the network.
   queue. No congestion controller: the rate is configured (see "Remaining work").
 
 **QUIC** (`quic_transport.h`, ngtcp2 1.16 + OpenSSL 3.5 QUIC TLS API).
-* TLS 1.3 only, ALPN `rws-stream/1`, mutual authentication with self-signed certificates; the peer's DER SHA-256
+* TLS 1.3 only, ALPN `remotewm-stream/1`, mutual authentication with self-signed certificates; the peer's DER SHA-256
   fingerprint must equal the pin (checked in `handshake_completed`, the connection fails closed otherwise).
 * Video/Feedback/Status: DATAGRAM frames (RFC 9221). Video older than two frames behind the newest is dropped
   before transmission. Option `videoStreams`: one unidirectional stream per frame, `RESET_STREAM` when two frames
@@ -99,17 +99,17 @@ itself never waits for the network.
 
 ## Keying in the product (companion mTLS, as built)
 
-* **Bespoke UDP (used by the product).** rws-core sends `start_stream` (scope `stream`) on a fresh pinned mTLS
-  connection to the endpoint's companion (`rws-companion` on Linux, `rws-host` on Windows); both ends derive
-  `PSK = TLS-Exporter("EXPORTER-rws-stream-v1", context = 16-byte session id, 32)` from that connection. Core
+* **Bespoke UDP (used by the product).** remotewm-core sends `start_stream` (scope `stream`) on a fresh pinned mTLS
+  connection to the endpoint's companion (`remotewm-companion` on Linux, `remotewm-host` on Windows); both ends derive
+  `PSK = TLS-Exporter("EXPORTER-remotewm-stream-v1", context = 16-byte session id, 32)` from that connection. Core
   gives it to the worker with `ProvideCredential` over the one-shot descriptor (`AuthenticationRequested(PASSWORD)`
   when no `stream.psk_file` is given); the companion gives it to the sender through an inherited pipe
-  (`rws-stream-host --psk-fd 3`) or memory. The UDP handshake then adds forward secrecy (ephemeral X25519) and
+  (`remotewm-stream-host --psk-fd 3`) or memory. The UDP handshake then adds forward secrecy (ephemeral X25519) and
   liveness. The PSK files of the prototype (`--psk-file`, `stream.psk_file`) remain for the lab only.
 * **QUIC** (not used by the product yet): the endpoint would present the companion's pinned certificate and the
   controller its enrolled client certificate; see ADR 0013 "As built (integration)" for why it is deferred.
 * `sender.h` (`runSender`, `CaptureSource`, `Waker`) is the platform-independent sender loop; X11 capture lives
-  in `tools/stream-host`, DXGI in `hosts/rws-host/windows`.
+  in `tools/stream-host`, DXGI in `hosts/remotewm-host/windows`.
 
 ## Dependencies and licences (nothing GPL is linked)
 
@@ -126,9 +126,9 @@ itself never waits for the network.
 ## Fuzzing
 
 `fuzz/stream_fuzz_entry.cpp` drives every post-authentication parser, the reassembler and the tile decoder.
-`rws_stream_fuzz_smoke_tests` runs 20 000 deterministic mutations in CI; `-DRWS_BUILD_FUZZERS=ON` with Clang builds
-the libFuzzer target `rws_stream_fuzzer` (needs clang's compiler-rt, e.g. `libclang-rt-21-dev`, which the dev image
-lacks — not yet run). The smoke test and the unit tests pass under ASan + UBSan (`-DRWS_SANITIZE=address,undefined`). Pre-authentication input on the bespoke transport is only the fixed-size
+`remotewm_stream_fuzz_smoke_tests` runs 20 000 deterministic mutations in CI; `-DREMOTEWM_BUILD_FUZZERS=ON` with Clang builds
+the libFuzzer target `remotewm_stream_fuzzer` (needs clang's compiler-rt, e.g. `libclang-rt-21-dev`, which the dev image
+lacks — not yet run). The smoke test and the unit tests pass under ASan + UBSan (`-DREMOTEWM_SANITIZE=address,undefined`). Pre-authentication input on the bespoke transport is only the fixed-size
 hello (MAC checked before use) and the 16-byte data header; QUIC packet parsing is ngtcp2's.
 
 ## Remaining work (known gaps of the prototype)

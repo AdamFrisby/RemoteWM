@@ -1,6 +1,6 @@
 #include "fuzzy.h"
 
-namespace rws::shell {
+namespace remotewm::shell {
 
 int fuzzyScore(const QString& query, const QString& text) {
     if (query.isEmpty())
@@ -30,4 +30,4 @@ int fuzzyScore(const QString& query, const QString& text) {
     return score - static_cast<int>(text.size()) / 8;
 }
 
-}  // namespace rws::shell
+}  // namespace remotewm::shell

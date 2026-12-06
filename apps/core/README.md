@@ -1,8 +1,8 @@
-# rws-core
+# remotewm-core
 
 Core daemon (design §20.2): local API server (`core_api.proto`), session manager / worker supervisor,
 focus + input routing, shield, session policy (§14), wake (direct and relay), clipboard brokerage,
-audio policy, topology profiles, diagnostics. Static lib `rws_core_lib` + thin `main`.
+audio policy, topology profiles, diagnostics. Static lib `remotewm_core_lib` + thin `main`.
 
 | File | What |
 |---|---|
@@ -10,38 +10,38 @@ audio policy, topology profiles, diagnostics. Static lib `rws_core_lib` + thin `
 | `src/sessions.cpp` | sessions, worker supervision, identity, credentials, focus, input, shield |
 | `src/policy.cpp` | persistence policies, lock policy, workspace activation, end of day, morning restore |
 | `src/wake.cpp` | direct + relay wake, reachability probing |
-| `src/companions.cpp` | enrolled companions / relays on `rws::companion_client::CompanionStore`, enrolment, user names for companions |
+| `src/companions.cpp` | enrolled companions / relays on `remotewm::companion_client::CompanionStore`, enrolment, user names for companions |
 | `src/surfaces.cpp` | surface announcements, ring descriptor relay, ring reader election |
 | `src/projection.cpp` | virtual desktop projection through the companion (UC-113) |
 | `src/seamless_agent.cpp` | seamless agent (direct or through the companion tunnel), per-window rings, window input |
 | `src/rdp_features.cpp` | gateway pins, drive redirection, display / monitor requests, audio output state |
-| `src/audio.cpp` | `rws::audio::AudioPolicyCoordinator` -> `SetAudioPolicy` per session |
+| `src/audio.cpp` | `remotewm::audio::AudioPolicyCoordinator` -> `SetAudioPolicy` per session |
 | `src/clipboard.cpp` | broker integration, confirmations, controller-local clipboard bridge |
-| `src/topology.cpp` | topology profiles, display reports, matching (`rws::layout`) |
+| `src/topology.cpp` | topology profiles, display reports, matching (`remotewm::layout`) |
 | `src/diagnostics.cpp` | per-session counters, `GetDiagnostics`, redaction |
 | `src/transfers.cpp` | file drag and drop (ADR 0012 phase 2): transfers, policy, audit, agent drops / drag-out / relay, RDP file clipboard |
 
 ## Run
 
-    rws-core [--data-dir DIR] [--worker-dir DIR] [--socket PATH]
+    remotewm-core [--data-dir DIR] [--worker-dir DIR] [--socket PATH]
              [--vault-sealer=secret-service|passphrase-stdin|insecure-dev-file] [--log-level LEVEL]
              [--allow-inline-worker-credentials]   (TEST ONLY)
 
 | Setting | Meaning |
 |---|---|
-| `--data-dir` | State directory (default `$XDG_DATA_HOME/rws`): `rws.sqlite`, `vault.bin`, `companion/` (see Companions), `transfer/<endpoint id>/` (drive redirection). |
-| `--worker-dir` | Where `rws-vnc-worker`, `rws-rdp-worker`, `rws-mock-worker` live (default: next to `rws-core`). |
-| `--socket` / `RWS_CORE_SOCKET` | API socket (default `<runtime dir>/core.sock`). |
-| `RWS_RUNTIME_DIR` / `XDG_RUNTIME_DIR` | Runtime dir for the API socket and per-session worker sockets. Keep it short. |
-| `$XDG_CACHE_HOME/rws/drops` | Files received from endpoints (drag-out, RDP clipboard files): `<id>/files/`, 0700, removed after 24 h (`Options::dropsDir`, `dropsMaxAgeS`). |
+| `--data-dir` | State directory (default `$XDG_DATA_HOME/remotewm`): `remotewm.sqlite`, `vault.bin`, `companion/` (see Companions), `transfer/<endpoint id>/` (drive redirection). State from before the RemoteWM rename (`$XDG_DATA_HOME/rws`, `rws.sqlite`) is moved here once at start; an existing new directory is never overwritten. Secret Service vault keys stored under the old schema (`io.rws.VaultKey`) are moved to `io.remotewm.VaultKey` on first unlock. |
+| `--worker-dir` | Where `remotewm-vnc-worker`, `remotewm-rdp-worker`, `remotewm-mock-worker` live (default: next to `remotewm-core`). |
+| `--socket` / `REMOTEWM_CORE_SOCKET` | API socket (default `<runtime dir>/core.sock`). |
+| `REMOTEWM_RUNTIME_DIR` / `XDG_RUNTIME_DIR` | Runtime dir for the API socket and per-session worker sockets. Keep it short. |
+| `$XDG_CACHE_HOME/remotewm/drops` | Files received from endpoints (drag-out, RDP clipboard files): `<id>/files/`, 0700, removed after 24 h (`Options::dropsDir`, `dropsMaxAgeS`). |
 | `--vault-sealer` | `secret-service` (default; if unavailable core runs with the vault locked), `passphrase-stdin` (one line on stdin, or `UnlockVaultRequest` later), `insecure-dev-file` (vault key UNPROTECTED on disk, logged as such; tests and demos only). |
 
 Build with the real build path (the `build/` symlink breaks automoc includes for `libs/ipc`):
 `scripts/dev.sh cmake -S . -B $(readlink -f build)/core ...`. Modules core needs:
 `libs/base;libs/domain;libs/frame;schemas/proto;libs/ipc;libs/layout;libs/storage;libs/vault;libs/network;libs/wol;libs/clipboard;libs/projection;libs/seamless;libs/session;libs/input;libs/audio;workers/vnc;workers/rdp;apps/core;apps/cli;apps/companion;tools/seamless-agent`
-(`libs/ipc` before `libs/vault`: `rws::vault_ipc`; `rws::companion_client` comes from `apps/companion`, which needs
-`libs/projection`; `apps/cli` only for the tests that run `rws`; `workers/*` only so the real-worker tests find
-`rws-vnc-worker` / `rws-rdp-worker` next to the test binary; `tools/seamless-agent` only for the tests that start a
+(`libs/ipc` before `libs/vault`: `remotewm::vault_ipc`; `remotewm::companion_client` comes from `apps/companion`, which needs
+`libs/projection`; `apps/cli` only for the tests that run `remotewm`; `workers/*` only so the real-worker tests find
+`remotewm-vnc-worker` / `remotewm-rdp-worker` next to the test binary; `tools/seamless-agent` only for the tests that start a
 private agent under Xvfb). `tools/mock-worker`, `tests/integration/core` and `tests/performance` are added from
 `apps/core/CMakeLists.txt`.
 
@@ -69,7 +69,7 @@ Policy keys (`policy.set`, persisted): `lock_policy` = `shielded_persistence` (d
 
 ## Session policy (§14)
 
-- **Persistence** (`ConnectionProfile.persistence_policy`, decided by `rws::session::decidePersistence`):
+- **Persistence** (`ConnectionProfile.persistence_policy`, decided by `remotewm::session::decidePersistence`):
   unspecified = `MaintainWhileControllerLoggedIn` (a workspace's `activation_policy` applies to tiles whose
   profile has none). Policy passes run at start, on workspace activation, unlock, resume, vault unlock (always
   try) and on tile reports / edits of the active workspace (an endpoint that just failed is left alone for
@@ -80,7 +80,7 @@ Policy keys (`policy.set`, persisted): `lock_policy` = `shielded_persistence` (d
   profile and do not answer a short TCP probe), hides everything else (`HIDDEN_PERSISTENT`: output suppressed,
   transport kept, input impossible), applies the workspace audio mode / pinned tiles, and leaves focus at none.
   The active workspace is persisted and re-activated at the next start (`restore_on_start`, §38.1).
-- **Visibility tiers**: every `SetVisibility` carries `target_fps` from `rws::session::framePolicyFor`
+- **Visibility tiers**: every `SetVisibility` carries `target_fps` from `remotewm::session::framePolicyFor`
   (focused 60, visible 20, thumbnail 2, hidden / shielded 0); leaving hidden / shielded requests a full refresh.
 - **Controller lock** (§14.6): shield first (keys released, focus none, output suppressed, audio muted,
   clipboard history cleared), then the lock policy: `shielded_persistence` keeps transports,
@@ -97,12 +97,12 @@ Policy keys (`policy.set`, persisted): `lock_policy` = `shielded_persistence` (d
 
 ## Companions and relay wake (§18.3, §31.2)
 
-A relay is a companion that granted `relay.wake`; both live in one store, `rws::companion_client::CompanionStore`
+A relay is a companion that granted `relay.wake`; both live in one store, `remotewm::companion_client::CompanionStore`
 under `<data-dir>/companion/` (0700): `controller_key.pem`, `controller_cert.pem`, `companions.json`, all 0600.
 A pre-existing `<data-dir>/relay/` (`controller-*.pem`, `relays.json`) is migrated once, keeping the identity.
-`RelayEnrolRequest{name, address, code, scopes}` (CLI: `rws relay enrol <host[:port]> --code-stdin [--name n]`,
-`rws companion enrol <host[:port]> --code-stdin [--scopes health,projection,seamless] [--name n]`) proves the
-one-time code to `rws-companion` and pins its certificate; `scopes` are what the caller expects (`projection` =
+`RelayEnrolRequest{name, address, code, scopes}` (CLI: `remotewm relay enrol <host[:port]> --code-stdin [--name n]`,
+`remotewm companion enrol <host[:port]> --code-stdin [--scopes health,projection,seamless] [--name n]`) proves the
+one-time code to `remotewm-companion` and pins its certificate; `scopes` are what the caller expects (`projection` =
 `vdesktop.enumerate,vdesktop.project,voutput.manage`), the companion decides, and a shortfall comes back in
 `RelayEnrolResponse.missing_scopes` (the CLI exits non-zero). `name` is the user's name for the companion
 (stored in the settings table; default: the companion's own name). `RelayInfo.id` is the companion's UUID as 16
@@ -111,7 +111,7 @@ bytes: the value of `WakeOnLanConfig.relay_id` and of `Endpoint.companion_id`.
 `WakeOnLanConfig.relay_id` (CLI `endpoint add --relay <name>`) or `relay_address` of an enrolled relay selects it.
 
 `Endpoint.companion_id` names the companion running ON the endpoint (CLI `endpoint add --companion <name>`,
-`rws endpoint companion <endpoint> <name|none>`): projection and the seamless tunnel go through it. A wake relay
+`remotewm endpoint companion <endpoint> <name|none>`): projection and the seamless tunnel go through it. A wake relay
 is never taken to be the endpoint's companion. `EndpointStatus.companion_scopes` lists what it granted. `session.wake` then runs on `network::AsyncRunner`: relay
 emission (`endpoint.wake_sent`, `mechanism=relay`) -> `PROBING` with bounded TCP probes (`wake_timeout_s`,
 default 120 s) -> connect. A refusal (MAC not allow-listed, scope missing, pin mismatch, rate limit) ends the
@@ -152,11 +152,11 @@ and the received frame are wiped; clients should send them with `Client::sendSen
   enumeration (`virtual_desktop_id`) or a stable `provider_id` / `companion_marker`; names and ordinals are never
   identities. `DeleteProjection` closes the transport and forgets the definition; the endpoint desktop is untouched.
   Definitions persist (`desktop_projections`); after a restart every projection is `UNAVAILABLE` until published.
-- `projection.publish` runs, off the loop: enumerate -> re-prove the source (`rws::projection::resolveSource`;
+- `projection.publish` runs, off the loop: enumerate -> re-prove the source (`remotewm::projection::resolveSource`;
   no unique stable id / marker => `UNBOUND`, never "the desktop that is there now") -> mode check (a requested
   mode is never substituted => `ERROR`) -> active-only / console-changing sources need `confirm=true`
   (`PERMISSION_DENIED` otherwise, state stays `READY`) -> `Client::startProjection` ->
-  `Client::openTunnel(projectionRfb)` -> an ordinary `rws-vnc-worker` session against `127.0.0.1:<tunnel port>`
+  `Client::openTunnel(projectionRfb)` -> an ordinary `remotewm-vnc-worker` session against `127.0.0.1:<tunnel port>`
   whose only credential is the returned one-time password (a `SecureBuffer` handed to the worker's
   `AuthenticationRequested`; never the vault, SQLite, a log or an event).
 - States (`Projection.state` + `state_detail`, `last_error`), published as `projection_changed` and in
@@ -213,7 +213,7 @@ and the received frame are wiped; clients should send them with `Client::sendSen
 - Input naming a window that has a stream is injected by the agent (`sendPointer` / `sendKey`), gated exactly
   like session input; the agent's acknowledgements are counted (`seamless_input_acked` / `_rejected`, reason logged).
   Keys go out as `KeyInput{keysym, down, modifiers, code}`: `code` is the physical key as an X keycode
-  (`KeyboardEvent.physical_usage` through `rws::input::usageToXkbKeycode`, else `platform_scancode`), `modifiers` the
+  (`KeyboardEvent.physical_usage` through `remotewm::input::usageToXkbKeycode`, else `platform_scancode`), `modifiers` the
   Shift / Control / Alt / Super bits of `active_modifiers`; the agent injects by keycode where the layouts agree and
   by keysym otherwise, and pairs a release with its press by `code`.
 - While core is an **observer**, input naming a window that has a stream is dropped, not sent through the desktop
@@ -341,7 +341,7 @@ and the received frame are wiped; clients should send them with `Client::sendSen
     `StateEvent.clipboard_request{offer_id}`; reply `ClientToCore.clipboard_data{offer_id, data}`.
   - broker -> controller: `ClientToCore.clipboard_request{offer_id = entry or empty for current, confirmed}`
     -> `Response.clipboard_data` (subject to the trust matrix with zone `controller_trust_zone`).
-- Topology: `ReportDisplayTopology` selects the stored profile (exact fingerprint, else `rws::layout`
+- Topology: `ReportDisplayTopology` selects the stored profile (exact fingerprint, else `remotewm::layout`
   matching); an unknown arrangement derives and stores a profile (one zone per display, ultrawides split) and
   activates it; an uncertain match activates nothing and sends a notification. `UpsertTopology` (fingerprint
   always derived by core, zone ids assigned, rects validated), `ListTopologies` (`active` set),
@@ -410,15 +410,15 @@ Everything here is additive (field numbers 350–399); a shell that ignores it k
 - **Desktop state**: one JSON object per topology fingerprint (virtual desktops, pinned apps, taskbar settings;
   at most 256 KiB). `PutDesktopState{topology_fingerprint, json}`, `GetDesktopState{topology_fingerprint}` (`json`
   empty = nothing stored; without a fingerprint: `all`, every stored document).
-- CLI: `rws client show|set-name|set-color`, `rws window list|maximise|restore|resize|fullscreen|unfullscreen`,
-  `rws app list|launch`, `rws host stats`, `rws presence [endpoint]`, `rws placement list|clear`.
+- CLI: `remotewm client show|set-name|set-color`, `remotewm window list|maximise|restore|resize|fullscreen|unfullscreen`,
+  `remotewm app list|launch`, `remotewm host stats`, `remotewm presence [endpoint]`, `remotewm placement list|clear`.
 
 ### Agentless endpoints (ADR 0011)
 
 Field range 400–449.
 
 - **Tier** per endpoint, from what answers: `EndpointStatus.tier` (`agentless_rdp` | `agentless_rdp_remoteapp` |
-  `agentless_vnc` | `rws_host`), `tier_label`, `tier_upgrade` (what installing rws-host would add, text) and
+  `agentless_vnc` | `remotewm_host`), `tier_label`, `tier_upgrade` (what installing remotewm-host would add, text) and
   `seamless_source` (`agent` | `rail` | "" = no seamless windows: the shell shows the endpoint as a remote desktop).
 - **RemoteApp** (RDP, and `PROTOCOL_FAKE` for the mock worker): profile option `seamless=rail|auto|off` and
   `ConnectionProfile.remote_apps` (`RemoteApp{id, name, program, args[], working_dir}`; validated on upsert, ids
@@ -440,8 +440,8 @@ Field range 400–449.
   `waiting_for_remote_approval` from the VNC worker for macOS Screen Sharing).
 - Clipboard: a controller paste (`ClientToCore.clipboard_request`) of a lazy offer (RDP announces formats only) now
   fetches the text from the origin and answers when it arrives.
-- CLI: `rws remoteapp list|add|remove|mode|initial`, `rws endpoint trust <endpoint> <sha256>`, `rws endpoint add
-  --clipboard off|to-remote|from-remote|both`, `rws window close|minimise|focus|move`; `rws endpoint show` prints the
+- CLI: `remotewm remoteapp list|add|remove|mode|initial`, `remotewm endpoint trust <endpoint> <sha256>`, `remotewm endpoint add
+  --clipboard off|to-remote|from-remote|both`, `remotewm window close|minimise|focus|move`; `remotewm endpoint show` prints the
   tier, the RemoteApp state and an identity awaiting review.
 
 ## File drag and drop (ADR 0012 phase 2)
@@ -484,12 +484,12 @@ paths and never moves bytes.
 - Audit (`FileTransfer`): `file.transfer.start`, `file.transfer.end` (or `file.transfer.refused`) with transfer id,
   direction, mechanism, endpoint ids, zones, files, bytes, bytes done, remote reads, outcome, reason;
   `ClipboardCrossZone`: `file.transfer.confirmed` / `.declined`. Never file names.
-- CLI: `rws transfer list [--all] | show | cancel | confirm [--deny] | send <endpoint> <paths…> [--window id --at
+- CLI: `remotewm transfer list [--all] | show | cancel | confirm [--deny] | send <endpoint> <paths…> [--window id --at
   x,y] [--auto-paste on|off] | relay <endpoint> <source> | accept <id> | drag-out <endpoint> <window> [--at x,y]`.
 
 ## Audio (§17)
 
-`rws::audio::AudioPolicyCoordinator` owns the policy: follow focus by default, pins, mix, mute-all, mute on
+`remotewm::audio::AudioPolicyCoordinator` owns the policy: follow focus by default, pins, mix, mute-all, mute on
 shield / lock. Each directive becomes `SetAudioPolicy` for that session's worker (`FOLLOW_FOCUS` / `PINNED`
 with `playback_enabled`, `MUTED`, or `DISABLED` when the session cannot play audio) and `Session.audio` for
 the shell. Capability comes from the worker's capability snapshot: no `audio.playback` on a VNC session is
@@ -501,34 +501,34 @@ the shell. Capability comes from the worker's capability snapshot: no `audio.pla
 session (worker metrics + core counters: reconnects, worker restarts, frames relayed, relay fps, input
 forwarded / dropped, input routing latency avg / max, state duration, tier), audit rows, and a JSON document
 (versions, database health, sanitised settings, topology description, capability snapshots, clipboard broker
-state, recent core log lines when `rws-core` runs as a process). Redaction happens in core: never secrets,
+state, recent core log lines when `remotewm-core` runs as a process). Redaction happens in core: never secrets,
 clipboard contents or keystrokes; addresses, user names, MACs and relay hosts are removed; endpoint names
-appear as `endpoint-N` aliases unless `include_names` is set. `rws diagnostics collect --output b.zip
+appear as `endpoint-N` aliases unless `include_names` is set. `remotewm diagnostics collect --output b.zip
 [--include-names] [--no-audit]` bundles it.
 
 ## Mock worker
 
-`rws-mock-worker` (profile protocol `PROTOCOL_FAKE`) is scripted through `protocol_options`; see the header of
+`remotewm-mock-worker` (profile protocol `PROTOCOL_FAKE`) is scripted through `protocol_options`; see the header of
 `tools/mock-worker/main.cpp` (record file for received directives, control file for clipboard offers, remote
 lock, drops; audio / protocol capability switches; gateway stage, display requests, lazy / rich clipboard).
 It publishes sealed-memfd rings and takes one-shot credentials by default; `--legacy-rings` /
-`--legacy-credentials` (also read from `RWS_MOCK_WORKER_FLAGS`, because core launches workers with a fixed argv)
+`--legacy-credentials` (also read from `REMOTEWM_MOCK_WORKER_FLAGS`, because core launches workers with a fixed argv)
 select the named-ring / inline behaviour. Core-side test hook: `mock.probe_port` makes reachability
 probes for a simulated endpoint target `127.0.0.1:<port>`.
 
 ## Tests
 
-- `rws_core_integration_tests` (label `integration`): `core_test.cpp` (lifecycle, identity, credentials,
-  restart, hostile input) and `core_features_test.cpp` (relay wake against the real `rws-companion`; lock /
-  sleep over a private `dbus-daemon` with `rws-fake-login1`; persistence, tiers, end of day, morning restore,
+- `remotewm_core_integration_tests` (label `integration`): `core_test.cpp` (lifecycle, identity, credentials,
+  restart, hostile input) and `core_features_test.cpp` (relay wake against the real `remotewm-companion`; lock /
+  sleep over a private `dbus-daemon` with `remotewm-fake-login1`; persistence, tiers, end of day, morning restore,
   reboot reconnect; audio; clipboard; topology; diagnostics bundle scanned for planted secrets),
   `core_transport_test.cpp` (ring descriptors: reader, late subscriber, takeover, legacy peers, descriptor
   accounting; one-shot vs inline credentials), `core_companion_test.cpp` (projection through the real
-  `rws-companion` + Xvnc + `rws-vnc-worker` and the CLI; per-window streams and window input, direct (dockerised
-  endpoint with `RWS_DOCKER_ARGS="--network host"` when its input is free, else a private Xvfb + openbox + xterm +
-  `rws-seamless-agent`) and through the companion tunnel (private agent); shifted punctuation typed through core
+  `remotewm-companion` + Xvnc + `remotewm-vnc-worker` and the CLI; per-window streams and window input, direct (dockerised
+  endpoint with `REMOTEWM_DOCKER_ARGS="--network host"` when its input is free, else a private Xvfb + openbox + xterm +
+  `remotewm-seamless-agent`) and through the companion tunnel (private agent); shifted punctuation typed through core
   into `cat > file` byte for byte; busy agent retried, observer input dropped until promoted. The private desktop
-  needs `rws-seamless-agent` next to the test binary or `RWS_SEAMLESS_AGENT_BIN`),
+  needs `remotewm-seamless-agent` next to the test binary or `REMOTEWM_SEAMLESS_AGENT_BIN`),
   `core_rdp_features_test.cpp` (gateway, drive, audio state, displays, lazy / rich clipboard with the mock worker).
   `core_transfer_test.cpp` (ADR 0012: policy and audit without names, cross-zone confirmation, RDP drop by paste /
   remote files pulled into the staging / disconnect mid-transfer with the mock worker's cliprdr simulation, and on
@@ -537,14 +537,14 @@ probes for a simulated endpoint target `127.0.0.1:<port>`.
   `core_followup_test.cpp` (late window-surface subscribers, keyframes on tier raise and for a new presenter against
   an in-process fake agent, workspace variants), `core_desktop_test.cpp` (ADR 0010: client identity, placement
   history and desktop state; a protocol v2 agent keeps its behaviour and the v3 surface is `UNSUPPORTED`; two
-  controllers, this process and a real `rws-core` child with its own state directory, on ONE real
-  `rws-seamless-agent` under Xvfb + openbox: presence, per-client placements, shared resize / maximise, local
+  controllers, this process and a real `remotewm-core` child with its own state directory, on ONE real
+  `remotewm-seamless-agent` under Xvfb + openbox: presence, per-client placements, shared resize / maximise, local
   minimise, focus ownership by name and colour, both typing into one window, launch by id with its audit record
-  and shield gate, icons, host statistics, and the `rws` CLI against the same core). `RWS_TEST_LEGACY_TRANSPORT=1` runs the whole suite with named rings, inline credentials
-  (core with `allowInlineWorkerCredentials`) and a client without `accepts_fd_rings`. Tests that need `rws-companion`, `rws`, Xvnc, the dockerised endpoints or D-Bus skip when
+  and shield gate, icons, host statistics, and the `remotewm` CLI against the same core). `REMOTEWM_TEST_LEGACY_TRANSPORT=1` runs the whole suite with named rings, inline credentials
+  (core with `allowInlineWorkerCredentials`) and a client without `accepts_fd_rings`. Tests that need `remotewm-companion`, `remotewm`, Xvnc, the dockerised endpoints or D-Bus skip when
   those are not available. Real-endpoint smoke is opt-in via
-  `RWS_SMOKE_VNC`, `RWS_SMOKE_RDP`, `RWS_SMOKE_PASSWORD`, `RWS_SMOKE_USER`, `RWS_SMOKE_VNC_AGENT`,
-  `RWS_SMOKE_RDP_SIZE`, `RWS_SMOKE_RDP_NLA=0` (xrdp), `RWS_SMOKE_RDP_DRIVE=1`; `RWS_FD_RINGS=0` makes the real
+  `REMOTEWM_SMOKE_VNC`, `REMOTEWM_SMOKE_RDP`, `REMOTEWM_SMOKE_PASSWORD`, `REMOTEWM_SMOKE_USER`, `REMOTEWM_SMOKE_VNC_AGENT`,
+  `REMOTEWM_SMOKE_RDP_SIZE`, `REMOTEWM_SMOKE_RDP_NLA=0` (xrdp), `REMOTEWM_SMOKE_RDP_DRIVE=1`; `REMOTEWM_FD_RINGS=0` makes the real
   workers publish named rings.
 
 ## Known gaps
@@ -555,9 +555,9 @@ probes for a simulated endpoint target `127.0.0.1:<port>`.
 - `ready_but_inactive` is implemented but not exercised by a test: the only provider is the Xvnc dedicated output,
   which is never active-only.
 - Core still accepts a named ring from a worker that does not declare `publishes_fd_rings` (test workers:
-  `rws-mock-worker --legacy-rings`, real workers with `RWS_FD_RINGS=0`); there is no core-side switch for it.
+  `remotewm-mock-worker --legacy-rings`, real workers with `REMOTEWM_FD_RINGS=0`); there is no core-side switch for it.
 - A single-workspace export (`ExportData{workspace_id}`) of a base does not include its variants.
 - Two shells cannot read the same ring: the latest fd-capable subscriber wins (see above).
 - Rich clipboard formats are remote <-> remote only; the controller-local clipboard bridge is text only.
 - The gateway credential is a second ordinary credential (`gateway_credential_id`); the vault has no gateway kind.
-- `rws_perf_workload`, `rws_perf_soak` (label `performance`): see `tests/performance/README.md`.
+- `remotewm_perf_workload`, `remotewm_perf_soak` (label `performance`): see `tests/performance/README.md`.

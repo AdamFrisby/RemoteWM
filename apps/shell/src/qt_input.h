@@ -1,4 +1,4 @@
-// Qt platform input adapter (design §12.11, §28.1): QKeyEvent/QMouseEvent -> rws::input values, chord labels,
+// Qt platform input adapter (design §12.11, §28.1): QKeyEvent/QMouseEvent -> remotewm::input values, chord labels,
 // and the IInputPlatformAdapter implementation that reports what the running Qt platform can really do.
 #pragma once
 #include <QKeyEvent>
@@ -9,11 +9,11 @@
 #include <memory>
 
 #include "platform/native_capture.h"
-#include "rws/input/leader.h"
-#include "rws/input/platform_adapter.h"
-#include "rws/input/types.h"
+#include "remotewm/input/leader.h"
+#include "remotewm/input/platform_adapter.h"
+#include "remotewm/input/types.h"
 
-namespace rws::shell {
+namespace remotewm::shell {
 
 // Physical key for an event. Linux platforms deliver the XKB keycode as nativeScanCode (layout independent);
 // events without one (synthetic events, input methods) fall back to the Qt key's US-layout position.
@@ -84,4 +84,4 @@ private:
     std::unique_ptr<platform::NativeCaptureBackend> m_native;  // Wayland; nullptr elsewhere
 };
 
-}  // namespace rws::shell
+}  // namespace remotewm::shell

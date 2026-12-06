@@ -1,5 +1,5 @@
 // AudioPlayer: decouples FreeRDP's rdpsnd callbacks from the (blocking) audio server.
-#include "rws/rdp/audio.h"
+#include "remotewm/rdp/audio.h"
 
 #include <algorithm>
 #include <chrono>
@@ -10,9 +10,9 @@
 #include <thread>
 #include <vector>
 
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::rdp {
+namespace remotewm::rdp {
 
 namespace {
 constexpr const char* kLog = "rdp.audio";
@@ -346,4 +346,4 @@ void AudioPlayer::audioClose() {
     s_->cv.notify_all();
 }
 
-}  // namespace rws::rdp
+}  // namespace remotewm::rdp

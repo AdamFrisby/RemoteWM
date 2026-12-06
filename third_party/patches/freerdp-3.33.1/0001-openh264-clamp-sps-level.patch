@@ -1,4 +1,4 @@
-RWS patch for FreeRDP 3.33.1 (Apache-2.0): clamp the H.264 SPS level for OpenH264 (KRdp sends level 6.1).
+RemoteWM patch for FreeRDP 3.33.1 (Apache-2.0): clamp the H.264 SPS level for OpenH264 (KRdp sends level 6.1).
 Applied by scripts/freerdp-h264.sh build; see third_party/manifest.lock.
 
 --- a/libfreerdp/codec/h264_openh264.c	2026-11-10 19:23:35.000000000 +1100
@@ -8,7 +8,7 @@ Applied by scripts/freerdp-h264.sh build; see third_party/manifest.lock.
  }
  
 +/*
-+ * RWS patch: OpenH264's decoder rejects sequence parameter sets with level_idc above 5.2 (it has no level 6.x
++ * RemoteWM patch: OpenH264's decoder rejects sequence parameter sets with level_idc above 5.2 (it has no level 6.x
 + * limits table: "ParseSps(): level_idx (61)", then every frame fails with dsNoParamSets / dsBitstreamError).
 + * x264 as used by KDE's KRdp signals level 6.1 for a 1080p desktop stream. The level only bounds buffer sizes;
 + * a desktop-sized baseline stream decodes fine within 5.2 limits, so the level of every SPS NAL unit

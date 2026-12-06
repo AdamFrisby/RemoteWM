@@ -16,11 +16,11 @@
 #include <set>
 #include <thread>
 
-#include "rws/transfer/sender.h"
+#include "remotewm/transfer/sender.h"
 
-using namespace rws;
-using namespace rws::agent;
-namespace tr = rws::transfer;
+using namespace remotewm;
+using namespace remotewm::agent;
+namespace tr = remotewm::transfer;
 namespace fs = std::filesystem;
 
 namespace {
@@ -52,7 +52,7 @@ struct Rig {
     std::thread pump;
 
     Rig() {
-        dir = fs::current_path().string() + "/rws-lazyfs-test-" + std::to_string(getpid());
+        dir = fs::current_path().string() + "/remotewm-lazyfs-test-" + std::to_string(getpid());
         fs::remove_all(dir);
         content = {{"top.txt", bytes(5000, 1)}, {"big.bin", bytes(3 << 20, 2)}, {"d/inner.dat", bytes(70000, 3)}};
         for (const auto& [rel, d] : content) writeFile(dir + "/src/" + rel, d);

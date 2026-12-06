@@ -1,12 +1,12 @@
 // Protocol v3 (ADR 0010): round trips, v2 compatibility of the wire, limits and hostile input.
-#include "rws/seamless/protocol.h"
+#include "remotewm/seamless/protocol.h"
 
 #include <gtest/gtest.h>
 
 #include <random>
 
-using namespace rws::seamless;
-using rws::ErrorCode;
+using namespace remotewm::seamless;
+using remotewm::ErrorCode;
 
 namespace {
 std::string strip(std::string s) {

@@ -1,9 +1,9 @@
-#include "rws/input/modifier_profile.h"
+#include "remotewm/input/modifier_profile.h"
 
 #include <initializer_list>
 #include <iterator>
 
-namespace rws::input {
+namespace remotewm::input {
 namespace {
 constexpr Usage kFirstMod = key::LeftCtrl;
 int modIndex(Usage u) { return (u >= key::LeftCtrl && u <= key::RightGui) ? static_cast<int>(u - kFirstMod) : -1; }
@@ -169,4 +169,4 @@ std::vector<KeyEvent> strokesToKeyEvents(const std::vector<KeyStroke>& strokes, 
     return out;
 }
 
-}  // namespace rws::input
+}  // namespace remotewm::input

@@ -2,11 +2,11 @@
 
 #include <set>
 
-#include "rws/domain/model.h"
-#include "rws/domain/validation.h"
+#include "remotewm/domain/model.h"
+#include "remotewm/domain/validation.h"
 
-using namespace rws;
-using namespace rws::domain;
+using namespace remotewm;
+using namespace remotewm::domain;
 
 namespace {
 ConnectionProfile goodProfile() {

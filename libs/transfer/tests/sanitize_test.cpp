@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
 
-#include "rws/transfer/sanitize.h"
+#include "remotewm/transfer/sanitize.h"
 
-using namespace rws;
-using namespace rws::transfer;
+using namespace remotewm;
+using namespace remotewm::transfer;
 
 TEST(Sanitize, WindowsReservedNames) {
     for (const char* n : {"CON", "con", "Con.txt", "PRN", "AUX.tar.gz", "NUL", "COM1", "com9.log", "LPT1", "lpt9", "COM\xC2\xB9", "CON .txt"})

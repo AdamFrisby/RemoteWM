@@ -1,6 +1,6 @@
 // Session manager, worker supervisor, focus/input routing, shield, wake, clipboard.
 // frame_ring.h has a member named `slots`; it must precede Qt headers (Qt keyword macro).
-#include "rws/frame/frame_ring.h"
+#include "remotewm/frame/frame_ring.h"
 
 #include <algorithm>
 
@@ -11,14 +11,14 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/paths.h"
-#include "rws/network/probe.h"
-#include "rws/vault/credential_delivery.h"
-#include "rws/wol/sender.h"
+#include "remotewm/base/log.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/paths.h"
+#include "remotewm/network/probe.h"
+#include "remotewm/vault/credential_delivery.h"
+#include "remotewm/wol/sender.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 using session::SessionEvent;
 using session::SessionState;
@@ -341,8 +341,8 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
     if (warnRdp)
         notify("warning",
                "Opening an RDP session to " + e.display_name().substr(0, 80) +
-                   " although rws-host is installed there: on client Windows an RDP login as the same user takes over the "
-                   "console session that rws-host shows (its windows go away until you sign in at the console again)",
+                   " although remotewm-host is installed there: on client Windows an RDP login as the same user takes over the "
+                   "console session that remotewm-host shows (its windows go away until you sign in at the console again)",
                e.id());
     applyEvent(s, SessionEvent::ConnectRequested);
     beginAttempt(s);
@@ -371,11 +371,11 @@ Status Core::launchWorker(SessionRt& s) {
     teardownWorker(s, false);
     const char* exe = nullptr;
     switch (s.profile.protocol()) {
-        case v1::PROTOCOL_RDP: exe = "rws-rdp-worker"; break;
+        case v1::PROTOCOL_RDP: exe = "remotewm-rdp-worker"; break;
         case v1::PROTOCOL_VNC:
-        case v1::PROTOCOL_COMPANION_RFB: exe = "rws-vnc-worker"; break;
-        case v1::PROTOCOL_RWS_STREAM: exe = "rws-stream-worker"; break;
-        case v1::PROTOCOL_FAKE: exe = "rws-mock-worker"; break;
+        case v1::PROTOCOL_COMPANION_RFB: exe = "remotewm-vnc-worker"; break;
+        case v1::PROTOCOL_REMOTEWM_STREAM: exe = "remotewm-stream-worker"; break;
+        case v1::PROTOCOL_FAKE: exe = "remotewm-mock-worker"; break;
         default: return fail(ErrorCode::InvalidArgument, "connection profile has no protocol");
     }
     const QString dir = options_.workerDir.isEmpty() ? QCoreApplication::applicationDirPath() : options_.workerDir;
@@ -638,7 +638,7 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
             log::error(kLog, "worker.fd_credentials_required",
                        {{"session", s.id.toString()},
                         {"hint", "the worker did not declare WorkerHello.accepts_fd_credentials; inline secrets are test-only "
-                                 "(rws-core --allow-inline-worker-credentials)"}});
+                                 "(remotewm-core --allow-inline-worker-credentials)"}});
             v1::Error err;
             err.set_code(v1::ERROR_CODE_UNSUPPORTED);
             err.set_message("worker does not accept one-shot credential descriptors; refusing to run it (inline secrets are test-only)");
@@ -1572,4 +1572,4 @@ void Core::setShieldState(bool manual, bool controllerLocked, bool sleepShield) 
     if (!controllerLocked && lockChanged) evaluatePersistence("controller unlocked", true);
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

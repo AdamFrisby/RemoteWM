@@ -1,4 +1,4 @@
-#include "rws/seamless/agent_client.h"
+#include "remotewm/seamless/agent_client.h"
 
 #include "agent_transfer.h"
 
@@ -18,7 +18,7 @@
 #include <cstring>
 #include <span>
 
-namespace rws::seamless {
+namespace remotewm::seamless {
 
 namespace {
 std::uint64_t nowMs() {
@@ -939,4 +939,4 @@ void AgentClient::run() {
     setState(AgentConnectionState::Stopped);
 }
 
-}  // namespace rws::seamless
+}  // namespace remotewm::seamless

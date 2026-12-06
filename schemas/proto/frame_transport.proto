@@ -1,7 +1,7 @@
 // Frame notifications (design 24.3). Pixels never travel over IPC: they live in the
 // shared-memory ring (libs/frame); these messages only announce and index it.
 syntax = "proto3";
-package rws.v1;
+package remotewm.v1;
 
 import "common.proto";
 
@@ -18,7 +18,7 @@ message FrameSurfaceCreated {
   uint64 window_id = 10;    // non-zero when surface backs a seamless RemoteWindow
   reserved 11 to 19;
   // True when the sealed memfd holding the ring travels with THIS message as its single attached
-  // file descriptor (rws::ipc::Connection::sendWithFds; docs/protocol/worker-launch.md "Frames").
+  // file descriptor (remotewm::ipc::Connection::sendWithFds; docs/protocol/worker-launch.md "Frames").
   // shm_name is then empty. A FrameSurfaceCreated copied into a message that carries no descriptor
   // (e.g. a Snapshot) must have this cleared: the receiver then waits for the SurfaceChanged that
   // does carry it. Receivers verify the descriptor count against this flag.

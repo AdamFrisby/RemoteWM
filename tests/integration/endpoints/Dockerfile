@@ -1,5 +1,5 @@
-# Test endpoints for RWS: real VNC (TigerVNC Xvnc) and RDP (xrdp, freerdp-shadow) servers.
-# Slim Ubuntu 26.04 image (independent of rws-dev so it builds fast and stays small).
+# Test endpoints for RemoteWM: real VNC (TigerVNC Xvnc) and RDP (xrdp, freerdp-shadow) servers.
+# Slim Ubuntu 26.04 image (independent of remotewm-dev so it builds fast and stays small).
 # Also carries xfreerdp3 + python3 so the verification scripts can run inside it.
 FROM ubuntu:26.04
 ENV DEBIAN_FRONTEND=noninteractive
@@ -23,14 +23,14 @@ COPY applications/ /usr/share/applications/
 RUN set -e; d=/usr/share/icons/hicolor/48x48/apps; mkdir -p "$d" /usr/share/icons/hicolor/128x128/apps; \
     im=$(command -v magick || command -v convert); \
     "$im" -size 48x48 xc:none -fill white -stroke '#204060' -strokewidth 3 -draw 'circle 24,24 24,4' \
-          -draw 'line 24,24 24,10' -draw 'line 24,24 34,28' "$d/rws-xclock.png"; \
+          -draw 'line 24,24 24,10' -draw 'line 24,24 34,28' "$d/remotewm-xclock.png"; \
     "$im" -size 48x48 xc:none -fill white -stroke black -strokewidth 2 -draw 'ellipse 13,24 10,16 0,360' \
-          -draw 'ellipse 35,24 10,16 0,360' -fill black -draw 'circle 16,26 16,22' -draw 'circle 38,26 38,22' "$d/rws-xeyes.png"; \
+          -draw 'ellipse 35,24 10,16 0,360' -fill black -draw 'circle 16,26 16,22' -draw 'circle 38,26 38,22' "$d/remotewm-xeyes.png"; \
     "$im" -size 128x128 xc:'#3a3f4b' -fill '#d0ffd0' -draw 'rectangle 14,12 114,40' -fill '#f0a030' \
           -draw 'rectangle 14,54 40,78' -draw 'rectangle 51,54 77,78' -draw 'rectangle 88,54 114,78' \
           -draw 'rectangle 14,90 40,114' -draw 'rectangle 51,90 77,114' -draw 'rectangle 88,90 114,114' \
-          /usr/share/icons/hicolor/128x128/apps/rws-xcalc.png; \
+          /usr/share/icons/hicolor/128x128/apps/remotewm-xcalc.png; \
     [ -e "$d/mini.xterm.png" ] || ln -s xterm-color.png "$d/mini.xterm.png"
-COPY entrypoint.sh desktop.sh xrdp-config.py seamless-forward.py /opt/rws-endpoints/
-RUN chmod 755 /opt/rws-endpoints/*.sh
-ENTRYPOINT ["/opt/rws-endpoints/entrypoint.sh"]
+COPY entrypoint.sh desktop.sh xrdp-config.py seamless-forward.py /opt/remotewm-endpoints/
+RUN chmod 755 /opt/remotewm-endpoints/*.sh
+ENTRYPOINT ["/opt/remotewm-endpoints/entrypoint.sh"]

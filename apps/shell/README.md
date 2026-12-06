@@ -1,35 +1,35 @@
-# rws-shell
+# remotewm-shell
 
 Qt Quick workspace UI for the Remote Workspace Shell (design §10–§13, §20.2, §27, §28, §36).
-One window per local display; geometry comes from `rws::layout`, every key and pointer event goes
-through `rws::input::InputRouter`, and everything else is reached only through `ShellBackend`.
+One window per local display; geometry comes from `remotewm::layout`, every key and pointer event goes
+through `remotewm::input::InputRouter`, and everything else is reached only through `ShellBackend`.
 
 ## Build
 
     scripts/dev.sh cmake -S . -B /mnt/data/RemoteWM/build/shell -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-        -DRWS_MODULES="libs/base;schemas/proto;libs/ipc;libs/frame;libs/layout;libs/input;libs/seamless;libs/render;apps/shell"
+        -DREMOTEWM_MODULES="libs/base;schemas/proto;libs/ipc;libs/frame;libs/layout;libs/input;libs/seamless;libs/render;apps/shell"
     scripts/dev.sh cmake --build /mnt/data/RemoteWM/build/shell
     scripts/dev.sh ctest --test-dir /mnt/data/RemoteWM/build/shell --output-on-failure
 
-`libs/render` depends on `libs/layout` (fit and pointer mapping are `rws::layout::computeFit` / `tileToRemote`).
+`libs/render` depends on `libs/layout` (fit and pointer mapping are `remotewm::layout::computeFit` / `tileToRemote`).
 
 ## Run
 
 | Option | What it does |
 |---|---|
-| *(none)* | Connects to `rws-core` (`--socket <path>`, else `$RWS_CORE_SOCKET`, else the runtime dir). Reconnects automatically; while core is away nothing is shown as live and no input is forwarded. |
+| *(none)* | Connects to `remotewm-core` (`--socket <path>`, else `$REMOTEWM_CORE_SOCKET`, else the runtime dir). Reconnects automatically; while core is away nothing is shown as live and no input is forwarded. |
 | `--demo` | Built-in demo backend: 7 fake endpoints, 3 workspaces saved for the displays present at start, animated test surfaces. Nothing is persisted. |
 | `--demo-ring /shm-name` | With `--demo`: the first tile shows a real shared-memory frame ring. |
 | `--fullscreen` | One frameless full-screen window per display; asks the platform to inhibit host shortcuts while a remote owns input. |
 | `--displays all\|primary` | `primary`: only the primary display takes part; tiles saved for other displays collapse onto it. |
 | `--size WxH` | Size of the primary display's window (windowed mode) or of the headless display. |
-| `--topology <name\|file.json>` | Simulate a display arrangement (`laptop`, `dual-4k`, `ultrawide-only`, `ultrawide-portraits`, `laptop-external`, … or `rws::layout` topology JSON) instead of the real screens. |
+| `--topology <name\|file.json>` | Simulate a display arrangement (`laptop`, `dual-4k`, `ultrawide-only`, `ultrawide-portraits`, `laptop-external`, … or `remotewm::layout` topology JSON) instead of the real screens. |
 | `--debounce-ms N` | Display hot-plug settle time (default 1500). |
 | `--leader <chord>` | Leader chord, e.g. `Ctrl+Space` (default) or `F13`. |
 | `--inhibit-shortcuts` / `--no-inhibit-shortcuts` | Force host-shortcut inhibition on or off. |
 | `--hover-focus` | Hover focus with dwell (default is click to focus). |
 | `--high-contrast`, `--reduced-motion`, `--text-scale F` | Accessibility options; also in the palette. |
-| `--config <path>` | Settings file (default `$XDG_CONFIG_HOME/rws/shell.json`; not used with `--demo` / `--screenshot` unless given). |
+| `--config <path>` | Settings file (default `$XDG_CONFIG_HOME/remotewm/shell.json`; not used with `--demo` / `--screenshot` unless given). |
 | `--screenshot out.png [--after-ms N] [--script "..."]` | Headless render (offscreen QPA, software scene graph) of every shell window composed at its display position, then exit. |
 
 Script steps, separated by `;`: `leader`, `key <Qt key sequence>`, `hold <seq>`, `release <seq>`, `text <chars>`
@@ -41,15 +41,15 @@ Script steps, separated by `;`: `leader`, `key <Qt key sequence>`, `hold <seq>`,
 `state [label]` (JSON on stderr), `wait <ms>`. Scripted keys carry the native scancode a Linux platform would
 deliver, so they take the production path. `--script` also works without `--screenshot`. `state` includes
 `pointerCaptured`, `pointerRelative`, the `platform` capability lines and, per endpoint row, kind / state /
-freshness / audio; with rws-core also `openSurfaces` and `ringsFromFd`.
+freshness / audio; with remotewm-core also `openSurfaces` and `ringsFromFd`.
 
-    rws-shell --demo --screenshot palette.png --script "leader; key P; text prod"
-    rws-shell --demo --topology ultrawide-portraits --debounce-ms 300 --screenshot undocked.png --script "topology laptop; wait 900"
+    remotewm-shell --demo --screenshot palette.png --script "leader; key P; text prod"
+    remotewm-shell --demo --topology ultrawide-portraits --debounce-ms 300 --screenshot undocked.png --script "topology laptop; wait 900"
 
 `docs/screenshots/capture.sh` regenerates the demo-backend screenshots, `docs/screenshots/capture-core.sh` the
 `core-*.png` ones against `scripts/demo.sh up` (see Screenshots).
 
-## What the shell reads from and sends to rws-core
+## What the shell reads from and sends to remotewm-core
 
 The contract is the "Shell contract" section of `apps/core/README.md`; `src/core_backend.*` is its only user.
 
@@ -95,18 +95,18 @@ The contract is the "Shell contract" section of `apps/core/README.md`; `src/core
 
 - **One window per display.** The topology is built from `QGuiApplication::screens()` (connector, manufacturer, model,
   serial, logical geometry, device pixel ratio, rotation, primary, internal panel). Each window reports its *stage*
-  (window minus rail and banner); `rws::layout::solve` runs against those stages, so tile rectangles are DIP inside
+  (window minus rail and banner); `remotewm::layout::solve` runs against those stages, so tile rectangles are DIP inside
   the stage of the display they belong to.
 - **Topology profiles.** The current topology is matched against the stored profiles (`selectProfile`, fuzzy, learns
   renamed connectors). An unknown arrangement gets a derived profile. Profiles are stored through the backend
-  (`UpsertTopology` in rws-core, display alias in `DisplayInfo.key`).
+  (`UpsertTopology` in remotewm-core, display alias in `DisplayInfo.key`).
 - **Workspaces.** A saved workspace is its zones + tiles (`Zone.display_key` = profile display alias). A workspace
   without tiles shows every connected endpoint in an automatic template (66/34 or thirds on an ultrawide, spread over
   all displays); it becomes a saved workspace when you edit or save it.
 - **Home topology and variants.** A workspace is bound to the topology it was saved on. On another topology it is
   shown remapped by the solver (primary endpoint in the main area, others in a compact strip or overview only); the
   saved layout is never rewritten. Editing zones there stores a *variant for that topology* in the backend
-  (rws-core; memory only with `--demo`); "Revert layout" on a variant deletes it.
+  (remotewm-core; memory only with `--demo`); "Revert layout" on a variant deletes it.
 - **Projections are tiles.** A published Desktop Projection is a row of the endpoint model (`kind = projection`):
   it gets a tile in the automatic layout, the first direct-focus slot the endpoints left free, an overview card
   and, in a saved workspace that has no tile for it yet, a floating tile until `Save layout` adopts it
@@ -163,12 +163,12 @@ Palette only: `workspace.layout.save`, `.revert`, `.export`, `endpoint.add`, `en
 `input.hover_focus.toggle`, `input.modifiers.cycle`, `input.capabilities`, `view.high_contrast.toggle`,
 `view.reduced_motion.toggle`, `view.large_target.toggle`, `view.text.larger` / `.smaller`,
 `seamless.follow_remote.toggle`. `tile.move` is listed disabled (not implemented).
-Leader bindings, the palette, on-screen buttons and commands forwarded by rws-core all go through
+Leader bindings, the palette, on-screen buttons and commands forwarded by remotewm-core all go through
 `ShellController::invoke`.
 
 ## Input
 
-- Keys are identified by `nativeScanCode` → USB HID usage (`rws::input` keymap); events without a scancode fall back
+- Keys are identified by `nativeScanCode` → USB HID usage (`remotewm::input` keymap); events without a scancode fall back
   to the Qt key's US position, then to committed text.
 - The router owns the single input-ownership state shown in the rail (`LocalCommand`, `RemoteFocused`,
   `RemoteExclusive`, `NoTarget`, `Shielded`). A focus change releases every key and button held on the old session
@@ -176,11 +176,11 @@ Leader bindings, the palette, on-screen buttons and commands forwarded by rws-co
 - A modifier that is physically held across a focus change is not applied to the new target until it is pressed again.
 - Click to focus; the focusing click is not forwarded. Hover never moves focus unless hover focus is enabled, and then
   only after a dwell, never during a drag; the candidate tile is marked before routing changes.
-- Pointer positions are mapped to remote pixels with `rws::layout::tileToRemote`; the letterbox is not part of the
+- Pointer positions are mapped to remote pixels with `remotewm::layout::tileToRemote`; the letterbox is not part of the
   remote, a drag that leaves the content is clamped to its edge.
 - **Modifier profiles** per endpoint (`physical`, `native`, `mac-from-pc`, `pc-from-mac`, `pc-from-mac-cmd-ctrl`):
   `input.modifiers.cycle`, stored in the settings file.
-- **Send special key** lists `rws::input::specialKeySequence` for the focused endpoint's OS and protocol; entries that
+- **Send special key** lists `remotewm::input::specialKeySequence` for the focused endpoint's OS and protocol; entries that
   have no meaning there are disabled with the reason.
 - **Pointer capture** (`<Leader> B`): exclusive input, shown in the rail and on the tile; relative motion when both the
   endpoint and the platform support it. `<Leader> Esc` always releases it.
@@ -227,13 +227,13 @@ Qt 6.10 has no API for these protocols, so the shell speaks them itself on Qt's 
   Capture portal. A global Leader would also need the shell to raise itself from the portal's activation token.
   `registerGlobalShortcut` returns `Unsupported`.
 - **Build.** The component needs `wayland-client`, `wayland-scanner` and Qt's QPA headers (`Qt6::GuiPrivate`); the
-  protocol XML is vendored in `third_party/wayland-protocols`. `-DRWS_SHELL_WAYLAND=AUTO|ON|OFF` (default `AUTO`:
+  protocol XML is vendored in `third_party/wayland-protocols`. `-DREMOTEWM_SHELL_WAYLAND=AUTO|ON|OFF` (default `AUTO`:
   built when everything is present). Without it the shell still runs on Wayland and reports all of the above as
   unavailable.
 
-Tests: `rws_shell_wayland_tests` (protocol transitions against an in-process mock compositor),
-`rws_shell_wayland_compositor` (the shell under weston on Xvfb with real pointer and key input from xdotool: lock,
-relative motion, `<Leader> Esc`, focus loss) and `rws_shell_wayland_kwin` (the shell under `kwin_wayland --virtual`:
+Tests: `remotewm_shell_wayland_tests` (protocol transitions against an in-process mock compositor),
+`remotewm_shell_wayland_compositor` (the shell under weston on Xvfb with real pointer and key input from xdotool: lock,
+relative motion, `<Leader> Esc`, focus loss) and `remotewm_shell_wayland_kwin` (the shell under `kwin_wayland --virtual`:
 inhibitor lifetime). The last two carry the `integration` label and are skipped when the compositor is not installed.
 
 ## Server identity review
@@ -256,7 +256,7 @@ the production zone). When editing, an empty password keeps the stored credentia
 companion that runs on the endpoint.
 
 `companion.enrol` (inspector `C`) enrols a companion on an endpoint, or a wake relay: address, your name for it,
-what to ask for (projection, seamless tunnel) and the one-time code from `rws-companion enrol-code`. The code is
+what to ask for (projection, seamless tunnel) and the one-time code from `remotewm-companion enrol-code`. The code is
 typed into a password field, passed to core in one request (sent with `sendSensitive`) and cleared; it is never
 stored or logged. The result lists what the code granted and, separately, what it did not.
 
@@ -275,7 +275,7 @@ never live; core's automatic re-attach round is shown as "attempt n of m" with o
 `core-projection-reattach.png`), Needs confirmation (`READY` + `ready_but_inactive`: nothing attaches until `R`
 then `Y` in its inspector, which sends `projection.publish confirm=true`; a plain reconnect is refused locally,
 `core-projection-confirm.png`), Unbound, Permission required, Stopped, Error. Both screenshots come from
-`RWS_SHELL_SHOT_DIR=<dir> rws_shell_tests --gtest_filter='CoreBackendProjection.Stale*'` (scripted core). Its pixels only ever come from the surface of its own
+`REMOTEWM_SHELL_SHOT_DIR=<dir> remotewm_shell_tests --gtest_filter='CoreBackendProjection.Stale*'` (scripted core). Its pixels only ever come from the surface of its own
 transport session; when that is gone the tile says so and never shows the endpoint's console (or any other
 desktop) in its place. `D` in its inspector, `projection.stop` or `G` on the published desktop stop it: the
 transport closes, the desktop and its applications keep running. `R` publishes it again; `X` removes the
@@ -309,20 +309,20 @@ and raises chrome contrast; `--reduced-motion` removes geometry animation and th
 
 | Path | Contents |
 |---|---|
-| `src/shell_backend.h` | Backend interface: endpoints, saved workspaces and profiles as `rws::layout` values, input envelopes, reports |
-| `src/core_backend.*` | `rws-core` IPC backend |
+| `src/shell_backend.h` | Backend interface: endpoints, saved workspaces and profiles as `remotewm::layout` values, input envelopes, reports |
+| `src/core_backend.*` | `remotewm-core` IPC backend |
 | `src/demo_backend.*` | Demo backend |
 | `src/workspace_controller.*` | Topology → profile → `solve`; focus, temporary geometry, zone editor, hot-plug debounce, resize governors |
 | `src/shell_controller.*` | `InputRouter` wiring, the command path, palette search, local UI state |
 | `src/window_manager.*` | One `QQuickWindow` per display, screen hot-plug, composed screenshots |
-| `src/qt_input.*` | Qt events → `rws::input` values; `IInputPlatformAdapter` for the Qt platform (selects X11 grabs or the native backend at run time) |
+| `src/qt_input.*` | Qt events → `remotewm::input` values; `IInputPlatformAdapter` for the Qt platform (selects X11 grabs or the native backend at run time) |
 | `src/platform/native_capture.*` | Interface of a native capture backend and its factory (returns nothing when compiled out) |
 | `src/platform/wayland_capture.*` | Wayland protocol core without Qt: inhibitor, pointer lock / confinement, relative pointer |
 | `src/platform/wayland_capture_backend.cpp` | Qt glue: `wl_display` / seat / surface from Qt, surface lifetime, focus |
 | `src/shell_settings.*` | Accessibility, input and clipboard preferences; legacy workspace variants (read-only, imported into core) |
 | `qml/` | UI (`DisplayWindow.qml` per display, `SeamlessWindow.qml` per remote window or popup, `InspectorPanel.qml`, `AddEndpointDialog.qml`, `EnrolDialog.qml`, `Theme.qml` design tokens) |
 | `tests/` | Topology → solve integration, input-router wiring against a recording backend, multi-window model sharing, `core_backend_test.cpp` (CoreBackend against a scripted core on a real IPC socket: ring descriptors incl. 50 surface replacements with `/proc/self/fd` and mapping counts, projections, per-window surfaces and input, freshness, audio, clipboard, endpoint edit, enrolment), Wayland capture (mock compositor, weston, KWin) |
-| `../../libs/render` | `RemoteSurface` item, frame sources (`ShmFrameSource::openFd` for sealed memfd rings, `open` for named ones), fit adapter over `rws::layout` |
+| `../../libs/render` | `RemoteSurface` item, frame sources (`ShmFrameSource::openFd` for sealed memfd rings, `open` for named ones), fit adapter over `remotewm::layout` |
 
 ## Screenshots (`docs/screenshots`)
 
@@ -331,7 +331,7 @@ Demo backend (`capture.sh`): `workspace`, `overview`, `palette`, `leader-hud`, `
 `enrol-companion`, `add-endpoint`, `seamless`, `shield`, `clipboard-confirm`, `maximised`, `pip`, `high-contrast`,
 `workspaces`, `incident`, `topology-*`.
 
-Real rws-core and the dockerised endpoints (`capture-core.sh` after `scripts/demo.sh up`):
+Real remotewm-core and the dockerised endpoints (`capture-core.sh` after `scripts/demo.sh up`):
 
 | File | Shows |
 |---|---|
@@ -342,6 +342,6 @@ Real rws-core and the dockerised endpoints (`capture-core.sh` after `scripts/dem
 | `core-clipboard-confirm.png` | A local copy pasted into another trust zone waits for confirmation |
 | `core-endpoint-edit.png` | Edit dialog with RDP gateway and drive redirection |
 | `core-enrol.png` | Companion enrolled through the dialog (granted and not-granted scopes; code field empty) |
-| `core-projection-desktops.png`, `-publish.png`, `-inspector.png` | Desktops of the endpoint's companion (real `rws-companion` + Xvnc provider), the publish form, the published state |
+| `core-projection-desktops.png`, `-publish.png`, `-inspector.png` | Desktops of the endpoint's companion (real `remotewm-companion` + Xvnc provider), the publish form, the published state |
 | `core-projection-live.png`, `-overview.png`, `-stopped.png` | The projection as a live tile with input (text typed into it), in the overview, and after stop |
 | `core-zone-saved.png`, `xcb-real-keys.png` | Zone editor saved through core; real X key events (xdotool, Xvfb) routed to two endpoints |

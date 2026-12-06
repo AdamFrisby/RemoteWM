@@ -1,4 +1,4 @@
-// Integration (Xvfb + openbox + rws-seamless-agent, label: integration) of protocol v3 (ADR 0010) with TWO
+// Integration (Xvfb + openbox + remotewm-seamless-agent, label: integration) of protocol v3 (ADR 0010) with TWO
 // controller connections ("clients" with an identity) driven through AgentClient:
 //  - both inject input; the remote focus follows the addressed window, focus_owner and the per-window
 //    focus_client are attributed to the client that caused the change, "" when the endpoint did it itself;
@@ -17,8 +17,8 @@
 
 #include "per_window_fixture.h"
 
-using namespace rws::seamless;
-using namespace rws::seamless::testing_support;
+using namespace remotewm::seamless;
+using namespace remotewm::seamless::testing_support;
 using Clock = std::chrono::steady_clock;
 
 namespace {
@@ -116,7 +116,7 @@ protected:
         o.maxProtocolVersion = 3;  // these tests pin the v3 behaviour (v4 is covered in dnd_integration_test)
         Ctl ctl;
         ctl.id = id;
-        ctl.c = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), rws::SessionId::generate(), rws::EndpointId::generate(), o);
+        ctl.c = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
         EXPECT_TRUE(ctl.c->start());
         return ctl;
     }
@@ -139,12 +139,12 @@ protected:
             (a_.c ? a_.c : b_.c)->waitForEvents(15);
         }
     }
-    void ok(Ctl& ctl, const rws::Result<std::uint64_t>& req, const char* what) {
+    void ok(Ctl& ctl, const remotewm::Result<std::uint64_t>& req, const char* what) {
         ASSERT_TRUE(req) << what << ": " << req.error().message;
         ASSERT_TRUE(wait([&] { return ctl.result(*req).has_value(); })) << what << ": no result";
         EXPECT_TRUE(ctl.result(*req)->ok) << what << ": " << ctl.result(*req)->error;
     }
-    std::string error(Ctl& ctl, const rws::Result<std::uint64_t>& req) {
+    std::string error(Ctl& ctl, const remotewm::Result<std::uint64_t>& req) {
         if (!req) return "local: " + req.error().message;
         if (!wait([&] { return ctl.result(*req).has_value(); })) return "no result";
         return ctl.result(*req)->ok ? "ok" : ctl.result(*req)->error;
@@ -179,7 +179,7 @@ protected:
     }
     // A private XDG data tree so the catalogue is exactly what the test wrote. Must precede startSocketAgent().
     void useDataDir() {
-        dataDir_ = ::testing::TempDir() + "/rws_v3_data_" + std::to_string(getpid());
+        dataDir_ = ::testing::TempDir() + "/remotewm_v3_data_" + std::to_string(getpid());
         (void)!std::system(("rm -rf '" + dataDir_ + "' && mkdir -p '" + dataDir_ + "/home/applications' '" + dataDir_ +
                             "/sys/applications/sub' '" + dataDir_ + "/sys/icons/hicolor/128x128/apps' '" + dataDir_ +
                             "/sys/icons/hicolor/32x32/apps' '" + dataDir_ + "/out'").c_str());
@@ -530,26 +530,26 @@ TEST_F(V3Fixture, CatalogueListsLaunchableEntriesAndLaunchStartsARealAppWhoseWin
     if (!haveProgram("xclock")) GTEST_SKIP() << "xclock not installed";
     useDataDir();
     const bool havePng = haveProgram("convert") &&
-                         std::system(("convert -size 128x128 xc:'#ff0000' PNG32:'" + dataDir_ + "/sys/icons/hicolor/128x128/apps/rws-clock.png' && "
-                                      "convert -size 32x32 xc:'#0000ff' PNG32:'" + dataDir_ + "/sys/icons/hicolor/32x32/apps/rws-term.png'").c_str()) == 0;
+                         std::system(("convert -size 128x128 xc:'#ff0000' PNG32:'" + dataDir_ + "/sys/icons/hicolor/128x128/apps/remotewm-clock.png' && "
+                                      "convert -size 32x32 xc:'#0000ff' PNG32:'" + dataDir_ + "/sys/icons/hicolor/32x32/apps/remotewm-term.png'").c_str()) == 0;
     const std::string out = dataDir_ + "/out";
-    entry("sys/applications/rws-clock.desktop",
-          "Type=Application\nName=RWS Clock\nName[de]=Uhr\nGenericName=Clock\nComment=Shows the time\nCategories=Utility;Clock;\n"
-          "Icon=rws-clock\nExec=xclock -name rwsclock -geometry 160x160+700+80 %U\nStartupWMClass=rwsclock\n");
-    entry("sys/applications/sub/rws-term.desktop",  // id: sub-rws-term.desktop
-          "Type=Application\nName=A Terminal\nIcon=rws-term\nExec=xterm -T \"launched term\" -geometry 30x5+700+300 -e sleep 600\n");
+    entry("sys/applications/remotewm-clock.desktop",
+          "Type=Application\nName=RemoteWM Clock\nName[de]=Uhr\nGenericName=Clock\nComment=Shows the time\nCategories=Utility;Clock;\n"
+          "Icon=remotewm-clock\nExec=xclock -name remotewmclock -geometry 160x160+700+80 %U\nStartupWMClass=remotewmclock\n");
+    entry("sys/applications/sub/remotewm-term.desktop",  // id: sub-remotewm-term.desktop
+          "Type=Application\nName=A Terminal\nIcon=remotewm-term\nExec=xterm -T \"launched term\" -geometry 30x5+700+300 -e sleep 600\n");
     // The user's copy wins over the system one (same id).
-    entry("home/applications/rws-clock.desktop",
+    entry("home/applications/remotewm-clock.desktop",
           "Type=Application\nName=My Clock\nGenericName=Clock\nComment=Shows the time\nCategories=Utility;Clock;\n"
-          "Icon=rws-clock\nExec=xclock -name rwsclock -geometry 160x160+700+80 %U\nStartupWMClass=rwsclock\n");
+          "Icon=remotewm-clock\nExec=xclock -name remotewmclock -geometry 160x160+700+80 %U\nStartupWMClass=remotewmclock\n");
     // No shell is involved: this creates one oddly named file and nothing else.
-    entry("sys/applications/rws-touch.desktop",
+    entry("sys/applications/remotewm-touch.desktop",
           "Type=Application\nName=Touch\nPath=" + out + "\nExec=touch \"a b; \\\\$(touch pwned) >c\" %f 100%%\n");
     // Entries a menu would not show - and that therefore cannot be launched either.
     entry("sys/applications/hidden.desktop", "Type=Application\nName=Hidden\nExec=xclock\nHidden=true\n");
     entry("sys/applications/nodisplay.desktop", "Type=Application\nName=NoDisplay\nExec=xclock\nNoDisplay=true\n");
     entry("sys/applications/missing.desktop", "Type=Application\nName=Missing\nExec=xclock\nTryExec=/nonexistent/prog\n");
-    entry("sys/applications/noprog.desktop", "Type=Application\nName=NoProg\nExec=rws-no-such-program --flag\n");
+    entry("sys/applications/noprog.desktop", "Type=Application\nName=NoProg\nExec=remotewm-no-such-program --flag\n");
     entry("sys/applications/link.desktop", "Type=Link\nName=Link\nURL=http://example.invalid/\n");
     entry("sys/applications/gnomeonly.desktop", "Type=Application\nName=GnomeOnly\nExec=xclock\nOnlyShowIn=GNOME;\n");
     entry("sys/applications/badquote.desktop", "Type=Application\nName=BadQuote\nExec=xclock \"unterminated\n");
@@ -568,7 +568,7 @@ TEST_F(V3Fixture, CatalogueListsLaunchableEntriesAndLaunchStartsARealAppWhoseWin
     EXPECT_EQ(listed->req, *req);
     std::vector<std::string> ids;
     for (const auto& app : listed->apps) ids.push_back(app.id);
-    EXPECT_EQ(ids, (std::vector<std::string>{"sub-rws-term.desktop", "rws-clock.desktop", "rws-touch.desktop"})) << "sorted by name";
+    EXPECT_EQ(ids, (std::vector<std::string>{"sub-remotewm-term.desktop", "remotewm-clock.desktop", "remotewm-touch.desktop"})) << "sorted by name";
     const AppEntry clock = listed->apps[1], term = listed->apps[0];
     EXPECT_EQ(clock.name, "My Clock");
     EXPECT_EQ(clock.genericName, "Clock");
@@ -588,22 +588,22 @@ TEST_F(V3Fixture, CatalogueListsLaunchableEntriesAndLaunchStartsARealAppWhoseWin
     }
 
     // Launch by id: the app starts on the endpoint and its window shows up for BOTH clients, matched to its entry.
-    ok(b_, b_.c->launchApp("rws-clock.desktop"), "launch clock");
+    ok(b_, b_.c->launchApp("remotewm-clock.desktop"), "launch clock");
     auto launched = [&](Ctl& ctl) -> std::optional<TrackedWindow> {
         for (const auto& t : ctl.c->windows())
-            if (t.window.wmInstance == "rwsclock") return t;
+            if (t.window.wmInstance == "remotewmclock") return t;
         return std::nullopt;
     };
     ASSERT_TRUE(wait([&] { return launched(a_) && launched(b_); }, 15000)) << "the launched app's window did not appear\n" << both();
     EXPECT_EQ(launched(a_)->window.wmClass, "XClock");
-    EXPECT_EQ(launched(a_)->window.desktopFile, "rws-clock.desktop");
-    EXPECT_EQ(launched(b_)->window.desktopFile, "rws-clock.desktop");
+    EXPECT_EQ(launched(a_)->window.desktopFile, "remotewm-clock.desktop");
+    EXPECT_EQ(launched(b_)->window.desktopFile, "remotewm-clock.desktop");
     EXPECT_EQ(launched(a_)->window.rect.w, 160) << "the Exec arguments were passed (and %U dropped)";
-    ok(a_, a_.c->launchApp("sub-rws-term.desktop"), "launch terminal");
+    ok(a_, a_.c->launchApp("sub-remotewm-term.desktop"), "launch terminal");
     ASSERT_TRUE(wait([&] { return a_.find("launched term") && b_.find("launched term"); }, 15000)) << both();
 
     // Quoting and field codes, without a shell.
-    ok(a_, a_.c->launchApp("rws-touch.desktop"), "launch touch");
+    ok(a_, a_.c->launchApp("remotewm-touch.desktop"), "launch touch");
     ASSERT_TRUE(wait([&] { return access((out + "/a b; $(touch pwned) >c").c_str(), F_OK) == 0; }, 5000))
         << "the quoted argument did not arrive as one literal argument (in the entry's Path)";
     EXPECT_EQ(access((out + "/100%").c_str(), F_OK), 0) << "%% is a literal percent sign";
@@ -614,7 +614,7 @@ TEST_F(V3Fixture, CatalogueListsLaunchableEntriesAndLaunchStartsARealAppWhoseWin
                            "gnomeonly.desktop", "badquote.desktop", "masked.desktop", "xclock.desktop"})
         EXPECT_EQ(error(a_, a_.c->launchApp(id)), "unknown_app") << id;
     // Not ids at all: refused before anything is sent.
-    for (const char* id : {"xclock", "../sys/applications/rws-clock.desktop", "/usr/bin/xclock", "rws-clock.desktop; xclock"})
+    for (const char* id : {"xclock", "../sys/applications/remotewm-clock.desktop", "/usr/bin/xclock", "remotewm-clock.desktop; xclock"})
         EXPECT_FALSE(a_.c->launchApp(id)) << id;
 
     // A new entry is picked up without restarting the agent.
@@ -636,7 +636,7 @@ TEST_F(V3Fixture, V1AndV2ConnectionsNextToV3ClientsSeeExactlyTheV2Wire) {
     // An old controller: AgentClient without an identity speaks v2 and owns input among v2 controllers.
     AgentClientOptions o;
     o.backoffInitialMs = 50;
-    client_ = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), rws::SessionId::generate(), rws::EndpointId::generate(), o);
+    client_ = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
     ASSERT_TRUE(client_->start());
     ASSERT_TRUE(until([&] { return client_->protocolVersion() == 2 && find("compat") && client_->capabilities().inputInjection; }));
     const RemoteWindowId win = find("compat")->window.id;

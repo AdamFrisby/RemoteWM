@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Window
-import Rws.Render
+import RemoteWM.Render
 
 // One remote application window as a real local top-level window (ADR 0009). The frame, title strip and
 // trust-zone badge are drawn locally in the owning endpoint's host colour — never from remote pixels — so
@@ -14,9 +14,9 @@ Window {
     id: win
     required property var item      // remoteWindow row
     property var seamlessHost: null
-    property string rwsWindowId: item.id     // read by the shell's event filter
+    property string remotewmWindowId: item.id     // read by the shell's event filter
     readonly property bool popup: item.popup === true
-    property bool rwsPopup: popup            // composed above its parent in screenshots
+    property bool remotewmPopup: popup            // composed above its parent in screenshots
     property var ep: backend.endpointsById[item.endpointId] || ({})
     readonly property color hostColour: ep.colour || Theme.idle
     readonly property int frame: popup ? 1 : 3

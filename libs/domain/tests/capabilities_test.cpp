@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
 
-#include "rws/domain/capabilities.h"
+#include "remotewm/domain/capabilities.h"
 
-using namespace rws;
-using namespace rws::domain;
+using namespace remotewm;
+using namespace remotewm::domain;
 using nlohmann::json;
 
 namespace {

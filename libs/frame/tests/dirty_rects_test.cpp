@@ -2,9 +2,9 @@
 
 #include <limits>
 
-#include "rws/frame/dirty_rects.h"
+#include "remotewm/frame/dirty_rects.h"
 
-using namespace rws::frame;
+using namespace remotewm::frame;
 
 TEST(DirtyRects, ClampBasics) {
     EXPECT_EQ(clampRect({10, 10, 20, 20}, 100, 100), (Rect{10, 10, 20, 20}));

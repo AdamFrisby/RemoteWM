@@ -1,5 +1,5 @@
 // Binary frame channel codec (protocol v2): round trips, caps and a hostile-input table.
-#include "rws/seamless/frame_codec.h"
+#include "remotewm/seamless/frame_codec.h"
 
 #include <gtest/gtest.h>
 #include <zlib.h>
@@ -8,8 +8,8 @@
 #include <functional>
 #include <random>
 
-using namespace rws::seamless;
-using rws::ErrorCode;
+using namespace remotewm::seamless;
+using remotewm::ErrorCode;
 
 namespace {
 std::span<const std::byte> bytes(const std::string& s) { return std::as_bytes(std::span(s.data(), s.size())); }

@@ -1,6 +1,6 @@
 // Clipboard brokerage (design 16). Text only in P0. Contents are never logged.
 syntax = "proto3";
-package rws.v1;
+package remotewm.v1;
 
 import "common.proto";
 

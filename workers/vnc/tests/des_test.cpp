@@ -5,9 +5,9 @@
 #include <cstring>
 #include <random>
 
-#include "rws/rfb/des.h"
+#include "remotewm/rfb/des.h"
 
-using namespace rws::rfb;
+using namespace remotewm::rfb;
 
 namespace {
 std::array<std::uint8_t, 8> hex8(const char* s) {

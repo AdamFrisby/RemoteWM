@@ -4,10 +4,10 @@
 #include <utility>
 #include <vector>
 
-#include "rws/session/state_machine.h"
+#include "remotewm/session/state_machine.h"
 
-using namespace rws;
-using namespace rws::session;
+using namespace remotewm;
+using namespace remotewm::session;
 using S = SessionState;
 using E = SessionEvent;
 

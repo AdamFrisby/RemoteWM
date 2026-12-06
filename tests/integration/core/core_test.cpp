@@ -1,7 +1,7 @@
-// rws-core integration tests (lifecycle, identity, credentials, restart, hostile input).
+// remotewm-core integration tests (lifecycle, identity, credentials, restart, hostile input).
 #include "core_fixture.h"
 
-using namespace rws_core_test;
+using namespace remotewm_core_test;
 
 namespace {
 
@@ -401,7 +401,7 @@ TEST_F(CoreTest, RestartPersistsStateAndLeaksNoSecrets) {
 
     // No secret bytes in SQLite (incl. WAL/backups), in any state file, or in the logs.
     const fs::path dataDir(data_.toStdString());
-    auto hits = storage::scanForSecrets(dataDir / "rws.sqlite", {kPassword});
+    auto hits = storage::scanForSecrets(dataDir / "remotewm.sqlite", {kPassword});
     ASSERT_TRUE(hits.has_value()) << hits.error().message;
     EXPECT_TRUE(hits->empty());
     int files = 0;
@@ -471,17 +471,17 @@ TEST_F(CoreTest, MalformedAndOversizedMessagesAreRejected) {
 }
 
 
-// Real-endpoint smoke test (skipped unless configured). xrdp (127.0.0.1:13389) needs RWS_SMOKE_RDP_NLA=0;
-// RWS_SMOKE_RDP_DRIVE=1 also asks for a read-only drive redirection.
-// Run with RWS_DOCKER_ARGS="--network host" and e.g.
-//   RWS_SMOKE_VNC=127.0.0.1:15901 RWS_SMOKE_RDP=127.0.0.1:13390 RWS_SMOKE_PASSWORD=rwstest1 RWS_SMOKE_USER=rws
-//   RWS_SMOKE_VNC_AGENT=tcp:15951   (optional: seamless agent locator for the VNC endpoint)
-// against tests/integration/endpoints, using the real rws-vnc-worker / rws-rdp-worker next to the test binary.
+// Real-endpoint smoke test (skipped unless configured). xrdp (127.0.0.1:13389) needs REMOTEWM_SMOKE_RDP_NLA=0;
+// REMOTEWM_SMOKE_RDP_DRIVE=1 also asks for a read-only drive redirection.
+// Run with REMOTEWM_DOCKER_ARGS="--network host" and e.g.
+//   REMOTEWM_SMOKE_VNC=127.0.0.1:15901 REMOTEWM_SMOKE_RDP=127.0.0.1:13390 REMOTEWM_SMOKE_PASSWORD=rwstest1 REMOTEWM_SMOKE_USER=rws
+//   REMOTEWM_SMOKE_VNC_AGENT=tcp:15951   (optional: seamless agent locator for the VNC endpoint)
+// against tests/integration/endpoints, using the real remotewm-vnc-worker / remotewm-rdp-worker next to the test binary.
 TEST_F(CoreTest, RealEndpointSmoke) {
-    const QByteArray vnc = qgetenv("RWS_SMOKE_VNC"), rdp = qgetenv("RWS_SMOKE_RDP");
-    if (vnc.isEmpty() && rdp.isEmpty()) GTEST_SKIP() << "RWS_SMOKE_VNC / RWS_SMOKE_RDP not set";
-    const std::string password = qgetenv("RWS_SMOKE_PASSWORD").toStdString();
-    const std::string user = qgetenv("RWS_SMOKE_USER").toStdString();
+    const QByteArray vnc = qgetenv("REMOTEWM_SMOKE_VNC"), rdp = qgetenv("REMOTEWM_SMOKE_RDP");
+    if (vnc.isEmpty() && rdp.isEmpty()) GTEST_SKIP() << "REMOTEWM_SMOKE_VNC / REMOTEWM_SMOKE_RDP not set";
+    const std::string password = qgetenv("REMOTEWM_SMOKE_PASSWORD").toStdString();
+    const std::string user = qgetenv("REMOTEWM_SMOKE_USER").toStdString();
     subscribe();
 
     auto run = [&](const std::string& name, v1::Protocol protocol, const QByteArray& target, const std::string& agent) {
@@ -510,17 +510,17 @@ TEST_F(CoreTest, RealEndpointSmoke) {
         p->set_is_default(true);
         p->set_username(user);
         p->set_credential_id(credResp.set_credential().credential().id());
-        if (protocol == v1::PROTOCOL_VNC && qgetenv("RWS_SMOKE_VNC_LEVEL") == "tofu") {
+        if (protocol == v1::PROTOCOL_VNC && qgetenv("REMOTEWM_SMOKE_VNC_LEVEL") == "tofu") {
             p->mutable_security()->set_level(v1::SECURITY_LEVEL_TRUST_ON_FIRST_USE);  // VeNCrypt X509 endpoint
         } else if (protocol == v1::PROTOCOL_VNC) {
             p->mutable_security()->set_level(v1::SECURITY_LEVEL_ALLOW_UNENCRYPTED);
             p->mutable_security()->set_allow_legacy_vnc_auth(true);
         } else {
             p->mutable_security()->set_level(v1::SECURITY_LEVEL_TRUST_ON_FIRST_USE);
-            p->mutable_security()->set_require_nla(qgetenv("RWS_SMOKE_RDP_NLA") != "0");  // xrdp: RWS_SMOKE_RDP_NLA=0
+            p->mutable_security()->set_require_nla(qgetenv("REMOTEWM_SMOKE_RDP_NLA") != "0");  // xrdp: REMOTEWM_SMOKE_RDP_NLA=0
             p->mutable_clipboard_policy()->set_direction(v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL);
-            if (qgetenv("RWS_SMOKE_RDP_DRIVE") == "1") p->set_drive_redirection(v1::DRIVE_REDIRECTION_MODE_READ_ONLY);
-            if (const QByteArray size = qgetenv("RWS_SMOKE_RDP_SIZE"); !size.isEmpty()) {  // e.g. 1024x768
+            if (qgetenv("REMOTEWM_SMOKE_RDP_DRIVE") == "1") p->set_drive_redirection(v1::DRIVE_REDIRECTION_MODE_READ_ONLY);
+            if (const QByteArray size = qgetenv("REMOTEWM_SMOKE_RDP_SIZE"); !size.isEmpty()) {  // e.g. 1024x768
                 p->mutable_display()->set_width(size.split('x').value(0).toUInt());
                 p->mutable_display()->set_height(size.split('x').value(1).toUInt());
             }
@@ -604,7 +604,7 @@ TEST_F(CoreTest, RealEndpointSmoke) {
                         name.c_str(), caps.video().dynamic_resolution(), caps.video().multi_monitor(), caps.audio().playback(),
                         caps.drive_redirection(), caps.drive_redirection_read_only(), caps.clipboard().html(), caps.clipboard().images(),
                         static_cast<int>(client_->hasRingFd(cur.surfaces(0).surface_id())));
-            if (qgetenv("RWS_SMOKE_RDP_DRIVE") == "1") {
+            if (qgetenv("REMOTEWM_SMOKE_RDP_DRIVE") == "1") {
                 EXPECT_FALSE(cur.drive_directory().empty());
                 EXPECT_TRUE(cur.drive_read_only());
                 EXPECT_EQ(caps.drive_redirection(), caps.drive_redirection_read_only()) << "a read-only request is never negotiated read-write";
@@ -650,7 +650,7 @@ TEST_F(CoreTest, RealEndpointSmoke) {
         EXPECT_EQ(client_->invoke("session.disconnect", {{"endpoint", name}}).error().code(), v1::ERROR_CODE_OK);
         EXPECT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
     };
-    if (!vnc.isEmpty()) run("smoke-vnc", v1::PROTOCOL_VNC, vnc, qgetenv("RWS_SMOKE_VNC_AGENT").toStdString());
+    if (!vnc.isEmpty()) run("smoke-vnc", v1::PROTOCOL_VNC, vnc, qgetenv("REMOTEWM_SMOKE_VNC_AGENT").toStdString());
     if (!rdp.isEmpty()) run("smoke-rdp", v1::PROTOCOL_RDP, rdp, {});
     if (!password.empty()) {
         std::lock_guard lock(g_logMutex);
@@ -663,7 +663,7 @@ TEST_F(CoreTest, RealEndpointSmoke) {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     ::testing::InitGoogleTest(&argc, argv);
-    rws::log::setSink([](rws::log::Level, std::string_view, std::string_view, const std::string& line) {
+    remotewm::log::setSink([](remotewm::log::Level, std::string_view, std::string_view, const std::string& line) {
         std::lock_guard lock(g_logMutex);
         g_logs += line;
         g_logs += '\n';

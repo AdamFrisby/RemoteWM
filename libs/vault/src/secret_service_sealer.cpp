@@ -2,21 +2,22 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 
-#include "rws/vault/key_sealer.h"
-#include "rws/vault/record_crypto.h"
+#include "remotewm/vault/key_sealer.h"
+#include "remotewm/vault/record_crypto.h"
 
-#ifdef RWS_VAULT_HAVE_LIBSECRET
+#ifdef REMOTEWM_VAULT_HAVE_LIBSECRET
 #include <libsecret/secret.h>
 #include <sodium.h>
 #include <unistd.h>
 #endif
 
-namespace rws::vault {
+namespace remotewm::vault {
 
 SecretServiceSealer::SecretServiceSealer(std::string vaultName) : vaultName_(std::move(vaultName)) {}
 
-#ifndef RWS_VAULT_HAVE_LIBSECRET
+#ifndef REMOTEWM_VAULT_HAVE_LIBSECRET
 
 Status SecretServiceSealer::probe() { return fail(ErrorCode::Unsupported, "built without libsecret"); }
 Status SecretServiceSealer::seal(const SecureBuffer&) { return probe(); }
@@ -26,15 +27,24 @@ Status SecretServiceSealer::erase() { return probe(); }
 #else
 
 namespace {
+constexpr const char* kApplication = "remotewm";
+// Keyring items written before the RemoteWM rename: read once, re-stored under the current schema, then cleared.
+constexpr const char* kLegacyApplication = "rws";
+
+SecretSchema makeSchema(const char* name) {
+    SecretSchema v{};
+    v.name = name;
+    v.flags = SECRET_SCHEMA_NONE;
+    v.attributes[0] = {"application", SECRET_SCHEMA_ATTRIBUTE_STRING};
+    v.attributes[1] = {"vault", SECRET_SCHEMA_ATTRIBUTE_STRING};
+    return v;
+}
 const SecretSchema* schema() {
-    static const SecretSchema s = [] {
-        SecretSchema v{};
-        v.name = "io.rws.VaultKey";
-        v.flags = SECRET_SCHEMA_NONE;
-        v.attributes[0] = {"application", SECRET_SCHEMA_ATTRIBUTE_STRING};
-        v.attributes[1] = {"vault", SECRET_SCHEMA_ATTRIBUTE_STRING};
-        return v;
-    }();
+    static const SecretSchema s = makeSchema("io.remotewm.VaultKey");
+    return &s;
+}
+const SecretSchema* legacySchema() {
+    static const SecretSchema s = makeSchema("io.rws.VaultKey");
     return &s;
 }
 
@@ -48,6 +58,20 @@ Error takeError(GError* err, ErrorCode fallback, const char* what) {
         g_error_free(err);
     }
     return e;
+}
+
+// Hex text from the keyring -> key bytes in secure memory. Frees (wipes) `hex`.
+Result<SecureBuffer> decodeHexKey(gchar* hex) {
+    auto key = SecureBuffer::allocate(kVaultKeyBytes);
+    Result<SecureBuffer> out = fail(ErrorCode::ProtocolError, "vault key in keyring malformed");
+    std::size_t binLen = 0;
+    if (key && std::strlen(hex) == kVaultKeyBytes * 2 &&
+        sodium_hex2bin(key->data(), key->size(), hex, kVaultKeyBytes * 2, nullptr, &binLen, nullptr) == 0 &&
+        binLen == kVaultKeyBytes) {
+        out = std::move(*key);
+    }
+    secret_password_free(hex);  // wipes
+    return out;
 }
 
 bool sessionBusPlausible() {
@@ -77,10 +101,10 @@ Status SecretServiceSealer::seal(const SecureBuffer& vaultKey) {
     if (!hex) return std::unexpected(hex.error());
     sodium_bin2hex(reinterpret_cast<char*>(hex->data()), hex->size(), vaultKey.data(), vaultKey.size());
     GError* err = nullptr;
-    const std::string label = "Remote Workspace Shell vault key (" + vaultName_ + ")";
+    const std::string label = "RemoteWM vault key (" + vaultName_ + ")";
     gboolean ok = secret_password_store_sync(schema(), SECRET_COLLECTION_DEFAULT, label.c_str(),
                                              reinterpret_cast<const char*>(hex->data()), nullptr, &err,
-                                             "application", "rws", "vault", vaultName_.c_str(), nullptr);
+                                             "application", kApplication, "vault", vaultName_.c_str(), nullptr);
     if (!ok) return std::unexpected(takeError(err, ErrorCode::Unavailable, "storing vault key in keyring failed"));
     return {};
 }
@@ -89,30 +113,35 @@ Result<SecureBuffer> SecretServiceSealer::unseal() {
     if (auto st = probe(); !st) return std::unexpected(st.error());
     GError* err = nullptr;
     // Non-pageable variant keeps the looked-up value in libsecret's locked pool.
-    gchar* hex = secret_password_lookup_nonpageable_sync(schema(), nullptr, &err, "application", "rws", "vault",
+    gchar* hex = secret_password_lookup_nonpageable_sync(schema(), nullptr, &err, "application", kApplication, "vault",
                                                          vaultName_.c_str(), nullptr);
     if (err) return std::unexpected(takeError(err, ErrorCode::Unavailable, "keyring lookup failed"));
+    if (hex) return decodeHexKey(hex);
+
+    hex = secret_password_lookup_nonpageable_sync(legacySchema(), nullptr, &err, "application", kLegacyApplication,
+                                                  "vault", vaultName_.c_str(), nullptr);
+    if (err) return std::unexpected(takeError(err, ErrorCode::Unavailable, "keyring lookup failed"));
     if (!hex) return fail(ErrorCode::NotFound, "no vault key in keyring (or keyring locked)");
-    auto key = SecureBuffer::allocate(kVaultKeyBytes);
-    Result<SecureBuffer> out = fail(ErrorCode::ProtocolError, "vault key in keyring malformed");
-    std::size_t binLen = 0;
-    if (key && std::strlen(hex) == kVaultKeyBytes * 2 &&
-        sodium_hex2bin(key->data(), key->size(), hex, kVaultKeyBytes * 2, nullptr, &binLen, nullptr) == 0 &&
-        binLen == kVaultKeyBytes) {
-        out = std::move(*key);
+    auto key = decodeHexKey(hex);
+    // Move the key to the current schema; the legacy item is cleared only once the new one is stored.
+    if (key && seal(*key)) {
+        secret_password_clear_sync(legacySchema(), nullptr, &err, "application", kLegacyApplication, "vault",
+                                   vaultName_.c_str(), nullptr);
+        if (err) g_error_free(err);
     }
-    secret_password_free(hex);  // wipes
-    return out;
+    return key;
 }
 
 Status SecretServiceSealer::erase() {
     if (auto st = probe(); !st) return st;
-    GError* err = nullptr;
-    secret_password_clear_sync(schema(), nullptr, &err, "application", "rws", "vault", vaultName_.c_str(), nullptr);
-    if (err) return std::unexpected(takeError(err, ErrorCode::Unavailable, "keyring clear failed"));
+    for (auto [s, app] : {std::pair{schema(), kApplication}, std::pair{legacySchema(), kLegacyApplication}}) {
+        GError* err = nullptr;
+        secret_password_clear_sync(s, nullptr, &err, "application", app, "vault", vaultName_.c_str(), nullptr);
+        if (err) return std::unexpected(takeError(err, ErrorCode::Unavailable, "keyring clear failed"));
+    }
     return {};
 }
 
 #endif
 
-}  // namespace rws::vault
+}  // namespace remotewm::vault

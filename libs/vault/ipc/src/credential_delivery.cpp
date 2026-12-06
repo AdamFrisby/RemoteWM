@@ -1,9 +1,9 @@
-#include "rws/vault/credential_delivery.h"
+#include "remotewm/vault/credential_delivery.h"
 
 #include <string>
 #include <utility>
 
-namespace rws::vault {
+namespace remotewm::vault {
 
 namespace {
 
@@ -92,4 +92,4 @@ Result<SecureBuffer> receiveCredential(v1::ProvideCredential& credential, ipc::R
     return fail(ErrorCode::Cancelled, "no credential provided");
 }
 
-}  // namespace rws::vault
+}  // namespace remotewm::vault

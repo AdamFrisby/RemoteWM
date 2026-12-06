@@ -1,4 +1,4 @@
-// rws-mock-worker: simulated protocol worker implementing docs/protocol/worker-launch.md.
+// remotewm-mock-worker: simulated protocol worker implementing docs/protocol/worker-launch.md.
 // Behaviour is scripted through Connect.protocol_options (all optional):
 //   mock.width / mock.height     surface size (default 320x200)
 //   mock.fingerprint             peer fingerprint to report (enables the identity step)
@@ -50,14 +50,14 @@
 // Transport (docs/protocol/worker-launch.md): by default the ring is a sealed memfd attached to
 // FrameSurfaceCreated and credentials arrive through the one-shot descriptor (hello declares
 // accepts_fd_credentials / publishes_fd_rings). Command-line flags, also read from the
-// environment variable RWS_MOCK_WORKER_FLAGS (space separated; core launches workers with a
+// environment variable REMOTEWM_MOCK_WORKER_FLAGS (space separated; core launches workers with a
 // fixed argv), select the legacy behaviour so tests cover both:
 //   --legacy-rings         named POSIX shm ring announced by shm_name
 //   --legacy-credentials   inline_secret accepted (and accepts_fd_credentials not declared)
 // Metrics: frames_published = frames; bytes_sent = input events received; bytes_received =
 // ReleaseAllInput count; input_latency_us_avg = now - event.monotonic_time_ns averaged since the
 // last report. SetVisibility.target_fps is honoured (0 = tier default). Input contents are never logged.
-#include "rws/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
+#include "remotewm/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
 
 #include <cstdio>
 #include <cstdlib>
@@ -78,14 +78,14 @@
 
 #include <unistd.h>
 
-#include "rws/base/ids.h"
-#include "rws/base/log.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/client.h"
-#include "rws/vault/credential_delivery.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/base/log.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/client.h"
+#include "remotewm/vault/credential_delivery.h"
 #include "worker_control.pb.h"
 
-using namespace rws;
+using namespace remotewm;
 
 namespace {
 
@@ -269,7 +269,7 @@ private:
                 const auto& p = m.set_audio_policy().policy();
                 record("audio mode=" + std::to_string(static_cast<int>(p.mode())) + " playback=" +
                        (p.playback_enabled() ? "1" : "0") + " volume=" + std::to_string(p.volume()));
-                if (opt("mock.audio") == "1" && phase_ == Phase::Connected) {  // like rws-rdp-worker: muted until told otherwise
+                if (opt("mock.audio") == "1" && phase_ == Phase::Connected) {  // like remotewm-rdp-worker: muted until told otherwise
                     v1::WorkerToCore r;
                     auto* a = r.mutable_audio_format_changed();
                     a->set_sample_rate(48000);
@@ -1004,13 +1004,13 @@ std::string unhex(const std::string& hex) {
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
-    log::setProcessName("rws-mock-worker");
+    log::setProcessName("remotewm-mock-worker");
     QString ipcPath;
     std::optional<SessionId> session;
     bool tokenStdin = false;
     bool legacyRings = false, legacyCredentials = false;
     QStringList args = app.arguments();
-    args += QString::fromLocal8Bit(qgetenv("RWS_MOCK_WORKER_FLAGS")).split(' ', Qt::SkipEmptyParts);
+    args += QString::fromLocal8Bit(qgetenv("REMOTEWM_MOCK_WORKER_FLAGS")).split(' ', Qt::SkipEmptyParts);
     for (int i = 1; i < args.size(); ++i) {
         if (args[i] == "--legacy-rings") legacyRings = true;
         if (args[i] == "--legacy-credentials") legacyCredentials = true;
@@ -1019,7 +1019,7 @@ int main(int argc, char** argv) {
         else if (args[i] == "--token-stdin") tokenStdin = true;
     }
     if (!session || ipcPath.isEmpty() || !tokenStdin) {
-        std::fprintf(stderr, "usage: rws-mock-worker --session-id <uuid> --ipc <socket> --token-stdin "
+        std::fprintf(stderr, "usage: remotewm-mock-worker --session-id <uuid> --ipc <socket> --token-stdin "
                              "[--legacy-rings] [--legacy-credentials]\n");
         return 64;
     }

@@ -1,18 +1,18 @@
 // runSender (sender.h): the product sender loop over a fake capture and the real UDP transport: frames reach a
 // ReceiverSession, input reaches the injector, and session mode ends the sender when no client arrives / when the
-// client goes silent (what rws-companion and rws-host rely on to reap per-session senders).
+// client goes silent (what remotewm-companion and remotewm-host rely on to reap per-session senders).
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <mutex>
 #include <thread>
 
-#include "rws/stream/sender.h"
-#include "rws/stream/session.h"
-#include "rws/stream/udp_transport.h"
+#include "remotewm/stream/sender.h"
+#include "remotewm/stream/session.h"
+#include "remotewm/stream/udp_transport.h"
 #include "test_support.h"
 
-using namespace rws::stream;
+using namespace remotewm::stream;
 
 namespace {
 

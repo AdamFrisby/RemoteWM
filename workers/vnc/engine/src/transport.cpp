@@ -1,4 +1,4 @@
-#include "rws/rfb/transport.h"
+#include "remotewm/rfb/transport.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -16,7 +16,7 @@
 #include <cerrno>
 #include <cstring>
 
-namespace rws::rfb {
+namespace remotewm::rfb {
 
 // ------------------------------------------------------------------ TCP
 
@@ -288,4 +288,4 @@ CertificateInfo TlsTransport::peerInfo() const {
     return info;
 }
 
-}  // namespace rws::rfb
+}  // namespace remotewm::rfb

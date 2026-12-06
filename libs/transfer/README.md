@@ -1,6 +1,6 @@
 # libs/transfer — file transfers for drag and drop (ADR 0012)
 
-Pure C++23, no Qt. `rws::transfer`, target `rws::transfer`. Used by `libs/seamless` (protocol v4, `AgentClient`),
+Pure C++23, no Qt. `remotewm::transfer`, target `remotewm::transfer`. Used by `libs/seamless` (protocol v4, `AgentClient`),
 `tools/seamless-agent`, and — Phase 2 — by `apps/core` (orchestration, local staging) and `workers/rdp`
 (cliprdr file streams). POSIX today (Linux, macOS); on Windows only the portable part builds (manifests,
 sanitisation, message codec, `Sender`) until the Phase 3 Windows staging lands.
@@ -42,7 +42,7 @@ always runs to completion; then the files are ordinary staged files.
 ## Sending (Phase 2: core, RDP worker)
 
 ```cpp
-using namespace rws::transfer;
+using namespace remotewm::transfer;
 // 1. The user dropped local files (paths from text/uri-list; only local files, remote URLs refused before this).
 auto local = buildManifest(paths);                    // symlinks / special files skipped (local->skipped, with reasons)
 if (!local) ...                                       // ResourceExhausted: over the ADR limits, InvalidArgument: relative path
@@ -71,7 +71,7 @@ and never opens a path itself.
 ## Receiving (Phase 2: core for drag-out; the agent for drops)
 
 ```cpp
-auto root = StagingRoot::open(xdgCacheHome + "/rws/drops");   // created 0700; refused if not owned by us / a symlink
+auto root = StagingRoot::open(xdgCacheHome + "/remotewm/drops");   // created 0700; refused if not owned by us / a symlink
 ReceiverOptions o;                                              // limits, target OS, window, parallelism, wake hook
 o.wake = [&] { wakeMyTransportLoop(); };                        // demand reads from other threads need the loop
 auto r = Receiver::create(offer, root, o);                      // validates + sanitises + creates <root>/<id>/files/...

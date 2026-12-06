@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Check a test endpoint's rws-seamless-agent (ADR 0009, protocol v1 + v2) from the host. Stdlib only.
+"""Check a test endpoint's remotewm-seamless-agent (ADR 0009, protocol v1 + v2) from the host. Stdlib only.
 
    seamless_check.py HOST PORT [--exec CONTAINER] [--min-windows N] [--expect-title SUBSTR]... [--focus]
                                [--per-window] [--stream-title SUBSTR --stream-colour '#rrggbb']
 
 The agent serves up to four controllers at once (one of them owns input, the others observe), so this check
-normally runs next to a connected demo rws-core. Only if the agent refuses the connection (hello with
+normally runs next to a connected demo remotewm-core. Only if the agent refuses the connection (hello with
 "error":"busy": all slots taken) or sends no hello at all, and --exec is given, the same checks run against a
-private agent instance started inside the container with `docker exec ... rws-seamless-agent --stdio`.
+private agent instance started inside the container with `docker exec ... remotewm-seamless-agent --stdio`.
 
 --per-window negotiates protocol v2 and checks the binary frame channel: every mapped window delivers a
 complete keyframe that decodes to exactly width*height*4 bytes, the ticking label window then delivers a
@@ -39,8 +39,8 @@ class Conn:
 
     @staticmethod
     def docker(container):
-        p = subprocess.Popen(["docker", "exec", "-i", "-u", "rws", "-e", "DISPLAY=:1", container,
-                              "/opt/rws-seamless/rws-seamless-agent", "--stdio"],
+        p = subprocess.Popen(["docker", "exec", "-i", "-u", "remotewm", "-e", "DISPLAY=:1", container,
+                              "/opt/remotewm-seamless/remotewm-seamless-agent", "--stdio"],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
         def close():
             try: p.stdin.close()
@@ -183,7 +183,7 @@ def check(c, a, where, via):
             if ack.get("type") == "hello_ack": break
         if not (ack.get("frames") and ack.get("version") == 2 and ack.get("req") == 10):
             return f"per-window capture not acknowledged: {ack}"
-        # Input is exclusive: when another controller (a demo rws-core) owns it we are an observer, and the
+        # Input is exclusive: when another controller (a demo remotewm-core) owns it we are an observer, and the
         # agent has to say so.
         owner = bool(ack.get("input"))
         if not owner and "owned by another controller" not in ack.get("reason", ""):

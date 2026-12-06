@@ -1,11 +1,11 @@
-// Host statistics of rws-seamless-agent (protocol v3 `stats`), read from /proc. Linux only; values that cannot
+// Host statistics of remotewm-seamless-agent (protocol v3 `stats`), read from /proc. Linux only; values that cannot
 // be read are reported as 0.
 #pragma once
 #include <cstdint>
 
-#include "rws/seamless/protocol.h"
+#include "remotewm/seamless/protocol.h"
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 // Cumulative CPU time of all CPUs (/proc/stat "cpu" line, in clock ticks).
 struct CpuSample {
@@ -19,4 +19,4 @@ double cpuPercent(const CpuSample& before, const CpuSample& now);
 // Everything except cpuPercent and windows, which the caller fills in.
 seamless::HostStats readHostStats();
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

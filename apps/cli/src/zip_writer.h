@@ -4,7 +4,7 @@
 #include <utility>
 #include <vector>
 
-namespace rws::cli {
+namespace remotewm::cli {
 // entries: (file name, contents). Returns the complete archive bytes.
 std::string buildStoredZip(const std::vector<std::pair<std::string, std::string>>& entries);
-}  // namespace rws::cli
+}  // namespace remotewm::cli

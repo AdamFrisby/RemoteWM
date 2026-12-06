@@ -1,9 +1,9 @@
 #include <unordered_map>
 
-#include "rws/storage/store.h"
+#include "remotewm/storage/store.h"
 #include "table.h"
 
-namespace rws::storage {
+namespace remotewm::storage {
 
 using json = detail::Json;
 
@@ -36,7 +36,7 @@ Result<std::string> Store::exportJson(const ExportOptions& options) {
     auto version = currentSchemaVersion(*db_);
     if (!version) return std::unexpected(version.error());
     json doc = json::object();
-    doc["format"] = "rws-export";
+    doc["format"] = "remotewm-export";
     doc["format_version"] = kExportFormatVersion;
     doc["schema_version"] = *version;
     doc["exported_at"] = json(nowMs());
@@ -54,7 +54,7 @@ Result<std::string> Store::exportJson(const ExportOptions& options) {
 }
 
 Result<ImportReport> Store::importJson(std::string_view text, ImportMode mode) {
-    auto doc = parseDocument(text, "rws-export", kExportFormatVersion);
+    auto doc = parseDocument(text, "remotewm-export", kExportFormatVersion);
     if (!doc) return std::unexpected(doc.error());
     const json* tables = doc->find("tables");
     if (!tables || !tables->is_object()) return fail(ErrorCode::InvalidArgument, "import: missing tables");
@@ -89,7 +89,7 @@ Result<std::string> Store::exportWorkspaceJson(const WorkspaceId& id, int indent
     auto version = currentSchemaVersion(*db_);
     if (!version) return std::unexpected(version.error());
     json doc = json::object();
-    doc["format"] = "rws-workspace";
+    doc["format"] = "remotewm-workspace";
     doc["format_version"] = kWorkspaceFormatVersion;
     doc["schema_version"] = *version;
     doc["exported_at"] = json(nowMs());
@@ -103,7 +103,7 @@ Result<std::string> Store::exportWorkspaceJson(const WorkspaceId& id, int indent
 }
 
 Result<ImportReport> Store::importWorkspaceJson(std::string_view text, bool newIds) {
-    auto doc = parseDocument(text, "rws-workspace", kWorkspaceFormatVersion);
+    auto doc = parseDocument(text, "remotewm-workspace", kWorkspaceFormatVersion);
     if (!doc) return std::unexpected(doc.error());
     if (!doc->contains("workspace")) return fail(ErrorCode::InvalidArgument, "import: missing workspace");
     WorkspaceBundle b;
@@ -179,4 +179,4 @@ Result<ImportReport> Store::importWorkspaceJson(std::string_view text, bool newI
     return report;
 }
 
-}  // namespace rws::storage
+}  // namespace remotewm::storage

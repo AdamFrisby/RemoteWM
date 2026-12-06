@@ -1,5 +1,5 @@
-// rws-stream-transport-bench: CPU cost and burst behaviour of the two transports, in one process over loopback.
-//   rws-stream-transport-bench [--mbytes 2000] [--burst-kb 600] [--keys DIR]
+// remotewm-stream-transport-bench: CPU cost and burst behaviour of the two transports, in one process over loopback.
+//   remotewm-stream-transport-bench [--mbytes 2000] [--burst-kb 600] [--keys DIR]
 // Sender thread pushes Video messages (1176-byte fragments) as fast as the transport accepts them; the receiver
 // thread counts. Reports throughput and CPU-seconds per GB on each side (CLOCK_THREAD_CPUTIME_ID), and the time to
 // deliver an isolated burst (a keyframe after idle) under the transport's pacing / congestion control.
@@ -11,11 +11,11 @@
 #include <string>
 #include <thread>
 
-#include "rws/stream/packetizer.h"
-#include "rws/stream/session.h"
-#include "rws/stream/transport_factory.h"
+#include "remotewm/stream/packetizer.h"
+#include "remotewm/stream/session.h"
+#include "remotewm/stream/transport_factory.h"
 
-using namespace rws::stream;
+using namespace remotewm::stream;
 
 namespace {
 double threadCpu() {

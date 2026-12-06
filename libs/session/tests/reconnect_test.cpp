@@ -2,9 +2,9 @@
 
 #include <random>
 
-#include "rws/session/reconnect.h"
+#include "remotewm/session/reconnect.h"
 
-using namespace rws::session;
+using namespace remotewm::session;
 using F = FailureCategory;
 using A = ReconnectAction;
 

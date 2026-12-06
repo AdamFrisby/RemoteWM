@@ -1,9 +1,9 @@
-#include "rws/stream/session.h"
+#include "remotewm/stream/session.h"
 
 #include <algorithm>
 #include <cstring>
 
-namespace rws::stream {
+namespace remotewm::stream {
 
 namespace {
 constexpr std::uint64_t kMs = 1'000'000ull;
@@ -441,4 +441,4 @@ void ReceiverSession::tick(std::uint64_t now) {
     t_.flush();
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

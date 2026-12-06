@@ -1,4 +1,4 @@
-#include "rws/transfer/manifest.h"
+#include "remotewm/transfer/manifest.h"
 
 #include <algorithm>
 #include <cstring>
@@ -7,7 +7,7 @@
 #include <set>
 #include <unordered_set>
 
-namespace rws::transfer {
+namespace remotewm::transfer {
 
 namespace fs = std::filesystem;
 
@@ -313,4 +313,4 @@ std::array<std::uint8_t, 32> Sha256::of(std::span<const std::uint8_t> data) noex
     return s.finish();
 }
 
-}  // namespace rws::transfer
+}  // namespace remotewm::transfer

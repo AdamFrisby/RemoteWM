@@ -10,10 +10,10 @@ Window {
     property string displayName: ""
     property bool fullscreenMode: false
     readonly property bool isUi: shell.uiDisplay === displayIndex
-    property int rwsDisplayIndex: displayIndex   // read by the shell's event filter
+    property int remotewmDisplayIndex: displayIndex   // read by the shell's event filter
     visible: false   // shown by the window manager once placed on its display
     color: Theme.bg
-    title: "Remote Workspace Shell" + (displayName !== "" ? " — " + displayName : "") + (backend.coreState === "demo" ? " — demo" : "")
+    title: "RemoteWM" + (displayName !== "" ? " — " + displayName : "") + (backend.coreState === "demo" ? " — demo" : "")
     flags: fullscreenMode ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 
     // The stage (window minus rail/banner/inspector) is where this display's zones resolve.
@@ -70,7 +70,7 @@ Window {
         onHeightChanged: root.reportStage()
         onYChanged: root.reportStage()
 
-        // Workspace view: this display's tiles at the geometry rws::layout::solve produced (DIP inside the stage).
+        // Workspace view: this display's tiles at the geometry remotewm::layout::solve produced (DIP inside the stage).
         Item {
             id: tilesLayer
             anchors.fill: parent
@@ -106,8 +106,8 @@ Window {
                 visible: tilesLayer.shown <= 0
                 anchors.centerIn: parent
                 horizontalAlignment: Text.AlignHCenter
-                text: backend.coreState === "connecting" ? "Waiting for rws-core… (start it, or run rws-shell --demo)"
-                    : backend.coreState === "lost" ? "Connection to rws-core lost · reconnecting"
+                text: backend.coreState === "connecting" ? "Waiting for remotewm-core… (start it, or run remotewm-shell --demo)"
+                    : backend.coreState === "lost" ? "Connection to remotewm-core lost · reconnecting"
                     : workspace.tiles.count === 0 ? "This workspace has no tiles yet"
                     : "No tile is assigned to this display\n<Leader> T edits its zones"
                 color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fLg

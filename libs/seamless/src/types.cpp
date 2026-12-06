@@ -1,10 +1,10 @@
-#include "rws/seamless/types.h"
+#include "remotewm/seamless/types.h"
 
 #include <algorithm>
 #include <array>
 #include <utility>
 
-namespace rws::seamless {
+namespace remotewm::seamless {
 
 Rect intersect(const Rect& a, const Rect& b) noexcept {
     if (a.empty() || b.empty()) return {};
@@ -84,4 +84,4 @@ void computeOcclusion(std::vector<RemoteWindow>& windows) noexcept {
     }
 }
 
-}  // namespace rws::seamless
+}  // namespace remotewm::seamless

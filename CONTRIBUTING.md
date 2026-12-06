@@ -5,8 +5,8 @@ and module ownership. The product contract is `docs/product/remote-workspace-she
 
 ## Conventions (summary)
 
-- C++23; `rws::Result<T>` / `rws::Status` for errors; no exceptions across module, IPC or C-callback boundaries.
-- Log only through `rws/base/log.h`; never secrets, clipboard contents or keystrokes.
+- C++23; `remotewm::Result<T>` / `remotewm::Status` for errors; no exceptions across module, IPC or C-callback boundaries.
+- Log only through `remotewm/base/log.h`; never secrets, clipboard contents or keystrokes.
 - Domain and protocol libraries are Qt-free; Qt only where the module map allows.
 - Treat remote protocol and IPC input as hostile; bound and check everything.
 - Unsupported features report `ErrorCode::Unsupported`; never fake success.

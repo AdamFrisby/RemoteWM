@@ -1,13 +1,13 @@
-#include "rws/desktop/placement.h"
+#include "remotewm/desktop/placement.h"
 
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <limits>
 
-#include "rws/desktop/window_model.h"
+#include "remotewm/desktop/window_model.h"
 
-namespace rws::desktop {
+namespace remotewm::desktop {
 
 namespace {
 constexpr std::size_t kMaxDisplays = 16;
@@ -288,4 +288,4 @@ Point placeTransient(const Rect& parentFrame, Size outer, const std::vector<Disp
     return pos;
 }
 
-}  // namespace rws::desktop
+}  // namespace remotewm::desktop

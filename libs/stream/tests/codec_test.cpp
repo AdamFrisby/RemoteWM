@@ -3,10 +3,10 @@
 
 #include <random>
 
-#include "rws/stream/codec.h"
-#include "rws/stream/color.h"
+#include "remotewm/stream/codec.h"
+#include "remotewm/stream/color.h"
 
-using namespace rws::stream;
+using namespace remotewm::stream;
 
 namespace {
 std::vector<std::uint8_t> pattern(std::uint32_t w, std::uint32_t h, int seed) {

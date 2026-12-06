@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # clang-format all C/C++ sources. `scripts/format.sh` rewrites; `scripts/format.sh --check` fails on diffs.
-# Runs inside the dev container unless RWS_FORMAT_LOCAL=1 (or already inside it).
+# Runs inside the dev container unless REMOTEWM_FORMAT_LOCAL=1 (or already inside it).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE=(-i); [ "${1:-}" = "--check" ] && MODE=(--dry-run --Werror)
-if [ "${RWS_FORMAT_LOCAL:-0}" != 1 ] && ! command -v clang-format >/dev/null; then
+if [ "${REMOTEWM_FORMAT_LOCAL:-0}" != 1 ] && ! command -v clang-format >/dev/null; then
   exec "$ROOT/scripts/dev.sh" "$ROOT/scripts/format.sh" "$@"
 fi
 cd "$ROOT"

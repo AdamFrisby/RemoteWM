@@ -1,5 +1,5 @@
-// rws-vnc-worker: one RFB session per process (design §20.2, §26; docs/protocol/worker-launch.md).
-//   rws-vnc-worker --session-id <uuid> --ipc <socket-path> --token-stdin
+// remotewm-vnc-worker: one RFB session per process (design §20.2, §26; docs/protocol/worker-launch.md).
+//   remotewm-vnc-worker --session-id <uuid> --ipc <socket-path> --token-stdin
 //                  [--fd-rings | --legacy-shm] [--allow-inline-credentials | --forbid-inline-credentials]
 // Frame rings: sealed memfd announced with the descriptor attached (fd mode) or a named POSIX shm
 // ring (legacy mode). Credentials: one-shot descriptor (always accepted) or, while the transition
@@ -25,7 +25,7 @@
 #include <span>
 #include <thread>
 
-#include "rws/frame/frame_ring.h"
+#include "remotewm/frame/frame_ring.h"
 
 #include <QCoreApplication>
 #include <QTimer>
@@ -35,18 +35,18 @@
 #include "frame_transport.pb.h"
 #include "worker_control.pb.h"
 
-#include "rws/base/ids.h"
-#include "rws/base/log.h"
-#include "rws/input/encoders.h"
-#include "rws/input/keymap.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/client.h"
-#include "rws/rfb/client.h"
-#include "rws/rfb/des.h"
-#include "rws/vault/credential_delivery.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/base/log.h"
+#include "remotewm/input/encoders.h"
+#include "remotewm/input/keymap.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/client.h"
+#include "remotewm/rfb/client.h"
+#include "remotewm/rfb/des.h"
+#include "remotewm/vault/credential_delivery.h"
 
-using namespace rws;
-namespace pb = rws::v1;
+using namespace remotewm;
+namespace pb = remotewm::v1;
 
 namespace {
 constexpr const char* kLog = "vnc.worker";
@@ -58,7 +58,7 @@ constexpr std::uint32_t kMaxDesktopDimension = 16384;  // == capabilities video.
 
 // ---- Transport defaults (flipped 2026-12-05: the migration is complete). ----
 // Frame rings as sealed memfds passed over IPC (security review 2026-12-05 finding 4). Named POSIX
-// shm rings only with --legacy-shm or RWS_FD_RINGS=0 (tests / tools).
+// shm rings only with --legacy-shm or REMOTEWM_FD_RINGS=0 (tests / tools).
 constexpr bool kFdRingsByDefault = true;
 // ProvideCredential.inline_secret accepted (finding 3). While true an inline secret is accepted with a
 // deprecation warning unless the worker is started with --forbid-inline-credentials; once false it is
@@ -398,7 +398,7 @@ private:
             auto* r = m.mutable_worker_ready();
             r->set_protocol(pb::PROTOCOL_VNC);
             r->set_worker_version(kWorkerVersion);
-            r->set_engine_version("rws-rfb 3.8");
+            r->set_engine_version("remotewm-rfb 3.8");
             send(m);
             sendState(pb::WORKER_CONNECTION_STATE_IDLE);
             metricsTimer_.start();
@@ -719,7 +719,7 @@ private:
                 return;
             }
             input::KeyEvent ev;
-            // Accept both a bare page-0x07 usage id and the page-qualified form used by rws::input.
+            // Accept both a bare page-0x07 usage id and the page-qualified form used by remotewm::input.
             if (k.physical_usage() != 0)
                 ev.usage = k.physical_usage() < 0x10000u ? (0x00070000u | k.physical_usage()) : k.physical_usage();
             const std::uint32_t u = k.unicode_scalar();
@@ -1016,14 +1016,14 @@ void RingSink::destroySurface() {
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
-    log::setProcessName("rws-vnc-worker");
+    log::setProcessName("remotewm-vnc-worker");
     QString ipcPath;
     std::optional<SessionId> session;
     bool tokenStdin = false;
-    const char* usage = "usage: rws-vnc-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n"
+    const char* usage = "usage: remotewm-vnc-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n"
                         "       [--fd-rings | --legacy-shm] [--allow-inline-credentials | --forbid-inline-credentials]\n";
     WorkerOptions options;
-    if (const char* v = std::getenv("RWS_FD_RINGS"); v && *v) options.fdRings = std::strcmp(v, "0") != 0;
+    if (const char* v = std::getenv("REMOTEWM_FD_RINGS"); v && *v) options.fdRings = std::strcmp(v, "0") != 0;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--session-id" && i + 1 < argc) session = SessionId::parse(argv[++i]);
@@ -1034,7 +1034,7 @@ int main(int argc, char** argv) {
         else if (a == "--allow-inline-credentials" || a == "--test-allow-inline-credential") options.allowInlineCredentials = true;
         else if (a == "--forbid-inline-credentials") options.allowInlineCredentials = false;
         else if (a == "--version") {
-            std::printf("rws-vnc-worker %s (in-house RFB 3.8 engine)\n", kWorkerVersion);
+            std::printf("remotewm-vnc-worker %s (in-house RFB 3.8 engine)\n", kWorkerVersion);
             return 0;
         } else {
             std::fputs(usage, stderr);
@@ -1057,7 +1057,7 @@ int main(int argc, char** argv) {
     }
     rfb::secureZero(hex.data(), hex.size());
     if (bad) {
-        std::fputs("rws-vnc-worker: invalid token on stdin\n", stderr);
+        std::fputs("remotewm-vnc-worker: invalid token on stdin\n", stderr);
         return 2;
     }
     Worker worker(*session, ipcPath, std::move(token), options);

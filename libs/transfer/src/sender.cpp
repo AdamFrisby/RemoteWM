@@ -1,9 +1,9 @@
-#include "rws/transfer/sender.h"
+#include "remotewm/transfer/sender.h"
 
 #include <algorithm>
 #include <vector>
 
-namespace rws::transfer {
+namespace remotewm::transfer {
 
 // ---- Sender ---------------------------------------------------------------------------------------------------
 Sender::Sender(TransferId id, Manifest manifest, std::shared_ptr<FileSource> source, SenderOptions options)
@@ -146,4 +146,4 @@ Cancel Sender::cancel(std::string why) {
 
 Cancel Sender::cancelMessage() const { return Cancel{id_, error_.empty() ? std::string(reason::kProtocol) : error_}; }
 
-}  // namespace rws::transfer
+}  // namespace remotewm::transfer

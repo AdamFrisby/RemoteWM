@@ -1,5 +1,5 @@
-// rws-core performance / soak sanity (design §33, §37.10 PERF-006 / PERF-007).
-// Runs the real rws-core binary with eight rws-mock-worker sessions (one focused at 60 fps,
+// remotewm-core performance / soak sanity (design §33, §37.10 PERF-006 / PERF-007).
+// Runs the real remotewm-core binary with eight remotewm-mock-worker sessions (one focused at 60 fps,
 // three visible, two thumbnails, two hidden), a shell-like client that subscribes to frame
 // notifications and sends input at 125 Hz, and reports core CPU / RSS and input-routing latency.
 // The soak variant additionally SIGKILLs a worker every few seconds and asserts that nothing
@@ -30,11 +30,11 @@
 #include <QThread>
 
 #include "core_api.pb.h"
-#include "rws/base/ids.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/client.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/client.h"
 
-using namespace rws;
+using namespace remotewm;
 namespace fs = std::filesystem;
 
 namespace {
@@ -121,28 +121,28 @@ bool alive(qint64 pid) {
     return close != std::string::npos && close + 2 < line.size() && line[close + 2] != 'Z';
 }
 // Transport mode of the mock workers: sealed-memfd rings by default, named shm rings when
-// RWS_MOCK_WORKER_FLAGS contains --legacy-rings (both are measured the same way otherwise).
-bool legacyRings() { return qgetenv("RWS_MOCK_WORKER_FLAGS").contains("--legacy-rings"); }
+// REMOTEWM_MOCK_WORKER_FLAGS contains --legacy-rings (both are measured the same way otherwise).
+bool legacyRings() { return qgetenv("REMOTEWM_MOCK_WORKER_FLAGS").contains("--legacy-rings"); }
 
-// Ring descriptors rws-core holds: one sealed memfd ("rws-frame-ring") per live fd surface.
+// Ring descriptors remotewm-core holds: one sealed memfd ("remotewm-frame-ring") per live fd surface.
 std::size_t memfdRingsOf(qint64 pid) {
     std::size_t n = 0;
     std::error_code ec;
     for (auto it = fs::directory_iterator("/proc/" + std::to_string(pid) + "/fd", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
         std::error_code lec;
         const std::string target = fs::read_symlink(it->path(), lec).string();
-        if (!lec && target.find("memfd:rws-frame-ring") != std::string::npos) ++n;
+        if (!lec && target.find("memfd:remotewm-frame-ring") != std::string::npos) ++n;
     }
     return n;
 }
 
-// Named frame rings in /dev/shm that belong to the given sessions ("rws-<session hex>-<generation>").
+// Named frame rings in /dev/shm that belong to the given sessions ("remotewm-<session hex>-<generation>").
 std::vector<std::string> ringsOf(const std::set<std::string>& sessionHex) {
     std::vector<std::string> out;
     std::error_code ec;
     for (auto it = fs::directory_iterator("/dev/shm", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
         const std::string name = it->path().filename().string();
-        if (name.rfind("rws-", 0) != 0) continue;
+        if (name.rfind("remotewm-", 0) != 0) continue;
         const std::string id = name.substr(4, name.find('-', 4) - 4);
         if (sessionHex.count(id)) out.push_back(name);
     }
@@ -221,14 +221,14 @@ protected:
     void SetUp() override {
         ASSERT_TRUE(tmp_.isValid());
         const QString bin = QCoreApplication::applicationDirPath();
-        ASSERT_TRUE(QFile::exists(bin + "/rws-core") && QFile::exists(bin + "/rws-mock-worker"));
+        ASSERT_TRUE(QFile::exists(bin + "/remotewm-core") && QFile::exists(bin + "/remotewm-mock-worker"));
         auto env = QProcessEnvironment::systemEnvironment();
-        env.insert("RWS_RUNTIME_DIR", tmp_.path() + "/run");
-        env.remove("RWS_CORE_SOCKET");
+        env.insert("REMOTEWM_RUNTIME_DIR", tmp_.path() + "/run");
+        env.remove("REMOTEWM_CORE_SOCKET");
         if (!env.contains("LC_ALL")) env.insert("LC_ALL", "C.UTF-8");  // quiet Qt locale notices from core and workers
         core_.setProcessEnvironment(env);
         core_.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-        core_.start(bin + "/rws-core", {"--data-dir", tmp_.path() + "/data", "--vault-sealer", "insecure-dev-file",
+        core_.start(bin + "/remotewm-core", {"--data-dir", tmp_.path() + "/data", "--vault-sealer", "insecure-dev-file",
                                         "--socket", tmp_.path() + "/core.sock", "--log-level", "error"});
         ASSERT_TRUE(core_.waitForStarted(5000));
         ASSERT_TRUE(waitFor([&] { return QFile::exists(tmp_.path() + "/core.sock"); }, 10000));
@@ -336,7 +336,7 @@ protected:
         }
     }
 
-    QTemporaryDir tmp_{"/tmp/rws-perf-XXXXXX"};
+    QTemporaryDir tmp_{"/tmp/remotewm-perf-XXXXXX"};
     QProcess core_;
     std::unique_ptr<Api> api_;
     std::vector<std::string> endpoints_;
@@ -349,7 +349,7 @@ using PerfWorkload = PerfBase;
 using PerfSoak = PerfBase;
 
 TEST_F(PerfWorkload, EightSessionsCoreCpuRssAndInputLatency) {
-    const int seconds = envInt("RWS_PERF_SECONDS", 10);
+    const int seconds = envInt("REMOTEWM_PERF_SECONDS", 10);
     buildWorkload();
     QThread::msleep(500);
     QCoreApplication::processEvents();
@@ -423,8 +423,8 @@ TEST_F(PerfWorkload, EightSessionsCoreCpuRssAndInputLatency) {
 }
 
 TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
-    const int seconds = envInt("RWS_SOAK_SECONDS", 120);
-    const int killEveryMs = envInt("RWS_SOAK_KILL_INTERVAL_MS", 4000);
+    const int seconds = envInt("REMOTEWM_SOAK_SECONDS", 120);
+    const int killEveryMs = envInt("REMOTEWM_SOAK_KILL_INTERVAL_MS", 4000);
     buildWorkload();
     const qint64 pid = core_.processId();
     std::set<qint64> everSeenWorkers;
@@ -513,10 +513,10 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
     EXPECT_EQ(rings, static_cast<std::size_t>(kSessions))
         << "one ring per session: rings of killed workers must be released (named: unlinked; memfd: descriptor closed)";
     EXPECT_EQ(children.size(), static_cast<std::size_t>(kSessions)) << "no stray worker processes";
-    EXPECT_LE(end.fds, baseline.fds + 4) << "file descriptors leaked in rws-core";
+    EXPECT_LE(end.fds, baseline.fds + 4) << "file descriptors leaked in remotewm-core";
     EXPECT_LE(end.threads, baseline.threads + 2);
     // Memory: bounded growth over the baseline (allocator noise allowed, a per-kill leak is not).
-    EXPECT_LT(end.rssKb, baseline.rssKb + 16 * 1024 + baseline.rssKb / 4) << "rws-core RSS grew without bound";
+    EXPECT_LT(end.rssKb, baseline.rssKb + 16 * 1024 + baseline.rssKb / 4) << "remotewm-core RSS grew without bound";
     if (samples.size() >= 4) {
         const long firstHalf = samples[samples.size() / 2 - 1].rssKb, last = samples.back().rssKb;
         EXPECT_LT(last, firstHalf + 8 * 1024) << "RSS still climbing in the second half of the soak";
@@ -530,7 +530,7 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
         for (auto w : everSeenWorkers)
             if (alive(w)) return false;
         return true;
-    }, 10000)) << "worker processes outlived rws-core";
+    }, 10000)) << "worker processes outlived remotewm-core";
     EXPECT_TRUE(waitFor([&] { return ringsOf(sessionHex_).empty(); }, 5000)) << "shm rings left behind after shutdown";
 }
 

@@ -1,4 +1,4 @@
-// XDND (versions 3-5) for rws-seamless-agent, protocol v4 (ADR 0012).
+// XDND (versions 3-5) for remotewm-seamless-agent, protocol v4 (ADR 0012).
 //
 // DROP INJECTION - the agent acts as an XDND SOURCE: it finds the deepest XdndAware window under the drop point
 // (honouring XdndProxy), moves the real pointer there with XTEST (so the target sees a consistent pointer),
@@ -27,7 +27,7 @@
 
 #include "x11.h"
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 // "file:///a%20b" style URIs <-> paths (exposed for tests).
 std::string fileUri(const std::string& absolutePath);
@@ -98,4 +98,4 @@ private:
     std::vector<std::string> paths_;  // what the current/last drop offers
 };
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

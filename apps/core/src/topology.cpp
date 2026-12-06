@@ -5,10 +5,10 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
-#include "rws/layout/topology.h"
+#include "remotewm/base/log.h"
+#include "remotewm/layout/topology.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 namespace {
 const char* kLog = "core.topology";
@@ -196,4 +196,4 @@ void Core::onDisplayTopology(const v1::DisplayTopology& t) {
     setActiveTopology(saved->id());
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

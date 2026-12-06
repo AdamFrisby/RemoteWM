@@ -1,9 +1,9 @@
-#include "rws/audio/policy.h"
+#include "remotewm/audio/policy.h"
 
 #include <algorithm>
 #include <cmath>
 
-namespace rws::audio {
+namespace remotewm::audio {
 
 const char* toString(AudioMode m) noexcept {
     switch (m) {
@@ -190,4 +190,4 @@ bool AudioPolicyCoordinator::anyMicrophoneActive() const noexcept {
                        [this](const Session& s) { return s.mic && s.cap.microphone && !locked_; });
 }
 
-}  // namespace rws::audio
+}  // namespace remotewm::audio

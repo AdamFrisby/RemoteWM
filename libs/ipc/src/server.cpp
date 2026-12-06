@@ -1,4 +1,4 @@
-#include "rws/ipc/server.h"
+#include "remotewm/ipc/server.h"
 
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -8,10 +8,10 @@
 #include <QFileInfo>
 #include <QLocalSocket>
 
-#include "rws/base/log.h"
-#include "rws/ipc/paths.h"
+#include "remotewm/base/log.h"
+#include "remotewm/ipc/paths.h"
 
-namespace rws::ipc {
+namespace remotewm::ipc {
 
 Server::Server(QObject* parent) : QObject(parent), allowedUid_(static_cast<std::uint32_t>(::getuid())) {
     server_.setSocketOptions(QLocalServer::UserAccessOption);
@@ -79,4 +79,4 @@ void Server::onNewConnection() {
     }
 }
 
-}  // namespace rws::ipc
+}  // namespace remotewm::ipc

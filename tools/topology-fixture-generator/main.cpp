@@ -1,4 +1,4 @@
-// rws-topology-fixture-generator: emits JSON fixtures for the standard topologies (design §3.3, §39.4).
+// remotewm-topology-fixture-generator: emits JSON fixtures for the standard topologies (design §3.3, §39.4).
 //   --list                 list fixture names
 //   <name>                 print the topology JSON
 //   --profile <name>       print the derived topology profile JSON (zones + fingerprint)
@@ -10,13 +10,13 @@
 #include <string>
 #include <vector>
 
-#include "rws/layout/json.h"
-#include "rws/layout/topology.h"
+#include "remotewm/layout/json.h"
+#include "remotewm/layout/topology.h"
 
-using namespace rws::layout;
+using namespace remotewm::layout;
 
 static int usage() {
-    std::fprintf(stderr, "usage: rws-topology-fixture-generator --list | <name> | --profile <name> | --out <dir> | --check\n");
+    std::fprintf(stderr, "usage: remotewm-topology-fixture-generator --list | <name> | --profile <name> | --out <dir> | --check\n");
     return 2;
 }
 

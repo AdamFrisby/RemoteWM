@@ -13,7 +13,7 @@
 #include "pointer-constraints-unstable-v1-server-protocol.h"
 #include "relative-pointer-unstable-v1-server-protocol.h"
 
-namespace rws::shell::test {
+namespace remotewm::shell::test {
 namespace {
 
 using State = MockCompositor::State;
@@ -287,4 +287,4 @@ void MockCompositor::sendRelativeMotion(double dx, double dy, double dxRaw, doub
     });
 }
 
-}  // namespace rws::shell::test
+}  // namespace remotewm::shell::test

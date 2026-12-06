@@ -2,7 +2,7 @@
 
 - Status: Accepted (scope extension requested by the product owner)
 - Supersedes: the "not being built" entry for application-level remoting in design §1.2 and the P2 placement of UC-206
-- Code: `libs/seamless` (`rws::seamless`), `tools/seamless-agent` (`rws-seamless-agent`)
+- Code: `libs/seamless` (`remotewm::seamless`), `tools/seamless-agent` (`remotewm-seamless-agent`)
 
 ## Context
 
@@ -43,15 +43,15 @@ Current implementation status (stated plainly):
 
 - `RegionCarved`: metadata, tracking, policy, coordinate mapping and the X11 agent are implemented and tested.
   It remains the fallback of every agent connection.
-- `PerWindowCapture`: **implemented for X11 endpoints** in `rws-seamless-agent` (capture, throttling, flow
-  control, input injection) and in `rws::seamless` (`AgentClient` + `IWindowFrameSink`, codec, caps). Verified by
+- `PerWindowCapture`: **implemented for X11 endpoints** in `remotewm-seamless-agent` (capture, throttling, flow
+  control, input injection) and in `remotewm::seamless` (`AgentClient` + `IWindowFrameSink`, codec, caps). Verified by
   the integration tests under Xvfb + openbox (covered window shows only its own colour, resize produces a new
   generation, off-screen part is streamed, close ends the stream, xterm menu is a child surface with its own
   stream, keys typed into a covered unfocused window arrive there and only there, tiers bound the frame rate, a
   slow consumer is not flooded, static windows are resent in full on a tier raise, printable ASCII + Latin-1 +
   AltGr levels typed into `cat` arrive byte for byte with no key left down, four controllers stream
   independently and a fifth is refused) and against the dockerised endpoints (`scripts/endpoints.sh verify`).
-  Wiring the sink to `rws::frame` rings in core and presenting them in the shell is outside `libs/seamless`.
+  Wiring the sink to `remotewm::frame` rings in core and presenting them in the shell is outside `libs/seamless`.
 - Honest reporting: the agent's hello keeps `mode: region_carved` and only *offers* `per_window_pixels`. The
   controller asks for the frame channel only when it has a frame sink, and `AgentClient::capabilities()` reports
   `PerWindowCapture` (provenance `Verified`) only after the first frame of the current connection was decoded.
@@ -125,14 +125,14 @@ the capability panel can distinguish "the agent says so" from "observed working"
 
 - Negotiation. The agent's `hello` line is unchanged in form (`"version":1`) and adds `"max_version":2` plus the
   caps `per_window_pixels`, `cursor`, `input`; v1 controllers ignore these and keep working (verified: a v1
-  `rws-core` stays connected to the upgraded endpoint agents). A v2 controller sends
+  `remotewm-core` stays connected to the upgraded endpoint agents). A v2 controller sends
   `{"type":"hello","version":2,"frames":true,"input":true,"encodings":["zlib","raw"]}` and the agent answers
   `hello_ack` stating what is on. A v1 agent would answer `bad_request`, but is never asked (no `max_version`).
 - Binary messages are interleaved with JSON lines: `0xF5 'W' type 0x00 length:u32le` + payload (0xF5 never
   starts valid UTF-8). `WindowFrame`: window id, generation, full size, flags (premultiplied alpha, keyframe,
   end-of-frame), then damage rects each followed by its pixels (B,G,R,A; raw or one zlib stream per rect; zlib
   level 1, falling back to raw per rect when it does not help). `Cursor`: the XFixes cursor image. Layout in
-  `rws/seamless/frame_codec.h`.
+  `remotewm/seamless/frame_codec.h`.
 - Capture. A streamed window is redirected with Composite (automatic, so the ordinary desktop picture is
   unaffected), `NameWindowPixmap` gives its backing pixmap, Damage (`NonEmpty` level, region fetched at capture
   time) gives the changed rects, MIT-SHM reads them (XGetImage when SHM attach is refused). Resize and re-map
@@ -246,7 +246,7 @@ session, so a window on a non-visible remote virtual desktop has no pixels and m
 
 ## Consequences
 
-- New module `libs/seamless` (Qt-free, depends on `rws::base` and zlib) and the `rws-seamless-agent` tool
+- New module `libs/seamless` (Qt-free, depends on `remotewm::base` and zlib) and the `remotewm-seamless-agent` tool
   (xcb, xcb-composite, xcb-damage, xcb-xfixes, xcb-shm, xcb-xtest).
 - §1.2, UC-206 and the roadmap need an editorial update to reference this ADR.
 - Follow-up work in modules not touched here: a `seamless` surface kind in the domain model, agent transport over
@@ -255,7 +255,7 @@ session, so a window on a non-visible remote virtual desktop has no pixels and m
 ## Gaps and open questions
 
 - Core/shell integration of `PerWindowCapture` is not part of `libs/seamless`: core has to implement
-  `IWindowFrameSink` on `rws::frame` rings (one ring per window generation) and route local input to
+  `IWindowFrameSink` on `remotewm::frame` rings (one ring per window generation) and route local input to
   `sendPointer`/`sendKey`; the shell has to present those rings and the child surfaces.
 - No Wayland, Windows or macOS agent. X11 without an EWMH window manager reports `Unsupported`.
 - Composite can only return what the X server has: windows drawn through overlays/direct scan-out or by clients

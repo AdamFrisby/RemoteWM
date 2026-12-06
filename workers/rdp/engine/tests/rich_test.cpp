@@ -9,10 +9,10 @@
 #include <freerdp/settings.h>
 
 #include "../src/settings_apply.h"
-#include "rws/rdp/logic.h"
+#include "remotewm/rdp/logic.h"
 
-using namespace rws;
-using namespace rws::rdp;
+using namespace remotewm;
+using namespace remotewm::rdp;
 
 namespace {
 RdpConnectParams good() {
@@ -258,7 +258,7 @@ TEST(SettingsMapping, AudioChannelsUseOurDevice) {
     for (ADDIN_ARGV* a : {freerdp_static_channel_collection_find(st.s, "rdpsnd"), freerdp_dynamic_channel_collection_find(st.s, "rdpsnd")}) {
         ASSERT_NE(a, nullptr);
         ASSERT_EQ(a->argc, 2);
-        EXPECT_STREQ(a->argv[1], "sys:rws");
+        EXPECT_STREQ(a->argv[1], "sys:remotewm");
     }
     Settings off;
     auto noAudio = buildSettingsPlan(good());
@@ -269,7 +269,7 @@ TEST(SettingsMapping, AudioChannelsUseOurDevice) {
 }
 
 TEST(SettingsMapping, DriveRedirectionIsExactlyOneDirectory) {
-    const auto dir = std::filesystem::temp_directory_path() / ("rws-drive-test-" + std::to_string(::getpid()));
+    const auto dir = std::filesystem::temp_directory_path() / ("remotewm-drive-test-" + std::to_string(::getpid()));
     std::filesystem::create_directories(dir);
     auto p = good();
     p.drive.enabled = true;
@@ -306,12 +306,12 @@ TEST(SettingsMapping, DriveRedirectionIsExactlyOneDirectory) {
         auto s = buildSettingsPlan(q);
         return s ? ErrorCode::Unknown : s.error().code;
     };
-    EXPECT_EQ(code({true, "relative/path", "RWS", true}), ErrorCode::InvalidArgument);
-    EXPECT_EQ(code({true, "/", "RWS", true}), ErrorCode::InvalidArgument);
-    EXPECT_EQ(code({true, (dir / "missing").string(), "RWS", true}), ErrorCode::NotFound);
+    EXPECT_EQ(code({true, "relative/path", "RemoteWM", true}), ErrorCode::InvalidArgument);
+    EXPECT_EQ(code({true, "/", "RemoteWM", true}), ErrorCode::InvalidArgument);
+    EXPECT_EQ(code({true, (dir / "missing").string(), "RemoteWM", true}), ErrorCode::NotFound);
     EXPECT_EQ(code({true, dir.string(), "bad name", true}), ErrorCode::InvalidArgument);
     EXPECT_EQ(code({true, dir.string(), "waytoolongname", true}), ErrorCode::InvalidArgument);
-    EXPECT_EQ(code({true, "/etc/hostname", "RWS", true}), ErrorCode::InvalidArgument);  // a file, not a directory
+    EXPECT_EQ(code({true, "/etc/hostname", "RemoteWM", true}), ErrorCode::InvalidArgument);  // a file, not a directory
     EXPECT_EQ(code({false, "nonsense", "", true}), ErrorCode::Unknown);                   // disabled: ignored
     std::filesystem::remove_all(dir);
 }

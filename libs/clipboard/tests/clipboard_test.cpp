@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
 
-#include "rws/clipboard/broker.h"
+#include "remotewm/clipboard/broker.h"
 
-using namespace rws;
-using namespace rws::clipboard;
+using namespace remotewm;
+using namespace remotewm::clipboard;
 using namespace std::chrono_literals;
 using namespace std::string_view_literals;
 

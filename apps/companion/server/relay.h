@@ -1,4 +1,4 @@
-// rws-companion relay internals: configuration, persistent state, request handling.
+// remotewm-companion relay internals: configuration, persistent state, request handling.
 // Built as a static library so the integration test can run the relay in-process.
 #pragma once
 #include <atomic>
@@ -16,15 +16,15 @@
 #include <thread>
 #include <vector>
 
-#include "rws/base/ids.h"
-#include "rws/base/result.h"
-#include "rws/projection/provider.h"
-#include "rws/wol/sender.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/base/result.h"
+#include "remotewm/projection/provider.h"
+#include "remotewm/wol/sender.h"
 #include "state.h"
 #include "stream_service.h"
 #include "tls.h"
 
-namespace rws::companion {
+namespace remotewm::companion {
 
 inline constexpr const char* kVersion = "0.1.0";
 inline constexpr std::uint16_t kDefaultPort = 47810;
@@ -35,7 +35,7 @@ struct AllowedEndpoint {
 };
 
 struct RelayConfig {
-    std::string name = "rws-companion";
+    std::string name = "remotewm-companion";
     std::string listenAddress = "0.0.0.0";
     std::uint16_t port = kDefaultPort;
     std::vector<AllowedEndpoint> allowed;  // ONLY these MACs may ever be woken
@@ -68,7 +68,7 @@ struct RelayConfig {
     std::string xvncPath = "Xvnc", vncpasswdPath = "vncpasswd", vncconfigPath = "vncconfig";
     std::string projectionRuntimeDir;
 
-    // The local rws-seamless-agent socket (the only non-projection tunnel target). Both unset:
+    // The local remotewm-seamless-agent socket (the only non-projection tunnel target). Both unset:
     // seamless tunnels answer Unsupported.
     std::string seamlessAgentUnixSocket;
     std::uint16_t seamlessAgentTcpPort = 0;  // always 127.0.0.1
@@ -82,8 +82,8 @@ struct RelayConfig {
     static std::string exampleJson();
 };
 
-std::filesystem::path defaultConfigPath();  // $XDG_CONFIG_HOME/rws-companion/config.json
-std::filesystem::path defaultStateDir();    // $XDG_STATE_HOME/rws-companion
+std::filesystem::path defaultConfigPath();  // $XDG_CONFIG_HOME/remotewm-companion/config.json
+std::filesystem::path defaultStateDir();    // $XDG_STATE_HOME/remotewm-companion
 
 // Message prefix of the PermissionDenied error ProjectionService::start() returns when the
 // controller must confirm console impact first (wire: STATUS_CONFIRMATION_REQUIRED).
@@ -228,4 +228,4 @@ private:
 std::shared_ptr<projection::IVirtualDesktopProvider> makePlatformProjectionProvider(const RelayConfig& config,
                                                                                    std::string& nameOut);
 
-}  // namespace rws::companion
+}  // namespace remotewm::companion

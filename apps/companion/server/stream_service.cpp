@@ -8,7 +8,7 @@
 #include <string_view>
 
 #include "companion.pb.h"
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -25,8 +25,8 @@
 #include <vector>
 #endif
 
-namespace rws::companion {
-namespace pb = rws::companion::v1;
+namespace remotewm::companion {
+namespace pb = remotewm::companion::v1;
 
 Status StreamConfig::validate() const {
     if (!enabled) return {};
@@ -114,7 +114,7 @@ public:
         : cfg_(std::move(c)), authorised_(std::move(authorised)) {
         if (cfg_.display.empty())
             if (const char* d = std::getenv("DISPLAY")) cfg_.display = d;
-        if (cfg_.hostPath.empty()) cfg_.hostPath = selfDir() + "/rws-stream-host";
+        if (cfg_.hostPath.empty()) cfg_.hostPath = selfDir() + "/remotewm-stream-host";
         monitor_ = std::thread([this] { monitorLoop(); });
     }
     ~ProcessStreamService() override {
@@ -137,7 +137,7 @@ public:
             return false;
         }
         if (::access(cfg_.hostPath.c_str(), X_OK) != 0) {
-            if (why) *why = "rws-stream-host is not installed next to the companion";
+            if (why) *why = "remotewm-stream-host is not installed next to the companion";
             return false;
         }
         return true;
@@ -306,4 +306,4 @@ std::unique_ptr<IStreamService> makeProcessStreamService(StreamConfig config,
 }
 #endif
 
-}  // namespace rws::companion
+}  // namespace remotewm::companion

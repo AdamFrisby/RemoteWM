@@ -7,7 +7,7 @@
 
 #include "core_fixture.h"
 
-using namespace rws_core_test;
+using namespace remotewm_core_test;
 
 namespace {
 
@@ -246,7 +246,7 @@ TEST_F(FollowupTest, WorkspaceVariantsFollowTheActiveTopology) {
         auto* d = t->add_displays();
         d->set_key(key);
         d->set_name(std::string("Display ") + key);
-        d->set_manufacturer("RWS");
+        d->set_manufacturer("RemoteWM");
         d->set_model(std::to_string(w) + "x" + std::to_string(h));
         d->set_serial(std::string("SN-") + key);
         d->mutable_geometry()->set_x(x);

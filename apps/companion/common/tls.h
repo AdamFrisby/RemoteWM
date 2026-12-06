@@ -1,5 +1,5 @@
-// Shared TLS 1.3 / framing / small crypto helpers for rws-companion and its client.
-// Qt-free; OpenSSL only. Internal to apps/companion (not a public RWS API).
+// Shared TLS 1.3 / framing / small crypto helpers for remotewm-companion and its client.
+// Qt-free; OpenSSL only. Internal to apps/companion (not a public RemoteWM API).
 #pragma once
 #include <array>
 #include <chrono>
@@ -11,12 +11,12 @@
 #include <string_view>
 #include <vector>
 
-#include "rws/base/result.h"
+#include "remotewm/base/result.h"
 
 struct ssl_st;
 struct ssl_ctx_st;
 
-namespace rws::companion::tls {
+namespace remotewm::companion::tls {
 
 struct Identity {
     std::string certificatePem;  // self-signed Ed25519 certificate (public)
@@ -94,8 +94,8 @@ Result<std::string> readFrame(Connection& c);
 std::string normaliseEnrolCode(std::string_view code);  // strips '-'/' ', lowercases
 Bytes32 enrolKeyFromCode(std::string_view code);
 Bytes32 enrolProof(const Bytes32& enrolKey, std::string_view role, const Bytes32& exporter);
-inline constexpr std::string_view kEnrolExporterLabel = "EXPORTER-rws-companion-enrol";
+inline constexpr std::string_view kEnrolExporterLabel = "EXPORTER-remotewm-companion-enrol";
 // ADR 0013: session secret of one native stream session (context = the 16-byte session id).
-inline constexpr std::string_view kStreamExporterLabel = "EXPORTER-rws-stream-v1";
+inline constexpr std::string_view kStreamExporterLabel = "EXPORTER-remotewm-stream-v1";
 
-}  // namespace rws::companion::tls
+}  // namespace remotewm::companion::tls

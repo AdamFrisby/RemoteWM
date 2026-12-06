@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Stream-prototype latency lab: two containers on a private docker network (own names/ports; nothing shared).
-#   lab.sh up [WxH]          start rws-stream-sender (X + VNC + RDP shadow + probe) and rws-stream-client
-#   lab.sh host <args...>    (re)start rws-stream-host in the sender with these arguments
+#   lab.sh up [WxH]          start remotewm-stream-sender (X + VNC + RDP shadow + probe) and remotewm-stream-client
+#   lab.sh host <args...>    (re)start remotewm-stream-host in the sender with these arguments
 #   lab.sh netem <profile>   loopback | lan | wifi-good | wifi-bad   (applied to both containers' egress)
-#   lab.sh bench <args...>   run rws-stream-bench in the client container
+#   lab.sh bench <args...>   run remotewm-stream-bench in the client container
 #   lab.sh down
 set -euo pipefail
-NET=rws-stream-lab
-SND=rws-stream-sender
-CLI=rws-stream-client
-IMG=rws-stream
+NET=remotewm-stream-lab
+SND=remotewm-stream-sender
+CLI=remotewm-stream-client
+IMG=remotewm-stream
 ROOT=/home/adam/Projects/RemoteWM
 DATA=/mnt/data/RemoteWM
 RENDER_GID=$(getent group render | cut -d: -f3)
@@ -28,9 +28,9 @@ case "${1:-}" in
     docker logs "$SND" 2>&1 | tail -2 ;;
   host)
     shift
-    docker exec "$SND" pkill -f rws-stream-host >/dev/null 2>&1 || true
+    docker exec "$SND" pkill -f remotewm-stream-host >/dev/null 2>&1 || true
     sleep 0.3
-    docker exec -d "$SND" bash -c "exec $DATA/build/stream/bin/rws-stream-host --display :1 $* >$DATA/stream/lab/home/host.log 2>&1"
+    docker exec -d "$SND" bash -c "exec $DATA/build/stream/bin/remotewm-stream-host --display :1 $* >$DATA/stream/lab/home/host.log 2>&1"
     sleep 1
     docker exec "$SND" tail -3 "$DATA/stream/lab/home/host.log" ;;
   netem)
@@ -50,7 +50,7 @@ case "${1:-}" in
     echo "netem: $p" ;;
   bench)
     shift
-    docker exec "$CLI" "$DATA/build/stream/bin/rws-stream-bench" "$@" ;;
+    docker exec "$CLI" "$DATA/build/stream/bin/remotewm-stream-bench" "$@" ;;
   pid)
     docker exec "$SND" pgrep -o -f "$2" ;;
   down)

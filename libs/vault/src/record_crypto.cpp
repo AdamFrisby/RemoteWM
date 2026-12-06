@@ -1,10 +1,10 @@
-#include "rws/vault/record_crypto.h"
+#include "remotewm/vault/record_crypto.h"
 
 #include <sodium.h>
 
 #include <cstring>
 
-namespace rws::vault {
+namespace remotewm::vault {
 namespace {
 constexpr std::size_t kPadBlock = 64;
 constexpr char kAdDomain[8] = {'R', 'W', 'S', 'V', 'R', 'E', 'C', '1'};
@@ -81,4 +81,4 @@ Result<SecureBuffer> openRecord(const SecureBuffer& key, const Uuid& vaultId, co
     return std::move(*plain);
 }
 
-}  // namespace rws::vault
+}  // namespace remotewm::vault

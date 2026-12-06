@@ -1,8 +1,8 @@
-#include "rws/seamless/tracker.h"
+#include "remotewm/seamless/tracker.h"
 
 #include <gtest/gtest.h>
 
-using namespace rws::seamless;
+using namespace remotewm::seamless;
 
 namespace {
 RemoteWindow win(RemoteWindowId id, std::uint32_t stack, Rect r, WindowType t = WindowType::Normal) {
@@ -22,8 +22,8 @@ int count(const std::vector<WindowEvent>& ev, WindowEvent::Kind k) {
 }  // namespace
 
 TEST(Tracker, SnapshotDiffAddedChangedRemoved) {
-    const auto session = rws::SessionId::generate();
-    const auto endpoint = rws::EndpointId::generate();
+    const auto session = remotewm::SessionId::generate();
+    const auto endpoint = remotewm::EndpointId::generate();
     WindowTracker t(session, endpoint);
     DesktopSnapshot s;
     s.windows = {win(10, 0, {0, 0, 100, 100}), win(11, 1, {200, 0, 100, 100})};

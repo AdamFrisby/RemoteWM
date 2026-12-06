@@ -1,9 +1,9 @@
-#include "rws/session/state_machine.h"
+#include "remotewm/session/state_machine.h"
 
 #include <array>
 #include <string>
 
-namespace rws::session {
+namespace remotewm::session {
 namespace {
 using S = SessionState;
 using E = SessionEvent;
@@ -192,4 +192,4 @@ domain::VisibilityTier SessionStateMachine::impliedTier() const noexcept {
     }
 }
 
-}  // namespace rws::session
+}  // namespace remotewm::session

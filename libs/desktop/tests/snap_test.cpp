@@ -2,7 +2,7 @@
 
 #include "test_support.h"
 
-using namespace rws::desktop;
+using namespace remotewm::desktop;
 
 TEST(Snap, HalvesQuartersAndThirdsTileTheWorkAreaExactly) {
     for (const Rect wa : {Rect{0, 0, 1920, 1040}, Rect{100, 30, 1921, 1037}, Rect{0, 0, 3440, 1400}}) {

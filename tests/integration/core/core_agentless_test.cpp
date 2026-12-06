@@ -4,7 +4,7 @@
 // server refuses, and endpoints report their tier.
 #include "core_fixture.h"
 
-using namespace rws_core_test;
+using namespace remotewm_core_test;
 
 namespace {
 
@@ -19,7 +19,7 @@ protected:
             auto* p = e.mutable_profiles(0);
             auto* a = p->add_remote_apps();
             a->set_program("C:\\Windows\\System32\\notepad.exe");
-            a->add_args("C:\\Users\\rws user\\notes.txt");
+            a->add_args("C:\\Users\\remotewm user\\notes.txt");
             a->add_args("x\" & calc.exe & \"");
             auto* b = p->add_remote_apps();
             b->set_program("||calc");
@@ -88,7 +88,7 @@ TEST_F(AgentlessTest, RemoteAppLauncherWindowsAndCommands) {
     launch.mutable_launch_app()->set_app_id("notepad");
     auto lr = client_->request(launch);
     ASSERT_EQ(lr.error().code(), v1::ERROR_CODE_OK) << lr.error().message();
-    const std::string expectedArgs = "\"C:\\Users\\rws user\\notes.txt\" \"x\\\" & calc.exe & \\\"\"";
+    const std::string expectedArgs = "\"C:\\Users\\remotewm user\\notes.txt\" \"x\\\" & calc.exe & \\\"\"";
     EXPECT_TRUE(recordedLine(rec, "rail_launch program=C:\\Windows\\System32\\notepad.exe dir= args=" +
                                       QByteArray::fromStdString(expectedArgs).toHex().toStdString()));
     // Its window is a RemoteWindow of the session: a crop (no surface of its own).

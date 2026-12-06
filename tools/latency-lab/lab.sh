@@ -1,25 +1,25 @@
 #!/bin/bash
-# Latency lab orchestrator. Runs INSIDE the rws-latency-lab container (scripts/latency.sh starts it with
+# Latency lab orchestrator. Runs INSIDE the remotewm-latency-lab container (scripts/latency.sh starts it with
 # --cap-add NET_ADMIN in its own network namespace). Everything (remote servers, probe, clients under test,
-# rws-core/rws-shell, harness) lives in this one namespace; client<->server traffic is TCP over `lo`, which is
+# remotewm-core/remotewm-shell, harness) lives in this one namespace; client<->server traffic is TCP over `lo`, which is
 # where the netem network profiles are applied (X11, core and worker IPC are Unix sockets and are not delayed).
 #
 # Environment (all optional):
 #   OUT        result directory (default /out)
-#   LAB_BIN    probe/harness/clockcheck binaries   RWS_BIN  rws-core, rws-shell, workers, rws, agent
+#   LAB_BIN    probe/harness/clockcheck binaries   REMOTEWM_BIN  remotewm-core, remotewm-shell, workers, remotewm, agent
 #   PROFILES   "loopback lan wifi-good wifi-bad"   SERVERS "vnc xrdp vnc4k vnc-agent stream"
-#              (stream: the vnc desktop plus rws-companion with the RemoteWM native stream, ADR 0013; needs the
-#              rws-stream build and the lab image built FROM rws-stream, see scripts/latency.sh)
-#   CLIENTS    "local vncviewer xfreerdp rws-tiles rws-desktop"   SCENARIOS "key motion full anim burst"
+#              (stream: the vnc desktop plus remotewm-companion with the RemoteWM native stream, ADR 0013; needs the
+#              remotewm-stream build and the lab image built FROM remotewm-stream, see scripts/latency.sh)
+#   CLIENTS    "local vncviewer xfreerdp remotewm-tiles remotewm-desktop"   SCENARIOS "key motion full anim burst"
 #   SAMPLES    per cell (default 500)   ANIM_S (default 20)   REPEAT (runs per cell, default 1)
 #   CELLS_FILTER  extended regex on "profile/server/client/scenario" to run a subset
 set -u
 OUT=${OUT:-/out}
 LAB_BIN=${LAB_BIN:?}
-RWS_BIN=${RWS_BIN:?}
+REMOTEWM_BIN=${REMOTEWM_BIN:?}
 PROFILES=${PROFILES:-"loopback lan wifi-good wifi-bad"}
 SERVERS=${SERVERS:-"vnc xrdp vnc4k vnc-agent"}
-CLIENTS=${CLIENTS:-"local vncviewer xfreerdp rws-tiles rws-desktop"}
+CLIENTS=${CLIENTS:-"local vncviewer xfreerdp remotewm-tiles remotewm-desktop"}
 SCENARIOS=${SCENARIOS:-"key motion full anim burst"}
 SAMPLES=${SAMPLES:-500}
 ANIM_S=${ANIM_S:-20}
@@ -87,8 +87,8 @@ probe_loop() { # probe_loop <display> <logdir-file>  (run as the display owner)
     local mode geom
     mode=$(cat "$RUN/probe-$tag.mode" 2>/dev/null || echo key)
     geom=$(cat "$RUN/probe-$tag.geom" 2>/dev/null || true)
-    DISPLAY=$d "$LAB_BIN/rws-latency-probe" --mode "$mode" --log "$RUN/probe-$tag.log" --layout "$RUN/probe-$tag.layout" \
-        ${geom:+--geometry "$geom"} --title "rws-latency-probe"
+    DISPLAY=$d "$LAB_BIN/remotewm-latency-probe" --mode "$mode" --log "$RUN/probe-$tag.log" --layout "$RUN/probe-$tag.layout" \
+        ${geom:+--geometry "$geom"} --title "remotewm-latency-probe"
     sleep 0.2
   done
 }
@@ -98,7 +98,7 @@ set_probe() { # set_probe <display> <mode> [geometry]
   local tag=${1#:}
   echo "$2" > "$RUN/probe-$tag.mode"; echo "${3:-}" > "$RUN/probe-$tag.geom"
   rm -f "$RUN/probe-$tag.layout"; : > "$RUN/probe-$tag.log"; chmod 666 "$RUN/probe-$tag.log" "$RUN/probe-$tag.mode" "$RUN/probe-$tag.geom"
-  pkill -f "rws-latency-probe.*probe-$tag.log" 2>/dev/null
+  pkill -f "remotewm-latency-probe.*probe-$tag.log" 2>/dev/null
   for _ in $(seq 1 100); do [ -s "$RUN/probe-$tag.layout" ] && return 0; sleep 0.1; done
   log "probe on $1 did not come up (no session yet?)"; return 1
 }
@@ -116,15 +116,15 @@ server_up() {
       start wm-$VDISP runuser -u rws -- env DISPLAY=:$VDISP openbox
       SERVER_DISP=:$VDISP
       if [ "$1" = vnc-agent ]; then
-        start agent runuser -u rws -- env DISPLAY=:$VDISP "$RWS_BIN/rws-seamless-agent" --listen-tcp 5951
+        start agent runuser -u rws -- env DISPLAY=:$VDISP "$REMOTEWM_BIN/remotewm-seamless-agent" --listen-tcp 5951
         wait_port 5951 || log "seamless agent not listening"
       fi
       if [ "$1" = stream ]; then
-        # The endpoint's companion with the native stream of this display (one rws-stream-host per session).
-        mkdir -p "$RUN/companion-state"; chown rws "$RUN/companion-state"
+        # The endpoint's companion with the native stream of this display (one remotewm-stream-host per session).
+        mkdir -p "$RUN/companion-state"; chown remotewm "$RUN/companion-state"
         printf '{"name":"lab-host","listen_address":"127.0.0.1","port":47810,"stream":{"enabled":true,"display":":%s","max_fps":%s}}\n' \
             "$VDISP" "${STREAM_MAX_FPS:-60}" > "$RUN/companion.json"; chmod 644 "$RUN/companion.json"
-        start companion runuser -u rws -- "$RWS_BIN/rws-companion" run --config "$RUN/companion.json" --state-dir "$RUN/companion-state"
+        start companion runuser -u rws -- "$REMOTEWM_BIN/remotewm-companion" run --config "$RUN/companion.json" --state-dir "$RUN/companion-state"
         wait_port 47810 || log "companion not listening"
       fi
       echo key > "$RUN/probe-$VDISP.mode"; echo "" > "$RUN/probe-$VDISP.geom"
@@ -162,8 +162,8 @@ EOS
 }
 server_down() {
   stop agent companion probe-$VDISP wm-$VDISP xvnc xrdp sesman
-  pkill -f rws-stream-host 2>/dev/null
-  pkill -f rws-latency-probe 2>/dev/null; pkill -u rws 2>/dev/null; sleep 0.5
+  pkill -f remotewm-stream-host 2>/dev/null
+  pkill -f remotewm-latency-probe 2>/dev/null; pkill -u rws 2>/dev/null; sleep 0.5
 }
 server_port() { case "$1" in xrdp) echo 3389 ;; *) echo 5901 ;; esac; }
 server_proto() { case "$1" in xrdp) echo rdp ;; *) echo vnc ;; esac; }
@@ -197,13 +197,13 @@ client_up() { # client_up <client> <server>
       mkdir -p "$RUN/home-rdp"
       # credentials via stdin (/from-stdin:force), never on the command line
       ( printf '%s\n' "$(cat "$PWFILE")" ) > "$RUN/rdp-stdin"
-      start xfreerdp bash -c "exec env DISPLAY=$CDISP HOME=$RUN/home-rdp xfreerdp3 /v:127.0.0.1:$port /u:rws /from-stdin:force \
+      start xfreerdp bash -c "exec env DISPLAY=$CDISP HOME=$RUN/home-rdp xfreerdp3 /v:127.0.0.1:$port /u:remotewm /from-stdin:force \
           /cert:ignore /size:$size /bpp:32 -clipboard /log-level:INFO -grab-keyboard +gfx < $RUN/rdp-stdin" ;;
-    rws-tiles|rws-desktop)
-      local st=$RUN/rws-$c; rm -rf "$st"; mkdir -p "$st/data" "$st/rt"; chmod 700 "$st/rt"
-      export RWS_RUNTIME_DIR=$st/rt XDG_RUNTIME_DIR=$st/rt HOME=$st XDG_CONFIG_HOME=$st/config
-      start rws-core env ${RWS_CORE_ENV:-} "$RWS_BIN/rws-core" --data-dir "$st/data" --vault-sealer insecure-dev-file
-      for _ in $(seq 1 100); do "$RWS_BIN/rws" status >/dev/null 2>&1 && break; sleep 0.1; done
+    remotewm-tiles|remotewm-desktop)
+      local st=$RUN/remotewm-$c; rm -rf "$st"; mkdir -p "$st/data" "$st/rt"; chmod 700 "$st/rt"
+      export REMOTEWM_RUNTIME_DIR=$st/rt XDG_RUNTIME_DIR=$st/rt HOME=$st XDG_CONFIG_HOME=$st/config
+      start remotewm-core env ${REMOTEWM_CORE_ENV:-} "$REMOTEWM_BIN/remotewm-core" --data-dir "$st/data" --vault-sealer insecure-dev-file
+      for _ in $(seq 1 100); do "$REMOTEWM_BIN/remotewm" status >/dev/null 2>&1 && break; sleep 0.1; done
       local extra=()
       if [ "$(server_proto "$s")" = vnc ]; then
         extra=(--mode console-mirror --trust-zone lab --allow-unencrypted --option vnc.allow_none=1)
@@ -212,40 +212,40 @@ client_up() { # client_up <client> <server>
         extra=(--mode session --username rws --trust-zone lab)
       fi
       if [ "$s" = stream ]; then  # enrol the endpoint's companion with scope stream; VNC stays the fallback
-        local code; code=$(runuser -u rws -- "$RWS_BIN/rws-companion" enrol-code --scopes health,stream --config "$RUN/companion.json" \
+        local code; code=$(runuser -u rws -- "$REMOTEWM_BIN/remotewm-companion" enrol-code --scopes health,stream --config "$RUN/companion.json" \
             --state-dir "$RUN/companion-state" 2>/dev/null | sed -n -E 's/.*valid [0-9]+ s\): ([^ ]+).*/\1/p')
-        printf '%s\n' "$code" | "$RWS_BIN/rws" companion enrol 127.0.0.1:47810 --code-stdin --scopes health,stream --name lab-host \
-            >>"$OUT/proc-rws-cli.log" 2>&1 || log "companion enrol failed"
+        printf '%s\n' "$code" | "$REMOTEWM_BIN/remotewm" companion enrol 127.0.0.1:47810 --code-stdin --scopes health,stream --name lab-host \
+            >>"$OUT/proc-remotewm-cli.log" 2>&1 || log "companion enrol failed"
         extra+=(--companion lab-host)
       fi
-      "$RWS_BIN/rws" endpoint add --name lab --protocol "$(server_proto "$s")" --host 127.0.0.1 --port "$port" --slot 1 --os linux "${extra[@]}" >>"$OUT/proc-rws-cli.log" 2>&1
-      [ "$(server_proto "$s")" = rdp ] && "$RWS_BIN/rws" credential set lab --password-stdin < "$PWFILE" >>"$OUT/proc-rws-cli.log" 2>&1
-      "$RWS_BIN/rws" endpoint connect lab >>"$OUT/proc-rws-cli.log" 2>&1 || log "rws endpoint connect returned $?"
-      [ "$s" = stream ] && { sleep 2; "$RWS_BIN/rws" endpoint show lab >>"$OUT/proc-rws-cli.log" 2>&1; }
-      local mode=tiles; [ "$c" = rws-desktop ] && mode=desktop
+      "$REMOTEWM_BIN/remotewm" endpoint add --name lab --protocol "$(server_proto "$s")" --host 127.0.0.1 --port "$port" --slot 1 --os linux "${extra[@]}" >>"$OUT/proc-remotewm-cli.log" 2>&1
+      [ "$(server_proto "$s")" = rdp ] && "$REMOTEWM_BIN/remotewm" credential set lab --password-stdin < "$PWFILE" >>"$OUT/proc-remotewm-cli.log" 2>&1
+      "$REMOTEWM_BIN/remotewm" endpoint connect lab >>"$OUT/proc-remotewm-cli.log" 2>&1 || log "remotewm endpoint connect returned $?"
+      [ "$s" = stream ] && { sleep 2; "$REMOTEWM_BIN/remotewm" endpoint show lab >>"$OUT/proc-remotewm-cli.log" 2>&1; }
+      local mode=tiles; [ "$c" = remotewm-desktop ] && mode=desktop
       # identity review (RDP TLS, trust on first use) is answered through the shell's script interface
-      start rws-shell env DISPLAY=$CDISP QT_QPA_PLATFORM=xcb LANG=C.UTF-8 ${RWS_SHELL_ENV:-} "$RWS_BIN/rws-shell" --mode $mode \
-          --size "$(client_screen "$s")" --config "$st/shell.json" ${RWS_SHELL_ARGS:-}
+      start remotewm-shell env DISPLAY=$CDISP QT_QPA_PLATFORM=xcb LANG=C.UTF-8 ${REMOTEWM_SHELL_ENV:-} "$REMOTEWM_BIN/remotewm-shell" --mode $mode \
+          --size "$(client_screen "$s")" --config "$st/shell.json" ${REMOTEWM_SHELL_ARGS:-}
       if [ "$(server_proto "$s")" = rdp ]; then
         # first connection to the self-signed lab server: click the blocking overlay (= review), then T (trust)
         local sw=$(client_screen "$s"); sleep 5
         DISPLAY=$CDISP xdotool mousemove $(( ${sw%x*} / 2 )) $(( ${sw#*x} / 2 + 15 )) click 1; sleep 1.5
         DISPLAY=$CDISP xdotool key t; sleep 4
       fi
-      unset RWS_RUNTIME_DIR XDG_RUNTIME_DIR ;;
+      unset REMOTEWM_RUNTIME_DIR XDG_RUNTIME_DIR ;;
   esac
   sleep "${CLIENT_SETTLE_S:-3}"
 }
 client_down() {
-  stop vncviewer xfreerdp rws-shell rws-core probe-50 xvfb-client
-  pkill -f "rws-(vnc|rdp|stream)-worker" 2>/dev/null; pkill -f probe-50.log 2>/dev/null; sleep 0.3
+  stop vncviewer xfreerdp remotewm-shell remotewm-core probe-50 xvfb-client
+  pkill -f "remotewm-(vnc|rdp|stream)-worker" 2>/dev/null; pkill -f probe-50.log 2>/dev/null; sleep 0.3
 }
 client_ok_for_server() { # which client/server pairs make sense
   case "$1/$2" in
     local/xrdp) return 1 ;; local/*) return 0 ;;
-    xfreerdp/xrdp|rws-tiles/xrdp) return 0 ;;
-    vncviewer/vnc|vncviewer/vnc4k|vncviewer/vnc-agent|rws-tiles/vnc|rws-tiles/vnc4k|rws-tiles/stream) return 0 ;;
-    rws-desktop/vnc-agent) return 0 ;;
+    xfreerdp/xrdp|remotewm-tiles/xrdp) return 0 ;;
+    vncviewer/vnc|vncviewer/vnc4k|vncviewer/vnc-agent|remotewm-tiles/vnc|remotewm-tiles/vnc4k|remotewm-tiles/stream) return 0 ;;
+    remotewm-desktop/vnc-agent) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -271,10 +271,10 @@ run_cell() { # run_cell <profile> <server> <client> <scenario> <rep>
   [ "$s" = vnc-agent ] && geom=800x600+100+100
   [ "$c" = local ] && geom=$(cat "$RUN/probe-50.geom")
   set_probe "$disp" "$mode" "$geom" || true
-  local click=(); case "$c" in rws-*) click=(--click) ;; esac
+  local click=(); case "$c" in remotewm-*) click=(--click) ;; esac
   local before after l1 l2; before=$(cpu_snapshot); l1=$(cut -d' ' -f1-3 /proc/loadavg)
   local t0; t0=$(date +%s.%N)
-  DISPLAY=$CDISP timeout 900 "$LAB_BIN/rws-latency-harness" --scenario "$sc" --layout "$RUN/probe-$tag.layout" \
+  DISPLAY=$CDISP timeout 900 "$LAB_BIN/remotewm-latency-harness" --scenario "$sc" --layout "$RUN/probe-$tag.layout" \
       --out "$dir/samples.csv" --meta "$dir/harness.json" --samples "$SAMPLES" --anim-s "$ANIM_S" "${click[@]}" \
       2> "$dir/harness.log"
   local rc=$?

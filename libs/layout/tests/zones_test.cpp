@@ -1,6 +1,6 @@
 #include "test_support.h"
 
-using namespace rws::layout;
+using namespace remotewm::layout;
 
 TEST(Templates, AllBuiltInsTileTheFullAreaWithoutOverlap) {
     for (double aspect : {16.0 / 9.0, 32.0 / 9.0, 21.0 / 9.0, 9.0 / 16.0}) {
@@ -46,7 +46,7 @@ TEST(Templates, SpecificGeometry) {
 
 TEST(ZoneEdit, SplitResizeMergeKeepTilingGapFree) {
     auto zones = *makeTemplate("66/34", "c", 32.0 / 9.0);
-    const rws::ZoneId mainId = zones[0].id, secId = zones[1].id;
+    const remotewm::ZoneId mainId = zones[0].id, secId = zones[1].id;
 
     auto split = splitZone(zones, secId, Axis::Horizontal, 0.5, {}, "Secondary Bottom");
     ASSERT_TRUE(split.has_value()) << split.error().message;

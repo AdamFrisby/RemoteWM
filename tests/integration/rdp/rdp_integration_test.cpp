@@ -1,4 +1,4 @@
-// Integration tests of rws::rdp::RdpEngine against a real RDP server (freerdp-shadow-cli on
+// Integration tests of remotewm::rdp::RdpEngine against a real RDP server (freerdp-shadow-cli on
 // Xvfb, NLA). Environment is prepared by run_rdp_integration.sh. Test order matters only for
 // the last test (it kills the server).
 #include <gtest/gtest.h>
@@ -14,11 +14,11 @@
 #include <sstream>
 #include <thread>
 
-#include "rws/base/log.h"
-#include "rws/rdp/engine.h"
+#include "remotewm/base/log.h"
+#include "remotewm/rdp/engine.h"
 
-using namespace rws;
-using namespace rws::rdp;
+using namespace remotewm;
+using namespace remotewm::rdp;
 using namespace std::chrono_literals;
 
 namespace {
@@ -61,15 +61,15 @@ struct Session {
     int credentialRequests = 0;
     int pointerShapes = 0;
     std::string remoteClip;
-    std::string password = env("RWS_RDP_TEST_PASSWORD");
+    std::string password = env("REMOTEWM_RDP_TEST_PASSWORD");
     CertDecision tofu = CertDecision::AcceptOnce;
     std::unique_ptr<RdpEngine> engine;
 
     RdpConnectParams params() const {
         RdpConnectParams p;
-        p.host = env("RWS_RDP_TEST_HOST");
-        p.port = static_cast<std::uint16_t>(std::atoi(env("RWS_RDP_TEST_PORT").c_str()));
-        p.username = env("RWS_RDP_TEST_USER");
+        p.host = env("REMOTEWM_RDP_TEST_HOST");
+        p.port = static_cast<std::uint16_t>(std::atoi(env("REMOTEWM_RDP_TEST_PORT").c_str()));
+        p.username = env("REMOTEWM_RDP_TEST_USER");
         p.width = 1024;
         p.height = 768;
         p.security = SecurityPolicy::NlaRequired;
@@ -131,7 +131,7 @@ bool near(const std::array<int, 3>& a, int r, int g, int b, int tol = 12) {
 class RdpIntegration : public ::testing::Test {
 protected:
     void SetUp() override {
-        if (env("RWS_RDP_TEST_PORT").empty()) GTEST_SKIP() << "run via run_rdp_integration.sh";
+        if (env("REMOTEWM_RDP_TEST_PORT").empty()) GTEST_SKIP() << "run via run_rdp_integration.sh";
         log::setLevel(log::Level::Warn);
     }
 };
@@ -139,7 +139,7 @@ protected:
 }  // namespace
 
 TEST_F(RdpIntegration, A_ConnectTofuFramebufferAndInput) {
-    sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
     Session s;
     s.start(s.params());
     ASSERT_EQ(s.settle(), ConnectionState::Connected) << s.errorText();
@@ -177,7 +177,7 @@ TEST_F(RdpIntegration, A_ConnectTofuFramebufferAndInput) {
 
     // damage: change the root colour remotely and observe the update
     const auto framesBefore = s.engine->metrics().frames;
-    sh(env("RWS_X11_SOLID_ROOT") + " cc3300");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " cc3300");
     EXPECT_TRUE(waitFor([&] { return near(s.rgbAt(800, 600), 0xcc, 0x33, 0x00); }, 10s))
         << "pixel=" << s.rgbAt(800, 600)[0] << "," << s.rgbAt(800, 600)[1] << "," << s.rgbAt(800, 600)[2];
     EXPECT_GT(s.engine->metrics().frames, framesBefore);
@@ -188,7 +188,7 @@ TEST_F(RdpIntegration, A_ConnectTofuFramebufferAndInput) {
         << sh("xdotool getmouselocation");
 
     // keyboard + button into the xev window (pointer focus; no WM running)
-    const std::string xevLog = env("RWS_RDP_TEST_XEV_LOG");
+    const std::string xevLog = env("REMOTEWM_RDP_TEST_XEV_LOG");
     ASSERT_TRUE(s.engine->sendMouseMove(150, 120));
     std::this_thread::sleep_for(300ms);
     ASSERT_TRUE(s.engine->sendMouseButton(MouseButton::Left, true, 150, 120));
@@ -228,7 +228,7 @@ TEST_F(RdpIntegration, A_ConnectTofuFramebufferAndInput) {
     auto so = s.engine->setOutputSuppressed(true);
     EXPECT_EQ(so.has_value(), caps.suppressOutput);
     if (so) { EXPECT_TRUE(s.engine->setOutputSuppressed(false)); }
-    auto cl = s.engine->setClipboardText("rws clip \xE2\x82\xAC");
+    auto cl = s.engine->setClipboardText("remotewm clip \xE2\x82\xAC");
     EXPECT_EQ(cl.has_value(), s.engine->capabilities().clipboardText) << (cl ? "" : cl.error().message);
     if (!cl) { EXPECT_EQ(cl.error().code, ErrorCode::Unsupported); }
 
@@ -242,7 +242,7 @@ TEST_F(RdpIntegration, A_ConnectTofuFramebufferAndInput) {
                 m.bytesIn ? static_cast<long long>(*m.bytesIn) : -1LL, m.bytesOut ? static_cast<long long>(*m.bytesOut) : -1LL,
                 s.pointerShapes);
     EXPECT_EQ(s.engine->sendKey(0x1E, false, true).error().code, ErrorCode::Unavailable);
-    sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
 }
 
 TEST_F(RdpIntegration, B_PinnedFingerprintMatches) {
@@ -329,7 +329,7 @@ TEST_F(RdpIntegration, Z_SurvivesServerKill) {
     s.start(s.params());
     ASSERT_EQ(s.settle(), ConnectionState::Connected) << s.errorText();
     ASSERT_TRUE(waitFor([&] { return s.engine->metrics().frames > 0; }, 10s));
-    const int pid = std::atoi(env("RWS_RDP_TEST_SERVER_PID").c_str());
+    const int pid = std::atoi(env("REMOTEWM_RDP_TEST_SERVER_PID").c_str());
     ASSERT_GT(pid, 1);
     ASSERT_EQ(::kill(pid, SIGKILL), 0);
     ASSERT_TRUE(s.waitState(ConnectionState::Disconnected, 15s));

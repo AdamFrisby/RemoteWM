@@ -1,9 +1,9 @@
 #pragma once
 #include <ostream>
 
-#include "rws/desktop/window_model.h"
+#include "remotewm/desktop/window_model.h"
 
-namespace rws::desktop {
+namespace remotewm::desktop {
 inline void PrintTo(const Rect& r, std::ostream* os) {
     *os << "Rect(" << r.x << "," << r.y << " " << r.w << "x" << r.h << ")";
 }
@@ -42,4 +42,4 @@ inline WindowModel singleDisplayModel() {
     m.setDisplays({display(0, {0, 0, 1920, 1080}, true, 40)});
     return m;
 }
-}  // namespace rws::desktop
+}  // namespace remotewm::desktop

@@ -1,4 +1,4 @@
-#include "rws/render/test_pattern_source.h"
+#include "remotewm/render/test_pattern_source.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -7,7 +7,7 @@
 #include <QPainter>
 #include <cmath>
 
-namespace rws::render {
+namespace remotewm::render {
 
 namespace {
 QFont uiFont(int px, bool bold = false, bool mono = false) {
@@ -102,14 +102,14 @@ void drawWindow(QPainter& p, const QString& os, const QRect& r, const QString& t
         static const char* lines[] = {"$ cmake --build build/dev -j32",
                                       "[ 12%] Building CXX object libs/layout/zones.cpp.o",
                                       "[ 31%] Building CXX object libs/input/leader.cpp.o",
-                                      "[ 58%] Linking CXX static library librws_frame.a",
+                                      "[ 58%] Linking CXX static library libremotewm_frame.a",
                                       "[ 77%] Building CXX object apps/shell/main.cpp.o",
-                                      "[100%] Built target rws-shell",
+                                      "[100%] Built target remotewm-shell",
                                       "$ ctest --output-on-failure",
-                                      "    Start 1: rws_base_tests",
-                                      "1/9 Test #1: rws_base_tests ..........   Passed    0.02 sec",
-                                      "    Start 2: rws_layout_tests",
-                                      "2/9 Test #2: rws_layout_tests ........   Passed    0.11 sec",
+                                      "    Start 1: remotewm_base_tests",
+                                      "1/9 Test #1: remotewm_base_tests ..........   Passed    0.02 sec",
+                                      "    Start 2: remotewm_layout_tests",
+                                      "2/9 Test #2: remotewm_layout_tests ........   Passed    0.11 sec",
                                       "$ git status --short",
                                       " M apps/shell/qml/Tile.qml",
                                       "$ _"};
@@ -260,7 +260,7 @@ void TestPatternFrameSource::renderBase() {
     const QRect w2(W * 60 / 100, top + availH * 4 / 100, W * 37 / 100, availH * 46 / 100);
     const QRect w3(W * 52 / 100, top + availH * 54 / 100, W * 44 / 100, availH * 44 / 100);
     const QString t1 = os == QLatin1String("windows") ? QStringLiteral("Visual Studio — RemoteWM.sln")
-                       : os == QLatin1String("macos") ? QStringLiteral("Xcode — RwsCompanion")
+                       : os == QLatin1String("macos") ? QStringLiteral("Xcode — RemoteWMCompanion")
                                                       : QStringLiteral("workspace.cpp — Code");
     const QString t2 = os == QLatin1String("windows") ? QStringLiteral("Windows PowerShell")
                        : os == QLatin1String("macos") ? QStringLiteral("zsh — build")
@@ -348,4 +348,4 @@ std::optional<FrameView> TestPatternFrameSource::acquireLatest() {
     return v;
 }
 
-}  // namespace rws::render
+}  // namespace remotewm::render

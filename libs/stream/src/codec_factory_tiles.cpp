@@ -1,8 +1,8 @@
-// Codec factory for builds without FFmpeg (rws-host for Windows): the lossless tile codecs only. Video codecs
+// Codec factory for builds without FFmpeg (remotewm-host for Windows): the lossless tile codecs only. Video codecs
 // (H.264/HEVC/AV1) answer Unsupported. Builds with FFmpeg use the factory in ffmpeg_codec.cpp instead.
-#include "rws/stream/codec.h"
+#include "remotewm/stream/codec.h"
 
-namespace rws::stream {
+namespace remotewm::stream {
 
 std::unique_ptr<Encoder> makeTileEncoder(const EncoderConfig& c);
 std::unique_ptr<Decoder> makeTileDecoder(Codec c, std::uint32_t w, std::uint32_t h, std::uint32_t threads);
@@ -21,4 +21,4 @@ Result<std::unique_ptr<Decoder>> makeDecoder(Codec codec, std::uint32_t width, s
     return fail(ErrorCode::Unsupported, std::string(codecName(codec)) + " needs FFmpeg (not in this build)");
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

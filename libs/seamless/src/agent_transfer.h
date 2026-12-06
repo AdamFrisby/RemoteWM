@@ -9,9 +9,9 @@
 #include <string>
 #include <thread>
 
-#include "rws/seamless/agent_client.h"
+#include "remotewm/seamless/agent_client.h"
 
-namespace rws::seamless::detail {
+namespace remotewm::seamless::detail {
 
 class TransferLink {
 public:
@@ -65,4 +65,4 @@ private:
     std::thread thread_;
 };
 
-}  // namespace rws::seamless::detail
+}  // namespace remotewm::seamless::detail

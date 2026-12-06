@@ -5,7 +5,7 @@
 
 Joins every harness sample with the probe log (same CLOCK_MONOTONIC on both sides, see clock.json) and writes
 <dir>/results/: samples.csv (joined, per sample), summary.csv + summary.json (per cell percentiles),
-added.csv (RWS minus the native client of the same server/profile/scenario), and PNG charts.
+added.csv (RemoteWM minus the native client of the same server/profile/scenario), and PNG charts.
 
 Per sample (input scenarios):  total = t1 - t0          (XTEST inject -> client has drawn the response)
                                input = t_recv - t0      (-> probe received the event on the remote display)
@@ -167,7 +167,7 @@ def main():
         w.writerow(hdr)
         for row in flat:
             w.writerow([fmt(row.get(h)) for h in hdr])
-    # RWS added latency: rws-* minus the native client on the same profile/server/scenario (rep 1 .. pooled)
+    # RemoteWM added latency: remotewm-* minus the native client on the same profile/server/scenario (rep 1 .. pooled)
     native = {"vnc": "vncviewer", "vnc4k": "vncviewer", "vnc-agent": "vncviewer", "xrdp": "xfreerdp"}
     pooled = defaultdict(lambda: defaultdict(list))
     for r in all_rows:
@@ -179,15 +179,15 @@ def main():
         nat = byc.get(native.get(s, ""), [])
         loc = byc.get("local", [])
         for c, xs in byc.items():
-            if not c.startswith("rws") or not nat:
+            if not c.startswith("remotewm") or not nat:
                 continue
             added.append(dict(profile=p, server=s, scenario=sc, client=c, native=native[s],
-                              rws_p50=pct(xs, .5), native_p50=pct(nat, .5), added_p50=pct(xs, .5) - pct(nat, .5),
-                              rws_p95=pct(xs, .95), native_p95=pct(nat, .95), added_p95=pct(xs, .95) - pct(nat, .95),
-                              rws_p99=pct(xs, .99), native_p99=pct(nat, .99)))
+                              remotewm_p50=pct(xs, .5), native_p50=pct(nat, .5), added_p50=pct(xs, .5) - pct(nat, .5),
+                              remotewm_p95=pct(xs, .95), native_p95=pct(nat, .95), added_p95=pct(xs, .95) - pct(nat, .95),
+                              remotewm_p99=pct(xs, .99), native_p99=pct(nat, .99)))
     with open(os.path.join(resdir, "added.csv"), "w", newline="") as f:
-        h = ["profile", "server", "scenario", "client", "native", "rws_p50", "native_p50", "added_p50", "rws_p95",
-             "native_p95", "added_p95", "rws_p99", "native_p99"]
+        h = ["profile", "server", "scenario", "client", "native", "remotewm_p50", "native_p50", "added_p50", "remotewm_p95",
+             "native_p95", "added_p95", "remotewm_p99", "native_p99"]
         w = csv.writer(f)
         w.writerow(h)
         for a in added:
@@ -206,8 +206,8 @@ def charts(resdir, pooled, rows):
     except ImportError:
         print("matplotlib missing: no charts")
         return
-    colours = {"local": "#7f7f7f", "vncviewer": "#2a78b5", "xfreerdp": "#6aaee0", "rws-tiles": "#d9622b",
-               "rws-desktop": "#b8a12a"}
+    colours = {"local": "#7f7f7f", "vncviewer": "#2a78b5", "xfreerdp": "#6aaee0", "remotewm-tiles": "#d9622b",
+               "remotewm-desktop": "#b8a12a"}
     profiles = sorted({k[0] for k in pooled}, key=lambda p: ["lan", "loopback", "wifi-good", "wifi-bad"].index(p)
                       if p in ["lan", "loopback", "wifi-good", "wifi-bad"] else 9)
     for prof in profiles:
@@ -218,7 +218,7 @@ def charts(resdir, pooled, rows):
         xt, xl, x = [], [], 0
         for s, sc in groups:
             byc = pooled[(prof, s, sc)]
-            cs = [c for c in ("local", "vncviewer", "xfreerdp", "rws-tiles", "rws-desktop") if c in byc]
+            cs = [c for c in ("local", "vncviewer", "xfreerdp", "remotewm-tiles", "remotewm-desktop") if c in byc]
             for i, c in enumerate(cs):
                 xs = byc[c]
                 ax.bar(x + i * 0.8 / len(cs), pct(xs, .5), 0.8 / len(cs), color=colours[c], label=c)
@@ -260,7 +260,7 @@ def charts(resdir, pooled, rows):
 def tables_md(resdir, flat, added):
     """Markdown tables for docs/performance/latency.md."""
     order = ["lan", "loopback", "wifi-good", "wifi-bad"]
-    cl = ["local", "vncviewer", "xfreerdp", "rws-tiles", "rws-desktop"]
+    cl = ["local", "vncviewer", "xfreerdp", "remotewm-tiles", "remotewm-desktop"]
     def f(v, d=1):
         try:
             return f"{float(v):.{d}f}"
@@ -282,13 +282,13 @@ def tables_md(resdir, flat, added):
             out.append(f"| {r['server']} | {r['scenario']}{extra} | {r['client']} | {r.get('n') or '-'} | {f(r.get('p50'))} | "
                        f"{f(r.get('p95'))} | {f(r.get('p99'))} | {f(r.get('max'))} | {f(r.get('input_p50'), 2)} | "
                        f"{f(r.get('display_p50'))} | {(r.get('loadavg_before') or '-').split(' ')[0]} |")
-    out.append("\n#### RWS added latency (RWS minus native client, same server/profile/scenario; ms)\n")
-    out.append("| profile | server | scenario | client | native | native p50 | RWS p50 | **added p50** | native p95 | RWS p95 | **added p95** |")
+    out.append("\n#### RemoteWM added latency (RemoteWM minus native client, same server/profile/scenario; ms)\n")
+    out.append("| profile | server | scenario | client | native | native p50 | RemoteWM p50 | **added p50** | native p95 | RemoteWM p95 | **added p95** |")
     out.append("|---|---|---|---|---|---:|---:|---:|---:|---:|---:|")
     added = sorted(added, key=lambda a: (order.index(a["profile"]) if a["profile"] in order else 9, a["server"], a["scenario"], a["client"]))
     for a in added:
         out.append(f"| {a['profile']} | {a['server']} | {a['scenario']} | {a['client']} | {a['native']} | {f(a['native_p50'])} | "
-                   f"{f(a['rws_p50'])} | **{f(a['added_p50'])}** | {f(a['native_p95'])} | {f(a['rws_p95'])} | **{f(a['added_p95'])}** |")
+                   f"{f(a['remotewm_p50'])} | **{f(a['added_p50'])}** | {f(a['native_p95'])} | {f(a['remotewm_p95'])} | **{f(a['added_p95'])}** |")
     open(os.path.join(resdir, "tables.md"), "w").write("\n".join(out) + "\n")
 
 

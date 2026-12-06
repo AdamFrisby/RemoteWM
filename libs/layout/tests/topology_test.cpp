@@ -2,8 +2,8 @@
 
 #include "test_support.h"
 
-using namespace rws::layout;
-using namespace rws::layout::test;
+using namespace remotewm::layout;
+using namespace remotewm::layout::test;
 using std::chrono::milliseconds;
 
 TEST(Fingerprint, StableAcrossEnumerationOrderAndSensitiveToArrangement) {

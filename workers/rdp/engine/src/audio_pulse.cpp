@@ -1,15 +1,15 @@
 // PulseAudio / PipeWire-pulse playback backend (libpulse-simple). Compiled to a stub when the
-// library is not available (RWS_RDP_HAVE_PULSE undefined): audio then reports "not built".
-#include "rws/rdp/audio.h"
+// library is not available (REMOTEWM_RDP_HAVE_PULSE undefined): audio then reports "not built".
+#include "remotewm/rdp/audio.h"
 
-#ifdef RWS_RDP_HAVE_PULSE
+#ifdef REMOTEWM_RDP_HAVE_PULSE
 #include <pulse/error.h>
 #include <pulse/simple.h>
 #endif
 
-namespace rws::rdp {
+namespace remotewm::rdp {
 
-#ifdef RWS_RDP_HAVE_PULSE
+#ifdef REMOTEWM_RDP_HAVE_PULSE
 namespace {
 class PulseBackend final : public IAudioBackend {
 public:
@@ -66,4 +66,4 @@ bool pulseBackendBuilt() noexcept { return false; }
 AudioBackendFactory makePulseBackendFactory(std::string, std::string) { return nullptr; }
 #endif
 
-}  // namespace rws::rdp
+}  // namespace remotewm::rdp

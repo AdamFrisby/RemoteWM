@@ -1,10 +1,10 @@
-#include "rws/clipboard/broker.h"
+#include "remotewm/clipboard/broker.h"
 
 #include <algorithm>
 #include <cstring>
 #include <random>
 
-namespace rws::clipboard {
+namespace remotewm::clipboard {
 
 void SecureText::wipe() noexcept {
     if (!data_.empty() || data_.capacity() > 0) {
@@ -341,4 +341,4 @@ std::string ClipboardBroker::diagnosticsJson() const {
     return j;
 }
 
-}  // namespace rws::clipboard
+}  // namespace remotewm::clipboard

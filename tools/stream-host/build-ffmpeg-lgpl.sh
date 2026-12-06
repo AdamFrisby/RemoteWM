@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Builds an LGPL-2.1-or-later-only FFmpeg (shared libs) for the native-stream prototype (ADR 0013).
-# Run inside the rws-stream image:  RWS_DEV_IMAGE=rws-stream scripts/dev.sh tools/stream-host/build-ffmpeg-lgpl.sh
+# Run inside the remotewm-stream image:  REMOTEWM_DEV_IMAGE=remotewm-stream scripts/dev.sh tools/stream-host/build-ffmpeg-lgpl.sh
 # Only what the prototype uses: VAAPI H.264/HEVC/AV1 encoders, the native H.264/HEVC/AV1(-via-hwaccel) decoders with
 # VAAPI hwaccels, and the OpenH264 (BSD) software encoder wrapper. --enable-gpl / --enable-nonfree are never passed;
 # the script fails if the resulting configuration reports anything but LGPL.
 set -euo pipefail
 VER="${FFMPEG_VERSION:-8.0.1}"
-BASE="${RWS_STREAM_DIR:-/mnt/data/RemoteWM/stream}"
+BASE="${REMOTEWM_STREAM_DIR:-/mnt/data/RemoteWM/stream}"
 SRC="$BASE/src/ffmpeg-$VER"
 PREFIX="$BASE/ffmpeg-lgpl"
 mkdir -p "$BASE/src"

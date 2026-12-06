@@ -3,7 +3,7 @@
 // Requests carry a client-chosen non-zero request_id echoed by exactly one Response.
 // StateEvent messages are unsolicited (request_id absent) after Subscribe.
 syntax = "proto3";
-package rws.v1;
+package remotewm.v1;
 
 import "common.proto";
 import "frame_transport.proto";
@@ -51,7 +51,7 @@ message ConnectionProfile {
   string gateway_domain = 301;
   bytes gateway_credential_id = 302;   // reference only; separate from credential_id (never "use the same credentials")
   DriveRedirectionMode drive_redirection = 303;  // RDP: redirect core's per-endpoint broker directory as a drive
-  string drive_name = 304;             // drive label shown remotely; empty = "RWS"
+  string drive_name = 304;             // drive label shown remotely; empty = "RemoteWM"
   // agentless tier (ADR 0011), 400-449. RDP only: the RemoteApp programs this user pinned for the endpoint (the
   // agentless launcher). protocol_options["seamless"] = rail | auto | off selects RemoteApp for the session.
   repeated RemoteApp remote_apps = 400;
@@ -110,12 +110,12 @@ message EndpointStatus {
   string seamless_detail = 301;     // why (agent id, "via companion", or the reason it is unsupported)
   repeated string companion_scopes = 302;  // scopes granted by the endpoint's companion (Endpoint.companion_id); empty = none enrolled
   // agentless tier (ADR 0011), 400-449: what this endpoint can do, decided by core from what answers.
-  string tier = 400;          // agentless_rdp | agentless_rdp_remoteapp | agentless_vnc | rws_host | "" (unknown)
-  string tier_label = 401;    // "Agentless (RDP)", "Agentless (RDP + RemoteApp)", "Agentless (VNC)", "RWS Host"
-  string tier_upgrade = 402;  // what installing rws-host would add ("" = nothing / already installed)
+  string tier = 400;          // agentless_rdp | agentless_rdp_remoteapp | agentless_vnc | remotewm_host | "" (unknown)
+  string tier_label = 401;    // "Agentless (RDP)", "Agentless (RDP + RemoteApp)", "Agentless (VNC)", "RemoteWM Host"
+  string tier_upgrade = 402;  // what installing remotewm-host would add ("" = nothing / already installed)
   string seamless_source = 403;  // agent | rail | "" (no seamless windows: shown as a desktop)
   // RemoteWM native stream (ADR 0013), 450-459: which transport shows the desktop, and why.
-  string display_transport = 450;         // rws_stream | rdp | vnc | companion_rfb | agent_only | "" (no session yet)
+  string display_transport = 450;         // remotewm_stream | rdp | vnc | companion_rfb | agent_only | "" (no session yet)
   string display_transport_detail = 451;  // e.g. "RemoteWM stream: udp, tiles-zstd, x11-xdamage-xshm" / "fell back to VNC: ..."
   bool stream_available = 452;            // the endpoint's companion grants scope `stream` (and the profile allows it)
   string stream_state = 453;              // "" | starting | connecting | connected | fallback | off (profile stream=off)
@@ -536,7 +536,7 @@ message SubscribeRequest {
   bool audit = 3;
   // core integration (300-329)
   // The client opens frame rings from sealed memfds attached to StateEvent.surface_changed
-  // (rws::frame::FrameRingReader::openFd). Without it only named-shm surfaces are announced.
+  // (remotewm::frame::FrameRingReader::openFd). Without it only named-shm surfaces are announced.
   bool accepts_fd_rings = 300;
   // The client presents per-window seamless surfaces (SurfaceInfo.shm.window_id != 0,
   // RemoteWindow.surface_id set). Without it windows stay crops of the desktop surface.
@@ -722,7 +722,7 @@ message PutDesktopStateRequest { string topology_fingerprint = 1; string json = 
 // ---- Relay / companion enrolment (design 18.3, 31.2); core work stream ----
 message RelayInfo {
   bytes id = 1;
-  string name = 2;                  // user-chosen, unique; `rws endpoint add --relay <name>`
+  string name = 2;                  // user-chosen, unique; `remotewm endpoint add --relay <name>`
   string address = 3;               // host:port
   string fingerprint_sha256 = 4;    // pinned companion certificate
   string companion_id = 5;
@@ -1000,7 +1000,7 @@ message TransferParty {
   uint64 window_id = 4;       // 0 = none (remote desktop / clipboard)
   string window_title = 5;
   string zone = 6;            // clipboard trust zone (personal, work, production, lab, untrusted)
-  string tier = 7;            // rws_host | agentless_rdp | agentless_rdp_remoteapp | agentless_vnc | "" (local)
+  string tier = 7;            // remotewm_host | agentless_rdp | agentless_rdp_remoteapp | agentless_vnc | "" (local)
 }
 
 message Transfer {
@@ -1021,10 +1021,10 @@ message Transfer {
   uint32 files_done = 14;
   uint64 rate_bytes_per_s = 15;
   int64 eta_ms = 16;              // -1 = unknown
-  string error = 17;              // reason token (rws::transfer::reason or core: refused_shield, refused_zone, ...)
+  string error = 17;              // reason token (remotewm::transfer::reason or core: refused_shield, refused_zone, ...)
   string error_text = 18;         // human text for the error chip
   repeated string local_paths = 19;  // FROM_REMOTE: staged top-level paths on this computer (QDrag / show in folder)
-  string staging_dir = 20;        // FROM_REMOTE: <cache>/rws/drops/<id>/files
+  string staging_dir = 20;        // FROM_REMOTE: <cache>/remotewm/drops/<id>/files
   int32 drop_x = 21;              // window-local drop point (TO_REMOTE / RELAY)
   int32 drop_y = 22;
   bool lazy = 23;                 // the target got the files before they were complete

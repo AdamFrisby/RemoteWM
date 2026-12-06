@@ -1,5 +1,5 @@
 // Shell-local preferences (design §36 accessibility options, input presets). Per-topology workspace variants
-// (DISP-005) live in rws-core (`Workspace.variant_of`); the ones older shells wrote here are only read, handed to
+// (DISP-005) live in remotewm-core (`Workspace.variant_of`); the ones older shells wrote here are only read, handed to
 // core once by WorkspaceController and then removed. One JSON file under the XDG config dir; an empty path
 // keeps everything in memory (demo, screenshots, tests).
 #pragma once
@@ -9,7 +9,7 @@
 #include <QStringList>
 #include <optional>
 
-#include "rws/layout/solver.h"
+#include "remotewm/layout/solver.h"
 
 class ShellSettings : public QObject {
     Q_OBJECT
@@ -27,7 +27,7 @@ class ShellSettings : public QObject {
 
 public:
     explicit ShellSettings(const QString& path = {}, QObject* parent = nullptr);
-    static QString defaultPath();  // $XDG_CONFIG_HOME/rws/shell.json
+    static QString defaultPath();  // $XDG_CONFIG_HOME/remotewm/shell.json
 
     QString path() const { return m_path; }
     bool highContrast() const { return m_highContrast; }
@@ -44,7 +44,7 @@ public:
     void setFollowRemoteGeometry(bool v);
     bool localClipboardOffers() const { return m_localClipboardOffers; }
     void setLocalClipboardOffers(bool v);
-    // The display mode last used ("desktop" | "tiles"; "" = never chosen). rws-shell starts in it when --mode is
+    // The display mode last used ("desktop" | "tiles"; "" = never chosen). remotewm-shell starts in it when --mode is
     // not given; with neither, desktop mode is the default (ADR 0011).
     QString displayMode() const { return m_displayMode; }
     void setDisplayMode(const QString& mode);
@@ -62,7 +62,7 @@ public:
     // Legacy `workspace_variants` ("<workspace id>|<topology profile id>" -> layout) awaiting their one-time
     // import into the backend. Nothing is ever added here; the key leaves the file with its last entry.
     QStringList legacyVariantKeys() const { return m_variants.keys(); }
-    std::optional<rws::layout::WorkspaceLayout> legacyVariant(const QString& key) const;
+    std::optional<remotewm::layout::WorkspaceLayout> legacyVariant(const QString& key) const;
     void removeLegacyVariant(const QString& key);
 
 signals:

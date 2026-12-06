@@ -8,10 +8,10 @@
 
 
 #include "mini_json.h"
-#include "rws/storage/database.h"
-#include "rws/storage/records.h"
+#include "remotewm/storage/database.h"
+#include "remotewm/storage/records.h"
 
-namespace rws::storage::detail {
+namespace remotewm::storage::detail {
 
 // ---- member <-> Value conversions -------------------------------------------
 inline Value toValue(const std::string& v) { return Value{v}; }
@@ -209,4 +209,4 @@ struct AnyTable {
 };
 const std::vector<AnyTable>& allTables();  // parents before children
 
-}  // namespace rws::storage::detail
+}  // namespace remotewm::storage::detail

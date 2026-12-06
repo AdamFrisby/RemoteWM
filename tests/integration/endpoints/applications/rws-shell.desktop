@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Shell (green on black)
-GenericName=Terminal
-Comment=An xterm with a quoted title, to exercise Exec quoting (RWS test endpoint launcher entry)
-Exec=xterm -title "launched shell" -bg black -fg green -geometry 80x24 %F
-Icon=xterm-color
-Categories=System;TerminalEmulator;

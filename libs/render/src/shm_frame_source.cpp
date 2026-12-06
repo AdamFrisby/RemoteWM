@@ -1,8 +1,8 @@
-#include "rws/render/shm_frame_source.h"
+#include "remotewm/render/shm_frame_source.h"
 
-#include "rws/frame/frame_ring.h"
+#include "remotewm/frame/frame_ring.h"
 
-namespace rws::render {
+namespace remotewm::render {
 
 struct ShmFrameSource::Impl {
     std::optional<frame::FrameRingReader> reader;
@@ -151,4 +151,4 @@ void ShmFrameSource::clearCursor() {
         m_wake();
 }
 
-}  // namespace rws::render
+}  // namespace remotewm::render

@@ -3,7 +3,7 @@
 #include <array>
 #include <cstdint>
 
-namespace rws::cli {
+namespace remotewm::cli {
 namespace {
 std::uint32_t crc32(const std::string& data) {
     static const std::array<std::uint32_t, 256> table = [] {
@@ -62,4 +62,4 @@ std::string buildStoredZip(const std::vector<std::pair<std::string, std::string>
     put16(out, 0);
     return out;
 }
-}  // namespace rws::cli
+}  // namespace remotewm::cli

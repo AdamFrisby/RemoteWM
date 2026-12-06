@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# First-boot provisioning of an RWS Linux desktop test VM (run as root by cloud-init; see scripts/linuxvm.sh).
+# First-boot provisioning of a RemoteWM Linux desktop test VM (run as root by cloud-init; see scripts/linuxvm.sh).
 #   rws-provision.sh <kde|gnome|xfce> <user>
 # Installs the desktop, sets up autologin into the graphical session, disables sleep/lock/screensaver and
 # installs (but does not enable) the DE's built-in remote access server. Progress lines "RWS: ..." go to the

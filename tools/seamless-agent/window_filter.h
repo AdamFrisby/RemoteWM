@@ -9,9 +9,9 @@
 #include <cstdint>
 #include <string>
 
-#include "rws/seamless/types.h"
+#include "remotewm/seamless/types.h"
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 using seamless::Rect;
 using seamless::WindowType;
@@ -32,4 +32,4 @@ struct UnmanagedFacts {
 // True when the window must not be published; `why` (optional) names the rule (logs, tests).
 bool ignoreUnmanaged(const UnmanagedFacts& f, std::string* why = nullptr);
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

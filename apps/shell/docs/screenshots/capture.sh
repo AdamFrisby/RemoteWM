@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Regenerates the reference screenshots headlessly (software scene graph, offscreen QPA) from the demo backend.
-# The core-*.png screenshots (real rws-core, real endpoints) come from capture-core.sh.
-#   scripts/dev.sh apps/shell/docs/screenshots/capture.sh [path/to/rws-shell]
+# The core-*.png screenshots (real remotewm-core, real endpoints) come from capture-core.sh.
+#   scripts/dev.sh apps/shell/docs/screenshots/capture.sh [path/to/remotewm-shell]
 set -u
-BIN="${1:-build/shell/bin/rws-shell}"
+BIN="${1:-build/shell/bin/remotewm-shell}"
 OUT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 shot() { local name=$1 script=$2; shift 2; "$BIN" --demo --mode tiles --screenshot "$OUT/$name.png" --after-ms 700 --script "$script" "$@" 2>&1 | grep -v '^{' | grep -vi 'locale\|UTF-8' ; }
 # Single 2560x1080 display (default headless display).

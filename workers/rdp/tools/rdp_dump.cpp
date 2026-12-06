@@ -1,5 +1,5 @@
-// rws-rdp-dump: diagnostic client for the RDP engine (design M0.1).
-//   rws-rdp-dump <host> <port> <user> [--domain D] [--seconds N] [--out file.ppm]
+// remotewm-rdp-dump: diagnostic client for the RDP engine (design M0.1).
+//   remotewm-rdp-dump <host> <port> <user> [--domain D] [--seconds N] [--out file.ppm]
 //                [--security nla|any|tls] [--pin SHA256HEX | --tofu] [--size WxH]
 //                [--type TEXT] [--click X,Y] [--verbose] [--h264 auto|off]
 // The password is read from stdin (no echo on a TTY). It is never accepted on argv or env.
@@ -16,12 +16,12 @@
 #include <string>
 #include <thread>
 
-#include "rws/base/log.h"
-#include "rws/rdp/engine.h"
-#include "rws/rdp/logic.h"
+#include "remotewm/base/log.h"
+#include "remotewm/rdp/engine.h"
+#include "remotewm/rdp/logic.h"
 
-using namespace rws;
-using namespace rws::rdp;
+using namespace remotewm;
+using namespace remotewm::rdp;
 
 static SecureString readPassword() {
     termios old{};
@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    log::setProcessName("rws-rdp-dump");
+    log::setProcessName("remotewm-rdp-dump");
     log::setLevel(verbose ? log::Level::Debug : log::Level::Warn);
     p.quietFreeRdpLog = !verbose;
 
@@ -206,7 +206,7 @@ int main(int argc, char** argv) {
         std::printf("h264 advertised=%d (%s)\n", d.enable ? 1 : 0, d.reason.c_str());
     }
     if (auto s = engine.start(p); !s) {
-        std::fprintf(stderr, "start failed: %s: %s\n", rws::toString(s.error().code), s.error().message.c_str());
+        std::fprintf(stderr, "start failed: %s: %s\n", remotewm::toString(s.error().code), s.error().message.c_str());
         return 2;
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -254,7 +254,7 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(m.damagePixels), static_cast<unsigned long long>(m.droppedRects),
                 m.bytesIn ? static_cast<long long>(*m.bytesIn) : -1LL, m.bytesOut ? static_cast<long long>(*m.bytesOut) : -1LL);
     if (error) {
-        std::fprintf(stderr, "error: %s kind=%s: %s\n", rws::toString(error->error.code), toString(error->kind),
+        std::fprintf(stderr, "error: %s kind=%s: %s\n", remotewm::toString(error->error.code), toString(error->kind),
                      error->error.message.c_str());
         switch (error->kind) {
             case RdpErrorKind::Authentication: return 10;

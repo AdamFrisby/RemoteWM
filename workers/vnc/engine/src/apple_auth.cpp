@@ -1,7 +1,7 @@
 // Apple RFB authentication (security types 30 and 33): see apple_auth.h for the sources and the wire format.
 // Cryptography is OpenSSL's (BIGNUM, EVP AES/MD5/SHA-256, RSA PKCS#1 v1.5); nothing here is taken from a
 // VNC implementation.
-#include "rws/rfb/apple_auth.h"
+#include "remotewm/rfb/apple_auth.h"
 
 #include <openssl/bn.h>
 #include <openssl/evp.h>
@@ -13,9 +13,9 @@
 #include <cstring>
 #include <memory>
 
-#include "rws/rfb/des.h"  // secureZero
+#include "remotewm/rfb/des.h"  // secureZero
 
-namespace rws::rfb::apple {
+namespace remotewm::rfb::apple {
 namespace {
 
 struct BnFree { void operator()(BIGNUM* b) const noexcept { BN_clear_free(b); } };
@@ -243,4 +243,4 @@ Result<std::vector<std::uint8_t>> rsaCredentialPacket(std::span<const std::uint8
     return rsaCredentialPacket(der, username, password, aesKey.b, fill.b);
 }
 
-}  // namespace rws::rfb::apple
+}  // namespace remotewm::rfb::apple

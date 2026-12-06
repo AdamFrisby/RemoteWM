@@ -1,10 +1,10 @@
-// In-process stand-in for rws-seamless-agent (protocol v2) on a unix socket, for core tests that
+// In-process stand-in for remotewm-seamless-agent (protocol v2) on a unix socket, for core tests that
 // need per-window streams without a real desktop: two windows (5 and 6), one keyframe each after
 // the controller hello, every request recorded, Refresh answered with a fresh keyframe.
 // Include before any Qt header (the seamless headers use names Qt defines as macros).
 #pragma once
-#include "rws/seamless/frame_codec.h"
-#include "rws/seamless/protocol.h"
+#include "remotewm/seamless/frame_codec.h"
+#include "remotewm/seamless/protocol.h"
 
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -17,7 +17,7 @@
 #include <thread>
 #include <vector>
 
-namespace rws_core_test {
+namespace remotewm_core_test {
 
 class FakeSeamlessAgent {
 public:
@@ -46,27 +46,27 @@ public:
     bool ok() const { return ok_; }
     const std::string& path() const { return path_; }
     // The byte every pixel of window `id` holds in the keyframe number `n` (1-based) sent for it.
-    static std::uint8_t fill(rws::seamless::RemoteWindowId id, int n) { return static_cast<std::uint8_t>(id * 16 + n); }
+    static std::uint8_t fill(remotewm::seamless::RemoteWindowId id, int n) { return static_cast<std::uint8_t>(id * 16 + n); }
 
-    std::vector<rws::seamless::Request> requests() const {
+    std::vector<remotewm::seamless::Request> requests() const {
         std::lock_guard lock(mutex_);
         return requests_;
     }
-    int count(rws::seamless::Request::Kind kind, rws::seamless::RemoteWindowId window) const {
+    int count(remotewm::seamless::Request::Kind kind, remotewm::seamless::RemoteWindowId window) const {
         std::lock_guard lock(mutex_);
         int n = 0;
         for (const auto& r : requests_) n += r.kind == kind && r.window == window ? 1 : 0;
         return n;
     }
     // The tier most recently requested for `window`, or nullopt.
-    std::optional<rws::seamless::StreamTier> lastTier(rws::seamless::RemoteWindowId window) const {
+    std::optional<remotewm::seamless::StreamTier> lastTier(remotewm::seamless::RemoteWindowId window) const {
         std::lock_guard lock(mutex_);
-        std::optional<rws::seamless::StreamTier> out;
+        std::optional<remotewm::seamless::StreamTier> out;
         for (const auto& r : requests_)
-            if (r.kind == rws::seamless::Request::Kind::SetTier && r.window == window) out = r.tier;
+            if (r.kind == remotewm::seamless::Request::Kind::SetTier && r.window == window) out = r.tier;
         return out;
     }
-    int keyframesSent(rws::seamless::RemoteWindowId window) const {
+    int keyframesSent(remotewm::seamless::RemoteWindowId window) const {
         std::lock_guard lock(mutex_);
         return window == 5 ? keyframes5_ : keyframes6_;
     }
@@ -109,20 +109,20 @@ private:
             if (out->size() < (1u << 16)) out->push_back(ch);
         }
     }
-    std::string keyframe(rws::seamless::RemoteWindowId id) {
+    std::string keyframe(remotewm::seamless::RemoteWindowId id) {
         int n = 0;
         {
             std::lock_guard lock(mutex_);
             n = id == 5 ? ++keyframes5_ : ++keyframes6_;
         }
-        rws::seamless::FrameEncoder e;
+        remotewm::seamless::FrameEncoder e;
         std::vector<std::byte> px(std::size_t{kWidth} * kHeight * 4, std::byte{fill(id, n)});
-        e.begin(id, 1, kWidth, kHeight, rws::seamless::kFrameKeyframe);
-        (void)e.addRect(rws::seamless::Rect{0, 0, static_cast<std::int32_t>(kWidth), static_cast<std::int32_t>(kHeight)}, px.data(), std::size_t{kWidth} * 4);
+        e.begin(id, 1, kWidth, kHeight, remotewm::seamless::kFrameKeyframe);
+        (void)e.addRect(remotewm::seamless::Rect{0, 0, static_cast<std::int32_t>(kWidth), static_cast<std::int32_t>(kHeight)}, px.data(), std::size_t{kWidth} * 4);
         return e.finish(true);
     }
     void serve(int c) {
-        using namespace rws::seamless;
+        using namespace remotewm::seamless;
         Hello h;
         h.version = 1;
         h.agent = "fake-core-test/1";
@@ -181,9 +181,9 @@ private:
     std::atomic<int> connections_{0};
     mutable std::mutex mutex_;
     int conn_ = -1;
-    std::vector<rws::seamless::Request> requests_;
+    std::vector<remotewm::seamless::Request> requests_;
     int keyframes5_ = 0, keyframes6_ = 0;
     std::thread thread_;
 };
 
-}  // namespace rws_core_test
+}  // namespace remotewm_core_test

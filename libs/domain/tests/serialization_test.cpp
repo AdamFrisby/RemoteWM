@@ -1,10 +1,10 @@
 #include <gtest/gtest.h>
 
-#include "rws/domain/serialization.h"
-#include "rws/domain/validation.h"
+#include "remotewm/domain/serialization.h"
+#include "remotewm/domain/validation.h"
 
-using namespace rws;
-using namespace rws::domain;
+using namespace remotewm;
+using namespace remotewm::domain;
 using nlohmann::json;
 
 namespace {

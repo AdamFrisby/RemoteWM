@@ -1,6 +1,0 @@
-[Desktop Entry]
-Name=RWS Shell (appliance)
-Comment=Remote Workspace Shell as the sole maximised application under Cage
-Exec=/usr/bin/rws-shell-session
-Type=Application
-DesktopNames=RWS

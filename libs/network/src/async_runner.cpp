@@ -1,8 +1,8 @@
-#include "rws/network/async_runner.h"
+#include "remotewm/network/async_runner.h"
 
 #include <algorithm>
 
-namespace rws::network {
+namespace remotewm::network {
 
 AsyncRunner::AsyncRunner(std::size_t threads, std::size_t maxQueued) : maxQueued_(std::max<std::size_t>(1, maxQueued)) {
     threads = std::clamp<std::size_t>(threads, 1, 16);
@@ -62,4 +62,4 @@ Status probeAsync(AsyncRunner& runner, std::string host, std::uint16_t port, Pro
     return runner.post([host = std::move(host), port, options, done = std::move(done)] { done(tcpProbe(host, port, options)); });
 }
 
-}  // namespace rws::network
+}  // namespace remotewm::network

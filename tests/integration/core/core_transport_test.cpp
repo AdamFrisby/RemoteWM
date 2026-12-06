@@ -1,17 +1,17 @@
 // fd transport on the core side (security review 2026-12-05 findings 3 and 4): sealed-memfd
 // rings relayed to the ring reader, late subscribers, legacy peers, descriptor accounting, and
-// one-shot credential delivery. Each test pins the worker mode itself (RWS_MOCK_WORKER_FLAGS).
+// one-shot credential delivery. Each test pins the worker mode itself (REMOTEWM_MOCK_WORKER_FLAGS).
 #include "core_fixture.h"
 
-using namespace rws_core_test;
+using namespace remotewm_core_test;
 
 namespace {
 
 class TransportTest : public CoreTest {
 protected:
     static void workerMode(bool legacy) {
-        if (legacy) qputenv("RWS_MOCK_WORKER_FLAGS", "--legacy-rings --legacy-credentials");
-        else qunsetenv("RWS_MOCK_WORKER_FLAGS");
+        if (legacy) qputenv("REMOTEWM_MOCK_WORKER_FLAGS", "--legacy-rings --legacy-credentials");
+        else qunsetenv("REMOTEWM_MOCK_WORKER_FLAGS");
     }
     std::unique_ptr<ApiClient> extraClient(bool fdRings, v1::ClientKind kind = v1::CLIENT_KIND_SHELL) {
         auto c = std::make_unique<ApiClient>(core_->socketPath());

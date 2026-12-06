@@ -8,7 +8,7 @@
 #include "pointer-constraints-unstable-v1-client-protocol.h"
 #include "relative-pointer-unstable-v1-client-protocol.h"
 
-namespace rws::shell::platform {
+namespace remotewm::shell::platform {
 namespace {
 
 void registryGlobal(void* data, wl_registry* registry, std::uint32_t name, const char* interface,
@@ -269,4 +269,4 @@ void WaylandCapture::pointerGone(wl_pointer* pointer) {
         unlockPointer();
 }
 
-}  // namespace rws::shell::platform
+}  // namespace remotewm::shell::platform

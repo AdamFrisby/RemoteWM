@@ -2,11 +2,11 @@
 
 #include <freerdp/error.h>
 
-#include "rws/rdp/engine.h"
-#include "rws/rdp/logic.h"
+#include "remotewm/rdp/engine.h"
+#include "remotewm/rdp/logic.h"
 
-using namespace rws;
-using namespace rws::rdp;
+using namespace remotewm;
+using namespace remotewm::rdp;
 
 static RdpConnectParams good() {
     RdpConnectParams p;

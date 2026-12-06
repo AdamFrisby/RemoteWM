@@ -12,11 +12,11 @@
 #include <map>
 #include <mutex>
 
-#include "rws/stream/codec.h"
-#include "rws/stream/packetizer.h"
-#include "rws/stream/parallel.h"
+#include "remotewm/stream/codec.h"
+#include "remotewm/stream/packetizer.h"
+#include "remotewm/stream/parallel.h"
 
-namespace rws::stream {
+namespace remotewm::stream {
 namespace {
 
 constexpr std::uint32_t kTile = 64;
@@ -274,4 +274,4 @@ std::unique_ptr<Decoder> makeTileDecoder(Codec c, std::uint32_t w, std::uint32_t
     return std::make_unique<TileDecoder>(c, w, h, threads);
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

@@ -14,7 +14,7 @@
 #include <chrono>
 #include <cstring>
 
-namespace rws::seamless::detail {
+namespace remotewm::seamless::detail {
 
 namespace {
 
@@ -391,4 +391,4 @@ void TransferLink::reapLocked() {
     }
 }
 
-}  // namespace rws::seamless::detail
+}  // namespace remotewm::seamless::detail

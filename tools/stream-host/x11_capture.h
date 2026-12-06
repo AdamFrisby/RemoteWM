@@ -7,11 +7,11 @@
 #include <string>
 #include <vector>
 
-#include "rws/base/result.h"
-#include "rws/stream/codec.h"
-#include "rws/stream/sender.h"
+#include "remotewm/base/result.h"
+#include "remotewm/stream/codec.h"
+#include "remotewm/stream/sender.h"
 
-namespace rws::streamhost {
+namespace remotewm::streamhost {
 
 using CursorImage = stream::CursorImage;
 
@@ -63,4 +63,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace rws::streamhost
+}  // namespace remotewm::streamhost

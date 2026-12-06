@@ -1,6 +1,6 @@
 #include "window_filter.h"
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 bool ignoreUnmanaged(const UnmanagedFacts& f, std::string* why) {
     auto no = [&](const char* rule) {
@@ -25,4 +25,4 @@ bool ignoreUnmanaged(const UnmanagedFacts& f, std::string* why) {
     return false;
 }
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

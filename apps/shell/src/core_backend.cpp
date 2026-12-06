@@ -12,17 +12,17 @@
 #include <algorithm>
 #include <cmath>
 
-#include "rws/base/ids.h"
-#include "rws/base/log.h"
-#include "rws/frame/frame_ring.h"
-#include "rws/input/keymap.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/framing.h"
-#include "rws/ipc/paths.h"
-#include "rws/render/frame_source_registry.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/base/log.h"
+#include "remotewm/frame/frame_ring.h"
+#include "remotewm/input/keymap.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/framing.h"
+#include "remotewm/ipc/paths.h"
+#include "remotewm/render/frame_source_registry.h"
 
-namespace v1 = rws::v1;
-using rws::render::FrameSourceRegistry;
+namespace v1 = remotewm::v1;
+using remotewm::render::FrameSourceRegistry;
 
 namespace {
 QString S(const char* s) {
@@ -34,12 +34,12 @@ QString Q(const std::string& s) {
 QString hexId(const std::string& bytes) {
     if (bytes.empty())
         return {};
-    if (auto u = rws::Uuid::fromBytes(bytes))
+    if (auto u = remotewm::Uuid::fromBytes(bytes))
         return Q(u->toString());
     return QString::fromLatin1(QByteArray::fromStdString(bytes).toHex());
 }
 std::string bytesId(const QString& text) {
-    if (auto u = rws::Uuid::parse(text.toStdString()))
+    if (auto u = remotewm::Uuid::parse(text.toStdString()))
         return u->toBytes();
     return QByteArray::fromHex(text.toLatin1()).toStdString();
 }
@@ -99,7 +99,7 @@ QString zoneName(v1::TrustZone z, const std::string& custom) {
             return S("work");
     }
 }
-// Zone names as rws::clipboard prints them -> the shell's zone vocabulary (Theme.zoneLabel).
+// Zone names as remotewm::clipboard prints them -> the shell's zone vocabulary (Theme.zoneLabel).
 QString zoneFromText(const std::string& z) {
     if (z == "production" || z == "restricted")
         return S("production");
@@ -107,35 +107,35 @@ QString zoneFromText(const std::string& z) {
         return Q(z);
     return z.empty() ? S("work") : Q(z).left(32);
 }
-rws::layout::FitMode fitFromProto(v1::FitMode f) {
+remotewm::layout::FitMode fitFromProto(v1::FitMode f) {
     switch (f) {
         case v1::FIT_MODE_COVER:
-            return rws::layout::FitMode::Cover;
+            return remotewm::layout::FitMode::Cover;
         case v1::FIT_MODE_STRETCH:
-            return rws::layout::FitMode::Stretch;
+            return remotewm::layout::FitMode::Stretch;
         case v1::FIT_MODE_ONE_TO_ONE:
-            return rws::layout::FitMode::OneToOne;
+            return remotewm::layout::FitMode::OneToOne;
         default:
-            return rws::layout::FitMode::Contain;
+            return remotewm::layout::FitMode::Contain;
     }
 }
-v1::FitMode fitToProto(rws::layout::FitMode f) {
+v1::FitMode fitToProto(remotewm::layout::FitMode f) {
     switch (f) {
-        case rws::layout::FitMode::Cover:
+        case remotewm::layout::FitMode::Cover:
             return v1::FIT_MODE_COVER;
-        case rws::layout::FitMode::Stretch:
+        case remotewm::layout::FitMode::Stretch:
             return v1::FIT_MODE_STRETCH;
-        case rws::layout::FitMode::OneToOne:
-        case rws::layout::FitMode::SmartPan:
+        case remotewm::layout::FitMode::OneToOne:
+        case remotewm::layout::FitMode::SmartPan:
             return v1::FIT_MODE_ONE_TO_ONE;
-        case rws::layout::FitMode::Contain:
+        case remotewm::layout::FitMode::Contain:
             break;
     }
     return v1::FIT_MODE_CONTAIN;
 }
 template <typename Id>
 Id idOf(const std::string& bytes) {
-    if (auto u = rws::Uuid::fromBytes(bytes))
+    if (auto u = remotewm::Uuid::fromBytes(bytes))
         return Id{*u};
     return Id{};
 }
@@ -143,15 +143,15 @@ bool internalPanel(const std::string& name) {
     return name.starts_with("eDP") || name.starts_with("LVDS") || name.starts_with("DSI");
 }
 
-// ---- core <-> rws::layout conversions. Zone.display_key carries the topology-profile display alias. ----
-rws::layout::WorkspaceLayout layoutFromProto(const v1::Workspace& w) {
-    namespace L = rws::layout;
+// ---- core <-> remotewm::layout conversions. Zone.display_key carries the topology-profile display alias. ----
+remotewm::layout::WorkspaceLayout layoutFromProto(const v1::Workspace& w) {
+    namespace L = remotewm::layout;
     L::WorkspaceLayout out;
-    out.id = idOf<rws::WorkspaceId>(w.id());
+    out.id = idOf<remotewm::WorkspaceId>(w.id());
     out.name = w.name().substr(0, 256);
     if (w.slot() > 0 && w.slot() <= 9)
         out.directSlot = static_cast<int>(w.slot());
-    if (auto t = idOf<rws::TopologyProfileId>(w.topology_profile_id()); !t.isNil())
+    if (auto t = idOf<remotewm::TopologyProfileId>(w.topology_profile_id()); !t.isNil())
         out.preferredTopology = t;
     out.policy.privacyMode = w.privacy_mode();
     out.policy.layoutLocked = w.protected_layout();
@@ -164,7 +164,7 @@ rws::layout::WorkspaceLayout layoutFromProto(const v1::Workspace& w) {
     };
     for (const auto& z : w.zones()) {
         L::Zone zone;
-        zone.id = idOf<rws::ZoneId>(z.id());
+        zone.id = idOf<remotewm::ZoneId>(z.id());
         zone.name = z.name().empty() ? "zone-" + std::to_string(out.zones.size() + 1) : z.name().substr(0, 128);
         zone.display = z.display_key().substr(0, 128);  // "" = primary display (resolved by the shell)
         zone.rect = norm(z.rect(), L::NormRect{0, 0, 1, 1});
@@ -174,15 +174,15 @@ rws::layout::WorkspaceLayout layoutFromProto(const v1::Workspace& w) {
     int n = 0;
     for (const auto& t : w.tiles()) {
         L::TilePlacement p;
-        p.id = idOf<rws::TileId>(t.id());
-        p.endpoint = idOf<rws::EndpointId>(t.endpoint_id());
+        p.id = idOf<remotewm::TileId>(t.id());
+        p.endpoint = idOf<remotewm::EndpointId>(t.endpoint_id());
         // A projection tile (Tile.projection_id) is keyed by the projection in the shell's endpoint model, so it
         // never resolves to the endpoint's own console surface (§11.10).
-        if (auto pid = idOf<rws::ProjectionId>(t.projection_id()); !pid.isNil()) {
+        if (auto pid = idOf<remotewm::ProjectionId>(t.projection_id()); !pid.isNil()) {
             p.projection = pid;
-            p.endpoint = rws::EndpointId{pid.value};
+            p.endpoint = remotewm::EndpointId{pid.value};
         }
-        p.zoneId = idOf<rws::ZoneId>(t.zone_id());
+        p.zoneId = idOf<remotewm::ZoneId>(t.zone_id());
         p.rectWithinZone = norm(t.rect(), L::NormRect{0, 0, 1, 1});
         p.fit = fitFromProto(t.fit_mode());
         p.zOrder = t.z_order();
@@ -194,7 +194,7 @@ rws::layout::WorkspaceLayout layoutFromProto(const v1::Workspace& w) {
             L::Zone zone;
             zone.name = "tile-" + std::to_string(n);
             zone.rect = p.rectWithinZone;
-            zone.id = rws::ZoneId{L::deterministicUuid("zone:" + out.id.toString() + "::" + zone.name)};
+            zone.id = remotewm::ZoneId{L::deterministicUuid("zone:" + out.id.toString() + "::" + zone.name)};
             p.zone = zone.name;
             p.zoneId = zone.id;
             p.rectWithinZone = L::NormRect{0, 0, 1, 1};
@@ -206,10 +206,10 @@ rws::layout::WorkspaceLayout layoutFromProto(const v1::Workspace& w) {
     return out;
 }
 
-rws::layout::TopologyProfile profileFromProto(const v1::TopologyProfile& t) {
-    namespace L = rws::layout;
+remotewm::layout::TopologyProfile profileFromProto(const v1::TopologyProfile& t) {
+    namespace L = remotewm::layout;
     L::TopologyProfile p;
-    p.id = idOf<rws::TopologyProfileId>(t.id());
+    p.id = idOf<remotewm::TopologyProfileId>(t.id());
     p.name = t.name().substr(0, 256);
     p.savedFingerprint = t.fingerprint().substr(0, 64);
     for (const auto& d : t.topology().displays()) {
@@ -240,7 +240,7 @@ rws::layout::TopologyProfile profileFromProto(const v1::TopologyProfile& t) {
         if (p.zones.size() >= 64 || !(z.rect().width() > 0) || !(z.rect().height() > 0))
             continue;
         L::Zone zone;
-        zone.id = idOf<rws::ZoneId>(z.id());
+        zone.id = idOf<remotewm::ZoneId>(z.id());
         zone.name = z.name().substr(0, 128);
         zone.display = z.display_key().substr(0, 128);
         zone.rect = {z.rect().x(), z.rect().y(), z.rect().width(), z.rect().height()};
@@ -250,7 +250,7 @@ rws::layout::TopologyProfile profileFromProto(const v1::TopologyProfile& t) {
     return p;
 }
 
-void displayToProto(const rws::layout::DisplayInfo& d, const std::string& key, v1::DisplayInfo* out) {
+void displayToProto(const remotewm::layout::DisplayInfo& d, const std::string& key, v1::DisplayInfo* out) {
     out->set_key(key);
     out->set_name(d.connector.empty() ? d.name : d.connector);
     out->set_manufacturer(d.vendor);
@@ -285,14 +285,14 @@ QString errorText(const v1::Error& e) {
 }  // namespace
 
 CoreBackend::CoreBackend(const QString& socketPath, QObject* parent)
-    : ShellBackend(parent), m_client(socketPath.isEmpty() ? rws::ipc::coreSocketPath() : socketPath) {
+    : ShellBackend(parent), m_client(socketPath.isEmpty() ? remotewm::ipc::coreSocketPath() : socketPath) {
     setCoreState(S("connecting"));
-    connect(&m_client, &rws::ipc::Client::connected, this, &CoreBackend::onConnected);
-    connect(&m_client, &rws::ipc::Client::disconnected, this, &CoreBackend::onDisconnected);
+    connect(&m_client, &remotewm::ipc::Client::connected, this, &CoreBackend::onConnected);
+    connect(&m_client, &remotewm::ipc::Client::disconnected, this, &CoreBackend::onDisconnected);
     // Direct connection on purpose: descriptors that arrive with a message can only be claimed inside this slot.
-    connect(&m_client, &rws::ipc::Client::messageReceived, this, &CoreBackend::onMessage, Qt::DirectConnection);
-    connect(&m_client, &rws::ipc::Client::protocolError, this, [this](const QString& reason) {
-        rws::log::warn("shell.core", "protocol_error", {{"reason", reason.left(200).toStdString()}});
+    connect(&m_client, &remotewm::ipc::Client::messageReceived, this, &CoreBackend::onMessage, Qt::DirectConnection);
+    connect(&m_client, &remotewm::ipc::Client::protocolError, this, [this](const QString& reason) {
+        remotewm::log::warn("shell.core", "protocol_error", {{"reason", reason.left(200).toStdString()}});
     });
     m_rebuildTimer.setSingleShot(true);
     m_rebuildTimer.setInterval(0);
@@ -326,7 +326,7 @@ CoreBackend::~CoreBackend() {
     std::uint64_t workerBytesSent = 0;
     for (const auto& [id, sess] : m_sessions)
         workerBytesSent += sess.metrics().bytes_sent();
-    rws::log::info("shell.core", "input_stats",
+    remotewm::log::info("shell.core", "input_stats",
                    {{"envelopes_sent", std::to_string(m_inputSequence)},
                     {"sessions_bytes_sent_metric", std::to_string(workerBytesSent)},
                     {"rings_opened_from_fd", std::to_string(m_ringsFromFd)}});
@@ -368,15 +368,15 @@ void CoreBackend::fire(v1::ClientToCore& msg) {
 void CoreBackend::onConnected() {
     v1::ClientToCore hello;
     auto* h = hello.mutable_hello();
-    h->set_schema_version(rws::ipc::kSchemaVersion);
-    h->set_min_schema_version(rws::ipc::kSchemaVersion);
+    h->set_schema_version(remotewm::ipc::kSchemaVersion);
+    h->set_min_schema_version(remotewm::ipc::kSchemaVersion);
     h->set_client_kind(v1::CLIENT_KIND_SHELL);
     h->set_client_version("0.1.0");
-    if (const QByteArray token = qgetenv("RWS_SHELL_TOKEN"); !token.isEmpty())
+    if (const QByteArray token = qgetenv("REMOTEWM_SHELL_TOKEN"); !token.isEmpty())
         h->set_token(token.toStdString());
     request(hello, [this](const v1::Response& r) {
         if (r.error().code() != v1::ERROR_CODE_OK) {
-            emit notification(S("error"), S("rws-core refused the shell"), errorText(r.error()));
+            emit notification(S("error"), S("remotewm-core refused the shell"), errorText(r.error()));
             return;
         }
         m_ready = true;
@@ -416,7 +416,7 @@ void CoreBackend::onDisconnected() {
     }
     setCoreState(was ? S("lost") : S("connecting"));
     if (was)
-        emit notification(S("error"), S("Lost connection to rws-core"),
+        emit notification(S("error"), S("Lost connection to remotewm-core"),
                           S("Tiles show nothing live. Input is not forwarded. Reconnecting…"));
     // Every ring belongs to the connection that delivered it: a restarted core hands out fresh descriptors (and
     // may reuse generations), so nothing mapped now may be mistaken for a duplicate later.
@@ -453,15 +453,15 @@ void CoreBackend::onDisconnected() {
     m_lastOffer.Clear();
     setClipboardOffer({});
     if (enrolState().value(S("state")).toString() == S("busy"))
-        setEnrolState({{S("state"), S("failed")}, {S("message"), S("Lost connection to rws-core")}});
+        setEnrolState({{S("state"), S("failed")}, {S("message"), S("Lost connection to remotewm-core")}});
     scheduleRebuild();
 }
 
 void CoreBackend::onMessage(const QByteArray& payload) {
     // Whatever is not claimed below is closed when `fds` goes out of scope: no descriptor outlives this call
     // unless it was opened into a frame source.
-    rws::ipc::ReceivedFds fds = m_client.takeReceivedFds();
-    auto parsed = rws::ipc::parseMessage<v1::CoreToClient>(payload);
+    remotewm::ipc::ReceivedFds fds = m_client.takeReceivedFds();
+    auto parsed = remotewm::ipc::parseMessage<v1::CoreToClient>(payload);
     if (!parsed)
         return;
     if (parsed->has_response()) {
@@ -555,7 +555,7 @@ void CoreBackend::dropSessionSurfaces(const std::string& sessionId) {
 //   neither (snapshot / session copy): metadata. Keep the ring already open for that generation; a different
 //                                 generation means ours is stale, so drop it and wait for the announcement that
 //                                 carries the descriptor.
-void CoreBackend::syncSurface(const v1::SurfaceInfo& info, bool removed, rws::ipc::ReceivedFds* fds) {
+void CoreBackend::syncSurface(const v1::SurfaceInfo& info, bool removed, remotewm::ipc::ReceivedFds* fds) {
     const std::string& id = info.surface_id();
     if (id.empty() || id.size() > 64)
         return;
@@ -568,22 +568,22 @@ void CoreBackend::syncSurface(const v1::SurfaceInfo& info, bool removed, rws::ip
     const bool have = it != m_surfaces.end() && it->second.source;
     if (have && shm.generation() <= it->second.generation)
         return;  // duplicate (or late) announcement of the ring already mapped; unclaimed descriptors close themselves
-    std::shared_ptr<rws::render::ShmFrameSource> source;
+    std::shared_ptr<remotewm::render::ShmFrameSource> source;
     std::string err;
     if (shm.ring_fd_attached()) {
         if (!fds || fds->size() != 1)
             err = "ring_fd_attached without exactly one descriptor";
-        else if ((source = rws::render::ShmFrameSource::openFd(fds->take(0), &err)))
+        else if ((source = remotewm::render::ShmFrameSource::openFd(fds->take(0), &err)))
             ++m_ringsFromFd;
     } else if (!shm.shm_name().empty()) {
-        source = rws::render::ShmFrameSource::open(shm.shm_name(), &err);
+        source = remotewm::render::ShmFrameSource::open(shm.shm_name(), &err);
     } else {
         if (have)
             dropSurface(id);
         return;
     }
     if (!source) {
-        rws::log::warn("shell.core", "surface_open_failed", {{"reason", err}});
+        remotewm::log::warn("shell.core", "surface_open_failed", {{"reason", err}});
         dropSurface(id);  // so a later, valid announcement of the same generation is not ignored
         return;
     }
@@ -620,7 +620,7 @@ const v1::Session* CoreBackend::sessionById(const std::string& id) const {
     return it == m_sessions.end() ? nullptr : &it->second;
 }
 
-void CoreBackend::onEvent(const v1::StateEvent& ev, rws::ipc::ReceivedFds& fds) {
+void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& fds) {
     using E = v1::StateEvent;
     switch (ev.event_case()) {
         case E::kSnapshot:
@@ -740,7 +740,7 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, rws::ipc::ReceivedFds& fds) 
             const auto& c = ev.cursor_changed().cursor();
             // The seamless agent's cursor is session-wide (empty surface id): it applies to every per-window
             // surface of that session, which draw it as their local pointer (docs/performance/latency.md).
-            std::vector<rws::render::ShmFrameSource*> targets;
+            std::vector<remotewm::render::ShmFrameSource*> targets;
             if (c.surface_id().empty()) {
                 m_agentCursor[ev.cursor_changed().session_id()] = c;
                 for (auto& [sid, surf] : m_surfaces)
@@ -875,7 +875,7 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, rws::ipc::ReceivedFds& fds) 
             emit notification(S("warn"), S("Authentication required"),
                               (it != m_epMap.end() ? Q(it->second.display_name()) : S("An endpoint")) +
                                   S(" needs a credential. Edit the endpoint to store one, or use "
-                                    "`rws credential set`."));
+                                    "`remotewm credential set`."));
             break;
         }
         case E::kNotification: {
@@ -1103,7 +1103,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
             fresh = S("stale");
         if (state == S("Live")) {
             state = S("Offline");
-            detail = S("rws-core is not reachable");
+            detail = S("remotewm-core is not reachable");
         }
     }
     const bool console = profile && profile->session_mode() != v1::SESSION_MODE_SESSION &&
@@ -1249,13 +1249,13 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
                     {S("companionScopes"), scopes},
                     {S("remoteWidth"), size.width()},
                     {S("remoteHeight"), size.height()},
-                    // ADR 0011: agentless_rdp | agentless_rdp_remoteapp | agentless_vnc | rws_host | ""
+                    // ADR 0011: agentless_rdp | agentless_rdp_remoteapp | agentless_vnc | remotewm_host | ""
                     {S("tier"), Q(e.status().tier()).left(40)},
                     {S("tierLabel"), Q(e.status().tier_label()).left(80)},
                     {S("tierUpgrade"), Q(e.status().tier_upgrade()).left(600)},
                     // agent | rail | "": where this endpoint's seamless windows come from ("" = shown as a desktop)
                     {S("seamlessSource"), Q(e.status().seamless_source()).left(16)},
-                    // ADR 0013: rws_stream | rdp | vnc | agent_only | ... and why (native stream or its fallback)
+                    // ADR 0013: remotewm_stream | rdp | vnc | agent_only | ... and why (native stream or its fallback)
                     {S("displayTransport"), Q(e.status().display_transport()).left(24)},
                     {S("displayTransportDetail"), Q(e.status().display_transport_detail()).left(300)},
                     {S("streamAvailable"), e.status().stream_available()},
@@ -1414,7 +1414,7 @@ QVariantMap CoreBackend::projectionRow(const v1::Projection& p, int slot) const 
             fresh = S("stale");
         if (state == S("Live")) {
             state = S("Stale");
-            detail = S("rws-core is not reachable");
+            detail = S("remotewm-core is not reachable");
         }
     }
     const QString epName = e ? Q(e->display_name()).left(64) : S("unknown endpoint");
@@ -1537,7 +1537,7 @@ void CoreBackend::rebuild() {
     m_projections.sync(projections);
     refreshIdentityPrompt();
 
-    // Saved workspaces and topology profiles, as rws::layout values. Geometry is solved by WorkspaceController.
+    // Saved workspaces and topology profiles, as remotewm::layout values. Geometry is solved by WorkspaceController.
     {
         std::vector<WorkspaceInfo> infos;
         std::vector<const v1::Workspace*> byslot;
@@ -1572,7 +1572,7 @@ void CoreBackend::rebuild() {
             setWorkspaces(std::move(infos), active ? hexId(active->id()) : QString());
         }
         std::string tstamp;
-        std::vector<rws::layout::TopologyProfile> profiles;
+        std::vector<remotewm::layout::TopologyProfile> profiles;
         for (const auto& [id, t] : m_topologies) {
             tstamp += t.SerializeAsString();
             auto p = profileFromProto(t);
@@ -1927,16 +1927,16 @@ void CoreBackend::reportTileGeometry(const TileReport& tile) {
     g->mutable_pixel_size()->set_width(static_cast<quint32>(std::clamp(tile.pixelSize.width(), 0, 32768)));
     g->mutable_pixel_size()->set_height(static_cast<quint32>(std::clamp(tile.pixelSize.height(), 0, 32768)));
     switch (tile.tier) {
-        case rws::layout::VisibilityTier::Focused:
+        case remotewm::layout::VisibilityTier::Focused:
             g->set_visibility(v1::VISIBILITY_TIER_FOCUSED);
             break;
-        case rws::layout::VisibilityTier::Visible:
+        case remotewm::layout::VisibilityTier::Visible:
             g->set_visibility(v1::VISIBILITY_TIER_VISIBLE);
             break;
-        case rws::layout::VisibilityTier::Thumbnail:
+        case remotewm::layout::VisibilityTier::Thumbnail:
             g->set_visibility(v1::VISIBILITY_TIER_THUMBNAIL);
             break;
-        case rws::layout::VisibilityTier::HiddenPersistent:
+        case remotewm::layout::VisibilityTier::HiddenPersistent:
             g->set_visibility(v1::VISIBILITY_TIER_HIDDEN_PERSISTENT);
             break;
     }
@@ -1944,7 +1944,7 @@ void CoreBackend::reportTileGeometry(const TileReport& tile) {
     fire(msg);
 }
 
-void CoreBackend::reportTopology(const rws::layout::Topology& topology) {
+void CoreBackend::reportTopology(const remotewm::layout::Topology& topology) {
     if (!m_ready)
         return;
     v1::ClientToCore msg;
@@ -1964,7 +1964,7 @@ void CoreBackend::reportLockState(bool locked) {
 
 // Stable Canvas one-off (§11.7): core's `session.resize`. The command only says the request was sent; whether the
 // server resized arrives as display_request_result (toast + Session.last_display_result).
-bool CoreBackend::requestRemoteResize(const rws::SessionId& session, const QSize& pixels) {
+bool CoreBackend::requestRemoteResize(const remotewm::SessionId& session, const QSize& pixels) {
     const std::string sid = session.value.toBytes();
     const auto it = m_sessions.find(sid);
     if (it == m_sessions.end())
@@ -2035,14 +2035,14 @@ void CoreBackend::setSeamlessActive(bool active) {
 
 // ---------------- persistence ----------------
 
-void CoreBackend::saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool activate) {
+void CoreBackend::saveWorkspace(const remotewm::layout::WorkspaceLayout& layout, bool activate) {
     upsertWorkspace(layout, {}, activate, {});
 }
 
 // A variant is a workspace of its own in core: `variant_of` names the base, `topology_profile_id` the topology
 // it is for. Core keeps one per base and topology, forces its slot to 0 and activates it by itself whenever
 // that topology is the reported one.
-void CoreBackend::saveWorkspaceVariant(const rws::layout::WorkspaceLayout& layout, const QString& baseId,
+void CoreBackend::saveWorkspaceVariant(const remotewm::layout::WorkspaceLayout& layout, const QString& baseId,
                                        std::function<void(bool)> done) {
     const std::string base = bytesId(baseId);
     const auto bit = m_wsMap.find(base);
@@ -2050,9 +2050,9 @@ void CoreBackend::saveWorkspaceVariant(const rws::layout::WorkspaceLayout& layou
         !m_topologies.count(layout.preferredTopology->value.toBytes())) {
         if (m_ready)
             emit notification(S("error"), S("Layout was not saved"),
-                              S("The workspace or the display arrangement is not known to rws-core"));
+                              S("The workspace or the display arrangement is not known to remotewm-core"));
         else
-            emit notification(S("error"), S("rws-core is not connected"), S("The layout was not saved"));
+            emit notification(S("error"), S("remotewm-core is not connected"), S("The layout was not saved"));
         if (done)
             done(false);
         return;
@@ -2071,10 +2071,10 @@ void CoreBackend::deleteWorkspace(const QString& workspaceId) {
     });
 }
 
-void CoreBackend::upsertWorkspace(const rws::layout::WorkspaceLayout& layout, const std::string& variantOf,
+void CoreBackend::upsertWorkspace(const remotewm::layout::WorkspaceLayout& layout, const std::string& variantOf,
                                   bool activate, std::function<void(bool)> done) {
     if (!m_ready) {
-        emit notification(S("error"), S("rws-core is not connected"), S("The layout was not saved"));
+        emit notification(S("error"), S("remotewm-core is not connected"), S("The layout was not saved"));
         if (done)
             done(false);
         return;
@@ -2170,7 +2170,7 @@ void CoreBackend::upsertWorkspace(const rws::layout::WorkspaceLayout& layout, co
     });
 }
 
-void CoreBackend::saveTopologyProfile(const rws::layout::TopologyProfile& profile) {
+void CoreBackend::saveTopologyProfile(const remotewm::layout::TopologyProfile& profile) {
     if (!m_ready)
         return;  // re-sent by the shell once topologyProfilesChanged() follows the snapshot
     v1::ClientToCore msg;
@@ -2184,7 +2184,7 @@ void CoreBackend::saveTopologyProfile(const rws::layout::TopologyProfile& profil
         auto* pz = t->add_zones();
         // Zone ids are global in core's store: scope the profile's zones to the profile.
         pz->set_id(
-            rws::layout::deterministicUuid("topology-zone:" + profile.id.toString() + ":" + z.display + ":" + z.name)
+            remotewm::layout::deterministicUuid("topology-zone:" + profile.id.toString() + ":" + z.display + ":" + z.name)
                 .toBytes());
         pz->set_name(z.name);
         pz->set_display_key(z.display);
@@ -2224,7 +2224,7 @@ bool CoreBackend::setWorkspaceProtected(const QString& workspaceId, bool protect
 bool CoreBackend::coreCommand(const std::string& id, const std::map<std::string, std::string>& args,
                               const QString& what, Reply extra) {
     if (!m_ready) {
-        emit notification(S("error"), S("rws-core is not connected"), what + S(" was not sent"));
+        emit notification(S("error"), S("remotewm-core is not connected"), what + S(" was not sent"));
         return false;
     }
     v1::ClientToCore msg;
@@ -2238,7 +2238,7 @@ bool CoreBackend::coreCommand(const std::string& id, const std::map<std::string,
                               errorText(r.error()));
         else if (r.has_invoke_command() && !r.invoke_command().accepted() &&
                  !r.invoke_command().result().count("status"))  // a status (needs_confirmation, …) explains itself
-            emit notification(S("warn"), what, S("rws-core did not accept the command"));
+            emit notification(S("warn"), what, S("remotewm-core did not accept the command"));
         if (extra)
             extra(r);
     });
@@ -2472,12 +2472,12 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
             w->set_name("Mock");
             w->set_slot(1);
             auto* z = w->add_zones();
-            z->set_id(rws::ZoneId::generate().value.toBytes());
+            z->set_id(remotewm::ZoneId::generate().value.toBytes());
             z->set_name("main");
             z->mutable_rect()->set_width(1);
             z->mutable_rect()->set_height(1);
             auto* t = w->add_tiles();
-            t->set_id(rws::TileId::generate().value.toBytes());
+            t->set_id(remotewm::TileId::generate().value.toBytes());
             t->set_endpoint_id(epId);
             t->set_zone_id(z->id());
             t->mutable_rect()->set_width(1);
@@ -2521,7 +2521,7 @@ void CoreBackend::onLocalClipboardChanged() {
     const qsizetype size = mime->text().toUtf8().size();  // size only; the text stays here
     if (size <= 0)
         return;
-    m_localOfferId = rws::Uuid::generate().toBytes();
+    m_localOfferId = remotewm::Uuid::generate().toBytes();
     v1::ClientToCore msg;
     auto* o = msg.mutable_clipboard_offer();
     o->set_offer_id(m_localOfferId);
@@ -2529,7 +2529,7 @@ void CoreBackend::onLocalClipboardChanged() {
     f->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
     f->set_size_bytes(static_cast<quint64>(size));
     o->set_total_size_bytes(static_cast<quint64>(size));
-    o->set_monotonic_time_ns(rws::frame::monotonicNowNs());
+    o->set_monotonic_time_ns(remotewm::frame::monotonicNowNs());
     const std::string offered = m_localOfferId;
     request(msg, [this, offered](const v1::Response& r) {
         if (r.error().code() != v1::ERROR_CODE_OK && offered == m_localOfferId) {
@@ -2565,7 +2565,7 @@ void CoreBackend::answerClipboardRequest(std::function<void(bool)> then) {
 
 void CoreBackend::pasteToFocused() {
     if (!m_ready) {
-        emit notification(S("error"), S("rws-core is not connected"), S("Paste was not sent"));
+        emit notification(S("error"), S("remotewm-core is not connected"), S("Paste was not sent"));
         return;
     }
     answerClipboardRequest([this](bool ok) {
@@ -2590,7 +2590,7 @@ void CoreBackend::pasteToFocused() {
 
 void CoreBackend::fetchToLocalClipboard(bool confirmed) {
     if (!m_ready) {
-        emit notification(S("error"), S("rws-core is not connected"), S("Nothing was copied"));
+        emit notification(S("error"), S("remotewm-core is not connected"), S("Nothing was copied"));
         return;
     }
     v1::ClientToCore msg;
@@ -2713,11 +2713,11 @@ void CoreBackend::enrolCompanion(const QVariantMap& spec, const QString& code) {
     static const QRegularExpression addrRe(S("^[A-Za-z0-9_.\\-\\[\\]:]{1,260}$"));
     QString problem;
     if (!m_ready)
-        problem = S("rws-core is not connected");
+        problem = S("remotewm-core is not connected");
     else if (!addrRe.match(address).hasMatch())
         problem = S("Address must be host or host:port");
     else if (code.trimmed().isEmpty())
-        problem = S("Enter the one-time code shown by `rws-companion enrol-code`");
+        problem = S("Enter the one-time code shown by `remotewm-companion enrol-code`");
     else if (code.size() > 256)
         problem = S("That is not an enrolment code");
     if (!problem.isEmpty()) {
@@ -2799,30 +2799,30 @@ std::string CoreBackend::resolveWindow(const QString& windowId, quint64* number)
     return m_sessions.count(sid) ? sid : std::string();
 }
 
-// The events below were already routed by rws::input::InputRouter (target, pressed-state tracking, modifier
+// The events below were already routed by remotewm::input::InputRouter (target, pressed-state tracking, modifier
 // profile); this is only the wire encoding (design §23.3).
-void CoreBackend::sendKey(const rws::SessionId& session, const rws::input::KeyEvent& ev, quint64 windowId) {
+void CoreBackend::sendKey(const remotewm::SessionId& session, const remotewm::input::KeyEvent& ev, quint64 windowId) {
     const std::string sid = session.value.toBytes();
     if (!m_sessions.count(sid) || shielded())
         return;
-    if (ev.usage == rws::input::kNoUsage && ev.unicode == 0)
+    if (ev.usage == remotewm::input::kNoUsage && ev.unicode == 0)
         return;  // no identity at all: do not guess a key
     v1::ClientToCore msg;
     auto* k = msg.mutable_input()->mutable_keyboard();
     k->set_session_id(sid);
     k->set_sequence(++m_inputSequence);
-    k->set_monotonic_time_ns(rws::frame::monotonicNowNs());  // CLOCK_MONOTONIC: core's routing-latency metric
+    k->set_monotonic_time_ns(remotewm::frame::monotonicNowNs());  // CLOCK_MONOTONIC: core's routing-latency metric
     k->set_physical_usage(ev.usage);
     k->set_platform_scancode(ev.platformScancode);
     // A modifier is a key event of its own (its HID usage, press and release), never text; what it does to the
     // following keys is `active_modifiers` on them.
-    const bool modifierKey = ev.usage >= rws::input::key::LeftCtrl && ev.usage <= rws::input::key::RightGui;
+    const bool modifierKey = ev.usage >= remotewm::input::key::LeftCtrl && ev.usage <= remotewm::input::key::RightGui;
     if (!modifierKey && ev.unicode >= 0x20 && ev.unicode != 0x7f && ev.unicode <= 0x10FFFF)
         k->set_unicode_scalar(ev.unicode);
     k->set_pressed(ev.pressed);
     k->set_repeat(ev.repeat);
-    k->set_active_modifiers(ev.modifiers);  // rws::input::Mod bits equal ModifierMask bits
-    k->set_preference(ev.usage == rws::input::kNoUsage ? v1::INPUT_ENCODING_PREFERENCE_UNICODE
+    k->set_active_modifiers(ev.modifiers);  // remotewm::input::Mod bits equal ModifierMask bits
+    k->set_preference(ev.usage == remotewm::input::kNoUsage ? v1::INPUT_ENCODING_PREFERENCE_UNICODE
                                                        : v1::INPUT_ENCODING_PREFERENCE_PHYSICAL);
     k->set_window_id(windowId);
     if (windowId != 0) {
@@ -2831,19 +2831,19 @@ void CoreBackend::sendKey(const rws::SessionId& session, const rws::input::KeyEv
         // modifiers are by then.
         const auto held = std::make_pair(sid, ev.usage);
         std::uint32_t keysym = 0;
-        if (!ev.pressed && ev.usage != rws::input::kNoUsage)
+        if (!ev.pressed && ev.usage != remotewm::input::kNoUsage)
             if (const auto it = m_windowKeysyms.find(held); it != m_windowKeysyms.end()) {
                 keysym = it->second;
                 m_windowKeysyms.erase(it);
             }
         if (keysym == 0)
-            keysym = rws::input::usageToKeysym(ev.usage);  // non-printable keys and modifiers
+            keysym = remotewm::input::usageToKeysym(ev.usage);  // non-printable keys and modifiers
         if (keysym == 0 && ev.unicode >= 0x20 && ev.unicode != 0x7f)
-            keysym = rws::input::unicodeToKeysym(ev.unicode);
+            keysym = remotewm::input::unicodeToKeysym(ev.unicode);
         if (keysym == 0)  // no text (Ctrl / Alt chord, or a release without its press): the key's base character
-            if (const char32_t base = rws::input::usLayoutChar(ev.usage, false))
-                keysym = rws::input::unicodeToKeysym(base);
-        if (ev.pressed && ev.usage != rws::input::kNoUsage && keysym != 0) {
+            if (const char32_t base = remotewm::input::usLayoutChar(ev.usage, false))
+                keysym = remotewm::input::unicodeToKeysym(base);
+        if (ev.pressed && ev.usage != remotewm::input::kNoUsage && keysym != 0) {
             if (m_windowKeysyms.size() > 256)
                 m_windowKeysyms.clear();
             m_windowKeysyms[held] = keysym;
@@ -2853,9 +2853,9 @@ void CoreBackend::sendKey(const rws::SessionId& session, const rws::input::KeyEv
     fire(msg);
 }
 
-void CoreBackend::sendPointer(const rws::SessionId& session, const rws::input::PointerEvent& ev, quint32 buttons,
+void CoreBackend::sendPointer(const remotewm::SessionId& session, const remotewm::input::PointerEvent& ev, quint32 buttons,
                               quint64 windowId, const QString& surfaceId) {
-    using rws::input::PointerButton;
+    using remotewm::input::PointerButton;
     const std::string sid = session.value.toBytes();
     if (!m_sessions.count(sid) || shielded())
         return;
@@ -2863,7 +2863,7 @@ void CoreBackend::sendPointer(const rws::SessionId& session, const rws::input::P
     auto* p = msg.mutable_input()->mutable_pointer();
     p->set_session_id(sid);
     p->set_sequence(++m_inputSequence);
-    p->set_monotonic_time_ns(rws::frame::monotonicNowNs());
+    p->set_monotonic_time_ns(remotewm::frame::monotonicNowNs());
     if (ev.dx != 0 || ev.dy != 0) {
         p->set_relative(true);
         p->set_dx(std::clamp(ev.dx, -32768, 32767));
@@ -2873,18 +2873,18 @@ void CoreBackend::sendPointer(const rws::SessionId& session, const rws::input::P
         p->set_y(std::clamp(ev.y, 0, 65535));
     }
     quint32 mask = 0;
-    if (buttons & rws::input::buttonBit(PointerButton::Left))
+    if (buttons & remotewm::input::buttonBit(PointerButton::Left))
         mask |= v1::POINTER_BUTTON_MASK_LEFT;
-    if (buttons & rws::input::buttonBit(PointerButton::Right))
+    if (buttons & remotewm::input::buttonBit(PointerButton::Right))
         mask |= v1::POINTER_BUTTON_MASK_RIGHT;
-    if (buttons & rws::input::buttonBit(PointerButton::Middle))
+    if (buttons & remotewm::input::buttonBit(PointerButton::Middle))
         mask |= v1::POINTER_BUTTON_MASK_MIDDLE;
-    if (buttons & rws::input::buttonBit(PointerButton::Back))
+    if (buttons & remotewm::input::buttonBit(PointerButton::Back))
         mask |= v1::POINTER_BUTTON_MASK_BACK;
-    if (buttons & rws::input::buttonBit(PointerButton::Forward))
+    if (buttons & remotewm::input::buttonBit(PointerButton::Forward))
         mask |= v1::POINTER_BUTTON_MASK_FORWARD;
     p->set_buttons(mask);
-    if (ev.kind == rws::input::PointerEvent::Kind::Wheel) {
+    if (ev.kind == remotewm::input::PointerEvent::Kind::Wheel) {
         p->set_wheel_delta_x(std::clamp(ev.wheelX, -12000, 12000));
         p->set_wheel_delta_y(std::clamp(ev.wheelY, -12000, 12000));
     }
@@ -2898,7 +2898,7 @@ void CoreBackend::sendPointer(const rws::SessionId& session, const rws::input::P
     fire(msg);
 }
 
-void CoreBackend::releaseAllInput(const rws::SessionId& session) {
+void CoreBackend::releaseAllInput(const remotewm::SessionId& session) {
     const std::string sid = session.value.toBytes();
     if (!m_sessions.count(sid))
         return;
@@ -2962,7 +2962,7 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
         macRe(S("^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$"));
     QString problem;
     if (!m_ready)
-        problem = S("rws-core is not connected");
+        problem = S("remotewm-core is not connected");
     else if (!editId.isEmpty() && !edit)
         problem = S("That endpoint no longer exists");
     else if (name.isEmpty())
@@ -3362,7 +3362,7 @@ void CoreBackend::requestAppsPage(const std::string& endpointId, quint32 offset,
 void CoreBackend::launchApp(const QString& endpointId, const QString& appId) {
     const std::string ep = bytesId(endpointId);
     if (!m_ready || !m_epMap.count(ep) || appId.isEmpty()) {
-        emit notification(S("warn"), S("Launch"), S("Not connected to rws-core, or unknown endpoint"));
+        emit notification(S("warn"), S("Launch"), S("Not connected to remotewm-core, or unknown endpoint"));
         return;
     }
     v1::ClientToCore msg;

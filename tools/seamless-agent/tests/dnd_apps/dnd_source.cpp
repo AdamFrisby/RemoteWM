@@ -1,6 +1,6 @@
 // Test helper (integration tests only): a real Qt (xcb) window that starts a file drag (QDrag, Qt's own XDND
 // source implementation) when the left button is pressed and moved on it.
-//   rws-dnd-source <title> <report file> <file>...
+//   remotewm-dnd-source <title> <report file> <file>...
 // When the drag ends it writes "result <copy|move|link|ignore>\n" to <report file> (via a .tmp + rename).
 #include <QApplication>
 #include <QDrag>

@@ -1,6 +1,6 @@
-#include "rws/projection/state_machine.h"
+#include "remotewm/projection/state_machine.h"
 
-namespace rws::projection {
+namespace remotewm::projection {
 
 const char* toString(ProjectionState s) noexcept {
     switch (s) {
@@ -73,4 +73,4 @@ Status ProjectionStateMachine::transitionTo(ProjectionState to, std::string reas
     return {};
 }
 
-}  // namespace rws::projection
+}  // namespace remotewm::projection

@@ -1,5 +1,5 @@
 // Enrolled companions (design §18.3, §31.2): the controller identity and the pinned companions
-// live in rws::companion_client::CompanionStore under <data-dir>/companion/. Core adds what the
+// live in remotewm::companion_client::CompanionStore under <data-dir>/companion/. Core adds what the
 // store does not know: the user's own name for a companion (the "relay name" of the relay
 // commands) and the 16-byte id used by Endpoint.companion_id / WakeOnLanConfig.relay_id.
 // Blocking companion calls (enrolment) run on network::AsyncRunner.
@@ -15,11 +15,11 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
-#include "rws/vault/atomic_file.h"
-#include "rws/vault/secure_buffer.h"
+#include "remotewm/base/log.h"
+#include "remotewm/vault/atomic_file.h"
+#include "remotewm/vault/secure_buffer.h"
 
-namespace rws::core {
+namespace remotewm::core {
 namespace {
 const char* kLog = "core.companion";
 const char* kAliasKey = "companion.aliases";
@@ -27,7 +27,7 @@ namespace fs = std::filesystem;
 
 std::string controllerName() {
     const std::string host = QSysInfo::machineHostName().toStdString();
-    return host.empty() ? "rws-controller" : "rws@" + host.substr(0, 48);
+    return host.empty() ? "remotewm-controller" : "remotewm@" + host.substr(0, 48);
 }
 
 // The companion id is a UUID chosen by the companion; anything else is mapped to a stable
@@ -341,7 +341,7 @@ std::optional<CompanionView> Core::relayFor(const v1::WakeOnLanConfig& w, std::s
     for (const auto& v : all)
         if (!w.relay_id().empty() && v.idBytes == w.relay_id()) return v;
     if (!w.relay_id().empty()) {
-        *why = "the relay configured for this endpoint is no longer enrolled (see `rws relay list`)";
+        *why = "the relay configured for this endpoint is no longer enrolled (see `remotewm relay list`)";
         return std::nullopt;
     }
     auto addr = parseAddress(w.relay_address());
@@ -351,9 +351,9 @@ std::optional<CompanionView> Core::relayFor(const v1::WakeOnLanConfig& w, std::s
     }
     for (const auto& v : all)
         if (v.record.address.host == addr->first && v.record.address.port == addr->second) return v;
-    *why = "relay " + w.relay_address() + " is not enrolled; run `rws relay enrol <name> " + w.relay_address() +
+    *why = "relay " + w.relay_address() + " is not enrolled; run `remotewm relay enrol <name> " + w.relay_address() +
            " --code-stdin` first";
     return std::nullopt;
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

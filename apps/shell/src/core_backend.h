@@ -1,4 +1,4 @@
-// ShellBackend over the rws-core local API (schemas/proto/core_api.proto; apps/core/README.md "Shell contract").
+// ShellBackend over the remotewm-core local API (schemas/proto/core_api.proto; apps/core/README.md "Shell contract").
 // Hello -> Subscribe(snapshot, frame notifications, accepts_fd_rings, window_surfaces) -> Snapshot + StateEvents
 // mirrored into the QML models. Never blocks: every request is async and failures surface as notification().
 // Frame rings arrive as sealed memfds attached to surface_changed (one descriptor, owned by the ShmFrameSource it
@@ -13,8 +13,8 @@
 #include <string>
 
 #include "core_api.pb.h"
-#include "rws/ipc/client.h"
-#include "rws/render/shm_frame_source.h"
+#include "remotewm/ipc/client.h"
+#include "remotewm/render/shm_frame_source.h"
 #include "shell_backend.h"
 
 class CoreBackend : public ShellBackend {
@@ -23,24 +23,24 @@ public:
     explicit CoreBackend(const QString& socketPath = {}, QObject* parent = nullptr);
     ~CoreBackend() override;
 
-    QString persistenceLabel() const override { return QStringLiteral("rws-core"); }
-    void saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool activate) override;
-    void saveTopologyProfile(const rws::layout::TopologyProfile& profile) override;
-    void saveWorkspaceVariant(const rws::layout::WorkspaceLayout& layout, const QString& baseId,
+    QString persistenceLabel() const override { return QStringLiteral("remotewm-core"); }
+    void saveWorkspace(const remotewm::layout::WorkspaceLayout& layout, bool activate) override;
+    void saveTopologyProfile(const remotewm::layout::TopologyProfile& profile) override;
+    void saveWorkspaceVariant(const remotewm::layout::WorkspaceLayout& layout, const QString& baseId,
                               std::function<void(bool)> done = {}) override;
     void deleteWorkspace(const QString& workspaceId) override;
     bool variantsDurable() const override { return true; }
     bool setWorkspaceProtected(const QString& workspaceId, bool protect) override;
     bool invokeCommand(const QString& id, const QVariantMap& args = {}) override;
-    void sendKey(const rws::SessionId& session, const rws::input::KeyEvent& ev, quint64 windowId) override;
-    void sendPointer(const rws::SessionId& session, const rws::input::PointerEvent& ev, quint32 buttons,
+    void sendKey(const remotewm::SessionId& session, const remotewm::input::KeyEvent& ev, quint64 windowId) override;
+    void sendPointer(const remotewm::SessionId& session, const remotewm::input::PointerEvent& ev, quint32 buttons,
                      quint64 windowId, const QString& surfaceId) override;
-    void releaseAllInput(const rws::SessionId& session) override;
+    void releaseAllInput(const remotewm::SessionId& session) override;
     void reportFocus(const FocusReport& focus) override;
     void reportTileGeometry(const TileReport& tile) override;
-    void reportTopology(const rws::layout::Topology& topology) override;
+    void reportTopology(const remotewm::layout::Topology& topology) override;
     void reportLockState(bool locked) override;
-    bool requestRemoteResize(const rws::SessionId& session, const QSize& pixels) override;
+    bool requestRemoteResize(const remotewm::SessionId& session, const QSize& pixels) override;
     QString addEndpoint(const QVariantMap& spec) override;
     void submitSecret(const QString& requestId, const QString& secret) override;
     void windowCommand(const QString& windowId, const QString& action, const QRect& rect = {}) override;
@@ -103,53 +103,53 @@ public:
     bool ready() const { return m_ready; }
 
 private:
-    using Reply = std::function<void(const rws::v1::Response&)>;
+    using Reply = std::function<void(const remotewm::v1::Response&)>;
     struct Surface {
         quint64 generation = 0;
         std::string sessionId;  // owner; per-window surfaces are not listed in Session.surfaces
         quint64 windowId = 0;   // non-zero: backs that RemoteWindow
         std::string projectionId;
         quint32 width = 0, height = 0;
-        std::shared_ptr<rws::render::ShmFrameSource> source;
+        std::shared_ptr<remotewm::render::ShmFrameSource> source;
     };
     struct PendingEndpoint {
         std::string secret, gatewaySecret;  // wiped as soon as SetCredential is sent
         bool haveSecret = false;
         std::string endpointId, username, gatewayUsername;
-        rws::v1::Endpoint endpoint;
+        remotewm::v1::Endpoint endpoint;
         bool vnc = false, edit = false;
     };
     struct Desktops {  // last ListVirtualDesktops answer for one endpoint
         bool queried = false, pending = false;
-        rws::v1::EndpointVirtualDesktops status;
-        std::vector<rws::v1::VirtualDesktop> desktops;
+        remotewm::v1::EndpointVirtualDesktops status;
+        std::vector<remotewm::v1::VirtualDesktop> desktops;
     };
 
     void onConnected();
     void onDisconnected();
     void onMessage(const QByteArray& payload);
-    void onEvent(const rws::v1::StateEvent& ev, rws::ipc::ReceivedFds& fds);
-    void applySnapshot(const rws::v1::Snapshot& snap);
-    void request(rws::v1::ClientToCore& msg, Reply reply = {});
-    void fire(rws::v1::ClientToCore& msg);
+    void onEvent(const remotewm::v1::StateEvent& ev, remotewm::ipc::ReceivedFds& fds);
+    void applySnapshot(const remotewm::v1::Snapshot& snap);
+    void request(remotewm::v1::ClientToCore& msg, Reply reply = {});
+    void fire(remotewm::v1::ClientToCore& msg);
     bool coreCommand(const std::string& id, const std::map<std::string, std::string>& args, const QString& what,
                      Reply extra = {});
-    void upsertWorkspace(const rws::layout::WorkspaceLayout& layout, const std::string& variantOf, bool activate,
+    void upsertWorkspace(const remotewm::layout::WorkspaceLayout& layout, const std::string& variantOf, bool activate,
                          std::function<void(bool)> done);
     void scheduleRebuild();
     void rebuild();
     // `fds`: descriptors that arrived with the message carrying `s` (nullptr: a copy inside a snapshot / session).
-    void syncSurface(const rws::v1::SurfaceInfo& s, bool removed, rws::ipc::ReceivedFds* fds);
+    void syncSurface(const remotewm::v1::SurfaceInfo& s, bool removed, remotewm::ipc::ReceivedFds* fds);
     void dropSurface(const std::string& surfaceId);
     void dropAllSurfaces();
     void dropSessionSurfaces(const std::string& sessionId);
-    QVariantMap projectionRow(const rws::v1::Projection& p, int slot) const;
-    QVariantList desktopRows(const rws::v1::Endpoint& e, QVariantMap* status) const;
+    QVariantMap projectionRow(const remotewm::v1::Projection& p, int slot) const;
+    QVariantList desktopRows(const remotewm::v1::Endpoint& e, QVariantMap* status) const;
     void publishAudio();
-    const rws::v1::Session* sessionById(const std::string& id) const;
+    const remotewm::v1::Session* sessionById(const std::string& id) const;
     bool tileKnownToCore(const std::string& tileId) const;
     std::string windowSurface(const std::string& sessionId, quint64 windowId) const;
-    void sendWindowVisibility(const std::string& sessionId, quint64 windowId, rws::v1::VisibilityTier tier);
+    void sendWindowVisibility(const std::string& sessionId, quint64 windowId, remotewm::v1::VisibilityTier tier);
     void applyWindowVisibilityDefaults();
     // clipboard bridge
     void onLocalClipboardChanged();
@@ -157,66 +157,66 @@ private:
     void fetchToLocalClipboard(bool confirmed);
     void pasteToFocused();
     void resolveClipboardConfirmation(bool allow);
-    void applyCoreFocus(const rws::v1::FocusState& f);
+    void applyCoreFocus(const remotewm::v1::FocusState& f);
     void finishEndpointCredential(const QString& requestId);
-    const rws::v1::Session* sessionForEndpoint(const std::string& endpointId) const;
-    const rws::v1::Workspace* activeWorkspace() const;
+    const remotewm::v1::Session* sessionForEndpoint(const std::string& endpointId) const;
+    const remotewm::v1::Workspace* activeWorkspace() const;
     // "<session uuid>:<window number>" -> session id bytes (+ window number); empty when unknown.
     std::string resolveWindow(const QString& windowId, quint64* number = nullptr) const;
-    QVariantMap endpointRow(const rws::v1::Endpoint& e) const;
+    QVariantMap endpointRow(const remotewm::v1::Endpoint& e) const;
     void refreshIdentityPrompt();
-    bool identityChanged(const rws::v1::Session& s) const;
+    bool identityChanged(const remotewm::v1::Session& s) const;
     // desktop mode
     void loadDesktopStore();
     void loadPlacements();
     void requestAppsPage(const std::string& endpointId, quint32 offset, bool refresh);
-    void syncWindowIcon(const std::string& key, const rws::v1::RemoteWindow& w);
-    static QVariantMap placementRow(const rws::v1::WindowPlacement& p);
+    void syncWindowIcon(const std::string& key, const remotewm::v1::RemoteWindow& w);
+    static QVariantMap placementRow(const remotewm::v1::WindowPlacement& p);
 
-    rws::ipc::Client m_client;
+    remotewm::ipc::Client m_client;
     bool m_presenceLoaded = false;
     bool m_storeEverLoaded = false;  // placements and desktop states were loaded at least once (kept across reconnects)
     bool m_ready = false;
     quint64 m_nextRequest = 1, m_inputSequence = 0;
     QHash<quint64, Reply> m_replies;
-    std::map<std::string, rws::v1::Endpoint> m_epMap;
-    std::map<std::string, rws::v1::Session> m_sessions;
-    std::map<std::string, rws::v1::Workspace> m_wsMap;
-    std::map<std::string, rws::v1::TopologyProfile> m_topologies;
-    std::map<std::string, rws::v1::Projection> m_projectionsById;
-    std::map<std::string, rws::v1::RemoteWindow> m_windows;                // key: session bytes + ':' + window id
-    std::map<std::string, rws::v1::IdentityDecisionRequested> m_identity;  // by session id
+    std::map<std::string, remotewm::v1::Endpoint> m_epMap;
+    std::map<std::string, remotewm::v1::Session> m_sessions;
+    std::map<std::string, remotewm::v1::Workspace> m_wsMap;
+    std::map<std::string, remotewm::v1::TopologyProfile> m_topologies;
+    std::map<std::string, remotewm::v1::Projection> m_projectionsById;
+    std::map<std::string, remotewm::v1::RemoteWindow> m_windows;                // key: session bytes + ':' + window id
+    std::map<std::string, remotewm::v1::IdentityDecisionRequested> m_identity;  // by session id
     std::map<std::string, Surface> m_surfaces;                             // by surface id bytes
-    std::map<std::string, rws::v1::CursorChanged> m_agentCursor;           // seamless agent cursor, by session
+    std::map<std::string, remotewm::v1::CursorChanged> m_agentCursor;           // seamless agent cursor, by session
     std::map<std::string, Desktops> m_desktops;                            // by endpoint id bytes
-    std::vector<rws::v1::RelayInfo> m_relays;
+    std::vector<remotewm::v1::RelayInfo> m_relays;
     quint64 m_ringsFromFd = 0;
     mutable std::map<std::string, qint64> m_lastFrameAt;  // session -> wall clock of its last frame (debounced)
     bool m_seamlessActive = false;
-    std::map<std::string, rws::v1::VisibilityTier> m_windowTiers;  // last tier sent, by window key
-    std::map<std::pair<std::string, rws::input::Usage>, std::uint32_t> m_windowKeysyms;  // keysym sent per held key
+    std::map<std::string, remotewm::v1::VisibilityTier> m_windowTiers;  // last tier sent, by window key
+    std::map<std::pair<std::string, remotewm::input::Usage>, std::uint32_t> m_windowKeysyms;  // keysym sent per held key
     std::string m_audioMode = "follow_focus";
     // clipboard
     bool m_offerLocalCopies = true, m_settingClipboard = false;
     std::string m_localOfferId;         // offer announced for the current local clipboard content ("" = none)
     bool m_localContentWanted = false;  // core asked for that offer's text; answered only on an explicit paste
-    rws::v1::ClipboardConfirmationRequested m_confirmation;  // request_id 0 = none pending
+    remotewm::v1::ClipboardConfirmationRequested m_confirmation;  // request_id 0 = none pending
     QTimer m_confirmationTimer;
     std::string m_activeWorkspace, m_focusSession;
     std::string m_workspaceStamp, m_topologyStamp;  // change detection for the converted models
     bool m_topologiesPublished = false;
-    rws::v1::FocusState m_coreFocus, m_reportedFocus;
+    remotewm::v1::FocusState m_coreFocus, m_reportedFocus;
     int m_focusReportsInFlight = 0;
     QHash<QString, PendingEndpoint> m_pendingEndpoints;
-    rws::v1::ClipboardOffer m_lastOffer;  // newest broker item (content-free)
+    remotewm::v1::ClipboardOffer m_lastOffer;  // newest broker item (content-free)
     QTimer m_rebuildTimer, m_pollTimer;
     std::string m_reviewEndpoint;       // endpoint whose identity the user asked to review
     bool m_reviewAwaitingCore = false;  // reconnect issued; waiting for core to present the identity
     // desktop mode (ADR 0010)
     bool m_desktopMode = false;
-    rws::v1::ClientIdentity m_clientIdentity;
-    std::map<std::string, rws::v1::HostStats> m_hostStats;                   // by endpoint id bytes
-    std::map<std::string, std::vector<rws::v1::PresenceClient>> m_presence;  // by endpoint id bytes
+    remotewm::v1::ClientIdentity m_clientIdentity;
+    std::map<std::string, remotewm::v1::HostStats> m_hostStats;                   // by endpoint id bytes
+    std::map<std::string, std::vector<remotewm::v1::PresenceClient>> m_presence;  // by endpoint id bytes
     struct AppCatalogue {
         QVariantList rows;     // published
         QVariantList loading;  // pages of the listing in flight
@@ -229,12 +229,12 @@ private:
         QString url;
     };
     std::map<std::string, WindowIconEntry> m_windowIcons;          // by window key
-    std::map<std::string, rws::v1::WindowPlacement> m_placements;  // by placement id bytes
+    std::map<std::string, remotewm::v1::WindowPlacement> m_placements;  // by placement id bytes
     std::map<std::string, QVariantMap> m_desktopStates;            // by topology fingerprint
     bool m_placementsLoaded = false, m_desktopStatesLoaded = false;
     // file drag and drop (core_backend_transfers.cpp)
     void loadTransfers();
-    void onTransferEvent(const rws::v1::StateEvent& ev);
-    void storeTransfer(const rws::v1::Transfer& t, bool removed);
+    void onTransferEvent(const remotewm::v1::StateEvent& ev);
+    void storeTransfer(const remotewm::v1::Transfer& t, bool removed);
     std::map<std::string, QVariantMap> m_transfers;  // by 32-hex id
 };

@@ -1,4 +1,4 @@
-#include "rws/vault/atomic_file.h"
+#include "remotewm/vault/atomic_file.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -13,9 +13,9 @@
 
 #include <sodium.h>
 
-#include "rws/vault/secure_buffer.h"
+#include "remotewm/vault/secure_buffer.h"
 
-namespace rws::vault {
+namespace remotewm::vault {
 namespace {
 std::mutex g_faultMutex;
 std::optional<std::size_t> g_failAfter;
@@ -137,4 +137,4 @@ Result<std::vector<std::uint8_t>> readPrivateFile(const std::filesystem::path& p
     return out;
 }
 
-}  // namespace rws::vault
+}  // namespace remotewm::vault

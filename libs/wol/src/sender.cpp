@@ -1,4 +1,4 @@
-#include "rws/wol/sender.h"
+#include "remotewm/wol/sender.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -12,7 +12,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-namespace rws::wol {
+namespace remotewm::wol {
 namespace {
 
 struct Fd {
@@ -177,4 +177,4 @@ Result<PacketEmissionReport> sendWake(const WakeRequest& request, const SleepFn&
     return run(request, request.burst.bursts, sleep);
 }
 
-}  // namespace rws::wol
+}  // namespace remotewm::wol

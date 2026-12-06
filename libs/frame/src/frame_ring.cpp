@@ -1,4 +1,4 @@
-#include "rws/frame/frame_ring.h"
+#include "remotewm/frame/frame_ring.h"
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -13,7 +13,7 @@
 #include <new>
 #include <utility>
 
-namespace rws::frame {
+namespace remotewm::frame {
 
 using layout::kFreshBit;
 using layout::kLatestMask;
@@ -86,7 +86,7 @@ Result<RingGeometry> computeGeometry(std::uint32_t width, std::uint32_t height, 
 }
 
 std::string makeRingName(const SessionId& session, std::uint64_t generation) {
-    std::string name = "/rws-";
+    std::string name = "/remotewm-";
     for (char c : session.toString())
         if (c != '-') name.push_back(c);
     name.push_back('-');
@@ -164,10 +164,10 @@ Result<FrameRingWriter> FrameRingWriter::createMemfd(std::uint32_t width, std::u
     // unknown flag with EINVAL; retry without it.
     int fd = -1;
 #ifdef MFD_NOEXEC_SEAL
-    fd = ::memfd_create("rws-frame-ring", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
+    fd = ::memfd_create("remotewm-frame-ring", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
     if (fd < 0 && errno != EINVAL) return fail(ErrorCode::IoError, errnoText("memfd_create", errno));
 #endif
-    if (fd < 0) fd = ::memfd_create("rws-frame-ring", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0) fd = ::memfd_create("remotewm-frame-ring", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (fd < 0) {
         const int err = errno;
         return fail(err == ENOSYS ? ErrorCode::Unsupported
@@ -685,4 +685,4 @@ std::optional<FrameView> FrameRingReader::acquireLatest(AcquireMode mode) {
     return view;
 }
 
-}  // namespace rws::frame
+}  // namespace remotewm::frame

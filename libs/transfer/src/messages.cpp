@@ -1,8 +1,8 @@
-#include "rws/transfer/messages.h"
+#include "remotewm/transfer/messages.h"
 
 #include <cstring>
 
-namespace rws::transfer {
+namespace remotewm::transfer {
 
 namespace {
 
@@ -234,4 +234,4 @@ Result<Message> decode(std::span<const std::uint8_t> payload, const Limits& limi
     return m;
 }
 
-}  // namespace rws::transfer
+}  // namespace remotewm::transfer

@@ -1,9 +1,9 @@
-#include "rws/wol/packet.h"
+#include "remotewm/wol/packet.h"
 
 #include <algorithm>
 #include <charconv>
 
-namespace rws::wol {
+namespace remotewm::wol {
 
 Result<SecureOnPassword> SecureOnPassword::parse(std::string_view text) {
     SecureOnPassword pw;
@@ -55,4 +55,4 @@ bool isMagicPacketFor(std::span<const std::uint8_t> data, const MacAddress& mac)
     return true;
 }
 
-}  // namespace rws::wol
+}  // namespace remotewm::wol

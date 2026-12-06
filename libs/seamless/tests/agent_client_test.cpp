@@ -1,6 +1,6 @@
 // AgentClient against an in-process fake agent on a unix socket (the real agent is covered by the
 // integration test in tools/seamless-agent/tests).
-#include "rws/seamless/agent_client.h"
+#include "remotewm/seamless/agent_client.h"
 
 #include <gtest/gtest.h>
 #include <sys/socket.h>
@@ -13,15 +13,15 @@
 #include <map>
 #include <mutex>
 
-using namespace rws::seamless;
-using rws::ErrorCode;
+using namespace remotewm::seamless;
+using remotewm::ErrorCode;
 
 namespace {
 struct FakeAgent {
     std::string path;
     int listener = -1, conn = -1;
     FakeAgent() {
-        path = ::testing::TempDir() + "/rws_fake_agent_" + std::to_string(getpid()) + "_" +
+        path = ::testing::TempDir() + "/remotewm_fake_agent_" + std::to_string(getpid()) + "_" +
                std::to_string(reinterpret_cast<std::uintptr_t>(this) & 0xffff) + ".sock";
         ::unlink(path.c_str());
         sockaddr_un sa{};
@@ -91,8 +91,8 @@ TEST(AgentClient, RejectsNonLoopbackTcpAndBadEndpoints) {
 
 TEST(AgentClient, HelloSnapshotRequestsAndReconnect) {
     FakeAgent agent;
-    const auto session = rws::SessionId::generate();
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), session, rws::EndpointId::generate(), fast());
+    const auto session = remotewm::SessionId::generate();
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), session, remotewm::EndpointId::generate(), fast());
     int callbacks = 0;
     c.setCallback([&](const AgentClientEvent&) { ++callbacks; });  // worker thread; read after stop()
     ASSERT_TRUE(c.start());

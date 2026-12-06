@@ -1,4 +1,4 @@
-# ADR 0013: RemoteWM native low-latency stream for hosts running `rws-host`
+# ADR 0013: RemoteWM native low-latency stream for hosts running `remotewm-host`
 
 Status: accepted, integrated (2026-12-06; see "As built (integration)" at the end). Builds on ADR 0011 (tiers).
 Measured by the latency lab (`docs/performance/latency.md`).
@@ -13,11 +13,11 @@ remote-drawn cursors, and client-side buffering before present. Game-streaming s
 family, Parsec) show that a LAN desktop can be streamed with roughly one display frame of added delay.
 
 RDP/VNC stay the agentless path (ADR 0011 tier 0); their latency is bounded by servers we do not control. Where
-`rws-host` is installed we control both ends and can do much better.
+`remotewm-host` is installed we control both ends and can do much better.
 
 ## Decision
 
-`rws-host` (tier 1) offers a **RemoteWM stream** — a new display/input transport, selected automatically when
+`remotewm-host` (tier 1) offers a **RemoteWM stream** — a new display/input transport, selected automatically when
 available, with RDP/VNC kept as fallback:
 
 1. **Capture**, damage-driven (no change ⇒ no frame), at the display's refresh: Linux X11 XShm/XDamage first,
@@ -41,7 +41,7 @@ available, with RDP/VNC kept as fallback:
    pointer motion has zero network latency. Absolute pointer in desktop use; relative mode for games/3D.
 6. **Client path**: hardware decode (VAAPI/D3D11VA/VideoToolbox) with zero-copy import into the shell's scene
    graph (dmabuf/EGLImage on Linux), presenting on the next vsync or immediately when the compositor allows
-   tearing for a fullscreen surface. The decoder runs in a sandboxed `rws-stream-worker` like the other workers.
+   tearing for a fullscreen surface. The decoder runs in a sandboxed `remotewm-stream-worker` like the other workers.
 7. **Per-window streams** (Desktop mode, ADR 0010) use the same pipeline per window, replacing zlib bitmaps.
 8. **Measured, not assumed**: every frame carries capture, encode-done, send, receive, decode-done and present
    timestamps; RemoteWM shows live end-to-end latency per session, and CI holds a latency budget.
@@ -82,8 +82,8 @@ behaviour may inform the design.
 
 ## Prototype results (2026-12-06)
 
-Prototype: `libs/stream` (wire format of record: `libs/stream/README.md`), `workers/stream` (`rws-stream-worker`,
-`rws-stream-bench`), `tools/stream-host` (`rws-stream-host` Linux sender, `rws-stream-probe`, codec/transport
+Prototype: `libs/stream` (wire format of record: `libs/stream/README.md`), `workers/stream` (`remotewm-stream-worker`,
+`remotewm-stream-bench`), `tools/stream-host` (`remotewm-stream-host` Linux sender, `remotewm-stream-probe`, codec/transport
 micro-benchmarks, `lab/`). Pipeline as built: X11 XDamage → XShm readback of the damaged rectangles only → encoder
 (lossless 64×64 tiles with zstd -1 or LZ4, 4 threads; or H.264/HEVC/AV1 on VAAPI through an LGPL-only FFmpeg 8.0.1
 build; or OpenH264) → Reed–Solomon packetiser → transport (bespoke UDP + AEAD, or QUIC/ngtcp2 with DATAGRAM video)
@@ -94,9 +94,9 @@ sender); the cursor is metadata and drawn locally.
 ### Method
 
 `tools/stream-host/lab/matrix.sh`: two containers on a private bridge — the *sender* runs one TigerVNC `Xvnc`
-(the X server for everything), `freerdp-shadow-cli` (RDP, NLA) and `rws-stream-host` on that same display, plus
-`rws-stream-probe`; the *client* runs `rws-stream-bench`, which plays rws-core for each worker binary
-(`rws-stream-worker`, `rws-vnc-worker`, `rws-rdp-worker`: hello/token, `Connect`, one-shot credential,
+(the X server for everything), `freerdp-shadow-cli` (RDP, NLA) and `remotewm-stream-host` on that same display, plus
+`remotewm-stream-probe`; the *client* runs `remotewm-stream-bench`, which plays remotewm-core for each worker binary
+(`remotewm-stream-worker`, `remotewm-vnc-worker`, `remotewm-rdp-worker`: hello/token, `Connect`, one-shot credential,
 memfd ring) and measures from handing an `InputEnvelope` to the worker until the first ring frame that shows the
 probe's reaction (5 scenarios: key echo, remote-rendered pointer feedback, full-screen repaint, 60 fps full-screen
 scroll, 40-key typing burst at 67 keys/s; 60 samples, randomised 150–250 ms gaps). Same app, same X server, same
@@ -121,11 +121,11 @@ cells by < 0.5 ms at p50. Raw data: `/mnt/data/RemoteWM/stream/results/{full-108
 | stream udp, H.264 VAAPI (CPU copies) | 13.2 / 17.0 | 14.5 / 20.9 | 16.7 / 35.7 | 11.9 / 14.7 | 13.0 / 20.4 | 63 | 12 | 46 / 37 |
 | stream quic, H.264 VAAPI | 12.5 / 24.0 | 12.6 / 17.9 | 17.0 / 34.6 | 10.9 / 14.8 | 12.9 / 15.5 | 63 | 13 | 50 / 39 |
 | stream udp, H.264 OpenH264 (software) | 10.4 / 18.3 | 9.1 / 13.5 | 38.8 / 49.5 | 8.6 / 10.1 | 20.9 / 36.7 | 63 | 32 | 65 / 104 |
-| VNC (Xvnc → rws-vnc-worker) | 9.2 / 10.1 | 9.3 / 10.5 | 17.7 / 20.2 | 10.6 / 15.9 | 14.8 / 19.5 | 60 | 21 | 24 / 54 |
-| RDP (freerdp-shadow → rws-rdp-worker) | 32.5 / 43.9 | 31.1 / 46.4 | 43.3 / 55.2 | 35.4 / 51.6 | 35.5 / 47.9 | 34 | 232 | 169 / 204 |
+| VNC (Xvnc → remotewm-vnc-worker) | 9.2 / 10.1 | 9.3 / 10.5 | 17.7 / 20.2 | 10.6 / 15.9 | 14.8 / 19.5 | 60 | 21 | 24 / 54 |
+| RDP (freerdp-shadow → remotewm-rdp-worker) | 32.5 / 43.9 | 31.1 / 46.4 | 43.3 / 55.2 | 35.4 / 51.6 | 35.5 / 47.9 | 34 | 232 | 169 / 204 |
 
 Context from the latency lab on the same host (its harness includes the client's own drawing): local desktop key
-echo 0.12 ms; native `vncviewer` 9.0 ms; native `xfreerdp3` against xrdp 6.5 ms (p95 34.6); RWS shell + core +
+echo 0.12 ms; native `vncviewer` 9.0 ms; native `xfreerdp3` against xrdp 6.5 ms (p95 34.6); RemoteWM shell + core +
 VNC worker 20.0 ms. Loopback (no netem) moves every stream tile cell down by ~0.3–0.4 ms (key echo 0.8 ms).
 
 **Reading.** On a LAN the stream with lossless tiles answers a keystroke in ~1.2 ms (p95 ≤ 2.3 ms): ~7× faster
@@ -176,7 +176,7 @@ when queued > max(60 ms, 3 RTT) or two frames stale; one packet of window reserv
 BBR but not large frames. (netem's i.i.d. loss is harsher than real Wi-Fi, where the MAC retransmits and loss shows
 up mostly as jitter; still, the failure mode is real.)
 
-### Transport costs (loopback, `rws-stream-transport-bench`, 1 GB of 1176-byte video fragments)
+### Transport costs (loopback, `remotewm-stream-transport-bench`, 1 GB of 1176-byte video fragments)
 
 | | sender CPU-s / GB | receiver CPU-s / GB | 600 KB burst after 200 ms idle |
 |---|---|---|---|
@@ -206,7 +206,7 @@ profiles (retransmitted stale data); DATAGRAM + app FEC is the better mapping.
 | publish into the ring | 0.003 | 0.009 | 0.002 |
 | **damage → published** | **0.62** | **9.2** | **12.1** |
 
-Per codec on this machine (`rws-stream-codec-bench`, 1080p, ms/frame, loaded host): tiles-zstd full repaint
+Per codec on this machine (`remotewm-stream-codec-bench`, 1080p, ms/frame, loaded host): tiles-zstd full repaint
 145 KB, encode 2.9, decode 1.8; VCN H.264 encode ≈ 4 ms regardless of the VA quality preset; hardware decode +
 `vaGetImage`/derive readback 3–4.5 ms on the APU; colour conversions 1–2 ms each with 4 threads. AV1 VAAPI works
 (encoder pads to 64 lines; decoder crops). Zero-copy at both ends would remove ≈ 5 ms of the H.264 path; VCN's
@@ -225,7 +225,7 @@ Per codec on this machine (`rws-stream-codec-bench`, 1080p, ms/frame, loaded hos
    controller) driven by an app-level delay-based estimator (GCC/SCReAM-style, from the per-fragment send/receive
    timestamps the wire format already carries), or
    (b) carry video on the bespoke AEAD UDP flow — which already exists, is fuzzed and measured — keyed from the
-   QUIC connection (`SSL_export_keying_material("EXPORTER-rws-stream-video", ...)`), with the same app-level rate
+   QUIC connection (`SSL_export_keying_material("EXPORTER-remotewm-stream-video", ...)`), with the same app-level rate
    controller, while everything else stays on QUIC. (b) is the low-risk path; (a) is cleaner if upstream accepts it.
    msquic (MIT) was not evaluated: it is not packaged here and needs its own TLS build; ngtcp2 was packaged and
    built cleanly against the system OpenSSL 3.5. msquic's DATAGRAM path is also under CUBIC/BBR, so the same
@@ -246,13 +246,13 @@ every protocol — that is where the next milliseconds are (latency lab Phase B)
 
 ### Integration plan
 
-**Core (owned elsewhere; exact patch in `workers/stream/README.md` "Core integration").** `PROTOCOL_RWS_STREAM = 4`
-in `common.proto` (the worker already sends 4); launcher maps it to `rws-stream-worker`; `Connect` gets the
+**Core (owned elsewhere; exact patch in `workers/stream/README.md` "Core integration").** `PROTOCOL_REMOTEWM_STREAM = 4`
+in `common.proto` (the worker already sends 4); launcher maps it to `remotewm-stream-worker`; `Connect` gets the
 endpoint's stream port and companion pin, `stream.transport=quic`, the controller's companion client identity;
 for the bespoke transport core answers `AuthenticationRequested(PASSWORD)` with a TLS-exporter-derived session key
 over the one-shot descriptor. Fallback to the endpoint's RDP/VNC profile when the stream fails to connect.
 
-**rws-host (hosts/, owned elsewhere).** Move `tools/stream-host` behind the rws-host backend interface as three
+**remotewm-host (hosts/, owned elsewhere).** Move `tools/stream-host` behind the remotewm-host backend interface as three
 pluggable pieces — capture, encoder, transport+session (the last is platform-independent `libs/stream`):
 
 | OS | Capture | Encode (hardware / software) | Input |
@@ -287,8 +287,8 @@ in the ring (measured above). Design for the shell:
   Pre-auth surface of the bespoke transport: a fixed 1200-byte hello whose keyed BLAKE2b MAC is checked before
   any field is used; replies are smaller than requests (no amplification); replayed hellos are refused; a new
   hello cannot displace a live session (1 s quiet rule).
-* Post-auth parsers are strict and mutation-tested (`rws_stream_fuzz_smoke_tests`, 20 000 mutations, clean under
-  ASan + UBSan; the libFuzzer target `rws_stream_fuzzer` exists but could not be linked in the dev image, which lacks
+* Post-auth parsers are strict and mutation-tested (`remotewm_stream_fuzz_smoke_tests`, 20 000 mutations, clean under
+  ASan + UBSan; the libFuzzer target `remotewm_stream_fuzzer` exists but could not be linked in the dev image, which lacks
   clang's compiler-rt — a real fuzzing campaign is still to do):
   exact lengths, caps on every count, frame ≤ 24 MiB, ≤ 8 in-flight frames, tile decoders decompress into
   exact-size buffers (LZ4 `decompress_safe`, zstd with exact capacity). A peer that is authenticated but hostile
@@ -308,36 +308,36 @@ decision above.
 ### Shape
 
 ```
-rws-core ──(1) start_stream, scope `stream`, on a fresh pinned mTLS connection──► companion (rws-companion / rws-host)
-   │            both ends: PSK = TLS-Exporter("EXPORTER-rws-stream-v1", ctx = session id, 32)        │ (2) sender with the PSK
+remotewm-core ──(1) start_stream, scope `stream`, on a fresh pinned mTLS connection──► companion (remotewm-companion / remotewm-host)
+   │            both ends: PSK = TLS-Exporter("EXPORTER-remotewm-stream-v1", ctx = session id, 32)        │ (2) sender with the PSK
    │ (3) Connect{companion host, UDP port}, PSK over the one-shot descriptor                         ▼     (fd 3 / memory)
-rws-stream-worker ◄════ bespoke AEAD UDP (X25519 + PSK handshake, AES-GCM/ChaCha20) ════► rws-stream-host (X11) / DXGI (rws-host)
+remotewm-stream-worker ◄════ bespoke AEAD UDP (X25519 + PSK handshake, AES-GCM/ChaCha20) ════► remotewm-stream-host (X11) / DXGI (remotewm-host)
    │ sealed-memfd ring, FrameReady, CursorChanged (local cursor)
-rws-shell (unchanged except the transport label)
+remotewm-shell (unchanged except the transport label)
 ```
 
-* **Protocol**: `PROTOCOL_RWS_STREAM = 4`; core's launcher runs `rws-stream-worker` (same argv / token / hello /
+* **Protocol**: `PROTOCOL_REMOTEWM_STREAM = 4`; core's launcher runs `remotewm-stream-worker` (same argv / token / hello /
   one-shot-credential contract as the RDP/VNC workers). The worker publishes frames into the ordinary ring and
   `CursorChanged` (shape, hidden) for the shell's local cursor (`RemoteSurface.localCursor`,
   `ShmFrameSource::setCursorHidden/Default`): the shell needed no stream-specific code path, only a label.
 * **Selection (decision 1)**: an endpoint whose companion granted this controller scope `stream` shows its
   desktop through the stream, unless its profile says `stream=off` (or `desktop_session=off`). For a tier-1
-  Windows host with an RDP profile this means a console desktop **and** the rws-host windows, instead of the
+  Windows host with an RDP profile this means a console desktop **and** the remotewm-host windows, instead of the
   windows only (the stream mirrors the console; no RDP login takes it over).
 * **Fallback**: anything that fails before the stream is up (companion refusal or timeout, sender start,
   handshake, worker exit, 12 s deadline) switches that connection to the profile's own transport at once (RDP /
   VNC, or the tier-1 agent-only path for an RDP profile), with a notification; the stream is tried again at the
   next explicit connect. A stream that drops after it was up reconnects through the stream first.
-* **Visibility**: `EndpointStatus.display_transport` (`rws_stream | rdp | vnc | agent_only | …`),
+* **Visibility**: `EndpointStatus.display_transport` (`remotewm_stream | rdp | vnc | agent_only | …`),
   `display_transport_detail` ("RemoteWM stream (connected): udp, tiles-zstd, x11-xdamage-xshm, 1920x1080", or
   "fell back from the RemoteWM stream to VNC: companion: …"), `stream_available`, `stream_state`; shown by
-  `rws endpoint show`, the shell's inspector ("Display") and the tile chip (STREAM).
+  `remotewm endpoint show`, the shell's inspector ("Display") and the tile chip (STREAM).
 * **Endpoint side**: scope `stream` (13) and `start_stream` in the companion protocol; shared request handler
-  (`apps/companion/server/stream_service.*`). Linux `rws-companion`: one `rws-stream-host` per session (`--psk-fd
-  3 --ready-fd 4 --session`), X11 XDamage + XShm capture, XTest input. Windows `rws-host`: in-process sender with
+  (`apps/companion/server/stream_service.*`). Linux `remotewm-companion`: one `remotewm-stream-host` per session (`--psk-fd
+  3 --ready-fd 4 --session`), X11 XDamage + XShm capture, XTest input. Windows `remotewm-host`: in-process sender with
   DXGI Desktop Duplication capture (dirty + move rects, GDI fallback) and desktop-level `SendInput` of set-1
   scancodes on their own injector thread, paced around modifier changes (Windows 11 Notepad loses a Shift that
-  arrives bunched with its key) (`hosts/rws-host/windows/stream_*`). Both serve one client per session and end it
+  arrives bunched with its key) (`hosts/remotewm-host/windows/stream_*`). Both serve one client per session and end it
   after 6 s of silence; revoking the scope ends the session within ~2 s. The worker carries the physical key as a
   scancode next to the keysym, and reports a retryable disconnect when the sender has been silent for 5 s (core
   then re-arms a session).
@@ -366,7 +366,7 @@ is opened in the product path. Why:
 * One transport on both platforms: the Windows build needs only libsodium + zstd + lz4 (cross-built statically
   into the mingw image), not ngtcp2 with a QUIC-capable OpenSSL.
 * Secrets never touch argv, the environment or files: core → worker over the one-shot credential descriptor;
-  companion → `rws-stream-host` over an inherited pipe; in-process on Windows. The prototype's PSK files remain
+  companion → `remotewm-stream-host` over an inherited pipe; in-process on Windows. The prototype's PSK files remain
   for the lab only.
 
 What this gives up for now (still the target of the amendment): reliable independent streams for clipboard and
@@ -376,10 +376,10 @@ before Wi-Fi use). Re-introducing QUIC for the control plane later does not chan
 
 ### Measured through the product (latency lab, LAN profile, 1920x1080, 300 samples per cell)
 
-Same Xvnc desktop served three ways and shown by the same rws-shell (`docs/performance/latency.md`, run
+Same Xvnc desktop served three ways and shown by the same remotewm-shell (`docs/performance/latency.md`, run
 `2026-12-06_stream-integration-lan`); p50 / p95 ms from input to pixels on the client display:
 
-| | stream (rws-shell) | VNC (rws-shell) | VNC (vncviewer) | RDP xrdp (rws-shell) | RDP (xfreerdp3) |
+| | stream (remotewm-shell) | VNC (remotewm-shell) | VNC (vncviewer) | RDP xrdp (remotewm-shell) | RDP (xfreerdp3) |
 |---|---|---|---|---|---|
 | key echo | **6.6 / 7.7** | 14.6 / 15.5 | 9.1 / 9.4 | 12.1 / 41.6 | 7.4 / 37.7 |
 | typing burst | **6.3 / 7.0** | 15.1 / 16.1 | 9.8 / 10.0 | 24.4 / 43.4 | 18.3 / 38.9 |
@@ -389,7 +389,7 @@ Same Xvnc desktop served three ways and shown by the same rws-shell (`docs/perfo
 
 The stream halves key echo against VNC through the same shell and is faster than the native VNC viewer; ~5 ms of
 its 6.6 ms is the shell's own upload/present under Xvfb (the prototype's damage → ring was ~0.6 ms), so the next
-milliseconds are in the shell (zero-copy, present timing), not the transport. Windows (DXGI in rws-host) works
+milliseconds are in the shell (zero-copy, present timing), not the transport. Windows (DXGI in remotewm-host) works
 end to end on the test VM (frames, pointer, exact typing incl. Shift and punctuation); its latency was not
 measured (QEMU user-mode UDP would dominate).
 
@@ -402,6 +402,6 @@ measured (QEMU user-mode UDP would dominate).
   Windows has tiles only: no Media Foundation / AMF / NVENC / QSV); hybrid tiles + video.
 * Zero-copy in the shell (the dmabuf design above); resize, multi-monitor, audio over the stream; Wayland capture
   (PipeWire); macOS (ScreenCaptureKit).
-* rws-host's awareness banner/tray count seamless controllers only, not stream viewers; secure desktop (UAC/lock)
+* remotewm-host's awareness banner/tray count seamless controllers only, not stream viewers; secure desktop (UAC/lock)
   stops DXGI capture until duplication can be re-created.
 * Security review and a real fuzzing campaign of the UDP parsers before the stream is relied on outside a LAN.

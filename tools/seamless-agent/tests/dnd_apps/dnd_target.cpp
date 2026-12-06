@@ -1,6 +1,6 @@
 // Test helper (integration tests only): a real Qt (xcb) window that accepts file drops through Qt's own XDND
 // implementation and records what it received.
-//   rws-dnd-target <title> <report file> [--read N]
+//   remotewm-dnd-target <title> <report file> [--read N]
 // On a drop it appends to <report file>:
 //   drop <ms since epoch> action=<copy|move|link|?> formats=<comma separated MIME types>
 //   url <url>                         one per URL

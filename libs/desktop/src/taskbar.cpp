@@ -1,8 +1,8 @@
-#include "rws/desktop/taskbar.h"
+#include "remotewm/desktop/taskbar.h"
 
 #include <algorithm>
 
-namespace rws::desktop {
+namespace remotewm::desktop {
 
 std::string Taskbar::appKeyForAppId(std::string_view appId) {
     if (appId.ends_with(".desktop"))
@@ -133,4 +133,4 @@ const std::vector<TaskbarEntry>& Taskbar::update(const std::vector<TaskbarWindow
     return m_entries;
 }
 
-}  // namespace rws::desktop
+}  // namespace remotewm::desktop

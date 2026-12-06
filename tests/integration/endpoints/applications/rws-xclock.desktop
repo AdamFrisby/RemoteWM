@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=XClock
-GenericName=Clock
-Comment=Analog clock (RWS test endpoint launcher entry)
-Exec=xclock -update 1
-Icon=rws-xclock
-Categories=Utility;Clock;
-StartupWMClass=XClock

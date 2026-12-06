@@ -1,6 +1,6 @@
-#include "rws/input/pointer.h"
+#include "remotewm/input/pointer.h"
 
-namespace rws::input {
+namespace remotewm::input {
 
 void HoverFocusPolicy::onPointer(std::optional<SessionId> over, std::optional<SessionId> focused, bool buttonsDown,
                                  bool captured, std::uint64_t nowNs) {
@@ -30,4 +30,4 @@ Status PointerModeState::enterCapture(bool relative, bool targetSupportsRelative
     return {};
 }
 
-}  // namespace rws::input
+}  // namespace remotewm::input

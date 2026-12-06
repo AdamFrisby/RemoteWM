@@ -13,7 +13,7 @@
 #include "window_manager.h"
 #include "workspace_controller.h"
 
-namespace L = rws::layout;
+namespace L = remotewm::layout;
 
 namespace {
 struct Ui {

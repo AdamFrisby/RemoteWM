@@ -1,8 +1,8 @@
-#include "rws/session/policy.h"
+#include "remotewm/session/policy.h"
 
 #include <algorithm>
 
-namespace rws::session {
+namespace remotewm::session {
 using domain::ControllerLockPolicy;
 using domain::PersistencePolicy;
 using domain::VisibilityTier;
@@ -74,7 +74,7 @@ LockDecision onControllerLock(ControllerLockPolicy policy, const LockTraits& t) 
 PersistenceDecision decidePersistence(PersistencePolicy policy, const PersistenceContext& c) noexcept {
     PersistenceDecision d;
     if (!c.appRunning) {
-        d.reason = "RWS is exiting";
+        d.reason = "RemoteWM is exiting";
         return d;
     }
     if (!c.controllerLoggedIn) {
@@ -205,4 +205,4 @@ FreshnessResult classifyFreshness(const FreshnessInputs& in) noexcept {
     }
 }
 
-}  // namespace rws::session
+}  // namespace remotewm::session

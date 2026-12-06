@@ -1,9 +1,9 @@
 import QtQuick
-import Rws.Shell
+import RemoteWM.Shell
 
 // Visual harness of the desktop-mode panel: a mock desktop (wallpaper, a few remote-window stand-ins) with the
 // real Taskbar and StartMenu on MockDesktop data. `scene` picks what is open; rendered to PNG by
-// rws-panel-gallery (see capture.sh).
+// remotewm-panel-gallery (see capture.sh).
 Item {
     id: root
     property string scene: "launcher"

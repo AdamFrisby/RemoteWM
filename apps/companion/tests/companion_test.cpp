@@ -14,12 +14,12 @@
 #include <unistd.h>
 
 #include "relay.h"
-#include "rws/companion_client/client.h"
-#include "rws/wol/packet.h"
+#include "remotewm/companion_client/client.h"
+#include "remotewm/wol/packet.h"
 
-using namespace rws;
-using namespace rws::companion;
-namespace cc = rws::companion_client;
+using namespace remotewm;
+using namespace remotewm::companion;
+namespace cc = remotewm::companion_client;
 using testing::HasSubstr;
 
 namespace {
@@ -61,7 +61,7 @@ std::int64_t realNowMs() {
 class RelayTest : public testing::Test {
 protected:
     void SetUp() override {
-        char tmpl[] = "/tmp/rws-companion-test-XXXXXX";
+        char tmpl[] = "/tmp/remotewm-companion-test-XXXXXX";
         ASSERT_NE(::mkdtemp(tmpl), nullptr);
         dir_ = tmpl;
         store_ = std::make_unique<StateStore>(dir_ / "state");

@@ -1,9 +1,9 @@
-#include "rws/seamless/geometry.h"
+#include "remotewm/seamless/geometry.h"
 
 #include <gtest/gtest.h>
 #include <limits>
 
-using namespace rws::seamless;
+using namespace remotewm::seamless;
 
 TEST(Geometry, IdentityScale) {
     CarveMapping m{{100, 200, 640, 480}, 1.0};

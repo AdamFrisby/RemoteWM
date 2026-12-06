@@ -7,7 +7,7 @@
 //   projection.publish       define (if needed) + start:
 //                              re-enumerate -> re-prove the source (never a fallback) ->
 //                              Client::startProjection -> Client::openTunnel(projectionRfb) ->
-//                              ordinary rws-vnc-worker against 127.0.0.1:<tunnel port>, the
+//                              ordinary remotewm-vnc-worker against 127.0.0.1:<tunnel port>, the
 //                              returned one-time password as its only credential
 //   projection.stop          closes the transport only (destroy=true + confirm=true also asks the
 //                            companion to destroy the virtual output)
@@ -28,7 +28,7 @@
 // the vault, SQLite, a log or an event.
 // Blocking companion calls run on network::AsyncRunner; a per-projection epoch discards the
 // result of a start that was superseded by a stop / delete in the meantime.
-#include "rws/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
+#include "remotewm/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
 
 #include <algorithm>
 #include <condition_variable>
@@ -41,11 +41,11 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
-#include "rws/projection/identity.h"
-#include "rws/projection/state_machine.h"
+#include "remotewm/base/log.h"
+#include "remotewm/projection/identity.h"
+#include "remotewm/projection/state_machine.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 using session::SessionEvent;
 using session::SessionState;
@@ -157,7 +157,7 @@ void Core::loadProjections() {
         pr->p.clear_last_error();
         // §14.8: nothing is live after a restart, and nothing is activated to recover a frame.
         pr->p.set_state(v1::PROJECTION_STATE_UNAVAILABLE);
-        pr->p.set_state_detail("not started since rws-core started; publish to revalidate the source and attach");
+        pr->p.set_state_detail("not started since remotewm-core started; publish to revalidate the source and attach");
         projections_[pr->key] = std::move(pr);
     }
 }
@@ -431,7 +431,7 @@ Result<v1::Projection> Core::upsertProjection(v1::Projection in) {
                     desc = &d;
             }
         if (!in.virtual_desktop_id().empty() && !desc)
-            return fail(ErrorCode::NotFound, "unknown virtual desktop; list the endpoint's desktops first (ListVirtualDesktops / `rws endpoint desktops`)");
+            return fail(ErrorCode::NotFound, "unknown virtual desktop; list the endpoint's desktops first (ListVirtualDesktops / `remotewm endpoint desktops`)");
         if (desc) {
             const auto sel = pj::SourceSelector::fromDescriptor(*desc);
             p.set_provider(cleanText(sel.provider, 64));
@@ -535,7 +535,7 @@ Status Core::startProjection(ProjectionRt& pr, bool confirm, ResultMap* result, 
         setProjectionState(pr, v1::PROJECTION_STATE_PERMISSION_REQUIRED, "the companion did not grant vdesktop.project to this controller");
         return fail(ErrorCode::PermissionDenied, "permission required: companion '" + comp->name +
                                                      "' did not grant vdesktop.project; re-enrol with a code created by "
-                                                     "`rws-companion enrol-code --scopes health,projection`");
+                                                     "`remotewm-companion enrol-code --scopes health,projection`");
     }
     // VDESK-006: changing what the endpoint's physical console shows needs the user's explicit
     // confirmation, before anything is asked of the endpoint.
@@ -1089,7 +1089,7 @@ void Core::registerProjectionCommands() {
                             if (matches > 1) return fail(ErrorCode::InvalidArgument, "several desktops match '" + want + "'; use the desktop id");
                             if (!desc)
                                 return fail(ErrorCode::NotFound, "unknown virtual desktop '" + want.substr(0, 64) +
-                                                                     "'; list the endpoint's desktops first (`rws endpoint desktops <endpoint>`)");
+                                                                     "'; list the endpoint's desktops first (`remotewm endpoint desktops <endpoint>`)");
                             // The same source is published once: publishing it again restarts it.
                             const auto sel = pj::SourceSelector::fromDescriptor(*desc);
                             for (auto& [k, other] : projections_)
@@ -1150,4 +1150,4 @@ void Core::registerProjectionCommands() {
                     });
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

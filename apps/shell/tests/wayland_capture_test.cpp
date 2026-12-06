@@ -9,9 +9,9 @@
 
 #include "mock_compositor.h"
 
-using rws::ErrorCode;
-using rws::shell::platform::WaylandCapture;
-using rws::shell::test::MockCompositor;
+using remotewm::ErrorCode;
+using remotewm::shell::platform::WaylandCapture;
+using remotewm::shell::test::MockCompositor;
 using Phase = WaylandCapture::Phase;
 
 namespace {

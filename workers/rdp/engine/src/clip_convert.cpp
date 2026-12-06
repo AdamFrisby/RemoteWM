@@ -4,9 +4,9 @@
 #include <cstdio>
 #include <cstring>
 
-#include "rws/rdp/logic.h"
+#include "remotewm/rdp/logic.h"
 
-namespace rws::rdp {
+namespace remotewm::rdp {
 
 namespace {
 
@@ -296,4 +296,4 @@ Result<std::vector<std::uint8_t>> bgraToDib(const BgraImage& image, std::size_t 
     return out;
 }
 
-}  // namespace rws::rdp
+}  // namespace remotewm::rdp

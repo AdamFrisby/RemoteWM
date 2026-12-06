@@ -1,12 +1,12 @@
-#include "rws/render/fit.h"
+#include "remotewm/render/fit.h"
 
 #include <gtest/gtest.h>
 
 #include <vector>
 
-#include "rws/render/frame_source.h"
+#include "remotewm/render/frame_source.h"
 
-using namespace rws::render;
+using namespace remotewm::render;
 
 TEST(Fit, ContainLetterboxesWideItem) {
     auto f = computeFit({0, 0, 1920, 1080}, 3840, 1080, FitMode::Contain);

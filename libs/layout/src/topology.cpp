@@ -1,10 +1,10 @@
-#include "rws/layout/topology.h"
+#include "remotewm/layout/topology.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <tuple>
 
-namespace rws::layout {
+namespace remotewm::layout {
 
 const char* toString(FitMode m) noexcept {
     switch (m) {
@@ -85,7 +85,7 @@ std::string fingerprintImpl(const Topology& t, bool loose) {
                std::make_tuple(b->logical.x, b->logical.y, b->identity(), b->connector);
     });
     const Rect b = t.bounds();
-    std::string s = "rws-topology-v1;n=" + std::to_string(order.size()) + ";";
+    std::string s = "remotewm-topology-v1;n=" + std::to_string(order.size()) + ";";
     int idx = 0;
     for (const auto* d : order) {
         const auto nm = d->nativeMode();
@@ -486,4 +486,4 @@ Result<Topology> standardTopology(std::string_view name) {
     return t;
 }
 
-}  // namespace rws::layout
+}  // namespace remotewm::layout

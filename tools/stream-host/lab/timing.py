@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Per-stage breakdown of rws-stream-worker timing logs (stream.timing_log JSONL), medians and p95 in ms.
+"""Per-stage breakdown of remotewm-stream-worker timing logs (stream.timing_log JSONL), medians and p95 in ms.
    timing.py LOG [--min-bytes N] [--max-bytes N]"""
 import json, sys, statistics as st
 

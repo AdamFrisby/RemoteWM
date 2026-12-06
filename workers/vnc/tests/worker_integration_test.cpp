@@ -1,9 +1,9 @@
-// Plays the role of rws-core for rws-vnc-worker (docs/protocol/worker-launch.md) against the
+// Plays the role of remotewm-core for remotewm-vnc-worker (docs/protocol/worker-launch.md) against the
 // in-tree synthetic RFB server and a real TigerVNC Xvnc (separate GPL process, tests only).
 // Covers both frame transports (sealed memfd passed with the announcement / legacy named shm) and
 // both credential deliveries (one-shot descriptor / inline) of docs/protocol/fd-transport-migration.md.
 // Every test selects its mode explicitly, so flipping the worker's compiled defaults needs no edit here.
-#include "rws/frame/frame_ring.h"
+#include "remotewm/frame/frame_ring.h"
 
 #include <gtest/gtest.h>
 
@@ -29,16 +29,16 @@
 
 #include "worker_control.pb.h"
 
-#include "rws/base/log.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/paths.h"
-#include "rws/ipc/server.h"
-#include "rws/rfb/des.h"
-#include "rws/rfb_testing/synthetic_server.h"
-#include "rws/vault/credential_delivery.h"
+#include "remotewm/base/log.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/paths.h"
+#include "remotewm/ipc/server.h"
+#include "remotewm/rfb/des.h"
+#include "remotewm/rfb_testing/synthetic_server.h"
+#include "remotewm/vault/credential_delivery.h"
 
-using namespace rws;
-namespace pb = rws::v1;
+using namespace remotewm;
+namespace pb = remotewm::v1;
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 using rfb::testing::InputEvent;
@@ -81,7 +81,7 @@ struct FakeCore {
     enum class Delivery { OneShot, Inline, FdFlagWithoutDescriptor };
     Delivery delivery = Delivery::OneShot;
     QStringList extraArgs;                 // e.g. --fd-rings, --legacy-shm, --forbid-inline-credentials
-    std::string envFdRings;                // RWS_FD_RINGS for the worker ("" = unset)
+    std::string envFdRings;                // REMOTEWM_FD_RINGS for the worker ("" = unset)
     std::map<std::uint64_t, vault::UniqueFd> ringFds;  // generation -> sealed memfd received with the announcement
     pb::WorkerHello hello;
     QByteArray workerLog;                  // the worker's stderr (also forwarded)
@@ -104,12 +104,12 @@ struct FakeCore {
             std::fwrite(chunk.constData(), 1, static_cast<std::size_t>(chunk.size()), stderr);
         });
         QProcessEnvironment penv = QProcessEnvironment::systemEnvironment();
-        penv.remove("RWS_FD_RINGS");
-        if (!envFdRings.empty()) penv.insert("RWS_FD_RINGS", QString::fromStdString(envFdRings));
+        penv.remove("REMOTEWM_FD_RINGS");
+        if (!envFdRings.empty()) penv.insert("REMOTEWM_FD_RINGS", QString::fromStdString(envFdRings));
         proc.setProcessEnvironment(penv);
         QStringList args = {"--session-id", QString::fromStdString(session.toString()), "--ipc", path, "--token-stdin"};
         args += extraArgs;
-        proc.start(QString::fromStdString(env("RWS_VNC_WORKER_BIN")), args);
+        proc.start(QString::fromStdString(env("REMOTEWM_VNC_WORKER_BIN")), args);
         ASSERT_TRUE(proc.waitForStarted(5000));
         proc.write(QByteArray::fromStdString(token).toHex() + "\n");
         proc.closeWriteChannel();
@@ -311,7 +311,7 @@ std::size_t ringCount(frame::FrameRingReader& reader, std::uint32_t colour) {
 class VncWorker : public ::testing::Test {
 protected:
     void SetUp() override {
-        if (env("RWS_VNC_WORKER_BIN").empty()) GTEST_SKIP() << "RWS_VNC_WORKER_BIN not set (run via ctest)";
+        if (env("REMOTEWM_VNC_WORKER_BIN").empty()) GTEST_SKIP() << "REMOTEWM_VNC_WORKER_BIN not set (run via ctest)";
     }
 };
 }  // namespace
@@ -487,14 +487,14 @@ TEST_F(VncWorker, SyntheticServerFullSessionAsCoreWorkerDefault) { fullSessionAs
 
 TEST_F(VncWorker, RingModeSelectionEnvAndFlags) {
     {
-        FakeCore core;  // RWS_FD_RINGS=1 selects fd rings
+        FakeCore core;  // REMOTEWM_FD_RINGS=1 selects fd rings
         core.envFdRings = "1";
         core.launch();
         if (HasFatalFailure()) return;
         EXPECT_TRUE(core.hello.publishes_fd_rings());
     }
     {
-        FakeCore core;  // RWS_FD_RINGS=0 selects named rings whatever the compiled default is
+        FakeCore core;  // REMOTEWM_FD_RINGS=0 selects named rings whatever the compiled default is
         core.envFdRings = "0";
         core.launch();
         if (HasFatalFailure()) return;
@@ -885,7 +885,7 @@ struct Xvnc {
         static int counter = 0;
         display = 400 + (static_cast<int>(getpid()) % 200) + counter++;
         port = static_cast<std::uint16_t>(16900 + display);
-        dir = fs::temp_directory_path() / ("rws-vncworker-" + std::to_string(getpid()) + "-" + std::to_string(display));
+        dir = fs::temp_directory_path() / ("remotewm-vncworker-" + std::to_string(getpid()) + "-" + std::to_string(display));
         fs::create_directories(dir);
     }
     ~Xvnc() {
@@ -968,7 +968,7 @@ TEST_F(VncWorker, RealXvncVncAuthFramesAndInput) {
     const std::string disp = "DISPLAY=:" + std::to_string(x.display) + " ";
     core.pointer(123, 77, 0);
     ASSERT_TRUE(pump([&] { return sh(disp + "xdotool getmouselocation 2>/dev/null").find("x:123 y:77") != std::string::npos; }));
-    const std::pair<std::uint32_t, char> keys[] = {{0x15, 'r'}, {0x1A, 'w'}, {0x16, 's'}, {0x1E, '1'}};  // HID usages
+    const std::pair<std::uint32_t, char> keys[] = {{0x1A, 'w'}, {0x10, 'm'}, {0x1E, '1'}};  // HID usages
     for (auto [usage, ch] : keys) {
         core.key(usage, static_cast<std::uint32_t>(ch), true);
         core.key(usage, static_cast<std::uint32_t>(ch), false);
@@ -979,7 +979,7 @@ TEST_F(VncWorker, RealXvncVncAuthFramesAndInput) {
         std::ifstream f(typed);
         std::string line;
         std::getline(f, line);
-        return line == "rws1";
+        return line == "wm1";
     })) << sh("cat '" + typed + "' 2>&1");
     // resize through the real server
     ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->video().dynamic_resolution(); }));

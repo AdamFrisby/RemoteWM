@@ -1,8 +1,8 @@
-#include "rws/projection/fake_provider.h"
+#include "remotewm/projection/fake_provider.h"
 
 #include <algorithm>
 
-namespace rws::projection {
+namespace remotewm::projection {
 
 FakeProvider::FakeProvider(EndpointId endpoint) : endpoint_(endpoint) {
     caps_.bestMode = DesktopProjectionMode::Independent;
@@ -136,4 +136,4 @@ Status FakeProvider::activateForActiveOnly(VirtualDesktopId id) {
     return {};
 }
 
-}  // namespace rws::projection
+}  // namespace remotewm::projection

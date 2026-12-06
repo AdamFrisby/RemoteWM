@@ -4,11 +4,11 @@
 // explicit paste that passes the trust-zone matrix. Contents are never logged or audited.
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
-#include "rws/ipc/auth.h"
-#include "rws/vault/secure_buffer.h"
+#include "remotewm/base/log.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/vault/secure_buffer.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 namespace {
 std::string entryBytes(clipboard::EntryId entry) {
@@ -583,4 +583,4 @@ void Core::controllerClipboardRequest(ClientState& c, std::uint64_t requestId, c
     }
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

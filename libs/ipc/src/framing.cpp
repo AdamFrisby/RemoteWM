@@ -1,8 +1,8 @@
-#include "rws/ipc/framing.h"
+#include "remotewm/ipc/framing.h"
 
 #include <limits>
 
-namespace rws::ipc {
+namespace remotewm::ipc {
 
 namespace {
 void putU32(char* p, std::uint32_t v) {
@@ -93,4 +93,4 @@ std::size_t FrameDecoder::partialFdAllowance() const {
     return getU32(buffer_.constData()) >> kFrameFdCountShift;
 }
 
-}  // namespace rws::ipc
+}  // namespace remotewm::ipc

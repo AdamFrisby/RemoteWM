@@ -20,12 +20,12 @@ extern "C" {
 #include <cstdlib>
 #include <cstring>
 
-#include "rws/stream/codec.h"
-#include "rws/stream/color.h"
-#include "rws/stream/packetizer.h"
-#include "rws/stream/parallel.h"
+#include "remotewm/stream/codec.h"
+#include "remotewm/stream/color.h"
+#include "remotewm/stream/packetizer.h"
+#include "remotewm/stream/parallel.h"
 
-namespace rws::stream {
+namespace remotewm::stream {
 namespace {
 
 std::string averr(int e) {
@@ -114,7 +114,7 @@ public:
 private:
     explicit FfEncoder(const EncoderConfig& c) : cfg_(c), pool_(std::max<std::uint32_t>(1, c.threads)) {}
 
-    rws::Status init() {
+    remotewm::Status init() {
         if (cfg_.width % 2 || cfg_.height % 2) return fail(ErrorCode::InvalidArgument, "video codecs need even dimensions");
         const bool hwPath = cfg_.hardware;
         const char* name = hwPath ? hwEncoderName(cfg_.codec) : (cfg_.codec == Codec::H264 ? "libopenh264" : nullptr);
@@ -164,9 +164,9 @@ private:
             av_opt_set_int(ctx_->priv_data, "loopfilter", 1, 0);
             ctx_->thread_count = static_cast<int>(cfg_.threads);
         }
-        // Experiments: RWS_STREAM_ENC_OPTS="quality=0:coder=cavlc" (FFmpeg private options of the chosen encoder).
+        // Experiments: REMOTEWM_STREAM_ENC_OPTS="quality=0:coder=cavlc" (FFmpeg private options of the chosen encoder).
         AVDictionary* extra = nullptr;
-        if (const char* eo = std::getenv("RWS_STREAM_ENC_OPTS"); eo && *eo) av_dict_parse_string(&extra, eo, "=", ":", 0);
+        if (const char* eo = std::getenv("REMOTEWM_STREAM_ENC_OPTS"); eo && *eo) av_dict_parse_string(&extra, eo, "=", ":", 0);
         const int openRc = avcodec_open2(ctx_, codec, &extra);
         av_dict_free(&extra);
         if (openRc < 0) return fail(ErrorCode::Unavailable, std::string("open ") + name + ": " + averr(openRc));
@@ -271,7 +271,7 @@ public:
 
 private:
     explicit FfDecoder(std::uint32_t threads) : pool_(std::max<std::uint32_t>(1, threads)) {
-        const char* rb = std::getenv("RWS_STREAM_READBACK");  // map | transfer (default)
+        const char* rb = std::getenv("REMOTEWM_STREAM_READBACK");  // map | transfer (default)
         mapReadback_ = rb && std::string(rb) == "map";
     }
 
@@ -281,7 +281,7 @@ private:
         return fmts[0];  // software fallback offered by the decoder
     }
 
-    rws::Status init(Codec c, std::uint32_t w, std::uint32_t h, bool hw, const std::string& device, std::uint32_t threads) {
+    remotewm::Status init(Codec c, std::uint32_t w, std::uint32_t h, bool hw, const std::string& device, std::uint32_t threads) {
         w_ = w;
         h_ = h;
         const AVCodec* codec = avcodec_find_decoder(codecId(c));
@@ -324,7 +324,7 @@ std::unique_ptr<Encoder> makeTileEncoder(const EncoderConfig& c);
 std::unique_ptr<Decoder> makeTileDecoder(Codec c, std::uint32_t w, std::uint32_t h, std::uint32_t threads);
 
 // Shipping rule: never run against a GPL FFmpeg (Ubuntu's libavcodec is --enable-gpl).
-static rws::Status lgplOnly() {
+static remotewm::Status lgplOnly() {
     const std::string lic = avcodec_license();
     if (lic.rfind("LGPL", 0) != 0) return fail(ErrorCode::PermissionDenied, "refusing FFmpeg licensed as \"" + lic + "\" (need an LGPL-only build)");
     return {};
@@ -346,4 +346,4 @@ Result<std::unique_ptr<Decoder>> makeDecoder(Codec codec, std::uint32_t width, s
     return FfDecoder::create(codec, width, height, hardware, device, threads);
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

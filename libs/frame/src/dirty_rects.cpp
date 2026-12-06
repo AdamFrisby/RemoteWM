@@ -1,9 +1,9 @@
-#include "rws/frame/dirty_rects.h"
+#include "remotewm/frame/dirty_rects.h"
 
 #include <algorithm>
 #include <limits>
 
-namespace rws::frame {
+namespace remotewm::frame {
 
 Rect clampRect(Rect r, std::uint32_t bw, std::uint32_t bh) noexcept {
     if (r.empty() || r.x >= bw || r.y >= bh) return Rect{};
@@ -119,4 +119,4 @@ UploadPlan planUpload(std::span<const Rect> rects, bool full, std::uint32_t widt
     return plan;
 }
 
-}  // namespace rws::frame
+}  // namespace remotewm::frame

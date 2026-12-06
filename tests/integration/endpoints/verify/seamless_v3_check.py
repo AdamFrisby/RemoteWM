@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Protocol v3 check of a running rws-seamless-agent (ADR 0010), stdlib only.
+"""Protocol v3 check of a running remotewm-seamless-agent (ADR 0010), stdlib only.
 
     seamless_v3_check.py HOST PORT [--expect-app ID ...] [--launch ID --launch-class CLASS]
 
@@ -110,7 +110,7 @@ def check(a):
             return f"{x['id']}: icon format {x.get('icon_format')}"
         icons += 1
     notes.append(f"{len(apps)} apps in {pages} page(s), {icons} with icons")
-    for req, bad in ((3, "rws-no-such-app.desktop"), (4, "../../bin/sh.desktop"), (5, "sh -c id")):
+    for req, bad in ((3, "remotewm-no-such-app.desktop"), (4, "../../bin/sh.desktop"), (5, "sh -c id")):
         c.send({"type": "launch", "req": req, "app": bad})
         r = c.until(lambda m: m.get("type") == "result" and m.get("req") in (req, 0))
         if r.get("ok") or r.get("error") not in ("unknown_app", "bad_request"):

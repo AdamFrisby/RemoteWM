@@ -10,7 +10,7 @@
 // Windows: the agent's window events become RemoteWindow StateEvents tagged with the session.
 //
 // Per-window streams (PerWindowCapture): WindowRingSink backs every remote window with its own
-// rws::frame ring (one ring per window generation). Core announces each as a surface with
+// remotewm::frame ring (one ring per window generation). Core announces each as a surface with
 // shm.window_id set and ties it to the window through RemoteWindow.surface_id; those surfaces
 // only go to clients that subscribed with `window_surfaces`. The ring is a sealed memfd handed
 // to the ring reader; it is a named ring only while the only interested clients cannot take
@@ -27,9 +27,9 @@
 // through the desktop session next to the owner's input. A full agent ("busy") is retried with
 // backoff (by the AgentClient for direct agents, by a fresh tunnel through the companion).
 // agent_client.h declares a member named `emit`; it must precede every Qt header.
-#include "rws/seamless/agent_client.h"
+#include "remotewm/seamless/agent_client.h"
 
-#include "rws/frame/frame_ring.h"
+#include "remotewm/frame/frame_ring.h"
 
 #include <atomic>
 #include <mutex>
@@ -39,10 +39,10 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
-#include "rws/input/keymap.h"
+#include "remotewm/base/log.h"
+#include "remotewm/input/keymap.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 namespace cc = companion_client;
 namespace {
@@ -132,7 +132,7 @@ int tierRank(seamless::StreamTier t) {
 }
 }  // namespace
 
-// IWindowFrameSink on rws::frame rings. Every virtual is called on the AgentClient worker
+// IWindowFrameSink on remotewm::frame rings. Every virtual is called on the AgentClient worker
 // thread; the core loop only drains the event queue (and flips the atomics).
 class WindowRingSink final : public seamless::IWindowFrameSink {
 public:
@@ -341,10 +341,10 @@ private:
 
 // ---------------------------------------------------------------- tier 1 without a desktop session (ADR 0011)
 //
-// An endpoint whose companion (rws-host on Windows / macOS, rws-companion + agent on Linux) granted `seamless`
+// An endpoint whose companion (remotewm-host on Windows / macOS, remotewm-companion + agent on Linux) granted `seamless`
 // does not need an RDP/VNC session for Desktop mode: windows, pixels, input, catalogue and statistics all come
 // through the companion's seamless tunnel. On client Windows an RDP login as the console user even takes over the
-// console session that rws-host captures, so with a tier-1 host core does not open the RDP session unless asked:
+// console session that remotewm-host captures, so with a tier-1 host core does not open the RDP session unless asked:
 //   profile option desktop_session = auto (default) | on | off
 //     auto: RDP (and profiles without a protocol) -> agent only; VNC (a console viewer, steals nothing) -> as before
 //     on:   always open the RDP/VNC session too (a warning is raised for RDP)
@@ -1054,7 +1054,7 @@ bool Core::routeWindowInput(SessionRt& s, const v1::InputEnvelope& input) {
         // keycode. The agent injects by keycode when its layout has this keysym on that key and by
         // keysym otherwise, and pairs the release with the press through it.
         std::uint32_t code = 0;
-        if (k.physical_usage() != 0) code = rws::input::usageToXkbKeycode(k.physical_usage()).value_or(0);
+        if (k.physical_usage() != 0) code = remotewm::input::usageToXkbKeycode(k.physical_usage()).value_or(0);
         if (code == 0 && k.platform_scancode() >= 8 && k.platform_scancode() <= 255) code = k.platform_scancode();
         if (code > 255) code = 0;
         // ModifierMask and seamless::KeyModifier agree on Shift / Control / Alt / Super.
@@ -1212,4 +1212,4 @@ std::string Core::seamlessDetailText(const SessionRt& s) {
     return s.seamlessDetail + "; input=" + s.seamlessInputState + (s.seamlessInputReason.empty() ? std::string() : ": " + s.seamlessInputReason);
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

@@ -1,10 +1,10 @@
-// Rich-feature integration tests of rws-rdp-worker: this test plays rws-core and talks to the
+// Rich-feature integration tests of remotewm-rdp-worker: this test plays remotewm-core and talks to the
 // private xrdp stack started by run_xrdp_stack.sh (xrdp 0.10 + Xvnc + xrdp-chansrv, optionally a
 // PipeWire pulse server with a null sink). Covers: rdpsnd audio (real PCM from chansrv to a real
 // audio server), Display Control resize with the new-ring announcement / debounce / recovery,
 // multi-monitor layouts, lazy text + image clipboard both ways with policy, drive redirection
 // negotiation.
-#include "rws/frame/frame_ring.h"  // before Qt headers (`slots` member)
+#include "remotewm/frame/frame_ring.h"  // before Qt headers (`slots` member)
 
 #include <gtest/gtest.h>
 
@@ -28,15 +28,15 @@
 
 #include "worker_control.pb.h"
 
-#include "rws/base/log.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/paths.h"
-#include "rws/ipc/server.h"
-#include "rws/rdp/logic.h"
-#include "rws/vault/credential_delivery.h"
+#include "remotewm/base/log.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/paths.h"
+#include "remotewm/ipc/server.h"
+#include "remotewm/rdp/logic.h"
+#include "remotewm/vault/credential_delivery.h"
 
-using namespace rws;
-namespace pb = rws::v1;
+using namespace remotewm;
+namespace pb = remotewm::v1;
 using namespace std::chrono_literals;
 
 namespace {
@@ -74,14 +74,14 @@ int ringMemfds(qint64 pid) {  // sealed frame-ring memfds a process (same uid) h
     for (const auto& e : std::filesystem::directory_iterator("/proc/" + std::to_string(pid) + "/fd", ec)) {
         std::error_code lec;
         const auto target = std::filesystem::read_symlink(e.path(), lec);
-        if (!lec && target.string().find("memfd:rws-frame-ring") != std::string::npos) ++n;
+        if (!lec && target.string().find("memfd:remotewm-frame-ring") != std::string::npos) ++n;
     }
     return n;
 }
 
 // Both frame transports are supported: the worker says in its hello which one it uses (its default, or
-// RWS_FD_RINGS from the environment: ctest runs this suite once per transport). Credentials always go
-// through the one-shot descriptor, as rws-core delivers them.
+// REMOTEWM_FD_RINGS from the environment: ctest runs this suite once per transport). Credentials always go
+// through the one-shot descriptor, as remotewm-core delivers them.
 struct FakeCore {
     SessionId session = SessionId::generate();
     pb::WorkerHello hello;
@@ -113,7 +113,7 @@ struct FakeCore {
         });
         proc.setProcessEnvironment(procEnv);
         proc.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-        proc.start(QString::fromStdString(env("RWS_RDP_WORKER_BIN")),
+        proc.start(QString::fromStdString(env("REMOTEWM_RDP_WORKER_BIN")),
                    {"--session-id", QString::fromStdString(session.toString()), "--ipc", path, "--token-stdin"});
         ASSERT_TRUE(proc.waitForStarted(5000));
         proc.write(QByteArray::fromStdString(token).toHex() + "\n");
@@ -183,8 +183,8 @@ struct FakeCore {
             auto* c = r.mutable_provide_credential();
             c->set_request_id(m.authentication_requested().request_id());
             c->set_kind(m.authentication_requested().kind());
-            c->set_username(env("RWS_XRDP_USER"));
-            auto secret = vault::SecureBuffer::copyFromText(env("RWS_XRDP_PASSWORD"));
+            c->set_username(env("REMOTEWM_XRDP_USER"));
+            auto secret = vault::SecureBuffer::copyFromText(env("REMOTEWM_XRDP_PASSWORD"));
             ASSERT_TRUE(secret.has_value());
             ASSERT_NE(conn, nullptr);
             r.set_sequence(++coreSeq);
@@ -213,9 +213,9 @@ struct FakeCore {
     pb::CoreToWorker makeConnect(std::uint32_t w = 1024, std::uint32_t h = 768) {
         pb::CoreToWorker m;
         auto* c = m.mutable_connect();
-        c->set_host(env("RWS_XRDP_HOST"));
-        c->set_port(static_cast<std::uint32_t>(std::atoi(env("RWS_XRDP_PORT").c_str())));
-        c->set_username(env("RWS_XRDP_USER"));
+        c->set_host(env("REMOTEWM_XRDP_HOST"));
+        c->set_port(static_cast<std::uint32_t>(std::atoi(env("REMOTEWM_XRDP_PORT").c_str())));
+        c->set_username(env("REMOTEWM_XRDP_USER"));
         c->mutable_security()->set_level(pb::SECURITY_LEVEL_TRUST_ON_FIRST_USE);
         c->mutable_security()->set_require_nla(false);
         (*c->mutable_protocol_options())["rdp.security"] = "tls";
@@ -365,9 +365,9 @@ private:
 
 // Records `seconds` from the null sink's monitor and returns the peak absolute sample.
 int recordPeak(int seconds) {
-    const std::string file = env("RWS_XRDP_TMP") + "/rec.raw";
+    const std::string file = env("REMOTEWM_XRDP_TMP") + "/rec.raw";
     std::remove(file.c_str());
-    sh("timeout " + std::to_string(seconds) + " pw-record --target rws-null-sink -P stream.capture.sink=true --format s16 --rate 44100 "
+    sh("timeout " + std::to_string(seconds) + " pw-record --target remotewm-null-sink -P stream.capture.sink=true --format s16 --rate 44100 "
        "--channels 2 " + file + " >/dev/null 2>&1; true");
     std::ifstream f(file, std::ios::binary);
     std::string d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -394,10 +394,10 @@ struct RemoteClipboard {
         stopOwner();
         QProcessEnvironment e = QProcessEnvironment::systemEnvironment();
         e.insert("QT_QPA_PLATFORM", "xcb");
-        e.insert("DISPLAY", QString::fromStdString(env("RWS_XRDP_DISPLAY")));
+        e.insert("DISPLAY", QString::fromStdString(env("REMOTEWM_XRDP_DISPLAY")));
         owner.setProcessEnvironment(e);
         owner.setProcessChannelMode(QProcess::MergedChannels);
-        owner.start(QString::fromStdString(env("RWS_X11_CLIP")), args);
+        owner.start(QString::fromStdString(env("REMOTEWM_X11_CLIP")), args);
         ASSERT_TRUE(owner.waitForStarted(5000));
         QByteArray out;
         ASSERT_TRUE(pump([&] { out += owner.readAll(); return out.contains("READY") || owner.state() == QProcess::NotRunning; }, 10s));
@@ -408,10 +408,10 @@ struct RemoteClipboard {
         QProcess p;
         QProcessEnvironment e = QProcessEnvironment::systemEnvironment();
         e.insert("QT_QPA_PLATFORM", "xcb");
-        e.insert("DISPLAY", QString::fromStdString(env("RWS_XRDP_DISPLAY")));
+        e.insert("DISPLAY", QString::fromStdString(env("REMOTEWM_XRDP_DISPLAY")));
         p.setProcessEnvironment(e);
         p.setProcessChannelMode(QProcess::MergedChannels);
-        p.start(QString::fromStdString(env("RWS_X11_CLIP")), {"get", QString::number(timeoutMs)});
+        p.start(QString::fromStdString(env("REMOTEWM_X11_CLIP")), {"get", QString::number(timeoutMs)});
         pump([&] { return p.state() == QProcess::NotRunning; }, std::chrono::milliseconds(timeoutMs + 12000));
         if (p.state() != QProcess::NotRunning) { p.kill(); p.waitForFinished(2000); }
         return p.readAll().toStdString();
@@ -422,10 +422,10 @@ struct RemoteClipboard {
 class RdpRich : public ::testing::Test {
 protected:
     void SetUp() override {
-        if (env("RWS_XRDP_PORT").empty() || env("RWS_RDP_WORKER_BIN").empty()) GTEST_SKIP() << "run via run_xrdp_stack.sh";
+        if (env("REMOTEWM_XRDP_PORT").empty() || env("REMOTEWM_RDP_WORKER_BIN").empty()) GTEST_SKIP() << "run via run_xrdp_stack.sh";
         const bool endpointTest = std::string(::testing::UnitTest::GetInstance()->current_test_info()->name()).starts_with("Z_");
-        if (endpointTest != (env("RWS_RDP_SHARED_ENDPOINT") == "1")) GTEST_SKIP() << "not for this server";
-        if (!endpointTest) sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+        if (endpointTest != (env("REMOTEWM_RDP_SHARED_ENDPOINT") == "1")) GTEST_SKIP() << "not for this server";
+        if (!endpointTest) sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
     }
     void TearDown() override {
         settle(300ms);  // let xrdp finish tearing the previous connection down (chansrv serves one client)
@@ -517,8 +517,8 @@ TEST_F(RdpRich, A_DynamicResolutionNewRingDebounceAndGuards) {
     ASSERT_EQ(core.layout()->monitors_size(), 1);
     EXPECT_EQ(core.layout()->monitors(0).rect().width(), 1280u);
     // the X server really has the new size
-    EXPECT_NE(sh("xdpyinfo -display " + env("RWS_XRDP_DISPLAY") + " 2>&1 | grep dimensions").find("1280x800"), std::string::npos)
-        << sh("xdpyinfo -display " + env("RWS_XRDP_DISPLAY") + " 2>&1 | grep dimensions");
+    EXPECT_NE(sh("xdpyinfo -display " + env("REMOTEWM_XRDP_DISPLAY") + " 2>&1 | grep dimensions").find("1280x800"), std::string::npos)
+        << sh("xdpyinfo -display " + env("REMOTEWM_XRDP_DISPLAY") + " 2>&1 | grep dimensions");
     // pixels arrive on the NEW ring, in the area that did not exist before; first frame is full
     auto reader2 = core.openRing(second);
     ASSERT_TRUE(reader2.has_value()) << reader2.error().message;
@@ -526,9 +526,9 @@ TEST_F(RdpRich, A_DynamicResolutionNewRingDebounceAndGuards) {
     const int frIdx = core.indexOf([&](const auto& e) { return e.has_frame_ready() && e.frame_ready().generation() == second.generation(); }, mark);
     ASSERT_GE(frIdx, 0);
     EXPECT_TRUE(core.events[static_cast<std::size_t>(frIdx)].frame_ready().full()) << "first FrameReady of a new surface must be full";
-    sh(env("RWS_X11_SOLID_ROOT") + " cc3300");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " cc3300");
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader2, 1200, 780, 0xcc, 0x33, 0x00); }, 10s));
-    sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
     core.expectOldRingGone(first, *reader1);
 
     // 3) debounce (§25.4): an automatic request right after a resize is rate limited (>= 5 s)
@@ -591,10 +591,10 @@ TEST_F(RdpRich, B_MultiMonitorAtConnectAndRuntime) {
     ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->video().multi_monitor(); }, 5s));
     // the server side really got two screens
     EXPECT_TRUE(pump([&] {
-        return sh("grep 'Layout from ClientLayout' " + env("RWS_XRDP_TMP") + "/xrdp.log | tail -1").find("#screens=2") != std::string::npos;
-    }, 5s)) << sh("grep 'Layout from' " + env("RWS_XRDP_TMP") + "/xrdp.log | tail -3");
-    EXPECT_TRUE(pump([&] { return sh("xdpyinfo -display " + env("RWS_XRDP_DISPLAY") + " 2>&1 | grep dimensions").find("1824x768") != std::string::npos; }, 5s))
-        << sh("xdpyinfo -display " + env("RWS_XRDP_DISPLAY") + " 2>&1 | grep dimensions");
+        return sh("grep 'Layout from ClientLayout' " + env("REMOTEWM_XRDP_TMP") + "/xrdp.log | tail -1").find("#screens=2") != std::string::npos;
+    }, 5s)) << sh("grep 'Layout from' " + env("REMOTEWM_XRDP_TMP") + "/xrdp.log | tail -3");
+    EXPECT_TRUE(pump([&] { return sh("xdpyinfo -display " + env("REMOTEWM_XRDP_DISPLAY") + " 2>&1 | grep dimensions").find("1824x768") != std::string::npos; }, 5s))
+        << sh("xdpyinfo -display " + env("REMOTEWM_XRDP_DISPLAY") + " 2>&1 | grep dimensions");
     auto reader = core.openRing(*core.surface());
     ASSERT_TRUE(reader.has_value());
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 1700, 700, 0x33, 0x66, 0xcc); }, 10s)) << core.dump();
@@ -653,8 +653,8 @@ TEST_F(RdpRich, C_AudioPlaybackPolicyAndShield) {
     ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->audio().playback(); }, 10s)) << "rdpsnd not negotiated\n" << core.dump();
     EXPECT_FALSE(core.caps()->audio().capture());
 
-    AudioInjector tone(env("RWS_XRDP_AUDIO_SOCKET"));
-    ASSERT_TRUE(pump([&] { return tone.connected.load(); }, 10s)) << "could not connect to " << env("RWS_XRDP_AUDIO_SOCKET");
+    AudioInjector tone(env("REMOTEWM_XRDP_AUDIO_SOCKET"));
+    ASSERT_TRUE(pump([&] { return tone.connected.load(); }, 10s)) << "could not connect to " << env("REMOTEWM_XRDP_AUDIO_SOCKET");
     // remote plays while policy says muted: format is reported, nothing is played
     ASSERT_TRUE(pump([&] { return core.audio() && core.audio()->output_state() == pb::AUDIO_OUTPUT_STATE_MUTED; }, 10s)) << core.dump();
     EXPECT_EQ(core.audio()->sample_rate(), 44100u);
@@ -663,7 +663,7 @@ TEST_F(RdpRich, C_AudioPlaybackPolicyAndShield) {
     EXPECT_EQ(core.audio()->codec(), "pcm_s16le");
     EXPECT_TRUE(core.audio()->muted());
     EXPECT_FALSE(core.audio()->playback_active());
-    const bool pulse = env("RWS_XRDP_PULSE") == "1";
+    const bool pulse = env("REMOTEWM_XRDP_PULSE") == "1";
     std::printf("[audio] local audio server available: %s\n", pulse ? "yes (PipeWire pulse, null sink)" : "no");
     if (pulse) { EXPECT_LT(recordPeak(1), 50) << "muted session must be silent on the audio server"; }
 
@@ -731,8 +731,8 @@ TEST_F(RdpRich, C_AudioPlaybackPolicyAndShield) {
 TEST_F(RdpRich, D_AudioWithoutServerAndOptOut) {
     {
         FakeCore core;
-        core.procEnv.insert("PULSE_SERVER", "unix:/nonexistent/rws-no-pulse");
-        core.procEnv.insert("PULSE_RUNTIME_PATH", "/nonexistent/rws-no-pulse-dir");
+        core.procEnv.insert("PULSE_SERVER", "unix:/nonexistent/remotewm-no-pulse");
+        core.procEnv.insert("PULSE_RUNTIME_PATH", "/nonexistent/remotewm-no-pulse-dir");
         start(core);
         auto m = core.makeConnect();
         m.mutable_connect()->mutable_audio_policy()->set_mode(pb::AUDIO_MODE_FOLLOW_FOCUS);
@@ -740,7 +740,7 @@ TEST_F(RdpRich, D_AudioWithoutServerAndOptOut) {
         m.mutable_connect()->mutable_audio_policy()->set_volume(1.0f);
         core.connectAndWait(m);
         ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->audio().playback(); }, 10s)) << core.dump();
-        AudioInjector tone(env("RWS_XRDP_AUDIO_SOCKET"));
+        AudioInjector tone(env("REMOTEWM_XRDP_AUDIO_SOCKET"));
         ASSERT_TRUE(pump([&] { return core.audio() && core.audio()->output_state() == pb::AUDIO_OUTPUT_STATE_NO_AUDIO_SERVER; }, 15s)) << core.dump();
         EXPECT_FALSE(core.audio()->playback_active());
         EXPECT_FALSE(core.audio()->muted());
@@ -751,9 +751,9 @@ TEST_F(RdpRich, D_AudioWithoutServerAndOptOut) {
         ASSERT_NE(core.surface(), nullptr);
         auto reader = core.openRing(*core.surface());
         ASSERT_TRUE(reader.has_value());
-        sh(env("RWS_X11_SOLID_ROOT") + " 884400");
+        sh(env("REMOTEWM_X11_SOLID_ROOT") + " 884400");
         EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x88, 0x44, 0x00); }, 10s));
-        sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+        sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
     }
     settle(500ms);
     {
@@ -772,7 +772,7 @@ TEST_F(RdpRich, D_AudioWithoutServerAndOptOut) {
 // ------------------------------------------------------------------------------------------
 // Clipboard (§16.5): text and images both ways, lazily, with the policy allow-list.
 TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
-    if (env("RWS_X11_CLIP").empty()) GTEST_SKIP() << "Qt6Gui clipboard helper not built";
+    if (env("REMOTEWM_X11_CLIP").empty()) GTEST_SKIP() << "Qt6Gui clipboard helper not built";
     FakeCore core;
     start(core);
     core.connectAndWait(core.makeConnect());
@@ -798,7 +798,7 @@ TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
     };
 
     // ---- remote -> controller: text ----
-    const std::string remoteText = "rws remote \xE2\x82\xAC text\nline two";
+    const std::string remoteText = "remotewm remote \xE2\x82\xAC text\nline two";
     std::size_t mark = core.events.size();
     remote.own({"set-text", QString::fromUtf8(remoteText.c_str())});
     ASSERT_TRUE(pump([&] { return core.indexOf(isOffer, mark) >= 0; }, 10s)) << "no ClipboardOffer after a remote copy\n" << core.dump();
@@ -864,9 +864,9 @@ TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
     settle(300ms);
 
     // ---- controller -> remote: text, fetched from core only when the remote pastes ----
-    const std::string localText = "rws controller \xC3\xA9\xE2\x9C\x93 text";
+    const std::string localText = "remotewm controller \xC3\xA9\xE2\x9C\x93 text";
     core.clipboardAnswers[pb::CLIPBOARD_FORMAT_TEXT_UTF8] = localText;
-    core.clipboardAnswers[pb::CLIPBOARD_FORMAT_HTML] = "<b>rws</b>";
+    core.clipboardAnswers[pb::CLIPBOARD_FORMAT_HTML] = "<b>remotewm</b>";
     auto isRequest = [](const pb::WorkerToCore& e) { return e.has_clipboard_request(); };
     auto offerToRemote = [&](const std::string& id, std::initializer_list<pb::ClipboardFormat> formats) {
         pb::CoreToWorker m;
@@ -951,7 +951,7 @@ TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
 // ------------------------------------------------------------------------------------------
 // File transfer (§16.6): drive redirection of one broker directory is negotiated only when asked.
 TEST_F(RdpRich, F_DriveRedirectionCapabilityGated) {
-    const auto dir = std::filesystem::path(env("RWS_XRDP_TMP")) / "broker";
+    const auto dir = std::filesystem::path(env("REMOTEWM_XRDP_TMP")) / "broker";
     std::filesystem::create_directories(dir);
     std::ofstream(dir / "hello.txt") << "hello from the controller\n";
     {
@@ -968,9 +968,9 @@ TEST_F(RdpRich, F_DriveRedirectionCapabilityGated) {
         EXPECT_TRUE(core.caps()->drive_redirection_read_only());
         // the server saw exactly our drive
         ASSERT_TRUE(pump([&] {
-            return sh("cat $(find " + env("RWS_XRDP_TMP") + " -name 'xrdp-chansrv*.log') 2>/dev/null | grep -c \"Detected remote drive 'Broker'\"") != "0\n";
+            return sh("cat $(find " + env("REMOTEWM_XRDP_TMP") + " -name 'xrdp-chansrv*.log') 2>/dev/null | grep -c \"Detected remote drive 'Broker'\"") != "0\n";
         }, 5s));
-        EXPECT_EQ(sh("cat $(find " + env("RWS_XRDP_TMP") + " -name 'xrdp-chansrv*.log') 2>/dev/null | grep 'Detected remote drive' | grep -vc \"'Broker'\""), "0\n")
+        EXPECT_EQ(sh("cat $(find " + env("REMOTEWM_XRDP_TMP") + " -name 'xrdp-chansrv*.log') 2>/dev/null | grep 'Detected remote drive' | grep -vc \"'Broker'\""), "0\n")
             << "only the explicit broker directory may be redirected";
     }
     settle(500ms);
@@ -1019,9 +1019,9 @@ TEST_F(RdpRich, G_GatewayIsNeverBypassed) {
 
 // ------------------------------------------------------------------------------------------
 // §25.4 "timeout/recovery if the server does not apply it": the X server refuses resizes
-// (run_xrdp_stack.sh with RWS_XRDP_FIXED_SIZE=1).
+// (run_xrdp_stack.sh with REMOTEWM_XRDP_FIXED_SIZE=1).
 TEST_F(RdpRich, H_ResizeNotAppliedByServerRecovers) {
-    if (env("RWS_XRDP_FIXED_SIZE") != "1") GTEST_SKIP() << "needs RWS_XRDP_FIXED_SIZE=1";
+    if (env("REMOTEWM_XRDP_FIXED_SIZE") != "1") GTEST_SKIP() << "needs REMOTEWM_XRDP_FIXED_SIZE=1";
     FakeCore core;
     start(core);
     core.connectAndWait(core.makeConnect());
@@ -1066,18 +1066,18 @@ TEST_F(RdpRich, H_ResizeNotAppliedByServerRecovers) {
     EXPECT_GT(core.surface()->generation(), first.generation());
     auto reader = core.openRing(*core.surface());
     ASSERT_TRUE(reader.has_value());
-    sh(env("RWS_X11_SOLID_ROOT") + " 228844");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " 228844");
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x22, 0x88, 0x44); }, 10s)) << "frames must flow again after the reconnect";
-    sh(env("RWS_X11_SOLID_ROOT") + " 3366cc");
+    sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
 }
 
 // ------------------------------------------------------------------------------------------
 // The documented shared test endpoint (tests/integration/endpoints: rdp-xrdp, 127.0.0.1:13389,
 // xrdp + sesman + Xvnc). Not part of ctest (it changes the size of a session other clients may be
 // looking at); run by hand:
-//   RWS_DOCKER_ARGS="--network host" scripts/dev.sh env RWS_RDP_SHARED_ENDPOINT=1 RWS_XRDP_HOST=127.0.0.1
-//     RWS_XRDP_PORT=13389 RWS_XRDP_USER=rws RWS_XRDP_PASSWORD=rwstest1 RWS_RDP_WORKER_BIN=<build>/bin/rws-rdp-worker
-//     <build>/bin/rws_rdp_rich_integration_tests --gtest_filter='RdpRich.Z_*'      (one command line)
+//   REMOTEWM_DOCKER_ARGS="--network host" scripts/dev.sh env REMOTEWM_RDP_SHARED_ENDPOINT=1 REMOTEWM_XRDP_HOST=127.0.0.1
+//     REMOTEWM_XRDP_PORT=13389 REMOTEWM_XRDP_USER=rws REMOTEWM_XRDP_PASSWORD=rwstest1 REMOTEWM_RDP_WORKER_BIN=<build>/bin/remotewm-rdp-worker
+//     <build>/bin/remotewm_rdp_rich_integration_tests --gtest_filter='RdpRich.Z_*'      (one command line)
 TEST_F(RdpRich, Z_SharedEndpointDispResize) {
     FakeCore core;
     start(core);

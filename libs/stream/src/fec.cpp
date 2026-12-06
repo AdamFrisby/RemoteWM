@@ -1,8 +1,8 @@
-#include "rws/stream/fec.h"
+#include "remotewm/stream/fec.h"
 
 #include <array>
 
-namespace rws::stream::fec {
+namespace remotewm::stream::fec {
 namespace {
 
 struct Tables {
@@ -107,4 +107,4 @@ bool recover(std::size_t k, std::span<std::vector<std::uint8_t>> dataSlots, std:
     return true;
 }
 
-}  // namespace rws::stream::fec
+}  // namespace remotewm::stream::fec

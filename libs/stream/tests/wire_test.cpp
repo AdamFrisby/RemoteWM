@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
 
-#include "rws/stream/wire.h"
+#include "remotewm/stream/wire.h"
 
-using namespace rws::stream;
+using namespace remotewm::stream;
 
 TEST(StreamWire, VideoRoundTripAndStrictness) {
     VideoFragment f;

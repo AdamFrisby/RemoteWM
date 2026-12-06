@@ -8,13 +8,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "rws/network/address_selection.h"
-#include "rws/network/async_runner.h"
-#include "rws/network/probe.h"
-#include "rws/network/reachability.h"
+#include "remotewm/network/address_selection.h"
+#include "remotewm/network/async_runner.h"
+#include "remotewm/network/probe.h"
+#include "remotewm/network/reachability.h"
 
-using namespace rws;
-using namespace rws::network;
+using namespace remotewm;
+using namespace remotewm::network;
 using namespace std::chrono_literals;
 using S = ReachabilityState;
 using A = ReachabilityAction;

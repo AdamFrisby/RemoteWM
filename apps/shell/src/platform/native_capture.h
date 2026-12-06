@@ -6,11 +6,11 @@
 #include <memory>
 #include <string>
 
-#include "rws/base/result.h"
+#include "remotewm/base/result.h"
 
 class QWindow;
 
-namespace rws::shell::platform {
+namespace remotewm::shell::platform {
 
 // Off: not requested. Requested: asked for, the compositor has not (or no longer) put it into effect.
 // Active: the compositor confirmed it is in effect right now.
@@ -54,4 +54,4 @@ bool waylandCaptureCompiledIn() noexcept;
 // nullptr unless this build has the Wayland component and the application runs on a Wayland platform.
 std::unique_ptr<NativeCaptureBackend> createWaylandCaptureBackend();
 
-}  // namespace rws::shell::platform
+}  // namespace remotewm::shell::platform

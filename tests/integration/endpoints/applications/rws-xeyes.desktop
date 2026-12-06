@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=XEyes
-GenericName=Pointer follower
-Comment=Eyes that follow the pointer (RWS test endpoint launcher entry)
-Exec=xeyes
-Icon=rws-xeyes
-Categories=Utility;Amusement;
-StartupWMClass=XEyes

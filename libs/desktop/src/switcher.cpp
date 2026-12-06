@@ -1,8 +1,8 @@
-#include "rws/desktop/switcher.h"
+#include "remotewm/desktop/switcher.h"
 
 #include <algorithm>
 
-namespace rws::desktop {
+namespace remotewm::desktop {
 
 bool Switcher::begin(const WindowModel& model, Options options, bool backward) {
     m_options = options;
@@ -108,4 +108,4 @@ void Switcher::windowRemoved(const WindowId& id) {
         m_index = std::max(0, m_index - 1);
 }
 
-}  // namespace rws::desktop
+}  // namespace remotewm::desktop

@@ -13,7 +13,7 @@ struct wl_display;
 struct wl_event_source;
 struct wl_resource;
 
-namespace rws::shell::test {
+namespace remotewm::shell::test {
 
 class MockCompositor {
 public:
@@ -68,4 +68,4 @@ private:
     std::thread thread_;
 };
 
-}  // namespace rws::shell::test
+}  // namespace remotewm::shell::test

@@ -20,12 +20,12 @@
 #include <QSet>
 
 #include "core_api.pb.h"
-#include "rws/base/ids.h"
-#include "rws/ipc/client.h"
-#include "rws/ipc/paths.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/ipc/client.h"
+#include "remotewm/ipc/paths.h"
 #include "zip_writer.h"
 
-namespace rws::cli {
+namespace remotewm::cli {
 namespace {
 
 constexpr const char* kCliVersion = "0.1.0";
@@ -302,9 +302,9 @@ public:
 
     R<void> connect() {
         const QString path = client_.path();
-        const std::string hint = "rws-core is not running (no core answering on " + path.toStdString() +
-                                 ").\nStart it with `rws-core` (or launch `rws-shell`, which starts it), or point "
-                                 "--socket / RWS_CORE_SOCKET at the right socket.";
+        const std::string hint = "remotewm-core is not running (no core answering on " + path.toStdString() +
+                                 ").\nStart it with `remotewm-core` (or launch `remotewm-shell`, which starts it), or point "
+                                 "--socket / REMOTEWM_CORE_SOCKET at the right socket.";
         if (!QFileInfo::exists(path)) return bad(kExitCoreNotRunning, "core-not-running", hint);
         if (auto s = client_.connectBlocking(1500); !s) {
             if (s.error().code == ErrorCode::PermissionDenied)
@@ -322,7 +322,7 @@ public:
         if (!resp) return std::unexpected(resp.error());
         if (!resp->has_hello() || resp->hello().schema_version() != v1::SCHEMA_VERSION_CURRENT)
             return bad(kExitFailure, "version-mismatch",
-                       "rws-core speaks an incompatible API version; upgrade rws and rws-core together");
+                       "remotewm-core speaks an incompatible API version; upgrade remotewm and remotewm-core together");
         return {};
     }
 
@@ -336,9 +336,9 @@ public:
                                                 });
         if (!r) {
             if (r.error().code == ErrorCode::Timeout)
-                return bad(kExitTimeout, "timeout", context + ": rws-core did not answer in time");
+                return bad(kExitTimeout, "timeout", context + ": remotewm-core did not answer in time");
             return bad(kExitCoreNotRunning, "core-not-running",
-                       context + ": lost connection to rws-core (" + r.error().message + ")");
+                       context + ": lost connection to remotewm-core (" + r.error().message + ")");
         }
         const auto& resp = r->response();
         if (resp.has_error() && resp.error().code() != v1::ERROR_CODE_OK)
@@ -359,14 +359,14 @@ public:
             const int left = timeoutMs - static_cast<int>(t.elapsed());
             if (left <= 0) return std::optional<v1::StateEvent>();
             auto* c = client_.connection();
-            if (!c || !c->isOpen()) return bad(kExitCoreNotRunning, "core-not-running", "lost connection to rws-core");
+            if (!c || !c->isOpen()) return bad(kExitCoreNotRunning, "core-not-running", "lost connection to remotewm-core");
             auto payload = c->waitForMessage(left);
             if (!payload) {
                 if (payload.error().code == ErrorCode::Timeout) return std::optional<v1::StateEvent>();
-                return bad(kExitCoreNotRunning, "core-not-running", "lost connection to rws-core");
+                return bad(kExitCoreNotRunning, "core-not-running", "lost connection to remotewm-core");
             }
             auto m = ipc::parseMessage<v1::CoreToClient>(*payload);
-            if (!m) return bad(kExitFailure, "protocol-error", "malformed message from rws-core");
+            if (!m) return bad(kExitFailure, "protocol-error", "malformed message from remotewm-core");
             if (m->has_event()) events_.push_back(std::move(*m->mutable_event()));
         }
     }
@@ -413,17 +413,17 @@ struct Ctx {
     }
 };
 
-#define RWS_TRY(var, expr)                              \
+#define REMOTEWM_TRY(var, expr)                              \
     auto var = (expr);                                  \
     if (!var) return std::unexpected(var.error())
-#define RWS_CHECK(expr)                                           \
+#define REMOTEWM_CHECK(expr)                                           \
     if (auto _s = (expr); !_s) return std::unexpected(_s.error())
 
 R<std::vector<v1::Endpoint>> listEndpoints(Ctx& c) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     req.mutable_list_endpoints();
-    RWS_TRY(resp, c.core->call(req, "list endpoints"));
+    REMOTEWM_TRY(resp, c.core->call(req, "list endpoints"));
     return std::vector<v1::Endpoint>(resp->list_endpoints().endpoints().begin(),
                                      resp->list_endpoints().endpoints().end());
 }
@@ -440,7 +440,7 @@ R<T> pick(const std::vector<T>& items, const std::vector<RefCandidate>& cands, c
 }
 
 R<v1::Endpoint> resolveEndpoint(Ctx& c, const QString& ref) {
-    RWS_TRY(eps, listEndpoints(c));
+    REMOTEWM_TRY(eps, listEndpoints(c));
     std::vector<RefCandidate> cands;
     for (const auto& e : *eps) cands.push_back({e.id(), e.alias(), e.display_name(), e.slot()});
     return pick(*eps, cands, ref, "endpoint");
@@ -448,15 +448,15 @@ R<v1::Endpoint> resolveEndpoint(Ctx& c, const QString& ref) {
 
 R<v1::InvokeCommandResponse> invoke(Ctx& c, const std::string& id, const std::map<std::string, std::string>& args,
                                     bool wait = false, int timeoutMs = 0) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     auto* inv = req.mutable_invoke_command();
     inv->set_command_id(id);
     for (const auto& [k, v] : args) (*inv->mutable_args())[k] = v;
     inv->set_wait(wait);
-    RWS_TRY(resp, c.core->call(req, id, timeoutMs));
+    REMOTEWM_TRY(resp, c.core->call(req, id, timeoutMs));
     if (!resp->has_invoke_command() || !resp->invoke_command().accepted())
-        return bad(kExitRejected, "rejected", id + ": command was not accepted by rws-core");
+        return bad(kExitRejected, "rejected", id + ": command was not accepted by remotewm-core");
     return resp->invoke_command();
 }
 
@@ -472,10 +472,10 @@ R<void> simpleInvoke(Ctx& c, const std::string& id, const std::map<std::string, 
     int timeout = 0;
     const bool wait = c.a.has("wait");
     if (wait) {
-        RWS_TRY(t, c.waitTimeoutMs());
+        REMOTEWM_TRY(t, c.waitTimeoutMs());
         timeout = *t;
     }
-    RWS_TRY(r, invoke(c, id, args, wait, timeout));
+    REMOTEWM_TRY(r, invoke(c, id, args, wait, timeout));
     std::string human = humanOk;
     for (const auto& [k, v] : r->result()) human += "\n  " + k + ": " + v;
     c.emitResult(invokeJson(id, *r), human);
@@ -485,10 +485,10 @@ R<void> simpleInvoke(Ctx& c, const std::string& id, const std::map<std::string, 
 // ---------------------------------------------------------------- commands
 
 R<void> cmdStatus(Ctx& c) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     req.mutable_get_status();
-    RWS_TRY(resp, c.core->call(req, "status"));
+    REMOTEWM_TRY(resp, c.core->call(req, "status"));
     const auto& s = resp->get_status();
     std::ostringstream h;
     h << "core version:        " << s.core_version() << '\n'
@@ -513,7 +513,7 @@ const v1::ConnectionProfile* defaultProfile(const v1::Endpoint& e) {
 }
 
 R<void> cmdEndpointList(Ctx& c) {
-    RWS_TRY(eps, listEndpoints(c));
+    REMOTEWM_TRY(eps, listEndpoints(c));
     std::vector<std::vector<std::string>> rows;
     for (const auto& e : *eps) {
         const auto* p = defaultProfile(e);
@@ -524,13 +524,13 @@ R<void> cmdEndpointList(Ctx& c) {
                         shortId(e.id())});
     }
     c.emitResult(jarr(*eps, [](const v1::Endpoint& e) { return QJsonValue(toJson(e)); }),
-                 rows.empty() ? "No endpoints configured. Add one with `rws endpoint add`.\n"
+                 rows.empty() ? "No endpoints configured. Add one with `remotewm endpoint add`.\n"
                               : table({"SLOT", "ALIAS", "NAME", "PROTO", "HOST", "REACH", "SESSIONS", "ID"}, rows));
     return {};
 }
 
 R<void> cmdEndpointShow(Ctx& c) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     std::ostringstream h;
     h << "id:          " << idStr(e->id()) << '\n'
       << "name:        " << e->display_name() << '\n'
@@ -542,13 +542,13 @@ R<void> cmdEndpointShow(Ctx& c) {
       << "colour:      " << (e->colour().empty() ? "-" : e->colour()) << '\n'
       << "reachable:   " << str(e->status().reachability()) << '\n'
       << "sessions:    " << e->status().session_ids_size() << '\n';
-    // ADR 0011: what this endpoint can do without (or with) rws-host.
+    // ADR 0011: what this endpoint can do without (or with) remotewm-host.
     if (!e->status().tier_label().empty()) h << "tier:        " << e->status().tier_label() << '\n';
     if (!e->status().seamless_source().empty())
-        h << "windows:     " << (e->status().seamless_source() == "rail" ? "RemoteApp (RAIL)" : "rws-host / seamless agent") << '\n';
+        h << "windows:     " << (e->status().seamless_source() == "rail" ? "RemoteApp (RAIL)" : "remotewm-host / seamless agent") << '\n';
     else if (!e->status().seamless_mode().empty() && !e->status().seamless_detail().empty())
         h << "seamless:    " << e->status().seamless_detail() << '\n';
-    if (!e->status().tier_upgrade().empty()) h << "with rws-host: " << e->status().tier_upgrade() << '\n';
+    if (!e->status().tier_upgrade().empty()) h << "with remotewm-host: " << e->status().tier_upgrade() << '\n';
     // ADR 0013: which transport shows the desktop (native stream or the RDP/VNC fallback) and why.
     h << "stream:      " << (e->status().stream_available() ? "available (companion grants scope stream)" : "not available") << '\n';
     if (!e->status().display_transport().empty())
@@ -564,7 +564,7 @@ R<void> cmdEndpointShow(Ctx& c) {
                     h << "remoteapp:   " << s.rail_state() << (s.rail_detail().empty() ? "" : " (" + s.rail_detail() + ")") << '\n';
                 if (s.pending_identity_request_id() && !s.peer_identity().fingerprint_sha256().empty())
                     h << "identity awaiting review: " << s.peer_identity().fingerprint_sha256()
-                      << "   (rws endpoint trust " << e->display_name() << " <fingerprint>)\n";
+                      << "   (remotewm endpoint trust " << e->display_name() << " <fingerprint>)\n";
             }
     }
     if (!e->wake_on_lan().mac_address().empty()) h << "wake-on-lan: " << e->wake_on_lan().mac_address() << '\n';
@@ -593,33 +593,33 @@ R<unsigned> parseUInt(const ParsedArgs& a, const QString& name, unsigned lo, uns
     return v;
 }
 
-// Id of an enrolled companion by its name / address (`rws companion list`).
+// Id of an enrolled companion by its name / address (`remotewm companion list`).
 R<std::string> companionIdByName(Ctx& c, const QString& name) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore lr;
     lr.mutable_list_relays();
-    RWS_TRY(relays, c.core->call(lr, "list companions"));
+    REMOTEWM_TRY(relays, c.core->call(lr, "list companions"));
     const std::string want = name.toStdString();
     for (const auto& r : relays->list_relays().relays())
         if (r.name() == want || r.address() == want || r.companion_name() == want || r.companion_id() == want) return r.id();
     return bad(kExitNotFound, "not-found",
-               "no enrolled companion named '" + want + "'; enrol it first with `rws companion enrol <address> --code-stdin` "
-               "(see `rws companion list`)");
+               "no enrolled companion named '" + want + "'; enrol it first with `remotewm companion enrol <address> --code-stdin` "
+               "(see `remotewm companion list`)");
 }
 
-// `rws endpoint companion <endpoint> <companion-name|none>`: associate the companion running on the endpoint.
+// `remotewm endpoint companion <endpoint> <companion-name|none>`: associate the companion running on the endpoint.
 R<void> cmdEndpointCompanion(Ctx& c) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     v1::Endpoint edited = *e;
     if (c.operand(3) == "none") {
         edited.clear_companion_id();
     } else {
-        RWS_TRY(id, companionIdByName(c, c.operand(3)));
+        REMOTEWM_TRY(id, companionIdByName(c, c.operand(3)));
         edited.set_companion_id(*id);
     }
     v1::ClientToCore req;
     *req.mutable_upsert_endpoint()->mutable_endpoint() = edited;
-    RWS_TRY(resp, c.core->call(req, "endpoint companion"));
+    REMOTEWM_TRY(resp, c.core->call(req, "endpoint companion"));
     std::string scopes;
     for (const auto& x : resp->upsert_endpoint().endpoint().status().companion_scopes()) scopes += (scopes.empty() ? "" : ", ") + x;
     c.emitResult(toJson(resp->upsert_endpoint().endpoint()),
@@ -666,7 +666,7 @@ R<void> cmdEndpointAdd(Ctx& c) {
         }
     }
     if (a.options.contains("slot")) {
-        RWS_TRY(slot, parseUInt(a, "slot", 1, 9));
+        REMOTEWM_TRY(slot, parseUInt(a, "slot", 1, 9));
         e.set_slot(*slot);
     }
     if (a.options.contains("color")) {
@@ -687,7 +687,7 @@ R<void> cmdEndpointAdd(Ctx& c) {
     p->set_protocol(proto);
     p->set_host(a.opt("host").toStdString());
     if (a.options.contains("port")) {
-        RWS_TRY(port, parseUInt(a, "port", 1, 65535));
+        REMOTEWM_TRY(port, parseUInt(a, "port", 1, 65535));
         p->set_port(*port);
     }
     p->set_username(a.opt("username").toStdString());
@@ -720,7 +720,7 @@ R<void> cmdEndpointAdd(Ctx& c) {
 
     // Non-secret protocol-specific options: --option key=value[,key=value...]
     // RDP Gateway (UC-110) and file transfer (design 16.6). Secrets are never options: the gateway
-    // password is asked for when the gateway requests it (or stored with `rws credential set`).
+    // password is asked for when the gateway requests it (or stored with `remotewm credential set`).
     if (a.options.contains("gateway") || a.options.contains("gateway-username") || a.options.contains("gateway-domain") ||
         a.options.contains("drive")) {
         if (proto != v1::PROTOCOL_RDP) return usageError("endpoint add: --gateway / --drive apply to --protocol rdp only");
@@ -756,13 +756,13 @@ R<void> cmdEndpointAdd(Ctx& c) {
             if (eq <= 0) return usageError("endpoint add: --option expects key=value[,key=value]");
             const QString key = kv.left(eq).trimmed();
             if (key.contains("password", Qt::CaseInsensitive) || key.contains("secret", Qt::CaseInsensitive))
-                return usageError("endpoint add: secrets are never accepted on the command line; use 'rws credential set'");
+                return usageError("endpoint add: secrets are never accepted on the command line; use 'remotewm credential set'");
             (*p->mutable_protocol_options())[key.toStdString()] = kv.mid(eq + 1).trimmed().toStdString();
         }
     }
 
-    RWS_CHECK(c.ensureCore());
-    if (wantsRelay) {  // --relay <name>: an enrolled relay (see `rws relay list`)
+    REMOTEWM_CHECK(c.ensureCore());
+    if (wantsRelay) {  // --relay <name>: an enrolled relay (see `remotewm relay list`)
         v1::ClientToCore lr;
         lr.mutable_list_relays();
         const std::string want = a.opt("relay").toStdString();
@@ -774,20 +774,20 @@ R<void> cmdEndpointAdd(Ctx& c) {
                     found = true;
                 }
         // host:port of a relay that is not enrolled yet is kept as an address; core refuses the
-        // wake with instructions until `rws relay enrol` has pinned that relay.
+        // wake with instructions until `remotewm relay enrol` has pinned that relay.
         if (!found && want.find(':') != std::string::npos) e.mutable_wake_on_lan()->set_relay_address(want);
         else if (!found)
             return bad(kExitNotFound, "not-found",
-                       "endpoint add: no enrolled relay named '" + want + "'; enrol it first with `rws relay enrol <address> "
-                       "--name " + want + " --code-stdin` (see `rws relay list`)");
+                       "endpoint add: no enrolled relay named '" + want + "'; enrol it first with `remotewm relay enrol <address> "
+                       "--name " + want + " --code-stdin` (see `remotewm relay list`)");
     }
     if (a.options.contains("companion")) {  // the companion that runs ON this endpoint (projection, seamless)
-        RWS_TRY(id, companionIdByName(c, a.opt("companion")));
+        REMOTEWM_TRY(id, companionIdByName(c, a.opt("companion")));
         e.set_companion_id(*id);
     }
     v1::ClientToCore req;
     *req.mutable_upsert_endpoint()->mutable_endpoint() = e;
-    RWS_TRY(resp, c.core->call(req, "endpoint add"));
+    REMOTEWM_TRY(resp, c.core->call(req, "endpoint add"));
     const auto& created = resp->upsert_endpoint().endpoint();
     std::string human = "Added endpoint " + created.display_name() + " (" + idStr(created.id()) + ")";
     if (allowUnencrypted) human += "\nWARNING: unencrypted VNC allowed for this endpoint; use only over a trusted tunnel.";
@@ -796,10 +796,10 @@ R<void> cmdEndpointAdd(Ctx& c) {
 }
 
 R<void> cmdEndpointRemove(Ctx& c) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     v1::ClientToCore req;
     req.mutable_delete_endpoint()->set_id(e->id());
-    RWS_TRY(resp, c.core->call(req, "endpoint remove"));
+    REMOTEWM_TRY(resp, c.core->call(req, "endpoint remove"));
     c.emitResult(QJsonObject{{"removed", jid(e->id())}}, "Removed endpoint " + e->display_name());
     return {};
 }
@@ -814,13 +814,13 @@ enum class WaitFor { Connected, Awake };
 // Subscribes, invokes the command, then follows state events until the endpoint reaches
 // the wanted state, fails, or the timeout expires.
 R<void> invokeAndWait(Ctx& c, const std::string& commandId, const v1::Endpoint& ep, WaitFor goal) {
-    RWS_TRY(timeout, c.waitTimeoutMs());
+    REMOTEWM_TRY(timeout, c.waitTimeoutMs());
     {
         v1::ClientToCore sub;
         sub.mutable_subscribe()->set_include_snapshot(true);
-        RWS_TRY(r, c.core->call(sub, "subscribe"));
+        REMOTEWM_TRY(r, c.core->call(sub, "subscribe"));
     }
-    RWS_TRY(inv, invoke(c, commandId, {{"endpoint", idStr(ep.id())}}));
+    REMOTEWM_TRY(inv, invoke(c, commandId, {{"endpoint", idStr(ep.id())}}));
     if (!c.json) c.err() << commandId << " accepted; waiting for " << ep.display_name() << "...\n";
 
     QElapsedTimer t;
@@ -839,7 +839,7 @@ R<void> invokeAndWait(Ctx& c, const std::string& commandId, const v1::Endpoint& 
         lastState = str(s.state());
         if (s.state() == v1::SESSION_STATE_AUTH_REQUIRED)
             return bad(kExitRejected, "auth-required",
-                       ep.display_name() + ": authentication required (run `rws credential set " +
+                       ep.display_name() + ": authentication required (run `remotewm credential set " +
                            (ep.alias().empty() ? idStr(ep.id()) : ep.alias()) + "` or answer the prompt in the shell)");
         if (s.state() == v1::SESSION_STATE_IDENTITY_BLOCKED)
             return bad(kExitRejected, "identity-blocked",
@@ -862,7 +862,7 @@ R<void> invokeAndWait(Ctx& c, const std::string& commandId, const v1::Endpoint& 
     for (;;) {
         const int left = *timeout - static_cast<int>(t.elapsed());
         if (left <= 0) break;
-        RWS_TRY(ev, c.core->nextEvent(left));
+        REMOTEWM_TRY(ev, c.core->nextEvent(left));
         if (!ev->has_value()) break;
         const auto& e = **ev;
         std::optional<R<void>> outcome;
@@ -885,13 +885,13 @@ R<void> invokeAndWait(Ctx& c, const std::string& commandId, const v1::Endpoint& 
 
 R<void> cmdEndpointAction(Ctx& c, const std::string& commandId, const std::string& verbPast, bool waitable,
                           WaitFor goal = WaitFor::Connected) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     if (waitable && c.a.has("wait")) return invokeAndWait(c, commandId, *e, goal);
     return simpleInvoke(c, commandId, {{"endpoint", idStr(e->id())}}, verbPast + " " + e->display_name());
 }
 
 R<void> cmdEndpointFocus(Ctx& c) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     if (e->slot() >= 1 && e->slot() <= 9)
         return simpleInvoke(c, "tile.focus.slot", {{"slot", std::to_string(e->slot())}}, "Focus requested for " + e->display_name());
     return simpleInvoke(c, "tile.focus.endpoint", {{"endpoint", idStr(e->id())}}, "Focus requested for " + e->display_name());
@@ -903,7 +903,7 @@ R<std::vector<v1::VirtualDesktop>> listDesktops(Ctx& c, const v1::Endpoint& e, b
     v1::ClientToCore req;
     req.mutable_list_virtual_desktops()->set_endpoint_id(e.id());
     req.mutable_list_virtual_desktops()->set_refresh(refresh);
-    RWS_TRY(resp, c.core->call(req, "list virtual desktops", 30000));
+    REMOTEWM_TRY(resp, c.core->call(req, "list virtual desktops", 30000));
     const auto& r = resp->list_virtual_desktops();
     if (caps) *caps = r.capabilities();
     if (summary && r.endpoints_size() > 0) *summary = r.endpoints(0);
@@ -911,10 +911,10 @@ R<std::vector<v1::VirtualDesktop>> listDesktops(Ctx& c, const v1::Endpoint& e, b
 }
 
 R<void> cmdEndpointDesktops(Ctx& c) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     v1::VirtualDesktopCapabilities caps;
     v1::EndpointVirtualDesktops sum;
-    RWS_TRY(ds, listDesktops(c, *e, c.a.has("refresh"), &caps, &sum));
+    REMOTEWM_TRY(ds, listDesktops(c, *e, c.a.has("refresh"), &caps, &sum));
     if (!caps.enumerate() && ds->empty()) {
         std::string why = sum.unsupported_reason();
         if (why.empty() && sum.enumerate_permission() == "required")
@@ -948,16 +948,16 @@ R<void> cmdEndpointDesktops(Ctx& c) {
 }
 
 R<std::vector<v1::Projection>> listProjections(Ctx& c) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     req.mutable_list_projections();
-    RWS_TRY(resp, c.core->call(req, "list projections"));
+    REMOTEWM_TRY(resp, c.core->call(req, "list projections"));
     return std::vector<v1::Projection>(resp->list_projections().projections().begin(),
                                        resp->list_projections().projections().end());
 }
 
 R<void> cmdProjectionList(Ctx& c) {
-    RWS_TRY(ps, listProjections(c));
+    REMOTEWM_TRY(ps, listProjections(c));
     std::vector<std::vector<std::string>> rows;
     for (const auto& p : *ps)
         rows.push_back({p.alias(), str(p.state()), str(p.negotiated_mode()), shortId(p.endpoint_id()),
@@ -967,24 +967,24 @@ R<void> cmdProjectionList(Ctx& c) {
     return {};
 }
 
-// `rws projection publish <endpoint> <desktop> [--name alias] [--size WxH] [--view-only] [--confirm] [--wait]`
-// or `rws projection publish <projection>` to start an already defined projection again.
+// `remotewm projection publish <endpoint> <desktop> [--name alias] [--size WxH] [--view-only] [--confirm] [--wait]`
+// or `remotewm projection publish <projection>` to start an already defined projection again.
 // Core re-enumerates and re-proves the source before anything is started (design 5.15, 8.13).
 R<void> cmdProjectionPublish(Ctx& c) {
     std::map<std::string, std::string> args;
     if (c.operand(3).isEmpty()) {  // restart by projection reference
-        RWS_TRY(ps, listProjections(c));
+        REMOTEWM_TRY(ps, listProjections(c));
         std::vector<RefCandidate> cands;
         for (const auto& p : *ps) cands.push_back({p.id(), p.alias(), "", 0});
-        RWS_TRY(p, pick(*ps, cands, c.operand(2), "projection"));
+        REMOTEWM_TRY(p, pick(*ps, cands, c.operand(2), "projection"));
         args["projection"] = idStr(p->id());
     } else {
-        RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
-        RWS_TRY(ds, listDesktops(c, *e, true));
+        REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
+        REMOTEWM_TRY(ds, listDesktops(c, *e, true));
         // Bind by provider id / name / UUID only; never by ordinal (design 8.13).
         std::vector<RefCandidate> cands;
         for (const auto& d : *ds) cands.push_back({d.id(), d.provider_id(), d.display_name(), 0});
-        RWS_TRY(d, pick(*ds, cands, c.operand(3), "virtual desktop"));
+        REMOTEWM_TRY(d, pick(*ds, cands, c.operand(3), "virtual desktop"));
         args["endpoint"] = idStr(e->id());
         args["desktop"] = idStr(d->id());
         if (c.a.options.contains("name")) args["alias"] = c.a.opt("name").toStdString();
@@ -1001,7 +1001,7 @@ R<void> cmdProjectionPublish(Ctx& c) {
                        "physical console shows. Repeat with --confirm to accept that.");
     }
     if (c.a.has("confirm")) args["confirm"] = "true";
-    RWS_TRY(r, invoke(c, "projection.publish", args));
+    REMOTEWM_TRY(r, invoke(c, "projection.publish", args));
     const std::string id = r->result().count("projection") ? r->result().at("projection") : std::string();
     if (!c.a.has("wait")) {
         std::string human = "Publishing projection";
@@ -1009,12 +1009,12 @@ R<void> cmdProjectionPublish(Ctx& c) {
         c.emitResult(invokeJson("projection.publish", *r), human);
         return {};
     }
-    RWS_TRY(timeout, c.waitTimeoutMs());
+    REMOTEWM_TRY(timeout, c.waitTimeoutMs());
     QElapsedTimer t;
     t.start();
     std::string last;
     while (t.elapsed() < *timeout) {
-        RWS_TRY(ps, listProjections(c));
+        REMOTEWM_TRY(ps, listProjections(c));
         for (const auto& p : *ps) {
             if (idStr(p.id()) != id) continue;
             last = str(p.state()) + (p.state_detail().empty() ? "" : ": " + p.state_detail());
@@ -1034,10 +1034,10 @@ R<void> cmdProjectionPublish(Ctx& c) {
 }
 
 R<void> cmdProjectionAction(Ctx& c, const std::string& commandId, const std::string& verb) {
-    RWS_TRY(ps, listProjections(c));
+    REMOTEWM_TRY(ps, listProjections(c));
     std::vector<RefCandidate> cands;
     for (const auto& p : *ps) cands.push_back({p.id(), p.alias(), "", 0});
-    RWS_TRY(p, pick(*ps, cands, c.operand(2), "projection"));
+    REMOTEWM_TRY(p, pick(*ps, cands, c.operand(2), "projection"));
     std::map<std::string, std::string> args{{"projection", idStr(p->id())}};
     if (commandId == "projection.stop" && c.a.has("destroy")) {
         // Destroying the virtual output ends the applications on it: never implied by a stop.
@@ -1051,34 +1051,34 @@ R<void> cmdProjectionAction(Ctx& c, const std::string& commandId, const std::str
 }
 
 R<void> cmdProjectionRemove(Ctx& c) {
-    RWS_TRY(ps, listProjections(c));
+    REMOTEWM_TRY(ps, listProjections(c));
     std::vector<RefCandidate> cands;
     for (const auto& p : *ps) cands.push_back({p.id(), p.alias(), "", 0});
-    RWS_TRY(p, pick(*ps, cands, c.operand(2), "projection"));
+    REMOTEWM_TRY(p, pick(*ps, cands, c.operand(2), "projection"));
     v1::ClientToCore req;
     req.mutable_delete_projection()->set_id(p->id());
-    RWS_TRY(resp, c.core->call(req, "projection remove"));
+    REMOTEWM_TRY(resp, c.core->call(req, "projection remove"));
     c.emitResult(QJsonObject{{"removed", jid(p->id())}}, "Removed projection " + p->alias() + " (the endpoint desktop is untouched)");
     return {};
 }
 
 R<std::vector<v1::Workspace>> listWorkspaces(Ctx& c) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     req.mutable_list_workspaces();
-    RWS_TRY(resp, c.core->call(req, "list workspaces"));
+    REMOTEWM_TRY(resp, c.core->call(req, "list workspaces"));
     return std::vector<v1::Workspace>(resp->list_workspaces().workspaces().begin(),
                                       resp->list_workspaces().workspaces().end());
 }
 R<v1::Workspace> resolveWorkspace(Ctx& c, const QString& ref) {
-    RWS_TRY(ws, listWorkspaces(c));
+    REMOTEWM_TRY(ws, listWorkspaces(c));
     std::vector<RefCandidate> cands;
     for (const auto& w : *ws) cands.push_back({w.id(), "", w.name(), w.slot()});
     return pick(*ws, cands, ref, "workspace");
 }
 
 R<void> cmdWorkspaceList(Ctx& c) {
-    RWS_TRY(ws, listWorkspaces(c));
+    REMOTEWM_TRY(ws, listWorkspaces(c));
     std::vector<std::vector<std::string>> rows;
     for (const auto& w : *ws)
         rows.push_back({w.slot() ? std::to_string(w.slot()) : "", w.name(), w.active() ? "*" : "",
@@ -1089,7 +1089,7 @@ R<void> cmdWorkspaceList(Ctx& c) {
 }
 
 R<void> cmdWorkspaceActivate(Ctx& c) {
-    RWS_TRY(w, resolveWorkspace(c, c.operand(2)));
+    REMOTEWM_TRY(w, resolveWorkspace(c, c.operand(2)));
     return simpleInvoke(c, "workspace.activate", {{"name", w->name()}}, "Activating workspace " + w->name());
 }
 
@@ -1102,28 +1102,28 @@ R<void> writeFile(const QString& path, const std::string& data, bool binary = fa
 }
 
 R<void> cmdWorkspaceExport(Ctx& c) {
-    RWS_TRY(w, resolveWorkspace(c, c.operand(2)));
+    REMOTEWM_TRY(w, resolveWorkspace(c, c.operand(2)));
     v1::ClientToCore req;
     req.mutable_export_data()->set_workspace_id(w->id());
     req.mutable_export_data()->set_include_endpoints(c.a.has("include-endpoints"));
-    RWS_TRY(resp, c.core->call(req, "workspace export", 15000));
+    REMOTEWM_TRY(resp, c.core->call(req, "workspace export", 15000));
     const std::string& json = resp->export_data().json();
     const QString outPath = c.a.opt("output");
     if (outPath.isEmpty() || outPath == "-") {
         c.out() << json << (json.empty() || json.back() != '\n' ? "\n" : "");
         return {};
     }
-    RWS_CHECK(writeFile(outPath, json));
+    REMOTEWM_CHECK(writeFile(outPath, json));
     c.emitResult(QJsonObject{{"workspace_id", jid(w->id())}, {"output", outPath}, {"bytes", static_cast<double>(json.size())}},
                  "Exported workspace " + w->name() + " to " + outPath.toStdString());
     return {};
 }
 
 R<void> cmdTopologyList(Ctx& c) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     req.mutable_list_topologies();
-    RWS_TRY(resp, c.core->call(req, "list topologies"));
+    REMOTEWM_TRY(resp, c.core->call(req, "list topologies"));
     const auto& ts = resp->list_topologies().topologies();
     std::vector<std::vector<std::string>> rows;
     for (const auto& t : ts) {
@@ -1187,7 +1187,7 @@ R<void> cmdCommandInvoke(Ctx& c) {
         if (eq <= 0) return usageError("command invoke: arguments must be key=value, got '" + kv.toStdString() + "'");
         const QString key = kv.left(eq).toLower();
         if (key.contains("password") || key.contains("secret") || key.contains("passphrase"))
-            return usageError("secrets are never accepted on the command line; use `rws credential set`");
+            return usageError("secrets are never accepted on the command line; use `remotewm credential set`");
         args[kv.left(eq).toStdString()] = kv.mid(eq + 1).toStdString();
     }
     return simpleInvoke(c, id, args, id + " accepted");
@@ -1206,12 +1206,12 @@ R<void> cmdCredentialSet(Ctx& c) {
     if (!fromStdin && !tty)
         return usageError("credential set: stdin is not a terminal; pass --password-stdin to read the secret from "
                           "stdin explicitly (secrets are never accepted as arguments)");
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     const auto* profile = defaultProfile(*e);
 
     v1::ClientToCore list;
     list.mutable_list_credentials();
-    RWS_TRY(creds, c.core->call(list, "list credentials"));
+    REMOTEWM_TRY(creds, c.core->call(list, "list credentials"));
 
     v1::ClientToCore req;
     auto* set = req.mutable_set_credential();
@@ -1267,7 +1267,7 @@ R<void> cmdCredentialSet(Ctx& c) {
         *ep = *e;
         for (auto& p : *ep->mutable_profiles())
             if (p.id() == profile->id()) p.set_credential_id(stored.id());
-        RWS_TRY(r, c.core->call(up, "link credential"));
+        REMOTEWM_TRY(r, c.core->call(up, "link credential"));
         linked = true;
     }
     c.emitResult(QJsonObject{{"credential", toJson(stored)}, {"endpoint_id", jid(e->id())}, {"linked", linked}},
@@ -1286,8 +1286,8 @@ QJsonObject toJson(const v1::RelayInfo& r) {
                        {"enrolled_unix_ms", static_cast<double>(r.enrolled_unix_ms())}};
 }
 
-// `rws relay enrol <address> --code-stdin [--name n]`: the one-time code printed by
-// `rws-companion enrol-code` is read from stdin (or a no-echo prompt), never from argv.
+// `remotewm relay enrol <address> --code-stdin [--name n]`: the one-time code printed by
+// `remotewm-companion enrol-code` is read from stdin (or a no-echo prompt), never from argv.
 R<void> cmdRelayEnrol(Ctx& c) {
     const bool fromStdin = c.a.has("code-stdin");
     const bool tty = c.io.stdinIsTty ? c.io.stdinIsTty() : false;
@@ -1310,7 +1310,7 @@ R<void> cmdRelayEnrol(Ctx& c) {
         code = std::move(*s);
     }
     if (code.empty()) return usageError("relay enrol: empty enrolment code refused");
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     auto* en = req.mutable_relay_enrol();
     en->set_name(name.toStdString());
@@ -1319,7 +1319,7 @@ R<void> cmdRelayEnrol(Ctx& c) {
     en->mutable_code()->set_sensitive(true);
     for (const QString& sc : expectScopes) en->add_scopes(sc.trimmed().toStdString());
     wipe(code);
-    RWS_TRY(t, c.waitTimeoutMs());
+    REMOTEWM_TRY(t, c.waitTimeoutMs());
     en->set_timeout_ms(static_cast<std::uint32_t>(std::min(*t, 60000)));
     auto resp = c.core->call(req, "relay enrol", *t + 5000);
     wipe(*en->mutable_code()->mutable_secret());
@@ -1335,22 +1335,22 @@ R<void> cmdRelayEnrol(Ctx& c) {
                         "\n  pinned fingerprint: " + r.fingerprint_sha256() + "\n  granted scopes: " + (scopes.empty() ? "(none)" : scopes);
     if (!missing.empty()) human += "\n  WARNING: not granted by this enrolment code: " + missing;
     if (companion)
-        human += "\nAssociate it with its endpoint: rws endpoint add ... --companion " + r.name() + "  (or: rws endpoint companion <endpoint> " + r.name() + ")";
+        human += "\nAssociate it with its endpoint: remotewm endpoint add ... --companion " + r.name() + "  (or: remotewm endpoint companion <endpoint> " + r.name() + ")";
     else
         human += (scopes.find("relay.wake") == std::string::npos
                       ? "\n  NOTE: relay.wake was not granted; this relay cannot wake endpoints for this controller."
                       : "") +
-                 std::string("\nUse it with: rws endpoint add ... --mac <mac> --relay ") + r.name();
+                 std::string("\nUse it with: remotewm endpoint add ... --mac <mac> --relay ") + r.name();
     c.emitResult(j, human);
     if (!missing.empty()) return bad(kExitRejected, "scopes-missing", "enrolled, but the code did not grant: " + missing);
     return {};
 }
 
 R<void> cmdRelayList(Ctx& c) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     req.mutable_list_relays();
-    RWS_TRY(resp, c.core->call(req, "list relays"));
+    REMOTEWM_TRY(resp, c.core->call(req, "list relays"));
     const auto& rs = resp->list_relays().relays();
     std::vector<std::vector<std::string>> rows;
     for (const auto& r : rs) {
@@ -1360,17 +1360,17 @@ R<void> cmdRelayList(Ctx& c) {
     }
     c.emitResult(QJsonObject{{"relays", jarr(rs, [](const v1::RelayInfo& r) { return QJsonValue(toJson(r)); })},
                              {"controller_fingerprint_sha256", qs(resp->list_relays().controller_fingerprint_sha256())}},
-                 rows.empty() ? "No relays enrolled. Create a code on the relay with `rws-companion enrol-code --scopes "
-                                "health,relay.wake`, then run `rws relay enrol <address> --code-stdin`.\n"
+                 rows.empty() ? "No relays enrolled. Create a code on the relay with `remotewm-companion enrol-code --scopes "
+                                "health,relay.wake`, then run `remotewm relay enrol <address> --code-stdin`.\n"
                               : table({"NAME", "ADDRESS", "SCOPES", "FINGERPRINT", "ID"}, rows));
     return {};
 }
 
 R<void> cmdRelayRemove(Ctx& c) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     req.mutable_delete_relay()->set_name(c.operand(2).toStdString());
-    RWS_TRY(resp, c.core->call(req, "relay remove"));
+    REMOTEWM_TRY(resp, c.core->call(req, "relay remove"));
     c.emitResult(QJsonObject{{"removed", c.operand(2)}}, "Removed relay " + c.operand(2).toStdString());
     return {};
 }
@@ -1468,21 +1468,21 @@ QJsonObject eventJson(const v1::StateEvent& e, std::string* human) {
 }
 
 R<void> cmdWatch(Ctx& c) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     int budget = -1;  // forever
     if (c.a.options.contains("timeout")) {
-        RWS_TRY(t, c.waitTimeoutMs());
+        REMOTEWM_TRY(t, c.waitTimeoutMs());
         budget = *t;
     }
     long count = -1;
     if (c.a.options.contains("count")) {
-        RWS_TRY(n, parseUInt(c.a, "count", 1, 1000000));
+        REMOTEWM_TRY(n, parseUInt(c.a, "count", 1, 1000000));
         count = *n;
     }
     v1::ClientToCore sub;
     sub.mutable_subscribe()->set_include_snapshot(!c.a.has("no-snapshot"));
     sub.mutable_subscribe()->set_audit(c.a.has("audit"));
-    RWS_TRY(r, c.core->call(sub, "subscribe"));
+    REMOTEWM_TRY(r, c.core->call(sub, "subscribe"));
     QElapsedTimer t;
     t.start();
     while (count != 0) {
@@ -1491,7 +1491,7 @@ R<void> cmdWatch(Ctx& c) {
             left = budget - static_cast<int>(t.elapsed());
             if (left <= 0) break;
         }
-        RWS_TRY(ev, c.core->nextEvent(left));
+        REMOTEWM_TRY(ev, c.core->nextEvent(left));
         if (!ev->has_value()) continue;
         std::string human;
         const QJsonObject j = eventJson(**ev, &human);
@@ -1506,13 +1506,13 @@ R<void> cmdWatch(Ctx& c) {
 R<void> cmdDiagnostics(Ctx& c) {
     const QString outPath = c.a.opt("output");
     if (outPath.isEmpty()) return usageError("diagnostics collect: --output <bundle.zip> is required");
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     auto doc = [](const QJsonValue& v) { return dump(v) + "\n"; };
     std::vector<std::pair<std::string, std::string>> files;
 
     v1::ClientToCore st;
     st.mutable_get_status();
-    RWS_TRY(status, c.core->call(st, "status"));
+    REMOTEWM_TRY(status, c.core->call(st, "status"));
     files.emplace_back("status.json", doc(toJson(status->get_status())));
 
     v1::ClientToCore dg;
@@ -1520,7 +1520,7 @@ R<void> cmdDiagnostics(Ctx& c) {
     dg.mutable_get_diagnostics()->set_audit_limit(500);
     dg.mutable_get_diagnostics()->set_include_logs(true);                     // recent core logs, redacted by core
     dg.mutable_get_diagnostics()->set_include_names(c.a.has("include-names"));  // export policy: keep display names
-    RWS_TRY(diag, c.core->call(dg, "diagnostics", 15000));
+    REMOTEWM_TRY(diag, c.core->call(dg, "diagnostics", 15000));
     const auto& d = diag->get_diagnostics();
     QJsonObject counters;
     for (const auto& [k, v] : d.counters()) counters.insert(qs(k), static_cast<double>(v));
@@ -1555,7 +1555,7 @@ R<void> cmdDiagnostics(Ctx& c) {
     files.emplace_back("audit.json", doc(jarr(d.audit(), [](const v1::AuditEvent& a) { return QJsonValue(toJson(a)); })));
 
     // Sanitised inventory: no host names, addresses, user names or MAC addresses.
-    RWS_TRY(eps, listEndpoints(c));
+    REMOTEWM_TRY(eps, listEndpoints(c));
     files.emplace_back("endpoints.json", doc(jarr(*eps, [](const v1::Endpoint& e) {
         const auto* p = defaultProfile(e);
         return QJsonValue(QJsonObject{{"id", jid(e.id())},
@@ -1569,7 +1569,7 @@ R<void> cmdDiagnostics(Ctx& c) {
     })));
     v1::ClientToCore ls;
     ls.mutable_list_sessions();
-    RWS_TRY(sessions, c.core->call(ls, "list sessions"));
+    REMOTEWM_TRY(sessions, c.core->call(ls, "list sessions"));
     files.emplace_back("sessions.json", doc(jarr(sessions->list_sessions().sessions(), [](const v1::Session& s) {
         auto j = toJson(s);
         const auto& caps = s.capabilities();
@@ -1578,14 +1578,14 @@ R<void> cmdDiagnostics(Ctx& c) {
     })));
     v1::ClientToCore lt;
     lt.mutable_list_topologies();
-    RWS_TRY(topo, c.core->call(lt, "list topologies"));
+    REMOTEWM_TRY(topo, c.core->call(lt, "list topologies"));
     files.emplace_back("topology.json", doc(jarr(topo->list_topologies().topologies(), [](const v1::TopologyProfile& t) {
         return QJsonValue(toJson(t));
     })));
     QJsonArray names;
     for (const auto& f : files) names.append(qs(f.first));
     files.emplace(files.begin(), "manifest.json",
-                  doc(QJsonObject{{"format", "rws-diagnostics-bundle/1"},
+                  doc(QJsonObject{{"format", "remotewm-diagnostics-bundle/1"},
                                   {"cli_version", kCliVersion},
                                   {"core_version", qs(status->get_status().core_version())},
                                   {"redaction", c.a.has("include-names")
@@ -1595,7 +1595,7 @@ R<void> cmdDiagnostics(Ctx& c) {
                                                       "keystrokes; hosts appear as endpoint-N aliases"},
                                   {"files", names}}));
     const std::string zip = buildStoredZip(files);
-    RWS_CHECK(writeFile(outPath, zip, true));
+    REMOTEWM_CHECK(writeFile(outPath, zip, true));
     std::string human = "Wrote diagnostics bundle " + outPath.toStdString() + " (" + std::to_string(zip.size()) +
                         " bytes). Contents (review before sharing):\n";
     QJsonArray jf;
@@ -1643,10 +1643,10 @@ QJsonObject toJson(const v1::RemoteWindow& w, const v1::Endpoint* host) {
 }
 
 R<std::vector<v1::Session>> listSessions(Ctx& c) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     req.mutable_list_sessions();
-    RWS_TRY(resp, c.core->call(req, "list sessions"));
+    REMOTEWM_TRY(resp, c.core->call(req, "list sessions"));
     return std::vector<v1::Session>(resp->list_sessions().sessions().begin(), resp->list_sessions().sessions().end());
 }
 
@@ -1660,23 +1660,23 @@ R<std::pair<unsigned, unsigned>> parseSize(const QString& text, const std::strin
 }
 
 R<void> cmdClient(Ctx& c, const std::string& verb) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     if (verb == "show") req.mutable_get_client_identity();
     else if (verb == "set-name") req.mutable_set_client_identity()->set_name(c.operand(2).toStdString());
     else req.mutable_set_client_identity()->set_color(c.operand(2).toStdString());
-    RWS_TRY(resp, c.core->call(req, "client " + verb));
+    REMOTEWM_TRY(resp, c.core->call(req, "client " + verb));
     const auto& ci = resp->client_identity().identity();
     c.emitResult(toJson(ci), "id:     " + ci.id() + "\nname:   " + ci.name() + "\ncolor:  " + ci.color());
     return {};
 }
 
 R<void> cmdWindowList(Ctx& c) {
-    RWS_TRY(eps, listEndpoints(c));
-    RWS_TRY(sessions, listSessions(c));
+    REMOTEWM_TRY(eps, listEndpoints(c));
+    REMOTEWM_TRY(sessions, listSessions(c));
     std::string only;
     if (!c.operand(2).isEmpty()) {
-        RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+        REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
         only = e->id();
     }
     QJsonArray arr;
@@ -1713,11 +1713,11 @@ R<void> cmdWindowList(Ctx& c) {
 }
 
 R<void> cmdWindowAction(Ctx& c, const std::string& verb) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     bool ok = false;
     const qulonglong wid = c.operand(3).toULongLong(&ok, 0);
-    if (!ok || wid == 0) return usageError("window " + verb + ": <window-id> is the number shown by `rws window list`");
-    RWS_TRY(sessions, listSessions(c));
+    if (!ok || wid == 0) return usageError("window " + verb + ": <window-id> is the number shown by `remotewm window list`");
+    REMOTEWM_TRY(sessions, listSessions(c));
     const v1::Session* session = nullptr;
     for (const auto& s : *sessions) {
         if (s.endpoint_id() != e->id() || !s.projection_id().empty()) continue;
@@ -1747,24 +1747,24 @@ R<void> cmdWindowAction(Ctx& c, const std::string& verb) {
     } else cmd->set_action(v1::WINDOW_ACTION_RESIZE);
     if (!size.isEmpty()) {
         if (verb != "resize" && verb != "maximise") return usageError("window " + verb + ": --size applies to maximise only");
-        RWS_TRY(wh, parseSize(size, verb == "resize" ? "window resize: <size>" : "window maximise: --size"));
+        REMOTEWM_TRY(wh, parseSize(size, verb == "resize" ? "window resize: <size>" : "window maximise: --size"));
         cmd->mutable_rect()->set_width(wh->first);
         cmd->mutable_rect()->set_height(wh->second);
     }
-    RWS_TRY(resp, c.core->call(req, "window " + verb));
+    REMOTEWM_TRY(resp, c.core->call(req, "window " + verb));
     c.emitResult(QJsonObject{{"window_id", static_cast<double>(wid)}, {"endpoint_id", jid(e->id())}, {"action", qs(verb)}},
                  "Window " + std::to_string(wid) + " on " + e->display_name() + ": " + verb + " requested");
     return {};
 }
 
 R<void> cmdAppList(Ctx& c) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     v1::ClientToCore req;
     req.mutable_list_apps()->set_endpoint_id(e->id());
     req.mutable_list_apps()->set_refresh(c.a.has("refresh"));
     req.mutable_list_apps()->set_without_icons(true);
-    RWS_TRY(t, c.waitTimeoutMs());
-    RWS_TRY(resp, c.core->call(req, "app list", *t));
+    REMOTEWM_TRY(t, c.waitTimeoutMs());
+    REMOTEWM_TRY(resp, c.core->call(req, "app list", *t));
     QJsonArray arr;
     std::vector<std::vector<std::string>> rows;
     for (const auto& a : resp->list_apps().apps()) {
@@ -1783,21 +1783,21 @@ R<void> cmdAppList(Ctx& c) {
 }
 
 R<void> cmdAppLaunch(Ctx& c) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     v1::ClientToCore req;
     req.mutable_launch_app()->set_endpoint_id(e->id());
     req.mutable_launch_app()->set_app_id(c.operand(3).toStdString());
-    RWS_TRY(t, c.waitTimeoutMs());
-    RWS_TRY(resp, c.core->call(req, "app launch", *t));
+    REMOTEWM_TRY(t, c.waitTimeoutMs());
+    REMOTEWM_TRY(resp, c.core->call(req, "app launch", *t));
     c.emitResult(QJsonObject{{"endpoint_id", jid(e->id())}, {"app_id", c.operand(3)}, {"launched", true}},
                  "Launched " + c.operand(3).toStdString() + " on " + e->display_name());
     return {};
 }
 
-// `rws endpoint trust <endpoint> <sha256>`: answer a pending identity review (trust on first use, or replacing a
+// `remotewm endpoint trust <endpoint> <sha256>`: answer a pending identity review (trust on first use, or replacing a
 // changed pin) for headless use. The fingerprint must be spelled out: nothing is accepted blindly.
 R<void> cmdEndpointTrust(Ctx& c) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     std::string fp;
     for (QChar ch : c.operand(3))
         if (ch != ':') fp.push_back(static_cast<char>(ch.toLower().toLatin1()));
@@ -1809,7 +1809,7 @@ R<void> cmdEndpointTrust(Ctx& c) {
     d->mutable_decision()->set_accept(true);
     d->mutable_decision()->set_pin(true);
     d->mutable_decision()->set_fingerprint_sha256(fp);
-    RWS_TRY(resp, c.core->call(req, "endpoint trust"));
+    REMOTEWM_TRY(resp, c.core->call(req, "endpoint trust"));
     c.emitResult(QJsonObject{{"endpoint_id", jid(e->id())}, {"fingerprint_sha256", qs(fp)}, {"pinned", true}},
                  "Pinned " + fp + " for " + e->display_name());
     return {};
@@ -1817,7 +1817,7 @@ R<void> cmdEndpointTrust(Ctx& c) {
 
 // ---- agentless RemoteApp list (ADR 0011): stored on the endpoint's default RDP profile ----
 R<void> cmdRemoteApp(Ctx& c, const QString& verb) {
-    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
     v1::Endpoint edited = *e;
     v1::ConnectionProfile* p = nullptr;
     for (auto& cp : *edited.mutable_profiles())
@@ -1838,7 +1838,7 @@ R<void> cmdRemoteApp(Ctx& c, const QString& verb) {
         auto mode = p->protocol_options().find("seamless");
         const std::string m = mode == p->protocol_options().end() ? "off" : mode->second;
         c.emitResult(arr, "seamless=" + m + "\n" +
-                              (rows.empty() ? std::string("No RemoteApps pinned. Add one with `rws remoteapp add <endpoint> <program>`.\n")
+                              (rows.empty() ? std::string("No RemoteApps pinned. Add one with `remotewm remoteapp add <endpoint> <program>`.\n")
                                             : table({"ID", "NAME", "PROGRAM", "ARGS"}, rows)));
         return {};
     }
@@ -1872,7 +1872,7 @@ R<void> cmdRemoteApp(Ctx& c, const QString& verb) {
     }
     v1::ClientToCore req;
     *req.mutable_upsert_endpoint()->mutable_endpoint() = edited;
-    RWS_TRY(resp, c.core->call(req, "remoteapp " + verb.toStdString()));
+    REMOTEWM_TRY(resp, c.core->call(req, "remoteapp " + verb.toStdString()));
     QJsonArray arr;
     for (const auto& cp : resp->upsert_endpoint().endpoint().profiles())
         for (const auto& a : cp.remote_apps()) arr.push_back(QJsonObject{{"id", qs(a.id())}, {"program", qs(a.program())}});
@@ -1887,10 +1887,10 @@ std::string bytesHuman(std::uint64_t b) {
 }
 
 R<void> cmdHostStats(Ctx& c) {
-    RWS_TRY(eps, listEndpoints(c));
+    REMOTEWM_TRY(eps, listEndpoints(c));
     int budget = 4000;
     if (c.a.options.contains("timeout")) {
-        RWS_TRY(t, c.waitTimeoutMs());
+        REMOTEWM_TRY(t, c.waitTimeoutMs());
         budget = *t;
     }
     // The first request makes core subscribe to the agents' statistics; poll until every agent that can
@@ -1901,7 +1901,7 @@ R<void> cmdHostStats(Ctx& c) {
     for (;;) {
         v1::ClientToCore req;
         req.mutable_get_host_stats();
-        RWS_TRY(resp, c.core->call(req, "host stats"));
+        REMOTEWM_TRY(resp, c.core->call(req, "host stats"));
         stats = resp->get_host_stats();
         bool waiting = false;
         for (const auto& h : stats.hosts()) waiting = waiting || (h.online() && h.sampled_unix_ms() == 0);
@@ -1951,14 +1951,14 @@ R<void> cmdHostStats(Ctx& c) {
 }
 
 R<void> cmdPresence(Ctx& c) {
-    RWS_TRY(eps, listEndpoints(c));
+    REMOTEWM_TRY(eps, listEndpoints(c));
     v1::ClientToCore req;
     req.mutable_list_presence();
     if (!c.operand(1).isEmpty()) {
-        RWS_TRY(e, resolveEndpoint(c, c.operand(1)));
+        REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(1)));
         req.mutable_list_presence()->set_endpoint_id(e->id());
     }
-    RWS_TRY(resp, c.core->call(req, "presence"));
+    REMOTEWM_TRY(resp, c.core->call(req, "presence"));
     QJsonArray arr;
     std::vector<std::vector<std::string>> rows;
     for (const auto& p : resp->list_presence().endpoints()) {
@@ -1981,10 +1981,10 @@ R<void> cmdPresence(Ctx& c) {
 }
 
 R<void> cmdPlacement(Ctx& c, const std::string& verb) {
-    RWS_TRY(eps, listEndpoints(c));
+    REMOTEWM_TRY(eps, listEndpoints(c));
     std::string endpoint;
     if (c.a.options.contains("endpoint")) {
-        RWS_TRY(e, resolveEndpoint(c, c.a.opt("endpoint")));
+        REMOTEWM_TRY(e, resolveEndpoint(c, c.a.opt("endpoint")));
         endpoint = e->id();
     }
     const std::string topology = c.a.opt("topology").toStdString();
@@ -1994,14 +1994,14 @@ R<void> cmdPlacement(Ctx& c, const std::string& verb) {
         d->set_clear(true);
         d->set_endpoint_id(endpoint);
         d->set_topology_fingerprint(topology);
-        RWS_TRY(resp, c.core->call(req, "placement clear"));
+        REMOTEWM_TRY(resp, c.core->call(req, "placement clear"));
         const unsigned n = resp->delete_window_placement().deleted();
         c.emitResult(QJsonObject{{"deleted", static_cast<int>(n)}}, "Removed " + std::to_string(n) + " stored placement(s)");
         return {};
     }
     req.mutable_list_window_placements()->set_topology_fingerprint(topology);
     req.mutable_list_window_placements()->set_endpoint_id(endpoint);
-    RWS_TRY(resp, c.core->call(req, "placement list"));
+    REMOTEWM_TRY(resp, c.core->call(req, "placement list"));
     QJsonArray arr;
     std::vector<std::vector<std::string>> rows;
     for (const auto& p : resp->list_window_placements().placements()) {
@@ -2107,16 +2107,16 @@ std::string transferLine(const v1::Transfer& t) {
 }
 
 R<std::vector<v1::Transfer>> listTransfers(Ctx& c, bool all) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     v1::ClientToCore req;
     req.mutable_list_transfers()->set_include_finished(all);
-    RWS_TRY(resp, c.core->call(req, "transfer list"));
+    REMOTEWM_TRY(resp, c.core->call(req, "transfer list"));
     return std::vector<v1::Transfer>(resp->list_transfers().transfers().begin(), resp->list_transfers().transfers().end());
 }
 
 // A transfer by (a prefix of) its 32-hex id.
 R<v1::Transfer> resolveTransfer(Ctx& c, const QString& ref) {
-    RWS_TRY(all, listTransfers(c, true));
+    REMOTEWM_TRY(all, listTransfers(c, true));
     const std::string r = ref.toLower().toStdString();
     if (r.size() < 4) return bad(kExitUsage, "usage", "give at least 4 hex digits of the transfer id");
     std::vector<v1::Transfer> hits;
@@ -2146,14 +2146,14 @@ R<void> followTransfer(Ctx& c, v1::Transfer t, int timeoutMs) {
         if (!c.json && line != last) c.err() << line << '\n';
         last = line;
         if (x.state() == v1::TRANSFER_STATE_AWAITING_CONFIRMATION && !c.json)
-            c.err() << "  " << x.confirmation_text() << "\n  confirm in the shell or with `rws transfer confirm " << x.id_hex().substr(0, 8)
+            c.err() << "  " << x.confirmation_text() << "\n  confirm in the shell or with `remotewm transfer confirm " << x.id_hex().substr(0, 8)
                     << "` (`--deny` to refuse)\n";
     };
     show(t);
     while (!transferFinished(t.state())) {
         const int left = timeoutMs - static_cast<int>(timer.elapsed());
         if (left <= 0) return bad(kExitTimeout, "timeout", "transfer " + t.id_hex().substr(0, 8) + " still " + str(t.state()));
-        RWS_TRY(ev, c.core->nextEvent(std::min(left, 1000)));
+        REMOTEWM_TRY(ev, c.core->nextEvent(std::min(left, 1000)));
         if (!ev->has_value()) continue;
         const auto& e = **ev;
         if (e.has_transfer_changed() && e.transfer_changed().transfer().transfer_id() == t.transfer_id()) {
@@ -2171,14 +2171,14 @@ R<void> followTransfer(Ctx& c, v1::Transfer t, int timeoutMs) {
 R<void> subscribeQuiet(Ctx& c) {
     v1::ClientToCore sub;
     sub.mutable_subscribe()->set_include_snapshot(false);
-    RWS_TRY(r, c.core->call(sub, "subscribe"));
+    REMOTEWM_TRY(r, c.core->call(sub, "subscribe"));
     return {};
 }
 
 R<void> cmdTransfer(Ctx& c, const std::string& verb) {
-    RWS_CHECK(c.ensureCore());
+    REMOTEWM_CHECK(c.ensureCore());
     if (verb == "list") {
-        RWS_TRY(all, listTransfers(c, c.a.has("all")));
+        REMOTEWM_TRY(all, listTransfers(c, c.a.has("all")));
         QJsonArray arr;
         std::vector<std::vector<std::string>> rows;
         for (const auto& t : *all) {
@@ -2193,7 +2193,7 @@ R<void> cmdTransfer(Ctx& c, const std::string& verb) {
         return {};
     }
     if (verb == "show") {
-        RWS_TRY(t, resolveTransfer(c, c.operand(2)));
+        REMOTEWM_TRY(t, resolveTransfer(c, c.operand(2)));
         std::string human = transferLine(*t) + "\n  " + str(t->direction()) + " " + t->source().name() + " -> " + t->target().name() +
                             " (" + t->mechanism() + ")\n  " + std::to_string(t->file_count()) + " file(s), " +
                             std::to_string(t->directory_count()) + " folder(s), " + sizeHuman(t->total_bytes());
@@ -2203,25 +2203,25 @@ R<void> cmdTransfer(Ctx& c, const std::string& verb) {
         return {};
     }
     if (verb == "cancel" || verb == "confirm") {
-        RWS_TRY(t, resolveTransfer(c, c.operand(2)));
+        REMOTEWM_TRY(t, resolveTransfer(c, c.operand(2)));
         v1::ClientToCore req;
         if (verb == "cancel") req.mutable_cancel_transfer()->set_transfer_id(t->transfer_id());
         else {
             req.mutable_confirm_transfer()->set_transfer_id(t->transfer_id());
             req.mutable_confirm_transfer()->set_allow(!c.a.has("deny"));
         }
-        RWS_TRY(resp, c.core->call(req, "transfer " + verb));
+        REMOTEWM_TRY(resp, c.core->call(req, "transfer " + verb));
         c.emitResult(transferJson(resp->transfer().transfer()), transferLine(resp->transfer().transfer()));
         return {};
     }
-    RWS_TRY(timeout, c.waitTimeoutMs());
+    REMOTEWM_TRY(timeout, c.waitTimeoutMs());
     const int waitMs = c.a.options.contains("timeout") ? *timeout : 3600 * 1000;
     if (verb == "accept") {
-        RWS_TRY(t, resolveTransfer(c, c.operand(2)));
-        RWS_CHECK(subscribeQuiet(c));
+        REMOTEWM_TRY(t, resolveTransfer(c, c.operand(2)));
+        REMOTEWM_CHECK(subscribeQuiet(c));
         v1::ClientToCore req;
         req.mutable_start_transfer()->set_transfer_id(t->transfer_id());
-        RWS_TRY(resp, c.core->call(req, "transfer accept"));
+        REMOTEWM_TRY(resp, c.core->call(req, "transfer accept"));
         if (c.a.has("no-wait")) {
             c.emitResult(transferJson(resp->transfer().transfer()), transferLine(resp->transfer().transfer()));
             return {};
@@ -2229,7 +2229,7 @@ R<void> cmdTransfer(Ctx& c, const std::string& verb) {
         return followTransfer(c, resp->transfer().transfer(), waitMs);
     }
     if (verb == "send" || verb == "relay") {
-        RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+        REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
         v1::ClientToCore req;
         auto* st = req.mutable_start_transfer();
         st->set_target_endpoint_id(e->id());
@@ -2240,17 +2240,17 @@ R<void> cmdTransfer(Ctx& c, const std::string& verb) {
                 st->add_local_paths(QFileInfo(p).absoluteFilePath().toStdString());
             }
         } else {
-            RWS_TRY(src, resolveTransfer(c, c.operand(3)));
+            REMOTEWM_TRY(src, resolveTransfer(c, c.operand(3)));
             st->set_source_transfer_id(src->transfer_id());
         }
         if (c.a.options.contains("window")) {
             bool ok = false;
             const qulonglong w = c.a.opt("window").toULongLong(&ok, 0);
-            if (!ok) return usageError("--window expects a window id (see `rws window list`)");
+            if (!ok) return usageError("--window expects a window id (see `remotewm window list`)");
             st->set_target_window_id(w);
         }
         if (c.a.options.contains("at")) {
-            RWS_TRY(pt, parsePoint(c.a.opt("at")));
+            REMOTEWM_TRY(pt, parsePoint(c.a.opt("at")));
             st->set_x(pt->first);
             st->set_y(pt->second);
         }
@@ -2260,8 +2260,8 @@ R<void> cmdTransfer(Ctx& c, const std::string& verb) {
             st->set_auto_paste(ap.toStdString());
         }
         st->set_drop(true);
-        RWS_CHECK(subscribeQuiet(c));
-        RWS_TRY(resp, c.core->call(req, "transfer " + verb));
+        REMOTEWM_CHECK(subscribeQuiet(c));
+        REMOTEWM_TRY(resp, c.core->call(req, "transfer " + verb));
         if (c.a.has("no-wait")) {
             c.emitResult(transferJson(resp->transfer().transfer()), transferLine(resp->transfer().transfer()));
             return {};
@@ -2270,11 +2270,11 @@ R<void> cmdTransfer(Ctx& c, const std::string& verb) {
     }
     if (verb == "drag-out") {
         // Scripted drag-out: the remote drag must already be in progress (e.g. xdotool on the endpoint).
-        RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+        REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
         bool ok = false;
         const qulonglong w = c.operand(3).toULongLong(&ok, 0);
         if (!ok) return usageError("drag-out expects a window id");
-        RWS_TRY(sessions, [&]() -> R<v1::Response> {
+        REMOTEWM_TRY(sessions, [&]() -> R<v1::Response> {
             v1::ClientToCore ls;
             ls.mutable_list_sessions();
             return c.core->call(ls, "list sessions");
@@ -2288,13 +2288,13 @@ R<void> cmdTransfer(Ctx& c, const std::string& verb) {
         d->set_session_id(sessionId);
         d->set_window_id(w);
         if (c.a.options.contains("at")) {
-            RWS_TRY(pt, parsePoint(c.a.opt("at")));
+            REMOTEWM_TRY(pt, parsePoint(c.a.opt("at")));
             d->set_x(pt->first);
             d->set_y(pt->second);
         }
         d->set_buttons(1);
-        RWS_CHECK(subscribeQuiet(c));
-        RWS_TRY(resp, c.core->call(req, "transfer drag-out", 10000));
+        REMOTEWM_CHECK(subscribeQuiet(c));
+        REMOTEWM_TRY(resp, c.core->call(req, "transfer drag-out", 10000));
         const v1::Transfer t = resp->transfer().transfer();
         auto end = [&](bool dropped) {
             v1::ClientToCore er;
@@ -2327,9 +2327,9 @@ R<void> dispatch(Ctx& c, const CommandSpec& spec) {
         if (v == "add") return cmdEndpointAdd(c);
         if (v == "remove") return cmdEndpointRemove(c);
         if (v == "test") {
-            RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
-            RWS_TRY(t, c.waitTimeoutMs());
-            RWS_TRY(r, invoke(c, "endpoint.test", {{"endpoint", idStr(e->id())}}, true, *t));
+            REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
+            REMOTEWM_TRY(t, c.waitTimeoutMs());
+            REMOTEWM_TRY(r, invoke(c, "endpoint.test", {{"endpoint", idStr(e->id())}}, true, *t));
             std::string human = e->display_name() + ": test completed";
             for (const auto& [k, val] : r->result()) human += "\n  " + k + ": " + val;
             c.emitResult(invokeJson("endpoint.test", *r), human);
@@ -2364,7 +2364,7 @@ R<void> dispatch(Ctx& c, const CommandSpec& spec) {
         if (v == "pin") {
             std::map<std::string, std::string> args;
             if (!c.operand(2).isEmpty()) {
-                RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+                REMOTEWM_TRY(e, resolveEndpoint(c, c.operand(2)));
                 args["endpoint"] = idStr(e->id());
             }
             return simpleInvoke(c, "audio.pin.toggle", args, "Audio pin toggled");
@@ -2448,7 +2448,7 @@ Result<ParsedArgs> parseArgs(const QStringList& args) {
         if (secretLike)
             return fail(ErrorCode::InvalidArgument,
                         "secrets are never accepted on the command line (they leak via shell history and the process "
-                        "list). Use `rws credential set <endpoint>` (no-echo prompt) or `--password-stdin`.");
+                        "list). Use `remotewm credential set <endpoint>` (no-echo prompt) or `--password-stdin`.");
         if (flagOptions().contains(name)) {
             if (value) return fail(ErrorCode::InvalidArgument, "option --" + name.toStdString() + " takes no value");
             if (!out.flags.contains(name)) out.flags.push_back(name);
@@ -2470,13 +2470,13 @@ Result<ParsedArgs> parseArgs(const QStringList& args) {
 
 const std::vector<CommandSpec>& commandTable() {
     static const std::vector<CommandSpec> k{
-        {"status", "", 0, 0, "rws status"},
-        {"watch", "", 0, 0, "rws watch [--audit] [--no-snapshot] [--count n] [--timeout s]"},
-        {"endpoint", "list", 0, 0, "rws endpoint list"},
-        {"endpoint", "trust", 2, 2, "rws endpoint trust <alias-or-id> <sha256-fingerprint>   (pin the identity awaiting review)"},
-        {"endpoint", "show", 1, 1, "rws endpoint show <alias-or-id>"},
+        {"status", "", 0, 0, "remotewm status"},
+        {"watch", "", 0, 0, "remotewm watch [--audit] [--no-snapshot] [--count n] [--timeout s]"},
+        {"endpoint", "list", 0, 0, "remotewm endpoint list"},
+        {"endpoint", "trust", 2, 2, "remotewm endpoint trust <alias-or-id> <sha256-fingerprint>   (pin the identity awaiting review)"},
+        {"endpoint", "show", 1, 1, "remotewm endpoint show <alias-or-id>"},
         {"endpoint", "add", 0, 0,
-         "rws endpoint add --protocol rdp|vnc --host <host> [--name n] [--alias a] [--port p] [--username u] [--domain d]\n"
+         "remotewm endpoint add --protocol rdp|vnc --host <host> [--name n] [--alias a] [--port p] [--username u] [--domain d]\n"
          "                 [--mode session|console-mirror|current-session-share] [--os windows|linux|macos|other]\n"
          "                 [--trust-zone z] [--slot 1-9] [--mac aa:bb:cc:dd:ee:ff] [--relay <relay-name>] [--color #rrggbb]\n"
          "                 [--companion <companion-name>]\n"
@@ -2485,84 +2485,84 @@ const std::vector<CommandSpec>& commandTable() {
          "                 macOS Screen Sharing: --username is the macOS account name and the credential is that\n"
          "                 account's login password (not a VNC password); Apple auth does not encrypt the session,\n"
          "                 so off a tunnel it needs --allow-unencrypted"},
-        {"endpoint", "remove", 1, 1, "rws endpoint remove <alias-or-id>"},
-        {"endpoint", "test", 1, 1, "rws endpoint test <alias-or-id> [--timeout s]"},
-        {"endpoint", "wake", 1, 1, "rws endpoint wake <alias-or-id> [--wait [--timeout s]]"},
-        {"endpoint", "connect", 1, 1, "rws endpoint connect <alias-or-id> [--wait [--timeout s]]"},
-        {"endpoint", "disconnect", 1, 1, "rws endpoint disconnect <alias-or-id>"},
-        {"endpoint", "focus", 1, 1, "rws endpoint focus <alias-or-id>"},
-        {"endpoint", "desktops", 1, 1, "rws endpoint desktops <alias-or-id> [--refresh]"},
-        {"projection", "list", 0, 0, "rws projection list"},
-        {"endpoint", "companion", 2, 2, "rws endpoint companion <alias-or-id> <companion-name|none>"},
+        {"endpoint", "remove", 1, 1, "remotewm endpoint remove <alias-or-id>"},
+        {"endpoint", "test", 1, 1, "remotewm endpoint test <alias-or-id> [--timeout s]"},
+        {"endpoint", "wake", 1, 1, "remotewm endpoint wake <alias-or-id> [--wait [--timeout s]]"},
+        {"endpoint", "connect", 1, 1, "remotewm endpoint connect <alias-or-id> [--wait [--timeout s]]"},
+        {"endpoint", "disconnect", 1, 1, "remotewm endpoint disconnect <alias-or-id>"},
+        {"endpoint", "focus", 1, 1, "remotewm endpoint focus <alias-or-id>"},
+        {"endpoint", "desktops", 1, 1, "remotewm endpoint desktops <alias-or-id> [--refresh]"},
+        {"projection", "list", 0, 0, "remotewm projection list"},
+        {"endpoint", "companion", 2, 2, "remotewm endpoint companion <alias-or-id> <companion-name|none>"},
         {"projection", "publish", 1, 2,
-         "rws projection publish <endpoint> <desktop-id-or-name> [--name <alias>] [--size WxH] [--view-only] [--confirm]\n"
-         "                       [--wait [--timeout s]]        (or: rws projection publish <projection> to start it again)"},
-        {"projection", "stop", 1, 1, "rws projection stop <projection> [--destroy --confirm]   (default: transport only)"},
-        {"projection", "focus", 1, 1, "rws projection focus <projection>"},
-        {"projection", "remove", 1, 1, "rws projection remove <projection>"},
-        {"workspace", "list", 0, 0, "rws workspace list"},
-        {"workspace", "activate", 1, 1, "rws workspace activate <name>"},
-        {"workspace", "export", 1, 1, "rws workspace export <name> [--output file] [--include-endpoints]"},
-        {"topology", "list", 0, 0, "rws topology list"},
-        {"clipboard", "clear", 0, 0, "rws clipboard clear"},
-        {"audio", "mute-all", 0, 0, "rws audio mute-all"},
-        {"audio", "follow-focus", 0, 0, "rws audio follow-focus"},
-        {"audio", "pin", 0, 1, "rws audio pin [<alias-or-id>]   (toggle; default: focused endpoint)"},
-        {"audio", "status", 0, 0, "rws audio status"},
-        {"relay", "enrol", 1, 1, "rws relay enrol <host[:port]> --code-stdin [--name <relay-name>] [--timeout s]"},
-        {"relay", "list", 0, 0, "rws relay list"},
-        {"relay", "remove", 1, 1, "rws relay remove <relay-name>"},
+         "remotewm projection publish <endpoint> <desktop-id-or-name> [--name <alias>] [--size WxH] [--view-only] [--confirm]\n"
+         "                       [--wait [--timeout s]]        (or: remotewm projection publish <projection> to start it again)"},
+        {"projection", "stop", 1, 1, "remotewm projection stop <projection> [--destroy --confirm]   (default: transport only)"},
+        {"projection", "focus", 1, 1, "remotewm projection focus <projection>"},
+        {"projection", "remove", 1, 1, "remotewm projection remove <projection>"},
+        {"workspace", "list", 0, 0, "remotewm workspace list"},
+        {"workspace", "activate", 1, 1, "remotewm workspace activate <name>"},
+        {"workspace", "export", 1, 1, "remotewm workspace export <name> [--output file] [--include-endpoints]"},
+        {"topology", "list", 0, 0, "remotewm topology list"},
+        {"clipboard", "clear", 0, 0, "remotewm clipboard clear"},
+        {"audio", "mute-all", 0, 0, "remotewm audio mute-all"},
+        {"audio", "follow-focus", 0, 0, "remotewm audio follow-focus"},
+        {"audio", "pin", 0, 1, "remotewm audio pin [<alias-or-id>]   (toggle; default: focused endpoint)"},
+        {"audio", "status", 0, 0, "remotewm audio status"},
+        {"relay", "enrol", 1, 1, "remotewm relay enrol <host[:port]> --code-stdin [--name <relay-name>] [--timeout s]"},
+        {"relay", "list", 0, 0, "remotewm relay list"},
+        {"relay", "remove", 1, 1, "remotewm relay remove <relay-name>"},
         {"companion", "enrol", 1, 1,
-         "rws companion enrol <host[:port]> --code-stdin [--scopes health,projection,seamless,...] [--name <name>] [--timeout s]"},
-        {"companion", "list", 0, 0, "rws companion list"},
-        {"companion", "remove", 1, 1, "rws companion remove <name>"},
-        {"session", "end-of-day", 0, 0, "rws session end-of-day [--mode keep|disconnect-all|disconnect-sensitive]"},
-        {"policy", "get", 0, 0, "rws policy get"},
+         "remotewm companion enrol <host[:port]> --code-stdin [--scopes health,projection,seamless,...] [--name <name>] [--timeout s]"},
+        {"companion", "list", 0, 0, "remotewm companion list"},
+        {"companion", "remove", 1, 1, "remotewm companion remove <name>"},
+        {"session", "end-of-day", 0, 0, "remotewm session end-of-day [--mode keep|disconnect-all|disconnect-sensitive]"},
+        {"policy", "get", 0, 0, "remotewm policy get"},
         {"policy", "set", 2, 2,
-         "rws policy set <lock_policy|sensitive_zones|end_of_day|restore_on_start|controller_trust_zone> <value>"},
-        {"security", "shield", 0, 0, "rws security shield"},
-        {"security", "unshield", 0, 0, "rws security unshield"},
-        {"diagnostics", "collect", 0, 0, "rws diagnostics collect --output <bundle.zip> [--no-audit] [--include-names]"},
-        {"command", "list", 0, 0, "rws command list"},
-        {"command", "invoke", 1, -1, "rws command invoke <command-id> [key=value ...] [--wait]"},
+         "remotewm policy set <lock_policy|sensitive_zones|end_of_day|restore_on_start|controller_trust_zone> <value>"},
+        {"security", "shield", 0, 0, "remotewm security shield"},
+        {"security", "unshield", 0, 0, "remotewm security unshield"},
+        {"diagnostics", "collect", 0, 0, "remotewm diagnostics collect --output <bundle.zip> [--no-audit] [--include-names]"},
+        {"command", "list", 0, 0, "remotewm command list"},
+        {"command", "invoke", 1, -1, "remotewm command invoke <command-id> [key=value ...] [--wait]"},
         {"credential", "set", 1, 1,
-         "rws credential set <endpoint> [--username u] [--domain d] [--name n] [--kind k] [--password-stdin]"},
+         "remotewm credential set <endpoint> [--username u] [--domain d] [--name n] [--kind k] [--password-stdin]"},
         // desktop mode (ADR 0010)
-        {"client", "show", 0, 0, "rws client show                 (this controller as other clients of an endpoint see it)"},
-        {"client", "set-name", 1, 1, "rws client set-name <name>"},
-        {"client", "set-color", 1, 1, "rws client set-color <#rrggbb|default>"},
-        {"window", "list", 0, 1, "rws window list [<endpoint>]"},
-        {"window", "maximise", 2, 2, "rws window maximise <endpoint> <window-id> [--size WxH]   (size = this client's work area)"},
-        {"window", "restore", 2, 2, "rws window restore <endpoint> <window-id>"},
-        {"window", "resize", 3, 3, "rws window resize <endpoint> <window-id> <WxH>"},
-        {"window", "fullscreen", 2, 2, "rws window fullscreen <endpoint> <window-id>"},
-        {"window", "unfullscreen", 2, 2, "rws window unfullscreen <endpoint> <window-id>"},
-        {"window", "close", 2, 2, "rws window close <endpoint> <window-id>   (shared: the window closes on the endpoint)"},
-        {"window", "minimise", 2, 2, "rws window minimise <endpoint> <window-id>   (on the endpoint)"},
-        {"window", "focus", 2, 2, "rws window focus <endpoint> <window-id>"},
-        {"window", "move", 3, 3, "rws window move <endpoint> <window-id> <x,y>   (remote desktop position)"},
-        {"app", "list", 1, 1, "rws app list <endpoint> [--refresh] [--timeout s]"},
-        {"app", "launch", 2, 2, "rws app launch <endpoint> <app-id>   (a catalogue id from `rws app list`, never a command line)"},
-        {"remoteapp", "list", 1, 1, "rws remoteapp list <endpoint>   (agentless launcher: pinned RemoteApp programs)"},
+        {"client", "show", 0, 0, "remotewm client show                 (this controller as other clients of an endpoint see it)"},
+        {"client", "set-name", 1, 1, "remotewm client set-name <name>"},
+        {"client", "set-color", 1, 1, "remotewm client set-color <#rrggbb|default>"},
+        {"window", "list", 0, 1, "remotewm window list [<endpoint>]"},
+        {"window", "maximise", 2, 2, "remotewm window maximise <endpoint> <window-id> [--size WxH]   (size = this client's work area)"},
+        {"window", "restore", 2, 2, "remotewm window restore <endpoint> <window-id>"},
+        {"window", "resize", 3, 3, "remotewm window resize <endpoint> <window-id> <WxH>"},
+        {"window", "fullscreen", 2, 2, "remotewm window fullscreen <endpoint> <window-id>"},
+        {"window", "unfullscreen", 2, 2, "remotewm window unfullscreen <endpoint> <window-id>"},
+        {"window", "close", 2, 2, "remotewm window close <endpoint> <window-id>   (shared: the window closes on the endpoint)"},
+        {"window", "minimise", 2, 2, "remotewm window minimise <endpoint> <window-id>   (on the endpoint)"},
+        {"window", "focus", 2, 2, "remotewm window focus <endpoint> <window-id>"},
+        {"window", "move", 3, 3, "remotewm window move <endpoint> <window-id> <x,y>   (remote desktop position)"},
+        {"app", "list", 1, 1, "remotewm app list <endpoint> [--refresh] [--timeout s]"},
+        {"app", "launch", 2, 2, "remotewm app launch <endpoint> <app-id>   (a catalogue id from `remotewm app list`, never a command line)"},
+        {"remoteapp", "list", 1, 1, "remotewm remoteapp list <endpoint>   (agentless launcher: pinned RemoteApp programs)"},
         {"remoteapp", "add", 2, 66,
-         "rws remoteapp add <endpoint> <program|||alias> [--name n] [--workdir dir] [--id id] [-- arg ...]"},
-        {"remoteapp", "remove", 2, 2, "rws remoteapp remove <endpoint> <id>"},
-        {"remoteapp", "mode", 2, 2, "rws remoteapp mode <endpoint> rail|auto|off   (RemoteApp negotiation, next connect)"},
-        {"remoteapp", "initial", 2, 2, "rws remoteapp initial <endpoint> <id|none>   (program started with the session; default: the first pinned)"},
-        {"host", "stats", 0, 0, "rws host stats [--timeout s]"},
-        {"presence", "", 0, 1, "rws presence [<endpoint>]"},
-        {"placement", "list", 0, 0, "rws placement list [--endpoint e] [--topology fingerprint]"},
-        {"placement", "clear", 0, 0, "rws placement clear [--endpoint e] [--topology fingerprint]"},
-        {"transfer", "list", 0, 0, "rws transfer list [--all]   (file drag and drop; --all includes finished ones)"},
-        {"transfer", "show", 1, 1, "rws transfer show <id-prefix>"},
-        {"transfer", "cancel", 1, 1, "rws transfer cancel <id-prefix>"},
-        {"transfer", "confirm", 1, 1, "rws transfer confirm <id-prefix> [--deny]   (a cross-zone transfer waiting for you)"},
+         "remotewm remoteapp add <endpoint> <program|||alias> [--name n] [--workdir dir] [--id id] [-- arg ...]"},
+        {"remoteapp", "remove", 2, 2, "remotewm remoteapp remove <endpoint> <id>"},
+        {"remoteapp", "mode", 2, 2, "remotewm remoteapp mode <endpoint> rail|auto|off   (RemoteApp negotiation, next connect)"},
+        {"remoteapp", "initial", 2, 2, "remotewm remoteapp initial <endpoint> <id|none>   (program started with the session; default: the first pinned)"},
+        {"host", "stats", 0, 0, "remotewm host stats [--timeout s]"},
+        {"presence", "", 0, 1, "remotewm presence [<endpoint>]"},
+        {"placement", "list", 0, 0, "remotewm placement list [--endpoint e] [--topology fingerprint]"},
+        {"placement", "clear", 0, 0, "remotewm placement clear [--endpoint e] [--topology fingerprint]"},
+        {"transfer", "list", 0, 0, "remotewm transfer list [--all]   (file drag and drop; --all includes finished ones)"},
+        {"transfer", "show", 1, 1, "remotewm transfer show <id-prefix>"},
+        {"transfer", "cancel", 1, 1, "remotewm transfer cancel <id-prefix>"},
+        {"transfer", "confirm", 1, 1, "remotewm transfer confirm <id-prefix> [--deny]   (a cross-zone transfer waiting for you)"},
         {"transfer", "send", 2, -1,
-         "rws transfer send <endpoint> <path>... [--window <id> --at x,y] [--auto-paste on|off] [--no-wait] [--timeout s]\n"
+         "remotewm transfer send <endpoint> <path>... [--window <id> --at x,y] [--auto-paste on|off] [--no-wait] [--timeout s]\n"
          "                 drop local files on a remote window (agent: native drop; RDP: clipboard + click + Ctrl+V)"},
-        {"transfer", "relay", 2, 2, "rws transfer relay <endpoint> <source-transfer-id> [--window <id> --at x,y] [--no-wait]"},
-        {"transfer", "accept", 1, 1, "rws transfer accept <id-prefix> [--no-wait]   (fetch files copied on an RDP endpoint)"},
-        {"transfer", "drag-out", 2, 2, "rws transfer drag-out <endpoint> <window-id> [--at x,y]   (a remote drag in progress -> this computer)"},
+        {"transfer", "relay", 2, 2, "remotewm transfer relay <endpoint> <source-transfer-id> [--window <id> --at x,y] [--no-wait]"},
+        {"transfer", "accept", 1, 1, "remotewm transfer accept <id-prefix> [--no-wait]   (fetch files copied on an RDP endpoint)"},
+        {"transfer", "drag-out", 2, 2, "remotewm transfer drag-out <endpoint> <window-id> [--at x,y]   (a remote drag in progress -> this computer)"},
     };
     return k;
 }
@@ -2637,15 +2637,15 @@ Result<std::size_t> resolveRef(const std::vector<RefCandidate>& candidates, cons
 }
 
 std::string usageText() {
-    std::string s = "Usage: rws [--socket path] [--json] <command> [options]\n\nCommands:\n";
+    std::string s = "Usage: remotewm [--socket path] [--json] <command> [options]\n\nCommands:\n";
     for (const auto& spec : commandTable()) s += std::string("  ") + spec.usage + "\n";
     s += "\nGlobal options:\n"
          "  --json           stable machine-readable output\n"
-         "  --socket <path>  core socket (default: $RWS_CORE_SOCKET or the per-user runtime dir)\n"
+         "  --socket <path>  core socket (default: $REMOTEWM_CORE_SOCKET or the per-user runtime dir)\n"
          "  --wait           wait for completion (connect/wake follow state events)\n"
          "  --timeout <s>    deadline for --wait / watch (default 30)\n"
          "\nReferences (<alias-or-id>) match alias, name, slot number, or a UUID prefix.\n"
-         "Secrets are never accepted as arguments; see `rws credential set`.\n"
+         "Secrets are never accepted as arguments; see `remotewm credential set`.\n"
          "\nExit codes: 0 ok, 1 failure, 2 usage, 3 core not running, 4 rejected, 5 unsupported,\n"
          "            6 timeout, 7 not found, 8 ambiguous reference.\n";
     return s;
@@ -2656,7 +2656,7 @@ Io defaultIo() {
     io.out = &std::cout;
     io.err = &std::cerr;
     io.in = &std::cin;
-    io.envSocket = qEnvironmentVariable("RWS_CORE_SOCKET");
+    io.envSocket = qEnvironmentVariable("REMOTEWM_CORE_SOCKET");
     io.stdinIsTty = [] { return ::isatty(STDIN_FILENO) == 1; };
     io.promptSecret = [](const std::string& prompt) -> Result<std::string> {
         FILE* tty = std::fopen("/dev/tty", "r+");
@@ -2686,8 +2686,8 @@ int run(const QStringList& args, Io& io) {
     // Best effort: honour --json for error reporting even when parsing fails.
     const bool jsonHint = args.contains("--json");
     auto report = [&](const Failure& f, bool json) {
-        *io.err << "rws: " << f.message << '\n';
-        if (f.exit == kExitUsage) *io.err << "Try `rws --help`.\n";
+        *io.err << "remotewm: " << f.message << '\n';
+        if (f.exit == kExitUsage) *io.err << "Try `remotewm --help`.\n";
         if (json)
             *io.out << dump(QJsonObject{{"error", QJsonObject{{"code", qs(f.code)}, {"message", qs(f.message)},
                                                              {"exit_code", f.exit}}}})
@@ -2697,7 +2697,7 @@ int run(const QStringList& args, Io& io) {
     auto parsed = parseArgs(args);
     if (!parsed) return report(Failure{kExitUsage, "usage", parsed.error().message}, jsonHint);
     if (parsed->has("version")) {
-        *io.out << "rws " << kCliVersion << '\n';
+        *io.out << "remotewm " << kCliVersion << '\n';
         return kExitOk;
     }
     if (parsed->has("help") || parsed->positionals.value(0) == "help") {
@@ -2717,4 +2717,4 @@ int run(const QStringList& args, Io& io) {
     return kExitOk;
 }
 
-}  // namespace rws::cli
+}  // namespace remotewm::cli

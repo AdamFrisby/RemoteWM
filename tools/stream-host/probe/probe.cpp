@@ -1,4 +1,4 @@
-// rws-stream-probe: on-screen latency probe for the stream prototype and for RDP/VNC (same X server, same app).
+// remotewm-stream-probe: on-screen latency probe for the stream prototype and for RDP/VNC (same X server, same app).
 // A full-screen override-redirect window that reacts to input and stamps machine-readable state into the top-left
 // corner, so a client that only sees pixels can tell exactly which input a frame reflects and when it was painted.
 //
@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
     Probe p;
     p.dpy = XOpenDisplay(display);
     if (!p.dpy) {
-        std::fprintf(stderr, "rws-stream-probe: cannot open display\n");
+        std::fprintf(stderr, "remotewm-stream-probe: cannot open display\n");
         return 1;
     }
     const int scr = DefaultScreen(p.dpy);

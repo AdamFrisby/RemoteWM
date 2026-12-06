@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Regenerates apps/shell/docs/screenshots/panel-*.png from the gallery (offscreen, software renderer, mock data).
-#   scripts/dev.sh apps/shell/tests/panel/capture.sh [path/to/rws-panel-gallery [path/to/rws-shell]]
-# With rws-shell given, panel-in-shell-demo.png shows the panel inside the real desktop surface (demo backend).
+#   scripts/dev.sh apps/shell/tests/panel/capture.sh [path/to/remotewm-panel-gallery [path/to/remotewm-shell]]
+# With remotewm-shell given, panel-in-shell-demo.png shows the panel inside the real desktop surface (demo backend).
 set -u
-BIN="${1:-build/panel-standalone/bin/rws-panel-gallery}"
+BIN="${1:-build/panel-standalone/bin/remotewm-panel-gallery}"
 OUT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../docs/screenshots" && pwd)"
 shot() { local name=$1 scene=$2; shift 2; "$BIN" --scene "$scene" --out "$OUT/panel-$name.png" "$@" 2>&1 | grep -vi 'locale\|UTF-8'; }
 shot launcher launcher

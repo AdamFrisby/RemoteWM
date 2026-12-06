@@ -1,9 +1,9 @@
-#include "rws/desktop/snap.h"
+#include "remotewm/desktop/snap.h"
 
 #include <array>
 #include <cmath>
 
-namespace rws::desktop {
+namespace remotewm::desktop {
 
 namespace {
 struct SlotName {
@@ -42,7 +42,7 @@ SnapSlot snapSlotFromString(std::string_view name) noexcept {
 }
 
 Size applySizeHints(Size wanted, const SizeHints& hints) noexcept {
-    // Mirrors rws::seamless::constrainSize (what the agent applies), so the frame predicts the size it will get.
+    // Mirrors remotewm::seamless::constrainSize (what the agent applies), so the frame predicts the size it will get.
     const auto axis = [](int v, int mn, int mx, int inc, int base) {
         mn = std::max(mn, 1);
         v = std::max(v, mn);
@@ -250,4 +250,4 @@ Rect resizeFrame(const Rect& start, unsigned edges, int dx, int dy, const SizeHi
     return r;
 }
 
-}  // namespace rws::desktop
+}  // namespace remotewm::desktop

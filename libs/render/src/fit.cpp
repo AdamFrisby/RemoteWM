@@ -1,23 +1,23 @@
-#include "rws/render/fit.h"
+#include "remotewm/render/fit.h"
 
 #include <algorithm>
 #include <cmath>
 
-namespace rws::render {
+namespace remotewm::render {
 
 namespace {
-rws::layout::FitMode toLayout(FitMode m) {
+remotewm::layout::FitMode toLayout(FitMode m) {
     switch (m) {
         case FitMode::Cover:
-            return rws::layout::FitMode::Cover;
+            return remotewm::layout::FitMode::Cover;
         case FitMode::OneToOne:
-            return rws::layout::FitMode::OneToOne;
+            return remotewm::layout::FitMode::OneToOne;
         case FitMode::Stretch:
-            return rws::layout::FitMode::Stretch;
+            return remotewm::layout::FitMode::Stretch;
         case FitMode::Contain:
             break;
     }
-    return rws::layout::FitMode::Contain;
+    return remotewm::layout::FitMode::Contain;
 }
 }  // namespace
 
@@ -29,14 +29,14 @@ FitResult computeFit(const RectD& source, double itemW, double itemH, FitMode mo
         return out;
     if (!(dpr > 0) || !std::isfinite(dpr))
         dpr = 1.0;
-    rws::layout::FitParams p;
+    remotewm::layout::FitParams p;
     p.mode = toLayout(mode);
     p.tile = {itemW, itemH};
     p.remote = {std::max<std::int32_t>(1, static_cast<std::int32_t>(std::lround(source.w))),
                 std::max<std::int32_t>(1, static_cast<std::int32_t>(std::lround(source.h)))};
     p.scale = dpr;
     p.pan = {std::isfinite(pan.x) ? pan.x : 0.5, std::isfinite(pan.y) ? pan.y : 0.5};
-    out.mapping = rws::layout::computeFit(p);
+    out.mapping = remotewm::layout::computeFit(p);
     if (!out.mapping.valid())
         return out;
     out.originX = source.x;
@@ -51,7 +51,7 @@ FitResult computeFit(const RectD& source, double itemW, double itemH, FitMode mo
 std::optional<PointD> itemToRemote(const FitResult& fit, double ix, double iy, bool clampToEdge) {
     if (!fit.valid)
         return std::nullopt;
-    const auto r = rws::layout::tileToRemote(fit.mapping, rws::layout::TileLocalPoint{ix, iy}, clampToEdge);
+    const auto r = remotewm::layout::tileToRemote(fit.mapping, remotewm::layout::TileLocalPoint{ix, iy}, clampToEdge);
     if (!r)
         return std::nullopt;
     return PointD{std::floor(fit.originX) + r->x, std::floor(fit.originY) + r->y};
@@ -65,4 +65,4 @@ PointD remoteToItem(const FitResult& fit, double rx, double ry) {
             fit.mapping.content.y + (ry - fit.originY) / fit.mapping.remotePerDipY};
 }
 
-}  // namespace rws::render
+}  // namespace remotewm::render

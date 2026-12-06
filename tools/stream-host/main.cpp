@@ -1,7 +1,7 @@
-// rws-stream-host: Linux X11 sender of the RemoteWM native stream (ADR 0013). rws-companion launches one per stream
+// remotewm-stream-host: Linux X11 sender of the RemoteWM native stream (ADR 0013). remotewm-companion launches one per stream
 // session (scope `stream`, apps/companion/server/stream_service.cpp); the lab runs it by hand.
 //
-//   rws-stream-host --display :1 [--listen 0.0.0.0:47700] [--transport udp|quic] [--codec tiles-lz4|tiles-zstd|h264|hevc|av1]
+//   remotewm-stream-host --display :1 [--listen 0.0.0.0:47700] [--transport udp|quic] [--codec tiles-lz4|tiles-zstd|h264|hevc|av1]
 //                   [--sw] [--bitrate-kbps N] [--vbv-frames N] [--rc VBR|CBR|CQP] [--max-fps N] [--threads N]
 //                   udp:  --psk-file F | --psk-fd N   quic: --cert F --key F --peer-fingerprint HEX [--cc cubic|bbr|reno]
 //                         [--pace-mbps N]               [--video-streams] [--input-datagrams]
@@ -9,7 +9,7 @@
 //                   [--session]      serve one client, exit when it is gone (or never arrives)
 //
 // Secrets: the 32-byte session secret comes from a key file (0600, lab) or an inherited pipe (--psk-fd, the
-// companion), never from argv or the environment. Threads and policies: libs/stream/include/rws/stream/sender.h.
+// companion), never from argv or the environment. Threads and policies: libs/stream/include/remotewm/stream/sender.h.
 #include <poll.h>
 #include <signal.h>
 #include <unistd.h>
@@ -19,16 +19,16 @@
 #include <cstring>
 #include <string>
 
-#include "rws/stream/codec.h"
-#include "rws/stream/sender.h"
-#include "rws/stream/session.h"
-#include "rws/stream/transport_factory.h"
+#include "remotewm/stream/codec.h"
+#include "remotewm/stream/sender.h"
+#include "remotewm/stream/session.h"
+#include "remotewm/stream/transport_factory.h"
 #include "x11_capture.h"
 
-using namespace rws;
-using namespace rws::stream;
-using rws::streamhost::X11Capture;
-using rws::streamhost::X11Injector;
+using namespace remotewm;
+using namespace remotewm::stream;
+using remotewm::streamhost::X11Capture;
+using remotewm::streamhost::X11Injector;
 
 namespace {
 
@@ -51,7 +51,7 @@ bool parseHostPort(const std::string& s, std::string& host, std::uint16_t& port)
 }
 
 int usage() {
-    std::fputs("usage: rws-stream-host --display :1 [--listen host:port] [--transport udp|quic] [--codec C] [--sw] ...\n"
+    std::fputs("usage: remotewm-stream-host --display :1 [--listen host:port] [--transport udp|quic] [--codec C] [--sw] ...\n"
                "       (see the header of tools/stream-host/main.cpp)\n",
                stderr);
     return 2;
@@ -140,11 +140,11 @@ int main(int argc, char** argv) {
     if (o.net.kind == "udp") {
         if (o.pskFd >= 0) {
             auto k = readSecretFd(o.pskFd);
-            if (!k) { std::fprintf(stderr, "rws-stream-host: %s\n", k.error().message.c_str()); return 2; }
+            if (!k) { std::fprintf(stderr, "remotewm-stream-host: %s\n", k.error().message.c_str()); return 2; }
             o.net.psk = std::move(*k);
         } else if (!o.pskFile.empty()) {
             auto k = readKeyFile(o.pskFile);
-            if (!k) { std::fprintf(stderr, "rws-stream-host: %s\n", k.error().message.c_str()); return 2; }
+            if (!k) { std::fprintf(stderr, "remotewm-stream-host: %s\n", k.error().message.c_str()); return 2; }
             o.net.psk = std::move(*k);
         } else {
             return usage();
@@ -153,27 +153,27 @@ int main(int argc, char** argv) {
     signal(SIGINT, [](int) { gStop = true; });
     signal(SIGTERM, [](int) { gStop = true; });
     signal(SIGPIPE, SIG_IGN);
-    o.send.log = [](const std::string& s) { std::fprintf(stderr, "rws-stream-host: %s\n", s.c_str()); };
+    o.send.log = [](const std::string& s) { std::fprintf(stderr, "remotewm-stream-host: %s\n", s.c_str()); };
 
     auto cap = X11Capture::open(o.display);
-    if (!cap) { std::fprintf(stderr, "rws-stream-host: %s\n", cap.error().message.c_str()); return 3; }
+    if (!cap) { std::fprintf(stderr, "remotewm-stream-host: %s\n", cap.error().message.c_str()); return 3; }
     auto inj = X11Injector::open(o.display);
-    if (!inj) { std::fprintf(stderr, "rws-stream-host: %s\n", inj.error().message.c_str()); return 3; }
+    if (!inj) { std::fprintf(stderr, "remotewm-stream-host: %s\n", inj.error().message.c_str()); return 3; }
     std::unique_ptr<Transport> tr;
     std::uint16_t boundPort = o.net.port;
     if (o.net.kind == "udp") {
         auto u = UdpTransport::listen(o.net.host, o.net.port, o.net.psk, o.net.udp);
         std::fill(o.net.psk.begin(), o.net.psk.end(), 0);
-        if (!u) { std::fprintf(stderr, "rws-stream-host: %s\n", u.error().message.c_str()); return 3; }
+        if (!u) { std::fprintf(stderr, "remotewm-stream-host: %s\n", u.error().message.c_str()); return 3; }
         boundPort = (*u)->localPort();
         tr = std::move(*u);
     } else {
         auto t = makeServerTransport(o.net);
-        if (!t) { std::fprintf(stderr, "rws-stream-host: %s\n", t.error().message.c_str()); return 3; }
+        if (!t) { std::fprintf(stderr, "remotewm-stream-host: %s\n", t.error().message.c_str()); return 3; }
         tr = std::move(*t);
     }
     Transport& t = *tr;
-    std::fprintf(stderr, "rws-stream-host: %s, listening %s:%u (%s)\n", (*cap)->describe().c_str(), o.net.host.c_str(), boundPort,
+    std::fprintf(stderr, "remotewm-stream-host: %s, listening %s:%u (%s)\n", (*cap)->describe().c_str(), o.net.host.c_str(), boundPort,
                  t.describe().c_str());
     if (o.readyFd >= 0) {
         char line[160];
@@ -197,6 +197,6 @@ int main(int argc, char** argv) {
             injector.flush();
         },
         o.send, gStop);
-    std::fprintf(stderr, "rws-stream-host: ended (%s)\n", toString(exit));
+    std::fprintf(stderr, "remotewm-stream-host: ended (%s)\n", toString(exit));
     return exit == SenderExit::Stopped || exit == SenderExit::PeerGone ? 0 : 1;
 }

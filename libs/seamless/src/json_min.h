@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-namespace rws::seamless::detail {
+namespace remotewm::seamless::detail {
 
 class json {
 public:
@@ -55,4 +55,4 @@ std::string toValidUtf8(std::string_view s);
 // Quoted, escaped JSON string. Input must be valid UTF-8 (use toValidUtf8 first).
 std::string quote(std::string_view validUtf8);
 
-}  // namespace rws::seamless::detail
+}  // namespace remotewm::seamless::detail

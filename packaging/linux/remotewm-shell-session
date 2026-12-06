@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Shell-appliance session (design 35.1, 47): display manager -> Cage -> remotewm-shell, with remotewm-core as a user service.
+# Install: /usr/bin/remotewm-shell-session ; wayland-sessions/remotewm-shell.desktop points here.
+# The controller stays an ordinary Linux system; choosing another DM session returns to KDE/GNOME.
+set -u
+export XDG_SESSION_TYPE=wayland QT_QPA_PLATFORM=wayland
+systemctl --user import-environment XDG_SESSION_TYPE QT_QPA_PLATFORM WAYLAND_DISPLAY 2>/dev/null || true
+systemctl --user start remotewm-core.service || echo "remotewm-core failed to start; shell will show recovery mode" >&2
+# Restart the shell if it crashes; core (and its sessions) keep running. Give up after a crash loop so the
+# user is not trapped: Cage exits and the display manager login screen returns.
+fails=0
+while [ "$fails" -lt 5 ]; do
+  start=$(date +%s)
+  cage -s -- remotewm-shell "$@" && exit 0
+  [ $(( $(date +%s) - start )) -gt 30 ] && fails=0 || fails=$((fails + 1))
+  sleep 1
+done
+echo "remotewm-shell crash loop; leaving appliance session" >&2
+exit 1

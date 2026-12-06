@@ -7,9 +7,9 @@
 #include <algorithm>
 #include <cmath>
 
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace L = rws::layout;
+namespace L = remotewm::layout;
 
 namespace {
 QString S(const char* s) {
@@ -26,7 +26,7 @@ WindowManager::WindowManager(QQmlEngine* engine, WorkspaceController* workspace,
       m_options(options),
       m_component(engine),
       m_desktopComponent(engine) {
-    m_component.loadFromModule("Rws.Shell", "DisplayWindow");
+    m_component.loadFromModule("RemoteWM.Shell", "DisplayWindow");
     m_desktop = shell->desktopMode();
     connect(workspace, &WorkspaceController::topologyApplied, this, &WindowManager::syncWindows);
     connect(shell, &ShellController::modeChanged, this, &WindowManager::modeChanged);
@@ -50,7 +50,7 @@ L::Topology WindowManager::topologyFromScreens(bool primaryOnly) {
         if (!siblings.isEmpty() && !siblings.contains(s)) {
             static bool warned = false;
             if (!warned)
-                rws::log::warn("shell.windows", "screen_ignored",
+                remotewm::log::warn("shell.windows", "screen_ignored",
                                {{"reason", "separate X screen outside the primary virtual desktop"},
                                 {"name", s->name().left(64).toStdString()}});
             warned = true;
@@ -125,7 +125,7 @@ bool WindowManager::start(std::optional<L::Topology> simulated) {
     if (m_entries.empty())
         return false;
     QQmlComponent host(m_engine);
-    host.loadFromModule("Rws.Shell", "SeamlessHost");
+    host.loadFromModule("RemoteWM.Shell", "SeamlessHost");
     m_seamlessHost = host.create(m_engine->rootContext());
     if (!m_seamlessHost) {
         m_error = host.errorString();
@@ -151,7 +151,7 @@ void WindowManager::modeChanged() {
     if (m_entries.empty() && !m_fallingBack) {
         // The other mode's window cannot be created (broken QML): never leave the user without a window.
         m_fallingBack = true;
-        rws::log::error("shell.windows", "mode_switch_failed", {{"reason", m_error.left(300).toStdString()}});
+        remotewm::log::error("shell.windows", "mode_switch_failed", {{"reason", m_error.left(300).toStdString()}});
         emit m_shell->backend()->notification(S("error"), S("Display mode"),
                                               S("Cannot show that mode: ") + m_error.left(200));
         m_shell->setMode(m_desktop ? S("tiles") : S("desktop"));  // re-enters and rebuilds the previous kind
@@ -176,7 +176,7 @@ void WindowManager::simulateDisplayChange(const L::Topology& t) {
 QQuickWindow* WindowManager::createWindow(int displayIndex) {
     QQmlComponent& component = m_desktop ? m_desktopComponent : m_component;
     if (m_desktop && m_desktopComponent.status() == QQmlComponent::Null)
-        m_desktopComponent.loadFromModule("Rws.Shell", "DesktopWindow");
+        m_desktopComponent.loadFromModule("RemoteWM.Shell", "DesktopWindow");
     QObject* obj = component.createWithInitialProperties(
         {{S("displayIndex"), displayIndex},
          {S("fullscreenMode"), m_options.fullscreen || m_options.fill || m_simulated}},
@@ -184,7 +184,7 @@ QQuickWindow* WindowManager::createWindow(int displayIndex) {
     auto* w = qobject_cast<QQuickWindow*>(obj);
     if (!w) {
         m_error = component.errorString();
-        rws::log::error("shell.windows", "window_create_failed", {{"reason", m_error.left(300).toStdString()}});
+        remotewm::log::error("shell.windows", "window_create_failed", {{"reason", m_error.left(300).toStdString()}});
         delete obj;
         return nullptr;
     }
@@ -275,7 +275,7 @@ void WindowManager::syncWindows() {
             m_entries[k].window->deleteLater();
         }
     m_entries = std::move(next);
-    rws::log::info("shell.windows", "windows_synced",
+    remotewm::log::info("shell.windows", "windows_synced",
                    {{"displays", std::to_string(t.displays.size())}, {"windows", std::to_string(m_entries.size())}});
 }
 
@@ -308,7 +308,7 @@ QImage WindowManager::grabAll() const {
         return {};
     // Display windows first, seamless windows above them.
     auto layer = [](QQuickWindow* w) {
-        return w->property("rwsDisplayIndex").isValid() ? 0 : w->property("rwsPopup").toBool() ? 2 : 1;
+        return w->property("remotewmDisplayIndex").isValid() ? 0 : w->property("remotewmPopup").toBool() ? 2 : 1;
     };
     std::stable_sort(windows.begin(), windows.end(),
                      [&](QQuickWindow* a, QQuickWindow* b) { return layer(a) < layer(b); });

@@ -1,8 +1,8 @@
-#include "rws/input/keymap.h"
+#include "remotewm/input/keymap.h"
 
 #include <array>
 
-namespace rws::input {
+namespace remotewm::input {
 namespace {
 
 constexpr std::uint8_t E = KeyExtended, P = KeyPrintable, KP = KeyKeypad, M = KeyModifier;
@@ -230,4 +230,4 @@ char32_t usLayoutChar(Usage usage, bool shift) noexcept {
     return static_cast<char32_t>(static_cast<unsigned char>(shift ? k->shifted : k->base));
 }
 
-}  // namespace rws::input
+}  // namespace remotewm::input

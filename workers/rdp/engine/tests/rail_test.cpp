@@ -2,11 +2,11 @@
 // hostile input, command-line quoting, execute validation and icons.
 #include <gtest/gtest.h>
 
-#include "rws/rdp/rail.h"
+#include "remotewm/rdp/rail.h"
 
-using namespace rws;
-using namespace rws::rdp;
-namespace R = rws::rdp::rail;
+using namespace remotewm;
+using namespace remotewm::rdp;
+namespace R = remotewm::rdp::rail;
 
 namespace {
 constexpr std::uint32_t kAllGeometry = R::kFieldWndOffset | R::kFieldWndSize | R::kFieldClientAreaOffset |

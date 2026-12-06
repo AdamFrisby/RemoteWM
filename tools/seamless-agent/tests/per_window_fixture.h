@@ -1,5 +1,5 @@
 // Shared by the per-window integration tests: a recording frame sink and a fixture that drives
-// rws-seamless-agent (Xvfb + openbox) through the controller-side AgentClient.
+// remotewm-seamless-agent (Xvfb + openbox) through the controller-side AgentClient.
 #pragma once
 #include <algorithm>
 #include <atomic>
@@ -8,7 +8,7 @@
 
 #include "agent_fixture.h"
 
-namespace rws::seamless::testing_support {
+namespace remotewm::seamless::testing_support {
 
 struct RecordingSink : IWindowFrameSink {
     struct Surface {
@@ -107,8 +107,8 @@ protected:
     }
 
     void startSocketAgent() {
-        sock_ = ::testing::TempDir() + "/rws_pw_" + std::to_string(getpid()) + ".sock";
-        agent_ = spawn({RWS_AGENT_PATH, "--listen-unix", sock_}, display_);
+        sock_ = ::testing::TempDir() + "/remotewm_pw_" + std::to_string(getpid()) + ".sock";
+        agent_ = spawn({REMOTEWM_AGENT_PATH, "--listen-unix", sock_}, display_);
     }
     // A further controller on the same agent (the agent serves several at once).
     std::unique_ptr<AgentClient> controller(IWindowFrameSink* sink, bool rawPixels = false, bool reconnect = true) {
@@ -117,8 +117,8 @@ protected:
         o.backoffMaxMs = 200;
         o.preferRawPixels = rawPixels;
         o.reconnect = reconnect;
-        auto c = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), rws::SessionId::generate(),
-                                               rws::EndpointId::generate(), o);
+        auto c = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), remotewm::SessionId::generate(),
+                                               remotewm::EndpointId::generate(), o);
         if (sink) c->setFrameSink(sink);
         EXPECT_TRUE(c->start());
         return c;
@@ -152,7 +152,7 @@ protected:
     }
 
     // Sends a request that must be acknowledged with ok.
-    void expectOk(const rws::Result<std::uint64_t>& req, const char* what) {
+    void expectOk(const remotewm::Result<std::uint64_t>& req, const char* what) {
         ASSERT_TRUE(req) << what << ": " << req.error().message;
         ASSERT_TRUE(until([&] { return result(*req).has_value(); })) << what << ": no result";
         EXPECT_TRUE(result(*req)->ok) << what << ": " << result(*req)->error;
@@ -164,7 +164,7 @@ protected:
     }
 
     std::string tempFile(const std::string& name) {
-        const std::string f = ::testing::TempDir() + "/rws_pw_" + std::to_string(getpid()) + "_" + name;
+        const std::string f = ::testing::TempDir() + "/remotewm_pw_" + std::to_string(getpid()) + "_" + name;
         unlink(f.c_str());
         files_.push_back(f);
         return f;
@@ -196,4 +196,4 @@ protected:
     std::vector<std::string> files_;
 };
 
-}  // namespace rws::seamless::testing_support
+}  // namespace remotewm::seamless::testing_support

@@ -1,10 +1,10 @@
-#include "rws/transfer/sanitize.h"
+#include "remotewm/transfer/sanitize.h"
 
 #include <algorithm>
 #include <map>
 #include <set>
 
-namespace rws::transfer {
+namespace remotewm::transfer {
 
 TargetOs hostOs() noexcept {
 #if defined(_WIN32)
@@ -204,4 +204,4 @@ Result<std::vector<std::string>> localPaths(const Manifest& m, TargetOs os, std:
     return out;
 }
 
-}  // namespace rws::transfer
+}  // namespace remotewm::transfer

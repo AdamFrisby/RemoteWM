@@ -8,10 +8,10 @@
 #include <google/protobuf/message.h>
 
 #include "core_api.pb.h"
-#include "rws/base/result.h"
-#include "rws/storage/store.h"
+#include "remotewm/base/result.h"
+#include "remotewm/storage/store.h"
 
-namespace rws::core::persist {
+namespace remotewm::core::persist {
 
 std::string toJson(const google::protobuf::Message& m);
 bool fromJson(const std::string& json, google::protobuf::Message* out);
@@ -40,4 +40,4 @@ Status pinFingerprint(storage::Store&, const ConnectionProfileId&, const std::st
 
 std::int64_t nowMs();
 
-}  // namespace rws::core::persist
+}  // namespace remotewm::core::persist

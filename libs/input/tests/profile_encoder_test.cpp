@@ -1,13 +1,13 @@
 #include <gtest/gtest.h>
 
-#include "rws/input/encoders.h"
-#include "rws/input/keymap.h"
-#include "rws/input/modifier_profile.h"
-#include "rws/input/platform_adapter.h"
-#include "rws/input/pointer.h"
+#include "remotewm/input/encoders.h"
+#include "remotewm/input/keymap.h"
+#include "remotewm/input/modifier_profile.h"
+#include "remotewm/input/platform_adapter.h"
+#include "remotewm/input/pointer.h"
 
-using namespace rws;
-using namespace rws::input;
+using namespace remotewm;
+using namespace remotewm::input;
 
 namespace {
 KeyEvent kev(Usage u, bool pressed, std::uint32_t mods = 0, char32_t uni = 0) {

@@ -1,9 +1,9 @@
-#include "rws/input/router.h"
+#include "remotewm/input/router.h"
 
 #include <iterator>
 #include <utility>
 
-namespace rws::input {
+namespace remotewm::input {
 
 const char* toString(Ownership o) noexcept {
     switch (o) {
@@ -358,4 +358,4 @@ Actions InputRouter::onPointer(const PointerEvent& ev) {
     return out;
 }
 
-}  // namespace rws::input
+}  // namespace remotewm::input

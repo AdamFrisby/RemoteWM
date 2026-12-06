@@ -1,11 +1,11 @@
-#include "rws/base/ids.h"
+#include "remotewm/base/ids.h"
 
 #include <algorithm>
 #include <random>
 
-#include "rws/base/result.h"
+#include "remotewm/base/result.h"
 
-namespace rws {
+namespace remotewm {
 
 const char* toString(ErrorCode c) noexcept {
     switch (c) {
@@ -91,4 +91,4 @@ bool Uuid::isNil() const noexcept {
     return std::all_of(bytes.begin(), bytes.end(), [](std::uint8_t b) { return b == 0; });
 }
 
-}  // namespace rws
+}  // namespace remotewm

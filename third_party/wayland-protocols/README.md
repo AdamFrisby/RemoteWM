@@ -9,8 +9,8 @@ Unmodified XML files from the freedesktop.org `wayland-protocols` project
 | `pointer-constraints-unstable-v1.xml` | `zwp_pointer_constraints_v1` | Pointer lock / confinement (exclusive input) |
 | `relative-pointer-unstable-v1.xml` | `zwp_relative_pointer_manager_v1` | Relative pointer motion while locked |
 
-They are vendored because the `rws-dev` image has `wayland-scanner` but not the `wayland-protocols` package.
-`apps/shell/CMakeLists.txt` runs `wayland-scanner` on them at build time (client glue for `rws-shell`, server
+They are vendored because the `remotewm-dev` image has `wayland-scanner` but not the `wayland-protocols` package.
+`apps/shell/CMakeLists.txt` runs `wayland-scanner` on them at build time (client glue for `remotewm-shell`, server
 glue for the mock compositor in the tests); no generated code is checked in.
 
 Licence: MIT (the "Expat" variant). Each file carries its own copyright notice and the full permission text in

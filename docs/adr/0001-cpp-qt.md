@@ -8,7 +8,7 @@ The product needs low-copy frame handling, direct use of FreeRDP's C API, native
 
 ## Decision
 
-Use C++23 (GCC 15 in the dev image) for shell, core, workers, relay and CLI, with RAII for all handles, strong typed IDs, `std::expected`-based `rws::Result` errors and no exceptions across IPC or C-callback boundaries. Use Qt 6 Quick/QML (pinned to the 6.10 series available in the dev image; the minimum supported Qt remains an open decision, design 50.2) for the shell, rendering remote frames through the scene graph/QRhi. Domain and protocol libraries stay Qt-free (module-map Qt policy). Qt is used only through LGPL-licensed modules, linked dynamically; Qt Wayland Compositor is not required.
+Use C++23 (GCC 15 in the dev image) for shell, core, workers, relay and CLI, with RAII for all handles, strong typed IDs, `std::expected`-based `remotewm::Result` errors and no exceptions across IPC or C-callback boundaries. Use Qt 6 Quick/QML (pinned to the 6.10 series available in the dev image; the minimum supported Qt remains an open decision, design 50.2) for the shell, rendering remote frames through the scene graph/QRhi. Domain and protocol libraries stay Qt-free (module-map Qt policy). Qt is used only through LGPL-licensed modules, linked dynamically; Qt Wayland Compositor is not required.
 
 ## Consequences
 

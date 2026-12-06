@@ -4,14 +4,14 @@
 #pragma once
 #include <freerdp/settings.h>
 
-#include "rws/rdp/logic.h"
+#include "remotewm/rdp/logic.h"
 
-namespace rws::rdp {
+namespace remotewm::rdp {
 
-// Name of our rdpsnd device plugin ("sys:rws"), resolved by the engine's addin provider.
-inline constexpr const char* kRdpsndSubsystem = "rws";
+// Name of our rdpsnd device plugin ("sys:remotewm"), resolved by the engine's addin provider.
+inline constexpr const char* kRdpsndSubsystem = "remotewm";
 
 // Returns false if any setting could not be written. Never stores a password.
 bool applySettingsPlan(rdpSettings* settings, const SettingsPlan& plan);
 
-}  // namespace rws::rdp
+}  // namespace remotewm::rdp

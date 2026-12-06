@@ -1,10 +1,10 @@
-#include "rws/projection/manager.h"
+#include "remotewm/projection/manager.h"
 
 #include <algorithm>
 
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::projection {
+namespace remotewm::projection {
 
 namespace {
 bool permissionBlocked(PermissionState p) { return p == PermissionState::Required || p == PermissionState::Denied; }
@@ -392,4 +392,4 @@ void ProjectionManager::setEndpointLocked(bool locked) {
     }
 }
 
-}  // namespace rws::projection
+}  // namespace remotewm::projection

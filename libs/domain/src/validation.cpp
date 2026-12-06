@@ -1,10 +1,10 @@
-#include "rws/domain/validation.h"
+#include "remotewm/domain/validation.h"
 
 #include <cctype>
 #include <cmath>
 #include <set>
 
-namespace rws::domain {
+namespace remotewm::domain {
 namespace {
 std::unexpected<Error> bad(std::string msg) { return fail(ErrorCode::InvalidArgument, std::move(msg)); }
 bool isHex(char c) noexcept { return std::isxdigit(static_cast<unsigned char>(c)) != 0; }
@@ -200,4 +200,4 @@ Status uniqueSlots(const std::vector<T>& items, const char* what) {
 Status validateUniqueSlots(const std::vector<Endpoint>& v) { return uniqueSlots(v, "endpoint"); }
 Status validateUniqueSlots(const std::vector<Workspace>& v) { return uniqueSlots(v, "workspace"); }
 
-}  // namespace rws::domain
+}  // namespace remotewm::domain

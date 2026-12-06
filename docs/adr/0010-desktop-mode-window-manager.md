@@ -1,4 +1,4 @@
-# ADR 0010: Desktop mode — RWS as a window manager for remote application windows
+# ADR 0010: Desktop mode — RemoteWM as a window manager for remote application windows
 
 Status: accepted (2026-12-05). Extends ADR 0009 (seamless application windows).
 
@@ -14,7 +14,7 @@ presents the same windows in its own arrangement, restored from local history on
 1. **The shell owns a desktop surface.** Desktop mode is one borderless fullscreen shell window per display.
    Remote windows are items inside it, not OS top-levels: Wayland clients cannot position their own top-levels,
    and a taskbar, Alt+Tab, virtual desktops and snapping need one owner of stacking and geometry. The existing
-   tile workspace stays; `rws-shell --mode desktop|tiles` and a Leader command switch between them.
+   tile workspace stays; `remotewm-shell --mode desktop|tiles` and a Leader command switch between them.
 
 2. **Local versus shared state.** Per window:
 
@@ -110,7 +110,7 @@ signatures (`hostStats`, `presence`, `apps`, `launchApp`, `windowPlacements`, `s
 ## Deviations from the contract above, as built
 
 The sketch above is what was agreed before implementation. The wire spec of record is the comment at the top of
-`libs/seamless/include/rws/seamless/protocol.h`; the core surface is `apps/core/README.md` ("Desktop mode").
+`libs/seamless/include/remotewm/seamless/protocol.h`; the core surface is `apps/core/README.md` ("Desktop mode").
 Where they differ from the sketch:
 
 Agent protocol v3

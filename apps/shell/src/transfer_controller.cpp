@@ -18,7 +18,7 @@
 
 namespace {
 QString S(const char* s) { return QString::fromUtf8(s); }
-constexpr const char* kTransferMime = "application/x-rws-transfer";
+constexpr const char* kTransferMime = "application/x-remotewm-transfer";
 
 bool finishedState(const QString& s) {
     return s == S("complete") || s == S("failed") || s == S("cancelled") || s == S("refused");
@@ -157,7 +157,7 @@ QVariantMap TransferController::describe(const Target& t, const QStringList& pat
         d.insert(S("text"), S("Only local files can be dropped"));
         return d;
     }
-    const bool agent = t.tier == S("rws_host");
+    const bool agent = t.tier == S("remotewm_host");
     if (!agent && (t.tier == S("agentless_vnc") || t.protocol.contains(S("VNC")) || t.protocol == S("RFB"))) {
         d.insert(S("text"), S("Not supported: VNC"));
         return d;
@@ -199,7 +199,7 @@ QVariantMap TransferController::dragEnter(const QVariantMap& target, const QVari
     m_hover = d;
     emit hoverChanged();
     // Speculative start: tier 1 agents only (an RDP clipboard announce would replace the remote clipboard).
-    if (!m_drag.refused && !relay && t.tier == S("rws_host") && m_drag.specId.isEmpty() && m_drag.specTag.isEmpty()) m_specTimer.start();
+    if (!m_drag.refused && !relay && t.tier == S("remotewm_host") && m_drag.specId.isEmpty() && m_drag.specTag.isEmpty()) m_specTimer.start();
     return d;
 }
 
@@ -420,7 +420,7 @@ void TransferController::expandMarker(const QString& id) {
 void TransferController::beginDragOut(const QString& windowRowId, qreal remoteX, qreal remoteY, int buttons) {
     if (dragOutActive() || !m_backend->transfersSupported() || m_backend->shielded()) return;
     const Target t = resolve(QVariantMap{{S("windowId"), windowRowId}});
-    if (!t.valid() || t.windowNumber == 0 || t.tier != S("rws_host")) return;  // tier 1 agents only (ADR 0012)
+    if (!t.valid() || t.windowNumber == 0 || t.tier != S("remotewm_host")) return;  // tier 1 agents only (ADR 0012)
     const int x = static_cast<int>(std::lround(remoteX - (t.crop ? t.rx : 0)));
     const int y = static_cast<int>(std::lround(remoteY - (t.crop ? t.ry : 0)));
     m_dragOut = DragOut{};

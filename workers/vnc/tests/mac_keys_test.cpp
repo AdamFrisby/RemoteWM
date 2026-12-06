@@ -1,18 +1,18 @@
 // Keyboard path to a macOS Screen Sharing server, at the encoder level: shell modifier profile
-// (rws::input::makeModifierProfile, what the shell applies before sending) -> the fields the shell puts on the
+// (remotewm::input::makeModifierProfile, what the shell applies before sending) -> the fields the shell puts on the
 // wire (control characters are never sent as unicode) -> the worker's encodeRfbKey -> RFB KeyEvent bytes.
 //
 // Expected macOS server mapping (X keysyms; unverified on a real Mac, see workers/vnc/README.md):
 // Super_L/Super_R (0xFFEB/0xFFEC) = Command, Alt_L/Alt_R (0xFFE9/0xFFEA) = Option, Control_L (0xFFE3) = Control.
 #include <gtest/gtest.h>
 
-#include "rws/input/encoders.h"
-#include "rws/input/modifier_profile.h"
+#include "remotewm/input/encoders.h"
+#include "remotewm/input/modifier_profile.h"
 #include "test_support.h"
 
-using namespace rws;
-using namespace rws::rfb::test;
-namespace in = rws::input;
+using namespace remotewm;
+using namespace remotewm::rfb::test;
+namespace in = remotewm::input;
 
 namespace {
 

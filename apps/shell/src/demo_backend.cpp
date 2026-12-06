@@ -5,16 +5,16 @@
 #include <QSet>
 #include <cmath>
 
-#include "rws/base/log.h"
-#include "rws/input/keymap.h"
-#include "rws/layout/zones.h"
-#include "rws/render/frame_source_registry.h"
+#include "remotewm/base/log.h"
+#include "remotewm/input/keymap.h"
+#include "remotewm/layout/zones.h"
+#include "remotewm/render/frame_source_registry.h"
 
-namespace L = rws::layout;
-using rws::render::FrameSourceRegistry;
-using rws::render::TestPatternFrameSource;
-using rws::shell::idFrom;
-using rws::shell::idString;
+namespace L = remotewm::layout;
+using remotewm::render::FrameSourceRegistry;
+using remotewm::render::TestPatternFrameSource;
+using remotewm::shell::idFrom;
+using remotewm::shell::idString;
 
 namespace {
 QString S(const char* s) {
@@ -43,7 +43,7 @@ std::string cap1(std::string s) {
 }  // namespace
 
 QString DemoBackend::endpointId(const QString& alias) {
-    return idString(L::deterministicUuid("rws-demo-endpoint:" + alias.toStdString()));
+    return idString(L::deterministicUuid("remotewm-demo-endpoint:" + alias.toStdString()));
 }
 
 DemoBackend::DemoBackend(const L::Topology& desk, QObject* parent) : ShellBackend(parent) {
@@ -120,7 +120,7 @@ DemoBackend::DemoBackend(const L::Topology& desk, QObject* parent) : ShellBacken
     addWin("w-mac-browser", "macmini", "browser", QRect(1500, 520, 700, 400));
     addWin("w-win-shell", "winbox", "terminal", QRect(1020, 520, 440, 400));
 
-    m_unsupported = {{S("clipboard.history"), S("Clipboard provenance history needs rws-core")},
+    m_unsupported = {{S("clipboard.history"), S("Clipboard provenance history needs remotewm-core")},
                      {S("clipboard.clear"), S("The demo backend holds no clipboard")},
                      {S("projection.inspect"), S("Open the endpoint inspector to publish projections")}};
     publishEndpoints();
@@ -186,7 +186,7 @@ void DemoBackend::buildWorkspaces(const L::Topology& desk) {
                     const std::vector<L::Zone>& mainZones, const QStringList& mainEps, const QStringList& sideEps) {
         WorkspaceInfo info;
         L::WorkspaceLayout& w = info.layout;
-        w.id = rws::WorkspaceId{L::deterministicUuid(std::string("rws-demo-workspace:") + name)};
+        w.id = remotewm::WorkspaceId{L::deterministicUuid(std::string("remotewm-demo-workspace:") + name)};
         w.name = name;
         w.directSlot = slot;
         w.policy.layoutLocked = false;
@@ -200,7 +200,7 @@ void DemoBackend::buildWorkspaces(const L::Topology& desk) {
             if (!e)
                 return;
             L::TilePlacement t;
-            t.endpoint = idFrom<rws::EndpointId>(e->id);
+            t.endpoint = idFrom<remotewm::EndpointId>(e->id);
             t.endpointAlias = e->alias.toStdString();
             t.zone = z.name;
             t.slot = e->slot;
@@ -223,9 +223,9 @@ void DemoBackend::buildWorkspaces(const L::Topology& desk) {
         if (!w.tiles.empty())
             w.policy.focusOnActivate = w.tiles.front().endpointAlias;
         for (auto& z : w.zones)
-            z.id = rws::ZoneId{L::deterministicUuid("zone:" + w.id.toString() + ":" + z.display + ":" + z.name)};
+            z.id = remotewm::ZoneId{L::deterministicUuid("zone:" + w.id.toString() + ":" + z.display + ":" + z.name)};
         for (auto& t : w.tiles) {
-            t.id = rws::TileId{L::deterministicUuid("tile:" + w.id.toString() + ":" + t.endpoint.toString())};
+            t.id = remotewm::TileId{L::deterministicUuid("tile:" + w.id.toString() + ":" + t.endpoint.toString())};
             for (const auto& z : w.zones)
                 if (z.name == t.zone)
                     t.zoneId = z.id;
@@ -264,7 +264,7 @@ QString DemoBackend::sessionId(const Endpoint& e) const {
     // A session exists whenever the endpoint has (or had) a transport; it accepts input only while live.
     if (e.state == S("Sleeping") || e.state == S("Offline") || e.state == S("Authentication required"))
         return {};
-    return idString(L::deterministicUuid("rws-demo-session:" + e.alias.toStdString()));
+    return idString(L::deterministicUuid("remotewm-demo-session:" + e.alias.toStdString()));
 }
 DemoBackend::Endpoint* DemoBackend::epForSession(const QString& sid) {
     for (Endpoint& e : m_eps)
@@ -339,9 +339,9 @@ QVariantMap DemoBackend::endpointRow(const Endpoint& e) const {
             {S("virtualDesktops"), e.desktops},
             {S("remoteWidth"), e.size.width()},
             {S("remoteHeight"), e.size.height()},
-            // ADR 0011: the three demo hosts with seamless windows run rws-host; the rest are agentless.
-            {S("tier"), seamlessHost(e.alias) ? S("rws_host") : vnc ? S("agentless_vnc") : S("agentless_rdp")},
-            {S("tierLabel"), seamlessHost(e.alias) ? S("RWS Host") : vnc ? S("Agentless (VNC)") : S("Agentless (RDP)")},
+            // ADR 0011: the three demo hosts with seamless windows run remotewm-host; the rest are agentless.
+            {S("tier"), seamlessHost(e.alias) ? S("remotewm_host") : vnc ? S("agentless_vnc") : S("agentless_rdp")},
+            {S("tierLabel"), seamlessHost(e.alias) ? S("RemoteWM Host") : vnc ? S("Agentless (VNC)") : S("Agentless (RDP)")},
             {S("seamlessSource"), seamlessHost(e.alias) ? S("agent") : QString()}};
 }
 
@@ -471,7 +471,7 @@ void DemoBackend::reportFocus(const FocusReport& focus) {
     publishAudio();
 }
 
-bool DemoBackend::requestRemoteResize(const rws::SessionId& session, const QSize& pixels) {
+bool DemoBackend::requestRemoteResize(const remotewm::SessionId& session, const QSize& pixels) {
     Endpoint* e = epForSession(idString(session));
     if (!e)
         return false;
@@ -485,7 +485,7 @@ bool DemoBackend::requestRemoteResize(const rws::SessionId& session, const QSize
 }
 
 bool DemoBackend::invokeCommand(const QString& id, const QVariantMap& args) {
-    rws::log::debug("shell.demo", "command", {{"id", id.toStdString()}});
+    remotewm::log::debug("shell.demo", "command", {{"id", id.toStdString()}});
     if (shielded() && id != S("security.shield"))
         return unsupported(S("Shielded"), S("Unlock the controller before running commands"));
     if (m_unsupported.contains(id))
@@ -683,7 +683,7 @@ bool DemoBackend::invokeCommand(const QString& id, const QVariantMap& args) {
     return unsupported(S("Unknown command"), id);
 }
 
-void DemoBackend::sendKey(const rws::SessionId& session, const rws::input::KeyEvent& ev, quint64 windowId) {
+void DemoBackend::sendKey(const remotewm::SessionId& session, const remotewm::input::KeyEvent& ev, quint64 windowId) {
     ++m_keyEvents;  // contents intentionally not recorded
     m_lastSession = idString(session);
     if (!m_desktopDemo || !windowId)
@@ -700,7 +700,7 @@ void DemoBackend::sendKey(const rws::SessionId& session, const rws::input::KeyEv
             const char32_t c = ev.unicode;
             w.typed += QString::fromUcs4(&c, 1);
             renderDeskWin(w);
-        } else if (ev.pressed && ev.usage == rws::input::key::Backspace && !w.typed.isEmpty()) {
+        } else if (ev.pressed && ev.usage == remotewm::input::key::Backspace && !w.typed.isEmpty()) {
             w.typed.chop(1);
             renderDeskWin(w);
         }
@@ -709,7 +709,7 @@ void DemoBackend::sendKey(const rws::SessionId& session, const rws::input::KeyEv
     }
 }
 
-void DemoBackend::sendPointer(const rws::SessionId& session, const rws::input::PointerEvent& ev, quint32, quint64,
+void DemoBackend::sendPointer(const remotewm::SessionId& session, const remotewm::input::PointerEvent& ev, quint32, quint64,
                               const QString&) {
     ++m_pointerEvents;
     m_lastPointer = QPointF(ev.x, ev.y);
@@ -718,7 +718,7 @@ void DemoBackend::sendPointer(const rws::SessionId& session, const rws::input::P
         e->source->setCursorPosition(ev.x, ev.y);
 }
 
-void DemoBackend::releaseAllInput(const rws::SessionId&) {
+void DemoBackend::releaseAllInput(const remotewm::SessionId&) {
     ++m_releaseAll;
 }
 

@@ -7,7 +7,7 @@
 #include <cstring>
 #include <string>
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 namespace {
 // Reads a small /proc file completely (bounded).
@@ -79,4 +79,4 @@ seamless::HostStats readHostStats() {
     return s;
 }
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

@@ -1,8 +1,8 @@
-#include "rws/network/reachability.h"
+#include "remotewm/network/reachability.h"
 
 #include <algorithm>
 
-namespace rws::network {
+namespace remotewm::network {
 
 const char* toString(ReachabilityState s) noexcept {
     switch (s) {
@@ -134,4 +134,4 @@ std::optional<std::chrono::milliseconds> ReachabilityMachine::wakeElapsed() cons
     return std::chrono::duration_cast<std::chrono::milliseconds>(now_() - wakeStart_);
 }
 
-}  // namespace rws::network
+}  // namespace remotewm::network

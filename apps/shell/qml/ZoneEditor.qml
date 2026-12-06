@@ -1,7 +1,7 @@
 import QtQuick
 
 // Keyboard zone editor for one display (§11.3). Every operation — templates, split, edge nudging with snap lines,
-// merge, rename, percentage entry, minimum size — is rws::layout's; this file only draws the working copy held by
+// merge, rename, percentage entry, minimum size — is remotewm::layout's; this file only draws the working copy held by
 // WorkspaceController and forwards keys. Nothing is saved until Enter (editApply → UpsertWorkspace).
 Item {
     id: editor

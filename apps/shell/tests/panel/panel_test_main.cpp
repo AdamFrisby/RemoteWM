@@ -1,11 +1,11 @@
 // QtQuickTest runner for the desktop-mode panel (apps/shell/qml/desktop/panel): tst_*.qml in this directory drive
-// the real components from the Rws.Shell module against MockDesktop.qml, offscreen with the software renderer.
+// the real components from the RemoteWM.Shell module against MockDesktop.qml, offscreen with the software renderer.
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlPropertyMap>
 #include <QtQuickTest/quicktest.h>
 
-// Gives the engine a `desktop` context property, as rws-shell does, so tst_context.qml can check that Taskbar and
+// Gives the engine a `desktop` context property, as remotewm-shell does, so tst_context.qml can check that Taskbar and
 // StartMenu pick it up when nothing is injected. Every other test injects its own MockDesktop.
 class Setup : public QObject {
     Q_OBJECT

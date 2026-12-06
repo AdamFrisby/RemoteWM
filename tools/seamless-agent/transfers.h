@@ -1,5 +1,5 @@
 // Agent side of protocol v4 transfers (ADR 0012): incoming transfers (controller -> this desktop) staged under
-// ~/.cache/rws-host/drops/<id> and optionally exposed through a lazy FUSE mount, and outgoing transfers
+// ~/.cache/remotewm-host/drops/<id> and optionally exposed through a lazy FUSE mount, and outgoing transfers
 // (drag-out: files of this desktop -> controller) served from descriptors opened when the drag was caught.
 //
 // Transfers are global to the agent and BOUND to the connection that last sent a message for them; when that
@@ -17,18 +17,18 @@
 #include <vector>
 
 #include "lazy_fs.h"
-#include "rws/transfer/lazy_tree.h"
-#include "rws/transfer/receiver.h"
-#include "rws/transfer/sender.h"
+#include "remotewm/transfer/lazy_tree.h"
+#include "remotewm/transfer/receiver.h"
+#include "remotewm/transfer/sender.h"
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 class TransferHub {
 public:
     static constexpr std::uint64_t kOrphanTimeoutMs = 10 * 60 * 1000;
     static constexpr std::int64_t kStagingMaxAgeSeconds = 24 * 3600;
 
-    // stagingRoot: absolute path ("" = $XDG_CACHE_HOME or ~/.cache + /rws-host/drops).
+    // stagingRoot: absolute path ("" = $XDG_CACHE_HOME or ~/.cache + /remotewm-host/drops).
     explicit TransferHub(std::string stagingRoot = {});
     ~TransferHub();
 
@@ -94,4 +94,4 @@ private:
     std::uint64_t nextCleanupMs_ = 0;
 };
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

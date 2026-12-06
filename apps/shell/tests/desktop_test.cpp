@@ -13,14 +13,14 @@
 #include "demo_backend.h"
 #include "desktop_controller.h"
 #include "fake_backend.h"
-#include "rws/input/keymap.h"
+#include "remotewm/input/keymap.h"
 #include "shell_controller.h"
 #include "shell_settings.h"
 #include "window_manager.h"
 #include "workspace_controller.h"
 
-namespace in = rws::input;
-namespace L = rws::layout;
+namespace in = remotewm::input;
+namespace L = remotewm::layout;
 
 namespace {
 L::Topology topology(std::initializer_list<QRect> displays) {
@@ -29,7 +29,7 @@ L::Topology topology(std::initializer_list<QRect> displays) {
     for (const QRect& r : displays) {
         L::DisplayInfo d;
         d.connector = "TEST-" + std::to_string(++i);
-        d.vendor = "RWS";
+        d.vendor = "RemoteWM";
         d.product = "Test";
         d.serial = std::to_string(i);
         d.name = d.connector;
@@ -87,8 +87,8 @@ struct Rig {
         ev.modifiers = mods;
         if (!(mods & (in::ModCtrl | in::ModAlt | in::ModSuper)))
             ev.unicode = in::usLayoutChar(usage, mods & in::ModShift);
-        return shell.processKey(ev, rws::shell::usageToQtKey(usage),
-                                static_cast<int>(rws::shell::toQtMods(mods).toInt()),
+        return shell.processKey(ev, remotewm::shell::usageToQtKey(usage),
+                                static_cast<int>(remotewm::shell::toQtMods(mods).toInt()),
                                 ev.unicode ? QString::fromUcs4(&ev.unicode, 1) : QString());
     }
     void tap(in::Usage usage) {
@@ -1198,7 +1198,7 @@ struct Ui {
         mouse(w, QEvent::MouseButtonRelease, to);
     }
     static void key(QQuickWindow* w, bool press, int qtKey, Qt::KeyboardModifiers mods, const QString& text = {}) {
-        const in::Usage usage = rws::shell::qtKeyToUsage(qtKey);
+        const in::Usage usage = remotewm::shell::qtKeyToUsage(qtKey);
         QKeyEvent ev(press ? QEvent::KeyPress : QEvent::KeyRelease, qtKey, mods,
                      in::usageToQtNativeScancodeLinux(usage).value_or(0), 0, 0, press ? text : QString());
         QCoreApplication::sendEvent(w, &ev);
@@ -1478,7 +1478,7 @@ TEST(DesktopUi, DesktopsOverviewAndRunTimeModeSwitch) {
     EXPECT_EQ(Ui::visibleCount(again->contentItem(), "WindowFrame_QMLTYPE"), 0);
 }
 
-// ---------------- ADR 0011: agentless endpoints as RWS virtual desktops ----------------
+// ---------------- ADR 0011: agentless endpoints as RemoteWM virtual desktops ----------------
 
 TEST(DesktopAgentless, AnAgentlessEndpointIsItsOwnVirtualDesktopFillingTheWorkArea) {
     Rig r(topology({kFullHd}), false);

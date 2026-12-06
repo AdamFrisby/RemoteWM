@@ -15,15 +15,15 @@
 #include <mutex>
 #include <thread>
 
-#include "rws/rfb/apple_auth.h"
-#include "rws/rfb/client.h"
-#include "rws/rfb/memory_sink.h"
-#include "rws/rfb_testing/synthetic_server.h"
+#include "remotewm/rfb/apple_auth.h"
+#include "remotewm/rfb/client.h"
+#include "remotewm/rfb/memory_sink.h"
+#include "remotewm/rfb_testing/synthetic_server.h"
 #include "test_support.h"
 
-using namespace rws;
-using namespace rws::rfb;
-using namespace rws::rfb::test;
+using namespace remotewm;
+using namespace remotewm::rfb;
+using namespace remotewm::rfb::test;
 using ms = std::chrono::milliseconds;
 
 namespace {
@@ -432,8 +432,8 @@ struct ClientEvents : ISessionEvents {
     void waitingForServerApproval(std::chrono::milliseconds) override { ++approvals; }
 };
 
-rws::rfb::testing::SyntheticServerOptions macOptions() {
-    rws::rfb::testing::SyntheticServerOptions o;
+remotewm::rfb::testing::SyntheticServerOptions macOptions() {
+    remotewm::rfb::testing::SyntheticServerOptions o;
     o.version = "RFB 003.889\n";
     o.securityTypes = {30, 33, 36, 35};
     o.appleUsername = "alice";
@@ -444,7 +444,7 @@ rws::rfb::testing::SyntheticServerOptions macOptions() {
     return o;
 }
 
-ClientConfig cfgFor(const rws::rfb::testing::SyntheticServer& s) {
+ClientConfig cfgFor(const remotewm::rfb::testing::SyntheticServer& s) {
     ClientConfig c;
     c.port = s.port();
     c.session.handshakeTimeout = ms(5000);
@@ -454,7 +454,7 @@ ClientConfig cfgFor(const rws::rfb::testing::SyntheticServer& s) {
 }  // namespace
 
 TEST(AppleEndToEnd, Type30LoginAgainstSyntheticMac) {
-    rws::rfb::testing::SyntheticServer server(macOptions());
+    remotewm::rfb::testing::SyntheticServer server(macOptions());
     ASSERT_TRUE(server.start());
     MemoryFrameSink sink;
     ClientEvents ev;
@@ -475,7 +475,7 @@ TEST(AppleEndToEnd, Type30LoginAgainstSyntheticMac) {
 }
 
 TEST(AppleEndToEnd, Type33LoginWhenEnabled) {
-    rws::rfb::testing::SyntheticServer server(macOptions());
+    remotewm::rfb::testing::SyntheticServer server(macOptions());
     ASSERT_TRUE(server.start());
     MemoryFrameSink sink;
     ClientEvents ev;
@@ -497,7 +497,7 @@ TEST(AppleEndToEnd, Type33LoginWhenEnabled) {
 }
 
 TEST(AppleEndToEnd, WrongPasswordIsAuthenticationFailed) {
-    rws::rfb::testing::SyntheticServer server(macOptions());
+    remotewm::rfb::testing::SyntheticServer server(macOptions());
     ASSERT_TRUE(server.start());
     MemoryFrameSink sink;
     ClientEvents ev;
@@ -517,7 +517,7 @@ TEST(AppleEndToEnd, ApprovalWaitThenRunning) {
     auto o = macOptions();
     o.serverInitDelayMs = 1500;
     o.sendExtensionMessages = true;
-    rws::rfb::testing::SyntheticServer server(o);
+    remotewm::rfb::testing::SyntheticServer server(o);
     ASSERT_TRUE(server.start());
     MemoryFrameSink sink;
     ClientEvents ev;
@@ -542,7 +542,7 @@ TEST(AppleEndToEnd, ApprovalWaitThenRunning) {
 TEST(AppleEndToEnd, ApprovalNeverGivenTimesOut) {
     auto o = macOptions();
     o.serverInitDelayMs = 5000;
-    rws::rfb::testing::SyntheticServer server(o);
+    remotewm::rfb::testing::SyntheticServer server(o);
     ASSERT_TRUE(server.start());
     MemoryFrameSink sink;
     ClientEvents ev;

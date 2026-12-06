@@ -16,7 +16,7 @@ Rectangle {
         anchors.left: parent.left; anchors.leftMargin: Theme.s3
         anchors.verticalCenter: parent.verticalCenter
         spacing: Theme.s2
-        Text { text: "RWS"; color: Theme.textFaint; font.family: Theme.mono; font.pixelSize: Theme.fSm; font.bold: true; font.letterSpacing: 2; anchors.verticalCenter: parent.verticalCenter }
+        Text { text: "RemoteWM"; color: Theme.textFaint; font.family: Theme.mono; font.pixelSize: Theme.fSm; font.bold: true; font.letterSpacing: 2; anchors.verticalCenter: parent.verticalCenter }
         Repeater {
             model: workspace.workspaces
             Rectangle {
@@ -122,7 +122,7 @@ Rectangle {
         }
         Chip {
             visible: backend.coreState === "connecting" || backend.coreState === "lost"
-            text: backend.coreState === "lost" ? "\u25A0 CORE LOST \u00b7 reconnecting" : "\u25CB CONNECTING TO RWS-CORE"
+            text: backend.coreState === "lost" ? "\u25A0 CORE LOST \u00b7 reconnecting" : "\u25CB CONNECTING TO REMOTEWM-CORE"
             bold: true; fg: Theme.textOnAccent; bg: backend.coreState === "lost" ? Theme.danger : Theme.warn
             anchors.verticalCenter: parent.verticalCenter
             Accessible.role: Accessible.AlertMessage

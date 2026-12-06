@@ -1,4 +1,4 @@
-#include "rws/projection/xvnc_provider.h"
+#include "remotewm/projection/xvnc_provider.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -18,9 +18,9 @@
 #include <optional>
 #include <thread>
 
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::projection {
+namespace remotewm::projection {
 
 namespace {
 using SteadyClock = std::chrono::steady_clock;
@@ -267,7 +267,7 @@ Status XvncVirtualOutputProvider::ensureRuntimeDir() {
         const char* x = std::getenv("XDG_RUNTIME_DIR");
         base = (x && *x && ::access(x, W_OK) == 0) ? x : "/tmp";
     }
-    std::string tmpl = base + "/rws-xvnc-XXXXXX";
+    std::string tmpl = base + "/remotewm-xvnc-XXXXXX";
     if (!::mkdtemp(tmpl.data())) return fail(ErrorCode::IoError, "cannot create private runtime directory");
     dir_ = tmpl;  // mkdtemp creates it 0700
     ownsDir_ = true;
@@ -374,7 +374,7 @@ Status XvncVirtualOutputProvider::spawn(Output& o, PixelSize size) {
         "-rfbauth", o.passwdFile,
         "-auth", o.xauthFile,
         "-nolisten", "tcp",                 // no X11-over-TCP
-        "-desktop", "RWS " + o.spec.name,
+        "-desktop", "RemoteWM " + o.spec.name,
         "-AcceptSetDesktopSize=1",
     };
     auto argv = toArgv(args);
@@ -566,4 +566,4 @@ std::vector<XvncVirtualOutputProvider::OutputStatus> XvncVirtualOutputProvider::
     return v;
 }
 
-}  // namespace rws::projection
+}  // namespace remotewm::projection

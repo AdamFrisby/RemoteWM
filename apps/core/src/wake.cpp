@@ -6,12 +6,12 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
-#include "rws/network/probe.h"
-#include "rws/vault/secure_buffer.h"
-#include "rws/wol/sender.h"
+#include "remotewm/base/log.h"
+#include "remotewm/network/probe.h"
+#include "remotewm/vault/secure_buffer.h"
+#include "remotewm/wol/sender.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 using session::SessionEvent;
 using session::SessionState;
@@ -102,7 +102,7 @@ Status Core::wake(const v1::Endpoint& e, ResultMap* result) {
         if (!relay.record.has(companion_client::Scope::RelayWake))
             return fail(ErrorCode::PermissionDenied, "relay '" + relay.name +
                                                          "' did not grant this controller the relay.wake scope; re-enrol with "
-                                                         "`rws-companion enrol-code --scopes health,relay.wake`");
+                                                         "`remotewm-companion enrol-code --scopes health,relay.wake`");
     }
     auto sr = ensureSession(e);
     if (!sr) return std::unexpected(sr.error());
@@ -273,4 +273,4 @@ void Core::autoConnect(const v1::Endpoint& e) {
     }
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

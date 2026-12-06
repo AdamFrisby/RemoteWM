@@ -1,4 +1,4 @@
-// Wiring for worker features beyond the plain desktop (implemented by rws-rdp-worker, see
+// Wiring for worker features beyond the plain desktop (implemented by remotewm-rdp-worker, see
 // workers/rdp/README.md): RDP Gateway pins, drive redirection, display / monitor requests and
 // the audio output state. Everything here is protocol-neutral on the core side: a worker that
 // does not implement a feature simply never reports it.
@@ -11,9 +11,9 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::core {
+namespace remotewm::core {
 namespace {
 const char* kLog = "core.features";
 
@@ -259,4 +259,4 @@ void Core::registerDisplayCommands() {
                     });
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

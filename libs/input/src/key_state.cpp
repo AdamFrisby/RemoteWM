@@ -1,8 +1,8 @@
-#include "rws/input/key_state.h"
+#include "remotewm/input/key_state.h"
 
 #include <algorithm>
 
-namespace rws::input {
+namespace remotewm::input {
 
 bool PressedStateTracker::keyDown(const SessionId& target, Usage physical, const KeyEvent& sent) {
     auto& s = states_[target];
@@ -105,4 +105,4 @@ std::uint64_t PressedStateTracker::generation(const SessionId& target) const {
     return it == states_.end() ? 0 : it->second.generation;
 }
 
-}  // namespace rws::input
+}  // namespace remotewm::input

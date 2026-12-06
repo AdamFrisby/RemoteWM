@@ -1,5 +1,5 @@
-// rws-rdp-worker: one RDP session per process (design §20.2, §25; docs/protocol/worker-launch.md).
-//   rws-rdp-worker --session-id <uuid> --ipc <socket-path> --token-stdin
+// remotewm-rdp-worker: one RDP session per process (design §20.2, §25; docs/protocol/worker-launch.md).
+//   remotewm-rdp-worker --session-id <uuid> --ipc <socket-path> --token-stdin
 //                  [--fd-rings | --legacy-shm] [--allow-inline-credentials | --forbid-inline-credentials]
 // Frame rings: sealed memfd announced with the descriptor attached (fd mode) or a named POSIX shm
 // ring (legacy mode). Credentials (session AND gateway): one-shot descriptor (always accepted) or,
@@ -28,7 +28,7 @@
 #include <span>
 
 // frame_ring.h has a member named `slots`: it must precede every Qt header (Qt keyword macro).
-#include "rws/frame/frame_ring.h"
+#include "remotewm/frame/frame_ring.h"
 
 #include <QCoreApplication>
 #include <QTimer>
@@ -38,20 +38,20 @@
 #include "frame_transport.pb.h"
 #include "worker_control.pb.h"
 
-#include "rws/base/ids.h"
-#include "rws/base/log.h"
-#include "rws/input/keymap.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/client.h"
-#include "rws/rdp/engine.h"
-#include "rws/rdp/logic.h"
-#include "rws/rdp/rail.h"
-#include "rws/vault/credential_delivery.h"  // also brings vault::UniqueFd / SecureBuffer
+#include "remotewm/base/ids.h"
+#include "remotewm/base/log.h"
+#include "remotewm/input/keymap.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/client.h"
+#include "remotewm/rdp/engine.h"
+#include "remotewm/rdp/logic.h"
+#include "remotewm/rdp/rail.h"
+#include "remotewm/vault/credential_delivery.h"  // also brings vault::UniqueFd / SecureBuffer
 
 #include "file_clip_bridge.h"  // clipboard files, ADR 0012
 
-using namespace rws;
-namespace pb = rws::v1;
+using namespace remotewm;
+namespace pb = remotewm::v1;
 using rdp::RdpEngine;
 
 namespace {
@@ -62,7 +62,7 @@ constexpr const char* kWorkerVersion = "0.1.0";
 
 // ---- Transition switches: the integrator flips these two lines once core + shell are migrated. ----
 // Frame rings as sealed memfds passed over IPC (security review 2026-12-05 finding 4). While false the
-// worker publishes named POSIX shm rings unless started with --fd-rings or RWS_FD_RINGS=1.
+// worker publishes named POSIX shm rings unless started with --fd-rings or REMOTEWM_FD_RINGS=1.
 constexpr bool kFdRingsByDefault = true;
 // ProvideCredential.inline_secret accepted (finding 3). While true an inline secret is accepted with a
 // deprecation warning unless the worker is started with --forbid-inline-credentials; once false it is
@@ -180,7 +180,7 @@ public:
         // Without a compiled-in backend rdpsnd is never negotiated (capability stays false).
         if (rdp::pulseBackendBuilt())
             audio_ = std::make_unique<rdp::AudioPlayer>(
-                rdp::makePulseBackendFactory("Remote Workspace Shell", "RDP session " + session.toString().substr(0, 8)),
+                rdp::makePulseBackendFactory("RemoteWM", "RDP session " + session.toString().substr(0, 8)),
                 [this](const rdp::AudioStatus& st) { toMain([this, st] { onAudioStatus(st); }); });
     }
 
@@ -407,7 +407,7 @@ private:
         if (c.has_drive_redirection() && c.drive_redirection().enabled()) {
             p.drive.enabled = true;
             p.drive.path = c.drive_redirection().directory();
-            p.drive.name = c.drive_redirection().name().empty() ? "RWS" : c.drive_redirection().name();
+            p.drive.name = c.drive_redirection().name().empty() ? "RemoteWM" : c.drive_redirection().name();
             p.drive.readOnly = c.drive_redirection().read_only();
         }
         if (c.connect_timeout_ms()) p.connectTimeoutMs = c.connect_timeout_ms();
@@ -1065,7 +1065,7 @@ private:
         if (in.has_keyboard()) {
             const auto& k = in.keyboard();
             if (k.physical_usage() != 0 && k.preference() != pb::INPUT_ENCODING_PREFERENCE_UNICODE) {
-                // Accept both a bare page-0x07 usage id and the page-qualified form used by rws::input.
+                // Accept both a bare page-0x07 usage id and the page-qualified form used by remotewm::input.
                 const input::Usage usage = k.physical_usage() < 0x10000u ? (0x00070000u | k.physical_usage()) : k.physical_usage();
                 if (auto sc = input::usageToRdpScancode(usage); sc && !sc->extended1) {
                     (void)engine_->sendKey(sc->code, sc->extended, k.pressed());
@@ -1628,14 +1628,14 @@ void RingSink::destroySurface() {
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
-    log::setProcessName("rws-rdp-worker");
+    log::setProcessName("remotewm-rdp-worker");
     QString ipcPath;
     std::optional<SessionId> session;
     bool tokenStdin = false;
-    const char* usage = "usage: rws-rdp-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n"
+    const char* usage = "usage: remotewm-rdp-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n"
                         "       [--fd-rings | --legacy-shm] [--allow-inline-credentials | --forbid-inline-credentials]\n";
     WorkerOptions options;
-    if (const char* v = std::getenv("RWS_FD_RINGS"); v && *v) options.fdRings = std::strcmp(v, "0") != 0;
+    if (const char* v = std::getenv("REMOTEWM_FD_RINGS"); v && *v) options.fdRings = std::strcmp(v, "0") != 0;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--session-id" && i + 1 < argc) session = SessionId::parse(argv[++i]);
@@ -1647,7 +1647,7 @@ int main(int argc, char** argv) {
         else if (a == "--forbid-inline-credentials" || a == "--no-inline-credentials") options.allowInlineCredentials = false;
         else if (a == "--version") {
             const auto h264 = RdpEngine::h264Support();
-            std::printf("rws-rdp-worker %s (FreeRDP %s)\nh264: %s (%s)\n", kWorkerVersion, RdpEngine::freerdpVersion().c_str(),
+            std::printf("remotewm-rdp-worker %s (FreeRDP %s)\nh264: %s (%s)\n", kWorkerVersion, RdpEngine::freerdpVersion().c_str(),
                         h264.available() ? "available" : "unavailable", h264.detail.c_str());
             return 0;
         } else {
@@ -1674,7 +1674,7 @@ int main(int argc, char** argv) {
         for (std::size_t i = 0; i < hex.size(); ++i) v[i] = 0;
     }
     if (bad) {
-        std::fprintf(stderr, "rws-rdp-worker: invalid token on stdin\n");
+        std::fprintf(stderr, "remotewm-rdp-worker: invalid token on stdin\n");
         return 2;
     }
     {

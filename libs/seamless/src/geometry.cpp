@@ -1,9 +1,9 @@
-#include "rws/seamless/geometry.h"
+#include "remotewm/seamless/geometry.h"
 
 #include <algorithm>
 #include <cmath>
 
-namespace rws::seamless {
+namespace remotewm::seamless {
 
 namespace {
 std::int32_t sat(double v) {
@@ -48,4 +48,4 @@ Rect localDeltaToRemoteRect(const Rect& remoteRect, double scale, double dx, dou
     return out;
 }
 
-}  // namespace rws::seamless
+}  // namespace remotewm::seamless

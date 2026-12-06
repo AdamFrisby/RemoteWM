@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RemoteWM
+Comment=Spatial workspace for remote computers
+Exec=remotewm-shell
+Icon=remotewm-shell
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupWMClass=remotewm-shell

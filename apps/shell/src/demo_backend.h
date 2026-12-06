@@ -1,5 +1,5 @@
 // Synthetic backend: fake endpoints, workspaces and animated test-pattern surfaces so every part of the UI can
-// be exercised with `rws-shell --demo`. Nothing here touches the network or stores secrets; workspaces and
+// be exercised with `remotewm-shell --demo`. Nothing here touches the network or stores secrets; workspaces and
 // topology profiles are kept in memory only.
 #pragma once
 #include <QHash>
@@ -7,7 +7,7 @@
 #include <QTimer>
 #include <memory>
 
-#include "rws/render/test_pattern_source.h"
+#include "remotewm/render/test_pattern_source.h"
 #include "shell_backend.h"
 
 class DemoAppSource;  // painted application window with its own surface (demo_desktop.cpp)
@@ -17,21 +17,21 @@ class DemoBackend : public ShellBackend {
 public:
     // `desk`: the display arrangement the demo workspaces are "saved for" (their home topology). With several
     // displays the workspaces spread across them, so removing displays later shows the remap (§11.5).
-    explicit DemoBackend(const rws::layout::Topology& desk = {}, QObject* parent = nullptr);
+    explicit DemoBackend(const remotewm::layout::Topology& desk = {}, QObject* parent = nullptr);
     ~DemoBackend() override;
 
     QString persistenceLabel() const override { return QStringLiteral("memory only (demo backend)"); }
-    void saveWorkspace(const rws::layout::WorkspaceLayout& layout, bool activate) override;
-    void saveTopologyProfile(const rws::layout::TopologyProfile& profile) override;
+    void saveWorkspace(const remotewm::layout::WorkspaceLayout& layout, bool activate) override;
+    void saveTopologyProfile(const remotewm::layout::TopologyProfile& profile) override;
     bool setWorkspaceProtected(const QString& workspaceId, bool protect) override;
     bool invokeCommand(const QString& id, const QVariantMap& args = {}) override;
     QString commandUnavailableReason(const QString& id) const override { return m_unsupported.value(id); }
-    void sendKey(const rws::SessionId& session, const rws::input::KeyEvent& ev, quint64 windowId) override;
-    void sendPointer(const rws::SessionId& session, const rws::input::PointerEvent& ev, quint32 buttons,
+    void sendKey(const remotewm::SessionId& session, const remotewm::input::KeyEvent& ev, quint64 windowId) override;
+    void sendPointer(const remotewm::SessionId& session, const remotewm::input::PointerEvent& ev, quint32 buttons,
                      quint64 windowId, const QString& surfaceId) override;
-    void releaseAllInput(const rws::SessionId& session) override;
+    void releaseAllInput(const remotewm::SessionId& session) override;
     void reportFocus(const FocusReport& focus) override;
-    bool requestRemoteResize(const rws::SessionId& session, const QSize& pixels) override;
+    bool requestRemoteResize(const remotewm::SessionId& session, const QSize& pixels) override;
     QString addEndpoint(const QVariantMap& spec) override;
     void submitSecret(const QString& requestId, const QString& secret) override;
     void windowCommand(const QString& windowId, const QString& action, const QRect& rect = {}) override;
@@ -60,7 +60,7 @@ public:
     void setOtherClientAttached(bool attached);
     // The second client maximises a window for ITS (larger) work area: this client shows it scaled to fit.
     void simulateOtherClientMaximise(const QString& windowId);
-    // A lived-in starting point for `rws-shell --demo --mode desktop`: three named desktops, pinned applications
+    // A lived-in starting point for `remotewm-shell --demo --mode desktop`: three named desktops, pinned applications
     // and a placement history written for a 1920x1080 display (other arrangements get it scaled). Not used by
     // tests, which start from an empty history.
     void seedDesktopDemo();
@@ -82,13 +82,13 @@ public:
     QSize lastResizeRequest() const { return m_lastResize; }
 
 private:
-    static bool seamlessHost(const QString& alias);  // demo hosts with seamless windows (rws-host tier)
+    static bool seamlessHost(const QString& alias);  // demo hosts with seamless windows (remotewm-host tier)
     struct Endpoint {
         QString id, name, alias, os, protocol, sessionMode, state, detail, freshness, trustZone, colour, address;
         int slot = 0, latencyMs = -1, frameAgeSec = 0;
         bool canWake = false, suppressed = false;
         QSize size;
-        std::shared_ptr<rws::render::TestPatternFrameSource> source;
+        std::shared_ptr<remotewm::render::TestPatternFrameSource> source;
         QVariantList desktops;
     };
     struct Win {
@@ -119,7 +119,7 @@ private:
     Endpoint* epForSession(const QString& sessionId);
     QString sessionId(const Endpoint& e) const;
     void addDemoEndpoint(Endpoint e, int variant);
-    void buildWorkspaces(const rws::layout::Topology& desk);
+    void buildWorkspaces(const remotewm::layout::Topology& desk);
     QVariantMap endpointRow(const Endpoint& e) const;
     void publishEndpoints();
     void publishWorkspaces();

@@ -1,8 +1,8 @@
-#include "rws/layout/stability.h"
+#include "remotewm/layout/stability.h"
 #include "test_support.h"
 
-using namespace rws::layout;
-using namespace rws::layout::test;
+using namespace remotewm::layout;
+using namespace remotewm::layout::test;
 using std::chrono::milliseconds;
 
 namespace {
@@ -240,7 +240,7 @@ TEST(Solver, DisplayMatrixMixedScaleAndOrientation) {  // §39.4
             long pixelArea = 0;
             for (std::size_t i = 0; i < zones->size(); ++i) {
                 TilePlacement tp;
-                tp.id = rws::TileId{deterministicUuid(tpl + std::to_string(i))};
+                tp.id = remotewm::TileId{deterministicUuid(tpl + std::to_string(i))};
                 tp.endpointAlias = "e" + std::to_string(i);
                 tp.zone = (*zones)[i].name;
                 ws.tiles.push_back(tp);
@@ -268,7 +268,7 @@ TEST(Solver, WorkspaceVariantsAndProjectionSemantics) {
     EXPECT_EQ(v.find(p.id)->name, "Code");  // DISP-005/006
 
     // §11.10: unavailable projection keeps its tile in place with an overlay state
-    ws.tiles[3].projection = rws::ProjectionId{deterministicUuid("proj")};
+    ws.tiles[3].projection = remotewm::ProjectionId{deterministicUuid("proj")};
     ws.tiles[3].sourceLabel = "Presentation Space";
     const SolvedLayout base = solveOk(ws, p, desk);
     TemporaryState temp;

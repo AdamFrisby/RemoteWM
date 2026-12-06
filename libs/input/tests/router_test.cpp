@@ -5,10 +5,10 @@
 #include <random>
 #include <set>
 
-#include "rws/input/router.h"
+#include "remotewm/input/router.h"
 
-using namespace rws;
-using namespace rws::input;
+using namespace remotewm;
+using namespace remotewm::input;
 
 namespace {
 constexpr std::uint64_t ms = 1'000'000;

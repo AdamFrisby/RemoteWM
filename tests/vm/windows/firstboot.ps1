@@ -1,4 +1,4 @@
-# First-boot configuration of the RWS Windows 11 test VM (scripts/winvm.sh create).
+# First-boot configuration of the RemoteWM Windows 11 test VM (scripts/winvm.sh create).
 # Runs as SYSTEM from the RWS-FirstBoot scheduled task (registered during the specialize pass) at every boot
 # until it has completed once. Progress goes to C:\rws-setup\firstboot.log and to COM1, which the host
 # captures in <vm dir>/logs/serial.log. Never logs secrets (it never sees passwords: accounts come from
@@ -149,7 +149,7 @@ if (Test-Sshd) {
     exit 1
 }
 
-# --- Ports reserved for rws-host (companion 7443 / agent 7444) are opened by that stream, not here.
+# --- Ports reserved for remotewm-host (companion 7443 / agent 7444) are opened by that stream, not here.
 
 # --- Remove the copies of the answer file Windows keeps (they contain the account passwords).
 foreach ($f in 'C:\Windows\Panther\unattend.xml', 'C:\Windows\Panther\Unattend\unattend.xml', 'C:\Windows\Panther\autounattend.xml') {

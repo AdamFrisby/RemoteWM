@@ -1,10 +1,10 @@
-// FreeRDP last-error -> rws error mapping (compat module; pinned to FreeRDP 3.x error.h).
+// FreeRDP last-error -> remotewm error mapping (compat module; pinned to FreeRDP 3.x error.h).
 #include <freerdp/error.h>
 #include <freerdp/freerdp.h>
 
-#include "rws/rdp/logic.h"
+#include "remotewm/rdp/logic.h"
 
-namespace rws::rdp {
+namespace remotewm::rdp {
 
 RdpError mapFreeRdpError(std::uint32_t code) {
     auto mk = [code](ErrorCode ec, RdpErrorKind kind, const char* what) {
@@ -105,4 +105,4 @@ std::optional<RdpError> classifyCapabilityRefusal(std::uint32_t code, const GfxN
     return RdpError{Error{ErrorCode::Unsupported, std::move(msg)}, RdpErrorKind::Capability, code};
 }
 
-}  // namespace rws::rdp
+}  // namespace remotewm::rdp

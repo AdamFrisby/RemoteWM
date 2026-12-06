@@ -1,4 +1,4 @@
-# Toggle console auto-logon on the RWS Windows test VM (scripts/winvm.sh autologon on|off [user]).
+# Toggle console auto-logon on the RemoteWM Windows test VM (scripts/winvm.sh autologon on|off [user]).
 # Runs over SSH as rwsadmin. Input arrives on stdin, never on the command line:
 #   line 1: on | off
 #   line 2: account name

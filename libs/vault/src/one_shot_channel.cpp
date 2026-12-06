@@ -1,4 +1,4 @@
-#include "rws/vault/one_shot_channel.h"
+#include "remotewm/vault/one_shot_channel.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -11,9 +11,9 @@
 #include <cstdint>
 #include <cstring>
 
-namespace rws::vault {
+namespace remotewm::vault {
 namespace {
-constexpr std::uint8_t kFrameMagic[4] = {'R', 'W', 'S', '1'};
+constexpr std::uint8_t kFrameMagic[4] = {'R', 'W', 'M', '1'};
 using Clock = std::chrono::steady_clock;
 
 Status waitFor(int fd, short events, Clock::time_point deadline) {
@@ -157,4 +157,4 @@ Result<SecureBuffer> receiveCredentialOneShot(int fd, std::chrono::milliseconds 
     return receiveSecret(std::move(owned), kMaxCredentialOneShotBytes, timeout);
 }
 
-}  // namespace rws::vault
+}  // namespace remotewm::vault

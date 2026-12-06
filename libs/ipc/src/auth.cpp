@@ -1,4 +1,4 @@
-#include "rws/ipc/auth.h"
+#include "remotewm/ipc/auth.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -9,7 +9,7 @@
 #include "core_api.pb.h"
 #include "worker_control.pb.h"
 
-namespace rws::ipc {
+namespace remotewm::ipc {
 
 Result<std::string> generateToken(std::size_t bytes) {
     if (bytes == 0 || bytes > 4096) return fail(ErrorCode::InvalidArgument, "token size out of range");
@@ -85,4 +85,4 @@ Result<std::uint32_t> verifyClientHello(const v1::Hello& hello, std::string_view
     return negotiateVersion(hello.min_schema_version(), hello.schema_version());
 }
 
-}  // namespace rws::ipc
+}  // namespace remotewm::ipc

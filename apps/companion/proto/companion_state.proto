@@ -1,7 +1,7 @@
-// On-disk formats of rws-companion (proto3 JSON mapping, snake_case field names).
+// On-disk formats of remotewm-companion (proto3 JSON mapping, snake_case field names).
 // Not part of the wire contract.
 syntax = "proto3";
-package rws.companion.state.v1;
+package remotewm.companion.state.v1;
 
 message AllowedEndpointEntry {
   string mac = 1;
@@ -41,25 +41,25 @@ message ProjectionSection {
   string runtime_dir = 5;
 }
 
-// Where the local rws-seamless-agent listens. At most one of the two; both empty: Unsupported.
+// Where the local remotewm-seamless-agent listens. At most one of the two; both empty: Unsupported.
 message SeamlessSection {
   string agent_unix_socket = 1;  // absolute path of the agent's 0600 unix socket (preferred)
   uint32 agent_tcp_port = 2;     // agent --listen-tcp PORT; always dialled on 127.0.0.1
 }
 
 // RemoteWM native stream (ADR 0013, scope `stream`). Absent: start_stream answers Unsupported.
-// Linux rws-companion: one rws-stream-host process per session on `display`. rws-host: in-process capture.
+// Linux remotewm-companion: one remotewm-stream-host process per session on `display`. remotewm-host: in-process capture.
 message StreamSection {
   bool enabled = 1;
   string display = 2;          // X display to capture (Linux; default $DISPLAY of the companion)
-  string host_path = 3;        // rws-stream-host executable (Linux; default: next to the companion binary)
+  string host_path = 3;        // remotewm-stream-host executable (Linux; default: next to the companion binary)
   uint32 udp_port = 4;         // fixed UDP port for the sender (0 = ephemeral; one session at a time when fixed)
   string codec = 5;            // default codec (default tiles-zstd)
   uint32 max_sessions = 6;     // concurrent stream sessions (default 2)
   uint32 max_fps = 7;          // default 60
 }
 
-// $XDG_CONFIG_HOME/rws-companion/config.json
+// $XDG_CONFIG_HOME/remotewm-companion/config.json
 message ConfigFile {
   string name = 1;
   string listen_address = 2;
@@ -78,7 +78,7 @@ message ControllerRecord {
   repeated string scopes = 3;
   int64 enrolled_at_unix_ms = 4;
 }
-// $XDG_STATE_HOME/rws-companion/controllers.json
+// $XDG_STATE_HOME/remotewm-companion/controllers.json
 message ControllersFile {
   repeated ControllerRecord controllers = 1;
 }
@@ -89,12 +89,12 @@ message PendingEnrolment {
   repeated string scopes = 3;
   uint32 failed_attempts = 4;
 }
-// $XDG_STATE_HOME/rws-companion/pending_enrolments.json
+// $XDG_STATE_HOME/remotewm-companion/pending_enrolments.json
 message PendingFile {
   repeated PendingEnrolment pending = 1;
 }
 
-// Controller side (rws::companion_client::CompanionStore): <dir>/companions.json
+// Controller side (remotewm::companion_client::CompanionStore): <dir>/companions.json
 message EnrolledCompanion {
   string companion_id = 1;
   string name = 2;

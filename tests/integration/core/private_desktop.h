@@ -9,23 +9,23 @@
 
 #include "core_fixture.h"
 
-namespace rws_core_test {
+namespace remotewm_core_test {
 
-// A private X desktop with its own rws-seamless-agent on a loopback TCP port: Xvfb + openbox +
+// A private X desktop with its own remotewm-seamless-agent on a loopback TCP port: Xvfb + openbox +
 // xterms. Nobody else can hold a controller slot or input on it, so tests on it are deterministic.
-// The agent binary is `rws-seamless-agent` next to the test binary (configure `tools/seamless-agent`
-// into the build) or RWS_SEAMLESS_AGENT_BIN.
+// The agent binary is `remotewm-seamless-agent` next to the test binary (configure `tools/seamless-agent`
+// into the build) or REMOTEWM_SEAMLESS_AGENT_BIN.
 class PrivateDesktop {
 public:
     ~PrivateDesktop() { stop(); }
     static QString agentBinary() {
-        const QString env = qEnvironmentVariable("RWS_SEAMLESS_AGENT_BIN");
+        const QString env = qEnvironmentVariable("REMOTEWM_SEAMLESS_AGENT_BIN");
         if (!env.isEmpty()) return QFile::exists(env) ? env : QString();
-        const QString local = QCoreApplication::applicationDirPath() + "/rws-seamless-agent";
+        const QString local = QCoreApplication::applicationDirPath() + "/remotewm-seamless-agent";
         return QFile::exists(local) ? local : QString();
     }
     static bool available() { return !agentBinary().isEmpty() && have("Xvfb") && have("openbox") && have("xterm"); }
-    static const char* missing() { return "needs Xvfb, openbox, xterm and rws-seamless-agent (next to the test binary, or RWS_SEAMLESS_AGENT_BIN)"; }
+    static const char* missing() { return "needs Xvfb, openbox, xterm and remotewm-seamless-agent (next to the test binary, or REMOTEWM_SEAMLESS_AGENT_BIN)"; }
 
     bool start() {
         // -displayfd picks a free display number and reports it once the server accepts clients.
@@ -47,7 +47,7 @@ public:
     void xterm(const QString& title, const QString& geometry, const QString& command) {
         spawn("xterm", {"-T", title, "-geometry", geometry, "-e", "sh", "-c", command});
     }
-    // Any long-running X client on this desktop (stopped with it), e.g. rws-dnd-target / rws-dnd-source.
+    // Any long-running X client on this desktop (stopped with it), e.g. remotewm-dnd-target / remotewm-dnd-source.
     void app(const QString& program, const QStringList& args) { spawn(program, args); }
     static QString helper(const char* name) {
         const QString local = QCoreApplication::applicationDirPath() + "/" + QString::fromLatin1(name);
@@ -115,4 +115,4 @@ private:
     quint16 port_ = 0;
 };
 
-}  // namespace rws_core_test
+}  // namespace remotewm_core_test

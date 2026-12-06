@@ -11,7 +11,7 @@ PROTO = {0: 'rdp', 1: 'tls', 2: 'nla', 8: 'nla-ex'}
 
 def probe(host, port, requested):
     s = socket.create_connection((host, port), timeout=10)
-    cookie = b'Cookie: mstshash=rws\r\n'
+    cookie = b'Cookie: mstshash=remotewm\r\n'
     neg = struct.pack('<BBHI', 1, 0, 8, requested)
     x224 = bytes([6 + len(cookie) + len(neg), 0xE0, 0, 0, 0, 0, 0]) + cookie + neg
     s.sendall(struct.pack('>BBH', 3, 0, 4 + len(x224)) + x224)

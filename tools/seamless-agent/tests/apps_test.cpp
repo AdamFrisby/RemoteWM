@@ -7,7 +7,7 @@
 #include "apps.h"
 #include "image.h"
 
-using namespace rws::agent;
+using namespace remotewm::agent;
 using V = std::vector<std::string>;
 
 TEST(AgentExec, SplitsArgumentsAndHandlesFieldCodes) {

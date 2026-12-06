@@ -3,7 +3,7 @@
 A reproducible Windows 11 Enterprise (evaluation) VM under KVM, the test bed of ADR 0011:
 
 - **tier 0 (agentless)**: RDP with NLA and RemoteApp (RAIL) against a stock Windows install;
-- **tier 1**: the installed Windows `rws-host`, deployed on top of the clean image by the rws-host stream.
+- **tier 1**: the installed Windows `remotewm-host`, deployed on top of the clean image by the remotewm-host stream.
 
 Everything is driven by `scripts/winvm.sh`. Templates and guest-side scripts live in `tests/vm/windows/`.
 
@@ -15,7 +15,7 @@ Everything is driven by `scripts/winvm.sh`. Templates and guest-side scripts liv
 - The Windows 11 Enterprise evaluation ISO (default path is in the script; override with `WINVM_ISO=...`).
   It is referenced in place, never copied into the repo.
 - About 30 GB free under `/mnt/data` (disk image is an 80 GB sparse qcow2).
-- The `rws-dev` Docker image for `rdp-check` (it runs `xfreerdp3` in a throwaway container).
+- The `remotewm-dev` Docker image for `rdp-check` (it runs `xfreerdp3` in a throwaway container).
 
 ## Layout
 
@@ -47,9 +47,9 @@ std VGA. Headless: QEMU's VNC console on 127.0.0.1 and a QMP socket. Only emulat
 |---|---|---|
 | 13391 (TCP+UDP) | 3389 | RDP (NLA) |
 | 12222 | 22 | OpenSSH (key-only, `rwsadmin`, PowerShell shell) |
-| 13443 | 7443 | reserved: `rws-host` companion (the rws-host stream opens the guest firewall) |
-| 13444 | 7444 | reserved: `rws-host` agent |
-| 7445 (UDP) | 7445 | `rws-host` native stream (ADR 0013; rws-host config `"stream": {"udp_port": 7445}`; same number on both sides because rws-host announces its own port). Added to a running VM with QMP `human-monitor-command` `hostfwd_add udp:127.0.0.1:7445-:7445`; `scripts/winvm.sh start` adds it (`WINVM_EXTRA_UDP_FWDS`) |
+| 13443 | 7443 | reserved: `remotewm-host` companion (the remotewm-host stream opens the guest firewall) |
+| 13444 | 7444 | reserved: `remotewm-host` agent |
+| 7445 (UDP) | 7445 | `remotewm-host` native stream (ADR 0013; remotewm-host config `"stream": {"udp_port": 7445}`; same number on both sides because remotewm-host announces its own port). Added to a running VM with QMP `human-monitor-command` `hostfwd_add udp:127.0.0.1:7445-:7445`; `scripts/winvm.sh start` adds it (`WINVM_EXTRA_UDP_FWDS`) |
 | 5959 | — | QEMU VNC console (display :59, no password; it shows the physical console, not RDP sessions) |
 
 ## Accounts
@@ -99,18 +99,18 @@ The VM must be stopped. Each snapshot is a qcow2 internal snapshot plus a copy o
 
 ```sh
 scripts/winvm.sh stop
-scripts/winvm.sh snapshot rws-host --force   # tier 1 image after installing rws-host
+scripts/winvm.sh snapshot remotewm-host --force   # tier 1 image after installing remotewm-host
 scripts/winvm.sh revert clean                # back to stock Windows (tier 0)
 scripts/winvm.sh snapshots
 scripts/winvm.sh start
 ```
 
-`clean` = tier 0, nothing from RWS installed (only the test-bed configuration above). Streams that install software
-should save their own snapshot (e.g. `rws-host`) rather than overwrite `clean`.
+`clean` = tier 0, nothing from RemoteWM installed (only the test-bed configuration above). Streams that install software
+should save their own snapshot (e.g. `remotewm-host`) rather than overwrite `clean`.
 
 ### Auto-logon
 
-Off by default: RDP must create its own sessions. Per-window capture in `rws-host` needs an interactive console
+Off by default: RDP must create its own sessions. Per-window capture in `remotewm-host` needs an interactive console
 session, so:
 
 ```sh
@@ -131,7 +131,7 @@ another user asks the console user to give up the session.
 
 ### A throwaway second instance
 
-The main VM is shared (the rws-host stream keeps an auto-logon console session in it, which blocks RDP logins by
+The main VM is shared (the remotewm-host stream keeps an auto-logon console session in it, which blocks RDP logins by
 other users on client Windows). For an isolated test, clone the clean snapshot into another directory and run it on
 other ports with the same script:
 
@@ -148,7 +148,7 @@ scripts/winvm.sh start; ...; scripts/winvm.sh stop; rm -rf $C $T
 
 Check that the ports are free first (`ss -ltn`): the Linux test VMs use 13392-13395 and 12223-12225.
 
-### Console session of the rws-host account (`rwshost`)
+### Console session of the remotewm-host account (`rwshost`)
 
 Per-window capture stops while the console is locked. Checked and set on the main VM (2026-12-06): `rwshost` is
 the auto-logon console user (session 1, Active, no `LogonUI.exe`), screen saver off (`ScreenSaveActive=0`,
@@ -161,26 +161,26 @@ account) and `DelayLockInterval=0xffffffff` ("never require sign-in after away")
 ### A tier-1 client without RDP (`scripts/winhost-client.sh`)
 
 ```sh
-scripts/winhost-client.sh up                 # core "laptop": enrols with rws-host (code from `rws-host.exe --enrol`
+scripts/winhost-client.sh up                 # core "laptop": enrols with remotewm-host (code from `remotewm-host.exe --enrol`
                                              # run as rwshost, passed on stdin), endpoint win11, connect
-RWS_WH_CLIENT=b scripts/winhost-client.sh up # a second, independent client ("desk")
-scripts/winhost-client.sh shell              # rws-shell --mode desktop
+REMOTEWM_WH_CLIENT=b scripts/winhost-client.sh up # a second, independent client ("desk")
+scripts/winhost-client.sh shell              # remotewm-shell --mode desktop
 scripts/winhost-client.sh shot NAME 'SCRIPT' # offscreen screenshot under /mnt/data/RemoteWM/fixes/shots
 scripts/winhost-client.sh down
 ```
 
 The endpoint keeps its RDP profile but core does not open it (ADR 0011 tier 1, `desktop_session=auto`): the
-session's transport is the companion's seamless tunnel, so the console session rws-host captures is never taken
+session's transport is the companion's seamless tunnel, so the console session remotewm-host captures is never taken
 over (`quser` still shows `rwshost` Active on the console). Verified 2026-12-06: Notepad, Calculator, Terminal and
 File Explorer as framed windows with icons (Calculator: none, packaged app), launched from the start menu with the
 real catalogue and host statistics, typing (Notepad, Terminal), maximise / restore, resize, close, two clients at
 once with presence and the other client's focus colour (`docs/testing/evidence/tier1-windows-*.png`).
 Fixed (2026-12-06): the shell's `--script text` verb lost Shift on some characters typed into Notepad (`AbC >x !Y`
 arrived as `AbC .x 1y`, `docs/testing/evidence/tier1-windows-notepad-text-burst-before.png`). The shell sent the
-right keysyms and rws-host injected the right Shift + key sequence (Windows Terminal got the same burst
+right keysyms and remotewm-host injected the right Shift + key sequence (Windows Terminal got the same burst
 byte-exact); Windows 11 Notepad reads the modifier state late once its input backs up, so in a burst Shift was
 already up (or down) again when it got to the key. Interactive typing had the same exposure whenever key events
-arrived bunched up. rws-host now paces injected keys (`hosts/rws-host/windows/key_plan.h` `InputPacer`: a key
+arrived bunched up. remotewm-host now paces injected keys (`hosts/remotewm-host/windows/key_plan.h` `InputPacer`: a key
 press at most every 10 ms in a burst, a modifier change 40 ms after the keys before it, plus a sent `WM_NULL`);
 typing speed is never delayed. Burst-typed mixed case, symbols and held-Shift typing now arrive byte-exact
 (`docs/testing/evidence/tier1-windows-notepad-text-burst-paced.png`). Typing as `VK_PACKET` was tried and
@@ -189,11 +189,11 @@ rejected: Notepad turned bursts of them into wrong characters. Note that Notepad
 
 ### Native stream to the console (ADR 0013)
 
-rws-host (config `{"port": 7443, "stream": {"enabled": true, "udp_port": 7445}}` in `rwshost`'s
-`%LOCALAPPDATA%\RWS Host\config.json`) answers `start_stream`; a controller enrolled with scope `stream`
-(`rws-host.exe --enrol --scopes health,stream` run as `rwshost`, then `rws companion enrol 127.0.0.1:13443 --code-stdin
---scopes health,stream`) shows the console desktop through `rws-stream-worker` (UDP to 127.0.0.1:7445). Verified
-2026-12-06 from a Linux rws-core / rws-shell in the `rws-stream` container (`--network host`): DXGI Desktop
+remotewm-host (config `{"port": 7443, "stream": {"enabled": true, "udp_port": 7445}}` in `rwshost`'s
+`%LOCALAPPDATA%\RemoteWM Host\config.json`) answers `start_stream`; a controller enrolled with scope `stream`
+(`remotewm-host.exe --enrol --scopes health,stream` run as `rwshost`, then `remotewm companion enrol 127.0.0.1:13443 --code-stdin
+--scopes health,stream`) shows the console desktop through `remotewm-stream-worker` (UDP to 127.0.0.1:7445). Verified
+2026-12-06 from a Linux remotewm-core / remotewm-shell in the `remotewm-stream` container (`--network host`): DXGI Desktop
 Duplication 1280x800, tiles-zstd, the tile labelled STREAM; a click on the taskbar restores Notepad, typed text with
 Shift / punctuation arrives exact in Notepad and Windows Terminal; worker input ack ~0.4 ms, decode ~0.1 ms per frame
 over QEMU's user-mode UDP forward (evidence `/mnt/data/RemoteWM/shots/stream/win11-stream-*.png`, console

@@ -1,9 +1,9 @@
-#include "rws/layout/transform.h"
+#include "remotewm/layout/transform.h"
 
 #include <algorithm>
 #include <cmath>
 
-namespace rws::layout {
+namespace remotewm::layout {
 
 ContentMapping computeFit(const FitParams& p) {
     ContentMapping m;
@@ -99,4 +99,4 @@ PhysicalPixelPoint PointerTransform::remoteToPhysical(RemotePixelPoint r) const 
     return dipToPhysical(workspaceToDip(tileToWorkspace(remoteToTile(mapping, r))));
 }
 
-}  // namespace rws::layout
+}  // namespace remotewm::layout

@@ -7,7 +7,7 @@
 #include <freerdp/client/cmdline.h>
 #include <freerdp/settings.h>
 
-namespace rws::rdp {
+namespace remotewm::rdp {
 
 bool applySettingsPlan(rdpSettings* s, const SettingsPlan& plan) {
     if (!s) return false;
@@ -148,4 +148,4 @@ bool applySettingsPlan(rdpSettings* s, const SettingsPlan& plan) {
     return ok;
 }
 
-}  // namespace rws::rdp
+}  // namespace remotewm::rdp

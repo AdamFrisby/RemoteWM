@@ -13,10 +13,10 @@
 
 #include "companion.pb.h"
 #include "relay.h"
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::companion {
-namespace pb = rws::companion::v1;
+namespace remotewm::companion {
+namespace pb = remotewm::companion::v1;
 
 namespace {
 
@@ -728,4 +728,4 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
     return finish("wake");
 }
 
-}  // namespace rws::companion
+}  // namespace remotewm::companion

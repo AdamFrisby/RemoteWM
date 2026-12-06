@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# rws-shell under a real Wayland compositor: asserts on the wire (WAYLAND_DEBUG trace of the shell) and in the
+# remotewm-shell under a real Wayland compositor: asserts on the wire (WAYLAND_DEBUG trace of the shell) and in the
 # shell's own state that the pointer lock / relative pointer / shortcut inhibitor objects are created, activated
 # and released at the right transitions.
 #
-#   wayland_compositor_test.sh <path-to-rws-shell> <work-dir>
+#   wayland_compositor_test.sh <path-to-remotewm-shell> <work-dir>
 #
 # Compositor: weston with its X11 backend on Xvfb, so that xdotool can inject real pointer and key input through
 # the compositor (weston's headless backend has no seat). Exit code 77 = skipped (tools missing or the
 # compositor did not start). weston (14) does not implement keyboard-shortcuts-inhibit; the test then asserts
 # that the shell reports exactly that, and checks the inhibitor only when the compositor advertises the global.
 set -u
-SHELL_BIN="${1:?usage: $0 <rws-shell> <work-dir>}"
-WORK="${2:?usage: $0 <rws-shell> <work-dir>}"
+SHELL_BIN="${1:?usage: $0 <remotewm-shell> <work-dir>}"
+WORK="${2:?usage: $0 <remotewm-shell> <work-dir>}"
 
 skip() { echo "SKIP: $*"; exit 77; }
 for tool in weston Xvfb xdotool; do
@@ -40,7 +40,7 @@ PIDS+=($!)
 for _ in $(seq 100); do [ -s "$WORK/display" ] && break; sleep 0.1; done
 [ -s "$WORK/display" ] || skip "Xvfb did not start"
 export DISPLAY=":$(cat "$WORK/display")"
-SOCKET="rws-wl-test"
+SOCKET="remotewm-wl-test"
 weston --backend=x11 --renderer=pixman --socket="$SOCKET" --width=1280 --height=800 --no-config \
   --log="$WORK/weston.log" >/dev/null 2>&1 &
 PIDS+=($!)

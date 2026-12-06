@@ -1,6 +1,6 @@
 // AgentClient protocol v3 (ADR 0010) against an in-process fake agent: negotiation, typed requests on the wire,
 // events, v2 fallback and hostile agents. The real agent is covered in tools/seamless-agent/tests.
-#include "rws/seamless/agent_client.h"
+#include "remotewm/seamless/agent_client.h"
 
 #include <gtest/gtest.h>
 #include <sys/socket.h>
@@ -10,15 +10,15 @@
 #include <chrono>
 #include <cstring>
 
-using namespace rws::seamless;
-using rws::ErrorCode;
+using namespace remotewm::seamless;
+using remotewm::ErrorCode;
 
 namespace {
 struct FakeAgent {
     std::string path;
     int listener = -1, conn = -1;
     FakeAgent() {
-        path = ::testing::TempDir() + "/rws_fake_agent3_" + std::to_string(getpid()) + "_" +
+        path = ::testing::TempDir() + "/remotewm_fake_agent3_" + std::to_string(getpid()) + "_" +
                std::to_string(reinterpret_cast<std::uintptr_t>(this) & 0xffff) + ".sock";
         ::unlink(path.c_str());
         sockaddr_un sa{};
@@ -103,7 +103,7 @@ Request negotiate(FakeAgent& agent, AgentClient& c, std::vector<AgentClientEvent
 
 TEST(AgentClientV3, NegotiatesV3WithItsIdentityAndReportsTheFeaturesOnlyAfterTheAck) {
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), rws::SessionId::generate(), rws::EndpointId::generate(), v3Options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), v3Options());
     EXPECT_EQ(c.protocolVersion(), 0);
     EXPECT_EQ(c.listApps().error().code, ErrorCode::Unavailable);
     ASSERT_TRUE(c.start());
@@ -187,7 +187,7 @@ TEST(AgentClientV3, NegotiatesV3WithItsIdentityAndReportsTheFeaturesOnlyAfterThe
 
 TEST(AgentClientV3, TypedRequestsGoOutInWireFormAndAnswersComeBackAsEvents) {
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), rws::SessionId::generate(), rws::EndpointId::generate(), v3Options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), v3Options());
     ASSERT_TRUE(c.start());
     std::vector<AgentClientEvent> ev;
     negotiate(agent, c, ev);
@@ -304,7 +304,7 @@ TEST(AgentClientV3, StaysV2WithoutAnIdentityOrWithAV2AgentAndIgnoresV3Messages) 
         FakeAgent agent;
         AgentClientOptions o = v3Options();
         o.client = {};
-        AgentClient c(AgentEndpoint::unixSocket(agent.path), rws::SessionId::generate(), rws::EndpointId::generate(), o);
+        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
         ASSERT_TRUE(c.start());
         agent.accept();
         agent.say(encode(helloV3()));
@@ -333,7 +333,7 @@ TEST(AgentClientV3, StaysV2WithoutAnIdentityOrWithAV2AgentAndIgnoresV3Messages) 
     // 2. Identity configured, v2 agent: v2 hello without a client, v2 behaviour.
     {
         FakeAgent agent;
-        AgentClient c(AgentEndpoint::unixSocket(agent.path), rws::SessionId::generate(), rws::EndpointId::generate(), v3Options());
+        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), v3Options());
         ASSERT_TRUE(c.start());
         agent.accept();
         agent.say(encode(helloV3(2)));
@@ -355,7 +355,7 @@ TEST(AgentClientV3, StaysV2WithoutAnIdentityOrWithAV2AgentAndIgnoresV3Messages) 
     // 3. v3 asked, the agent acknowledges only v2.
     {
         FakeAgent agent;
-        AgentClient c(AgentEndpoint::unixSocket(agent.path), rws::SessionId::generate(), rws::EndpointId::generate(), v3Options());
+        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), v3Options());
         ASSERT_TRUE(c.start());
         agent.accept();
         agent.say(encode(helloV3()));
@@ -395,7 +395,7 @@ TEST(AgentClientV3, RejectsAnInvalidIdentityAndDropsHostileV3Agents) {
         FakeAgent agent;
         AgentClientOptions o = v3Options();
         o.reconnect = false;
-        AgentClient c(AgentEndpoint::unixSocket(agent.path), rws::SessionId::generate(), rws::EndpointId::generate(), o);
+        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
         ASSERT_TRUE(c.start());
         std::vector<AgentClientEvent> ev;
         negotiate(agent, c, ev);
@@ -409,7 +409,7 @@ TEST(AgentClientV3, RejectsAnInvalidIdentityAndDropsHostileV3Agents) {
     AgentClientOptions o = v3Options();
     o.reconnect = false;
     o.limits.maxApps = 300;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), rws::SessionId::generate(), rws::EndpointId::generate(), o);
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
     ASSERT_TRUE(c.start());
     std::vector<AgentClientEvent> ev;
     negotiate(agent, c, ev);

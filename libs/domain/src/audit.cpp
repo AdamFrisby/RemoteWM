@@ -1,9 +1,9 @@
-#include "rws/domain/audit.h"
+#include "remotewm/domain/audit.h"
 
 #include <array>
 #include <utility>
 
-namespace rws::domain {
+namespace remotewm::domain {
 namespace {
 using T = AuditEventType;
 constexpr std::array<std::pair<T, std::string_view>, 22> kNames{{
@@ -173,4 +173,4 @@ AuditEvent powerCommandEvent(std::int64_t ts, const EndpointId& id, std::string_
     return e;
 }
 
-}  // namespace rws::domain
+}  // namespace remotewm::domain

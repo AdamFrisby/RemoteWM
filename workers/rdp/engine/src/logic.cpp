@@ -1,5 +1,5 @@
-#include "rws/rdp/logic.h"
-#include "rws/rdp/rail.h"
+#include "remotewm/rdp/logic.h"
+#include "remotewm/rdp/rail.h"
 
 #include <algorithm>
 #include <cctype>
@@ -8,7 +8,7 @@
 
 #include <sys/stat.h>
 
-namespace rws::rdp {
+namespace remotewm::rdp {
 
 const char* toString(ConnectionState s) noexcept {
     switch (s) {
@@ -494,4 +494,4 @@ const char* securityProtocolName(std::uint32_t p) noexcept {
     return "other";
 }
 
-}  // namespace rws::rdp
+}  // namespace remotewm::rdp

@@ -8,12 +8,12 @@
 #include <algorithm>
 
 #include "fuzzy.h"
-#include "rws/base/log.h"
-#include "rws/input/modifier_profile.h"
+#include "remotewm/base/log.h"
+#include "remotewm/input/modifier_profile.h"
 
-namespace in = rws::input;
-using rws::shell::idFrom;
-using rws::shell::idString;
+namespace in = remotewm::input;
+using remotewm::shell::idFrom;
+using remotewm::shell::idString;
 
 namespace {
 QString S(const char* s) {
@@ -21,7 +21,7 @@ QString S(const char* s) {
 }
 
 const QHash<QString, QString>& aliases() {
-    // Earlier shell-local ids and the ids rws-core forwards, mapped onto the registry ids (§23.4).
+    // Earlier shell-local ids and the ids remotewm-core forwards, mapped onto the registry ids (§23.4).
     static const QHash<QString, QString> map{{S("view.overview.toggle"), S("workspace.overview")},
                                              {S("view.palette.open"), S("palette.open")},
                                              {S("palette.show"), S("palette.open")},
@@ -262,7 +262,7 @@ void ShellController::setLeaderTiming(std::uint64_t timeoutMs, std::uint64_t hud
     m_router.leader().setConfig(c);
 }
 
-void ShellController::setPlatformAdapter(rws::shell::QtInputPlatformAdapter* adapter, bool inhibitHostShortcuts) {
+void ShellController::setPlatformAdapter(remotewm::shell::QtInputPlatformAdapter* adapter, bool inhibitHostShortcuts) {
     m_adapter = adapter;
     m_inhibitHostShortcuts = inhibitHostShortcuts;
     if (m_adapter) {
@@ -307,7 +307,7 @@ QStringList ShellController::inputDisclosure() const {
 }
 
 QString ShellController::leaderLabel() const {
-    return rws::shell::chordLabel(m_router.leader().config().leader);
+    return remotewm::shell::chordLabel(m_router.leader().config().leader);
 }
 
 void ShellController::applyHoverSetting() {
@@ -430,7 +430,7 @@ QString ShellController::bindingFor(const QString& commandId) const {
         out += S("⇧ ");
     if (c.mods & in::ModSuper)
         out += S("Super ");
-    return out + rws::shell::usageLabel(c.key);
+    return out + remotewm::shell::usageLabel(c.key);
 }
 
 QVariantList ShellController::commandList() const {
@@ -956,7 +956,7 @@ QVariantList ShellController::specialKeyRows(const QString& query) const {
     const bool canSend = m_router.activeTarget().has_value();
     QVariantList out;
     for (const SpecialDef& d : kSpecial) {
-        if (rws::shell::fuzzyScore(query.trimmed(), S(d.title) + QLatin1Char(' ') + S(d.id)) < 0)
+        if (remotewm::shell::fuzzyScore(query.trimmed(), S(d.title) + QLatin1Char(' ') + S(d.id)) < 0)
             continue;
         const auto seq = in::specialKeySequence(d.key, targetOs(ep), targetProtocol(ep), d.arg);
         QString reason, note;
@@ -993,7 +993,7 @@ QVariantList ShellController::paletteSearch(const QString& query, int limit) con
     std::vector<Hit> hits;
     int order = 0;
     auto consider = [&](const QString& haystack, QVariantMap row, int bias) {
-        const int s = rws::shell::fuzzyScore(query.trimmed(), haystack);
+        const int s = remotewm::shell::fuzzyScore(query.trimmed(), haystack);
         if (s < 0)
             return;
         hits.push_back({s + (query.trimmed().isEmpty() ? 0 : bias), order++, std::move(row)});
@@ -1170,7 +1170,7 @@ void ShellController::syncSessions() {
         if (sid.isEmpty())
             continue;
         seen.insert(sid);
-        const rws::SessionId session = idFrom<rws::SessionId>(sid);
+        const remotewm::SessionId session = idFrom<remotewm::SessionId>(sid);
         const QString preset = effectivePreset(m_settings, e);
         if (m_presets.value(sid) != preset) {
             m_presets.insert(sid, preset);
@@ -1189,7 +1189,7 @@ void ShellController::syncSessions() {
             continue;
         }
         // The session is gone (worker crash, endpoint removed): nothing is deliverable any more.
-        execute(m_router.sessionLost(idFrom<rws::SessionId>(it.key())));
+        execute(m_router.sessionLost(idFrom<remotewm::SessionId>(it.key())));
         m_presets.remove(it.key());
         it = m_eligible.erase(it);
     }
@@ -1206,9 +1206,9 @@ void ShellController::syncTarget() {
         session = m_backend->remoteWindows()->byId(m_activeWindow).value(S("sessionId")).toString();
     else if (!m_desktop)  // desktop mode has no tiles: without an active window nothing owns input
         session = m_workspace->sessionForTile(m_workspace->focusedTileId());
-    std::optional<rws::SessionId> desired;
+    std::optional<remotewm::SessionId> desired;
     if (!session.isEmpty())
-        desired = idFrom<rws::SessionId>(session);
+        desired = idFrom<remotewm::SessionId>(session);
     if (m_router.requestedTarget() != desired)
         execute(m_router.requestTarget(desired, nowNs()));  // §12.5: releases the old target first
     else
@@ -1371,7 +1371,7 @@ bool ShellController::routeKey(const in::KeyEvent& rawEv, int qtKey, int qtModif
         ev.modifiers &= ~m_staleMods;
         ev.unicode = 0;  // the text Qt produced assumed the stale modifier; let the encoder derive it from the key
     }
-    // rws::input resolves a binding on the Leader's own key (<Leader> Space with a Ctrl+Space Leader) and says
+    // remotewm::input resolves a binding on the Leader's own key (<Leader> Space with a Ctrl+Space Leader) and says
     // explicitly whether the event was consumed locally.
     const in::KeyOutcome outcome = m_router.routeKey(ev);
     const in::Actions& actions = outcome.actions;
@@ -1395,7 +1395,7 @@ bool ShellController::routeKey(const in::KeyEvent& rawEv, int qtKey, int qtModif
 }
 
 bool ShellController::handleKey(QKeyEvent* ev) {
-    return processKey(rws::shell::toKeyEvent(*ev, nowNs()), ev->key(), static_cast<int>(ev->modifiers().toInt()),
+    return processKey(remotewm::shell::toKeyEvent(*ev, nowNs()), ev->key(), static_cast<int>(ev->modifiers().toInt()),
                       ev->text());
 }
 
@@ -1414,7 +1414,7 @@ bool ShellController::eventFilter(QObject* watched, QEvent* event) {
                 event->accept();
             return false;
         case QEvent::WindowActivate: {
-            const QVariant display = window->property("rwsDisplayIndex");
+            const QVariant display = window->property("remotewmDisplayIndex");
             if (display.isValid()) {
                 if (m_adapter)
                     m_adapter->setWindow(window);
@@ -1424,22 +1424,22 @@ bool ShellController::eventFilter(QObject* watched, QEvent* event) {
                 }
                 if (m_followActivation)
                     setUiDisplay(display.toInt());
-            } else if (m_adapter && window->property("rwsWindowId").isValid()) {
+            } else if (m_adapter && window->property("remotewmWindowId").isValid()) {
                 m_adapter->setWindow(window);
             }
             return false;
         }
         case QEvent::Enter:
             // Desktop mode: the transient UI (launcher, switcher, palette) follows the pointer's display.
-            if (m_desktop && window->property("rwsDisplayIndex").isValid())
-                setUiDisplay(window->property("rwsDisplayIndex").toInt());
+            if (m_desktop && window->property("remotewmDisplayIndex").isValid())
+                setUiDisplay(window->property("remotewmDisplayIndex").toInt());
             return false;
         case QEvent::MouseMove:
         case QEvent::MouseButtonPress:
         case QEvent::MouseButtonRelease:
         case QEvent::Wheel: {
-            if (m_desktop && event->type() == QEvent::MouseButtonPress && window->property("rwsDisplayIndex").isValid())
-                setUiDisplay(window->property("rwsDisplayIndex").toInt());
+            if (m_desktop && event->type() == QEvent::MouseButtonPress && window->property("remotewmDisplayIndex").isValid())
+                setUiDisplay(window->property("remotewmDisplayIndex").toInt());
             if (!(m_captured && m_relative))
                 return false;
             // Relative (raw) pointer: deltas only, pointer pinned to the window centre; nothing reaches local chrome.
@@ -1469,7 +1469,7 @@ bool ShellController::eventFilter(QObject* watched, QEvent* event) {
                     QCursor::setPos(centre);
                 } else {
                     pe.kind = in::PointerEvent::Kind::Button;
-                    pe.button = rws::shell::toButton(m->button());
+                    pe.button = remotewm::shell::toButton(m->button());
                     pe.pressed = event->type() == QEvent::MouseButtonPress;
                 }
             }
@@ -1491,12 +1491,12 @@ void ShellController::pointerEvent(const QString& session, const QString& tileId
     pe.x = static_cast<std::int32_t>(std::clamp(rx, 0.0, 65535.0));
     pe.y = static_cast<std::int32_t>(std::clamp(ry, 0.0, 65535.0));
     if (!session.isEmpty())
-        pe.over = idFrom<rws::SessionId>(session);
+        pe.over = idFrom<remotewm::SessionId>(session);
     switch (kind) {
         case 1:
         case 2:
             pe.kind = in::PointerEvent::Kind::Button;
-            pe.button = rws::shell::toButton(static_cast<Qt::MouseButton>(button));
+            pe.button = remotewm::shell::toButton(static_cast<Qt::MouseButton>(button));
             pe.pressed = kind == 1;
             if (pe.button == in::PointerButton::None)
                 return;

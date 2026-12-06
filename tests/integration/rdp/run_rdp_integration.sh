@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # Starts Xvfb + freerdp-shadow-cli (NLA, throwaway SAM user) and runs the engine integration
 # tests against it. Usage: run_rdp_integration.sh <test-binary> [gtest args...]
-# Everything lives in a temp dir; no root needed. RWS_RDP_KEEP=1 keeps logs.
+# Everything lives in a temp dir; no root needed. REMOTEWM_RDP_KEEP=1 keeps logs.
 set -u
 BIN="$1"; shift
 for tool in Xvfb freerdp-shadow-cli winpr-hash xdotool xev; do
   command -v "$tool" >/dev/null || { echo "SKIP: $tool not available"; exit 77; }
 done
-TMP="$(mktemp -d /tmp/rws-rdp-it.XXXXXX)"
-export RWS_RUNTIME_DIR="$TMP/rws"
+TMP="$(mktemp -d /tmp/remotewm-rdp-it.XXXXXX)"
+export REMOTEWM_RUNTIME_DIR="$TMP/remotewm"
 export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config" XDG_RUNTIME_DIR="$TMP/run"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 PIDS=()
 cleanup() {
   for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
   wait 2>/dev/null
-  if [ "${RWS_RDP_KEEP:-0}" = 1 ]; then echo "logs kept in $TMP"; else rm -rf "$TMP"; fi
+  if [ "${REMOTEWM_RDP_KEEP:-0}" = 1 ]; then echo "logs kept in $TMP"; else rm -rf "$TMP"; fi
 }
 trap cleanup EXIT
 
@@ -38,8 +38,8 @@ start_x() {
   return 1
 }
 start_x || { echo "could not start Xvfb"; cat "$TMP/xvfb.log"; exit 1; }
-[ -x "${RWS_X11_SOLID_ROOT:-}" ] || { echo "RWS_X11_SOLID_ROOT helper not set"; exit 1; }
-"$RWS_X11_SOLID_ROOT" 3366cc
+[ -x "${REMOTEWM_X11_SOLID_ROOT:-}" ] || { echo "REMOTEWM_X11_SOLID_ROOT helper not set"; exit 1; }
+"$REMOTEWM_X11_SOLID_ROOT" 3366cc
 stdbuf -oL xev -geometry 300x200+40+40 >"$TMP/xev.log" 2>&1 &
 PIDS+=($!)
 
@@ -62,8 +62,8 @@ start_server || { echo "could not start freerdp-shadow-cli"; cat "$TMP/shadow.lo
 PIDS+=("$SPID")
 sleep 0.5
 
-export RWS_RDP_TEST_HOST=127.0.0.1 RWS_RDP_TEST_PORT="$PORT" RWS_RDP_TEST_USER="$USERNAME" \
-       RWS_RDP_TEST_PASSWORD="$PASSWORD" RWS_RDP_TEST_SERVER_PID="$SPID" RWS_RDP_TEST_XEV_LOG="$TMP/xev.log"
+export REMOTEWM_RDP_TEST_HOST=127.0.0.1 REMOTEWM_RDP_TEST_PORT="$PORT" REMOTEWM_RDP_TEST_USER="$USERNAME" \
+       REMOTEWM_RDP_TEST_PASSWORD="$PASSWORD" REMOTEWM_RDP_TEST_SERVER_PID="$SPID" REMOTEWM_RDP_TEST_XEV_LOG="$TMP/xev.log"
 "$BIN" "$@"
 RC=$?
 if [ $RC -ne 0 ]; then echo "---- shadow server log (tail) ----"; tail -40 "$TMP/shadow.log"; fi

@@ -1,11 +1,11 @@
-#include "rws/seamless/frame_codec.h"
+#include "remotewm/seamless/frame_codec.h"
 
 #include <zlib.h>
 
 #include <algorithm>
 #include <cstring>
 
-namespace rws::seamless {
+namespace remotewm::seamless {
 
 namespace {
 constexpr std::uint64_t kMaxId = (1ull << 53) - 1;
@@ -382,4 +382,4 @@ std::optional<StreamFramer::Item> StreamFramer::next() {
     return std::nullopt;
 }
 
-}  // namespace rws::seamless
+}  // namespace remotewm::seamless

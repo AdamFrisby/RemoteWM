@@ -17,8 +17,8 @@ for c in m["components"]:
         "comment": f"linkage={c['linkage']}; scope={c.get('scope','shipping')}; purpose={c['purpose']}",
     })
 doc = {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
-       "name": "RemoteWorkspaceShell", "documentNamespace": "https://github.com/AdamFrisby/RemoteWM/sbom/" + now,
-       "creationInfo": {"created": now, "creators": ["Tool: rws-gen-sbom"]}, "packages": pk}
+       "name": "RemoteWM", "documentNamespace": "https://github.com/AdamFrisby/RemoteWM/sbom/" + now,
+       "creationInfo": {"created": now, "creators": ["Tool: remotewm-gen-sbom"]}, "packages": pk}
 json.dump(doc, open(sys.argv[1], "w"), indent=2)
 print("wrote", sys.argv[1], len(pk), "packages")
 PY

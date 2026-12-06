@@ -1,6 +1,6 @@
-// rws-stream-worker: client side of the RemoteWM native stream (ADR 0013), one session per process, speaking the
-// standard worker contract (docs/protocol/worker-launch.md) exactly like rws-vnc-worker / rws-rdp-worker:
-//   rws-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin
+// remotewm-stream-worker: client side of the RemoteWM native stream (ADR 0013), one session per process, speaking the
+// standard worker contract (docs/protocol/worker-launch.md) exactly like remotewm-vnc-worker / remotewm-rdp-worker:
+//   remotewm-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin
 // Connect.host/port = the sender; Connect.protocol_options (all non-secret):
 //   stream.transport      udp (default) | quic
 //   stream.codec          tiles-lz4 | tiles-zstd | h264 | hevc | av1     (requested; the sender may refuse)
@@ -9,7 +9,7 @@
 //   stream.psk_file       udp prototype only: 32-byte key file (0600). Without it the worker asks core for the session
 //                         secret with AuthenticationRequested(PASSWORD) and receives it over the one-shot descriptor.
 //   stream.cert / stream.key   quic: own certificate + 0600 key; the sender's pin is Connect.security.pinned_fingerprint_sha256
-//   stream.cc / stream.video_streams / stream.input_datagrams   quic tuning (see rws/stream/quic_transport.h)
+//   stream.cc / stream.video_streams / stream.input_datagrams   quic tuning (see remotewm/stream/quic_transport.h)
 //   stream.timing_log     path: one JSON line per decoded frame with every pipeline timestamp
 //   stream.shared_clock   true (lab only): stamp frames with the SENDER's capture time (both ends share
 //                         CLOCK_MONOTONIC); default: the worker's own receive time, like the other workers
@@ -36,25 +36,25 @@
 #include "frame_transport.pb.h"
 #include "worker_control.pb.h"
 
-#include "rws/base/ids.h"
-#include "rws/base/log.h"
-#include "rws/frame/frame_ring.h"
-#include "rws/input/keymap.h"
-#include "rws/ipc/auth.h"
-#include "rws/ipc/client.h"
-#include "rws/stream/session.h"
-#include "rws/stream/transport_factory.h"
-#include "rws/vault/credential_delivery.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/base/log.h"
+#include "remotewm/frame/frame_ring.h"
+#include "remotewm/input/keymap.h"
+#include "remotewm/ipc/auth.h"
+#include "remotewm/ipc/client.h"
+#include "remotewm/stream/session.h"
+#include "remotewm/stream/transport_factory.h"
+#include "remotewm/vault/credential_delivery.h"
 
-using namespace rws;
-namespace pb = rws::v1;
-namespace st = rws::stream;
+using namespace remotewm;
+namespace pb = remotewm::v1;
+namespace st = remotewm::stream;
 
 namespace {
 constexpr const char* kLog = "stream.worker";
 constexpr const char* kWorkerVersion = "0.1.0";
 // Not yet in common.proto (owned by core): the exact patch is in workers/stream/README.md ("Core integration").
-constexpr auto kProtocolRwsStream = static_cast<pb::Protocol>(4);
+constexpr auto kProtocolRemoteWMStream = static_cast<pb::Protocol>(4);
 
 template <typename F>
 void toMain(F&& f) {
@@ -145,7 +145,7 @@ public:
         h->set_min_schema_version(ipc::kMinSchemaVersion);
         h->set_session_id(session_.value.toBytes());
         h->set_token(token_);
-        h->set_protocol(kProtocolRwsStream);
+        h->set_protocol(kProtocolRemoteWMStream);
         h->set_worker_version(kWorkerVersion);
         h->set_pid(static_cast<std::uint32_t>(getpid()));
         h->set_accepts_fd_credentials(true);
@@ -266,9 +266,9 @@ private:
             helloAccepted_ = true;
             if (c.hello_reply().max_message_bytes()) client_.setMaxMessageBytes(c.hello_reply().max_message_bytes());
             pb::WorkerToCore m;
-            m.mutable_worker_ready()->set_protocol(kProtocolRwsStream);
+            m.mutable_worker_ready()->set_protocol(kProtocolRemoteWMStream);
             m.mutable_worker_ready()->set_worker_version(kWorkerVersion);
-            m.mutable_worker_ready()->set_engine_version("rws-stream 1 (libs/stream)");
+            m.mutable_worker_ready()->set_engine_version("remotewm-stream 1 (libs/stream)");
             send(m);
             sendState(pb::WORKER_CONNECTION_STATE_IDLE);
             metrics_.start();
@@ -634,7 +634,7 @@ void Engine::writeTiming(const st::FrameTiming& t) {
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
-    log::setProcessName("rws-stream-worker");
+    log::setProcessName("remotewm-stream-worker");
     QString ipcPath;
     std::optional<SessionId> session;
     bool tokenStdin = false;
@@ -643,10 +643,10 @@ int main(int argc, char** argv) {
         if (a == "--session-id" && i + 1 < argc) session = SessionId::parse(argv[++i]);
         else if (a == "--ipc" && i + 1 < argc) ipcPath = QString::fromLocal8Bit(argv[++i]);
         else if (a == "--token-stdin") tokenStdin = true;
-        else if (a == "--version") { std::printf("rws-stream-worker %s\n", kWorkerVersion); return 0; }
-        else { std::fputs("usage: rws-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n", stderr); return 2; }
+        else if (a == "--version") { std::printf("remotewm-stream-worker %s\n", kWorkerVersion); return 0; }
+        else { std::fputs("usage: remotewm-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n", stderr); return 2; }
     }
-    if (!session || ipcPath.isEmpty() || !tokenStdin) { std::fputs("usage: rws-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n", stderr); return 2; }
+    if (!session || ipcPath.isEmpty() || !tokenStdin) { std::fputs("usage: remotewm-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n", stderr); return 2; }
     std::string hex, token;
     std::getline(std::cin, hex);
     auto nib = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
@@ -657,7 +657,7 @@ int main(int argc, char** argv) {
         else token.push_back(static_cast<char>(hi * 16 + lo));
     }
     std::fill(hex.begin(), hex.end(), '\0');
-    if (bad) { std::fputs("rws-stream-worker: invalid token on stdin\n", stderr); return 2; }
+    if (bad) { std::fputs("remotewm-stream-worker: invalid token on stdin\n", stderr); return 2; }
     Worker w(*session, ipcPath, std::move(token));
     return w.run();
 }

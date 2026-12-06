@@ -1,9 +1,9 @@
-#include "rws/rdp/file_clip.h"
+#include "remotewm/rdp/file_clip.h"
 
 #include <algorithm>
 #include <cstring>
 
-namespace rws::rdp {
+namespace remotewm::rdp {
 
 namespace {
 constexpr std::uint32_t kFdAttributes = 0x00000004, kFdWritesTime = 0x00000020, kFdFileSize = 0x00000040,
@@ -207,4 +207,4 @@ bool FileServeTracker::served(std::uint32_t index, std::uint64_t offset, std::ui
     return true;
 }
 
-}  // namespace rws::rdp
+}  // namespace remotewm::rdp

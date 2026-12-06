@@ -1,18 +1,18 @@
 // PNG <-> BGRA for clipboard images (design §16.5) using libpng's simplified API, which never
 // longjmps and reports the dimensions before any pixel buffer is allocated. Compiled to an
-// Unsupported stub when libpng is not available (RWS_RDP_HAVE_PNG undefined).
-#include "rws/rdp/logic.h"
+// Unsupported stub when libpng is not available (REMOTEWM_RDP_HAVE_PNG undefined).
+#include "remotewm/rdp/logic.h"
 
-#ifdef RWS_RDP_HAVE_PNG
+#ifdef REMOTEWM_RDP_HAVE_PNG
 #include <png.h>
 
 #include <cstdlib>
 #include <cstring>
 #endif
 
-namespace rws::rdp {
+namespace remotewm::rdp {
 
-#ifdef RWS_RDP_HAVE_PNG
+#ifdef REMOTEWM_RDP_HAVE_PNG
 bool pngCodecBuilt() noexcept { return true; }
 
 Result<BgraImage> pngToBgra(std::span<const std::uint8_t> png, std::uint64_t maxPixels) {
@@ -77,4 +77,4 @@ Result<BgraImage> pngToBgra(std::span<const std::uint8_t>, std::uint64_t) {
 Result<std::vector<std::uint8_t>> bgraToPng(const BgraImage&, std::size_t) { return fail(ErrorCode::Unsupported, "PNG codec not built"); }
 #endif
 
-}  // namespace rws::rdp
+}  // namespace remotewm::rdp

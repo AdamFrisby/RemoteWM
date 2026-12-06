@@ -1,7 +1,7 @@
 // File drag and drop through core (ADR 0012 phase 2): policy before bytes (shield, view-only, VNC, trust zones
 // with confirmation, clipboard direction), audit without names, RDP cliprdr file clipboard (simulated by the mock
 // worker: descriptors, drop by paste, remote -> local staging, disconnect), and tier 1 agents on private X
-// desktops (real rws-seamless-agent + real Qt XDND peers): drop, speculative offer + cancel, drag-out into the
+// desktops (real remotewm-seamless-agent + real Qt XDND peers): drop, speculative offer + cancel, drag-out into the
 // local staging, relay from one endpoint to another, and the agent going away mid-transfer.
 #include "core_fixture.h"
 #include "private_desktop.h"
@@ -16,7 +16,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
-using namespace rws_core_test;
+using namespace remotewm_core_test;
 
 namespace {
 
@@ -382,8 +382,8 @@ protected:
     };
     bool canRun(std::string* why) {
         if (!PrivateDesktop::available()) { *why = PrivateDesktop::missing(); return false; }
-        if (PrivateDesktop::helper("rws-dnd-target").isEmpty() || PrivateDesktop::helper("rws-dnd-source").isEmpty()) {
-            *why = "rws-dnd-target / rws-dnd-source not next to the test binary (configure tools/seamless-agent with Qt Widgets)";
+        if (PrivateDesktop::helper("remotewm-dnd-target").isEmpty() || PrivateDesktop::helper("remotewm-dnd-source").isEmpty()) {
+            *why = "remotewm-dnd-target / remotewm-dnd-source not next to the test binary (configure tools/seamless-agent with Qt Widgets)";
             return false;
         }
         return true;
@@ -391,8 +391,8 @@ protected:
     std::unique_ptr<Desk> desktop(const std::string& name, v1::TrustZone zone = v1::TRUST_ZONE_PERSONAL) {
         auto d = std::make_unique<Desk>();
         d->staging = path(("agent-" + name).c_str());
-        d->desk.setEnv("RWS_AGENT_STAGING_DIR", QString::fromStdString(d->staging));
-        d->desk.setEnv("RWS_AGENT_NO_LAZY", "1");
+        d->desk.setEnv("REMOTEWM_AGENT_STAGING_DIR", QString::fromStdString(d->staging));
+        d->desk.setEnv("REMOTEWM_AGENT_NO_LAZY", "1");
         if (!d->desk.start()) return nullptr;
         d->ep = addEndpoint(name, {{"seamless_agent", "tcp:" + std::to_string(d->desk.port())}}, {},
                             [zone](v1::Endpoint& e) { e.set_trust_zone(zone); });
@@ -433,7 +433,7 @@ TEST_F(AgentTransferTest, DropIntoAQtWindowWithSpeculativeStartAndCancel) {
     auto d = desktop("linux-a");
     ASSERT_TRUE(d) << "private desktop / agent v4 did not come up";
     const std::string rep = path("target.report");
-    d->desk.app(PrivateDesktop::helper("rws-dnd-target"), {"DropHere", QString::fromStdString(rep)});
+    d->desk.app(PrivateDesktop::helper("remotewm-dnd-target"), {"DropHere", QString::fromStdString(rep)});
     auto w = window(d->sid, "DropHere");
     ASSERT_TRUE(w);
 
@@ -513,10 +513,10 @@ TEST_F(AgentTransferTest, DragOutToLocalStagingThenRelayToAnotherEndpoint) {
     writeFile(remoteDir + "/alpha.bin", alpha);
     writeFile(remoteDir + "/beta.txt", beta);
     const std::string srcReport = path("source.report"), tgtReport = path("target.report");
-    a->desk.app(PrivateDesktop::helper("rws-dnd-source"),
+    a->desk.app(PrivateDesktop::helper("remotewm-dnd-source"),
                 {"DragFromA", QString::fromStdString(srcReport), QString::fromStdString(remoteDir + "/alpha.bin"),
                  QString::fromStdString(remoteDir + "/beta.txt")});
-    b->desk.app(PrivateDesktop::helper("rws-dnd-target"), {"DropOnB", QString::fromStdString(tgtReport)});
+    b->desk.app(PrivateDesktop::helper("remotewm-dnd-target"), {"DropOnB", QString::fromStdString(tgtReport)});
     auto src = window(a->sid, "DragFromA");
     auto tgt = window(b->sid, "DropOnB");
     ASSERT_TRUE(src && tgt);
@@ -585,7 +585,7 @@ TEST_F(AgentTransferTest, AgentGoneMidTransferFailsTheTransfer) {
     auto d = desktop("linux-a");
     ASSERT_TRUE(d);
     const std::string rep = path("target.report");
-    d->desk.app(PrivateDesktop::helper("rws-dnd-target"), {"DropHere", QString::fromStdString(rep)});
+    d->desk.app(PrivateDesktop::helper("remotewm-dnd-target"), {"DropHere", QString::fromStdString(rep)});
     auto w = window(d->sid, "DropHere");
     ASSERT_TRUE(w);
     const std::string big = path("src") + "/huge.bin";

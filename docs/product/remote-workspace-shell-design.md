@@ -1,6 +1,6 @@
 ---
 title: "Remote Workspace Shell — Product and Technical Design Plan"
-working_name: "RWS / Computer Compositor"
+working_name: "RemoteWM / Computer Compositor"
 version: "1.1"
 status: "Implementation Brief"
 date: "2026-08-19"
@@ -262,7 +262,7 @@ Developers exploit spatial memory:
 - the main coding machine occupies the centre two-thirds;
 - production is always on a visibly protected workspace.
 
-A tabbed manager discards this advantage. RWS MUST preserve stable positions and restore them according to the current physical display topology.
+A tabbed manager discards this advantage. RemoteWM MUST preserve stable positions and restore them according to the current physical display topology.
 
 ## 4.3 Remote desktops are stateful, not interchangeable video feeds
 
@@ -316,7 +316,7 @@ A hidden session can remain authenticated while output is suppressed and input i
 
 ## 4.6 Ultrawides are not merely large monitors
 
-A 49-inch ultrawide is frequently used as two or three logical work areas. RWS must provide its own logical zoning rather than forcing the user to configure the monitor as multiple physical inputs or rely on vendor software.
+A 49-inch ultrawide is frequently used as two or three logical work areas. RemoteWM must provide its own logical zoning rather than forcing the user to configure the monitor as multiple physical inputs or rely on vendor software.
 
 Typical patterns include:
 
@@ -361,21 +361,21 @@ The UI should say “not supported by this endpoint mode,” not silently omit o
 
 ## 4.9 An OS virtual desktop is not automatically a screen
 
-A developer may organise one physical computer into virtual desktops such as **Code**, **Build**, **QA**, **Communications**, and **Presentation**. Projecting one of those desktops as a separate RWS screen has several high-value uses:
+A developer may organise one physical computer into virtual desktops such as **Code**, **Build**, **QA**, **Communications**, and **Presentation**. Projecting one of those desktops as a separate RemoteWM screen has several high-value uses:
 
 - expose only a share-safe workspace while keeping other endpoint workspaces private;
 - keep a dedicated build or test desktop visible without sharing the endpoint’s entire console;
 - represent two task contexts from one powerful endpoint as separate tiles;
 - let a local user continue on one desktop while the controller uses another, where the endpoint compositor supports independent projection;
-- bind a virtual desktop to a stable RWS zone and keyboard slot.
+- bind a virtual desktop to a stable RemoteWM zone and keyboard slot.
 
 However, an OS virtual desktop is normally a shell-level grouping and visibility policy for windows. It is **not necessarily a framebuffer, monitor, session, or independently rendered object**. Generic RDP and VNC normally expose a protocol session or monitor framebuffer, not an arbitrary inactive virtual desktop.
 
-RWS therefore defines **Virtual Desktop Projection** as an explicit, capability-gated feature. It MUST distinguish:
+RemoteWM therefore defines **Virtual Desktop Projection** as an explicit, capability-gated feature. It MUST distinguish:
 
 - **Active-only projection:** the endpoint can expose the selected virtual desktop only by making it active. This may visibly switch the endpoint’s physical console and cannot be represented as simultaneous independent desktops.
 - **Independent projection:** the endpoint can render, capture, and accept input for the selected desktop without activating it on the physical console.
-- **Dedicated virtual-output projection:** the endpoint creates a software virtual monitor/output and binds an RWS-managed workspace to it. This is often the most practical route to an independently shareable screen, but it is not identical to capturing a pre-existing OS virtual desktop.
+- **Dedicated virtual-output projection:** the endpoint creates a software virtual monitor/output and binds a RemoteWM-managed workspace to it. This is often the most practical route to an independently shareable screen, but it is not identical to capturing a pre-existing OS virtual desktop.
 - **Unsupported:** the platform, desktop environment, permission state, or installed components cannot safely provide the feature.
 
 The product MUST use the strongest available mode but never relabel active-only switching as independent projection. It MUST also use **virtual desktop**, **virtual output**, **remote session**, and **remote monitor** as separate concepts throughout the architecture and UI.
@@ -388,7 +388,7 @@ This catalogue is normative input to the product design and test plan.
 
 ## 5.1 Initial setup
 
-1. Install RWS on the controller.
+1. Install RemoteWM on the controller.
 2. Choose normal application mode or Linux shell mode.
 3. Choose a Leader key/chord and test that it does not conflict with the local desktop.
 4. Add endpoints manually or discover them on a trusted LAN.
@@ -409,8 +409,8 @@ This catalogue is normative input to the product design and test plan.
 Expected flow:
 
 1. User signs into the controller once.
-2. The OS session unlocks the RWS vault.
-3. RWS detects the desk display topology.
+2. The OS session unlocks the RemoteWM vault.
+3. RemoteWM detects the desk display topology.
 4. It restores the last desk workspace or the configured morning workspace.
 5. Endpoints required by that workspace are checked for reachability.
 6. Sleeping endpoints receive Wake-on-LAN requests.
@@ -456,7 +456,7 @@ Actions:
 
 1. Start workload on a powerful endpoint.
 2. Demote it to a small visible tile or hidden persistent session.
-3. RWS lowers its frame-request rate without disconnecting.
+3. RemoteWM lowers its frame-request rate without disconnecting.
 4. Activity is indicated using available signals:
    - framebuffer changes in baseline mode;
    - CPU/job/notification data if the optional companion is installed.
@@ -481,7 +481,7 @@ Example: server on Linux, client on Windows, telemetry on a third host.
 
 1. Activate a “Meeting” workspace containing only share-safe endpoints and local notes.
 2. Hide sensitive endpoint names, status details, clipboard history, and credentials.
-3. Share one RWS window or physical display rather than the entire controller desktop.
+3. Share one RemoteWM window or physical display rather than the entire controller desktop.
 4. Temporarily pin audio from the demonstrated endpoint.
 5. Prevent notifications from hidden or sensitive endpoints from appearing in the meeting workspace.
 6. Leave underlying sessions connected.
@@ -491,7 +491,7 @@ P1 SHOULD support a privacy alias and a presentation-safe endpoint label.
 ## 5.8 Incident response
 
 1. Activate a protected “Production Incident” workspace.
-2. RWS displays a persistent production trust-zone banner.
+2. RemoteWM displays a persistent production trust-zone banner.
 3. Focus transitions require stronger visual confirmation.
 4. Clipboard transfers across trust zones require explicit approval.
 5. Destructive special-key commands may require hold-to-confirm.
@@ -501,10 +501,10 @@ P1 SHOULD support a privacy alias and a presentation-safe endpoint label.
 ## 5.9 Endpoint reboot or update
 
 1. Endpoint drops while visible.
-2. RWS retains the last frame under a disconnected overlay and never presents it as live.
+2. RemoteWM retains the last frame under a disconnected overlay and never presents it as live.
 3. The session transitions to Reconnecting.
 4. Reachability probes use the configured protocol port, not ICMP alone.
-5. RWS retries with bounded exponential backoff.
+5. RemoteWM retries with bounded exponential backoff.
 6. Stored credentials are re-supplied without prompting.
 7. The endpoint returns to its prior tile and input remains blocked until the session is fully ready.
 8. If the certificate or host identity changes, automatic reconnection stops for user review.
@@ -514,7 +514,7 @@ P1 SHOULD support a privacy alias and a presentation-safe endpoint label.
 Default “Shielded Persistence” policy:
 
 1. Controller OS locks.
-2. RWS immediately:
+2. RemoteWM immediately:
    - removes remote pixels from local displays;
    - blocks all endpoint input;
    - suppresses or pauses remote output where possible;
@@ -522,7 +522,7 @@ Default “Shielded Persistence” policy:
    - leaves selected sessions connected;
    - retains credentials only within the protected broker process.
 3. User unlocks the controller.
-4. RWS restores cached/live visuals after OS-session confirmation.
+4. RemoteWM restores cached/live visuals after OS-session confirmation.
 5. Sessions do not require fresh endpoint login unless the endpoint or protocol requires it.
 
 A stricter policy MUST be available to disconnect sensitive sessions on controller lock.
@@ -532,13 +532,13 @@ A stricter policy MUST be available to disconnect sensitive sessions on controll
 1. Controller sleeps; network transport stops.
 2. Remote RDP sessions generally remain server-side if endpoint policy permits; VNC console state continues independently.
 3. Controller resumes.
-4. RWS re-establishes network and reconnects.
+4. RemoteWM re-establishes network and reconnects.
 5. Input target remains “none” until the user deliberately focuses a live tile.
 6. Workspaces and tile geometry remain unchanged.
 
 ## 5.12 Moving from desk to laptop
 
-1. User undocks or opens RWS on another enrolled controller.
+1. User undocks or opens RemoteWM on another enrolled controller.
 2. The “Laptop” topology profile activates.
 3. The desk workspace is mapped into:
    - one maximised primary endpoint;
@@ -572,20 +572,20 @@ Configurable behaviours:
 - leave endpoints running but close transports;
 - save active workspace and focus state.
 
-RWS MUST distinguish “disconnect remote transport” from “log out remote user” and MUST NOT log out endpoints implicitly.
+RemoteWM MUST distinguish “disconnect remote transport” from “log out remote user” and MUST NOT log out endpoints implicitly.
 
 ## 5.15 Projecting an endpoint virtual desktop as a screen
 
 Expected flow:
 
 1. The user opens the endpoint inspector and selects **Virtual desktops / workspaces**.
-2. RWS queries the endpoint companion or a native protocol adapter for available desktops and the projection mode of each.
+2. RemoteWM queries the endpoint companion or a native protocol adapter for available desktops and the projection mode of each.
 3. The UI labels each source as `Independent`, `Active-only`, `Dedicated virtual output`, `Permission required`, or `Unsupported`.
 4. The user selects a named source—for example, `Windows Workstation / Build`—and chooses **Publish as screen**.
-5. RWS creates a projection with a stable user-visible name, canonical resolution, input policy, and reconnect policy.
+5. RemoteWM creates a projection with a stable user-visible name, canonical resolution, input policy, and reconnect policy.
 6. The projection appears immediately as a normal surface/tile and can be assigned to a workspace zone, direct slot, overview group, or temporary maximise state.
 7. In independent mode, the endpoint’s physical console remains on its existing desktop. Input routed to the projected tile affects only the projected desktop/output.
-8. In active-only mode, RWS requires explicit confirmation before changing the endpoint’s active desktop, displays a persistent local-console-impact indicator, and prevents simultaneous active-only projections from masquerading as independent screens.
+8. In active-only mode, RemoteWM requires explicit confirmation before changing the endpoint’s active desktop, displays a persistent local-console-impact indicator, and prevents simultaneous active-only projections from masquerading as independent screens.
 9. If the source desktop is deleted, its identity becomes ambiguous, permission is revoked, or the endpoint reorders desktops without stable identifiers, the projection enters `Unbound` or `PermissionRequired`; it MUST NOT silently fall back to the current desktop.
 10. Stopping the projection closes only the projection transport. It MUST NOT close applications, delete the virtual desktop, log out the endpoint user, or alter unrelated endpoint sessions unless the user explicitly requests that separate action.
 
@@ -944,7 +944,7 @@ Required fields:
 - identity stability across reconnect/reboot;
 - last observed timestamp.
 
-A **Desktop Projection** is a durable binding from a descriptor to an RWS surface.
+A **Desktop Projection** is a durable binding from a descriptor to a RemoteWM surface.
 
 It owns:
 
@@ -1045,7 +1045,7 @@ The universal P0 route is standard RFB/VNC through macOS Screen Sharing or Remot
 
 Important limits:
 
-- Apple warns that generic third-party VNC access may not encrypt keystrokes; RWS MUST require an encrypted tunnel or a verified encrypted VNC security type rather than expose legacy VNC directly.
+- Apple warns that generic third-party VNC access may not encrypt keystrokes; RemoteWM MUST require an encrypted tunnel or a verified encrypted VNC security type rather than expose legacy VNC directly.
 - Apple’s High Performance screen sharing provides better frame rate, colour, and audio, but requires Apple Silicon on both client and host and a sufficiently recent macOS. It is therefore not part of the cross-platform RDP/VNC baseline.
 - Standard RFB does not provide generic audio.
 - Wake for network access is an endpoint setting, not a guarantee that every Mac state and network arrangement can be awakened by a generic controller.
@@ -1430,7 +1430,7 @@ Recommended for IDEs, Unity, DCC tools, dashboards, and any carefully arranged d
 ### Adaptive Focus
 
 - Background uses a stable canonical resolution.
-- When a tile becomes focused and remains geometrically stable for a debounce interval, RWS requests a remote resize.
+- When a tile becomes focused and remains geometrically stable for a debounce interval, RemoteWM requests a remote resize.
 - On focus loss, resolution remains until another policy transition; it does not immediately accordion back and forth.
 
 Recommended where foreground pixel sharpness matters more than remote window stability.
@@ -1445,7 +1445,7 @@ Recommended for repeatable QA and demonstrations.
 
 ### Explicit Multi-monitor
 
-- RWS presents an explicit remote virtual-monitor topology.
+- RemoteWM presents an explicit remote virtual-monitor topology.
 - Each remote monitor maps to one or more local zones.
 - Changes require confirmation because remote windows may move.
 - Supported only for capable RDP sessions.
@@ -1735,7 +1735,7 @@ The app captures keys while its windows are focused. Selected global commands ar
 
 ### Windowed application mode
 
-The host window manager retains more shortcuts. RWS registers only approved globals and must not promise complete interception.
+The host window manager retains more shortcuts. RemoteWM registers only approved globals and must not promise complete interception.
 
 On Wayland, global shortcuts and input capture depend on compositor/portal support. The product should prefer the XDG Global Shortcuts and Input Capture portals rather than insecure compositor-specific hacks.
 
@@ -1796,7 +1796,7 @@ Use:
 
 VNC often controls the same pointer as a person at the endpoint. The product cannot solve contention at the protocol layer.
 
-When companion or server metadata reveals a local user is active, RWS SHOULD warn or mark the endpoint as shared-console. It MUST NOT claim exclusive ownership unless the protocol/server guarantees it.
+When companion or server metadata reveals a local user is active, RemoteWM SHOULD warn or mark the endpoint as shared-console. It MUST NOT claim exclusive ownership unless the protocol/server guarantees it.
 
 ## 13.6 Touch and pen
 
@@ -1856,7 +1856,7 @@ Per profile:
 - stay connected when hidden;
 - suppress output when not visible;
 - reconnect after transient failure;
-- disconnect when the controller user logs out or RWS exits;
+- disconnect when the controller user logs out or RemoteWM exits;
 - shield, but do not necessarily disconnect, when the controller locks.
 
 ## 14.3 Visibility tiers
@@ -1898,13 +1898,13 @@ Retry categories:
 
 Connection authentication and remote OS unlock are distinct.
 
-RWS P0 guarantees:
+RemoteWM P0 guarantees:
 
 - saved RDP/VNC connection credentials can be supplied automatically;
 - a persistent/reconnected RDP session can often be reattached;
 - a VNC console can remain connected to whatever the endpoint displays.
 
-RWS P0 does **not** guarantee:
+RemoteWM P0 does **not** guarantee:
 
 - universal automatic unlocking of Windows, Linux, or macOS secure lock screens through VNC;
 - bypass of endpoint MFA;
@@ -2077,7 +2077,7 @@ DNS name alone is not endpoint identity.
 
 Users MAY enable:
 
-- an RWS passphrase;
+- a RemoteWM passphrase;
 - OS biometric/user-presence prompt;
 - hardware-backed key;
 - shorter unlock lifetime for sensitive credential groups.
@@ -2277,7 +2277,7 @@ Do not treat a successful UDP send as proof the endpoint woke.
 
 ## 18.3 Relay wake
 
-Broadcast packets generally do not traverse routed VPNs. For a remote LAN, use an RWS relay:
+Broadcast packets generally do not traverse routed VPNs. For a remote LAN, use a RemoteWM relay:
 
 ```mermaid
 sequenceDiagram
@@ -2334,7 +2334,7 @@ Discovery must be opt-in and rate-limited. It must not attempt credentials autom
 
 ## 19.1 P0 scope
 
-P0 stores layouts locally. A user can install RWS on desktop and laptop, but profile transfer is manual/exported.
+P0 stores layouts locally. A user can install RemoteWM on desktop and laptop, but profile transfer is manual/exported.
 
 Each controller independently connects to endpoints. The product warns that simultaneous control may:
 
@@ -2397,16 +2397,16 @@ Do not promise pixel-perfect seamless handoff across protocols. Preserve workspa
 ```mermaid
 flowchart TB
     User[Keyboard / Pointer / Displays / Audio]
-    Shell[rws-shell<br/>Qt Quick workspace UI]
-    Core[rws-core<br/>state, policy, vault, orchestration]
-    CLI[rws-cli]
-    RDP1[rws-rdp-worker<br/>session A]
-    RDP2[rws-rdp-worker<br/>session B]
-    VNC1[rws-vnc-worker<br/>session C]
-    VPROJ[rws-vnc-worker<br/>projected desktop]
+    Shell[remotewm-shell<br/>Qt Quick workspace UI]
+    Core[remotewm-core<br/>state, policy, vault, orchestration]
+    CLI[remotewm-cli]
+    RDP1[remotewm-rdp-worker<br/>session A]
+    RDP2[remotewm-rdp-worker<br/>session B]
+    VNC1[remotewm-vnc-worker<br/>session C]
+    VPROJ[remotewm-vnc-worker<br/>projected desktop]
     DB[(SQLite<br/>non-secret state)]
     Vault[(Encrypted vault<br/>OS-sealed key)]
-    Companion[rws-companion<br/>projection provider / relay]
+    Companion[remotewm-companion<br/>projection provider / relay]
     EP1[Windows endpoint]
     EP2[Linux endpoint]
     EP3[macOS endpoint]
@@ -2440,7 +2440,7 @@ flowchart TB
 
 ## 20.2 Process boundaries
 
-### `rws-shell`
+### `remotewm-shell`
 
 Responsibilities:
 
@@ -2462,7 +2462,7 @@ It MUST NOT:
 - own durable session policy;
 - trust worker-provided pixels or metadata without bounds checking.
 
-### `rws-core`
+### `remotewm-core`
 
 A per-user daemon/service.
 
@@ -2485,7 +2485,7 @@ Responsibilities:
 
 It should remain running while the controller user is logged in, even if shell windows restart.
 
-### `rws-rdp-worker`
+### `remotewm-rdp-worker`
 
 One process per live RDP session.
 
@@ -2505,7 +2505,7 @@ Responsibilities:
 
 A worker crash affects one endpoint only.
 
-### `rws-vnc-worker`
+### `remotewm-vnc-worker`
 
 One process per live VNC/RFB session.
 
@@ -2521,11 +2521,11 @@ Responsibilities:
 - desktop-size changes;
 - metrics.
 
-### `rws-cli`
+### `remotewm-cli`
 
 A thin local API client. It MUST never read the credential database directly.
 
-### `rws-companion`
+### `remotewm-companion`
 
 Optional endpoint/relay service.
 
@@ -3714,28 +3714,28 @@ Every release:
 ## 30.1 CLI commands
 
 ```bash
-rws status
-rws endpoint list
-rws endpoint show <alias-or-id>
-rws endpoint add --protocol rdp --host host.example
-rws endpoint test <alias>
-rws endpoint wake <alias>
-rws endpoint connect <alias>
-rws endpoint disconnect <alias>
-rws endpoint focus <alias>
-rws endpoint desktops <alias>
-rws projection list
-rws projection publish <endpoint> <desktop-id> --name <alias>
-rws projection stop <projection-id>
-rws projection focus <projection-id>
-rws workspace list
-rws workspace activate <name>
-rws workspace export <name> --output workspace.json
-rws topology list
-rws clipboard clear
-rws audio mute-all
-rws security shield
-rws diagnostics collect --output bundle.zip
+remotewm status
+remotewm endpoint list
+remotewm endpoint show <alias-or-id>
+remotewm endpoint add --protocol rdp --host host.example
+remotewm endpoint test <alias>
+remotewm endpoint wake <alias>
+remotewm endpoint connect <alias>
+remotewm endpoint disconnect <alias>
+remotewm endpoint focus <alias>
+remotewm endpoint desktops <alias>
+remotewm projection list
+remotewm projection publish <endpoint> <desktop-id> --name <alias>
+remotewm projection stop <projection-id>
+remotewm projection focus <projection-id>
+remotewm workspace list
+remotewm workspace activate <name>
+remotewm workspace export <name> --output workspace.json
+remotewm topology list
+remotewm clipboard clear
+remotewm audio mute-all
+remotewm security shield
+remotewm diagnostics collect --output bundle.zip
 ```
 
 Requirements:
@@ -4151,7 +4151,7 @@ Packages:
 - native `.deb` for primary target;
 - RPM/AppImage later;
 - avoid making Flatpak the only package because global input and shell integration are constrained;
-- user systemd service for `rws-core`;
+- user systemd service for `remotewm-core`;
 - autostart shell;
 - optional Cage session entry for appliance mode.
 
@@ -4161,8 +4161,8 @@ Shell-mode login session:
 display manager
 → user authenticates
 → Cage starts
-→ rws-shell is sole maximised application
-→ rws-core user service starts/unlocks
+→ remotewm-shell is sole maximised application
+→ remotewm-core user service starts/unlocks
 ```
 
 The controller remains a normal Linux system underneath.
@@ -4407,7 +4407,7 @@ Remote screen content itself is not made accessible by the controller unless the
 
 | ID | Priority | Requirement |
 |---|---:|---|
-| VDESK-001 | P1 | Where an endpoint exposes a supported provider, the product MUST allow the user to publish a named OS virtual desktop/workspace as an RWS screen surface. |
+| VDESK-001 | P1 | Where an endpoint exposes a supported provider, the product MUST allow the user to publish a named OS virtual desktop/workspace as a RemoteWM screen surface. |
 | VDESK-002 | P1 | Every descriptor MUST report `Unsupported`, `ActiveOnly`, `Independent`, or `DedicatedVirtualOutput`; the UI MUST explain the negotiated mode. |
 | VDESK-003 | P1 | A projected desktop MUST participate in normal tile placement, overview, focus, fit, Stable Canvas, visibility, lock, clipboard, audio, and reconnect policies. |
 | VDESK-004 | P1 | The source MUST be bound by a stable provider identity where available and MUST NOT be rebound solely by ordinal. |
@@ -5533,7 +5533,7 @@ Tasks:
 
 Acceptance:
 
-- user logs into Linux and lands directly in RWS;
+- user logs into Linux and lands directly in RemoteWM;
 - Leader and escape are fully deterministic;
 - multiple displays initialise correctly;
 - shell crash restarts without losing core sessions;
@@ -5897,7 +5897,7 @@ Use:
 - **Stable Canvas** — fixed remote resolution with local scaling.
 - **Shielded** — controller locked; no pixels/audio/input.
 - **Wake relay** — authenticated in-LAN software that emits Wake-on-LAN.
-- **Projected desktop** — a named endpoint OS virtual desktop/workspace published as an RWS screen surface.
+- **Projected desktop** — a named endpoint OS virtual desktop/workspace published as a RemoteWM screen surface.
 - **Virtual output** — a software-created monitor/framebuffer target; not synonymous with an OS virtual desktop.
 - **Active-only projection** — projection that must make the endpoint desktop active and may affect its physical console.
 - **Independent projection** — projection rendered and controlled without activating it on the endpoint console.

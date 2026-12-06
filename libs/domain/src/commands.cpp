@@ -1,10 +1,10 @@
-#include "rws/domain/commands.h"
+#include "remotewm/domain/commands.h"
 
 #include <algorithm>
 #include <cctype>
 #include <charconv>
 
-namespace rws::domain {
+namespace remotewm::domain {
 namespace {
 char lower(char c) noexcept { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
 bool isBoundary(char c) noexcept { return c == ' ' || c == '.' || c == '_' || c == '-' || c == '/'; }
@@ -302,4 +302,4 @@ Status registerBuiltinCommands(CommandRegistry& r) {
     return {};
 }
 
-}  // namespace rws::domain
+}  // namespace remotewm::domain

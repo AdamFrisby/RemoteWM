@@ -1,8 +1,8 @@
-#include "rws/seamless/capabilities.h"
+#include "remotewm/seamless/capabilities.h"
 
 #include <algorithm>
 
-namespace rws::seamless {
+namespace remotewm::seamless {
 
 const char* toString(SeamlessMode m) noexcept {
     switch (m) {
@@ -127,4 +127,4 @@ SeamlessCapabilities SeamlessCapabilities::fromAgent(SeamlessMode claimedMode, c
     return c;
 }
 
-}  // namespace rws::seamless
+}  // namespace remotewm::seamless

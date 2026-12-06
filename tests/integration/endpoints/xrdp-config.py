@@ -26,7 +26,7 @@ def edit(path, globals_set, drop_sections=(), all_set=None):
     open(path, 'w').write('\n'.join(out) + '\n')
 
 edit('/etc/xrdp/xrdp.ini',
-     {'security_layer': 'tls', 'certificate': '/etc/xrdp/rws-cert.pem', 'key_file': '/etc/xrdp/rws-key.pem',
+     {'security_layer': 'tls', 'certificate': '/etc/xrdp/remotewm-cert.pem', 'key_file': '/etc/xrdp/remotewm-key.pem',
       'autorun': 'Xvnc', 'fork': 'true'},
      drop_sections=('Xorg', 'vnc-any', 'neutrinordp-any'),
      all_set={'EnableSyslog': 'false'})

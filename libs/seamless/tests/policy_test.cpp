@@ -1,8 +1,8 @@
-#include "rws/seamless/policy.h"
+#include "remotewm/seamless/policy.h"
 
 #include <gtest/gtest.h>
 
-using namespace rws::seamless;
+using namespace remotewm::seamless;
 
 namespace {
 SeamlessCapabilities fullCaps() {
@@ -144,7 +144,7 @@ TEST(Capabilities, HonestDowngrades) {
     EXPECT_FALSE(none.supports(SeamlessAction::Focus));
     auto st = none.require(SeamlessAction::Close);
     ASSERT_FALSE(st);
-    EXPECT_EQ(st.error().code, rws::ErrorCode::Unsupported);
+    EXPECT_EQ(st.error().code, remotewm::ErrorCode::Unsupported);
 
     auto pw = SeamlessCapabilities::fromAgent(SeamlessMode::PerWindowCapture, {"window_list", "per_window_pixels"}, "a");
     EXPECT_EQ(pw.mode, SeamlessMode::RegionCarved);  // controller cannot consume per-window streams yet

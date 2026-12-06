@@ -4,7 +4,7 @@ Status: Proposed (P1; feasibility spike M0.8 pending)
 
 ## Context
 
-Users may want an endpoint's OS virtual desktop/workspace as an RWS screen surface (design 8.13, 9.7, 11.10, 49.13/49.14; VDESK-001..014). Platform APIs are uneven, and a wrong binding would expose the wrong workspace.
+Users may want an endpoint's OS virtual desktop/workspace as a RemoteWM screen surface (design 8.13, 9.7, 11.10, 49.13/49.14; VDESK-001..014). Platform APIs are uneven, and a wrong binding would expose the wrong workspace.
 
 ## Decision
 

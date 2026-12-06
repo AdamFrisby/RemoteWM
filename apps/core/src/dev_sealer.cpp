@@ -6,7 +6,7 @@
 
 #include <vector>
 
-namespace rws::core {
+namespace remotewm::core {
 
 Status InsecureDevFileSealer::seal(const vault::SecureBuffer& vaultKey) {
     const int fd = ::open(file_.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -34,4 +34,4 @@ Status InsecureDevFileSealer::erase() {
     return {};
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

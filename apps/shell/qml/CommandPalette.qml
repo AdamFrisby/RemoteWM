@@ -103,7 +103,7 @@ Item {
                 model: [["↑↓", "select"], ["Enter", "run"], ["Esc", "close"]]
                 Row { required property var modelData; spacing: 5; KeyCap { text: modelData[0]; implicitHeight: 18 } Text { text: modelData[1]; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter } }
             }
-            Text { text: "every entry has a stable command id usable from the rws CLI"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
+            Text { text: "every entry has a stable command id usable from the remotewm CLI"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
         }
     }
 }

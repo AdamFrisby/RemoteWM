@@ -10,8 +10,8 @@
 
 namespace {
 
-using namespace rws;
-using namespace rws::rdp;
+using namespace remotewm;
+using namespace remotewm::rdp;
 
 struct Pdu {
     std::string kind;

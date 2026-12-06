@@ -1,10 +1,10 @@
-#include "rws/render/frame_latency.h"
+#include "remotewm/render/frame_latency.h"
 
 #include <gtest/gtest.h>
 
 #include <cmath>
 
-using namespace rws::render;
+using namespace remotewm::render;
 
 TEST(FrameLatency, HistogramPercentilesAtBucketResolution) {
     LatencyHistogram h;

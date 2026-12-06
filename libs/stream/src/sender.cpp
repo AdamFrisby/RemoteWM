@@ -1,4 +1,4 @@
-#include "rws/stream/sender.h"
+#include "remotewm/stream/sender.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -15,10 +15,10 @@
 #include <unistd.h>
 #endif
 
-#include "rws/stream/packetizer.h"
-#include "rws/stream/wire.h"
+#include "remotewm/stream/packetizer.h"
+#include "remotewm/stream/wire.h"
 
-namespace rws::stream {
+namespace remotewm::stream {
 
 namespace {
 constexpr std::uint64_t kBacklogPackets = 16;  // ~18 KB: less than one large frame
@@ -397,4 +397,4 @@ SenderExit runSender(Transport& t, CaptureSource& cap, std::function<void(const 
     return exit;
 }
 
-}  // namespace rws::stream
+}  // namespace remotewm::stream

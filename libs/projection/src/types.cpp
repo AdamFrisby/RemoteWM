@@ -1,8 +1,8 @@
-#include "rws/projection/types.h"
+#include "remotewm/projection/types.h"
 
 #include <algorithm>
 
-namespace rws::projection {
+namespace remotewm::projection {
 
 const char* toString(DesktopProjectionMode m) noexcept {
     switch (m) {
@@ -90,4 +90,4 @@ MergedCapabilities mergeCapabilities(std::vector<SourcedCapabilities> sources) {
     return m;
 }
 
-}  // namespace rws::projection
+}  // namespace remotewm::projection

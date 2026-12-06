@@ -5,11 +5,11 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "rws/base/log.h"
-#include "rws/rfb/memory_sink.h"
-#include "rws/rfb/session.h"
+#include "remotewm/base/log.h"
+#include "remotewm/rfb/memory_sink.h"
+#include "remotewm/rfb/session.h"
 
-namespace rws::rfb::fuzz {
+namespace remotewm::rfb::fuzz {
 
 struct FuzzEvents : ISessionEvents {
     bool requestCredentials(const CredentialRequest&, Credentials& out) override {
@@ -88,4 +88,4 @@ inline int runOne(const std::uint8_t* data, std::size_t size) {
     return 0;
 }
 
-}  // namespace rws::rfb::fuzz
+}  // namespace remotewm::rfb::fuzz

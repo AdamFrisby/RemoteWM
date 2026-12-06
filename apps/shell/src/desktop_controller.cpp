@@ -13,12 +13,12 @@
 #include <cmath>
 
 #include "qt_input.h"
-#include "rws/base/log.h"
-#include "rws/render/frame_source_registry.h"
+#include "remotewm/base/log.h"
+#include "remotewm/render/frame_source_registry.h"
 
-namespace D = rws::desktop;
-namespace L = rws::layout;
-namespace in = rws::input;
+namespace D = remotewm::desktop;
+namespace L = remotewm::layout;
+namespace in = remotewm::input;
 
 namespace {
 QString S(const char* s) {
@@ -167,8 +167,8 @@ D::Placement placementFromRow(const QVariantMap& r) {
 }  // namespace
 
 void DesktopController::installImageProvider(QQmlEngine* engine) {
-    if (engine && !engine->imageProvider(S("rwswindow")))
-        engine->addImageProvider(S("rwswindow"), new WindowImageProvider);
+    if (engine && !engine->imageProvider(S("remotewmwindow")))
+        engine->addImageProvider(S("remotewmwindow"), new WindowImageProvider);
 }
 
 DesktopController::DesktopController(ShellBackend* backend, WorkspaceController* workspace, ShellController* shell,
@@ -320,7 +320,7 @@ void DesktopController::setActive(bool active) {
 }
 
 void DesktopController::syncDisplays() {
-    const rws::layout::Topology& topo = m_workspace->topology();
+    const remotewm::layout::Topology& topo = m_workspace->topology();
     std::vector<D::Display> displays, nominal;
     const int strut = std::clamp(m_settings.value(S("taskbarHeight")).toInt(), 0, 200);
     const bool top = m_settings.value(S("taskbarPosition")).toString() == S("top");
@@ -527,14 +527,14 @@ void DesktopController::syncWindows() {
                 w.id = str(id);
                 w.endpointId = str(r.value(S("endpointId")).toString());
                 w.shared = shared;
-                w.appKey = "rws-remote-desktop";
+                w.appKey = "remotewm-remote-desktop";
                 w.display = m_model.primaryDisplay();
                 w.desktop = m_model.currentDesktop();
                 const D::Rect wa = m_model.workArea(w.display);
                 w.pos = {wa.x + 40 + 24 * (m_cascade % 8), wa.y + 40 + 24 * (m_cascade % 8)};
                 Meta meta;
                 meta.endpointId = r.value(S("endpointId")).toString();
-                meta.appKey = S("rws-remote-desktop");
+                meta.appKey = S("remotewm-remote-desktop");
                 meta.appName = r.value(S("endpointName")).toString().left(64);
                 meta.normalSize = QSize(shared.size.w, shared.size.h);
                 m_model.add(std::move(w));
@@ -1064,7 +1064,7 @@ void DesktopController::savePlacement(const QString& id) {
     const QString rowId =
         !meta->placementId.isEmpty()
             ? meta->placementId
-            : rws::shell::idString(rws::layout::deterministicUuid("rws-placement:" + key.toStdString()));
+            : remotewm::shell::idString(remotewm::layout::deterministicUuid("remotewm-placement:" + key.toStdString()));
     m_backend->saveWindowPlacement({{S("id"), rowId},
                                     {S("endpointId"), meta->endpointId},
                                     {S("appKey"), meta->appKey},
@@ -1106,7 +1106,7 @@ void DesktopController::sendSize(const QString& id, const QString& action, const
         // A remote desktop shown as a window: its "size" is the remote resolution (dynamic resolution).
         const QString sid = m_backendRows.value(id).value(S("sessionId")).toString();
         if (action == S("resize") && !sid.isEmpty() && size.width() >= 200 && size.height() >= 200)
-            m_backend->requestRemoteResize(rws::shell::idFrom<rws::SessionId>(sid), size);
+            m_backend->requestRemoteResize(remotewm::shell::idFrom<remotewm::SessionId>(sid), size);
         return;
     }
     m_backend->windowSizeCommand(id, action, size);
@@ -1599,7 +1599,7 @@ QString DesktopController::panelUrl(const QString& name) const {
     static const QRegularExpression safe(S("^[A-Za-z]{1,40}$"));
     if (!safe.match(name).hasMatch())
         return {};
-    const QString path = S(":/qt/qml/Rws/Shell/") + name + S(".qml");
+    const QString path = S(":/qt/qml/RemoteWM/Shell/") + name + S(".qml");
     return QFile::exists(path) ? S("qrc") + path : QString();
 }
 
@@ -1638,12 +1638,12 @@ QVariant DesktopController::thumbnailSource(const QString& windowId) const {
         return item ? QVariant::fromValue(item) : QVariant(QString());
     }
     // Software scene graph: no item textures. Snapshot the latest frame for the image provider.
-    auto source = rws::render::FrameSourceRegistry::instance()->find(info.value(S("surfaceId")).toString());
+    auto source = remotewm::render::FrameSourceRegistry::instance()->find(info.value(S("surfaceId")).toString());
     if (!source)
         return QString();
     QImage shot;
     if (const auto view = source->acquireLatest()) {
-        if (rws::render::validateFrame(*view)) {
+        if (remotewm::render::validateFrame(*view)) {
             const QImage whole(view->data, static_cast<int>(view->width), static_cast<int>(view->height),
                                static_cast<qsizetype>(view->stride), QImage::Format_RGB32);
             const QRect crop = info.value(S("sourceRect")).toRectF().toRect();
@@ -1662,7 +1662,7 @@ QVariant DesktopController::thumbnailSource(const QString& windowId) const {
             thumbCache().images.clear();
         thumbCache().images.insert(windowId, shot);
     }
-    return S("image://rwswindow/%1?%2").arg(windowId).arg(++m_thumbRevision);
+    return S("image://remotewmwindow/%1?%2").arg(windowId).arg(++m_thumbRevision);
 }
 
 // ---------------- title-bar menu ----------------
@@ -1937,7 +1937,7 @@ void DesktopController::buildKeymap() {
         const QKeySequence seq = QKeySequence::fromString(keys, QKeySequence::PortableText);
         if (seq.count() != 1 || seq[0].key() == Qt::Key_unknown || !command.startsWith(S("desktop.")))
             return;
-        const in::KeyChord chord = rws::shell::chordFromQt(seq[0].key(), seq[0].keyboardModifiers());
+        const in::KeyChord chord = remotewm::shell::chordFromQt(seq[0].key(), seq[0].keyboardModifiers());
         if (chord.key == in::kNoUsage || m_bindings.size() >= 256)
             return;
         m_bindings.push_back({chord, keys, command, title, args});
@@ -2263,11 +2263,11 @@ QString DesktopController::defaultEndpointView(const QVariantMap& e) const {
         return S("off");
     // Configuration-derived first (no reshuffling while a session connects), then what is live.
     const QString tier = e.value(S("tier")).toString();
-    // ADR 0013: an rws-host that grants the native stream but not the seamless windows shows its desktop.
-    if (tier == S("rws_host") && e.value(S("streamAvailable")).toBool() &&
+    // ADR 0013: a remotewm-host that grants the native stream but not the seamless windows shows its desktop.
+    if (tier == S("remotewm_host") && e.value(S("streamAvailable")).toBool() &&
         !e.value(S("companionScopes")).toStringList().contains(S("seamless")))
         return S("desktop");
-    if (tier == S("rws_host") || tier == S("agentless_rdp_remoteapp"))
+    if (tier == S("remotewm_host") || tier == S("agentless_rdp_remoteapp"))
         return S("off");
     if (!e.value(S("seamlessSource")).toString().isEmpty())
         return S("off");
@@ -2341,7 +2341,7 @@ QVariantList DesktopController::remoteDesktopRows() const {
                                   {S("windowId"), static_cast<qulonglong>(0)},
                                   {S("title"), name},
                                   {S("app"), S("Remote desktop")},
-                                  {S("wmClass"), S("rws-remote-desktop")},
+                                  {S("wmClass"), S("remotewm-remote-desktop")},
                                   {S("state"), S("normal")},
                                   {S("pixelSource"), S("crop")},
                                   {S("surfaceId"), surface},
@@ -2440,7 +2440,7 @@ void DesktopController::fitRemoteDesktops() {
             continue;
         }
         m_rdResizeSent.insert(ep, want);
-        m_backend->requestRemoteResize(rws::shell::idFrom<rws::SessionId>(sid), want);
+        m_backend->requestRemoteResize(remotewm::shell::idFrom<remotewm::SessionId>(sid), want);
     }
 }
 

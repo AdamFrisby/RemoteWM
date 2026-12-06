@@ -1,5 +1,5 @@
 // Observability (design §34): per-session counters, GetDiagnostics and the redacted core
-// document that `rws diagnostics collect` bundles. Never contains secrets, clipboard
+// document that `remotewm diagnostics collect` bundles. Never contains secrets, clipboard
 // contents or keystrokes; host names, addresses and user names are replaced by stable
 // aliases unless the export policy (include_names) keeps the endpoint display names.
 #include <deque>
@@ -13,10 +13,10 @@
 
 #include "core.h"
 #include "persist.h"
-#include "rws/base/log.h"
-#include "rws/ipc/auth.h"
+#include "remotewm/base/log.h"
+#include "remotewm/ipc/auth.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 namespace {
 std::mutex g_ringMutex;
@@ -136,7 +136,7 @@ void Core::fillDiagnostics(const v1::GetDiagnosticsRequest& req, v1::GetDiagnost
     }
 
     QJsonObject doc;
-    doc["format"] = "rws-core-diagnostics/2";
+    doc["format"] = "remotewm-core-diagnostics/2";
     doc["redaction"] = req.include_names()
                            ? "no secrets, clipboard contents or keystrokes; addresses and user names removed; endpoint display names kept"
                            : "no secrets, clipboard contents or keystrokes; host names, addresses and user names replaced by aliases";
@@ -289,4 +289,4 @@ void Core::fillDiagnostics(const v1::GetDiagnosticsRequest& req, v1::GetDiagnost
     for (auto& a : *d->mutable_audit()) a.set_detail(redact(a.detail()));
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core

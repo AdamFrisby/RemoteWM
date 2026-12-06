@@ -134,12 +134,12 @@ TEST(RfbFuzzSmoke, SeedsAndMutationsNeverCrash) {
     const auto corpus = seeds();
     std::mt19937 rng(20260101);
     std::size_t runs = 0;
-    int iterations = 4000;  // per seed; raise with RWS_FUZZ_SMOKE_ITERATIONS for a longer soak
-    if (const char* env = std::getenv("RWS_FUZZ_SMOKE_ITERATIONS")) iterations = std::max(1, std::atoi(env));
+    int iterations = 4000;  // per seed; raise with REMOTEWM_FUZZ_SMOKE_ITERATIONS for a longer soak
+    if (const char* env = std::getenv("REMOTEWM_FUZZ_SMOKE_ITERATIONS")) iterations = std::max(1, std::atoi(env));
     for (const auto& seed : corpus) {
-        rws::rfb::fuzz::runOne(seed.data(), seed.size());
+        remotewm::rfb::fuzz::runOne(seed.data(), seed.size());
         for (std::size_t cut = 0; cut <= seed.size(); ++cut) {  // every truncation
-            rws::rfb::fuzz::runOne(seed.data(), cut);
+            remotewm::rfb::fuzz::runOne(seed.data(), cut);
             ++runs;
         }
         for (int i = 0; i < iterations; ++i) {
@@ -161,7 +161,7 @@ TEST(RfbFuzzSmoke, SeedsAndMutationsNeverCrash) {
                     default: m.erase(m.begin() + static_cast<std::ptrdiff_t>(pos)); break;
                 }
             }
-            rws::rfb::fuzz::runOne(m.data(), m.size());
+            remotewm::rfb::fuzz::runOne(m.data(), m.size());
             ++runs;
         }
     }
@@ -173,15 +173,15 @@ TEST(RfbFuzzSmoke, FeatureSeedsAreAcceptedUnmutated) {
     const auto corpus = seeds();
     for (std::size_t i = corpus.size() - 2; i < corpus.size(); ++i) {
         const auto& seed = corpus[i];
-        rws::rfb::SessionConfig cfg;
-        rws::rfb::MemoryFrameSink sink;
-        rws::rfb::fuzz::FuzzEvents events;
-        rws::rfb::Session session(cfg, sink, events);
-        const rws::rfb::Session::Clock::time_point now{};
-        ASSERT_TRUE(session.debugForceRunning(64, 64, rws::rfb::PixelFormat::canonical(), now).has_value());
+        remotewm::rfb::SessionConfig cfg;
+        remotewm::rfb::MemoryFrameSink sink;
+        remotewm::rfb::fuzz::FuzzEvents events;
+        remotewm::rfb::Session session(cfg, sink, events);
+        const remotewm::rfb::Session::Clock::time_point now{};
+        ASSERT_TRUE(session.debugForceRunning(64, 64, remotewm::rfb::PixelFormat::canonical(), now).has_value());
         const bool jpegSeed = i == corpus.size() - 1;
         const auto st = session.feed({seed.data() + 2, seed.size() - 2}, now);
-        if (jpegSeed && !rws::rfb::jpegAvailable()) {
+        if (jpegSeed && !remotewm::rfb::jpegAvailable()) {
             EXPECT_FALSE(st.has_value());  // never advertised, so the rectangle is refused
             continue;
         }

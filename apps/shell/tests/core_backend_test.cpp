@@ -1,4 +1,4 @@
-// CoreBackend against a scripted stand-in for rws-core (a real rws::ipc::Server on a private socket): ring
+// CoreBackend against a scripted stand-in for remotewm-core (a real remotewm::ipc::Server on a private socket): ring
 // descriptors, surface replacement and removal, projections as rows, per-window surfaces and window-targeted
 // input, freshness / audio honesty, the clipboard confirmation and the local clipboard bridge.
 #include <gtest/gtest.h>
@@ -22,19 +22,19 @@
 #include "core_api.pb.h"
 #include "core_backend.h"
 #include "fake_backend.h"
-#include "rws/base/ids.h"
-#include "rws/frame/frame_ring.h"
-#include "rws/ipc/framing.h"
-#include "rws/ipc/server.h"
-#include "rws/layout/json.h"
-#include "rws/render/frame_source_registry.h"
+#include "remotewm/base/ids.h"
+#include "remotewm/frame/frame_ring.h"
+#include "remotewm/ipc/framing.h"
+#include "remotewm/ipc/server.h"
+#include "remotewm/layout/json.h"
+#include "remotewm/render/frame_source_registry.h"
 #include "qt_input.h"
 #include "shell_controller.h"
 #include "shell_settings.h"
 #include "window_manager.h"
 #include "workspace_controller.h"
 
-namespace v1 = rws::v1;
+namespace v1 = remotewm::v1;
 
 namespace {
 
@@ -65,22 +65,22 @@ bool waitFor(F cond, int ms = 3000) {
     return cond();
 }
 std::string uuidBytes(const std::string& seed) {
-    return rws::layout::deterministicUuid(seed).toBytes();
+    return remotewm::layout::deterministicUuid(seed).toBytes();
 }
 QString hex(const std::string& bytes) {
-    return QString::fromStdString(rws::Uuid::fromBytes(bytes)->toString());
+    return QString::fromStdString(remotewm::Uuid::fromBytes(bytes)->toString());
 }
 
-// Plays rws-core: answers Hello / Subscribe, sends whatever the test asks for, records what the shell sent.
+// Plays remotewm-core: answers Hello / Subscribe, sends whatever the test asks for, records what the shell sent.
 class FakeCore : public QObject {
 public:
     FakeCore() {
         path = dir.path() + "/core.sock";
         EXPECT_TRUE(server.listen(path));
-        connect(&server, &rws::ipc::Server::newConnection, this, [this](rws::ipc::Connection* c) {
+        connect(&server, &remotewm::ipc::Server::newConnection, this, [this](remotewm::ipc::Connection* c) {
             conn = c;
-            connect(c, &rws::ipc::Connection::messageReceived, this, [this](const QByteArray& payload) {
-                auto msg = rws::ipc::parseMessage<v1::ClientToCore>(payload);
+            connect(c, &remotewm::ipc::Connection::messageReceived, this, [this](const QByteArray& payload) {
+                auto msg = remotewm::ipc::parseMessage<v1::ClientToCore>(payload);
                 if (!msg)
                     return;
                 received.push_back(*msg);
@@ -134,7 +134,7 @@ public:
         } else
             ASSERT_TRUE(conn->send(out));
     }
-    void surface(const std::string& surfaceId, const std::string& session, const rws::frame::FrameRingWriter& ring,
+    void surface(const std::string& surfaceId, const std::string& session, const remotewm::frame::FrameRingWriter& ring,
                  quint64 generation, bool attach = true, quint64 window = 0, const std::string& projection = {}) {
         v1::StateEvent ev;
         auto* s = ev.mutable_surface_changed()->mutable_surface();
@@ -171,8 +171,8 @@ public:
 
     QTemporaryDir dir;
     QString path;
-    rws::ipc::Server server;
-    rws::ipc::Connection* conn = nullptr;
+    remotewm::ipc::Server server;
+    remotewm::ipc::Connection* conn = nullptr;
     v1::Snapshot snapshot;
     v1::SubscribeRequest subscribe;
     bool subscribed = false;
@@ -183,7 +183,7 @@ public:
     std::function<void(const v1::ClientToCore&, std::vector<v1::StateEvent>*)> script;
 };
 
-// rws-core's workspace families, as its README states them: upserts are stored and echoed, a variant has slot 0,
+// remotewm-core's workspace families, as its README states them: upserts are stored and echoed, a variant has slot 0,
 // `workspace.activate` picks the family member for the active topology (unless exact=true) and reports it, and
 // the active family switches by itself when the active topology changes or a variant for it is saved.
 struct WorkspaceScript {
@@ -195,7 +195,7 @@ struct WorkspaceScript {
     explicit WorkspaceScript(FakeCore& c) : core(c) {
         core.script = [this](const v1::ClientToCore& m, std::vector<v1::StateEvent>* out) { handle(m, out); };
     }
-    static std::string uuidText(const std::string& bytes) { return rws::Uuid::fromBytes(bytes)->toString(); }
+    static std::string uuidText(const std::string& bytes) { return remotewm::Uuid::fromBytes(bytes)->toString(); }
     std::string baseOf(const std::string& id) const {
         const auto it = workspaces.find(id);
         return it == workspaces.end() || it->second.variant_of().empty() ? id : it->second.variant_of();
@@ -314,8 +314,8 @@ struct Fixture {
         spin(30);
     }
     QVariantMap row(const std::string& id) { return backend->endpoint(hex(id)); }
-    std::shared_ptr<rws::render::IFrameSource> source(const std::string& surfaceId) {
-        return rws::render::FrameSourceRegistry::instance()->find("surface:" + hex(surfaceId));
+    std::shared_ptr<remotewm::render::IFrameSource> source(const std::string& surfaceId) {
+        return remotewm::render::FrameSourceRegistry::instance()->find("surface:" + hex(surfaceId));
     }
     v1::StateEvent sessionEvent(const std::function<void(v1::Session&)>& edit) {
         v1::StateEvent ev;
@@ -326,10 +326,10 @@ struct Fixture {
     }
 };
 
-rws::frame::FrameRingWriter ring(std::uint32_t w, std::uint32_t h) {
-    auto r = rws::frame::FrameRingWriter::createMemfd(w, h);
+remotewm::frame::FrameRingWriter ring(std::uint32_t w, std::uint32_t h) {
+    auto r = remotewm::frame::FrameRingWriter::createMemfd(w, h);
     EXPECT_TRUE(r.has_value());
-    auto px = r->beginFrame(rws::frame::BeginMode::Discard);
+    auto px = r->beginFrame(remotewm::frame::BeginMode::Discard);
     std::fill(px.begin(), px.end(), std::byte{0x40});
     EXPECT_TRUE(r->publish({}, true));
     return std::move(*r);
@@ -434,10 +434,10 @@ TEST(CoreBackendRings, RejectsAnAnnouncementWithoutItsDescriptorAndFallsBackToAN
     ASSERT_TRUE(waitFor([&] { return f.backend->openSurfaceCount() == 1; }));
 
     // Legacy peer: shm_name instead of a descriptor.
-    const std::string name = rws::frame::makeRingName(rws::SessionId::generate(), 7);
-    auto named = rws::frame::FrameRingWriter::create(name, 200, 120);
+    const std::string name = remotewm::frame::makeRingName(remotewm::SessionId::generate(), 7);
+    auto named = remotewm::frame::FrameRingWriter::create(name, 200, 120);
     ASSERT_TRUE(named.has_value());
-    (void)named->beginFrame(rws::frame::BeginMode::Discard);
+    (void)named->beginFrame(remotewm::frame::BeginMode::Discard);
     ASSERT_TRUE(named->publish({}, true));
     v1::StateEvent ev;
     auto* s = ev.mutable_surface_changed()->mutable_surface();
@@ -495,7 +495,7 @@ TEST(CoreBackendState, StaleFreshnessAudioAndResizeFollowCore) {
     ASSERT_TRUE(waitFor([&] { return f.backend->audio().value("mutedAll").toBool(); }));
 
     // The one-off resize uses the command core implements, and its outcome is the display_request_result.
-    EXPECT_TRUE(f.backend->requestRemoteResize(rws::SessionId{*rws::Uuid::fromBytes(f.sess)}, QSize(1600, 900)));
+    EXPECT_TRUE(f.backend->requestRemoteResize(remotewm::SessionId{*remotewm::Uuid::fromBytes(f.sess)}, QSize(1600, 900)));
     ASSERT_TRUE(waitFor([&] { return f.core.commands("session.resize") == 1; }));
     EXPECT_EQ(f.core.commands("session.display.resize"), 0);
     EXPECT_EQ(f.core.command("session.resize")->args().at("width"), "1600");
@@ -566,7 +566,7 @@ TEST(CoreBackendProjection, AProjectionIsARowWithItsOwnSurfaceAndHonestStates) {
     EXPECT_EQ(f.row(f.ep).value("sessionId").toString(), hex(f.sess));
 
     // A tile for it is reported to core by its transport session, never by the endpoint id.
-    f.backend->reportTileGeometry(TileReport{"t", hex(proj), false, QSize(800, 600), rws::layout::VisibilityTier::Visible, 1.0});
+    f.backend->reportTileGeometry(TileReport{"t", hex(proj), false, QSize(800, 600), remotewm::layout::VisibilityTier::Visible, 1.0});
     ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kReportTileGeometry) != nullptr; }));
     EXPECT_EQ(f.core.last(v1::ClientToCore::kReportTileGeometry)->report_tile_geometry().tile_id(), psess);
 
@@ -605,7 +605,7 @@ TEST(CoreBackendProjection, AProjectionIsARowWithItsOwnSurfaceAndHonestStates) {
     ASSERT_TRUE(waitFor([&] { return f.row(proj).value("state").toString() == "Live"; }));
     ShellSettings settings;
     WorkspaceController ws(f.backend.get(), &settings);
-    ws.setInitialTopology(*rws::layout::standardTopology("ultrawide-only"));
+    ws.setInitialTopology(*remotewm::layout::standardTopology("ultrawide-only"));
     ws.setStageRect(0, 0, 0, 3440, 1400);
     spin(50);
     ASSERT_EQ(ws.tiles()->count(), 2);
@@ -774,12 +774,12 @@ TEST(CoreBackendSeamless, WindowWithItsOwnSurfaceGetsSurfaceLocalInputAndVisibil
     }));
 
     // Window-targeted input: window id + surface id + surface-local coordinates, stamped with CLOCK_MONOTONIC.
-    const rws::SessionId session{*rws::Uuid::fromBytes(f.sess)};
-    rws::input::PointerEvent pe;
-    pe.kind = rws::input::PointerEvent::Kind::Move;
+    const remotewm::SessionId session{*remotewm::Uuid::fromBytes(f.sess)};
+    remotewm::input::PointerEvent pe;
+    pe.kind = remotewm::input::PointerEvent::Kind::Move;
     pe.x = 12;
     pe.y = 34;
-    const std::uint64_t t0 = rws::frame::monotonicNowNs();
+    const std::uint64_t t0 = remotewm::frame::monotonicNowNs();
     f.backend->sendPointer(session, pe, 0, 7, row.value("surfaceId").toString());
     ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kInput) != nullptr; }));
     const auto ptr = f.core.last(v1::ClientToCore::kInput)->input().pointer();
@@ -788,49 +788,49 @@ TEST(CoreBackendSeamless, WindowWithItsOwnSurfaceGetsSurfaceLocalInputAndVisibil
     EXPECT_EQ(ptr.x(), 12);
     EXPECT_EQ(ptr.y(), 34);
     EXPECT_GE(ptr.monotonic_time_ns(), t0);
-    EXPECT_LE(ptr.monotonic_time_ns(), rws::frame::monotonicNowNs());
+    EXPECT_LE(ptr.monotonic_time_ns(), remotewm::frame::monotonicNowNs());
     EXPECT_EQ(f.backend->remoteWindows()->byId(id).value("inputRole").toString(), QString());
     EXPECT_FALSE(f.backend->remoteWindows()->byId(id).value("viewOnly").toBool());
     // A modifier is its own key event for a window, exactly as for a tile: usage, press, no text.
-    rws::input::KeyEvent shift;
-    shift.usage = rws::input::key::LeftShift;
+    remotewm::input::KeyEvent shift;
+    shift.usage = remotewm::input::key::LeftShift;
     shift.pressed = true;
     shift.unicode = U'A';  // whatever a platform attaches to it is not forwarded
-    shift.modifiers = rws::input::ModShift;
+    shift.modifiers = remotewm::input::ModShift;
     for (const quint64 target : {quint64{0}, quint64{7}}) {
         f.backend->sendKey(session, shift, target);
         ASSERT_TRUE(waitFor([&] {
             const auto& in = f.core.last(v1::ClientToCore::kInput)->input();
-            return in.has_keyboard() && in.keyboard().physical_usage() == rws::input::key::LeftShift &&
+            return in.has_keyboard() && in.keyboard().physical_usage() == remotewm::input::key::LeftShift &&
                    in.keyboard().window_id() == target;
         }));
         const auto mk = f.core.last(v1::ClientToCore::kInput)->input().keyboard();
         EXPECT_TRUE(mk.pressed());
         EXPECT_EQ(mk.unicode_scalar(), 0u);
-        EXPECT_EQ(mk.active_modifiers(), static_cast<std::uint32_t>(rws::input::ModShift));
+        EXPECT_EQ(mk.active_modifiers(), static_cast<std::uint32_t>(remotewm::input::ModShift));
         EXPECT_EQ(mk.preference(), v1::INPUT_ENCODING_PREFERENCE_PHYSICAL);
         if (target != 0)
             EXPECT_EQ(mk.keysym(), 0xffe1u);  // Shift_L
     }
-    rws::input::KeyEvent ke;
-    ke.usage = rws::input::key::A;
+    remotewm::input::KeyEvent ke;
+    ke.usage = remotewm::input::key::A;
     ke.pressed = true;
     ke.unicode = U'A';  // Shift held: the agent is told the symbol, and the release names the same keysym
     ke.platformScancode = 38;
-    ke.modifiers = rws::input::ModShift;
+    ke.modifiers = remotewm::input::ModShift;
     // The same key for the desktop tile first: the reference envelope.
     f.backend->sendKey(session, ke, 0);
-    ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kInput)->input().keyboard().physical_usage() == rws::input::key::A; }));
+    ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kInput)->input().keyboard().physical_usage() == remotewm::input::key::A; }));
     const auto tileKey = f.core.last(v1::ClientToCore::kInput)->input().keyboard();
     EXPECT_EQ(tileKey.window_id(), 0u);
-    EXPECT_EQ(tileKey.physical_usage(), rws::input::key::A);
+    EXPECT_EQ(tileKey.physical_usage(), remotewm::input::key::A);
     f.backend->sendKey(session, ke, 7);
     ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kInput)->input().keyboard().window_id() == 7; }));
     const auto key = f.core.last(v1::ClientToCore::kInput)->input().keyboard();
     EXPECT_EQ(key.window_id(), 7u);
     EXPECT_EQ(key.keysym(), static_cast<std::uint32_t>('A'));
     // The physical key travels with the symbol, exactly as for a tile: core derives the agent's keycode from it.
-    EXPECT_EQ(key.physical_usage(), rws::input::key::A);
+    EXPECT_EQ(key.physical_usage(), remotewm::input::key::A);
     EXPECT_EQ(key.physical_usage(), tileKey.physical_usage());
     EXPECT_EQ(key.platform_scancode(), 38u);
     EXPECT_EQ(key.platform_scancode(), tileKey.platform_scancode());
@@ -846,10 +846,10 @@ TEST(CoreBackendSeamless, WindowWithItsOwnSurfaceGetsSurfaceLocalInputAndVisibil
     f.backend->sendKey(session, ke, 7);
     ASSERT_TRUE(waitFor([&] { return !f.core.last(v1::ClientToCore::kInput)->input().keyboard().pressed(); }));
     EXPECT_EQ(f.core.last(v1::ClientToCore::kInput)->input().keyboard().keysym(), static_cast<std::uint32_t>('A'));
-    EXPECT_EQ(f.core.last(v1::ClientToCore::kInput)->input().keyboard().physical_usage(), rws::input::key::A);
+    EXPECT_EQ(f.core.last(v1::ClientToCore::kInput)->input().keyboard().physical_usage(), remotewm::input::key::A);
     EXPECT_EQ(f.core.last(v1::ClientToCore::kInput)->input().keyboard().platform_scancode(), 38u);
 
-    EXPECT_EQ(key.active_modifiers(), static_cast<std::uint32_t>(rws::input::ModShift));
+    EXPECT_EQ(key.active_modifiers(), static_cast<std::uint32_t>(remotewm::input::ModShift));
 
     // Another controller owns the endpoint's seamless input: core says so in seamless_detail. The window is
     // marked view only, and its input still goes out window-targeted and surface-local: core drops it; the
@@ -1036,7 +1036,7 @@ TEST(CoreBackendEndpoints, EditKeepsTheEndpointAndCarriesGatewayAndDriveFields) 
         EXPECT_FALSE(v.toString().contains("ONE-TIME-CODE"));
 }
 
-// rws-core activates a workspace with the focus at none; the shell must not put it back on its own.
+// remotewm-core activates a workspace with the focus at none; the shell must not put it back on its own.
 TEST(CoreBackendFocus, WorkspaceActivationLeavesFocusAtNone) {
     struct NoAutoFocus : FakeBackend {
         bool focusOnActivate() const override { return false; }
@@ -1045,7 +1045,7 @@ TEST(CoreBackendFocus, WorkspaceActivationLeavesFocusAtNone) {
     b.add("b", 2);
     ShellSettings settings;
     WorkspaceController ws(&b, &settings);
-    ws.setInitialTopology(*rws::layout::standardTopology("ultrawide-only"));
+    ws.setInitialTopology(*remotewm::layout::standardTopology("ultrawide-only"));
     ws.setStageRect(0, 0, 0, 3440, 1400);
     spin(40);
     ASSERT_EQ(ws.tiles()->count(), 2);
@@ -1056,25 +1056,25 @@ TEST(CoreBackendFocus, WorkspaceActivationLeavesFocusAtNone) {
     auto layout = ws.effectiveLayout();
     WorkspaceInfo one, two;
     one.layout = layout;
-    one.layout.id = rws::WorkspaceId::generate();
+    one.layout.id = remotewm::WorkspaceId::generate();
     one.layout.name = "one";
     two.layout = layout;
-    two.layout.id = rws::WorkspaceId::generate();
+    two.layout.id = remotewm::WorkspaceId::generate();
     two.layout.name = "two";
-    b.setLayouts({one, two}, rws::shell::idString(one.layout.id));
+    b.setLayouts({one, two}, remotewm::shell::idString(one.layout.id));
     spin(40);
     EXPECT_EQ(ws.focusedTileId(), QString());
     EXPECT_TRUE(ws.focusSlot(1));
-    b.setLayouts({one, two}, rws::shell::idString(two.layout.id));
+    b.setLayouts({one, two}, remotewm::shell::idString(two.layout.id));
     spin(40);
     EXPECT_EQ(ws.focusedTileId(), QString());
-    b.setLayouts({one, two}, rws::shell::idString(one.layout.id));
+    b.setLayouts({one, two}, remotewm::shell::idString(one.layout.id));
     spin(40);
     EXPECT_EQ(ws.focusedTileId(), QString()) << "the focus remembered for a workspace must not come back on activation";
 }
 
 namespace {
-namespace L = rws::layout;
+namespace L = remotewm::layout;
 const L::DebounceConfig kFastDebounce{std::chrono::milliseconds(20), std::chrono::milliseconds(200)};
 
 QRectF tileRect(WorkspaceController& ws, const QString& endpointId) {
@@ -1356,7 +1356,7 @@ TEST(CoreBackendVariants, ShellJsonVariantsAreImportedIntoCoreOnceAndLeaveTheFil
 }
 
 // The real QML over the real CoreBackend: what the user sees of a projection that lost its transport.
-// RWS_SHELL_SHOT_DIR=<dir> also writes core-projection-reattach.png / core-projection-confirm.png there
+// REMOTEWM_SHELL_SHOT_DIR=<dir> also writes core-projection-reattach.png / core-projection-confirm.png there
 // (apps/shell/docs/screenshots).
 TEST(CoreBackendProjection, StaleTileShowsReattachProgressAndTheInspectorAsksBeforeAttaching) {
     Fixture f;
@@ -1393,13 +1393,13 @@ TEST(CoreBackendProjection, StaleTileShowsReattachProgressAndTheInspectorAsksBef
     engine.rootContext()->setContextProperty("settings", &settings);
     engine.rootContext()->setContextProperty("headless", true);
     WindowManager windows(&engine, &workspace, &shell, WindowManager::Options{});
-    rws::layout::Topology one = *rws::layout::standardTopology("ultrawide-only");
+    remotewm::layout::Topology one = *remotewm::layout::standardTopology("ultrawide-only");
     ASSERT_TRUE(windows.start(one)) << windows.lastError().toStdString();
     spin(150);
     QQuickWindow* window = windows.windowForDisplay(0);
     ASSERT_TRUE(window);
     ASSERT_EQ(workspace.tiles()->count(), 2);
-    const QString shots = qEnvironmentVariable("RWS_SHELL_SHOT_DIR");
+    const QString shots = qEnvironmentVariable("REMOTEWM_SHELL_SHOT_DIR");
     // Visual tree (delegates are not QObject children of the window's content item).
     const std::function<QQuickItem*(QQuickItem*, const QString&)> find = [&](QQuickItem* root, const QString& name) -> QQuickItem* {
         if (root->objectName() == name && root->isVisible())
@@ -1445,7 +1445,7 @@ TEST(CoreBackendProjection, StaleTileShowsReattachProgressAndTheInspectorAsksBef
     const auto key = [&](Qt::Key k, const QString& text) {
         // The native scancode a Linux platform plugin delivers: the production path (scancode -> HID usage).
         const quint32 scancode =
-            rws::input::usageToQtNativeScancodeLinux(rws::shell::qtKeyToUsage(k)).value_or(0);
+            remotewm::input::usageToQtNativeScancodeLinux(remotewm::shell::qtKeyToUsage(k)).value_or(0);
         QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier, scancode, 0, 0, text);
         QCoreApplication::sendEvent(window, &press);
         QKeyEvent release(QEvent::KeyRelease, k, Qt::NoModifier, scancode, 0, 0);
@@ -1474,7 +1474,7 @@ TEST(CoreBackendProjection, StaleTileShowsReattachProgressAndTheInspectorAsksBef
 // ---------------- desktop mode (ADR 0010) ----------------
 
 namespace {
-// Plays the desktop-mode half of rws-core: a placement / desktop-state store, an app catalogue in two pages,
+// Plays the desktop-mode half of remotewm-core: a placement / desktop-state store, an app catalogue in two pages,
 // window icons, presence and host statistics.
 struct DesktopScript {
     FakeCore& core;
@@ -1734,7 +1734,7 @@ TEST(CoreBackendDesktop, WindowRowsCarryV3MetadataFocusOwnerHostColourAndIcons) 
     v1::StateEvent ee;
     *ee.mutable_endpoint_changed()->mutable_endpoint() = f.core.snapshot.endpoints(0);
     ee.mutable_endpoint_changed()->mutable_endpoint()->mutable_status()->set_seamless_detail(
-        "rws-seamless-agent/0.4 (verified, direct); input=shared: every attached controller may inject (protocol v3)");
+        "remotewm-seamless-agent/0.4 (verified, direct); input=shared: every attached controller may inject (protocol v3)");
     f.core.event(ee);
     ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("inputRole").toString() == "shared"; }));
     EXPECT_FALSE(f.backend->remoteWindows()->byId(id).value("viewOnly").toBool());
@@ -1878,10 +1878,10 @@ TEST(CoreBackendDesktop, PlacementsAndDesktopStateAreCachedLoadedOnceAndFollowCo
     ASSERT_TRUE(waitFor([&] { return desk.placements.size() == 2; }));
     // The provisional row adopts the id core gave it.
     ASSERT_TRUE(waitFor([&] {
-        return rws::Uuid::parse(f.backend->windowPlacements("topo-laptop").front().toMap().value("id").toString().toStdString()).has_value();
+        return remotewm::Uuid::parse(f.backend->windowPlacements("topo-laptop").front().toMap().value("id").toString().toStdString()).has_value();
     }));
     const QString newId = f.backend->windowPlacements("topo-laptop").front().toMap().value("id").toString();
-    EXPECT_EQ(rws::Uuid::parse(newId.toStdString()).has_value(), true) << newId.toStdString();
+    EXPECT_EQ(remotewm::Uuid::parse(newId.toStdString()).has_value(), true) << newId.toStdString();
     const auto* put = f.core.last(v1::ClientToCore::kPutWindowPlacement);
     ASSERT_TRUE(put);
     EXPECT_EQ(put->put_window_placement().placement().app_key(), "firefox");

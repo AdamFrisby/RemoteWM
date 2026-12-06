@@ -1,6 +1,6 @@
 import QtQuick
 import QtTest
-import Rws.Shell
+import RemoteWM.Shell
 
 TestCase {
     name: "PanelFormat"

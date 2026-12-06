@@ -1,4 +1,4 @@
-#include "rws/ipc/client.h"
+#include "remotewm/ipc/client.h"
 
 #include <algorithm>
 #include <vector>
@@ -8,9 +8,9 @@
 #include <QPointer>
 #include <QThread>
 
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::ipc {
+namespace remotewm::ipc {
 
 Client::Client(QString path, QObject* parent) : QObject(parent), path_(std::move(path)) {
     retryTimer_.setSingleShot(true);
@@ -206,4 +206,4 @@ Status Client::callRaw(const google::protobuf::MessageLite& request, int timeout
     return result;
 }
 
-}  // namespace rws::ipc
+}  // namespace remotewm::ipc

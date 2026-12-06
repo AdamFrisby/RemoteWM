@@ -6,7 +6,7 @@ QtObject {
     function isSpace(ch) { return ch === " " || ch === "\t" || ch === "\n" }
     function isWordChar(ch) { return (ch >= "0" && ch <= "9") || ch.toLowerCase() !== ch.toUpperCase() }
 
-    // Same contract and scoring as rws::shell::fuzzyScore (apps/shell/src/fuzzy.cpp): case-insensitive
+    // Same contract and scoring as remotewm::shell::fuzzyScore (apps/shell/src/fuzzy.cpp): case-insensitive
     // subsequence match, <0 = no match, consecutive and word-start matches rank higher.
     function fuzzyScore(query, text) {
         query = String(query || ""); text = String(text || "")

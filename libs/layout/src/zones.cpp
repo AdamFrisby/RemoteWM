@@ -1,13 +1,13 @@
-#include "rws/layout/zones.h"
+#include "remotewm/layout/zones.h"
 
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <set>
 
-#include "rws/layout/topology.h"
+#include "remotewm/layout/topology.h"
 
-namespace rws::layout {
+namespace remotewm::layout {
 
 namespace {
 constexpr double kEps = 1e-9;
@@ -366,4 +366,4 @@ double zoneAspect(const Zone& z, double displayAspect) {
     return z.rect.h > 0 ? (z.rect.w * displayAspect) / z.rect.h : 0;
 }
 
-}  // namespace rws::layout
+}  // namespace remotewm::layout

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 
-namespace rws::seamless::detail {
+namespace remotewm::seamless::detail {
 
 namespace {
 // Length of a valid UTF-8 sequence starting at s[i], or 0 when invalid (overlongs, surrogates, > U+10FFFF).
@@ -264,4 +264,4 @@ std::string quote(std::string_view s) {
     return out;
 }
 
-}  // namespace rws::seamless::detail
+}  // namespace remotewm::seamless::detail

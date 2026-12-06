@@ -1,4 +1,4 @@
-#include "rws/network/address_selection.h"
+#include "remotewm/network/address_selection.h"
 
 #include <algorithm>
 #include <bit>
@@ -11,7 +11,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 
-namespace rws::network {
+namespace remotewm::network {
 namespace {
 std::optional<std::uint32_t> parseIpv4(const std::string& s) {
     in_addr a{};
@@ -91,4 +91,4 @@ Result<SelectedAddress> selectAddress(const std::vector<AddressCandidate>& candi
     return fail(ErrorCode::Unavailable, "no address candidate accepted a connection on the protocol port");
 }
 
-}  // namespace rws::network
+}  // namespace remotewm::network

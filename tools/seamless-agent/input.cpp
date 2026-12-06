@@ -5,9 +5,9 @@
 
 #include <algorithm>
 
-using namespace rws::seamless;
+using namespace remotewm::seamless;
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 namespace {
 constexpr std::uint32_t kShiftL = 0xffe1, kShiftR = 0xffe2, kControlL = 0xffe3, kControlR = 0xffe4, kCapsLock = 0xffe5,
@@ -484,4 +484,4 @@ void Input::releaseAll(bool restoreMapping) {
     sync();
 }
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

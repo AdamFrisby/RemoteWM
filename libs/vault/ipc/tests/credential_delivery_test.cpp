@@ -1,4 +1,4 @@
-// Credential delivery over rws::ipc: security review 2026-12-05 finding 3 (AUTH-006/007).
+// Credential delivery over remotewm::ipc: security review 2026-12-05 finding 3 (AUTH-006/007).
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -16,12 +16,12 @@
 #include <QLocalSocket>
 #include <gtest/gtest.h>
 
-#include "rws/ipc/connection.h"
-#include "rws/ipc/fd_passing.h"
-#include "rws/vault/credential_delivery.h"
+#include "remotewm/ipc/connection.h"
+#include "remotewm/ipc/fd_passing.h"
+#include "remotewm/vault/credential_delivery.h"
 
-using namespace rws;
-using namespace rws::vault;
+using namespace remotewm;
+using namespace remotewm::vault;
 
 namespace {
 

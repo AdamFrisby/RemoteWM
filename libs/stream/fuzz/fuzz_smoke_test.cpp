@@ -3,12 +3,12 @@
 
 #include <random>
 
-#include "rws/stream/codec.h"
-#include "rws/stream/packetizer.h"
-#include "rws/stream/wire.h"
+#include "remotewm/stream/codec.h"
+#include "remotewm/stream/packetizer.h"
+#include "remotewm/stream/wire.h"
 
-namespace rws::stream { int fuzzStreamOne(const std::uint8_t*, std::size_t); }
-using namespace rws::stream;
+namespace remotewm::stream { int fuzzStreamOne(const std::uint8_t*, std::size_t); }
+using namespace remotewm::stream;
 
 TEST(StreamFuzzSmoke, MutatedMessagesNeverCrash) {
     std::vector<std::vector<std::uint8_t>> seeds;

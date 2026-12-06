@@ -1,5 +1,5 @@
 // Desktop mode (ADR 0010): the single QML-facing object of the window manager, context property `desktop`.
-// It binds rws::desktop (window model, snapping, placement matching, Alt+Tab, task bar grouping) to the shell:
+// It binds remotewm::desktop (window model, snapping, placement matching, Alt+Tab, task bar grouping) to the shell:
 // remote windows come from backend.remoteWindows, input goes through ShellController (the same path seamless
 // windows use), shared-size requests go to backend.windowSizeCommand, and local state (position, virtual desktop,
 // stacking, minimised, …) never leaves this client except as placement history.
@@ -19,10 +19,10 @@
 #include <QVariantMap>
 #include <memory>
 
-#include "rws/desktop/placement.h"
-#include "rws/desktop/switcher.h"
-#include "rws/desktop/taskbar.h"
-#include "rws/desktop/window_model.h"
+#include "remotewm/desktop/placement.h"
+#include "remotewm/desktop/switcher.h"
+#include "remotewm/desktop/taskbar.h"
+#include "remotewm/desktop/window_model.h"
 #include "shell_backend.h"
 #include "shell_controller.h"
 #include "variant_list_model.h"
@@ -184,14 +184,14 @@ public:
     Q_INVOKABLE bool goToEndpoint(const QString& endpointId);
 
     // DesktopHooks
-    bool desktopKey(const rws::input::KeyEvent& ev, int qtKey, int qtModifiers) override;
+    bool desktopKey(const remotewm::input::KeyEvent& ev, int qtKey, int qtModifiers) override;
     bool desktopCommand(const QString& id, const QVariantMap& args) override;
     QVariantList desktopCommands() const override;
     bool desktopChordPrefix(std::uint32_t heldMods) const override;
 
     // Registers the image provider behind thumbnailSource()'s URL form.
     static void installImageProvider(QQmlEngine* engine);
-    const rws::desktop::WindowModel& model() const { return m_model; }
+    const remotewm::desktop::WindowModel& model() const { return m_model; }
     QString topologyFingerprint() const { return m_topology; }
     void flushPersistence();  // write pending placement / desktop-state saves now (tests, shutdown)
     void setSaveDelayMs(int ms) { m_saveTimer.setInterval(ms); }
@@ -227,7 +227,7 @@ private:
         bool placed = false;  // a top-level window with placement history (not a popup or a dialog)
     };
     struct Binding {
-        rws::input::KeyChord chord;
+        remotewm::input::KeyChord chord;
         QString keys, command, title;
         QVariantMap args;
     };
@@ -238,7 +238,7 @@ private:
     };
     struct Resize {
         QString id;
-        rws::desktop::Rect start;
+        remotewm::desktop::Rect start;
         unsigned edges = 0;
         QSize lastSent;
     };
@@ -246,9 +246,9 @@ private:
     void setActive(bool active);
     void syncDisplays();
     void syncWindows();
-    void placeNew(rws::desktop::Window& w, Meta& meta, const QVariantMap& row, bool explicitApply);
+    void placeNew(remotewm::desktop::Window& w, Meta& meta, const QVariantMap& row, bool explicitApply);
     void publish();
-    QVariantMap windowRow(const rws::desktop::Window& w, int z) const;
+    QVariantMap windowRow(const remotewm::desktop::Window& w, int z) const;
     void applyActivation();
     void reportTiers();
     void loadState();
@@ -260,9 +260,9 @@ private:
     void savePlacement(const QString& id);
     QVariantMap stateDocument() const;
     void sendSize(const QString& id, const QString& action, const QSize& size);
-    void requestGeometry(const QString& id, const rws::desktop::GeometryRequest& req);
+    void requestGeometry(const QString& id, const remotewm::desktop::GeometryRequest& req);
     void maximise(const QString& id, bool on);
-    void beginSwitcher(rws::desktop::Switcher::Mode mode, bool backward, std::uint32_t heldMods);
+    void beginSwitcher(remotewm::desktop::Switcher::Mode mode, bool backward, std::uint32_t heldMods);
     void updateSwitcherState();
     void updateDesktopUi();
     void setKeyboardMode(const QString& mode);
@@ -280,7 +280,7 @@ private:
     QString defaultEndpointView(const QVariantMap& endpoint) const;
     QVariantList remoteDesktopRows() const;
     void syncRemoteDesktops();  // desktops of agentless endpoints + their window rows (backend extra rows)
-    void applyEndpointView(rws::desktop::Window* w, const QVariantMap& row);
+    void applyEndpointView(remotewm::desktop::Window* w, const QVariantMap& row);
     void fitRemoteDesktops();   // ask dynamic resolution for the work area of fill windows
     QVariantList mergedHosts() const;
     void refuse(const QString& title, const QString& body);
@@ -289,9 +289,9 @@ private:
     ShellBackend* m_backend;
     WorkspaceController* m_workspace;
     ShellController* m_shell;
-    rws::desktop::WindowModel m_model;
-    rws::desktop::Switcher m_switcher;
-    rws::desktop::Taskbar m_taskbar;
+    remotewm::desktop::WindowModel m_model;
+    remotewm::desktop::Switcher m_switcher;
+    remotewm::desktop::Taskbar m_taskbar;
     VariantListModel m_rows;
     QHash<QString, Meta> m_meta;
     QHash<QString, QVariantMap> m_backendRows;  // last backend row per window

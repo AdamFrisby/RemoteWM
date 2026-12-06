@@ -6,17 +6,17 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "rws/seamless/protocol.h"
+#include "remotewm/seamless/protocol.h"
 #include "x11.h"
 
-namespace rws::agent {
+namespace remotewm::agent {
 
 namespace {
 std::string frame(const transfer::Message& m) { return seamless::encodeTransferMessage(transfer::encode(m)); }
 
 std::string defaultRoot() {
-    if (const char* x = std::getenv("XDG_CACHE_HOME"); x && x[0] == '/') return std::string(x) + "/rws-host/drops";
-    if (const char* h = std::getenv("HOME"); h && h[0] == '/') return std::string(h) + "/.cache/rws-host/drops";
+    if (const char* x = std::getenv("XDG_CACHE_HOME"); x && x[0] == '/') return std::string(x) + "/remotewm-host/drops";
+    if (const char* h = std::getenv("HOME"); h && h[0] == '/') return std::string(h) + "/.cache/remotewm-host/drops";
     return {};
 }
 
@@ -45,8 +45,8 @@ TransferHub::TransferHub(std::string stagingRoot) : rootPath_(stagingRoot.empty(
     root_ = *r;
     std::string lazyWhy;
     lazy_ = LazyMount::available(&lazyWhy);
-    if (std::getenv("RWS_AGENT_NO_LAZY")) { lazy_ = false; lazyWhy = "disabled (RWS_AGENT_NO_LAZY)"; }
-    std::fprintf(stderr, "rws-seamless-agent: transfers staged under %s; lazy drops %s%s\n", rootPath_.c_str(),
+    if (std::getenv("REMOTEWM_AGENT_NO_LAZY")) { lazy_ = false; lazyWhy = "disabled (REMOTEWM_AGENT_NO_LAZY)"; }
+    std::fprintf(stderr, "remotewm-seamless-agent: transfers staged under %s; lazy drops %s%s\n", rootPath_.c_str(),
                  lazy_ ? "available (FUSE)" : "unavailable: ", lazy_ ? "" : lazyWhy.c_str());
 }
 
@@ -92,11 +92,11 @@ void TransferHub::handle(int client, const transfer::Message& m) {
         };
         auto r = transfer::Receiver::create(*offer, root_, ro);
         if (!r) {
-            std::fprintf(stderr, "rws-seamless-agent: refused transfer %s: %s\n", id.str().c_str(), r.error().message.c_str());
+            std::fprintf(stderr, "remotewm-seamless-agent: refused transfer %s: %s\n", id.str().c_str(), r.error().message.c_str());
             sendTo(client, transfer::Cancel{id, reasonFor(r.error())});
             return;
         }
-        std::fprintf(stderr, "rws-seamless-agent: controller #%d transfer %s in: %zu files, %llu bytes%s\n", client, id.str().c_str(),
+        std::fprintf(stderr, "remotewm-seamless-agent: controller #%d transfer %s in: %zu files, %llu bytes%s\n", client, id.str().c_str(),
                      offer->manifest.fileCount(), static_cast<unsigned long long>(offer->manifest.totalBytes()),
                      offer->speculative ? " (speculative)" : "");
         In in;
@@ -150,7 +150,7 @@ void TransferHub::produce(int client, std::string& out, std::size_t budget) {
     }
     for (auto it = out_.begin(); it != out_.end();) {
         if (it->second.sender->finished()) {
-            std::fprintf(stderr, "rws-seamless-agent: transfer %s out: %s\n", it->first.str().c_str(),
+            std::fprintf(stderr, "remotewm-seamless-agent: transfer %s out: %s\n", it->first.str().c_str(),
                          it->second.sender->state() == transfer::Sender::State::Complete ? "complete" : it->second.sender->error().c_str());
             it = out_.erase(it);
         } else {
@@ -186,7 +186,7 @@ void TransferHub::clientGone(int client) {
 void TransferHub::finishIncoming(const transfer::TransferId& id, In& in) {
     in.finishedReported = true;
     const bool ok = in.receiver->state() == transfer::Receiver::State::Complete;
-    std::fprintf(stderr, "rws-seamless-agent: transfer %s in: %s\n", id.str().c_str(), ok ? "staged" : in.receiver->error().c_str());
+    std::fprintf(stderr, "remotewm-seamless-agent: transfer %s in: %s\n", id.str().c_str(), ok ? "staged" : in.receiver->error().c_str());
     if (in.mount) {
         // Hydrated: the mount goes, the same paths now name the real staged files. Files an application still
         // has open keep being served by the detached mount until closed.
@@ -215,11 +215,11 @@ std::vector<std::string> TransferHub::dropPaths(const transfer::TransferId& id, 
     std::string why;
     in.mount = LazyMount::mount(in.tree, in.receiver->filesPath(), why);
     if (!in.mount) {
-        std::fprintf(stderr, "rws-seamless-agent: lazy mount for %s failed (%s): dropping when staged\n", id.str().c_str(), why.c_str());
+        std::fprintf(stderr, "remotewm-seamless-agent: lazy mount for %s failed (%s): dropping when staged\n", id.str().c_str(), why.c_str());
         error = "not_staged";
         return {};
     }
-    std::fprintf(stderr, "rws-seamless-agent: transfer %s mounted lazily\n", id.str().c_str());
+    std::fprintf(stderr, "remotewm-seamless-agent: transfer %s mounted lazily\n", id.str().c_str());
     return in.receiver->topLevelPaths();
 }
 
@@ -237,7 +237,7 @@ int TransferHub::tick(std::uint64_t now) {
         In& in = it->second;
         const auto state = in.receiver->state();
         if (state == transfer::Receiver::State::Receiving && in.client == 0 && now > in.unboundSince + kOrphanTimeoutMs) {
-            std::fprintf(stderr, "rws-seamless-agent: transfer %s expired without a controller\n", it->first.str().c_str());
+            std::fprintf(stderr, "remotewm-seamless-agent: transfer %s expired without a controller\n", it->first.str().c_str());
             in.mount.reset();
             in.receiver->cancel(transfer::reason::kExpired);
             in.finishedReported = true;
@@ -260,7 +260,7 @@ int TransferHub::tick(std::uint64_t now) {
         for (const auto& [id, in] : in_)
             if (in.receiver->state() == transfer::Receiver::State::Receiving || in.mount) keep.insert(id);
         if (const std::size_t n = root_->cleanup(std::chrono::seconds(kStagingMaxAgeSeconds), keep))
-            std::fprintf(stderr, "rws-seamless-agent: removed %zu expired staged transfers\n", n);
+            std::fprintf(stderr, "remotewm-seamless-agent: removed %zu expired staged transfers\n", n);
         // Forget staged transfers whose directories are gone.
         for (auto it = in_.begin(); it != in_.end();)
             it = it->second.finishedReported && !root_->exists(it->first) ? in_.erase(it) : std::next(it);
@@ -268,4 +268,4 @@ int TransferHub::tick(std::uint64_t now) {
     return 1000;
 }
 
-}  // namespace rws::agent
+}  // namespace remotewm::agent

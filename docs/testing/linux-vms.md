@@ -1,13 +1,13 @@
 # Linux desktop test VMs (KDE Plasma, GNOME, XFCE)
 
-Three reproducible Ubuntu 26.04 desktop VMs under KVM for interoperability tests of the RWS controller against
+Three reproducible Ubuntu 26.04 desktop VMs under KVM for interoperability tests of the RemoteWM controller against
 real desktop environments: what an ordinary user's built-in remote access offers (ADR 0011 tier 0), the X11
 seamless agent against a real window manager and real applications (ADR 0009/0010), the agent on XWayland, and
-two RWS clients on different desktops attached to the same endpoints (ADR 0010).
+two RemoteWM clients on different desktops attached to the same endpoints (ADR 0010).
 
 Everything is driven by `scripts/linuxvm.sh`; guest-side scripts and test helpers live in `tests/vm/linux/`.
 Results of the 2026-12-06 run are in [Results](#results-2026-12-06) and [Findings](#findings); the Wayland
-`rws-host` assessment is at the end.
+`remotewm-host` assessment is at the end.
 
 ## Requirements
 
@@ -17,7 +17,7 @@ Results of the 2026-12-06 run are in [Results](#results-2026-12-06) and [Finding
   and two snapshots: KDE ~7 GB, GNOME ~5 GB, XFCE ~3.5 GB).
 - RAM: KDE 6 GB, GNOME 6 GB, XFCE 4 GB (4 vCPUs each). `start` refuses to start a VM if fewer than
   `LINUXVM_MIN_FREE_GB` (20) GB would remain available.
-- The `rws-dev` image for building the binaries under test (`scripts/dev.sh`).
+- The `remotewm-dev` image for building the binaries under test (`scripts/dev.sh`).
 
 ## Layout (nothing in /tmp, nothing secret in the repo)
 
@@ -25,11 +25,11 @@ Results of the 2026-12-06 run are in [Results](#results-2026-12-06) and [Finding
 |---|---|
 | `/mnt/data/RemoteWM/vm/images/resolute-server-cloudimg-amd64.img` | Ubuntu 26.04 cloud image (backing file, read-only use) |
 | `/mnt/data/RemoteWM/vm/linux-<vm>/disk.qcow2` | the VM's disk: qcow2 overlay with internal snapshots |
-| `/mnt/data/RemoteWM/vm/linux-<vm>/logs/` | `serial.log` (cloud-init progress, `RWS:` lines), `qemu.log`, `access.log`, screenshots taken by the scripts |
+| `/mnt/data/RemoteWM/vm/linux-<vm>/logs/` | `serial.log` (cloud-init progress, `RemoteWM:` lines), `qemu.log`, `access.log`, screenshots taken by the scripts |
 | `/mnt/data/RemoteWM/vm/linux-<vm>/run/` | `qemu.pid`, `qmp.sock` (screendumps and real input), `qga.sock` (qemu-guest-agent) |
 | `/mnt/data/RemoteWM/vm/secrets/` (0700) | `<vm>-rws-password.txt` (test user), `<vm>-vnc-password.txt` (VncAuth, 8 chars), `linux-<vm>_ed25519[.pub]` — all 0600 |
 | `/mnt/data/RemoteWM/vm/shots/` | screenshots of the test runs (shell offscreen captures and VM consoles) |
-| `/mnt/data/RemoteWM/vm/rws-host-client/` | isolated host-side `rws-core` state of `tests/vm/linux/rws-vms.sh` |
+| `/mnt/data/RemoteWM/vm/remotewm-host-client/` | isolated host-side `remotewm-core` state of `tests/vm/linux/remotewm-vms.sh` |
 | `/mnt/data/RemoteWM/vm/LINUX-READY` | ports and secret file paths of all three VMs (`scripts/linuxvm.sh ready`) |
 | `/mnt/data/RemoteWM/build/linuxvm` | build tree of the binaries under test (source: a `git archive` export in `build/linuxvm-src`) |
 
@@ -41,7 +41,7 @@ Results of the 2026-12-06 run are in [Results](#results-2026-12-06) and [Finding
     scripts/linuxvm.sh <vm> screenshot F.png  # QMP screendump of the console (what a person would see)
     scripts/linuxvm.sh <vm> input click X Y | type TEXT | key ctrl-alt-t | drag X1 Y1 X2 Y2 | scroll X Y N
     scripts/linuxvm.sh <vm> access            # enable the DE's built-in remote access (below)
-    scripts/linuxvm.sh <vm> agent             # run rws-seamless-agent in the user's session (+ relay on guest 5950)
+    scripts/linuxvm.sh <vm> agent             # run remotewm-seamless-agent in the user's session (+ relay on guest 5950)
     scripts/linuxvm.sh <vm> snapshot NAME [--force] | revert NAME | snapshots   # VM stopped
     scripts/linuxvm.sh ready                  # write /mnt/data/RemoteWM/vm/LINUX-READY
 
@@ -49,19 +49,19 @@ Results of the 2026-12-06 run are in [Results](#results-2026-12-06) and [Finding
 waits for the provisioning power-off and does the post-install steps. `input` sends REAL input events through QMP
 (`input-send-event` on the usb-tablet / keyboard); it is how consent dialogs are answered like a person would.
 
-Host-side RWS client (isolated core, dev vault sealer, own runtime dir `$XDG_RUNTIME_DIR/rws-linuxvm`):
+Host-side RemoteWM client (isolated core, dev vault sealer, own runtime dir `$XDG_RUNTIME_DIR/remotewm-linuxvm`):
 
-    tests/vm/linux/rws-vms.sh up              # core + endpoints for all VMs, credentials from the secret files on stdin
-    tests/vm/linux/rws-vms.sh shell [--mode desktop]
-    tests/vm/linux/rws-vms.sh shot NAME 'SCRIPT' [--mode tiles|desktop]   # offscreen capture -> vm/shots/NAME.png
-    tests/vm/linux/rws-vms.sh rws <cli args> | status | down
+    tests/vm/linux/remotewm-vms.sh up              # core + endpoints for all VMs, credentials from the secret files on stdin
+    tests/vm/linux/remotewm-vms.sh shell [--mode desktop]
+    tests/vm/linux/remotewm-vms.sh shot NAME 'SCRIPT' [--mode tiles|desktop]   # offscreen capture -> vm/shots/NAME.png
+    tests/vm/linux/remotewm-vms.sh remotewm <cli args> | status | down
 
 Second client inside a VM (default GNOME), reaching the other VMs through the host (guest `10.0.2.2`):
 
     tests/vm/linux/client-in-vm.sh gnome install | up | shell --mode desktop --fullscreen | script 'STEPS' | down
 
 Probes (stdlib Python, password from a file): `vnc_clip.py` (ClientCutText / ServerCutText / Extended Clipboard
-dump), `vnc_keys.py` (KeyEvent typist, burst or paced), `state.py` (pretty-prints `STATE` lines of `rws-shell --script`).
+dump), `vnc_keys.py` (KeyEvent typist, burst or paced), `state.py` (pretty-prints `STATE` lines of `remotewm-shell --script`).
 
 ## VMs, ports and accounts
 
@@ -86,7 +86,7 @@ system dconf db `local`; XFCE: light-locker/xfce4-screensaver purged, xfce4-powe
 
 | Name | State |
 |---|---|
-| `clean` | provisioned desktop with autologin, no remote access enabled, no RWS software |
+| `clean` | provisioned desktop with autologin, no remote access enabled, no RemoteWM software |
 | `access` | after `access` (+ `agent`): built-in remote access configured, agent units installed, consent dialogs answered once |
 
 Revert needs the VM stopped: `scripts/linuxvm.sh <vm> stop && scripts/linuxvm.sh <vm> revert clean && scripts/linuxvm.sh <vm> start`.
@@ -113,11 +113,11 @@ certificate. Needed, in order:
 **Result: no RDP client built on Ubuntu's FreeRDP 3 can use KRdp.** KRdp 6.6 only streams H.264 and refuses any
 client that does not advertise AVC420 with YUV420 (`Client does not support H.264 in YUV420 mode!`,
 `ERRINFO_GRAPHICS_SUBSYSTEM_FAILED`). Ubuntu 26.04's FreeRDP 3.x is built with `WITH_GFX_H264=OFF WITH_FFMPEG=OFF
-WITH_OPENH264=OFF`; the RWS worker additionally never enables `FreeRDP_GfxH264`. Ubuntu's own `xfreerdp3 /gfx
+WITH_OPENH264=OFF`; the RemoteWM worker additionally never enables `FreeRDP_GfxH264`. Ubuntu's own `xfreerdp3 /gfx
 /sec:tls` fails identically. Evidence: `journalctl --user -u app-org.kde.krdpserver` in the VM, screenshot
 `vm/shots/kde-krdp-*.png`.
 
-**Krfb** (Plasma "Desktop Sharing", VNC, `apt install krfb`) works and is what the RWS tests use for KDE:
+**Krfb** (Plasma "Desktop Sharing", VNC, `apt install krfb`) works and is what the RemoteWM tests use for KDE:
 `~/.config/krfbrc` `[Security] noWallet=true, allowUnattendedAccess=true, unattendedPassword=<KStringHandler::obscure(pw)>`,
 `[FrameBuffer] preferredFrameBufferPlugin=pw` (PipeWire through the portal), started `krfb --nodialog` from an autostart
 entry. On start it raises the portal "Remote Control" dialog (see screen, control input, "Allow restoring on future
@@ -156,18 +156,18 @@ there (screenshot `vm/shots/gnome-identity.png`, tile 5).
 
 ## Seamless agent (`scripts/linuxvm.sh <vm> agent`)
 
-`agent-session.sh` installs systemd user units: `rws-seamless-agent.service` (`--listen-tcp 5951`, i.e. guest
+`agent-session.sh` installs systemd user units: `remotewm-seamless-agent.service` (`--listen-tcp 5951`, i.e. guest
 loopback) with the session's `DISPLAY`/`XAUTHORITY` (XFCE: from the seat0 x11 session; Plasma/GNOME: XWayland, from
-the systemd user environment), and `rws-seamless-relay.service` (socat guest `0.0.0.0:5950` → `127.0.0.1:5951`,
+the systemd user environment), and `remotewm-seamless-relay.service` (socat guest `0.0.0.0:5950` → `127.0.0.1:5951`,
 reachable only through the host's loopback forward). An autostart entry refreshes the environment and restarts both
 on every graphical login (not in xrdp sessions, which otherwise overwrite `DISPLAY` in the systemd user environment).
 The relay is a TEST FIXTURE: the agent is unauthenticated; real deployments use the companion's mTLS tunnel.
 
 ## Results (2026-12-06)
 
-Binaries: `build/linuxvm` built in `rws-dev` from a `git archive` of `840cfc7` (first pass: the tree at `80e3733`;
+Binaries: `build/linuxvm` built in `remotewm-dev` from a `git archive` of `840cfc7` (first pass: the tree at `80e3733`;
 the clipboard and `--allow-unencrypted` results below were re-run on `840cfc7`). Host = Kubuntu 26.04 / Plasma
-(the user's desktop); the host client runs offscreen (`rws-shell --script`), the second client runs on the GNOME
+(the user's desktop); the host client runs offscreen (`remotewm-shell --script`), the second client runs on the GNOME
 VM's real Wayland session. Screenshots: `/mnt/data/RemoteWM/vm/shots/`.
 
 | Check | KDE (Plasma 6.6, Wayland) | GNOME 50 (Wayland) | XFCE (X11) |
@@ -180,14 +180,14 @@ VM's real Wayland session. Screenshots: `/mnt/data/RemoteWM/vm/shots/`.
 | Clipboard local→remote | ✔ Krfb | ✔ grd | ✔ x11vnc, ✔ xrdp (first paste < 0.5 s after a focus switch was lost once) |
 | Clipboard remote→local | ✘ Krfb sends no ServerCutText on Wayland | ✔ grd (lazy RDP fetch, fixed in `bf9bfe2`) | ✔ xrdp; x11vnc only when PRIMARY changes (x11vnc default) |
 | Resize (`session.resize`) | refused by Krfb | desktop sharing: honestly "no dynamic resolution"; remote login: applied | xrdp: applied (1600x900 seen with xdpyinfo); x11vnc: refused |
-| Audio | – (VNC) | ✔ RDPSND: `rws-rdp-worker` sink input on the host while `paplay` ran in the VM | xrdp: not configured (no pipewire-module-xrdp) |
+| Audio | – (VNC) | ✔ RDPSND: `remotewm-rdp-worker` sink input on the host while `paplay` ran in the VM | xrdp: not configured (no pipewire-module-xrdp) |
 | Reboot → reconnect | Krfb needs the portal consent again after every login | ✔ unattended (keyring with blank password) | ✔ both, agent back by itself |
 | Seamless agent | XWayland apps only (xterm, xeyes); first XTEST use → KWin "Control input devices" consent | XWayland apps only; first XTEST use → portal "Allow Remote Interaction" (no "remember") | ✔ all windows of xfwm4 (Thunar, Mousepad, xfce4-terminal) |
 | Desktop mode | XWayland windows next to XFCE ones (`xfce-after-reboot-desktop.png`); typing via agent ✔ (files created) | same; typing via agent ✔ | real GTK **menu** as popup at the right place (`xfce-desktop-menu.png`), menu → **Save As dialog** → typed name → file saved with the typed text ✔ (`rwsdialog.txt`); dialog placed partly off-screen ✘ |
 
 ### Two clients across desktops (ADR 0010)
 
-Host client "host-kde" (offscreen on the KDE host) and "desk-gnome" (rws-shell `--mode desktop --fullscreen` on the
+Host client "host-kde" (offscreen on the KDE host) and "desk-gnome" (remotewm-shell `--mode desktop --fullscreen` on the
 GNOME VM's Wayland session, driven by real QMP input), both attached to the XFCE agent (and the KDE Krfb + XWayland
 agent; KDE via RDP fails in both for the H.264 reason):
 
@@ -210,13 +210,13 @@ Bugs for other streams. "Evidence" paths are under `/mnt/data/RemoteWM/vm/` unle
 
 | # | Status | Fix / test / verification |
 |---|---|---|
-| 1 | **fixed** (H.264 build) + terminal error | `rws-rdp-worker` built against our FreeRDP 3.33.1 + OpenH264 (`scripts/freerdp-h264.sh`, Cisco's runtime binary) decodes KRdp's AVC420: KDE desktop live in rws-shell (`docs/testing/evidence/h264-krdp-shell.png`). With Ubuntu's FreeRDP the session now ends OFFLINE with "the server requires H.264 (AVC420) graphics, which this build cannot decode" instead of looping (`h264-item3-krdp-ubuntu-terminal.png`); `logic_test` CapabilityRefusal*, core `CapabilityRefusalEndsOfflineWithTheReasonAndIsNeverRetried`. KRdp asks for portal consent on every connect. See `workers/rdp/README.md`. |
-| 2 | **fixed**, verified on XFCE | `rws::desktop::placeTransient` (centred over the parent, then wholly inside the work area of the parent's display). Mousepad "Save As" (1096x850, parent at 20,100) now opens at 0,0 (`docs/testing/evidence/xfce-saveas-inside-work-area.png`); `TransientPlacement.CentredOverTheParentAndWhollyInsideTheWorkArea`. |
-| 3 | **fixed**, verified on XFCE | the agent no longer publishes override-redirect windows that are window-manager owned (same X client as `_NET_SUPPORTING_WM_CHECK`), entirely off-screen, smaller than 8x8, InputOnly, unmapped, or DESKTOP/DOCK typed (`tools/seamless-agent/window_filter.*`). `rws window list xfce-vnc` no longer lists `Xfwm4`; `WindowFilter.*`, `AgentFixture.WindowManagerInternalsAndParkedWindowsAreNotPublishedAsPopups`. |
+| 1 | **fixed** (H.264 build) + terminal error | `remotewm-rdp-worker` built against our FreeRDP 3.33.1 + OpenH264 (`scripts/freerdp-h264.sh`, Cisco's runtime binary) decodes KRdp's AVC420: KDE desktop live in remotewm-shell (`docs/testing/evidence/h264-krdp-shell.png`). With Ubuntu's FreeRDP the session now ends OFFLINE with "the server requires H.264 (AVC420) graphics, which this build cannot decode" instead of looping (`h264-item3-krdp-ubuntu-terminal.png`); `logic_test` CapabilityRefusal*, core `CapabilityRefusalEndsOfflineWithTheReasonAndIsNeverRetried`. KRdp asks for portal consent on every connect. See `workers/rdp/README.md`. |
+| 2 | **fixed**, verified on XFCE | `remotewm::desktop::placeTransient` (centred over the parent, then wholly inside the work area of the parent's display). Mousepad "Save As" (1096x850, parent at 20,100) now opens at 0,0 (`docs/testing/evidence/xfce-saveas-inside-work-area.png`); `TransientPlacement.CentredOverTheParentAndWhollyInsideTheWorkArea`. |
+| 3 | **fixed**, verified on XFCE | the agent no longer publishes override-redirect windows that are window-manager owned (same X client as `_NET_SUPPORTING_WM_CHECK`), entirely off-screen, smaller than 8x8, InputOnly, unmapped, or DESKTOP/DOCK typed (`tools/seamless-agent/window_filter.*`). `remotewm window list xfce-vnc` no longer lists `Xfwm4`; `WindowFilter.*`, `AgentFixture.WindowManagerInternalsAndParkedWindowsAreNotPublishedAsPopups`. |
 | 4 | **fixed** (integration test) | `clipboard.paste` into an endpoint whose channel is off / from-remote only is refused (`UNSUPPORTED`, reason in the message, counter `clipboard_paste_refused_channel_off`), never counted as delivered; `ClipboardBrokerEndToEnd`. Not re-run against a VM. |
 | 5 | **fixed**, verified | an `UNAVAILABLE` / `UNSUPPORTED` catalogue answer is no toast (the start menu's machine list shows the reason); other failures still are. Shell start against the six VM endpoints: no toast. `CoreBackendDesktop.AnUnavailableCatalogueIsNotAToastButOtherFailuresAre`. |
 | 6 | **fixed** (integration test) | `seamless_mode = pending` while the agent negotiated per-window frames and no window was streamed yet (settled by the first frame, or 4 s after the first window); `SeamlessModeIsPendingUntilAWindowWasStreamed`. |
-| 7 | **fixed**, verified on XFCE | `--script text` sends the US-layout key with Shift (`usChordForChar`): `It works! a>b ~tilde "q" 100%` arrived byte-exact in Mousepad (`docs/testing/evidence/xfce-script-text-shifted-punctuation.png`); `Input.ScriptTextChordsCarryShiftForShiftedPunctuation`. Against the Windows rws-host the same `text` verb lost Shift on some characters in Notepad: fixed in rws-host (key pacing), see `docs/testing/windows-vm.md`. |
+| 7 | **fixed**, verified on XFCE | `--script text` sends the US-layout key with Shift (`usChordForChar`): `It works! a>b ~tilde "q" 100%` arrived byte-exact in Mousepad (`docs/testing/evidence/xfce-script-text-shifted-punctuation.png`); `Input.ScriptTextChordsCarryShiftForShiftedPunctuation`. Against the Windows remotewm-host the same `text` verb lost Shift on some characters in Notepad: fixed in remotewm-host (key pacing), see `docs/testing/windows-vm.md`. |
 | 8 | not reproduced | (timing of a paste right after a focus switch) |
 | 9 | **fixed** (integration test) | cause: Krfb answered but refused during the handshake (portal consent pending) -> non-retryable -> the reconnect scheduler stopped for good. A refusal while reconnecting a session that had been stably connected (>= 30 s, `Options::stableConnectionMs`) is now retried at the slow cadence (>= 30 s) with the reason shown; a refusal right after a fresh connect still ends OFFLINE (item 1). `RefusalWhileReconnectingAfterAStableConnectionIsRetriedNotFinal`. Not re-run with a real KDE reboot. |
 | Krdp certificate | verified | an expired pinned certificate is accepted (pin = fingerprint, FreeRDP's external verification does not check validity); a changed one goes to identity review (`docs/testing/evidence/h264-krdp-expired-cert-review.png`). |
@@ -230,20 +230,20 @@ The original findings follow.
    `ERRINFO_GRAPHICS_SUBSYSTEM_FAILED`). `RdpEngine` never enables `FreeRDP_GfxH264` (`workers/rdp/engine/src/logic.cpp`
    `s.gfxH264 = s.gfx && p.gfxH264`; nothing sets `p.gfxH264`, no profile option) and Ubuntu 26.04's FreeRDP 3 is built
    `WITH_GFX_H264=OFF WITH_FFMPEG=OFF WITH_OPENH264=OFF` (Ubuntu's `xfreerdp3` fails the same way). Repro:
-   `scripts/linuxvm.sh kde access`, `tests/vm/linux/rws-vms.sh up`, look at `journalctl --user -u
+   `scripts/linuxvm.sh kde access`, `tests/vm/linux/remotewm-vms.sh up`, look at `journalctl --user -u
    app-org.kde.krdpserver` in the VM. Fix direction: ship a FreeRDP with an H.264 decoder (openh264 or FFmpeg; licence
    review) and set GfxH264/AVC444 when available; until then map this server error to a terminal, explained state
    instead of an endless reconnect. Evidence: `shots/kde-identity.png`, `shots/after-reboots-tiles.png`.
 2. **apps/shell / libs/desktop: transient dialogs placed off-screen in desktop mode.** Mousepad "Save As" (transient
    for Mousepad, 1096x850) is centred on its parent without clamping to the work area: local rect `-116,0` (parent at
-   112,112) and `-108,0` (parent moved to 20,100, rebuilt tree). Repro: `rws-vms.sh shot x "dwin Mousepad move 20 100;
+   112,112) and `-108,0` (parent moved to 20,100, rebuilt tree). Repro: `remotewm-vms.sh shot x "dwin Mousepad move 20 100;
    dwin Mousepad activate; key Ctrl+Shift+S; wait 3000; state" --mode desktop`. Evidence: `shots/xfce-desktop-saveas.png`.
 3. **tools/seamless-agent: xfwm4's internal 5x5 window is published.** A `Xfwm4` window (5x5 at -1000,-1000,
    `popup`, parent = the focused app) appears in every snapshot and in desktop mode's window list (`rect -1526,-1181
-   5x5`). Filter WM-owned / off-screen tiny override-redirect windows. Evidence: `rws window list xfce-vnc`.
+   5x5`). Filter WM-owned / off-screen tiny override-redirect windows. Evidence: `remotewm window list xfce-vnc`.
 4. **apps/core: clipboard paste into an endpoint whose channel is off is reported as delivered.** With the
    profile's `clipboard_policy` unset (default since `bf9bfe2` is off by design) `clipboard.paste` counts
-   `clipboard_paste_delivered` and the shell shows nothing, but `rws-vnc-worker`/`rws-rdp-worker` drop the data
+   `clipboard_paste_delivered` and the shell shows nothing, but `remotewm-vnc-worker`/`remotewm-rdp-worker` drop the data
    (`onCoreOffer`: `if (!clipToRemote()) return`). The user gets no hint that the endpoint's clipboard is off. Observed
    on the `80e3733` build; not re-checked on `840cfc7`.
 5. **apps/shell (desktop mode): one "Applications — Unavailable: the endpoint has no connected seamless agent" toast
@@ -254,18 +254,18 @@ The original findings follow.
    `ScriptRunner` sends `QKeyCombination(upper ? Shift : NoModifier, c.unicode())` for non-letters. Test tooling only.
 8. Minor: a local→remote paste sent 0.4 s after switching focus to the xrdp tile was lost once; with 1 s it works.
 9. apps/core (reconnect): after the KDE VM rebooted, the host core left `kde-krfb` (VNC) in reach `unknown` with no
-   further attempts (Krfb came back only after its portal consent was answered, ~1 min later); `rws endpoint connect
+   further attempts (Krfb came back only after its portal consent was answered, ~1 min later); `remotewm endpoint connect
    kde-krfb` brought it back at once. The XFCE/GNOME endpoints, whose servers came back without delay, reconnected by
    themselves. Suspect the reconnect policy gives up after the auth/handshake failures seen while the server was up but
    not yet sharing. Not reproduced in isolation.
 
-Not RWS bugs (desktop/upstream behaviour every RWS user meets; documented so nobody re-investigates):
+Not RemoteWM bugs (desktop/upstream behaviour every RemoteWM user meets; documented so nobody re-investigates):
 
 - Krfb (Plasma, PipeWire/portal backend): key events lost and reordered even from a stdlib reference client at 60 ms
   per key (`vnc_keys.py`: "refslow abcdefghij 0123456789" arrived as "refslow abdefgij012349"); the portal consent is
   asked again after every login although "Allow restoring on future sessions" was approved; no server→client clipboard.
 - KRdp: the KCM's generated certificate is valid for 1 day and never renewed; `krdpserver` alone does not create one.
-  RWS accepts an expired pinned certificate (verified with an expired certificate installed in KRdp, see the table
+  RemoteWM accepts an expired pinned certificate (verified with an expired certificate installed in KRdp, see the table
   above).
 - XWayland on Plasma 6.6 and GNOME 50 runs with `-enable-ei-portal`: the first XTEST use by any X client (the agent's
   injection, `xdotool`) raises a consent dialog (KDE "Control input devices"; GNOME "Allow Remote Interaction",
@@ -281,11 +281,11 @@ Fixed upstream during this run (verified on `840cfc7`): `--allow-unencrypted` no
 `insecure_transport_refused`); remote→controller copies of lazy RDP offers are fetched (before: counter
 `controller_clipboard_paste_content_not_fetched`, nothing arrived from xrdp or grd); CLI `--clipboard`.
 
-## Assessment: what a Wayland-native Linux `rws-host` needs, per desktop
+## Assessment: what a Wayland-native Linux `remotewm-host` needs, per desktop
 
 The X11 agent covers XWayland apps only (Desktop mode on Plasma/GNOME today = xterm-class apps; Kate, Konsole,
 gnome-text-editor, Nautilus, Firefox are native Wayland and invisible to it), and even that needs a person to answer
-an XTEST consent after every login. A Wayland `rws-host` needs four things per desktop: a window list with metadata
+an XTEST consent after every login. A Wayland `remotewm-host` needs four things per desktop: a window list with metadata
 and focus, per-window capture, input that can be aimed at a window, and app launch; plus a story for consent.
 
 **Generic portals (xdg-desktop-portal, every DE):** ScreenCast v6 offers `WINDOW` sources (one PipeWire stream per
@@ -312,12 +312,12 @@ Sources: [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.
   the window geometry) or libei via the RemoteDesktop portal;
 - KWin restricts these three globals (`org_kde_plasma_window_management`, `org_kde_kwin_fake_input`,
   `zkde_screencast_unstable_v1`) only for *sandboxed* clients (`kwin/src/wayland_server.cpp`
-  `KWinDisplay::allowInterface`), so a natively installed per-user `rws-host` gets them; D-Bus
+  `KWinDisplay::allowInterface`), so a natively installed per-user `remotewm-host` gets them; D-Bus
   `org.kde.KWin.ScreenShot2` is different: denied unless the executable's desktop file declares it
   (`X-KDE-DBUS-Restricted-Interfaces`; verified: "The process is not authorized to take a screenshot");
 - launch: KService / `.desktop` + `KIO::ApplicationLauncherJob` or plain exec, as the X11 agent does;
 - consent: none required by KWin for those protocols today (a policy risk: KDE may move them behind the portal);
-  RWS should still show its own "being controlled by …" indicator on the remote.
+  RemoteWM should still show its own "being controlled by …" indicator on the remote.
   Per-window: list, capture and activation are per window; input is global (fake_input) or per stream (portal).
   Sources: [kwin wayland_server.cpp](https://invent.kde.org/plasma/kwin/-/blob/master/src/wayland_server.cpp),
   [screencastmanager.cpp](https://invent.kde.org/plasma/kwin/-/blob/master/src/plugins/screencast/screencastmanager.cpp),
@@ -335,13 +335,13 @@ Sources: [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.
   session runs;
 - window list: **not available** to third parties: `org.gnome.Shell.Introspect.GetWindows` (title, app-id, wm-class,
   focus, size) is restricted to the portal backends (`js/misc/introspect.js` `APP_ALLOWLIST`; verified "GetWindows is
-  not allowed") unless GNOME Shell runs in unsafe mode. A **GNOME Shell extension** shipped with `rws-host` is therefore
+  not allowed") unless GNOME Shell runs in unsafe mode. A **GNOME Shell extension** shipped with `remotewm-host` is therefore
   required: it enumerates `global.get_window_actors()` / `Meta.Window` (id = `get_id()`, the `window-id` RecordWindow
   wants; title, wm_class, gtk app id, icon via `Shell.WindowTracker`, stacking, focus, `window-created`/`unmanaged`
   signals), activates/raises, resizes (`move_resize_frame`), and exports this over a private D-Bus name. Extensions must
   be enabled by the user (Extensions app / `gnome-extensions enable`), are version-bound to the Shell (50.x) and are
   reviewed only if distributed via extensions.gnome.org;
-- launch: `Gio.DesktopAppInfo.launch()` from the extension or exec from `rws-host`;
+- launch: `Gio.DesktopAppInfo.launch()` from the extension or exec from `remotewm-host`;
 - consent: none for the Mutter APIs from an unsandboxed process (policy risk as for KDE); the portal path would ask per
   session. Per-window: capture and pointer per window (stream-relative), keyboard goes to the focused window
   (activate first), list only through the extension.
@@ -355,7 +355,7 @@ Sources: [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.
 with `ext-foreign-toplevel-image-capture-source` (per-toplevel capture) + virtual keyboard/pointer protocols or libei;
 not tested here.
 
-**Recommended shape:** one `rws-host` Linux binary with a backend per compositor family behind the existing agent
+**Recommended shape:** one `remotewm-host` Linux binary with a backend per compositor family behind the existing agent
 protocol v3 (window list/metadata/icons from KWin plasma-window-management or the GNOME extension; frames from
 PipeWire streams of `stream_window`/`RecordWindow` instead of XComposite; input via fake_input/Mutter RemoteDesktop
 or libei), the X11 backend for X11 sessions, and the portal (ScreenCast `WINDOW` + RemoteDesktop with restore tokens)

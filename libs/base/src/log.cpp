@@ -1,16 +1,16 @@
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <mutex>
 
-namespace rws::log {
+namespace remotewm::log {
 namespace {
 std::atomic<Level> g_level{Level::Info};
 std::mutex g_mutex;
 Sink g_sink;
-std::string g_process = "rws";
+std::string g_process = "remotewm";
 
 const char* levelName(Level l) {
     switch (l) {
@@ -76,4 +76,4 @@ void write(Level lvl, std::string_view component, std::string_view event, std::i
     }
 }
 
-}  // namespace rws::log
+}  // namespace remotewm::log

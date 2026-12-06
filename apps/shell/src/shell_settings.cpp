@@ -9,8 +9,9 @@
 #include <QStandardPaths>
 #include <algorithm>
 
-#include "rws/base/log.h"
-#include "rws/layout/json.h"
+#include "remotewm/base/legacy_paths.h"
+#include "remotewm/base/log.h"
+#include "remotewm/layout/json.h"
 
 namespace {
 QString S(const char* s) {
@@ -25,7 +26,11 @@ ShellSettings::ShellSettings(const QString& path, QObject* parent) : QObject(par
 
 QString ShellSettings::defaultPath() {
     const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
-    return base.isEmpty() ? QString() : base + S("/rws/shell.json");
+    if (base.isEmpty())
+        return QString();
+    // Settings from before the RemoteWM rename ($XDG_CONFIG_HOME/rws) move over once.
+    (void)remotewm::migrateLegacyPath((base + S("/rws")).toStdString(), (base + S("/remotewm")).toStdString());
+    return base + S("/remotewm/shell.json");
 }
 
 void ShellSettings::load() {
@@ -37,7 +42,7 @@ void ShellSettings::load() {
     QJsonParseError err{};
     const QJsonObject root = QJsonDocument::fromJson(f.readAll(), &err).object();
     if (err.error != QJsonParseError::NoError) {
-        rws::log::warn("shell.settings", "parse_failed", {{"reason", err.errorString().toStdString()}});
+        remotewm::log::warn("shell.settings", "parse_failed", {{"reason", err.errorString().toStdString()}});
         return;
     }
     const QJsonObject a = root.value(S("accessibility")).toObject();
@@ -58,7 +63,7 @@ void ShellSettings::load() {
     const QJsonObject variants = root.value(S("workspace_variants")).toObject();
     for (auto it = variants.begin(); it != variants.end() && m_variants.size() < 1024; ++it) {
         const QByteArray json = QJsonDocument(it.value().toObject()).toJson(QJsonDocument::Compact);
-        if (rws::layout::workspaceFromJson(json.toStdString()))
+        if (remotewm::layout::workspaceFromJson(json.toStdString()))
             m_variants.insert(it.key(), json);  // validated here, parsed again on use
     }
 }
@@ -82,15 +87,15 @@ void ShellSettings::save() const {
         {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers}}}};
     if (!m_displayMode.isEmpty())
         root.insert(S("display"), QJsonObject{{S("mode"), m_displayMode}});
-    if (!variants.isEmpty())  // legacy entries not imported into rws-core yet
+    if (!variants.isEmpty())  // legacy entries not imported into remotewm-core yet
         root.insert(S("workspace_variants"), variants);
     QDir().mkpath(QFileInfo(m_path).absolutePath());
     QSaveFile f(m_path);
     if (!f.open(QIODevice::WriteOnly) || f.write(QJsonDocument(root).toJson()) < 0 || !f.commit())
-        rws::log::warn("shell.settings", "save_failed", {{"reason", f.errorString().toStdString()}});
+        remotewm::log::warn("shell.settings", "save_failed", {{"reason", f.errorString().toStdString()}});
 }
 
-#define RWS_SETTER(name, member, type) \
+#define REMOTEWM_SETTER(name, member, type) \
     void ShellSettings::name(type v) { \
         if (member == v)               \
             return;                    \
@@ -98,7 +103,7 @@ void ShellSettings::save() const {
         save();                        \
         emit changed();                \
     }
-RWS_SETTER(setHighContrast, m_highContrast, bool)
+REMOTEWM_SETTER(setHighContrast, m_highContrast, bool)
 void ShellSettings::setDisplayMode(const QString& mode) {
     if ((mode != S("desktop") && mode != S("tiles")) || mode == m_displayMode)
         return;
@@ -106,13 +111,13 @@ void ShellSettings::setDisplayMode(const QString& mode) {
     save();
     emit changed();
 }
-RWS_SETTER(setReducedMotion, m_reducedMotion, bool)
-RWS_SETTER(setLargeTargetOverlay, m_largeTarget, bool)
-RWS_SETTER(setHoverFocus, m_hoverFocus, bool)
-RWS_SETTER(setSwapCommandCtrl, m_swapCommandCtrl, bool)
-RWS_SETTER(setFollowRemoteGeometry, m_followRemote, bool)
-RWS_SETTER(setLocalClipboardOffers, m_localClipboardOffers, bool)
-#undef RWS_SETTER
+REMOTEWM_SETTER(setReducedMotion, m_reducedMotion, bool)
+REMOTEWM_SETTER(setLargeTargetOverlay, m_largeTarget, bool)
+REMOTEWM_SETTER(setHoverFocus, m_hoverFocus, bool)
+REMOTEWM_SETTER(setSwapCommandCtrl, m_swapCommandCtrl, bool)
+REMOTEWM_SETTER(setFollowRemoteGeometry, m_followRemote, bool)
+REMOTEWM_SETTER(setLocalClipboardOffers, m_localClipboardOffers, bool)
+#undef REMOTEWM_SETTER
 
 void ShellSettings::setTextScale(double v) {
     v = std::clamp(v, 0.8, 2.0);
@@ -131,11 +136,11 @@ void ShellSettings::setModifierPreset(const QString& endpointId, const QString& 
     emit changed();
 }
 
-std::optional<rws::layout::WorkspaceLayout> ShellSettings::legacyVariant(const QString& key) const {
+std::optional<remotewm::layout::WorkspaceLayout> ShellSettings::legacyVariant(const QString& key) const {
     const auto it = m_variants.find(key);
     if (it == m_variants.end())
         return std::nullopt;
-    auto parsed = rws::layout::workspaceFromJson(it->toStdString());
+    auto parsed = remotewm::layout::workspaceFromJson(it->toStdString());
     if (!parsed)
         return std::nullopt;
     return *parsed;

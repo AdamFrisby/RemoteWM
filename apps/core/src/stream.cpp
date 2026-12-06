@@ -1,12 +1,12 @@
-// RemoteWM native low-latency stream (ADR 0013) as a connection type of rws-core.
+// RemoteWM native low-latency stream (ADR 0013) as a connection type of remotewm-core.
 //
-// Selection: an endpoint whose companion (rws-companion / rws-host) granted this controller scope `stream` shows its
+// Selection: an endpoint whose companion (remotewm-companion / remotewm-host) granted this controller scope `stream` shows its
 // desktop through the stream, unless the profile says `stream=off` (or `desktop_session=off`: no desktop at all).
 // Each attempt:
 //   1. arms a session on the companion over the pinned mTLS channel (companion_client::Client::startStream); both
-//      ends derive the session secret from that TLS connection's exporter ("EXPORTER-rws-stream-v1", context =
+//      ends derive the session secret from that TLS connection's exporter ("EXPORTER-remotewm-stream-v1", context =
 //      a fresh random stream session id), so no secret is ever sent, logged or put on a command line;
-//   2. runs rws-stream-worker like any other worker (PROTOCOL_RWS_STREAM): Connect names the companion's host and
+//   2. runs remotewm-stream-worker like any other worker (PROTOCOL_REMOTEWM_STREAM): Connect names the companion's host and
 //      the sender's UDP port; the worker asks for the secret with AuthenticationRequested(PASSWORD) and gets it
 //      over the one-shot credential descriptor (never inline);
 //   3. frames / cursor reach the shell through the ordinary sealed-memfd ring, CursorChanged and the local cursor.
@@ -14,7 +14,7 @@
 // worker crash, Options::streamConnectTimeoutMs) switches THIS connection to the profile's own transport (RDP /
 // VNC, or the agent-only tier-1 path) immediately and without user action; the reason is shown in the endpoint's
 // status (display_transport_detail) and a notification. The stream is tried again at the next explicit connect.
-#include "rws/frame/frame_ring.h"
+#include "remotewm/frame/frame_ring.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -22,13 +22,13 @@
 #include <QTimer>
 
 #include "core.h"
-#include "rws/base/log.h"
+#include "remotewm/base/log.h"
 
-namespace rws::core {
+namespace remotewm::core {
 
 using session::SessionEvent;
 using session::SessionState;
-namespace cc = rws::companion_client;
+namespace cc = remotewm::companion_client;
 
 namespace {
 const char* kLog = "core.stream";
@@ -50,7 +50,7 @@ const char* protocolLabel(v1::Protocol p) {
         case v1::PROTOCOL_RDP: return "RDP";
         case v1::PROTOCOL_VNC: return "VNC";
         case v1::PROTOCOL_COMPANION_RFB: return "projection RFB";
-        case v1::PROTOCOL_RWS_STREAM: return "RemoteWM stream";
+        case v1::PROTOCOL_REMOTEWM_STREAM: return "RemoteWM stream";
         case v1::PROTOCOL_FAKE: return "mock";
         default: return "agent only";
     }
@@ -69,10 +69,10 @@ bool Core::streamWantedFor(const v1::Endpoint& e, const v1::ConnectionProfile& p
     if (opt(p, "stream") == "off") return no("disabled by the connection profile (stream=off)");
     if (opt(p, "desktop_session") == "off") return no("the profile shows no desktop (desktop_session=off)");
     const auto comp = companionForEndpoint(e.id());
-    if (!comp || !companions_) return no("no companion / rws-host enrolled for this endpoint");
+    if (!comp || !companions_) return no("no companion / remotewm-host enrolled for this endpoint");
     if (!comp->record.has(cc::Scope::Stream)) return no("the endpoint's companion did not grant scope stream (re-enrol with --scopes ...,stream)");
     const QString dir = options_.workerDir.isEmpty() ? QCoreApplication::applicationDirPath() : options_.workerDir;
-    if (!QFileInfo(dir + "/rws-stream-worker").isExecutable()) return no("rws-stream-worker is not installed next to rws-core");
+    if (!QFileInfo(dir + "/remotewm-stream-worker").isExecutable()) return no("remotewm-stream-worker is not installed next to remotewm-core");
     if (why) why->clear();
     return true;
 }
@@ -88,7 +88,7 @@ void Core::beginStreamAttempt(SessionRt& s) {
         if (s.worker || s.proc) teardownWorker(s, false);  // a worker of another protocol cannot be reused
     }
     s.streamActive = true;
-    s.profile.set_protocol(v1::PROTOCOL_RWS_STREAM);
+    s.profile.set_protocol(v1::PROTOCOL_REMOTEWM_STREAM);
     s.streamState = "starting";
     s.streamDetail = "arming a stream session on " + printable(comp->name, 64);
     s.streamSecret.reset();
@@ -145,7 +145,7 @@ void Core::beginStreamAttempt(SessionRt& s) {
                                if (sp->worker && sp->helloOk && sp->workerLive) {
                                    sendConnect(*sp);
                                } else if (auto st = launchWorker(*sp); !st) {
-                                   streamFallback(*sp, "cannot start rws-stream-worker: " + st.error().message);
+                                   streamFallback(*sp, "cannot start remotewm-stream-worker: " + st.error().message);
                                    return;
                                }
                                publishEndpoint(sp->endpointKey);
@@ -183,7 +183,7 @@ bool Core::streamFallback(SessionRt& s, const std::string& why) {
         return true;
     }
     notify("info", "RemoteWM stream to " + name + " unavailable (" + s.streamDetail + "); using " +
-                       (agent ? std::string("the rws-host windows") : std::string(protocolLabel(s.profile.protocol()))),
+                       (agent ? std::string("the remotewm-host windows") : std::string(protocolLabel(s.profile.protocol()))),
            s.endpointKey);
     s.agentOnly = agent;
     s.attemptWatchdog->start(options_.attemptTimeoutMs);  // the fallback gets a full attempt budget of its own
@@ -247,7 +247,7 @@ void Core::fillStreamStatus(const v1::Endpoint& e, v1::EndpointStatus* st) const
     const auto state = s->sm.state();
     if (state == SessionState::Offline && s->streamState.empty()) return;
     if (s->streamActive) {
-        st->set_display_transport("rws_stream");
+        st->set_display_transport("remotewm_stream");
         st->set_display_transport_detail("RemoteWM stream (" + s->streamState + "): " + s->streamDetail);
         return;
     }
@@ -258,10 +258,10 @@ void Core::fillStreamStatus(const v1::Endpoint& e, v1::EndpointStatus* st) const
     else if (s->profile.protocol() == v1::PROTOCOL_FAKE) st->set_display_transport("mock");
     if (s->streamState == "fallback")
         st->set_display_transport_detail(std::string("fell back from the RemoteWM stream to ") +
-                                         (s->agentOnly ? "the rws-host windows" : protocolLabel(s->profile.protocol())) + ": " + s->streamDetail);
+                                         (s->agentOnly ? "the remotewm-host windows" : protocolLabel(s->profile.protocol())) + ": " + s->streamDetail);
     else if (!s->streamWanted && !st->display_transport().empty())
-        st->set_display_transport_detail(std::string(s->agentOnly ? "rws-host windows" : protocolLabel(s->profile.protocol())) +
+        st->set_display_transport_detail(std::string(s->agentOnly ? "remotewm-host windows" : protocolLabel(s->profile.protocol())) +
                                          (s->streamDetail.empty() ? std::string() : " (stream: " + s->streamDetail + ")"));
 }
 
-}  // namespace rws::core
+}  // namespace remotewm::core
