@@ -32,7 +32,7 @@ STD_USER="${WINVM_STD_USER:-rwsuser}"
 RDP_PORT="${WINVM_RDP_PORT:-13391}"
 SSH_PORT="${WINVM_SSH_PORT:-12222}"
 # Extra host:guest TCP forwards (rws-host companion 7443 and agent 7444).
-EXTRA_FWDS="${WINVM_EXTRA_FWDS:-13443:7443 13444:7444}"
+EXTRA_FWDS="${WINVM_EXTRA_FWDS-13443:7443 13444:7444}"  # set empty to disable
 VNC_DISPLAY="${WINVM_VNC_DISPLAY:-59}"
 OVMF_CODE="${WINVM_OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.ms.fd}"
 OVMF_VARS_TEMPLATE="${WINVM_OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.ms.fd}"
@@ -248,7 +248,7 @@ Forwards:  $(for p in $EXTRA_FWDS; do printf '127.0.0.1:%s->guest %s  ' "${p%%:*
 Console:   VNC 127.0.0.1:$((5900 + VNC_DISPLAY)) (no password), QMP $QMP_SOCK
 Accounts:  $ADMIN_USER (Administrators, Remote Desktop Users)  password file $SECRETS/$ADMIN_USER.password
            $STD_USER  (Users, Remote Desktop Users)           password file $SECRETS/$STD_USER.password
-RemoteApp: unlisted programs allowed (fDisabledAllowList=1), e.g. xfreerdp3 /app:program:'||notepad'
+RemoteApp: unlisted programs allowed (fDisabledAllowList=1), e.g. xfreerdp3 /app:program:'C:\Windows\System32\notepad.exe' (full paths; the '||notepad' alias is not registered)
 Snapshots: $(ls "$SNAPS" 2>/dev/null | tr '\n' ' ')(clean = tier 0, no RWS software; revert needs the VM stopped)
 Docs:      $ROOT/docs/testing/windows-vm.md
 EOF
@@ -357,14 +357,18 @@ cmd_rdp_check() { # [USER] [--app PROGRAM]
       <"$SECRETS/$user.password"
     log "NLA auth-only login as $user: OK"
   else
+    # Xvfb + xfreerdp3 in the container; RAIL windows appear as top-level X windows. stdin (the password) is
+    # handed to the background xfreerdp3 explicitly (bash gives async jobs /dev/null otherwise).
     RWS_DOCKER_ARGS="--network host -i -v $LOGS:$LOGS" "$ROOT/scripts/dev.sh" bash -c '
-      set -e; out="$1"; shift
+      out="$1"; wait_s="$2"; shift 2
       Xvfb :77 -screen 0 1280x800x24 >/dev/null 2>&1 & xv=$!; export DISPLAY=:77; sleep 1
-      xfreerdp3 "$@" >/tmp/rdp.log 2>&1 & fr=$!
-      sleep 25; import -window root "$out" || true
-      kill $fr 2>/dev/null || true; wait $fr 2>/dev/null || true; kill $xv || true
-      grep -iE "error|fail" /tmp/rdp.log | head -20 || true' _ "$shot" \
-      /v:127.0.0.1:"$RDP_PORT" /u:"$user" /d: /cert:ignore /from-stdin:force /log-level:WARN /app:program:"$app" \
+      exec 3<&0; xfreerdp3 "$@" <&3 >"${out%.png}.log" 2>&1 & fr=$!
+      sleep "$wait_s"; import -window root "$out" || true
+      echo "X windows:"; xdotool search --name . 2>/dev/null | while read -r w; do xdotool getwindowname "$w"; done | sort -u
+      kill $fr 2>/dev/null && echo "xfreerdp3 still connected after ${wait_s}s" || echo "xfreerdp3 exited early"
+      wait $fr 2>/dev/null || true; kill $xv || true
+      grep -E "ERRINFO|ERRCONNECT|LOGON_FAILED" "${out%.png}.log" | grep -v DANGER | head -5 || true' _ "$shot" "${WINVM_RDP_WAIT:-45}" \
+      /v:127.0.0.1:"$RDP_PORT" /u:"$user" /d: /cert:ignore /from-stdin:force /log-level:INFO /app:program:"$app" \
       <"$SECRETS/$user.password"
     log "RemoteApp '$app' as $user: X screenshot at $shot"
   fi
@@ -377,7 +381,8 @@ cmd_autologon() { # on|off [USER] [--no-reboot]
   local enc
   enc="$(iconv -f utf-8 -t utf-16le "$TPL/autologon.ps1" | base64 -w0)"
   { echo "$mode"; echo "$user"; [ "$mode" = on ] && cat "$SECRETS/$user.password"; } \
-    | ssh_run "powershell -NoProfile -NonInteractive -EncodedCommand $enc"
+    | ssh_run "powershell -NoProfile -NonInteractive -EncodedCommand $enc" \
+      2> >(grep -v -e '^#< CLIXML' -e '^<Objs Version' >&2)   # drop the nested shell's progress records
   if [ "$reboot" = 1 ]; then
     log "rebooting the guest so the console session follows the new setting"
     ssh_run 'Restart-Computer -Force' </dev/null || true

@@ -107,7 +107,7 @@ function Test-Sshd { [bool](Get-Service sshd -ErrorAction SilentlyContinue) }
 if (-not (Test-Sshd)) {
     Log 'installing OpenSSH.Server capability (Windows Update / FoD)'
     $job = Start-Job { Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' }
-    if (Wait-Job $job -Timeout 1200) { Log ("capability result: " + ((Receive-Job $job -ErrorAction SilentlyContinue | Out-String).Trim() -replace '\s+', ' ')) }
+    if (Wait-Job $job -Timeout 1800) { Log ("capability result: " + ((Receive-Job $job -ErrorAction SilentlyContinue | Out-String).Trim() -replace '\s+', ' ')) }
     else { Log 'capability install timed out'; Stop-Job $job }
 }
 if (-not (Test-Sshd)) {

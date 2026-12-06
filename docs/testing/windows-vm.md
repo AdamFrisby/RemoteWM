@@ -66,14 +66,15 @@ Panther copies). Never paste them into command lines: pipe the file to the tool'
 ## Usage
 
 ```sh
-scripts/winvm.sh create            # ~15-30 min, fully unattended; ends with snapshot "clean" and the VM running
+scripts/winvm.sh create            # ~30 min, fully unattended; ends with snapshot "clean" and the VM running
 scripts/winvm.sh status
 scripts/winvm.sh ssh 'Get-ComputerInfo | select OsName,OsVersion'
 scripts/winvm.sh ssh               # interactive PowerShell
 scripts/winvm.sh screenshot /mnt/data/RemoteWM/vm/logs/now.png
 scripts/winvm.sh rdp-info
 scripts/winvm.sh rdp-check rwsuser                 # NLA auth-only login via xfreerdp3 in the dev container
-scripts/winvm.sh rdp-check rwsuser --app '||notepad'   # RemoteApp launch, screenshot of the Xvfb display
+scripts/winvm.sh rdp-check rwsuser --app 'C:\Windows\System32\notepad.exe'   # RemoteApp launch: lists the RAIL
+                                   # X windows and screenshots the Xvfb display (WINVM_RDP_WAIT=45 s)
 scripts/winvm.sh stop              # ACPI shutdown, SSH Stop-Computer after 60 s, hard stop after 180 s
 scripts/winvm.sh start
 ```
@@ -119,6 +120,33 @@ scripts/winvm.sh autologon off          # [--no-reboot] to skip the reboot
 Note that on client Windows an RDP login by the console user takes over that console session, and an RDP login by
 another user asks the console user to give up the session.
 
+### Timings (measured on the dev host)
+
+- `create`: 31 min in total. Windows Setup + OOBE ≈ 11 min; the OpenSSH Server capability download from Windows Update
+  ≈ 18 min (the slowest step; it falls back to the Win32-OpenSSH MSI after 30 min); snapshot + restart ≈ 1 min.
+  Run it detached (`setsid scripts/winvm.sh create >/mnt/data/RemoteWM/vm/logs/create.log 2>&1 &`); if it is
+  interrupted while Windows is installing, running `create` again resumes waiting instead of starting over.
+- `start` from the clean snapshot to SSH answering: < 1 min. `stop`: 5-20 s.
+
+### A throwaway second instance
+
+The main VM is shared (the rws-host stream keeps an auto-logon console session in it, which blocks RDP logins by
+other users on client Windows). For an isolated test, clone the clean snapshot into another directory and run it on
+other ports with the same script:
+
+```sh
+C=/mnt/data/RemoteWM/vm-mytest V=/mnt/data/RemoteWM/vm T=$HOME/.local/state/rws-winvm-mytest
+mkdir -p $C/secrets $T && chmod 700 $C/secrets $T
+cp -p $V/secrets/rws{admin,user}.password $V/secrets/rwsadmin_ed25519* $C/secrets/
+cp -a $V/snapshots/clean/tpm $T/tpm && cp $V/snapshots/clean/OVMF_VARS.fd $C/ && touch $C/installed
+qemu-img convert -U -O qcow2 -l snapshot.name=clean $V/win11.qcow2 $C/win11.qcow2      # ~15 s
+export WINVM_DIR=$C WINVM_TPM_HOME=$T WINVM_RDP_PORT=13491 WINVM_SSH_PORT=12291 WINVM_EXTRA_FWDS= \
+       WINVM_VNC_DISPLAY=68 WINVM_MEM=4G WINVM_CPUS=4
+scripts/winvm.sh start; ...; scripts/winvm.sh stop; rm -rf $C $T
+```
+
+Check that the ports are free first (`ss -ltn`): the Linux test VMs use 13392-13395 and 12223-12225.
+
 ## How other tests should use it
 
 1. Wait for `/mnt/data/RemoteWM/vm/READY`, then `scripts/winvm.sh status` (starts nothing; run `start` if stopped).
@@ -138,4 +166,6 @@ another user asks the console user to give up the session.
   for `/usr/bin/swtpm` only allows writes under `$HOME` and libvirt's directories. It is a few KB.
 - User-mode networking: the guest sees the host as 10.0.2.2 and is not reachable except through the forwards.
 - The QEMU VNC console has no password; it is bound to 127.0.0.1 only.
+- RemoteApp: use full program paths. `||notepad` fails with `RAIL_EXEC_E_FILE_NOT_FOUND` (no published alias);
+  `C:\Windows\System32\notepad.exe` works and opens the packaged (Store) Notepad as a RAIL window.
 - Windows may still install updates when asked to and needs reboots occasionally; auto-reboots are disabled.
