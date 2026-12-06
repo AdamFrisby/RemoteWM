@@ -332,7 +332,9 @@ void Core::restoreAtStart() {
                 continue;
             if (auto* s = sessionForEndpoint(it->first); s && s->sm.state() != SessionState::Offline)
                 continue;
-            if (connectEndpoint(it->second, false))
+            // As the user's own request: they asked for this session before the restart, and a policy pass (e.g.
+            // "vault unlocked" right after start) must not disconnect it again for not being in a workspace.
+            if (connectEndpoint(it->second, true))
                 ++restored;
         }
         if (restored) {

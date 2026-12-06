@@ -613,7 +613,8 @@ TEST_F(CoreFeatureTest, SessionsThatWereUpComeBackAfterARestartWithoutAWorkspace
     subscribe(false);
     ASSERT_TRUE(waitEndpointState(solo, v1::SESSION_STATE_CONNECTED_BACKGROUND, 15000));
     EXPECT_EQ(client_->counter("session_restores"), 1);
-    pump(500);
+    pump(1500);  // and it stays up: a policy pass (vault unlock, topology) does not drop a session outside a workspace
+    EXPECT_EQ(sessionOf(solo)->state(), v1::SESSION_STATE_CONNECTED_BACKGROUND);
     const auto o = sessionOf(other);
     EXPECT_TRUE(!o || o->state() == v1::SESSION_STATE_OFFLINE) << "a session the user ended stays down";
 
