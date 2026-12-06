@@ -32,6 +32,9 @@ if(WIN32)
   return()
 endif()
 
+# macOS backend: its portable helpers + Linux unit tests everywhere else, the app bundle on APPLE (macos/).
+add_subdirectory(macos)
+
 if(TARGET rws::companion_client)
   rws_add_test(rws_host_tests
     SOURCES common/tests/host_e2e_test.cpp common/tests/core_test.cpp
