@@ -59,6 +59,12 @@ struct RdpCallbacks {
     std::function<void(std::uint32_t windowId, std::uint32_t serial, std::uint32_t width, std::uint32_t height,
                        const std::vector<std::uint8_t>& bgra)>
         onRailIcon;
+    // RemoteApp over RDPGFX: the pixels of one window's VISIBLE part (the RemoteWindow rect), BGRX rows of
+    // `stride` bytes, with the damaged rects (window-local). Called on the engine thread while the pointer is valid;
+    // width == 0 means the window's pixels are gone (window removed / channel closed).
+    std::function<void(std::uint32_t windowId, std::uint32_t width, std::uint32_t height, const std::vector<Rect>& damage,
+                       const std::uint8_t* bgrx, std::uint32_t stride)>
+        onRailWindowPixels;
 };
 
 inline constexpr std::chrono::milliseconds kLocalClipboardAnswerTimeout{8000};

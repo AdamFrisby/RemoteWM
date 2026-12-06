@@ -662,7 +662,9 @@ private:
     bool clientColorIsDefault_ = true;
     std::map<std::string, std::vector<v1::AppInfo>> appsCache_;
     std::map<std::string, std::string> railFallback_;  // endpoint id -> why RemoteApp was refused (auto: full desktop)
-    std::uint64_t railLaunchSeq_ = 0;  // launcher catalogue by endpoint id bytes
+    std::uint64_t railLaunchSeq_ = 0;
+    struct RailPendingLaunch { std::string appId; std::uint64_t clientSerial = 0, requestId = 0; };
+    std::map<std::string, RailPendingLaunch> railPendingLaunch_;  // endpoint -> launch that is connecting it  // launcher catalogue by endpoint id bytes
     qint64 statsLeaseUntilMs_ = 0;              // GetHostStats keeps the agents' stats subscriptions alive until then
     QTimer* desktopTimer_ = nullptr;            // pending agent replies / stats lease
 };

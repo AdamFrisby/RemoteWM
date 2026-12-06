@@ -337,3 +337,21 @@ TEST(RailTracker, AppIdAndKeys) {
     EXPECT_EQ(railAppKey("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), "microsoft.windowscalculator");
     EXPECT_EQ(railAppKey(""), "");
 }
+
+TEST(RailTracker, UnownedCaptionlessPopupWithoutToolStyleIsAnApplicationFrame) {
+    // Windows 11 Calculator (ApplicationFrameWindow): WS_POPUP, no caption, no owner, not a tool window.
+    RailWindowTracker t;
+    RailWindowOrder calc = appWindow(9, 100, 100, 320, 530, "Calculator");
+    calc.style = R::WS_POPUP_ | R::WS_VISIBLE_ | R::WS_THICKFRAME_;
+    calc.extendedStyle = 0;
+    auto cs = t.apply(calc);
+    ASSERT_EQ(cs.size(), 1u);
+    EXPECT_EQ(cs[0].view.role, RailRole::TopLevel);
+    // Owned, it is a popup of its owner.
+    RailWindowOrder owned = calc;
+    owned.windowId = 10;
+    owned.ownerWindowId = 9;
+    cs = t.apply(owned);
+    EXPECT_EQ(cs[0].view.role, RailRole::Popup);
+    EXPECT_EQ(cs[0].view.parent, 9u);
+}

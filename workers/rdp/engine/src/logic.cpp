@@ -121,9 +121,9 @@ Result<SettingsPlan> buildSettingsPlan(const RdpConnectParams& p) {
     s.negotiate = true;
     s.colorDepth = 32;
     s.remoteApp = p.remoteApp;
-    // RemoteApp over RDPGFX maps GFX surfaces to windows, which the software GDI does not draw into the primary
-    // surface: RemoteApp sessions use the classic update path unless explicitly asked.
-    s.gfx = p.gfx && (!p.remoteApp || p.remoteAppGfx);
+    // RemoteApp needs RDPGFX on Windows 11 (the server ends a RemoteApp session on the classic update path); its
+    // window-mapped surfaces are composed into the desktop surface and published per window by the engine.
+    s.gfx = p.gfx;
     s.gfxH264 = s.gfx && p.gfxH264;
     s.remoteFx = p.remoteFx;
     s.nsCodec = p.nsCodec;

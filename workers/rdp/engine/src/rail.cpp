@@ -132,7 +132,11 @@ RailRole RailWindowTracker::roleOf(const RailWindow& w, const RailWindow* owner)
     if (w.window.w <= 0 || w.window.h <= 0 || w.visible.w <= 0 || w.visible.h <= 0) return RailRole::Hidden;
     const bool caption = (w.style & WS_CAPTION_) == WS_CAPTION_;
     const bool appWindow = (w.exStyle & WS_EX_APPWINDOW_) != 0;
-    if (!caption && !appWindow && ((w.style & WS_POPUP_) || (w.exStyle & WS_EX_TOOLWINDOW_))) return RailRole::Popup;
+    // Menus, tooltips and drop-downs are tool windows (often unowned); an owned captionless popup is one too. An
+    // unowned captionless WS_POPUP without the tool-window style is an application frame (UWP apps such as
+    // Calculator draw their own title bar): top-level.
+    if (!caption && !appWindow && ((w.exStyle & WS_EX_TOOLWINDOW_) || ((w.style & WS_POPUP_) && owner)))
+        return RailRole::Popup;
     if (owner && caption && !appWindow) return RailRole::Dialog;
     return RailRole::TopLevel;
 }

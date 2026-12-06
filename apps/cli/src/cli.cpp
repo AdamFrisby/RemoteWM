@@ -1730,7 +1730,16 @@ R<void> cmdWindowAction(Ctx& c, const std::string& verb) {
     else if (verb == "restore") cmd->set_action(v1::WINDOW_ACTION_RESTORE);
     else if (verb == "fullscreen") cmd->set_action(v1::WINDOW_ACTION_FULLSCREEN);
     else if (verb == "unfullscreen") cmd->set_action(v1::WINDOW_ACTION_UNFULLSCREEN);
-    else cmd->set_action(v1::WINDOW_ACTION_RESIZE);
+    else if (verb == "close") cmd->set_action(v1::WINDOW_ACTION_CLOSE);
+    else if (verb == "minimise") cmd->set_action(v1::WINDOW_ACTION_MINIMIZE);
+    else if (verb == "focus") cmd->set_action(v1::WINDOW_ACTION_FOCUS);
+    else if (verb == "move") {
+        cmd->set_action(v1::WINDOW_ACTION_MOVE);
+        const QStringList xy = c.operand(4).split(',');
+        if (xy.size() != 2) return usageError("window move: <x,y> in remote desktop pixels");
+        cmd->mutable_rect()->set_x(xy[0].toInt());
+        cmd->mutable_rect()->set_y(xy[1].toInt());
+    } else cmd->set_action(v1::WINDOW_ACTION_RESIZE);
     if (!size.isEmpty()) {
         if (verb != "resize" && verb != "maximise") return usageError("window " + verb + ": --size applies to maximise only");
         RWS_TRY(wh, parseSize(size, verb == "resize" ? "window resize: <size>" : "window maximise: --size"));
@@ -1850,6 +1859,11 @@ R<void> cmdRemoteApp(Ctx& c, const QString& verb) {
         if (m != "rail" && m != "auto" && m != "off") return usageError("remoteapp mode expects rail, auto or off");
         (*p->mutable_protocol_options())["seamless"] = m;
         summary = "seamless=" + m + " (takes effect at the next connect)";
+    } else if (verb == "initial") {
+        const std::string id = c.operand(3).toStdString();
+        if (id == "none") p->mutable_protocol_options()->erase("rail.initial");
+        else (*p->mutable_protocol_options())["rail.initial"] = id;
+        summary = "RemoteApp started with the session: " + id;
     }
     v1::ClientToCore req;
     *req.mutable_upsert_endpoint()->mutable_endpoint() = edited;
@@ -2246,6 +2260,10 @@ const std::vector<CommandSpec>& commandTable() {
         {"window", "resize", 3, 3, "rws window resize <endpoint> <window-id> <WxH>"},
         {"window", "fullscreen", 2, 2, "rws window fullscreen <endpoint> <window-id>"},
         {"window", "unfullscreen", 2, 2, "rws window unfullscreen <endpoint> <window-id>"},
+        {"window", "close", 2, 2, "rws window close <endpoint> <window-id>   (shared: the window closes on the endpoint)"},
+        {"window", "minimise", 2, 2, "rws window minimise <endpoint> <window-id>   (on the endpoint)"},
+        {"window", "focus", 2, 2, "rws window focus <endpoint> <window-id>"},
+        {"window", "move", 3, 3, "rws window move <endpoint> <window-id> <x,y>   (remote desktop position)"},
         {"app", "list", 1, 1, "rws app list <endpoint> [--refresh] [--timeout s]"},
         {"app", "launch", 2, 2, "rws app launch <endpoint> <app-id>   (a catalogue id from `rws app list`, never a command line)"},
         {"remoteapp", "list", 1, 1, "rws remoteapp list <endpoint>   (agentless launcher: pinned RemoteApp programs)"},
@@ -2253,6 +2271,7 @@ const std::vector<CommandSpec>& commandTable() {
          "rws remoteapp add <endpoint> <program|||alias> [--name n] [--workdir dir] [--id id] [-- arg ...]"},
         {"remoteapp", "remove", 2, 2, "rws remoteapp remove <endpoint> <id>"},
         {"remoteapp", "mode", 2, 2, "rws remoteapp mode <endpoint> rail|auto|off   (RemoteApp negotiation, next connect)"},
+        {"remoteapp", "initial", 2, 2, "rws remoteapp initial <endpoint> <id|none>   (program started with the session; default: the first pinned)"},
         {"host", "stats", 0, 0, "rws host stats [--timeout s]"},
         {"presence", "", 0, 1, "rws presence [<endpoint>]"},
         {"placement", "list", 0, 0, "rws placement list [--endpoint e] [--topology fingerprint]"},

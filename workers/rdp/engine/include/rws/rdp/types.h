@@ -118,7 +118,6 @@ struct RdpConnectParams {
     // RdpCallbacks::onRailWindows). The optional initial program is executed right after the RAIL handshake; its
     // result decides whether the server really serves RemoteApps (Refused otherwise).
     bool remoteApp = false;
-    bool remoteAppGfx = false;         // keep RDPGFX in RemoteApp mode (window-mapped GFX surfaces are not drawn yet)
     std::string railInitialProgram, railInitialWorkingDir, railInitialArguments;
     std::uint32_t railHandshakeTimeoutMs = 30000;  // no RAIL handshake by then => Refused
 };

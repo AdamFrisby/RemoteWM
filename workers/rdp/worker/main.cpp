@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 
 // frame_ring.h has a member named `slots`: it must precede every Qt header (Qt keyword macro).
@@ -441,7 +442,6 @@ private:
             };
             railMode_ = rdp::parseRailMode(opt("seamless")).value_or(rdp::RailMode::Off);
             p.remoteApp = railMode_ != rdp::RailMode::Off;
-            p.remoteAppGfx = opt("rail.gfx") == "on";
             p.railInitialProgram = opt("rail.initial");
             p.railInitialWorkingDir = opt("rail.initial_dir");
             p.railInitialArguments = opt("rail.initial_args");
@@ -576,6 +576,10 @@ private:
         };
         cb.onRailExecResult = [this, epoch](std::uint64_t id, std::uint16_t result, std::uint32_t raw) {
             toMain([this, epoch, id, result, raw] { if (epoch == engineEpoch_) sendLaunchResult(id, result, raw, {}); });
+        };
+        cb.onRailWindowPixels = [this, epoch](std::uint32_t id, std::uint32_t w, std::uint32_t h,
+                                              const std::vector<rdp::Rect>& damage, const std::uint8_t* px, std::uint32_t stride) {
+            railWindowPixels(epoch, id, w, h, damage, px, stride);  // engine thread
         };
         cb.onRailIcon = [this, epoch](std::uint32_t id, std::uint32_t serial, std::uint32_t w, std::uint32_t h,
                                       const std::vector<std::uint8_t>& bgra) {
@@ -805,7 +809,125 @@ private:
             send(m);
         }
     }
+    // ---- per-window rings of RemoteApp windows (RDPGFX window-mapped surfaces). Engine thread writes; the Qt
+    // thread announces. Only with memfd rings (named rings would need names of their own).
+    struct RailRing {
+        std::optional<frame::FrameRingWriter> writer;
+        SurfaceId surface = SurfaceId::generate();
+        std::uint64_t generation = 0;
+    };
+    std::map<std::uint32_t, RailRing> railRings_;  // engine thread while an engine runs; Qt thread after it stopped
+    std::mutex railRingsMu_;
+    void railWindowPixels(std::uint64_t epoch, std::uint32_t id, std::uint32_t w, std::uint32_t h,
+                          const std::vector<rdp::Rect>& damage, const std::uint8_t* px, std::uint32_t stride) {
+        if (!options_.fdRings) return;
+        std::lock_guard lk(railRingsMu_);
+        if (w == 0) {
+            auto it = railRings_.find(id);
+            if (it == railRings_.end()) return;
+            const SurfaceId sid = it->second.surface;
+            const std::uint64_t gen = it->second.generation;
+            railRings_.erase(it);
+            toMain([this, epoch, sid, gen] {
+                if (epoch != engineEpoch_) return;
+                sendWindowSurfaceDestroyed(sid, gen);
+            });
+            return;
+        }
+        if (railRings_.size() >= 128 && !railRings_.count(id)) return;
+        RailRing& r = railRings_[id];
+        bool full = false;
+        if (!r.writer || r.writer->width() != w || r.writer->height() != h) {
+            auto created = frame::FrameRingWriter::createMemfd(w, h, 3, frame::PixelFormat::Bgrx8888);
+            if (!created) return;
+            auto dup = created->dupFd();
+            if (!dup) return;
+            const std::uint64_t old = r.writer ? r.generation : 0;
+            r.writer.emplace(std::move(*created));
+            ++r.generation;
+            full = true;
+            auto fd = std::make_shared<vault::UniqueFd>(*dup);
+            const SurfaceId sid = r.surface;
+            const std::uint64_t gen = r.generation;
+            const std::uint32_t rstride = r.writer->stride(), buffers = r.writer->geometry().bufferCount;
+            const std::uint64_t bytes = r.writer->geometry().totalSize;
+            toMain([this, epoch, id, sid, gen, old, fd, w, h, rstride, buffers, bytes] {
+                if (epoch != engineEpoch_) return;
+                pb::WorkerToCore m;
+                auto* f = m.mutable_frame_surface_created();
+                f->set_surface_id(sid.value.toBytes());
+                f->set_ring_fd_attached(true);
+                f->set_width(w);
+                f->set_height(h);
+                f->set_stride(rstride);
+                f->set_pixel_format(pb::PIXEL_FORMAT_BGRX8888);
+                f->set_buffer_count(buffers);
+                f->set_shm_size_bytes(bytes);
+                f->set_generation(gen);
+                f->set_window_id(id);
+                const int ringFd = fd->get();
+                send(m, std::span<const int>(&ringFd, 1));
+                if (old) sendWindowSurfaceDestroyed(sid, old);
+            });
+        }
+        auto span = r.writer->beginFrame(frame::BeginMode::PreserveLatest);
+        if (span.empty()) return;
+        auto* dst = reinterpret_cast<std::uint8_t*>(span.data());
+        const std::uint32_t dstride = r.writer->stride();
+        std::vector<frame::Rect> rects;
+        const std::vector<rdp::Rect> all{rdp::Rect{0, 0, static_cast<std::int32_t>(w), static_cast<std::int32_t>(h)}};
+        for (const rdp::Rect& d : full ? all : damage) {
+            if (d.x < 0 || d.y < 0 || d.w <= 0 || d.h <= 0 || static_cast<std::uint32_t>(d.x + d.w) > w ||
+                static_cast<std::uint32_t>(d.y + d.h) > h)
+                continue;
+            for (std::int32_t row = 0; row < d.h; ++row)
+                std::memcpy(dst + static_cast<std::size_t>(d.y + row) * dstride + static_cast<std::size_t>(d.x) * 4,
+                            px + static_cast<std::size_t>(d.y + row) * stride + static_cast<std::size_t>(d.x) * 4,
+                            static_cast<std::size_t>(d.w) * 4);
+            rects.push_back(frame::Rect{static_cast<std::uint32_t>(d.x), static_cast<std::uint32_t>(d.y),
+                                        static_cast<std::uint32_t>(d.w), static_cast<std::uint32_t>(d.h)});
+        }
+        if (!r.writer->publish(rects, full)) return;
+        const SurfaceId sid = r.surface;
+        const std::uint64_t gen = r.generation, seq = r.writer->publishedFrame();
+        toMain([this, epoch, sid, gen, seq, full, rects = std::move(rects)] {
+            if (epoch != engineEpoch_) return;
+            pb::WorkerToCore m;
+            auto* f = m.mutable_frame_ready();
+            f->set_surface_id(sid.value.toBytes());
+            f->set_frame_sequence(seq);
+            f->set_generation(gen);
+            f->set_full(full || rects.size() > 32);
+            if (!f->full())
+                for (const auto& rc : rects) {
+                    auto* pr = f->add_dirty_rects();
+                    pr->set_x(static_cast<std::int32_t>(rc.x));
+                    pr->set_y(static_cast<std::int32_t>(rc.y));
+                    pr->set_width(rc.width);
+                    pr->set_height(rc.height);
+                }
+            f->set_capture_time_ns(nowNs());
+            send(m);
+        });
+    }
+    void sendWindowSurfaceDestroyed(const SurfaceId& sid, std::uint64_t gen) {
+        pb::WorkerToCore d;
+        d.mutable_frame_surface_destroyed()->set_surface_id(sid.value.toBytes());
+        d.mutable_frame_surface_destroyed()->set_generation(gen);
+        send(d);
+    }
+    // Qt thread, engine stopped: every window ring goes away.
+    void railForgetRings() {
+        std::map<std::uint32_t, RailRing> rings;
+        {
+            std::lock_guard lk(railRingsMu_);
+            rings.swap(railRings_);
+        }
+        for (const auto& [id, r] : rings)
+            if (r.generation) sendWindowSurfaceDestroyed(r.surface, r.generation);
+    }
     void railForgetWindows() {
+        railForgetRings();
         for (const auto& [id, v] : railViews_) {
             pb::WorkerToCore m;
             m.mutable_window_removed()->set_session_id(session_.value.toBytes());
@@ -925,8 +1047,16 @@ private:
             }
         } else if (in.has_pointer()) {
             const auto& p = in.pointer();
-            const auto x = static_cast<std::uint16_t>(std::clamp(p.x(), 0, 65535));
-            const auto y = static_cast<std::uint16_t>(std::clamp(p.y(), 0, 65535));
+            // A RemoteApp window shown from its own surface: the shell sends window-local pixels.
+            std::int32_t ox = 0, oy = 0;
+            if (p.window_id() != 0 && !p.surface_id().empty())
+                if (auto it = railViews_.find(static_cast<std::uint32_t>(std::min<std::uint64_t>(p.window_id(), 0xFFFFFFFFu)));
+                    it != railViews_.end()) {
+                    ox = it->second.rect.x;
+                    oy = it->second.rect.y;
+                }
+            const auto x = static_cast<std::uint16_t>(std::clamp(p.x() + ox, 0, 65535));
+            const auto y = static_cast<std::uint16_t>(std::clamp(p.y() + oy, 0, 65535));
             if (p.relative()) {
                 (void)engine_->sendRelativeMouse(static_cast<std::int16_t>(std::clamp(p.dx(), -32768, 32767)),
                                                  static_cast<std::int16_t>(std::clamp(p.dy(), -32768, 32767)));

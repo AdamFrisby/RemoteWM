@@ -696,7 +696,7 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
             const bool viaFd = f.ring_fd_attached();
             bool ok = f.surface_id().size() == 16 && f.width() != 0 && f.height() != 0 && f.width() <= 16384 &&
                       f.height() <= 16384 && f.buffer_count() != 0 && f.buffer_count() <= 16 &&
-                      (s.surfaces.size() < 64 || s.surfaces.count(f.surface_id()));
+                      (s.surfaces.size() < 160 || s.surfaces.count(f.surface_id()));
             if (viaFd)
                 ok = ok && f.shm_name().empty() && fds.size() == 1 && frame::checkRingFd(fds.peek(0), f.shm_size_bytes()).has_value();
             else
@@ -711,7 +711,9 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
             info.set_session_id(s.key);
             *info.mutable_shm() = f;
             info.mutable_shm()->set_ring_fd_attached(false);  // stored form: Snapshot / SessionChanged carry no descriptor
-            info.mutable_shm()->set_window_id(0);             // window surfaces are core's own (seamless agent)
+            // Window surfaces are core's own (seamless agent), except a RemoteApp window's own GFX surface that
+            // the RDP worker publishes (ADR 0011): kept only for a window this session reported.
+            if (!(f.window_id() != 0 && !s.agent && s.windows.count(f.window_id()))) info.mutable_shm()->set_window_id(0);
             info.set_scale_percent(100);
             if (!s.projectionKey.empty()) info.set_projection_id(s.projectionKey);
             s.surfaces[f.surface_id()] = info;

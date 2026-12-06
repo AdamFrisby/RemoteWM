@@ -173,7 +173,11 @@ void Core::adjustConnectForRail(SessionRt& s, v1::Connect* c) {
     opts.erase("rail.initial_dir");
     opts.erase("rail.initial_args");
     if (mode == "rail") {
-        const std::string initial = option(s.profile, "rail.initial");
+        // Windows ends a RemoteApp session that runs no program: the session starts with one. A launch that
+        // brought the session up wins, then profile option rail.initial, then the first pinned RemoteApp.
+        std::string initial = option(s.profile, "rail.initial");
+        if (auto pl = railPendingLaunch_.find(s.endpointKey); pl != railPendingLaunch_.end()) initial = pl->second.appId;
+        if (initial.empty() && s.profile.remote_apps_size() > 0) initial = s.profile.remote_apps(0).id();
         for (const auto& a : s.profile.remote_apps())
             if (!initial.empty() && a.id() == initial) {
                 opts["rail.initial"] = a.program();
@@ -238,6 +242,16 @@ void Core::onRailStatus(SessionRt& s, const v1::RailStatus& st) {
 }
 
 void Core::onRemoteAppLaunchResult(SessionRt& s, const v1::RemoteAppLaunchResult& r) {
+    if (r.request_id() == 0) {  // the session's initial program: answers a launch that connected the session
+        auto pl = railPendingLaunch_.find(s.endpointKey);
+        if (pl == railPendingLaunch_.end()) {
+            if (r.error().code() != v1::ERROR_CODE_OK)
+                notify("warn", "RemoteApp did not start: " + clean(r.error().message(), 300), s.endpointKey);
+            return;
+        }
+        s.railLaunches[0] = {pl->second.clientSerial, pl->second.requestId};
+        railPendingLaunch_.erase(pl);
+    }
     auto it = s.railLaunches.find(r.request_id());
     if (it == s.railLaunches.end()) return;
     const auto p = it->second;
@@ -340,7 +354,23 @@ Status Core::launchRemoteApp(ClientState& c, std::uint64_t id, const v1::LaunchA
     for (const auto& a : p->remote_apps())
         if (a.id() == req.app_id()) app = &a;
     if (!app) return fail(ErrorCode::NotFound, "the endpoint has no RemoteApp with that id");
-    if (!s || !session::isConnected(s->sm.state())) return fail(ErrorCode::Unavailable, "the endpoint is not connected");
+    if (!s || !session::isConnected(s->sm.state())) {
+        // Not connected: connect, with this program as the session's initial one (answered by its result).
+        auto eit = endpoints_.find(req.endpoint_id());
+        if (eit == endpoints_.end() || railFallback_.count(req.endpoint_id()))
+            return fail(ErrorCode::Unavailable, "the endpoint is not connected");
+        if (shieldActive()) return fail(ErrorCode::Unavailable, "shield is active");
+        railPendingLaunch_[req.endpoint_id()] = {app->id(), c.serial, id};
+        const v1::Endpoint copy = eit->second;
+        if (s && s->sm.state() != session::SessionState::Offline) (void)disconnectSession(*s, v1::DISCONNECT_REASON_USER);
+        if (auto st = connectEndpoint(copy, true); !st) {
+            railPendingLaunch_.erase(req.endpoint_id());
+            return st;
+        }
+        audit(storage::AuditEventType::AppLaunch, "app.launch", req.endpoint_id(), {}, {{"app", app->id()}, {"kind", "remoteapp"}});
+        count("rail_launches_connecting");
+        return {};
+    }
     if (!railActive(*s))
         return fail(s->railState == "negotiating" ? ErrorCode::Unavailable : ErrorCode::Unsupported,
                     s->railState == "negotiating" ? "RemoteApp is still being negotiated"

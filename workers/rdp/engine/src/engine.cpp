@@ -34,6 +34,8 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/gdi/gfx.h>
+#include <freerdp/gdi/region.h>
+#include <freerdp/update.h>
 #include <freerdp/input.h>
 #include <freerdp/settings.h>
 #include <freerdp/version.h>
@@ -156,6 +158,8 @@ struct RdpEngine::Impl {
     static constexpr std::chrono::milliseconds kDisplayRequestTimeout{5000};
     // RemoteApp (RAIL, ADR 0011), engine thread
     RailClientContext* rail = nullptr;
+    pcRailServerHandshake railDefaultHandshake = nullptr;      // FreeRDP's own: answers with the client handshake
+    pcRailServerHandshakeEx railDefaultHandshakeEx = nullptr;
     RailWindowTracker railTracker;
     RailState railState = RailState::Off;
     std::uint32_t railServerBuild = 0;
@@ -172,6 +176,11 @@ struct RdpEngine::Impl {
     };
     std::map<std::uint32_t, RailIcon> railIconCache;  // (cacheId << 16 | cacheEntry) -> icon
     std::map<std::uint32_t, bool> railBigIcon;         // window -> has a big icon (small ones are then ignored)
+    struct RailPixels {  // a RAIL window's own pixels (its GFX surface, cropped to the visible part)
+        std::uint32_t w = 0, h = 0;
+        std::vector<std::uint8_t> bgrx;
+    };
+    std::map<std::uint32_t, RailPixels> railPixels;
     std::uint32_t railIconSerial = 0;
     std::uint64_t railOrdersDropped = 0;
     std::mutex abortMu;
@@ -845,6 +854,8 @@ struct RdpEngine::Impl {
             } else if (std::strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0) {
                 auto* rail = static_cast<RailClientContext*>(e->pInterface);
                 rail->custom = self;
+                self->railDefaultHandshake = rail->ServerHandshake;
+                self->railDefaultHandshakeEx = rail->ServerHandshakeEx;
                 rail->ServerHandshake = cbRailHandshake;
                 rail->ServerHandshakeEx = cbRailHandshakeEx;
                 rail->ServerExecuteResult = cbRailExecResult;
@@ -863,6 +874,10 @@ struct RdpEngine::Impl {
                 // rdpgfx (software GDI pipeline) and friends are handled by the common handler
                 freerdp_client_OnChannelConnectedEventHandler(context, e);
                 if (std::strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0) {
+                    // RemoteApp over RDPGFX: window-mapped surfaces are drawn into the desktop surface at their
+                    // window's position (the classic path is not accepted by Windows 11 RemoteApp sessions).
+                    if (self->plan.remoteApp)
+                        static_cast<RdpgfxClientContext*>(e->pInterface)->UpdateWindowFromSurface = cbGfxWindowUpdate;
                     {
                         std::lock_guard lk(self->mu);
                         self->caps.gfxPipeline = true;
@@ -1205,8 +1220,25 @@ struct RdpEngine::Impl {
         publishCaps();
     }
     void emitRail(std::vector<RailChange> cs) {
-        if (cs.empty() || !cb.onRailWindows) return;
-        cb.onRailWindows(cs);
+        if (cs.empty()) return;
+        // Windows 11 sends Execute Result only on failure: a new top-level window answers the oldest pending
+        // launch (and, for the initial program, completes the negotiation).
+        for (const RailChange& c : cs) {
+            if (c.kind == RailChangeKind::Added && c.view.role == RailRole::TopLevel) railExecSucceeded();
+            if (c.kind == RailChangeKind::Removed) railDropPixels(c.view.id);
+        }
+        if (cb.onRailWindows) cb.onRailWindows(cs);
+    }
+    void railExecSucceeded() {
+        if (railState == RailState::Negotiating) {
+            railInitialPending = false;
+            setRailState(RailState::Active, "RemoteApp running");
+        }
+        if (railExecs.empty()) return;
+        const RailPendingExec e = railExecs.front();
+        railExecs.pop_front();
+        log::info(kLog, "rdp.rail_exec_assumed_ok", {{"request", e.id}});
+        if (cb.onRailExecResult) cb.onRailExecResult(e.id, rail::kExecOk, 0);
     }
     void railLost(const char* why) {
         emitRail(railTracker.clear());
@@ -1233,53 +1265,45 @@ struct RdpEngine::Impl {
 
     // Handshake / HandshakeEx: answered with the client handshake (overriding the default means sending it
     // ourselves), then our start sequence: client status, system parameters, the initial program.
+    // FreeRDP's default handshake handler (called first by our callbacks) answers with the client handshake and
+    // client status. Then the standard start sequence (client_rail_server_start_cmd: status, language bar hidden,
+    // system parameters, Execute of the initial program) - the sequence Windows accepts from xfreerdp. Windows ends
+    // a RemoteApp session that runs no program, so core always names an initial one.
     UINT railStart(std::uint32_t build) {
         railServerBuild = build;
         if (!rail) return CHANNEL_RC_OK;
-        RAIL_HANDSHAKE_ORDER hs{};
-        hs.buildNumber = 0x00001DB0;
-        UINT rc = rail->ClientHandshake(rail, &hs);
-        if (rc != CHANNEL_RC_OK) return rc;
-        RAIL_CLIENT_STATUS_ORDER st{};
-        st.flags = TS_RAIL_CLIENTSTATUS_ZORDER_SYNC | TS_RAIL_CLIENTSTATUS_GET_APPID_RESPONSE_EX_SUPPORTED;
-        rc = rail->ClientInformation(rail, &st);
-        if (rc != CHANNEL_RC_OK) return rc;
-        RAIL_LANGBAR_INFO_ORDER lb{};
-        lb.languageBarStatus = TF_SFT_HIDDEN;
-        (void)rail->ClientLanguageBarInfo(rail, &lb);
-        RAIL_SYSPARAM_ORDER sp{};
-        sp.params = SPI_MASK_SET_HIGH_CONTRAST | SPI_MASK_SET_MOUSE_BUTTON_SWAP | SPI_MASK_SET_KEYBOARD_PREF |
-                    SPI_MASK_SET_DRAG_FULL_WINDOWS | SPI_MASK_SET_KEYBOARD_CUES | SPI_MASK_SET_WORK_AREA;
-        sp.highContrast.flags = 0x7E;
-        sp.mouseButtonSwap = FALSE;
-        sp.keyboardPref = FALSE;
-        sp.dragFullWindows = TRUE;  // the server moves windows itself (no local move/size): show the content
-        sp.keyboardCues = FALSE;
-        const UINT32 w = freerdp_settings_get_uint32(settings(), FreeRDP_DesktopWidth);
-        const UINT32 h = freerdp_settings_get_uint32(settings(), FreeRDP_DesktopHeight);
-        sp.workArea.left = 0;
-        sp.workArea.top = 0;
-        sp.workArea.right = static_cast<UINT16>(std::min<UINT32>(w, 0x7FFF));
-        sp.workArea.bottom = static_cast<UINT16>(std::min<UINT32>(h, 0x7FFF));
-        rc = rail->ClientSystemParam(rail, &sp);
-        if (rc != CHANNEL_RC_OK) return rc;
-        if (!params.railInitialProgram.empty()) {
-            railInitialPending = true;
-            if (auto e = doRailExec(0, {params.railInitialProgram, params.railInitialWorkingDir, params.railInitialArguments}); !e) {
-                railInitialPending = false;
-                setRailState(RailState::Refused, "initial RemoteApp could not be sent: " + e.error().message);
-                return CHANNEL_RC_OK;
-            }
-            // Active / Refused is decided by its Execute Result.
+        if (params.railInitialProgram.empty()) {
+            setRailState(RailState::Active, "RemoteApp handshake done (no initial program)");
             return CHANNEL_RC_OK;
         }
-        setRailState(RailState::Active, "RemoteApp handshake done");
+        if (auto st = validateRailExec({params.railInitialProgram, params.railInitialWorkingDir, params.railInitialArguments}); !st) {
+            setRailState(RailState::Refused, "initial RemoteApp is invalid: " + st.error().message);
+            return CHANNEL_RC_OK;
+        }
+        rdpSettings* st = settings();
+        (void)freerdp_settings_set_string(st, FreeRDP_RemoteApplicationProgram, params.railInitialProgram.c_str());
+        (void)freerdp_settings_set_string(st, FreeRDP_ShellWorkingDirectory,
+                                          params.railInitialWorkingDir.empty() ? nullptr : params.railInitialWorkingDir.c_str());
+        (void)freerdp_settings_set_string(st, FreeRDP_RemoteApplicationCmdLine,
+                                          params.railInitialArguments.empty() ? nullptr : params.railInitialArguments.c_str());
+        (void)freerdp_settings_set_string(st, FreeRDP_RemoteApplicationFile, nullptr);
+        railInitialPending = true;
+        railExecs.push_back({0, params.railInitialProgram});
+        const UINT rc = client_rail_server_start_cmd(rail);
+        log::info(kLog, "rdp.rail_start", {{"rc", rc}, {"build", build}});
+        if (rc != CHANNEL_RC_OK) {
+            railInitialPending = false;
+            railExecs.clear();
+            setRailState(RailState::Refused, "RemoteApp start sequence failed (" + std::to_string(rc) + ")");
+        }
         return CHANNEL_RC_OK;
     }
     static UINT cbRailHandshake(RailClientContext* r, const RAIL_HANDSHAKE_ORDER* h) {
         Impl* self = railSelf(r);
         if (!self || !h) return CHANNEL_RC_OK;
         try {
+            if (self->railDefaultHandshake)
+                if (const UINT rc = self->railDefaultHandshake(r, h); rc != CHANNEL_RC_OK) return rc;
             return self->railStart(h->buildNumber);
         } catch (...) {
             return CHANNEL_RC_OK;
@@ -1289,6 +1313,8 @@ struct RdpEngine::Impl {
         Impl* self = railSelf(r);
         if (!self || !h) return CHANNEL_RC_OK;
         try {
+            if (self->railDefaultHandshakeEx)
+                if (const UINT rc = self->railDefaultHandshakeEx(r, h); rc != CHANNEL_RC_OK) return rc;
             return self->railStart(h->buildNumber);
         } catch (...) {
             return CHANNEL_RC_OK;
@@ -1388,6 +1414,94 @@ struct RdpEngine::Impl {
     static UINT cbRailCloak(RailClientContext*, const RAIL_CLOAK*) { return CHANNEL_RC_OK; }
     static UINT cbRailPower(RailClientContext*, const RAIL_POWER_DISPLAY_REQUEST*) { return CHANNEL_RC_OK; }
     static UINT cbRailTaskBar(RailClientContext*, const RAIL_TASKBAR_INFO_ORDER*) { return CHANNEL_RC_OK; }
+
+    // ---- RDPGFX window-mapped surfaces (RemoteApp) ----
+    static UINT cbGfxWindowUpdate(RdpgfxClientContext* gfx, gdiGfxSurface* surface) {
+        rdpGdi* gdi = gfx ? static_cast<rdpGdi*>(gfx->custom) : nullptr;
+        Impl* self = gdi ? of(gdi->context) : nullptr;
+        if (!self || !surface) return CHANNEL_RC_OK;
+        try {
+            self->gfxWindowUpdate(gdi, surface);
+        } catch (...) {
+        }
+        region16_clear(&surface->invalidRegion);
+        return CHANNEL_RC_OK;
+    }
+    void gfxWindowUpdate(rdpGdi* gdi, gdiGfxSurface* surface) {
+        if (gdi->suppressOutput || !surface->data || !gdi->primary_buffer) return;
+        const RailWindow* w = railTracker.find(static_cast<std::uint32_t>(std::min<UINT64>(surface->windowId, 0xFFFFFFFFu)));
+        if (!w) return;
+        RECTANGLE_16 bounds{0, 0, static_cast<UINT16>(std::min<UINT32>(surface->mappedWidth, surface->width)),
+                            static_cast<UINT16>(std::min<UINT32>(surface->mappedHeight, surface->height))};
+        if (!region16_intersect_rect(&surface->invalidRegion, &surface->invalidRegion, &bounds)) return;
+        UINT32 n = 0;
+        const RECTANGLE_16* rects = region16_rects(&surface->invalidRegion, &n);
+        if (!rects || n == 0) return;
+        rdpUpdate* update = gdi->context->update;
+        (void)update;
+        railWindowPixels(*w, surface, rects, n);
+        if (!cbBeginPaint(gdi->context)) return;
+        for (UINT32 i = 0; i < n; ++i) {
+            // Window rect in desktop pixels; the surface's (0,0) is the window's top-left corner.
+            std::int64_t dx = std::int64_t{w->window.x} + rects[i].left, dy = std::int64_t{w->window.y} + rects[i].top;
+            std::int64_t sx = rects[i].left, sy = rects[i].top;
+            std::int64_t cw = rects[i].right - rects[i].left, ch = rects[i].bottom - rects[i].top;
+            if (dx < 0) { sx -= dx; cw += dx; dx = 0; }
+            if (dy < 0) { sy -= dy; ch += dy; dy = 0; }
+            cw = std::min<std::int64_t>(cw, gdi->width - dx);
+            ch = std::min<std::int64_t>(ch, gdi->height - dy);
+            if (cw <= 0 || ch <= 0) continue;
+            if (!freerdp_image_copy_no_overlap(gdi->primary_buffer, gdi->dstFormat, gdi->stride, static_cast<UINT32>(dx),
+                                               static_cast<UINT32>(dy), static_cast<UINT32>(cw), static_cast<UINT32>(ch),
+                                               surface->data, surface->format, surface->scanline, static_cast<UINT32>(sx),
+                                               static_cast<UINT32>(sy), &gdi->palette, FREERDP_FLIP_NONE))
+                continue;
+            (void)gdi_InvalidateRegion(gdi->primary->hdc, static_cast<INT32>(dx), static_cast<INT32>(dy),
+                                       static_cast<INT32>(cw), static_cast<INT32>(ch));
+        }
+        (void)cbEndPaint(gdi->context);
+    }
+
+    // The visible part of the window, from its own surface: no other window ever covers it.
+    void railWindowPixels(const RailWindow& w, gdiGfxSurface* surface, const RECTANGLE_16* rects, UINT32 n) {
+        if (!cb.onRailWindowPixels) return;
+        const std::int32_t ox = w.visible.x - w.window.x, oy = w.visible.y - w.window.y;
+        const std::int32_t vw = std::min<std::int64_t>(w.visible.w, std::int64_t{surface->mappedWidth} - ox);
+        const std::int32_t vh = std::min<std::int64_t>(w.visible.h, std::int64_t{surface->mappedHeight} - oy);
+        if (ox < 0 || oy < 0 || vw <= 0 || vh <= 0 || vw > 8192 || vh > 8192) return;
+        RailPixels& px = railPixels[w.id];
+        const bool fresh = px.w != static_cast<std::uint32_t>(vw) || px.h != static_cast<std::uint32_t>(vh);
+        if (fresh) {
+            log::debug(kLog, "rdp.rail_window_surface",
+                      {{"window", w.id}, {"wx", w.window.x}, {"wy", w.window.y}, {"ww", w.window.w}, {"wh", w.window.h},
+                       {"vx", w.visible.x}, {"vy", w.visible.y}, {"vw", w.visible.w}, {"vh", w.visible.h},
+                       {"sw", surface->mappedWidth}, {"sh", surface->mappedHeight}, {"tw", surface->width}, {"th", surface->height}});
+            px.w = static_cast<std::uint32_t>(vw);
+            px.h = static_cast<std::uint32_t>(vh);
+            px.bgrx.assign(static_cast<std::size_t>(vw) * vh * 4, 0);
+        }
+        std::vector<Rect> damage;
+        // A new size re-reads the whole visible area from the surface (it holds the full window).
+        std::vector<RECTANGLE_16> todo;
+        if (fresh) todo.push_back(RECTANGLE_16{static_cast<UINT16>(ox), static_cast<UINT16>(oy),
+                                               static_cast<UINT16>(ox + vw), static_cast<UINT16>(oy + vh)});
+        else todo.assign(rects, rects + n);
+        for (const RECTANGLE_16& r : todo) {
+            const std::int32_t l = std::max<std::int32_t>(r.left, ox), t = std::max<std::int32_t>(r.top, oy);
+            const std::int32_t rr = std::min<std::int32_t>(r.right, ox + vw), b = std::min<std::int32_t>(r.bottom, oy + vh);
+            if (rr <= l || b <= t) continue;
+            if (!freerdp_image_copy_no_overlap(px.bgrx.data(), PIXEL_FORMAT_BGRX32, px.w * 4, static_cast<UINT32>(l - ox),
+                                               static_cast<UINT32>(t - oy), static_cast<UINT32>(rr - l), static_cast<UINT32>(b - t),
+                                               surface->data, surface->format, surface->scanline, static_cast<UINT32>(l),
+                                               static_cast<UINT32>(t), nullptr, FREERDP_FLIP_NONE))
+                continue;
+            damage.push_back(Rect{l - ox, t - oy, rr - l, b - t});
+        }
+        if (!damage.empty()) cb.onRailWindowPixels(w.id, px.w, px.h, damage, px.bgrx.data(), px.w * 4);
+    }
+    void railDropPixels(std::uint32_t id) {
+        if (railPixels.erase(id) && cb.onRailWindowPixels) cb.onRailWindowPixels(id, 0, 0, {}, nullptr, 0);
+    }
 
     // ---- RAIL window orders (update->window), engine thread ----
     static std::vector<Rect> railRects(const RECTANGLE_16* rs, UINT32 n) {
@@ -1519,6 +1633,11 @@ struct RdpEngine::Impl {
             std::vector<std::uint32_t> z;
             const bool hasZ = (oi->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ZORDER) && md->windowIds;
             if (hasZ) z.assign(md->windowIds, md->windowIds + std::min<UINT32>(md->numWindowIds, kMaxRailWindows));
+            // The server's shell hook monitors the desktop: RemoteApp is up even before a window appeared.
+            if (self->railState == RailState::Negotiating && (oi->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_HOOKED)) {
+                self->railInitialPending = false;
+                self->setRailState(RailState::Active, "RemoteApp desktop hooked");
+            }
             self->emitRail(self->railTracker.setDesktop(active, hasZ ? &z : nullptr));
         } catch (...) {
         }
@@ -1864,6 +1983,7 @@ struct RdpEngine::Impl {
             railExecs.clear();
             railIconCache.clear();
             railBigIcon.clear();
+            for (auto it = railPixels.begin(); it != railPixels.end();) railDropPixels((it++)->first);
             freerdp_client_context_free(ctx);
             ctx = nullptr;
             instance = nullptr;
