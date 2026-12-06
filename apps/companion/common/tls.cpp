@@ -5,7 +5,16 @@
 #include <cstring>
 #include <mutex>
 #include <optional>
+#include <thread>
 
+#ifdef _WIN32
+// Winsock: SOCKET handles are carried as int (as OpenSSL's SSL_set_fd does); see net_compat below.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -13,6 +22,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -53,12 +63,64 @@ Result<std::string> fingerprintOf(X509* x) {
 
 int acceptAnyChain(int, X509_STORE_CTX*) { return 1; }  // identity is enforced by fingerprint pinning
 
-void ignoreSigpipeOnce() {
+// ---- socket portability (POSIX / Winsock) ----
+#ifdef _WIN32
+using SockLen = int;
+using SSizeT = int;
+inline SOCKET sk(int fd) { return static_cast<SOCKET>(static_cast<unsigned int>(fd)); }
+inline int lastSockError() { return WSAGetLastError(); }
+inline bool sockWouldBlock(int e) { return e == WSAEWOULDBLOCK || e == WSAEINTR || e == WSAEINPROGRESS; }
+inline void closeFd(int fd) { ::closesocket(sk(fd)); }
+inline bool setBlocking(int fd, bool blocking) {
+    u_long nb = blocking ? 0 : 1;
+    return ::ioctlsocket(sk(fd), FIONBIO, &nb) == 0;
+}
+inline int pollFds(pollfd* fds, unsigned n, int timeoutMs) { return ::WSAPoll(fds, n, timeoutMs); }
+inline SSizeT sendNoSignal(int fd, const void* p, std::size_t n) {
+    return ::send(sk(fd), static_cast<const char*>(p), static_cast<int>(std::min<std::size_t>(n, 1u << 30)), 0);
+}
+inline SSizeT recvSome(int fd, void* p, std::size_t n) {
+    return ::recv(sk(fd), static_cast<char*>(p), static_cast<int>(std::min<std::size_t>(n, 1u << 30)), 0);
+}
+constexpr int kErrTimedOut = WSAETIMEDOUT, kErrHostUnreach = WSAEHOSTUNREACH;
+std::string errText(int e) { return "socket error " + std::to_string(e); }
+#else
+using SockLen = socklen_t;
+using SSizeT = ssize_t;
+inline int lastSockError() { return errno; }
+inline bool sockWouldBlock(int e) { return e == EAGAIN || e == EWOULDBLOCK || e == EINTR; }
+inline void closeFd(int fd) { ::close(fd); }
+inline bool setBlocking(int fd, bool blocking) {
+    const int flags = ::fcntl(fd, F_GETFL);
+    return flags >= 0 && ::fcntl(fd, F_SETFL, blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK)) == 0;
+}
+inline int pollFds(pollfd* fds, unsigned n, int timeoutMs) { return ::poll(fds, n, timeoutMs); }
+inline SSizeT sendNoSignal(int fd, const void* p, std::size_t n) { return ::send(fd, p, n, MSG_NOSIGNAL); }
+inline SSizeT recvSome(int fd, void* p, std::size_t n) { return ::recv(fd, p, n, 0); }
+constexpr int kErrTimedOut = ETIMEDOUT, kErrHostUnreach = EHOSTUNREACH;
+std::string errText(int e) { return std::strerror(e); }
+#endif
+
+void platformInitOnce() {
     static std::once_flag once;
-    std::call_once(once, [] { ::signal(SIGPIPE, SIG_IGN); });
+    std::call_once(once, [] {
+#ifdef _WIN32
+        WSADATA data{};
+        (void)WSAStartup(MAKEWORD(2, 2), &data);
+#else
+        ::signal(SIGPIPE, SIG_IGN);
+#endif
+    });
 }
 
 void setTimeouts(int fd, std::chrono::milliseconds t) {
+#ifdef _WIN32
+    const DWORD ms = static_cast<DWORD>(t.count());
+    ::setsockopt(sk(fd), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms);
+    ::setsockopt(sk(fd), SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms);
+    BOOL one = TRUE;
+    ::setsockopt(sk(fd), IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
+#else
     timeval tv{};
     tv.tv_sec = static_cast<time_t>(t.count() / 1000);
     tv.tv_usec = static_cast<suseconds_t>((t.count() % 1000) * 1000);
@@ -66,9 +128,11 @@ void setTimeouts(int fd, std::chrono::milliseconds t) {
     ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     int one = 1;
     ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+#endif
 }
 
 Result<int> tcpConnect(const std::string& host, std::uint16_t port, std::chrono::milliseconds timeout) {
+    platformInitOnce();
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -77,18 +141,44 @@ Result<int> tcpConnect(const std::string& host, std::uint16_t port, std::chrono:
     if (::getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &list) != 0 || !list)
         return fail(ErrorCode::Unavailable, "cannot resolve companion host");
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    int lastErr = EHOSTUNREACH;
+    int lastErr = kErrHostUnreach;
     int result = -1;
     for (auto* ai = list; ai && result < 0; ai = ai->ai_next) {
-        int fd = ::socket(ai->ai_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, ai->ai_protocol);
+#ifdef _WIN32
+        const SOCKET raw = ::socket(ai->ai_family, SOCK_STREAM, ai->ai_protocol);
+        if (raw == INVALID_SOCKET) { lastErr = lastSockError(); continue; }
+        const int fd = static_cast<int>(raw);
+#else
+        const int fd = ::socket(ai->ai_family, SOCK_STREAM | SOCK_CLOEXEC, ai->ai_protocol);
         if (fd < 0) { lastErr = errno; continue; }
+#endif
+        setBlocking(fd, false);
         int err = 0;
+#ifdef _WIN32
+        if (::connect(sk(fd), ai->ai_addr, static_cast<int>(ai->ai_addrlen)) != 0) {
+#else
         if (::connect(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
-            if (errno != EINPROGRESS) err = errno;
+#endif
+            const int e = lastSockError();
+            if (!sockWouldBlock(e) && e != EINPROGRESS) err = e;
             else {
                 for (;;) {
                     auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-                    if (left <= 0) { err = ETIMEDOUT; break; }
+                    if (left <= 0) { err = kErrTimedOut; break; }
+#ifdef _WIN32
+                    // select() rather than WSAPoll: older WSAPoll never reports a failed connect.
+                    fd_set wr, ex;
+                    FD_ZERO(&wr); FD_ZERO(&ex);
+                    FD_SET(sk(fd), &wr); FD_SET(sk(fd), &ex);
+                    timeval tv{static_cast<long>(left / 1000), static_cast<long>((left % 1000) * 1000)};
+                    const int n = ::select(0, nullptr, &wr, &ex, &tv);
+                    if (n <= 0) { err = n == 0 ? kErrTimedOut : lastSockError(); break; }
+                    int soErr = 0;
+                    int len = sizeof soErr;
+                    ::getsockopt(sk(fd), SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &len);
+                    err = FD_ISSET(sk(fd), &ex) && soErr == 0 ? WSAECONNREFUSED : soErr;
+                    break;
+#else
                     pollfd p{fd, POLLOUT, 0};
                     int n = ::poll(&p, 1, static_cast<int>(left));
                     if (n < 0 && errno == EINTR) continue;
@@ -96,18 +186,18 @@ Result<int> tcpConnect(const std::string& host, std::uint16_t port, std::chrono:
                     socklen_t len = sizeof err;
                     ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
                     break;
+#endif
                 }
             }
         }
-        if (err != 0) { lastErr = err; ::close(fd); continue; }
-        int flags = ::fcntl(fd, F_GETFL);
-        ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+        if (err != 0) { lastErr = err; closeFd(fd); continue; }
+        setBlocking(fd, true);
         result = fd;
     }
     ::freeaddrinfo(list);
     if (result < 0)
-        return fail(lastErr == ETIMEDOUT ? ErrorCode::Timeout : ErrorCode::Unavailable,
-                    std::string("cannot connect to companion: ") + std::strerror(lastErr));
+        return fail(lastErr == kErrTimedOut ? ErrorCode::Timeout : ErrorCode::Unavailable,
+                    std::string("cannot connect to companion: ") + errText(lastErr));
     return result;
 }
 
@@ -207,7 +297,7 @@ Result<std::string> fingerprintOfPem(std::string_view pem) {
 }
 
 Result<std::shared_ptr<Context>> Context::create(const Identity& identity, bool server) {
-    ignoreSigpipeOnce();
+    platformInitOnce();
     auto ctx = std::shared_ptr<Context>(new Context());
     ctx->ctx_ = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
     if (!ctx->ctx_) return fail(ErrorCode::Internal, "SSL_CTX_new failed");
@@ -235,7 +325,7 @@ Connection::~Connection() {
         SSL_shutdown(ssl_);
         SSL_free(ssl_);
     }
-    if (fd_ >= 0) ::close(fd_);
+    if (fd_ >= 0) closeFd(fd_);
 }
 
 Status Connection::handshake(Context& ctx, bool server, std::chrono::milliseconds timeout) {
@@ -317,11 +407,7 @@ void Connection::setIoTimeout(std::chrono::milliseconds timeout) { setTimeouts(f
 
 RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldStop) {
     RelayResult result;
-    auto nonBlocking = [](int fd) {
-        const int flags = ::fcntl(fd, F_GETFL);
-        return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
-    };
-    if (plainFd < 0 || !ssl_ || !nonBlocking(fd_) || !nonBlocking(plainFd)) return result;
+    if (plainFd < 0 || !ssl_ || !setBlocking(fd_, false) || !setBlocking(plainFd, false)) return result;
 
     constexpr std::size_t kBuf = 64 * 1024;
     std::vector<std::uint8_t> toPlain(kBuf), toTls(kBuf);
@@ -354,13 +440,13 @@ RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldSt
             }
         }
         if (toPlainLen > 0) {
-            const ssize_t n = ::send(plainFd, toPlain.data() + toPlainOff, toPlainLen - toPlainOff, MSG_NOSIGNAL);
+            const SSizeT n = sendNoSignal(plainFd, toPlain.data() + toPlainOff, toPlainLen - toPlainOff);
             if (n > 0) {
                 toPlainOff += static_cast<std::size_t>(n);
                 result.tlsToPlain += static_cast<std::uint64_t>(n);
                 if (toPlainOff == toPlainLen) toPlainLen = toPlainOff = 0;
                 progress = true;
-            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            } else if (n < 0 && sockWouldBlock(lastSockError())) {
                 plainOut = true;
             } else {
                 plainEof = true;  // receiver is gone: nothing more can be delivered
@@ -370,12 +456,12 @@ RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldSt
             }
         }
         if (!plainEof && toTlsLen == 0) {
-            const ssize_t n = ::recv(plainFd, toTls.data(), toTls.size(), 0);
+            const SSizeT n = recvSome(plainFd, toTls.data(), toTls.size());
             if (n > 0) {
                 toTlsLen = static_cast<std::size_t>(n);
                 toTlsOff = 0;
                 progress = true;
-            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            } else if (n < 0 && sockWouldBlock(lastSockError())) {
                 plainIn = true;
             } else {
                 plainEof = true;
@@ -425,12 +511,20 @@ RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldSt
         }
         if (progress) continue;
 
+#ifdef _WIN32
+        pollfd fds[2] = {{sk(fd_), 0, 0}, {sk(plainFd), 0, 0}};
+#else
         pollfd fds[2] = {{fd_, 0, 0}, {plainFd, 0, 0}};
+#endif
         if (tlsIn) fds[0].events |= POLLIN;
         if (tlsOut) fds[0].events |= POLLOUT;
         if (plainIn) fds[1].events |= POLLIN;
         if (plainOut) fds[1].events |= POLLOUT;
-        (void)::poll(fds, 2, 100);
+        if (fds[0].events == 0 && fds[1].events == 0) {  // WSAPoll rejects an all-empty set
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+        (void)pollFds(fds, 2, 100);
     }
 }
 

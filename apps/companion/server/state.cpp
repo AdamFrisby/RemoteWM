@@ -3,15 +3,22 @@
 #include <optional>
 #include <sstream>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <google/protobuf/util/json_util.h>
 
 #include "companion_state.pb.h"
-#include "relay.h"
+#include "state.h"
 #include "rws/base/ids.h"
 
 namespace rws::companion {
@@ -20,6 +27,50 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Cross-process lock of the state directory (state is re-read per request, so `enrol-code` / `revoke` in
+// another process take effect on the running server immediately).
+#ifdef _WIN32
+// Windows: the files live in the user's profile (%LOCALAPPDATA%), whose ACL already restricts them to the user,
+// SYSTEM and administrators; POSIX modes do not apply.
+struct FileLock {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    explicit FileLock(const fs::path& dir) {
+        h = ::CreateFileW((dir / "lock").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            OVERLAPPED ov{};
+            ::LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov);
+        }
+    }
+    ~FileLock() {
+        if (h != INVALID_HANDLE_VALUE) {
+            OVERLAPPED ov{};
+            ::UnlockFileEx(h, 0, 1, 0, &ov);
+            ::CloseHandle(h);
+        }
+    }
+};
+
+std::string readAll(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+Status writeAtomic(const fs::path& p, const std::string& data) {
+    const fs::path tmp = p.wstring() + L".tmp";
+    HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return fail(ErrorCode::IoError, "cannot write " + p.filename().string());
+    DWORD written = 0;
+    bool ok = ::WriteFile(h, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size() &&
+              ::FlushFileBuffers(h);
+    ::CloseHandle(h);
+    if (!ok || !::MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return fail(ErrorCode::IoError, "cannot write " + p.filename().string());
+    return {};
+}
+#else
 struct FileLock {
     int fd = -1;
     explicit FileLock(const fs::path& dir) {
@@ -47,6 +98,7 @@ Status writeAtomic(const fs::path& p, const std::string& data) {
     if (!ok || ::rename(tmp.c_str(), p.c_str()) != 0) return fail(ErrorCode::IoError, "cannot write " + p.filename().string());
     return {};
 }
+#endif
 
 // A missing file is an empty document. A corrupt file is an error (fail closed: never
 // silently forget pins or resurrect consumed codes).
@@ -85,13 +137,16 @@ Controller controllerFrom(const st::ControllerRecord& r) {
 
 bool Controller::has(int scope) const { return std::ranges::find(scopes, scope) != scopes.end(); }
 
-StateStore::StateStore(fs::path dir) : dir_(std::move(dir)) {}
+StateStore::StateStore(fs::path dir, ScopePredicate implemented)
+    : dir_(std::move(dir)), implemented_(implemented ? implemented : scopeImplemented) {}
 
 Status StateStore::init(const std::string& companionName) {
     std::error_code ec;
     fs::create_directories(dir_, ec);
     if (ec) return fail(ErrorCode::IoError, "cannot create state directory " + dir_.string());
+#ifndef _WIN32
     ::chmod(dir_.c_str(), 0700);
+#endif
     FileLock lock(dir_);
     if (!fs::exists(dir_ / "cert.pem") || !fs::exists(dir_ / "key.pem")) {
         auto id = tls::generateIdentity(companionName);
@@ -143,7 +198,7 @@ Status StateStore::revokeController(const std::string& prefix) {
 Result<std::string> StateStore::createEnrolmentCode(const std::vector<int>& scopes, std::chrono::seconds ttl, std::int64_t nowMs) {
     if (scopes.empty()) return fail(ErrorCode::InvalidArgument, "at least one scope is required");
     for (int s : scopes)
-        if (!scopeImplemented(s))
+        if (!implemented_(s))
             return fail(ErrorCode::Unsupported, std::string("scope is not implemented by this companion: ") + scopeName(s));
     if (ttl.count() < 30 || ttl.count() > 3600) return fail(ErrorCode::InvalidArgument, "ttl must be 30..3600 seconds");
     std::uint8_t raw[16];
@@ -222,11 +277,20 @@ Result<Controller> StateStore::completeEnrolment(const tls::Bytes32& exporter, s
 }
 
 void StateStore::audit(const std::string& line) const {
+    std::string out = line + "\n";
+#ifdef _WIN32
+    HANDLE h = ::CreateFileW((dir_ / "audit.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    (void)::WriteFile(h, out.data(), static_cast<DWORD>(out.size()), &written, nullptr);
+    ::CloseHandle(h);
+#else
     int fd = ::open((dir_ / "audit.log").c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (fd < 0) return;
-    std::string out = line + "\n";
     (void)!::write(fd, out.data(), out.size());
     ::close(fd);
+#endif
 }
 
 }  // namespace rws::companion

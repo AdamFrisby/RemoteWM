@@ -18,43 +18,10 @@ std::filesystem::path xdg(const char* var, const char* fallback) {
     const char* home = std::getenv("HOME");
     return std::filesystem::path(home && home[0] ? home : "/nonexistent") / fallback;
 }
-const char* const kScopeNames[] = {"",              "health",        "relay.wake",   "notification.read", "audio.capture",
-                                   "file.transfer", "power",         "process.job",  "session.state",     "vdesktop.enumerate",
-                                   "vdesktop.project", "voutput.manage", "seamless"};
 }  // namespace
 
 std::filesystem::path defaultConfigPath() { return xdg("XDG_CONFIG_HOME", ".config") / "rws-companion" / "config.json"; }
 std::filesystem::path defaultStateDir() { return xdg("XDG_STATE_HOME", ".local/state") / "rws-companion"; }
-
-const char* scopeName(int scope) noexcept { return scope >= 1 && scope <= kScopeCount ? kScopeNames[scope] : "unknown"; }
-int scopeFromName(std::string_view name) noexcept {
-    for (int i = 1; i <= kScopeCount; ++i)
-        if (name == kScopeNames[i]) return i;
-    return 0;
-}
-// health, relay.wake, vdesktop.enumerate, vdesktop.project, voutput.manage, seamless.
-bool scopeImplemented(int scope) noexcept { return scope == 1 || scope == 2 || (scope >= 9 && scope <= 12); }
-
-Result<std::vector<int>> parseScopeList(std::string_view list) {
-    std::vector<int> out;
-    auto add = [&](int s) {
-        if (std::ranges::find(out, s) == out.end()) out.push_back(s);
-    };
-    while (!list.empty()) {
-        const auto comma = list.find(',');
-        const std::string_view item = list.substr(0, comma);
-        list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1);
-        if (item.empty()) continue;
-        if (item == "projection") {
-            for (int s : {9, 10, 11}) add(s);
-        } else if (int s = scopeFromName(item)) {
-            add(s);
-        } else {
-            return fail(ErrorCode::InvalidArgument, "unknown scope: " + std::string(item));
-        }
-    }
-    return out;
-}
 
 Status RelayConfig::validate() const {
     using namespace std::chrono_literals;

@@ -1,9 +1,9 @@
 # apps/companion: rws-companion (WoL relay, projection host, authenticated stream tunnel; design §8.12,
 # §18.3, §31, Epics 2.6/4.8) + controller client library. Needs libs/base, libs/wol, libs/projection.
-if(NOT TARGET rws::projection OR NOT TARGET rws::wol)
-  message(STATUS "apps/companion: skipped (needs libs/wol and libs/projection in RWS_MODULES)")
-  return()
-endif()
+#
+# The first part (wire/state protos, TLS transport, state store and scopes) is portable (POSIX and Windows) and
+# only needs libs/base: rws-host (hosts/rws-host, ADR 0011) builds on it, also when cross-compiling for Windows
+# with RWS_MODULES="libs/base;libs/seamless;apps/companion;hosts".
 find_package(Protobuf CONFIG QUIET)
 if(NOT Protobuf_FOUND)
   find_package(Protobuf REQUIRED)
@@ -31,6 +31,20 @@ target_link_libraries(rws_companion_state_proto PUBLIC protobuf::libprotobuf)
 add_library(rws_companion_common STATIC common/tls.cpp)
 target_include_directories(rws_companion_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/common)
 target_link_libraries(rws_companion_common PUBLIC rws::base PRIVATE OpenSSL::SSL OpenSSL::Crypto rws::build_flags)
+if(WIN32)
+  target_link_libraries(rws_companion_common PUBLIC ws2_32 crypt32)
+endif()
+
+# Persistent state (identity, enrolled controllers, one-time codes, audit) and scopes (internal).
+add_library(rws_companion_state STATIC server/state.cpp server/scopes.cpp)
+target_include_directories(rws_companion_state PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/server)
+target_link_libraries(rws_companion_state PUBLIC rws::base rws_companion_common
+                      PRIVATE rws_companion_state_proto rws::build_flags)
+
+if(NOT TARGET rws::projection OR NOT TARGET rws::wol)
+  message(STATUS "apps/companion: rws-companion skipped (needs libs/wol and libs/projection in RWS_MODULES)")
+  return()
+endif()
 
 # Controller-side client that rws-core links: rws::companion_client (Qt-free).
 add_library(rws_companion_client STATIC client/client.cpp client/store.cpp)
@@ -40,9 +54,9 @@ target_link_libraries(rws_companion_client PUBLIC rws::base rws::wol rws::projec
                       PRIVATE rws_companion_proto rws_companion_state_proto rws_companion_common Threads::Threads rws::build_flags)
 
 # Relay implementation (library so tests can run it in-process) + executable.
-add_library(rws_companion_server STATIC server/config.cpp server/state.cpp server/server.cpp server/projection_service.cpp)
+add_library(rws_companion_server STATIC server/config.cpp server/server.cpp server/projection_service.cpp)
 target_include_directories(rws_companion_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/server)
-target_link_libraries(rws_companion_server PUBLIC rws::base rws::wol rws::projection rws_companion_common Threads::Threads
+target_link_libraries(rws_companion_server PUBLIC rws::base rws::wol rws::projection rws_companion_common rws_companion_state Threads::Threads
                       PRIVATE rws_companion_proto rws_companion_state_proto rws::build_flags)
 
 add_executable(rws-companion src/main.cpp)
