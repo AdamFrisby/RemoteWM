@@ -360,7 +360,8 @@ TEST(SyntheticServer, TightJpegDecodedOnlyWhenAdvertised) {
         ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000)))
             << client.failure().error.message;
         EXPECT_EQ(client.capabilities().jpegQualityLevel, 8);
-        EXPECT_GT(client.stats().rectsTightJpeg, 0u);
+        // Stats are published after the read batch that delivered the frame: wait for them.
+        EXPECT_TRUE(eventually([&] { return client.stats().rectsTightJpeg > 0; }));
         EXPECT_GT(server.jpegRectsSent(), 0u);
         // Lossy but close: quality 95, no chroma subsampling.
         const auto f = sink.snapshot();
@@ -396,8 +397,8 @@ TEST(SyntheticServer, TightJpegDecodedOnlyWhenAdvertised) {
         ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000)))
             << client.failure().error.message;
         EXPECT_EQ(client.capabilities().jpegQualityLevel, -1);
+        EXPECT_TRUE(eventually([&] { return client.stats().rectsTight > 0; }));
         EXPECT_EQ(client.stats().rectsTightJpeg, 0u);
-        EXPECT_GT(client.stats().rectsTight, 0u);
         EXPECT_EQ(mismatches(sink.snapshot(), PixelFormat::canonical(), false), 0u);
     }
 }

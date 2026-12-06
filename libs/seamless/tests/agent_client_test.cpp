@@ -226,7 +226,13 @@ TEST(AgentClient, SilentAgentTimesOutAndNoReconnectStops) {
     ASSERT_TRUE(c.start());
     agent.accept();
     std::vector<AgentClientEvent> ev;
-    ASSERT_TRUE(pump(c, ev, [&] { return c.state() == AgentConnectionState::Stopped; }));
+    // Wait for the Stopped event itself, not state(): the state flips just before its event is queued.
+    ASSERT_TRUE(pump(c, ev, [&] {
+        for (const auto& e : ev)
+            if (auto* s = std::get_if<ConnectionChanged>(&e); s && s->state == AgentConnectionState::Stopped)
+                return true;
+        return false;
+    }));
     bool timeout = false;
     for (const auto& e : ev)
         if (auto* s = std::get_if<ConnectionChanged>(&e))
