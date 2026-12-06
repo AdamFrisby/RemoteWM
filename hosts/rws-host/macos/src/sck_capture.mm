@@ -17,10 +17,11 @@
 #include "rws/base/log.h"
 #include "window_model.h"
 
-using rws::seamless::Rect;
-using rws::seamless::Size;
-
+// NOT at global scope: <MacTypes.h> (via CoreFoundation) declares global ::Rect, ::Point and ::Size.
 namespace rws::host::mac {
+
+using seamless::Rect;
+using seamless::Size;
 
 namespace {
 
@@ -130,6 +131,9 @@ using rws::host::mac::FrameSlot;
 
 namespace rws::host::mac {
 
+using seamless::Rect;
+using seamless::Size;
+
 struct SckCapture::Impl {
     struct Stream {
         SCStream* stream = nil;
@@ -152,20 +156,25 @@ struct SckCapture::Impl {
         return v && std::strcmp(v, "cgwindow") == 0;
     }();
 
-    // SCShareableContent cache (written by completion handlers on arbitrary queues).
-    std::mutex contentMutex;
-    NSDictionary<NSNumber*, SCWindow*>* windows = nil;
-    bool fetching = false;
-    bool stale = true;  // the window list changed since the last fetch (a missing id then refetches)
-    std::uint64_t fetchedAt = 0;
-    std::atomic<bool> denied{false};
+    // SCShareableContent cache, written by completion handlers on arbitrary queues. Shared so that a handler
+    // firing after shutdown touches live memory.
+    struct ContentCache {
+        std::mutex m;
+        NSDictionary<NSNumber*, SCWindow*>* windows = nil;
+        bool fetching = false;
+        bool stale = true;  // the window list changed since the last fetch
+        std::uint64_t fetchedAt = 0;
+        std::atomic<bool> denied{false};
+    };
+    std::shared_ptr<ContentCache> content = std::make_shared<ContentCache>();
 
     void requestContent(std::uint64_t now) {
+        std::shared_ptr<ContentCache> cache = content;
         {
-            std::lock_guard lock(contentMutex);
-            if (fetching || now < fetchedAt + 250) return;  // at most 4 fetches a second
-            fetching = true;
-            fetchedAt = now;
+            std::lock_guard lock(cache->m);
+            if (cache->fetching || now < cache->fetchedAt + 250) return;  // at most 4 fetches a second
+            cache->fetching = true;
+            cache->fetchedAt = now;
         }
         // https://developer.apple.com/documentation/screencapturekit/scshareablecontent/3916716-getshareablecontentexcludingdesk
         [SCShareableContent getShareableContentExcludingDesktopWindows:YES
@@ -176,22 +185,22 @@ struct SckCapture::Impl {
                                                            map = [NSMutableDictionary dictionaryWithCapacity:content.windows.count];
                                                            for (SCWindow* w in content.windows) map[@(w.windowID)] = w;
                                                        }
-                                                       std::lock_guard lock(contentMutex);
-                                                       fetching = false;
+                                                       std::lock_guard lock(cache->m);
+                                                       cache->fetching = false;
                                                        if (map) {
-                                                           windows = map;
-                                                           stale = false;
-                                                           denied = false;
+                                                           cache->windows = map;
+                                                           cache->stale = false;
+                                                           cache->denied = false;
                                                        } else if (error.code == SCStreamErrorUserDeclined) {
-                                                           denied = true;
+                                                           cache->denied = true;
                                                        }
                                                        if (error) log::warn(kLog, "content.failed", {{"code", static_cast<long>(error.code)}});
                                                      }];
     }
 
-    SCWindow* lookup(std::uint32_t id) {
-        std::lock_guard lock(contentMutex);
-        return windows ? windows[@(id)] : nil;
+    SCWindow* lookup(std::uint32_t wid) {
+        std::lock_guard lock(content->m);
+        return content->windows ? content->windows[@(wid)] : nil;
     }
 
     static SCStreamConfiguration* config(Size px) {
@@ -220,7 +229,7 @@ struct SckCapture::Impl {
         s.sink = nil;
     }
 
-    bool start(std::uint32_t id, SCWindow* window, Size px, std::uint64_t now) {
+    bool start(std::uint32_t wid, SCWindow* window, Size px, std::uint64_t now) {
         Stream s;
         s.slot = std::make_shared<FrameSlot>();
         s.sink = [[RWSStreamSink alloc] initWithSlot:s.slot];
@@ -229,7 +238,7 @@ struct SckCapture::Impl {
         s.stream = [[SCStream alloc] initWithFilter:filter configuration:config(px) delegate:s.sink];
         NSError* err = nil;
         if (![s.stream addStreamOutput:s.sink type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&err]) {
-            log::warn(kLog, "stream.output_failed", {{"window", id}, {"code", static_cast<long>(err.code)}});
+            log::warn(kLog, "stream.output_failed", {{"window", wid}, {"code", static_cast<long>(err.code)}});
             return false;
         }
         std::shared_ptr<FrameSlot> slot = s.slot;
@@ -241,15 +250,15 @@ struct SckCapture::Impl {
         }];
         s.configured = px;
         s.lastUsed = s.startedAt = now;
-        streams[id] = std::move(s);
-        log::debug(kLog, "stream.started", {{"window", id}});
+        streams[wid] = std::move(s);
+        log::debug(kLog, "stream.started", {{"window", wid}});
         return true;
     }
 
-    std::optional<CapturedWindow> legacy(std::uint32_t id) {
+    std::optional<CapturedWindow> legacy(std::uint32_t wid) {
         CreateImageFn fn = legacyCreateImage();
         if (!fn) return std::nullopt;
-        CGImageRef img = fn(CGRectNull, kCGWindowListOptionIncludingWindow, id, kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution);
+        CGImageRef img = fn(CGRectNull, kCGWindowListOptionIncludingWindow, wid, kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution);
         if (!img) return std::nullopt;
         const auto w = static_cast<std::int32_t>(CGImageGetWidth(img)), h = static_cast<std::int32_t>(CGImageGetHeight(img));
         auto rendered = renderCgImage(img, w, h, true);
@@ -268,11 +277,11 @@ SckCapture::SckCapture() : impl_(std::make_unique<Impl>()) {}
 
 SckCapture::~SckCapture() { stopAll(); }
 
-bool SckCapture::permissionDenied() const { return impl_->denied.load(); }
+bool SckCapture::permissionDenied() const { return impl_->content->denied.load(); }
 
 void SckCapture::windowsChanged() {
-    std::lock_guard lock(impl_->contentMutex);
-    impl_->stale = true;
+    std::lock_guard lock(impl_->content->m);
+    impl_->content->stale = true;
 }
 
 void SckCapture::stopAll() {
@@ -292,20 +301,20 @@ void SckCapture::collect(std::uint64_t now) {
     std::erase_if(impl_->health, [&](const auto& kv) { return kv.second.failures < kMaxFailures && now > kv.second.retryAt + 60000; });
 }
 
-std::optional<CapturedWindow> SckCapture::capture(std::uint32_t id, Size px, std::uint64_t now) {
+std::optional<CapturedWindow> SckCapture::capture(std::uint32_t wid, Size px, std::uint64_t now) {
     Impl& d = *impl_;
     if (px.empty()) return std::nullopt;
-    Impl::Health& h = d.health[id];
-    if (d.forceLegacy || h.failures >= kMaxFailures) return d.legacy(id);
-    auto it = d.streams.find(id);
+    Impl::Health& h = d.health[wid];
+    if (d.forceLegacy || h.failures >= kMaxFailures) return d.legacy(wid);
+    auto it = d.streams.find(wid);
     if (it == d.streams.end()) {
         if (now < h.retryAt) return std::nullopt;
-        SCWindow* w = d.lookup(id);
+        SCWindow* w = d.lookup(wid);
         if (!w) {
             d.requestContent(now);  // a new window: not in the cached shareable content yet
             return std::nullopt;
         }
-        if (!d.start(id, w, px, now)) {
+        if (!d.start(wid, w, px, now)) {
             ++h.failures;
             h.retryAt = now + kRetryMs;
         }
@@ -313,17 +322,19 @@ std::optional<CapturedWindow> SckCapture::capture(std::uint32_t id, Size px, std
     }
     Impl::Stream& s = it->second;
     s.lastUsed = now;
+    bool stopped = false;
     {
         std::lock_guard lock(s.slot->m);
-        if (s.slot->stopped) {
+        stopped = s.slot->stopped;
+        if (stopped) {
             const long code = s.slot->error;
-            if (code == SCStreamErrorUserDeclined) d.denied = true;
+            if (code == SCStreamErrorUserDeclined) d.content->denied = true;
             else ++h.failures;
             h.retryAt = now + kRetryMs;
-            log::warn(kLog, "stream.stopped", {{"window", id}, {"code", code}, {"failures", h.failures}});
+            log::warn(kLog, "stream.stopped", {{"window", wid}, {"code", code}, {"failures", h.failures}});
         }
     }
-    if (s.slot->stopped) {
+    if (stopped) {
         d.stop(s);
         d.streams.erase(it);
         return std::nullopt;
@@ -373,7 +384,7 @@ std::optional<CapturedWindow> SckCapture::capture(std::uint32_t id, Size px, std
     if (s.lastSeq == 0 && std::getenv("RWS_HOST_MAC_DEBUG_FRAMES")) {
         // Opt-in (VERIFY.md 8.4): the raw frame-info geometry, to check frameInfoMultiplier. Off by default: logs
         // are metadata only.
-        log::info(kLog, "stream.frameinfo", {{"window", id}, {"content_w", contentRect.w}, {"content_h", contentRect.h},
+        log::info(kLog, "stream.frameinfo", {{"window", wid}, {"content_w", contentRect.w}, {"content_h", contentRect.h},
                                              {"scale_factor", scaleFactor}, {"multiplier", mult}, {"crop_w", content.w},
                                              {"crop_h", content.h}, {"dirty_rects", dirty.size()}});
     }

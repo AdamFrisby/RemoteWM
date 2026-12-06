@@ -26,7 +26,7 @@ public:
     void refresh();  // never blocks
     std::vector<seamless::AppEntry> entries(int waitMs = 0);
     std::string idForBundleId(const std::string& bundleId) const;
-    std::string launch(std::string_view id);  // "" / "unknown_app" / "exec_failed"
+    std::string launch(std::string_view appId);  // "" / "unknown_app" / "exec_failed"
 
 private:
     static std::vector<CatalogueItem> scan();

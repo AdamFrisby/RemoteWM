@@ -34,7 +34,7 @@ target_include_directories(rws-host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(rws-host PRIVATE RWS_MAC_BUNDLE_ID="${RWS_MAC_BUNDLE_ID}")
 target_link_libraries(rws-host PRIVATE rws::host_core rws_host_mac_portable rws_companion_state rws_companion_common
   "-framework AppKit" "-framework ApplicationServices" "-framework Carbon" "-framework CoreFoundation"
-  "-framework CoreGraphics" "-framework CoreMedia" "-framework CoreVideo" "-framework IOSurface"
+  "-framework CoreGraphics" "-framework CoreMedia" "-framework CoreVideo" "-framework Foundation"
   "-framework ScreenCaptureKit" "-framework ServiceManagement" "-framework SystemConfiguration"
   "-framework UserNotifications" "-framework Security"
   rws::build_flags)

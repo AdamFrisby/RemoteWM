@@ -177,11 +177,11 @@ std::string MacAppCatalogue::idForBundleId(const std::string& bundleId) const {
     return it == index_.byBundleId.end() ? std::string() : it->second;
 }
 
-std::string MacAppCatalogue::launch(std::string_view id) {
+std::string MacAppCatalogue::launch(std::string_view appId) {
     std::string path, expectId;
     {
         std::lock_guard lock(mutex_);
-        auto it = index_.byId.find(std::string(id));
+        auto it = index_.byId.find(std::string(appId));
         if (it == index_.byId.end()) return "unknown_app";
         path = items_[it->second].bundle.path;
         expectId = items_[it->second].bundle.bundleId;
@@ -193,7 +193,7 @@ std::string MacAppCatalogue::launch(std::string_view id) {
     NSWorkspaceOpenConfiguration* cfg = [NSWorkspaceOpenConfiguration configuration];
     cfg.activates = YES;
     cfg.addsToRecentItems = NO;
-    const std::string logId(id);
+    const std::string logId(appId);
     // https://developer.apple.com/documentation/appkit/nsworkspace/3172700-openapplicationaturl
     [NSWorkspace.sharedWorkspace openApplicationAtURL:url
                                         configuration:cfg

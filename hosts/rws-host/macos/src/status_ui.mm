@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 #import <UserNotifications/UserNotifications.h>
 
+#include <cmath>
 #include <set>
 
 #include "mac_util.h"
@@ -162,7 +163,7 @@ struct StatusUi::Impl {
         [indicatorText sizeToFit];
         const NSSize ts = indicatorText.frame.size;
         const CGFloat w = std::ceil(ts.width) + 24, h = std::ceil(ts.height) + 8;
-        indicatorText.frameOrigin = NSMakePoint(12, 4);
+        [indicatorText setFrameOrigin:NSMakePoint(12, 4)];
         NSScreen* screen = NSScreen.screens.firstObject ?: NSScreen.mainScreen;
         const NSRect vf = screen.visibleFrame;  // below the menu bar
         [indicator setFrame:NSMakeRect(NSMidX(vf) - w / 2, NSMaxY(vf) - h - 4, w, h) display:YES];

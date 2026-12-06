@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 
+#include <fcntl.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
 #include <sys/event.h>
@@ -22,6 +23,11 @@
 using namespace rws::seamless;
 
 namespace rws::host::mac {
+
+// <MacTypes.h> declares global ::Rect, ::Point and ::Size: these win inside the namespace.
+using seamless::Point;
+using seamless::Rect;
+using seamless::Size;
 
 namespace {
 
@@ -122,6 +128,7 @@ struct MacBackend::Impl {
     CFRunLoopRef mainLoop = nullptr;
     std::atomic<bool> wakeRequested{false};
     bool wakePosted = false;
+    std::uint64_t wakePostedAt = 0;
     std::map<int, bool> registered;  // fd -> write filter registered
     std::vector<id> workspaceTokens;
     std::uint64_t lastWindowPoll = 0, lastPermPoll = 0, permChangedAt = 0;
@@ -163,8 +170,12 @@ struct MacBackend::Impl {
 
     // ---- loop plumbing ----
     void postWakeEvent() {
-        if (wakePosted) return;
+        // One wake event in the queue is enough. If one was ever swallowed (a nested event loop dequeuing
+        // application-defined events), the flag expires so waits never degrade to pure timeouts.
+        const std::uint64_t now = monotonicMs();
+        if (wakePosted && now < wakePostedAt + 500) return;
         wakePosted = true;
+        wakePostedAt = now;
         NSEvent* ev = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
                                      windowNumber:0 context:nil subtype:kWakeSubtype data1:0 data2:0];
         [NSApp postEvent:ev atStart:NO];
@@ -172,11 +183,13 @@ struct MacBackend::Impl {
 
     void pump(NSDate* until) {
         @autoreleasepool {
-            NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
-            for (int i = 0; ev && i < 256; ++i) {
+            NSDate* limit = until;
+            for (int i = 0; i < 256; ++i) {  // bounded; never dequeue an event we will not dispatch
+                NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:limit inMode:NSDefaultRunLoopMode dequeue:YES];
+                if (!ev) break;
                 if (ev.type == NSEventTypeApplicationDefined && ev.subtype == kWakeSubtype) wakePosted = false;
                 else [NSApp sendEvent:ev];
-                ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
+                limit = NSDate.distantPast;
             }
         }
     }
@@ -359,8 +372,9 @@ struct MacBackend::Impl {
         }
         // Text the layout cannot type: a key event pair carrying the string.
         // https://developer.apple.com/documentation/coregraphics/1456028-cgeventkeyboardsetunicodestring
-        for (std::size_t off = 0; off < e.text.size(); off += 20) {
-            const std::size_t n = std::min<std::size_t>(20, e.text.size() - off);
+        for (std::size_t off = 0, n = 0; off < e.text.size(); off += n) {
+            n = std::min<std::size_t>(20, e.text.size() - off);
+            if (n > 1 && off + n < e.text.size() && e.text[off + n - 1] >= 0xD800 && e.text[off + n - 1] <= 0xDBFF) --n;  // keep pairs
             for (bool down : {true, false}) {
                 CGEventRef ev = CGEventCreateKeyboardEvent(source, 0, down);
                 if (!ev) return;
@@ -385,11 +399,12 @@ struct MacBackend::Impl {
 // ---- static trampolines -------------------------------------------------------------------------------------------
 
 namespace {
-void kqCallback(CFFileDescriptorRef, CFOptionFlags, void* info) { static_cast<MacBackend*>(info)->onPlatformEvent(); }
+// A readable controller socket only ends the wait: it is not a window-list change.
+void kqCallback(CFFileDescriptorRef, CFOptionFlags, void* info) { static_cast<MacBackend*>(info)->onWakeSource(); }
 void wakePerform(void* info) { static_cast<MacBackend*>(info)->onWakeSource(); }
 void displayCallback(CGDirectDisplayID, CGDisplayChangeSummaryFlags flags, void* info) {
     if (flags & kCGDisplayBeginConfigurationFlag) return;
-    static_cast<MacBackend*>(info)->onPlatformEvent();
+    static_cast<MacBackend*>(info)->onDisplaysChanged();
 }
 }  // namespace
 
@@ -527,8 +542,14 @@ void MacBackend::onPlatformEvent() { d_->markChanged(); }
 
 void MacBackend::onWakeSource() { d_->postWakeEvent(); }
 
+void MacBackend::onDisplaysChanged() {
+    d_->displaysDirty = true;
+    d_->markChanged();
+}
+
 void MacBackend::wake() {
     d_->wakeRequested = true;
+    if (!d_->wakeSrc || !d_->mainLoop) return;  // before init(): the first wait() polls anyway
     CFRunLoopSourceSignal(d_->wakeSrc);
     CFRunLoopWakeUp(d_->mainLoop);
 }
@@ -543,12 +564,11 @@ void MacBackend::wait(std::span<const WaitSocket> sockets, int timeoutMs) {
     for (const auto& [fd, wr] : want) {
         struct kevent k;
         auto old = d.registered.find(fd);
-        if (old == d.registered.end()) {
-            EV_SET(&k, fd, EVFILT_READ, EV_ADD | EV_ENABLE | EV_RECEIPT, 0, 0, nullptr);
-            changes.push_back(k);
-        }
+        // Always (idempotent): a closed fd's filter vanished with it, and its number may be reused by a new socket.
+        EV_SET(&k, fd, EVFILT_READ, EV_ADD | EV_ENABLE | EV_RECEIPT, 0, 0, nullptr);
+        changes.push_back(k);
         const bool hadWrite = old != d.registered.end() && old->second;
-        if (wr != hadWrite) {
+        if (wr || hadWrite) {
             EV_SET(&k, fd, EVFILT_WRITE, (wr ? EV_ADD | EV_ENABLE : EV_DELETE) | EV_RECEIPT, 0, 0, nullptr);
             changes.push_back(k);
         }
@@ -888,7 +908,8 @@ std::optional<WindowIcon> MacBackend::windowIcon(const RemoteWindow& w) {
     }
 }
 
-std::vector<AppEntry> MacBackend::appCatalogue() { return d_->catalogue.entries(15000); }
+// Only the very first list_apps after start-up can wait for the background scan (this thread also runs AppKit).
+std::vector<AppEntry> MacBackend::appCatalogue() { return d_->catalogue.entries(5000); }
 
 std::string MacBackend::launch(std::string_view appId) {
     const std::string err = d_->catalogue.launch(appId);

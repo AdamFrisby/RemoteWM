@@ -103,6 +103,7 @@ public:
     // Run-loop callbacks (static trampolines).
     void onPlatformEvent();
     void onWakeSource();
+    void onDisplaysChanged();
 
 private:
     struct Impl;
