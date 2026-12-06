@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QPointer>
+#include <QThread>
 
 namespace rws::render {
 
@@ -20,6 +21,12 @@ void FrameSourceRegistry::add(const QString& id, std::shared_ptr<IFrameSource> s
         source->setWakeCallback([self, id] {
             if (!self)
                 return;
+            // Latency: a wake on the GUI thread (FrameReady from core) pulls the frame now instead of after another
+            // event-loop round trip (docs/performance/latency.md).
+            if (QThread::currentThread() == self->thread()) {
+                emit self->frameReady(id);
+                return;
+            }
             QMetaObject::invokeMethod(
                 self,
                 [self, id] {

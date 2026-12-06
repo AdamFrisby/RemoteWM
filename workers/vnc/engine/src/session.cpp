@@ -233,7 +233,8 @@ void SecretBuffer::clear() noexcept {
 
 std::vector<std::int32_t> defaultEncodings() {
     using namespace encoding;
-    return {Tight, ZRLE, Hextile, RRE, CopyRect, Raw, Cursor, DesktopSize, LastRect, ExtendedDesktopSize, ExtendedClipboard};
+    return {Tight, ZRLE, Hextile, RRE, CopyRect, Raw, Cursor, DesktopSize, LastRect, ExtendedDesktopSize, ExtendedClipboard,
+            ContinuousUpdates, Fence};
 }
 
 std::string latin1ToUtf8(std::span<const std::uint8_t> in) {
@@ -292,6 +293,8 @@ Session::Session(SessionConfig config, IFrameSink& sink, ISessionEvents& events)
     const bool tight = std::find(cfg_.encodings.begin(), cfg_.encodings.end(), encoding::Tight) != cfg_.encodings.end();
     for (std::int32_t e : cfg_.encodings) {
         if (e == encoding::ExtendedClipboard) extClipAdvertised_ = true;
+        if (e == encoding::Fence) fenceAdvertised_ = true;
+        if (e == encoding::ContinuousUpdates) cuAdvertised_ = true;
         if (isQuality(e) && tight) {
             jpegAdvertised_ = true;
             caps_.jpegQualityLevel = e - encoding::JpegQualityLevel0;
@@ -957,6 +960,11 @@ Session::Step Session::applyResize(std::uint32_t w, std::uint32_t h) {
     if (phase_ == Phase::Running) {
         needFull_ = true;
         events_.capabilitiesChanged(caps_);
+        if (cuActive_ && !cuDisabling_) {  // no requests while pushed: re-cover the new area, ask for it in full
+            sendEnableContinuous(true);
+            needFull_ = false;
+            sendUpdateRequest(false, lastNow_);
+        }
     }
     return Step::Progress;
 }
@@ -1009,6 +1017,10 @@ void Session::frameDone(Clock::time_point now) {
     sink_.frameComplete();
     requestOutstanding_ = false;
     sub_ = Sub::Message;
+    if (cuActive_ && !cuDisabling_) {  // the server pushes the next update itself
+        nextRequestAt_.reset();
+        return;
+    }
     if (tier_ == VisibilityTier::Hidden && cfg_.pacing.hiddenKeepalive.count() == 0) {
         nextRequestAt_.reset();  // suppressed until revealed
         return;
@@ -1055,7 +1067,7 @@ Status Session::tick(Clock::time_point now) {
         log::warn("rfb", "session.desktop_size_timeout", {{"width", resizeReqW_}, {"height", resizeReqH_}});
         settleResize(false, fail(ErrorCode::Timeout, "server did not answer SetDesktopSize"), 0);
     }
-    if (!requestOutstanding_ && nextRequestAt_ && now >= *nextRequestAt_) {
+    if (!requestOutstanding_ && nextRequestAt_ && now >= *nextRequestAt_ && !(cuActive_ && !cuDisabling_)) {
         sendUpdateRequest(!needFull_, now);
         needFull_ = false;
     }
@@ -1082,6 +1094,7 @@ void Session::setVisibilityTier(VisibilityTier tier, Clock::time_point now) {
     const bool reveal = tier_ == VisibilityTier::Hidden;
     tier_ = tier;
     if (phase_ != Phase::Running) return;
+    updateContinuous(now);
     if (reveal) {
         requestFullRefresh(now);  // design §26.5 "Reveal"
         return;
@@ -1097,10 +1110,39 @@ void Session::setTargetFps(std::uint32_t fps, Clock::time_point now) {
     fps = std::min<std::uint32_t>(fps, 1000);
     if (fps == targetFps_) return;
     targetFps_ = fps;
+    updateContinuous(now);
     if (phase_ != Phase::Running || requestOutstanding_ || !nextRequestAt_) return;
     // A request is scheduled under the old cadence: re-time it (never earlier than the new spacing allows).
     const auto interval = tierInterval();
     nextRequestAt_ = fps > 0 ? std::max(now, lastRequestAt_ + interval) : now;
+}
+
+void Session::sendEnableContinuous(bool enable) {
+    put8(150);  // EnableContinuousUpdates
+    put8(enable ? 1 : 0);
+    put16(0);
+    put16(0);
+    put16(static_cast<std::uint16_t>(fbW_));
+    put16(static_cast<std::uint16_t>(fbH_));
+}
+
+// Server-pushed updates only where the full rate is wanted: the focused tile without a frame-rate cap below
+// the local maximum. Everything else keeps request pacing (§33.4 caps, hidden suppression).
+void Session::updateContinuous(Clock::time_point now) {
+    if (phase_ != Phase::Running || !cuServer_ || !fenceAdvertised_ || fbW_ == 0) return;
+    const bool want = tier_ == VisibilityTier::Focused && (targetFps_ == 0 || targetFps_ >= 60);
+    if (want && !cuActive_) {
+        cuActive_ = true;
+        cuDisabling_ = false;
+        sendEnableContinuous(true);
+        nextRequestAt_.reset();
+        log::info("rfb", "continuous_updates", {{"enabled", 1}});
+    } else if (!want && cuActive_ && !cuDisabling_) {
+        cuDisabling_ = true;  // keep treating updates as pushed until the server confirms
+        sendEnableContinuous(false);
+        log::info("rfb", "continuous_updates", {{"enabled", 0}});
+    }
+    (void)now;
 }
 
 void Session::requestFullRefresh(Clock::time_point now) {
@@ -1291,20 +1333,39 @@ Session::Step Session::stepMessage() {
         }
         // Extension messages whose framing is known: tolerated (logged, skipped) even though we never ask for
         // them, so a server that sends one anyway does not lose the session.
-        case 150:  // EndOfContinuousUpdates
+        case 150:  // EndOfContinuousUpdates: support announcement (after SetEncodings), or the end of a disable
             rpos_ += r.pos;
-            log::info("rfb", "server_message.ignored", {{"type", type}});
+            if (!cuAdvertised_) {
+                log::info("rfb", "server_message.ignored", {{"type", type}});
+            } else if (!cuServer_) {
+                cuServer_ = true;
+                updateContinuous(lastNow_);
+            } else if (cuDisabling_) {
+                cuActive_ = cuDisabling_ = false;
+                if (!requestOutstanding_) nextRequestAt_ = lastNow_;  // back to request pacing
+            }
             return Step::Progress;
         case 248: {  // ServerFence: 3 padding, U32 flags, U8 length, payload (<= 64)
             RWS_NEED(8);
             r.take(3);
-            r.u32();
+            const std::uint32_t flags = r.u32();
             const std::size_t len = r.u8();
             if (len > 64) return RWS_PROTO("fence payload too long");
             RWS_NEED(len);
-            r.take(len);
+            const std::uint8_t* payload = r.take(len);
             rpos_ += r.pos;
-            log::info("rfb", "server_message.ignored", {{"type", type}});
+            constexpr std::uint32_t kRequest = 1u << 31, kKnown = 0x7;  // BlockBefore | BlockAfter | SyncNext
+            if (!fenceAdvertised_) {
+                log::info("rfb", "server_message.ignored", {{"type", type}});
+            } else if (flags & kRequest) {
+                // Everything before the fence has been processed (we parse in order) and we answer at once, so
+                // BlockBefore / BlockAfter / SyncNext are satisfied by construction.
+                put8(248);
+                put8(0); put8(0); put8(0);
+                put32(flags & kKnown);
+                put8(static_cast<std::uint8_t>(len));
+                if (len) putBytes(payload, len);
+            }
             return Step::Progress;
         }
         case 250: {  // xvp: padding, version, code

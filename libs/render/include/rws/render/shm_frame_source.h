@@ -36,6 +36,8 @@ public:
     void setCursorPosition(int x, int y, bool visible);
     void setCursorShape(std::uint32_t w, std::uint32_t h, std::int32_t hotX, std::int32_t hotY,
                         const std::string& bgra);
+    void setCursorHidden(bool hidden);
+    void setCursorDefault();  // the remote shows its system default pointer (consumer draws an arrow)  // remote hid / showed its cursor; shape is kept
     void clearCursor();  // cursor embedded in the framebuffer / unknown
 
     const std::string& name() const { return m_name; }

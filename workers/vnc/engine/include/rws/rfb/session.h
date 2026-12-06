@@ -158,6 +158,8 @@ private:
     Step rectDone(Clock::time_point now, bool damaged);
     void frameDone(Clock::time_point now);
     void sendUpdateRequest(bool incremental, Clock::time_point now);
+    void updateContinuous(Clock::time_point now);  // enable/disable server-pushed updates for the current tier
+    void sendEnableContinuous(bool enable);
     void sendSetEncodings();
     void sendSetPixelFormat(const PixelFormat&);
     std::chrono::microseconds tierInterval() const;
@@ -219,6 +221,13 @@ private:
     std::optional<Clock::time_point> nextRequestAt_;
     std::uint32_t targetFps_ = 0;           // 0 = tier default pacing
     Clock::time_point lastRequestAt_{};
+    // ContinuousUpdates + Fence (rfbproto): the server pushes updates as damage happens instead of answering one
+    // FramebufferUpdateRequest per frame. Used for the focused tier at the full rate only; other tiers keep
+    // request pacing (their frame-rate caps).
+    bool fenceAdvertised_ = false, cuAdvertised_ = false;
+    bool cuServer_ = false;     // server announced support (EndOfContinuousUpdates after our SetEncodings)
+    bool cuActive_ = false;     // we enabled it and have not disabled it
+    bool cuDisabling_ = false;  // disable sent, waiting for EndOfContinuousUpdates
 
     // Extended clipboard (UTF-8). `clipPending_` is the text we announced with `notify` and hand over
     // when the server asks for it; wiped when replaced, superseded by the server's clipboard, or at exit.

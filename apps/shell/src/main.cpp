@@ -7,6 +7,7 @@
 #include <QCommandLineParser>
 #include <QFile>
 #include <QGuiApplication>
+#include <QSurfaceFormat>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -534,6 +535,18 @@ int main(int argc, char** argv) {
         QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
     if (screenshotMode && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
         qputenv("QT_QPA_PLATFORM", "offscreen");
+
+    // Latency (docs/performance/latency.md): Qt delays every requestUpdate() by QT_QPA_UPDATE_IDLE_TIME (5 ms)
+    // on platforms without frame callbacks (xcb without _NET_WM_FRAME_DRAWN); remote frames are drawn at once.
+    if (qEnvironmentVariableIsEmpty("QT_QPA_UPDATE_IDLE_TIME"))
+        qputenv("QT_QPA_UPDATE_IDLE_TIME", "0");
+    // RWS_PRESENT=low-latency: swap interval 0 (no vsync wait in the render thread; the compositor still
+    // composes tear-free on Wayland and composited X11). Opt-in until measured on real displays.
+    if (qgetenv("RWS_PRESENT") == "low-latency") {
+        QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+        fmt.setSwapInterval(0);
+        QSurfaceFormat::setDefaultFormat(fmt);
+    }
 
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("rws-shell"));

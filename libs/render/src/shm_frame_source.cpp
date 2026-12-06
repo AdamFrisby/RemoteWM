@@ -116,6 +116,29 @@ void ShmFrameSource::setCursorShape(std::uint32_t w, std::uint32_t h, std::int32
     m_cursor.hotspotX = hotX;
     m_cursor.hotspotY = hotY;
     m_cursor.bgra = m_cursorPixels.data();
+    m_cursor.hidden = false;
+    ++m_cursor.shapeSequence;
+    if (m_wake)
+        m_wake();
+}
+
+void ShmFrameSource::setCursorHidden(bool hidden) {
+    m_cursor.known = true;
+    m_cursor.hidden = hidden;
+    if (hidden)
+        m_cursor.visible = false;
+    ++m_cursor.shapeSequence;
+    if (m_wake)
+        m_wake();
+}
+
+void ShmFrameSource::setCursorDefault() {
+    m_cursorPixels.clear();
+    m_cursor.known = true;
+    m_cursor.hidden = false;
+    m_cursor.width = m_cursor.height = 0;
+    m_cursor.hotspotX = m_cursor.hotspotY = 0;
+    m_cursor.bgra = nullptr;
     ++m_cursor.shapeSequence;
     if (m_wake)
         m_wake();

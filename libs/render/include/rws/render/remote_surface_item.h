@@ -1,11 +1,14 @@
 // QQuickItem presenting one remote surface (or a crop of it) from an IFrameSource (design §21.3 step 1).
 #pragma once
 #include <QImage>
+#include <QPointer>
+#include <QRect>
 #include <QPointF>
 #include <QQuickItem>
 #include <QRectF>
 #include <QSize>
 #include <memory>
+#include <vector>
 
 #include "rws/render/fit.h"
 #include "rws/render/frame_source.h"
@@ -21,6 +24,12 @@ class RemoteSurfaceItem : public QQuickItem {
     // Crop in remote framebuffer pixels (seamless windows). Empty => whole surface.
     Q_PROPERTY(QRectF sourceRect READ sourceRect WRITE setSourceRect NOTIFY sourceRectChanged)
     Q_PROPERTY(bool cursorOverlay READ cursorOverlay WRITE setCursorOverlay NOTIFY cursorOverlayChanged)
+    // Local cursor (docs/performance/latency.md): while true, the remote cursor SHAPE is set as the local
+    // pointer of `cursorTarget` (default: this item), so it moves with zero latency like in native clients; the
+    // overlay is then not drawn. Hidden remote cursor => blank; unknown (drawn into the framebuffer) => blank;
+    // system default => arrow. While false the target's cursor is left unset (normal arrow).
+    Q_PROPERTY(bool localCursor READ localCursor WRITE setLocalCursor NOTIFY localCursorChanged)
+    Q_PROPERTY(QQuickItem* cursorTarget READ cursorTarget WRITE setCursorTarget NOTIFY cursorTargetChanged)
     // When false the item holds its last image and ignores new frames (background / suppressed tiles).
     Q_PROPERTY(bool live READ live WRITE setLive NOTIFY liveChanged)
     Q_PROPERTY(QSize remoteSize READ remoteSize NOTIFY remoteSizeChanged)
@@ -52,6 +61,10 @@ public:
     void setSourceRect(const QRectF& r);
     bool cursorOverlay() const { return m_cursorOverlay; }
     void setCursorOverlay(bool c);
+    bool localCursor() const { return m_localCursor; }
+    void setLocalCursor(bool on);
+    QQuickItem* cursorTarget() const { return m_cursorTarget; }
+    void setCursorTarget(QQuickItem* target);
     bool live() const { return m_live; }
     void setLive(bool l);
     QSize remoteSize() const { return m_image.size(); }
@@ -76,6 +89,8 @@ signals:
     void freshnessChanged();
     void sourceRectChanged();
     void cursorOverlayChanged();
+    void localCursorChanged();
+    void cursorTargetChanged();
     void liveChanged();
     void remoteSizeChanged();
     void contentRectChanged();
@@ -92,6 +107,7 @@ private:
     void pullFrame();
     void refreshGeometry();
     QRectF effectiveSource() const;
+    void applyLocalCursor();
 
     QString m_surfaceId;
     std::shared_ptr<IFrameSource> m_source;
@@ -111,6 +127,12 @@ private:
     QImage m_cursorImage;
     quint64 m_cursorShapeSeq = ~0ull;
     bool m_cursorDirty = true;
+    bool m_localCursor = false;
+    QPointer<QQuickItem> m_cursorTarget;
+    QString m_appliedCursorKey;  // what was last set on the target (avoids re-creating identical QCursors)
+    // Texture upload bookkeeping: regions of m_image changed since the last scene-graph sync.
+    std::vector<QRect> m_pendingDirty;
+    bool m_fullUpload = true;
 };
 
 void registerQmlTypes();  // registers RemoteSurfaceItem as Rws.Render 1.0 / RemoteSurface

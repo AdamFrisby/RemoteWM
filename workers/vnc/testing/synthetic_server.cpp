@@ -736,6 +736,7 @@ void SyntheticServer::serve(int fd) {
         return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count() / 100);
     };
     bool pendingRequest = false, needFull = true, cursorSent = false, extSent = false;
+    bool continuous = false;  // EnableContinuousUpdates: behaves like a request that is always pending
     std::int64_t sentFrame = -1;
     unsigned updatesSent = 0;
     int pendingResizeReply = -1;  // status code to report for a client SetDesktopSize
@@ -871,7 +872,7 @@ void SyntheticServer::serve(int fd) {
         }
         if (pendingRequest && (needFull || pendingResizeReply >= 0 || static_cast<std::int64_t>(frameNow()) != sentFrame ||
                                (mis == Misbehaviour::ResizeMidStream && updatesSent == 1))) {
-            pendingRequest = false;
+            pendingRequest = continuous;
             if (mis == Misbehaviour::HugeCutText) {
                 Bytes t;
                 p8(t, 3); p8(t, 0); p8(t, 0); p8(t, 0);
@@ -1012,6 +1013,27 @@ void SyntheticServer::serve(int fd) {
                     pendingResizeReply = opt_.resizeRefusalStatus;  // default 1: administratively prohibited
                 }
                 pendingRequest = true;
+                break;
+            }
+            case 150: {  // EnableContinuousUpdates: enable, x, y, w, h
+                if (!c.recvAll(m, 9)) return;
+                continuous = m[0] != 0;
+                record({.kind = InputEvent::Kind::UpdateRequest, .incremental = true});
+                if (continuous) {
+                    pendingRequest = true;
+                } else {
+                    Bytes e;
+                    p8(e, 150);  // EndOfContinuousUpdates confirms the disable
+                    pendingOut.insert(pendingOut.end(), e.begin(), e.end());
+                }
+                break;
+            }
+            case 248: {  // ClientFence: 3 padding, flags, length, payload
+                if (!c.recvAll(m, 8)) return;
+                const std::size_t len = m[7];
+                if (len > 64) return;
+                std::uint8_t payload[64];
+                if (len && !c.recvAll(payload, len)) return;
                 break;
             }
             default: return;

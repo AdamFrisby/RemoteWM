@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
@@ -524,6 +525,10 @@ int AgentClient::connectOnce(Error& why) {
     if (fd < 0) { why = {ErrorCode::IoError, "socket failed"}; return -1; }
     int rc;
     if (tcp) {
+        // Latency: small input requests and sync acks must not wait for Nagle / delayed ACK (40 ms stalls,
+        // docs/performance/latency.md).
+        const int one = 1;
+        ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         sockaddr_in sa{};
         sa.sin_family = AF_INET;
         sa.sin_port = htons(endpoint_.port);

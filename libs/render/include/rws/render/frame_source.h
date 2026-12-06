@@ -35,6 +35,7 @@ struct FrameView {
 struct CursorState {
     bool known = false;  // false => cursor is embedded in the framebuffer (do not draw a second one, §13.3)
     bool visible = false;
+    bool hidden = false;        // the remote explicitly hid its cursor (show none locally either)
     std::int32_t x = 0, y = 0;  // position in remote framebuffer pixels
     std::int32_t hotspotX = 0, hotspotY = 0;
     std::uint32_t width = 0, height = 0;  // shape; 0 => consumer draws a default arrow

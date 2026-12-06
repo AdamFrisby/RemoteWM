@@ -191,10 +191,13 @@ Window {
             freshness: backend.shielded ? RemoteSurface.Shielded : win.isLive ? RemoteSurface.Live
                      : win.ep.freshness === "blocked" ? RemoteSurface.Blocked : RemoteSurface.Stale
             live: win.isLive
+            localCursor: true          // remote cursor shape as the local pointer (zero latency)
+            cursorTarget: seamlessPointer
             Accessible.ignored: true
         }
         StateOverlay { anchors.fill: parent; ep: win.ep; visible: !win.popup && freshness !== "live" && freshness !== "quiet" }
         MouseArea {
+            id: seamlessPointer
             anchors.fill: parent
             hoverEnabled: true
             acceptedButtons: Qt.AllButtons

@@ -28,6 +28,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -1173,6 +1174,10 @@ int main(int argc, char** argv) {
         while (acceptable) {
             const int fd = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
             if (fd < 0) break;
+            {   // frames are written as one batch; never hold its tail back for Nagle (docs/performance/latency.md)
+                const int one = 1;
+                ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);  // fails harmlessly on AF_UNIX
+            }
             auto c = std::make_unique<Client>();
             c->in = c->out = fd;
             const std::size_t controllers = static_cast<std::size_t>(

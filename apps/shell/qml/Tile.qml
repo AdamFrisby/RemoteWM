@@ -40,6 +40,9 @@ Item {
                  : tile.ep.freshness === "cached" ? RemoteSurface.Cached : RemoteSurface.Blocked
         live: tile.ep.freshness === "live" || tile.ep.freshness === "quiet"
         cursorOverlay: !tile.thumbnail
+        // The remote cursor shape is the local pointer while the remote owns input: zero pointer latency.
+        localCursor: tile.inputTarget && !tile.thumbnail
+        cursorTarget: pointer
         Accessible.ignored: true   // remote pixels: no semantic access is claimed (§36)
     }
 
@@ -63,7 +66,7 @@ Item {
         enabled: !tile.thumbnail
         hoverEnabled: true
         acceptedButtons: Qt.AllButtons
-        cursorShape: tile.inputTarget && surface.pixelsVisible ? Qt.BlankCursor : Qt.ArrowCursor
+        // cursor: set by the RemoteSurface above (localCursor / cursorTarget)
         // Item coordinates -> remote framebuffer pixel through rws::layout (computeFit + tileToRemote, §13.2):
         // (-1,-1) outside the content rectangle, clamped to the edge while a button is held (drag).
         function send(kind, mouse) {

@@ -595,6 +595,11 @@ void CoreBackend::syncSurface(const v1::SurfaceInfo& info, bool removed, rws::ip
     s.width = source->width();  // the validated ring header, not the announcement, is the source of truth
     s.height = source->height();
     s.source = source;
+    if (s.windowId != 0)  // per-window surface: it uses the agent's session-wide cursor shape (if one was seen)
+        if (auto c = m_agentCursor.find(s.sessionId); c != m_agentCursor.end() && c->second.has_shape())
+            source->setCursorShape(c->second.shape().width(), c->second.shape().height(),
+                                   static_cast<int>(c->second.shape().hotspot_x()),
+                                   static_cast<int>(c->second.shape().hotspot_y()), c->second.shape().bgra());
     // Replaces the previous generation in one step: items re-resolve on sourceChanged and the old mapping goes
     // away with its last reference.
     FrameSourceRegistry::instance()->add(surfaceKey(id), std::move(source));
@@ -733,19 +738,31 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, rws::ipc::ReceivedFds& fds) 
             break;
         case E::kCursorChanged: {
             const auto& c = ev.cursor_changed().cursor();
-            auto it = m_surfaces.find(c.surface_id());
-            if (it == m_surfaces.end() || !it->second.source)
-                break;  // includes the agent's session-wide shape (empty surface id): the local cursor stays visible
-            auto& src = *it->second.source;
-            if (c.has_shape())
-                src.setCursorShape(c.shape().width(), c.shape().height(), static_cast<int>(c.shape().hotspot_x()),
-                                   static_cast<int>(c.shape().hotspot_y()), c.shape().bgra());
-            if (c.has_hidden() && c.hidden())
-                src.setCursorPosition(c.position().x(), c.position().y(), false);
-            else if (c.has_system_default() && c.system_default())
-                src.setCursorShape(0, 0, 0, 0, {}), src.setCursorPosition(c.position().x(), c.position().y(), true);
-            else if (c.has_position())
-                src.setCursorPosition(c.position().x(), c.position().y(), true);
+            // The seamless agent's cursor is session-wide (empty surface id): it applies to every per-window
+            // surface of that session, which draw it as their local pointer (docs/performance/latency.md).
+            std::vector<rws::render::ShmFrameSource*> targets;
+            if (c.surface_id().empty()) {
+                m_agentCursor[ev.cursor_changed().session_id()] = c;
+                for (auto& [sid, surf] : m_surfaces)
+                    if (surf.source && surf.windowId != 0 && surf.sessionId == ev.cursor_changed().session_id())
+                        targets.push_back(surf.source.get());
+            } else if (auto it = m_surfaces.find(c.surface_id()); it != m_surfaces.end() && it->second.source) {
+                targets.push_back(it->second.source.get());
+            }
+            for (auto* srcp : targets) {
+                auto& src = *srcp;
+                if (c.has_shape())
+                    src.setCursorShape(c.shape().width(), c.shape().height(), static_cast<int>(c.shape().hotspot_x()),
+                                       static_cast<int>(c.shape().hotspot_y()), c.shape().bgra());
+                if (c.has_hidden() && c.hidden()) {
+                    src.setCursorHidden(true);
+                } else if (c.has_system_default() && c.system_default()) {
+                    src.setCursorDefault();
+                    if (c.has_position()) src.setCursorPosition(c.position().x(), c.position().y(), true);
+                } else if (c.has_position()) {
+                    src.setCursorPosition(c.position().x(), c.position().y(), true);
+                }
+            }
             break;
         }
         case E::kWindowAdded:

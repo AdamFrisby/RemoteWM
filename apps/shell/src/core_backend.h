@@ -187,6 +187,7 @@ private:
     std::map<std::string, rws::v1::RemoteWindow> m_windows;                // key: session bytes + ':' + window id
     std::map<std::string, rws::v1::IdentityDecisionRequested> m_identity;  // by session id
     std::map<std::string, Surface> m_surfaces;                             // by surface id bytes
+    std::map<std::string, rws::v1::CursorChanged> m_agentCursor;           // seamless agent cursor, by session
     std::map<std::string, Desktops> m_desktops;                            // by endpoint id bytes
     std::vector<rws::v1::RelayInfo> m_relays;
     quint64 m_ringsFromFd = 0;

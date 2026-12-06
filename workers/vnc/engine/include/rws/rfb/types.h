@@ -219,6 +219,8 @@ struct Stats {
 namespace encoding {
 inline constexpr std::int32_t Raw = 0, CopyRect = 1, RRE = 2, Hextile = 5, Tight = 7, ZRLE = 16;
 inline constexpr std::int32_t Cursor = -239, DesktopSize = -223, LastRect = -224, ExtendedDesktopSize = -308;
+// Pseudo-encodings for server-pushed updates (docs/performance/latency.md): no request round trip per frame.
+inline constexpr std::int32_t Fence = -312, ContinuousUpdates = -313;
 inline constexpr std::int32_t ExtendedClipboard = static_cast<std::int32_t>(0xC0A1E5CEu);
 // Tight JPEG quality levels 0 (worst) .. 9 (best). Only ever advertised when the engine can decode JPEG.
 inline constexpr std::int32_t JpegQualityLevel0 = -32, JpegQualityLevel9 = -23;

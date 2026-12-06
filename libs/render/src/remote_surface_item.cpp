@@ -2,11 +2,19 @@
 
 #include <QtQml/qqml.h>
 
+#include <QCursor>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QQuickWindow>
 #include <QSGImageNode>
+#include <QSGTexture>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#if RWS_RENDER_HAVE_RHI
+#include <rhi/qrhi.h>
+#endif
 
 #include "rws/base/log.h"
 #include "rws/render/frame_source_registry.h"
@@ -33,6 +41,97 @@ QImage defaultCursorImage() {
     p.drawPath(path);
     return img;
 }
+
+#if RWS_RENDER_HAVE_RHI
+// Persistent texture that uploads only the regions that changed (docs/performance/latency.md, Phase B item 4).
+// Staged on the render thread during sync (GUI thread blocked); uploaded in commitTextureOperations. The staged
+// QImage is a shallow copy of the item's CPU mirror: the GUI thread detaches only if it writes before the upload.
+class DirtyUploadTexture final : public QSGTexture {
+public:
+    ~DirtyUploadTexture() override {
+        if (m_tex)
+            m_tex->deleteLater();
+    }
+    qint64 comparisonKey() const override { return static_cast<qint64>(reinterpret_cast<quintptr>(this)); }
+    QRhiTexture* rhiTexture() const override { return m_tex; }
+    QSize textureSize() const override { return m_size; }
+    bool hasAlphaChannel() const override { return false; }
+    bool hasMipmaps() const override { return false; }
+
+    void stage(const QImage& image, const std::vector<QRect>& rects, bool full) {
+        if (image.size() != m_size) {
+            m_size = image.size();
+            full = true;
+        }
+        m_image = image;
+        if (full || m_full) {
+            m_full = true;
+            m_rects.clear();
+            return;
+        }
+        m_rects.insert(m_rects.end(), rects.begin(), rects.end());
+        if (m_rects.size() > 128)
+            m_full = true;
+    }
+
+    void commitTextureOperations(QRhi* rhi, QRhiResourceUpdateBatch* rub) override {
+        if (!m_tex || m_tex->pixelSize() != m_size) {
+            if (m_tex)
+                m_tex->deleteLater();
+            m_bgra = rhi->isTextureFormatSupported(QRhiTexture::BGRA8);
+            m_tex = rhi->newTexture(m_bgra ? QRhiTexture::BGRA8 : QRhiTexture::RGBA8, m_size);
+            if (!m_tex->create()) {
+                delete m_tex;
+                m_tex = nullptr;
+                return;
+            }
+            m_full = true;
+        }
+        if (m_image.isNull() || (!m_full && m_rects.empty()))
+            return;
+        QVarLengthArray<QRhiTextureUploadEntry, 16> entries;
+        const QImage::Format want = QImage::Format_RGBA8888;
+        if (m_full) {
+            entries.append(QRhiTextureUploadEntry(
+                0, 0, QRhiTextureSubresourceUploadDescription(m_bgra ? m_image : m_image.convertToFormat(want))));
+        } else {
+            for (const QRect& r : m_rects) {
+                const QRect c = r.intersected(QRect(QPoint(0, 0), m_size));
+                if (c.isEmpty())
+                    continue;
+                if (m_bgra) {
+                    QRhiTextureSubresourceUploadDescription d(m_image);
+                    d.setSourceTopLeft(c.topLeft());
+                    d.setSourceSize(c.size());
+                    d.setDestinationTopLeft(c.topLeft());
+                    entries.append(QRhiTextureUploadEntry(0, 0, d));
+                } else {
+                    QRhiTextureSubresourceUploadDescription d(m_image.copy(c).convertToFormat(want));
+                    d.setDestinationTopLeft(c.topLeft());
+                    entries.append(QRhiTextureUploadEntry(0, 0, d));
+                }
+            }
+        }
+        if (!entries.isEmpty()) {
+            QRhiTextureUploadDescription desc;
+            desc.setEntries(entries.cbegin(), entries.cend());
+            rub->uploadTexture(m_tex, desc);
+        }
+        m_image = QImage();  // drop the reference: the GUI thread can patch its mirror without a detach copy
+        m_rects.clear();
+        m_full = false;
+    }
+
+private:
+    QRhiTexture* m_tex = nullptr;
+    QSize m_size;
+    QImage m_image;
+    std::vector<QRect> m_rects;
+    bool m_full = true;
+    bool m_bgra = true;
+};
+#endif
+
 }  // namespace
 
 RemoteSurfaceItem::RemoteSurfaceItem(QQuickItem* parent) : QQuickItem(parent) {
@@ -112,6 +211,7 @@ void RemoteSurfaceItem::setFreshness(Freshness f) {
     emit freshnessChanged();
     if (pixelsVisible())
         pullFrame();
+    applyLocalCursor();
     update();
 }
 void RemoteSurfaceItem::setSourceRect(const QRectF& r) {
@@ -129,6 +229,75 @@ void RemoteSurfaceItem::setCursorOverlay(bool c) {
     emit cursorOverlayChanged();
     update();
 }
+void RemoteSurfaceItem::setLocalCursor(bool on) {
+    if (on == m_localCursor)
+        return;
+    m_localCursor = on;
+    emit localCursorChanged();
+    applyLocalCursor();
+    update();
+}
+void RemoteSurfaceItem::setCursorTarget(QQuickItem* target) {
+    if (target == m_cursorTarget)
+        return;
+    if (QQuickItem* old = m_cursorTarget ? m_cursorTarget.data() : this; !m_appliedCursorKey.isEmpty())
+        old->unsetCursor();
+    m_appliedCursorKey.clear();
+    m_cursorTarget = target;
+    emit cursorTargetChanged();
+    applyLocalCursor();
+}
+
+// Remote cursor shape as the local pointer: it moves with the local mouse at zero latency, exactly like the
+// remote-cursor handling of vncviewer / xfreerdp. Scaled with the presented image so it matches the remote's size.
+void RemoteSurfaceItem::applyLocalCursor() {
+    QQuickItem* target = m_cursorTarget ? m_cursorTarget.data() : this;
+    if (!m_localCursor || !pixelsVisible()) {
+        if (!m_appliedCursorKey.isEmpty()) {
+            target->unsetCursor();
+            m_appliedCursorKey.clear();
+        }
+        return;
+    }
+    const FitResult fit = currentFit();
+    double scale = fit.valid && fit.src.w > 0 ? fit.dest.w / fit.src.w : 1.0;
+    if (!(scale > 0.05 && scale < 20))
+        scale = 1.0;
+    const bool shapeOk = m_cursor.known && !m_cursor.hidden && m_cursor.bgra && m_cursor.width > 0 &&
+                         m_cursor.height > 0 && m_cursor.width <= 256 && m_cursor.height <= 256;
+    QString key;
+    if (!m_cursor.known || m_cursor.hidden)
+        key = QStringLiteral("blank");  // unknown = drawn into the framebuffer by the server; or hidden remotely
+    else if (!shapeOk)
+        key = QStringLiteral("arrow");
+    else
+        key = QStringLiteral("shape:%1:%2").arg(m_cursor.shapeSequence).arg(std::lround(scale * 100));
+    if (key == m_appliedCursorKey)
+        return;
+    m_appliedCursorKey = key;
+    if (key == QLatin1String("blank")) {
+        target->setCursor(Qt::BlankCursor);
+    } else if (key == QLatin1String("arrow")) {
+        target->setCursor(Qt::ArrowCursor);
+    } else {
+        QImage img(m_cursor.bgra, static_cast<int>(m_cursor.width), static_cast<int>(m_cursor.height),
+                   static_cast<qsizetype>(m_cursor.width) * 4, QImage::Format_ARGB32_Premultiplied);
+        int hx = std::clamp<int>(m_cursor.hotspotX, 0, static_cast<int>(m_cursor.width) - 1);
+        int hy = std::clamp<int>(m_cursor.hotspotY, 0, static_cast<int>(m_cursor.height) - 1);
+        QPixmap pm;
+        if (std::abs(scale - 1.0) > 0.05) {
+            const int w = std::max(1, static_cast<int>(std::lround(m_cursor.width * scale)));
+            const int h = std::max(1, static_cast<int>(std::lround(m_cursor.height * scale)));
+            pm = QPixmap::fromImage(img.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+            hx = std::min(w - 1, static_cast<int>(std::lround(hx * scale)));
+            hy = std::min(h - 1, static_cast<int>(std::lround(hy * scale)));
+        } else {
+            pm = QPixmap::fromImage(img.copy());
+        }
+        target->setCursor(QCursor(pm, hx, hy));
+    }
+}
+
 void RemoteSurfaceItem::setLive(bool l) {
     if (l == m_live)
         return;
@@ -144,6 +313,7 @@ void RemoteSurfaceItem::pullFrame() {
     if (!m_live && !m_image.isNull())
         return;
     m_cursor = m_source->cursor();
+    applyLocalCursor();
     auto view = m_source->acquireLatest();
     if (!view) {
         update();
@@ -185,10 +355,15 @@ void RemoteSurfaceItem::pullFrame() {
     };
     if (incremental) {
         for (const DirtyRect& raw : view->dirty)
-            if (auto r = clampDirtyRect(raw, view->width, view->height))
+            if (auto r = clampDirtyRect(raw, view->width, view->height)) {
                 copyRect(*r);
+                m_pendingDirty.emplace_back(r->x, r->y, r->w, r->h);
+            }
+        if (m_pendingDirty.size() > 128)
+            m_fullUpload = true;
     } else {
         copyRect(DirtyRect{0, 0, w, h});
+        m_fullUpload = true;
     }
     m_sequence = view->sequence;
     m_source->release();
@@ -228,6 +403,7 @@ void RemoteSurfaceItem::refreshGeometry() {
 void RemoteSurfaceItem::geometryChange(const QRectF& n, const QRectF& o) {
     QQuickItem::geometryChange(n, o);
     refreshGeometry();
+    applyLocalCursor();  // the cursor is scaled with the presented image
     update();
 }
 
@@ -254,18 +430,39 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
         m_textureDirty = true;
         m_cursorDirty = true;
     }
+#if RWS_RENDER_HAVE_RHI
+    if (window()->rhi()) {
+        // Persistent texture, only the changed regions are uploaded (§21.3 step 2).
+        auto* tex = dynamic_cast<DirtyUploadTexture*>(node->texture());
+        if (!tex) {
+            tex = new DirtyUploadTexture;
+            node->setTexture(tex);
+            m_fullUpload = true;
+            m_textureDirty = true;
+        }
+        if (m_textureDirty) {
+            tex->stage(m_image, m_pendingDirty, m_fullUpload);
+            m_pendingDirty.clear();
+            m_fullUpload = false;
+            m_textureDirty = false;
+            node->markDirty(QSGNode::DirtyMaterial);
+        }
+    } else
+#endif
     if (m_textureDirty || !node->texture()) {
-        // MVP path: re-wrap the CPU image. The persistent m_image is only patched in dirty regions; a QRhi
-        // partial-upload path replaces this in §21.3 step 2.
+        // Software scene graph: re-wrap the CPU image (the raster renderer repaints only dirty item regions).
         node->setTexture(window()->createTextureFromImage(m_image, QQuickWindow::TextureIsOpaque));
         m_textureDirty = false;
+        m_pendingDirty.clear();
+        m_fullUpload = false;
     }
     node->setFiltering(m_smooth ? QSGTexture::Linear : QSGTexture::Nearest);
     node->setRect(QRectF(fit.dest.x, fit.dest.y, fit.dest.w, fit.dest.h));
     node->setSourceRect(QRectF(fit.src.x, fit.src.y, fit.src.w, fit.src.h));
 
     auto* cursorNode = static_cast<QSGImageNode*>(node->firstChild());
-    const bool showCursor = m_cursorOverlay && m_cursor.known && m_cursor.visible && m_freshness <= QuietLive;
+    const bool showCursor =
+        m_cursorOverlay && !m_localCursor && m_cursor.known && m_cursor.visible && !m_cursor.hidden && m_freshness <= QuietLive;
     PointD cp{};
     bool cursorInside = false;
     if (showCursor) {
@@ -280,11 +477,11 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
         }
         return node;
     }
-    if (!cursorNode) {
+    const bool newCursorNode = !cursorNode;
+    if (newCursorNode) {
         cursorNode = window()->createImageNode();
         cursorNode->setOwnsTexture(true);
-        node->appendChildNode(cursorNode);
-        m_cursorDirty = true;
+        m_cursorDirty = true;  // appended below, once it has a texture (the software renderer needs one)
     }
     if (m_cursorDirty || m_cursorShapeSeq != m_cursor.shapeSequence || !cursorNode->texture()) {
         const bool shapeOk = m_cursor.bgra && m_cursor.width > 0 && m_cursor.height > 0 && m_cursor.width <= 256 &&
@@ -307,6 +504,8 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
     cursorNode->setFiltering(QSGTexture::Linear);
     cursorNode->setRect(QRectF(cp.x - hx, cp.y - hy, m_cursorImage.width(), m_cursorImage.height()));
     cursorNode->setSourceRect(QRectF(0, 0, m_cursorImage.width(), m_cursorImage.height()));
+    if (newCursorNode)
+        node->appendChildNode(cursorNode);
     return node;
 }
 

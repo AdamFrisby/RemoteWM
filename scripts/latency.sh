@@ -29,7 +29,8 @@ build_all() {
   "$ROOT/scripts/dev.sh" bash -c "cd '$LABSRC' && \
       gcc -O2 -Wall -Wextra -o '$LABBIN/rws-latency-probe' probe.c -lX11 -lXext && \
       gcc -O2 -Wall -Wextra -o '$LABBIN/rws-latency-harness' harness.c -lX11 -lXext -lXtst -lXdamage -lXfixes -lm && \
-      gcc -O2 -Wall -Wextra -o '$LABBIN/rws-latency-clockcheck' clockcheck.c"
+      gcc -O2 -Wall -Wextra -o '$LABBIN/rws-latency-clockcheck' clockcheck.c && \
+      gcc -O2 -Wall -Wextra -o '$LABBIN/rws-latency-cursorshot' cursorshot.c -lX11 -lXfixes"
   if [ -z "${RWS_LATENCY_BIN:-}" ]; then
     rm -rf "$SRC"; mkdir -p "$SRC"
     git -C "$ROOT" archive HEAD | tar -x -C "$SRC"
