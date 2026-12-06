@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Latency lab: reproduce the input-to-photon latency matrix of docs/performance/latency.md with one command.
+#
+#   scripts/latency.sh                 build (lab image, RWS binaries from HEAD, probe/harness), clock check,
+#                                      full matrix, analysis -> /mnt/data/RemoteWM/latency/<date>/
+#   scripts/latency.sh quick           LAN + loopback, VNC + xrdp, 200 samples (smoke run, ~20 min)
+#   scripts/latency.sh analyze <dir>   re-run the analysis (CSV, JSON, PNG charts) of a result directory
+#   scripts/latency.sh clock           only the host<->container CLOCK_MONOTONIC check
+# Matrix selection (environment, passed through): PROFILES SERVERS CLIENTS SCENARIOS SAMPLES ANIM_S REPEAT
+# CELLS_FILTER (regex on profile/server/client/scenario). RWS_LATENCY_BIN=<dir with rws-core, rws-shell, ...>
+# measures an existing build instead of building HEAD.
+#
+# Everything runs in ONE container (rws-latency-lab, its own network namespace, NET_ADMIN for tc netem on its
+# own `lo` only). It never touches the shared test endpoints, the demo or other containers.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DATA=/mnt/data/RemoteWM
+LABSRC="$ROOT/tools/latency-lab"
+BUILD="$DATA/build/latency"                 # RWS build tree (real path, never via the build/ symlink)
+SRC="$DATA/build/latency-src"               # clean snapshot of HEAD that is measured
+LABBIN="$BUILD/lab"
+IMAGE=rws-latency-lab
+NAME="rws-latency-lab-$$"
+CMD="${1:-run}"
+
+build_all() {
+  docker build -q -t "$IMAGE" -f "$LABSRC/Dockerfile" "$LABSRC" >/dev/null
+  mkdir -p "$LABBIN"
+  "$ROOT/scripts/dev.sh" bash -c "cd '$LABSRC' && \
+      gcc -O2 -Wall -Wextra -o '$LABBIN/rws-latency-probe' probe.c -lX11 -lXext && \
+      gcc -O2 -Wall -Wextra -o '$LABBIN/rws-latency-harness' harness.c -lX11 -lXext -lXtst -lXdamage -lXfixes -lm && \
+      gcc -O2 -Wall -Wextra -o '$LABBIN/rws-latency-clockcheck' clockcheck.c"
+  if [ -z "${RWS_LATENCY_BIN:-}" ]; then
+    rm -rf "$SRC"; mkdir -p "$SRC"
+    git -C "$ROOT" archive HEAD | tar -x -C "$SRC"
+    git -C "$ROOT" rev-parse HEAD > "$SRC/.rws-commit"
+    "$ROOT/scripts/dev.sh" bash -c "cmake -S '$SRC' -B '$BUILD' -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache >/dev/null && nice cmake --build '$BUILD' -j\${RWS_LATENCY_JOBS:-12} \
+        --target rws-core rws-shell rws-vnc-worker rws-rdp-worker rws rws-seamless-agent" | tail -n 2
+  fi
+}
+
+rws_bin() { echo "${RWS_LATENCY_BIN:-$BUILD/bin}"; }
+
+clock_check() { # $1 = output dir
+  local out=$1 sock="$1/clock.sock"
+  docker run -d --rm --name "$NAME-clock" -u "$(id -u):$(id -g)" -v "$LABBIN:$LABBIN:ro" -v "$out:$out" \
+      "$IMAGE" "$LABBIN/rws-latency-clockcheck" serve "$sock" >/dev/null
+  for _ in $(seq 1 50); do [ -S "$sock" ] && break; sleep 0.1; done
+  local res rc=0
+  res=$("$LABBIN/rws-latency-clockcheck" probe "$sock" 5000) || rc=$?
+  docker rm -f "$NAME-clock" >/dev/null 2>&1 || true
+  local tns; tns=$(docker run --rm "$IMAGE" sh -c 'cat /proc/self/timens_offsets 2>/dev/null || echo none')
+  printf '{"host_vs_container":%s,"container_timens_offsets":"%s"}\n' "$res" "$(echo "$tns" | tr '\n' ';')" \
+      | tee "$out/clock.json"
+  return $rc
+}
+
+run_lab() { # $1 = output dir
+  local out=$1
+  local env=()
+  for v in PROFILES SERVERS CLIENTS SCENARIOS SAMPLES ANIM_S REPEAT CELLS_FILTER CLIENT_SETTLE_S RWS_SHELL_ARGS; do
+    [ -n "${!v:-}" ] && env+=(-e "$v=${!v}")
+  done
+  docker run --rm --name "$NAME" --init --cap-add NET_ADMIN --shm-size 2g \
+      -v "$LABSRC:/lab:ro" -v "$LABBIN:$LABBIN:ro" -v "$(rws_bin):$(rws_bin):ro" -v "$out:/out" \
+      -e LAB_BIN="$LABBIN" -e RWS_BIN="$(rws_bin)" -e OUT=/out "${env[@]}" \
+      "$IMAGE" bash /lab/lab.sh
+  docker run --rm -v "$out:/out" "$IMAGE" chown -R "$(id -u):$(id -g)" /out
+}
+
+analyze() { # $1 = output dir
+  docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$LABSRC:/lab:ro" -v "$1:/out" "$IMAGE" \
+      python3 /lab/analyze.py /out
+}
+
+case "$CMD" in
+  run|quick)
+    OUT="$DATA/latency/$(date +%Y-%m-%d_%H%M)"; mkdir -p "$OUT"
+    if [ "$CMD" = quick ]; then
+      export PROFILES="${PROFILES:-lan loopback}" SERVERS="${SERVERS:-vnc xrdp}" SAMPLES="${SAMPLES:-200}"
+    fi
+    build_all
+    { git -C "$ROOT" rev-parse HEAD; cat "$SRC/.rws-commit" 2>/dev/null || true; } > "$OUT/commits.txt"
+    clock_check "$OUT" || echo "WARNING: clock check failed, see $OUT/clock.json" >&2
+    run_lab "$OUT"
+    analyze "$OUT"
+    echo "results: $OUT" ;;
+  analyze) analyze "${2:?result dir}" ;;
+  clock) OUT="${2:-$DATA/latency/clock-$(date +%Y%m%d-%H%M%S)}"; mkdir -p "$OUT"; build_all; clock_check "$OUT" ;;
+  lab) OUT="${2:?result dir}"; mkdir -p "$OUT"; run_lab "$OUT" ;;   # no build: reuse binaries
+  *) echo "usage: $0 [run|quick|analyze <dir>|clock [dir]|lab <dir>]" >&2; exit 2 ;;
+esac
