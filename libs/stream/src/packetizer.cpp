@@ -273,8 +273,10 @@ std::vector<std::uint32_t> Reassembler::abandonUpTo(std::uint32_t id) {
 
 std::vector<std::uint32_t> Reassembler::expire(std::uint64_t now, std::uint64_t maxAgeNs) {
     std::uint32_t upTo = 0;
+    // A frame is given up when it has been QUIET (no fragment, repairs included) for maxAgeNs, not when it is old:
+    // a large frame on a slow link legitimately takes longer than the repair budget just to be transmitted.
     for (auto& [id, fr] : frames_)
-        if (!fr.complete && now - fr.firstRecvNs > maxAgeNs) upTo = id;
+        if (!fr.complete && (now - fr.lastRecvNs > maxAgeNs || now - fr.firstRecvNs > 2'000'000'000ull)) upTo = id;
     if (!upTo) return {};
     return abandonUpTo(upTo);
 }

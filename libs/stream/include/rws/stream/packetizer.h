@@ -69,7 +69,7 @@ public:
     void collectNacks(std::uint64_t now, std::uint64_t quietNs, std::uint64_t repeatNs, std::vector<Nack>& out);
     // Gives up on every incomplete frame <= id (returned) and ignores fragments for them from now on.
     std::vector<std::uint32_t> abandonUpTo(std::uint32_t id);
-    // Incomplete frames older than `maxAgeNs` (by first fragment) are abandoned; returned.
+    // Incomplete frames quiet for `maxAgeNs` (or older than 2 s) are abandoned, with every older one; returned.
     std::vector<std::uint32_t> expire(std::uint64_t now, std::uint64_t maxAgeNs);
     std::optional<std::uint32_t> oldestIncomplete() const;
     std::uint32_t floor() const noexcept { return floor_; }

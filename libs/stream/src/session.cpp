@@ -431,12 +431,9 @@ void ReceiverSession::tick(std::uint64_t now) {
         else if (!waitingForKey_) requestKeyframe();
     }
     deliverReady(now);
-    // Keyframe request still unanswered: repeat (Feedback is unreliable).
-    if (waitingForKey_ && now - lastKeyRequestNs_ > std::max<std::uint64_t>(30 * kMs, 3 * srttNs_)) {
-        lastKeyRequestNs_ = now;
-        sendFeedback(now, std::move(nacks), std::exchange(pendingLost_, {}));
-        nacks.clear();
-    }
+    // Keyframe still missing: the request travels in every Feedback (unreliable, but sent every 10 ms); if the
+    // keyframe itself was lost beyond repair, ask for a NEW one (new serial) after a generous timeout.
+    if (waitingForKey_ && now - lastKeyRequestNs_ > std::max<std::uint64_t>(150 * kMs, 6 * srttNs_)) requestKeyframe();
     if (!nacks.empty() || !pendingLost_.empty() || now - lastFeedbackNs_ >= 10 * kMs) sendFeedback(now, std::move(nacks), std::exchange(pendingLost_, {}));
     if (!unacked_.empty() && !cfg_.inputReliable && now - lastInputTxNs_ >= std::max<std::uint64_t>(kMs, srttNs_ * 5 / 4 + 500'000))
         transmitInput(now, true);

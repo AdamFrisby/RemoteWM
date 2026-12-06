@@ -13,7 +13,7 @@ B=/mnt/data/RemoteWM/build/stream/bin
 mkdir -p "$OUT"
 QUIC_HOST="--transport quic --cert $K/host.crt --key $K/host.key --peer-fingerprint $(cat $K/client.fp)"
 QUIC_CLI="--pin $(cat $K/host.fp) --opt stream.transport=quic --opt stream.cert=$K/client.crt --opt stream.key=$K/client.key"
-pace() { case "$1" in loopback) echo 4000;; lan) echo 950;; wifi-good) echo 280;; wifi-bad) echo 45;; esac; }
+pace() { case "$1" in loopback) echo 4000;; lan) echo 900;; wifi-good) echo 280;; wifi-bad) echo 45;; esac; }
 # name | host args | bench args
 CELLS_DEFAULT=(
   "udp-tiles-lz4|--transport udp --psk-file $K/psk --codec tiles-lz4|--secret-file $K/psk --opt stream.codec=tiles-lz4"

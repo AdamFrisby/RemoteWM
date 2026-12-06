@@ -100,6 +100,7 @@ struct QuicTransport::Impl {
     // datagrams: control first (Feedback/Status/Input-as-datagram), then video
     std::deque<std::vector<std::uint8_t>> dgCtl, dgVideo;
     std::deque<std::uint32_t> dgVideoFrame;
+    std::deque<std::uint64_t> dgVideoQueuedNs;
     std::uint64_t dgId = 0;
     std::uint32_t newestVideoFrame = 0;
     // inbound stream reassembly: per stream, partial length-prefixed message
@@ -501,6 +502,7 @@ rws::Status QuicTransport::send(Channel ch, std::span<const std::uint8_t> msg, s
     if (ch == Channel::Video) {
         im.dgVideo.emplace_back(msg.begin(), msg.end());
         im.dgVideoFrame.push_back(frameId);
+        im.dgVideoQueuedNs.push_back(nowNs());
         if (frameId) im.newestVideoFrame = std::max(im.newestVideoFrame, frameId);
     } else {
         im.dgCtl.emplace_back(msg.begin(), msg.end());
@@ -522,12 +524,22 @@ void QuicTransport::flush() {
                 ++stats_.dropped;
             }
     while (!im.videoStreams.empty() && im.videoStreams.front().finSent && im.videoStreams.size() > 1) im.videoStreams.pop_front();
-    // Datagram video older than two frames behind the newest is dropped before it is ever sent.
-    while (!im.dgVideo.empty() && im.dgVideoFrame.front() && im.dgVideoFrame.front() + 2 <= im.newestVideoFrame) {
+    // Datagram video that is two frames behind the newest, or has waited for the congestion window longer than
+    // max(60 ms, 3 RTT), is dropped before it is ever sent: late video is useless and only delays what follows
+    // (the receiver's NACK / resync logic recovers).
+    ngtcp2_conn_info ci;
+    ngtcp2_conn_get_conn_info(im.conn, &ci);
+    const std::uint64_t maxQueueNs = std::max<std::uint64_t>(60'000'000ull, 3 * ci.smoothed_rtt);
+    while (!im.dgVideo.empty() && ((im.dgVideoFrame.front() && im.dgVideoFrame.front() + 2 <= im.newestVideoFrame) ||
+                                   now - im.dgVideoQueuedNs.front() > maxQueueNs)) {
         im.dgVideo.pop_front();
         im.dgVideoFrame.pop_front();
+        im.dgVideoQueuedNs.pop_front();
         ++stats_.dropped;
     }
+    // Video may only use the congestion window down to a reserve of a few packets, so input / control / feedback
+    // never wait behind video for window (they bypass the queue, but not the congestion controller).
+    auto videoAllowed = [&] { return ngtcp2_conn_get_cwnd_left(im.conn) >= 4 * kMaxUdpPayload; };
 
     std::array<std::uint8_t, kMaxUdpPayload> pkt{};
     for (int guard = 0; guard < 100000; ++guard) {
@@ -539,7 +551,7 @@ void QuicTransport::flush() {
         if (established_) {
             for (auto& [ch, s] : im.ctl)
                 if (!s.blocked && s.off < s.buf.size()) { st = &s; stCh = ch; break; }
-            if (!st && im.dgCtl.empty())
+            if (!st && im.dgCtl.empty() && videoAllowed())
                 for (auto& s : im.videoStreams)
                     if (!s.blocked && (s.off < s.buf.size() || (s.fin && !s.finSent))) { st = &s; break; }
         }
@@ -565,7 +577,7 @@ void QuicTransport::flush() {
                 st->blocked = true;
                 continue;
             }
-        } else if (established_ && (!im.dgCtl.empty() || !im.dgVideo.empty())) {
+        } else if (established_ && (!im.dgCtl.empty() || (!im.dgVideo.empty() && videoAllowed()))) {
             const bool ctl = !im.dgCtl.empty();
             auto& m = ctl ? im.dgCtl.front() : im.dgVideo.front();
             if (!ctl) stampSendTime(m, now);
@@ -573,15 +585,11 @@ void QuicTransport::flush() {
             int accepted = 0;
             nwrite = ngtcp2_conn_writev_datagram(im.conn, &im.ps.path, &pi, pkt.data(), pkt.size(), &accepted, NGTCP2_WRITE_DATAGRAM_FLAG_MORE,
                                                  ++im.dgId, &v, 1, now);
+            // Not accepted = the packet was full (or only ACK/probe space was allowed): it goes into the next packet.
+            // Every app message (<= 1240 B) fits an empty 1400-byte packet, so nothing is dropped here.
             if (accepted) {
-                im.dgRefusals = 0;
                 if (ctl) im.dgCtl.pop_front();
-                else { im.dgVideo.pop_front(); im.dgVideoFrame.pop_front(); }
-            } else if (nwrite > 0 && ++im.dgRefusals > 2) {  // never fits (path MTU too small): drop it
-                if (ctl) im.dgCtl.pop_front();
-                else { im.dgVideo.pop_front(); im.dgVideoFrame.pop_front(); }
-                ++stats_.dropped;
-                im.dgRefusals = 0;
+                else { im.dgVideo.pop_front(); im.dgVideoFrame.pop_front(); im.dgVideoQueuedNs.pop_front(); }
             }
             if (nwrite == NGTCP2_ERR_WRITE_MORE) continue;
         } else {
