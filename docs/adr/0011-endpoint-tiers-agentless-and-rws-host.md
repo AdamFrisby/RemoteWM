@@ -77,6 +77,59 @@ Design §31.1 already says the companion enhances and never replaces RDP/VNC as 
 - **Test bed**: a Windows 11 Enterprise evaluation VM under KVM (`scripts/winvm.sh`, images on
   `/mnt/data/RemoteWM/vm`), with a clean snapshot (tier 0 only) and an `rws-host` overlay (tier 1).
 
+
+## Tier 0 as built (agentless stream, 2026-12-06)
+
+Verified against a real Windows 11 Enterprise (evaluation) VM over RDP, account `rwsuser`, NLA, from `rws-core` +
+`rws-rdp-worker` + `rws-shell` (offscreen, scripted): screenshots `docs/architecture/e2e-windows-*`.
+
+- **Agentless endpoint = its own RWS virtual desktop** (decision 1): `VirtualDesktop.endpointId` in `libs/desktop`; the
+  remote screen is a "fill" window (`rd:<endpoint id>`, undecorated, fills the work area, never moved / snapped,
+  scaled down to fit, never up) on that desktop. Dynamic resolution follows the work area (Windows resized to
+  1920x1036 under a 44 px task bar). Per endpoint and topology the view is `desktop` (default for an endpoint without
+  seamless windows) | `window` (a framed window on any local desktop) | `off` (window menu "Show as desktop / Show as
+  window / Hide", and "Show the full desktop of <host> as a virtual desktop" on a seamless host's windows, off by
+  default). Offline endpoints keep their slot (shown offline); a deleted endpoint's desktop goes. Remote desktops take
+  part in every desktop selector (pager and overview strip with a live thumbnail of the screen, host colour and
+  state; Meta+1..9, Meta+Ctrl+arrows; rename / reorder), and the start menu's machine list switches to them.
+  **Choice:** moving a window onto a remote desktop is refused with a notification (it shows one machine's whole
+  screen); windows of a removed local desktop never land on one.
+- **Tier detection** (decision 4): `EndpointStatus.tier / tier_label / tier_upgrade / seamless_source` (core, from what
+  answers: an agent / companion with the `seamless` scope = `rws_host`; RDP with RemoteApp asked and not refused =
+  `agentless_rdp_remoteapp`; else `agentless_rdp` / `agentless_vnc`), shown by `rws endpoint show` and the inspector.
+- **RemoteApp** (decision 2), protocol option `seamless=rail|auto|off` (default off) and the pinned list
+  `ConnectionProfile.remote_apps` (`rws remoteapp add|list|remove|mode|initial`), launched only by id, arguments quoted
+  by core into one Windows command line. Deviations found on Windows 11:
+  - **RDPGFX is required**: on the classic update path Windows ends the RemoteApp session right after the start
+    sequence. RemoteApp windows arrive as GFX surfaces mapped to windows; the engine composes them into the desktop
+    surface (tiles mode) **and publishes each window's visible part as its own frame ring** (`FrameSurfaceCreated.
+    window_id`), so RAIL windows are shown whole, like per-window capture, not as crops: overlapping windows do not
+    bleed through. Pointer input for them is window-local and translated by the worker. Crops of the desktop
+    surface remain the fallback until a window's first GFX frame.
+  - **A RemoteApp session always runs a program**: without an Execute Windows ends the session. The session starts
+    with the launch that connected it, else profile option `rail.initial`, else the first pinned RemoteApp; launching
+    on a disconnected endpoint connects it with that program. Reconnecting to the user's disconnected RemoteApp
+    session brings its windows back (and starts the initial program once more).
+  - **Execute Result arrives only on failure**: success is the first new top-level window; "desktop hooked"
+    (Monitored Desktop) completes the negotiation. `||alias` fails with "program not found" on client Windows (no
+    published aliases): use full paths. `auto` falls back to the full desktop (one reconnect, remembered until the
+    profile changes) when the server refuses.
+  - The start sequence is FreeRDP's (`client_rail_server_start_cmd` after its default handshake handler).
+  - Unowned captionless `WS_POPUP` frames without the tool-window style (UWP apps such as Calculator) are top-level
+    windows; menus / drop-downs (tool windows, or owned) are popups placed relative to their owner.
+- Verified on Windows 11: NLA login; agentless desktop as a virtual desktop with live pager thumbnail; typing and
+  clicks; clipboard both ways (a lazy RDP offer is now fetched for a controller paste, previously refused);
+  dynamic resolution; RemoteApp Notepad / Calculator / Explorer launched from the pinned list, framed in Desktop mode
+  with taskbar icons, local move, shared resize / maximise, close, File menu popup placed under its menu, typing into
+  Calculator; `||notepad` reports "program not found".
+- **Not verified / not done**: audio playback from Windows (Windows opened the audio channel but never announced its
+  formats to our client in this VM; xrdp audio remains verified); multi-monitor against Windows; minimise /
+  restore of RAIL windows from the endpoint side; the language bar; the old seamless view with RAIL windows; two
+  controllers on one RemoteApp session (impossible on client Windows: one session per user).
+- Tier 1 items from the `rws-host` stream are **not done here**: core does not yet open a companion's seamless
+  tunnel without a desktop session, and does not avoid opening an RDP session as the console user of an endpoint
+  that has a tier-1 host.
+
 ## Consequences
 
 - Agentless Windows gets seamless windows through RAIL; agentless macOS is full-desktop only.

@@ -44,8 +44,19 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
   dockerised endpoints with two cores and two shells (below; evidence in the appendix of
   [`docs/testing/traceability.md`](docs/testing/traceability.md)).
 - `rws` CLI, mTLS companion (relay wake, projection, tunnels), X11 seamless-window agent (protocol v1–v3).
+- Agentless Windows (ADR 0011 tier 0), verified against a real Windows 11 VM over RDP: NLA login, typing and
+  clicks, clipboard both ways, dynamic resolution; in Desktop mode the endpoint is its own virtual desktop (live
+  thumbnail in the pager and overview); **RemoteApp** (`rws remoteapp add`, `seamless=rail`): Notepad, Calculator
+  and Explorer launched from the pinned list appear as framed windows streamed per window, with move, shared
+  resize / maximise, close, menus and typing. `rws-shell` now starts in Desktop mode unless told otherwise.
 
 ![Desktop mode: windows of four hosts in one window manager](docs/architecture/e2e-desktop-mode.png)
+
+Windows 11 without anything installed: RemoteApp windows in Desktop mode (the File menu is a window of its own),
+and the full remote desktop as its own virtual desktop.
+
+![RemoteApp windows from Windows 11](docs/architecture/e2e-windows-remoteapp.png)
+![A Windows 11 desktop as an RWS virtual desktop](docs/architecture/e2e-windows-agentless-desktop.jpg)
 
 Two controllers ("laptop" left, "desk" right) on the same endpoints: each has its own arrangement, the terminals
 the other one is typing in carry its colour and name.
@@ -54,8 +65,8 @@ the other one is typing in carry its colour and name.
 
 ### Known gaps (not exhaustive)
 
-- Linux controller only. Nothing has been tested against a real Windows or macOS endpoint; all endpoint
-  verification so far is against Linux servers (TigerVNC, xrdp, FreeRDP shadow) in containers.
+- Linux controller only. Windows has been tested only as an agentless RDP endpoint in a Windows 11 VM (audio from
+  Windows did not negotiate there; multi-monitor not tried); macOS not at all.
 - The shell has been verified headlessly and under Xvfb/weston/headless KWin with synthetic and `xdotool` input,
   not by a person on a live desktop session. Wayland shortcut inhibition needs `--fullscreen` or
   `--inhibit-shortcuts`; a global Leader while the shell is unfocused (portal) is not implemented.
@@ -63,7 +74,8 @@ the other one is typing in carry its colour and name.
   redirection negotiates but file I/O is unverified.
 - Projection providers: only the Linux dedicated-virtual-output provider exists; active-only/independent
   projection of existing desktops, Windows and macOS providers are not implemented. Seamless agents exist for X11
-  only (no Wayland, Windows or macOS agent; no RDP RemoteApp).
+  only (no Wayland or macOS agent). RDP RemoteApp works on client Windows only with the
+  `TSAppAllowList\fDisabledAllowList=1` policy, with full program paths (no `||alias`), one session per user.
 - Client-to-core secrets still travel inline on the per-user socket (wiped after use). The newer companion,
   seamless and RDP channel code has not had a security review; see
   [`docs/security/review-2026-12-05.md`](docs/security/review-2026-12-05.md).

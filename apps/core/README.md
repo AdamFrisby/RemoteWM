@@ -393,6 +393,37 @@ Everything here is additive (field numbers 350–399); a shell that ignores it k
 - CLI: `rws client show|set-name|set-color`, `rws window list|maximise|restore|resize|fullscreen|unfullscreen`,
   `rws app list|launch`, `rws host stats`, `rws presence [endpoint]`, `rws placement list|clear`.
 
+### Agentless endpoints (ADR 0011)
+
+Field range 400–449.
+
+- **Tier** per endpoint, from what answers: `EndpointStatus.tier` (`agentless_rdp` | `agentless_rdp_remoteapp` |
+  `agentless_vnc` | `rws_host`), `tier_label`, `tier_upgrade` (what installing rws-host would add, text) and
+  `seamless_source` (`agent` | `rail` | "" = no seamless windows: the shell shows the endpoint as a remote desktop).
+- **RemoteApp** (RDP, and `PROTOCOL_FAKE` for the mock worker): profile option `seamless=rail|auto|off` and
+  `ConnectionProfile.remote_apps` (`RemoteApp{id, name, program, args[], working_dir}`; validated on upsert, ids
+  assigned). Core sends the worker `seamless=rail` for `rail`, and for `auto` only when RemoteApps are pinned and the
+  endpoint has not been refused; `rail.initial*` = the program the session starts with (the launch that connected
+  it, profile option `rail.initial`, else the first pinned one: Windows ends a RemoteApp session running nothing).
+  `Session.seamless_source = "rail"`, `rail_state` (`off|negotiating|active|refused|fallback`), `rail_detail`; while
+  active `seamless_mode = region_carved` and `can_launch_apps`. `auto` + `RailStatus{refused}` -> one reconnect as a
+  full desktop, remembered until the endpoint is edited.
+- `ListApps` of a RemoteApp endpoint answers the pinned list (also while disconnected); `LaunchApp{app_id}` sends
+  `LaunchRemoteApp` (arguments quoted into one Windows command line, never a shell string), answered by the worker's
+  result (`NOT_FOUND`, `PERMISSION_DENIED` for the allow list, `UNSUPPORTED`, ...), audited like agent launches. On a
+  disconnected endpoint the launch connects it with that program.
+- RAIL windows are the session's `RemoteWindow`s. A window's own surface (`FrameSurfaceCreated.window_id` from the
+  RDP worker) is kept and relayed like an agent's window surface; until then it is a crop. Window commands: plain
+  ones go to the worker; with `desktop_mode` MOVE is refused, MOVE_RESIZE becomes a resize, MINIMIZE stays local,
+  FULLSCREEN is `UNSUPPORTED`. Icons from `WindowIconData` answer `GetWindowIcon`.
+- `Session.connect_detail`: the worker's `ConnectionStateChanged.detail` while authenticating (e.g.
+  `waiting_for_remote_approval` from the VNC worker for macOS Screen Sharing).
+- Clipboard: a controller paste (`ClientToCore.clipboard_request`) of a lazy offer (RDP announces formats only) now
+  fetches the text from the origin and answers when it arrives.
+- CLI: `rws remoteapp list|add|remove|mode|initial`, `rws endpoint trust <endpoint> <sha256>`, `rws endpoint add
+  --clipboard off|to-remote|from-remote|both`, `rws window close|minimise|focus|move`; `rws endpoint show` prints the
+  tier, the RemoteApp state and an identity awaiting review.
+
 ## Audio (§17)
 
 `rws::audio::AudioPolicyCoordinator` owns the policy: follow focus by default, pins, mix, mute-all, mute on
