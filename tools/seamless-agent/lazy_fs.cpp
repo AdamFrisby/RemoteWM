@@ -62,7 +62,7 @@ struct LazyMount::Impl {
     void fill(const transfer::LazyTree::Node& n, struct stat& st) const {
         std::memset(&st, 0, sizeof st);
         st.st_ino = n.inode;
-        st.st_mode = n.directory ? (S_IFDIR | 0555) : (S_IFREG | 0444);
+        st.st_mode = n.directory ? (S_IFDIR | kLazyDirMode) : (S_IFREG | kLazyFileMode);
         st.st_nlink = n.directory ? 2 : 1;
         st.st_size = static_cast<off_t>(n.size);
         st.st_uid = uid;

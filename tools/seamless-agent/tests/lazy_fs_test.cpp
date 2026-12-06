@@ -119,7 +119,10 @@ TEST(LazyFs, RealMountServesDemandReadsBeforeHydrationThenDetaches) {
     EXPECT_EQ(fs::file_size(files + "/big.bin"), 3u << 20);
     struct stat st{};
     ASSERT_EQ(::stat((files + "/top.txt").c_str(), &st), 0);
-    EXPECT_EQ(st.st_mode & 0777, 0444u);
+    // Ordinary user modes (as the staged files get), not 0444 / 0555: a file manager copies the mode bits.
+    EXPECT_EQ(st.st_mode & 07777, 0644u);
+    ASSERT_EQ(::stat((files + "/d").c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 07777, 0755u);
     EXPECT_EQ(s.receiver->progress().bytesReceived, 0u);
 
     // Read-only.
@@ -157,6 +160,16 @@ TEST(LazyFs, RealMountServesDemandReadsBeforeHydrationThenDetaches) {
     std::vector<std::uint8_t> whole(s.content["big.bin"].size());
     ASSERT_EQ(::pread(fd, whole.data(), whole.size(), 0), static_cast<ssize_t>(whole.size()));
     EXPECT_EQ(whole, s.content["big.bin"]);
+    // A file manager's copy of a file in the lazy view (cp / Thunar copy the mode bits) is an ordinary writable
+    // file. (Copied once the data is here: the rig parks background reads, and top.txt's is one of them.)
+    const std::string copy = s.dir + "/copy-of-top.txt";
+    fs::copy_file(files + "/top.txt", copy, fs::copy_options::overwrite_existing);
+    ASSERT_EQ(::stat(copy.c_str(), &st), 0);
+    EXPECT_TRUE(st.st_mode & S_IWUSR) << std::oct << (st.st_mode & 07777);
+    EXPECT_EQ(st.st_mode & 0111, 0u);
+    const int wfd = ::open(copy.c_str(), O_WRONLY | O_APPEND);
+    EXPECT_GE(wfd, 0) << "the copy must be writable";
+    if (wfd >= 0) ::close(wfd);
     mount->detach();
     EXPECT_FALSE(mounted(files));
     // The open descriptor (through the detached mount) still works ...
@@ -166,6 +179,11 @@ TEST(LazyFs, RealMountServesDemandReadsBeforeHydrationThenDetaches) {
     std::ifstream f(files + "/d/inner.dat", std::ios::binary);
     std::vector<std::uint8_t> inner((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     EXPECT_EQ(inner, s.content["d/inner.dat"]);
+    // Same modes once the paths name the staged files: nothing changes under an application at the switch.
+    ASSERT_EQ(::stat((files + "/d/inner.dat").c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 07777, static_cast<unsigned>(kLazyFileMode));
+    ASSERT_EQ(::stat((files + "/d").c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 07777, static_cast<unsigned>(kLazyDirMode));
     for (int i = 0; i < 100 && !mount->finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     EXPECT_TRUE(mount->finished());
     mount.reset();

@@ -3,14 +3,19 @@
 // mount is detached (fusermount3 -u -z) and the same paths then name the real staged files. Files that an
 // application still has open through the mount keep being served until they are closed.
 //
-// Contents: exactly the manifest's entries (rws::transfer::LazyTree), mode 0444 / 0555, owned by the agent's
-// user, mounted without allow_other (only that user can see it). Reads block until the range has arrived
-// (demand reads jump ahead of background hydration); a disconnected controller or a cancelled transfer makes
-// pending and later reads fail with EIO - never wrong bytes.
+// Contents: exactly the manifest's entries (rws::transfer::LazyTree), mode 0644 / 0755 (the modes the staged
+// files get when they are finalised, so the view does not change under an application and a file manager's copy
+// of a lazy file is an ordinary writable file, not a read-only one), owned by the agent's user. The mount itself
+// is read-only (`ro`: writes fail with EROFS whatever the mode bits say), mounted without allow_other (only that
+// user can see it). Reads block until the range has arrived (demand reads jump ahead of background hydration);
+// a disconnected controller or a cancelled transfer makes pending and later reads fail with EIO - never wrong
+// bytes.
 //
 // Built only when libfuse3 is available (RWS_AGENT_FUSE); available() also needs /dev/fuse and fusermount3 at
 // run time. Without it the agent drops staged copies (it waits until the transfer is complete).
 #pragma once
+#include <sys/types.h>
+
 #include <atomic>
 #include <memory>
 #include <string>
@@ -18,6 +23,10 @@
 #include "rws/transfer/lazy_tree.h"
 
 namespace rws::agent {
+
+// Permission bits of the lazy view: those of finalised staged files / directories (rws::transfer::StagingRoot).
+inline constexpr mode_t kLazyFileMode = 0644;
+inline constexpr mode_t kLazyDirMode = 0755;
 
 class LazyMount {
 public:

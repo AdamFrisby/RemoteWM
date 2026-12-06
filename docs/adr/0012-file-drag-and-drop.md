@@ -149,7 +149,8 @@ Decisions and deviations from the text above:
   tests). Cleanup: every 10 min, transfer directories older than 24 h; unfinished transfers without a
   transfer connection for 10 min are cancelled and deleted.
 - **Lazy tree (Linux).** A read-only FUSE file system (libfuse3 low-level API, multi-threaded, no
-  `allow_other`, `nosuid,nodev,noexec`) is mounted **over the transfer's `files/` directory** when a drop of an
+  `allow_other`, `nosuid,nodev,noexec`; entries show the modes the staged files get, 0644 / 0755, so copies
+  made from the view are ordinary writable files) is mounted **over the transfer's `files/` directory** when a drop of an
   incomplete transfer is requested, so the dropped paths stay valid: when hydration completes the mount is
   detached (`fusermount3 -u -z`) and the same paths name the real staged files; files an application still has
   open through the mount keep being served until closed. Reads block until their range arrives (demand reads first);
@@ -253,8 +254,10 @@ What was built and how it behaves:
   drag-out of RDP windows (copy there and accept from the tray instead); pausing; drag-out on a Wayland
   controller (only X11 / Xvfb); the OS notification (`notify-send` is absent from the test image: only the in-shell
   toast was seen); drops on tiles (implemented, not exercised); whether Mousepad opened dropped files (the drops
-  completed; the editor was not inspected); lazy files of the Linux agent are
-  mode 0444 in the FUSE view, so a file manager that copies from it creates read-only copies (agent finding).
+  completed; the editor was not inspected). Fixed since: lazy files of the Linux agent were mode 0444 / 0555 in
+  the FUSE view, so a file manager that copied from it created read-only copies; the view now shows 0644 / 0755
+  (verified on XFCE: Thunar's copy of a 400 MiB lazy drop is `-rw-r--r--` and writable,
+  `docs/testing/evidence/xfce-lazy-drop-thunar-copy-0644.png`).
 
 Verified end to end (screenshots `docs/architecture/e2e-dnd-*.png`, harness `tests/dnd-e2e/harness.sh`: real
 `rws-core` + `rws-shell` in Desktop mode on Xvfb, real XDND drags with `xdotool` from a local Qt drag source):
