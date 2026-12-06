@@ -80,6 +80,15 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
   (`docs/testing/evidence/unlock-windows-*.png`). Linux: X11 lock screens and the LightDM greeter (root helper) on
   the XFCE VM; GNOME Remote Login documented as the GNOME path; Wayland locks and greeters (KDE, GNOME) not reachable.
 
+- **Windows controller** (ADR 0016): `remotewm-core`, `remotewm-shell` (tiles and Desktop mode), the RDP / VNC / stream
+  workers and the `remotewm` CLI run natively on Windows 10/11 x64 — cross-built from Linux (`scripts/winsdk.sh`),
+  installed per user without administrator rights by `remotewm-setup.exe`. Same security model: named pipes with
+  core-brokered handles, frame rings in fixed-size sections, workers in job objects at Low integrity, a DPAPI-sealed
+  vault. Verified in a Windows 11 VM against the Linux VMs: VNC and RDP tiles, Desktop mode, Win key / Alt+Tab
+  captured for the remote, a file dropped from Explorer, the native stream
+  (`docs/testing/evidence/windows-controller-*.png`, `docs/testing/windows-controller.md`). The installer is not
+  code-signed yet (SmartScreen warns).
+
 ![Desktop mode: windows of four hosts in one window manager](docs/architecture/e2e-desktop-mode.png)
 
 Windows 11 without anything installed: RemoteApp windows in Desktop mode (the File menu is a window of its own),

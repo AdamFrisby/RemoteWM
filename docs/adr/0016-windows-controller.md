@@ -164,9 +164,10 @@ unsigned per-user installs.
 
 - **Qt's pipe buffers**: `QLocalSocket` keeps its own read / write buffers, which are not zeroised; RemoteWM wipes its
   own copies (sensitive frames, decoded chunks). A custom overlapped-pipe transport would close this.
-- **Shell's section access**: core relays the section handle with the access the worker created it with
-  (`DUPLICATE_SAME_ACCESS`), not a reduced `MAP_READ | MAP_WRITE | QUERY` set. Size immutability (the property the
-  seals give) holds regardless; restricting rights is a small change in core's surface relay.
+- **Shell's section access**: core keeps and relays the worker's section with `SECTION_MAP_READ | SECTION_MAP_WRITE |
+  SECTION_QUERY` only (`frame::readerRingFd`). Defence in depth: the section's DACL is the user's, so a same-user
+  process could still open it with more rights; the property the seals give (a size that never changes) holds
+  regardless.
 - **Worker sandbox**: job object + Low IL + process-creation policies, not yet AppContainer. RDP drive redirection
   writes into `%LOCALAPPDATA%\RemoteWM\transfer\…`, which a Low-IL worker cannot write: the folder needs a Low
   mandatory label (or brokering) before drive redirection works on Windows. Untested.

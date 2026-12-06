@@ -817,4 +817,18 @@ std::optional<FrameView> FrameRingReader::acquireLatest(AcquireMode mode) {
     return view;
 }
 
+int readerRingFd(int fd) noexcept {
+#ifdef _WIN32
+    if (fd == -1 || fd == 0)
+        return -1;
+    HANDLE out = nullptr;
+    const BOOL ok =
+        ::DuplicateHandle(::GetCurrentProcess(), LongToHandle(fd), ::GetCurrentProcess(), &out,
+                          SECTION_MAP_READ | SECTION_MAP_WRITE | SECTION_QUERY, FALSE, DUPLICATE_CLOSE_SOURCE);
+    return ok ? HandleToLong(out) : -1;
+#else
+    return fd;
+#endif
+}
+
 }  // namespace remotewm::frame

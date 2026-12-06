@@ -199,6 +199,11 @@ unsigned int requiredRingSeals() noexcept;
 /// (the final reader, FrameRingReader::openFd, validates that). Same error codes as openFd.
 Status checkRingFd(int fd, std::uint64_t announcedBytes = 0);
 
+/// The descriptor core keeps and relays to the reader for a ring received from a worker. Consumes `fd`. POSIX: `fd`
+/// itself (the seals already pin the size). Windows (ADR 0016): a duplicate carrying only map-read / map-write /
+/// query rights (no WRITE_DAC, no SECTION_EXTEND_SIZE, no WRITE_OWNER), the original closed; -1 when that fails.
+int readerRingFd(int fd) noexcept;
+
 /// Worker side. Creates and owns the shared object. Not thread-safe (one producer thread), but safe
 /// against a concurrent FrameRingReader in another thread/process.
 class FrameRingWriter {

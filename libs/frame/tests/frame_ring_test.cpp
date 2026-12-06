@@ -769,6 +769,18 @@ TEST(FrameRingSection, ReaderRejectsReserveWrongSizeAndNonSections) {
     EXPECT_EQ(checkRingFd(-1).error().code, ErrorCode::InvalidArgument);
 }
 
+TEST(FrameRingSection, RelayedHandleCarriesOnlyReaderRights) {
+    auto w = FrameRingWriter::createMemfd(64, 64, 2);
+    ASSERT_TRUE(w);
+    auto dup = w->dupFd();
+    ASSERT_TRUE(dup);
+    const int relayed = readerRingFd(*dup);  // consumes *dup
+    ASSERT_NE(relayed, -1);
+    EXPECT_TRUE(checkRingFd(relayed, w->geometry().totalSize));  // SECTION_QUERY kept
+    auto r = FrameRingReader::openFd(relayed);                   // map read / write kept
+    EXPECT_TRUE(r) << r.error().message;
+}
+
 TEST(FrameRingSection, StressNoTornFrames) {
     auto res = solidStress(3, 3000, true, true);
     EXPECT_EQ(res.errors, 0u);

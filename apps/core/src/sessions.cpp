@@ -856,7 +856,16 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
             int ringFd = -1;
             if (viaFd) {
                 auto& slot = s.surfaceFds[f.surface_id()];
-                slot = vault::UniqueFd(fds.take(0));  // replaces (closes) the previous generation's descriptor
+                // Replaces (closes) the previous generation's descriptor. Windows: the copy core keeps and relays has
+                // only the rights a reader needs (ADR 0016).
+                slot = vault::UniqueFd(frame::readerRingFd(fds.take(0)));
+                if (!slot.valid()) {
+                    s.surfaceFds.erase(f.surface_id());
+                    s.surfaces.erase(f.surface_id());
+                    count("worker_protocol_violations");
+                    s.worker->reject(QStringLiteral("frame ring descriptor cannot be relayed"));
+                    return;
+                }
                 ringFd = slot.get();
                 count("surface_fds_received");
             } else {
