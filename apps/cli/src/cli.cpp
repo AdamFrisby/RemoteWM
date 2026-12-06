@@ -549,6 +549,11 @@ R<void> cmdEndpointShow(Ctx& c) {
     else if (!e->status().seamless_mode().empty() && !e->status().seamless_detail().empty())
         h << "seamless:    " << e->status().seamless_detail() << '\n';
     if (!e->status().tier_upgrade().empty()) h << "with rws-host: " << e->status().tier_upgrade() << '\n';
+    // ADR 0013: which transport shows the desktop (native stream or the RDP/VNC fallback) and why.
+    h << "stream:      " << (e->status().stream_available() ? "available (companion grants scope stream)" : "not available") << '\n';
+    if (!e->status().display_transport().empty())
+        h << "display:     " << e->status().display_transport()
+          << (e->status().display_transport_detail().empty() ? std::string() : " - " + e->status().display_transport_detail()) << '\n';
     {
         v1::ClientToCore ls;
         ls.mutable_list_sessions();

@@ -114,6 +114,11 @@ message EndpointStatus {
   string tier_label = 401;    // "Agentless (RDP)", "Agentless (RDP + RemoteApp)", "Agentless (VNC)", "RWS Host"
   string tier_upgrade = 402;  // what installing rws-host would add ("" = nothing / already installed)
   string seamless_source = 403;  // agent | rail | "" (no seamless windows: shown as a desktop)
+  // RemoteWM native stream (ADR 0013), 450-459: which transport shows the desktop, and why.
+  string display_transport = 450;         // rws_stream | rdp | vnc | companion_rfb | agent_only | "" (no session yet)
+  string display_transport_detail = 451;  // e.g. "RemoteWM stream: udp, tiles-zstd, x11-xdamage-xshm" / "fell back to VNC: ..."
+  bool stream_available = 452;            // the endpoint's companion grants scope `stream` (and the profile allows it)
+  string stream_state = 453;              // "" | starting | connecting | connected | fallback | off (profile stream=off)
 }
 
 message SurfaceInfo {             // lets the shell map frames directly

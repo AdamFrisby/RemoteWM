@@ -81,6 +81,9 @@ struct Options {
     QString dropsDir;
     int dropsMaxAgeS = 24 * 3600;
     int transferConfirmTimeoutMs = 60000;
+    // ADR 0013: how long a native-stream attempt may take (companion call + handshake) before core falls back to
+    // the profile's RDP/VNC transport.
+    int streamConnectTimeoutMs = 12000;
 };
 
 class WindowRingSink;  // seamless_agent.cpp: IWindowFrameSink on rws::frame rings
@@ -276,6 +279,21 @@ struct SessionRt {
     std::string connectDetail;  // ConnectionStateChanged.detail while connecting (e.g. waiting_for_remote_approval)
     struct RailLaunch { std::uint64_t clientSerial = 0, requestId = 0; };
     std::map<std::uint64_t, RailLaunch> railLaunches;  // worker request id -> waiting client
+
+    // ---- RemoteWM native stream, ADR 0013 (stream.cpp). Decided at every explicit connect: when the endpoint's
+    // companion grants scope `stream`, attempts first arm a stream session on the companion and run
+    // rws-stream-worker; any failure before the stream is up falls back to the profile's own transport (RDP / VNC /
+    // agent only) for the rest of this connection, without user action.
+    bool streamWanted = false;
+    bool streamActive = false;     // the current worker is rws-stream-worker (profile.protocol() == RWS_STREAM)
+    std::string streamState;       // "" | starting | connecting | connected | fallback
+    std::string streamDetail;      // transport description, or why it fell back
+    v1::Protocol streamFallbackProtocol = v1::PROTOCOL_UNSPECIFIED;  // the profile's own protocol
+    std::optional<vault::SecureBuffer> streamSecret;  // TLS-exporter session secret for this attempt (one use)
+    std::string streamHost;
+    std::uint16_t streamPort = 0;
+    std::uint64_t streamEpoch = 0; // invalidates companion calls / deadlines of earlier attempts
+    std::uint32_t streamFallbacks = 0;
 
     std::uint64_t inputForwarded = 0;
     std::uint64_t inputDropped = 0;
@@ -571,6 +589,16 @@ private:
     Status launchRemoteApp(ClientState& c, std::uint64_t id, const v1::LaunchAppRequest& req, bool* handled);
     void railSessionReset(SessionRt& s, const std::string& why);
     void fillTier(const v1::Endpoint& e, v1::EndpointStatus* st) const;
+    // ---- RemoteWM native stream, ADR 0013 (stream.cpp)
+    bool streamWantedFor(const v1::Endpoint& e, const v1::ConnectionProfile& p, std::string* why = nullptr) const;
+    void beginStreamAttempt(SessionRt& s);
+    // The stream did not come up: switch this connection to the profile's transport and retry now. False when the
+    // session was not attempting the stream (the caller handles the failure as usual).
+    bool streamFallback(SessionRt& s, const std::string& why);
+    void streamAuth(SessionRt& s, const v1::AuthenticationRequested& req);
+    void streamConnected(SessionRt& s);
+    void adjustConnectForStream(SessionRt& s, v1::Connect* c);
+    void fillStreamStatus(const v1::Endpoint& e, v1::EndpointStatus* st) const;
     // RDP feature wiring (rdp_features.cpp): gateway pins, drive redirection, displays
     std::string gatewayPin(const std::string& profileId) const;
     Status setGatewayPin(const std::string& profileId, const std::string& fingerprint);

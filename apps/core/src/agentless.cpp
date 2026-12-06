@@ -423,7 +423,7 @@ void Core::fillTier(const v1::Endpoint& e, v1::EndpointStatus* st) const {
     bool host = s && s->agent && s->agentProtocol >= 1;
     if (const auto comp = companionForEndpoint(e.id()))
         for (auto sc : comp->record.grantedScopes)
-            host = host || std::string(companion_client::toString(sc)) == "seamless";
+            host = host || std::string(companion_client::toString(sc)) == "seamless" || std::string(companion_client::toString(sc)) == "stream";
     // The mock worker stands in for RDP when it says so (mock.caps_protocol=rdp; tests).
     const bool rdp = p && (p->protocol() == v1::PROTOCOL_RDP ||
                            (p->protocol() == v1::PROTOCOL_FAKE && option(*p, "mock.caps_protocol") == "rdp"));

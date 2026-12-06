@@ -19,7 +19,8 @@ add_library(rws_core_lib STATIC
   src/agentless.cpp
   src/surfaces.cpp
   src/rdp_features.cpp
-  src/transfers.cpp)
+  src/transfers.cpp
+  src/stream.cpp)
 add_library(rws::core_lib ALIAS rws_core_lib)
 target_include_directories(rws_core_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(rws_core_lib

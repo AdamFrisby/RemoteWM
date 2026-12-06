@@ -372,6 +372,7 @@ v1::Endpoint Core::decorated(const v1::Endpoint& e) const {
         if (s->connectedSinceMs) st->set_last_seen_unix_ms(s->connectedSinceMs);
     }
     fillTier(e, st);
+    fillStreamStatus(e, st);
     return out;
 }
 

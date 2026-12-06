@@ -328,6 +328,16 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
     s.identityPending = false;
     bool warnRdp = false;
     s.agentOnly = s.projectionKey.empty() && agentOnlyFor(e, s.profile, s.desktopRequested, &warnRdp);
+    // ADR 0013: a companion that grants `stream` shows the desktop through the native stream (RDP/VNC as fallback).
+    s.streamActive = false;
+    s.streamSecret.reset();
+    s.streamState.clear();
+    s.streamDetail.clear();
+    s.streamWanted = s.projectionKey.empty() && streamWantedFor(e, s.profile, &s.streamDetail);
+    if (s.streamWanted) {
+        s.agentOnly = false;
+        warnRdp = false;  // the stream mirrors the console session; no RDP login takes it over
+    }
     if (warnRdp)
         notify("warning",
                "Opening an RDP session to " + e.display_name().substr(0, 80) +
@@ -343,6 +353,7 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
 void Core::beginAttempt(SessionRt& s) {
     s.attemptWatchdog->start(options_.attemptTimeoutMs);
     if (s.agentOnly) return beginAgentOnlyAttempt(s);  // tier 1: the companion's seamless tunnel is the transport
+    if (s.streamWanted && s.streamState != "fallback") return beginStreamAttempt(s);  // ADR 0013 (stream.cpp)
     if (s.worker && s.helloOk && s.workerLive) {
         sendConnect(s);
         return;
@@ -363,6 +374,7 @@ Status Core::launchWorker(SessionRt& s) {
         case v1::PROTOCOL_RDP: exe = "rws-rdp-worker"; break;
         case v1::PROTOCOL_VNC:
         case v1::PROTOCOL_COMPANION_RFB: exe = "rws-vnc-worker"; break;
+        case v1::PROTOCOL_RWS_STREAM: exe = "rws-stream-worker"; break;
         case v1::PROTOCOL_FAKE: exe = "rws-mock-worker"; break;
         default: return fail(ErrorCode::InvalidArgument, "connection profile has no protocol");
     }
@@ -532,6 +544,7 @@ void Core::sendConnect(SessionRt& s) {
     s.gatewayCredentialReleased = false;
     c->set_seamless_windows(p.seamless_windows());
     adjustConnectForRail(s, c);
+    adjustConnectForStream(s, c);
     s.attemptFingerprint.clear();
     s.attemptIdentityTrusted = false;
     s.credentialReleased = false;
@@ -882,6 +895,7 @@ void Core::onTransportConnected(SessionRt& s) {
     s.attemptWatchdog->stop();
     s.reconnectTimer->stop();
     s.wakeTimer->stop();
+    streamConnected(s);
     s.sched.onConnected(session::Millis{uptime_.elapsed()});
     s.reconnectAttempt = 0;
     s.lastError.Clear();
@@ -926,6 +940,10 @@ void Core::enterIdentityBlocked(SessionRt& s) {
 }
 
 void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, bool crashed) {
+    // ADR 0013: a native-stream attempt that fails before it is up falls back to the profile's transport at once.
+    if (s.streamActive && !session::isConnected(s.sm.state()) &&
+        streamFallback(s, err.message().empty() ? std::string("the stream failed") : err.message()))
+        return;
     railSessionReset(s, "the session was disconnected");
     transfersSessionGone(s, false, {});  // RDP file clipboard transfers do not survive the transport
     const SessionState st = s.sm.state();
@@ -1031,6 +1049,7 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
 
 void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqIn) {
     if (!s.projectionKey.empty()) return projectionAuth(s, reqIn);  // one-time password, never the vault or a prompt
+    if (s.streamActive) return streamAuth(s, reqIn);  // TLS-exporter session secret, never the vault or a prompt
     v1::AuthenticationRequested req = reqIn;
     req.set_prompt(clean(req.prompt()));
     req.set_username_hint(clean(req.username_hint()));

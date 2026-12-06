@@ -91,6 +91,7 @@ enum Protocol {
   PROTOCOL_RDP = 1;
   PROTOCOL_VNC = 2;
   PROTOCOL_COMPANION_RFB = 3;  // companion-tunnelled RFB projection
+  PROTOCOL_RWS_STREAM = 4;     // RemoteWM native low-latency stream (ADR 0013), rws-stream-worker
   PROTOCOL_FAKE = 15;          // test/simulated worker
 }
 
