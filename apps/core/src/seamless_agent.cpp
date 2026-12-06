@@ -1138,6 +1138,12 @@ bool Core::routeWindowInput(SessionRt& s, const v1::InputEnvelope& input) {
                                                        : 0;
     if (window == 0 || !s.agent || !s.windowSurfaceIds.count(window))
         return false;  // session path
+    // ADR 0014: while the endpoint shows its lock / sign-in screen or another secure desktop, the user's agent cannot
+    // inject anything there; only the host service's stream reaches it. Everything goes to the session (the stream).
+    if (s.streamActive && !s.remoteConsole.empty() && s.remoteConsole != "user") {
+        count("seamless_input_to_secure_desktop");
+        return false;
+    }
     if (s.seamlessInputState == "observer") {
         // Another controller owns this desktop's pointer and keyboard. Typing through the desktop
         // session instead would interleave with its input (stuck modifiers, broken drags): drop,
