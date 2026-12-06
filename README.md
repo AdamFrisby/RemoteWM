@@ -1,7 +1,13 @@
-# Remote Workspace Shell (RWS)
+# RemoteWM — Remote Window Manager
 
-Computers are tiles. RWS treats every remote machine (over RDP or VNC) as a live, keyboard-addressable surface on a
-spatial workspace that survives dock/undock, sleep, and endpoint reboots, so your whole fleet feels like one desk.
+Computers are tiles, and their windows are yours. RemoteWM treats every remote machine (over RDP or VNC) as a live,
+keyboard-addressable surface on a spatial workspace that survives dock/undock, sleep, and endpoint reboots, and in
+Desktop mode it manages the remote machines' application windows as local windows, so your whole fleet feels like one
+desk.
+
+Naming: the product is RemoteWM. Binaries, libraries and the code still use the `rws` prefix (`rws-core`,
+`rws-shell`, `rws` CLI) from the original working title, Remote Workspace Shell; the design documents use that title
+too.
 
 **Status: early implementation; the Linux controller works end to end against Linux endpoints.** The design contract is
 [`docs/product/remote-workspace-shell-design.md`](docs/product/remote-workspace-shell-design.md); per-requirement
