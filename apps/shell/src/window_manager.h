@@ -47,6 +47,8 @@ public:
     // Every visible shell window (display windows and seamless windows) composed at its global position.
     QImage grabAll() const;
     QString lastError() const { return m_error; }
+    // Watches a display window's device pixel ratio (fractional scaling, below).
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     struct Entry {

@@ -4,6 +4,7 @@
 #include <QPainter>
 #include <QQmlContext>
 #include <QScreen>
+#include <QTimer>
 #include <algorithm>
 #include <cmath>
 
@@ -12,6 +13,14 @@
 namespace L = remotewm::layout;
 
 namespace {
+// Fractional scaling (KWin 125 %, 150 %): QScreen::devicePixelRatio() is the output's integer wl_output scale (2),
+// while a window on it renders at the real factor (1.25, wp_fractional_scale). The real factor is learnt from the
+// display windows and used for the topology (pixel sizes of tiles, one-off remote resizes). Keyed by screen name.
+QHash<QString, double>& windowScales() {
+    static QHash<QString, double> scales;
+    return scales;
+}
+
 QString S(const char* s) {
     return QString::fromUtf8(s);
 }
@@ -72,6 +81,8 @@ L::Topology WindowManager::topologyFromScreens(bool primaryOnly) {
         d.logical = {static_cast<double>(g.x()), static_cast<double>(g.y()), static_cast<double>(g.width()),
                      static_cast<double>(g.height())};
         d.scale = s->devicePixelRatio() > 0 ? s->devicePixelRatio() : 1.0;
+        if (const auto it = windowScales().constFind(s->name()); it != windowScales().constEnd())
+            d.scale = *it;
         d.pixels = {static_cast<std::int32_t>(std::lround(g.width() * d.scale)),
                     static_cast<std::int32_t>(std::lround(g.height() * d.scale))};
         const int angle = s->angleBetween(s->nativeOrientation(), s->orientation());
@@ -189,7 +200,31 @@ QQuickWindow* WindowManager::createWindow(int displayIndex) {
         return nullptr;
     }
     QQmlEngine::setObjectOwnership(w, QQmlEngine::CppOwnership);
+    w->installEventFilter(this);
     return w;
+}
+
+bool WindowManager::eventFilter(QObject* watched, QEvent* event) {
+    if (m_simulated || (event->type() != QEvent::DevicePixelRatioChange && event->type() != QEvent::Expose))
+        return false;
+    auto* w = qobject_cast<QQuickWindow*>(watched);
+    if (!w || !w->screen() || !w->isExposed())
+        return false;
+    const QString name = w->screen()->name();
+    const double dpr = w->devicePixelRatio();
+    const double screenDpr = w->screen()->devicePixelRatio();
+    const auto it = windowScales().constFind(name);
+    const double known = it == windowScales().constEnd() ? screenDpr : *it;
+    if (dpr > 0 && std::abs(dpr - known) > 0.01) {
+        if (std::abs(dpr - screenDpr) > 0.01)
+            windowScales().insert(name, dpr);
+        else
+            windowScales().remove(name);
+        remotewm::log::info("shell.windows", "display_scale",
+                            {{"screen", name.toStdString()}, {"window_scale", dpr}, {"screen_scale", screenDpr}});
+        QTimer::singleShot(0, this, &WindowManager::screensChanged);  // re-derive the topology (debounced there)
+    }
+    return false;
 }
 
 void WindowManager::placeWindow(QQuickWindow* w, int displayIndex, bool fresh) {

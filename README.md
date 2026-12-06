@@ -237,6 +237,19 @@ Presets: `dev` (RelWithDebInfo, Ninja, ccache), `asan`, `release`. Build a subse
 `REMOTEWM_MODULES="libs/base;libs/layout" scripts/build.sh dev`. Raw equivalent:
 `scripts/dev.sh cmake --preset dev`.
 
+## Install on Ubuntu / Kubuntu (controller)
+
+```sh
+scripts/package-deb.sh              # build/deb/remotewm_<version>_amd64.deb (also a CI artifact)
+sudo apt install ./build/deb/remotewm_*_amd64.deb
+```
+
+Then start "RemoteWM" from the launcher: the first start walks through the setup (Leader key, display mode,
+clipboard default, first machine, connection test). `remotewm-core` runs as a systemd user service
+(`journalctl --user -u remotewm-core`); "Report a problem" in the command palette bundles redacted logs.
+Details: [packaging/linux/README.md](packaging/linux/README.md); tested on Plasma 6.6 Wayland:
+[docs/testing/kde-controller.md](docs/testing/kde-controller.md); long-run robustness: [docs/testing/soak.md](docs/testing/soak.md).
+
 ## Running binaries on the host
 
 The image matches the host distro, so binaries in `build/<preset>/bin/` run directly on an Ubuntu 26.04 host with

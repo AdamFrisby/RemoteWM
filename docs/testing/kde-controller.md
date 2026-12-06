@@ -54,13 +54,18 @@ typed with the new `typefile` verb from the secret files, never on a command lin
 | Leader while a remote has the keyboard: `Ctrl+Space 0` → "NO TARGET"; `<Leader> Esc` releases capture / held keys | ✔ |
 | Report a problem: archive `~/.local/share/remotewm/reports/report-<time>.tar.gz` with shell.log, shell-state.json, versions.json, screenshot.png, manifest.json, core-diagnostics.zip; `grep -F -f` the test accounts' password files over the unpacked archive: no hit; no `10.0.2.2`, no machine name, no user name | ✔ `kde-controller-report-done.png` |
 | Live remote: xrdp (session) and x11vnc (console) of the XFCE VM through TOFU identity review | ✔ |
-| HiDPI / multi-monitor: `kwin_wayland --virtual` with two outputs set to 200 % and 125 % (`kscreen-doctor`), the packaged shell in tiles mode: one window per output, topology of 2 displays, the setup fits a 640x400 logical output | ✔ with a limitation, below |
+| HiDPI / multi-monitor: `kwin_wayland --virtual` with two outputs set to 200 % and 125 % (`kscreen-doctor`), the packaged shell in tiles mode: one window per output, topology of 2 displays (scales 2 and 1.25 after the fix below), the setup fits a 640x400 logical output | ✔ (`--fullscreen`; windowed: below) |
 
 ## Known limitations / not done
 
-- **Fractional scaling**: Qt reports the integer wl_output scale (2) for a 125 % KWin output; the topology then
-  carries scale 2, so a one-off remote resize (`<Leader> Shift+Enter`) on such a display asks for 1.6x the real
-  pixel size. Needs the window's fractional scale (wp_fractional_scale) instead of `QScreen::devicePixelRatio`.
+- **Fractional scaling** (found and fixed): Qt reports the integer wl_output scale (2) for a 125 % KWin output, so
+  the topology carried scale 2 and a one-off remote resize (`<Leader> Shift+Enter`) asked for 1.6x the real pixel
+  size. The shell now learns the real factor from its display window (wp_fractional_scale; log
+  `display_scale screen=Virtual-1 window_scale=1.25 screen_scale=2`) and the topology says 1.25.
+- **Multi-monitor in windowed mode on Wayland**: a client cannot choose the output of a window, so KWin places the
+  per-display windows where it places new windows (both landed on the first output in the virtual-output test;
+  with `--fullscreen` each goes to its own output, `xdg_toplevel.set_fullscreen(output)`). For one window per
+  monitor on Plasma use `--fullscreen` (or move the windows once; KWin remembers nothing for us yet).
 - KDE's global shortcut cannot be a lone Caps Lock / Hyper: with the Caps-as-Hyper Leader the portal keeps the
   shortcut it already had (Ctrl+Space) for "Leader from the background".
 - Not exercised here: a real login (SDDM → autostart → core via `graphical-session.target`), a wallet with a password
