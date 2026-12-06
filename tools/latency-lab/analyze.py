@@ -206,7 +206,7 @@ def charts(resdir, pooled, rows):
     except ImportError:
         print("matplotlib missing: no charts")
         return
-    colours = {"local": "#7f7f7f", "vncviewer": "#2a78b5", "xfreerdp": "#2a78b5", "rws-tiles": "#d9622b",
+    colours = {"local": "#7f7f7f", "vncviewer": "#2a78b5", "xfreerdp": "#6aaee0", "rws-tiles": "#d9622b",
                "rws-desktop": "#b8a12a"}
     profiles = sorted({k[0] for k in pooled}, key=lambda p: ["lan", "loopback", "wifi-good", "wifi-bad"].index(p)
                       if p in ["lan", "loopback", "wifi-good", "wifi-bad"] else 9)
