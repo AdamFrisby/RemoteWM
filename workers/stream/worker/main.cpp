@@ -648,12 +648,12 @@ void Engine::run() {
         if (st::nowNs() - lastStats > 250'000'000) {
             lastStats = st::nowNs();
             const auto s = session.stats();
-            const auto ts = t.stats();
+            const auto tstats = t.stats();
             decoded = s.framesDecoded;
             dropped = s.framesDropped;
-            bytesIn = ts.bytesReceived;
-            bytesOut = ts.bytesSent;
-            rttNs = s.rttNs ? s.rttNs : ts.smoothedRttNs;
+            bytesIn = tstats.bytesReceived;
+            bytesOut = tstats.bytesSent;
+            rttNs = s.rttNs ? s.rttNs : tstats.smoothedRttNs;
             decodeUsAvg = s.framesDecoded ? s.decodeNsTotal / s.framesDecoded / 1000 : 0;
             inputLatUs = s.lastInputAckLatencyNs / 1000;
         }

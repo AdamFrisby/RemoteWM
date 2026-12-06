@@ -26,7 +26,7 @@ void page(std::vector<std::uint8_t>& px, std::uint32_t w, std::uint32_t h, unsig
         }
     for (int y = 100; y + 14 < static_cast<int>(h) * 2; y += 18)
         for (std::uint32_t x = 20; x < w - 40;) {
-            const std::uint32_t word = 6 + rng() % 60;
+            const auto word = static_cast<std::uint32_t>(6 + rng() % 60);
             const int yy = y - scroll;
             if (yy >= 0 && yy + 14 < static_cast<int>(h))
                 for (std::uint32_t c = 0; c < word; c += 7)
@@ -128,8 +128,8 @@ int main(int argc, char** argv) {
             }
             const double k = n ? 1.0 / n : 0;
             std::printf("%-11s %-6s %8.1f %8.2f %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f\n", name.c_str(), load.c_str(),
-                        bytes * k / 1024, ms(conv) * k, ms(up) * k, ms(total - conv - up) * k, ms(total) * k,
-                        ms(dect) * k, ms(rb) * k, ms(dconv) * k);
+                        static_cast<double>(bytes) * k / 1024, ms(conv) * k, ms(up) * k, ms(total - conv - up) * k,
+                        ms(total) * k, ms(dect) * k, ms(rb) * k, ms(dconv) * k);
         }
     }
     std::printf("(ms per frame; encode = time in the encoder after upload; decode includes readback + conversion)\n");

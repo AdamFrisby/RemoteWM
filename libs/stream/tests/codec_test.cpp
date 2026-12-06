@@ -97,13 +97,15 @@ static void videoRoundTrip(Codec c, bool hw) {
         auto e = (*enc)->encode(RawFrame{a.data(), w * 4, w, h, {}, true}, i == 0);
         ASSERT_TRUE(e) << e.error().message;
         ASSERT_FALSE(e->payload.empty()) << "encoder held the frame back (async depth > 1?)";
-        if (i == 0)
+        if (i == 0) {
             EXPECT_TRUE(e->keyframe);
+        }
         auto d = (*dec)->decode(e->payload, e->keyframe, t);
         ASSERT_TRUE(d) << d.error().message;
         EXPECT_TRUE(d->produced) << "decoder delayed output (frame " << i << ")";
-        if (d->produced)
+        if (d->produced) {
             EXPECT_LT(meanAbsDiff(a, out), 20.0) << "frame " << i;
+        }
     }
 }
 

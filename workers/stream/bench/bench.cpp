@@ -465,7 +465,7 @@ private:
         waiting_ = [=, this](const Probe& p, std::uint64_t t) {
             if (!pred(p, t))
                 return false;
-            QTimer::singleShot(0, this, [=] {
+            QTimer::singleShot(0, this, [=, this] {
                 if (token == awaitToken_) {
                     ++awaitToken_;
                     next(true);

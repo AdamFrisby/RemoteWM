@@ -1,6 +1,7 @@
 // Deterministic mutation smoke test over valid seeds (the libFuzzer target runs the same body unbounded).
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <random>
 
 #include "remotewm/stream/codec.h"
@@ -58,8 +59,9 @@ TEST(StreamFuzzSmoke, MutatedMessagesNeverCrash) {
         for (std::size_t i = 0; i < px.size(); ++i)
             px[i] = static_cast<std::uint8_t>(i * 31 / 7);
         auto out = (*e)->encode(RawFrame{px.data(), 800, 200, 130, {}, true}, true);
-        std::vector<std::uint8_t> m{2};
-        m.insert(m.end(), out->payload.begin(), out->payload.end());
+        std::vector<std::uint8_t> m(1 + out->payload.size());
+        m[0] = 2;
+        std::copy(out->payload.begin(), out->payload.end(), m.begin() + 1);
         seeds.push_back(m);
     }
     std::mt19937 rng(42);
