@@ -26,7 +26,7 @@ RUN for p in \
 ENV CCACHE_DIR=/ccache QT_QPA_PLATFORM=offscreen
 WORKDIR /src
 # Late additions (kept in a separate layer so the big layer above stays cached).
-RUN apt-get update && for p in nlohmann-json3-dev libsystemd-dev openssl xauth xkb-data x11-xkb-utils xfonts-base \
+RUN apt-get update && for p in clang-format-21 nlohmann-json3-dev libsystemd-dev openssl xauth xkb-data x11-xkb-utils xfonts-base \
       python3-protobuf lcov zip unzip libqt6svg6 qml6-module-qt-labs-platform qml6-module-qt-labs-settings \
       libx11-dev libxcomposite-dev libxdamage-dev libxfixes-dev libxtst-dev libxext-dev libxcb-ewmh-dev libxcb-icccm4-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-xfixes0-dev libxcb-xtest0-dev libxcb-shm0-dev libxcb-image0-dev libxcb-keysyms1-dev qml6-module-qtquick-particles qml6-module-qt5compat-graphicaleffects libxcb-cursor0 pipewire wireplumber; do \
       apt-get install -y --no-install-recommends "$p" || echo "SKIPPED: $p" >> /skipped-packages.txt; done; \
