@@ -1,6 +1,6 @@
 # remotewm-shell
 
-Qt Quick workspace UI for the Remote Workspace Shell (design §10–§13, §20.2, §27, §28, §36).
+Qt Quick workspace UI for RemoteWM (design §10–§13, §20.2, §27, §28, §36).
 One window per local display; geometry comes from `remotewm::layout`, every key and pointer event goes
 through `remotewm::input::InputRouter`, and everything else is reached only through `ShellBackend`.
 
