@@ -170,6 +170,10 @@ message Session {
   string seamless_source = 400;     // agent | rail | "" : where this session's RemoteWindows come from
   string rail_state = 401;          // RemoteApp: off | negotiating | active | refused | fallback ("" = not RDP)
   string rail_detail = 402;
+  // What the worker is waiting for while connecting (ConnectionStateChanged.detail of CONNECTING ..
+  // AUTHENTICATING), e.g. "waiting_for_remote_approval: ..." while macOS asks someone at the Mac to allow screen
+  // sharing. Cleared once connected or failed.
+  string connect_detail = 403;
 }
 
 // Honest per-session audio state (design 17.1 UI distinctions).

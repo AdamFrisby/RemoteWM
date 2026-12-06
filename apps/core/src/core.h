@@ -251,6 +251,7 @@ struct SessionRt {
     // ---- agentless tier, ADR 0011 (agentless.cpp): RDP RemoteApp
     std::string railState;   // "" (not RDP) | off | negotiating | active | refused | fallback
     std::string railDetail;
+    std::string connectDetail;  // ConnectionStateChanged.detail while connecting (e.g. waiting_for_remote_approval)
     struct RailLaunch { std::uint64_t clientSerial = 0, requestId = 0; };
     std::map<std::uint64_t, RailLaunch> railLaunches;  // worker request id -> waiting client
 

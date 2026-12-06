@@ -10,6 +10,7 @@ Item {
     property string sessionMode: "session"
     property string trustZone: "work"
     property string drive: "off"              // RDP drive redirection: off | ro | rw (§16.6)
+    property string encryption: "required"    // VNC: required | allow (classic VNC auth / Apple auth to a Mac)
     property string companionId: ""           // companion running ON the endpoint ("" = none)
     property string editId: ""
     property bool loading: false
@@ -33,7 +34,7 @@ Item {
         nameField.text = s.name || ""; hostField.text = s.host || ""; userField.text = s.username || ""; macField.text = s.wolMac || ""
         protocol = s.protocol || "RDP"; sessionMode = s.sessionMode || "session"; trustZone = s.trustZone || "work"
         portField.text = s.port > 0 ? String(s.port) : (protocol === "RDP" ? "3389" : "5900")
-        drive = s.driveRedirection || "off"; companionId = s.companionId || ""
+        drive = s.driveRedirection || "off"; companionId = s.companionId || ""; encryption = s.allowUnencrypted ? "allow" : "required"
         gwHostField.text = s.gatewayHost || ""; gwPortField.text = s.gatewayPort > 0 ? String(s.gatewayPort) : ""
         gwUserField.text = s.gatewayUsername || ""; gwDomainField.text = s.gatewayDomain || ""
         secretField.input.clear(); gwSecretField.input.clear()
@@ -43,6 +44,7 @@ Item {
         var spec = { name: nameField.text, protocol: protocol, host: hostField.text, port: parseInt(portField.text),
                      username: userField.text, sessionMode: sessionMode, wolMac: macField.text, trustZone: trustZone,
                      driveRedirection: rdp ? drive : "off", companionId: companionId,
+                     allowUnencrypted: !rdp && encryption === "allow",
                      gatewayHost: rdp ? gwHostField.text : "", gatewayPort: parseInt(gwPortField.text) || 0,
                      gatewayUsername: gwUserField.text, gatewayDomain: gwDomainField.text }
         if (editing) spec.id = editId
@@ -128,7 +130,7 @@ Item {
             }
             Row {
                 spacing: 14
-                Field { id: userField; width: 270; label: "Username"; placeholder: "optional"; onAccepted: dialog.submit() }
+                Field { id: userField; width: 270; label: "Username"; placeholder: dialog.rdp ? "optional" : "macOS: the account name"; onAccepted: dialog.submit() }
                 Field { id: secretField; width: 320; label: dialog.editing ? "Password (empty = keep the stored one)" : "Password (sent once to the vault)"; secret: true; onAccepted: dialog.submit() }
             }
             Row {
@@ -140,6 +142,19 @@ Item {
                 spacing: 14
                 Field { id: macField; width: 270; label: "Wake-on-LAN MAC"; placeholder: "optional · 00:11:22:33:44:55"; onAccepted: dialog.submit() }
                 Segmented { label: "Companion on this endpoint"; options: dialog.companionOptions; value: dialog.companionId; onPicked: (v) => dialog.companionId = v }
+            }
+            // ---- VNC only: encryption. A Mac (Screen Sharing) authenticates with its account name and login password
+            // (Apple auth, not a VNC password); that protects the password only, the session is not encrypted. ----
+            Row {
+                visible: !dialog.rdp
+                spacing: 14
+                Segmented { label: "Encryption"; options: [["required", "Required"], ["allow", "Allow unencrypted (Mac / trusted LAN)"]]; value: dialog.encryption; onPicked: (v) => dialog.encryption = v }
+            }
+            Text {
+                visible: !dialog.rdp && dialog.encryption === "allow"
+                width: parent.width; wrapMode: Text.WordWrap
+                text: "macOS Screen Sharing: Username is the Mac account name and Password its login password (not a VNC password). Apple authentication protects only the password: the session itself is not encrypted, so use it on a trusted network or a tunnel."
+                color: Theme.warn; font.family: Theme.sans; font.pixelSize: Theme.fXs
             }
             // ---- RDP only: gateway (UC-110) and drive redirection (§16.6) ----
             Text { visible: dialog.rdp; text: "RDP GATEWAY · optional"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true; font.letterSpacing: 1.6 }

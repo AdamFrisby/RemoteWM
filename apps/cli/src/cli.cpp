@@ -696,6 +696,9 @@ R<void> cmdEndpointAdd(Ctx& c) {
     p->mutable_security()->set_require_encryption(!allowUnencrypted);
     if (allowUnencrypted) {
         p->mutable_security()->set_allow_legacy_vnc_auth(true);
+        // The VNC worker allows non-encrypting auth (VNC auth, Apple auth types 30/33) off loopback only at this
+        // level: without it a Mac on the LAN is refused with insecure_transport_refused.
+        p->mutable_security()->set_level(v1::SECURITY_LEVEL_ALLOW_UNENCRYPTED);
         (*p->mutable_protocol_options())["allow_unencrypted"] = "true";
     }
 
@@ -2176,7 +2179,10 @@ const std::vector<CommandSpec>& commandTable() {
          "                 [--trust-zone z] [--slot 1-9] [--mac aa:bb:cc:dd:ee:ff] [--relay <relay-name>] [--color #rrggbb]\n"
          "                 [--companion <companion-name>]\n"
          "                 [--gateway host[:port] [--gateway-username u] [--gateway-domain d]] [--drive ro|rw]   (rdp)\n"
-         "                 [--allow-unencrypted] [--option key=value[,key=value]]"},
+         "                 [--allow-unencrypted] [--option key=value[,key=value]]\n"
+         "                 macOS Screen Sharing: --username is the macOS account name and the credential is that\n"
+         "                 account's login password (not a VNC password); Apple auth does not encrypt the session,\n"
+         "                 so off a tunnel it needs --allow-unencrypted"},
         {"endpoint", "remove", 1, 1, "rws endpoint remove <alias-or-id>"},
         {"endpoint", "test", 1, 1, "rws endpoint test <alias-or-id> [--timeout s]"},
         {"endpoint", "wake", 1, 1, "rws endpoint wake <alias-or-id> [--wait [--timeout s]]"},

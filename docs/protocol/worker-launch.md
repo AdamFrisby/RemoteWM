@@ -118,3 +118,16 @@ Workers emit `ConnectionStateChanged`, `CapabilitiesChanged` (only what was actu
 increasing sequence and a monotonic timestamp. A worker exits when its IPC connection closes (no orphan sessions)
 or on `Shutdown`. Reconnect policy lives in core: after a transport drop the worker reports the state and waits for
 a new `Connect` (or exits and is relaunched). Worker crash affects one session only.
+
+## Protocol options (non-secret, `Connect.protocol_options`)
+Selected options the workers honour; unknown keys are ignored.
+
+| Option | Worker | Values | Meaning |
+|---|---|---|---|
+| `vnc.apple_auth` | VNC | `off` \| `dh` (default) \| `rsa` | Apple Remote Desktop authentication to macOS Screen Sharing: `dh` = type 30 (Diffie-Hellman), `rsa` = type 33 (RSA key exchange), `off` = never offer it. The username is the macOS account name and the secret its login password (not a VNC password). Apple auth protects the password against passive eavesdropping only: the session itself is NOT encrypted, so off loopback / a tunnel it is only allowed when the profile's `SecurityPolicy.level` is `SECURITY_LEVEL_ALLOW_UNENCRYPTED` (CLI `endpoint add --allow-unencrypted`), else the connection fails with `insecure_transport_refused`. |
+| `vnc.approval_timeout_s` | VNC | 5 .. 600 (default 120) | How long the worker waits while macOS asks someone at the Mac to allow screen sharing. Meanwhile it reports `ConnectionStateChanged{AUTHENTICATING, detail = "waiting_for_remote_approval: ..."}`; core forwards that as `Session.connect_detail` and the shell shows "Waiting for someone at the Mac to allow screen sharing…" with Cancel (`session.disconnect`). |
+| `seamless` | RDP | `rail` \| `auto` \| `off` (default) | RemoteApp (RAIL, ADR 0011). Core sends the effective value (`auto` becomes `rail` only when the profile pins RemoteApps, `off` after a refusal). The worker reports `RailStatus`, RAIL windows as `WindowAdded/Changed/Removed` (crops of the desktop surface), answers `LaunchRemoteApp` with `RemoteAppLaunchResult` and executes `WindowCommand`s. |
+| `rail.initial`, `rail.initial_dir`, `rail.initial_args` | RDP | program / directory / one quoted command line | Set by core from the RemoteApp named by profile option `rail.initial`: executed right after the RAIL handshake; its result decides `active` vs `refused`. |
+| `rail.gfx` | RDP | `on` | Keep RDPGFX in RemoteApp mode (off by default: window-mapped GFX surfaces are not drawn into the desktop surface yet). |
+| `rdp.audio` | RDP | `off` | Do not negotiate rdpsnd. |
+| `rdp.security` | RDP | `nla` \| `tls` | Force NLA or TLS-only (TLS-only is ignored when the profile requires NLA). |

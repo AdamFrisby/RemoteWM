@@ -99,6 +99,7 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
                             : railActive(s)                                                      ? "rail"
                                                                                                  : "");
     out.set_rail_state(s.railState);
+    out.set_connect_detail(s.connectDetail);
     out.set_rail_detail(s.railDetail);
     out.set_state(static_cast<v1::SessionState>(static_cast<int>(s.sm.state()) + 1));
     out.set_visibility(session::isConnected(s.sm.state()) ? effectiveTier(s) : v1::VISIBILITY_TIER_DISCONNECTED);
@@ -635,13 +636,20 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
                 case v1::WORKER_CONNECTION_STATE_RESOLVING:
                 case v1::WORKER_CONNECTION_STATE_CONNECTING:
                 case v1::WORKER_CONNECTION_STATE_NEGOTIATING_SECURITY:
-                case v1::WORKER_CONNECTION_STATE_AUTHENTICATING:
+                case v1::WORKER_CONNECTION_STATE_AUTHENTICATING: {
+                    const std::string detail = clean(c.detail(), 240);
+                    const bool detailChanged = detail != s.connectDetail;
+                    s.connectDetail = detail;
                     if (s.sm.state() == SessionState::Probing) {
                         applyEvent(s, SessionEvent::EndpointReachable);
                         publishSession(s);
+                    } else if (detailChanged) {
+                        publishSession(s);
                     }
                     break;
+                }
                 case v1::WORKER_CONNECTION_STATE_CONNECTED:
+                    s.connectDetail.clear();
                     onTransportConnected(s);
                     break;
                 case v1::WORKER_CONNECTION_STATE_DISCONNECTED:
@@ -650,6 +658,7 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
                     // reviewing the identity): it no longer waits for a CertificateDecision, so a later
                     // accept must start a fresh attempt instead of answering a dead request.
                     s.workerAwaitsIdentity = false;
+                    s.connectDetail.clear();
                     v1::Error err = c.error();
                     err.set_message(clean(err.message()));
                     if (err.code() == v1::ERROR_CODE_OK) {

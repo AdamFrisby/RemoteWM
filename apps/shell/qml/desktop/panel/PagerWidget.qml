@@ -96,11 +96,15 @@ Item {
                         objectName: "pagerRemote-" + cell.desktopIndex
                         sourceComponent: Item {
                             Rectangle { anchors.fill: parent; color: Qt.tint(Theme.surface0, Theme.alpha(cell.hostColor, 0.30)) }
-                            WindowThumbnail {
+                            // Loaded by URL: the panel also runs without the shell's render module (gallery, tests).
+                            Loader {
                                 anchors.fill: parent
                                 visible: cell.modelData.online === true
-                                windowId: cell.modelData.online === true ? (cell.modelData.windowId || "") : ""
-                                revision: cell.modelData.thumbRevision || 0
+                                source: cell.modelData.online === true ? Qt.resolvedUrl("WindowThumbnail.qml") : ""
+                                onLoaded: {
+                                    item.windowId = Qt.binding(function () { return cell.modelData.windowId || "" })
+                                    item.revision = Qt.binding(function () { return cell.modelData.thumbRevision || 0 })
+                                }
                             }
                             Rectangle { width: parent.width; height: 2; color: cell.hostColor }
                             Text {

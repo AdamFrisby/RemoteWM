@@ -1061,6 +1061,11 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
             detail = S("Attempt %1").arg(s->reconnect_attempt()) + (detail.isEmpty() ? QString() : S(" · ") + detail);
         if (s->remote_locked() && isLive(s->state()))
             detail = S("Remote session is locked");
+        // macOS Screen Sharing asks someone at the Mac to allow the connection (the worker waits for it).
+        if (Q(s->connect_detail()).startsWith(S("waiting_for_remote_approval")) && !isLive(s->state())) {
+            state = S("Waiting for approval");
+            detail = S("Waiting for someone at the Mac to allow screen sharing…");
+        }
         if (fresh == S("stale") && isLive(s->state()) && detail.isEmpty())
             detail = S("No fresh frame from the endpoint: the image below is the last one received");
     } else if (e.status().reachability() == v1::REACHABILITY_WAKING)
@@ -2902,6 +2907,7 @@ QVariantMap CoreBackend::endpointSpec(const QString& endpointId) const {
             {S("gatewayUsername"), p ? Q(p->gateway_username()) : QString()},
             {S("gatewayDomain"), p ? Q(p->gateway_domain()) : QString()},
             {S("companionId"), hexId(e.companion_id())},
+            {S("allowUnencrypted"), p && p->security().level() == v1::SECURITY_LEVEL_ALLOW_UNENCRYPTED},
             {S("hasCredential"), p && !p->credential_id().empty()},
             {S("hasGatewayCredential"), p && !p->gateway_credential_id().empty()}};
 }
@@ -2995,6 +3001,18 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
         p->set_session_mode(console ? v1::SESSION_MODE_CONSOLE_MIRROR : v1::SESSION_MODE_SESSION);
     p->set_username(pending.username);
     p->set_is_default(true);
+    // VNC without encryption (classic VNC auth, or Apple auth to a Mac, which protects only the password): an explicit
+    // opt-in. The VNC worker refuses non-encrypting auth off loopback unless the level says so.
+    if (pending.vnc) {
+        const bool allow = spec.value(S("allowUnencrypted")).toBool();
+        p->mutable_security()->set_require_encryption(!allow);
+        p->mutable_security()->set_allow_legacy_vnc_auth(allow);
+        p->mutable_security()->set_level(allow ? v1::SECURITY_LEVEL_ALLOW_UNENCRYPTED : v1::SECURITY_LEVEL_UNSPECIFIED);
+        if (allow)
+            (*p->mutable_protocol_options())["allow_unencrypted"] = "true";
+        else
+            p->mutable_protocol_options()->erase("allow_unencrypted");
+    }
     // RDP Gateway (UC-110) and drive redirection (§16.6). The gateway has its own user and its own credential.
     p->set_gateway_host(gwHost.toStdString());
     p->set_gateway_port(gwHost.isEmpty() ? 0u : static_cast<quint32>(gwPort > 0 ? gwPort : 443));

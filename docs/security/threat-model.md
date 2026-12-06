@@ -28,6 +28,19 @@ network (hostile). Companion/relay is a separate authenticated trust domain.
 | Hidden-workspace exposure | Projection captures wrong desktop | Stable identity, no fallback, shield on ambiguity | VDESK-004, VDESK-005 |
 | Projection control crossover | Input reaches the physical console | One input owner, isolation tests | VDESK-007 |
 
+### Agentless endpoints (ADR 0011)
+
+- **macOS Screen Sharing (Apple auth, RFB types 30 / 33)** protects the account password against passive
+  eavesdropping only; the screen and keystrokes travel unencrypted. The VNC worker therefore allows it off loopback /
+  a companion tunnel only for profiles at `SECURITY_LEVEL_ALLOW_UNENCRYPTED` (an explicit per-endpoint opt-in,
+  CLI `--allow-unencrypted`, shell "Allow unencrypted (Mac / trusted LAN)"). Use it on trusted networks or through
+  a tunnel.
+- **RDP RemoteApp (RAIL)**: window orders, titles, icons and application ids from the server are hostile input
+  (bounded window count, rects, titles, icon sizes; malformed orders change nothing). Programs are launched only
+  from the user's own pinned list (`ConnectionProfile.remote_apps`), with fields validated (no quotes in a path,
+  alias charset, no control characters) and arguments quoted by core into one Windows command line
+  (CommandLineToArgvW rules): no shell string is ever built from user input.
+
 ## Secure coding rules
 
 Untrusted network input; checked arithmetic; max framebuffer, clipboard and message sizes; no remote text in format

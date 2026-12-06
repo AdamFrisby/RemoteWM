@@ -87,6 +87,13 @@ Item {
                     }
                 }
             }
+            // macOS Screen Sharing: the worker waits (vnc.approval_timeout_s) for someone at the Mac to allow it.
+            PillButton {
+                visible: overlay.ep.state === "Waiting for approval"
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Cancel"
+                onActivated: backend.invokeCommand("session.disconnect", { endpoint: overlay.ep.id })
+            }
             Row {
                 visible: !overlay.compact && hint.text !== ""
                 spacing: 6
