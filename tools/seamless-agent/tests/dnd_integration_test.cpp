@@ -271,18 +271,37 @@ TEST_F(DndFixture, DragOutOfARealQtSourcePullsTheFilesByteExact) {
     ASSERT_NE(source, 0u);
     const auto w = find("DragSource");
     ASSERT_TRUE(w);
-    // The user presses in the remote window and drags towards its right edge (through the agent, as the shell would).
-    EXPECT_EQ(resultOf(client_->sendPointer(source, {PointerInput::Action::ButtonDown, 100, 100, 1})), "ok");
-    for (int x = 110; x <= 280; x += 10) {
-        (void)client_->sendPointer(source, {PointerInput::Action::Move, x, 100});
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    // ... and the local pointer leaves the window frame with the button held.
-    auto out = client_->dragOut(source, {280, 100}, 1);
-    ASSERT_TRUE(out);
-    ASSERT_TRUE(until([&] { return result(*out).has_value(); }, 10000));
-    ASSERT_TRUE(result(*out)->ok) << result(*out)->error;
+    // The user presses in the remote window and drags towards its right edge (through the agent, as the shell
+    // would), and the local pointer leaves the window frame with the button held. Now and then Qt's drag starts but
+    // never enters the agent's catch window (drag_out answers no_drag; seen ~1 in 4 gestures in CI and locally):
+    // release and redo the gesture, as a user would (the source reports an ignored drop, which is discarded).
+    // Any other answer fails.
+    const auto dragOutAt = [&](int y) -> std::string {
+        std::string error;
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            if (attempt > 0) {
+                (void)client_->sendPointer(source, {PointerInput::Action::ButtonUp, 280, y, 1});
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                fs::remove(report);
+            }
+            EXPECT_EQ(resultOf(client_->sendPointer(source, {PointerInput::Action::ButtonDown, 100, y, 1})), "ok");
+            for (int x = 110; x <= 280; x += 10) {
+                (void)client_->sendPointer(source, {PointerInput::Action::Move, x, y});
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            auto out = client_->dragOut(source, {280, y}, 1);
+            if (!out)
+                return "drag_out request failed";
+            if (!until([&] { return result(*out).has_value(); }, 10000))
+                return "drag_out never answered";
+            error = result(*out)->ok ? std::string() : result(*out)->error;
+            if (error != "no_drag")
+                break;
+        }
+        return error;
+    };
+    ASSERT_EQ(dragOutAt(100), "");
     const auto* ready = lastEvent<DragSourceReady>();
     ASSERT_TRUE(ready);
     EXPECT_EQ(ready->source.files, 2u);
@@ -304,15 +323,7 @@ TEST_F(DndFixture, DragOutOfARealQtSourcePullsTheFilesByteExact) {
     EXPECT_TRUE(fs::exists(scratch_ + "/remote/alpha.bin"));
     // A second drag-out that is cancelled: the source sees an ignored drop.
     fs::remove(report);
-    EXPECT_EQ(resultOf(client_->sendPointer(source, {PointerInput::Action::ButtonDown, 100, 120, 1})), "ok");
-    for (int x = 110; x <= 280; x += 10) {
-        (void)client_->sendPointer(source, {PointerInput::Action::Move, x, 120});
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    auto out2 = client_->dragOut(source, {280, 120}, 1);
-    ASSERT_TRUE(until([&] { return result(*out2).has_value(); }, 10000));
-    ASSERT_TRUE(result(*out2)->ok) << result(*out2)->error;
+    ASSERT_EQ(dragOutAt(120), "");
     auto id2 = tr::TransferId::parse(lastEvent<DragSourceReady>()->source.transfer);
     ASSERT_TRUE(id2);
     EXPECT_NE(*id2, *id);
