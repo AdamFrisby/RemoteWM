@@ -64,6 +64,15 @@ bool waitFor(const std::function<bool()>& pred, int timeoutMs) {
     return pred();
 }
 
+// ASan/UBSan builds run remotewm-core several times slower and keep freed memory in quarantine, so the
+// throughput, latency and memory budgets only mean something in an unsanitised build. The functional
+// checks (nothing lost, nothing leaked: fds, rings, processes) run everywhere.
+#ifdef REMOTEWM_SANITIZED_BUILD
+constexpr bool kCheckBudgets = false;
+#else
+constexpr bool kCheckBudgets = true;
+#endif
+
 // ---- /proc sampling ----
 double kbToMb(long kb) {
     return static_cast<double>(kb) / 1024.0;
@@ -455,10 +464,12 @@ TEST_F(PerfWorkload, EightSessionsCoreCpuRssAndInputLatency) {
     EXPECT_TRUE(waitAllConnected(5000)) << "every session must still be connected";
     EXPECT_EQ(focused->input_dropped(), 0u);
     EXPECT_EQ(focused->input_forwarded(), inputSent_) << "no input event may be lost on the way to the focused worker";
-    EXPECT_LT(focused->input_route_latency_us_avg(), 5000u) << "routing must stay far below a frame";
-    EXPECT_GT(focused->relay_fps_x10(), 300u) << "the focused session must not be starved by background ones";
-    EXPECT_LT(cpuPct, 60.0);
-    EXPECT_LT(after.rssKb, 256 * 1024);
+    if (kCheckBudgets) {
+        EXPECT_LT(focused->input_route_latency_us_avg(), 5000u) << "routing must stay far below a frame";
+        EXPECT_GT(focused->relay_fps_x10(), 300u) << "the focused session must not be starved by background ones";
+        EXPECT_LT(cpuPct, 60.0);
+        EXPECT_LT(after.rssKb, 256 * 1024);
+    }
     for (const auto& m : diag.session_metrics())
         if (m.visibility() == v1::VISIBILITY_TIER_HIDDEN_PERSISTENT) {
             EXPECT_EQ(m.relay_fps_x10(), 0u) << "hidden sessions are suppressed";
@@ -569,8 +580,10 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
     EXPECT_LE(end.fds, baseline.fds + 4) << "file descriptors leaked in remotewm-core";
     EXPECT_LE(end.threads, baseline.threads + 2);
     // Memory: bounded growth over the baseline (allocator noise allowed, a per-kill leak is not).
-    EXPECT_LT(end.rssKb, baseline.rssKb + 16 * 1024 + baseline.rssKb / 4) << "remotewm-core RSS grew without bound";
-    if (samples.size() >= 4) {
+    if (kCheckBudgets) {
+        EXPECT_LT(end.rssKb, baseline.rssKb + 16 * 1024 + baseline.rssKb / 4) << "remotewm-core RSS grew without bound";
+    }
+    if (kCheckBudgets && samples.size() >= 4) {
         const long firstHalf = samples[samples.size() / 2 - 1].rssKb, last = samples.back().rssKb;
         EXPECT_LT(last, firstHalf + 8 * 1024) << "RSS still climbing in the second half of the soak";
     }
