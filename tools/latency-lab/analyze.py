@@ -194,6 +194,7 @@ def main():
             w.writerow([fmt(a[k]) for k in h])
     json.dump(added, open(os.path.join(resdir, "added.json"), "w"), indent=1)
     charts(resdir, pooled, all_rows)
+    tables_md(resdir, flat, added)
     print(f"{len(cells)} cells -> {resdir}")
 
 
@@ -254,6 +255,41 @@ def charts(resdir, pooled, rows):
         fig.tight_layout()
         fig.savefig(os.path.join(resdir, f"cdf-key-{prof}.png"))
         plt.close(fig)
+
+
+def tables_md(resdir, flat, added):
+    """Markdown tables for docs/performance/latency.md."""
+    order = ["lan", "loopback", "wifi-good", "wifi-bad"]
+    cl = ["local", "vncviewer", "xfreerdp", "rws-tiles", "rws-desktop"]
+    def f(v, d=1):
+        try:
+            return f"{float(v):.{d}f}"
+        except (TypeError, ValueError):
+            return "-"
+    out = []
+    for prof in order + sorted({r["profile"] for r in flat} - set(order)):
+        rows = [r for r in flat if r["profile"] == prof]
+        if not rows:
+            continue
+        out.append(f"\n#### Profile `{prof}` (ms; input = t_recv - t0, display = t1 - t_paint)\n")
+        out.append("| server | scenario | client | n | p50 | p95 | p99 | max | input p50 | display p50 | load |")
+        out.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+        rows.sort(key=lambda r: (r["server"], r["scenario"], cl.index(r["client"]) if r["client"] in cl else 9, r["rep"]))
+        for r in rows:
+            extra = ""
+            if r["scenario"] == "anim":
+                extra = f" (drop {f(r.get('drop_frac'), 3)}, interval p95 {f(r.get('interval_p95'))})"
+            out.append(f"| {r['server']} | {r['scenario']}{extra} | {r['client']} | {r.get('n') or '-'} | {f(r.get('p50'))} | "
+                       f"{f(r.get('p95'))} | {f(r.get('p99'))} | {f(r.get('max'))} | {f(r.get('input_p50'), 2)} | "
+                       f"{f(r.get('display_p50'))} | {(r.get('loadavg_before') or '-').split(' ')[0]} |")
+    out.append("\n#### RWS added latency (RWS minus native client, same server/profile/scenario; ms)\n")
+    out.append("| profile | server | scenario | client | native | native p50 | RWS p50 | **added p50** | native p95 | RWS p95 | **added p95** |")
+    out.append("|---|---|---|---|---|---:|---:|---:|---:|---:|---:|")
+    added = sorted(added, key=lambda a: (order.index(a["profile"]) if a["profile"] in order else 9, a["server"], a["scenario"], a["client"]))
+    for a in added:
+        out.append(f"| {a['profile']} | {a['server']} | {a['scenario']} | {a['client']} | {a['native']} | {f(a['native_p50'])} | "
+                   f"{f(a['rws_p50'])} | **{f(a['added_p50'])}** | {f(a['native_p95'])} | {f(a['rws_p95'])} | **{f(a['added_p95'])}** |")
+    open(os.path.join(resdir, "tables.md"), "w").write("\n".join(out) + "\n")
 
 
 if __name__ == "__main__":

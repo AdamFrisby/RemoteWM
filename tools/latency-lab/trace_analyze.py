@@ -52,7 +52,7 @@ def read_pcap(path, port):
     return pk
 
 
-STRACE = re.compile(r"^(\d+)\s+(\d+\.\d+)\s+(?:<\.\.\. )?(\w+)(?:\(| resumed>)(.*?)=\s*(-?\d+)")
+STRACE = re.compile(r"^(\d+)\s+(\d+\.\d+)\s+(?:<\.\.\. )?(\w+)(?:\(| resumed>)(.*)\s=\s(-?\d+)(?:\s.*)?$")
 
 
 def read_strace(path, off):

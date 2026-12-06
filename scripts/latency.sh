@@ -59,10 +59,10 @@ clock_check() { # $1 = output dir
 run_lab() { # $1 = output dir
   local out=$1
   local env=()
-  for v in PROFILES SERVERS CLIENTS SCENARIOS SAMPLES ANIM_S REPEAT CELLS_FILTER CLIENT_SETTLE_S RWS_SHELL_ARGS; do
+  for v in PROFILES SERVERS CLIENTS SCENARIOS SAMPLES ANIM_S REPEAT CELLS_FILTER CLIENT_SETTLE_S RWS_SHELL_ARGS RWS_SHELL_ENV; do
     [ -n "${!v:-}" ] && env+=(-e "$v=${!v}")
   done
-  docker run --rm --name "$NAME" --init --cap-add NET_ADMIN --shm-size 2g \
+  docker run --rm --name "$NAME" --init --cap-add NET_ADMIN --cap-add SYS_PTRACE --shm-size 2g \
       -v "$LABSRC:/lab:ro" -v "$LABBIN:$LABBIN:ro" -v "$(rws_bin):$(rws_bin):ro" -v "$out:/out" \
       -e LAB_BIN="$LABBIN" -e RWS_BIN="$(rws_bin)" -e OUT=/out "${env[@]}" \
       "$IMAGE" bash /lab/lab.sh

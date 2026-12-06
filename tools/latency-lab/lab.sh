@@ -205,7 +205,7 @@ client_up() { # client_up <client> <server>
       "$RWS_BIN/rws" endpoint connect lab >>"$OUT/proc-rws-cli.log" 2>&1 || log "rws endpoint connect returned $?"
       local mode=tiles; [ "$c" = rws-desktop ] && mode=desktop
       # identity review (RDP TLS, trust on first use) is answered through the shell's script interface
-      start rws-shell env DISPLAY=$CDISP QT_QPA_PLATFORM=xcb LANG=C.UTF-8 "$RWS_BIN/rws-shell" --mode $mode \
+      start rws-shell env DISPLAY=$CDISP QT_QPA_PLATFORM=xcb LANG=C.UTF-8 ${RWS_SHELL_ENV:-} "$RWS_BIN/rws-shell" --mode $mode \
           --size "$(client_screen "$s")" --config "$st/shell.json" ${RWS_SHELL_ARGS:-}
       if [ "$(server_proto "$s")" = rdp ]; then
         # first connection to the self-signed lab server: click the blocking overlay (= review), then T (trust)

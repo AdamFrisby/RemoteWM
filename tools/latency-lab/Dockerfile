@@ -5,6 +5,6 @@
 ARG BASE=rws-dev
 FROM ${BASE}
 USER root
-RUN apt-get update && for p in tigervnc-viewer python3-numpy python3-matplotlib sysstat; do \
+RUN apt-get update && for p in tigervnc-viewer python3-numpy python3-matplotlib sysstat strace ethtool; do \
       apt-get install -y --no-install-recommends "$p" || echo "SKIPPED: $p"; done; \
     rm -rf /var/lib/apt/lists/*
