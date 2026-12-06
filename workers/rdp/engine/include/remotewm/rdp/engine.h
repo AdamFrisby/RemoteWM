@@ -43,7 +43,7 @@ struct RdpCallbacks {
     std::function<CertDecision(const CertificateInfo&)> onCertificate;
     std::function<void(const RdpCapabilities&)> onCapabilities;  // after connect and on change
     std::function<void(const PointerShape&)> onPointerShape;
-    std::function<void(PointerMode)> onPointerMode;              // Hidden / SystemDefault
+    std::function<void(PointerMode)> onPointerMode;                           // Hidden / SystemDefault
     std::function<void(std::uint32_t x, std::uint32_t y)> onPointerPosition;  // server warp
     // ---- display ----
     std::function<void(const MonitorLayout&)> onMonitorLayout;  // after connect and whenever it changes
@@ -72,8 +72,8 @@ struct RdpCallbacks {
     // RemoteApp over RDPGFX: the pixels of one window's VISIBLE part (the RemoteWindow rect), BGRX rows of
     // `stride` bytes, with the damaged rects (window-local). Called on the engine thread while the pointer is valid;
     // width == 0 means the window's pixels are gone (window removed / channel closed).
-    std::function<void(std::uint32_t windowId, std::uint32_t width, std::uint32_t height, const std::vector<Rect>& damage,
-                       const std::uint8_t* bgrx, std::uint32_t stride)>
+    std::function<void(std::uint32_t windowId, std::uint32_t width, std::uint32_t height,
+                       const std::vector<Rect>& damage, const std::uint8_t* bgrx, std::uint32_t stride)>
         onRailWindowPixels;
     // ---- clipboard files (ADR 0012) ----
     std::function<void(std::uint64_t offerId, ClipFilesEvent, std::uint64_t bytesServed, std::uint64_t reads,
@@ -82,7 +82,8 @@ struct RdpCallbacks {
     // The server's clipboard holds files (FileGroupDescriptorW, decoded and validated), or no longer does (empty
     // list, error ""). error != "": a list was announced but could not be used. listSerial names the list for
     // requestRemoteFile().
-    std::function<void(std::uint64_t listSerial, std::vector<ClipFileEntry> entries, std::string error)> onRemoteClipboardFiles;
+    std::function<void(std::uint64_t listSerial, std::vector<ClipFileEntry> entries, std::string error)>
+        onRemoteClipboardFiles;
     // Answer to requestRemoteFile(): exactly the requested bytes (fewer only at the end of the file).
     std::function<void(std::uint64_t requestId, Result<std::vector<std::uint8_t>>)> onRemoteFileData;
 };
@@ -112,12 +113,12 @@ public:
 
     // ---- input (thread-safe; queued to the engine thread). Unavailable unless Connected. ----
     Status sendKey(std::uint8_t scancode, bool extended, bool down);
-    Status sendUnicode(char16_t codeUnit, bool down);         // Unsupported if not negotiated
+    Status sendUnicode(char16_t codeUnit, bool down);  // Unsupported if not negotiated
     Status sendMouseMove(std::uint16_t x, std::uint16_t y);
     Status sendMouseButton(MouseButton b, bool down, std::uint16_t x, std::uint16_t y);
     Status sendWheel(std::int32_t delta, bool horizontal, std::uint16_t x, std::uint16_t y);  // 120/notch
     Status sendRelativeMouse(std::int16_t dx, std::int16_t dy);  // Unsupported if not negotiated
-    Status releaseAllKeys();   // key-up for every tracked pressed scancode
+    Status releaseAllKeys();                                     // key-up for every tracked pressed scancode
     Status sendCtrlAltDel();
     std::size_t pressedKeyCount() const;
 
@@ -130,7 +131,7 @@ public:
     // against the server's limits). Unsupported if the channel was not negotiated or the server
     // allows fewer monitors.
     Status requestMonitorLayout(const std::vector<MonitorRequest>& monitors, bool force = true);
-    MonitorLayout monitorLayout() const;  // layout currently in effect
+    MonitorLayout monitorLayout() const;          // layout currently in effect
     Status setOutputSuppressed(bool suppressed);  // Unsupported if not negotiated
     Status requestRefresh();
 
@@ -149,11 +150,13 @@ public:
     // Puts files on the remote clipboard (replaces any other offer): FileGroupDescriptorW + Preferred DropEffect
     // (copy). The server reads them with FileContentsRequest, served from `source` on the engine thread, clamped to
     // the declared sizes. Unsupported unless capabilities().clipboardFiles. Events: onClipboardFilesEvent.
-    Status setClipboardFiles(std::uint64_t offerId, std::vector<ClipFileEntry> entries, std::shared_ptr<ClipFileSource> source);
+    Status setClipboardFiles(std::uint64_t offerId, std::vector<ClipFileEntry> entries,
+                             std::shared_ptr<ClipFileSource> source);
     Status clearClipboardFiles(std::uint64_t offerId);  // takes it off the remote clipboard if it is still there
     // Reads a range of a file of the server's current list (onRemoteClipboardFiles); the answer arrives through
     // onRemoteFileData. length <= kMaxFileContentsChunk.
-    Result<std::uint64_t> requestRemoteFile(std::uint64_t listSerial, std::uint32_t index, std::uint64_t offset, std::uint32_t length);
+    Result<std::uint64_t> requestRemoteFile(std::uint64_t listSerial, std::uint32_t index, std::uint64_t offset,
+                                            std::uint32_t length);
 
     // ---- RemoteApp (RAIL, ADR 0011). Unavailable until the RAIL handshake completed. ----
     Status railExecute(std::uint64_t requestId, const RailExec& exec);  // validated with validateRailExec
@@ -162,12 +165,13 @@ public:
     // Moves / resizes so that the window's VISIBLE part covers visibleRect (desktop pixels).
     Status railMoveWindow(std::uint32_t windowId, const Rect& visibleRect);
 
-    static std::string freerdpVersion();        // runtime library version
-    static std::string freerdpBuildVersion();   // headers this engine was compiled against
+    static std::string freerdpVersion();       // runtime library version
+    static std::string freerdpBuildVersion();  // headers this engine was compiled against
     // Whether the linked FreeRDP can decode RDPGFX H.264 (probed once per process, thread-safe).
     static H264Support h264Support();
 
     struct Impl;
+
 private:
     std::unique_ptr<Impl> impl_;
 };

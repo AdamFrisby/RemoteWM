@@ -18,7 +18,8 @@ public:
 
     Status open(const AudioFormat& f) override {
         close();
-        if (!f.valid() || f.channels > PA_CHANNELS_MAX) return fail(ErrorCode::InvalidArgument, "unsupported PCM format");
+        if (!f.valid() || f.channels > PA_CHANNELS_MAX)
+            return fail(ErrorCode::InvalidArgument, "unsupported PCM format");
         pa_sample_spec ss{};
         ss.format = PA_SAMPLE_S16LE;
         ss.rate = f.sampleRate;
@@ -31,12 +32,15 @@ public:
         attr.minreq = static_cast<std::uint32_t>(-1);
         attr.fragsize = static_cast<std::uint32_t>(-1);
         int err = 0;
-        pa_ = pa_simple_new(nullptr, app_.c_str(), PA_STREAM_PLAYBACK, nullptr, stream_.c_str(), &ss, nullptr, &attr, &err);
-        if (!pa_) return fail(ErrorCode::Unavailable, std::string("audio server unreachable: ") + pa_strerror(err));
+        pa_ = pa_simple_new(nullptr, app_.c_str(), PA_STREAM_PLAYBACK, nullptr, stream_.c_str(), &ss, nullptr, &attr,
+                            &err);
+        if (!pa_)
+            return fail(ErrorCode::Unavailable, std::string("audio server unreachable: ") + pa_strerror(err));
         return {};
     }
     Status write(std::span<const std::uint8_t> pcm) override {
-        if (!pa_) return fail(ErrorCode::Unavailable, "audio stream not open");
+        if (!pa_)
+            return fail(ErrorCode::Unavailable, "audio stream not open");
         int err = 0;
         if (pa_simple_write(pa_, pcm.data(), pcm.size(), &err) < 0)
             return fail(ErrorCode::IoError, std::string("audio write failed: ") + pa_strerror(err));
@@ -55,15 +59,21 @@ private:
 };
 }  // namespace
 
-bool pulseBackendBuilt() noexcept { return true; }
+bool pulseBackendBuilt() noexcept {
+    return true;
+}
 AudioBackendFactory makePulseBackendFactory(std::string applicationName, std::string streamName) {
     return [app = std::move(applicationName), stream = std::move(streamName)]() -> std::unique_ptr<IAudioBackend> {
         return std::make_unique<PulseBackend>(app, stream);
     };
 }
 #else
-bool pulseBackendBuilt() noexcept { return false; }
-AudioBackendFactory makePulseBackendFactory(std::string, std::string) { return nullptr; }
+bool pulseBackendBuilt() noexcept {
+    return false;
+}
+AudioBackendFactory makePulseBackendFactory(std::string, std::string) {
+    return nullptr;
+}
 #endif
 
 }  // namespace remotewm::rdp

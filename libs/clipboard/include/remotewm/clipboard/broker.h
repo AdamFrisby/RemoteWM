@@ -30,14 +30,28 @@ public:
     SecureText() = default;
     explicit SecureText(std::string_view v) : data_(v) {}
     SecureText(const SecureText&) = default;
-    SecureText& operator=(const SecureText& o) { if (this != &o) { wipe(); data_ = o.data_; } return *this; }
+    SecureText& operator=(const SecureText& o) {
+        if (this != &o) {
+            wipe();
+            data_ = o.data_;
+        }
+        return *this;
+    }
     SecureText(SecureText&& o) noexcept : data_(std::move(o.data_)) { o.wipe(); }
-    SecureText& operator=(SecureText&& o) noexcept { if (this != &o) { wipe(); data_ = std::move(o.data_); o.wipe(); } return *this; }
+    SecureText& operator=(SecureText&& o) noexcept {
+        if (this != &o) {
+            wipe();
+            data_ = std::move(o.data_);
+            o.wipe();
+        }
+        return *this;
+    }
     ~SecureText() { wipe(); }
     std::string_view view() const noexcept { return data_; }
     std::size_t size() const noexcept { return data_.size(); }
     bool empty() const noexcept { return data_.empty(); }
     void wipe() noexcept;
+
 private:
     std::string data_;
 };
@@ -54,10 +68,10 @@ struct OriginToken {
     SessionId session;
     TrustZone zone = TrustZone::Untrusted;
     TimePoint timestamp{};
-    std::uint64_t sequence = 0;            // broker-assigned, monotonically increasing
+    std::uint64_t sequence = 0;  // broker-assigned, monotonically increasing
     std::vector<ClipboardFormat> formats;
-    std::uint64_t sizeBytes = 0;           // announced text size, 0 if unknown
-    bool sensitive = false;                // sensitivity label if known
+    std::uint64_t sizeBytes = 0;  // announced text size, 0 if unknown
+    bool sensitive = false;       // sensitivity label if known
 };
 
 struct OfferAnnouncement {
@@ -75,9 +89,9 @@ struct OfferAnnouncement {
 using EntryId = std::uint64_t;
 
 enum class OfferDisposition : std::uint8_t {
-    Accepted,          // became the current broker item
-    AcceptedNoText,    // only rich/file formats: recorded as metadata, not pasteable in P0
-    SuppressedEcho,    // our own delivery coming back from its target (§16.4)
+    Accepted,             // became the current broker item
+    AcceptedNoText,       // only rich/file formats: recorded as metadata, not pasteable in P0
+    SuppressedEcho,       // our own delivery coming back from its target (§16.4)
     SuppressedDuplicate,  // unchanged re-announcement from the same origin (debounce)
     RejectedTooLarge,
 };
@@ -85,7 +99,7 @@ const char* toString(OfferDisposition) noexcept;
 
 struct OfferResult {
     OfferDisposition disposition = OfferDisposition::Accepted;
-    EntryId entry = 0;         // valid for Accepted/AcceptedNoText/SuppressedDuplicate
+    EntryId entry = 0;  // valid for Accepted/AcceptedNoText/SuppressedDuplicate
     bool needsContentFetch = false;
 };
 
@@ -96,20 +110,20 @@ struct PasteTarget {
 };
 
 enum class PasteStatus : std::uint8_t {
-    Delivered,            // text holds what to send to the target
-    NeedsConfirmation,    // re-call with confirmed=true after the user approved
+    Delivered,          // text holds what to send to the target
+    NeedsConfirmation,  // re-call with confirmed=true after the user approved
     Denied,
-    ContentNotFetched,    // owner must fetch from origin, provideContent(), then retry
-    SuppressedSameOrigin, // target already holds this content (it is the origin)
-    Unsupported,          // rich formats / files in P0
+    ContentNotFetched,     // owner must fetch from origin, provideContent(), then retry
+    SuppressedSameOrigin,  // target already holds this content (it is the origin)
+    Unsupported,           // rich formats / files in P0
 };
 const char* toString(PasteStatus) noexcept;
 
 struct PasteOutcome {
     PasteStatus status = PasteStatus::Denied;
     TransferDecision decision;
-    OriginToken origin;        // show origin when decision.crossesZones
-    SecureText text;           // only for Delivered
+    OriginToken origin;  // show origin when decision.crossesZones
+    SecureText text;     // only for Delivered
 };
 
 // Metadata-only audit record (CLIP-006): no content, no content hash.
@@ -119,13 +133,13 @@ struct AuditRecord {
     TimePoint time{};
     std::uint64_t sequence = 0;
     EndpointId originEndpoint;
-    EndpointId targetEndpoint;       // nil unless Paste
+    EndpointId targetEndpoint;  // nil unless Paste
     TrustZone originZone = TrustZone::Untrusted;
     TrustZone targetZone = TrustZone::Untrusted;
-    std::string outcome;             // toString(OfferDisposition|PasteStatus) or count
+    std::string outcome;  // toString(OfferDisposition|PasteStatus) or count
     std::uint64_t sizeBytes = 0;
     std::vector<ClipboardFormat> formats;
-    std::string toJson() const;      // diagnostics-safe
+    std::string toJson() const;  // diagnostics-safe
 };
 const char* toString(AuditRecord::Action) noexcept;
 
@@ -137,10 +151,10 @@ struct BrokerConfig {
     std::chrono::milliseconds entryExpiry{std::chrono::minutes(30)};
     std::chrono::milliseconds sensitiveExpiry{std::chrono::seconds(60)};
     std::chrono::milliseconds echoWindow{std::chrono::seconds(10)};
-    bool clearOnControllerLock = true;   // false: only sensitive entries are cleared on lock
+    bool clearOnControllerLock = true;  // false: only sensitive entries are cleared on lock
 };
 
-struct EntryInfo {   // content-free view for UI pickers and diagnostics
+struct EntryInfo {  // content-free view for UI pickers and diagnostics
     EntryId id = 0;
     OriginToken origin;
     bool contentAvailable = false;
@@ -169,16 +183,16 @@ public:
                                       ClipboardFormat format = ClipboardFormat::PlainText);
 
     std::optional<EntryInfo> current() const;
-    std::vector<EntryInfo> history() const;   // newest first, content-free
+    std::vector<EntryInfo> history() const;  // newest first, content-free
     std::size_t historyBytes() const noexcept { return bytes_; }
 
     void expire(TimePoint now);
-    std::size_t clearAll(TimePoint now);               // "clear broker" command (§16.7)
-    std::size_t onControllerLocked(TimePoint now);     // per config
-    void forgetEndpoint(EndpointId);                   // endpoint removed/disconnected
+    std::size_t clearAll(TimePoint now);            // "clear broker" command (§16.7)
+    std::size_t onControllerLocked(TimePoint now);  // per config
+    void forgetEndpoint(EndpointId);                // endpoint removed/disconnected
 
     const std::deque<AuditRecord>& audit() const noexcept { return audit_; }
-    std::string diagnosticsJson() const;               // content-free state dump
+    std::string diagnosticsJson() const;  // content-free state dump
 
 private:
     struct Entry {
@@ -190,7 +204,11 @@ private:
         ContentDigest digest;
         TimePoint expiresAt{};
     };
-    struct Delivery { ContentDigest digest; std::uint64_t size = 0; TimePoint at{}; };
+    struct Delivery {
+        ContentDigest digest;
+        std::uint64_t size = 0;
+        TimePoint at{};
+    };
 
     ContentDigest digestOf(std::string_view) const noexcept;
     Entry* find(EntryId);
@@ -200,7 +218,7 @@ private:
     void record(AuditRecord);
 
     BrokerConfig config_;
-    std::deque<Entry> entries_;   // oldest first
+    std::deque<Entry> entries_;  // oldest first
     std::unordered_map<EndpointId, Delivery> delivered_;
     std::deque<AuditRecord> audit_;
     std::size_t bytes_ = 0;

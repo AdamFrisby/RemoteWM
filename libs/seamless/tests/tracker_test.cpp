@@ -16,7 +16,8 @@ RemoteWindow win(RemoteWindowId id, std::uint32_t stack, Rect r, WindowType t = 
 }
 int count(const std::vector<WindowEvent>& ev, WindowEvent::Kind k) {
     int n = 0;
-    for (const auto& e : ev) n += e.kind == k;
+    for (const auto& e : ev)
+        n += e.kind == k;
     return n;
 }
 }  // namespace
@@ -68,9 +69,12 @@ TEST(Tracker, ReusedRemoteIdGetsNewLocalId) {
 TEST(Tracker, FiltersDocksDesktopTooltipsAndUnmapped) {
     WindowTracker t;
     DesktopSnapshot s;
-    s.windows = {win(1, 0, {0, 0, 1920, 1080}, WindowType::Desktop), win(2, 1, {0, 1050, 1920, 30}, WindowType::Dock),
-                 win(3, 2, {0, 0, 100, 100}), win(4, 3, {5, 5, 40, 12}, WindowType::Tooltip),
-                 win(5, 4, {0, 0, 100, 100}), win(6, 5, {0, 0, 0, 100})};
+    s.windows = {win(1, 0, {0, 0, 1920, 1080}, WindowType::Desktop),
+                 win(2, 1, {0, 1050, 1920, 30}, WindowType::Dock),
+                 win(3, 2, {0, 0, 100, 100}),
+                 win(4, 3, {5, 5, 40, 12}, WindowType::Tooltip),
+                 win(5, 4, {0, 0, 100, 100}),
+                 win(6, 5, {0, 0, 0, 100})};
     s.windows[4].state.mapped = false;
     auto ev = t.applySnapshot(s);
     ASSERT_EQ(ev.size(), 1u);
@@ -163,7 +167,8 @@ TEST(Tracker, CapsTrackedWindowsAndResetRemovesAll) {
     o.maxTracked = 4;
     WindowTracker t({}, {}, o);
     DesktopSnapshot s;
-    for (std::uint32_t i = 1; i <= 100; ++i) s.windows.push_back(win(i, i, {0, 0, 10, 10}));
+    for (std::uint32_t i = 1; i <= 100; ++i)
+        s.windows.push_back(win(i, i, {0, 0, 10, 10}));
     EXPECT_EQ(t.applySnapshot(s).size(), 4u);
     EXPECT_EQ(t.windows().size(), 4u);
     EXPECT_EQ(count(t.reset(), WindowEvent::Kind::Removed), 4);

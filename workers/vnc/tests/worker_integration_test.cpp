@@ -3,11 +3,8 @@
 // Covers both frame transports (sealed memfd passed with the announcement / legacy named shm) and
 // both credential deliveries (one-shot descriptor / inline) of docs/protocol/fd-transport-migration.md.
 // Every test selects its mode explicitly, so flipping the worker's compiled defaults needs no edit here.
-#include "remotewm/frame/frame_ring.h"
-
-#include <gtest/gtest.h>
-
 #include <arpa/inet.h>
+#include <gtest/gtest.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -15,6 +12,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <QCoreApplication>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -23,19 +23,15 @@
 #include <map>
 #include <thread>
 
-#include <QCoreApplication>
-#include <QProcess>
-#include <QProcessEnvironment>
-
-#include "worker_control.pb.h"
-
 #include "remotewm/base/log.h"
+#include "remotewm/frame/frame_ring.h"
 #include "remotewm/ipc/auth.h"
 #include "remotewm/ipc/paths.h"
 #include "remotewm/ipc/server.h"
 #include "remotewm/rfb/des.h"
 #include "remotewm/rfb_testing/synthetic_server.h"
 #include "remotewm/vault/credential_delivery.h"
+#include "worker_control.pb.h"
 
 using namespace remotewm;
 namespace pb = remotewm::v1;
@@ -44,12 +40,16 @@ using namespace std::chrono_literals;
 using rfb::testing::InputEvent;
 
 namespace {
-std::string env(const char* k) { const char* v = std::getenv(k); return v ? v : ""; }
+std::string env(const char* k) {
+    const char* v = std::getenv(k);
+    return v ? v : "";
+}
 std::string sh(const std::string& cmd) {
     std::string out;
     if (FILE* f = popen(cmd.c_str(), "r")) {
         char buf[512];
-        while (std::fgets(buf, sizeof buf, f)) out += buf;
+        while (std::fgets(buf, sizeof buf, f))
+            out += buf;
         pclose(f);
     }
     return out;
@@ -59,7 +59,8 @@ bool pump(F&& pred, std::chrono::milliseconds timeout = 10s) {
     const auto end = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < end) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        if (pred()) return true;
+        if (pred())
+            return true;
         std::this_thread::sleep_for(5ms);
     }
     return pred();
@@ -73,18 +74,18 @@ struct FakeCore {
     QProcess proc;
     std::vector<pb::WorkerToCore> events;
     std::string password;
-    std::string username;                  // ProvideCredential.username ("" = the worker falls back to Connect.username)
+    std::string username;  // ProvideCredential.username ("" = the worker falls back to Connect.username)
     bool acceptCert = true, helloOk = false, seqMonotonic = true;
     std::string clipboardText = "to-remote \xE2\x9C\x93 za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87";  // UTF-8 beyond Latin-1
     std::uint64_t lastSeq = 0, coreSeq = 0;
     // What a ProvideCredential carries. OneShot is the production contract.
     enum class Delivery { OneShot, Inline, FdFlagWithoutDescriptor };
     Delivery delivery = Delivery::OneShot;
-    QStringList extraArgs;                 // e.g. --fd-rings, --legacy-shm, --forbid-inline-credentials
-    std::string envFdRings;                // REMOTEWM_FD_RINGS for the worker ("" = unset)
+    QStringList extraArgs;                             // e.g. --fd-rings, --legacy-shm, --forbid-inline-credentials
+    std::string envFdRings;                            // REMOTEWM_FD_RINGS for the worker ("" = unset)
     std::map<std::uint64_t, vault::UniqueFd> ringFds;  // generation -> sealed memfd received with the announcement
     pb::WorkerHello hello;
-    QByteArray workerLog;                  // the worker's stderr (also forwarded)
+    QByteArray workerLog;  // the worker's stderr (also forwarded)
 
     void launch() {
         const QString path = ipc::workerSocketPath(session);
@@ -105,7 +106,8 @@ struct FakeCore {
         });
         QProcessEnvironment penv = QProcessEnvironment::systemEnvironment();
         penv.remove("REMOTEWM_FD_RINGS");
-        if (!envFdRings.empty()) penv.insert("REMOTEWM_FD_RINGS", QString::fromStdString(envFdRings));
+        if (!envFdRings.empty())
+            penv.insert("REMOTEWM_FD_RINGS", QString::fromStdString(envFdRings));
         proc.setProcessEnvironment(penv);
         QStringList args = {"--session-id", QString::fromStdString(session.toString()), "--ipc", path, "--token-stdin"};
         args += extraArgs;
@@ -152,7 +154,8 @@ struct FakeCore {
         auto parsed = ipc::parseMessage<pb::WorkerToCore>(payload);
         ASSERT_TRUE(parsed.has_value());
         const pb::WorkerToCore& m = *parsed;
-        if (m.sequence() <= lastSeq) seqMonotonic = false;
+        if (m.sequence() <= lastSeq)
+            seqMonotonic = false;
         lastSeq = m.sequence();
         events.push_back(m);
         if (m.has_frame_surface_created() && m.frame_surface_created().ring_fd_attached()) {
@@ -164,7 +167,8 @@ struct FakeCore {
             EXPECT_TRUE(ok.has_value()) << (ok ? "" : ok.error().message);
             ringFds[f.generation()] = vault::UniqueFd(fds.take(0));
         } else {
-            EXPECT_TRUE(fds.empty()) << "descriptor on a message that must not carry one: " << m.ShortDebugString().substr(0, 80);
+            EXPECT_TRUE(fds.empty()) << "descriptor on a message that must not carry one: "
+                                     << m.ShortDebugString().substr(0, 80);
         }
         if (m.has_hello()) {
             hello = m.hello();
@@ -207,36 +211,49 @@ struct FakeCore {
     }
     template <typename P>
     const pb::WorkerToCore* find(P&& pred) const {
-        for (const auto& e : events) if (pred(e)) return &e;
+        for (const auto& e : events)
+            if (pred(e))
+                return &e;
         return nullptr;
     }
     const pb::ConnectionStateChanged* state(pb::WorkerConnectionState s) const {
-        const auto* e = find([s](const pb::WorkerToCore& m) { return m.has_connection_state_changed() && m.connection_state_changed().state() == s; });
+        const auto* e = find([s](const pb::WorkerToCore& m) {
+            return m.has_connection_state_changed() && m.connection_state_changed().state() == s;
+        });
         return e ? &e->connection_state_changed() : nullptr;
     }
-    bool settled() const { return state(pb::WORKER_CONNECTION_STATE_CONNECTED) || state(pb::WORKER_CONNECTION_STATE_FAILED); }
+    bool settled() const {
+        return state(pb::WORKER_CONNECTION_STATE_CONNECTED) || state(pb::WORKER_CONNECTION_STATE_FAILED);
+    }
     const pb::FrameSurfaceCreated* surface() const {
         const pb::FrameSurfaceCreated* last = nullptr;
-        for (const auto& e : events) if (e.has_frame_surface_created()) last = &e.frame_surface_created();
+        for (const auto& e : events)
+            if (e.has_frame_surface_created())
+                last = &e.frame_surface_created();
         return last;
     }
     // Opens the announced ring the way the shell would: from the received descriptor (consumed) or by name.
     Result<frame::FrameRingReader> openRing(const pb::FrameSurfaceCreated& sf) {
-        if (!sf.ring_fd_attached()) return frame::FrameRingReader::open(sf.shm_name());
+        if (!sf.ring_fd_attached())
+            return frame::FrameRingReader::open(sf.shm_name());
         const auto it = ringFds.find(sf.generation());
-        if (it == ringFds.end() || !it->second.valid()) return fail(ErrorCode::NotFound, "no descriptor received for this generation");
+        if (it == ringFds.end() || !it->second.valid())
+            return fail(ErrorCode::NotFound, "no descriptor received for this generation");
         return frame::FrameRingReader::openFd(it->second.release());
     }
     bool shmEntryExists() const {  // any named ring of this session left in /dev/shm
         const std::string prefix = frame::makeRingName(session, 1).substr(1, 4 + 32);
         std::error_code ec;
         for (const auto& e : fs::directory_iterator("/dev/shm", ec))
-            if (e.path().filename().string().rfind(prefix, 0) == 0) return true;
+            if (e.path().filename().string().rfind(prefix, 0) == 0)
+                return true;
         return false;
     }
     std::vector<pb::DisplayRequestResult> displayResults() const {
         std::vector<pb::DisplayRequestResult> out;
-        for (const auto& e : events) if (e.has_display_request_result()) out.push_back(e.display_request_result());
+        for (const auto& e : events)
+            if (e.has_display_request_result())
+                out.push_back(e.display_request_result());
         return out;
     }
     void requestResolution(std::uint32_t w, std::uint32_t h, bool automatic = false) {
@@ -247,16 +264,19 @@ struct FakeCore {
         send(m);
     }
     // Sends one RequestResolution and returns the single DisplayRequestResult it must produce.
-    std::optional<pb::DisplayRequestResult> resolve(std::uint32_t w, std::uint32_t h, std::chrono::milliseconds timeout = 10s,
-                                                    bool automatic = false) {
+    std::optional<pb::DisplayRequestResult> resolve(std::uint32_t w, std::uint32_t h,
+                                                    std::chrono::milliseconds timeout = 10s, bool automatic = false) {
         const std::size_t before = displayResults().size();
         requestResolution(w, h, automatic);
-        if (!pump([&] { return displayResults().size() > before; }, timeout)) return std::nullopt;
+        if (!pump([&] { return displayResults().size() > before; }, timeout))
+            return std::nullopt;
         return displayResults()[before];
     }
     const pb::Capabilities* caps() const {
         const pb::Capabilities* last = nullptr;
-        for (const auto& e : events) if (e.has_capabilities_changed()) last = &e.capabilities_changed().capabilities();
+        for (const auto& e : events)
+            if (e.has_capabilities_changed())
+                last = &e.capabilities_changed().capabilities();
         return last;
     }
     void key(std::uint32_t usage, std::uint32_t unicode, bool pressed, std::uint32_t keysym = 0) {
@@ -278,17 +298,24 @@ struct FakeCore {
         send(m);
     }
     ~FakeCore() {
-        if (proc.state() != QProcess::NotRunning) { proc.kill(); proc.waitForFinished(3000); }
+        if (proc.state() != QProcess::NotRunning) {
+            proc.kill();
+            proc.waitForFinished(3000);
+        }
     }
 };
 
 std::optional<std::uint32_t> ringPixel(frame::FrameRingReader& reader, std::uint32_t x, std::uint32_t y) {
     auto view = reader.acquireLatest(frame::AcquireMode::AllowRepeat);
-    if (!view) return std::nullopt;
+    if (!view)
+        return std::nullopt;
     std::optional<std::uint32_t> out;
     if (x < view->width && y < view->height) {
         std::uint32_t v = 0;
-        std::memcpy(&v, reinterpret_cast<const std::uint8_t*>(view->pixels.data()) + static_cast<std::size_t>(y) * view->stride + x * 4, 4);
+        std::memcpy(&v,
+                    reinterpret_cast<const std::uint8_t*>(view->pixels.data()) +
+                        static_cast<std::size_t>(y) * view->stride + x * 4,
+                    4);
         out = v;
     }
     reader.release();
@@ -296,12 +323,16 @@ std::optional<std::uint32_t> ringPixel(frame::FrameRingReader& reader, std::uint
 }
 std::size_t ringCount(frame::FrameRingReader& reader, std::uint32_t colour) {
     auto view = reader.acquireLatest(frame::AcquireMode::AllowRepeat);
-    if (!view) return 0;
+    if (!view)
+        return 0;
     std::size_t n = 0;
     for (std::uint32_t y = 0; y < view->height; ++y)
         for (std::uint32_t x = 0; x < view->width; ++x) {
             std::uint32_t v = 0;
-            std::memcpy(&v, reinterpret_cast<const std::uint8_t*>(view->pixels.data()) + static_cast<std::size_t>(y) * view->stride + x * 4, 4);
+            std::memcpy(&v,
+                        reinterpret_cast<const std::uint8_t*>(view->pixels.data()) +
+                            static_cast<std::size_t>(y) * view->stride + x * 4,
+                        4);
             n += (v | 0xFF000000u) == colour;
         }
     reader.release();
@@ -311,7 +342,8 @@ std::size_t ringCount(frame::FrameRingReader& reader, std::uint32_t colour) {
 class VncWorker : public ::testing::Test {
 protected:
     void SetUp() override {
-        if (env("REMOTEWM_VNC_WORKER_BIN").empty()) GTEST_SKIP() << "REMOTEWM_VNC_WORKER_BIN not set (run via ctest)";
+        if (env("REMOTEWM_VNC_WORKER_BIN").empty())
+            GTEST_SKIP() << "REMOTEWM_VNC_WORKER_BIN not set (run via ctest)";
     }
 };
 }  // namespace
@@ -324,22 +356,29 @@ void fullSessionAsCore(RingMode mode) {
     rfb::testing::SyntheticServer server(opt);
     ASSERT_TRUE(server.start());
     FakeCore core;
-    if (mode == RingMode::Fd) core.extraArgs = {"--fd-rings"};
-    if (mode == RingMode::LegacyShm) core.extraArgs = {"--legacy-shm"};
+    if (mode == RingMode::Fd)
+        core.extraArgs = {"--fd-rings"};
+    if (mode == RingMode::LegacyShm)
+        core.extraArgs = {"--legacy-shm"};
     core.launch();
-    if (::testing::Test::HasFatalFailure()) return;
+    if (::testing::Test::HasFatalFailure())
+        return;
     EXPECT_TRUE(core.hello.accepts_fd_credentials());
-    if (mode != RingMode::WorkerDefault) { EXPECT_EQ(core.hello.publishes_fd_rings(), mode == RingMode::Fd); }
+    if (mode != RingMode::WorkerDefault) {
+        EXPECT_EQ(core.hello.publishes_fd_rings(), mode == RingMode::Fd);
+    }
     const bool fd = core.hello.publishes_fd_rings();  // the worker announces what it is going to do
     auto connect = core.makeConnect(server.port());
-    (*connect.mutable_connect()->mutable_protocol_options())["vnc.allow_none"] = "true";  // explicit test mode, loopback
+    (*connect.mutable_connect()->mutable_protocol_options())["vnc.allow_none"] =
+        "true";  // explicit test mode, loopback
     core.send(connect);
     ASSERT_TRUE(pump([&] { return core.settled(); }));
     ASSERT_NE(core.state(pb::WORKER_CONNECTION_STATE_CONNECTED), nullptr) << core.events.back().ShortDebugString();
     EXPECT_EQ(core.find([](const auto& e) { return e.has_authentication_requested(); }), nullptr);  // no secret needed
 
     // surface announced, ring readable, pixels match the deterministic pattern
-    ASSERT_TRUE(pump([&] { return core.surface() != nullptr && core.find([](const auto& e) { return e.has_frame_ready(); }); }));
+    ASSERT_TRUE(pump(
+        [&] { return core.surface() != nullptr && core.find([](const auto& e) { return e.has_frame_ready(); }); }));
     const pb::FrameSurfaceCreated sf = *core.surface();
     EXPECT_EQ(sf.width(), 320u);
     EXPECT_EQ(sf.height(), 240u);
@@ -362,45 +401,68 @@ void fullSessionAsCore(RingMode mode) {
     }
 
     // capabilities are honest
-    ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->video().dynamic_resolution() && core.caps()->video().remote_cursor(); }));
+    ASSERT_TRUE(pump([&] {
+        return core.caps() && core.caps()->video().dynamic_resolution() && core.caps()->video().remote_cursor();
+    }));
     EXPECT_EQ(core.caps()->protocol(), pb::PROTOCOL_VNC);
     EXPECT_EQ(core.caps()->mode(), pb::SESSION_MODE_CONSOLE_MIRROR);
     EXPECT_FALSE(core.caps()->audio().playback());
     EXPECT_FALSE(core.caps()->clipboard().files());
     EXPECT_TRUE(core.caps()->clipboard().text());
     EXPECT_FALSE(core.caps()->identity().encrypted_transport());
-    ASSERT_NE(core.find([](const auto& e) { return e.has_cursor_changed() && e.cursor_changed().has_shape(); }), nullptr);
+    ASSERT_NE(core.find([](const auto& e) { return e.has_cursor_changed() && e.cursor_changed().has_shape(); }),
+              nullptr);
 
     // input: bare HID usage, page-qualified usage, explicit keysym, pointer + wheel, special key, release-all
     core.key(0x04, 'a', true);
     core.key(0x04, 'a', false);
-    core.key(0x00070028, 0, true);   // Enter (page-qualified)
+    core.key(0x00070028, 0, true);  // Enter (page-qualified)
     core.key(0x00070028, 0, false);
-    core.key(0, 0, true, 0xFFE1);    // Shift_L by keysym, left pressed
+    core.key(0, 0, true, 0xFFE1);  // Shift_L by keysym, left pressed
     core.pointer(30, 40, pb::POINTER_BUTTON_MASK_LEFT | pb::POINTER_BUTTON_MASK_RIGHT);
     core.pointer(31, 41, pb::POINTER_BUTTON_MASK_LEFT, -120);
-    { pb::CoreToWorker m; m.mutable_release_all_input(); core.send(m); }
-    { pb::CoreToWorker m; m.mutable_send_special_key()->set_key(pb::SPECIAL_KEY_ALT_F4); core.send(m); }
+    {
+        pb::CoreToWorker m;
+        m.mutable_release_all_input();
+        core.send(m);
+    }
+    {
+        pb::CoreToWorker m;
+        m.mutable_send_special_key()->set_key(pb::SPECIAL_KEY_ALT_F4);
+        core.send(m);
+    }
     std::vector<InputEvent> keys, ptrs;
     ASSERT_TRUE(pump([&] {
-        keys.clear(); ptrs.clear();
+        keys.clear();
+        ptrs.clear();
         for (const auto& e : server.events()) {
-            if (e.kind == InputEvent::Kind::Key) keys.push_back(e);
-            if (e.kind == InputEvent::Kind::Pointer) ptrs.push_back(e);
+            if (e.kind == InputEvent::Kind::Key)
+                keys.push_back(e);
+            if (e.kind == InputEvent::Kind::Pointer)
+                ptrs.push_back(e);
         }
         return keys.size() >= 10 && ptrs.size() >= 5;
-    })) << keys.size() << " keys, " << ptrs.size() << " pointer events";
-    EXPECT_EQ(keys[0].keysym, 0x61u); EXPECT_TRUE(keys[0].down);
-    EXPECT_EQ(keys[1].keysym, 0x61u); EXPECT_FALSE(keys[1].down);
-    EXPECT_EQ(keys[2].keysym, 0xFF0Du); EXPECT_TRUE(keys[2].down);
-    EXPECT_EQ(keys[4].keysym, 0xFFE1u); EXPECT_TRUE(keys[4].down);
-    EXPECT_EQ(keys[5].keysym, 0xFFE1u); EXPECT_FALSE(keys[5].down);  // ReleaseAllInput
-    EXPECT_EQ(keys[6].keysym, 0xFFE9u); EXPECT_EQ(keys[7].keysym, 0xFFC1u);  // Alt+F4
-    EXPECT_EQ(ptrs[0].x, 30); EXPECT_EQ(ptrs[0].y, 40); EXPECT_EQ(ptrs[0].buttons, 1 | 4);
+    })) << keys.size()
+        << " keys, " << ptrs.size() << " pointer events";
+    EXPECT_EQ(keys[0].keysym, 0x61u);
+    EXPECT_TRUE(keys[0].down);
+    EXPECT_EQ(keys[1].keysym, 0x61u);
+    EXPECT_FALSE(keys[1].down);
+    EXPECT_EQ(keys[2].keysym, 0xFF0Du);
+    EXPECT_TRUE(keys[2].down);
+    EXPECT_EQ(keys[4].keysym, 0xFFE1u);
+    EXPECT_TRUE(keys[4].down);
+    EXPECT_EQ(keys[5].keysym, 0xFFE1u);
+    EXPECT_FALSE(keys[5].down);  // ReleaseAllInput
+    EXPECT_EQ(keys[6].keysym, 0xFFE9u);
+    EXPECT_EQ(keys[7].keysym, 0xFFC1u);  // Alt+F4
+    EXPECT_EQ(ptrs[0].x, 30);
+    EXPECT_EQ(ptrs[0].y, 40);
+    EXPECT_EQ(ptrs[0].buttons, 1 | 4);
     EXPECT_EQ(ptrs[1].buttons, 1);
     EXPECT_EQ(ptrs[2].buttons, 1 | 16);  // wheel down pulse
     EXPECT_EQ(ptrs[3].buttons, 1);
-    EXPECT_EQ(ptrs[4].buttons, 0);       // ReleaseAllInput
+    EXPECT_EQ(ptrs[4].buttons, 0);  // ReleaseAllInput
 
     // clipboard: controller -> remote (offer, lazy request, data), and remote -> controller (server echoes)
     {
@@ -411,7 +473,9 @@ void fullSessionAsCore(RingMode mode) {
         core.send(m);
     }
     ASSERT_TRUE(pump([&] {
-        for (const auto& e : server.events()) if (e.kind == InputEvent::Kind::CutText && e.text == core.clipboardText) return true;
+        for (const auto& e : server.events())
+            if (e.kind == InputEvent::Kind::CutText && e.text == core.clipboardText)
+                return true;
         return false;
     }));
     ASSERT_TRUE(pump([&] { return core.find([](const auto& e) { return e.has_clipboard_offer(); }) != nullptr; }));
@@ -424,7 +488,8 @@ void fullSessionAsCore(RingMode mode) {
         core.send(m);
     }
     ASSERT_TRUE(pump([&] { return core.find([](const auto& e) { return e.has_clipboard_data(); }) != nullptr; }));
-    EXPECT_EQ(core.find([](const auto& e) { return e.has_clipboard_data(); })->clipboard_data().data(), "echo:" + core.clipboardText);  // UTF-8 intact both ways
+    EXPECT_EQ(core.find([](const auto& e) { return e.has_clipboard_data(); })->clipboard_data().data(),
+              "echo:" + core.clipboardText);  // UTF-8 intact both ways
 
     // resize: NEW ring announced, then the old one destroyed
     {
@@ -433,14 +498,20 @@ void fullSessionAsCore(RingMode mode) {
         m.mutable_request_resolution()->mutable_display()->set_height(300);
         core.send(m);
     }
-    ASSERT_TRUE(pump([&] { return core.surface()->generation() == 2 && core.find([](const auto& e) { return e.has_frame_surface_destroyed(); }); }));
+    ASSERT_TRUE(pump([&] {
+        return core.surface()->generation() == 2 &&
+               core.find([](const auto& e) { return e.has_frame_surface_destroyed(); });
+    }));
     EXPECT_EQ(core.surface()->width(), 400u);
     ASSERT_TRUE(pump([&] { return !core.displayResults().empty(); }));  // and the request is answered
     EXPECT_TRUE(core.displayResults()[0].applied());
     EXPECT_FALSE(core.displayResults()[0].has_error());
     EXPECT_EQ(core.displayResults()[0].width(), 400u);
     EXPECT_EQ(core.displayResults()[0].height(), 300u);
-    EXPECT_EQ(core.find([](const auto& e) { return e.has_frame_surface_destroyed(); })->frame_surface_destroyed().generation(), 1u);
+    EXPECT_EQ(core.find([](const auto& e) { return e.has_frame_surface_destroyed(); })
+                  ->frame_surface_destroyed()
+                  .generation(),
+              1u);
     EXPECT_EQ(core.surface()->ring_fd_attached(), fd);
     if (fd) {  // a NEW descriptor for the new generation, a different object from the first ring
         ASSERT_EQ(core.ringFds.size(), 2u);
@@ -449,7 +520,10 @@ void fullSessionAsCore(RingMode mode) {
     }
     auto reader2 = core.openRing(*core.surface());
     ASSERT_TRUE(reader2.has_value()) << reader2.error().message;
-    ASSERT_TRUE(pump([&] { const auto px = ringPixel(*reader2, 300, 40); return px && (*px | 0xFF000000u) == rfb::testing::patternPixel(300, 40, 400, 300, 0); }));
+    ASSERT_TRUE(pump([&] {
+        const auto px = ringPixel(*reader2, 300, 40);
+        return px && (*px | 0xFF000000u) == rfb::testing::patternPixel(300, 40, 400, 300, 0);
+    }));
     if (fd) {
         // The old ring cannot be unlinked or truncated under the reader: the mapping opened before the
         // resize stays readable (last 320x240 frame) although the worker destroyed its writer.
@@ -460,14 +534,21 @@ void fullSessionAsCore(RingMode mode) {
         EXPECT_FALSE(frame::FrameRingReader::open(sf.shm_name()).has_value());  // old ring unlinked
     }
 
-    ASSERT_TRUE(pump([&] { return core.find([](const auto& e) { return e.has_metrics_updated() && e.metrics_updated().frames_published() > 0; }) != nullptr; }, 5s));
+    ASSERT_TRUE(pump(
+        [&] {
+            return core.find([](const auto& e) {
+                return e.has_metrics_updated() && e.metrics_updated().frames_published() > 0;
+            }) != nullptr;
+        },
+        5s));
     EXPECT_TRUE(core.seqMonotonic);
     EXPECT_EQ(core.displayResults().size(), 1u);  // one request, one result
 
     // worker exits when the socket closes; nothing is left in /dev/shm in either mode
     const std::string ring2 = core.surface()->shm_name();
     core.conn->close();
-    ASSERT_TRUE(pump([&] { return core.proc.state() == QProcess::NotRunning; }, 8s)) << "worker did not exit after IPC close";
+    ASSERT_TRUE(pump([&] { return core.proc.state() == QProcess::NotRunning; }, 8s))
+        << "worker did not exit after IPC close";
     EXPECT_EQ(core.proc.exitCode(), 0);
     EXPECT_FALSE(core.shmEntryExists());
     if (fd) {  // the received descriptor outlives the worker: still mapped, still the last frame
@@ -481,23 +562,31 @@ void fullSessionAsCore(RingMode mode) {
 }
 }  // namespace
 
-TEST_F(VncWorker, SyntheticServerFullSessionAsCoreFdRings) { fullSessionAsCore(RingMode::Fd); }
-TEST_F(VncWorker, SyntheticServerFullSessionAsCoreLegacyShm) { fullSessionAsCore(RingMode::LegacyShm); }
-TEST_F(VncWorker, SyntheticServerFullSessionAsCoreWorkerDefault) { fullSessionAsCore(RingMode::WorkerDefault); }
+TEST_F(VncWorker, SyntheticServerFullSessionAsCoreFdRings) {
+    fullSessionAsCore(RingMode::Fd);
+}
+TEST_F(VncWorker, SyntheticServerFullSessionAsCoreLegacyShm) {
+    fullSessionAsCore(RingMode::LegacyShm);
+}
+TEST_F(VncWorker, SyntheticServerFullSessionAsCoreWorkerDefault) {
+    fullSessionAsCore(RingMode::WorkerDefault);
+}
 
 TEST_F(VncWorker, RingModeSelectionEnvAndFlags) {
     {
         FakeCore core;  // REMOTEWM_FD_RINGS=1 selects fd rings
         core.envFdRings = "1";
         core.launch();
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         EXPECT_TRUE(core.hello.publishes_fd_rings());
     }
     {
         FakeCore core;  // REMOTEWM_FD_RINGS=0 selects named rings whatever the compiled default is
         core.envFdRings = "0";
         core.launch();
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         EXPECT_FALSE(core.hello.publishes_fd_rings());
     }
     {
@@ -505,7 +594,8 @@ TEST_F(VncWorker, RingModeSelectionEnvAndFlags) {
         core.envFdRings = "1";
         core.extraArgs = {"--legacy-shm"};
         core.launch();
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         EXPECT_FALSE(core.hello.publishes_fd_rings());
     }
 }
@@ -518,14 +608,16 @@ TEST_F(VncWorker, SetVisibilityTargetFpsPacesUpdateRequests) {
     ASSERT_TRUE(server.start());
     FakeCore core;
     core.launch();
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     auto connect = core.makeConnect(server.port());
     (*connect.mutable_connect()->mutable_protocol_options())["vnc.allow_none"] = "true";
     core.send(connect);
     ASSERT_TRUE(pump([&] { return core.settled() && core.find([](const auto& e) { return e.has_frame_ready(); }); }));
     auto requests = [&] {
         std::size_t n = 0;
-        for (const auto& e : server.events()) n += e.kind == InputEvent::Kind::UpdateRequest;
+        for (const auto& e : server.events())
+            n += e.kind == InputEvent::Kind::UpdateRequest;
         return n;
     };
     auto setVisibility = [&](pb::VisibilityTier tier, std::uint32_t fps) {
@@ -561,18 +653,23 @@ struct ResizeSession {
     void connect(bool expectResizeCapability) {
         ASSERT_TRUE(server.start());
         core.launch();
-        if (::testing::Test::HasFatalFailure()) return;
+        if (::testing::Test::HasFatalFailure())
+            return;
         auto c = core.makeConnect(server.port());
         (*c.mutable_connect()->mutable_protocol_options())["vnc.allow_none"] = "true";
         core.send(c);
         ASSERT_TRUE(pump([&] { return core.settled(); }));
         ASSERT_NE(core.state(pb::WORKER_CONNECTION_STATE_CONNECTED), nullptr);
-        ASSERT_TRUE(pump([&] { return core.surface() != nullptr && core.find([](const auto& e) { return e.has_frame_ready(); }); }));
-        if (expectResizeCapability) { ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->video().dynamic_resolution(); })); }
+        ASSERT_TRUE(pump(
+            [&] { return core.surface() != nullptr && core.find([](const auto& e) { return e.has_frame_ready(); }); }));
+        if (expectResizeCapability) {
+            ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->video().dynamic_resolution(); }));
+        }
     }
     std::size_t setDesktopSizeSeen() const {
         std::size_t n = 0;
-        for (const auto& e : server.events()) n += e.kind == InputEvent::Kind::SetDesktopSize;
+        for (const auto& e : server.events())
+            n += e.kind == InputEvent::Kind::SetDesktopSize;
         return n;
     }
     // No further result shows up for a request that was already answered.
@@ -586,7 +683,8 @@ struct ResizeSession {
 TEST_F(VncWorker, ResolutionRequestAppliedReportsNewSizeAndNewRing) {
     ResizeSession s({});
     s.connect(true);
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     const auto r = s.core.resolve(400, 300);
     ASSERT_TRUE(r.has_value()) << "no DisplayRequestResult";
     EXPECT_TRUE(r->applied());
@@ -596,8 +694,10 @@ TEST_F(VncWorker, ResolutionRequestAppliedReportsNewSizeAndNewRing) {
     // The new ring was announced before the result (the result is sent once the resize was applied).
     std::size_t surfaceAt = 0, resultAt = 0;
     for (std::size_t i = 0; i < s.core.events.size(); ++i) {
-        if (s.core.events[i].has_frame_surface_created() && s.core.events[i].frame_surface_created().generation() == 2) surfaceAt = i;
-        if (s.core.events[i].has_display_request_result()) resultAt = i;
+        if (s.core.events[i].has_frame_surface_created() && s.core.events[i].frame_surface_created().generation() == 2)
+            surfaceAt = i;
+        if (s.core.events[i].has_display_request_result())
+            resultAt = i;
     }
     ASSERT_NE(surfaceAt, 0u);
     EXPECT_LT(surfaceAt, resultAt);
@@ -628,7 +728,8 @@ TEST_F(VncWorker, ResolutionRequestRefusedByServerReportsStatusAndCurrentSize) {
         opt.resizeRefusalStatus = status;
         ResizeSession s(opt);
         s.connect(true);
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         const auto r = s.core.resolve(400, 300);
         ASSERT_TRUE(r.has_value()) << "silence after a refusal with status " << status;
         EXPECT_FALSE(r->applied());
@@ -647,7 +748,8 @@ TEST_F(VncWorker, ResolutionRequestUnsupportedInvalidAndNotConnectedAnswerImmedi
     {
         FakeCore core;  // no Connect yet
         core.launch();
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         const auto r = core.resolve(400, 300, 3s);
         ASSERT_TRUE(r.has_value()) << "silence while not connected";
         EXPECT_FALSE(r->applied());
@@ -660,7 +762,8 @@ TEST_F(VncWorker, ResolutionRequestUnsupportedInvalidAndNotConnectedAnswerImmedi
         opt.extendedDesktopSize = false;
         ResizeSession s(opt);
         s.connect(false);
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         EXPECT_FALSE(s.core.caps()->video().dynamic_resolution());
         const auto r = s.core.resolve(400, 300, 3s);
         ASSERT_TRUE(r.has_value()) << "silence from a server without resize support";
@@ -674,10 +777,16 @@ TEST_F(VncWorker, ResolutionRequestUnsupportedInvalidAndNotConnectedAnswerImmedi
     {
         ResizeSession s({});  // sizes that can never be requested
         s.connect(true);
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         std::size_t n = 0;
-        for (auto [w, h] : {std::pair<std::uint32_t, std::uint32_t>{0, 300}, {400, 0}, {16385, 300}, {400, 70000}, {0xFFFFFFFFu, 0xFFFFFFFFu},
-                            {65536 + 400, 300} /* must not be truncated to 400 */, {16384, 16384} /* beyond the pixel budget */}) {
+        for (auto [w, h] : {std::pair<std::uint32_t, std::uint32_t>{0, 300},
+                            {400, 0},
+                            {16385, 300},
+                            {400, 70000},
+                            {0xFFFFFFFFu, 0xFFFFFFFFu},
+                            {65536 + 400, 300} /* must not be truncated to 400 */,
+                            {16384, 16384} /* beyond the pixel budget */}) {
             const auto r = s.core.resolve(w, h, 3s);
             ASSERT_TRUE(r.has_value()) << w << "x" << h;
             EXPECT_FALSE(r->applied());
@@ -706,7 +815,8 @@ TEST_F(VncWorker, ResolutionRequestNeverAnsweredTimesOutAndSecondRequestIsNotSil
     opt.ignoreSetDesktopSize = true;
     ResizeSession s(opt);
     s.connect(true);
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     const auto t0 = std::chrono::steady_clock::now();
     s.core.requestResolution(400, 300);
     ASSERT_TRUE(pump([&] { return s.setDesktopSizeSeen() == 1; }));
@@ -718,7 +828,8 @@ TEST_F(VncWorker, ResolutionRequestNeverAnsweredTimesOutAndSecondRequestIsNotSil
     EXPECT_EQ(second->width(), 320u);
     EXPECT_LT(std::chrono::steady_clock::now() - t0, 3s);
     // The first one: bounded timeout.
-    ASSERT_TRUE(pump([&] { return s.core.displayResults().size() == 2; }, 12s)) << "an unanswered request never produced a result";
+    ASSERT_TRUE(pump([&] { return s.core.displayResults().size() == 2; }, 12s))
+        << "an unanswered request never produced a result";
     const auto first = s.core.displayResults()[1];
     const auto took = std::chrono::steady_clock::now() - t0;
     EXPECT_FALSE(first.applied());
@@ -749,7 +860,8 @@ TEST_F(VncWorker, ResolutionRequestGrantedAtAnotherSizeIsReportedHonestly) {
     opt.resizeGrantHeight = 288;
     ResizeSession s(opt);
     s.connect(true);
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     const auto r = s.core.resolve(400, 300);
     ASSERT_TRUE(r.has_value());
     EXPECT_FALSE(r->applied());  // not the requested size
@@ -782,7 +894,8 @@ TEST_F(VncWorker, CredentialDeliveryInlinePolicyAndMissingDescriptor) {
         core.delivery = FakeCore::Delivery::Inline;
         core.password = "rightpw1";
         core.launch();
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         auto m = core.makeConnect(server.port());
         core.send(m);
         ASSERT_TRUE(pump([&] { return core.settled(); }, 10s));
@@ -803,7 +916,8 @@ TEST_F(VncWorker, CredentialDeliveryInlinePolicyAndMissingDescriptor) {
         core.delivery = FakeCore::Delivery::Inline;
         core.password = "rightpw1";
         core.launch();
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         auto m = core.makeConnect(server.port());
         core.send(m);
         ASSERT_TRUE(pump([&] { return core.settled(); }));
@@ -816,7 +930,8 @@ TEST_F(VncWorker, CredentialDeliveryInlinePolicyAndMissingDescriptor) {
         core.delivery = FakeCore::Delivery::FdFlagWithoutDescriptor;
         core.password = "rightpw1";
         core.launch();
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         auto m = core.makeConnect(server.port());
         core.send(m);
         ASSERT_TRUE(pump([&] { return core.settled(); }, 10s));
@@ -885,12 +1000,17 @@ struct Xvnc {
         static int counter = 0;
         display = 400 + (static_cast<int>(getpid()) % 200) + counter++;
         port = static_cast<std::uint16_t>(16900 + display);
-        dir = fs::temp_directory_path() / ("remotewm-vncworker-" + std::to_string(getpid()) + "-" + std::to_string(display));
+        dir = fs::temp_directory_path() /
+              ("remotewm-vncworker-" + std::to_string(getpid()) + "-" + std::to_string(display));
         fs::create_directories(dir);
     }
     ~Xvnc() {
-        for (pid_t p : pids) kill(p, SIGTERM);
-        for (pid_t p : pids) { int st = 0; waitpid(p, &st, 0); }
+        for (pid_t p : pids)
+            kill(p, SIGTERM);
+        for (pid_t p : pids) {
+            int st = 0;
+            waitpid(p, &st, 0);
+        }
         std::error_code ec;
         fs::remove_all(dir, ec);
     }
@@ -901,7 +1021,8 @@ struct Xvnc {
             (void)!std::freopen("/dev/null", "w", stdout);
             setenv("DISPLAY", (":" + std::to_string(display)).c_str(), 1);
             std::vector<char*> argv;
-            for (auto& a : args) argv.push_back(a.data());
+            for (auto& a : args)
+                argv.push_back(a.data());
             argv.push_back(nullptr);
             execvp(argv[0], argv.data());
             _exit(127);
@@ -931,9 +1052,12 @@ struct Xvnc {
         return path;
     }
     bool start(const std::vector<std::string>& extra, bool acceptSetDesktopSize = true) {
-        std::vector<std::string> args = {"Xvnc", ":" + std::to_string(display), "-rfbport", std::to_string(port), "-localhost",
-                                         "-geometry", "640x480", "-depth", "24",
-                                         acceptSetDesktopSize ? "-AcceptSetDesktopSize=1" : "-AcceptSetDesktopSize=0"};
+        std::vector<std::string> args = {
+            "Xvnc",       ":" + std::to_string(display),
+            "-rfbport",   std::to_string(port),
+            "-localhost", "-geometry",
+            "640x480",    "-depth",
+            "24",         acceptSetDesktopSize ? "-AcceptSetDesktopSize=1" : "-AcceptSetDesktopSize=0"};
         args.insert(args.end(), extra.begin(), extra.end());
         spawn(args);
         return pump([&] { return portOpen(); }, 10s);
@@ -942,7 +1066,8 @@ struct Xvnc {
 }  // namespace
 
 TEST_F(VncWorker, RealXvncVncAuthFramesAndInput) {
-    if (access("/usr/bin/Xvnc", X_OK) != 0) GTEST_SKIP() << "Xvnc not installed";
+    if (access("/usr/bin/Xvnc", X_OK) != 0)
+        GTEST_SKIP() << "Xvnc not installed";
     Xvnc x;
     ASSERT_TRUE(x.start({"-SecurityTypes", "VncAuth", "-PasswordFile", x.passwordFile("tiger42x")}));
     const std::string typed = (x.dir / "typed.txt").string();
@@ -963,11 +1088,12 @@ TEST_F(VncWorker, RealXvncVncAuthFramesAndInput) {
     auto reader = core.openRing(*core.surface());
     ASSERT_TRUE(reader.has_value()) << reader.error().message;
     ASSERT_TRUE(pump([&] { return ringCount(*reader, 0xFF336699u) > 50000; }, 15s)) << ringCount(*reader, 0xFF336699u);
-    std::printf("[vnc-worker/xvnc] ring %ux%u pixels of #336699 = %zu\n", core.surface()->width(), core.surface()->height(),
-                ringCount(*reader, 0xFF336699u));
+    std::printf("[vnc-worker/xvnc] ring %ux%u pixels of #336699 = %zu\n", core.surface()->width(),
+                core.surface()->height(), ringCount(*reader, 0xFF336699u));
     const std::string disp = "DISPLAY=:" + std::to_string(x.display) + " ";
     core.pointer(123, 77, 0);
-    ASSERT_TRUE(pump([&] { return sh(disp + "xdotool getmouselocation 2>/dev/null").find("x:123 y:77") != std::string::npos; }));
+    ASSERT_TRUE(pump(
+        [&] { return sh(disp + "xdotool getmouselocation 2>/dev/null").find("x:123 y:77") != std::string::npos; }));
     const std::pair<std::uint32_t, char> keys[] = {{0x1A, 'w'}, {0x10, 'm'}, {0x1E, '1'}};  // HID usages
     for (auto [usage, ch] : keys) {
         core.key(usage, static_cast<std::uint32_t>(ch), true);
@@ -989,7 +1115,8 @@ TEST_F(VncWorker, RealXvncVncAuthFramesAndInput) {
     core.send(r);
     ASSERT_TRUE(pump([&] { return core.surface()->width() == 800 && core.surface()->height() == 600; }));
     EXPECT_NE(sh(disp + "xdpyinfo 2>/dev/null | grep dimensions").find("800x600"), std::string::npos);
-    ASSERT_TRUE(pump([&] { return !core.displayResults().empty(); })) << "real Xvnc resized but no DisplayRequestResult";
+    ASSERT_TRUE(pump([&] { return !core.displayResults().empty(); }))
+        << "real Xvnc resized but no DisplayRequestResult";
     EXPECT_TRUE(core.displayResults()[0].applied());
     EXPECT_FALSE(core.displayResults()[0].has_error());
     EXPECT_EQ(core.displayResults()[0].width(), 800u);
@@ -998,19 +1125,22 @@ TEST_F(VncWorker, RealXvncVncAuthFramesAndInput) {
     EXPECT_EQ(core.displayResults().size(), 1u);
     auto resized = core.openRing(*core.surface());  // the resized desktop arrives through a new descriptor
     ASSERT_TRUE(resized.has_value()) << resized.error().message;
-    ASSERT_TRUE(pump([&] { return ringCount(*resized, 0xFF336699u) > 50000; }, 15s)) << ringCount(*resized, 0xFF336699u);
+    ASSERT_TRUE(pump([&] { return ringCount(*resized, 0xFF336699u) > 50000; }, 15s))
+        << ringCount(*resized, 0xFF336699u);
     core.conn->close();
     ASSERT_TRUE(pump([&] { return core.proc.state() == QProcess::NotRunning; }, 8s));
 }
 
 TEST_F(VncWorker, RealXvncResizeAppliedThenRefusedByServerPolicy) {
-    if (access("/usr/bin/Xvnc", X_OK) != 0) GTEST_SKIP() << "Xvnc not installed";
+    if (access("/usr/bin/Xvnc", X_OK) != 0)
+        GTEST_SKIP() << "Xvnc not installed";
     {
         Xvnc x;  // RandR-backed SetDesktopSize: applied, new size, new ring generation, twice in a row
         ASSERT_TRUE(x.start({"-SecurityTypes", "None"}));
         FakeCore core;
         core.launch();
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         auto m = core.makeConnect(x.port);
         (*m.mutable_connect()->mutable_protocol_options())["vnc.allow_none"] = "true";
         core.send(m);
@@ -1031,7 +1161,9 @@ TEST_F(VncWorker, RealXvncResizeAppliedThenRefusedByServerPolicy) {
             EXPECT_EQ(core.surface()->generation(), generation + 1);
             generation = core.surface()->generation();
             EXPECT_TRUE(core.surface()->ring_fd_attached());
-            EXPECT_NE(sh(disp + "xdpyinfo 2>/dev/null | grep dimensions").find(std::to_string(w) + "x" + std::to_string(h)), std::string::npos);
+            EXPECT_NE(
+                sh(disp + "xdpyinfo 2>/dev/null | grep dimensions").find(std::to_string(w) + "x" + std::to_string(h)),
+                std::string::npos);
             auto ring = core.openRing(*core.surface());
             ASSERT_TRUE(ring.has_value()) << ring.error().message;
             EXPECT_EQ(ring->geometry().width, w);
@@ -1044,13 +1176,15 @@ TEST_F(VncWorker, RealXvncResizeAppliedThenRefusedByServerPolicy) {
         ASSERT_TRUE(x.start({"-SecurityTypes", "None"}, false));
         FakeCore core;
         core.launch();
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
         auto m = core.makeConnect(x.port);
         (*m.mutable_connect()->mutable_protocol_options())["vnc.allow_none"] = "true";
         core.send(m);
         ASSERT_TRUE(pump([&] { return core.settled(); }));
         ASSERT_NE(core.state(pb::WORKER_CONNECTION_STATE_CONNECTED), nullptr);
-        ASSERT_TRUE(pump([&] { return core.surface() && core.find([](const auto& e) { return e.has_frame_ready(); }); }));
+        ASSERT_TRUE(
+            pump([&] { return core.surface() && core.find([](const auto& e) { return e.has_frame_ready(); }); }));
         // Xvnc keeps advertising ExtendedDesktopSize and refuses the request with status 1 (prohibited).
         ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->video().dynamic_resolution(); }));
         const auto r = core.resolve(800, 600, 15s);
@@ -1069,12 +1203,15 @@ TEST_F(VncWorker, RealXvncResizeAppliedThenRefusedByServerPolicy) {
 }
 
 TEST_F(VncWorker, RealXvncX509TofuThenPinMismatchFailsClosed) {
-    if (access("/usr/bin/Xvnc", X_OK) != 0) GTEST_SKIP() << "Xvnc not installed";
+    if (access("/usr/bin/Xvnc", X_OK) != 0)
+        GTEST_SKIP() << "Xvnc not installed";
     Xvnc x;
     const std::string cert = (x.dir / "cert.pem").string(), key = (x.dir / "key.pem").string();
-    sh("openssl req -x509 -newkey rsa:2048 -nodes -keyout '" + key + "' -out '" + cert + "' -subj /CN=localhost -days 2 2>&1");
+    sh("openssl req -x509 -newkey rsa:2048 -nodes -keyout '" + key + "' -out '" + cert +
+       "' -subj /CN=localhost -days 2 2>&1");
     ASSERT_TRUE(fs::exists(cert));
-    if (!x.start({"-SecurityTypes", "X509Vnc", "-X509Cert", cert, "-X509Key", key, "-PasswordFile", x.passwordFile("tiger42x")}))
+    if (!x.start({"-SecurityTypes", "X509Vnc", "-X509Cert", cert, "-X509Key", key, "-PasswordFile",
+                  x.passwordFile("tiger42x")}))
         GTEST_SKIP() << "Xvnc without X509Vnc support";
     std::string fingerprint;
     {
@@ -1092,7 +1229,8 @@ TEST_F(VncWorker, RealXvncX509TofuThenPinMismatchFailsClosed) {
         EXPECT_TRUE(id->peer_identity_observed().identity().encrypted_transport());
         fingerprint = id->peer_identity_observed().identity().fingerprint_sha256();
         EXPECT_EQ(fingerprint.size(), 64u);
-        ASSERT_TRUE(pump([&] { return core.caps() != nullptr && core.find([](const auto& e) { return e.has_frame_ready(); }); }));
+        ASSERT_TRUE(pump(
+            [&] { return core.caps() != nullptr && core.find([](const auto& e) { return e.has_frame_ready(); }); }));
         EXPECT_TRUE(core.caps()->identity().encrypted_transport());
         EXPECT_TRUE(core.caps()->identity().peer_verified());
         std::printf("[vnc-worker/xvnc-tls] fingerprint=%s\n", fingerprint.c_str());
@@ -1159,7 +1297,8 @@ TEST_F(VncWorker, MacScreenSharingLoginWithProfileUsername) {
     FakeCore core;
     core.password = "mac account pw";
     core.launch();
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     auto connect = core.makeConnect(server.port());
     connect.mutable_connect()->set_username("alice");  // the profile's account name (core: Connect.username)
     core.send(connect);
@@ -1167,7 +1306,8 @@ TEST_F(VncWorker, MacScreenSharingLoginWithProfileUsername) {
     ASSERT_NE(core.state(pb::WORKER_CONNECTION_STATE_CONNECTED), nullptr) << core.events.back().ShortDebugString();
     const auto* auth = core.find([](const auto& e) { return e.has_authentication_requested(); });
     ASSERT_NE(auth, nullptr);
-    EXPECT_EQ(auth->authentication_requested().kind(), pb::CREDENTIAL_KIND_PASSWORD);  // account password, not a VNC password
+    EXPECT_EQ(auth->authentication_requested().kind(),
+              pb::CREDENTIAL_KIND_PASSWORD);  // account password, not a VNC password
     EXPECT_EQ(auth->authentication_requested().username_hint(), "alice");
     const auto attempts = server.authAttempts();
     ASSERT_EQ(attempts.size(), 1u);
@@ -1185,13 +1325,16 @@ TEST_F(VncWorker, MacScreenSharingLoginWithProfileUsername) {
     core.key(0xE3, 0, false);
     ASSERT_TRUE(pump([&] {
         int keys = 0;
-        for (const auto& e : server.events()) keys += e.kind == rfb::testing::InputEvent::Kind::Key;
+        for (const auto& e : server.events())
+            keys += e.kind == rfb::testing::InputEvent::Kind::Key;
         return keys >= 4;
     }));
     std::vector<std::pair<std::uint32_t, bool>> keys;
     for (const auto& e : server.events())
-        if (e.kind == rfb::testing::InputEvent::Kind::Key) keys.emplace_back(e.keysym, e.down);
-    EXPECT_EQ(keys, (std::vector<std::pair<std::uint32_t, bool>>{{0xFFEB, true}, {'c', true}, {'c', false}, {0xFFEB, false}}));
+        if (e.kind == rfb::testing::InputEvent::Kind::Key)
+            keys.emplace_back(e.keysym, e.down);
+    EXPECT_EQ(keys, (std::vector<std::pair<std::uint32_t, bool>>{
+                        {0xFFEB, true}, {'c', true}, {'c', false}, {0xFFEB, false}}));
     server.stop();
 }
 
@@ -1199,10 +1342,11 @@ TEST_F(VncWorker, MacCredentialUsernameWinsAndWrongPasswordFails) {
     rfb::testing::SyntheticServer server(syntheticMac());
     ASSERT_TRUE(server.start());
     FakeCore core;
-    core.username = "alice";      // the stored credential's username
+    core.username = "alice";  // the stored credential's username
     core.password = "not it";
     core.launch();
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     auto connect = core.makeConnect(server.port());
     connect.mutable_connect()->set_username("someone-else");
     core.send(connect);
@@ -1221,7 +1365,8 @@ TEST_F(VncWorker, MacWithoutUsernameFailsBeforeSendingAnything) {
     FakeCore core;
     core.password = "mac account pw";
     core.launch();
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     auto connect = core.makeConnect(server.port());  // no username anywhere
     core.send(connect);
     ASSERT_TRUE(pump([&] { return core.settled(); }));
@@ -1241,14 +1386,16 @@ TEST_F(VncWorker, MacApprovalWaitIsReported) {
     FakeCore core;
     core.password = "mac account pw";
     core.launch();
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     auto connect = core.makeConnect(server.port());
     connect.mutable_connect()->set_username("alice");
     core.send(connect);
     ASSERT_TRUE(pump([&] { return core.settled(); }, 15s));
     ASSERT_NE(core.state(pb::WORKER_CONNECTION_STATE_CONNECTED), nullptr);
     const auto* waiting = core.find([](const pb::WorkerToCore& m) {
-        return m.has_connection_state_changed() && m.connection_state_changed().detail().rfind("waiting_for_remote_approval", 0) == 0;
+        return m.has_connection_state_changed() &&
+               m.connection_state_changed().detail().rfind("waiting_for_remote_approval", 0) == 0;
     });
     ASSERT_NE(waiting, nullptr);
     EXPECT_EQ(waiting->connection_state_changed().state(), pb::WORKER_CONNECTION_STATE_AUTHENTICATING);
@@ -1265,7 +1412,8 @@ TEST_F(VncWorker, MacAppleAuthOffUsesVncPassword) {
     FakeCore core;
     core.password = "vncpw";
     core.launch();
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     auto connect = core.makeConnect(server.port());
     (*connect.mutable_connect()->mutable_protocol_options())["vnc.apple_auth"] = "off";
     core.send(connect);

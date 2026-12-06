@@ -11,9 +11,12 @@ const char* kLog = "core.audio";
 }
 
 audio::SessionAudioCapability Core::audioCapability(const SessionRt& s) const {
-    if (s.haveCaps && s.caps.audio().playback()) return audio::SessionAudioCapability::rdp(s.caps.audio().capture());
-    const v1::Protocol proto = s.haveCaps && s.caps.protocol() != v1::PROTOCOL_UNSPECIFIED ? s.caps.protocol() : s.profile.protocol();
-    if (proto == v1::PROTOCOL_VNC || proto == v1::PROTOCOL_COMPANION_RFB) return audio::SessionAudioCapability::vnc();
+    if (s.haveCaps && s.caps.audio().playback())
+        return audio::SessionAudioCapability::rdp(s.caps.audio().capture());
+    const v1::Protocol proto =
+        s.haveCaps && s.caps.protocol() != v1::PROTOCOL_UNSPECIFIED ? s.caps.protocol() : s.profile.protocol();
+    if (proto == v1::PROTOCOL_VNC || proto == v1::PROTOCOL_COMPANION_RFB)
+        return audio::SessionAudioCapability::vnc();
     audio::SessionAudioCapability cap;  // Unsupported
     cap.unsupportedReason = "Audio was not negotiated for this session.";
     return cap;
@@ -28,14 +31,17 @@ void Core::audioSessionUp(SessionRt& s) {
         // A tile of the active workspace may pin this endpoint's audio.
         if (auto wit = workspaces_.find(activeWorkspace_); wit != workspaces_.end())
             for (const auto& t : wit->second.tiles())
-                if (t.endpoint_id() == s.endpointKey && t.audio_pinned()) (void)audio_.setPinned(s.id, true);
+                if (t.endpoint_id() == s.endpointKey && t.audio_pinned())
+                    (void)audio_.setPinned(s.id, true);
     }
-    if (focused_ == s.key && !shieldActive()) (void)audio_.setFocus(s.id);
+    if (focused_ == s.key && !shieldActive())
+        (void)audio_.setFocus(s.id);
     syncAudio();
 }
 
 void Core::audioSessionDown(SessionRt& s) {
-    if (!s.audioRegistered) return;
+    if (!s.audioRegistered)
+        return;
     (void)audio_.removeSession(s.id);  // pins do not survive the transport (capability must be re-proved)
     s.audioRegistered = false;
     audioMix_.erase(s.key);
@@ -48,11 +54,13 @@ void Core::audioSessionDown(SessionRt& s) {
 void Core::syncAudio() {
     for (const auto& d : audio_.directives()) {
         SessionRt* s = sessionByKey(d.session.value.toBytes());
-        if (!s) continue;
+        if (!s)
+            continue;
         v1::AudioPolicy p;
         switch (d.action) {
             case audio::AudioAction::Play:
-                p.set_mode(d.reason == audio::AudioReason::Pinned ? v1::AUDIO_MODE_PINNED : v1::AUDIO_MODE_FOLLOW_FOCUS);
+                p.set_mode(d.reason == audio::AudioReason::Pinned ? v1::AUDIO_MODE_PINNED
+                                                                  : v1::AUDIO_MODE_FOLLOW_FOCUS);
                 p.set_playback_enabled(true);
                 p.set_volume(d.volume);
                 break;
@@ -65,7 +73,9 @@ void Core::syncAudio() {
         }
         p.set_capture_enabled(d.microphoneEnabled);
         v1::SessionAudioState st;
-        st.set_action(d.action == audio::AudioAction::Play ? "play" : d.action == audio::AudioAction::Mute ? "mute" : "unavailable");
+        st.set_action(d.action == audio::AudioAction::Play   ? "play"
+                      : d.action == audio::AudioAction::Mute ? "mute"
+                                                             : "unavailable");
         st.set_reason(audio::toString(d.reason));
         st.set_support(audio::toString(d.support));
         st.set_pinned(d.pinned);
@@ -83,7 +93,8 @@ void Core::syncAudio() {
                 count("audio_directives_sent");
             }
         }
-        if (stateChanged) publishSession(*s);
+        if (stateChanged)
+            publishSession(*s);
     }
 }
 
@@ -94,17 +105,21 @@ void Core::registerAudioCommands() {
         SessionRt* s = nullptr;
         if (it == a.end() || it->second.empty()) {
             s = sessionByKey(focused_);
-            if (!s) return fail(ErrorCode::Unavailable, "no focused session (name one with endpoint=...)");
+            if (!s)
+                return fail(ErrorCode::Unavailable, "no focused session (name one with endpoint=...)");
         } else {
             const auto* e = resolveEndpoint(it->second);
-            if (!e) return fail(ErrorCode::NotFound, "endpoint not found (or ambiguous)");
+            if (!e)
+                return fail(ErrorCode::NotFound, "endpoint not found (or ambiguous)");
             s = sessionForEndpoint(e->id());
         }
-        if (!s || !s->audioRegistered) return fail(ErrorCode::Unavailable, "that endpoint has no connected session");
+        if (!s || !s->audioRegistered)
+            return fail(ErrorCode::Unavailable, "that endpoint has no connected session");
         // Capability-aware and honest (AUD-004): never pretend a VNC session can play audio.
         const auto d = audio_.directive(s->id);
         if (d && d->support == audio::AudioSupport::Unsupported)
-            return fail(ErrorCode::Unsupported, d->detail.empty() ? "Audio unavailable in this connection mode." : d->detail);
+            return fail(ErrorCode::Unsupported,
+                        d->detail.empty() ? "Audio unavailable in this connection mode." : d->detail);
         return s;
     };
     auto report = [this](ResultMap* r) {
@@ -121,7 +136,8 @@ void Core::registerAudioCommands() {
     };
     handlers_["audio.follow_focus"] = [this, report](const Args&, ResultMap* r) -> Status {
         for (const auto& d : audio_.directives()) {
-            if (d.pinned) (void)audio_.setPinned(d.session, false);
+            if (d.pinned)
+                (void)audio_.setPinned(d.session, false);
             (void)audio_.setMixed(d.session, false);
         }
         audioMix_.clear();
@@ -148,7 +164,8 @@ void Core::registerAudioCommands() {
     };
     handlers_["audio.pin.toggle"] = [this, target, report](const Args& a, ResultMap* r) -> Status {
         auto s = target(a);
-        if (!s) return std::unexpected(s.error());
+        if (!s)
+            return std::unexpected(s.error());
         const auto d = audio_.directive((*s)->id);
         const bool pin = !(d && d->pinned);
         (void)audio_.setPinned((*s)->id, pin);
@@ -162,13 +179,17 @@ void Core::registerAudioCommands() {
     registerCommand("audio.mix.toggle", "Toggle endpoint in the audio mix", CommandCategory::Audio, {"endpoint"},
                     [this, target, report](const Args& a, ResultMap* r) -> Status {
                         auto s = target(a);
-                        if (!s) return std::unexpected(s.error());
+                        if (!s)
+                            return std::unexpected(s.error());
                         const bool wasMixed = audioMix_.count((*s)->key) > 0;
-                        if (wasMixed) audioMix_.erase((*s)->key);
-                        else audioMix_.insert((*s)->key);
+                        if (wasMixed)
+                            audioMix_.erase((*s)->key);
+                        else
+                            audioMix_.insert((*s)->key);
                         (void)audio_.setMode(audio::AudioMode::Mix);
                         (void)audio_.setMixed((*s)->id, !wasMixed);
-                        if (audioMix_.empty()) (void)audio_.setMode(audio::AudioMode::FollowFocus);  // empty mix: back to the default
+                        if (audioMix_.empty())
+                            (void)audio_.setMode(audio::AudioMode::FollowFocus);  // empty mix: back to the default
                         syncAudio();
                         (*r)["mixed"] = wasMixed ? "false" : "true";
                         report(r);

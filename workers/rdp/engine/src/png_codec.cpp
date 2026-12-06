@@ -13,10 +13,13 @@
 namespace remotewm::rdp {
 
 #ifdef REMOTEWM_RDP_HAVE_PNG
-bool pngCodecBuilt() noexcept { return true; }
+bool pngCodecBuilt() noexcept {
+    return true;
+}
 
 Result<BgraImage> pngToBgra(std::span<const std::uint8_t> png, std::uint64_t maxPixels) {
-    if (png.size() < 8 || png_sig_cmp(png.data(), 0, 8) != 0) return fail(ErrorCode::ProtocolError, "not a PNG image");
+    if (png.size() < 8 || png_sig_cmp(png.data(), 0, 8) != 0)
+        return fail(ErrorCode::ProtocolError, "not a PNG image");
     png_image image;
     std::memset(&image, 0, sizeof image);
     image.version = PNG_IMAGE_VERSION;
@@ -44,7 +47,8 @@ Result<BgraImage> pngToBgra(std::span<const std::uint8_t> png, std::uint64_t max
 
 Result<std::vector<std::uint8_t>> bgraToPng(const BgraImage& in, std::size_t capBytes) {
     const std::uint64_t w = in.width, h = in.height;
-    if (w == 0 || h == 0 || w > 32767 || h > 32767 || in.bgra.size() != w * h * 4) return fail(ErrorCode::InvalidArgument, "invalid image");
+    if (w == 0 || h == 0 || w > 32767 || h > 32767 || in.bgra.size() != w * h * 4)
+        return fail(ErrorCode::InvalidArgument, "invalid image");
     png_image image;
     std::memset(&image, 0, sizeof image);
     image.version = PNG_IMAGE_VERSION;
@@ -61,7 +65,8 @@ Result<std::vector<std::uint8_t>> bgraToPng(const BgraImage& in, std::size_t cap
         return fail(ErrorCode::ResourceExhausted, "image exceeds clipboard cap");
     }
     std::vector<std::uint8_t> out(size);
-    if (!png_image_write_to_memory(&image, out.data(), &size, 0, in.bgra.data(), static_cast<png_int_32>(w * 4), nullptr)) {
+    if (!png_image_write_to_memory(&image, out.data(), &size, 0, in.bgra.data(), static_cast<png_int_32>(w * 4),
+                                   nullptr)) {
         png_image_free(&image);
         return fail(ErrorCode::Internal, "PNG encode failed");
     }
@@ -70,11 +75,15 @@ Result<std::vector<std::uint8_t>> bgraToPng(const BgraImage& in, std::size_t cap
     return out;
 }
 #else
-bool pngCodecBuilt() noexcept { return false; }
+bool pngCodecBuilt() noexcept {
+    return false;
+}
 Result<BgraImage> pngToBgra(std::span<const std::uint8_t>, std::uint64_t) {
     return fail(ErrorCode::Unsupported, "PNG codec not built");
 }
-Result<std::vector<std::uint8_t>> bgraToPng(const BgraImage&, std::size_t) { return fail(ErrorCode::Unsupported, "PNG codec not built"); }
+Result<std::vector<std::uint8_t>> bgraToPng(const BgraImage&, std::size_t) {
+    return fail(ErrorCode::Unsupported, "PNG codec not built");
+}
 #endif
 
 }  // namespace remotewm::rdp

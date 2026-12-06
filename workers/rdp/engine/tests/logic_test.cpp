@@ -1,9 +1,9 @@
-#include <gtest/gtest.h>
+#include "remotewm/rdp/logic.h"
 
 #include <freerdp/error.h>
+#include <gtest/gtest.h>
 
 #include "remotewm/rdp/engine.h"
-#include "remotewm/rdp/logic.h"
 
 using namespace remotewm;
 using namespace remotewm::rdp;
@@ -65,25 +65,35 @@ TEST(SettingsPlan, RejectsBadInput) {
         ASSERT_FALSE(s.has_value());
         EXPECT_EQ(s.error().code, c) << s.error().message;
     };
-    auto p = good(); p.host = "";
+    auto p = good();
+    p.host = "";
     expectCode(p, ErrorCode::InvalidArgument);
-    p = good(); p.host = "a b";
+    p = good();
+    p.host = "a b";
     expectCode(p, ErrorCode::InvalidArgument);
-    p = good(); p.host = "/v:evil";
+    p = good();
+    p.host = "/v:evil";
     expectCode(p, ErrorCode::InvalidArgument);
-    p = good(); p.port = 0;
+    p = good();
+    p.port = 0;
     expectCode(p, ErrorCode::InvalidArgument);
-    p = good(); p.width = 100;
+    p = good();
+    p.width = 100;
     expectCode(p, ErrorCode::InvalidArgument);
-    p = good(); p.height = 9000;
+    p = good();
+    p.height = 9000;
     expectCode(p, ErrorCode::InvalidArgument);
-    p = good(); p.scalePercent = 50;
+    p = good();
+    p.scalePercent = 50;
     expectCode(p, ErrorCode::InvalidArgument);
-    p = good(); p.username = "a\nb";
+    p = good();
+    p.username = "a\nb";
     expectCode(p, ErrorCode::InvalidArgument);
-    p = good(); p.pinnedCertSha256 = "abcd";
+    p = good();
+    p.pinnedCertSha256 = "abcd";
     expectCode(p, ErrorCode::InvalidArgument);
-    p = good(); p.colorDepth = 16;
+    p = good();
+    p.colorDepth = 16;
     expectCode(p, ErrorCode::Unsupported);
 }
 
@@ -113,7 +123,8 @@ TEST(Engine, OfflineCallsAnswerHonestly) {
 TEST(Pin, NormalizeAndCompare) {
     const std::string fp(64, 'a');
     std::string colon;
-    for (int i = 0; i < 32; ++i) colon += (i ? ":AA" : "AA");
+    for (int i = 0; i < 32; ++i)
+        colon += (i ? ":AA" : "AA");
     EXPECT_EQ(normalizeFingerprint(colon), fp);
     EXPECT_EQ(normalizeFingerprint("zz"), "");
     EXPECT_EQ(checkPin("", fp), PinStatus::NoPin);
@@ -146,7 +157,10 @@ TEST(Keys, TrackerDrain) {
 
 static std::vector<std::uint8_t> u16(std::initializer_list<std::uint16_t> units) {
     std::vector<std::uint8_t> v;
-    for (auto u : units) { v.push_back(static_cast<std::uint8_t>(u & 0xff)); v.push_back(static_cast<std::uint8_t>(u >> 8)); }
+    for (auto u : units) {
+        v.push_back(static_cast<std::uint8_t>(u & 0xff));
+        v.push_back(static_cast<std::uint8_t>(u >> 8));
+    }
     return v;
 }
 
@@ -165,7 +179,7 @@ TEST(ClipText, Utf8ToUtf16) {
 TEST(ClipText, Utf8Rejects) {
     EXPECT_EQ(utf8ToClipboardUtf16("\xFF", 64).error().code, ErrorCode::InvalidArgument);
     EXPECT_EQ(utf8ToClipboardUtf16("\xC3", 64).error().code, ErrorCode::InvalidArgument);
-    EXPECT_EQ(utf8ToClipboardUtf16("\xC0\x80", 64).error().code, ErrorCode::InvalidArgument);   // overlong
+    EXPECT_EQ(utf8ToClipboardUtf16("\xC0\x80", 64).error().code, ErrorCode::InvalidArgument);      // overlong
     EXPECT_EQ(utf8ToClipboardUtf16("\xED\xA0\x80", 64).error().code, ErrorCode::InvalidArgument);  // surrogate
     EXPECT_EQ(utf8ToClipboardUtf16(std::string(100, 'a'), 64).error().code, ErrorCode::ResourceExhausted);
     EXPECT_EQ(utf8ToClipboardUtf16(std::string(40, 'a'), 64).error().code, ErrorCode::ResourceExhausted);
@@ -213,7 +227,8 @@ TEST(Paint, CopyRectBounds) {
     std::vector<std::uint8_t> src(w * h * 4 + 16 * h, 0);  // stride w*4+16
     const std::uint32_t srcStride = w * 4 + 16;
     for (std::uint32_t y = 0; y < h; ++y)
-        for (std::uint32_t x = 0; x < w * 4; ++x) src[y * srcStride + x] = static_cast<std::uint8_t>(1 + y * 40 + x);
+        for (std::uint32_t x = 0; x < w * 4; ++x)
+            src[y * srcStride + x] = static_cast<std::uint8_t>(1 + y * 40 + x);
     std::vector<std::uint8_t> dstPx(w * h * 4, 0);
     FrameBuffer dst{dstPx.data(), w, h, w * 4};
     EXPECT_TRUE(copyRect32(src.data(), w, h, srcStride, dst, {2, 1, 3, 2}));
@@ -222,8 +237,8 @@ TEST(Paint, CopyRectBounds) {
             const bool inside = x >= 2 && x < 5 && y >= 1 && y < 3;
             EXPECT_EQ(dstPx[(y * w + x) * 4], inside ? src[y * srcStride + x * 4] : 0) << x << "," << y;
         }
-    EXPECT_FALSE(copyRect32(src.data(), w, h, srcStride, dst, {6, 0, 3, 1}));   // exceeds width
-    EXPECT_FALSE(copyRect32(src.data(), w, h, srcStride, dst, {0, 3, 1, 2}));   // exceeds height
+    EXPECT_FALSE(copyRect32(src.data(), w, h, srcStride, dst, {6, 0, 3, 1}));  // exceeds width
+    EXPECT_FALSE(copyRect32(src.data(), w, h, srcStride, dst, {0, 3, 1, 2}));  // exceeds height
     EXPECT_FALSE(copyRect32(src.data(), w, h, srcStride, dst, {-1, 0, 2, 1}));
     EXPECT_FALSE(copyRect32(src.data(), w + 1, h, srcStride, dst, {0, 0, 1, 1}));  // size mismatch
     EXPECT_FALSE(copyRect32(src.data(), w, h, w * 4 - 1, dst, {0, 0, 1, 1}));      // bad stride
@@ -319,7 +334,8 @@ TEST(GfxH264, ProbeIsConsistentWithLinkedFreeRdp) {
     EXPECT_EQ(a.built, b.built);
     EXPECT_EQ(a.decoder, b.decoder);
     EXPECT_FALSE(a.detail.empty());
-    if (!a.built) EXPECT_FALSE(a.decoder);
+    if (!a.built)
+        EXPECT_FALSE(a.decoder);
 }
 
 // ---- capability refusals: terminal, explained, never retried ----

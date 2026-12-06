@@ -144,12 +144,13 @@ public:
         Q_UNUSED(id);
         return {};
     }
-    // Input envelopes addressed to a session (already routed by remotewm::input::InputRouter). windowId: seamless target.
+    // Input envelopes addressed to a session (already routed by remotewm::input::InputRouter). windowId: seamless
+    // target.
     virtual void sendKey(const remotewm::SessionId& session, const remotewm::input::KeyEvent& ev, quint64 windowId) = 0;
-    // buttons: remotewm::input::buttonBit() mask held after this event. surfaceId: surface the coordinates refer to ("" =
-    // desktop).
-    virtual void sendPointer(const remotewm::SessionId& session, const remotewm::input::PointerEvent& ev, quint32 buttons,
-                             quint64 windowId, const QString& surfaceId) = 0;
+    // buttons: remotewm::input::buttonBit() mask held after this event. surfaceId: surface the coordinates refer to (""
+    // = desktop).
+    virtual void sendPointer(const remotewm::SessionId& session, const remotewm::input::PointerEvent& ev,
+                             quint32 buttons, quint64 windowId, const QString& surfaceId) = 0;
     virtual void releaseAllInput(const remotewm::SessionId& session) = 0;
     virtual void reportFocus(const FocusReport& focus) { Q_UNUSED(focus); }
     virtual void reportTileGeometry(const TileReport& tile) { Q_UNUSED(tile); }
@@ -327,9 +328,9 @@ signals:
     // level: info | success | warn | error
     void notification(const QString& level, const QString& title, const QString& body);
     // ---- File drag and drop (ADR 0012) ----
-    void transfersChanged();                                                       // transferRows() changed
+    void transfersChanged();  // transferRows() changed
     void transferAnswer(const QString& tag, const QVariantMap& row, const QString& error);
-    void transferConfirmationRequested(const QVariantMap& row);                    // cross-zone: ask the user
+    void transferConfirmationRequested(const QVariantMap& row);  // cross-zone: ask the user
 
 protected:
     void syncEndpoints(const QVariantList& rows);

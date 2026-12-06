@@ -18,7 +18,8 @@ class ScratchDir {
 public:
     ScratchDir() {
         const char* base = std::getenv("REMOTEWM_TEST_SCRATCH");
-        std::string tmpl = (base ? std::string(base) : std::filesystem::current_path().string()) + "/remotewm-transfer-test-XXXXXX";
+        std::string tmpl =
+            (base ? std::string(base) : std::filesystem::current_path().string()) + "/remotewm-transfer-test-XXXXXX";
         std::vector<char> buf(tmpl.begin(), tmpl.end());
         buf.push_back('\0');
         path_ = ::mkdtemp(buf.data());
@@ -38,7 +39,8 @@ private:
 inline std::vector<std::uint8_t> randomBytes(std::size_t n, unsigned seed) {
     std::mt19937 rng(seed);
     std::vector<std::uint8_t> v(n);
-    for (auto& b : v) b = static_cast<std::uint8_t>(rng());
+    for (auto& b : v)
+        b = static_cast<std::uint8_t>(rng());
     return v;
 }
 

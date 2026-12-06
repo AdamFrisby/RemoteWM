@@ -2,10 +2,10 @@
 // filled (so other tools see the rows); the full non-secret proto is kept as JSON in the
 // record's settings/policy JSON column so nothing is lost on reload.
 #pragma once
+#include <google/protobuf/message.h>
+
 #include <string>
 #include <vector>
-
-#include <google/protobuf/message.h>
 
 #include "core_api.pb.h"
 #include "remotewm/base/result.h"
@@ -18,7 +18,8 @@ bool fromJson(const std::string& json, google::protobuf::Message* out);
 
 template <typename Id>
 Id idFromBytes(const std::string& raw) {
-    if (auto u = Uuid::fromBytes(raw)) return Id{*u};
+    if (auto u = Uuid::fromBytes(raw))
+        return Id{*u};
     return Id{};
 }
 

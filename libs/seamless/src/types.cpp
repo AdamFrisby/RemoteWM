@@ -7,35 +7,48 @@
 namespace remotewm::seamless {
 
 Rect intersect(const Rect& a, const Rect& b) noexcept {
-    if (a.empty() || b.empty()) return {};
+    if (a.empty() || b.empty())
+        return {};
     const std::int64_t x0 = std::max<std::int64_t>(a.x, b.x), y0 = std::max<std::int64_t>(a.y, b.y);
     const std::int64_t x1 = std::min<std::int64_t>(std::int64_t{a.x} + a.w, std::int64_t{b.x} + b.w);
     const std::int64_t y1 = std::min<std::int64_t>(std::int64_t{a.y} + a.h, std::int64_t{b.y} + b.h);
-    if (x1 <= x0 || y1 <= y0) return {};
+    if (x1 <= x0 || y1 <= y0)
+        return {};
     return Rect{static_cast<std::int32_t>(x0), static_cast<std::int32_t>(y0), static_cast<std::int32_t>(x1 - x0),
                 static_cast<std::int32_t>(y1 - y0)};
 }
 
 namespace {
 constexpr std::array<std::pair<WindowType, const char*>, 15> kTypes{{
-    {WindowType::Normal, "normal"}, {WindowType::Dialog, "dialog"}, {WindowType::Utility, "utility"},
-    {WindowType::Toolbar, "toolbar"}, {WindowType::Splash, "splash"}, {WindowType::Menu, "menu"},
-    {WindowType::DropdownMenu, "dropdown_menu"}, {WindowType::PopupMenu, "popup_menu"},
-    {WindowType::Tooltip, "tooltip"}, {WindowType::Combo, "combo"}, {WindowType::Notification, "notification"},
-    {WindowType::Dnd, "dnd"}, {WindowType::Dock, "dock"}, {WindowType::Desktop, "desktop"},
+    {WindowType::Normal, "normal"},
+    {WindowType::Dialog, "dialog"},
+    {WindowType::Utility, "utility"},
+    {WindowType::Toolbar, "toolbar"},
+    {WindowType::Splash, "splash"},
+    {WindowType::Menu, "menu"},
+    {WindowType::DropdownMenu, "dropdown_menu"},
+    {WindowType::PopupMenu, "popup_menu"},
+    {WindowType::Tooltip, "tooltip"},
+    {WindowType::Combo, "combo"},
+    {WindowType::Notification, "notification"},
+    {WindowType::Dnd, "dnd"},
+    {WindowType::Dock, "dock"},
+    {WindowType::Desktop, "desktop"},
     {WindowType::Unknown, "unknown"},
 }};
 }
 
 const char* toString(WindowType t) noexcept {
     for (const auto& [k, v] : kTypes)
-        if (k == t) return v;
+        if (k == t)
+            return v;
     return "unknown";
 }
 
 WindowType windowTypeFromString(std::string_view s) noexcept {
     for (const auto& [k, v] : kTypes)
-        if (s == v) return k;
+        if (s == v)
+            return k;
     return WindowType::Unknown;
 }
 
@@ -53,12 +66,15 @@ Size constrainSize(const SizeHints& hints, Size wanted) noexcept {
     auto axis = [](std::int32_t v, std::int32_t mn, std::int32_t mx, std::int32_t inc, std::int32_t base) {
         mn = std::max<std::int32_t>(mn, 1);
         v = std::max(v, mn);
-        if (mx >= mn) v = std::min(v, mx);
+        if (mx >= mn)
+            v = std::min(v, mx);
         if (inc > 1) {
-            if (base <= 0) base = mn;  // ICCCM: the minimum size stands in for a missing base size
+            if (base <= 0)
+                base = mn;  // ICCCM: the minimum size stands in for a missing base size
             if (v >= base) {
                 std::int32_t r = base + ((v - base) / inc) * inc;
-                if (r < mn && (mx < mn || r <= mx - inc)) r += inc;
+                if (r < mn && (mx < mn || r <= mx - inc))
+                    r += inc;
                 v = std::max(r, 1);
             }
         }
@@ -72,10 +88,12 @@ void computeOcclusion(std::vector<RemoteWindow>& windows) noexcept {
     auto visible = [](const RemoteWindow& w) { return w.state.mapped && !w.state.minimised; };
     for (auto& w : windows) {
         w.state.occluded = false;
-        if (!visible(w)) continue;
+        if (!visible(w))
+            continue;
         const Rect mine = w.frameRect();
         for (const auto& o : windows) {
-            if (&o == &w || !visible(o) || o.stacking <= w.stacking) continue;
+            if (&o == &w || !visible(o) || o.stacking <= w.stacking)
+                continue;
             if (!intersect(mine, o.frameRect()).empty()) {
                 w.state.occluded = true;
                 break;

@@ -1,15 +1,14 @@
 #pragma once
 // `remotewm` command line client (design §30.1). All state comes from remotewm-core over the
 // local API; the CLI never reads the database or the vault.
+#include <QMap>
+#include <QString>
+#include <QStringList>
 #include <functional>
 #include <iosfwd>
 #include <optional>
 #include <string>
 #include <vector>
-
-#include <QMap>
-#include <QString>
-#include <QStringList>
 
 #include "remotewm/base/result.h"
 
@@ -45,7 +44,7 @@ struct CommandSpec {
     const char* group;
     const char* verb;  // "" for single-word commands
     int minOperands;
-    int maxOperands;   // -1 = unbounded
+    int maxOperands;  // -1 = unbounded
     const char* usage;
 };
 const std::vector<CommandSpec>& commandTable();

@@ -1,9 +1,10 @@
 #include "remotewm/ipc/auth.h"
 
-#include <algorithm>
-#include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
 
 #include "core_api.pb.h"
 #include "remotewm/base/posix.h"
@@ -12,13 +13,16 @@
 namespace remotewm::ipc {
 
 Result<std::string> generateToken(std::size_t bytes) {
-    if (bytes == 0 || bytes > 4096) return fail(ErrorCode::InvalidArgument, "token size out of range");
+    if (bytes == 0 || bytes > 4096)
+        return fail(ErrorCode::InvalidArgument, "token size out of range");
     std::string out(bytes, '\0');
-    if (posix::randomBytes(out.data(), bytes)) return out;
+    if (posix::randomBytes(out.data(), bytes))
+        return out;
     std::size_t done = 0;
     {
         const int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-        if (fd < 0) return fail(ErrorCode::IoError, "no entropy source available");
+        if (fd < 0)
+            return fail(ErrorCode::IoError, "no entropy source available");
         while (done < bytes) {
             const ssize_t n = ::read(fd, out.data() + done, bytes - done);
             if (n > 0) {
@@ -36,7 +40,8 @@ Result<std::string> generateToken(std::size_t bytes) {
 }
 
 bool constantTimeEqual(std::string_view a, std::string_view b) noexcept {
-    if (a.empty() || b.empty()) return false;
+    if (a.empty() || b.empty())
+        return false;
     // Fold the length difference in, then compare over the expected length without
     // early exit.
     volatile unsigned char diff = static_cast<unsigned char>(a.size() != b.size());
@@ -50,12 +55,16 @@ bool constantTimeEqual(std::string_view a, std::string_view b) noexcept {
 
 Result<std::uint32_t> negotiateVersion(std::uint32_t peerMin, std::uint32_t peerMax, std::uint32_t ourMin,
                                        std::uint32_t ourMax) {
-    if (peerMax == 0) return fail(ErrorCode::Unsupported, "peer did not state a schema version");
-    if (peerMin == 0) peerMin = peerMax;
-    if (peerMin > peerMax || ourMin > ourMax) return fail(ErrorCode::InvalidArgument, "invalid version range");
+    if (peerMax == 0)
+        return fail(ErrorCode::Unsupported, "peer did not state a schema version");
+    if (peerMin == 0)
+        peerMin = peerMax;
+    if (peerMin > peerMax || ourMin > ourMax)
+        return fail(ErrorCode::InvalidArgument, "invalid version range");
     const std::uint32_t lo = std::max(peerMin, ourMin);
     const std::uint32_t hi = std::min(peerMax, ourMax);
-    if (lo > hi) return fail(ErrorCode::Unsupported, "no common ipc schema version");
+    if (lo > hi)
+        return fail(ErrorCode::Unsupported, "no common ipc schema version");
     return hi;
 }
 
@@ -65,7 +74,8 @@ Result<std::uint32_t> verifyWorkerHello(const v1::WorkerHello& hello, std::strin
     // the token comparison.
     const bool tokenOk = constantTimeEqual(hello.token(), expectedToken);
     const bool sessionOk = hello.session_id() == expectedSession.value.toBytes();
-    if (!tokenOk || !sessionOk) return fail(ErrorCode::Unauthenticated, "worker handshake rejected");
+    if (!tokenOk || !sessionOk)
+        return fail(ErrorCode::Unauthenticated, "worker handshake rejected");
     return negotiateVersion(hello.min_schema_version(), hello.schema_version());
 }
 

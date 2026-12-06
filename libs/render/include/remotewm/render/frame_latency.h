@@ -18,8 +18,8 @@ namespace remotewm::render {
 
 class LatencyHistogram {
 public:
-    static constexpr std::uint32_t kBucketUs = 100;   // 0.1 ms resolution
-    static constexpr std::uint32_t kBuckets = 2000;   // up to 200 ms; slower lands in the last bucket
+    static constexpr std::uint32_t kBucketUs = 100;  // 0.1 ms resolution
+    static constexpr std::uint32_t kBuckets = 2000;  // up to 200 ms; slower lands in the last bucket
     void add(std::int64_t us);
     std::uint64_t count() const { return n_; }
     double percentileMs(double p) const;  // NaN when empty

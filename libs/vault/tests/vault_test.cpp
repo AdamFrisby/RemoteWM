@@ -7,9 +7,10 @@
 //   AUTH-006 authenticated one-shot local IPC ....... OneShot.*
 //   AUTH-007 buffers zeroised ....................... SecureBuffer.*, Vault.Lock*
 //   AUTH-015 user-presence re-authorisation ......... ControllerLock.*
-#include <gtest/gtest.h>
+#include "remotewm/vault/vault.h"
 
 #include <fcntl.h>
+#include <gtest/gtest.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -29,7 +30,6 @@
 #include "remotewm/vault/one_shot_channel.h"
 #include "remotewm/vault/record_crypto.h"
 #include "remotewm/vault/secure_buffer.h"
-#include "remotewm/vault/vault.h"
 
 using namespace remotewm;
 using namespace remotewm::vault;
@@ -39,7 +39,9 @@ namespace {
 
 const std::string kSecret = "correct-horse-battery-staple-9f3a!";
 
-SecureBuffer sb(std::string_view s) { return std::move(*SecureBuffer::copyFromText(s)); }
+SecureBuffer sb(std::string_view s) {
+    return std::move(*SecureBuffer::copyFromText(s));
+}
 bool eq(const SecureBuffer& b, std::string_view s) {
     return b.constantTimeEquals({reinterpret_cast<const std::uint8_t*>(s.data()), s.size()});
 }
@@ -297,7 +299,7 @@ TEST_F(VaultTest, FileIs0600AndLoosePermissionsRefused) {
     auto v = open();
     ASSERT_TRUE(v->create());
     ASSERT_TRUE(v->put(CredentialId::generate(), SecretKind::Password, sb(kSecret)));
-    struct stat st {};
+    struct stat st{};
     ASSERT_EQ(::stat(file.c_str(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0600u);
     v->lock();
@@ -365,8 +367,8 @@ TEST_F(VaultTest, ChangeSealerToPassphrase) {  // §15.8
     auto ep = EndpointId::generate();
     ASSERT_TRUE(v->put(cred, SecretKind::Password, sb(kSecret)));
     auto provider = [] { return SecureBuffer::copyFromText("vault passphrase"); };
-    ASSERT_TRUE(v->changeSealer(std::make_unique<PassphraseSealer>(dir / "key.seal", provider,
-                                                                   Argon2Params::minimumForTests())));
+    ASSERT_TRUE(v->changeSealer(
+        std::make_unique<PassphraseSealer>(dir / "key.seal", provider, Argon2Params::minimumForTests())));
     EXPECT_EQ(mem.unseal().error().code, ErrorCode::NotFound);  // old seal erased
     v->lock();
     ASSERT_TRUE(v->unlock());
@@ -487,7 +489,8 @@ TEST_F(AtomicTest, PartialWriteLeavesPreviousVaultIntact) {
     for (const auto& e : fs::directory_iterator(dir)) {
         if (e.path().filename().string().find(".tmp.") != std::string::npos) {
             ++temps;
-            EXPECT_EQ(fs::status(e.path()).permissions() & fs::perms::mask, fs::perms::owner_read | fs::perms::owner_write);
+            EXPECT_EQ(fs::status(e.path()).permissions() & fs::perms::mask,
+                      fs::perms::owner_read | fs::perms::owner_write);
         }
     }
     EXPECT_EQ(temps, 1u);  // only the simulated-crash leftover; the clean failure removed its temp
@@ -522,7 +525,7 @@ TEST_F(PassphraseTest, RoundTripWrongPassphraseAndTamper) {
     EXPECT_EQ(sealer.unseal().error().code, ErrorCode::NotFound);
     auto key = SecureBuffer::random(kVaultKeyBytes);
     ASSERT_TRUE(sealer.seal(*key));
-    struct stat st {};
+    struct stat st{};
     ASSERT_EQ(::stat(keyFile.c_str(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0600u);
     auto back = sealer.unseal();
@@ -608,7 +611,8 @@ TEST(SecretService, SealUnsealEraseAgainstRealKeyring) {  // AUTH-002
     SecretServiceSealer sealer("remotewm-vault-unit-test-" + std::to_string(::getpid()));
     auto key = SecureBuffer::random(kVaultKeyBytes);
     auto st = sealer.seal(*key);
-    if (!st && st.error().code == ErrorCode::Locked) GTEST_SKIP() << "keyring is locked";
+    if (!st && st.error().code == ErrorCode::Locked)
+        GTEST_SKIP() << "keyring is locked";
     ASSERT_TRUE(st) << st.error().message;
     auto back = sealer.unseal();
     ASSERT_TRUE(back) << back.error().message;
@@ -736,12 +740,13 @@ TEST_F(ScanTest, VaultFileAndTempFilesNeverContainPlaintext) {
 
     std::size_t files = 0;
     for (const auto& e : fs::recursive_directory_iterator(dir)) {
-        if (!e.is_regular_file()) continue;
+        if (!e.is_regular_file())
+            continue;
         ++files;
         const auto bytes = slurp(e.path());
-        for (std::string_view needle : {std::string_view(kSecret), std::string_view("vncSecr3t"),
-                                        std::string_view(keyBlob), std::string_view("CORP-domain-secret"),
-                                        std::string_view(kSecret).substr(0, 12)}) {
+        for (std::string_view needle :
+             {std::string_view(kSecret), std::string_view("vncSecr3t"), std::string_view(keyBlob),
+              std::string_view("CORP-domain-secret"), std::string_view(kSecret).substr(0, 12)}) {
             EXPECT_FALSE(contains(bytes, needle)) << e.path();
         }
         EXPECT_EQ(std::search(bytes.begin(), bytes.end(), master->span().begin(), master->span().end()), bytes.end())
@@ -766,8 +771,8 @@ TEST_F(ScanTest, LogsNeverContainSecret) {
         v->onControllerLocked(ControllerLockPolicy::DisconnectAll);
         ASSERT_TRUE(v->unlock());
         auto ch = createOneShotChannel();
-        ASSERT_TRUE(deliverSecret(std::move(ch->brokerEnd), *v->get(cred, SecretKind::Password,
-                                                                    {ep, allow, true, false})));
+        ASSERT_TRUE(
+            deliverSecret(std::move(ch->brokerEnd), *v->get(cred, SecretKind::Password, {ep, allow, true, false})));
         EXPECT_TRUE(receiveSecret(std::move(ch->workerEnd)));
     }
     log::setSink({});

@@ -13,22 +13,22 @@ namespace remotewm::session {
 
 // ---- frame policy ----------------------------------------------------------
 struct FrameContext {
-    int protocolMaxFps = 60;         // negotiated protocol maximum (<=0: unknown, use local cap)
-    bool largeTile = true;           // Visible tier: large tile caps at 20, small at 10
-    bool motionDemand = false;       // Visible large may exceed its cap when motion demands
+    int protocolMaxFps = 60;              // negotiated protocol maximum (<=0: unknown, use local cap)
+    bool largeTile = true;                // Visible tier: large tile caps at 20, small at 10
+    bool motionDemand = false;            // Visible large may exceed its cap when motion demands
     bool supportsSuppressOutput = false;  // capability: session.suppress_output
 };
 
 struct FramePolicy {
-    int targetFps = 0;               // 0 = no frames requested
-    bool suppressOutput = false;     // ask the protocol to stop sending (RDP suppress PDU)
-    bool stopUpdateRequests = false; // no suppress support: stop/slow incremental requests (VNC)
-    bool damageDriven = true;        // render fewer frames when nothing changes
-    bool showPixels = false;         // local pixels may be shown at all
-    bool staleLabel = false;         // cached frame only, must be labelled stale
-    bool audioAllowed = false;       // may play unless muted by audio policy (pinned still needs policy)
+    int targetFps = 0;                // 0 = no frames requested
+    bool suppressOutput = false;      // ask the protocol to stop sending (RDP suppress PDU)
+    bool stopUpdateRequests = false;  // no suppress support: stop/slow incremental requests (VNC)
+    bool damageDriven = true;         // render fewer frames when nothing changes
+    bool showPixels = false;          // local pixels may be shown at all
+    bool staleLabel = false;          // cached frame only, must be labelled stale
+    bool audioAllowed = false;        // may play unless muted by audio policy (pinned still needs policy)
     bool audioOnlyIfPinned = false;
-    bool inputPossible = false;      // tier permits input (still subject to inputAllowed())
+    bool inputPossible = false;        // tier permits input (still subject to inputAllowed())
     bool fullRefreshOnReveal = false;  // request a full refresh when leaving this tier
 };
 
@@ -45,8 +45,8 @@ FramePolicy framePolicyFor(domain::VisibilityTier, const FrameContext& = {}) noe
 struct TierInputs {
     SessionState state = SessionState::Offline;
     bool shielded = false;
-    bool tileVisible = false;   // tile is in the active workspace and on screen
-    bool overview = false;      // rendered as an overview thumbnail
+    bool tileVisible = false;  // tile is in the active workspace and on screen
+    bool overview = false;     // rendered as an overview thumbnail
 };
 domain::VisibilityTier tierFor(const TierInputs&) noexcept;
 
@@ -75,7 +75,7 @@ struct PersistenceContext {
     bool controllerLoggedIn = true;
     bool controllerLocked = false;
     bool vaultUnlocked = true;
-    bool endpointNeeded = false;    // referenced by an active/pinned workspace
+    bool endpointNeeded = false;  // referenced by an active/pinned workspace
     bool tileVisible = false;
     bool workspaceActive = false;
     bool userRequestedConnect = false;  // explicit user action this session
@@ -83,10 +83,10 @@ struct PersistenceContext {
 };
 
 struct PersistenceDecision {
-    bool wantConnected = false;        // transport should be (or stay) up
-    bool autoConnect = false;          // may start a connection without user action
-    bool autoReconnect = false;        // reconnect after transient failure
-    bool suppressWhenHidden = false;   // suppress output while not visible
+    bool wantConnected = false;       // transport should be (or stay) up
+    bool autoConnect = false;         // may start a connection without user action
+    bool autoReconnect = false;       // reconnect after transient failure
+    bool suppressWhenHidden = false;  // suppress output while not visible
     bool disconnectOnLock = false;
     std::string_view reason;
 };
@@ -112,7 +112,7 @@ FreshnessClass classOf(Freshness) noexcept;
 struct FreshnessInputs {
     SessionState state = SessionState::Offline;
     bool shielded = false;
-    std::optional<Millis> lastFrameAt;   // monotonic time of the last decoded frame
+    std::optional<Millis> lastFrameAt;  // monotonic time of the last decoded frame
     Millis now{0};
     Millis quietAfter{2000};             // no frame for this long while connected => QuietLive
     bool showCachedWhenOffline = false;  // user preference (§10.3 Offline)

@@ -13,7 +13,7 @@ namespace remotewm::layout {
 
 struct FocusCandidate {
     TileId id;
-    Rect rect;                     // workspace logical coordinates (spans displays)
+    Rect rect;                       // workspace logical coordinates (spans displays)
     std::uint64_t lastFocusSeq = 0;  // larger = focused more recently; 0 = never
     std::optional<int> slot;
 };
@@ -32,7 +32,7 @@ std::optional<TileId> cycleFocus(std::span<const FocusCandidate>, const TileId& 
 
 class FocusHistory {
 public:
-    void touch(const TileId&);   // tile gained focus
+    void touch(const TileId&);  // tile gained focus
     void remove(const TileId&);
     std::optional<TileId> current() const;
     std::optional<TileId> lastTarget() const;  // previously focused tile ("last target" toggle)

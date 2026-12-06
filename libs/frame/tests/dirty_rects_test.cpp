@@ -1,8 +1,8 @@
+#include "remotewm/frame/dirty_rects.h"
+
 #include <gtest/gtest.h>
 
 #include <limits>
-
-#include "remotewm/frame/dirty_rects.h"
 
 using namespace remotewm::frame;
 
@@ -34,7 +34,8 @@ TEST(DirtyRects, CoalesceLossless) {
 
 TEST(DirtyRects, CoalesceCapsCountAndCoversInput) {
     std::vector<Rect> r;
-    for (std::uint32_t i = 0; i < 100; ++i) r.push_back({i * 20, (i % 7) * 30, 5, 5});
+    for (std::uint32_t i = 0; i < 100; ++i)
+        r.push_back({i * 20, (i % 7) * 30, 5, 5});
     const auto input = r;
     coalesceRects(r, 8);
     EXPECT_LE(r.size(), 8u);
@@ -79,7 +80,8 @@ TEST(DirtyRects, PlanUploadThresholds) {
     EXPECT_TRUE(none.rects.empty());
 
     std::vector<Rect> many;
-    for (std::uint32_t i = 0; i < 40; ++i) many.push_back({i * 25, i * 25, 2, 2});
+    for (std::uint32_t i = 0; i < 40; ++i)
+        many.push_back({i * 25, i * 25, 2, 2});
     UploadPolicy pol;
     pol.maxRects = 4;
     pol.fullUploadAreaFraction = 1.0;

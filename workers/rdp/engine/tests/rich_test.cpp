@@ -1,12 +1,11 @@
 // Unit tests: multi-monitor planning, gateway/drive/audio settings mapping onto a real
 // rdpSettings, read-only drive IRP filter, rich clipboard converters.
+#include <freerdp/channels/rdpdr.h>
+#include <freerdp/settings.h>
 #include <gtest/gtest.h>
 
 #include <cstring>
 #include <filesystem>
-
-#include <freerdp/channels/rdpdr.h>
-#include <freerdp/settings.h>
 
 #include "../src/settings_apply.h"
 #include "remotewm/rdp/logic.h"
@@ -25,7 +24,8 @@ MonitorRequest mon(int x, int y, int w, int h, bool primary = false, std::uint32
     return MonitorRequest{Rect{x, y, w, h}, primary, scale};
 }
 void put32(std::vector<std::uint8_t>& b, std::size_t off, std::uint32_t v) {
-    for (int i = 0; i < 4; ++i) b[off + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(v >> (8 * i));
+    for (int i = 0; i < 4; ++i)
+        b[off + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(v >> (8 * i));
 }
 std::uint32_t get32(const std::vector<std::uint8_t>& b, std::size_t off) {
     return static_cast<std::uint32_t>(b[off]) | (static_cast<std::uint32_t>(b[off + 1]) << 8) |
@@ -86,18 +86,21 @@ TEST(Monitors, RejectsInvalidLayouts) {
         return p ? ErrorCode::Unknown : p.error().code;
     };
     EXPECT_EQ(code({}), ErrorCode::InvalidArgument);
-    EXPECT_EQ(code({mon(0, 0, 100, 600)}), ErrorCode::InvalidArgument);                         // too small
-    EXPECT_EQ(code({mon(0, 0, 9000, 600)}), ErrorCode::InvalidArgument);                        // too large
-    EXPECT_EQ(code({mon(0, 0, 800, 600, true), mon(800, 0, 800, 600, true)}), ErrorCode::InvalidArgument);  // two primaries
-    EXPECT_EQ(code({mon(0, 0, 800, 600), mon(400, 0, 800, 600)}), ErrorCode::InvalidArgument);  // overlap
-    EXPECT_EQ(code({mon(0, 0, 800, 600), mon(900, 0, 800, 600)}), ErrorCode::InvalidArgument);  // gap
+    EXPECT_EQ(code({mon(0, 0, 100, 600)}), ErrorCode::InvalidArgument);   // too small
+    EXPECT_EQ(code({mon(0, 0, 9000, 600)}), ErrorCode::InvalidArgument);  // too large
+    EXPECT_EQ(code({mon(0, 0, 800, 600, true), mon(800, 0, 800, 600, true)}),
+              ErrorCode::InvalidArgument);                                                        // two primaries
+    EXPECT_EQ(code({mon(0, 0, 800, 600), mon(400, 0, 800, 600)}), ErrorCode::InvalidArgument);    // overlap
+    EXPECT_EQ(code({mon(0, 0, 800, 600), mon(900, 0, 800, 600)}), ErrorCode::InvalidArgument);    // gap
     EXPECT_EQ(code({mon(0, 0, 800, 600), mon(800, 600, 800, 600)}), ErrorCode::InvalidArgument);  // corner contact only
-    EXPECT_EQ(code({mon(0, 0, 800, 600, false, 50)}), ErrorCode::InvalidArgument);              // scale
+    EXPECT_EQ(code({mon(0, 0, 800, 600, false, 50)}), ErrorCode::InvalidArgument);                // scale
     EXPECT_EQ(code({mon(0, 0, 800, 600), mon(800, 0, 800, 600)}, 1), ErrorCode::ResourceExhausted);  // server allows 1
-    EXPECT_EQ(code({mon(0, 0, 800, 600), mon(800, 0, 800, 600)}, 2, 800ull * 600), ErrorCode::ResourceExhausted);  // area
+    EXPECT_EQ(code({mon(0, 0, 800, 600), mon(800, 0, 800, 600)}, 2, 800ull * 600),
+              ErrorCode::ResourceExhausted);                                                        // area
     EXPECT_EQ(code({mon(0, 0, 8192, 600), mon(8192, 0, 800, 600)}), ErrorCode::ResourceExhausted);  // combined width
     std::vector<MonitorRequest> many;
-    for (int i = 0; i < 17; ++i) many.push_back(mon(i * 200, 0, 200, 200));
+    for (int i = 0; i < 17; ++i)
+        many.push_back(mon(i * 200, 0, 200, 200));
     EXPECT_EQ(code(many), ErrorCode::ResourceExhausted);
     EXPECT_EQ(code({mon(INT32_MAX - 10, 0, 800, 600)}), ErrorCode::InvalidArgument);  // no overflow on huge coordinates
 }
@@ -141,7 +144,8 @@ TEST(SettingsMapping, MultiMonitorAtConnect) {
     int primaries = 0;
     bool sawSecondary = false;
     for (std::uint32_t i = 0; i < 2; ++i) {
-        const auto* m = static_cast<const rdpMonitor*>(freerdp_settings_get_pointer_array(st.s, FreeRDP_MonitorDefArray, i));
+        const auto* m =
+            static_cast<const rdpMonitor*>(freerdp_settings_get_pointer_array(st.s, FreeRDP_MonitorDefArray, i));
         ASSERT_NE(m, nullptr);
         if (m->is_primary) {
             ++primaries;
@@ -203,8 +207,10 @@ TEST(SettingsMapping, GatewayIsSeparateFromTarget) {
     EXPECT_EQ(freerdp_settings_get_string(st.s, FreeRDP_Password), nullptr);
     EXPECT_FALSE(freerdp_settings_get_bool(st.s, FreeRDP_GatewayUseSameCredentials));
     EXPECT_FALSE(freerdp_settings_get_bool(st.s, FreeRDP_GatewayBypassLocal));
-    EXPECT_EQ(freerdp_settings_get_uint32(st.s, FreeRDP_GatewayUsageMethod), static_cast<UINT32>(TSC_PROXY_MODE_DIRECT));
-    EXPECT_EQ(freerdp_settings_get_uint32(st.s, FreeRDP_GatewayCredentialsSource), static_cast<UINT32>(TSC_PROXY_CREDS_MODE_USERPASS));
+    EXPECT_EQ(freerdp_settings_get_uint32(st.s, FreeRDP_GatewayUsageMethod),
+              static_cast<UINT32>(TSC_PROXY_MODE_DIRECT));
+    EXPECT_EQ(freerdp_settings_get_uint32(st.s, FreeRDP_GatewayCredentialsSource),
+              static_cast<UINT32>(TSC_PROXY_CREDS_MODE_USERPASS));
     // the certificate discipline is unchanged by the gateway
     EXPECT_TRUE(freerdp_settings_get_bool(st.s, FreeRDP_ExternalCertificateManagement));
     EXPECT_FALSE(freerdp_settings_get_bool(st.s, FreeRDP_IgnoreCertificate));
@@ -215,7 +221,8 @@ TEST(SettingsMapping, GatewayIsSeparateFromTarget) {
     ASSERT_TRUE(direct);
     ASSERT_TRUE(applySettingsPlan(none.s, *direct));
     EXPECT_FALSE(freerdp_settings_get_bool(none.s, FreeRDP_GatewayEnabled));
-    EXPECT_EQ(freerdp_settings_get_uint32(none.s, FreeRDP_GatewayUsageMethod), static_cast<UINT32>(TSC_PROXY_MODE_NONE_DIRECT));
+    EXPECT_EQ(freerdp_settings_get_uint32(none.s, FreeRDP_GatewayUsageMethod),
+              static_cast<UINT32>(TSC_PROXY_MODE_NONE_DIRECT));
 }
 
 TEST(SettingsMapping, GatewayValidation) {
@@ -226,13 +233,20 @@ TEST(SettingsMapping, GatewayValidation) {
     auto p = good();
     p.gateway.host = "gw host";
     EXPECT_EQ(code(p), ErrorCode::InvalidArgument);
-    p = good(); p.gateway.host = "gw"; p.gateway.port = 0;
+    p = good();
+    p.gateway.host = "gw";
+    p.gateway.port = 0;
     EXPECT_EQ(code(p), ErrorCode::InvalidArgument);
-    p = good(); p.gateway.host = "gw"; p.gateway.pinnedCertSha256 = "1234";
+    p = good();
+    p.gateway.host = "gw";
+    p.gateway.pinnedCertSha256 = "1234";
     EXPECT_EQ(code(p), ErrorCode::InvalidArgument);
-    p = good(); p.gateway.host = "gw"; p.gateway.username = "a\nb";
+    p = good();
+    p.gateway.host = "gw";
+    p.gateway.username = "a\nb";
     EXPECT_EQ(code(p), ErrorCode::InvalidArgument);
-    p = good(); p.gateway.username = "orphan";  // gateway account without a gateway
+    p = good();
+    p.gateway.username = "orphan";  // gateway account without a gateway
     EXPECT_EQ(code(p), ErrorCode::InvalidArgument);
 }
 
@@ -255,7 +269,8 @@ TEST(SettingsMapping, AudioChannelsUseOurDevice) {
     ASSERT_TRUE(applySettingsPlan(st.s, *plan));
     EXPECT_TRUE(freerdp_settings_get_bool(st.s, FreeRDP_AudioPlayback));
     EXPECT_FALSE(freerdp_settings_get_bool(st.s, FreeRDP_AudioCapture));
-    for (ADDIN_ARGV* a : {freerdp_static_channel_collection_find(st.s, "rdpsnd"), freerdp_dynamic_channel_collection_find(st.s, "rdpsnd")}) {
+    for (ADDIN_ARGV* a : {freerdp_static_channel_collection_find(st.s, "rdpsnd"),
+                          freerdp_dynamic_channel_collection_find(st.s, "rdpsnd")}) {
         ASSERT_NE(a, nullptr);
         ASSERT_EQ(a->argc, 2);
         EXPECT_STREQ(a->argv[1], "sys:remotewm");
@@ -287,7 +302,8 @@ TEST(SettingsMapping, DriveRedirectionIsExactlyOneDirectory) {
     EXPECT_FALSE(freerdp_settings_get_bool(st.s, FreeRDP_RedirectSmartCards));
     EXPECT_FALSE(freerdp_settings_get_bool(st.s, FreeRDP_RedirectPrinters));
     ASSERT_EQ(freerdp_settings_get_uint32(st.s, FreeRDP_DeviceCount), 1u);
-    const auto* dev = static_cast<const RDPDR_DEVICE*>(freerdp_settings_get_pointer_array(st.s, FreeRDP_DeviceArray, 0));
+    const auto* dev =
+        static_cast<const RDPDR_DEVICE*>(freerdp_settings_get_pointer_array(st.s, FreeRDP_DeviceArray, 0));
     ASSERT_NE(dev, nullptr);
     EXPECT_EQ(dev->Type, static_cast<UINT32>(RDPDR_DTYP_FILESYSTEM));
     EXPECT_STREQ(dev->Name, "Broker");
@@ -312,7 +328,7 @@ TEST(SettingsMapping, DriveRedirectionIsExactlyOneDirectory) {
     EXPECT_EQ(code({true, dir.string(), "bad name", true}), ErrorCode::InvalidArgument);
     EXPECT_EQ(code({true, dir.string(), "waytoolongname", true}), ErrorCode::InvalidArgument);
     EXPECT_EQ(code({true, "/etc/hostname", "RemoteWM", true}), ErrorCode::InvalidArgument);  // a file, not a directory
-    EXPECT_EQ(code({false, "nonsense", "", true}), ErrorCode::Unknown);                   // disabled: ignored
+    EXPECT_EQ(code({false, "nonsense", "", true}), ErrorCode::Unknown);                      // disabled: ignored
     std::filesystem::remove_all(dir);
 }
 
@@ -394,7 +410,8 @@ TEST(ClipHtml, HeaderOffsetsAreExact) {
         return static_cast<std::size_t>(std::stoul(s.substr(p + std::strlen(key), 10)));
     };
     EXPECT_EQ(s.substr(0, 13), "Version:0.9\r\n");
-    const std::size_t sh = num("StartHTML:"), eh = num("EndHTML:"), sf = num("StartFragment:"), ef = num("EndFragment:");
+    const std::size_t sh = num("StartHTML:"), eh = num("EndHTML:"), sf = num("StartFragment:"),
+                      ef = num("EndFragment:");
     EXPECT_EQ(s.substr(sh, 6), "<html>");
     EXPECT_EQ(eh, s.size() - 1);  // up to, not including, the terminating NUL
     EXPECT_EQ(s.substr(eh - 7, 7), "</html>");
@@ -411,8 +428,10 @@ TEST(ClipHtml, ParsesForeignProducers) {
     auto bytes = [](const std::string& s) { return std::vector<std::uint8_t>(s.begin(), s.end()); };
     // Typical browser payload with SourceURL and CRLF, fragment markers present.
     std::string body = "<html>\r\n<body>\r\n<!--StartFragment--><p>Hi</p><!--EndFragment-->\r\n</body>\r\n</html>";
-    std::string hdr = "Version:0.9\r\nStartHTML:AAAAAAAAAA\r\nEndHTML:BBBBBBBBBB\r\nStartFragment:CCCCCCCCCC\r\nEndFragment:DDDDDDDDDD\r\n"
-                      "SourceURL:https://example.test/\r\n";
+    std::string hdr =
+        "Version:0.9\r\nStartHTML:AAAAAAAAAA\r\nEndHTML:BBBBBBBBBB\r\nStartFragment:CCCCCCCCCC\r\nEndFragment:"
+        "DDDDDDDDDD\r\n"
+        "SourceURL:https://example.test/\r\n";
     auto fix = [&](const char* tag, std::size_t v) {
         char buf[32];
         std::snprintf(buf, sizeof buf, "%010zu", v);
@@ -445,12 +464,16 @@ TEST(ClipHtml, HostileInputIsRejectedOrSanitised) {
     };
     EXPECT_EQ(code("<html>no header</html>"), ErrorCode::ProtocolError);
     EXPECT_EQ(code(""), ErrorCode::ProtocolError);
-    EXPECT_EQ(code("Version:0.9\r\nStartFragment:0000000010\r\nEndFragment:0000999999\r\n<b>x</b>"), ErrorCode::ProtocolError);  // end past data
-    EXPECT_EQ(code("Version:0.9\r\nStartFragment:0000000050\r\nEndFragment:0000000040\r\n<b>x</b>............................"),
+    EXPECT_EQ(code("Version:0.9\r\nStartFragment:0000000010\r\nEndFragment:0000999999\r\n<b>x</b>"),
+              ErrorCode::ProtocolError);  // end past data
+    EXPECT_EQ(code("Version:0.9\r\nStartFragment:0000000050\r\nEndFragment:0000000040\r\n<b>x</"
+                   "b>............................"),
               ErrorCode::ProtocolError);  // end before start
-    EXPECT_EQ(code("Version:0.9\r\nStartFragment:-000000001\r\nEndFragment:0000000040\r\n<b>x</b>............................"),
+    EXPECT_EQ(code("Version:0.9\r\nStartFragment:-000000001\r\nEndFragment:0000000040\r\n<b>x</"
+                   "b>............................"),
               ErrorCode::ProtocolError);  // negative
-    EXPECT_EQ(code("Version:0.9\r\nStartFragment:99999999999999999999999\r\nEndFragment:1\r\n<b>"), ErrorCode::ProtocolError);  // overflow
+    EXPECT_EQ(code("Version:0.9\r\nStartFragment:99999999999999999999999\r\nEndFragment:1\r\n<b>"),
+              ErrorCode::ProtocolError);  // overflow
     EXPECT_EQ(code("Version:0.9\r\nStartFragment:1x\r\nEndFragment:2\r\n<b>"), ErrorCode::ProtocolError);
     EXPECT_EQ(code("Version:0.9\r\nStartHTML:0000000000\r\nEndHTML:0000000010\r\n", 8), ErrorCode::ResourceExhausted);
     // invalid UTF-8 and NULs never reach the consumer
@@ -460,10 +483,14 @@ TEST(ClipHtml, HostileInputIsRejectedOrSanitised) {
     ASSERT_EQ(frag.size(), 7u);
     auto r = clipboardHtmlFormatToHtml(bytes(hdr + frag), 1 << 20);
     ASSERT_TRUE(r) << r.error().message;
-    EXPECT_EQ(*r, "a\xEF\xBF\xBD" "b\xEF\xBF\xBD" "c\xEF\xBF\xBD");
+    EXPECT_EQ(*r,
+              "a\xEF\xBF\xBD"
+              "b\xEF\xBF\xBD"
+              "c\xEF\xBF\xBD");
     // outgoing: cap enforced, invalid UTF-8 replaced, offsets still consistent
     EXPECT_EQ(htmlToClipboardHtmlFormat(std::string(100, 'x'), 50).error().code, ErrorCode::ResourceExhausted);
-    EXPECT_EQ(htmlToClipboardHtmlFormat(std::string(100, 'x'), 150).error().code, ErrorCode::ResourceExhausted);  // header pushes it over
+    EXPECT_EQ(htmlToClipboardHtmlFormat(std::string(100, 'x'), 150).error().code,
+              ErrorCode::ResourceExhausted);  // header pushes it over
     auto out = htmlToClipboardHtmlFormat("x\xFFy", 4096);
     ASSERT_TRUE(out);
     auto back = clipboardHtmlFormatToHtml(*out, 4096);
@@ -473,7 +500,8 @@ TEST(ClipHtml, HostileInputIsRejectedOrSanitised) {
     auto tricky = htmlToClipboardHtmlFormat("a<!--EndFragment-->b", 4096);
     ASSERT_TRUE(tricky);
     const std::string ts(tricky->begin(), tricky->end());
-    const auto sf = std::stoul(ts.substr(ts.find("StartFragment:") + 14, 10)), ef = std::stoul(ts.substr(ts.find("EndFragment:") + 12, 10));
+    const auto sf = std::stoul(ts.substr(ts.find("StartFragment:") + 14, 10)),
+               ef = std::stoul(ts.substr(ts.find("EndFragment:") + 12, 10));
     EXPECT_EQ(ts.substr(sf, ef - sf), "a<!--EndFragment-->b");
 }
 
@@ -525,7 +553,7 @@ TEST(ClipImage, Dib24BottomUpWithRowPadding) {
 }
 
 TEST(ClipImage, Dib32TopDownAlphaHandling) {
-    auto dib = dibHeader(2, -1, 32);  // negative height = top-down
+    auto dib = dibHeader(2, -1, 32);                            // negative height = top-down
     const std::uint8_t px[8] = {10, 20, 30, 0, 40, 50, 60, 0};  // X byte zero everywhere => opaque
     dib.insert(dib.end(), px, px + 8);
     auto img = dibToBgra(dib);
@@ -595,28 +623,28 @@ TEST(ClipImage, DibHostileInput) {
     d.resize(40 + 63);
     EXPECT_EQ(code(d), ErrorCode::ProtocolError);  // one byte short
     d.resize(40 + 64);
-    EXPECT_EQ(code(d), ErrorCode::Unknown);        // exactly enough
+    EXPECT_EQ(code(d), ErrorCode::Unknown);                // exactly enough
     EXPECT_EQ(code(d, 15), ErrorCode::ResourceExhausted);  // pixel cap
     EXPECT_EQ(code(dibHeader(0, 4, 32)), ErrorCode::ProtocolError);
     EXPECT_EQ(code(dibHeader(-4, 4, 32)), ErrorCode::ProtocolError);
     EXPECT_EQ(code(dibHeader(4, INT32_MIN, 32)), ErrorCode::ProtocolError);
     EXPECT_EQ(code(dibHeader(0x7FFFFFFF, 0x7FFFFFFF, 32)), ErrorCode::ResourceExhausted);  // w*h overflow attempt
     EXPECT_EQ(code(dibHeader(40000, 1, 32)), ErrorCode::ResourceExhausted);
-    EXPECT_EQ(code(dibHeader(4, 4, 32, 1)), ErrorCode::Unsupported);   // RLE8
+    EXPECT_EQ(code(dibHeader(4, 4, 32, 1)), ErrorCode::Unsupported);  // RLE8
     EXPECT_EQ(code(dibHeader(4, 4, 15)), ErrorCode::Unsupported);
-    EXPECT_EQ(code(dibHeader(4, 4, 24, 3)), ErrorCode::ProtocolError); // bitfields with 24 bpp
-    auto bad = dibHeader(4, 4, 32, 0, 41);                             // bogus header size
+    EXPECT_EQ(code(dibHeader(4, 4, 24, 3)), ErrorCode::ProtocolError);  // bitfields with 24 bpp
+    auto bad = dibHeader(4, 4, 32, 0, 41);                              // bogus header size
     EXPECT_EQ(code(bad), ErrorCode::Unsupported);
     auto big = dibHeader(4, 4, 32, 0, 124);
-    big.resize(100);                                                   // header claims 124, only 100 present
+    big.resize(100);  // header claims 124, only 100 present
     EXPECT_EQ(code(big), ErrorCode::ProtocolError);
     auto pal = dibHeader(2, 2, 8);
-    put32(pal, 32, 257);                                               // palette larger than 2^8
+    put32(pal, 32, 257);  // palette larger than 2^8
     pal.resize(40 + 257 * 4 + 8);
     EXPECT_EQ(code(pal), ErrorCode::ProtocolError);
     auto masks = dibHeader(1, 1, 32, 3);
     masks.resize(56);
-    put32(masks, 40, 0x00F0F000);                                      // non-contiguous mask
+    put32(masks, 40, 0x00F0F000);  // non-contiguous mask
     put32(masks, 44, 0x0000FF00);
     put32(masks, 48, 0x000000FF);
     EXPECT_EQ(code(masks), ErrorCode::ProtocolError);
@@ -629,7 +657,7 @@ TEST(ClipImage, BgraDibRoundTrip) {
     EXPECT_EQ(dib->size(), 40u + 7 * 5 * 4);
     EXPECT_EQ(get32(*dib, 0), 40u);
     EXPECT_EQ(get32(*dib, 4), 7u);
-    EXPECT_EQ(get32(*dib, 8), 5u);   // positive: bottom-up
+    EXPECT_EQ(get32(*dib, 8), 5u);  // positive: bottom-up
     EXPECT_EQ((*dib)[14], 32);
     EXPECT_EQ(get32(*dib, 16), 0u);  // BI_RGB
     // first stored row is the image's LAST row
@@ -674,13 +702,16 @@ TEST(ClipImage, PngRoundTripAndHostileInput) {
         auto flip = *png;
         flip[flip.size() / 2] ^= 0xFF;
         auto r = pngToBgra(flip);
-        if (r) { EXPECT_EQ(r->bgra.size(), static_cast<std::size_t>(33) * 17 * 4); }
+        if (r) {
+            EXPECT_EQ(r->bgra.size(), static_cast<std::size_t>(33) * 17 * 4);
+        }
     }
     EXPECT_EQ(pngToBgra({}).error().code, ErrorCode::ProtocolError);
     const std::vector<std::uint8_t> notPng(64, 'A');
     EXPECT_EQ(pngToBgra(notPng).error().code, ErrorCode::ProtocolError);
     // a header announcing a gigantic image is refused before any allocation
-    std::vector<std::uint8_t> huge{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R',
-                                   0x7F, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 8, 6, 0, 0, 0, 0, 0, 0, 0};
+    std::vector<std::uint8_t> huge{0x89, 'P',  'N', 'G', '\r', '\n', 0x1a, '\n', 0,    0,    0,
+                                   13,   'I',  'H', 'D', 'R',  0x7F, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF,
+                                   0xFF, 0xFF, 8,   6,   0,    0,    0,    0,    0,    0,    0};
     EXPECT_FALSE(pngToBgra(huge));
 }

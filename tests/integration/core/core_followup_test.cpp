@@ -3,9 +3,8 @@
 //    RemoteWindow.surface_id + one surface_changed with descriptor per window),
 //  - raising a window's visibility tier asks the agent for a keyframe,
 //  - workspace variants per topology profile (Workspace.variant_of).
-#include "fake_seamless_agent.h"
-
 #include "core_fixture.h"
+#include "fake_seamless_agent.h"
 
 using namespace remotewm_core_test;
 
@@ -14,8 +13,8 @@ namespace {
 class FollowupTest : public CoreTest {
 protected:
     static bool session_connected(const v1::Session& s) {
-        return s.state() == v1::SESSION_STATE_CONNECTED_BACKGROUND || s.state() == v1::SESSION_STATE_OUTPUT_SUPPRESSED ||
-               s.state() == v1::SESSION_STATE_CONNECTED_FOCUSED;
+        return s.state() == v1::SESSION_STATE_CONNECTED_BACKGROUND ||
+               s.state() == v1::SESSION_STATE_OUTPUT_SUPPRESSED || s.state() == v1::SESSION_STATE_CONNECTED_FOCUSED;
     }
     std::unique_ptr<ApiClient> subscriber(bool fdRings, bool windows, v1::ClientKind kind = v1::CLIENT_KIND_SHELL) {
         auto c = std::make_unique<ApiClient>(core_->socketPath());
@@ -27,39 +26,52 @@ protected:
     static std::map<std::uint64_t, v1::SurfaceInfo> windowSurfaces(ApiClient& c, const std::string& sid) {
         std::map<std::uint64_t, v1::SurfaceInfo> out;
         for (const auto& e : c.events()) {
-            if (!e.has_surface_changed() || e.surface_changed().surface().session_id() != sid) continue;
+            if (!e.has_surface_changed() || e.surface_changed().surface().session_id() != sid)
+                continue;
             const auto& su = e.surface_changed().surface();
-            if (su.shm().window_id() == 0) continue;
-            if (e.surface_changed().removed()) out.erase(su.shm().window_id());
-            else out[su.shm().window_id()] = su;
+            if (su.shm().window_id() == 0)
+                continue;
+            if (e.surface_changed().removed())
+                out.erase(su.shm().window_id());
+            else
+                out[su.shm().window_id()] = su;
         }
         return out;
     }
     static std::optional<v1::Session> snapshotSession(ApiClient& c, const std::string& sid) {
         for (const auto& e : c.events()) {
-            if (!e.has_snapshot()) continue;
+            if (!e.has_snapshot())
+                continue;
             for (const auto& s : e.snapshot().sessions())
-                if (s.id() == sid) return s;
+                if (s.id() == sid)
+                    return s;
         }
         return std::nullopt;
     }
     static std::string dump(const FakeSeamlessAgent& agent) {
         std::string out;
         for (const auto& r : agent.requests())
-            out += std::string(seamless::toString(r.kind)) + "(" + std::to_string(r.window) + (r.kind == seamless::Request::Kind::SetTier ? std::string(",") + seamless::toString(r.tier) : std::string()) + ") ";
+            out += std::string(seamless::toString(r.kind)) + "(" + std::to_string(r.window) +
+                   (r.kind == seamless::Request::Kind::SetTier ? std::string(",") + seamless::toString(r.tier)
+                                                               : std::string()) +
+                   ") ";
         return out;
     }
     static int firstPixel(ApiClient& c, const v1::SurfaceInfo& su) {
         auto reader = c.openRing(su);
-        if (!reader) return -1;
+        if (!reader)
+            return -1;
         int value = -1;
-        waitFor([&] {
-            auto v = reader->acquireLatest(frame::AcquireMode::AllowRepeat);
-            if (!v) return false;
-            value = static_cast<int>(static_cast<std::uint8_t>(v->pixels[0]));
-            reader->release();
-            return true;
-        }, 3000);
+        waitFor(
+            [&] {
+                auto v = reader->acquireLatest(frame::AcquireMode::AllowRepeat);
+                if (!v)
+                    return false;
+                value = static_cast<int>(static_cast<std::uint8_t>(v->pixels[0]));
+                reader->release();
+                return true;
+            },
+            3000);
         return value;
     }
     std::vector<v1::Workspace> workspaces() {
@@ -70,7 +82,8 @@ protected:
     }
     std::optional<v1::Workspace> workspace(const std::string& id) {
         for (const auto& w : workspaces())
-            if (w.id() == id) return w;
+            if (w.id() == id)
+                return w;
         return std::nullopt;
     }
 };
@@ -87,7 +100,8 @@ TEST_F(FollowupTest, SequentialSubscribersGetWindowSurfacesAndTierRaisesRequestK
     auto first = subscriber(true, true);
     const std::string sid = connect(ep);
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
-    ASSERT_TRUE(waitFor([&] { return windowSurfaces(*first, sid).size() == 2; }, 15000)) << "both windows must get a surface";
+    ASSERT_TRUE(waitFor([&] { return windowSurfaces(*first, sid).size() == 2; }, 15000))
+        << "both windows must get a surface";
     ASSERT_TRUE(waitFor([&] { return client_->session(sid)->seamless_mode() == "per_window_capture"; }));
     const auto firstSurfaces = windowSurfaces(*first, sid);
     for (const auto& [wid, su] : firstSurfaces) {
@@ -95,20 +109,26 @@ TEST_F(FollowupTest, SequentialSubscribersGetWindowSurfacesAndTierRaisesRequestK
         EXPECT_TRUE(su.shm().ring_fd_attached());
         EXPECT_TRUE(first->waitEvent(
             [&, wid = wid, id = su.surface_id()](const v1::StateEvent& e) {
-                return e.has_window_changed() && e.window_changed().window().window_id() == wid && e.window_changed().window().surface_id() == id;
+                return e.has_window_changed() && e.window_changed().window().window_id() == wid &&
+                       e.window_changed().window().surface_id() == id;
             },
             0, 5000))
             << "the live subscriber is told through window_changed";
-        EXPECT_TRUE(waitFor([&] { return firstPixel(*first, su) == FakeSeamlessAgent::fill(wid, agent.keyframesSent(wid)); }, 5000)) << dump(agent);
+        EXPECT_TRUE(waitFor(
+            [&] { return firstPixel(*first, su) == FakeSeamlessAgent::fill(wid, agent.keyframesSent(wid)); }, 5000))
+            << dump(agent);
     }
     // ListSessions follows the caller: a window_surfaces client gets the ids, anyone else does not.
-    for (const auto& w : first->session(sid)->windows()) EXPECT_EQ(w.surface_id(), firstSurfaces.at(w.window_id()).surface_id());
-    for (const auto& w : client_->session(sid)->windows()) EXPECT_TRUE(w.surface_id().empty());
+    for (const auto& w : first->session(sid)->windows())
+        EXPECT_EQ(w.surface_id(), firstSurfaces.at(w.window_id()).surface_id());
+    for (const auto& w : client_->session(sid)->windows())
+        EXPECT_TRUE(w.surface_id().empty());
 
     // The shell goes away: nobody presents the streams, they are paused.
     first.reset();
-    ASSERT_TRUE(waitFor([&] { return agent.lastTier(5) == seamless::StreamTier::Paused && agent.lastTier(6) == seamless::StreamTier::Paused; }))
-        << "streams nobody presents are paused";
+    ASSERT_TRUE(waitFor([&] {
+        return agent.lastTier(5) == seamless::StreamTier::Paused && agent.lastTier(6) == seamless::StreamTier::Paused;
+    })) << "streams nobody presents are paused";
     const int refresh5 = agent.count(Request::Kind::Refresh, 5), refresh6 = agent.count(Request::Kind::Refresh, 6);
     const auto keyframesRequested = client_->counter("seamless_keyframes_requested");
 
@@ -124,18 +144,22 @@ TEST_F(FollowupTest, SequentialSubscribersGetWindowSurfacesAndTierRaisesRequestK
         SCOPED_TRACE(w.window_id());
         EXPECT_EQ(w.surface_id(), firstSurfaces.at(w.window_id()).surface_id()) << "snapshot RemoteWindow.surface_id";
     }
-    ASSERT_TRUE(waitFor([&] { return windowSurfaces(*second, sid).size() == 2; }, 5000)) << "per-window surface_changed burst after the snapshot";
+    ASSERT_TRUE(waitFor([&] { return windowSurfaces(*second, sid).size() == 2; }, 5000))
+        << "per-window surface_changed burst after the snapshot";
     std::size_t snapshotIndex = 0, firstSurfaceIndex = 0;
     for (std::size_t i = 0; i < second->events().size(); ++i) {
-        if (second->events()[i].has_snapshot()) snapshotIndex = i;
-        if (firstSurfaceIndex == 0 && second->events()[i].has_surface_changed() && second->events()[i].surface_changed().surface().shm().window_id() != 0)
+        if (second->events()[i].has_snapshot())
+            snapshotIndex = i;
+        if (firstSurfaceIndex == 0 && second->events()[i].has_surface_changed() &&
+            second->events()[i].surface_changed().surface().shm().window_id() != 0)
             firstSurfaceIndex = i;
     }
     EXPECT_GT(firstSurfaceIndex, snapshotIndex);
     // The newcomer made the paused streams visible again: core asks for keyframes, so it does not
     // sit on whatever the ring held when the previous shell left.
-    ASSERT_TRUE(waitFor([&] { return agent.count(Request::Kind::Refresh, 5) > refresh5 && agent.count(Request::Kind::Refresh, 6) > refresh6; }))
-        << "raising paused streams must request a keyframe per window";
+    ASSERT_TRUE(waitFor([&] {
+        return agent.count(Request::Kind::Refresh, 5) > refresh5 && agent.count(Request::Kind::Refresh, 6) > refresh6;
+    })) << "raising paused streams must request a keyframe per window";
     EXPECT_GE(client_->counter("seamless_keyframes_requested"), keyframesRequested + 2);
     for (const auto& [wid, su] : windowSurfaces(*second, sid)) {
         SCOPED_TRACE(wid);
@@ -144,18 +168,25 @@ TEST_F(FollowupTest, SequentialSubscribersGetWindowSurfacesAndTierRaisesRequestK
         EXPECT_EQ(su.surface_id(), firstSurfaces.at(wid).surface_id());
         ASSERT_TRUE(second->hasRingFd(su.surface_id()));
         // The descriptor is the live ring: the keyframe requested for the newcomer arrives in it.
-        EXPECT_TRUE(waitFor([&] { return firstPixel(*second, su) == FakeSeamlessAgent::fill(wid, agent.keyframesSent(wid)) && agent.keyframesSent(wid) >= 2; }, 5000))
+        EXPECT_TRUE(waitFor(
+            [&] {
+                return firstPixel(*second, su) == FakeSeamlessAgent::fill(wid, agent.keyframesSent(wid)) &&
+                       agent.keyframesSent(wid) >= 2;
+            },
+            5000))
             << "pixel " << firstPixel(*second, su) << " keyframes " << agent.keyframesSent(wid);
     }
     // The session's desktop surface list stays free of window surfaces.
-    for (const auto& su : second->session(sid)->surfaces()) EXPECT_EQ(su.shm().window_id(), 0u);
+    for (const auto& su : second->session(sid)->surfaces())
+        EXPECT_EQ(su.shm().window_id(), 0u);
 
     // A third client that did not ask for window surfaces: plain windows, no window surfaces.
     auto plain = subscriber(false, false, v1::CLIENT_KIND_CLI);
     const auto plainSnap = snapshotSession(*plain, sid);
     ASSERT_TRUE(plainSnap.has_value());
     ASSERT_EQ(plainSnap->windows_size(), 2);
-    for (const auto& w : plainSnap->windows()) EXPECT_TRUE(w.surface_id().empty());
+    for (const auto& w : plainSnap->windows())
+        EXPECT_TRUE(w.surface_id().empty());
     pump(200);
     EXPECT_TRUE(windowSurfaces(*plain, sid).empty());
     EXPECT_EQ(plain->fdsSeen(), 0u);
@@ -174,12 +205,17 @@ TEST_F(FollowupTest, SequentialSubscribersGetWindowSurfacesAndTierRaisesRequestK
     int before = agent.count(Request::Kind::Refresh, 5);
     auto coreRequests = client_->counter("seamless_keyframes_requested");
     ASSERT_EQ(report(5, v1::VISIBILITY_TIER_THUMBNAIL), v1::ERROR_CODE_OK);  // hidden -> background: raise
-    ASSERT_TRUE(waitFor([&] { return agent.lastTier(5) == seamless::StreamTier::Background && agent.count(Request::Kind::Refresh, 5) > before; })) << dump(agent);
+    ASSERT_TRUE(waitFor([&] {
+        return agent.lastTier(5) == seamless::StreamTier::Background && agent.count(Request::Kind::Refresh, 5) > before;
+    })) << dump(agent);
     EXPECT_EQ(client_->counter("seamless_keyframes_requested"), coreRequests + 1);
     pump(200);
     before = agent.count(Request::Kind::Refresh, 5);
     ASSERT_EQ(report(5, v1::VISIBILITY_TIER_FOCUSED), v1::ERROR_CODE_OK);  // background -> interactive: raise
-    ASSERT_TRUE(waitFor([&] { return agent.lastTier(5) == seamless::StreamTier::Interactive && agent.count(Request::Kind::Refresh, 5) > before; })) << dump(agent);
+    ASSERT_TRUE(waitFor([&] {
+        return agent.lastTier(5) == seamless::StreamTier::Interactive &&
+               agent.count(Request::Kind::Refresh, 5) > before;
+    })) << dump(agent);
     EXPECT_EQ(client_->counter("seamless_keyframes_requested"), coreRequests + 2);
     pump(200);
     before = agent.count(Request::Kind::Refresh, 5);
@@ -189,9 +225,12 @@ TEST_F(FollowupTest, SequentialSubscribersGetWindowSurfacesAndTierRaisesRequestK
         const auto reqs = agent.requests();
         std::size_t tierAt = 0, refreshAt = 0;
         for (std::size_t i = 0; i < reqs.size(); ++i) {
-            if (reqs[i].window != 5) continue;
-            if (reqs[i].kind == Request::Kind::SetTier) tierAt = i;
-            if (reqs[i].kind == Request::Kind::Refresh) refreshAt = i;
+            if (reqs[i].window != 5)
+                continue;
+            if (reqs[i].kind == Request::Kind::SetTier)
+                tierAt = i;
+            if (reqs[i].kind == Request::Kind::Refresh)
+                refreshAt = i;
         }
         EXPECT_GT(refreshAt, tierAt);
     }
@@ -199,7 +238,8 @@ TEST_F(FollowupTest, SequentialSubscribersGetWindowSurfacesAndTierRaisesRequestK
     ASSERT_TRUE(waitFor([&] { return agent.lastTier(5) == seamless::StreamTier::Visible; }));
     ASSERT_EQ(report(5, v1::VISIBILITY_TIER_VISIBLE), v1::ERROR_CODE_OK);  // unchanged
     pump(300);
-    EXPECT_EQ(agent.count(Request::Kind::Refresh, 5), before) << "lowering or repeating a tier requests nothing: " << dump(agent);
+    EXPECT_EQ(agent.count(Request::Kind::Refresh, 5), before)
+        << "lowering or repeating a tier requests nothing: " << dump(agent);
     EXPECT_EQ(client_->counter("seamless_keyframes_requested"), coreRequests + 2);
     EXPECT_EQ(agent.count(Request::Kind::Refresh, 6), other) << "other windows are untouched";
 
@@ -208,7 +248,9 @@ TEST_F(FollowupTest, SequentialSubscribersGetWindowSurfacesAndTierRaisesRequestK
     ASSERT_EQ(client_->invoke("security.shield").error().code(), v1::ERROR_CODE_OK);
     ASSERT_TRUE(waitFor([&] { return agent.lastTier(6) == seamless::StreamTier::Paused; }));
     ASSERT_EQ(client_->invoke("security.unshield").error().code(), v1::ERROR_CODE_OK);
-    ASSERT_TRUE(waitFor([&] { return agent.lastTier(6) != seamless::StreamTier::Paused && agent.count(Request::Kind::Refresh, 6) > before; })) << dump(agent);
+    ASSERT_TRUE(waitFor([&] {
+        return agent.lastTier(6) != seamless::StreamTier::Paused && agent.count(Request::Kind::Refresh, 6) > before;
+    })) << dump(agent);
 
     // A further shell is handed the rings while the streams keep their tiers (the previous shell is
     // still subscribed, nothing is raised): core asks the agent for keyframes explicitly, so the
@@ -219,15 +261,22 @@ TEST_F(FollowupTest, SequentialSubscribersGetWindowSurfacesAndTierRaisesRequestK
     const auto forPresenter = client_->counter("seamless_keyframes_for_new_presenter");
     const int sent5 = agent.keyframesSent(5), sent6 = agent.keyframesSent(6);
     auto third = subscriber(true, true);
-    ASSERT_TRUE(waitFor([&] { return agent.count(Request::Kind::Refresh, 5) > had5 && agent.count(Request::Kind::Refresh, 6) > had6; }))
-        << "a new presenter of unchanged streams must get keyframes: " << dump(agent);
+    ASSERT_TRUE(waitFor([&] {
+        return agent.count(Request::Kind::Refresh, 5) > had5 && agent.count(Request::Kind::Refresh, 6) > had6;
+    })) << "a new presenter of unchanged streams must get keyframes: "
+        << dump(agent);
     EXPECT_EQ(agent.lastTier(5), tier5);
     EXPECT_EQ(agent.lastTier(6), tier6);
     EXPECT_EQ(client_->counter("seamless_keyframes_for_new_presenter"), forPresenter + 2);
     ASSERT_TRUE(waitFor([&] { return windowSurfaces(*third, sid).size() == 2; }, 5000));
     for (const auto& [wid, su] : windowSurfaces(*third, sid)) {
         SCOPED_TRACE(wid);
-        EXPECT_TRUE(waitFor([&] { return agent.keyframesSent(wid) > (wid == 5 ? sent5 : sent6) && firstPixel(*third, su) == FakeSeamlessAgent::fill(wid, agent.keyframesSent(wid)); }, 5000))
+        EXPECT_TRUE(waitFor(
+            [&] {
+                return agent.keyframesSent(wid) > (wid == 5 ? sent5 : sent6) &&
+                       firstPixel(*third, su) == FakeSeamlessAgent::fill(wid, agent.keyframesSent(wid));
+            },
+            5000))
             << "pixel " << firstPixel(*third, su) << " keyframes " << agent.keyframesSent(wid);
     }
     // A client that does not present window surfaces changes nothing.
@@ -268,7 +317,8 @@ TEST_F(FollowupTest, WorkspaceVariantsFollowTheActiveTopology) {
         EXPECT_EQ(r.error().code(), v1::ERROR_CODE_OK) << r.error().message();
         return r.upsert_topology().topology();
     };
-    const auto deskProfile = topology("desk", desk), laptopProfile = topology("laptop", laptop), projectorProfile = topology("projector", projector);
+    const auto deskProfile = topology("desk", desk), laptopProfile = topology("laptop", laptop),
+               projectorProfile = topology("projector", projector);
     auto report = [&](const v1::DisplayTopology& t) {
         v1::ClientToCore r;
         *r.mutable_report_display_topology()->mutable_topology() = t;
@@ -308,16 +358,52 @@ TEST_F(FollowupTest, WorkspaceVariantsFollowTheActiveTopology) {
     EXPECT_EQ(variant.slot(), 0u);
 
     // Relation rules.
-    EXPECT_EQ(upsert([&](v1::Workspace& w) { w.set_name("no topology"); w.set_variant_of(base.id()); }).error().code(), v1::ERROR_CODE_INVALID_ARGUMENT);
-    EXPECT_EQ(upsert([&](v1::Workspace& w) { w.set_name("unknown base"); w.set_variant_of(std::string(16, '\x7f')); w.set_topology_profile_id(laptopProfile.id()); }).error().code(),
+    EXPECT_EQ(upsert([&](v1::Workspace& w) {
+                  w.set_name("no topology");
+                  w.set_variant_of(base.id());
+              })
+                  .error()
+                  .code(),
               v1::ERROR_CODE_INVALID_ARGUMENT);
-    EXPECT_EQ(upsert([&](v1::Workspace& w) { w.set_name("nested"); w.set_variant_of(variant.id()); w.set_topology_profile_id(projectorProfile.id()); }).error().code(),
+    EXPECT_EQ(upsert([&](v1::Workspace& w) {
+                  w.set_name("unknown base");
+                  w.set_variant_of(std::string(16, '\x7f'));
+                  w.set_topology_profile_id(laptopProfile.id());
+              })
+                  .error()
+                  .code(),
               v1::ERROR_CODE_INVALID_ARGUMENT);
-    EXPECT_EQ(upsert([&](v1::Workspace& w) { w.set_name("second laptop"); w.set_variant_of(base.id()); w.set_topology_profile_id(laptopProfile.id()); }).error().code(),
+    EXPECT_EQ(upsert([&](v1::Workspace& w) {
+                  w.set_name("nested");
+                  w.set_variant_of(variant.id());
+                  w.set_topology_profile_id(projectorProfile.id());
+              })
+                  .error()
+                  .code(),
+              v1::ERROR_CODE_INVALID_ARGUMENT);
+    EXPECT_EQ(upsert([&](v1::Workspace& w) {
+                  w.set_name("second laptop");
+                  w.set_variant_of(base.id());
+                  w.set_topology_profile_id(laptopProfile.id());
+              })
+                  .error()
+                  .code(),
               v1::ERROR_CODE_ALREADY_EXISTS);
-    EXPECT_EQ(upsert([&](v1::Workspace& w) { w.set_name("same as base"); w.set_variant_of(base.id()); w.set_topology_profile_id(deskProfile.id()); }).error().code(),
+    EXPECT_EQ(upsert([&](v1::Workspace& w) {
+                  w.set_name("same as base");
+                  w.set_variant_of(base.id());
+                  w.set_topology_profile_id(deskProfile.id());
+              })
+                  .error()
+                  .code(),
               v1::ERROR_CODE_ALREADY_EXISTS);
-    EXPECT_EQ(upsert([&](v1::Workspace& w) { w = base; w.set_variant_of(variant.id()); w.set_topology_profile_id(projectorProfile.id()); }).error().code(),
+    EXPECT_EQ(upsert([&](v1::Workspace& w) {
+                  w = base;
+                  w.set_variant_of(variant.id());
+                  w.set_topology_profile_id(projectorProfile.id());
+              })
+                  .error()
+                  .code(),
               v1::ERROR_CODE_INVALID_ARGUMENT)
         << "a base with variants cannot become a variant";
     ASSERT_EQ(workspaces().size(), 2u);
@@ -364,14 +450,18 @@ TEST_F(FollowupTest, WorkspaceVariantsFollowTheActiveTopology) {
         EXPECT_EQ(r.error().code(), v1::ERROR_CODE_OK) << r.error().message();
         return r.invoke_command().result();
     };
-    const std::string baseUuid = Uuid::fromBytes(base.id())->toString(), variantUuid = Uuid::fromBytes(variant.id())->toString();
+    const std::string baseUuid = Uuid::fromBytes(base.id())->toString(),
+                      variantUuid = Uuid::fromBytes(variant.id())->toString();
     auto res = activate({{"slot", "4"}});
     EXPECT_EQ(res.at("workspace_id"), baseUuid);
     EXPECT_EQ(res.at("variant"), "false");
     EXPECT_EQ(status().active_workspace_id(), base.id());
     const std::string deskSid = connect(epDesk), laptopSid = connect(epLaptop);
     ASSERT_TRUE(client_->waitState(deskSid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
-    ASSERT_TRUE(waitFor([&] { auto s = client_->session(laptopSid); return s && session_connected(*s); }));
+    ASSERT_TRUE(waitFor([&] {
+        auto s = client_->session(laptopSid);
+        return s && session_connected(*s);
+    }));
 
     // The laptop panel is reported: the active family switches to its laptop variant by itself.
     std::size_t mark = client_->events().size();
@@ -380,13 +470,14 @@ TEST_F(FollowupTest, WorkspaceVariantsFollowTheActiveTopology) {
     EXPECT_EQ(status().active_workspace_id(), variant.id());
     EXPECT_TRUE(client_->waitEvent(
         [&](const v1::StateEvent& e) {
-            return e.has_workspace_changed() && e.workspace_changed().activated() && e.workspace_changed().workspace().id() == variant.id() &&
-                   e.workspace_changed().workspace().active();
+            return e.has_workspace_changed() && e.workspace_changed().activated() &&
+                   e.workspace_changed().workspace().id() == variant.id() && e.workspace_changed().workspace().active();
         },
         mark, 3000));
     EXPECT_EQ(client_->counter("workspace_variant_switches"), 1);
     // Activating the family by its slot or by the base's name picks the variant for this topology.
-    for (const auto& args : {std::map<std::string, std::string>{{"slot", "4"}}, std::map<std::string, std::string>{{"name", "coding"}}}) {
+    for (const auto& args :
+         {std::map<std::string, std::string>{{"slot", "4"}}, std::map<std::string, std::string>{{"name", "coding"}}}) {
         res = activate(args);
         EXPECT_EQ(res.at("workspace_id"), variantUuid);
         EXPECT_EQ(res.at("base_workspace_id"), baseUuid);
@@ -396,14 +487,20 @@ TEST_F(FollowupTest, WorkspaceVariantsFollowTheActiveTopology) {
         EXPECT_EQ(status().active_workspace_id(), variant.id());
     }
     // What the variant shows decides which sessions are hidden.
-    ASSERT_TRUE(waitFor([&] { auto s = client_->session(deskSid); return s && s->hidden_by_workspace(); }));
+    ASSERT_TRUE(waitFor([&] {
+        auto s = client_->session(deskSid);
+        return s && s->hidden_by_workspace();
+    }));
     EXPECT_FALSE(client_->session(laptopSid)->hidden_by_workspace());
 
     // Back at the desk: the base workspace (it is the family member bound to that topology).
     report(desk);
     ASSERT_EQ(status().active_topology_profile_id(), deskProfile.id());
     EXPECT_EQ(status().active_workspace_id(), base.id());
-    ASSERT_TRUE(waitFor([&] { auto s = client_->session(laptopSid); return s && s->hidden_by_workspace(); }));
+    ASSERT_TRUE(waitFor([&] {
+        auto s = client_->session(laptopSid);
+        return s && s->hidden_by_workspace();
+    }));
     EXPECT_FALSE(client_->session(deskSid)->hidden_by_workspace());
     // Naming the variant still resolves through the family...
     res = activate({{"name", "coding @ laptop"}});
@@ -444,7 +541,10 @@ TEST_F(FollowupTest, WorkspaceVariantsFollowTheActiveTopology) {
     EXPECT_TRUE(status().active_workspace_id().empty());
     for (const auto& id : {base.id(), variant.id()})
         EXPECT_TRUE(client_->waitEvent(
-            [&](const v1::StateEvent& e) { return e.has_workspace_changed() && e.workspace_changed().removed() && e.workspace_changed().workspace().id() == id; },
+            [&](const v1::StateEvent& e) {
+                return e.has_workspace_changed() && e.workspace_changed().removed() &&
+                       e.workspace_changed().workspace().id() == id;
+            },
             mark, 3000));
     EXPECT_EQ(client_->request(del).error().code(), v1::ERROR_CODE_NOT_FOUND);
 }

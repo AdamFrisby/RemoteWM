@@ -1,6 +1,7 @@
+#include "remotewm/stream/session.h"
+
 #include <gtest/gtest.h>
 
-#include "remotewm/stream/session.h"
 #include "remotewm/stream/udp_transport.h"
 #include "test_support.h"
 
@@ -12,11 +13,19 @@ struct Sink : FrameSink {
     std::uint32_t w = 0, h = 0;
     int published = 0;
     std::optional<DecodeTarget> beginFrame(std::uint32_t ww, std::uint32_t hh, bool) override {
-        if (ww != w || hh != h) { w = ww; h = hh; px.assign(std::size_t{w} * h * 4, 0); }
+        if (ww != w || hh != h) {
+            w = ww;
+            h = hh;
+            px.assign(std::size_t{w} * h * 4, 0);
+        }
         return DecodeTarget{px.data(), w * 4, w, h};
     }
-    void publish(const DecodeResult&, FrameTiming& t) override { t.publishNs = nowNs(); ++published; }
-    void cursorShape(std::uint16_t, std::uint16_t, std::uint16_t, std::uint16_t, std::span<const std::uint8_t>) override {}
+    void publish(const DecodeResult&, FrameTiming& t) override {
+        t.publishNs = nowNs();
+        ++published;
+    }
+    void cursorShape(std::uint16_t, std::uint16_t, std::uint16_t, std::uint16_t,
+                     std::span<const std::uint8_t>) override {}
     void cursorPosition(std::int32_t, std::int32_t, bool) override {}
 };
 }  // namespace
@@ -37,7 +46,10 @@ TEST(StreamSession, TileFramesAndInputEndToEndOverUdp) {
     ReceiverConfig rc;
     ReceiverSession recv(**cli, rc, sink);
     (*cli)->setHandler([&](std::span<const std::uint8_t> m) { recv.onMessage(m); });
-    auto tick = [&] { sender.tick(nowNs()); recv.tick(nowNs()); };
+    auto tick = [&] {
+        sender.tick(nowNs());
+        recv.tick(nowNs());
+    };
     ASSERT_TRUE(test::pump({srv->get(), cli->get()}, [&] { return keyWanted; }, 3000, tick));
 
     const std::uint32_t w = 256, h = 128;
@@ -67,8 +79,11 @@ TEST(StreamSession, TileFramesAndInputEndToEndOverUdp) {
     k.pressed = true;
     k.a = 0x61;
     recv.sendInput(k);
-    ASSERT_TRUE(test::pump({srv->get(), cli->get()}, [&] { return sink.published == 3 && !injected.empty() && recv.stats().inputAcked == 1; }, 3000, tick));
-    for (std::size_t i = 0; i < frame.size(); i += 4) frame[i + 3] = 0xFF;  // decoder writes opaque alpha
+    ASSERT_TRUE(test::pump(
+        {srv->get(), cli->get()},
+        [&] { return sink.published == 3 && !injected.empty() && recv.stats().inputAcked == 1; }, 3000, tick));
+    for (std::size_t i = 0; i < frame.size(); i += 4)
+        frame[i + 3] = 0xFF;  // decoder writes opaque alpha
     EXPECT_EQ(sink.px, frame);
     EXPECT_EQ(injected.size(), 1u);
     EXPECT_EQ(injected[0].a, 0x61);

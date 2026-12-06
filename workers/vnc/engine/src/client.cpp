@@ -18,12 +18,15 @@ Client::Client(ClientConfig config, IFrameSink& sink, ISessionEvents& events)
 
 Client::~Client() {
     stop();
-    if (wakeFd_ >= 0) ::close(wakeFd_);
+    if (wakeFd_ >= 0)
+        ::close(wakeFd_);
 }
 
 Status Client::start() {
-    if (thread_.joinable()) return fail(ErrorCode::AlreadyExists, "client already started");
-    if (wakeFd_ < 0) return fail(ErrorCode::IoError, "eventfd unavailable");
+    if (thread_.joinable())
+        return fail(ErrorCode::AlreadyExists, "client already started");
+    if (wakeFd_ < 0)
+        return fail(ErrorCode::IoError, "eventfd unavailable");
     stop_ = false;
     threadRunning_ = true;
     {
@@ -41,7 +44,8 @@ Status Client::start() {
 void Client::stop() {
     stop_ = true;
     wake();
-    if (thread_.joinable()) thread_.join();
+    if (thread_.joinable())
+        thread_.join();
 }
 
 void Client::wake() {
@@ -60,14 +64,23 @@ void Client::post(std::function<void(Session&)> fn) {
     wake();
 }
 
-void Client::sendKey(std::uint32_t keysym, bool down) { post([=](Session& s) { (void)s.sendKey(keysym, down); }); }
-void Client::sendPointer(std::uint16_t x, std::uint16_t y, std::uint8_t mask) { post([=](Session& s) { (void)s.sendPointer(x, y, mask); }); }
-void Client::clientCutText(std::string utf8) { post([t = std::move(utf8)](Session& s) { (void)s.clientCutText(t); }); }
-void Client::releaseAll() { post([](Session& s) { (void)s.releaseAll(); }); }
+void Client::sendKey(std::uint32_t keysym, bool down) {
+    post([=](Session& s) { (void)s.sendKey(keysym, down); });
+}
+void Client::sendPointer(std::uint16_t x, std::uint16_t y, std::uint8_t mask) {
+    post([=](Session& s) { (void)s.sendPointer(x, y, mask); });
+}
+void Client::clientCutText(std::string utf8) {
+    post([t = std::move(utf8)](Session& s) { (void)s.clientCutText(t); });
+}
+void Client::releaseAll() {
+    post([](Session& s) { (void)s.releaseAll(); });
+}
 void Client::requestDesktopSize(std::uint16_t w, std::uint16_t h) {
     post([this, w, h](Session& s) {
         auto st = s.requestDesktopSize(w, h, Session::Clock::now());
-        if (st) return;  // on the wire: the session settles it
+        if (st)
+            return;            // on the wire: the session settles it
         DesktopSizeOutcome o;  // nothing was sent: answer right away
         o.status = std::move(st);
         o.requestedWidth = w;
@@ -77,9 +90,15 @@ void Client::requestDesktopSize(std::uint16_t w, std::uint16_t h) {
         events_.desktopSizeRequestSettled(o);
     });
 }
-void Client::setVisibilityTier(VisibilityTier tier) { post([=](Session& s) { s.setVisibilityTier(tier, Session::Clock::now()); }); }
-void Client::setTargetFps(std::uint32_t fps) { post([=](Session& s) { s.setTargetFps(fps, Session::Clock::now()); }); }
-void Client::requestFullRefresh() { post([](Session& s) { s.requestFullRefresh(Session::Clock::now()); }); }
+void Client::setVisibilityTier(VisibilityTier tier) {
+    post([=](Session& s) { s.setVisibilityTier(tier, Session::Clock::now()); });
+}
+void Client::setTargetFps(std::uint32_t fps) {
+    post([=](Session& s) { s.setTargetFps(fps, Session::Clock::now()); });
+}
+void Client::requestFullRefresh() {
+    post([](Session& s) { s.requestFullRefresh(Session::Clock::now()); });
+}
 
 SessionState Client::state() const {
     std::lock_guard lock(mu_);
@@ -102,9 +121,12 @@ bool Client::waitForState(SessionState wanted, std::chrono::milliseconds timeout
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     for (;;) {
         const SessionState s = state();
-        if (s == wanted) return true;
-        if (s == SessionState::Failed || s == SessionState::Closed) return false;
-        if (std::chrono::steady_clock::now() >= deadline) return false;
+        if (s == wanted)
+            return true;
+        if (s == SessionState::Failed || s == SessionState::Closed)
+            return false;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 }
@@ -132,11 +154,13 @@ void Client::run() {
     std::unique_ptr<ITransport> transport;
     if (cfg_.transportFactory) {
         auto t = cfg_.transportFactory();
-        if (!t) return failEarly(FailureKind::ConnectFailed, t.error());
+        if (!t)
+            return failEarly(FailureKind::ConnectFailed, t.error());
         transport = std::move(*t);
     } else {
         auto t = TcpTransport::connect(cfg_.host, cfg_.port, cfg_.connectTimeout);
-        if (!t) return failEarly(FailureKind::ConnectFailed, t.error());
+        if (!t)
+            return failEarly(FailureKind::ConnectFailed, t.error());
         transport = std::move(*t);
     }
 
@@ -157,7 +181,8 @@ void Client::run() {
                 cmds.swap(queue_);
                 commandsPending_.store(false, std::memory_order_relaxed);
             }
-            for (auto& c : cmds) c(session);
+            for (auto& c : cmds)
+                c(session);
         }
         (void)session.tick(Clock::now());
 
@@ -172,12 +197,15 @@ void Client::run() {
                 ioError = true;
                 break;
             }
-            if (*w == 0) break;
+            if (*w == 0)
+                break;
             off += *w;
             bytesOut += *w;
         }
-        if (ioError) break;
-        if (off > 0) secureZero(out.data(), off);  // written bytes may include a VeNCrypt Plain password
+        if (ioError)
+            break;
+        if (off > 0)
+            secureZero(out.data(), off);  // written bytes may include a VeNCrypt Plain password
         out.erase(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(off));
         if (auto st = transport->flush(); !st) {
             session.transportClosed(st.error().message);
@@ -206,7 +234,8 @@ void Client::run() {
         }
         pollfd pfds[2];
         pfds[0] = {transport->pollFd(), POLLIN, 0};
-        if (!out.empty() || transport->wantsWrite()) pfds[0].events |= POLLOUT;
+        if (!out.empty() || transport->wantsWrite())
+            pfds[0].events |= POLLOUT;
         pfds[1] = {wakeFd_, POLLIN, 0};
         ::poll(pfds, 2, timeoutMs);
         if (pfds[1].revents & POLLIN) {
@@ -218,21 +247,26 @@ void Client::run() {
         for (int i = 0; i < 64 && !dead(); ++i) {
             auto n = transport->read(buf);
             if (!n) {
-                if (tls && !tls->handshakeComplete()) session.tlsFailed(n.error().message);
-                else session.transportClosed(n.error().message);
+                if (tls && !tls->handshakeComplete())
+                    session.tlsFailed(n.error().message);
+                else
+                    session.transportClosed(n.error().message);
                 break;
             }
             if (tls && tls->handshakeComplete()) {
                 TlsTransport* t = tls;
                 tls = nullptr;
                 (void)session.tlsEstablished(t->peerInfo(), Clock::now());
-                if (dead()) break;
+                if (dead())
+                    break;
             }
-            if (*n == 0) break;
+            if (*n == 0)
+                break;
             (void)session.feed(std::span<const std::uint8_t>(buf.data(), *n), Clock::now());
             // Latency: a key or pointer event posted meanwhile goes out before the rest of a large update is
             // read and decoded (docs/performance/latency.md); the socket stays readable, so poll returns at once.
-            if (commandsPending_.load(std::memory_order_acquire)) break;
+            if (commandsPending_.load(std::memory_order_acquire))
+                break;
         }
         publish(session);
         {
@@ -244,9 +278,11 @@ void Client::run() {
     {
         std::lock_guard lock(mu_);
         stats_.bytesOut = bytesOut;
-        if (state_ != SessionState::Failed) state_ = SessionState::Closed;
+        if (state_ != SessionState::Failed)
+            state_ = SessionState::Closed;
     }
-    if (session.state() != SessionState::Failed) events_.stateChanged(SessionState::Closed, nullptr);
+    if (session.state() != SessionState::Failed)
+        events_.stateChanged(SessionState::Closed, nullptr);
 }
 
 }  // namespace remotewm::rfb

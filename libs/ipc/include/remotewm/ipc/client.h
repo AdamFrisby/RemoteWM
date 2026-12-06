@@ -1,13 +1,12 @@
 #pragma once
 // Client side of a local IPC endpoint with auto-reconnect/backoff and a blocking
 // call() helper for CLI-style request/response.
-#include <cstdint>
-#include <functional>
-#include <span>
-
 #include <QObject>
 #include <QString>
 #include <QTimer>
+#include <cstdint>
+#include <functional>
+#include <span>
 
 #include "remotewm/base/result.h"
 #include "remotewm/ipc/connection.h"
@@ -56,12 +55,15 @@ public:
         Resp out;
         auto s = callRaw(request, timeoutMs, [&](const QByteArray& payload) -> Result<bool> {
             auto parsed = parseMessage<Resp>(payload);
-            if (!parsed) return std::unexpected(parsed.error());
-            if (match && !match(*parsed)) return false;
+            if (!parsed)
+                return std::unexpected(parsed.error());
+            if (match && !match(*parsed))
+                return false;
             out = std::move(*parsed);
             return true;
         });
-        if (!s) return std::unexpected(s.error());
+        if (!s)
+            return std::unexpected(s.error());
         return out;
     }
 

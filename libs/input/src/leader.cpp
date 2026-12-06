@@ -6,7 +6,8 @@ namespace remotewm::input {
 
 const std::string* Command::arg(std::string_view name) const {
     for (const auto& a : args)
-        if (a.first == name) return &a.second;
+        if (a.first == name)
+            return &a.second;
     return nullptr;
 }
 
@@ -22,7 +23,10 @@ Keymap Keymap::defaults() {
         b(digits[i], 0, cmd::TileFocusSlot, {{"slot", std::to_string(i + 1)}});
         b(digits[i], ModShift, cmd::WorkspaceActivate, {{"slot", std::to_string(i + 1)}});
     }
-    struct Dir { Usage letter, arrow; const char* name; };
+    struct Dir {
+        Usage letter, arrow;
+        const char* name;
+    };
     static constexpr Dir dirs[4] = {{H, Left, "left"}, {J, Down, "down"}, {K, Up, "up"}, {L, Right, "right"}};
     for (const auto& d : dirs) {
         b(d.letter, 0, cmd::TileFocusDirection, {{"direction", d.name}});
@@ -64,7 +68,10 @@ Keymap Keymap::defaults() {
 void Keymap::bind(KeyChord chord, Command command) {
     chord.mods &= kChordModMask;
     for (auto& kb : bindings_)
-        if (kb.chord == chord) { kb.command = std::move(command); return; }
+        if (kb.chord == chord) {
+            kb.command = std::move(command);
+            return;
+        }
     bindings_.push_back({chord, std::move(command)});
 }
 
@@ -76,14 +83,16 @@ bool Keymap::unbind(KeyChord chord) {
 const Command* Keymap::lookup(KeyChord chord) const {
     chord.mods &= kChordModMask;
     for (const auto& kb : bindings_)
-        if (kb.chord == chord) return &kb.command;
+        if (kb.chord == chord)
+            return &kb.command;
     return nullptr;
 }
 
 std::vector<KeyChord> Keymap::chordsFor(std::string_view commandId) const {
     std::vector<KeyChord> out;
     for (const auto& kb : bindings_)
-        if (kb.command.id == commandId) out.push_back(kb.chord);
+        if (kb.command.id == commandId)
+            out.push_back(kb.chord);
     return out;
 }
 
@@ -91,7 +100,8 @@ LeaderStateMachine::LeaderStateMachine(LeaderConfig config, Keymap keymap)
     : config_(config), keymap_(std::move(keymap)) {}
 
 bool LeaderStateMachine::isLeaderPress(const KeyEvent& ev) const {
-    if (!ev.pressed || ev.usage == kNoUsage || ev.usage != config_.leader.key) return false;
+    if (!ev.pressed || ev.usage == kNoUsage || ev.usage != config_.leader.key)
+        return false;
     const std::uint32_t own = modifierBitFor(ev.usage);
     return ((ev.modifiers & kChordModMask) & ~own) == (config_.leader.mods & ~own);
 }
@@ -105,8 +115,10 @@ bool LeaderStateMachine::isLeaderPress(const KeyEvent& ev) const {
 //    pass-through when nothing is bound to it, so a binding on the Leader key stays reachable.
 bool LeaderStateMachine::isLeaderRepeat(std::uint32_t mods) const {
     const std::uint32_t chordMods = config_.leader.mods & kChordModMask;
-    if (chordMods == 0) return mods == 0 && (config_.doubleLeaderSendsLeader || !keymap_.lookup({config_.leader.key, 0}));
-    if (mods == chordMods) return true;
+    if (chordMods == 0)
+        return mods == 0 && (config_.doubleLeaderSendsLeader || !keymap_.lookup({config_.leader.key, 0}));
+    if (mods == chordMods)
+        return true;
     return mods == 0 && !keymap_.lookup({config_.leader.key, 0});
 }
 
@@ -130,7 +142,8 @@ bool LeaderStateMachine::tick(std::uint64_t nowNs) {
 
 LeaderOutput LeaderStateMachine::onKey(const KeyEvent& ev, std::uint64_t nowNs) {
     LeaderOutput out;
-    if (tick(nowNs)) out.cancelled = true;
+    if (tick(nowNs))
+        out.cancelled = true;
 
     if (!ev.pressed) {
         if (ev.usage != kNoUsage && swallowed_.erase(ev.usage) > 0) {
@@ -144,10 +157,12 @@ LeaderOutput LeaderStateMachine::onKey(const KeyEvent& ev, std::uint64_t nowNs) 
         out.consumed = true;
         return out;
     }
-    if (ev.repeat && !pending_) return out;  // repeats never start a prefix
+    if (ev.repeat && !pending_)
+        return out;  // repeats never start a prefix
 
     if (!pending_) {
-        if (!isLeaderPress(ev)) return out;
+        if (!isLeaderPress(ev))
+            return out;
         pending_ = true;
         pendingSince_ = nowNs;
         ignoredMods_ = config_.leader.mods & kChordModMask;
@@ -159,9 +174,11 @@ LeaderOutput LeaderStateMachine::onKey(const KeyEvent& ev, std::uint64_t nowNs) 
 
     // Prefix mode: everything is local.
     out.consumed = true;
-    if (ev.usage == kNoUsage) return out;  // committed text never leaks to the remote while pending
+    if (ev.usage == kNoUsage)
+        return out;  // committed text never leaks to the remote while pending
     swallowed_.insert(ev.usage);
-    if (ev.repeat) return out;
+    if (ev.repeat)
+        return out;
     if (isModifierKey(ev.usage)) {
         ignoredMods_ &= ~modifierBitFor(ev.usage);  // freshly pressed: counts for the binding
         return out;
@@ -171,8 +188,10 @@ LeaderOutput LeaderStateMachine::onKey(const KeyEvent& ev, std::uint64_t nowNs) 
         // Guaranteed, not rebindable (§12.1, INP-003).
         out.command = Command{cmd::SecurityInputRelease, {}};
     } else if (ev.usage == config_.leader.key && isLeaderRepeat(mods)) {
-        if (config_.doubleLeaderSendsLeader) out.sendLeaderToRemote = true;
-        else out.cancelled = true;
+        if (config_.doubleLeaderSendsLeader)
+            out.sendLeaderToRemote = true;
+        else
+            out.cancelled = true;
     } else if (const Command* c = keymap_.lookup({ev.usage, mods})) {
         out.command = *c;
     } else {

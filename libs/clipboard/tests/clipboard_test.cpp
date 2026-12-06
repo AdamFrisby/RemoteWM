@@ -46,13 +46,22 @@ TEST(TrustMatrix, SecureDefaultsTable) {
     using enum TrustZone;
     using enum TransferVerdict;
     const auto p = TrustPolicy::secureDefaults();
-    struct Row { TrustZone from, to; TransferVerdict v; bool sanitise; };
+    struct Row {
+        TrustZone from, to;
+        TransferVerdict v;
+        bool sanitise;
+    };
     const Row rows[] = {
-        {Personal, Personal, Allow, false}, {Personal, Work, RequireConfirmation, false},
-        {Work, Work, Allow, false},         {Work, Personal, Deny, false},
-        {Work, Untrusted, Deny, false},     {Production, Lab, Allow, false},
-        {Production, Personal, Deny, false}, {Lab, Production, RequireConfirmation, false},
-        {Untrusted, Personal, RequireConfirmation, true}, {Untrusted, Work, RequireConfirmation, true},
+        {Personal, Personal, Allow, false},
+        {Personal, Work, RequireConfirmation, false},
+        {Work, Work, Allow, false},
+        {Work, Personal, Deny, false},
+        {Work, Untrusted, Deny, false},
+        {Production, Lab, Allow, false},
+        {Production, Personal, Deny, false},
+        {Lab, Production, RequireConfirmation, false},
+        {Untrusted, Personal, RequireConfirmation, true},
+        {Untrusted, Work, RequireConfirmation, true},
         {Production, Untrusted, Deny, false},
     };
     for (const auto& r : rows) {
@@ -88,7 +97,7 @@ TEST(TrustMatrix, CLIP005_SizeBounded) {
 
 TEST(Sanitise, StripsControlAndBidi) {
     EXPECT_EQ(sanitisePlainText("a\x1b[31mb\r\n\tc\x00"sv.substr(0, 12)), "a[31mb\n\tc");
-    EXPECT_EQ(sanitisePlainText("x\xE2\x80\xAEy"), "xy");           // U+202E RLO
+    EXPECT_EQ(sanitisePlainText("x\xE2\x80\xAEy"), "xy");  // U+202E RLO
     EXPECT_EQ(sanitisePlainText("h\xC3\xA9llo \xFF"), "h\xC3\xA9llo ");
 }
 
@@ -219,7 +228,8 @@ TEST(Broker, CLIP005_OversizeRejectedAndHistoryBounded) {
     auto lazy = b.announceOffer(a.lazy(2), t0);
     EXPECT_EQ(*b.provideContent(lazy.entry, "123456789", t0), OfferDisposition::RejectedTooLarge);  // lied about size
     EXPECT_TRUE(b.history().empty());
-    for (int i = 0; i < 10; ++i) b.announceOffer(a.text("item" + std::to_string(i)), t0);
+    for (int i = 0; i < 10; ++i)
+        b.announceOffer(a.text("item" + std::to_string(i)), t0);
     EXPECT_LE(b.history().size(), 3u);
     EXPECT_LE(b.historyBytes(), 12u);
     EXPECT_EQ(b.requestPaste(0, Ep(TrustZone::Personal).target(), false, t0)->text.view(), "item9");
@@ -275,7 +285,8 @@ TEST(Broker, SecureTextWipes) {
 TEST(Broker, RichAndFileOffersUnsupported) {
     ClipboardBroker b;
     Ep a(TrustZone::Personal), c(TrustZone::Personal);
-    OfferAnnouncement files{a.id, a.session, a.zone, {ClipboardFormat::FileList, ClipboardFormat::Image}, 100, false, {}};
+    OfferAnnouncement files{a.id, a.session, a.zone, {ClipboardFormat::FileList, ClipboardFormat::Image},
+                            100,  false,     {}};
     auto r = b.announceOffer(files, t0);
     EXPECT_EQ(r.disposition, OfferDisposition::AcceptedNoText);
     EXPECT_FALSE(r.needsContentFetch);
@@ -292,9 +303,9 @@ TEST(Broker, Epic27_CLIP006_NoContentInAuditOrDiagnostics) {
     Ep work(TrustZone::Work), home(TrustZone::Personal), w2(TrustZone::Work);
     const std::string secret = "S3CR3T-CLIPBOARD-PAYLOAD-XYZZY";
     b.announceOffer(work.text(secret), t0);
-    b.requestPaste(0, home.target(), true, t0);   // denied
-    b.requestPaste(0, w2.target(), false, t0);    // delivered
-    b.announceOffer(w2.text(secret), t0);         // echo
+    b.requestPaste(0, home.target(), true, t0);  // denied
+    b.requestPaste(0, w2.target(), false, t0);   // delivered
+    b.announceOffer(w2.text(secret), t0);        // echo
     b.clearAll(t0);
     ASSERT_GE(b.audit().size(), 5u);
     const std::string diag = b.diagnosticsJson();

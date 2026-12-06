@@ -6,13 +6,12 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-#include <atomic>
-#include <cerrno>
-#include <cstring>
-
 #include <QAbstractEventDispatcher>
 #include <QElapsedTimer>
 #include <QPointer>
+#include <atomic>
+#include <cerrno>
+#include <cstring>
 
 #include "remotewm/base/log.h"
 
@@ -26,7 +25,8 @@ constexpr int kMaxReadsPerWakeup = 16;  // fairness: do not starve other sockets
 std::atomic<std::uint64_t> g_sensitiveWiped{0};
 
 void wipe(void* p, std::size_t n) noexcept {
-    if (p && n) ::explicit_bzero(p, n);
+    if (p && n)
+        ::explicit_bzero(p, n);
 }
 
 void putU32(char* p, std::uint32_t v) {
@@ -39,7 +39,8 @@ void putU32(char* p, std::uint32_t v) {
 }  // namespace
 
 Result<PeerCredentials> peerCredentialsOf(int socketFd) {
-    if (socketFd < 0) return fail(ErrorCode::Unavailable, "socket not connected");
+    if (socketFd < 0)
+        return fail(ErrorCode::Unavailable, "socket not connected");
     ucred cred{};
     socklen_t len = sizeof(cred);
     if (::getsockopt(socketFd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0 || len != sizeof(cred))
@@ -52,7 +53,8 @@ Result<PeerCredentials> peerCredentialsOf(int socketFd) {
 
 void ReceivedFds::closeAll() noexcept {
     for (std::size_t i = 0; i < count_; ++i) {
-        if (fds_[i] >= 0) ::close(fds_[i]);
+        if (fds_[i] >= 0)
+            ::close(fds_[i]);
         fds_[i] = -1;
     }
     count_ = 0;
@@ -76,11 +78,14 @@ Connection::OutFrame::~OutFrame() {
     }
 }
 
-std::uint64_t Connection::sensitiveBytesWiped() noexcept { return g_sensitiveWiped.load(std::memory_order_relaxed); }
+std::uint64_t Connection::sensitiveBytesWiped() noexcept {
+    return g_sensitiveWiped.load(std::memory_order_relaxed);
+}
 
 void Connection::OutFrame::closeFds() noexcept {
     for (std::size_t i = 0; i < fdCount; ++i) {
-        if (fds[i] >= 0) ::close(fds[i]);
+        if (fds[i] >= 0)
+            ::close(fds[i]);
         fds[i] = -1;
     }
     fdCount = 0;
@@ -97,16 +102,20 @@ Connection::Connection(QLocalSocket* socket, QObject* parent) : QObject(parent),
     connect(socket_, &QLocalSocket::connected, this, &Connection::takeOver);
     connect(socket_, &QLocalSocket::disconnected, this, &Connection::onDisconnected);
     connect(socket_, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) {
-        if (socket_ && socket_->state() == QLocalSocket::UnconnectedState) onDisconnected();
+        if (socket_ && socket_->state() == QLocalSocket::UnconnectedState)
+            onDisconnected();
     });
 }
 
-Connection::~Connection() { teardown(); }
+Connection::~Connection() {
+    teardown();
+}
 
 // Replaces the QLocalSocket by our own descriptor. Runs before Qt had a chance to read from the
 // socket (construction with a connected socket, or directly inside its connected() signal).
 void Connection::takeOver() {
-    if (fd_ >= 0 || !socket_) return;
+    if (fd_ >= 0 || !socket_)
+        return;
     QLocalSocket* s = socket_;
     const int own = ::fcntl(static_cast<int>(s->socketDescriptor()), F_DUPFD_CLOEXEC, 0);
     // Defensive: bytes Qt may already have pulled into its buffer (any descriptors attached to
@@ -122,12 +131,14 @@ void Connection::takeOver() {
         return;
     }
     const int fl = ::fcntl(own, F_GETFL);
-    if (fl >= 0) ::fcntl(own, F_SETFL, fl | O_NONBLOCK);
+    if (fl >= 0)
+        ::fcntl(own, F_SETFL, fl | O_NONBLOCK);
     fd_ = own;
     ensureNotifiers();
     // Thread without an event dispatcher yet (blocking-only use, e.g. a plain std::thread): the
     // blocking API works through poll(); notifiers are created once an event loop runs.
-    if (!readNotifier_) QMetaObject::invokeMethod(this, &Connection::ensureNotifiers, Qt::QueuedConnection);
+    if (!readNotifier_)
+        QMetaObject::invokeMethod(this, &Connection::ensureNotifiers, Qt::QueuedConnection);
     if (!early.isEmpty()) {
         if (auto st = decoder_.feed(early); !st) {
             const QString reason = QString::fromStdString(st.error().message);
@@ -144,7 +155,8 @@ void Connection::takeOver() {
 }
 
 void Connection::ensureNotifiers() {
-    if (fd_ < 0 || readNotifier_ || !QAbstractEventDispatcher::instance(thread())) return;
+    if (fd_ < 0 || readNotifier_ || !QAbstractEventDispatcher::instance(thread()))
+        return;
     readNotifier_ = new QSocketNotifier(fd_, QSocketNotifier::Read, this);
     writeNotifier_ = new QSocketNotifier(fd_, QSocketNotifier::Write, this);
     writeNotifier_->setEnabled(!out_.empty());
@@ -163,21 +175,31 @@ void Connection::teardown() noexcept {
         writeNotifier_->deleteLater();
         writeNotifier_ = nullptr;
     }
-    if (fd_ >= 0) ::close(fd_);
+    if (fd_ >= 0)
+        ::close(fd_);
     fd_ = -1;
     out_.clear();  // closes queued descriptors, wipes sensitive frames
     pendingOutBytes_ = 0;
-    for (int fd : rxFds_) ::close(fd);
+    for (int fd : rxFds_)
+        ::close(fd);
     rxFds_.clear();
 }
 
-void Connection::setMaxMessageBytes(std::uint32_t maxBytes) { decoder_.setMaxMessageBytes(maxBytes); }
+void Connection::setMaxMessageBytes(std::uint32_t maxBytes) {
+    decoder_.setMaxMessageBytes(maxBytes);
+}
 
-bool Connection::isOpen() const { return fd_ >= 0 && !rejected_ && !closing_ && !writeFailed_; }
+bool Connection::isOpen() const {
+    return fd_ >= 0 && !rejected_ && !closing_ && !writeFailed_;
+}
 
-int Connection::socketDescriptor() const { return fd_; }
+int Connection::socketDescriptor() const {
+    return fd_;
+}
 
-Result<PeerCredentials> Connection::peerCredentials() const { return peerCredentialsOf(fd_); }
+Result<PeerCredentials> Connection::peerCredentials() const {
+    return peerCredentialsOf(fd_);
+}
 
 bool Connection::peerIsSameUser() const {
     const auto cred = peerCredentials();
@@ -188,7 +210,8 @@ bool Connection::peerIsSameUser() const {
 
 Status Connection::enqueue(const google::protobuf::MessageLite* message, const QByteArray* payload,
                            std::span<const int> fds, bool sensitive) {
-    if (!isOpen()) return fail(ErrorCode::Unavailable, "ipc connection closed");
+    if (!isOpen())
+        return fail(ErrorCode::Unavailable, "ipc connection closed");
     if (fds.size() > kMaxFdsPerMessage)
         return fail(ErrorCode::InvalidArgument, "too many file descriptors for one ipc message");
     const std::size_t size = message ? message->ByteSizeLong() : static_cast<std::size_t>(payload->size());
@@ -226,9 +249,13 @@ Status Connection::enqueue(const google::protobuf::MessageLite* message, const Q
     return {};
 }
 
-Status Connection::send(const google::protobuf::MessageLite& message) { return enqueue(&message, nullptr, {}, false); }
+Status Connection::send(const google::protobuf::MessageLite& message) {
+    return enqueue(&message, nullptr, {}, false);
+}
 
-Status Connection::sendPayload(const QByteArray& payload) { return enqueue(nullptr, &payload, {}, false); }
+Status Connection::sendPayload(const QByteArray& payload) {
+    return enqueue(nullptr, &payload, {}, false);
+}
 
 Status Connection::sendWithFds(const google::protobuf::MessageLite& message, std::span<const int> fds) {
     return enqueue(&message, nullptr, fds, false);
@@ -259,25 +286,31 @@ bool Connection::writeSome() {
         }
         const ssize_t n = ::sendmsg(fd_, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (n < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR)
+                continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                if (writeNotifier_) writeNotifier_->setEnabled(true);
+                if (writeNotifier_)
+                    writeNotifier_->setEnabled(true);
                 return true;
             }
             log::warn("ipc", "write_failed", {{"errno", errno}});
             writeFailed_ = true;
             out_.clear();
             pendingOutBytes_ = 0;
-            if (writeNotifier_) writeNotifier_->setEnabled(false);
+            if (writeNotifier_)
+                writeNotifier_->setEnabled(false);
             return false;
         }
         // Any accepted byte carried the descriptors with it (they ride on the first byte).
-        if (withFds && n > 0) f.closeFds();
+        if (withFds && n > 0)
+            f.closeFds();
         f.offset += static_cast<std::size_t>(n);
         pendingOutBytes_ -= static_cast<std::size_t>(n);
-        if (f.offset == f.bytes.size()) out_.pop_front();  // wipes sensitive frames
+        if (f.offset == f.bytes.size())
+            out_.pop_front();  // wipes sensitive frames
     }
-    if (writeNotifier_) writeNotifier_->setEnabled(false);
+    if (writeNotifier_)
+        writeNotifier_->setEnabled(false);
     return true;
 }
 
@@ -285,20 +318,26 @@ bool Connection::flush(int timeoutMs) {
     QElapsedTimer t;
     t.start();
     while (!out_.empty()) {
-        if (fd_ < 0) return false;
+        if (fd_ < 0)
+            return false;
         const int left = timeoutMs < 0 ? -1 : static_cast<int>(timeoutMs - t.elapsed());
-        if (timeoutMs >= 0 && left <= 0) return false;
+        if (timeoutMs >= 0 && left <= 0)
+            return false;
         pollfd p{fd_, POLLOUT, 0};
         const int pr = ::poll(&p, 1, left);
-        if (pr < 0 && errno != EINTR) return false;
-        if (pr <= 0) continue;
+        if (pr < 0 && errno != EINTR)
+            return false;
+        if (pr <= 0)
+            continue;
         if (!writeSome()) {
             QMetaObject::invokeMethod(this, [this] { pump(true); }, Qt::QueuedConnection);
             return false;
         }
     }
-    if (fd_ < 0 || writeFailed_) return false;
-    if (closing_) QMetaObject::invokeMethod(this, [this] { pump(false); }, Qt::QueuedConnection);
+    if (fd_ < 0 || writeFailed_)
+        return false;
+    if (closing_)
+        QMetaObject::invokeMethod(this, [this] { pump(false); }, Qt::QueuedConnection);
     return true;
 }
 
@@ -320,24 +359,28 @@ Connection::ReadOutcome Connection::readSome(QString* violation) {
                 --round;
                 continue;
             }
-            if (errno == EAGAIN || errno == EWOULDBLOCK) return ReadOutcome::Again;
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return ReadOutcome::Again;
             return ReadOutcome::Eof;  // ECONNRESET etc.: the stream is over
         }
         // Collect descriptors first: they belong to a frame starting within these bytes.
         for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c != nullptr; c = CMSG_NXTHDR(&msg, c)) {
-            if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len < CMSG_LEN(0)) continue;
+            if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len < CMSG_LEN(0))
+                continue;
             const std::size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
             for (std::size_t i = 0; i < count; ++i) {
                 int fd = -1;
                 std::memcpy(&fd, CMSG_DATA(c) + i * sizeof(int), sizeof(int));
-                if (fd >= 0) rxFds_.push_back(fd);
+                if (fd >= 0)
+                    rxFds_.push_back(fd);
             }
         }
         if (msg.msg_flags & MSG_CTRUNC) {
             *violation = QStringLiteral("too many file descriptors in one ipc message");
             return ReadOutcome::Violation;
         }
-        if (n == 0) return ReadOutcome::Eof;
+        if (n == 0)
+            return ReadOutcome::Eof;
 
         const Status fed = decoder_.feed(buf, static_cast<std::size_t>(n));
         ::explicit_bzero(buf, static_cast<std::size_t>(n));  // may have held a secret-bearing frame
@@ -372,7 +415,8 @@ Connection::ReadOutcome Connection::readSome(QString* violation) {
 }
 
 void Connection::pump(bool readable) {
-    if (fd_ < 0) return;
+    if (fd_ < 0)
+        return;
     QPointer<Connection> self(this);
     if (!readable) {
         if (!writeSome()) {
@@ -391,12 +435,15 @@ void Connection::pump(bool readable) {
         return;
     }
     dispatch();
-    if (!self || fd_ < 0) return;
-    if (outcome == ReadOutcome::Eof || writeFailed_) handleClosed();
+    if (!self || fd_ < 0)
+        return;
+    if (outcome == ReadOutcome::Eof || writeFailed_)
+        handleClosed();
 }
 
 void Connection::scheduleDispatch() {
-    if (dispatchScheduled_) return;
+    if (dispatchScheduled_)
+        return;
     dispatchScheduled_ = true;
     QMetaObject::invokeMethod(
         this,
@@ -408,7 +455,8 @@ void Connection::scheduleDispatch() {
 }
 
 void Connection::dispatch() {
-    if (blockingDepth_ > 0 || dispatching_) return;
+    if (blockingDepth_ > 0 || dispatching_)
+        return;
     QPointer<Connection> self(this);
     dispatching_ = true;
     while (!inbox_.empty() && !rejected_ && blockingDepth_ == 0) {
@@ -416,14 +464,18 @@ void Connection::dispatch() {
         inbox_.pop_front();
         currentFds_ = std::move(m.fds);
         emit messageReceived(m.payload);
-        if (!self) return;
+        if (!self)
+            return;
         currentFds_.closeAll();  // unclaimed descriptors do not outlive their message
     }
     dispatching_ = false;
-    if (rejected_) inbox_.clear();
+    if (rejected_)
+        inbox_.clear();
 }
 
-ReceivedFds Connection::takeReceivedFds() { return std::move(currentFds_); }
+ReceivedFds Connection::takeReceivedFds() {
+    return std::move(currentFds_);
+}
 
 Result<ReceivedMessage> Connection::waitForMessageWithFds(int timeoutMs) {
     QElapsedTimer t;
@@ -433,8 +485,10 @@ Result<ReceivedMessage> Connection::waitForMessageWithFds(int timeoutMs) {
     struct Guard {
         QPointer<Connection>& self;
         ~Guard() {
-            if (!self) return;
-            if (--self->blockingDepth_ == 0 && !self->inbox_.empty()) self->scheduleDispatch();
+            if (!self)
+                return;
+            if (--self->blockingDepth_ == 0 && !self->inbox_.empty())
+                self->scheduleDispatch();
         }
     } guard{self};
     for (;;) {
@@ -443,27 +497,35 @@ Result<ReceivedMessage> Connection::waitForMessageWithFds(int timeoutMs) {
             inbox_.pop_front();
             return m;
         }
-        if (rejected_) return fail(ErrorCode::ProtocolError, "ipc protocol error");
-        if (fd_ < 0) return fail(ErrorCode::Unavailable, "ipc connection closed");
+        if (rejected_)
+            return fail(ErrorCode::ProtocolError, "ipc protocol error");
+        if (fd_ < 0)
+            return fail(ErrorCode::Unavailable, "ipc connection closed");
         const int left = timeoutMs < 0 ? -1 : static_cast<int>(timeoutMs - t.elapsed());
-        if (timeoutMs >= 0 && left <= 0) return fail(ErrorCode::Timeout, "timed out waiting for ipc message");
+        if (timeoutMs >= 0 && left <= 0)
+            return fail(ErrorCode::Timeout, "timed out waiting for ipc message");
         pollfd p{fd_, static_cast<short>(POLLIN | (out_.empty() ? 0 : POLLOUT)), 0};
         const int pr = ::poll(&p, 1, left);
-        if (pr < 0 && errno != EINTR) return fail(ErrorCode::IoError, "poll failed");
-        if (pr <= 0) continue;
+        if (pr < 0 && errno != EINTR)
+            return fail(ErrorCode::IoError, "poll failed");
+        if (pr <= 0)
+            continue;
         bool over = false;
-        if ((p.revents & POLLOUT) && !writeSome()) over = true;
+        if ((p.revents & POLLOUT) && !writeSome())
+            over = true;
         if ((p.revents & (POLLIN | POLLHUP | POLLERR)) || over) {
             QString violation;
             const ReadOutcome outcome = readSome(&violation);
             if (outcome == ReadOutcome::Violation) {
                 reject(violation);
-                if (!self) return fail(ErrorCode::ProtocolError, "ipc protocol error");
+                if (!self)
+                    return fail(ErrorCode::ProtocolError, "ipc protocol error");
                 continue;
             }
             if (outcome == ReadOutcome::Eof || over) {
                 handleClosed();
-                if (!self) return fail(ErrorCode::Unavailable, "ipc connection closed");
+                if (!self)
+                    return fail(ErrorCode::Unavailable, "ipc connection closed");
             }
         }
     }
@@ -471,20 +533,24 @@ Result<ReceivedMessage> Connection::waitForMessageWithFds(int timeoutMs) {
 
 Result<QByteArray> Connection::waitForMessage(int timeoutMs) {
     auto m = waitForMessageWithFds(timeoutMs);
-    if (!m) return std::unexpected(m.error());
+    if (!m)
+        return std::unexpected(m.error());
     return std::move(m->payload);  // m->fds closed here
 }
 
 // ──────────────────────────────────────────── closing ────────────────────────────────────────────
 
 void Connection::reject(const QString& reason) {
-    if (rejected_) return;
+    if (rejected_)
+        return;
     rejected_ = true;
     log::warn("ipc", "connection_rejected", {{"reason", reason.toStdString()}});
     QPointer<Connection> self(this);
     emit protocolError(reason);
-    if (!self) return;
-    if (socket_) socket_->abort();
+    if (!self)
+        return;
+    if (socket_)
+        socket_->abort();
     teardown();
     inbox_.clear();
     onDisconnected();
@@ -495,9 +561,11 @@ void Connection::close() {
         socket_->disconnectFromServer();
         return;
     }
-    if (fd_ < 0 || closing_) return;
+    if (fd_ < 0 || closing_)
+        return;
     closing_ = true;
-    if (out_.empty() || !writeSome() || out_.empty()) handleClosed();
+    if (out_.empty() || !writeSome() || out_.empty())
+        handleClosed();
     // otherwise the write notifier finishes the job (pump(false))
 }
 
@@ -517,7 +585,8 @@ void Connection::handleClosed() {
 }
 
 void Connection::onDisconnected() {
-    if (disconnectEmitted_) return;
+    if (disconnectEmitted_)
+        return;
     disconnectEmitted_ = true;
     emit disconnected();
 }

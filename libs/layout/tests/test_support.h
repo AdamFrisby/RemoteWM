@@ -36,13 +36,15 @@ inline WorkspaceLayout codeWorkspace() {
 
 inline const SolvedTile& tileOf(const SolvedLayout& l, const std::string& endpoint) {
     for (const auto& t : l.tiles)
-        if (t.endpointAlias == endpoint) return t;
+        if (t.endpointAlias == endpoint)
+            return t;
     ADD_FAILURE() << "no tile for " << endpoint;
     static SolvedTile none;
     return none;
 }
 
-inline SolvedLayout solveOk(const WorkspaceLayout& ws, const TopologyProfile& p, const Topology& t, TemporaryState temp = {}) {
+inline SolvedLayout solveOk(const WorkspaceLayout& ws, const TopologyProfile& p, const Topology& t,
+                            TemporaryState temp = {}) {
     SolveInput in;
     in.workspace = &ws;
     in.profile = &p;

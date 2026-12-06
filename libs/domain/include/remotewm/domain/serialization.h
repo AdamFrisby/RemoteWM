@@ -6,10 +6,9 @@
 // Import treats input as untrusted: types and ranges are checked, sizes capped;
 // a newer schema_version is rejected with ErrorCode::Unsupported.
 #pragma once
+#include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
-
-#include <nlohmann/json.hpp>
 
 #include "remotewm/base/result.h"
 #include "remotewm/domain/model.h"

@@ -27,32 +27,34 @@
 
 namespace remotewm::seamless {
 
-namespace detail { class TransferLink; }
+namespace detail {
+class TransferLink;
+}
 
 struct AgentEndpoint {
     enum class Kind { Tcp, Unix } kind = Kind::Tcp;
     std::string host = "127.0.0.1";  // numeric IPv4 in 127.0.0.0/8 only
     std::uint16_t port = 0;
-    std::string path;                // unix socket path
+    std::string path;  // unix socket path
     static AgentEndpoint tcp(std::uint16_t port, std::string host = "127.0.0.1");
     static AgentEndpoint unixSocket(std::string path);
 };
 
 struct AgentClientOptions {
     std::uint32_t connectTimeoutMs = 3000;
-    std::uint32_t helloTimeoutMs = 5000;     // hello must be the first message
+    std::uint32_t helloTimeoutMs = 5000;  // hello must be the first message
     bool reconnect = true;
-    std::uint32_t backoffInitialMs = 250;    // doubles up to backoffMaxMs; reset after a valid hello
+    std::uint32_t backoffInitialMs = 250;  // doubles up to backoffMaxMs; reset after a valid hello
     std::uint32_t backoffMaxMs = 5000;
-    std::size_t maxQueuedEvents = 8192;      // oldest events are dropped beyond this (droppedEvents() counts)
+    std::size_t maxQueuedEvents = 8192;  // oldest events are dropped beyond this (droppedEvents() counts)
     std::size_t maxPendingRequests = 256;
     Limits limits{};
     TrackerOptions tracker{};
     // Protocol v2. Per-window capture is only negotiated when a frame sink is set (setFrameSink) and the
     // agent offers it; otherwise, and after any frame-channel protocol error, the client stays RegionCarved.
     bool perWindowCapture = true;
-    bool inputInjection = true;   // negotiate pointer/key injection when the agent offers it
-    bool preferRawPixels = false; // ask for uncompressed pixels (loopback / same-host agents)
+    bool inputInjection = true;    // negotiate pointer/key injection when the agent offers it
+    bool preferRawPixels = false;  // ask for uncompressed pixels (loopback / same-host agents)
     FrameLimits frameLimits{};
     // Protocol v3 (ADR 0010). With a valid identity (validClientId / validClientColor) and an agent that offers
     // "max_version" >= 3 the client negotiates v3: multi-client input, presence, focus ownership, window
@@ -78,24 +80,47 @@ struct WindowStreamInfo {
 enum class AgentConnectionState { Stopped, Connecting, AwaitingHello, Connected, Backoff };
 const char* toString(AgentConnectionState) noexcept;
 
-struct ConnectionChanged { AgentConnectionState state = AgentConnectionState::Stopped; Error error{}; };
-struct CapabilitiesChanged { SeamlessCapabilities capabilities; std::int32_t desktopWidth = 0, desktopHeight = 0; };
-struct RequestCompleted { RequestResult result; };
+struct ConnectionChanged {
+    AgentConnectionState state = AgentConnectionState::Stopped;
+    Error error{};
+};
+struct CapabilitiesChanged {
+    SeamlessCapabilities capabilities;
+    std::int32_t desktopWidth = 0, desktopHeight = 0;
+};
+struct RequestCompleted {
+    RequestResult result;
+};
 // --- Protocol v3 events (only on a connection that negotiated v3) ---
 // Who is attached to the agent right now (v3 controllers; `self` marks this client). Empty on disconnect.
-struct PresenceChanged { std::vector<ClientInfo> clients; };
+struct PresenceChanged {
+    std::vector<ClientInfo> clients;
+};
 // The remote keyboard focus moved or changed hands. window 0 = nothing focused; client "" = the endpoint
 // itself / a v1-v2 controller. `self`: client is this AgentClient's own identity.
-struct FocusOwnerChanged { RemoteWindowId window = 0; std::string client; bool self = false; };
+struct FocusOwnerChanged {
+    RemoteWindowId window = 0;
+    std::string client;
+    bool self = false;
+};
 // Answer to requestIcon() (a RequestCompleted with the same req follows).
-struct WindowIconReceived { WindowIcon icon; };
+struct WindowIconReceived {
+    WindowIcon icon;
+};
 // Answer to listApps(): the whole catalogue (pages already joined; a RequestCompleted with the same req follows).
-struct AppsListed { std::uint64_t req = 0; std::vector<AppEntry> apps; };
+struct AppsListed {
+    std::uint64_t req = 0;
+    std::vector<AppEntry> apps;
+};
 // Periodic host statistics after subscribeStats().
-struct HostStatsUpdated { HostStats stats; };
+struct HostStatsUpdated {
+    HostStats stats;
+};
 // --- Protocol v4 events (ADR 0012) ---
 // Answer to dragOut(): the remote drag carries these files (a RequestCompleted with the same req follows).
-struct DragSourceReady { DragSource source; };
+struct DragSourceReady {
+    DragSource source;
+};
 enum class TransferDirection { ToAgent, FromAgent };
 // A transfer exists: ToAgent right after offerFiles(); FromAgent when the agent's manifest arrived after
 // pullTransfer() (`receiver` is then the live Receiver: lazy reads, per-file status, topLevelPaths()).
@@ -106,7 +131,11 @@ struct TransferStarted {
     std::shared_ptr<transfer::Receiver> receiver;
 };
 // Throttled (~10/s). ToAgent: bytesReceived = bytes served to the agent, filesComplete = files verified.
-struct TransferProgressed { transfer::TransferId id; TransferDirection direction = TransferDirection::ToAgent; transfer::Progress progress; };
+struct TransferProgressed {
+    transfer::TransferId id;
+    TransferDirection direction = TransferDirection::ToAgent;
+    transfer::Progress progress;
+};
 // Final state. ok = every file staged and verified on the receiving side. FromAgent: stagedPath = local files/.
 struct TransferFinished {
     transfer::TransferId id;
@@ -116,9 +145,10 @@ struct TransferFinished {
     std::string stagedPath;
 };
 // NOTE: alternatives are only ever appended; consumers should use std::get_if / a visitor with a catch-all.
-using AgentClientEvent = std::variant<ConnectionChanged, CapabilitiesChanged, WindowEvent, RequestCompleted, PresenceChanged,
-                                      FocusOwnerChanged, WindowIconReceived, AppsListed, HostStatsUpdated, DragSourceReady,
-                                      TransferStarted, TransferProgressed, TransferFinished>;
+using AgentClientEvent =
+    std::variant<ConnectionChanged, CapabilitiesChanged, WindowEvent, RequestCompleted, PresenceChanged,
+                 FocusOwnerChanged, WindowIconReceived, AppsListed, HostStatsUpdated, DragSourceReady, TransferStarted,
+                 TransferProgressed, TransferFinished>;
 
 class AgentClient {
 public:
@@ -285,27 +315,30 @@ private:
     AgentConnectionState state_ = AgentConnectionState::Stopped;
     SeamlessCapabilities caps_;
     WindowTracker tracker_;
-    struct Outgoing { std::string line; RemoteWindowId moveFor = 0; };  // moveFor != 0: coalescible pointer move
+    struct Outgoing {
+        std::string line;
+        RemoteWindowId moveFor = 0;
+    };  // moveFor != 0: coalescible pointer move
     std::deque<Outgoing> outbox_;
     IWindowFrameSink* sink_ = nullptr;
-    std::map<RemoteWindowId, Stream> streams_;      // written by the worker under mutex_
+    std::map<RemoteWindowId, Stream> streams_;               // written by the worker under mutex_
     std::map<RemoteWindowId, std::uint64_t> keyframeAsked_;  // worker only: last keyframe request per window (ms)
-    Hello hello_;                                   // worker only: last agent hello
-    bool framesNegotiated_ = false;                 // under mutex_
-    bool inputNegotiated_ = false;                  // under mutex_
+    Hello hello_;                                            // worker only: last agent hello
+    bool framesNegotiated_ = false;                          // under mutex_
+    bool inputNegotiated_ = false;                           // under mutex_
     std::map<RemoteWindowId, StreamTier> tierAsked_;  // under mutex_: last tier requested per window on this connection
-    std::string inputNote_;                         // worker only: why input injection is not available
-    bool cursorNegotiated_ = false;                 // worker only
-    bool framesVerified_ = false;                   // worker only: a frame was decoded on this connection
-    bool framesDisabled_ = false;                   // worker only: frame channel misbehaved; stay RegionCarved
-    std::string framesNote_;                        // worker only: why per-window capture is not in use
-    int version_ = 0;                               // under mutex_: negotiated protocol version of this connection
-    std::vector<ClientInfo> presence_;              // under mutex_
-    FocusOwner focusOwner_;                         // under mutex_
-    std::optional<HostStats> hostStats_;            // under mutex_
-    std::uint32_t statsIntervalMs_ = 0;             // under mutex_: wanted subscription (survives reconnects)
-    std::uint64_t appsReq_ = 0;                     // worker only: catalogue pages being collected
-    std::vector<AppEntry> appsPending_;             // worker only
+    std::string inputNote_;                           // worker only: why input injection is not available
+    bool cursorNegotiated_ = false;                   // worker only
+    bool framesVerified_ = false;                     // worker only: a frame was decoded on this connection
+    bool framesDisabled_ = false;                     // worker only: frame channel misbehaved; stay RegionCarved
+    std::string framesNote_;                          // worker only: why per-window capture is not in use
+    int version_ = 0;                                 // under mutex_: negotiated protocol version of this connection
+    std::vector<ClientInfo> presence_;                // under mutex_
+    FocusOwner focusOwner_;                           // under mutex_
+    std::optional<HostStats> hostStats_;              // under mutex_
+    std::uint32_t statsIntervalMs_ = 0;               // under mutex_: wanted subscription (survives reconnects)
+    std::uint64_t appsReq_ = 0;                       // worker only: catalogue pages being collected
+    std::vector<AppEntry> appsPending_;               // worker only
     std::uint64_t nextReq_ = 1;
     bool stopping_ = false;
     bool started_ = false;

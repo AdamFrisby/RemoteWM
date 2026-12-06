@@ -29,14 +29,19 @@ public:
     SecureString& operator=(const SecureString&) = delete;
     SecureString(SecureString&& o) noexcept : buf_(std::move(o.buf_)) { o.wipe(); }
     SecureString& operator=(SecureString&& o) noexcept {
-        if (this != &o) { wipe(); buf_ = std::move(o.buf_); o.wipe(); }
+        if (this != &o) {
+            wipe();
+            buf_ = std::move(o.buf_);
+            o.wipe();
+        }
         return *this;
     }
     ~SecureString() { wipe(); }
     void wipe() noexcept {
         if (!buf_.empty()) {
             volatile char* p = buf_.data();
-            for (std::size_t i = 0; i < buf_.size(); ++i) p[i] = 0;
+            for (std::size_t i = 0; i < buf_.size(); ++i)
+                p[i] = 0;
         }
         buf_.clear();
     }
@@ -82,9 +87,9 @@ struct GatewayParams {
 // Drive redirection of ONE explicit directory (§16.6). Off unless enabled.
 struct DriveRedirection {
     bool enabled = false;
-    std::string path;        // absolute, existing directory
+    std::string path;               // absolute, existing directory
     std::string name = "RemoteWM";  // label shown remotely: 1..8 chars [A-Za-z0-9_-]
-    bool readOnly = true;    // every create/write/delete/rename IRP is refused by the engine
+    bool readOnly = true;           // every create/write/delete/rename IRP is refused by the engine
     bool operator==(const DriveRedirection&) const = default;
 };
 
@@ -97,23 +102,23 @@ struct RdpConnectParams {
     std::uint32_t height = 1080;
     std::uint32_t scalePercent = 100;  // desktop scale factor 100..500
     SecurityPolicy security = SecurityPolicy::NlaRequired;
-    std::uint32_t colorDepth = 32;     // only 32 is supported
-    bool gfx = true;                   // RDPGFX pipeline (software decode)
-    bool gfxH264 = false;              // AVC420 + AVC444(v2) caps; set it only when h264Support().available()
+    std::uint32_t colorDepth = 32;  // only 32 is supported
+    bool gfx = true;                // RDPGFX pipeline (software decode)
+    bool gfxH264 = false;           // AVC420 + AVC444(v2) caps; set it only when h264Support().available()
     bool remoteFx = true;
     bool nsCodec = true;
-    bool dynamicResolution = true;     // Display Control channel
-    bool clipboardText = true;         // cliprdr channel (text, HTML and images share it)
-    bool audioPlayback = false;        // rdpsnd; needs an IAudioSink given to the engine
+    bool dynamicResolution = true;         // Display Control channel
+    bool clipboardText = true;             // cliprdr channel (text, HTML and images share it)
+    bool audioPlayback = false;            // rdpsnd; needs an IAudioSink given to the engine
     std::vector<MonitorRequest> monitors;  // 0/1 entries = single monitor of width x height
-    std::string pinnedCertSha256;      // hex, ':' optional; empty = trust-on-first-use via callback
+    std::string pinnedCertSha256;          // hex, ':' optional; empty = trust-on-first-use via callback
     GatewayParams gateway;
     DriveRedirection drive;
     std::uint32_t keyboardLayout = 0;  // 0 = FreeRDP default
     std::uint32_t connectTimeoutMs = 15000;
     std::size_t clipboardCapBytes = kDefaultClipboardCapBytes;
     std::size_t clipboardImageCapBytes = kMaxClipboardImageBytes;  // encoded PNG, both directions
-    bool quietFreeRdpLog = true;       // WLog root level WARN instead of INFO
+    bool quietFreeRdpLog = true;                                   // WLog root level WARN instead of INFO
     // RemoteApp (RAIL, ADR 0011): the session is a RemoteApp session (no shell, windows reported through
     // RdpCallbacks::onRailWindows). The optional initial program is executed right after the RAIL handshake; its
     // result decides whether the server really serves RemoteApps (Refused otherwise).
@@ -128,8 +133,20 @@ const char* toString(ConnectionState) noexcept;
 // Finer-grained failure class than ErrorCode, for diagnostics/UI.
 // Capability: the server refused this client's capabilities (e.g. it requires H.264 graphics). Retrying with the
 // same build/profile cannot succeed, so it is reported as non-retryable.
-enum class RdpErrorKind { None, Authentication, Network, Identity, Licence, Security, Timeout,
-                          ServerDisconnect, Cancelled, AccessDenied, Capability, Other };
+enum class RdpErrorKind {
+    None,
+    Authentication,
+    Network,
+    Identity,
+    Licence,
+    Security,
+    Timeout,
+    ServerDisconnect,
+    Cancelled,
+    AccessDenied,
+    Capability,
+    Other
+};
 const char* toString(RdpErrorKind) noexcept;
 
 struct RdpError {
@@ -186,22 +203,22 @@ struct RdpCapabilities {
     bool dynamicResolution = false;  // disp channel connected and caps received
     std::uint32_t dispMaxMonitors = 0;
     std::uint64_t dispMaxMonitorArea = 0;
-    bool multiMonitor = false;       // server accepted a >1 monitor layout, or disp allows >1 monitors
+    bool multiMonitor = false;  // server accepted a >1 monitor layout, or disp allows >1 monitors
     bool suppressOutput = false;
-    bool clipboardText = false;      // cliprdr channel ready
-    bool clipboardHtml = false;      // cliprdr ready ("HTML Format" is a registered format)
-    bool clipboardImages = false;    // cliprdr ready and the PNG codec is built in
-    bool clipboardFiles = false;     // cliprdr ready and the server streams files (CB_STREAM_FILECLIP_ENABLED)
-    bool audioPlayback = false;      // rdpsnd negotiated: the server announced its audio formats
-    bool driveRedirection = false;   // rdpdr channel connected with our drive registered
+    bool clipboardText = false;     // cliprdr channel ready
+    bool clipboardHtml = false;     // cliprdr ready ("HTML Format" is a registered format)
+    bool clipboardImages = false;   // cliprdr ready and the PNG codec is built in
+    bool clipboardFiles = false;    // cliprdr ready and the server streams files (CB_STREAM_FILECLIP_ENABLED)
+    bool audioPlayback = false;     // rdpsnd negotiated: the server announced its audio formats
+    bool driveRedirection = false;  // rdpdr channel connected with our drive registered
     bool driveReadOnly = false;
-    bool gateway = false;            // connected through an RDP Gateway
+    bool gateway = false;  // connected through an RDP Gateway
     bool unicodeInput = false;
     bool relativeMouse = false;
     bool horizontalWheel = false;
     bool extendedMouseButtons = false;
-    bool remoteApp = false;          // RAIL handshake done: windows arrive as RAIL window orders
-    bool gfxH264 = false;            // AVC420/AVC444 were advertised in the RDPGFX capabilities
+    bool remoteApp = false;  // RAIL handshake done: windows arrive as RAIL window orders
+    bool gfxH264 = false;    // AVC420/AVC444 were advertised in the RDPGFX capabilities
 };
 
 struct RdpMetrics {
@@ -219,7 +236,7 @@ enum class MouseButton { Left, Right, Middle, X1, X2 };
 struct MonitorLayout {
     std::vector<MonitorRequest> monitors;  // primary at 0,0
     std::uint32_t desktopWidth = 0, desktopHeight = 0;
-    bool matchesRequest = false;  // desktop size == bounding box of the last requested layout
+    bool matchesRequest = false;    // desktop size == bounding box of the last requested layout
     std::uint32_t maxMonitors = 0;  // Display Control limit (0 = channel absent)
     bool operator==(const MonitorLayout&) const = default;
 };
@@ -227,7 +244,7 @@ struct MonitorLayout {
 // Outcome of a requestResize / requestMonitorLayout that was actually sent (§25.4).
 struct DisplayRequestResult {
     bool applied = false;
-    Status status;  // Timeout when the server never resized
+    Status status;                        // Timeout when the server never resized
     std::uint32_t width = 0, height = 0;  // desktop size when the request settled
 };
 
@@ -245,7 +262,9 @@ struct AudioFormat {
     std::uint32_t sampleRate = 0;
     std::uint16_t channels = 0;
     std::uint16_t bitsPerSample = 0;  // always 16 (signed little endian) when delivered by the engine
-    bool valid() const { return sampleRate >= 8000 && sampleRate <= 192000 && channels >= 1 && channels <= 8 && bitsPerSample == 16; }
+    bool valid() const {
+        return sampleRate >= 8000 && sampleRate <= 192000 && channels >= 1 && channels <= 8 && bitsPerSample == 16;
+    }
     std::uint32_t bytesPerFrame() const { return static_cast<std::uint32_t>(channels) * (bitsPerSample / 8u); }
     bool operator==(const AudioFormat&) const = default;
 };

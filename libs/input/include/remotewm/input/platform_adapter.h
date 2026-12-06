@@ -12,12 +12,12 @@ enum class ShortcutMode : std::uint8_t { Shell, FullscreenApplication, WindowedA
 
 struct PlatformInputCapabilities {
     ShortcutMode mode = ShortcutMode::WindowedApplication;
-    bool globalShortcuts = false;           // can register global shortcuts (XDG GlobalShortcuts portal, hotkeys)
-    bool systemShortcutInhibit = false;     // can inhibit compositor/WM shortcuts while focused
-    bool keyboardGrab = false;              // full keyboard ownership (shell mode / Cage)
-    bool inputCapture = false;              // pointer capture / relative motion (Input Capture portal, raw input)
-    bool physicalScancodes = false;         // delivers layout-independent scancodes
-    bool guaranteedEscapeChord = false;     // <Leader> Esc cannot be intercepted by the host OS
+    bool globalShortcuts = false;                // can register global shortcuts (XDG GlobalShortcuts portal, hotkeys)
+    bool systemShortcutInhibit = false;          // can inhibit compositor/WM shortcuts while focused
+    bool keyboardGrab = false;                   // full keyboard ownership (shell mode / Cage)
+    bool inputCapture = false;                   // pointer capture / relative motion (Input Capture portal, raw input)
+    bool physicalScancodes = false;              // delivers layout-independent scancodes
+    bool guaranteedEscapeChord = false;          // <Leader> Esc cannot be intercepted by the host OS
     std::vector<std::string> reservedShortcuts;  // host-reserved combos to disclose (§12.1 application mode)
 };
 

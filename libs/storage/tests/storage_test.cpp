@@ -12,10 +12,10 @@ using namespace remotewm;
 using namespace remotewm::storage;
 namespace fs = std::filesystem;
 
-#define ASSERT_OK(expr)                                                  \
-    do {                                                                 \
-        auto&& remotewm_r = (expr);                                           \
-        ASSERT_TRUE(remotewm_r.has_value()) << remotewm_r.error().message;         \
+#define ASSERT_OK(expr)                                                    \
+    do {                                                                   \
+        auto&& remotewm_r = (expr);                                        \
+        ASSERT_TRUE(remotewm_r.has_value()) << remotewm_r.error().message; \
     } while (0)
 
 namespace {
@@ -84,7 +84,8 @@ WorkspaceBundle makeBundle(const std::string& name, const std::vector<EndpointId
         t.id = TileId::generate();
         t.workspaceId = b.workspace.id;
         t.zoneId = b.zones.empty() ? std::optional<ZoneId>{} : b.zones[static_cast<size_t>(i) % b.zones.size()].id;
-        if (!eps.empty()) t.endpointId = eps[static_cast<size_t>(i) % eps.size()];
+        if (!eps.empty())
+            t.endpointId = eps[static_cast<size_t>(i) % eps.size()];
         t.zOrder = i;
         t.width = 0.5;
         b.tiles.push_back(t);
@@ -99,7 +100,8 @@ bool tableExists(Database& db, const std::string& name) {
 }
 
 Status failingMigration(Database& db) {
-    if (auto s = db.exec("CREATE TABLE half_done (x INTEGER); DELETE FROM endpoints;"); !s) return s;
+    if (auto s = db.exec("CREATE TABLE half_done (x INTEGER); DELETE FROM endpoints;"); !s)
+        return s;
     return db.exec("THIS IS NOT SQL");
 }
 
@@ -112,10 +114,10 @@ TEST_F(StorageTest, MigratesFromEmpty) {
     EXPECT_EQ(store->migrationReport().toVersion, latestSchemaVersion());
     EXPECT_FALSE(store->migrationReport().backupPath.has_value());
     EXPECT_EQ(*store->schemaVersion(), latestSchemaVersion());
-    for (const char* t : {"endpoints", "endpoint_addresses", "connection_profiles", "credential_metadata",
-                          "topology_profiles", "workspaces", "zones", "tiles", "wake_profiles", "peer_identities",
-                          "desktop_projections", "audit_events", "settings", "relays", "companions",
-                          "virtual_desktop_descriptors", "schema_version"})
+    for (const char* t :
+         {"endpoints", "endpoint_addresses", "connection_profiles", "credential_metadata", "topology_profiles",
+          "workspaces", "zones", "tiles", "wake_profiles", "peer_identities", "desktop_projections", "audit_events",
+          "settings", "relays", "companions", "virtual_desktop_descriptors", "schema_version"})
         EXPECT_TRUE(tableExists(store->db(), t)) << t;
     EXPECT_EQ(std::get<std::string>(*store->db().scalar("PRAGMA journal_mode")), "wal");
     EXPECT_EQ(std::get<std::int64_t>(*store->db().scalar("PRAGMA foreign_keys")), 1);
@@ -136,8 +138,10 @@ TEST_F(StorageTest, MigratesFromOlderVersionWithBackup) {
         ASSERT_TRUE(old);
         EXPECT_EQ(*old->schemaVersion(), 1);
         EXPECT_FALSE(tableExists(old->db(), "relays"));
-        ASSERT_OK(old->db().run("INSERT INTO endpoints (endpoint_id, display_name, os_family, created_at, updated_at) "
-                                "VALUES (?, 'legacy-box', 1, 5, 6)", {Value{id}}));
+        ASSERT_OK(
+            old->db().run("INSERT INTO endpoints (endpoint_id, display_name, os_family, created_at, updated_at) "
+                          "VALUES (?, 'legacy-box', 1, 5, 6)",
+                          {Value{id}}));
     }
     auto store = open();
     ASSERT_TRUE(store);
@@ -163,7 +167,11 @@ TEST_F(StorageTest, MigratesFromOlderVersionWithBackup) {
 
 TEST_F(StorageTest, FailedMigrationRollsBackAndKeepsData) {
     EndpointRecord ep = makeEndpoint("keeper", 3);
-    { auto s = open(); ASSERT_TRUE(s); ASSERT_OK(s->endpoints.insert(ep)); }
+    {
+        auto s = open();
+        ASSERT_TRUE(s);
+        ASSERT_OK(s->endpoints.insert(ep));
+    }
     StoreOptions bad;
     bad.migrations = builtinMigrations();
     bad.migrations.push_back({latestSchemaVersion() + 1, "broken", failingMigration});
@@ -191,7 +199,10 @@ TEST_F(StorageTest, RestoreBackupReplacesDamagedDatabase) {
         ASSERT_OK(s->db().backupTo(backup));
         ASSERT_OK(s->endpoints.remove(ep.id));
     }
-    { std::ofstream trash(path_, std::ios::binary | std::ios::trunc); trash << "this is not a database, sorry........"; }
+    {
+        std::ofstream trash(path_, std::ios::binary | std::ios::trunc);
+        trash << "this is not a database, sorry........";
+    }
     fs::remove(path_.string() + "-wal");
     EXPECT_FALSE(Store::open(path_).has_value());
     ASSERT_OK(restoreBackup(path_, backup));
@@ -204,7 +215,8 @@ TEST_F(StorageTest, RefusesNewerSchema) {
     {
         StoreOptions future;
         future.migrations = builtinMigrations();
-        future.migrations.push_back({99, "from_the_future", [](Database& db) { return db.exec("CREATE TABLE future_t (x)"); }});
+        future.migrations.push_back(
+            {99, "from_the_future", [](Database& db) { return db.exec("CREATE TABLE future_t (x)"); }});
         ASSERT_TRUE(open(future));
     }
     auto r = Store::open(path_);
@@ -255,7 +267,8 @@ TEST_F(StorageTest, WorkspaceSaveIsAtomic) {
     WorkspaceBundle bad = good;
     bad.workspace.name = "Renamed";
     bad.zones.resize(1);
-    for (auto& t : bad.tiles) t.zoneId = bad.zones[0].id;
+    for (auto& t : bad.tiles)
+        t.zoneId = bad.zones[0].id;
     bad.tiles.back().endpointId = EndpointId::generate();
     auto s = store->workspaces.saveBundle(bad);
     ASSERT_FALSE(s.has_value());
@@ -294,7 +307,8 @@ TEST_F(StorageTest, ForeignKeysCascade) {
     ASSERT_OK(store->connectionProfiles.insert(keep));
     ASSERT_OK(store->endpointAddresses.insert({Uuid::generate(), ep.id, "10.0.0.5", 3389, 1, 0, {}}));
     ASSERT_OK(store->wakeProfiles.insert({Uuid::generate(), ep.id, "aa:bb:cc:dd:ee:ff", {}, "{}"}));
-    ASSERT_OK(store->knownIdentities.insert({Uuid::generate(), profile.id, 1, "sha256:aa", 1, 2, IdentityState::Pinned}));
+    ASSERT_OK(
+        store->knownIdentities.insert({Uuid::generate(), profile.id, 1, "sha256:aa", 1, 2, IdentityState::Pinned}));
     CompanionRecord comp;
     comp.id = CompanionId::generate();
     comp.endpointId = ep.id;
@@ -335,7 +349,8 @@ TEST_F(StorageTest, ForeignKeysCascade) {
     EXPECT_FALSE(store->connectionProfiles.get(keep.id)->credentialRef.has_value());  // SET NULL
 
     ASSERT_OK(store->zones.remove(b.zones[0].id));
-    for (const auto& t : *store->tiles.listForWorkspace(b.workspace.id)) EXPECT_NE(t.zoneId, b.zones[0].id);
+    for (const auto& t : *store->tiles.listForWorkspace(b.workspace.id))
+        EXPECT_NE(t.zoneId, b.zones[0].id);
     ASSERT_OK(store->workspaces.remove(b.workspace.id));
     EXPECT_EQ(*store->zones.count(), 0);
     EXPECT_EQ(*store->tiles.count(), 0);
@@ -388,7 +403,8 @@ TEST_F(StorageTest, ReopenKeepsCommittedAndDropsUncommitted) {
         ASSERT_OK(store->endpoints.insert(lost));
         // Simulate a kill -9 mid-transaction: snapshot the on-disk files as they are right now.
         fs::copy_file(path_, crashCopy);
-        if (fs::exists(path_.string() + "-wal")) fs::copy_file(path_.string() + "-wal", crashCopy.string() + "-wal");
+        if (fs::exists(path_.string() + "-wal"))
+            fs::copy_file(path_.string() + "-wal", crashCopy.string() + "-wal");
         // store destroyed with the transaction still open → rollback
     }
     for (const fs::path& p : {path_, crashCopy}) {
@@ -410,7 +426,8 @@ TEST_F(StorageTest, AuditAppendQueryPrune) {
         AuditEventRecord e;
         e.timestamp = 1000 + i;
         e.type = i % 2 ? AuditEventType::Connect : AuditEventType::ClipboardCrossZone;
-        if (i < 4) e.endpointId = ep;
+        if (i < 4)
+            e.endpointId = ep;
         e.metadataJson = R"({"bytes":12,"from_zone":"dev","to_zone":"prod"})";
         auto stored = store->audit.append(e);
         ASSERT_OK(stored);
@@ -461,8 +478,10 @@ TEST_F(StorageTest, ExportImportRoundTrip) {
     auto profile = makeProfile(eps[0], "rdp-main");
     profile.credentialRef = cred.id;
     ASSERT_OK(store->connectionProfiles.insert(profile));
-    ASSERT_OK(store->knownIdentities.insert({Uuid::generate(), profile.id, 1, "sha256:beef", 10, 20, IdentityState::Pinned}));
-    TopologyProfileRecord topo{TopologyProfileId::generate(), "Desk", R"({"displays":[{"w":5120,"h":1440}]})", "{}", 1, 2};
+    ASSERT_OK(
+        store->knownIdentities.insert({Uuid::generate(), profile.id, 1, "sha256:beef", 10, 20, IdentityState::Pinned}));
+    TopologyProfileRecord topo{
+        TopologyProfileId::generate(), "Desk", R"({"displays":[{"w":5120,"h":1440}]})", "{}", 1, 2};
     ASSERT_OK(store->topologies.insert(topo));
     RelayRecord relay{RelayId::generate(), "closet-pi", "10.0.0.2", 7009, "sha256:11", "{}", {}};
     ASSERT_OK(store->relays.insert(relay));
@@ -531,16 +550,21 @@ TEST_F(StorageTest, ExportImportRoundTrip) {
 
     // Hostile / incompatible documents are rejected without touching state.
     EXPECT_EQ(o.importJson("{nope").error().code, ErrorCode::InvalidArgument);
-    EXPECT_EQ(o.importJson(R"({"format":"remotewm-export","format_version":99,"tables":{}})").error().code, ErrorCode::Unsupported);
-    EXPECT_EQ(o.importJson(R"({"format":"remotewm-export","format_version":1,"schema_version":9999,"tables":{}})").error().code,
+    EXPECT_EQ(o.importJson(R"({"format":"remotewm-export","format_version":99,"tables":{}})").error().code,
               ErrorCode::Unsupported);
-    std::string dangling = R"({"format":"remotewm-export","format_version":1,"tables":{"connection_profiles":[{"profile_id":")" +
-                           Uuid::generate().toString() + R"(","endpoint_id":")" + Uuid::generate().toString() +
-                           R"(","name":"x","protocol":1,"session_mode":1}]}})";
+    EXPECT_EQ(o.importJson(R"({"format":"remotewm-export","format_version":1,"schema_version":9999,"tables":{}})")
+                  .error()
+                  .code,
+              ErrorCode::Unsupported);
+    std::string dangling =
+        R"({"format":"remotewm-export","format_version":1,"tables":{"connection_profiles":[{"profile_id":")" +
+        Uuid::generate().toString() + R"(","endpoint_id":")" + Uuid::generate().toString() +
+        R"(","name":"x","protocol":1,"session_mode":1}]}})";
     EXPECT_FALSE(o.importJson(dangling, ImportMode::Replace).has_value());
     EXPECT_FALSE(o.db().inTransaction());
     EXPECT_EQ(*o.endpoints.count(), 3);  // the failed Replace wiped nothing
-    std::string badType = R"({"format":"remotewm-export","format_version":1,"tables":{"endpoints":[{"endpoint_id":42}]}})";
+    std::string badType =
+        R"({"format":"remotewm-export","format_version":1,"tables":{"endpoints":[{"endpoint_id":42}]}})";
     EXPECT_EQ(o.importJson(badType).error().code, ErrorCode::InvalidArgument);
     EXPECT_EQ(*o.endpoints.count(), 3);
 
@@ -579,7 +603,8 @@ TEST_F(StorageTest, PlaintextSecretsNeverLandInDatabase) {
         ASSERT_OK(store->credentials.insert(cred));
         EndpointRecord ep = makeEndpoint("prod-box");
         ASSERT_OK(store->endpoints.insert(ep));
-        ASSERT_OK(store->audit.append({Uuid{}, 0, AuditEventType::AuthenticationFailure, ep.id, {}, R"({"reason":"denied"})"}));
+        ASSERT_OK(store->audit.append(
+            {Uuid{}, 0, AuditEventType::AuthenticationFailure, ep.id, {}, R"({"reason":"denied"})"}));
         auto json = store->exportJson({.includeAudit = true});
         ASSERT_OK(json);
         EXPECT_EQ(json->find(password), std::string::npos);
@@ -607,9 +632,11 @@ TEST_F(StorageTest, Benchmark1000Endpoints100Workspaces) {
     auto store = open();
     std::vector<EndpointRecord> eps;
     std::vector<WorkspaceBundle> bundles;
-    for (int i = 0; i < 1000; ++i) eps.push_back(makeEndpoint("endpoint-" + std::to_string(i), i));
+    for (int i = 0; i < 1000; ++i)
+        eps.push_back(makeEndpoint("endpoint-" + std::to_string(i), i));
     std::vector<EndpointId> ids;
-    for (const auto& e : eps) ids.push_back(e.id);
+    for (const auto& e : eps)
+        ids.push_back(e.id);
 
     auto t = Clock::now();
     {
@@ -642,11 +669,13 @@ TEST_F(StorageTest, Benchmark1000Endpoints100Workspaces) {
     double listEndpoints = ms(t);
 
     t = Clock::now();
-    for (int i = 0; i < 1000; ++i) ASSERT_OK(store->endpoints.findByAlias("alias-endpoint-" + std::to_string(i)));
+    for (int i = 0; i < 1000; ++i)
+        ASSERT_OK(store->endpoints.findByAlias("alias-endpoint-" + std::to_string(i)));
     double aliasLookups = ms(t);
 
     t = Clock::now();
-    for (int i = 0; i < 1000; ++i) ASSERT_OK(store->endpoints.findBySlot(i));
+    for (int i = 0; i < 1000; ++i)
+        ASSERT_OK(store->endpoints.findBySlot(i));
     double slotLookups = ms(t);
 
     t = Clock::now();
@@ -682,13 +711,19 @@ TEST_F(StorageTest, Benchmark1000Endpoints100Workspaces) {
     ASSERT_EQ(*store->workspaces.count(), 100);
     double reopen = ms(t);
 
-    std::printf("[ BENCH    ] insert 1000 endpoints (+2000 addresses, +1000 profiles), 1 txn : %8.2f ms\n", insertEndpoints);
-    std::printf("[ BENCH    ] save 100 workspaces (4 zones + 8 tiles each), 100 txns        : %8.2f ms\n", saveWorkspaces);
-    std::printf("[ BENCH    ] list 1000 endpoints                                           : %8.2f ms\n", listEndpoints);
-    std::printf("[ BENCH    ] 1000 alias lookups                                            : %8.2f ms\n", aliasLookups);
+    std::printf("[ BENCH    ] insert 1000 endpoints (+2000 addresses, +1000 profiles), 1 txn : %8.2f ms\n",
+                insertEndpoints);
+    std::printf("[ BENCH    ] save 100 workspaces (4 zones + 8 tiles each), 100 txns        : %8.2f ms\n",
+                saveWorkspaces);
+    std::printf("[ BENCH    ] list 1000 endpoints                                           : %8.2f ms\n",
+                listEndpoints);
+    std::printf("[ BENCH    ] 1000 alias lookups                                            : %8.2f ms\n",
+                aliasLookups);
     std::printf("[ BENCH    ] 1000 direct-slot lookups                                      : %8.2f ms\n", slotLookups);
-    std::printf("[ BENCH    ] load 100 workspace bundles                                    : %8.2f ms\n", loadWorkspaces);
-    std::printf("[ BENCH    ] export all to JSON (%zu bytes)                             : %8.2f ms\n", json->size(), exportAll);
+    std::printf("[ BENCH    ] load 100 workspace bundles                                    : %8.2f ms\n",
+                loadWorkspaces);
+    std::printf("[ BENCH    ] export all to JSON (%zu bytes)                             : %8.2f ms\n", json->size(),
+                exportAll);
     std::printf("[ BENCH    ] import all from JSON (replace)                                : %8.2f ms\n", importAll);
     std::printf("[ BENCH    ] integrity_check + foreign_key_check                           : %8.2f ms\n", integrity);
     std::printf("[ BENCH    ] reopen + count                                                : %8.2f ms\n", reopen);
@@ -792,9 +827,12 @@ TEST_F(StorageTest, WindowPlacementPutFindListAndNaturalKey) {
     EXPECT_EQ(store->windowPlacements.find(a.id, "firefox", "browser", 1, "topo-1")->id, found->id);
 
     // Validation.
-    EXPECT_EQ(store->windowPlacements.put(makePlacement(a.id, "", "t", 0, "topo-1")).error().code, ErrorCode::InvalidArgument);
-    EXPECT_EQ(store->windowPlacements.put(makePlacement(a.id, "app", "t", 0, "")).error().code, ErrorCode::InvalidArgument);
-    EXPECT_FALSE(store->windowPlacements.put(makePlacement(EndpointId::generate(), "app", "t", 0, "topo-1")).has_value());  // FK
+    EXPECT_EQ(store->windowPlacements.put(makePlacement(a.id, "", "t", 0, "topo-1")).error().code,
+              ErrorCode::InvalidArgument);
+    EXPECT_EQ(store->windowPlacements.put(makePlacement(a.id, "app", "t", 0, "")).error().code,
+              ErrorCode::InvalidArgument);
+    EXPECT_FALSE(
+        store->windowPlacements.put(makePlacement(EndpointId::generate(), "app", "t", 0, "topo-1")).has_value());  // FK
     auto negative = makePlacement(a.id, "app", "t", 0, "topo-1");
     negative.width = -1;
     EXPECT_FALSE(store->windowPlacements.put(negative).has_value());

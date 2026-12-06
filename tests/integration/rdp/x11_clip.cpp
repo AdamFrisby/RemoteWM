@@ -5,8 +5,6 @@
 //   remotewm_x11_clip get <timeout-ms>            print what the current CLIPBOARD owner offers
 // Output of `get` (one item per line): "formats:<a>,<b>", "text:<hex utf8>", "html:<hex utf8>",
 // "image:<w>x<h>:<rrggbb at 1,1>:<rrggbb at 0,0>", or "empty".
-#include <cstdio>
-
 #include <QClipboard>
 #include <QColor>
 #include <QElapsedTimer>
@@ -15,6 +13,7 @@
 #include <QMimeData>
 #include <QThread>
 #include <QTimer>
+#include <cstdio>
 
 static void say(const QString& s) {
     std::fputs(s.toUtf8().constData(), stdout);
@@ -25,7 +24,8 @@ static void say(const QString& s) {
 int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     const QStringList a = app.arguments();
-    if (a.size() < 2) return 2;
+    if (a.size() < 2)
+        return 2;
     QClipboard* cb = QGuiApplication::clipboard();
     const QString mode = a[1];
     if (mode == "get") {
@@ -41,11 +41,16 @@ int main(int argc, char** argv) {
                 if (md->hasImage()) {
                     const QImage img = qvariant_cast<QImage>(md->imageData()).convertToFormat(QImage::Format_ARGB32);
                     if (!img.isNull() && img.width() > 1 && img.height() > 1)
-                        say(QString("image:%1x%2:%3:%4").arg(img.width()).arg(img.height())
-                                .arg(QColor(img.pixel(1, 1)).name().mid(1)).arg(QColor(img.pixel(0, 0)).name().mid(1)));
+                        say(QString("image:%1x%2:%3:%4")
+                                .arg(img.width())
+                                .arg(img.height())
+                                .arg(QColor(img.pixel(1, 1)).name().mid(1))
+                                .arg(QColor(img.pixel(0, 0)).name().mid(1)));
                 }
-                if (md->hasHtml()) say("html:" + QString::fromLatin1(md->html().toUtf8().toHex()));
-                if (md->hasText()) say("text:" + QString::fromLatin1(md->text().toUtf8().toHex()));
+                if (md->hasHtml())
+                    say("html:" + QString::fromLatin1(md->html().toUtf8().toHex()));
+                if (md->hasText())
+                    say("text:" + QString::fromLatin1(md->text().toUtf8().toHex()));
                 return 0;
             }
             if (t.elapsed() > timeout) {

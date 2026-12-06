@@ -1,8 +1,5 @@
 #include "remotewm/network/probe.h"
 
-#include <cerrno>
-#include <cstring>
-
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -10,29 +7,38 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstring>
+
 namespace remotewm::network {
 namespace {
 using SteadyClock = std::chrono::steady_clock;
 
 ProbeOutcome classify(int err) noexcept {
     switch (err) {
-        case 0: return ProbeOutcome::Connected;
-        case ECONNREFUSED: return ProbeOutcome::Refused;
-        case ETIMEDOUT: return ProbeOutcome::TimedOut;
-        default: return ProbeOutcome::Unreachable;
+        case 0:
+            return ProbeOutcome::Connected;
+        case ECONNREFUSED:
+            return ProbeOutcome::Refused;
+        case ETIMEDOUT:
+            return ProbeOutcome::TimedOut;
+        default:
+            return ProbeOutcome::Unreachable;
     }
 }
 
 std::string numeric(const addrinfo* ai) {
     char host[NI_MAXHOST] = {};
-    if (::getnameinfo(ai->ai_addr, ai->ai_addrlen, host, sizeof host, nullptr, 0, NI_NUMERICHOST) != 0) return {};
+    if (::getnameinfo(ai->ai_addr, ai->ai_addrlen, host, sizeof host, nullptr, 0, NI_NUMERICHOST) != 0)
+        return {};
     return host;
 }
 
 // Returns errno-style result of a bounded non-blocking connect.
 int connectWithTimeout(const addrinfo* ai, std::chrono::milliseconds budget) {
     int fd = ::socket(ai->ai_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, ai->ai_protocol);
-    if (fd < 0) return errno;
+    if (fd < 0)
+        return errno;
     int result = 0;
     if (::connect(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
         if (errno != EINPROGRESS) {
@@ -40,16 +46,28 @@ int connectWithTimeout(const addrinfo* ai, std::chrono::milliseconds budget) {
         } else {
             const auto deadline = SteadyClock::now() + budget;
             for (;;) {
-                auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - SteadyClock::now()).count();
-                if (left <= 0) { result = ETIMEDOUT; break; }
+                auto left =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - SteadyClock::now()).count();
+                if (left <= 0) {
+                    result = ETIMEDOUT;
+                    break;
+                }
                 pollfd p{fd, POLLOUT, 0};
                 int n = ::poll(&p, 1, static_cast<int>(left));
-                if (n < 0 && errno == EINTR) continue;
-                if (n < 0) { result = errno; break; }
-                if (n == 0) { result = ETIMEDOUT; break; }
+                if (n < 0 && errno == EINTR)
+                    continue;
+                if (n < 0) {
+                    result = errno;
+                    break;
+                }
+                if (n == 0) {
+                    result = ETIMEDOUT;
+                    break;
+                }
                 int soErr = 0;
                 socklen_t len = sizeof soErr;
-                if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) != 0) soErr = errno;
+                if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) != 0)
+                    soErr = errno;
                 result = soErr;
                 break;
             }
@@ -62,11 +80,16 @@ int connectWithTimeout(const addrinfo* ai, std::chrono::milliseconds budget) {
 
 const char* toString(ProbeOutcome o) noexcept {
     switch (o) {
-        case ProbeOutcome::Connected: return "connected";
-        case ProbeOutcome::Refused: return "refused";
-        case ProbeOutcome::TimedOut: return "timed_out";
-        case ProbeOutcome::Unreachable: return "unreachable";
-        case ProbeOutcome::ResolveFailed: return "resolve_failed";
+        case ProbeOutcome::Connected:
+            return "connected";
+        case ProbeOutcome::Refused:
+            return "refused";
+        case ProbeOutcome::TimedOut:
+            return "timed_out";
+        case ProbeOutcome::Unreachable:
+            return "unreachable";
+        case ProbeOutcome::ResolveFailed:
+            return "resolve_failed";
     }
     return "unknown";
 }
@@ -74,7 +97,8 @@ const char* toString(ProbeOutcome o) noexcept {
 Result<ProbeResult> tcpProbe(const std::string& host, std::uint16_t port, const ProbeOptions& options) {
     if (host.empty() || host.size() > 253 || host.find('\0') != std::string::npos)
         return fail(ErrorCode::InvalidArgument, "invalid probe host");
-    if (port == 0) return fail(ErrorCode::InvalidArgument, "invalid probe port");
+    if (port == 0)
+        return fail(ErrorCode::InvalidArgument, "invalid probe port");
     if (options.timeout.count() <= 0 || options.timeout > std::chrono::minutes(2))
         return fail(ErrorCode::InvalidArgument, "probe timeout out of range");
 
@@ -98,7 +122,8 @@ Result<ProbeResult> tcpProbe(const std::string& host, std::uint16_t port, const 
     for (auto* ai = list; ai && tried < 4; ai = ai->ai_next, ++tried) {
         auto left = options.timeout - elapsed();
         if (left.count() <= 0) {
-            if (tried == 0 || out.outcome == ProbeOutcome::Unreachable) out.outcome = ProbeOutcome::TimedOut;
+            if (tried == 0 || out.outcome == ProbeOutcome::Unreachable)
+                out.outcome = ProbeOutcome::TimedOut;
             break;
         }
         int err = connectWithTimeout(ai, left);
@@ -106,7 +131,8 @@ Result<ProbeResult> tcpProbe(const std::string& host, std::uint16_t port, const 
         out.resolvedAddress = numeric(ai);
         out.sysErrno = err;
         out.outcome = o;
-        if (o == ProbeOutcome::Connected) break;
+        if (o == ProbeOutcome::Connected)
+            break;
     }
     ::freeaddrinfo(list);
     out.elapsed = elapsed();

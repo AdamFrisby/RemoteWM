@@ -50,9 +50,9 @@ inline constexpr std::size_t kFrameRectHeaderBytes = 16;
 inline constexpr std::size_t kCursorHeaderBytes = 20;
 
 struct FrameLimits {
-    std::uint32_t maxWindowDimension = 8192;              // width and height of a streamed window
-    std::uint64_t maxWindowPixels = 8192ull * 4320ull;    // width * height
-    std::size_t maxBinaryMessageBytes = 16u << 20;        // payload bytes of one binary message
+    std::uint32_t maxWindowDimension = 8192;            // width and height of a streamed window
+    std::uint64_t maxWindowPixels = 8192ull * 4320ull;  // width * height
+    std::size_t maxBinaryMessageBytes = 16u << 20;      // payload bytes of one binary message
     std::size_t maxRectsPerMessage = 256;
     std::uint32_t maxCursorDimension = 256;
 };
@@ -123,7 +123,9 @@ public:
     // compress is stored raw. InvalidArgument when the rect is outside the frame or a cap would be exceeded.
     Status addRect(const Rect& rect, const std::byte* pixels, std::size_t stride);
     std::size_t rectCount() const noexcept { return rects_; }
-    std::size_t payloadBytes() const noexcept { return buf_.size() >= kBinaryHeaderBytes ? buf_.size() - kBinaryHeaderBytes : 0; }
+    std::size_t payloadBytes() const noexcept {
+        return buf_.size() >= kBinaryHeaderBytes ? buf_.size() - kBinaryHeaderBytes : 0;
+    }
     // Completes the message and returns header + payload. begin() must be called again afterwards.
     std::string finish(bool endOfFrame);
 
@@ -149,7 +151,8 @@ struct BinaryMessage {
 class StreamFramer {
 public:
     using Item = std::variant<std::string, BinaryMessage>;
-    explicit StreamFramer(std::size_t maxLineBytes = 1u << 20, std::size_t maxBinaryBytes = FrameLimits{}.maxBinaryMessageBytes)
+    explicit StreamFramer(std::size_t maxLineBytes = 1u << 20,
+                          std::size_t maxBinaryBytes = FrameLimits{}.maxBinaryMessageBytes)
         : maxLine_(maxLineBytes), maxBinary_(maxBinaryBytes) {}
 
     void enableBinary() noexcept { binary_ = true; }

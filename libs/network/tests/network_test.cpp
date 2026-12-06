@@ -1,12 +1,11 @@
-#include <gtest/gtest.h>
-
-#include <atomic>
-#include <future>
-
 #include <arpa/inet.h>
+#include <gtest/gtest.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include <atomic>
+#include <future>
 
 #include "remotewm/network/address_selection.h"
 #include "remotewm/network/async_runner.h"
@@ -32,7 +31,9 @@ struct TcpListener {
         socklen_t len = sizeof a;
         ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
         port = ntohs(a.sin_port);
-        if (doListen) { EXPECT_EQ(::listen(fd, 8), 0); }
+        if (doListen) {
+            EXPECT_EQ(::listen(fd, 8), 0);
+        }
     }
     ~TcpListener() { ::close(fd); }
 };
@@ -40,7 +41,9 @@ struct TcpListener {
 struct FakeClock {
     ReachabilityMachine::TimePoint t{};
     void advance(std::chrono::milliseconds d) { t += d; }
-    ReachabilityMachine::NowFn fn() { return [this] { return t; }; }
+    ReachabilityMachine::NowFn fn() {
+        return [this] { return t; };
+    }
 };
 }  // namespace
 
@@ -89,14 +92,18 @@ TEST(AsyncRunner, BoundedQueueAndShutdown) {
     std::promise<void> gate;
     auto gateF = gate.get_future().share();
     std::promise<void> started;
-    ASSERT_TRUE(runner.post([&] { started.set_value(); gateF.wait(); }));
+    ASSERT_TRUE(runner.post([&] {
+        started.set_value();
+        gateF.wait();
+    }));
     started.get_future().wait();
     std::atomic<int> ran{0};
     ASSERT_TRUE(runner.post([&] { ++ran; }));
     ASSERT_TRUE(runner.post([&] { ++ran; }));
     EXPECT_EQ(runner.post([&] { ++ran; }).error().code, ErrorCode::ResourceExhausted);
     gate.set_value();
-    for (int i = 0; i < 200 && ran < 2; ++i) std::this_thread::sleep_for(5ms);
+    for (int i = 0; i < 200 && ran < 2; ++i)
+        std::this_thread::sleep_for(5ms);
     EXPECT_EQ(ran, 2);
     runner.shutdown();
     EXPECT_EQ(runner.post([] {}).error().code, ErrorCode::Cancelled);
@@ -145,18 +152,28 @@ TEST(Reachability, TransitionTable) {
         ReachabilityMachine m({}, clock.fn());
         auto apply = [&](Ev e) -> ReachabilityMachine::Actions {
             switch (e) {
-                case Ev::RequestProbe: return m.requestProbe();
-                case Ev::RequestWake: return m.requestWake();
-                case Ev::ProbeOk: return m.onProbeResult(true);
-                case Ev::ProbeFail: return m.onProbeResult(false);
-                case Ev::PacketSent: return m.onWakePacketResult(true);
-                case Ev::PacketFailed: return m.onWakePacketResult(false);
-                case Ev::Tick: return m.tick();
-                case Ev::Cancel: m.cancelWake(); return {};
+                case Ev::RequestProbe:
+                    return m.requestProbe();
+                case Ev::RequestWake:
+                    return m.requestWake();
+                case Ev::ProbeOk:
+                    return m.onProbeResult(true);
+                case Ev::ProbeFail:
+                    return m.onProbeResult(false);
+                case Ev::PacketSent:
+                    return m.onWakePacketResult(true);
+                case Ev::PacketFailed:
+                    return m.onWakePacketResult(false);
+                case Ev::Tick:
+                    return m.tick();
+                case Ev::Cancel:
+                    m.cancelWake();
+                    return {};
             }
             return {};
         };
-        for (auto e : row.setup) apply(e);
+        for (auto e : row.setup)
+            apply(e);
         auto actions = apply(row.event);
         EXPECT_EQ(m.state(), row.expected) << "row " << rowNo << " got " << toString(m.state());
         EXPECT_EQ(actions, row.actions) << "row " << rowNo;
@@ -191,14 +208,17 @@ TEST(Reachability, WakeScheduleBackoffResendAndTimeout) {
         if (!a.empty()) {
             seen.emplace_back(sec, a);
             for (auto act : a) {
-                if (act == A::Probe) m.onProbeResult(false);
-                if (act == A::SendWakePacket) m.onWakePacketResult(true);
+                if (act == A::Probe)
+                    m.onProbeResult(false);
+                if (act == A::SendWakePacket)
+                    m.onWakePacketResult(true);
             }
         }
     }
     // probes at 2, 4 (2s), 8 (4s), 16 (8s), 24 (8s, capped); single resend at 10 (maxPacketBursts=2)
-    const std::vector<std::pair<int, std::vector<A>>> want = {
-        {2, {A::Probe}}, {4, {A::Probe}}, {8, {A::Probe}}, {10, {A::SendWakePacket}}, {16, {A::Probe}}, {24, {A::Probe}}};
+    const std::vector<std::pair<int, std::vector<A>>> want = {{2, {A::Probe}},  {4, {A::Probe}},
+                                                              {8, {A::Probe}},  {10, {A::SendWakePacket}},
+                                                              {16, {A::Probe}}, {24, {A::Probe}}};
     EXPECT_EQ(seen, want);
     EXPECT_EQ(m.state(), S::WakeTimedOut);
     EXPECT_EQ(m.wakeBurstsSent(), 2);
@@ -247,13 +267,16 @@ TEST(Reachability, PolicyValidation) {
 
 TEST(AddressSelection, OrdersOverlayThenOnLinkLanThenDnsThenOffLinkLan) {
     std::vector<AddressCandidate> in = {
-        {"build.example.internal", AddressKind::Dns}, {"10.9.0.5", AddressKind::Lan}, {"192.168.1.20", AddressKind::Lan},
-        {"100.64.0.7", AddressKind::Overlay},         {"192.168.1.20", AddressKind::Lan}, {"100.64.0.8", AddressKind::Overlay}};
+        {"build.example.internal", AddressKind::Dns}, {"10.9.0.5", AddressKind::Lan},
+        {"192.168.1.20", AddressKind::Lan},           {"100.64.0.7", AddressKind::Overlay},
+        {"192.168.1.20", AddressKind::Lan},           {"100.64.0.8", AddressKind::Overlay}};
     auto subnets = std::vector<LocalSubnet>{*LocalSubnet::parse("192.168.1.10/24")};
     auto out = orderCandidates(in, subnets);
     std::vector<std::string> hosts;
-    for (auto& c : out) hosts.push_back(c.host);
-    EXPECT_EQ(hosts, (std::vector<std::string>{"100.64.0.7", "100.64.0.8", "192.168.1.20", "build.example.internal", "10.9.0.5"}));
+    for (auto& c : out)
+        hosts.push_back(c.host);
+    EXPECT_EQ(hosts, (std::vector<std::string>{"100.64.0.7", "100.64.0.8", "192.168.1.20", "build.example.internal",
+                                               "10.9.0.5"}));
     EXPECT_FALSE(LocalSubnet::parse("192.168.1.10/33"));
     EXPECT_FALSE(LocalSubnet::parse("192.168.1.10"));
     EXPECT_TRUE(LocalSubnet::parse("0.0.0.0/0")->contains(0x01020304));
@@ -261,7 +284,8 @@ TEST(AddressSelection, OrdersOverlayThenOnLinkLanThenDnsThenOffLinkLan) {
 }
 
 TEST(AddressSelection, PicksFirstReachableInPolicyOrder) {
-    std::vector<AddressCandidate> in = {{"host.example", AddressKind::Dns}, {"192.168.1.20", AddressKind::Lan}, {"100.64.0.7", AddressKind::Overlay}};
+    std::vector<AddressCandidate> in = {
+        {"host.example", AddressKind::Dns}, {"192.168.1.20", AddressKind::Lan}, {"100.64.0.7", AddressKind::Overlay}};
     std::vector<std::string> probed;
     ProbeFn fake = [&](const std::string& host, std::uint16_t port, const ProbeOptions&) -> Result<ProbeResult> {
         EXPECT_EQ(port, 3389);
@@ -289,8 +313,10 @@ TEST(AddressSelection, RealProbeAgainstLoopbackListener) {
     TcpListener closed(false), open;
     // Both on loopback but different ports cannot be expressed per-candidate; use the open port
     // and verify the real probe path end to end.
-    auto sel = selectAddress({{"127.0.0.1", AddressKind::Lan}}, {}, open.port, {.timeout = 1000ms, .numericHostOnly = true});
+    auto sel =
+        selectAddress({{"127.0.0.1", AddressKind::Lan}}, {}, open.port, {.timeout = 1000ms, .numericHostOnly = true});
     ASSERT_TRUE(sel);
     EXPECT_EQ(sel->probe.outcome, ProbeOutcome::Connected);
-    EXPECT_FALSE(selectAddress({{"127.0.0.1", AddressKind::Lan}}, {}, closed.port, {.timeout = 1000ms, .numericHostOnly = true}));
+    EXPECT_FALSE(selectAddress({{"127.0.0.1", AddressKind::Lan}}, {}, closed.port,
+                               {.timeout = 1000ms, .numericHostOnly = true}));
 }

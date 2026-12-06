@@ -1,7 +1,6 @@
+#include <arpa/inet.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-
-#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -31,7 +30,8 @@ struct UdpListener {
     ~UdpListener() { ::close(fd); }
     std::vector<std::uint8_t> recv(int timeoutMs = 2000) {
         pollfd p{fd, POLLIN, 0};
-        if (::poll(&p, 1, timeoutMs) <= 0) return {};
+        if (::poll(&p, 1, timeoutMs) <= 0)
+            return {};
         std::vector<std::uint8_t> buf(512);
         auto n = ::recv(fd, buf.data(), buf.size(), 0);
         buf.resize(n > 0 ? static_cast<std::size_t>(n) : 0);
@@ -56,7 +56,9 @@ TEST(Mac, RejectsMalformed) {
                    "001a.2b3c.4d5", "::::::::::::::::: "}) {
         auto m = MacAddress::parse(s);
         EXPECT_FALSE(m.has_value()) << s;
-        if (!m) { EXPECT_EQ(m.error().code, ErrorCode::InvalidArgument); }
+        if (!m) {
+            EXPECT_EQ(m.error().code, ErrorCode::InvalidArgument);
+        }
     }
 }
 
@@ -73,11 +75,16 @@ TEST(Packet, GoldenBytes) {
     ASSERT_EQ(p.size(), 102u);
     std::vector<std::uint8_t> golden(6, 0xFF);
     const std::uint8_t m[6] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab};
-    for (int i = 0; i < 16; ++i) golden.insert(golden.end(), m, m + 6);
+    for (int i = 0; i < 16; ++i)
+        golden.insert(golden.end(), m, m + 6);
     EXPECT_EQ(p, golden);
     // spot-check absolute offsets so the golden construction itself cannot hide a bug
-    EXPECT_EQ(p[0], 0xFF); EXPECT_EQ(p[5], 0xFF);
-    EXPECT_EQ(p[6], 0x01); EXPECT_EQ(p[11], 0xab); EXPECT_EQ(p[96], 0x01); EXPECT_EQ(p[101], 0xab);
+    EXPECT_EQ(p[0], 0xFF);
+    EXPECT_EQ(p[5], 0xFF);
+    EXPECT_EQ(p[6], 0x01);
+    EXPECT_EQ(p[11], 0xab);
+    EXPECT_EQ(p[96], 0x01);
+    EXPECT_EQ(p[101], 0xab);
     EXPECT_TRUE(isMagicPacketFor(p, mac));
     EXPECT_FALSE(isMagicPacketFor(p, *MacAddress::parse("01:23:45:67:89:ac")));
 }
@@ -88,7 +95,8 @@ TEST(Packet, SecureOn) {
     ASSERT_TRUE(pw);
     auto p = buildMagicPacket(mac, *pw);
     ASSERT_EQ(p.size(), 108u);
-    EXPECT_THAT(std::vector<std::uint8_t>(p.begin() + 102, p.end()), testing::ElementsAre(0xde, 0xad, 0xbe, 0xef, 0x00, 0x01));
+    EXPECT_THAT(std::vector<std::uint8_t>(p.begin() + 102, p.end()),
+                testing::ElementsAre(0xde, 0xad, 0xbe, 0xef, 0x00, 0x01));
     auto pw4 = SecureOnPassword::parse("10.0.255.1");
     ASSERT_TRUE(pw4);
     auto p4 = buildMagicPacket(mac, *pw4);
@@ -107,7 +115,10 @@ TEST(Sender, LoopbackCaptureProvesEmission) {
     r.explicitTargets = {UdpTarget{"127.0.0.1", l.port, {}}};
     r.burst = {3, std::chrono::milliseconds(50)};
     int sleeps = 0;
-    auto rep = sendWake(r, [&](std::chrono::milliseconds d) { ++sleeps; EXPECT_EQ(d.count(), 50); });
+    auto rep = sendWake(r, [&](std::chrono::milliseconds d) {
+        ++sleeps;
+        EXPECT_EQ(d.count(), 50);
+    });
     ASSERT_TRUE(rep) << rep.error().message;
     EXPECT_EQ(rep->packetsSent, 3);
     EXPECT_EQ(rep->packetsFailed, 0);

@@ -38,7 +38,11 @@ public:
     UniqueFd& operator=(const UniqueFd&) = delete;
     ~UniqueFd();
     int get() const noexcept { return fd_; }
-    int release() noexcept { int f = fd_; fd_ = -1; return f; }
+    int release() noexcept {
+        int f = fd_;
+        fd_ = -1;
+        return f;
+    }
     void reset(int fd = -1) noexcept;
     explicit operator bool() const noexcept { return fd_ >= 0; }
 
@@ -102,7 +106,11 @@ public:
 private:
     friend class StagingRoot;
     StagedTransfer(std::string rootPath, TransferId id, UniqueFd dir, UniqueFd files, UniqueFd partial)
-        : rootPath_(std::move(rootPath)), id_(id), dir_(std::move(dir)), files_(std::move(files)), partial_(std::move(partial)) {}
+        : rootPath_(std::move(rootPath)),
+          id_(id),
+          dir_(std::move(dir)),
+          files_(std::move(files)),
+          partial_(std::move(partial)) {}
     Result<UniqueFd> openParent(std::string_view relative, std::string& leaf, bool create) const;
     std::string rootPath_;
     TransferId id_;

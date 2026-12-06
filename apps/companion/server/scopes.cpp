@@ -6,32 +6,41 @@
 namespace remotewm::companion {
 
 namespace {
-const char* const kScopeNames[] = {"",              "health",        "relay.wake",   "notification.read", "audio.capture",
-                                   "file.transfer", "power",         "process.job",  "session.state",     "vdesktop.enumerate",
-                                   "vdesktop.project", "voutput.manage", "seamless",      "stream"};
+const char* const kScopeNames[] = {
+    "",         "health",      "relay.wake",    "notification.read",  "audio.capture",    "file.transfer",
+    "power",    "process.job", "session.state", "vdesktop.enumerate", "vdesktop.project", "voutput.manage",
+    "seamless", "stream"};
 }  // namespace
 
-const char* scopeName(int scope) noexcept { return scope >= 1 && scope <= kScopeCount ? kScopeNames[scope] : "unknown"; }
+const char* scopeName(int scope) noexcept {
+    return scope >= 1 && scope <= kScopeCount ? kScopeNames[scope] : "unknown";
+}
 int scopeFromName(std::string_view name) noexcept {
     for (int i = 1; i <= kScopeCount; ++i)
-        if (name == kScopeNames[i]) return i;
+        if (name == kScopeNames[i])
+            return i;
     return 0;
 }
 // health, relay.wake, vdesktop.enumerate, vdesktop.project, voutput.manage, seamless, stream.
-bool scopeImplemented(int scope) noexcept { return scope == 1 || scope == 2 || (scope >= 9 && scope <= 13); }
+bool scopeImplemented(int scope) noexcept {
+    return scope == 1 || scope == 2 || (scope >= 9 && scope <= 13);
+}
 
 Result<std::vector<int>> parseScopeList(std::string_view list) {
     std::vector<int> out;
     auto add = [&](int s) {
-        if (std::ranges::find(out, s) == out.end()) out.push_back(s);
+        if (std::ranges::find(out, s) == out.end())
+            out.push_back(s);
     };
     while (!list.empty()) {
         const auto comma = list.find(',');
         const std::string_view item = list.substr(0, comma);
         list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1);
-        if (item.empty()) continue;
+        if (item.empty())
+            continue;
         if (item == "projection") {
-            for (int s : {9, 10, 11}) add(s);
+            for (int s : {9, 10, 11})
+                add(s);
         } else if (int s = scopeFromName(item)) {
             add(s);
         } else {

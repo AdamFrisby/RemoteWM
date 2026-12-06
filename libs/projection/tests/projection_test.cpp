@@ -13,31 +13,56 @@ using Mode = DesktopProjectionMode;
 
 TEST(ProjectionStateMachine, DiagramEdgesExactlyAsDrawn) {
     const std::pair<ProjectionState, ProjectionState> diagram[] = {
-        {Unavailable, PermissionRequired}, {PermissionRequired, Ready}, {Ready, Starting}, {Starting, Live},
-        {Ready, ProjectionState::Error}, {Ready, Unbound}, {Starting, ProjectionState::Error}, {Starting, Unbound},
-        {Live, Suspended}, {Live, Stale}, {Live, PermissionRequired}, {Live, Unbound}, {Live, Stopped},
+        {Unavailable, PermissionRequired},
+        {PermissionRequired, Ready},
+        {Ready, Starting},
+        {Starting, Live},
+        {Ready, ProjectionState::Error},
+        {Ready, Unbound},
+        {Starting, ProjectionState::Error},
+        {Starting, Unbound},
+        {Live, Suspended},
+        {Live, Stale},
+        {Live, PermissionRequired},
+        {Live, Unbound},
+        {Live, Stopped},
     };
     std::size_t flagged = 0;
-    for (const auto& t : projectionTransitions()) flagged += t.diagram ? 1 : 0;
+    for (const auto& t : projectionTransitions())
+        flagged += t.diagram ? 1 : 0;
     EXPECT_EQ(flagged, std::size(diagram));
     for (const auto& [from, to] : diagram) {
         bool found = false;
-        for (const auto& t : projectionTransitions()) found |= t.from == from && t.to == to && t.diagram;
+        for (const auto& t : projectionTransitions())
+            found |= t.from == from && t.to == to && t.diagram;
         EXPECT_TRUE(found) << toString(from) << " -> " << toString(to);
     }
 }
 
 TEST(ProjectionStateMachine, ForbiddenTransitionsTable) {
     const std::pair<ProjectionState, ProjectionState> forbidden[] = {
-        {Unavailable, Live}, {Unavailable, Starting}, {PermissionRequired, Live}, {PermissionRequired, Starting},
-        {Ready, Live},          // must pass through Starting (fresh frame)
-        {Unbound, Live}, {Unbound, Starting},   // never silently recover an unbound source
-        {Stale, Live}, {Stale, Starting},       // reconnect must revalidate first
-        {Stopped, Live}, {Stopped, Starting}, {ProjectionState::Error, Live}, {ProjectionState::Error, Starting},
-        {ReadyButInactive, Live},               // explicit activation goes through Starting
-        {Live, Ready}, {Live, Starting}, {Live, Unavailable}, {Suspended, Starting}, {Suspended, Ready},
+        {Unavailable, Live},
+        {Unavailable, Starting},
+        {PermissionRequired, Live},
+        {PermissionRequired, Starting},
+        {Ready, Live},  // must pass through Starting (fresh frame)
+        {Unbound, Live},
+        {Unbound, Starting},  // never silently recover an unbound source
+        {Stale, Live},
+        {Stale, Starting},  // reconnect must revalidate first
+        {Stopped, Live},
+        {Stopped, Starting},
+        {ProjectionState::Error, Live},
+        {ProjectionState::Error, Starting},
+        {ReadyButInactive, Live},  // explicit activation goes through Starting
+        {Live, Ready},
+        {Live, Starting},
+        {Live, Unavailable},
+        {Suspended, Starting},
+        {Suspended, Ready},
     };
-    for (const auto& [from, to] : forbidden) EXPECT_FALSE(canTransition(from, to)) << toString(from) << " -> " << toString(to);
+    for (const auto& [from, to] : forbidden)
+        EXPECT_FALSE(canTransition(from, to)) << toString(from) << " -> " << toString(to);
     for (std::size_t i = 0; i < kProjectionStateCount; ++i) {
         const auto s = static_cast<ProjectionState>(i);
         EXPECT_FALSE(canTransition(s, s));
@@ -72,31 +97,35 @@ VirtualDesktopDescriptor desc(std::string name, int ordinal, std::string stableI
     d.companionMarker = std::move(marker);
     d.mode = Mode::Independent;
     d.active = active;
-    d.identityStability = !d.providerStableId.empty() ? IdentityStability::AcrossReboot
-                          : !d.companionMarker.empty() ? IdentityStability::CompanionMarker : IdentityStability::None;
+    d.identityStability = !d.providerStableId.empty()  ? IdentityStability::AcrossReboot
+                          : !d.companionMarker.empty() ? IdentityStability::CompanionMarker
+                                                       : IdentityStability::None;
     return d;
 }
 }  // namespace
 
 TEST(ProjectionIdentity, VDESK004_FollowsStableIdAcrossReorder) {
     SourceSelector sel{"p", "guid-build", "", "Build", 1};
-    std::vector<VirtualDesktopDescriptor> now = {desc("Build", 0, "guid-build"), desc("Code", 1, "guid-code", "", true)};
+    std::vector<VirtualDesktopDescriptor> now = {desc("Build", 0, "guid-build"),
+                                                 desc("Code", 1, "guid-code", "", true)};
     auto r = resolveSource(sel, now);
     ASSERT_EQ(r.outcome, RebindOutcome::Bound);
     EXPECT_EQ(r.descriptor->displayName, "Build");
-    EXPECT_EQ(r.descriptor->ordinalHint, 0);   // not the desktop now sitting at ordinal 1
+    EXPECT_EQ(r.descriptor->ordinalHint, 0);  // not the desktop now sitting at ordinal 1
 }
 
 TEST(ProjectionIdentity, VDESK004_NeverBindsByOrdinalAlone) {
     SourceSelector sel{"p", "", "", "", 1};
     std::vector<VirtualDesktopDescriptor> now = {desc("Code", 0), desc("Build", 1)};
-    for (auto policy : {RebindPolicy::StableIdOnly, RebindPolicy::StableIdOrMarker, RebindPolicy::AllowNameWithConfirmation})
+    for (auto policy :
+         {RebindPolicy::StableIdOnly, RebindPolicy::StableIdOrMarker, RebindPolicy::AllowNameWithConfirmation})
         EXPECT_EQ(resolveSource(sel, now, policy).outcome, RebindOutcome::Unbound);
 }
 
 TEST(ProjectionIdentity, VDESK005_MissingIdentityIsUnbound_NeverActiveDesktop) {
     SourceSelector sel{"p", "guid-build", "", "Build", 1};
-    std::vector<VirtualDesktopDescriptor> now = {desc("Code", 0, "guid-code", "", true), desc("Other", 1, "guid-other")};
+    std::vector<VirtualDesktopDescriptor> now = {desc("Code", 0, "guid-code", "", true),
+                                                 desc("Other", 1, "guid-other")};
     auto r = resolveSource(sel, now, RebindPolicy::AllowNameWithConfirmation);
     EXPECT_EQ(r.outcome, RebindOutcome::Unbound);
     EXPECT_FALSE(r.descriptor);
@@ -111,7 +140,8 @@ TEST(ProjectionIdentity, VDESK005_AmbiguousStableIdIsUnbound) {
 
 TEST(ProjectionIdentity, CompanionMarkerBindsWhenUniqueAndNeedsConfirmationWhenAmbiguous) {
     SourceSelector sel{"p", "", "remotewm-marker-1", "Build", 0};
-    std::vector<VirtualDesktopDescriptor> now = {desc("Renamed", 3, "", "remotewm-marker-1"), desc("Code", 0, "", "remotewm-marker-2")};
+    std::vector<VirtualDesktopDescriptor> now = {desc("Renamed", 3, "", "remotewm-marker-1"),
+                                                 desc("Code", 0, "", "remotewm-marker-2")};
     auto r = resolveSource(sel, now);
     ASSERT_EQ(r.outcome, RebindOutcome::Bound);
     EXPECT_EQ(r.descriptor->displayName, "Renamed");
@@ -173,7 +203,7 @@ TEST(ProjectionCapabilitiesMerge, StrongerModeWinsAndFieldsAreNotMixed) {
     companion.capabilities.bestMode = Mode::DedicatedVirtualOutput;
     auto m = mergeCapabilities({companion, native});
     EXPECT_EQ(m.effective.bestMode, Mode::DedicatedVirtualOutput);
-    EXPECT_FALSE(m.effective.survivesReboot);   // not borrowed from the weaker source
+    EXPECT_FALSE(m.effective.survivesReboot);  // not borrowed from the weaker source
 }
 
 // ---------- platform stubs (§9.7, VDESK-012, Epic 4.8) ----------
@@ -231,7 +261,7 @@ TEST_F(ManagerTest, AC38_8_Independent_PublishBuildWhileConsoleStaysOnCode) {
     EXPECT_EQ(mgr.find(id)->alias, "linux-ws / Build");
     ASSERT_TRUE(mgr.start(id));
     EXPECT_EQ(st(id), Starting);
-    EXPECT_FALSE(mgr.find(id)->inputEnabled);     // no input before a fresh frame
+    EXPECT_FALSE(mgr.find(id)->inputEnabled);  // no input before a fresh frame
     mgr.onFirstFrame(id);
     EXPECT_EQ(st(id), Live);
     EXPECT_TRUE(mgr.find(id)->inputEnabled);
@@ -286,10 +316,10 @@ TEST_F(ManagerTest, AC38_8_VDESK005_ReorderWithoutStableIdentityBecomesUnbound) 
     ASSERT_TRUE(r);
     EXPECT_EQ(r->outcome, RebindOutcome::Unbound);
     EXPECT_EQ(st(id), Unbound);
-    EXPECT_FALSE(mgr.find(id)->handle);          // no other desktop is shown
+    EXPECT_FALSE(mgr.find(id)->handle);  // no other desktop is shown
     EXPECT_FALSE(mgr.find(id)->boundSource);
     EXPECT_FALSE(mgr.find(id)->inputEnabled);
-    EXPECT_EQ(mgr.start(id).error().code, ErrorCode::NotFound);   // cannot be started by accident
+    EXPECT_EQ(mgr.start(id).error().code, ErrorCode::NotFound);  // cannot be started by accident
     EXPECT_EQ(st(id), Unbound);
     // explicit user rebind recovers
     ASSERT_TRUE(mgr.confirmRebind(id, fake.desktop("Build")->id));
@@ -300,11 +330,11 @@ TEST_F(ManagerTest, VDESK005_NoStableIdentity_StartRefusesAfterOrdinalShift) {
     fake.addDesktop("Code", Mode::Independent);
     fake.addDesktop("Build", Mode::Independent);
     auto id = publish("Build");
-    fake.reorder({"Build", "Code"});             // happens between publish and start
+    fake.reorder({"Build", "Code"});  // happens between publish and start
     const int startsBefore = fake.calls.start;
     EXPECT_FALSE(mgr.start(id));
     EXPECT_EQ(st(id), Unbound);
-    EXPECT_EQ(fake.calls.start, startsBefore);   // provider never asked to project anything
+    EXPECT_EQ(fake.calls.start, startsBefore);  // provider never asked to project anything
 }
 
 TEST_F(ManagerTest, S5_15_Step9_SourceDeletedBecomesUnbound_NoFallbackToActiveDesktop) {
@@ -316,7 +346,7 @@ TEST_F(ManagerTest, S5_15_Step9_SourceDeletedBecomesUnbound_NoFallbackToActiveDe
     EXPECT_EQ(st(id), Stale);
     ASSERT_TRUE(mgr.onReconnected(id));
     EXPECT_EQ(st(id), Unbound);
-    EXPECT_EQ(fake.calls.start, 1);              // nothing restarted against "Code"
+    EXPECT_EQ(fake.calls.start, 1);  // nothing restarted against "Code"
     EXPECT_EQ(fake.activeDesktopName(), "Code");
 }
 
@@ -331,7 +361,7 @@ TEST_F(ManagerTest, VDESK013_RebootRevalidation_StableIdRebinds_VolatileDoesNot)
     EXPECT_EQ(st(build), Stale);
     EXPECT_FALSE(mgr.find(build)->handle);
     ASSERT_TRUE(mgr.onReconnected(build));
-    EXPECT_EQ(st(build), Ready);                 // revalidated, not auto-started
+    EXPECT_EQ(st(build), Ready);  // revalidated, not auto-started
     EXPECT_EQ(mgr.find(build)->boundSource, fake.desktop("Build")->id);
     ASSERT_TRUE(mgr.onReconnected(scratch));
     EXPECT_EQ(st(scratch), Unbound);
@@ -357,11 +387,11 @@ TEST_F(ManagerTest, AC38_8_VDESK006_ActiveOnlyRequiresExplicitConfirmation) {
     fake.addDesktop("Main", Mode::ActiveOnly, "g-main");
     fake.addDesktop("Second", Mode::ActiveOnly, "g-second");
     auto id = publish("Second");
-    EXPECT_TRUE(mgr.find(id)->changesPhysicalConsole);     // persistent indicator data
+    EXPECT_TRUE(mgr.find(id)->changesPhysicalConsole);  // persistent indicator data
     auto s = mgr.start(id);
     ASSERT_FALSE(s);
     EXPECT_EQ(s.error().code, ErrorCode::PermissionDenied);
-    EXPECT_EQ(fake.calls.activate, 0);                     // no switch until confirmed
+    EXPECT_EQ(fake.calls.activate, 0);  // no switch until confirmed
     EXPECT_EQ(fake.activeDesktopName(), "Main");
     EXPECT_EQ(st(id), Ready);
     ASSERT_TRUE(mgr.start(id, {.confirmConsoleImpact = true}));
@@ -369,7 +399,7 @@ TEST_F(ManagerTest, AC38_8_VDESK006_ActiveOnlyRequiresExplicitConfirmation) {
     EXPECT_EQ(fake.activeDesktopName(), "Second");
     mgr.onFirstFrame(id);
     EXPECT_EQ(st(id), Live);
-    EXPECT_EQ(mgr.find(id)->negotiatedMode, Mode::ActiveOnly);   // never claims Independent
+    EXPECT_EQ(mgr.find(id)->negotiatedMode, Mode::ActiveOnly);  // never claims Independent
 }
 
 TEST_F(ManagerTest, AC38_8_VDESK006_SecondActiveOnlyRejectedOrSwitched_NeverTwoLive) {
@@ -391,7 +421,8 @@ TEST_F(ManagerTest, AC38_8_VDESK006_SecondActiveOnlyRejectedOrSwitched_NeverTwoL
     EXPECT_FALSE(mgr.find(a)->handle);
     EXPECT_FALSE(showsLivePixels(st(a)));
     int liveCount = 0;
-    for (const auto& p : mgr.projections()) liveCount += p.state == Live;
+    for (const auto& p : mgr.projections())
+        liveCount += p.state == Live;
     EXPECT_EQ(liveCount, 1);
     EXPECT_EQ(mgr.liveActiveOnly("seat0"), b);
 }
@@ -401,14 +432,14 @@ TEST_F(ManagerTest, AC38_8_ActiveOnlyReconnectDoesNotSilentlyActivate) {
     fake.addDesktop("Second", Mode::ActiveOnly, "g-second");
     auto id = live("Second", {.confirmConsoleImpact = true});
     ASSERT_EQ(fake.calls.activate, 1);
-    fake.setActive("Main");                      // user switched back locally
+    fake.setActive("Main");  // user switched back locally
     mgr.onTransportLost(id);
     ASSERT_TRUE(mgr.onReconnected(id));
     EXPECT_EQ(st(id), ReadyButInactive);
-    EXPECT_EQ(fake.calls.activate, 1);           // no activation on reconnect
+    EXPECT_EQ(fake.calls.activate, 1);  // no activation on reconnect
     EXPECT_EQ(fake.calls.start, 1);
     EXPECT_EQ(fake.activeDesktopName(), "Main");
-    EXPECT_FALSE(mgr.start(id));                 // still needs explicit confirmation
+    EXPECT_FALSE(mgr.start(id));  // still needs explicit confirmation
     ASSERT_TRUE(mgr.start(id, {.confirmConsoleImpact = true}));
     EXPECT_EQ(fake.calls.activate, 2);
 }
@@ -479,7 +510,7 @@ TEST_F(ManagerTest, FailureInjection_StartActivateEnumerate) {
     fake.failStart = remotewm::Error{ErrorCode::IoError, "boom"};
     EXPECT_EQ(mgr.start(id).error().code, ErrorCode::IoError);
     EXPECT_EQ(st(id), ProjectionState::Error);
-    ASSERT_TRUE(mgr.start(id));                  // retry from ProjectionState::Error
+    ASSERT_TRUE(mgr.start(id));  // retry from ProjectionState::Error
     EXPECT_EQ(st(id), Starting);
     mgr.onTransportLost(id);
     EXPECT_EQ(st(id), ProjectionState::Error);
@@ -488,7 +519,7 @@ TEST_F(ManagerTest, FailureInjection_StartActivateEnumerate) {
     fake.failActivate = remotewm::Error{ErrorCode::Timeout, "no"};
     EXPECT_EQ(mgr.start(act, {.confirmConsoleImpact = true}).error().code, ErrorCode::Timeout);
     EXPECT_EQ(st(act), ProjectionState::Error);
-    EXPECT_EQ(fake.calls.start, 2);              // startProjection never reached for Act
+    EXPECT_EQ(fake.calls.start, 2);  // startProjection never reached for Act
 
     fake.failEnumerate = remotewm::Error{ErrorCode::Unavailable, "gone"};
     EXPECT_FALSE(mgr.rebind(act));
@@ -500,7 +531,8 @@ TEST_F(ManagerTest, FailureInjection_StartActivateEnumerate) {
     fake.failStart = remotewm::Error{ErrorCode::NotFound, "deleted"};
     EXPECT_EQ(mgr.start(id).error().code, ErrorCode::NotFound);
     EXPECT_EQ(st(id), Unbound);
-    for (const auto& [from, to] : seen) EXPECT_TRUE(canTransition(from, to)) << toString(from) << "->" << toString(to);
+    for (const auto& [from, to] : seen)
+        EXPECT_TRUE(canTransition(from, to)) << toString(from) << "->" << toString(to);
 }
 
 namespace {
@@ -509,8 +541,13 @@ struct LyingProvider : FakeProvider {
     bool lieAboutMode = false, exposeLan = false;
     Result<ProjectionHandle> startProjection(const ProjectionRequest& r) override {
         auto h = FakeProvider::startProjection(r);
-        if (h && lieAboutMode) h->negotiatedMode = Mode::ActiveOnly;
-        if (h && exposeLan) { h->transport.kind = ProjectionTransportKind::Rfb; h->transport.host = "0.0.0.0"; h->transport.loopbackOnly = false; }
+        if (h && lieAboutMode)
+            h->negotiatedMode = Mode::ActiveOnly;
+        if (h && exposeLan) {
+            h->transport.kind = ProjectionTransportKind::Rfb;
+            h->transport.host = "0.0.0.0";
+            h->transport.loopbackOnly = false;
+        }
         return h;
     }
 };

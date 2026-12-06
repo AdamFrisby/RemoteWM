@@ -1,7 +1,5 @@
 // AgentClient protocol v3 (ADR 0010) against an in-process fake agent: negotiation, typed requests on the wire,
 // events, v2 fallback and hostile agents. The real agent is covered in tools/seamless-agent/tests.
-#include "remotewm/seamless/agent_client.h"
-
 #include <gtest/gtest.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -9,6 +7,8 @@
 
 #include <chrono>
 #include <cstring>
+
+#include "remotewm/seamless/agent_client.h"
 
 using namespace remotewm::seamless;
 using remotewm::ErrorCode;
@@ -28,14 +28,26 @@ struct FakeAgent {
         EXPECT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&sa), sizeof sa), 0);
         EXPECT_EQ(::listen(listener, 4), 0);
     }
-    ~FakeAgent() { hangup(); ::close(listener); ::unlink(path.c_str()); }
-    void accept() { conn = ::accept(listener, nullptr, nullptr); ASSERT_GE(conn, 0); }
+    ~FakeAgent() {
+        hangup();
+        ::close(listener);
+        ::unlink(path.c_str());
+    }
+    void accept() {
+        conn = ::accept(listener, nullptr, nullptr);
+        ASSERT_GE(conn, 0);
+    }
     void say(const std::string& s) { ASSERT_EQ(::write(conn, s.data(), s.size()), static_cast<ssize_t>(s.size())); }
-    void hangup() { if (conn >= 0) ::close(conn); conn = -1; }
+    void hangup() {
+        if (conn >= 0)
+            ::close(conn);
+        conn = -1;
+    }
     std::string readLine() {
         std::string out;
         char c;
-        while (::read(conn, &c, 1) == 1 && c != '\n') out.push_back(c);
+        while (::read(conn, &c, 1) == 1 && c != '\n')
+            out.push_back(c);
         return out;
     }
     Request readRequest() {
@@ -46,8 +58,13 @@ struct FakeAgent {
 };
 
 Hello helloV3(int maxVersion = 3) {
-    Hello h{1, "fake/3", SeamlessMode::RegionCarved,
-            {"window_list", "focus", "raise", "close", "input", "multi_input", "presence", "window_meta", "icons", "apps", "stats"}, 800, 600};
+    Hello h{1,
+            "fake/3",
+            SeamlessMode::RegionCarved,
+            {"window_list", "focus", "raise", "close", "input", "multi_input", "presence", "window_meta", "icons",
+             "apps", "stats"},
+            800,
+            600};
     h.maxVersion = maxVersion;
     return h;
 }
@@ -62,16 +79,20 @@ template <typename Pred>
 bool pump(AgentClient& c, std::vector<AgentClientEvent>& all, Pred pred, int timeoutMs = 5000) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     for (;;) {
-        for (auto& e : c.drainEvents()) all.push_back(std::move(e));
-        if (pred()) return true;
-        if (std::chrono::steady_clock::now() >= deadline) return false;
+        for (auto& e : c.drainEvents())
+            all.push_back(std::move(e));
+        if (pred())
+            return true;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
         c.waitForEvents(50);
     }
 }
 template <typename T>
 const T* last(const std::vector<AgentClientEvent>& ev) {
     for (auto it = ev.rbegin(); it != ev.rend(); ++it)
-        if (auto* p = std::get_if<T>(&*it)) return p;
+        if (auto* p = std::get_if<T>(&*it))
+            return p;
     return nullptr;
 }
 AgentClientOptions v3Options() {
@@ -103,7 +124,8 @@ Request negotiate(FakeAgent& agent, AgentClient& c, std::vector<AgentClientEvent
 
 TEST(AgentClientV3, NegotiatesV3WithItsIdentityAndReportsTheFeaturesOnlyAfterTheAck) {
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), v3Options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(),
+                  remotewm::EndpointId::generate(), v3Options());
     EXPECT_EQ(c.protocolVersion(), 0);
     EXPECT_EQ(c.listApps().error().code, ErrorCode::Unavailable);
     ASSERT_TRUE(c.start());
@@ -142,14 +164,17 @@ TEST(AgentClientV3, NegotiatesV3WithItsIdentityAndReportsTheFeaturesOnlyAfterThe
     rich.focusClient = "desktop-2";
     DesktopSnapshot s3 = s;
     s3.windows[0] = rich;
-    agent.say(encode(ack) + encode(Presence{{{"laptop-1", "Laptop", "#3366cc", true, true}, {"desktop-2", "Desk", "#cc3333", true, false}}}) +
+    agent.say(encode(ack) +
+              encode(Presence{
+                  {{"laptop-1", "Laptop", "#3366cc", true, true}, {"desktop-2", "Desk", "#cc3333", true, false}}}) +
               encode(s3) + encode(FocusOwner{1, "desktop-2"}));
     ev.clear();
     ASSERT_TRUE(pump(c, ev, [&] { return last<FocusOwnerChanged>(ev) != nullptr; }));
     EXPECT_EQ(c.protocolVersion(), 3);
     const auto caps = c.capabilities();
     EXPECT_EQ(caps.protocolVersion, 3);
-    EXPECT_TRUE(caps.multiInput && caps.presence && caps.windowMeta && caps.icons && caps.apps && caps.stats && caps.windowStates);
+    EXPECT_TRUE(caps.multiInput && caps.presence && caps.windowMeta && caps.icons && caps.apps && caps.stats &&
+                caps.windowStates);
     EXPECT_TRUE(caps.inputInjection);
     ASSERT_EQ(c.presence().size(), 2u);
     EXPECT_TRUE(c.presence()[0].self);
@@ -166,7 +191,10 @@ TEST(AgentClientV3, NegotiatesV3WithItsIdentityAndReportsTheFeaturesOnlyAfterThe
         }
     EXPECT_EQ(bits, kChangedMeta | kChangedFocusClient);
     for (const auto& t : c.windows())
-        if (t.window.id == 1) { EXPECT_EQ(t.window.wmInstance, "xterm"); EXPECT_EQ(t.window.focusClient, "desktop-2"); }
+        if (t.window.id == 1) {
+            EXPECT_EQ(t.window.wmInstance, "xterm");
+            EXPECT_EQ(t.window.focusClient, "desktop-2");
+        }
 
     // Our own focus is flagged as such.
     agent.say(encode(FocusOwner{2, "laptop-1"}));
@@ -187,7 +215,8 @@ TEST(AgentClientV3, NegotiatesV3WithItsIdentityAndReportsTheFeaturesOnlyAfterThe
 
 TEST(AgentClientV3, TypedRequestsGoOutInWireFormAndAnswersComeBackAsEvents) {
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), v3Options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(),
+                  remotewm::EndpointId::generate(), v3Options());
     ASSERT_TRUE(c.start());
     std::vector<AgentClientEvent> ev;
     negotiate(agent, c, ev);
@@ -220,8 +249,8 @@ TEST(AgentClientV3, TypedRequestsGoOutInWireFormAndAnswersComeBackAsEvents) {
     EXPECT_EQ(agent.readRequest().rect, (Rect{0, 0, 10, 20}));
 
     for (auto bad : {c.maximise(0), c.maximise(1, Size{100, 0}), c.maximise(1, Size{-1, -1}), c.resize(1, Size{0, 5}),
-                     c.resize(1, Size{5, 40000}), c.restore(0), c.requestIcon(0), c.launchApp("xterm"), c.launchApp("../x.desktop"),
-                     c.launchApp(""), c.launchApp("a b.desktop")}) {
+                     c.resize(1, Size{5, 40000}), c.restore(0), c.requestIcon(0), c.launchApp("xterm"),
+                     c.launchApp("../x.desktop"), c.launchApp(""), c.launchApp("a b.desktop")}) {
         ASSERT_FALSE(bad);
         EXPECT_EQ(bad.error().code, ErrorCode::InvalidArgument);
     }
@@ -304,7 +333,8 @@ TEST(AgentClientV3, StaysV2WithoutAnIdentityOrWithAV2AgentAndIgnoresV3Messages) 
         FakeAgent agent;
         AgentClientOptions o = v3Options();
         o.client = {};
-        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
+        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(),
+                      remotewm::EndpointId::generate(), o);
         ASSERT_TRUE(c.start());
         agent.accept();
         agent.say(encode(helloV3()));
@@ -317,10 +347,14 @@ TEST(AgentClientV3, StaysV2WithoutAnIdentityOrWithAV2AgentAndIgnoresV3Messages) 
         ack.req = hello->req;
         ack.version = 3;  // an agent that claims more than was asked for does not get it
         ack.input = true;
-        agent.say(encode(ack) + encode(Presence{{{"x", "X", "#000000", true, false}}}) + encode(FocusOwner{1, "x"}) + encode(HostStats{}));
+        agent.say(encode(ack) + encode(Presence{{{"x", "X", "#000000", true, false}}}) + encode(FocusOwner{1, "x"}) +
+                  encode(HostStats{}));
         std::vector<AgentClientEvent> ev;
         ASSERT_TRUE(pump(c, ev, [&] { return c.protocolVersion() == 2; }));
-        EXPECT_FALSE(pump(c, ev, [&] { return last<PresenceChanged>(ev) || last<FocusOwnerChanged>(ev) || last<HostStatsUpdated>(ev); }, 200));
+        EXPECT_FALSE(pump(
+            c, ev,
+            [&] { return last<PresenceChanged>(ev) || last<FocusOwnerChanged>(ev) || last<HostStatsUpdated>(ev); },
+            200));
         EXPECT_TRUE(c.presence().empty());
         EXPECT_FALSE(c.capabilities().presence);
         EXPECT_FALSE(c.capabilities().multiInput);
@@ -333,7 +367,8 @@ TEST(AgentClientV3, StaysV2WithoutAnIdentityOrWithAV2AgentAndIgnoresV3Messages) 
     // 2. Identity configured, v2 agent: v2 hello without a client, v2 behaviour.
     {
         FakeAgent agent;
-        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), v3Options());
+        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(),
+                      remotewm::EndpointId::generate(), v3Options());
         ASSERT_TRUE(c.start());
         agent.accept();
         agent.say(encode(helloV3(2)));
@@ -355,7 +390,8 @@ TEST(AgentClientV3, StaysV2WithoutAnIdentityOrWithAV2AgentAndIgnoresV3Messages) 
     // 3. v3 asked, the agent acknowledges only v2.
     {
         FakeAgent agent;
-        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), v3Options());
+        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(),
+                      remotewm::EndpointId::generate(), v3Options());
         ASSERT_TRUE(c.start());
         agent.accept();
         agent.say(encode(helloV3()));
@@ -375,7 +411,8 @@ TEST(AgentClientV3, StaysV2WithoutAnIdentityOrWithAV2AgentAndIgnoresV3Messages) 
 
 TEST(AgentClientV3, RejectsAnInvalidIdentityAndDropsHostileV3Agents) {
     for (const ClientIdentity& bad : {ClientIdentity{"has space", "n", "#000000"}, ClientIdentity{"ok", "n", "blue"},
-                                      ClientIdentity{std::string(65, 'a'), "n", "#000000"}, ClientIdentity{"ok", std::string(65, 'n'), "#000000"}}) {
+                                      ClientIdentity{std::string(65, 'a'), "n", "#000000"},
+                                      ClientIdentity{"ok", std::string(65, 'n'), "#000000"}}) {
         AgentClientOptions o = v3Options();
         o.client = bad;
         AgentClient c(AgentEndpoint::unixSocket("/nonexistent/sock"), {}, {}, o);
@@ -395,7 +432,8 @@ TEST(AgentClientV3, RejectsAnInvalidIdentityAndDropsHostileV3Agents) {
         FakeAgent agent;
         AgentClientOptions o = v3Options();
         o.reconnect = false;
-        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
+        AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(),
+                      remotewm::EndpointId::generate(), o);
         ASSERT_TRUE(c.start());
         std::vector<AgentClientEvent> ev;
         negotiate(agent, c, ev);
@@ -409,7 +447,8 @@ TEST(AgentClientV3, RejectsAnInvalidIdentityAndDropsHostileV3Agents) {
     AgentClientOptions o = v3Options();
     o.reconnect = false;
     o.limits.maxApps = 300;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(),
+                  remotewm::EndpointId::generate(), o);
     ASSERT_TRUE(c.start());
     std::vector<AgentClientEvent> ev;
     negotiate(agent, c, ev);
@@ -417,13 +456,15 @@ TEST(AgentClientV3, RejectsAnInvalidIdentityAndDropsHostileV3Agents) {
         AppList l;
         l.req = 77;
         l.more = true;
-        for (int i = 0; i < 100; ++i) l.apps.push_back(AppEntry{"p" + std::to_string(page) + "_" + std::to_string(i) + ".desktop", "x"});
+        for (int i = 0; i < 100; ++i)
+            l.apps.push_back(AppEntry{"p" + std::to_string(page) + "_" + std::to_string(i) + ".desktop", "x"});
         agent.say(encode(l));
     }
     // The state can read Stopped one poll before the event that carries the reason is handed out: wait for both.
     ASSERT_TRUE(pump(c, ev, [&] {
         const auto* changed = last<ConnectionChanged>(ev);
-        return c.state() == AgentConnectionState::Stopped && changed && changed->error.code == ErrorCode::ResourceExhausted;
+        return c.state() == AgentConnectionState::Stopped && changed &&
+               changed->error.code == ErrorCode::ResourceExhausted;
     }));
     EXPECT_EQ(last<AppsListed>(ev), nullptr);
     const auto* conn = last<ConnectionChanged>(ev);

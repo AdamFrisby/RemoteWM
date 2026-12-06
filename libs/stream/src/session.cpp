@@ -23,27 +23,33 @@ std::uint32_t SenderSession::submit(Codec codec, bool keyframe, std::vector<std:
     f.queuedNs = nowNs();
     std::vector<std::vector<std::uint8_t>> msgs;
     Packetizer::packetize(f, lossPpm_, msgs);
-    for (auto& m : msgs) (void)t_.send(Channel::Video, m, f.id);
+    for (auto& m : msgs)
+        (void)t_.send(Channel::Video, m, f.id);
     t_.flush();
     ++stats_.framesSent;
     stats_.bytesSent += f.bytes.size();
     recent_.push_back(std::move(f));
-    while (recent_.size() > kRecentFrames || (recent_.size() > 1 && nowNs() - recent_.front().queuedNs > kRecentAgeNs)) recent_.pop_front();
+    while (recent_.size() > kRecentFrames || (recent_.size() > 1 && nowNs() - recent_.front().queuedNs > kRecentAgeNs))
+        recent_.pop_front();
     return recent_.back().id;
 }
 
 void SenderSession::onMessage(std::span<const std::uint8_t> msg) {
     const auto type = peekType(msg);
-    if (!type) return;
+    if (!type)
+        return;
     const std::uint64_t now = nowNs();
     lastPeerNs_ = now;  // any authenticated message proves the client is alive (Feedback arrives every 10 ms)
     switch (*type) {
         case MsgType::Input: {
             auto ev = parseInput(msg);
-            if (!ev) return;
+            if (!ev)
+                return;
             for (const auto& e : *ev) {
-                if (e.seq <= injectedSeq_) continue;  // redundant copy of an event already injected
-                if (cb_.inject) cb_.inject(e);
+                if (e.seq <= injectedSeq_)
+                    continue;  // redundant copy of an event already injected
+                if (cb_.inject)
+                    cb_.inject(e);
                 injectedSeq_ = e.seq;
                 injectNs_ = nowNs();
                 ++stats_.inputEvents;
@@ -54,19 +60,24 @@ void SenderSession::onMessage(std::span<const std::uint8_t> msg) {
         }
         case MsgType::Feedback: {
             auto fb = parseFeedback(msg);
-            if (!fb) return;
+            if (!fb)
+                return;
             lossPpm_ = fb->lossPpm;
             stats_.lossPpm = lossPpm_;
             echoClientNs_ = fb->clientNs;
             echoRecvNs_ = now;
-            if (fb->echoServerNs && now > fb->echoServerNs + fb->echoHoldNs) stats_.rttNs = now - fb->echoServerNs - fb->echoHoldNs;
+            if (fb->echoServerNs && now > fb->echoServerNs + fb->echoHoldNs)
+                stats_.rttNs = now - fb->echoServerNs - fb->echoHoldNs;
             if (fb->keyRequestSerial != keySerialSeen_) {
                 keySerialSeen_ = fb->keyRequestSerial;
                 ++stats_.keyRequests;
-                if (cb_.keyframeRequested) cb_.keyframeRequested();
+                if (cb_.keyframeRequested)
+                    cb_.keyframeRequested();
             }
-            if (!fb->lostFrames.empty() && cb_.resync) cb_.resync(fb->lostFrames);
-            if (fb->cursorSerialAck == shape_.serial) shapeAcked_ = shape_.serial;
+            if (!fb->lostFrames.empty() && cb_.resync)
+                cb_.resync(fb->lostFrames);
+            if (fb->cursorSerialAck == shape_.serial)
+                shapeAcked_ = shape_.serial;
             std::vector<std::vector<std::uint8_t>> repair;
             for (const auto& n : fb->nacks) {
                 for (auto& f : recent_)
@@ -77,21 +88,25 @@ void SenderSession::onMessage(std::span<const std::uint8_t> msg) {
                 ++stats_.nacks;
             }
             stats_.repairShards += repair.size();
-            for (auto& m : repair) (void)t_.send(Channel::Video, m);
+            for (auto& m : repair)
+                (void)t_.send(Channel::Video, m);
             t_.flush();
             break;
         }
         case MsgType::Config: {
             auto c = parseConfig(msg);
-            if (!c) return;
+            if (!c)
+                return;
             if (c->serial != configSerial_) {
                 configSerial_ = c->serial;
-                if (cb_.configChanged) cb_.configChanged(*c);
+                if (cb_.configChanged)
+                    cb_.configChanged(*c);
             }
             statusDue_ = true;
             break;
         }
-        default: break;
+        default:
+            break;
     }
 }
 
@@ -118,15 +133,18 @@ void SenderSession::sendStatus(std::uint64_t now) {
 }
 
 void SenderSession::setCursorPosition(std::int32_t x, std::int32_t y, bool visible) {
-    if (x == cursorX_ && y == cursorY_ && visible == cursorVisible_) return;
+    if (x == cursorX_ && y == cursorY_ && visible == cursorVisible_)
+        return;
     cursorX_ = x;
     cursorY_ = y;
     cursorVisible_ = visible;
     statusDue_ = true;
 }
 
-void SenderSession::setCursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hotX, std::uint16_t hotY, std::vector<std::uint8_t> bgra) {
-    if (w == 0 || h == 0 || w > kMaxCursorDim || h > kMaxCursorDim || bgra.size() != std::size_t{w} * h * 4) return;
+void SenderSession::setCursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hotX, std::uint16_t hotY,
+                                   std::vector<std::uint8_t> bgra) {
+    if (w == 0 || h == 0 || w > kMaxCursorDim || h > kMaxCursorDim || bgra.size() != std::size_t{w} * h * 4)
+        return;
     shape_.w = w;
     shape_.h = h;
     shape_.hx = std::min<std::uint16_t>(hotX, w - 1);
@@ -137,7 +155,8 @@ void SenderSession::setCursorShape(std::uint16_t w, std::uint16_t h, std::uint16
 }
 
 void SenderSession::sendCursorShape() {
-    if (!shape_.serial || shapeAcked_ == shape_.serial || !t_.established()) return;
+    if (!shape_.serial || shapeAcked_ == shape_.serial || !t_.established())
+        return;
     for (std::size_t off = 0; off < shape_.bgra.size(); off += kCursorChunk) {
         CursorChunk c;
         c.width = shape_.w;
@@ -146,7 +165,8 @@ void SenderSession::sendCursorShape() {
         c.hotY = shape_.hy;
         c.serial = shape_.serial;
         c.offset = static_cast<std::uint32_t>(off);
-        c.data = std::span<const std::uint8_t>(shape_.bgra.data() + off, std::min(kCursorChunk, shape_.bgra.size() - off));
+        c.data =
+            std::span<const std::uint8_t>(shape_.bgra.data() + off, std::min(kCursorChunk, shape_.bgra.size() - off));
         std::vector<std::uint8_t> m;
         serialize(m, c);
         (void)t_.send(Channel::Cursor, m);
@@ -156,21 +176,27 @@ void SenderSession::sendCursorShape() {
 }
 
 void SenderSession::tick(std::uint64_t now) {
-    if (!t_.established()) return;
-    if (statusDue_ || now - lastStatusNs_ >= 20 * kMs) sendStatus(now);
-    if (shape_.serial && shapeAcked_ != shape_.serial && now - lastShapeNs_ >= 50 * kMs) sendCursorShape();
+    if (!t_.established())
+        return;
+    if (statusDue_ || now - lastStatusNs_ >= 20 * kMs)
+        sendStatus(now);
+    if (shape_.serial && shapeAcked_ != shape_.serial && now - lastShapeNs_ >= 50 * kMs)
+        sendCursorShape();
     t_.flush();
 }
 
 std::uint64_t SenderSession::nextTimeoutNs() const {
-    if (!t_.established()) return UINT64_MAX;
+    if (!t_.established())
+        return UINT64_MAX;
     std::uint64_t t = statusDue_ ? 0 : lastStatusNs_ + 20 * kMs;
-    if (shape_.serial && shapeAcked_ != shape_.serial) t = std::min(t, lastShapeNs_ + 50 * kMs);
+    if (shape_.serial && shapeAcked_ != shape_.serial)
+        t = std::min(t, lastShapeNs_ + 50 * kMs);
     return t;
 }
 
 // ====================================================== receiver ==================================================
-ReceiverSession::ReceiverSession(Transport& t, ReceiverConfig cfg, FrameSink& sink) : t_(t), cfg_(std::move(cfg)), sink_(sink) {}
+ReceiverSession::ReceiverSession(Transport& t, ReceiverConfig cfg, FrameSink& sink)
+    : t_(t), cfg_(std::move(cfg)), sink_(sink) {}
 
 ReceiverStats ReceiverSession::stats() const {
     ReceiverStats s = stats_;
@@ -189,15 +215,18 @@ void ReceiverSession::requestKeyframe() {
 
 void ReceiverSession::onMessage(std::span<const std::uint8_t> msg) {
     const auto type = peekType(msg);
-    if (!type) return;
+    if (!type)
+        return;
     const std::uint64_t now = nowNs();
     switch (*type) {
         case MsgType::Video:
-            if (auto f = parseVideo(msg)) onVideo(*f, now);
+            if (auto f = parseVideo(msg))
+                onVideo(*f, now);
             break;
         case MsgType::Status: {
             auto s = parseStatus(msg);
-            if (!s) return;
+            if (!s)
+                return;
             echoServerNs_ = s->serverNs;
             echoRecvNs_ = now;
             if (s->echoClientNs && now > s->echoClientNs + s->echoHoldNs) {
@@ -206,26 +235,31 @@ void ReceiverSession::onMessage(std::span<const std::uint8_t> msg) {
             }
             configAcked_ = s->configSerial;
             while (!unacked_.empty() && unacked_.front().seq <= s->inputAckSeq) {
-                if (unacked_.size() == 1 || unacked_[1].seq > s->inputAckSeq) stats_.lastInputAckLatencyNs = now - unacked_.front().tNs;
+                if (unacked_.size() == 1 || unacked_[1].seq > s->inputAckSeq)
+                    stats_.lastInputAckLatencyNs = now - unacked_.front().tNs;
                 unacked_.pop_front();
                 ++stats_.inputAcked;
             }
-            if (s->cursorSerial && s->cursorSerial == cursorSerial_) {}  // shape already applied
+            if (s->cursorSerial && s->cursorSerial == cursorSerial_) {
+            }  // shape already applied
             sink_.cursorPosition(s->cursorX, s->cursorY, s->flags & kStatusCursorVisible);
             break;
         }
         case MsgType::CursorShape: {
             auto c = parseCursorChunk(msg);
-            if (!c || c->serial == cursorSerial_) return;
+            if (!c || c->serial == cursorSerial_)
+                return;
             const std::size_t total = std::size_t{c->width} * c->height * 4;
             if (c->serial != cursorAssembling_ || cursorBuf_.size() != total) {
-                if (c->serial < cursorAssembling_) return;  // older shape still in flight
+                if (c->serial < cursorAssembling_)
+                    return;  // older shape still in flight
                 cursorAssembling_ = c->serial;
                 cursorHdr_ = *c;
                 cursorBuf_.assign(total, 0);
                 cursorChunks_.assign((total + kCursorChunk - 1) / kCursorChunk, false);
             }
-            if (c->width != cursorHdr_.width || c->height != cursorHdr_.height) return;
+            if (c->width != cursorHdr_.width || c->height != cursorHdr_.height)
+                return;
             std::memcpy(cursorBuf_.data() + c->offset, c->data.data(), c->data.size());
             cursorChunks_[c->offset / kCursorChunk] = true;
             if (std::all_of(cursorChunks_.begin(), cursorChunks_.end(), [](bool b) { return b; })) {
@@ -236,14 +270,16 @@ void ReceiverSession::onMessage(std::span<const std::uint8_t> msg) {
             }
             break;
         }
-        default: break;
+        default:
+            break;
     }
 }
 
 void ReceiverSession::onVideo(const VideoFragment& f, std::uint64_t now) {
     auto done = reasm_.add(f, now);
     if (done) {
-        if (done->id > lastApplied_) ready_.emplace(done->id, std::move(*done));
+        if (done->id > lastApplied_)
+            ready_.emplace(done->id, std::move(*done));
         deliverReady(now);
     }
 }
@@ -272,7 +308,8 @@ void ReceiverSession::deliverReady(std::uint64_t now) {
             // Tile frames are self-contained per tile: apply now; earlier unfinished frames are given up and their
             // tiles re-sent by the sender with current content.
             if (!inOrder) {
-                for (std::uint32_t id = lastApplied_ + 1; id < f.id && pendingLost_.size() < kMaxLostFrames; ++id) pendingLost_.push_back(id);
+                for (std::uint32_t id = lastApplied_ + 1; id < f.id && pendingLost_.size() < kMaxLostFrames; ++id)
+                    pendingLost_.push_back(id);
                 (void)reasm_.abandonUpTo(f.id - 1);
             }
         } else if (waitingForKey_ && !key) {
@@ -280,21 +317,25 @@ void ReceiverSession::deliverReady(std::uint64_t now) {
             ++stats_.framesDropped;
             continue;
         } else if (!inOrder && !key && !waitingForKey_) {
-            if (!gapSinceNs_) gapSinceNs_ = now;
-            if (now - gapSinceNs_ < gapDeadlineNs()) return;  // wait for NACK repair of the missing frame
+            if (!gapSinceNs_)
+                gapSinceNs_ = now;
+            if (now - gapSinceNs_ < gapDeadlineNs())
+                return;  // wait for NACK repair of the missing frame
             (void)reasm_.abandonUpTo(f.id - 1);
             gapSinceNs_ = 0;
             requestKeyframe();
             continue;
         }
         gapSinceNs_ = 0;
-        if (key && !tiles) (void)reasm_.abandonUpTo(f.id - 1);
+        if (key && !tiles)
+            (void)reasm_.abandonUpTo(f.id - 1);
         CompleteFrame frame = std::move(f);
         ready_.erase(it);
         decodeFrame(frame, *env, now);
         lastApplied_ = frame.id;
         // Anything older than what we just applied is useless now.
-        while (!ready_.empty() && ready_.begin()->first <= lastApplied_) ready_.erase(ready_.begin());
+        while (!ready_.empty() && ready_.begin()->first <= lastApplied_)
+            ready_.erase(ready_.begin());
     }
 }
 
@@ -331,10 +372,12 @@ void ReceiverSession::decodeFrame(CompleteFrame& f, const FrameEnvelope& env, st
         decoderCodec_ = f.codec;
         width_ = env.width;
         height_ = env.height;
-        if (isTileCodec(f.codec) && !t.keyframe) requestKeyframe();  // a fresh tile canvas needs every tile once
+        if (isTileCodec(f.codec) && !t.keyframe)
+            requestKeyframe();  // a fresh tile canvas needs every tile once
     }
     auto target = sink_.beginFrame(width_, height_, isTileCodec(f.codec));
-    if (!target) return;
+    if (!target)
+        return;
     t.decodeStartNs = nowNs();
     auto r = decoder_->decode(std::span<const std::uint8_t>(f.bytes).subspan(kEnvelopeBytes), t.keyframe, *target);
     t.decodeDoneNs = nowNs();
@@ -344,16 +387,19 @@ void ReceiverSession::decodeFrame(CompleteFrame& f, const FrameEnvelope& env, st
         requestKeyframe();
         return;
     }
-    if (!r->produced) return;
+    if (!r->produced)
+        return;
     waitingForKey_ = false;
     t.convertNs = r->convertNs;
     sink_.publish(*r, t);
     ++stats_.framesDecoded;
-    if (onTiming_) onTiming_(t);
+    if (onTiming_)
+        onTiming_(t);
 }
 
 void ReceiverSession::sendFeedback(std::uint64_t now, std::vector<Nack> nacks, std::vector<std::uint32_t> lost) {
-    if (!t_.established()) return;
+    if (!t_.established())
+        return;
     Feedback fb;
     fb.flags = waitingForKey_ ? kFeedbackWantKeyframe : 0;
     fb.lastCompleteFrame = lastApplied_;
@@ -373,29 +419,36 @@ void ReceiverSession::sendFeedback(std::uint64_t now, std::vector<Nack> nacks, s
 
 void ReceiverSession::sendInput(InputEvent e) {
     e.seq = nextSeq_++;
-    if (!e.tNs) e.tNs = nowNs();
+    if (!e.tNs)
+        e.tNs = nowNs();
     unacked_.push_back(e);
-    while (unacked_.size() > 4096) unacked_.pop_front();  // peer gone; bounded
+    while (unacked_.size() > 4096)
+        unacked_.pop_front();  // peer gone; bounded
     ++stats_.inputSent;
     transmitInput(nowNs(), false);
     t_.flush();
 }
 
 void ReceiverSession::transmitInput(std::uint64_t now, bool resend) {
-    if (!t_.established() || unacked_.empty()) return;
+    if (!t_.established() || unacked_.empty())
+        return;
     std::vector<InputEvent> batch;
     if (cfg_.inputReliable) {
         for (const auto& e : unacked_)
-            if (e.seq > sentUpTo_ && batch.size() < kMaxInputEvents) batch.push_back(e);
-        if (batch.empty()) return;
+            if (e.seq > sentUpTo_ && batch.size() < kMaxInputEvents)
+                batch.push_back(e);
+        if (batch.empty())
+            return;
     } else {
         // Redundancy: every Input message carries the oldest unacknowledged events (up to 32), so one lost datagram
         // costs nothing as long as the next one (or the resend timer) gets through.
         for (const auto& e : unacked_) {
-            if (batch.size() == kMaxInputEvents) break;
+            if (batch.size() == kMaxInputEvents)
+                break;
             batch.push_back(e);
         }
-        if (resend) ++stats_.inputResent;
+        if (resend)
+            ++stats_.inputResent;
     }
     std::vector<std::uint8_t> m;
     serialize(m, batch);
@@ -406,14 +459,18 @@ void ReceiverSession::transmitInput(std::uint64_t now, bool resend) {
 
 std::uint64_t ReceiverSession::nextTimeoutNs() const {
     std::uint64_t t = lastFeedbackNs_ + 10 * kMs;
-    if (!unacked_.empty() && !cfg_.inputReliable) t = std::min(t, lastInputTxNs_ + std::max<std::uint64_t>(kMs, srttNs_ * 5 / 4 + 500'000));
-    if (!ready_.empty() && gapSinceNs_) t = std::min(t, gapSinceNs_ + gapDeadlineNs());
-    if (reasm_.oldestIncomplete()) t = std::min(t, nowNs() + kMs / 2);
+    if (!unacked_.empty() && !cfg_.inputReliable)
+        t = std::min(t, lastInputTxNs_ + std::max<std::uint64_t>(kMs, srttNs_ * 5 / 4 + 500'000));
+    if (!ready_.empty() && gapSinceNs_)
+        t = std::min(t, gapSinceNs_ + gapDeadlineNs());
+    if (reasm_.oldestIncomplete())
+        t = std::min(t, nowNs() + kMs / 2);
     return t;
 }
 
 void ReceiverSession::tick(std::uint64_t now) {
-    if (!t_.established()) return;
+    if (!t_.established())
+        return;
     // Config until echoed.
     if (cfg_.request.serial && configAcked_ != cfg_.request.serial &&
         (lastConfigTxNs_ == 0 || (!cfg_.configReliable && now - lastConfigTxNs_ > 100 * kMs))) {
@@ -428,15 +485,21 @@ void ReceiverSession::tick(std::uint64_t now) {
     reasm_.collectNacks(now, quiet, std::max<std::uint64_t>(kMs, srttNs_ * 3 / 2), nacks);
     // Frames older than the repair budget are abandoned.
     for (std::uint32_t id : reasm_.expire(now, std::max<std::uint64_t>(gapDeadlineNs() * 2, 40 * kMs))) {
-        if (isTileCodec(decoderCodec_)) { if (pendingLost_.size() < kMaxLostFrames) pendingLost_.push_back(id); }
-        else if (!waitingForKey_) requestKeyframe();
+        if (isTileCodec(decoderCodec_)) {
+            if (pendingLost_.size() < kMaxLostFrames)
+                pendingLost_.push_back(id);
+        } else if (!waitingForKey_)
+            requestKeyframe();
     }
     deliverReady(now);
     // Keyframe still missing: the request travels in every Feedback (unreliable, but sent every 10 ms); if the
     // keyframe itself was lost beyond repair, ask for a NEW one (new serial) after a generous timeout.
-    if (waitingForKey_ && now - lastKeyRequestNs_ > std::max<std::uint64_t>(150 * kMs, 6 * srttNs_)) requestKeyframe();
-    if (!nacks.empty() || !pendingLost_.empty() || now - lastFeedbackNs_ >= 10 * kMs) sendFeedback(now, std::move(nacks), std::exchange(pendingLost_, {}));
-    if (!unacked_.empty() && !cfg_.inputReliable && now - lastInputTxNs_ >= std::max<std::uint64_t>(kMs, srttNs_ * 5 / 4 + 500'000))
+    if (waitingForKey_ && now - lastKeyRequestNs_ > std::max<std::uint64_t>(150 * kMs, 6 * srttNs_))
+        requestKeyframe();
+    if (!nacks.empty() || !pendingLost_.empty() || now - lastFeedbackNs_ >= 10 * kMs)
+        sendFeedback(now, std::move(nacks), std::exchange(pendingLost_, {}));
+    if (!unacked_.empty() && !cfg_.inputReliable &&
+        now - lastInputTxNs_ >= std::max<std::uint64_t>(kMs, srttNs_ * 5 / 4 + 500'000))
         transmitInput(now, true);
     t_.flush();
 }

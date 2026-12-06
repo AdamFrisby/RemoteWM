@@ -1,11 +1,11 @@
+#include "remotewm/rfb/des.h"
+
 #include <gtest/gtest.h>
 #include <openssl/evp.h>
 
 #include <array>
 #include <cstring>
 #include <random>
-
-#include "remotewm/rfb/des.h"
 
 using namespace remotewm::rfb;
 
@@ -22,12 +22,16 @@ std::array<std::uint8_t, 8> hex8(const char* s) {
 }  // namespace
 
 TEST(Des, KnownAnswerVectors) {
-    struct V { const char* key; const char* pt; const char* ct; };
+    struct V {
+        const char* key;
+        const char* pt;
+        const char* ct;
+    };
     const V vectors[] = {
-        {"133457799BBCDFF1", "0123456789ABCDEF", "85E813540F0AB405"},   // classic worked example
-        {"0123456789ABCDEF", "4E6F772069732074", "3FA40E8A984D4815"},   // FIPS 81 "Now is t"
-        {"0101010101010101", "8000000000000000", "95F8A5E5DD31D900"},   // NBS SP 500-20 IP test
-        {"8001010101010101", "0000000000000000", "95A8D72813DAA94D"},   // variable key test
+        {"133457799BBCDFF1", "0123456789ABCDEF", "85E813540F0AB405"},  // classic worked example
+        {"0123456789ABCDEF", "4E6F772069732074", "3FA40E8A984D4815"},  // FIPS 81 "Now is t"
+        {"0101010101010101", "8000000000000000", "95F8A5E5DD31D900"},  // NBS SP 500-20 IP test
+        {"8001010101010101", "0000000000000000", "95A8D72813DAA94D"},  // variable key test
         {"0000000000000000", "0000000000000000", "8CA64DE9C1B123A7"},
         {"FFFFFFFFFFFFFFFF", "FFFFFFFFFFFFFFFF", "7359B2163E4EDC58"},
     };
@@ -46,12 +50,15 @@ TEST(Des, MatchesOpenSslOnRandomVectors) {
     std::mt19937 rng(1234);
     for (int iter = 0; iter < 200; ++iter) {
         std::array<std::uint8_t, 8> key{}, pt{};
-        for (auto& b : key) b = static_cast<std::uint8_t>(rng());
-        for (auto& b : pt) b = static_cast<std::uint8_t>(rng());
+        for (auto& b : key)
+            b = static_cast<std::uint8_t>(rng());
+        for (auto& b : pt)
+            b = static_cast<std::uint8_t>(rng());
         std::uint8_t mine[8];
         Des(key).encryptBlock(pt.data(), mine);
         std::uint8_t key3[24];
-        for (int i = 0; i < 3; ++i) std::memcpy(key3 + 8 * i, key.data(), 8);
+        for (int i = 0; i < 3; ++i)
+            std::memcpy(key3 + 8 * i, key.data(), 8);
         EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
         ASSERT_EQ(1, EVP_EncryptInit_ex(ctx, EVP_des_ede3_ecb(), nullptr, key3, nullptr));
         EVP_CIPHER_CTX_set_padding(ctx, 0);
@@ -68,7 +75,8 @@ TEST(Des, VncAuthUsesBitReversedKey) {
     // Password "password" (0x70..) bit-reversed per byte gives key 0E 86 CE CE EE F6 4E 26.
     const std::string pw = "password";
     std::uint8_t challenge[16], response[16], expected[16];
-    for (int i = 0; i < 16; ++i) challenge[i] = static_cast<std::uint8_t>(i * 17 + 3);
+    for (int i = 0; i < 16; ++i)
+        challenge[i] = static_cast<std::uint8_t>(i * 17 + 3);
     vncAuthResponse({reinterpret_cast<const std::uint8_t*>(pw.data()), pw.size()}, challenge, response);
     Des des({0x0E, 0x86, 0xCE, 0xCE, 0xEE, 0xF6, 0x4E, 0x26});
     des.encryptBlock(challenge, expected);

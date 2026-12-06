@@ -26,7 +26,8 @@ TEST(Fingerprint, StableAcrossEnumerationOrderAndSensitiveToArrangement) {
 
 TEST(Match, EveryStandardTopologySelectsItsOwnProfile) {  // §39.4 display matrix
     std::vector<TopologyProfile> profiles;
-    for (const auto& n : standardTopologyNames()) profiles.push_back(deriveProfile(topo(n.c_str()), n));
+    for (const auto& n : standardTopologyNames())
+        profiles.push_back(deriveProfile(topo(n.c_str()), n));
     const auto names = standardTopologyNames();
     for (std::size_t i = 0; i < names.size(); ++i) {
         const auto sel = selectProfile(profiles, topo(names[i].c_str()));
@@ -111,8 +112,10 @@ TEST(Match, PartialDeskIsLowConfidenceButAssignsSurvivors) {
 TEST(Derive, UltrawideGetsMainAndSecondaryZones) {
     const TopologyProfile p = deriveProfile(topo("ultrawide-portraits"));
     std::vector<std::string> names;
-    for (const auto& z : p.zones) names.push_back(z.name);
-    EXPECT_EQ(names, (std::vector<std::string>{"Left/Full", "Centre/Main", "Centre/Secondary", "Right/Full", "All Displays"}));
+    for (const auto& z : p.zones)
+        names.push_back(z.name);
+    EXPECT_EQ(names,
+              (std::vector<std::string>{"Left/Full", "Centre/Main", "Centre/Secondary", "Right/Full", "All Displays"}));
     EXPECT_TRUE(validateZones(p.zones).empty());
 }
 
@@ -215,10 +218,12 @@ TEST(Json, AppendixA2ShapeParsesAndHostileInputIsRejected) {
     EXPECT_EQ(m.indexOf("right"), 2);
 
     EXPECT_FALSE(topologyProfileFromJson("{not json").has_value());
-    EXPECT_FALSE(topologyProfileFromJson(R"({"topology":{"name":"x","zones":[{"name":"z","rect":[1,2]}]}})").has_value());
+    EXPECT_FALSE(
+        topologyProfileFromJson(R"({"topology":{"name":"x","zones":[{"name":"z","rect":[1,2]}]}})").has_value());
     EXPECT_FALSE(topologyFromJson(R"({"displays":[{"scale":0}]})").has_value());
     EXPECT_FALSE(topologyFromJson(R"({"displays":[{"pixels":[99999999,1]}]})").has_value());
-    EXPECT_FALSE(workspaceFromJson(R"({"workspace":{"name":"w","tiles":[{"endpoint":"a","zone":"z","fit":"bogus"}]}})").has_value());
+    EXPECT_FALSE(workspaceFromJson(R"({"workspace":{"name":"w","tiles":[{"endpoint":"a","zone":"z","fit":"bogus"}]}})")
+                     .has_value());
 }
 
 namespace {

@@ -47,8 +47,9 @@ TEST_F(AgentFixture, ListsWindowsTracksLifecycleAndExecutesRequests) {
     EXPECT_GE(added_, 1);
     EXPECT_EQ(snapshots_, snapshotsBefore);
     // gamma was mapped on top of alpha: alpha is flagged occluded, gamma is not.
-    ASSERT_TRUE(waitFor([&] { return byTitle("alpha")->window.state.occluded && byTitle("gamma")->window.state.focused; }))
-        << describeAll();
+    ASSERT_TRUE(waitFor([&] {
+        return byTitle("alpha")->window.state.occluded && byTitle("gamma")->window.state.focused;
+    })) << describeAll();
     EXPECT_FALSE(byTitle("gamma")->window.state.occluded);
 
     // focus + raise alpha: it becomes focused, top-most and un-occluded; gamma becomes occluded.
@@ -56,7 +57,8 @@ TEST_F(AgentFixture, ListsWindowsTracksLifecycleAndExecutesRequests) {
     send(Request{Request::Kind::Raise, 102, alpha.id, {}});
     ASSERT_TRUE(waitFor([&] {
         const auto* a = byTitle("alpha");
-        return results_.contains(101) && results_.contains(102) && a && a->window.state.focused && !a->window.state.occluded;
+        return results_.contains(101) && results_.contains(102) && a && a->window.state.focused &&
+               !a->window.state.occluded;
     })) << describeAll();
     EXPECT_TRUE(results_[101].ok);
     EXPECT_TRUE(results_[102].ok);
@@ -116,20 +118,25 @@ TEST_F(AgentFixture, AgentClientAgainstRealAgentOverUnixSocket) {
     AgentClientOptions o;
     o.backoffInitialMs = 50;
     o.backoffMaxMs = 200;
-    AgentClient client(AgentEndpoint::unixSocket(sock), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
+    AgentClient client(AgentEndpoint::unixSocket(sock), remotewm::SessionId::generate(),
+                       remotewm::EndpointId::generate(), o);
     ASSERT_TRUE(client.start());  // the socket may not exist yet: the client retries with backoff
     std::vector<AgentClientEvent> events;
     auto find = [&](const std::string& title) -> std::optional<RemoteWindow> {
         for (const auto& t : client.windows())
-            if (t.window.title == title) return t.window;
+            if (t.window.title == title)
+                return t.window;
         return std::nullopt;
     };
     auto pump = [&](const std::function<bool()>& pred) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         for (;;) {
-            for (auto& e : client.drainEvents()) events.push_back(std::move(e));
-            if (pred()) return true;
-            if (std::chrono::steady_clock::now() >= deadline) return false;
+            for (auto& e : client.drainEvents())
+                events.push_back(std::move(e));
+            if (pred())
+                return true;
+            if (std::chrono::steady_clock::now() >= deadline)
+                return false;
             client.waitForEvents(50);
         }
     };
@@ -146,7 +153,8 @@ TEST_F(AgentFixture, AgentClientAgainstRealAgentOverUnixSocket) {
     bool completed = false;
     ASSERT_TRUE(pump([&] {
         for (const auto& e : events)
-            if (auto* r = std::get_if<RequestCompleted>(&e)) completed = completed || (r->result.req == *f && r->result.ok);
+            if (auto* r = std::get_if<RequestCompleted>(&e))
+                completed = completed || (r->result.req == *f && r->result.ok);
         return completed && find("alpha") && find("alpha")->state.focused;
     }));
     EXPECT_TRUE(completed);

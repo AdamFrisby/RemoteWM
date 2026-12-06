@@ -29,9 +29,9 @@ struct TransferRule {
 
 struct TransferDecision {
     TransferVerdict verdict = TransferVerdict::Deny;
-    std::string reason;          // stable, content-free explanation (safe for audit/UI)
+    std::string reason;  // stable, content-free explanation (safe for audit/UI)
     bool sanitise = false;
-    bool crossesZones = false;   // UI MUST show origin when true (§16.2 step 4)
+    bool crossesZones = false;  // UI MUST show origin when true (§16.2 step 4)
     bool unsupportedFormat = false;
     bool allowed() const noexcept { return verdict == TransferVerdict::Allow; }
 };
@@ -61,8 +61,7 @@ struct TransferParty {
 // Pure decision function. P0: only PlainText is transferable; every other format is
 // Deny with unsupportedFormat=true (§16.5/16.6 are P1).
 TransferDecision evaluateTransfer(TrustZone origin, TrustZone target, const TrustPolicy& policy,
-                                  ClipboardFormat format = ClipboardFormat::PlainText,
-                                  std::size_t sizeBytes = 0);
+                                  ClipboardFormat format = ClipboardFormat::PlainText, std::size_t sizeBytes = 0);
 
 // Sanitiser used when a rule says so: drops C0/C1 control characters except \n and \t,
 // drops bidi override/isolate characters and invalid UTF-8.

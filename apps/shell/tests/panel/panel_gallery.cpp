@@ -65,13 +65,19 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     QCommandLineParser cli;
     cli.addHelpOption();
-    cli.addOptions({{QStringLiteral("scene"), QStringLiteral("Scene name (see Gallery.qml)."), QStringLiteral("name"), QStringLiteral("launcher")},
-                    {QStringLiteral("out"), QStringLiteral("PNG to write."), QStringLiteral("file"), QStringLiteral("panel.png")},
-                    {QStringLiteral("size"), QStringLiteral("Scene size, WxH."), QStringLiteral("size"), QStringLiteral("1920x1080")},
-                    {QStringLiteral("crop"), QStringLiteral("Crop x,y,w,h in scene pixels (negative y counts from the bottom)."), QStringLiteral("rect")},
-                    {QStringLiteral("wait"), QStringLiteral("Milliseconds to settle before the grab."), QStringLiteral("ms"), QStringLiteral("900")},
-                    {QStringLiteral("high-contrast"), QStringLiteral("High-contrast, reduced-motion theme.")},
-                    {QStringLiteral("qml"), QStringLiteral("Gallery QML file."), QStringLiteral("file"), QStringLiteral(PANEL_GALLERY_DIR "/Gallery.qml")}});
+    cli.addOptions(
+        {{QStringLiteral("scene"), QStringLiteral("Scene name (see Gallery.qml)."), QStringLiteral("name"),
+          QStringLiteral("launcher")},
+         {QStringLiteral("out"), QStringLiteral("PNG to write."), QStringLiteral("file"), QStringLiteral("panel.png")},
+         {QStringLiteral("size"), QStringLiteral("Scene size, WxH."), QStringLiteral("size"),
+          QStringLiteral("1920x1080")},
+         {QStringLiteral("crop"), QStringLiteral("Crop x,y,w,h in scene pixels (negative y counts from the bottom)."),
+          QStringLiteral("rect")},
+         {QStringLiteral("wait"), QStringLiteral("Milliseconds to settle before the grab."), QStringLiteral("ms"),
+          QStringLiteral("900")},
+         {QStringLiteral("high-contrast"), QStringLiteral("High-contrast, reduced-motion theme.")},
+         {QStringLiteral("qml"), QStringLiteral("Gallery QML file."), QStringLiteral("file"),
+          QStringLiteral(PANEL_GALLERY_DIR "/Gallery.qml")}});
     cli.process(app);
     const QStringList wh = cli.value(QStringLiteral("size")).split(QLatin1Char('x'));
     const QSize size = wh.size() == 2 ? QSize(wh[0].toInt(), wh[1].toInt()) : QSize(1920, 1080);
@@ -101,8 +107,8 @@ int main(int argc, char** argv) {
                 int y = c[1].toInt();
                 if (y < 0)
                     y += size.height();
-                img = img.copy(QRect(static_cast<int>(c[0].toInt() * dpr), static_cast<int>(y * dpr), static_cast<int>(c[2].toInt() * dpr),
-                                     static_cast<int>(c[3].toInt() * dpr)));
+                img = img.copy(QRect(static_cast<int>(c[0].toInt() * dpr), static_cast<int>(y * dpr),
+                                     static_cast<int>(c[2].toInt() * dpr), static_cast<int>(c[3].toInt() * dpr)));
             }
         }
         if (!img.save(cli.value(QStringLiteral("out")))) {

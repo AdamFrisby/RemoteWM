@@ -1,6 +1,7 @@
 #include "remotewm/seamless/host_color.h"
 
 #include <gtest/gtest.h>
+
 #include <set>
 
 using namespace remotewm::seamless;
@@ -21,7 +22,8 @@ TEST(HostColor, PaletteIsWellSeparatedIncludingDeuteranopia) {
     EXPECT_GT(minDeut, 15.0);
     double minDeut7 = 1e9;
     for (std::size_t i = 0; i < 7; ++i)
-        for (std::size_t j = i + 1; j < 7; ++j) minDeut7 = std::min(minDeut7, colorDistanceDeuteranopia(p[i], p[j]));
+        for (std::size_t j = i + 1; j < 7; ++j)
+            minDeut7 = std::min(minDeut7, colorDistanceDeuteranopia(p[i], p[j]));
     EXPECT_GT(minDeut7, 15.0);
     // Never grey/black/white: those read as ordinary chrome.
     for (const Rgb c : p) {
@@ -55,7 +57,8 @@ TEST(HostColor, DistinctUntilPaletteExhaustedThenFlaggedReused) {
     const auto extra = EndpointId::generate();
     EXPECT_EQ(a.colorFor(extra).source, HostColor::Source::PaletteReused);
     // Stable: asking again never changes an assignment.
-    for (const auto& id : ids) EXPECT_EQ(a.colorFor(id).paletteIndex, a.colorFor(id).paletteIndex);
+    for (const auto& id : ids)
+        EXPECT_EQ(a.colorFor(id).paletteIndex, a.colorFor(id).paletteIndex);
     a.forget(extra);
     EXPECT_EQ(a.peek(extra), std::nullopt);
 }
@@ -63,14 +66,17 @@ TEST(HostColor, DistinctUntilPaletteExhaustedThenFlaggedReused) {
 TEST(HostColor, PersistedAssignmentsSurviveRestartRegardlessOfOrder) {
     HostColorAssigner a;
     std::vector<EndpointId> ids;
-    for (int i = 0; i < 9; ++i) ids.push_back(EndpointId::generate());
+    for (int i = 0; i < 9; ++i)
+        ids.push_back(EndpointId::generate());
     std::vector<Rgb> before;
-    for (const auto& id : ids) before.push_back(a.colorFor(id).rgb);
+    for (const auto& id : ids)
+        before.push_back(a.colorFor(id).rgb);
     a.setOverride(ids[2], Rgb{1, 2, 3});
     HostColorAssigner b;
     b.restore(a.exportAssignments());
     for (std::size_t i = ids.size(); i-- > 0;) {  // reverse order
-        if (i == 2) continue;
+        if (i == 2)
+            continue;
         EXPECT_EQ(b.colorFor(ids[i]).rgb, before[i]);
     }
     EXPECT_EQ(b.colorFor(ids[2]).rgb, (Rgb{1, 2, 3}));

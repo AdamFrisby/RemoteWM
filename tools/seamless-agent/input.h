@@ -40,7 +40,8 @@ public:
     bool available() const noexcept { return available_; }
 
     // Both return an error token ("" = injected). Coordinates are window-local client-area pixels.
-    std::string pointer(int client, const seamless::RemoteWindow& w, const seamless::PointerInput& in, int desktopW, int desktopH);
+    std::string pointer(int client, const seamless::RemoteWindow& w, const seamless::PointerInput& in, int desktopW,
+                        int desktopH);
     std::string key(int client, const seamless::RemoteWindow& w, const seamless::KeyInput& in);
     // A client disconnected: whatever it still holds down is released.
     void clientGone(int client);
@@ -68,8 +69,15 @@ private:
         bool keypad = false;                 // keypad key: Num Lock inverts Shift
         bool spare = false;                  // one of our temporary keycodes (same symbol on every level)
     };
-    struct Press { std::uint32_t keysym = 0, id = 0; xcb_keycode_t code = 0; };  // code 0: tapped, nothing held
-    struct Spare { xcb_keycode_t code = 0; std::uint32_t keysym = 0; std::uint64_t lastUsed = 0; };
+    struct Press {
+        std::uint32_t keysym = 0, id = 0;
+        xcb_keycode_t code = 0;
+    };  // code 0: tapped, nothing held
+    struct Spare {
+        xcb_keycode_t code = 0;
+        std::uint32_t keysym = 0;
+        std::uint64_t lastUsed = 0;
+    };
 
     void loadMapping();
     xcb_keysym_t symAt(std::size_t codeIndex, std::size_t column) const;
@@ -95,12 +103,12 @@ private:
     xcb_keycode_t minCode_ = 8, maxCode_ = 255;
     std::uint8_t perCode_ = 0;
     std::vector<xcb_keysym_t> syms_;
-    xcb_keycode_t level3Code_ = 0;      // keycode of ISO_Level3_Shift when it is bound to a modifier
+    xcb_keycode_t level3Code_ = 0;  // keycode of ISO_Level3_Shift when it is bound to a modifier
     std::uint16_t numLockMask_ = 0;
     bool lockIsCaps_ = false;
     std::vector<Spare> spares_;
     std::vector<Press> pressed_;
-    xcb_window_t keyTarget_ = 0;        // window the held keys belong to
+    xcb_window_t keyTarget_ = 0;  // window the held keys belong to
     bool keyTargetManaged_ = false;
     std::uint32_t pressedButtons_ = 0;  // bit n = button n is down
     int keyClient_ = 0;                 // client the held keys belong to

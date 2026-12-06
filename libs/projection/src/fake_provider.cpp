@@ -31,7 +31,7 @@ VirtualDesktopDescriptor& FakeProvider::addDesktop(std::string name, DesktopProj
     d.changesPhysicalConsole = mode == DesktopProjectionMode::ActiveOnly;
     d.supportsMultipleProjections = mode == DesktopProjectionMode::Independent;
     d.permission = PermissionState::Granted;
-    d.identityStability = !d.providerStableId.empty() ? IdentityStability::AcrossReboot
+    d.identityStability = !d.providerStableId.empty()  ? IdentityStability::AcrossReboot
                           : !d.companionMarker.empty() ? IdentityStability::CompanionMarker
                                                        : IdentityStability::None;
     d.stableAcrossReboot = !d.providerStableId.empty();
@@ -42,41 +42,52 @@ VirtualDesktopDescriptor& FakeProvider::addDesktop(std::string name, DesktopProj
 
 void FakeProvider::removeDesktop(const std::string& name) {
     std::erase_if(desktops_, [&](const auto& d) { return d.displayName == name; });
-    for (std::size_t i = 0; i < desktops_.size(); ++i) desktops_[i].ordinalHint = static_cast<std::int32_t>(i);
+    for (std::size_t i = 0; i < desktops_.size(); ++i)
+        desktops_[i].ordinalHint = static_cast<std::int32_t>(i);
 }
 
 void FakeProvider::reorder(const std::vector<std::string>& names) {
     std::vector<VirtualDesktopDescriptor> out;
     for (const auto& n : names)
-        for (auto& d : desktops_) if (d.displayName == n) out.push_back(d);
+        for (auto& d : desktops_)
+            if (d.displayName == n)
+                out.push_back(d);
     desktops_ = std::move(out);
-    for (std::size_t i = 0; i < desktops_.size(); ++i) desktops_[i].ordinalHint = static_cast<std::int32_t>(i);
+    for (std::size_t i = 0; i < desktops_.size(); ++i)
+        desktops_[i].ordinalHint = static_cast<std::int32_t>(i);
 }
 
 void FakeProvider::simulateRestart() {
     for (auto& d : desktops_) {
         d.id = VirtualDesktopId::generate();
-        if (!d.stableAcrossReboot && !d.providerStableId.empty()) d.providerStableId = "volatile-" + d.id.toString();
+        if (!d.stableAcrossReboot && !d.providerStableId.empty())
+            d.providerStableId = "volatile-" + d.id.toString();
     }
     liveProjections.clear();
 }
 
 void FakeProvider::setActive(const std::string& name) {
-    for (auto& d : desktops_) d.active = d.displayName == name;
+    for (auto& d : desktops_)
+        d.active = d.displayName == name;
 }
 std::optional<std::string> FakeProvider::activeDesktopName() const {
-    for (const auto& d : desktops_) if (d.active.value_or(false)) return d.displayName;
+    for (const auto& d : desktops_)
+        if (d.active.value_or(false))
+            return d.displayName;
     return std::nullopt;
 }
 VirtualDesktopDescriptor* FakeProvider::desktop(const std::string& name) {
-    for (auto& d : desktops_) if (d.displayName == name) return &d;
+    for (auto& d : desktops_)
+        if (d.displayName == name)
+            return &d;
     return nullptr;
 }
 
 namespace {
 template <typename R>
 std::optional<R> takeFailure(std::optional<Error>& slot) {
-    if (!slot) return std::nullopt;
+    if (!slot)
+        return std::nullopt;
     Error e = std::move(*slot);
     slot.reset();
     return R(std::unexpected<Error>(std::move(e)));
@@ -85,18 +96,24 @@ std::optional<R> takeFailure(std::optional<Error>& slot) {
 
 Result<std::vector<VirtualDesktopDescriptor>> FakeProvider::enumerate() {
     ++calls.enumerate;
-    if (auto f = takeFailure<Result<std::vector<VirtualDesktopDescriptor>>>(failEnumerate)) return *f;
+    if (auto f = takeFailure<Result<std::vector<VirtualDesktopDescriptor>>>(failEnumerate))
+        return *f;
     return desktops_;
 }
 
 Result<ProjectionHandle> FakeProvider::startProjection(const ProjectionRequest& req) {
     ++calls.start;
-    if (auto f = takeFailure<Result<ProjectionHandle>>(failStart)) return *f;
+    if (auto f = takeFailure<Result<ProjectionHandle>>(failStart))
+        return *f;
     auto it = std::find_if(desktops_.begin(), desktops_.end(), [&](const auto& d) { return d.id == req.source; });
-    if (it == desktops_.end()) return fail(ErrorCode::NotFound, "source desktop not found");
-    if (it->mode == DesktopProjectionMode::Unsupported) return fail(ErrorCode::Unsupported, "projection unsupported");
-    if (it->mode != req.requestedMode) return fail(ErrorCode::Unsupported, "requested mode not offered for this source");
-    if (it->permission != PermissionState::Granted) return fail(ErrorCode::PermissionDenied, "permission required");
+    if (it == desktops_.end())
+        return fail(ErrorCode::NotFound, "source desktop not found");
+    if (it->mode == DesktopProjectionMode::Unsupported)
+        return fail(ErrorCode::Unsupported, "projection unsupported");
+    if (it->mode != req.requestedMode)
+        return fail(ErrorCode::Unsupported, "requested mode not offered for this source");
+    if (it->permission != PermissionState::Granted)
+        return fail(ErrorCode::PermissionDenied, "permission required");
     if (it->mode == DesktopProjectionMode::ActiveOnly && !it->active.value_or(false))
         return fail(ErrorCode::InvalidArgument, "active-only source is not the active desktop");
     if (caps_.simultaneousProjectionLimit && liveProjections.size() >= caps_.simultaneousProjectionLimit)
@@ -118,19 +135,24 @@ Result<ProjectionHandle> FakeProvider::startProjection(const ProjectionRequest& 
 
 Status FakeProvider::stopProjection(ProjectionId id, const StopOptions& opts) {
     ++calls.stop;
-    if (auto f = takeFailure<Status>(failStop)) return *f;
+    if (auto f = takeFailure<Status>(failStop))
+        return *f;
     std::erase(liveProjections, id);
-    if (opts.destroyVirtualOutput) ++calls.destroyed;
+    if (opts.destroyVirtualOutput)
+        ++calls.destroyed;
     log.push_back(opts.destroyVirtualOutput ? "stop+destroy" : "stop");
     return {};
 }
 
 Status FakeProvider::activateForActiveOnly(VirtualDesktopId id) {
     ++calls.activate;
-    if (auto f = takeFailure<Status>(failActivate)) return *f;
+    if (auto f = takeFailure<Status>(failActivate))
+        return *f;
     auto it = std::find_if(desktops_.begin(), desktops_.end(), [&](const auto& d) { return d.id == id; });
-    if (it == desktops_.end()) return fail(ErrorCode::NotFound, "desktop not found");
-    for (auto& d : desktops_) d.active = d.id == id;
+    if (it == desktops_.end())
+        return fail(ErrorCode::NotFound, "desktop not found");
+    for (auto& d : desktops_)
+        d.active = d.id == id;
     activations.push_back(id);
     log.push_back("activate:" + it->displayName);
     return {};

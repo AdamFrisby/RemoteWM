@@ -17,16 +17,24 @@
 namespace remotewm::projection {
 
 enum class ProjectionState : std::uint8_t {
-    Unavailable, PermissionRequired, Ready, Starting, Live, Error, Unbound,
-    Suspended, Stale, Stopped,
-    ReadyButInactive,   // §14.8: active-only projection reconnected, awaiting explicit activation
+    Unavailable,
+    PermissionRequired,
+    Ready,
+    Starting,
+    Live,
+    Error,
+    Unbound,
+    Suspended,
+    Stale,
+    Stopped,
+    ReadyButInactive,  // §14.8: active-only projection reconnected, awaiting explicit activation
 };
 inline constexpr std::size_t kProjectionStateCount = 11;
 const char* toString(ProjectionState) noexcept;
 
 struct ProjectionTransition {
     ProjectionState from, to;
-    bool diagram;   // true: edge drawn in §8.13
+    bool diagram;  // true: edge drawn in §8.13
 };
 std::span<const ProjectionTransition> projectionTransitions() noexcept;
 bool canTransition(ProjectionState from, ProjectionState to) noexcept;
@@ -44,6 +52,7 @@ public:
     // InvalidArgument and leave the state untouched.
     Status transitionTo(ProjectionState to, std::string reason = {});
     const std::vector<ProjectionState>& history() const noexcept { return history_; }
+
 private:
     ProjectionState state_;
     std::string reason_;

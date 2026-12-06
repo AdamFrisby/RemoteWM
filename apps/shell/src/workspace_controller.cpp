@@ -92,10 +92,12 @@ WorkspaceController::WorkspaceController(ShellBackend* backend, ShellSettings* s
 // ---------------- per-topology variants (DISP-005 / DISP-006) ----------------
 
 remotewm::WorkspaceId WorkspaceController::variantIdFor(const QString& baseId, const QString& profileId) {
-    return remotewm::WorkspaceId{L::deterministicUuid("variant:" + baseId.toStdString() + ":" + profileId.toStdString())};
+    return remotewm::WorkspaceId{
+        L::deterministicUuid("variant:" + baseId.toStdString() + ":" + profileId.toStdString())};
 }
 
-const WorkspaceInfo* WorkspaceController::variantInfo(const QString& baseId, const remotewm::TopologyProfileId& profile) const {
+const WorkspaceInfo* WorkspaceController::variantInfo(const QString& baseId,
+                                                      const remotewm::TopologyProfileId& profile) const {
     for (const WorkspaceInfo& w : m_backend->workspaceInfos())
         if (w.variantOf == baseId && w.layout.preferredTopology && *w.layout.preferredTopology == profile)
             return &w;
@@ -141,7 +143,8 @@ void WorkspaceController::importLegacyVariants() {
             t.id = {};  // tile and zone ids are primary keys: the variant gets its own
         normaliseIds(*layout);
         m_importing.insert(key);
-        remotewm::log::info("shell.layout", "variant_import", {{"workspace", base.toStdString()}, {"topology", pid.toStdString()}});
+        remotewm::log::info("shell.layout", "variant_import",
+                            {{"workspace", base.toStdString()}, {"topology", pid.toStdString()}});
         m_backend->saveWorkspaceVariant(*layout, base, [this, key](bool ok) {
             m_importing.remove(key);
             if (ok && m_settings)
@@ -286,11 +289,11 @@ void WorkspaceController::handleTopologyActions(const std::vector<L::TopologyAct
                 rebuild();
                 const bool valid = focusBefore.isEmpty() || m_focused == focusBefore;
                 remotewm::log::info("shell.layout", "topology_applied",
-                               {{"displays", std::to_string(m_topology.displays.size())},
-                                {"profile", m_profile.name},
-                                {"remapped", m_remapped ? "true" : "false"},
-                                {"focus_kept", valid ? "true" : "false"},
-                                {"transients", std::to_string(m_debouncer.transientCount())}});
+                                    {{"displays", std::to_string(m_topology.displays.size())},
+                                     {"profile", m_profile.name},
+                                     {"remapped", m_remapped ? "true" : "false"},
+                                     {"focus_kept", valid ? "true" : "false"},
+                                     {"transients", std::to_string(m_debouncer.transientCount())}});
                 handleTopologyActions(m_debouncer.onLayoutApplied(valid));
                 break;
             }
@@ -360,8 +363,7 @@ L::WorkspaceLayout WorkspaceController::automaticLayout(const QString& workspace
     // is an ordinary tile (§11.10); one that is merely defined or was stopped gets none until it is published.
     std::vector<QVariantMap> shown;
     for (const QVariantMap& e : m_backend->endpoints()->rows())
-        if (e.contains(S("autoTile")) ? e.value(S("autoTile")).toBool()
-                                      : !e.value(S("sessionId")).toString().isEmpty())
+        if (e.contains(S("autoTile")) ? e.value(S("autoTile")).toBool() : !e.value(S("sessionId")).toString().isEmpty())
             shown.push_back(e);
     if (shown.empty())
         for (const QVariantMap& e : m_backend->endpoints()->rows())
@@ -1090,7 +1092,8 @@ bool WorkspaceController::commit(L::WorkspaceLayout layout, const QString& what)
     }
     if (layout.id.isNil() || (m_auto && m_activeId.isEmpty()))
         layout.id = remotewm::WorkspaceId::generate();
-    const bool home = m_auto || (!m_variant && (!layout.preferredTopology || *layout.preferredTopology == m_profile.id));
+    const bool home =
+        m_auto || (!m_variant && (!layout.preferredTopology || *layout.preferredTopology == m_profile.id));
     const bool newVariant = !home && !m_variant;
     if (newVariant)  // tile and zone ids are primary keys in the store: a variant never shares the base's
         layout.id = variantIdFor(m_activeId, idString(m_profile.id));
@@ -1307,9 +1310,9 @@ void WorkspaceController::pollGovernors() {
         if (const auto req = g.gov.poll(t)) {
             ++m_resizeRequests;
             remotewm::log::info("shell.layout", "remote_resize_requested",
-                           {{"width", std::to_string(req->size.w)},
-                            {"height", std::to_string(req->size.h)},
-                            {"cause", std::to_string(static_cast<int>(req->cause))}});
+                                {{"width", std::to_string(req->size.w)},
+                                 {"height", std::to_string(req->size.h)},
+                                 {"cause", std::to_string(static_cast<int>(req->cause))}});
             m_backend->requestRemoteResize(idFrom<remotewm::SessionId>(session), QSize(req->size.w, req->size.h));
         }
         if (const auto d = g.gov.nextDeadline(); d && (!next || *d < *next))

@@ -1,8 +1,5 @@
 // remotewm CLI tests against an in-process fake core built on remotewm::ipc::Server.
-#include <atomic>
-#include <functional>
-#include <sstream>
-#include <thread>
+#include <gtest/gtest.h>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -12,7 +9,10 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QTimer>
-#include <gtest/gtest.h>
+#include <atomic>
+#include <functional>
+#include <sstream>
+#include <thread>
 
 #include "cli.h"
 #include "core_api.pb.h"
@@ -24,7 +24,9 @@ using namespace remotewm::cli;
 
 namespace {
 
-std::string uuidBytes(const char* text) { return Uuid::parse(text)->toBytes(); }
+std::string uuidBytes(const char* text) {
+    return Uuid::parse(text)->toBytes();
+}
 const char* kMac = "11111111-aaaa-4000-8000-000000000001";
 const char* kWin = "22222222-bbbb-4000-8000-000000000002";
 const char* kWinBook = "2222ffff-cccc-4000-8000-000000000003";
@@ -95,12 +97,14 @@ struct FakeCore : QObject {
             r->mutable_get_status()->set_endpoint_count(static_cast<unsigned>(endpoints.size()));
             r->mutable_get_status()->set_shield_active(true);
         } else if (m.has_list_endpoints()) {
-            for (const auto& e : endpoints) *r->mutable_list_endpoints()->add_endpoints() = e;
+            for (const auto& e : endpoints)
+                *r->mutable_list_endpoints()->add_endpoints() = e;
         } else if (m.has_list_credentials()) {
             r->mutable_list_credentials();
         } else if (m.has_upsert_endpoint()) {
             auto e = m.upsert_endpoint().endpoint();
-            if (e.id().empty()) e.set_id(Uuid::generate().toBytes());
+            if (e.id().empty())
+                e.set_id(Uuid::generate().toBytes());
             *r->mutable_upsert_endpoint()->mutable_endpoint() = e;
         } else if (m.has_set_credential()) {
             if (!m.set_credential().secret().sensitive()) {
@@ -118,7 +122,8 @@ struct FakeCore : QObject {
             after = [this, c] {
                 v1::CoreToClient ev;
                 auto* snap = ev.mutable_event()->mutable_snapshot();
-                for (const auto& e : endpoints) *snap->add_endpoints() = e;
+                for (const auto& e : endpoints)
+                    *snap->add_endpoints() = e;
                 c->send(ev);
             };
         } else if (m.has_list_relays()) {
@@ -141,8 +146,10 @@ struct FakeCore : QObject {
                 rel->add_scopes("relay.wake");
             }
         } else if (m.has_delete_relay()) {
-            if (m.delete_relay().name() != "lan") error(v1::ERROR_CODE_NOT_FOUND, "no such relay");
-            else r->mutable_ok();
+            if (m.delete_relay().name() != "lan")
+                error(v1::ERROR_CODE_NOT_FOUND, "no such relay");
+            else
+                r->mutable_ok();
         } else if (m.has_list_virtual_desktops()) {
             error(v1::ERROR_CODE_UNSUPPORTED, "virtual desktops need a companion");
         } else if (m.has_invoke_command()) {
@@ -159,9 +166,11 @@ struct FakeCore : QObject {
                     const std::string ep = Uuid::parse(inv.args().at("endpoint"))->toBytes();
                     after = [this, c, ep] {
                         sendSession(c, ep, v1::SESSION_STATE_CONNECTING);
-                        if (authRequired) sendSession(c, ep, v1::SESSION_STATE_AUTH_REQUIRED);
+                        if (authRequired)
+                            sendSession(c, ep, v1::SESSION_STATE_AUTH_REQUIRED);
                         else if (connectCompletes)
-                            QTimer::singleShot(50, c, [this, c, ep] { sendSession(c, ep, v1::SESSION_STATE_CONNECTED_FOCUSED); });
+                            QTimer::singleShot(
+                                50, c, [this, c, ep] { sendSession(c, ep, v1::SESSION_STATE_CONNECTED_FOCUSED); });
                     };
                 }
             }
@@ -169,8 +178,10 @@ struct FakeCore : QObject {
             if (m.has_set_client_identity() && m.set_client_identity().color() == "blue") {
                 error(v1::ERROR_CODE_INVALID_ARGUMENT, "client colour: expected #rrggbb or \"default\"");
             } else {
-                if (m.has_set_client_identity() && !m.set_client_identity().name().empty()) clientName = m.set_client_identity().name();
-                if (m.has_set_client_identity() && !m.set_client_identity().color().empty()) clientColor = m.set_client_identity().color();
+                if (m.has_set_client_identity() && !m.set_client_identity().name().empty())
+                    clientName = m.set_client_identity().name();
+                if (m.has_set_client_identity() && !m.set_client_identity().color().empty())
+                    clientColor = m.set_client_identity().color();
                 auto* ci = r->mutable_client_identity()->mutable_identity();
                 ci->set_id("0a0a0a0a-1111-4222-8333-444444444444");
                 ci->set_name(clientName);
@@ -206,8 +217,10 @@ struct FakeCore : QObject {
             w2->set_focus_client_id("0a0a0a0a-1111-4222-8333-444444444444");
             w2->set_focus_client_name("laptop");
         } else if (m.has_window_command()) {
-            if (m.window_command().command().action() == v1::WINDOW_ACTION_FULLSCREEN) error(v1::ERROR_CODE_UNSUPPORTED, "fullscreen needs a protocol v3 seamless agent");
-            else r->mutable_ok();
+            if (m.window_command().command().action() == v1::WINDOW_ACTION_FULLSCREEN)
+                error(v1::ERROR_CODE_UNSUPPORTED, "fullscreen needs a protocol v3 seamless agent");
+            else
+                r->mutable_ok();
         } else if (m.has_list_apps()) {
             auto* la = r->mutable_list_apps();
             la->set_endpoint_id(m.list_apps().endpoint_id());
@@ -219,8 +232,10 @@ struct FakeCore : QObject {
             a->add_categories("WebBrowser");
             la->set_total(1);
         } else if (m.has_launch_app()) {
-            if (m.launch_app().app_id() == "nope.desktop") error(v1::ERROR_CODE_NOT_FOUND, "the endpoint has no application with that id");
-            else r->mutable_ok();
+            if (m.launch_app().app_id() == "nope.desktop")
+                error(v1::ERROR_CODE_NOT_FOUND, "the endpoint has no application with that id");
+            else
+                r->mutable_ok();
         } else if (m.has_get_host_stats()) {
             ++statsRequests;
             auto* h = r->mutable_get_host_stats()->add_hosts();
@@ -278,13 +293,15 @@ struct FakeCore : QObject {
             error(v1::ERROR_CODE_UNSUPPORTED, "not implemented in fake core");
         }
         c->send(out);
-        if (after) after();
+        if (after)
+            after();
     }
 
     std::vector<v1::InvokeCommandRequest> invocations() const {
         std::vector<v1::InvokeCommandRequest> v;
         for (const auto& m : requests)
-            if (m.has_invoke_command()) v.push_back(m.invoke_command());
+            if (m.has_invoke_command())
+                v.push_back(m.invoke_command());
         return v;
     }
 };
@@ -302,7 +319,8 @@ struct CliTest : ::testing::Test {
     // Runs the CLI in a helper thread (it blocks on the socket) while this thread pumps
     // the fake core's event loop.
     CliResult runCli(QStringList args, const std::string& stdinText = {}, bool tty = false, bool useSocketFlag = true) {
-        if (useSocketFlag) args = QStringList{"--socket", sock()} + args;
+        if (useSocketFlag)
+            args = QStringList{"--socket", sock()} + args;
         CliResult res;
         std::ostringstream out, err;
         std::istringstream in(stdinText);
@@ -367,11 +385,17 @@ TEST(Parse, ArgumentTable) {
         {{"projection", "publish", "ep", "desk", "--name", "p1"}, true, "projection", "publish"},
         {{"projection", "publish", "p1"}, true, "projection", "publish"},
         {{"projection", "publish"}, false, "", ""},
-        {{"projection", "publish", "ep", "desk", "--size", "800x600", "--view-only", "--confirm", "--wait"}, true, "projection", "publish"},
+        {{"projection", "publish", "ep", "desk", "--size", "800x600", "--view-only", "--confirm", "--wait"},
+         true,
+         "projection",
+         "publish"},
         {{"projection", "stop", "p", "--destroy", "--confirm"}, true, "projection", "stop"},
         {{"projection", "remove", "p"}, true, "projection", "remove"},
         {{"endpoint", "companion", "ep", "comp"}, true, "endpoint", "companion"},
-        {{"companion", "enrol", "host:47810", "--code-stdin", "--scopes", "health,projection"}, true, "companion", "enrol"},
+        {{"companion", "enrol", "host:47810", "--code-stdin", "--scopes", "health,projection"},
+         true,
+         "companion",
+         "enrol"},
         {{"companion", "list"}, true, "companion", "list"},
         {{"companion", "remove", "comp"}, true, "companion", "remove"},
         {{"projection", "stop", "p"}, true, "projection", "stop"},
@@ -414,7 +438,8 @@ TEST(Parse, ArgumentTable) {
         if (ok) {
             auto found = findCommand(parsed->positionals);
             ok = found.has_value();
-            if (ok) spec = *found;
+            if (ok)
+                spec = *found;
         }
         EXPECT_EQ(ok, c.ok);
         if (ok && c.ok) {
@@ -458,12 +483,12 @@ TEST(Resolve, AliasNameSlotPrefixAndAmbiguity) {
     EXPECT_EQ(*resolveRef(c, "mac-mini", "endpoint"), 0u);
     EXPECT_EQ(*resolveRef(c, "MAC-MINI", "endpoint"), 0u);
     EXPECT_EQ(*resolveRef(c, "windows box", "endpoint"), 1u);
-    EXPECT_EQ(*resolveRef(c, "2", "endpoint"), 1u);                // slot
-    EXPECT_EQ(*resolveRef(c, kWinBook, "endpoint"), 2u);           // full uuid
-    EXPECT_EQ(*resolveRef(c, "1111", "endpoint"), 0u);             // uuid prefix
-    EXPECT_EQ(*resolveRef(c, "22222222-bb", "endpoint"), 1u);      // dashed prefix
-    EXPECT_EQ(*resolveRef(c, "2222", "endpoint"), 3u);             // alias beats ambiguous prefix
-    auto amb = resolveRef(c, "22222", "endpoint");                 // no alias; hmm: only kWin starts 22222
+    EXPECT_EQ(*resolveRef(c, "2", "endpoint"), 1u);            // slot
+    EXPECT_EQ(*resolveRef(c, kWinBook, "endpoint"), 2u);       // full uuid
+    EXPECT_EQ(*resolveRef(c, "1111", "endpoint"), 0u);         // uuid prefix
+    EXPECT_EQ(*resolveRef(c, "22222222-bb", "endpoint"), 1u);  // dashed prefix
+    EXPECT_EQ(*resolveRef(c, "2222", "endpoint"), 3u);         // alias beats ambiguous prefix
+    auto amb = resolveRef(c, "22222", "endpoint");             // no alias; hmm: only kWin starts 22222
     EXPECT_EQ(*amb, 1u);
     const std::vector<RefCandidate> d{c[1], c[2]};
     auto amb2 = resolveRef(d, "2222", "endpoint");
@@ -492,11 +517,14 @@ TEST_F(CliTest, EndpointAddCarriesGatewayAndDriveSettings) {
     FakeCore core(sock());
     {
         const std::size_t before = core.requests.size();
-        ASSERT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "h", "--gateway", "gw.example:8443", "--gateway-username", "gwu",
-                          "--gateway-domain", "CORP", "--drive", "ro"}).code, kExitOk);
+        ASSERT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "h", "--gateway", "gw.example:8443",
+                          "--gateway-username", "gwu", "--gateway-domain", "CORP", "--drive", "ro"})
+                      .code,
+                  kExitOk);
         const v1::ConnectionProfile* sent = nullptr;
         for (std::size_t i = before; i < core.requests.size(); ++i)
-            if (core.requests[i].has_upsert_endpoint()) sent = &core.requests[i].upsert_endpoint().endpoint().profiles(0);
+            if (core.requests[i].has_upsert_endpoint())
+                sent = &core.requests[i].upsert_endpoint().endpoint().profiles(0);
         ASSERT_NE(sent, nullptr);
         EXPECT_EQ(sent->gateway_host(), "gw.example");
         EXPECT_EQ(sent->gateway_port(), 8443u);
@@ -519,7 +547,8 @@ TEST_F(CliTest, UsageErrorsNeverContactCore) {
     // RDP Gateway / drive redirection flags: rdp only, validated, never a secret.
     EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "vnc", "--host", "h", "--gateway", "gw"}).code, kExitUsage);
     EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "h", "--drive", "maybe"}).code, kExitUsage);
-    EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "h", "--gateway-username", "u"}).code, kExitUsage);
+    EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "h", "--gateway-username", "u"}).code,
+              kExitUsage);
     EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "ssh", "--host", "h"}).code, kExitUsage);
     EXPECT_EQ(runCli({"command", "invoke", "x.y", "password=abc"}).code, kExitUsage);
     EXPECT_TRUE(core.requests.empty());
@@ -592,7 +621,8 @@ TEST_F(CliTest, ConnectIsAsynchronousByDefault) {
     EXPECT_EQ(inv[0].command_id(), "session.connect");
     EXPECT_EQ(inv[0].args().at("endpoint"), kWin);
     EXPECT_FALSE(inv[0].wait());
-    for (const auto& m : core.requests) EXPECT_FALSE(m.has_subscribe());
+    for (const auto& m : core.requests)
+        EXPECT_FALSE(m.has_subscribe());
 }
 
 TEST_F(CliTest, ConnectWaitFollowsStateEvents) {
@@ -602,7 +632,8 @@ TEST_F(CliTest, ConnectWaitFollowsStateEvents) {
     EXPECT_EQ(r.json().object()["state"].toString(), "connected-focused");
     EXPECT_EQ(r.json().object()["endpoint_id"].toString(), kWin);
     bool subscribed = false;
-    for (const auto& m : core.requests) subscribed = subscribed || m.has_subscribe();
+    for (const auto& m : core.requests)
+        subscribed = subscribed || m.has_subscribe();
     EXPECT_TRUE(subscribed);
 }
 
@@ -665,14 +696,39 @@ TEST_F(CliTest, SimpleCommandsMapToRegistryIds) {
 
 TEST_F(CliTest, EndpointAddBuildsEndpoint) {
     FakeCore core(sock());
-    auto r = runCli({"endpoint", "add", "--name", "Lab VNC", "--protocol", "vnc", "--host", "lab.example", "--port", "5901",
-                     "--username", "u", "--mode", "current-session-share", "--os", "linux", "--trust-zone", "work",
-                     "--slot", "4", "--mac", "AA-BB-CC-DD-EE-FF", "--relay", "relay.lan:9000", "--color", "#FF8800",
-                     "--allow-unencrypted", "--json"});
+    auto r = runCli({"endpoint",
+                     "add",
+                     "--name",
+                     "Lab VNC",
+                     "--protocol",
+                     "vnc",
+                     "--host",
+                     "lab.example",
+                     "--port",
+                     "5901",
+                     "--username",
+                     "u",
+                     "--mode",
+                     "current-session-share",
+                     "--os",
+                     "linux",
+                     "--trust-zone",
+                     "work",
+                     "--slot",
+                     "4",
+                     "--mac",
+                     "AA-BB-CC-DD-EE-FF",
+                     "--relay",
+                     "relay.lan:9000",
+                     "--color",
+                     "#FF8800",
+                     "--allow-unencrypted",
+                     "--json"});
     ASSERT_EQ(r.code, kExitOk) << r.err;
     const v1::Endpoint* sent = nullptr;
     for (const auto& m : core.requests)
-        if (m.has_upsert_endpoint()) sent = &m.upsert_endpoint().endpoint();
+        if (m.has_upsert_endpoint())
+            sent = &m.upsert_endpoint().endpoint();
     ASSERT_NE(sent, nullptr);
     EXPECT_TRUE(sent->id().empty());
     EXPECT_EQ(sent->display_name(), "Lab VNC");
@@ -715,8 +771,10 @@ TEST_F(CliTest, CredentialSetSecretSources) {
     const v1::SetCredentialRequest* set = nullptr;
     bool linked = false;
     for (const auto& m : core.requests) {
-        if (m.has_set_credential()) set = &m.set_credential();
-        if (m.has_upsert_endpoint()) linked = !m.upsert_endpoint().endpoint().profiles(0).credential_id().empty();
+        if (m.has_set_credential())
+            set = &m.set_credential();
+        if (m.has_upsert_endpoint())
+            linked = !m.upsert_endpoint().endpoint().profiles(0).credential_id().empty();
     }
     ASSERT_NE(set, nullptr);
     EXPECT_TRUE(set->secret().sensitive());
@@ -745,7 +803,8 @@ TEST_F(CliTest, RelayEnrolListRemoveAndEndpointRelayByName) {
     EXPECT_EQ(r.out.find("CODE-123"), std::string::npos) << "the code is never echoed";
     const v1::RelayEnrolRequest* sent = nullptr;
     for (const auto& m : core.requests)
-        if (m.has_relay_enrol()) sent = &m.relay_enrol();
+        if (m.has_relay_enrol())
+            sent = &m.relay_enrol();
     ASSERT_NE(sent, nullptr);
     EXPECT_EQ(sent->name(), "lan");
     EXPECT_EQ(sent->address(), "relay.lan:47810");
@@ -762,15 +821,20 @@ TEST_F(CliTest, RelayEnrolListRemoveAndEndpointRelayByName) {
     EXPECT_EQ(runCli({"relay", "remove", "nope"}).code, kExitNotFound);
 
     // `endpoint add --relay <name>` stores the enrolled relay's id; an unknown name is refused.
-    ASSERT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "box.lan", "--mac", "aa:bb:cc:dd:ee:ff", "--relay", "lan"}).code,
+    ASSERT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "box.lan", "--mac", "aa:bb:cc:dd:ee:ff",
+                      "--relay", "lan"})
+                  .code,
               kExitOk);
     const v1::Endpoint* ep = nullptr;
     for (const auto& m : core.requests)
-        if (m.has_upsert_endpoint()) ep = &m.upsert_endpoint().endpoint();
+        if (m.has_upsert_endpoint())
+            ep = &m.upsert_endpoint().endpoint();
     ASSERT_NE(ep, nullptr);
     EXPECT_EQ(ep->wake_on_lan().relay_id(), uuidBytes("99999999-0000-4000-8000-000000000009"));
     EXPECT_TRUE(ep->wake_on_lan().relay_address().empty());
-    EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "box.lan", "--mac", "aa:bb:cc:dd:ee:ff", "--relay", "ghost"}).code,
+    EXPECT_EQ(runCli({"endpoint", "add", "--protocol", "rdp", "--host", "box.lan", "--mac", "aa:bb:cc:dd:ee:ff",
+                      "--relay", "ghost"})
+                  .code,
               kExitNotFound);
 }
 
@@ -864,8 +928,8 @@ TEST_F(CliTest, WindowListShowsHostAppSizeAndFocusOwner) {
     FakeCore core(sock());
     auto h = runCli({"window", "list"});
     ASSERT_EQ(h.code, kExitOk) << h.err;
-    for (const char* needle : {"HOST", "APP", "SIZE", "FOCUS OWNER", "mac-mini", "firefox", "1280x800", "max,focused", "home-desktop",
-                               "4194310", "484x316", "laptop (this client)"})
+    for (const char* needle : {"HOST", "APP", "SIZE", "FOCUS OWNER", "mac-mini", "firefox", "1280x800", "max,focused",
+                               "home-desktop", "4194310", "484x316", "laptop (this client)"})
         EXPECT_NE(h.out.find(needle), std::string::npos) << needle << "\n" << h.out;
     EXPECT_EQ(h.out.find("home-desktop (this client)"), std::string::npos);
     auto j = runCli({"window", "list", "mac-mini", "--json"});
@@ -896,7 +960,8 @@ TEST_F(CliTest, WindowMaximiseRestoreResizeSendSizeOnlyCommands) {
     FakeCore core(sock());
     auto lastCommand = [&] {
         for (auto it = core.requests.rbegin(); it != core.requests.rend(); ++it)
-            if (it->has_window_command()) return it->window_command().command();
+            if (it->has_window_command())
+                return it->window_command().command();
         return v1::WindowCommand();
     };
     auto max = runCli({"window", "maximise", "mac-mini", "4194310", "--size", "2560x1380"});
@@ -928,7 +993,8 @@ TEST_F(CliTest, WindowMaximiseRestoreResizeSendSizeOnlyCommands) {
     EXPECT_EQ(missing.code, kExitNotFound);
     EXPECT_NE(missing.err.find("no window 5"), std::string::npos) << missing.err;
     EXPECT_EQ(runCli({"window", "maximise", "winbox", "77"}).code, kExitNotFound) << "a window of another endpoint";
-    for (std::size_t i = sent; i < core.requests.size(); ++i) EXPECT_FALSE(core.requests[i].has_window_command());
+    for (std::size_t i = sent; i < core.requests.size(); ++i)
+        EXPECT_FALSE(core.requests[i].has_window_command());
     auto unsupported = runCli({"window", "fullscreen", "mac-mini", "77"});
     EXPECT_EQ(unsupported.code, kExitUnsupported);
     EXPECT_NE(unsupported.err.find("protocol v3"), std::string::npos) << unsupported.err;
@@ -967,8 +1033,8 @@ TEST_F(CliTest, HostStatsWaitsForASampleAndPresenceListsClients) {
     auto stats = runCli({"host", "stats"});
     ASSERT_EQ(stats.code, kExitOk) << stats.err;
     EXPECT_GE(core.statsRequests, 2) << "polls until the agent delivered a sample";
-    for (const char* needle : {"HOST", "LOAD", "mac-mini", "mac-mini.lan", "0.42 0.30 0.25", "16", "7.5%", "16.0G/32.0G", "2h",
-                               "winbox", "(agent v2: no stats)"})
+    for (const char* needle : {"HOST", "LOAD", "mac-mini", "mac-mini.lan", "0.42 0.30 0.25", "16", "7.5%",
+                               "16.0G/32.0G", "2h", "winbox", "(agent v2: no stats)"})
         EXPECT_NE(stats.out.find(needle), std::string::npos) << needle << "\n" << stats.out;
     auto j = runCli({"host", "stats", "--json"});
     ASSERT_EQ(j.code, kExitOk);
@@ -1000,7 +1066,8 @@ TEST_F(CliTest, PlacementListAndClear) {
     FakeCore core(sock());
     auto list = runCli({"placement", "list", "--topology", "topo-desk-0123456789abcdef"});
     ASSERT_EQ(list.code, kExitOk) << list.err;
-    for (const char* needle : {"mac-mini", "firefox", "browser", "100,50 1280x900", "DP-1", "left,max", "topo-desk-012345"})
+    for (const char* needle :
+         {"mac-mini", "firefox", "browser", "100,50 1280x900", "DP-1", "left,max", "topo-desk-012345"})
         EXPECT_NE(list.out.find(needle), std::string::npos) << needle << "\n" << list.out;
     ASSERT_TRUE(core.requests.back().has_list_window_placements());
     EXPECT_EQ(core.requests.back().list_window_placements().topology_fingerprint(), "topo-desk-0123456789abcdef");

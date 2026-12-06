@@ -1,6 +1,6 @@
-#include <gtest/gtest.h>
-
 #include "remotewm/domain/audit.h"
+
+#include <gtest/gtest.h>
 
 using namespace remotewm;
 using namespace remotewm::domain;

@@ -3,16 +3,15 @@
 // Owns org.freedesktop.login1 and org.freedesktop.ScreenSaver on the bus named by
 // DBUS_SESSION_BUS_ADDRESS, answers Manager.GetSessionByPID / GetSession with one session path,
 // and emits a signal per stdin line: lock | unlock | sleep | resume | saver-on | saver-off | quit.
-#include <cstdio>
-#include <iostream>
-#include <string>
-
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
 #include <QDBusVirtualObject>
 #include <QSocketNotifier>
+#include <cstdio>
+#include <iostream>
+#include <string>
 
 namespace {
 const char* kSessionPath = "/org/freedesktop/login1/session/_31";
@@ -22,14 +21,17 @@ public:
     QString introspect(const QString&) const override {
         return QStringLiteral(
             "<interface name=\"org.freedesktop.login1.Manager\">"
-            "<method name=\"GetSessionByPID\"><arg type=\"u\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+            "<method name=\"GetSessionByPID\"><arg type=\"u\" direction=\"in\"/><arg type=\"o\" "
+            "direction=\"out\"/></method>"
             "<method name=\"GetSession\"><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
             "<signal name=\"PrepareForSleep\"><arg type=\"b\"/></signal>"
             "</interface>");
     }
     bool handleMessage(const QDBusMessage& message, const QDBusConnection& connection) override {
-        if (message.interface() != QLatin1String("org.freedesktop.login1.Manager")) return false;
-        if (message.member() != QLatin1String("GetSessionByPID") && message.member() != QLatin1String("GetSession")) return false;
+        if (message.interface() != QLatin1String("org.freedesktop.login1.Manager"))
+            return false;
+        if (message.member() != QLatin1String("GetSessionByPID") && message.member() != QLatin1String("GetSession"))
+            return false;
         connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(QString::fromLatin1(kSessionPath)))));
         return true;
     }
@@ -51,7 +53,8 @@ int main(int argc, char** argv) {
         return 3;
     }
     auto emitSignal = [&](const char* path, const char* iface, const char* name, const QVariantList& args) {
-        auto m = QDBusMessage::createSignal(QString::fromLatin1(path), QString::fromLatin1(iface), QString::fromLatin1(name));
+        auto m = QDBusMessage::createSignal(QString::fromLatin1(path), QString::fromLatin1(iface),
+                                            QString::fromLatin1(name));
         m.setArguments(args);
         bus.send(m);
     };
@@ -64,12 +67,18 @@ int main(int argc, char** argv) {
         }
         const char* session = "org.freedesktop.login1.Session";
         const char* mgr = "org.freedesktop.login1.Manager";
-        if (line == "lock") emitSignal(kSessionPath, session, "Lock", {});
-        else if (line == "unlock") emitSignal(kSessionPath, session, "Unlock", {});
-        else if (line == "sleep") emitSignal("/org/freedesktop/login1", mgr, "PrepareForSleep", {true});
-        else if (line == "resume") emitSignal("/org/freedesktop/login1", mgr, "PrepareForSleep", {false});
-        else if (line == "saver-on") emitSignal("/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "ActiveChanged", {true});
-        else if (line == "saver-off") emitSignal("/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "ActiveChanged", {false});
+        if (line == "lock")
+            emitSignal(kSessionPath, session, "Lock", {});
+        else if (line == "unlock")
+            emitSignal(kSessionPath, session, "Unlock", {});
+        else if (line == "sleep")
+            emitSignal("/org/freedesktop/login1", mgr, "PrepareForSleep", {true});
+        else if (line == "resume")
+            emitSignal("/org/freedesktop/login1", mgr, "PrepareForSleep", {false});
+        else if (line == "saver-on")
+            emitSignal("/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "ActiveChanged", {true});
+        else if (line == "saver-off")
+            emitSignal("/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "ActiveChanged", {false});
         std::printf("sent %s\n", line.c_str());
         std::fflush(stdout);
     });

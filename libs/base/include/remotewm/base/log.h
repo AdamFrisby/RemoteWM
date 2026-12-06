@@ -24,8 +24,8 @@ struct Field {
     Field(std::string_view k, T v) : key(k), value(std::to_string(v)) {}
 };
 
-using Sink = std::function<void(Level, std::string_view component, std::string_view event,
-                                const std::string& jsonLine)>;
+using Sink =
+    std::function<void(Level, std::string_view component, std::string_view event, const std::string& jsonLine)>;
 
 void setLevel(Level) noexcept;
 Level level() noexcept;
@@ -33,14 +33,23 @@ void setSink(Sink sink);  // empty sink restores stderr
 void setProcessName(std::string_view name);
 
 // event is a stable dotted identifier, e.g. "session.state_changed".
-void write(Level, std::string_view component, std::string_view event,
-           std::initializer_list<Field> fields = {});
+void write(Level, std::string_view component, std::string_view event, std::initializer_list<Field> fields = {});
 
-inline void trace(std::string_view c, std::string_view e, std::initializer_list<Field> f = {}) { write(Level::Trace, c, e, f); }
-inline void debug(std::string_view c, std::string_view e, std::initializer_list<Field> f = {}) { write(Level::Debug, c, e, f); }
-inline void info(std::string_view c, std::string_view e, std::initializer_list<Field> f = {}) { write(Level::Info, c, e, f); }
-inline void warn(std::string_view c, std::string_view e, std::initializer_list<Field> f = {}) { write(Level::Warn, c, e, f); }
-inline void error(std::string_view c, std::string_view e, std::initializer_list<Field> f = {}) { write(Level::Error, c, e, f); }
+inline void trace(std::string_view c, std::string_view e, std::initializer_list<Field> f = {}) {
+    write(Level::Trace, c, e, f);
+}
+inline void debug(std::string_view c, std::string_view e, std::initializer_list<Field> f = {}) {
+    write(Level::Debug, c, e, f);
+}
+inline void info(std::string_view c, std::string_view e, std::initializer_list<Field> f = {}) {
+    write(Level::Info, c, e, f);
+}
+inline void warn(std::string_view c, std::string_view e, std::initializer_list<Field> f = {}) {
+    write(Level::Warn, c, e, f);
+}
+inline void error(std::string_view c, std::string_view e, std::initializer_list<Field> f = {}) {
+    write(Level::Error, c, e, f);
+}
 
 // Marker for values that must never be logged; renders as "[redacted]".
 std::string redacted();

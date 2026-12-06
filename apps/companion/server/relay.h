@@ -10,8 +10,8 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <optional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -54,8 +54,8 @@ struct RelayConfig {
     int maxWakesPerMinuteGlobal = 30;  // across all controllers
     std::chrono::milliseconds freshnessWindow{30'000};
     std::chrono::milliseconds ioTimeout{5'000};
-    int maxConnections = 32;  // includes long-lived tunnel connections
-    int maxTunnels = 8;       // concurrent stream tunnels (all controllers)
+    int maxConnections = 32;                // includes long-lived tunnel connections
+    int maxTunnels = 8;                     // concurrent stream tunnels (all controllers)
     int maxProjectionStartsPerMinute = 20;  // per enrolled controller
 
     // Dedicated virtual outputs offered for projection (Linux: one loopback-only Xvnc each).
@@ -97,7 +97,15 @@ class ProjectionService {
 public:
     using NowFn = std::function<std::int64_t()>;
     enum class Lifecycle { Live = 1, Stopped = 2, Destroyed = 3, PermissionRequired = 4, Error = 5 };
-    enum class EventKind { Started = 1, Stopped, Destroyed, TunnelOpened, TunnelClosed, PermissionRevoked, TransportFailed };
+    enum class EventKind {
+        Started = 1,
+        Stopped,
+        Destroyed,
+        TunnelOpened,
+        TunnelClosed,
+        PermissionRevoked,
+        TransportFailed
+    };
 
     struct Started {
         ProjectionId id;
@@ -141,7 +149,8 @@ public:
         std::shared_ptr<std::atomic<bool>> live;
     };
 
-    ProjectionService(std::shared_ptr<projection::IVirtualDesktopProvider> provider, std::string providerName, NowFn now);
+    ProjectionService(std::shared_ptr<projection::IVirtualDesktopProvider> provider, std::string providerName,
+                      NowFn now);
 
     projection::ProjectionCapabilities capabilities() const;
     const std::string& providerName() const noexcept { return providerName_; }
@@ -174,7 +183,10 @@ private:
     NowFn now_;
     mutable std::mutex mutex_;
     std::vector<Entry> entries_;
-    struct OwnedEvent { std::string owner; Event event; };
+    struct OwnedEvent {
+        std::string owner;
+        Event event;
+    };
     std::deque<OwnedEvent> events_;
     std::uint64_t seq_ = 0;
 };
@@ -214,7 +226,7 @@ private:
     std::mutex mutex_;
     std::condition_variable idle_;
     int active_ = 0;
-    std::map<std::string, std::int64_t> seenNonces_;            // fp+nonce -> forget-after
+    std::map<std::string, std::int64_t> seenNonces_;             // fp+nonce -> forget-after
     std::map<std::string, std::deque<std::int64_t>> wakeTimes_;  // per controller
     std::deque<std::int64_t> wakeTimesGlobal_;
     std::map<std::string, std::deque<std::int64_t>> projectionStartTimes_;  // per controller
@@ -226,6 +238,6 @@ private:
 // The provider this platform offers for `config` (Linux: Xvnc dedicated virtual outputs when
 // any are configured; Windows/macOS and unconfigured Linux: an honest Unsupported provider).
 std::shared_ptr<projection::IVirtualDesktopProvider> makePlatformProjectionProvider(const RelayConfig& config,
-                                                                                   std::string& nameOut);
+                                                                                    std::string& nameOut);
 
 }  // namespace remotewm::companion

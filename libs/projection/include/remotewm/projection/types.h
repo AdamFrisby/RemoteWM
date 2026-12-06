@@ -15,7 +15,11 @@ enum class DesktopProjectionMode : std::uint8_t { Unsupported, ActiveOnly, Indep
 const char* toString(DesktopProjectionMode) noexcept;
 
 enum class ProviderType : std::uint8_t {
-    WindowsVirtualDesktop, LinuxWorkspace, MacOsSpace, CompanionVirtualOutput, Other
+    WindowsVirtualDesktop,
+    LinuxWorkspace,
+    MacOsSpace,
+    CompanionVirtualOutput,
+    Other
 };
 enum class PermissionState : std::uint8_t { Granted, Required, Denied, Unknown };
 const char* toString(PermissionState) noexcept;
@@ -41,22 +45,22 @@ bool isValidCanonicalSize(PixelSize) noexcept;
 
 // §23.1 VirtualDesktopDescriptor, extended with the §8.13 required fields.
 struct VirtualDesktopDescriptor {
-    VirtualDesktopId id;                 // RemoteWM handle for this enumeration; NOT an identity proof
+    VirtualDesktopId id;  // RemoteWM handle for this enumeration; NOT an identity proof
     EndpointId endpoint;
-    std::string providerStableId;        // opaque OS/provider id; empty when unavailable
-    std::string companionMarker;         // companion-managed marker; empty when none
+    std::string providerStableId;  // opaque OS/provider id; empty when unavailable
+    std::string companionMarker;   // companion-managed marker; empty when none
     std::string displayName;
-    std::string provider;                // provider name, e.g. "xvnc-virtual-output"
+    std::string provider;  // provider name, e.g. "xvnc-virtual-output"
     ProviderType providerType = ProviderType::Other;
-    std::int32_t ordinalHint = -1;       // display only; never an identity
+    std::int32_t ordinalHint = -1;  // display only; never an identity
     DesktopProjectionMode mode = DesktopProjectionMode::Unsupported;
-    std::optional<bool> active;          // nullopt when not observable
+    std::optional<bool> active;  // nullopt when not observable
     bool changesPhysicalConsole = false;
     bool supportsMultipleProjections = false;
     PermissionState permission = PermissionState::Unknown;
     IdentityStability identityStability = IdentityStability::None;
     bool stableAcrossReboot = false;
-    std::string graphicalSession;        // endpoint graphical-session key (ActiveOnly exclusivity scope)
+    std::string graphicalSession;  // endpoint graphical-session key (ActiveOnly exclusivity scope)
     std::chrono::system_clock::time_point lastObserved{};
 };
 
@@ -75,12 +79,12 @@ struct ProjectionRequest {
 // (VDESK-010). oneTimePassword is a secret: never log it.
 struct ProjectionTransport {
     ProjectionTransportKind kind = ProjectionTransportKind::None;
-    std::string host;                // "127.0.0.1" for RFB providers
+    std::string host;  // "127.0.0.1" for RFB providers
     std::uint16_t port = 0;
     bool loopbackOnly = false;
     bool requiresAuthenticatedTunnel = true;
-    std::string oneTimePassword;     // secret
-    std::string passwordFile;        // 0600 obfuscated VNC password file, when applicable
+    std::string oneTimePassword;  // secret
+    std::string passwordFile;     // 0600 obfuscated VNC password file, when applicable
 };
 
 struct ProjectionHandle {
@@ -89,19 +93,19 @@ struct ProjectionHandle {
     DesktopProjectionMode negotiatedMode = DesktopProjectionMode::Unsupported;
     PixelSize actualSize;
     ProjectionTransport transport;
-    std::string display;             // e.g. X display ":51" for virtual outputs
+    std::string display;  // e.g. X display ":51" for virtual outputs
 };
 
 // §9.7 "Capabilities MUST separately report".
 struct ProjectionCapabilities {
     DesktopProjectionMode bestMode = DesktopProjectionMode::Unsupported;
-    std::string unsupportedReason;   // honest explanation when bestMode == Unsupported
+    std::string unsupportedReason;  // honest explanation when bestMode == Unsupported
     bool canEnumerate = false, canCreate = false, canDelete = false, canRename = false;
     IdentityStability identityQuality = IdentityStability::None;
     std::uint32_t simultaneousProjectionLimit = 0;
     bool inputIsolation = false;
     bool changesPhysicalConsole = false;
-    std::vector<PixelSize> supportedSizes;     // empty == arbitrary within limits
+    std::vector<PixelSize> supportedSizes;  // empty == arbitrary within limits
     std::vector<float> supportedScales;
     PermissionState capturePermission = PermissionState::Unknown;
     PermissionState controlPermission = PermissionState::Unknown;
@@ -116,15 +120,15 @@ const char* toString(CapabilitySource) noexcept;
 
 struct SourcedCapabilities {
     CapabilitySource source = CapabilitySource::ConnectionProfile;
-    std::string sourceName;          // e.g. "rdp-profile", "companion 1.4"
+    std::string sourceName;  // e.g. "rdp-profile", "companion 1.4"
     ProjectionCapabilities capabilities;
 };
 
 struct MergedCapabilities {
-    ProjectionCapabilities effective;                 // capabilities of the winning source
-    std::optional<CapabilitySource> provenance;       // nullopt when nothing supports projection
+    ProjectionCapabilities effective;            // capabilities of the winning source
+    std::optional<CapabilitySource> provenance;  // nullopt when nothing supports projection
     std::string provenanceName;
-    std::vector<SourcedCapabilities> contributions;   // everything that was offered, for display
+    std::vector<SourcedCapabilities> contributions;  // everything that was offered, for display
     bool supported() const noexcept { return effective.bestMode != DesktopProjectionMode::Unsupported; }
 };
 // Picks the strongest mode (DedicatedVirtualOutput/Independent > ActiveOnly > Unsupported);

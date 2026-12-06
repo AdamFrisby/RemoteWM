@@ -6,9 +6,9 @@ using namespace remotewm::seamless;
 
 namespace {
 SeamlessCapabilities fullCaps() {
-    return SeamlessCapabilities::fromAgent(SeamlessMode::RegionCarved,
-                                           {"window_list", "focus", "raise", "close", "move_resize", "minimise", "occlusion"},
-                                           "test");
+    return SeamlessCapabilities::fromAgent(
+        SeamlessMode::RegionCarved, {"window_list", "focus", "raise", "close", "move_resize", "minimise", "occlusion"},
+        "test");
 }
 WindowState remote(bool focused, bool occluded = false) {
     WindowState s;
@@ -88,7 +88,7 @@ TEST(Policy, CloseIsPoliteNeverEscalatesAndWaitsForRemoteRemoval) {
     EXPECT_EQ(p.onTick(4000).effect, LocalEffect::None);
     EXPECT_EQ(p.onTick(5000).effect, LocalEffect::NotifyCloseUnresponsive);
     EXPECT_EQ(p.onTick(6000).effect, LocalEffect::None);  // reported once
-    for (int i = 0; i < 20; ++i) {  // user hammers the close button: still only polite closes
+    for (int i = 0; i < 20; ++i) {                        // user hammers the close button: still only polite closes
         out = p.onLocalClose(7000 + i);
         ASSERT_EQ(out.requests.size(), 1u);
         EXPECT_EQ(out.requests[0].kind, Request::Kind::Close);
@@ -146,12 +146,14 @@ TEST(Capabilities, HonestDowngrades) {
     ASSERT_FALSE(st);
     EXPECT_EQ(st.error().code, remotewm::ErrorCode::Unsupported);
 
-    auto pw = SeamlessCapabilities::fromAgent(SeamlessMode::PerWindowCapture, {"window_list", "per_window_pixels"}, "a");
+    auto pw =
+        SeamlessCapabilities::fromAgent(SeamlessMode::PerWindowCapture, {"window_list", "per_window_pixels"}, "a");
     EXPECT_EQ(pw.mode, SeamlessMode::RegionCarved);  // controller cannot consume per-window streams yet
     EXPECT_FALSE(pw.perWindowPixels);
     EXPECT_FALSE(pw.limits.empty());
     EXPECT_EQ(pw.provenance, Provenance::AgentReported);
-    auto pw2 = SeamlessCapabilities::fromAgent(SeamlessMode::PerWindowCapture, {"window_list", "per_window_pixels"}, "a", true);
+    auto pw2 = SeamlessCapabilities::fromAgent(SeamlessMode::PerWindowCapture, {"window_list", "per_window_pixels"},
+                                               "a", true);
     EXPECT_EQ(pw2.mode, SeamlessMode::PerWindowCapture);
     auto rail = SeamlessCapabilities::fromAgent(SeamlessMode::RailNative, {"window_list"}, "liar");
     EXPECT_EQ(rail.mode, SeamlessMode::RegionCarved);

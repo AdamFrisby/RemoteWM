@@ -11,9 +11,9 @@
 namespace remotewm::input {
 
 struct TargetReleases {
-    std::vector<KeyEvent> keyUps;         // release events mirroring the events that were sent as presses
+    std::vector<KeyEvent> keyUps;  // release events mirroring the events that were sent as presses
     std::vector<PointerButton> buttonUps;
-    std::uint64_t generation = 0;         // release generation after this releaseAll
+    std::uint64_t generation = 0;  // release generation after this releaseAll
 };
 
 class PressedStateTracker {

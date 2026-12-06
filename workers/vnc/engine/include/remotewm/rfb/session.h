@@ -20,9 +20,9 @@ struct SessionConfig {
     SecurityPolicy policy;
     Limits limits;
     Pacing pacing;
-    bool shared = true;                       // ClientInit shared flag
-    bool requestCanonicalFormat = true;       // false: keep the server's native format and convert
-    std::vector<std::int32_t> encodings;      // empty = default preference list (+ JPEG quality, see below)
+    bool shared = true;                   // ClientInit shared flag
+    bool requestCanonicalFormat = true;   // false: keep the server's native format and convert
+    std::vector<std::int32_t> encodings;  // empty = default preference list (+ JPEG quality, see below)
     // Tight JPEG quality level (0..9) appended to the DEFAULT encoding list when the engine was built
     // with libturbojpeg; -1 = lossless only. An explicit `encodings` list is sent as given, except that
     // quality levels are removed when JPEG cannot be decoded (never advertise what we cannot honour).
@@ -78,7 +78,9 @@ public:
     // limits). A sent request is settled through ISessionEvents::desktopSizeRequestSettled. Without `now`
     // the timeout counts from the last time the session saw the clock (feed/tick).
     Status requestDesktopSize(std::uint16_t width, std::uint16_t height, Clock::time_point now);
-    Status requestDesktopSize(std::uint16_t width, std::uint16_t height) { return requestDesktopSize(width, height, lastNow_); }
+    Status requestDesktopSize(std::uint16_t width, std::uint16_t height) {
+        return requestDesktopSize(width, height, lastNow_);
+    }
     bool desktopSizeRequestOutstanding() const noexcept { return resizePending_; }
     void setVisibilityTier(VisibilityTier tier, Clock::time_point now);
     // Caps the update-request rate (SetVisibility.target_fps). Non-zero replaces the tier's default
@@ -101,9 +103,24 @@ private:
     struct Impl;
     enum class Step { Progress, NeedMore, Fail };
     enum class Phase {
-        Idle, Version, SecurityTypes, SecurityType33, FailReason, VncChallenge, VeNCryptVersion, VeNCryptAck,
-        VeNCryptSubtypes, VeNCryptSubAck, WaitTls, AppleDhParams, AppleRsaKey, AppleRsaAck, SecurityResult, ServerInit,
-        Running, Dead
+        Idle,
+        Version,
+        SecurityTypes,
+        SecurityType33,
+        FailReason,
+        VncChallenge,
+        VeNCryptVersion,
+        VeNCryptAck,
+        VeNCryptSubtypes,
+        VeNCryptSubAck,
+        WaitTls,
+        AppleDhParams,
+        AppleRsaKey,
+        AppleRsaAck,
+        SecurityResult,
+        ServerInit,
+        Running,
+        Dead
     };
     enum class Sub { Message, RectHeader, RectBody, ExtDesktopSize, CursorBody };
 
@@ -148,7 +165,7 @@ private:
     void wipePendingClipboard() noexcept;
 
     Step beginSecurity(std::uint8_t type);
-    Step afterSecurityChosenInner();   // start inner auth for scheme_
+    Step afterSecurityChosenInner();  // start inner auth for scheme_
     Step proceedAfterAuthSent();
     void sendClientInit();
     Step enterRunning(Clock::time_point now);
@@ -204,12 +221,15 @@ private:
     bool untilLastRect_ = false;
     Rect rect_;
     std::int32_t rectEnc_ = 0;
-    std::uint32_t progress_ = 0;      // rows (Raw), tiles (Hextile), sub-rects left (RRE)
-    bool rectHeaderDone_ = false;     // RRE
+    std::uint32_t progress_ = 0;   // rows (Raw), tiles (Hextile), sub-rects left (RRE)
+    bool rectHeaderDone_ = false;  // RRE
     Bgra hexBg_ = 0, hexFg_ = 0;
-    struct Screen { std::uint32_t id, flags; std::uint16_t x, y, w, h; };
+    struct Screen {
+        std::uint32_t id, flags;
+        std::uint16_t x, y, w, h;
+    };
     std::vector<Screen> screens_;
-    bool resizePending_ = false;          // one SetDesktopSize awaits its answer
+    bool resizePending_ = false;  // one SetDesktopSize awaits its answer
     std::uint16_t resizeReqW_ = 0, resizeReqH_ = 0;
     Clock::time_point resizeDeadline_{};
     Clock::time_point lastNow_{};
@@ -219,7 +239,7 @@ private:
     bool requestOutstanding_ = false;
     bool needFull_ = false;
     std::optional<Clock::time_point> nextRequestAt_;
-    std::uint32_t targetFps_ = 0;           // 0 = tier default pacing
+    std::uint32_t targetFps_ = 0;  // 0 = tier default pacing
     Clock::time_point lastRequestAt_{};
     // ContinuousUpdates + Fence (rfbproto): the server pushes updates as damage happens instead of answering one
     // FramebufferUpdateRequest per frame. Used for the focused tier at the full rate only; other tiers keep

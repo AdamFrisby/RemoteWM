@@ -17,8 +17,8 @@ struct RecordingSink : IWindowFrameSink {
         std::vector<std::byte> px;
         std::uint64_t frames = 0, resizes = 0;
         std::uint64_t damagedPixels = 0;
-        std::uint64_t framePixels = 0;      // damaged pixels of the frame being received
-        std::uint64_t fullFrames = 0;       // completed frames that repainted the whole window
+        std::uint64_t framePixels = 0;  // damaged pixels of the frame being received
+        std::uint64_t fullFrames = 0;   // completed frames that repainted the whole window
         std::chrono::steady_clock::time_point lastFullFrame{};
     };
     mutable std::mutex m;
@@ -32,7 +32,11 @@ struct RecordingSink : IWindowFrameSink {
         Surface& s = surfaces[id];
         // A new vector per generation: writes to the old buffer after resize() would be caught by ASan.
         s.px = std::vector<std::byte>(static_cast<std::size_t>(w) * h * 4, std::byte{0});
-        s.w = w; s.h = h; s.generation = generation; s.premultiplied = f.premultipliedAlpha; s.closed = false;
+        s.w = w;
+        s.h = h;
+        s.generation = generation;
+        s.premultiplied = f.premultipliedAlpha;
+        s.closed = false;
         ++s.resizes;
         s.framePixels = 0;
         return WindowBuffer{s.px.data(), static_cast<std::size_t>(w) * 4, s.px.size()};
@@ -47,13 +51,23 @@ struct RecordingSink : IWindowFrameSink {
             std::lock_guard lock(m);
             Surface& s = surfaces[id];
             ++s.frames;
-            if (s.framePixels >= static_cast<std::uint64_t>(s.w) * s.h) { ++s.fullFrames; s.lastFullFrame = std::chrono::steady_clock::now(); }
+            if (s.framePixels >= static_cast<std::uint64_t>(s.w) * s.h) {
+                ++s.fullFrames;
+                s.lastFullFrame = std::chrono::steady_clock::now();
+            }
             s.framePixels = 0;
         }
-        if (const int d = delayMs.load(); d > 0) std::this_thread::sleep_for(std::chrono::milliseconds(d));
+        if (const int d = delayMs.load(); d > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(d));
     }
-    void windowClosed(RemoteWindowId id) override { std::lock_guard lock(m); surfaces[id].closed = true; }
-    void cursorChanged(const CursorImage& c) override { std::lock_guard lock(m); cursors += c.width > 0 ? 1 : 0; }
+    void windowClosed(RemoteWindowId id) override {
+        std::lock_guard lock(m);
+        surfaces[id].closed = true;
+    }
+    void cursorChanged(const CursorImage& c) override {
+        std::lock_guard lock(m);
+        cursors += c.width > 0 ? 1 : 0;
+    }
 
     Surface get(RemoteWindowId id) const {
         std::lock_guard lock(m);
@@ -64,12 +78,19 @@ struct RecordingSink : IWindowFrameSink {
     void wipe(RemoteWindowId id) {
         std::lock_guard lock(m);
         auto it = surfaces.find(id);
-        if (it != surfaces.end()) std::fill(it->second.px.begin(), it->second.px.end(), std::byte{0});
+        if (it != surfaces.end())
+            std::fill(it->second.px.begin(), it->second.px.end(), std::byte{0});
     }
-    std::uint64_t frames(RemoteWindowId id) const { std::lock_guard lock(m); auto it = surfaces.find(id); return it == surfaces.end() ? 0 : it->second.frames; }
+    std::uint64_t frames(RemoteWindowId id) const {
+        std::lock_guard lock(m);
+        auto it = surfaces.find(id);
+        return it == surfaces.end() ? 0 : it->second.frames;
+    }
 };
 
-struct Share { double green = 0, red = 0, opaque = 0; };
+struct Share {
+    double green = 0, red = 0, opaque = 0;
+};
 // Fractions of clearly green / clearly red pixels in [x0,x1) of the surface (B,G,R,A byte order).
 inline Share share(const RecordingSink::Surface& s, std::uint32_t x0 = 0, std::uint32_t x1 = UINT32_MAX) {
     x1 = std::min(x1, s.w);
@@ -77,13 +98,15 @@ inline Share share(const RecordingSink::Surface& s, std::uint32_t x0 = 0, std::u
     for (std::uint32_t y = 0; y < s.h; ++y)
         for (std::uint32_t x = x0; x < x1; ++x) {
             const std::byte* p = s.px.data() + (static_cast<std::size_t>(y) * s.w + x) * 4;
-            const int B = static_cast<int>(p[0]), G = static_cast<int>(p[1]), R = static_cast<int>(p[2]), A = static_cast<int>(p[3]);
+            const int B = static_cast<int>(p[0]), G = static_cast<int>(p[1]), R = static_cast<int>(p[2]),
+                      A = static_cast<int>(p[3]);
             g += (G > 200 && R < 60 && B < 60);
             r += (R > 200 && G < 60 && B < 60);
             a += A == 255;
             ++n;
         }
-    if (n == 0) return {};
+    if (n == 0)
+        return {};
     return {static_cast<double>(g) / static_cast<double>(n), static_cast<double>(r) / static_cast<double>(n),
             static_cast<double>(a) / static_cast<double>(n)};
 }
@@ -92,16 +115,19 @@ class PerWindowFixture : public AgentFixture {
 protected:
     void TearDown() override {
         client_.reset();
-        if (!sock_.empty()) unlink(sock_.c_str());
-        for (const auto& f : files_) unlink(f.c_str());
+        if (!sock_.empty())
+            unlink(sock_.c_str());
+        for (const auto& f : files_)
+            unlink(f.c_str());
         AgentFixture::TearDown();
     }
 
     // Foreground defaults to the background colour so that text and the text cursor do not disturb colour checks.
-    pid_t xtermRun(const std::string& title, const std::string& geometry, const std::string& bg, const std::string& script,
-                   const std::string& fg = {}) {
-        const pid_t p = spawn({"xterm", "-T", title, "-geometry", geometry, "-bg", bg, "-fg", fg.empty() ? bg : fg, "+sb", "-e",
-                               "sh", "-c", script}, display_);
+    pid_t xtermRun(const std::string& title, const std::string& geometry, const std::string& bg,
+                   const std::string& script, const std::string& fg = {}) {
+        const pid_t p = spawn({"xterm", "-T", title, "-geometry", geometry, "-bg", bg, "-fg", fg.empty() ? bg : fg,
+                               "+sb", "-e", "sh", "-c", script},
+                              display_);
         clients_.push_back(p);
         return p;
     }
@@ -119,7 +145,8 @@ protected:
         o.reconnect = reconnect;
         auto c = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), remotewm::SessionId::generate(),
                                                remotewm::EndpointId::generate(), o);
-        if (sink) c->setFrameSink(sink);
+        if (sink)
+            c->setFrameSink(sink);
         EXPECT_TRUE(c->start());
         return c;
     }
@@ -130,16 +157,20 @@ protected:
 
     std::optional<TrackedWindow> find(const std::string& title) const {
         for (const auto& t : client_->windows())
-            if (t.window.title == title) return t;
+            if (t.window.title == title)
+                return t;
         return std::nullopt;
     }
 
     bool until(const std::function<bool()>& pred, int timeoutMs = 15000) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         for (;;) {
-            for (auto& e : client_->drainEvents()) events_.push_back(std::move(e));
-            if (pred()) return true;
-            if (std::chrono::steady_clock::now() >= deadline) return false;
+            for (auto& e : client_->drainEvents())
+                events_.push_back(std::move(e));
+            if (pred())
+                return true;
+            if (std::chrono::steady_clock::now() >= deadline)
+                return false;
             client_->waitForEvents(20);
         }
     }
@@ -147,7 +178,8 @@ protected:
     std::optional<RequestResult> result(std::uint64_t req) const {
         for (const auto& e : events_)
             if (auto* r = std::get_if<RequestCompleted>(&e))
-                if (r->result.req == req) return r->result;
+                if (r->result.req == req)
+                    return r->result;
         return std::nullopt;
     }
 
@@ -179,12 +211,13 @@ protected:
         for (const auto& t : client_->windows()) {
             const auto sf = sink_.get(t.window.id);
             s += std::to_string(t.window.id) + " '" + t.window.title + "' " + std::to_string(t.window.rect.x) + "," +
-                 std::to_string(t.window.rect.y) + " " + std::to_string(t.window.rect.w) + "x" + std::to_string(t.window.rect.h) +
-                 (t.window.state.focused ? " focused" : "") + (t.window.state.occluded ? " occluded" : "") +
+                 std::to_string(t.window.rect.y) + " " + std::to_string(t.window.rect.w) + "x" +
+                 std::to_string(t.window.rect.h) + (t.window.state.focused ? " focused" : "") +
+                 (t.window.state.occluded ? " occluded" : "") +
                  (t.role == SurfaceRole::ChildSurface ? " child-of " + std::to_string(t.attachedTo) : "") +
-                 " | stream " + std::to_string(sf.w) + "x" + std::to_string(sf.h) + " gen " + std::to_string(sf.generation) +
-                 " frames " + std::to_string(sf.frames) + " green " + std::to_string(share(sf).green) + " red " +
-                 std::to_string(share(sf).red) + "\n";
+                 " | stream " + std::to_string(sf.w) + "x" + std::to_string(sf.h) + " gen " +
+                 std::to_string(sf.generation) + " frames " + std::to_string(sf.frames) + " green " +
+                 std::to_string(share(sf).green) + " red " + std::to_string(share(sf).red) + "\n";
         }
         return s;
     }

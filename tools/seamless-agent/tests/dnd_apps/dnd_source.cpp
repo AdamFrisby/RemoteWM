@@ -17,18 +17,24 @@ QList<QUrl> gUrls;
 class Source : public QWidget {
 protected:
     void mousePressEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton) pressed_ = e->position().toPoint();
+        if (e->button() == Qt::LeftButton)
+            pressed_ = e->position().toPoint();
     }
     void mouseMoveEvent(QMouseEvent* e) override {
-        if (!(e->buttons() & Qt::LeftButton) || dragging_) return;
-        if ((e->position().toPoint() - pressed_).manhattanLength() < 4) return;
+        if (!(e->buttons() & Qt::LeftButton) || dragging_)
+            return;
+        if ((e->position().toPoint() - pressed_).manhattanLength() < 4)
+            return;
         dragging_ = true;
         auto* drag = new QDrag(this);
         auto* mime = new QMimeData;
         mime->setUrls(gUrls);
         drag->setMimeData(mime);
         const Qt::DropAction a = drag->exec(Qt::CopyAction | Qt::MoveAction, Qt::CopyAction);
-        const char* name = a == Qt::CopyAction ? "copy" : a == Qt::MoveAction ? "move" : a == Qt::LinkAction ? "link" : "ignore";
+        const char* name = a == Qt::CopyAction   ? "copy"
+                           : a == Qt::MoveAction ? "move"
+                           : a == Qt::LinkAction ? "link"
+                                                 : "ignore";
         QFile out(gReport + QStringLiteral(".tmp"));
         if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             out.write(QByteArray("result ") + name + "\n");
@@ -48,9 +54,11 @@ private:
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "xcb");
     QApplication app(argc, argv);
-    if (argc < 4) return 2;
+    if (argc < 4)
+        return 2;
     gReport = QString::fromLocal8Bit(argv[2]);
-    for (int i = 3; i < argc; ++i) gUrls << QUrl::fromLocalFile(QString::fromLocal8Bit(argv[i]));
+    for (int i = 3; i < argc; ++i)
+        gUrls << QUrl::fromLocalFile(QString::fromLocal8Bit(argv[i]));
     Source w;
     w.setWindowTitle(QString::fromLocal8Bit(argv[1]));
     w.resize(300, 200);

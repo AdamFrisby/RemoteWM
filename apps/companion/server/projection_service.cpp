@@ -14,7 +14,8 @@ constexpr std::size_t kMaxEntries = 64;
 constexpr std::size_t kMaxEvents = 256;
 }  // namespace
 
-std::shared_ptr<pj::IVirtualDesktopProvider> makePlatformProjectionProvider(const RelayConfig& config, std::string& nameOut) {
+std::shared_ptr<pj::IVirtualDesktopProvider> makePlatformProjectionProvider(const RelayConfig& config,
+                                                                            std::string& nameOut) {
 #if defined(_WIN32)
     (void)config;
     nameOut = "windows-virtual-desktop";
@@ -36,14 +37,16 @@ std::shared_ptr<pj::IVirtualDesktopProvider> makePlatformProjectionProvider(cons
     cfg.vncpasswdPath = config.vncpasswdPath;
     cfg.vncconfigPath = config.vncconfigPath;
     cfg.runtimeDir = config.projectionRuntimeDir;
-    for (const auto& o : config.projectionOutputs) cfg.outputs.push_back({o.name, o.sessionCommand});
+    for (const auto& o : config.projectionOutputs)
+        cfg.outputs.push_back({o.name, o.sessionCommand});
     cfg.maxOutputs = static_cast<std::uint32_t>(cfg.outputs.size());
     nameOut = "xvnc-virtual-output";
     return std::make_shared<pj::XvncVirtualOutputProvider>(std::move(cfg));
 #endif
 }
 
-ProjectionService::ProjectionService(std::shared_ptr<pj::IVirtualDesktopProvider> provider, std::string providerName, NowFn now)
+ProjectionService::ProjectionService(std::shared_ptr<pj::IVirtualDesktopProvider> provider, std::string providerName,
+                                     NowFn now)
     : provider_(std::move(provider)), providerName_(std::move(providerName)), now_(std::move(now)) {}
 
 pj::ProjectionCapabilities ProjectionService::capabilities() const {
@@ -58,7 +61,8 @@ Result<std::vector<pj::VirtualDesktopDescriptor>> ProjectionService::enumerate()
 
 ProjectionService::Entry* ProjectionService::find(const std::string& owner, ProjectionId id) {
     for (auto& e : entries_)
-        if (e.info.id == id && e.owner == owner) return &e;
+        if (e.info.id == id && e.owner == owner)
+            return &e;
     return nullptr;
 }
 
@@ -70,33 +74,41 @@ void ProjectionService::emit(const Entry& e, EventKind kind, std::string reason)
     ev.kind = kind;
     ev.reason = std::move(reason);
     events_.push_back({e.owner, std::move(ev)});
-    while (events_.size() > kMaxEvents) events_.pop_front();
+    while (events_.size() > kMaxEvents)
+        events_.pop_front();
 }
 
 void ProjectionService::detach(Entry& e, Lifecycle state, EventKind kind, const std::string& reason, bool destroy,
                                Status* providerResult) {
     Status r = provider_->stopProjection(e.info.id, pj::StopOptions{.destroyVirtualOutput = destroy});
-    if (e.live) e.live->store(false);  // every tunnel of this projection closes
+    if (e.live)
+        e.live->store(false);  // every tunnel of this projection closes
     e.port = 0;
     e.info.state = state;
     e.info.reason = reason;
     emit(e, kind, reason);
-    if (providerResult) *providerResult = std::move(r);
+    if (providerResult)
+        *providerResult = std::move(r);
 }
 
 Result<ProjectionService::Started> ProjectionService::start(const std::string& owner, const StartArgs& args) {
     std::lock_guard lock(mutex_);
-    if (!pj::isValidCanonicalSize(args.canonicalSize)) return fail(ErrorCode::InvalidArgument, "invalid canonical size");
+    if (!pj::isValidCanonicalSize(args.canonicalSize))
+        return fail(ErrorCode::InvalidArgument, "invalid canonical size");
     auto descriptors = provider_->enumerate();
-    if (!descriptors) return std::unexpected(descriptors.error());
+    if (!descriptors)
+        return std::unexpected(descriptors.error());
     const auto d = std::ranges::find_if(*descriptors, [&](const auto& x) { return x.id == args.source; });
-    if (d == descriptors->end()) return fail(ErrorCode::NotFound, "unknown desktop source; enumerate again");
+    if (d == descriptors->end())
+        return fail(ErrorCode::NotFound, "unknown desktop source; enumerate again");
     if (d->permission == pj::PermissionState::Required || d->permission == pj::PermissionState::Denied)
         return fail(ErrorCode::PermissionDenied, "the endpoint provider needs a permission the user has not granted");
-    if (d->mode == pj::DesktopProjectionMode::Unsupported) return fail(ErrorCode::Unsupported, "source cannot be projected");
+    if (d->mode == pj::DesktopProjectionMode::Unsupported)
+        return fail(ErrorCode::Unsupported, "source cannot be projected");
     const auto mode = args.requestedMode == pj::DesktopProjectionMode::Unsupported ? d->mode : args.requestedMode;
     // Never silently substitute a weaker or different mode (VDESK-002/006).
-    if (mode != d->mode) return fail(ErrorCode::Unsupported, std::string("source offers ") + pj::toString(d->mode) + " only");
+    if (mode != d->mode)
+        return fail(ErrorCode::Unsupported, std::string("source offers ") + pj::toString(d->mode) + " only");
     const bool consoleImpact = mode == pj::DesktopProjectionMode::ActiveOnly || d->changesPhysicalConsole;
     if (consoleImpact && !args.confirmConsoleImpact)
         return fail(ErrorCode::PermissionDenied,
@@ -105,16 +117,21 @@ Result<ProjectionService::Started> ProjectionService::start(const std::string& o
     const ProjectionId id = args.id.isNil() ? ProjectionId::generate() : args.id;
     Entry* existing = nullptr;
     for (auto& e : entries_)
-        if (e.info.id == id) existing = &e;
-    if (existing && existing->owner != owner) return fail(ErrorCode::AlreadyExists, "projection id is in use");
+        if (e.info.id == id)
+            existing = &e;
+    if (existing && existing->owner != owner)
+        return fail(ErrorCode::AlreadyExists, "projection id is in use");
     if (!existing && entries_.size() >= kMaxEntries) {
-        const auto dead = std::ranges::find_if(entries_, [](const Entry& e) { return e.info.state != Lifecycle::Live; });
-        if (dead == entries_.end()) return fail(ErrorCode::ResourceExhausted, "too many projections");
+        const auto dead =
+            std::ranges::find_if(entries_, [](const Entry& e) { return e.info.state != Lifecycle::Live; });
+        if (dead == entries_.end())
+            return fail(ErrorCode::ResourceExhausted, "too many projections");
         entries_.erase(dead);
     }
 
     if (mode == pj::DesktopProjectionMode::ActiveOnly)
-        if (auto a = provider_->activateForActiveOnly(d->id); !a) return std::unexpected(a.error());
+        if (auto a = provider_->activateForActiveOnly(d->id); !a)
+            return std::unexpected(a.error());
     pj::ProjectionRequest req;
     req.projection = id;
     req.source = d->id;
@@ -122,25 +139,30 @@ Result<ProjectionService::Started> ProjectionService::start(const std::string& o
     req.requestedMode = mode;
     req.inputPolicy = args.viewOnly ? pj::ProjectionInputPolicy::ViewOnly : pj::ProjectionInputPolicy::Full;
     auto handle = provider_->startProjection(req);
-    if (!handle) return std::unexpected(handle.error());
+    if (!handle)
+        return std::unexpected(handle.error());
     // The companion only ever tunnels to a loopback-only RFB service it started itself (§20.2).
     const auto& t = handle->transport;
-    const bool rfb = t.kind == pj::ProjectionTransportKind::Rfb || t.kind == pj::ProjectionTransportKind::CompanionTunnelledRfb;
+    const bool rfb =
+        t.kind == pj::ProjectionTransportKind::Rfb || t.kind == pj::ProjectionTransportKind::CompanionTunnelledRfb;
     if (handle->negotiatedMode != mode || !rfb || !t.loopbackOnly || t.host != "127.0.0.1" || t.port == 0) {
         (void)provider_->stopProjection(id, {});
-        return fail(ErrorCode::Internal, "provider offered a different mode or a transport that is not loopback-only RFB");
+        return fail(ErrorCode::Internal,
+                    "provider offered a different mode or a transport that is not loopback-only RFB");
     }
 
     existing = nullptr;  // entries_ may have been compacted above: look again
     for (auto& e : entries_)
-        if (e.info.id == id) existing = &e;
+        if (e.info.id == id)
+            existing = &e;
     if (!existing) {
         entries_.emplace_back();
         existing = &entries_.back();
         existing->owner = owner;
         existing->info.id = id;
     }
-    if (existing->live) existing->live->store(false);  // re-attach rotated the password: old tunnels go
+    if (existing->live)
+        existing->live->store(false);  // re-attach rotated the password: old tunnels go
     existing->live = std::make_shared<std::atomic<bool>>(true);
     existing->port = t.port;
     existing->info.source = d->id;
@@ -162,19 +184,25 @@ Result<ProjectionService::Started> ProjectionService::start(const std::string& o
 Status ProjectionService::stop(const std::string& owner, ProjectionId id, bool destroy) {
     std::lock_guard lock(mutex_);
     Entry* e = find(owner, id);
-    if (!e) return fail(ErrorCode::NotFound, "unknown projection");
-    if (e->info.state == Lifecycle::Destroyed) return {};
-    if (e->info.state != Lifecycle::Live && !destroy) return {};  // transport is already closed
+    if (!e)
+        return fail(ErrorCode::NotFound, "unknown projection");
+    if (e->info.state == Lifecycle::Destroyed)
+        return {};
+    if (e->info.state != Lifecycle::Live && !destroy)
+        return {};  // transport is already closed
     Status result{};
-    if (destroy) detach(*e, Lifecycle::Destroyed, EventKind::Destroyed, "virtual output destroyed on request", true, &result);
-    else detach(*e, Lifecycle::Stopped, EventKind::Stopped, "stopped by controller", false, &result);
+    if (destroy)
+        detach(*e, Lifecycle::Destroyed, EventKind::Destroyed, "virtual output destroyed on request", true, &result);
+    else
+        detach(*e, Lifecycle::Stopped, EventKind::Stopped, "stopped by controller", false, &result);
     return result;
 }
 
 Result<ProjectionService::TunnelGrant> ProjectionService::openTunnel(const std::string& owner, ProjectionId id) {
     std::lock_guard lock(mutex_);
     Entry* e = find(owner, id);
-    if (!e) return fail(ErrorCode::NotFound, "unknown projection");
+    if (!e)
+        return fail(ErrorCode::NotFound, "unknown projection");
     if (e->info.state != Lifecycle::Live || e->port == 0 || !e->live || !e->live->load())
         return fail(ErrorCode::Unavailable, "projection is not live");
     ++e->info.openTunnels;
@@ -185,12 +213,15 @@ Result<ProjectionService::TunnelGrant> ProjectionService::openTunnel(const std::
 void ProjectionService::tunnelClosed(ProjectionId id, bool targetFailed) {
     std::lock_guard lock(mutex_);
     for (auto& e : entries_) {
-        if (e.info.id != id) continue;
-        if (e.info.openTunnels > 0) --e.info.openTunnels;
+        if (e.info.id != id)
+            continue;
+        if (e.info.openTunnels > 0)
+            --e.info.openTunnels;
         emit(e, EventKind::TunnelClosed, "tunnel closed");
         if (targetFailed && e.info.state == Lifecycle::Live) {
             // The loopback RFB service is gone (output died). Fail safe: no silent substitute.
-            if (e.live) e.live->store(false);
+            if (e.live)
+                e.live->store(false);
             (void)provider_->stopProjection(e.info.id, {});
             e.port = 0;
             e.info.state = Lifecycle::Error;
@@ -205,16 +236,19 @@ void ProjectionService::revokeOwner(const std::string& owner) {
     std::lock_guard lock(mutex_);
     for (auto& e : entries_)
         if (e.owner == owner && e.info.state == Lifecycle::Live)
-            detach(e, Lifecycle::PermissionRequired, EventKind::PermissionRevoked, "projection scope revoked", false, nullptr);
+            detach(e, Lifecycle::PermissionRequired, EventKind::PermissionRevoked, "projection scope revoked", false,
+                   nullptr);
 }
 
 ProjectionService::Snapshot ProjectionService::status(const std::string& owner, std::uint64_t afterSeq) const {
     std::lock_guard lock(mutex_);
     Snapshot s;
     for (const auto& e : entries_)
-        if (e.owner == owner) s.projections.push_back(e.info);
+        if (e.owner == owner)
+            s.projections.push_back(e.info);
     for (const auto& oe : events_)
-        if (oe.owner == owner && oe.event.seq > afterSeq) s.events.push_back(oe.event);
+        if (oe.owner == owner && oe.event.seq > afterSeq)
+            s.events.push_back(oe.event);
     s.lastSeq = seq_;
     return s;
 }

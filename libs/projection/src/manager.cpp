@@ -7,24 +7,34 @@
 namespace remotewm::projection {
 
 namespace {
-bool permissionBlocked(PermissionState p) { return p == PermissionState::Required || p == PermissionState::Denied; }
+bool permissionBlocked(PermissionState p) {
+    return p == PermissionState::Required || p == PermissionState::Denied;
+}
 }  // namespace
 
 ProjectionManager::ProjectionManager(EndpointId endpoint, IVirtualDesktopProvider& provider)
     : endpoint_(endpoint), provider_(provider) {}
 
 DesktopProjection* ProjectionManager::get(ProjectionId id) {
-    for (auto& p : projections_) if (p.id == id) return &p;
+    for (auto& p : projections_)
+        if (p.id == id)
+            return &p;
     return nullptr;
 }
 const DesktopProjection* ProjectionManager::find(ProjectionId id) const {
-    for (const auto& p : projections_) if (p.id == id) return &p;
+    for (const auto& p : projections_)
+        if (p.id == id)
+            return &p;
     return nullptr;
 }
-std::vector<DesktopProjection> ProjectionManager::projections() const { return projections_; }
+std::vector<DesktopProjection> ProjectionManager::projections() const {
+    return projections_;
+}
 
 const VirtualDesktopDescriptor* ProjectionManager::descriptor(VirtualDesktopId id) const {
-    for (const auto& d : descriptors_) if (d.id == id) return &d;
+    for (const auto& d : descriptors_)
+        if (d.id == id)
+            return &d;
     return nullptr;
 }
 
@@ -45,20 +55,25 @@ void ProjectionManager::setState(DesktopProjection& p, ProjectionState to, std::
     applyShield(p);
     if (prev != to) {
         log::info("projection", "projection.state_changed",
-                  {{"projection", p.id.toString()}, {"from", toString(prev)}, {"to", toString(to)}, {"reason", p.stateReason}});
-        if (observer_) observer_(p, prev);
+                  {{"projection", p.id.toString()},
+                   {"from", toString(prev)},
+                   {"to", toString(to)},
+                   {"reason", p.stateReason}});
+        if (observer_)
+            observer_(p, prev);
     }
 }
 
 void ProjectionManager::releaseTransport(DesktopProjection& p, const StopOptions& opts) {
-    if (!p.handle) return;
+    if (!p.handle)
+        return;
     (void)provider_.stopProjection(p.id, opts);
     p.handle.reset();
 }
 
 void ProjectionManager::adoptBinding(DesktopProjection& p, const VirtualDesktopDescriptor& d) {
     p.boundSource = d.id;
-    p.selector.ordinalHint = d.ordinalHint;     // hints follow the proven source
+    p.selector.ordinalHint = d.ordinalHint;  // hints follow the proven source
     p.selector.displayName = d.displayName;
     p.graphicalSession = d.graphicalSession;
     p.changesPhysicalConsole = d.changesPhysicalConsole || d.mode == DesktopProjectionMode::ActiveOnly;
@@ -66,25 +81,32 @@ void ProjectionManager::adoptBinding(DesktopProjection& p, const VirtualDesktopD
 
 Result<std::vector<VirtualDesktopDescriptor>> ProjectionManager::refreshDescriptors() {
     auto r = provider_.enumerate();
-    if (!r) { descriptors_.clear(); return r; }
+    if (!r) {
+        descriptors_.clear();
+        return r;
+    }
     descriptors_ = *r;
     return r;
 }
 
 Result<ProjectionId> ProjectionManager::publish(const PublishRequest& req) {
     if (descriptors_.empty()) {
-        if (auto r = refreshDescriptors(); !r) return std::unexpected(r.error());
+        if (auto r = refreshDescriptors(); !r)
+            return std::unexpected(r.error());
     }
     const VirtualDesktopDescriptor* d = descriptor(req.source);
-    if (!d) return fail(ErrorCode::NotFound, "unknown virtual desktop; enumerate again");
+    if (!d)
+        return fail(ErrorCode::NotFound, "unknown virtual desktop; enumerate again");
     if (d->mode == DesktopProjectionMode::Unsupported)
         return fail(ErrorCode::Unsupported, "this source does not support projection");
     const DesktopProjectionMode mode =
         req.requestedMode == DesktopProjectionMode::Unsupported ? d->mode : req.requestedMode;
     if (mode != d->mode)
         return fail(ErrorCode::Unsupported, std::string("source only offers ") + toString(d->mode));
-    if (!isValidCanonicalSize(req.canonicalSize)) return fail(ErrorCode::InvalidArgument, "invalid canonical size");
-    if (req.alias.empty()) return fail(ErrorCode::InvalidArgument, "alias required");
+    if (!isValidCanonicalSize(req.canonicalSize))
+        return fail(ErrorCode::InvalidArgument, "invalid canonical size");
+    if (req.alias.empty())
+        return fail(ErrorCode::InvalidArgument, "alias required");
 
     DesktopProjection p;
     p.id = ProjectionId::generate();
@@ -100,16 +122,20 @@ Result<ProjectionId> ProjectionManager::publish(const PublishRequest& req) {
     adoptBinding(p, *d);
     projections_.push_back(std::move(p));
     DesktopProjection& ref = projections_.back();
-    if (permissionBlocked(d->permission)) setState(ref, ProjectionState::PermissionRequired, "provider permission required");
-    else setState(ref, ProjectionState::Ready, "published");
+    if (permissionBlocked(d->permission))
+        setState(ref, ProjectionState::PermissionRequired, "provider permission required");
+    else
+        setState(ref, ProjectionState::Ready, "published");
     return ref.id;
 }
 
 Result<ProjectionId> ProjectionManager::restore(DesktopProjection persisted) {
-    if (persisted.id.isNil()) return fail(ErrorCode::InvalidArgument, "projection id required");
-    if (get(persisted.id)) return fail(ErrorCode::AlreadyExists, "projection already registered");
+    if (persisted.id.isNil())
+        return fail(ErrorCode::InvalidArgument, "projection id required");
+    if (get(persisted.id))
+        return fail(ErrorCode::AlreadyExists, "projection already registered");
     persisted.endpoint = endpoint_;
-    persisted.state = ProjectionState::Unavailable;   // nothing is trusted until revalidated
+    persisted.state = ProjectionState::Unavailable;  // nothing is trusted until revalidated
     persisted.stateReason = "restored; awaiting revalidation";
     persisted.boundSource.reset();
     persisted.handle.reset();
@@ -131,7 +157,8 @@ std::optional<ProjectionId> ProjectionManager::liveActiveOnly(const std::string&
 
 Status ProjectionManager::start(ProjectionId id, const StartOptions& opts) {
     DesktopProjection* p = get(id);
-    if (!p) return fail(ErrorCode::NotFound, "unknown projection");
+    if (!p)
+        return fail(ErrorCode::NotFound, "unknown projection");
     switch (p->state) {
         case ProjectionState::Ready:
         case ProjectionState::ReadyButInactive:
@@ -146,7 +173,8 @@ Status ProjectionManager::start(ProjectionId id, const StartOptions& opts) {
         case ProjectionState::PermissionRequired:
             return fail(ErrorCode::PermissionDenied, "provider permission required");
         default:
-            return fail(ErrorCode::Unavailable, std::string("projection is ") + toString(p->state) + "; revalidate first");
+            return fail(ErrorCode::Unavailable,
+                        std::string("projection is ") + toString(p->state) + "; revalidate first");
     }
     const bool activeOnly = p->requestedMode == DesktopProjectionMode::ActiveOnly;
     // VDESK-006: explicit confirmation before anything touches the endpoint console.
@@ -168,7 +196,8 @@ Status ProjectionManager::start(ProjectionId id, const StartOptions& opts) {
         // No stable identity at all: the binding only holds while the enumeration handle,
         // name and ordinal are all unchanged. Any observable change means Unbound.
         const VirtualDesktopDescriptor* d = descriptor(*p->boundSource);
-        if (d && d->displayName == p->selector.displayName && d->ordinalHint == p->selector.ordinalHint) src = d;
+        if (d && d->displayName == p->selector.displayName && d->ordinalHint == p->selector.ordinalHint)
+            src = d;
     }
     if (!src) {
         p->boundSource.reset();
@@ -182,7 +211,8 @@ Status ProjectionManager::start(ProjectionId id, const StartOptions& opts) {
     }
     if (src->mode != p->requestedMode) {
         if (p->state != ProjectionState::Error) {
-            if (p->state == ProjectionState::Stopped) setState(*p, ProjectionState::Ready, "restart");
+            if (p->state == ProjectionState::Stopped)
+                setState(*p, ProjectionState::Ready, "restart");
             setState(*p, ProjectionState::Error, "provider no longer offers the requested mode");
         }
         return fail(ErrorCode::Unsupported, std::string("provider now reports ") + toString(src->mode));
@@ -221,9 +251,16 @@ Status ProjectionManager::start(ProjectionId id, const StartOptions& opts) {
     auto h = provider_.startProjection(req);
     if (!h) {
         switch (h.error().code) {
-            case ErrorCode::PermissionDenied: setState(*p, ProjectionState::PermissionRequired, "permission denied by provider"); break;
-            case ErrorCode::NotFound: p->boundSource.reset(); setState(*p, ProjectionState::Unbound, "source disappeared"); break;
-            default: setState(*p, ProjectionState::Error, "provider failed to start projection"); break;
+            case ErrorCode::PermissionDenied:
+                setState(*p, ProjectionState::PermissionRequired, "permission denied by provider");
+                break;
+            case ErrorCode::NotFound:
+                p->boundSource.reset();
+                setState(*p, ProjectionState::Unbound, "source disappeared");
+                break;
+            default:
+                setState(*p, ProjectionState::Error, "provider failed to start projection");
+                break;
         }
         return std::unexpected(h.error());
     }
@@ -233,9 +270,9 @@ Status ProjectionManager::start(ProjectionId id, const StartOptions& opts) {
     if (h->negotiatedMode != p->requestedMode || h->transport.kind == ProjectionTransportKind::None ||
         (rfb && !h->transport.loopbackOnly)) {
         (void)provider_.stopProjection(p->id, {});
-        setState(*p, ProjectionState::Error, h->negotiatedMode != p->requestedMode
-                                                 ? "provider negotiated a different mode"
-                                                 : "provider offered an unsafe transport");
+        setState(*p, ProjectionState::Error,
+                 h->negotiatedMode != p->requestedMode ? "provider negotiated a different mode"
+                                                       : "provider offered an unsafe transport");
         return fail(ErrorCode::ProtocolError, p->stateReason);
     }
     p->negotiatedMode = h->negotiatedMode;
@@ -245,32 +282,37 @@ Status ProjectionManager::start(ProjectionId id, const StartOptions& opts) {
 
 void ProjectionManager::onFirstFrame(ProjectionId id) {
     DesktopProjection* p = get(id);
-    if (p && p->state == ProjectionState::Starting && p->handle) setState(*p, ProjectionState::Live, "fresh frame");
+    if (p && p->state == ProjectionState::Starting && p->handle)
+        setState(*p, ProjectionState::Live, "fresh frame");
 }
 
 Status ProjectionManager::stop(ProjectionId id, const StopOptions& opts) {
     DesktopProjection* p = get(id);
-    if (!p) return fail(ErrorCode::NotFound, "unknown projection");
+    if (!p)
+        return fail(ErrorCode::NotFound, "unknown projection");
     Status result{};
     if (p->handle || opts.destroyVirtualOutput) {
         result = provider_.stopProjection(p->id, opts);
         p->handle.reset();
     }
-    if (canTransition(p->state, ProjectionState::Stopped)) setState(*p, ProjectionState::Stopped, "stopped by user");
+    if (canTransition(p->state, ProjectionState::Stopped))
+        setState(*p, ProjectionState::Stopped, "stopped by user");
     return result;
 }
 
 Status ProjectionManager::remove(ProjectionId id) {
     DesktopProjection* p = get(id);
-    if (!p) return fail(ErrorCode::NotFound, "unknown projection");
-    releaseTransport(*p, {});   // transport only; the endpoint desktop is never deleted
+    if (!p)
+        return fail(ErrorCode::NotFound, "unknown projection");
+    releaseTransport(*p, {});  // transport only; the endpoint desktop is never deleted
     std::erase_if(projections_, [id](const DesktopProjection& x) { return x.id == id; });
     return {};
 }
 
 Result<RebindResult> ProjectionManager::rebind(ProjectionId id) {
     DesktopProjection* p = get(id);
-    if (!p) return fail(ErrorCode::NotFound, "unknown projection");
+    if (!p)
+        return fail(ErrorCode::NotFound, "unknown projection");
     auto fresh = refreshDescriptors();
     if (!fresh) {
         p->handle.reset();
@@ -307,7 +349,8 @@ Result<RebindResult> ProjectionManager::rebind(ProjectionId id) {
         }
         return rr;
     }
-    if (p->state == ProjectionState::Ready || p->state == ProjectionState::ReadyButInactive) return rr;
+    if (p->state == ProjectionState::Ready || p->state == ProjectionState::ReadyButInactive)
+        return rr;
     // Never auto-activate, never auto-start (§14.8).
     if (p->requestedMode == DesktopProjectionMode::ActiveOnly)
         setState(*p, ProjectionState::ReadyButInactive, "revalidated; awaiting explicit activation");
@@ -318,27 +361,34 @@ Result<RebindResult> ProjectionManager::rebind(ProjectionId id) {
 
 Status ProjectionManager::confirmRebind(ProjectionId id, VirtualDesktopId chosen) {
     DesktopProjection* p = get(id);
-    if (!p) return fail(ErrorCode::NotFound, "unknown projection");
-    if (p->state == ProjectionState::Live || p->state == ProjectionState::Starting || p->state == ProjectionState::Suspended)
+    if (!p)
+        return fail(ErrorCode::NotFound, "unknown projection");
+    if (p->state == ProjectionState::Live || p->state == ProjectionState::Starting ||
+        p->state == ProjectionState::Suspended)
         return fail(ErrorCode::InvalidArgument, "stop the projection before rebinding it");
     const VirtualDesktopDescriptor* d = descriptor(chosen);
-    if (!d) return fail(ErrorCode::NotFound, "unknown virtual desktop; enumerate again");
-    if (d->mode == DesktopProjectionMode::Unsupported) return fail(ErrorCode::Unsupported, "source does not support projection");
+    if (!d)
+        return fail(ErrorCode::NotFound, "unknown virtual desktop; enumerate again");
+    if (d->mode == DesktopProjectionMode::Unsupported)
+        return fail(ErrorCode::Unsupported, "source does not support projection");
     if (d->mode != p->requestedMode)
         return fail(ErrorCode::Unsupported, std::string("source only offers ") + toString(d->mode));
     p->provider = d->provider;
     p->selector = SourceSelector::fromDescriptor(*d);
     adoptBinding(*p, *d);
-    if (permissionBlocked(d->permission)) setState(*p, ProjectionState::PermissionRequired, "provider permission required");
+    if (permissionBlocked(d->permission))
+        setState(*p, ProjectionState::PermissionRequired, "provider permission required");
     else if (p->requestedMode == DesktopProjectionMode::ActiveOnly)
         setState(*p, ProjectionState::ReadyButInactive, "rebound by user; awaiting explicit activation");
-    else setState(*p, ProjectionState::Ready, "rebound by user");
+    else
+        setState(*p, ProjectionState::Ready, "rebound by user");
     return {};
 }
 
 void ProjectionManager::onTransportLost(ProjectionId id) {
     DesktopProjection* p = get(id);
-    if (!p) return;
+    if (!p)
+        return;
     p->handle.reset();
     if (p->state == ProjectionState::Live || p->state == ProjectionState::Suspended)
         setState(*p, ProjectionState::Stale, "transport lost");
@@ -348,7 +398,8 @@ void ProjectionManager::onTransportLost(ProjectionId id) {
 
 Status ProjectionManager::onReconnected(ProjectionId id) {
     auto r = rebind(id);
-    if (!r) return std::unexpected(r.error());
+    if (!r)
+        return std::unexpected(r.error());
     return {};
 }
 
@@ -359,20 +410,27 @@ void ProjectionManager::onProviderLost() {
         p.boundSource.reset();
         switch (p.state) {
             case ProjectionState::Live:
-            case ProjectionState::Suspended: setState(p, ProjectionState::Stale, "provider lost"); break;
+            case ProjectionState::Suspended:
+                setState(p, ProjectionState::Stale, "provider lost");
+                break;
             case ProjectionState::Unbound:
             case ProjectionState::Stopped:
-            case ProjectionState::Unavailable: break;
-            default: setState(p, ProjectionState::Unavailable, "provider lost"); break;
+            case ProjectionState::Unavailable:
+                break;
+            default:
+                setState(p, ProjectionState::Unavailable, "provider lost");
+                break;
         }
     }
 }
 
 void ProjectionManager::onPermissionRevoked() {
     for (auto& p : projections_) {
-        if (!canTransition(p.state, ProjectionState::PermissionRequired)) continue;
+        if (!canTransition(p.state, ProjectionState::PermissionRequired))
+            continue;
         if (p.state == ProjectionState::Unavailable || p.state == ProjectionState::Unbound ||
-            p.state == ProjectionState::Stopped) continue;
+            p.state == ProjectionState::Stopped)
+            continue;
         releaseTransport(p, {});
         setState(p, ProjectionState::PermissionRequired, "permission revoked");
     }
@@ -380,14 +438,17 @@ void ProjectionManager::onPermissionRevoked() {
 
 void ProjectionManager::setControllerLocked(bool locked) {
     controllerLocked_ = locked;
-    for (auto& p : projections_) applyShield(p);
+    for (auto& p : projections_)
+        applyShield(p);
 }
 
 void ProjectionManager::setEndpointLocked(bool locked) {
     endpointLocked_ = locked;
     for (auto& p : projections_) {
-        if (locked && p.state == ProjectionState::Live) setState(p, ProjectionState::Suspended, "endpoint locked");
-        else if (!locked && p.state == ProjectionState::Suspended && p.handle) setState(p, ProjectionState::Live, "endpoint unlocked");
+        if (locked && p.state == ProjectionState::Live)
+            setState(p, ProjectionState::Suspended, "endpoint locked");
+        else if (!locked && p.state == ProjectionState::Suspended && p.handle)
+            setState(p, ProjectionState::Live, "endpoint unlocked");
         applyShield(p);
     }
 }

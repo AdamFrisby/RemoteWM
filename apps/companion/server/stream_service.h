@@ -1,5 +1,6 @@
 // RemoteWM native stream (ADR 0013) on the endpoint side of the companion protocol: `start_stream` (scope `stream`).
-// Shared by remotewm-companion (Linux: one remotewm-stream-host process per session) and remotewm-host (in-process capture).
+// Shared by remotewm-companion (Linux: one remotewm-stream-host process per session) and remotewm-host (in-process
+// capture).
 //
 // Keying: the session secret is the TLS exporter of the pinned mTLS connection that carried the request
 // (label "EXPORTER-remotewm-stream-v1", context = the controller's 16-byte session id). It is derived here, handed to
@@ -24,9 +25,9 @@ class Response;
 
 struct StreamConfig {
     bool enabled = false;
-    std::string display;          // Linux: X display (default $DISPLAY of the companion)
-    std::string hostPath;         // Linux: remotewm-stream-host (default: next to the running executable)
-    std::uint16_t udpPort = 0;    // 0 = ephemeral
+    std::string display;        // Linux: X display (default $DISPLAY of the companion)
+    std::string hostPath;       // Linux: remotewm-stream-host (default: next to the running executable)
+    std::uint16_t udpPort = 0;  // 0 = ephemeral
     std::string codec = "tiles-zstd";
     int maxSessions = 2;
     std::uint32_t maxFps = 60;
@@ -34,11 +35,11 @@ struct StreamConfig {
 };
 
 struct StreamSessionArgs {
-    std::string owner;                       // controller fingerprint (revocation)
+    std::string owner;  // controller fingerprint (revocation)
     std::array<std::uint8_t, 16> sessionId{};
-    std::string codec;                       // validated name, "" = default
+    std::string codec;  // validated name, "" = default
     std::uint32_t maxFps = 0;
-    tls::Bytes32 secret{};                   // SECRET: wiped by start()
+    tls::Bytes32 secret{};  // SECRET: wiped by start()
 };
 
 struct StreamSessionInfo {

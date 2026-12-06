@@ -90,12 +90,18 @@ public:
     Cancel cancelMessage() const;  // for a Failed transfer
 
     State state() const noexcept { return state_; }
-    bool finished() const noexcept { return state_ == State::Complete || state_ == State::Cancelled || state_ == State::Failed; }
+    bool finished() const noexcept {
+        return state_ == State::Complete || state_ == State::Cancelled || state_ == State::Failed;
+    }
     const std::string& error() const noexcept { return error_; }
     Stats stats() const noexcept { return stats_; }
 
 private:
-    struct Job { ReadRequest read; bool digest = false; std::uint32_t entry = 0; };
+    struct Job {
+        ReadRequest read;
+        bool digest = false;
+        std::uint32_t entry = 0;
+    };
     std::optional<Message> serve(const Job& job);
     std::optional<Message> digest(std::uint32_t entry);
     void finish(State s, std::string error = {});
@@ -114,7 +120,10 @@ private:
     Stats stats_;
     // Running SHA-256 per file over the prefix served (or hashed) so far; gaps are read from the source when
     // the digest is requested.
-    struct Hash { Sha256 sha; std::uint64_t upTo = 0; };
+    struct Hash {
+        Sha256 sha;
+        std::uint64_t upTo = 0;
+    };
     std::map<std::uint32_t, Hash> hashes_;
 };
 

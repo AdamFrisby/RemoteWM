@@ -3,9 +3,6 @@
 // the controller hello, every request recorded, Refresh answered with a fresh keyframe.
 // Include before any Qt header (the seamless headers use names Qt defines as macros).
 #pragma once
-#include "remotewm/seamless/frame_codec.h"
-#include "remotewm/seamless/protocol.h"
-
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -16,6 +13,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "remotewm/seamless/frame_codec.h"
+#include "remotewm/seamless/protocol.h"
 
 namespace remotewm_core_test {
 
@@ -29,7 +29,8 @@ public:
         sa.sun_family = AF_UNIX;
         std::memcpy(sa.sun_path, path_.c_str(), std::min(path_.size(), sizeof(sa.sun_path) - 1));
         listener_ = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        ok_ = listener_ >= 0 && ::bind(listener_, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0 && ::listen(listener_, 4) == 0;
+        ok_ = listener_ >= 0 && ::bind(listener_, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0 &&
+              ::listen(listener_, 4) == 0;
         thread_ = std::thread([this] { run(); });
     }
     ~FakeSeamlessAgent() {
@@ -37,7 +38,8 @@ public:
         ::shutdown(listener_, SHUT_RDWR);
         {
             std::lock_guard lock(mutex_);
-            if (conn_ >= 0) ::shutdown(conn_, SHUT_RDWR);
+            if (conn_ >= 0)
+                ::shutdown(conn_, SHUT_RDWR);
         }
         thread_.join();
         ::close(listener_);
@@ -46,7 +48,9 @@ public:
     bool ok() const { return ok_; }
     const std::string& path() const { return path_; }
     // The byte every pixel of window `id` holds in the keyframe number `n` (1-based) sent for it.
-    static std::uint8_t fill(remotewm::seamless::RemoteWindowId id, int n) { return static_cast<std::uint8_t>(id * 16 + n); }
+    static std::uint8_t fill(remotewm::seamless::RemoteWindowId id, int n) {
+        return static_cast<std::uint8_t>(id * 16 + n);
+    }
 
     std::vector<remotewm::seamless::Request> requests() const {
         std::lock_guard lock(mutex_);
@@ -55,7 +59,8 @@ public:
     int count(remotewm::seamless::Request::Kind kind, remotewm::seamless::RemoteWindowId window) const {
         std::lock_guard lock(mutex_);
         int n = 0;
-        for (const auto& r : requests_) n += r.kind == kind && r.window == window ? 1 : 0;
+        for (const auto& r : requests_)
+            n += r.kind == kind && r.window == window ? 1 : 0;
         return n;
     }
     // The tier most recently requested for `window`, or nullopt.
@@ -63,7 +68,8 @@ public:
         std::lock_guard lock(mutex_);
         std::optional<remotewm::seamless::StreamTier> out;
         for (const auto& r : requests_)
-            if (r.kind == remotewm::seamless::Request::Kind::SetTier && r.window == window) out = r.tier;
+            if (r.kind == remotewm::seamless::Request::Kind::SetTier && r.window == window)
+                out = r.tier;
         return out;
     }
     int keyframesSent(remotewm::seamless::RemoteWindowId window) const {
@@ -76,7 +82,8 @@ private:
     void run() {
         while (!stop_) {
             const int c = ::accept4(listener_, nullptr, nullptr, SOCK_CLOEXEC);
-            if (c < 0) break;
+            if (c < 0)
+                break;
             {
                 std::lock_guard lock(mutex_);
                 conn_ = c;
@@ -94,7 +101,8 @@ private:
         std::size_t off = 0;
         while (off < s.size()) {
             const ssize_t n = ::send(c, s.data() + off, s.size() - off, MSG_NOSIGNAL);
-            if (n <= 0) return false;
+            if (n <= 0)
+                return false;
             off += static_cast<std::size_t>(n);
         }
         return true;
@@ -104,9 +112,12 @@ private:
         char ch;
         for (;;) {
             const ssize_t n = ::read(c, &ch, 1);
-            if (n != 1) return false;
-            if (ch == '\n') return true;
-            if (out->size() < (1u << 16)) out->push_back(ch);
+            if (n != 1)
+                return false;
+            if (ch == '\n')
+                return true;
+            if (out->size() < (1u << 16))
+                out->push_back(ch);
         }
     }
     std::string keyframe(remotewm::seamless::RemoteWindowId id) {
@@ -118,7 +129,9 @@ private:
         remotewm::seamless::FrameEncoder e;
         std::vector<std::byte> px(std::size_t{kWidth} * kHeight * 4, std::byte{fill(id, n)});
         e.begin(id, 1, kWidth, kHeight, remotewm::seamless::kFrameKeyframe);
-        (void)e.addRect(remotewm::seamless::Rect{0, 0, static_cast<std::int32_t>(kWidth), static_cast<std::int32_t>(kHeight)}, px.data(), std::size_t{kWidth} * 4);
+        (void)e.addRect(
+            remotewm::seamless::Rect{0, 0, static_cast<std::int32_t>(kWidth), static_cast<std::int32_t>(kHeight)},
+            px.data(), std::size_t{kWidth} * 4);
         return e.finish(true);
     }
     void serve(int c) {
@@ -127,7 +140,8 @@ private:
         h.version = 1;
         h.agent = "fake-core-test/1";
         h.mode = SeamlessMode::RegionCarved;
-        h.caps = {"window_list", "focus", "raise", "close", "minimise", "move_resize", "per_window_pixels", "input", "cursor"};
+        h.caps = {"window_list",       "focus", "raise", "close", "minimise", "move_resize",
+                  "per_window_pixels", "input", "cursor"};
         h.desktopWidth = 800;
         h.desktopHeight = 600;
         h.maxVersion = 2;
@@ -139,37 +153,47 @@ private:
             w.id = id;
             w.title = id == 5 ? "five" : "six";
             w.appId = "fake";
-            w.rect = {static_cast<std::int32_t>(id) * 10, 20, static_cast<std::int32_t>(kWidth), static_cast<std::int32_t>(kHeight)};
+            w.rect = {static_cast<std::int32_t>(id) * 10, 20, static_cast<std::int32_t>(kWidth),
+                      static_cast<std::int32_t>(kHeight)};
             w.state.mapped = true;
             w.stacking = static_cast<std::uint32_t>(id);
             snap.windows.push_back(w);
         }
-        if (!say(c, encode(h) + encode(snap))) return;
+        if (!say(c, encode(h) + encode(snap)))
+            return;
         std::string line;
-        if (!readLine(c, &line)) return;
+        if (!readLine(c, &line))
+            return;
         auto hello = parseRequest(line);
-        if (!hello || hello->kind != Request::Kind::Hello) return;
+        if (!hello || hello->kind != Request::Kind::Hello)
+            return;
         HelloAck ack;
         ack.req = hello->req;
         ack.frames = hello->hello.frames;
         ack.encoding = PixelEncoding::Zlib;
         ack.input = hello->hello.input;
         ack.cursor = ack.frames;
-        if (!say(c, encode(ack))) return;
-        if (ack.frames && (!say(c, keyframe(5)) || !say(c, keyframe(6)))) return;
+        if (!say(c, encode(ack)))
+            return;
+        if (ack.frames && (!say(c, keyframe(5)) || !say(c, keyframe(6))))
+            return;
         while (readLine(c, &line)) {
             auto req = parseRequest(line);
-            if (!req) continue;
+            if (!req)
+                continue;
             {
                 std::lock_guard lock(mutex_);
                 requests_.push_back(*req);
             }
-            if (req->kind == Request::Kind::Refresh && (req->window == 5 || req->window == 6) && !say(c, keyframe(req->window))) return;
+            if (req->kind == Request::Kind::Refresh && (req->window == 5 || req->window == 6) &&
+                !say(c, keyframe(req->window)))
+                return;
             if (req->req != 0 && req->kind != Request::Kind::SyncAck) {
                 RequestResult rr;
                 rr.req = req->req;
                 rr.ok = true;
-                if (!say(c, encode(rr))) return;
+                if (!say(c, encode(rr)))
+                    return;
             }
         }
     }

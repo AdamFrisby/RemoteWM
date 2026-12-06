@@ -45,7 +45,7 @@ public:
     // terminates the session command and Xvnc; it also works after a detach, for the projection
     // that was attached last.
     Status stopProjection(ProjectionId, const StopOptions& = {}) override;
-    Status activateForActiveOnly(VirtualDesktopId) override;   // Unsupported: not an active-only provider
+    Status activateForActiveOnly(VirtualDesktopId) override;  // Unsupported: not an active-only provider
     ProjectionCapabilities capabilities() const override;
 
     // Introspection (tests/diagnostics).

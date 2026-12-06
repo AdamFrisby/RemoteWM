@@ -1,8 +1,8 @@
+#include "remotewm/transfer/messages.h"
+
 #include <gtest/gtest.h>
 
 #include <random>
-
-#include "remotewm/transfer/messages.h"
 
 using namespace remotewm;
 using namespace remotewm::transfer;
@@ -11,16 +11,23 @@ namespace {
 std::vector<Message> samples() {
     const TransferId id = TransferId::random();
     Manifest m;
-    m.entries = {Entry{1, "dir", EntryKind::Directory, 0, 1700000000123456789}, Entry{2, "dir/\xC3\xA9t\xC3\xA9.txt", EntryKind::File, 12345, -5},
+    m.entries = {Entry{1, "dir", EntryKind::Directory, 0, 1700000000123456789},
+                 Entry{2, "dir/\xC3\xA9t\xC3\xA9.txt", EntryKind::File, 12345, -5},
                  Entry{7, "big.bin", EntryKind::File, 19ull << 30, 0}};
     Data d{id, 9, 2, 4096, 0, {1, 2, 3, 4, 5}};
     Digest256 sha{};
     sha[0] = 0xab;
     sha[31] = 0xcd;
-    return {Offer{id, m, true},           Offer{id, {}, false},           Accept{id},
-            ReadRequest{id, 3, 2, 99, 65536, Priority::Demand},           d,
-            ReadFailed{id, 4, "source_changed"},                           DigestRequest{id, 2},
-            DigestReply{id, 2, sha},      Complete{id},                    Cancel{id, "cancelled"},
+    return {Offer{id, m, true},
+            Offer{id, {}, false},
+            Accept{id},
+            ReadRequest{id, 3, 2, 99, 65536, Priority::Demand},
+            d,
+            ReadFailed{id, 4, "source_changed"},
+            DigestRequest{id, 2},
+            DigestReply{id, 2, sha},
+            Complete{id},
+            Cancel{id, "cancelled"},
             Pull{id}};
 }
 }  // namespace
@@ -94,18 +101,25 @@ TEST(Messages, FuzzDoesNotCrash) {
     for (int i = 0; i < 20000; ++i) {
         std::vector<std::uint8_t> bytes = encode(valid[static_cast<std::size_t>(i) % valid.size()]);
         const int flips = 1 + static_cast<int>(rng() % 4);
-        for (int k = 0; k < flips; ++k) bytes[rng() % bytes.size()] = static_cast<std::uint8_t>(rng());
-        if (rng() % 3 == 0) bytes.resize(rng() % (bytes.size() + 1));
+        for (int k = 0; k < flips; ++k)
+            bytes[rng() % bytes.size()] = static_cast<std::uint8_t>(rng());
+        if (rng() % 3 == 0)
+            bytes.resize(rng() % (bytes.size() + 1));
         if (auto r = decode(bytes)) {
             ++accepted;
-            if (auto* o = std::get_if<Offer>(&*r)) { EXPECT_TRUE(validateManifest(o->manifest)); }
+            if (auto* o = std::get_if<Offer>(&*r)) {
+                EXPECT_TRUE(validateManifest(o->manifest));
+            }
         }
     }
     for (int i = 0; i < 5000; ++i) {
         std::vector<std::uint8_t> bytes(rng() % 200);
-        for (auto& b : bytes) b = static_cast<std::uint8_t>(rng());
-        if (!bytes.empty()) bytes[0] = static_cast<std::uint8_t>(1 + rng() % 10);
-        if (bytes.size() > 1) bytes[1] = 1;
+        for (auto& b : bytes)
+            b = static_cast<std::uint8_t>(rng());
+        if (!bytes.empty())
+            bytes[0] = static_cast<std::uint8_t>(1 + rng() % 10);
+        if (bytes.size() > 1)
+            bytes[1] = 1;
         (void)decode(bytes);
     }
     SUCCEED() << accepted << " mutated messages still decoded";

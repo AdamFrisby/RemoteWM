@@ -36,7 +36,8 @@ bool validFormat(std::uint16_t f) noexcept {
 
 void copyRect(std::byte* dst, const std::byte* src, const RingGeometry& g, Rect r) noexcept {
     r = clampRect(r, g.width, g.height);
-    if (r.empty()) return;
+    if (r.empty())
+        return;
     const std::size_t rowBytes = std::size_t{r.width} * kBytesPerPixel;
     for (std::uint32_t y = r.y; y < r.y + r.height; ++y) {
         const std::size_t off = std::size_t{y} * g.stride + std::size_t{r.x} * kBytesPerPixel;
@@ -56,13 +57,15 @@ Result<RingGeometry> computeGeometry(std::uint32_t width, std::uint32_t height, 
                                      PixelFormat format, std::uint32_t stride) {
     if (!validFormat(static_cast<std::uint16_t>(format)))
         return fail(ErrorCode::InvalidArgument, "frame ring: unknown pixel format");
-    if (width == 0 || height == 0) return fail(ErrorCode::InvalidArgument, "frame ring: zero dimension");
+    if (width == 0 || height == 0)
+        return fail(ErrorCode::InvalidArgument, "frame ring: zero dimension");
     if (width > kMaxDimension || height > kMaxDimension)
         return fail(ErrorCode::ResourceExhausted, "frame ring: dimension exceeds 16384");
     if (bufferCount < kMinBuffers || bufferCount > kMaxBuffers)
         return fail(ErrorCode::InvalidArgument, "frame ring: bufferCount must be 2..3");
     const std::uint32_t minStride = width * kBytesPerPixel;  // <= 65536, cannot overflow
-    if (stride == 0) stride = minStride;
+    if (stride == 0)
+        stride = minStride;
     if (stride < minStride || stride > kMaxStride || stride % kBytesPerPixel != 0)
         return fail(ErrorCode::InvalidArgument, "frame ring: invalid stride");
 
@@ -88,24 +91,28 @@ Result<RingGeometry> computeGeometry(std::uint32_t width, std::uint32_t height, 
 std::string makeRingName(const SessionId& session, std::uint64_t generation) {
     std::string name = "/remotewm-";
     for (char c : session.toString())
-        if (c != '-') name.push_back(c);
+        if (c != '-')
+            name.push_back(c);
     name.push_back('-');
     name += std::to_string(generation);
     return name;
 }
 
 bool isValidRingName(std::string_view name) noexcept {
-    if (name.size() < 2 || name.size() > 200 || name.front() != '/') return false;
+    if (name.size() < 2 || name.size() > 200 || name.front() != '/')
+        return false;
     for (char c : name.substr(1)) {
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
                         c == '_' || c == '-';
-        if (!ok) return false;
+        if (!ok)
+            return false;
     }
     return name != "/." && name != "/..";
 }
 
 Status unlinkRing(const std::string& name) {
-    if (!isValidRingName(name)) return fail(ErrorCode::InvalidArgument, "frame ring: invalid name");
+    if (!isValidRingName(name))
+        return fail(ErrorCode::InvalidArgument, "frame ring: invalid name");
     if (::shm_unlink(name.c_str()) != 0 && errno != ENOENT)
         return fail(ErrorCode::IoError, errnoText("shm_unlink", errno));
     return {};
@@ -113,14 +120,17 @@ Status unlinkRing(const std::string& name) {
 
 // ───────────────────────────────────────────── writer ─────────────────────────────────────────────
 
-unsigned int requiredRingSeals() noexcept { return F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL; }
+unsigned int requiredRingSeals() noexcept {
+    return F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
+}
 
 // Maps and initialises a freshly created, zero-filled object of exactly geo.totalSize bytes. Consumes
 // `fd` unless keepFd (then the writer owns it). On failure the fd is closed; the caller unlinks names.
 Result<FrameRingWriter> FrameRingWriter::adopt(int fd, bool keepFd, std::string name, const RingGeometry& geo) {
     void* map = ::mmap(nullptr, static_cast<std::size_t>(geo.totalSize), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     const int mapErr = errno;
-    if (map == MAP_FAILED || !keepFd) ::close(fd);
+    if (map == MAP_FAILED || !keepFd)
+        ::close(fd);
     if (map == MAP_FAILED)
         return fail(mapErr == ENOMEM ? ErrorCode::ResourceExhausted : ErrorCode::IoError, errnoText("mmap", mapErr));
 
@@ -158,21 +168,24 @@ Result<FrameRingWriter> FrameRingWriter::createMemfd(std::uint32_t width, std::u
                                                      std::uint32_t bufferCount, PixelFormat format,
                                                      std::uint32_t stride) {
     auto geo = computeGeometry(width, height, bufferCount, format, stride);
-    if (!geo) return std::unexpected(geo.error());
+    if (!geo)
+        return std::unexpected(geo.error());
 
     // MFD_NOEXEC_SEAL (Linux >= 6.3): the object can never be made executable. Older kernels reject the
     // unknown flag with EINVAL; retry without it.
     int fd = -1;
 #ifdef MFD_NOEXEC_SEAL
     fd = ::memfd_create("remotewm-frame-ring", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
-    if (fd < 0 && errno != EINVAL) return fail(ErrorCode::IoError, errnoText("memfd_create", errno));
+    if (fd < 0 && errno != EINVAL)
+        return fail(ErrorCode::IoError, errnoText("memfd_create", errno));
 #endif
-    if (fd < 0) fd = ::memfd_create("remotewm-frame-ring", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0)
+        fd = ::memfd_create("remotewm-frame-ring", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (fd < 0) {
         const int err = errno;
         return fail(err == ENOSYS ? ErrorCode::Unsupported
                                   : (err == EMFILE || err == ENFILE || err == ENOMEM ? ErrorCode::ResourceExhausted
-                                                                                    : ErrorCode::IoError),
+                                                                                     : ErrorCode::IoError),
                     errnoText("memfd_create", err));
     }
     if (::ftruncate(fd, static_cast<off_t>(geo->totalSize)) != 0) {
@@ -192,7 +205,8 @@ Result<FrameRingWriter> FrameRingWriter::createMemfd(std::uint32_t width, std::u
 }
 
 Result<int> FrameRingWriter::dupFd() const {
-    if (fd_ < 0) return fail(ErrorCode::Unsupported, "frame ring: not a memfd ring");
+    if (fd_ < 0)
+        return fail(ErrorCode::Unsupported, "frame ring: not a memfd ring");
     const int d = ::fcntl(fd_, F_DUPFD_CLOEXEC, 0);
     if (d < 0) {
         const int err = errno;
@@ -202,11 +216,12 @@ Result<int> FrameRingWriter::dupFd() const {
 }
 
 Result<FrameRingWriter> FrameRingWriter::create(std::string name, std::uint32_t width, std::uint32_t height,
-                                                std::uint32_t bufferCount, PixelFormat format,
-                                                std::uint32_t stride) {
-    if (!isValidRingName(name)) return fail(ErrorCode::InvalidArgument, "frame ring: invalid name");
+                                                std::uint32_t bufferCount, PixelFormat format, std::uint32_t stride) {
+    if (!isValidRingName(name))
+        return fail(ErrorCode::InvalidArgument, "frame ring: invalid name");
     auto geo = computeGeometry(width, height, bufferCount, format, stride);
-    if (!geo) return std::unexpected(geo.error());
+    if (!geo)
+        return std::unexpected(geo.error());
 
     const int fd = ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
     if (fd < 0) {
@@ -230,10 +245,13 @@ Result<FrameRingWriter> FrameRingWriter::create(std::string name, std::uint32_t 
     return w;
 }
 
-FrameRingWriter::FrameRingWriter(FrameRingWriter&& o) noexcept { *this = std::move(o); }
+FrameRingWriter::FrameRingWriter(FrameRingWriter&& o) noexcept {
+    *this = std::move(o);
+}
 
 FrameRingWriter& FrameRingWriter::operator=(FrameRingWriter&& o) noexcept {
-    if (this == &o) return *this;
+    if (this == &o)
+        return *this;
     destroy();
     name_ = std::move(o.name_);
     fd_ = std::exchange(o.fd_, -1);
@@ -256,16 +274,21 @@ FrameRingWriter& FrameRingWriter::operator=(FrameRingWriter&& o) noexcept {
     return *this;
 }
 
-FrameRingWriter::~FrameRingWriter() { destroy(); }
+FrameRingWriter::~FrameRingWriter() {
+    destroy();
+}
 
 void FrameRingWriter::destroy() noexcept {
-    if (map_) ::munmap(map_, mapSize_);
+    if (map_)
+        ::munmap(map_, mapSize_);
     map_ = nullptr;
     header_ = nullptr;
     control_ = nullptr;
-    if (fd_ >= 0) ::close(fd_);
+    if (fd_ >= 0)
+        ::close(fd_);
     fd_ = -1;
-    if (unlinkOnDestroy_) ::shm_unlink(name_.c_str());
+    if (unlinkOnDestroy_)
+        ::shm_unlink(name_.c_str());
     unlinkOnDestroy_ = false;
 }
 
@@ -279,15 +302,18 @@ void FrameRingWriter::countDrop() noexcept {
 }
 
 std::uint64_t FrameRingWriter::acknowledgedFrame() const noexcept {
-    if (!control_) return 0;
+    if (!control_)
+        return 0;
     return std::min(control_->acknowledgedFrame.load(std::memory_order_acquire), lastSequence_);
 }
 
 std::span<std::byte> FrameRingWriter::beginFrame(BeginMode mode) {
-    if (!map_) return {};
+    if (!map_)
+        return {};
     const std::size_t bytes = static_cast<std::size_t>(geo_.bufferBytes);
     if (current_ != kNoSlot) {
-        if (mode == BeginMode::Discard) currentDiscard_ = true;
+        if (mode == BeginMode::Discard)
+            currentDiscard_ = true;
         return {slotPixels(current_), bytes};
     }
 
@@ -295,7 +321,8 @@ std::span<std::byte> FrameRingWriter::beginFrame(BeginMode mode) {
     std::uint64_t s = control_->state.load(std::memory_order_acquire);
     for (;;) {
         std::uint8_t pinned = static_cast<std::uint8_t>((s & kPinnedMask) >> kPinnedShift);
-        if (pinned >= geo_.bufferCount) pinned = kNoSlot;  // untrusted reader value
+        if (pinned >= geo_.bufferCount)
+            pinned = kNoSlot;  // untrusted reader value
         // Prefer a slot that is neither published-latest nor pinned. Safe without a state change: the
         // reader can only pin `latest`, and only we change `latest`.
         for (std::uint32_t i = 0; i < geo_.bufferCount; ++i) {
@@ -304,11 +331,13 @@ std::span<std::byte> FrameRingWriter::beginFrame(BeginMode mode) {
                 break;
             }
         }
-        if (chosen != kNoSlot) break;
+        if (chosen != kNoSlot)
+            break;
         // Two buffers, reader holds one, the other is the unconsumed latest: withdraw it atomically.
         const std::uint64_t ns = (s & ~(kLatestMask | kFreshBit)) | kNoSlot;
         if (control_->state.compare_exchange_weak(s, ns, std::memory_order_acq_rel, std::memory_order_acquire)) {
-            if (s & kFreshBit) countDrop();
+            if (s & kFreshBit)
+                countDrop();
             chosen = latest_;
             break;
         }
@@ -326,7 +355,8 @@ std::span<std::byte> FrameRingWriter::beginFrame(BeginMode mode) {
         if (!slotWritten_[chosen] || slotStale_[chosen].full) {
             std::memcpy(dst, src, bytes);
         } else {
-            for (const Rect& r : slotStale_[chosen].rects) copyRect(dst, src, geo_, r);
+            for (const Rect& r : slotStale_[chosen].rects)
+                copyRect(dst, src, geo_, r);
         }
         slotWritten_[chosen] = true;
         slotStale_[chosen] = Damage{};
@@ -340,13 +370,15 @@ Status FrameRingWriter::publish(std::span<const Rect> dirtyRects, bool full, con
     const std::uint8_t slot = current_;
     const std::uint64_t seq = lastSequence_ + 1;
 
-    Damage damage = normalizeDamage(dirtyRects, full || currentDiscard_ || lastSequence_ == 0, geo_.width,
-                                    geo_.height, kMaxDirtyRects);
+    Damage damage = normalizeDamage(dirtyRects, full || currentDiscard_ || lastSequence_ == 0, geo_.width, geo_.height,
+                                    kMaxDirtyRects);
 
     // Track what the other slots now miss relative to this (soon latest) frame.
     for (std::uint32_t i = 0; i < geo_.bufferCount; ++i) {
-        if (i == slot) continue;
-        if (slotWritten_[i]) mergeDamage(slotStale_[i], damage, kMaxDirtyRects);
+        if (i == slot)
+            continue;
+        if (slotWritten_[i])
+            mergeDamage(slotStale_[i], damage, kMaxDirtyRects);
     }
     slotWritten_[slot] = true;
     slotStale_[slot] = Damage{};
@@ -357,11 +389,13 @@ Status FrameRingWriter::publish(std::span<const Rect> dirtyRects, bool full, con
         history_.clear();
     } else {
         std::erase_if(history_, [ack](const HistoryEntry& e) { return e.sequence <= ack; });
-        while (history_.size() >= kMaxDamageHistory) history_.erase(history_.begin());
+        while (history_.size() >= kMaxDamageHistory)
+            history_.erase(history_.begin());
     }
     history_.push_back(HistoryEntry{seq, damage});
     Damage combined;
-    for (const HistoryEntry& e : history_) mergeDamage(combined, e.damage, kMaxDirtyRects);
+    for (const HistoryEntry& e : history_)
+        mergeDamage(combined, e.damage, kMaxDirtyRects);
     const std::uint64_t base = history_.front().sequence - 1;
 
     auto& meta = header_->slotMeta[slot];
@@ -372,7 +406,8 @@ Status FrameRingWriter::publish(std::span<const Rect> dirtyRects, bool full, con
     meta.flags = combined.full ? layout::kSlotFlagFull : 0u;
     const std::size_t n = combined.full ? 0 : std::min(combined.rects.size(), kMaxDirtyRects);
     meta.rectCount = static_cast<std::uint32_t>(n);
-    for (std::size_t i = 0; i < n; ++i) meta.rects[i] = combined.rects[i];
+    for (std::size_t i = 0; i < n; ++i)
+        meta.rects[i] = combined.rects[i];
     meta.generation.store((meta.generation.load(std::memory_order_relaxed) | 1u) + 1u, std::memory_order_release);
 
     header_->publishedFrame.store(seq, std::memory_order_release);
@@ -383,7 +418,8 @@ Status FrameRingWriter::publish(std::span<const Rect> dirtyRects, bool full, con
         if (control_->state.compare_exchange_weak(s, ns, std::memory_order_acq_rel, std::memory_order_acquire))
             break;
     }
-    if ((s & kFreshBit) && latest_ != kNoSlot) countDrop();  // previous frame was never consumed
+    if ((s & kFreshBit) && latest_ != kNoSlot)
+        countDrop();  // previous frame was never consumed
 
     latest_ = slot;
     current_ = kNoSlot;
@@ -395,17 +431,18 @@ Status FrameRingWriter::publish(std::span<const Rect> dirtyRects, bool full, con
 // ───────────────────────────────────────────── reader ─────────────────────────────────────────────
 
 Result<FrameRingReader> FrameRingReader::open(const std::string& name) {
-    if (!isValidRingName(name)) return fail(ErrorCode::InvalidArgument, "frame ring: invalid name");
+    if (!isValidRingName(name))
+        return fail(ErrorCode::InvalidArgument, "frame ring: invalid name");
     // O_RDWR is required only for the small control region; everything else is mapped read-only.
     const int fd = ::shm_open(name.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0);
     if (fd < 0) {
         const int err = errno;
-        return fail(err == ENOENT ? ErrorCode::NotFound
-                                  : (err == EACCES ? ErrorCode::PermissionDenied : ErrorCode::IoError),
-                    errnoText("shm_open", err));
+        return fail(
+            err == ENOENT ? ErrorCode::NotFound : (err == EACCES ? ErrorCode::PermissionDenied : ErrorCode::IoError),
+            errnoText("shm_open", err));
     }
     // /dev/shm is a shared namespace: only trust objects this user created, readable by nobody else.
-    struct stat st {};
+    struct stat st{};
     if (::fstat(fd, &st) != 0) {
         const int err = errno;
         ::close(fd);
@@ -422,7 +459,8 @@ namespace {
 
 // Seal / access-mode checks shared by checkRingFd and openFd. Does not consume fd.
 Status checkSealedMemfd(int fd) {
-    if (fd < 0) return fail(ErrorCode::InvalidArgument, "frame ring: invalid fd");
+    if (fd < 0)
+        return fail(ErrorCode::InvalidArgument, "frame ring: invalid fd");
     // F_GET_SEALS fails with EINVAL on objects that do not support sealing (regular files, pipes, ...).
     // shm_open() objects and memfds created without MFD_ALLOW_SEALING report F_SEAL_SEAL alone, i.e.
     // "can never be sealed against shrinking": rejected by the mask check below.
@@ -442,9 +480,11 @@ Status checkSealedMemfd(int fd) {
 }  // namespace
 
 Status checkRingFd(int fd, std::uint64_t announcedBytes) {
-    if (auto st = checkSealedMemfd(fd); !st) return st;
-    struct stat st {};
-    if (::fstat(fd, &st) != 0) return fail(ErrorCode::IoError, errnoText("fstat", errno));
+    if (auto st = checkSealedMemfd(fd); !st)
+        return st;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0)
+        return fail(ErrorCode::IoError, errnoText("fstat", errno));
     const auto maxGeo = computeGeometry(kMaxDimension, kMaxDimension, kMaxBuffers);
     const std::uint64_t maxSize = maxGeo ? maxGeo->totalSize : 0;
     if (!S_ISREG(st.st_mode) || st.st_size < static_cast<off_t>(kPixelsOffset) ||
@@ -457,7 +497,8 @@ Status checkRingFd(int fd, std::uint64_t announcedBytes) {
 
 Result<FrameRingReader> FrameRingReader::openFd(int fd) {
     if (auto st = checkSealedMemfd(fd); !st) {
-        if (fd >= 0) ::close(fd);
+        if (fd >= 0)
+            ::close(fd);
         return std::unexpected(st.error());
     }
     return openValidated(fd, true);
@@ -465,7 +506,7 @@ Result<FrameRingReader> FrameRingReader::openFd(int fd) {
 
 // Consumes fd. `sealedMemfd`: the object can no longer change size, so the size must match exactly.
 Result<FrameRingReader> FrameRingReader::openValidated(int fd, bool sealedMemfd) {
-    struct stat st {};
+    struct stat st{};
     if (::fstat(fd, &st) != 0) {
         const int err = errno;
         ::close(fd);
@@ -512,16 +553,24 @@ Result<FrameRingReader> FrameRingReader::openValidated(int fd, bool sealedMemfd)
         ::close(fd);
         return fail(ErrorCode::ProtocolError, std::string("frame ring: ") + why);
     };
-    if (snap.magic != kRingMagic) return reject("bad magic");
-    if (snap.version != kRingVersion) return reject("unsupported version");
-    if (!validFormat(snap.pixelFormat)) return reject("unknown pixel format");
+    if (snap.magic != kRingMagic)
+        return reject("bad magic");
+    if (snap.version != kRingVersion)
+        return reject("unsupported version");
+    if (!validFormat(snap.pixelFormat))
+        return reject("unknown pixel format");
     auto geo = computeGeometry(snap.width, snap.height, snap.bufferCount, static_cast<PixelFormat>(snap.pixelFormat),
                                snap.stride);
-    if (!geo || snap.stride == 0) return reject("invalid geometry");
-    if (snap.controlOffset != kControlOffset || snap.pixelsOffset != kPixelsOffset) return reject("bad offsets");
-    if (snap.slotSpacing != geo->slotSpacing || snap.totalSize != geo->totalSize) return reject("bad sizes");
-    if (geo->totalSize > fileSize) return reject("object smaller than declared geometry");
-    if (sealedMemfd && geo->totalSize != fileSize) return reject("object size differs from declared geometry");
+    if (!geo || snap.stride == 0)
+        return reject("invalid geometry");
+    if (snap.controlOffset != kControlOffset || snap.pixelsOffset != kPixelsOffset)
+        return reject("bad offsets");
+    if (snap.slotSpacing != geo->slotSpacing || snap.totalSize != geo->totalSize)
+        return reject("bad sizes");
+    if (geo->totalSize > fileSize)
+        return reject("object smaller than declared geometry");
+    if (sealedMemfd && geo->totalSize != fileSize)
+        return reject("object size differs from declared geometry");
 
     // Stage 2: real mappings, sized from the VALIDATED geometry (never from shared fields again).
     const std::size_t mapSize = static_cast<std::size_t>(geo->totalSize);
@@ -550,10 +599,13 @@ Result<FrameRingReader> FrameRingReader::openValidated(int fd, bool sealedMemfd)
     return r;
 }
 
-FrameRingReader::FrameRingReader(FrameRingReader&& o) noexcept { *this = std::move(o); }
+FrameRingReader::FrameRingReader(FrameRingReader&& o) noexcept {
+    *this = std::move(o);
+}
 
 FrameRingReader& FrameRingReader::operator=(FrameRingReader&& o) noexcept {
-    if (this == &o) return *this;
+    if (this == &o)
+        return *this;
     destroy();
     geo_ = o.geo_;
     map_ = std::exchange(o.map_, nullptr);
@@ -570,12 +622,17 @@ FrameRingReader& FrameRingReader::operator=(FrameRingReader&& o) noexcept {
     return *this;
 }
 
-FrameRingReader::~FrameRingReader() { destroy(); }
+FrameRingReader::~FrameRingReader() {
+    destroy();
+}
 
 void FrameRingReader::destroy() noexcept {
-    if (control_ && held_ != kNoSlot) release();
-    if (controlMap_) ::munmap(controlMap_, kPixelsOffset - kControlOffset);
-    if (map_) ::munmap(const_cast<void*>(map_), mapSize_);
+    if (control_ && held_ != kNoSlot)
+        release();
+    if (controlMap_)
+        ::munmap(controlMap_, kPixelsOffset - kControlOffset);
+    if (map_)
+        ::munmap(const_cast<void*>(map_), mapSize_);
     controlMap_ = nullptr;
     map_ = nullptr;
     header_ = nullptr;
@@ -599,14 +656,17 @@ void FrameRingReader::unpin() noexcept {
 }
 
 bool FrameRingReader::stillValid() const noexcept {
-    if (!header_ || held_ == kNoSlot) return false;
+    if (!header_ || held_ == kNoSlot)
+        return false;
     return header_->slotMeta[held_].generation.load(std::memory_order_acquire) == heldGeneration_;
 }
 
 bool FrameRingReader::release() noexcept {
-    if (!control_ || held_ == kNoSlot) return false;
+    if (!control_ || held_ == kNoSlot)
+        return false;
     const bool valid = stillValid();
-    if (!valid) ++torn_;
+    if (!valid)
+        ++torn_;
     unpin();
     if (heldSequence_ > acked_) {
         acked_ = heldSequence_;
@@ -617,14 +677,17 @@ bool FrameRingReader::release() noexcept {
 }
 
 std::optional<FrameView> FrameRingReader::acquireLatest(AcquireMode mode) {
-    if (!control_) return std::nullopt;
+    if (!control_)
+        return std::nullopt;
 
     std::uint8_t latest = kNoSlot;
     std::uint64_t s = control_->state.load(std::memory_order_acquire);
     for (;;) {
         latest = static_cast<std::uint8_t>(s & kLatestMask);
-        if (latest >= geo_.bufferCount) return std::nullopt;  // none published (or garbage index)
-        if (!(s & kFreshBit) && mode == AcquireMode::NewOnly) return std::nullopt;
+        if (latest >= geo_.bufferCount)
+            return std::nullopt;  // none published (or garbage index)
+        if (!(s & kFreshBit) && mode == AcquireMode::NewOnly)
+            return std::nullopt;
         const std::uint64_t ns =
             (s & ~(kPinnedMask | kFreshBit)) | (static_cast<std::uint64_t>(latest) << kPinnedShift);
         if (control_->state.compare_exchange_weak(s, ns, std::memory_order_acq_rel, std::memory_order_acquire))
@@ -652,7 +715,8 @@ std::optional<FrameView> FrameRingReader::acquireLatest(AcquireMode mode) {
         view.dirtyRects.reserve(rectCount);
         for (std::uint32_t i = 0; i < rectCount; ++i) {
             const Rect c = clampRect(meta.rects[i], geo_.width, geo_.height);
-            if (!c.empty()) view.dirtyRects.push_back(c);
+            if (!c.empty())
+                view.dirtyRects.push_back(c);
         }
     }
     const std::uint64_t g2 = meta.generation.load(std::memory_order_acquire);

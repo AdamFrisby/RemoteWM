@@ -1,12 +1,13 @@
 // Display topology profiles (design §8.8, §11.4): the shell reports the displays it sees,
 // core fingerprints the report, selects the stored profile that matches (libs/layout) or
 // derives a new one, and serves profiles + zones so layouts persist per topology.
+#include "remotewm/layout/topology.h"
+
 #include <cmath>
 
 #include "core.h"
 #include "persist.h"
 #include "remotewm/base/log.h"
-#include "remotewm/layout/topology.h"
 
 namespace remotewm::core {
 
@@ -28,10 +29,18 @@ layout::Topology toLayout(const v1::DisplayTopology& t) {
         o.pixels = layout::PixelSize{static_cast<std::int32_t>(std::lround(o.logical.w * o.scale)),
                                      static_cast<std::int32_t>(std::lround(o.logical.h * o.scale))};
         switch (d.rotation_degrees()) {
-            case 90: o.rotation = layout::Rotation::R90; break;
-            case 180: o.rotation = layout::Rotation::R180; break;
-            case 270: o.rotation = layout::Rotation::R270; break;
-            default: o.rotation = layout::Rotation::R0; break;
+            case 90:
+                o.rotation = layout::Rotation::R90;
+                break;
+            case 180:
+                o.rotation = layout::Rotation::R180;
+                break;
+            case 270:
+                o.rotation = layout::Rotation::R270;
+                break;
+            default:
+                o.rotation = layout::Rotation::R0;
+                break;
         }
         o.primary = d.primary();
         o.refreshHz = d.refresh_mhz() ? d.refresh_mhz() / 1000.0 : 60.0;
@@ -70,24 +79,32 @@ v1::TopologyProfile Core::decorated(const v1::TopologyProfile& t) const {
 }
 
 Result<v1::TopologyProfile> Core::upsertTopology(v1::TopologyProfile t) {
-    if (t.name().empty() || t.name().size() > 256) return fail(ErrorCode::InvalidArgument, "topology name is required (<= 256 bytes)");
+    if (t.name().empty() || t.name().size() > 256)
+        return fail(ErrorCode::InvalidArgument, "topology name is required (<= 256 bytes)");
     if (t.topology().displays_size() > 32 || t.zones_size() > 64 || t.workspace_mapping_size() > 64)
         return fail(ErrorCode::ResourceExhausted, "too many displays / zones / workspace mappings");
     for (const auto& d : t.topology().displays())
-        if (d.geometry().width() == 0 || d.geometry().height() == 0 || d.geometry().width() > 65535 || d.geometry().height() > 65535)
+        if (d.geometry().width() == 0 || d.geometry().height() == 0 || d.geometry().width() > 65535 ||
+            d.geometry().height() > 65535)
             return fail(ErrorCode::InvalidArgument, "display geometry out of range");
     for (auto& z : *t.mutable_zones()) {
-        if (z.name().empty() || z.name().size() > 128) return fail(ErrorCode::InvalidArgument, "zone name is required");
-        if (!validZoneRect(z.rect())) return fail(ErrorCode::InvalidArgument, "zone '" + z.name() + "': rect must be normalised (0..1)");
-        if (persist::idFromBytes<ZoneId>(z.id()).isNil()) z.set_id(ZoneId::generate().value.toBytes());
+        if (z.name().empty() || z.name().size() > 128)
+            return fail(ErrorCode::InvalidArgument, "zone name is required");
+        if (!validZoneRect(z.rect()))
+            return fail(ErrorCode::InvalidArgument, "zone '" + z.name() + "': rect must be normalised (0..1)");
+        if (persist::idFromBytes<ZoneId>(z.id()).isNil())
+            z.set_id(ZoneId::generate().value.toBytes());
     }
     for (const auto& [rule, ws] : t.workspace_mapping())
-        if (!workspaces_.count(ws)) return fail(ErrorCode::InvalidArgument, "workspace_mapping '" + rule + "' names an unknown workspace");
-    if (persist::idFromBytes<TopologyProfileId>(t.id()).isNil()) t.set_id(TopologyProfileId::generate().value.toBytes());
+        if (!workspaces_.count(ws))
+            return fail(ErrorCode::InvalidArgument, "workspace_mapping '" + rule + "' names an unknown workspace");
+    if (persist::idFromBytes<TopologyProfileId>(t.id()).isNil())
+        t.set_id(TopologyProfileId::generate().value.toBytes());
     // The fingerprint is always derived from the displays (clients cannot desynchronise it).
     t.set_fingerprint(t.topology().displays_size() ? layout::fingerprint(toLayout(t.topology())) : std::string());
     t.set_active(false);
-    if (auto st = persist::saveTopology(*store_, t); !st) return std::unexpected(st.error());
+    if (auto st = persist::saveTopology(*store_, t); !st)
+        return std::unexpected(st.error());
     topologies_[t.id()] = t;
     count("topologies_upserted");
     v1::StateEvent ev;
@@ -98,12 +115,15 @@ Result<v1::TopologyProfile> Core::upsertTopology(v1::TopologyProfile t) {
 
 Status Core::deleteTopology(const std::string& key) {
     auto it = topologies_.find(key);
-    if (it == topologies_.end()) return fail(ErrorCode::NotFound, "no such topology profile");
-    if (auto st = store_->topologies.remove(persist::idFromBytes<TopologyProfileId>(key)); !st) return st;
+    if (it == topologies_.end())
+        return fail(ErrorCode::NotFound, "no such topology profile");
+    if (auto st = store_->topologies.remove(persist::idFromBytes<TopologyProfileId>(key)); !st)
+        return st;
     v1::StateEvent ev;
     *ev.mutable_topology_changed()->mutable_topology() = it->second;
     ev.mutable_topology_changed()->set_removed(true);
-    if (activeTopology_ == key) activeTopology_.clear();
+    if (activeTopology_ == key)
+        activeTopology_.clear();
     topologies_.erase(it);
     // Workspaces bound to the profile lose the binding (storage nulls the reference too).
     for (auto& [wk, w] : workspaces_)
@@ -116,13 +136,15 @@ Status Core::deleteTopology(const std::string& key) {
 }
 
 void Core::setActiveTopology(const std::string& key) {
-    if (activeTopology_ == key) return;
+    if (activeTopology_ == key)
+        return;
     const std::string previous = activeTopology_;
     activeTopology_ = key;
     count("topology_activations");
     for (const auto& k : {previous, key}) {
         auto it = topologies_.find(k);
-        if (it == topologies_.end()) continue;
+        if (it == topologies_.end())
+            continue;
         v1::StateEvent ev;
         *ev.mutable_topology_changed()->mutable_topology() = decorated(it->second);
         broadcast(std::move(ev));
@@ -146,7 +168,8 @@ void Core::onDisplayTopology(const v1::DisplayTopology& t) {
     std::vector<layout::TopologyProfile> profiles;
     std::vector<std::string> keys;
     for (const auto& [k, p] : topologies_) {
-        if (p.topology().displays_size() == 0) continue;
+        if (p.topology().displays_size() == 0)
+            continue;
         if (p.fingerprint() == fp) {  // exact arrangement seen before
             setActiveTopology(k);
             return;
@@ -163,21 +186,26 @@ void Core::onDisplayTopology(const v1::DisplayTopology& t) {
     if (sel.decision == layout::MatchDecision::PromptUser && sel.profileIndex >= 0) {
         const auto& p = topologies_[keys[static_cast<std::size_t>(sel.profileIndex)]];
         setActiveTopology({});
-        notify("info", "Displays resemble topology profile '" + p.name() + "'; activate it (topology.activate) or save a new one");
+        notify("info", "Displays resemble topology profile '" + p.name() +
+                           "'; activate it (topology.activate) or save a new one");
         return;
     }
     const auto derived = layout::deriveProfile(current);
     v1::TopologyProfile np;
     std::string name = "Displays";
-    for (const auto& d : t.displays()) name += " " + std::to_string(d.geometry().width()) + "x" + std::to_string(d.geometry().height());
+    for (const auto& d : t.displays())
+        name += " " + std::to_string(d.geometry().width()) + "x" + std::to_string(d.geometry().height());
     np.set_name(name.substr(0, 200));
     *np.mutable_topology() = t;
     for (const auto& z : derived.zones) {
-        if (z.display == "*" || z.display.find('+') != std::string::npos) continue;  // display groups: shell-defined
+        if (z.display == "*" || z.display.find('+') != std::string::npos)
+            continue;  // display groups: shell-defined
         int index = -1;
         for (std::size_t i = 0; i < derived.displays.size(); ++i)
-            if (derived.displays[i].alias == z.display) index = static_cast<int>(i);
-        if (index < 0 || index >= t.displays_size()) continue;
+            if (derived.displays[i].alias == z.display)
+                index = static_cast<int>(i);
+        if (index < 0 || index >= t.displays_size())
+            continue;
         auto* nz = np.add_zones();
         nz->set_name(z.name);
         nz->set_display_key(t.displays(index).key());

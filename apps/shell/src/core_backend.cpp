@@ -327,9 +327,9 @@ CoreBackend::~CoreBackend() {
     for (const auto& [id, sess] : m_sessions)
         workerBytesSent += sess.metrics().bytes_sent();
     remotewm::log::info("shell.core", "input_stats",
-                   {{"envelopes_sent", std::to_string(m_inputSequence)},
-                    {"sessions_bytes_sent_metric", std::to_string(workerBytesSent)},
-                    {"rings_opened_from_fd", std::to_string(m_ringsFromFd)}});
+                        {{"envelopes_sent", std::to_string(m_inputSequence)},
+                         {"sessions_bytes_sent_metric", std::to_string(workerBytesSent)},
+                         {"rings_opened_from_fd", std::to_string(m_ringsFromFd)}});
     for (auto it = m_pendingEndpoints.begin(); it != m_pendingEndpoints.end(); ++it) {
         wipe(it->secret);
         wipe(it->gatewaySecret);
@@ -352,8 +352,8 @@ void CoreBackend::request(v1::ClientToCore& msg, Reply reply) {
     if (reply)
         m_replies.insert(id, std::move(reply));
     // Requests that carry a secret are serialised into a buffer that is wiped after the write.
-    const bool sensitive = msg.has_set_credential() || msg.has_unlock_vault() || msg.has_relay_enrol() ||
-                           msg.has_clipboard_data();
+    const bool sensitive =
+        msg.has_set_credential() || msg.has_unlock_vault() || msg.has_relay_enrol() || msg.has_clipboard_data();
     if (auto s = sensitive ? m_client.sendSensitive(msg) : m_client.send(msg); !s)
         m_replies.remove(id);
 }
@@ -508,7 +508,8 @@ void CoreBackend::applySnapshot(const v1::Snapshot& snap) {
             syncWindowIcon(key, w);
         }
     }
-    if (snap.status().has_client() && snap.status().client().SerializeAsString() != m_clientIdentity.SerializeAsString()) {
+    if (snap.status().has_client() &&
+        snap.status().client().SerializeAsString() != m_clientIdentity.SerializeAsString()) {
         m_clientIdentity = snap.status().client();
         emit clientIdentityChanged();
     }
@@ -758,7 +759,8 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
                     src.setCursorHidden(true);
                 } else if (c.has_system_default() && c.system_default()) {
                     src.setCursorDefault();
-                    if (c.has_position()) src.setCursorPosition(c.position().x(), c.position().y(), true);
+                    if (c.has_position())
+                        src.setCursorPosition(c.position().x(), c.position().y(), true);
                 } else if (c.has_position()) {
                     src.setCursorPosition(c.position().x(), c.position().y(), true);
                 }
@@ -857,12 +859,12 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
                 emit notification(S("success"), S("Remote desktop resized"),
                                   S("%1 is now %2 × %3").arg(name).arg(dr.result().width()).arg(dr.result().height()));
             else
-                emit notification(S("warn"), S("Remote resize was not applied"),
-                                  name + S(": ") + errorText(dr.result().error()) +
-                                      (dr.result().width() ? S(" · desktop stays %1 × %2")
-                                                                 .arg(dr.result().width())
-                                                                 .arg(dr.result().height())
-                                                           : QString()));
+                emit notification(
+                    S("warn"), S("Remote resize was not applied"),
+                    name + S(": ") + errorText(dr.result().error()) +
+                        (dr.result().width()
+                             ? S(" · desktop stays %1 × %2").arg(dr.result().width()).arg(dr.result().height())
+                             : QString()));
             scheduleRebuild();
             break;
         }
@@ -887,7 +889,9 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
             break;
         }
         case E::kTransferChanged:
-        case E::kTransferConfirmation: onTransferEvent(ev); break;  // file drag and drop (core_backend_transfers.cpp)
+        case E::kTransferConfirmation:
+            onTransferEvent(ev);
+            break;  // file drag and drop (core_backend_transfers.cpp)
         case E::kUiCommand: {
             QVariantMap args;
             for (const auto& [k, v] : ev.ui_command().args())
@@ -1117,16 +1121,17 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
                         ? static_cast<int>(s->metrics().round_trip_ms())
                         : -1;
     QVariantList caps;
-    const bool audioCapable = s && s->has_audio() && s->audio().support() != "unsupported" &&
-                              !s->audio().support().empty();
+    const bool audioCapable =
+        s && s->has_audio() && s->audio().support() != "unsupported" && !s->audio().support().empty();
     if (s && s->has_capabilities()) {
         const auto& c = s->capabilities();
         auto cap = [&](const char* key, const char* label, bool ok, const QString& why = {}) {
-            caps.push_back(QVariantMap{
-                {S("key"), S(key)},
-                {S("label"), S(label)},
-                {S("supported"), ok},
-                {S("reason"), ok ? QString() : why.isEmpty() ? S("Not supported by this endpoint mode") : why}});
+            caps.push_back(QVariantMap{{S("key"), S(key)},
+                                       {S("label"), S(label)},
+                                       {S("supported"), ok},
+                                       {S("reason"), ok              ? QString()
+                                                     : why.isEmpty() ? S("Not supported by this endpoint mode")
+                                                                     : why}});
         };
         cap("video", "Remote display", c.has_video());
         cap("input", "Keyboard and pointer", c.has_input());
@@ -1135,8 +1140,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         cap("audio", "Remote audio", s->has_audio() ? audioCapable : c.has_audio(),
             s->has_audio() && !audioCapable ? Q(s->audio().detail()).left(160) : QString());
         cap("session", "Session persistence", c.has_session());
-        cap("projection", "Virtual desktop projection",
-            c.has_virtual_desktops() || !e.companion_id().empty(),
+        cap("projection", "Virtual desktop projection", c.has_virtual_desktops() || !e.companion_id().empty(),
             S("Needs a companion on the endpoint (enrol one from this inspector)"));
         const QString seamless = Q(s->seamless_mode());
         cap("seamless", "Seamless application windows", !seamless.isEmpty() && seamless != S("unsupported"),
@@ -1160,11 +1164,10 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
                                                {S("primary"), m.primary()},
                                                {S("scale"), static_cast<int>(m.scale_percent())}});
         if (s->has_last_display_result())
-            displayResult = s->last_display_result().applied()
-                                ? S("applied: %1 × %2")
-                                      .arg(s->last_display_result().width())
-                                      .arg(s->last_display_result().height())
-                                : S("not applied: ") + errorText(s->last_display_result().error());
+            displayResult =
+                s->last_display_result().applied()
+                    ? S("applied: %1 × %2").arg(s->last_display_result().width()).arg(s->last_display_result().height())
+                    : S("not applied: ") + errorText(s->last_display_result().error());
     }
     QString companionName;
     for (const auto& r : m_relays)
@@ -1185,82 +1188,81 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
             kept = at;
         lastFrameAt = kept;
     }
-    QVariantMap row{{S("id"), hexId(e.id())},
-                    {S("kind"), S("endpoint")},
-                    {S("name"), Q(e.display_name()).left(64)},
-                    {S("alias"), Q(e.alias()).left(32)},
-                    {S("os"), os},
-                    {S("protocol"), proto},
-                    {S("sessionMode"), console ? S("console") : S("session")},
-                    {S("sessionModeLabel"), console ? S("Console mirror") : S("Session")},
-                    {S("state"), state},
-                    {S("stateDetail"), detail},
-                    {S("freshness"), fresh},
-                    // What core says regardless of a mapped desktop ring: windows with surfaces of their own
-                    // (a tier-1 host without a desktop session has no desktop surface at all, ADR 0011).
-                    {S("windowFreshness"), s ? freshnessOf(*s, true) : fresh},
-                    {S("stale"), s && s->stale()},
-                    {S("acceptsInput"), connected && s && isLive(s->state()) && !shielded()},
-                    {S("trustZone"), zoneName(e.trust_zone(), e.trust_zone_name())},
-                    {S("protectedZone"), e.trust_zone() == v1::TRUST_ZONE_RESTRICTED},
-                    {S("slot"), static_cast<int>(std::min<quint32>(e.slot(), 9))},
-                    {S("colour"), colour},
-                    {S("latencyMs"), rtt},
-                    {S("health"), rtt < 0    ? S("unknown")
-                                  : rtt < 20 ? S("good")
-                                  : rtt < 60 ? S("degraded")
-                                             : S("bad")},
-                    {S("frameAgeSec"), s ? static_cast<int>(std::min<quint64>(s->last_frame_age_ms() / 1000, 864000)) : 0},
-                    {S("lastFrameAt"), lastFrameAt},
-                    {S("address"),
-                     profile && !profile->host().empty()
-                         ? Q(profile->host()) + (profile->port() ? S(":%1").arg(profile->port()) : QString())
-                         : (e.addresses_size() ? Q(e.addresses(0)) : QString())},
-                    {S("surfaceId"), surface},
-                    {S("sessionId"), s ? hexId(s->id()) : QString()},
-                    {S("autoTile"), s != nullptr},
-                    {S("canWake"), !e.wake_on_lan().mac_address().empty()},
-                    {S("relativePointer"), s && s->capabilities().video().relative_pointer()},
-                    {S("dynamicResolution"), s && s->capabilities().video().dynamic_resolution()},
-                    {S("identityState"), identityState},
-                    {S("capabilities"), caps},
-                    {S("virtualDesktops"), desktops},
-                    {S("desktopsStatus"), desktopsStatus},
-                    {S("seamlessMode"), s ? Q(s->seamless_mode()) : Q(e.status().seamless_mode())},
-                    {S("seamlessDetail"), parseSeamlessDetail(e.status().seamless_detail()).detail},
-                    // owner | observer (another controller owns input: view only) | unavailable | "" (not said)
-                    {S("seamlessInput"), parseSeamlessDetail(e.status().seamless_detail()).input},
-                    {S("seamlessInputReason"), parseSeamlessDetail(e.status().seamless_detail()).reason},
-                    {S("driveDirectory"), s ? Q(s->drive_directory()).left(400) : QString()},
-                    {S("driveReadOnly"), s && s->drive_read_only()},
-                    {S("driveMode"), !profile ? S("off")
-                                     : profile->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_ONLY ? S("ro")
-                                     : profile->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_WRITE
-                                         ? S("rw")
-                                         : S("off")},
-                    {S("gateway"), profile && !profile->gateway_host().empty()
-                                       ? Q(profile->gateway_host()) +
-                                             (profile->gateway_port() ? S(":%1").arg(profile->gateway_port()) : QString())
-                                       : QString()},
-                    {S("monitors"), monitors},
-                    {S("displayResult"), displayResult},
-                    {S("hasCompanion"), !e.companion_id().empty()},
-                    {S("companionName"), companionName},
-                    {S("companionScopes"), scopes},
-                    {S("remoteWidth"), size.width()},
-                    {S("remoteHeight"), size.height()},
-                    // ADR 0011: agentless_rdp | agentless_rdp_remoteapp | agentless_vnc | remotewm_host | ""
-                    {S("tier"), Q(e.status().tier()).left(40)},
-                    {S("tierLabel"), Q(e.status().tier_label()).left(80)},
-                    {S("tierUpgrade"), Q(e.status().tier_upgrade()).left(600)},
-                    // agent | rail | "": where this endpoint's seamless windows come from ("" = shown as a desktop)
-                    {S("seamlessSource"), Q(e.status().seamless_source()).left(16)},
-                    // ADR 0013: remotewm_stream | rdp | vnc | agent_only | ... and why (native stream or its fallback)
-                    {S("displayTransport"), Q(e.status().display_transport()).left(24)},
-                    {S("displayTransportDetail"), Q(e.status().display_transport_detail()).left(300)},
-                    {S("streamAvailable"), e.status().stream_available()},
-                    {S("railState"), s ? Q(s->rail_state()).left(16) : QString()},
-                    {S("railDetail"), s ? Q(s->rail_detail()).left(300) : QString()}};
+    QVariantMap row{
+        {S("id"), hexId(e.id())},
+        {S("kind"), S("endpoint")},
+        {S("name"), Q(e.display_name()).left(64)},
+        {S("alias"), Q(e.alias()).left(32)},
+        {S("os"), os},
+        {S("protocol"), proto},
+        {S("sessionMode"), console ? S("console") : S("session")},
+        {S("sessionModeLabel"), console ? S("Console mirror") : S("Session")},
+        {S("state"), state},
+        {S("stateDetail"), detail},
+        {S("freshness"), fresh},
+        // What core says regardless of a mapped desktop ring: windows with surfaces of their own
+        // (a tier-1 host without a desktop session has no desktop surface at all, ADR 0011).
+        {S("windowFreshness"), s ? freshnessOf(*s, true) : fresh},
+        {S("stale"), s && s->stale()},
+        {S("acceptsInput"), connected && s && isLive(s->state()) && !shielded()},
+        {S("trustZone"), zoneName(e.trust_zone(), e.trust_zone_name())},
+        {S("protectedZone"), e.trust_zone() == v1::TRUST_ZONE_RESTRICTED},
+        {S("slot"), static_cast<int>(std::min<quint32>(e.slot(), 9))},
+        {S("colour"), colour},
+        {S("latencyMs"), rtt},
+        {S("health"), rtt < 0    ? S("unknown")
+                      : rtt < 20 ? S("good")
+                      : rtt < 60 ? S("degraded")
+                                 : S("bad")},
+        {S("frameAgeSec"), s ? static_cast<int>(std::min<quint64>(s->last_frame_age_ms() / 1000, 864000)) : 0},
+        {S("lastFrameAt"), lastFrameAt},
+        {S("address"), profile && !profile->host().empty()
+                           ? Q(profile->host()) + (profile->port() ? S(":%1").arg(profile->port()) : QString())
+                           : (e.addresses_size() ? Q(e.addresses(0)) : QString())},
+        {S("surfaceId"), surface},
+        {S("sessionId"), s ? hexId(s->id()) : QString()},
+        {S("autoTile"), s != nullptr},
+        {S("canWake"), !e.wake_on_lan().mac_address().empty()},
+        {S("relativePointer"), s && s->capabilities().video().relative_pointer()},
+        {S("dynamicResolution"), s && s->capabilities().video().dynamic_resolution()},
+        {S("identityState"), identityState},
+        {S("capabilities"), caps},
+        {S("virtualDesktops"), desktops},
+        {S("desktopsStatus"), desktopsStatus},
+        {S("seamlessMode"), s ? Q(s->seamless_mode()) : Q(e.status().seamless_mode())},
+        {S("seamlessDetail"), parseSeamlessDetail(e.status().seamless_detail()).detail},
+        // owner | observer (another controller owns input: view only) | unavailable | "" (not said)
+        {S("seamlessInput"), parseSeamlessDetail(e.status().seamless_detail()).input},
+        {S("seamlessInputReason"), parseSeamlessDetail(e.status().seamless_detail()).reason},
+        {S("driveDirectory"), s ? Q(s->drive_directory()).left(400) : QString()},
+        {S("driveReadOnly"), s && s->drive_read_only()},
+        {S("driveMode"), !profile                                                                ? S("off")
+                         : profile->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_ONLY  ? S("ro")
+                         : profile->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_WRITE ? S("rw")
+                                                                                                 : S("off")},
+        {S("gateway"), profile && !profile->gateway_host().empty()
+                           ? Q(profile->gateway_host()) +
+                                 (profile->gateway_port() ? S(":%1").arg(profile->gateway_port()) : QString())
+                           : QString()},
+        {S("monitors"), monitors},
+        {S("displayResult"), displayResult},
+        {S("hasCompanion"), !e.companion_id().empty()},
+        {S("companionName"), companionName},
+        {S("companionScopes"), scopes},
+        {S("remoteWidth"), size.width()},
+        {S("remoteHeight"), size.height()},
+        // ADR 0011: agentless_rdp | agentless_rdp_remoteapp | agentless_vnc | remotewm_host | ""
+        {S("tier"), Q(e.status().tier()).left(40)},
+        {S("tierLabel"), Q(e.status().tier_label()).left(80)},
+        {S("tierUpgrade"), Q(e.status().tier_upgrade()).left(600)},
+        // agent | rail | "": where this endpoint's seamless windows come from ("" = shown as a desktop)
+        {S("seamlessSource"), Q(e.status().seamless_source()).left(16)},
+        // ADR 0013: remotewm_stream | rdp | vnc | agent_only | ... and why (native stream or its fallback)
+        {S("displayTransport"), Q(e.status().display_transport()).left(24)},
+        {S("displayTransportDetail"), Q(e.status().display_transport_detail()).left(300)},
+        {S("streamAvailable"), e.status().stream_available()},
+        {S("railState"), s ? Q(s->rail_state()).left(16) : QString()},
+        {S("railDetail"), s ? Q(s->rail_detail()).left(300) : QString()}};
     audioFields(s, &row);
     return row;
 }
@@ -1308,19 +1310,19 @@ QVariantList CoreBackend::desktopRows(const v1::Endpoint& e, QVariantMap* status
             note = Q(st.unsupported_reason()).left(200);
         QString provenance = Q(d.provider().empty() ? st.provider() : d.provider()).left(64);
         provenance += S(" · ") + stabilityLabel(d.identity_stability());
-        provenance += S(" · observed ") + clockLabel(d.last_observed_unix_ms()) + (st.from_cache() ? S(" (cached)") : QString());
-        out.push_back(QVariantMap{
-            {S("id"), hexId(d.id())},
-            {S("name"), Q(d.display_name()).left(96)},
-            {S("mode"), mode},
-            {S("active"), d.active()},
-            {S("permission"), Q(d.permission_state()).left(24)},
-            {S("consoleImpact"), d.changes_physical_console() || mode == S("Active-only")},
-            {S("provenance"), provenance},
-            {S("note"), note},
-            {S("published"), pr && projectionActive(pr->state())},
-            {S("projectionId"), pr ? hexId(pr->id()) : QString()},
-            {S("projectionState"), pr ? projectionStateLabel(pr->state()) : QString()}});
+        provenance +=
+            S(" · observed ") + clockLabel(d.last_observed_unix_ms()) + (st.from_cache() ? S(" (cached)") : QString());
+        out.push_back(QVariantMap{{S("id"), hexId(d.id())},
+                                  {S("name"), Q(d.display_name()).left(96)},
+                                  {S("mode"), mode},
+                                  {S("active"), d.active()},
+                                  {S("permission"), Q(d.permission_state()).left(24)},
+                                  {S("consoleImpact"), d.changes_physical_console() || mode == S("Active-only")},
+                                  {S("provenance"), provenance},
+                                  {S("note"), note},
+                                  {S("published"), pr && projectionActive(pr->state())},
+                                  {S("projectionId"), pr ? hexId(pr->id()) : QString()},
+                                  {S("projectionState"), pr ? projectionStateLabel(pr->state()) : QString()}});
     }
     return out;
 }
@@ -1365,10 +1367,11 @@ QVariantMap CoreBackend::projectionRow(const v1::Projection& p, int slot) const 
             break;
         case v1::PROJECTION_STATE_STALE:
             fresh = surface.isEmpty() ? S("none") : S("stale");
-            overlay = (surface.isEmpty() ? S("Transport lost · no image · ") : S("Transport lost · last frame only · ")) +
-                      (!progress.isEmpty() ? progress
-                       : reattachMax > 0   ? S("automatic re-attach gave up · publish again to resume")
-                                           : S("publish again to resume"));
+            overlay =
+                (surface.isEmpty() ? S("Transport lost · no image · ") : S("Transport lost · last frame only · ")) +
+                (!progress.isEmpty() ? progress
+                 : reattachMax > 0   ? S("automatic re-attach gave up · publish again to resume")
+                                     : S("publish again to resume"));
             break;
         case v1::PROJECTION_STATE_SUSPENDED:
             fresh = S("blocked");
@@ -1420,8 +1423,8 @@ QVariantMap CoreBackend::projectionRow(const v1::Projection& p, int slot) const 
     const QString epName = e ? Q(e->display_name()).left(64) : S("unknown endpoint");
     const QString source = Q(p.source_name()).left(64);
     // §11.10: the label names endpoint and source unless the user gave the projection its own name.
-    const QString name = !p.alias().empty() ? Q(p.alias()).left(64)
-                                            : epName + S(" / ") + (source.isEmpty() ? S("desktop") : source);
+    const QString name =
+        !p.alias().empty() ? Q(p.alias()).left(64) : epName + S(" / ") + (source.isEmpty() ? S("desktop") : source);
     static const QRegularExpression colourRe(S("^#[0-9A-Fa-f]{6}$"));
     const QString colour = e && colourRe.match(Q(e->colour())).hasMatch() ? Q(e->colour()) : S("#7C89A6");
     const v1::TrustZone zone = p.trust_zone() != v1::TRUST_ZONE_UNSPECIFIED ? p.trust_zone()
@@ -1434,62 +1437,61 @@ QVariantMap CoreBackend::projectionRow(const v1::Projection& p, int slot) const 
     // Whatever pixels are still mapped, only a LIVE projection on a live transport is ever presented as live.
     if (!live && (fresh == S("live") || fresh == S("quiet")))
         fresh = S("stale");
-    QVariantMap row{{S("id"), hexId(p.id())},
-                    {S("kind"), S("projection")},
-                    {S("name"), name},
-                    {S("alias"), Q(p.alias()).left(32)},
-                    {S("os"), !e                                         ? S("other")
-                              : e->os_family() == v1::OS_FAMILY_WINDOWS ? S("windows")
-                              : e->os_family() == v1::OS_FAMILY_MACOS   ? S("macos")
-                              : e->os_family() == v1::OS_FAMILY_LINUX   ? S("linux")
-                                                                        : S("other")},
-                    {S("protocol"), S("RFB")},
-                    {S("sessionMode"), S("projection")},
-                    {S("sessionModeLabel"), S("Projection")},
-                    {S("state"), state},
-                    {S("stateDetail"), detail},
-                    {S("overlayText"), overlay},
-                    {S("freshness"), fresh},
-                    {S("stale"), (s && s->stale()) || (!live && !surface.isEmpty())},
-                    {S("needsConfirmation"), needsConfirm},
-                    {S("reattachAttempt"), p.state() == v1::PROJECTION_STATE_STALE ||
-                                                   p.state() == v1::PROJECTION_STATE_STARTING
-                                               ? reattach
-                                               : 0},
-                    {S("reattachMax"), reattachMax},
-                    {S("acceptsInput"), connected && live && !p.view_only() && !shielded()},
-                    {S("trustZone"), zoneName(zone, e ? e->trust_zone_name() : std::string())},
-                    {S("protectedZone"), zone == v1::TRUST_ZONE_RESTRICTED},
-                    {S("slot"), slot},
-                    {S("colour"), colour},
-                    {S("latencyMs"), -1},
-                    {S("health"), S("unknown")},
-                    {S("frameAgeSec"), s ? static_cast<int>(std::min<quint64>(s->last_frame_age_ms() / 1000, 864000)) : 0},
-                    {S("lastFrameAt"), 0},
-                    {S("address"), epName},
-                    {S("surfaceId"), surface},
-                    {S("sessionId"), s ? hexId(s->id()) : QString()},
-                    {S("autoTile"), afterPublish},
-                    {S("canWake"), false},
-                    {S("relativePointer"), false},
-                    {S("dynamicResolution"), false},
-                    {S("identityState"), QString()},
-                    {S("capabilities"), QVariantList{}},
-                    {S("virtualDesktops"), QVariantList{}},
-                    {S("desktopsStatus"), QVariantMap{}},
-                    {S("remoteWidth"), size.width()},
-                    {S("remoteHeight"), size.height()},
-                    {S("projectionId"), hexId(p.id())},
-                    {S("projectionState"), projectionStateLabel(p.state())},
-                    {S("sourceEndpointId"), hexId(p.endpoint_id())},
-                    {S("sourceEndpointName"), epName},
-                    {S("sourceName"), source},
-                    {S("modeLabel"), modeLabel(p.negotiated_mode() != v1::DESKTOP_PROJECTION_MODE_UNSUPPORTED
-                                                   ? p.negotiated_mode()
-                                                   : p.requested_mode())},
-                    {S("consoleImpact"), p.changes_physical_console()},
-                    {S("viewOnly"), p.view_only()},
-                    {S("provider"), Q(p.provider()).left(64)}};
+    QVariantMap row{
+        {S("id"), hexId(p.id())},
+        {S("kind"), S("projection")},
+        {S("name"), name},
+        {S("alias"), Q(p.alias()).left(32)},
+        {S("os"), !e                                        ? S("other")
+                  : e->os_family() == v1::OS_FAMILY_WINDOWS ? S("windows")
+                  : e->os_family() == v1::OS_FAMILY_MACOS   ? S("macos")
+                  : e->os_family() == v1::OS_FAMILY_LINUX   ? S("linux")
+                                                            : S("other")},
+        {S("protocol"), S("RFB")},
+        {S("sessionMode"), S("projection")},
+        {S("sessionModeLabel"), S("Projection")},
+        {S("state"), state},
+        {S("stateDetail"), detail},
+        {S("overlayText"), overlay},
+        {S("freshness"), fresh},
+        {S("stale"), (s && s->stale()) || (!live && !surface.isEmpty())},
+        {S("needsConfirmation"), needsConfirm},
+        {S("reattachAttempt"),
+         p.state() == v1::PROJECTION_STATE_STALE || p.state() == v1::PROJECTION_STATE_STARTING ? reattach : 0},
+        {S("reattachMax"), reattachMax},
+        {S("acceptsInput"), connected && live && !p.view_only() && !shielded()},
+        {S("trustZone"), zoneName(zone, e ? e->trust_zone_name() : std::string())},
+        {S("protectedZone"), zone == v1::TRUST_ZONE_RESTRICTED},
+        {S("slot"), slot},
+        {S("colour"), colour},
+        {S("latencyMs"), -1},
+        {S("health"), S("unknown")},
+        {S("frameAgeSec"), s ? static_cast<int>(std::min<quint64>(s->last_frame_age_ms() / 1000, 864000)) : 0},
+        {S("lastFrameAt"), 0},
+        {S("address"), epName},
+        {S("surfaceId"), surface},
+        {S("sessionId"), s ? hexId(s->id()) : QString()},
+        {S("autoTile"), afterPublish},
+        {S("canWake"), false},
+        {S("relativePointer"), false},
+        {S("dynamicResolution"), false},
+        {S("identityState"), QString()},
+        {S("capabilities"), QVariantList{}},
+        {S("virtualDesktops"), QVariantList{}},
+        {S("desktopsStatus"), QVariantMap{}},
+        {S("remoteWidth"), size.width()},
+        {S("remoteHeight"), size.height()},
+        {S("projectionId"), hexId(p.id())},
+        {S("projectionState"), projectionStateLabel(p.state())},
+        {S("sourceEndpointId"), hexId(p.endpoint_id())},
+        {S("sourceEndpointName"), epName},
+        {S("sourceName"), source},
+        {S("modeLabel"),
+         modeLabel(p.negotiated_mode() != v1::DESKTOP_PROJECTION_MODE_UNSUPPORTED ? p.negotiated_mode()
+                                                                                  : p.requested_mode())},
+        {S("consoleImpact"), p.changes_physical_console()},
+        {S("viewOnly"), p.view_only()},
+        {S("provider"), Q(p.provider()).left(64)}};
     audioFields(s, &row);
     return row;
 }
@@ -1595,9 +1597,8 @@ void CoreBackend::rebuild() {
     };
     for (const auto& [key, w] : m_windows) {
         const auto sit = m_sessions.find(w.session_id());
-        if (sit == m_sessions.end() ||
-            (w.state_flags() != 0 &&
-             !(w.state_flags() & (v1::WINDOW_STATE_FLAG_VISIBLE | v1::WINDOW_STATE_FLAG_MINIMIZED))))
+        if (sit == m_sessions.end() || (w.state_flags() != 0 && !(w.state_flags() & (v1::WINDOW_STATE_FLAG_VISIBLE |
+                                                                                     v1::WINDOW_STATE_FLAG_MINIMIZED))))
             continue;
         const bool popup = (w.state_flags() & v1::WINDOW_STATE_FLAG_POPUP) != 0;
         if (w.rect().width() > 16384 || w.rect().height() > 16384 ||
@@ -2183,9 +2184,9 @@ void CoreBackend::saveTopologyProfile(const remotewm::layout::TopologyProfile& p
     for (const auto& z : profile.zones) {
         auto* pz = t->add_zones();
         // Zone ids are global in core's store: scope the profile's zones to the profile.
-        pz->set_id(
-            remotewm::layout::deterministicUuid("topology-zone:" + profile.id.toString() + ":" + z.display + ":" + z.name)
-                .toBytes());
+        pz->set_id(remotewm::layout::deterministicUuid("topology-zone:" + profile.id.toString() + ":" + z.display +
+                                                       ":" + z.name)
+                       .toBytes());
         pz->set_name(z.name);
         pz->set_display_key(z.display);
         pz->mutable_rect()->set_x(z.rect.x);
@@ -2325,8 +2326,8 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
                 // Known before asking: say so in the endpoint's own words, do not pretend to pin.
                 emit notification(S("warn"), what + S(": ") + row.value(S("name")).toString(),
                                   S("Not supported: ") + (row.value(S("audioDetail")).toString().isEmpty()
-                                                             ? S("Audio unavailable in this connection mode.")
-                                                             : row.value(S("audioDetail")).toString()));
+                                                              ? S("Audio unavailable in this connection mode.")
+                                                              : row.value(S("audioDetail")).toString()));
                 return false;
             }
         }
@@ -2340,8 +2341,8 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
                 m_audioMode = m->second;
             publishAudio();
             if (id == S("audio.mute_all"))
-                emit notification(S("info"), m_audioMode == "mute_all" ? S("All remote audio muted")
-                                                                       : S("Remote audio unmuted"), {});
+                emit notification(
+                    S("info"), m_audioMode == "mute_all" ? S("All remote audio muted") : S("Remote audio unmuted"), {});
             else if (id == S("audio.follow_focus"))
                 emit notification(S("info"), S("Audio follows focus"), {});
             else if (const auto p = res.find("pinned"); p != res.end())
@@ -2434,14 +2435,12 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
             if (r.error().code() != v1::ERROR_CODE_OK)
                 emit notification(S("error"), S("Remove projection"), errorText(r.error()));
             else
-                emit notification(S("info"), S("Projection removed"),
-                                  S("The desktop on the endpoint is untouched"));
+                emit notification(S("info"), S("Projection removed"), S("The desktop on the endpoint is untouched"));
         });
         return true;
     }
     if (id == S("projection.focus"))
-        return coreCommand("projection.focus",
-                           {{"projection", args.value(S("projectionId")).toString().toStdString()}},
+        return coreCommand("projection.focus", {{"projection", args.value(S("projectionId")).toString().toStdString()}},
                            S("Focus projection"));
 
     if (id == S("dev.fakeEndpoint")) {
@@ -2776,7 +2775,8 @@ void CoreBackend::enrolCompanion(const QVariantMap& spec, const QString& code) {
             e->set_companion_id(relay.id());
             request(up, [this, endpointId](const v1::Response& ur) {
                 if (ur.error().code() != v1::ERROR_CODE_OK) {
-                    emit notification(S("warn"), S("Companion not associated with the endpoint"), errorText(ur.error()));
+                    emit notification(S("warn"), S("Companion not associated with the endpoint"),
+                                      errorText(ur.error()));
                     return;
                 }
                 m_desktops.erase(endpointId);
@@ -2823,7 +2823,7 @@ void CoreBackend::sendKey(const remotewm::SessionId& session, const remotewm::in
     k->set_repeat(ev.repeat);
     k->set_active_modifiers(ev.modifiers);  // remotewm::input::Mod bits equal ModifierMask bits
     k->set_preference(ev.usage == remotewm::input::kNoUsage ? v1::INPUT_ENCODING_PREFERENCE_UNICODE
-                                                       : v1::INPUT_ENCODING_PREFERENCE_PHYSICAL);
+                                                            : v1::INPUT_ENCODING_PREFERENCE_PHYSICAL);
     k->set_window_id(windowId);
     if (windowId != 0) {
         // A seamless window with its own stream gets keys through the agent, which injects keysyms: the symbol
@@ -2853,8 +2853,8 @@ void CoreBackend::sendKey(const remotewm::SessionId& session, const remotewm::in
     fire(msg);
 }
 
-void CoreBackend::sendPointer(const remotewm::SessionId& session, const remotewm::input::PointerEvent& ev, quint32 buttons,
-                              quint64 windowId, const QString& surfaceId) {
+void CoreBackend::sendPointer(const remotewm::SessionId& session, const remotewm::input::PointerEvent& ev,
+                              quint32 buttons, quint64 windowId, const QString& surfaceId) {
     using remotewm::input::PointerButton;
     const std::string sid = session.value.toBytes();
     if (!m_sessions.count(sid) || shielded())
@@ -2924,19 +2924,18 @@ QVariantMap CoreBackend::endpointSpec(const QString& endpointId) const {
             {S("host"), p && !p->host().empty() ? Q(p->host()) : (e.addresses_size() ? Q(e.addresses(0)) : QString())},
             {S("port"), p ? static_cast<int>(p->port()) : 0},
             {S("username"), p ? Q(p->username()) : QString()},
-            {S("sessionMode"), p && p->session_mode() != v1::SESSION_MODE_SESSION &&
-                                       p->session_mode() != v1::SESSION_MODE_UNKNOWN
-                                   ? S("console")
-                                   : S("session")},
+            {S("sessionMode"),
+             p && p->session_mode() != v1::SESSION_MODE_SESSION && p->session_mode() != v1::SESSION_MODE_UNKNOWN
+                 ? S("console")
+                 : S("session")},
             {S("wolMac"), Q(e.wake_on_lan().mac_address())},
             {S("trustZone"), e.trust_zone() == v1::TRUST_ZONE_RESTRICTED ? S("production")
                              : e.trust_zone() == v1::TRUST_ZONE_PERSONAL ? S("personal")
                                                                          : S("work")},
-            {S("driveRedirection"), !p                                                           ? S("off")
-                                    : p->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_ONLY ? S("ro")
-                                    : p->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_WRITE
-                                        ? S("rw")
-                                        : S("off")},
+            {S("driveRedirection"), !p                                                                ? S("off")
+                                    : p->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_ONLY  ? S("ro")
+                                    : p->drive_redirection() == v1::DRIVE_REDIRECTION_MODE_READ_WRITE ? S("rw")
+                                                                                                      : S("off")},
             {S("gatewayHost"), p ? Q(p->gateway_host()) : QString()},
             {S("gatewayPort"), p ? static_cast<int>(p->gateway_port()) : 0},
             {S("gatewayUsername"), p ? Q(p->gateway_username()) : QString()},
@@ -3144,8 +3143,9 @@ void CoreBackend::finishEndpointCredential(const QString& requestId) {
         const bool gateway = st.gateway;
         request(msg, [this, endpoint, remaining, gateway](const v1::Response& r) {
             if (r.error().code() != v1::ERROR_CODE_OK || !r.has_set_credential())
-                emit notification(S("error"), gateway ? S("Gateway credential was not stored")
-                                                      : S("Credential was not stored"), errorText(r.error()));
+                emit notification(S("error"),
+                                  gateway ? S("Gateway credential was not stored") : S("Credential was not stored"),
+                                  errorText(r.error()));
             else if (endpoint->profiles_size() > 0) {
                 if (gateway)
                     endpoint->mutable_profiles(0)->set_gateway_credential_id(r.set_credential().credential().id());
@@ -3256,27 +3256,28 @@ QVariantList CoreBackend::hostStats() const {
             continue;  // one row per endpoint with a v3 agent
         const auto eit = m_epMap.find(ep);
         static const QRegularExpression colourRe(S("^#[0-9a-fA-F]{6}$"));
-        const QString colour =
-            eit != m_epMap.end() && colourRe.match(Q(eit->second.colour())).hasMatch() ? Q(eit->second.colour())
-                                                                                       : S("#7C89A6");
-        rows.push_back(QVariantMap{{S("endpointId"), hexId(ep)},
-                                   {S("endpointName"), eit != m_epMap.end() ? Q(eit->second.display_name()).left(80) : QString()},
-                                   {S("hostColor"), colour},
-                                   {S("hostname"), Q(h.hostname()).left(255)},
-                                   {S("load1"), h.load1()},
-                                   {S("load5"), h.load5()},
-                                   {S("load15"), h.load15()},
-                                   {S("cpus"), static_cast<int>(h.cpus())},
-                                   {S("cpuPct"), h.cpu_percent()},
-                                   {S("memTotal"), static_cast<double>(h.mem_total())},
-                                   {S("memAvailable"), static_cast<double>(h.mem_available())},
-                                   {S("swapTotal"), static_cast<double>(h.swap_total())},
-                                   {S("swapFree"), static_cast<double>(h.swap_free())},
-                                   {S("uptimeS"), static_cast<double>(h.uptime_s())},
-                                   {S("windows"), static_cast<int>(h.windows())},
-                                   {S("sampled"), h.sampled_unix_ms() != 0},
-                                   {S("online"), h.online()},
-                                   {S("canLaunch"), h.can_launch()}});
+        const QString colour = eit != m_epMap.end() && colourRe.match(Q(eit->second.colour())).hasMatch()
+                                   ? Q(eit->second.colour())
+                                   : S("#7C89A6");
+        rows.push_back(
+            QVariantMap{{S("endpointId"), hexId(ep)},
+                        {S("endpointName"), eit != m_epMap.end() ? Q(eit->second.display_name()).left(80) : QString()},
+                        {S("hostColor"), colour},
+                        {S("hostname"), Q(h.hostname()).left(255)},
+                        {S("load1"), h.load1()},
+                        {S("load5"), h.load5()},
+                        {S("load15"), h.load15()},
+                        {S("cpus"), static_cast<int>(h.cpus())},
+                        {S("cpuPct"), h.cpu_percent()},
+                        {S("memTotal"), static_cast<double>(h.mem_total())},
+                        {S("memAvailable"), static_cast<double>(h.mem_available())},
+                        {S("swapTotal"), static_cast<double>(h.swap_total())},
+                        {S("swapFree"), static_cast<double>(h.swap_free())},
+                        {S("uptimeS"), static_cast<double>(h.uptime_s())},
+                        {S("windows"), static_cast<int>(h.windows())},
+                        {S("sampled"), h.sampled_unix_ms() != 0},
+                        {S("online"), h.online()},
+                        {S("canLaunch"), h.can_launch()}});
     }
     return rows;
 }
@@ -3336,10 +3337,11 @@ void CoreBackend::requestAppsPage(const std::string& endpointId, quint32 offset,
             QStringList categories;
             for (const auto& c : a.categories())
                 categories.push_back(Q(c).left(48));
-            const QString icon = a.icon().empty()                 ? QString()
-                                 : a.icon_format() == "png"       ? pngToDataUrl(a.icon())
-                                 : a.icon_format() == "argb32"    ? argbToDataUrl(a.icon(), a.icon_width(), a.icon_height())
-                                                                  : QString();
+            const QString icon = a.icon().empty()           ? QString()
+                                 : a.icon_format() == "png" ? pngToDataUrl(a.icon())
+                                 : a.icon_format() == "argb32"
+                                     ? argbToDataUrl(a.icon(), a.icon_width(), a.icon_height())
+                                     : QString();
             cat.loading.push_back(QVariantMap{{S("id"), Q(a.id()).left(255)},
                                               {S("name"), Q(a.name()).left(128)},
                                               {S("generic"), Q(a.generic_name()).left(128)},
@@ -3407,8 +3409,9 @@ void CoreBackend::syncWindowIcon(const std::string& key, const v1::RemoteWindow&
         if (r.error().code() != v1::ERROR_CODE_OK || !r.has_get_window_icon())
             return;  // keep what is shown; a later serial change asks again
         const auto& icon = r.get_window_icon();
-        const QString url =
-            icon.serial() == 0 || icon.format() != "argb32" ? QString() : argbToDataUrl(icon.data(), icon.width(), icon.height());
+        const QString url = icon.serial() == 0 || icon.format() != "argb32"
+                                ? QString()
+                                : argbToDataUrl(icon.data(), icon.width(), icon.height());
         entry.serial = icon.serial() != 0 ? icon.serial() : serial;
         if (entry.url != url) {
             entry.url = url;
@@ -3645,7 +3648,8 @@ void CoreBackend::windowSizeCommand(const QString& windowId, const QString& acti
     c->set_window_id(wid);
     c->set_action(*it);
     c->set_desktop_mode(true);
-    if ((*it == v1::WINDOW_ACTION_RESIZE || *it == v1::WINDOW_ACTION_MAXIMIZE) && size.width() > 0 && size.height() > 0) {
+    if ((*it == v1::WINDOW_ACTION_RESIZE || *it == v1::WINDOW_ACTION_MAXIMIZE) && size.width() > 0 &&
+        size.height() > 0) {
         c->mutable_rect()->set_width(static_cast<quint32>(std::clamp(size.width(), 1, 16384)));
         c->mutable_rect()->set_height(static_cast<quint32>(std::clamp(size.height(), 1, 16384)));
     }

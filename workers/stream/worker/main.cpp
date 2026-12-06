@@ -8,10 +8,11 @@
 //   stream.hw_decode      true (default) | false        stream.decode_threads (default 4)
 //   stream.psk_file       udp prototype only: 32-byte key file (0600). Without it the worker asks core for the session
 //                         secret with AuthenticationRequested(PASSWORD) and receives it over the one-shot descriptor.
-//   stream.cert / stream.key   quic: own certificate + 0600 key; the sender's pin is Connect.security.pinned_fingerprint_sha256
-//   stream.cc / stream.video_streams / stream.input_datagrams   quic tuning (see remotewm/stream/quic_transport.h)
-//   stream.timing_log     path: one JSON line per decoded frame with every pipeline timestamp
-//   stream.shared_clock   true (lab only): stamp frames with the SENDER's capture time (both ends share
+//   stream.cert / stream.key   quic: own certificate + 0600 key; the sender's pin is
+//   Connect.security.pinned_fingerprint_sha256 stream.cc / stream.video_streams / stream.input_datagrams   quic tuning
+//   (see remotewm/stream/quic_transport.h) stream.timing_log     path: one JSON line per decoded frame with every
+//   pipeline timestamp stream.shared_clock   true (lab only): stamp frames with the SENDER's capture time (both ends
+//   share
 //                         CLOCK_MONOTONIC); default: the worker's own receive time, like the other workers
 // Threads: the Qt main thread owns IPC; the engine thread owns the socket, the session, the decoder and the frame ring.
 // The engine never blocks on core; input reaches it through a mutex-protected queue and an eventfd.
@@ -19,6 +20,8 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 
+#include <QCoreApplication>
+#include <QTimer>
 #include <atomic>
 #include <cstdio>
 #include <deque>
@@ -29,13 +32,8 @@
 #include <optional>
 #include <thread>
 
-#include <QCoreApplication>
-#include <QTimer>
-
 #include "common.pb.h"
 #include "frame_transport.pb.h"
-#include "worker_control.pb.h"
-
 #include "remotewm/base/ids.h"
 #include "remotewm/base/log.h"
 #include "remotewm/frame/frame_ring.h"
@@ -45,6 +43,7 @@
 #include "remotewm/stream/session.h"
 #include "remotewm/stream/transport_factory.h"
 #include "remotewm/vault/credential_delivery.h"
+#include "worker_control.pb.h"
 
 using namespace remotewm;
 namespace pb = remotewm::v1;
@@ -76,14 +75,21 @@ class Worker;
 class Engine final : public st::FrameSink {
 public:
     Engine(Worker& w, st::TransportSpec spec, st::ReceiverConfig rc, std::string timingLog, bool sharedClock)
-        : worker_(w), spec_(std::move(spec)), rc_(std::move(rc)), timingPath_(std::move(timingLog)), sharedClock_(sharedClock) {}
+        : worker_(w),
+          spec_(std::move(spec)),
+          rc_(std::move(rc)),
+          timingPath_(std::move(timingLog)),
+          sharedClock_(sharedClock) {}
     ~Engine() override { stop(); }
 
-    void start() { thread_ = std::thread([this] { run(); }); }
+    void start() {
+        thread_ = std::thread([this] { run(); });
+    }
     void stop() {
         stop_ = true;
         wake();
-        if (thread_.joinable()) thread_.join();
+        if (thread_.joinable())
+            thread_.join();
     }
     void post(st::InputEvent e) {
         {
@@ -92,21 +98,29 @@ public:
         }
         wake();
     }
-    void requestKeyframe() { keyReq_ = true; wake(); }
+    void requestKeyframe() {
+        keyReq_ = true;
+        wake();
+    }
 
     // stats (read from the Qt thread)
-    std::atomic<std::uint64_t> published{0}, decoded{0}, dropped{0}, bytesIn{0}, bytesOut{0}, rttNs{0}, decodeUsAvg{0}, inputLatUs{0};
+    std::atomic<std::uint64_t> published{0}, decoded{0}, dropped{0}, bytesIn{0}, bytesOut{0}, rttNs{0}, decodeUsAvg{0},
+        inputLatUs{0};
 
     // FrameSink (engine thread)
     std::optional<st::DecodeTarget> beginFrame(std::uint32_t w, std::uint32_t h, bool preserve) override;
     void publish(const st::DecodeResult& r, st::FrameTiming& t) override;
-    void cursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hx, std::uint16_t hy, std::span<const std::uint8_t> bgra) override;
+    void cursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hx, std::uint16_t hy,
+                     std::span<const std::uint8_t> bgra) override;
     // The controller draws its own cursor (zero-latency pointer); only visibility changes are forwarded.
     void cursorPosition(std::int32_t, std::int32_t, bool visible) override;
 
 private:
     void run();
-    void wake() { std::uint64_t one = 1; (void)!::write(efd_, &one, 8); }
+    void wake() {
+        std::uint64_t one = 1;
+        (void)!::write(efd_, &one, 8);
+    }
     void writeTiming(const st::FrameTiming& t);
 
     Worker& worker_;
@@ -128,7 +142,8 @@ private:
 // ---------------------------------------------------------------------------------------------------- worker ------
 class Worker {
 public:
-    Worker(SessionId s, QString path, std::string token) : session_(s), client_(std::move(path)), token_(std::move(token)) {}
+    Worker(SessionId s, QString path, std::string token)
+        : session_(s), client_(std::move(path)), token_(std::move(token)) {}
 
     int run() {
         client_.setAutoReconnect(false);
@@ -138,7 +153,8 @@ public:
         }
         QObject::connect(&client_, &ipc::Client::messageReceived, qApp, [this](const QByteArray& p) { onPayload(p); });
         QObject::connect(&client_, &ipc::Client::disconnected, qApp, [this] { shutdown(0, "ipc closed", false); });
-        QObject::connect(&client_, &ipc::Client::protocolError, qApp, [this](const QString&) { shutdown(4, "ipc protocol error", false); });
+        QObject::connect(&client_, &ipc::Client::protocolError, qApp,
+                         [this](const QString&) { shutdown(4, "ipc protocol error", false); });
         pb::WorkerToCore m;
         auto* h = m.mutable_hello();
         h->set_schema_version(ipc::kSchemaVersion);
@@ -155,13 +171,16 @@ public:
         std::fill(token_.begin(), token_.end(), '\0');
         metrics_.setInterval(1000);
         QObject::connect(&metrics_, &QTimer::timeout, qApp, [this] { sendMetrics(); });
-        QTimer::singleShot(10000, qApp, [this] { if (!helloAccepted_) shutdown(5, "no hello reply", false); });
+        QTimer::singleShot(10000, qApp, [this] {
+            if (!helloAccepted_)
+                shutdown(5, "no hello reply", false);
+        });
         return QCoreApplication::exec();
     }
 
     // ---- from the engine thread (queued to the Qt thread) ----
-    void postSurface(std::shared_ptr<vault::UniqueFd> fd, std::uint32_t w, std::uint32_t h, std::uint32_t stride, std::uint64_t bytes,
-                     std::uint64_t gen, std::uint64_t oldGen) {
+    void postSurface(std::shared_ptr<vault::UniqueFd> fd, std::uint32_t w, std::uint32_t h, std::uint32_t stride,
+                     std::uint64_t bytes, std::uint64_t gen, std::uint64_t oldGen) {
         toMain([=, this] {
             pb::WorkerToCore m;
             auto* s = m.mutable_frame_surface_created();
@@ -191,7 +210,8 @@ public:
             announcedGen_ = gen;
         });
     }
-    void postFrame(std::uint64_t gen, std::uint64_t seq, std::vector<frame::Rect> rects, bool full, std::uint64_t captureNs) {
+    void postFrame(std::uint64_t gen, std::uint64_t seq, std::vector<frame::Rect> rects, bool full,
+                   std::uint64_t captureNs) {
         {
             std::lock_guard lk(frameMu_);
             if (framePending_) {  // coalesce, latest wins, damage unknown => full
@@ -228,7 +248,8 @@ public:
                 send(m);
             } else if (!lastCursor_.empty()) {  // visible again: the last shape
                 pb::WorkerToCore m;
-                if (m.ParseFromString(lastCursor_)) send(m);
+                if (m.ParseFromString(lastCursor_))
+                    send(m);
             }
         });
     }
@@ -237,7 +258,12 @@ public:
     }
 
 private:
-    struct Pending { std::uint64_t gen = 0, seq = 0; std::vector<frame::Rect> rects; bool full = false; std::uint64_t captureNs = 0; };
+    struct Pending {
+        std::uint64_t gen = 0, seq = 0;
+        std::vector<frame::Rect> rects;
+        bool full = false;
+        std::uint64_t captureNs = 0;
+    };
 
     void stamp(pb::WorkerToCore& m) {
         m.set_schema_version(ipc::kSchemaVersion);
@@ -259,12 +285,19 @@ private:
     void onPayload(const QByteArray& payload) {
         ipc::ReceivedFds fds = client_.takeReceivedFds();
         auto parsed = ipc::parseMessage<pb::CoreToWorker>(payload);
-        if (!parsed) { shutdown(4, "malformed message from core", false); return; }
+        if (!parsed) {
+            shutdown(4, "malformed message from core", false);
+            return;
+        }
         pb::CoreToWorker& c = *parsed;
         if (!helloAccepted_) {
-            if (!c.has_hello_reply() || !c.hello_reply().accepted()) { shutdown(5, "hello rejected", false); return; }
+            if (!c.has_hello_reply() || !c.hello_reply().accepted()) {
+                shutdown(5, "hello rejected", false);
+                return;
+            }
             helloAccepted_ = true;
-            if (c.hello_reply().max_message_bytes()) client_.setMaxMessageBytes(c.hello_reply().max_message_bytes());
+            if (c.hello_reply().max_message_bytes())
+                client_.setMaxMessageBytes(c.hello_reply().max_message_bytes());
             pb::WorkerToCore m;
             m.mutable_worker_ready()->set_protocol(kProtocolRemoteWMStream);
             m.mutable_worker_ready()->set_worker_version(kWorkerVersion);
@@ -275,13 +308,33 @@ private:
             return;
         }
         switch (c.command_case()) {
-            case pb::CoreToWorker::kConnect: onConnect(c.connect()); break;
-            case pb::CoreToWorker::kProvideCredential: onCredential(*c.mutable_provide_credential(), fds); break;
-            case pb::CoreToWorker::kDisconnect: stopEngine(); sendState(pb::WORKER_CONNECTION_STATE_DISCONNECTED); break;
-            case pb::CoreToWorker::kRequestFullRefresh: if (engine_) engine_->requestKeyframe(); break;
-            case pb::CoreToWorker::kReleaseAllInput: if (engine_) { st::InputEvent e; e.kind = st::InputKind::ReleaseAll; engine_->post(e); } break;
-            case pb::CoreToWorker::kInput: onInput(c.input()); break;
-            case pb::CoreToWorker::kShutdown: shutdown(0, "shutdown requested", true); break;
+            case pb::CoreToWorker::kConnect:
+                onConnect(c.connect());
+                break;
+            case pb::CoreToWorker::kProvideCredential:
+                onCredential(*c.mutable_provide_credential(), fds);
+                break;
+            case pb::CoreToWorker::kDisconnect:
+                stopEngine();
+                sendState(pb::WORKER_CONNECTION_STATE_DISCONNECTED);
+                break;
+            case pb::CoreToWorker::kRequestFullRefresh:
+                if (engine_)
+                    engine_->requestKeyframe();
+                break;
+            case pb::CoreToWorker::kReleaseAllInput:
+                if (engine_) {
+                    st::InputEvent e;
+                    e.kind = st::InputKind::ReleaseAll;
+                    engine_->post(e);
+                }
+                break;
+            case pb::CoreToWorker::kInput:
+                onInput(c.input());
+                break;
+            case pb::CoreToWorker::kShutdown:
+                shutdown(0, "shutdown requested", true);
+                break;
             case pb::CoreToWorker::kRequestResolution: {  // the sender owns the desktop size in this prototype
                 pb::WorkerToCore m;
                 auto* r = m.mutable_display_request_result();
@@ -291,7 +344,8 @@ private:
                 send(m);
                 break;
             }
-            default: break;
+            default:
+                break;
         }
     }
 
@@ -310,7 +364,8 @@ private:
         rc_ = {};
         rc_.hardwareDecode = optTrue(c, "stream.hw_decode", true);
         rc_.decodeThreads = static_cast<std::uint32_t>(std::stoul(opt(c, "stream.decode_threads", "4")));
-        if (auto codec = st::parseCodecName(opt(c, "stream.codec"))) rc_.request.codec = *codec;
+        if (auto codec = st::parseCodecName(opt(c, "stream.codec")))
+            rc_.request.codec = *codec;
         rc_.request.bitrateKbps = static_cast<std::uint32_t>(std::stoul(opt(c, "stream.bitrate_kbps", "0")));
         rc_.request.maxFps = static_cast<std::uint16_t>(std::stoul(opt(c, "stream.max_fps", "0")));
         rc_.request.serial = 1;
@@ -322,7 +377,10 @@ private:
         if (spec_.kind == "udp") {
             if (const std::string f = opt(c, "stream.psk_file"); !f.empty()) {
                 auto k = st::readKeyFile(f);
-                if (!k) { failConnect(k.error().message); return; }
+                if (!k) {
+                    failConnect(k.error().message);
+                    return;
+                }
                 spec_.psk = std::move(*k);
             } else {  // the session secret comes from core over the one-shot credential descriptor
                 credRequest_ = ++credSeq_;
@@ -340,16 +398,24 @@ private:
 
     void onCredential(pb::ProvideCredential& c, ipc::ReceivedFds& fds) {
         auto secret = vault::receiveCredential(c, fds, vault::InlineSecretPolicy::Forbid);
-        if (c.request_id() != credRequest_ || !secret) { failConnect("no session secret"); return; }
+        if (c.request_id() != credRequest_ || !secret) {
+            failConnect("no session secret");
+            return;
+        }
         credRequest_ = 0;
         std::vector<std::uint8_t> key;
         const auto* p = reinterpret_cast<const unsigned char*>(secret->data());
-        if (secret->size() == 32) key.assign(p, p + 32);
+        if (secret->size() == 32)
+            key.assign(p, p + 32);
         else if (secret->size() == 64) {
             key.resize(32);
             auto nib = [](unsigned char ch) { return ch <= '9' ? ch - '0' : (ch | 0x20) - 'a' + 10; };
-            for (int i = 0; i < 32; ++i) key[i] = static_cast<std::uint8_t>(nib(p[2 * i]) << 4 | nib(p[2 * i + 1]));
-        } else { failConnect("session secret must be 32 bytes or 64 hex digits"); return; }
+            for (int i = 0; i < 32; ++i)
+                key[i] = static_cast<std::uint8_t>(nib(p[2 * i]) << 4 | nib(p[2 * i + 1]));
+        } else {
+            failConnect("session secret must be 32 bytes or 64 hex digits");
+            return;
+        }
         spec_.psk = std::move(key);
         startEngine();
     }
@@ -369,7 +435,8 @@ private:
         engine_->start();
     }
     void stopEngine() {
-        if (!engine_) return;
+        if (!engine_)
+            return;
         engine_.reset();
         if (announcedGen_) {
             pb::WorkerToCore d;
@@ -381,12 +448,20 @@ private:
     }
 
     void onInput(const pb::InputEnvelope& in) {
-        if (!engine_) return;
+        if (!engine_)
+            return;
         const std::uint64_t now = frame::monotonicNowNs();
-        if (in.has_release_all()) { st::InputEvent e; e.kind = st::InputKind::ReleaseAll; e.tNs = now; engine_->post(e); return; }
+        if (in.has_release_all()) {
+            st::InputEvent e;
+            e.kind = st::InputKind::ReleaseAll;
+            e.tNs = now;
+            engine_->post(e);
+            return;
+        }
         if (in.has_keyboard()) {
             const auto& k = in.keyboard();
-            if (k.repeat()) return;  // the sender's X server generates autorepeat from the held key
+            if (k.repeat())
+                return;  // the sender's X server generates autorepeat from the held key
             st::InputEvent e;
             e.kind = st::InputKind::Key;
             e.pressed = k.pressed();
@@ -396,12 +471,14 @@ private:
             // synthetic / offscreen controllers, which only know the HID usage).
             if (const auto sc = input::usageToRdpScancode(k.physical_usage()))
                 e.c = sc->code | (sc->extended ? 0x100u : 0u) | (sc->extended1 ? 0x200u : 0u);
-            if (e.a == 0) e.a = static_cast<std::int32_t>(input::usageToKeysym(k.physical_usage()));
+            if (e.a == 0)
+                e.a = static_cast<std::int32_t>(input::usageToKeysym(k.physical_usage()));
             e.tNs = now;
             engine_->post(e);
         } else if (in.has_pointer()) {
             const auto& p = in.pointer();
-            if (p.relative()) return;
+            if (p.relative())
+                return;
             st::InputEvent e;
             e.kind = st::InputKind::PointerAbs;
             e.a = p.x();
@@ -427,7 +504,8 @@ private:
             framePending_ = false;
             p = std::move(pend_);
         }
-        if (p.gen != announcedGen_) return;
+        if (p.gen != announcedGen_)
+            return;
         pb::WorkerToCore m;
         auto* f = m.mutable_frame_ready();
         f->set_surface_id(surfaceId_.value.toBytes());
@@ -446,7 +524,8 @@ private:
     }
 
     void sendMetrics() {
-        if (!engine_) return;
+        if (!engine_)
+            return;
         pb::WorkerToCore m;
         auto* x = m.mutable_metrics_updated();
         const std::uint64_t pubd = engine_->published.load();
@@ -464,7 +543,8 @@ private:
     }
 
     void shutdown(int code, const char* reason, bool notify) {
-        if (exiting_) return;
+        if (exiting_)
+            return;
         exiting_ = true;
         metrics_.stop();
         engine_.reset();
@@ -473,7 +553,8 @@ private:
             m.mutable_worker_exiting()->set_exit_code(code);
             m.mutable_worker_exiting()->set_reason(reason);
             send(m);
-            if (auto* c = client_.connection()) c->flush(500);
+            if (auto* c = client_.connection())
+                c->flush(500);
         }
         QCoreApplication::exit(code);
     }
@@ -511,7 +592,8 @@ void Engine::run() {
         lastFromSender = st::nowNs();
         session.onMessage(m);
     });
-    if (!timingPath_.empty()) timing_.open(timingPath_, std::ios::out | std::ios::trunc);
+    if (!timingPath_.empty())
+        timing_.open(timingPath_, std::ios::out | std::ios::trunc);
     session.setTimingCallback([this](const st::FrameTiming& ft) { writeTiming(ft); });
     worker_.postState(pb::WORKER_CONNECTION_STATE_NEGOTIATING_SECURITY, t.describe());
     bool up = false;
@@ -524,8 +606,10 @@ void Engine::run() {
         const std::uint64_t wait = next > now ? next - now : 0;  // ns resolution (QUIC pacing / NACK timers)
         const timespec ts{static_cast<time_t>(wait / 1'000'000'000ull), static_cast<long>(wait % 1'000'000'000ull)};
         ::ppoll(p, 2, &ts, nullptr);
-        if (p[0].revents & POLLIN) t.onReadable();
-        if (t.nextTimeoutNs() <= st::nowNs()) t.onTimeout();
+        if (p[0].revents & POLLIN)
+            t.onReadable();
+        if (t.nextTimeoutNs() <= st::nowNs())
+            t.onTimeout();
         if (t.failed()) {
             worker_.postState(pb::WORKER_CONNECTION_STATE_FAILED, t.failure());
             return;
@@ -544,15 +628,20 @@ void Engine::run() {
             worker_.postState(pb::WORKER_CONNECTION_STATE_FAILED, "no answer from the sender (handshake timeout)");
             return;
         }
-        if (p[1].revents & POLLIN) { std::uint64_t v; (void)!::read(efd_, &v, 8); }
+        if (p[1].revents & POLLIN) {
+            std::uint64_t v;
+            (void)!::read(efd_, &v, 8);
+        }
         std::deque<st::InputEvent> in;
         {
             std::lock_guard lk(m_);
             in.swap(input_);
         }
         if (up) {
-            for (auto& e : in) session.sendInput(e);
-            if (keyReq_.exchange(false)) session.requestKeyframe();
+            for (auto& e : in)
+                session.sendInput(e);
+            if (keyReq_.exchange(false))
+                session.requestKeyframe();
             session.tick(st::nowNs());
         }
         t.flush();
@@ -574,23 +663,28 @@ void Engine::run() {
 std::optional<st::DecodeTarget> Engine::beginFrame(std::uint32_t w, std::uint32_t h, bool preserve) {
     if (!writer_ || writer_->width() != w || writer_->height() != h) {
         auto created = frame::FrameRingWriter::createMemfd(w, h, 3, frame::PixelFormat::Bgrx8888);
-        if (!created) return std::nullopt;
+        if (!created)
+            return std::nullopt;
         auto dup = created->dupFd();
-        if (!dup) return std::nullopt;
+        if (!dup)
+            return std::nullopt;
         const std::uint64_t oldGen = writer_ ? generation_ : 0;
         writer_.emplace(std::move(*created));
         ++generation_;
-        worker_.postSurface(std::make_shared<vault::UniqueFd>(*dup), w, h, writer_->stride(), writer_->geometry().totalSize, generation_, oldGen);
+        worker_.postSurface(std::make_shared<vault::UniqueFd>(*dup), w, h, writer_->stride(),
+                            writer_->geometry().totalSize, generation_, oldGen);
     }
     auto span = writer_->beginFrame(preserve ? frame::BeginMode::PreserveLatest : frame::BeginMode::Discard);
-    if (span.empty()) return std::nullopt;
+    if (span.empty())
+        return std::nullopt;
     return st::DecodeTarget{reinterpret_cast<std::uint8_t*>(span.data()), writer_->stride(), w, h};
 }
 
 void Engine::publish(const st::DecodeResult& r, st::FrameTiming& t) {
     std::vector<frame::Rect> raw;
     raw.reserve(r.damage.size());
-    for (const auto& d : r.damage) raw.push_back(frame::Rect{d.x, d.y, d.w, d.h});
+    for (const auto& d : r.damage)
+        raw.push_back(frame::Rect{d.x, d.y, d.w, d.h});
     // Tile codecs report one rectangle per 64x64 tile: coalesce to <= kMaxDirtyRects (FrameReady carries at most
     // that many; core ignores a FrameReady with more), or "full" when that covers most of the frame anyway.
     const auto dmg = frame::normalizeDamage(raw, r.full, writer_->width(), writer_->height());
@@ -601,7 +695,8 @@ void Engine::publish(const st::DecodeResult& r, st::FrameTiming& t) {
     // (lab); otherwise the moment the frame's first datagram arrived here, as the VNC/RDP workers do.
     const std::uint64_t stampNs = sharedClock_ ? t.captureNs : (t.firstRecvNs ? t.firstRecvNs : st::nowNs());
     info.timestampNs = stampNs;
-    if (!writer_->publish(rects, full, info)) return;
+    if (!writer_->publish(rects, full, info))
+        return;
     t.publishNs = st::nowNs();
     published.fetch_add(1);
     worker_.postFrame(generation_, writer_->publishedFrame(), std::move(rects), full, stampNs);
@@ -609,23 +704,30 @@ void Engine::publish(const st::DecodeResult& r, st::FrameTiming& t) {
 
 void Engine::cursorPosition(std::int32_t, std::int32_t, bool visible) {
     const int v = visible ? 1 : 0;
-    if (v == cursorVisible_) return;
+    if (v == cursorVisible_)
+        return;
     const bool wasKnown = cursorVisible_ >= 0;
     cursorVisible_ = v;
-    if (!visible || wasKnown) worker_.postCursorHidden(!visible);
+    if (!visible || wasKnown)
+        worker_.postCursorHidden(!visible);
 }
 
-void Engine::cursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hx, std::uint16_t hy, std::span<const std::uint8_t> bgra) {
+void Engine::cursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hx, std::uint16_t hy,
+                         std::span<const std::uint8_t> bgra) {
     worker_.postCursor(w, h, hx, hy, std::string(reinterpret_cast<const char*>(bgra.data()), bgra.size()));
 }
 
 void Engine::writeTiming(const st::FrameTiming& t) {
-    if (!timing_.is_open()) return;
-    timing_ << "{\"id\":" << t.frameId << ",\"codec\":\"" << st::codecName(t.codec) << "\",\"key\":" << (t.keyframe ? 1 : 0) << ",\"bytes\":" << t.bytes
-            << ",\"frags\":" << t.fragments << ",\"recovered\":" << t.recovered << ",\"nack_rounds\":" << t.nackRounds << ",\"damage\":" << t.damageNs
-            << ",\"capture\":" << t.captureNs << ",\"encoded\":" << t.encodeDoneNs << ",\"send_first\":" << t.firstSendNs << ",\"send_last\":" << t.lastSendNs
-            << ",\"recv_first\":" << t.firstRecvNs << ",\"complete\":" << t.completeNs << ",\"decode_start\":" << t.decodeStartNs
-            << ",\"decoded\":" << t.decodeDoneNs << ",\"convert_ns\":" << t.convertNs << ",\"published\":" << t.publishNs << ",\"input_seq\":" << t.inputSeq
+    if (!timing_.is_open())
+        return;
+    timing_ << "{\"id\":" << t.frameId << ",\"codec\":\"" << st::codecName(t.codec)
+            << "\",\"key\":" << (t.keyframe ? 1 : 0) << ",\"bytes\":" << t.bytes << ",\"frags\":" << t.fragments
+            << ",\"recovered\":" << t.recovered << ",\"nack_rounds\":" << t.nackRounds << ",\"damage\":" << t.damageNs
+            << ",\"capture\":" << t.captureNs << ",\"encoded\":" << t.encodeDoneNs
+            << ",\"send_first\":" << t.firstSendNs << ",\"send_last\":" << t.lastSendNs
+            << ",\"recv_first\":" << t.firstRecvNs << ",\"complete\":" << t.completeNs
+            << ",\"decode_start\":" << t.decodeStartNs << ",\"decoded\":" << t.decodeDoneNs
+            << ",\"convert_ns\":" << t.convertNs << ",\"published\":" << t.publishNs << ",\"input_seq\":" << t.inputSeq
             << ",\"input_inject\":" << t.inputInjectNs << "}\n";
     timing_.flush();
 }
@@ -640,24 +742,40 @@ int main(int argc, char** argv) {
     bool tokenStdin = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--session-id" && i + 1 < argc) session = SessionId::parse(argv[++i]);
-        else if (a == "--ipc" && i + 1 < argc) ipcPath = QString::fromLocal8Bit(argv[++i]);
-        else if (a == "--token-stdin") tokenStdin = true;
-        else if (a == "--version") { std::printf("remotewm-stream-worker %s\n", kWorkerVersion); return 0; }
-        else { std::fputs("usage: remotewm-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n", stderr); return 2; }
+        if (a == "--session-id" && i + 1 < argc)
+            session = SessionId::parse(argv[++i]);
+        else if (a == "--ipc" && i + 1 < argc)
+            ipcPath = QString::fromLocal8Bit(argv[++i]);
+        else if (a == "--token-stdin")
+            tokenStdin = true;
+        else if (a == "--version") {
+            std::printf("remotewm-stream-worker %s\n", kWorkerVersion);
+            return 0;
+        } else {
+            std::fputs("usage: remotewm-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n", stderr);
+            return 2;
+        }
     }
-    if (!session || ipcPath.isEmpty() || !tokenStdin) { std::fputs("usage: remotewm-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n", stderr); return 2; }
+    if (!session || ipcPath.isEmpty() || !tokenStdin) {
+        std::fputs("usage: remotewm-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin\n", stderr);
+        return 2;
+    }
     std::string hex, token;
     std::getline(std::cin, hex);
     auto nib = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
     bool bad = hex.empty() || hex.size() % 2 || hex.size() > 512;
     for (std::size_t i = 0; !bad && i < hex.size(); i += 2) {
         const int hi = nib(hex[i]), lo = nib(hex[i + 1]);
-        if (hi < 0 || lo < 0) bad = true;
-        else token.push_back(static_cast<char>(hi * 16 + lo));
+        if (hi < 0 || lo < 0)
+            bad = true;
+        else
+            token.push_back(static_cast<char>(hi * 16 + lo));
     }
     std::fill(hex.begin(), hex.end(), '\0');
-    if (bad) { std::fputs("remotewm-stream-worker: invalid token on stdin\n", stderr); return 2; }
+    if (bad) {
+        std::fputs("remotewm-stream-worker: invalid token on stdin\n", stderr);
+        return 2;
+    }
     Worker w(*session, ipcPath, std::move(token));
     return w.run();
 }

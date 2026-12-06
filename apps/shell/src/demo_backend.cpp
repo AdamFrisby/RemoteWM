@@ -136,8 +136,7 @@ DemoBackend::DemoBackend(const L::Topology& desk, QObject* parent) : ShellBacken
 }
 
 DemoBackend::~DemoBackend() {
-    if (auto* reg = FrameSourceRegistry::instance())
-    {
+    if (auto* reg = FrameSourceRegistry::instance()) {
         for (const Endpoint& e : m_eps)
             reg->remove(S("surface:") + e.id);
         for (const DeskWin& w : m_desk)
@@ -302,47 +301,56 @@ QVariantMap DemoBackend::endpointRow(const Endpoint& e) const {
                            : e.latencyMs < 60 ? S("degraded")
                                               : S("bad");
     const QString fresh = e.suppressed && e.freshness == S("live") ? S("suppressed") : e.freshness;
-    return {{S("id"), e.id},
-            {S("kind"), S("endpoint")},
-            {S("desktopsStatus"),
-             QVariantMap{{S("queried"), true}, {S("provider"), S("demo")}, {S("observed"), S("now")}}},
-            {S("audioSupport"), vnc ? S("unsupported") : S("protocol_audio")},
-            {S("audioAction"), vnc ? S("unavailable") : (m_muted || sessionId(e) != m_focusSession) ? S("mute") : S("play")},
-            {S("audioReason"), vnc ? S("unsupported") : m_muted ? S("mute_all") : sessionId(e) == m_focusSession ? S("focused") : S("background")},
-            {S("audioPinned"), m_pinnedAudio == e.id},
-            {S("audioDetail"), vnc ? S("Audio unavailable in this connection mode.") : QString()},
-            {S("name"), e.name},
-            {S("alias"), e.alias},
-            {S("os"), e.os},
-            {S("protocol"), e.protocol},
-            {S("sessionMode"), e.sessionMode},
-            {S("sessionModeLabel"), console ? S("Console mirror") : S("Session")},
-            {S("state"), e.suppressed && e.state == S("Live") ? S("Output paused") : e.state},
-            {S("stateDetail"), e.detail},
-            {S("freshness"), fresh},
-            {S("acceptsInput"), e.state == S("Live") && !shielded()},
-            {S("trustZone"), e.trustZone},
-            {S("protectedZone"), e.trustZone == S("production")},
-            {S("slot"), e.slot},
-            {S("colour"), e.colour},
-            {S("latencyMs"), e.latencyMs},
-            {S("health"), health},
-            {S("frameAgeSec"), e.frameAgeSec},
-            {S("address"), e.address},
-            {S("surfaceId"), e.source ? S("surface:") + e.id : QString()},
-            {S("sessionId"), sessionId(e)},
-            {S("relativePointer"), !vnc},
-            {S("dynamicResolution"), !console},
-            {S("identityState"), QString()},
-            {S("canWake"), e.canWake},
-            {S("capabilities"), caps},
-            {S("virtualDesktops"), e.desktops},
-            {S("remoteWidth"), e.size.width()},
-            {S("remoteHeight"), e.size.height()},
-            // ADR 0011: the three demo hosts with seamless windows run remotewm-host; the rest are agentless.
-            {S("tier"), seamlessHost(e.alias) ? S("remotewm_host") : vnc ? S("agentless_vnc") : S("agentless_rdp")},
-            {S("tierLabel"), seamlessHost(e.alias) ? S("RemoteWM Host") : vnc ? S("Agentless (VNC)") : S("Agentless (RDP)")},
-            {S("seamlessSource"), seamlessHost(e.alias) ? S("agent") : QString()}};
+    return {
+        {S("id"), e.id},
+        {S("kind"), S("endpoint")},
+        {S("desktopsStatus"), QVariantMap{{S("queried"), true}, {S("provider"), S("demo")}, {S("observed"), S("now")}}},
+        {S("audioSupport"), vnc ? S("unsupported") : S("protocol_audio")},
+        {S("audioAction"), vnc                                           ? S("unavailable")
+                           : (m_muted || sessionId(e) != m_focusSession) ? S("mute")
+                                                                         : S("play")},
+        {S("audioReason"), vnc                              ? S("unsupported")
+                           : m_muted                        ? S("mute_all")
+                           : sessionId(e) == m_focusSession ? S("focused")
+                                                            : S("background")},
+        {S("audioPinned"), m_pinnedAudio == e.id},
+        {S("audioDetail"), vnc ? S("Audio unavailable in this connection mode.") : QString()},
+        {S("name"), e.name},
+        {S("alias"), e.alias},
+        {S("os"), e.os},
+        {S("protocol"), e.protocol},
+        {S("sessionMode"), e.sessionMode},
+        {S("sessionModeLabel"), console ? S("Console mirror") : S("Session")},
+        {S("state"), e.suppressed && e.state == S("Live") ? S("Output paused") : e.state},
+        {S("stateDetail"), e.detail},
+        {S("freshness"), fresh},
+        {S("acceptsInput"), e.state == S("Live") && !shielded()},
+        {S("trustZone"), e.trustZone},
+        {S("protectedZone"), e.trustZone == S("production")},
+        {S("slot"), e.slot},
+        {S("colour"), e.colour},
+        {S("latencyMs"), e.latencyMs},
+        {S("health"), health},
+        {S("frameAgeSec"), e.frameAgeSec},
+        {S("address"), e.address},
+        {S("surfaceId"), e.source ? S("surface:") + e.id : QString()},
+        {S("sessionId"), sessionId(e)},
+        {S("relativePointer"), !vnc},
+        {S("dynamicResolution"), !console},
+        {S("identityState"), QString()},
+        {S("canWake"), e.canWake},
+        {S("capabilities"), caps},
+        {S("virtualDesktops"), e.desktops},
+        {S("remoteWidth"), e.size.width()},
+        {S("remoteHeight"), e.size.height()},
+        // ADR 0011: the three demo hosts with seamless windows run remotewm-host; the rest are agentless.
+        {S("tier"), seamlessHost(e.alias) ? S("remotewm_host")
+                    : vnc                 ? S("agentless_vnc")
+                                          : S("agentless_rdp")},
+        {S("tierLabel"), seamlessHost(e.alias) ? S("RemoteWM Host")
+                         : vnc                 ? S("Agentless (VNC)")
+                                               : S("Agentless (RDP)")},
+        {S("seamlessSource"), seamlessHost(e.alias) ? S("agent") : QString()}};
 }
 
 bool DemoBackend::seamlessHost(const QString& alias) {
@@ -659,7 +667,7 @@ bool DemoBackend::invokeCommand(const QString& id, const QVariantMap& args) {
     }
     if (id == S("projection.stop")) {
         const QString pid = args.contains(S("projectionId")) ? args.value(S("projectionId")).toString()
-                                                              : args.value(S("id")).toString();
+                                                             : args.value(S("id")).toString();
         for (int i = 0; i < m_projectionRows.size(); ++i)
             if (m_projectionRows[i].toMap().value(S("id")).toString() == pid) {
                 const QString epId = m_projectionRows[i].toMap().value(S("endpointId")).toString();
@@ -709,8 +717,8 @@ void DemoBackend::sendKey(const remotewm::SessionId& session, const remotewm::in
     }
 }
 
-void DemoBackend::sendPointer(const remotewm::SessionId& session, const remotewm::input::PointerEvent& ev, quint32, quint64,
-                              const QString&) {
+void DemoBackend::sendPointer(const remotewm::SessionId& session, const remotewm::input::PointerEvent& ev, quint32,
+                              quint64, const QString&) {
     ++m_pointerEvents;
     m_lastPointer = QPointF(ev.x, ev.y);
     m_lastSession = idString(session);

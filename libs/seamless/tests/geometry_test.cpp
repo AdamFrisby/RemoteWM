@@ -1,6 +1,7 @@
 #include "remotewm/seamless/geometry.h"
 
 #include <gtest/gtest.h>
+
 #include <limits>
 
 using namespace remotewm::seamless;

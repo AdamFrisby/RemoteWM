@@ -18,8 +18,8 @@ struct KeyChord {
 };
 
 struct Command {
-    std::string id;                                            // command registry id (§23.4)
-    std::vector<std::pair<std::string, std::string>> args;     // e.g. {"slot","3"}, {"direction","left"}
+    std::string id;                                         // command registry id (§23.4)
+    std::vector<std::pair<std::string, std::string>> args;  // e.g. {"slot","3"}, {"direction","left"}
     bool operator==(const Command&) const = default;
     const std::string* arg(std::string_view name) const;
 };
@@ -65,7 +65,7 @@ inline constexpr const char* ClipboardPaste = "clipboard.paste";
 // User-rebindable keymap: plain table of chord -> command.
 class Keymap {
 public:
-    static Keymap defaults();  // complete §12.2 grammar
+    static Keymap defaults();                    // complete §12.2 grammar
     void bind(KeyChord chord, Command command);  // replaces an existing binding for the chord
     bool unbind(KeyChord chord);
     const Command* lookup(KeyChord chord) const;
@@ -77,16 +77,28 @@ private:
 };
 
 struct LeaderConfig {
-    KeyChord leader{key::Space, ModCtrl | ModAlt};      // multi-modifier chord; see presets below
-    std::uint64_t timeoutNs = 1'500'000'000;            // prefix mode ends after this
-    std::uint64_t hudDelayNs = 400'000'000;             // command HUD appears only after this delay
+    KeyChord leader{key::Space, ModCtrl | ModAlt};  // multi-modifier chord; see presets below
+    std::uint64_t timeoutNs = 1'500'000'000;        // prefix mode ends after this
+    std::uint64_t hudDelayNs = 400'000'000;         // command HUD appears only after this delay
     // <Leader><Leader> taps the leader chord on the remote. With a modifier chord (Ctrl+Space) the second Leader is
     // the full chord pressed afresh; the bare key (<Leader> Space) resolves through the keymap first, so a binding
     // on the Leader key is reachable, and only an unbound bare key is treated as the pass-through.
     bool doubleLeaderSendsLeader = true;
-    static LeaderConfig hyperCapsLock() { LeaderConfig c; c.leader = {key::CapsLock, 0}; return c; }
-    static LeaderConfig functionKey(Usage fkey = key::F13) { LeaderConfig c; c.leader = {fkey, 0}; return c; }
-    static LeaderConfig tmuxPrefix(Usage k = key::B) { LeaderConfig c; c.leader = {k, ModCtrl}; return c; }
+    static LeaderConfig hyperCapsLock() {
+        LeaderConfig c;
+        c.leader = {key::CapsLock, 0};
+        return c;
+    }
+    static LeaderConfig functionKey(Usage fkey = key::F13) {
+        LeaderConfig c;
+        c.leader = {fkey, 0};
+        return c;
+    }
+    static LeaderConfig tmuxPrefix(Usage k = key::B) {
+        LeaderConfig c;
+        c.leader = {k, ModCtrl};
+        return c;
+    }
 };
 
 struct LeaderOutput {
@@ -121,8 +133,8 @@ private:
     Keymap keymap_;
     bool pending_ = false;
     std::uint64_t pendingSince_ = 0;
-    std::uint32_t ignoredMods_ = 0;         // leader-chord modifiers still held since activation
-    std::unordered_set<Usage> swallowed_;   // keys whose press was consumed: swallow repeat + release
+    std::uint32_t ignoredMods_ = 0;        // leader-chord modifiers still held since activation
+    std::unordered_set<Usage> swallowed_;  // keys whose press was consumed: swallow repeat + release
 };
 
 }  // namespace remotewm::input

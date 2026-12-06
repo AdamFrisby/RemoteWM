@@ -18,11 +18,11 @@ struct EndpointRecord {  // §8.2
     std::optional<std::string> presentationAlias;  // unique when set
     std::int32_t osFamily = 0;                     // domain OsFamily (0 = Unknown)
     std::optional<std::string> trustZone;
-    std::optional<std::int32_t> directSlot;        // unique when set (§12.3)
+    std::optional<std::int32_t> directSlot;  // unique when set (§12.3)
     std::optional<std::string> notes;
     std::string tagsJson = "[]";
-    std::optional<std::string> hostColor;          // "#RRGGBB" host colour (ADR 0009)
-    std::int32_t seamlessMode = 0;                 // seamless-window preference: 0 default, 1 preferred, 2 disabled
+    std::optional<std::string> hostColor;  // "#RRGGBB" host colour (ADR 0009)
+    std::int32_t seamlessMode = 0;         // seamless-window preference: 0 default, 1 preferred, 2 disabled
     std::string seamlessPrefsJson = "{}";
     std::optional<CompanionId> companionId;
     std::optional<std::string> lastIdentityFingerprint;
@@ -94,7 +94,7 @@ struct TopologyProfileRecord {  // §8.8
 
 struct WorkspaceRecord {  // §8.7
     WorkspaceId id;
-    std::string name;  // unique
+    std::string name;                        // unique
     std::optional<std::int32_t> directSlot;  // unique when set
     std::optional<TopologyProfileId> topologyId;
     std::string policyJson = "{}";
@@ -163,7 +163,7 @@ struct VirtualDesktopDescriptorRecord {  // §8.13
     std::optional<std::string> providerId;
     std::string name;
     std::int32_t providerType = 0;
-    std::int32_t ordinal = 0;              // display only; never an identity
+    std::int32_t ordinal = 0;  // display only; never an identity
     std::optional<bool> active;
     std::int32_t capabilityMode = 0;
     bool changesPhysicalConsole = false;
@@ -208,17 +208,26 @@ struct KnownIdentityRecord {  // peer_identities: pinned certificate / host-key 
 
 enum class AuditEventType : std::int32_t {  // §32.6 — metadata only, never content
     Unknown = 0,
-    ControllerLock = 1, ControllerUnlock = 2,
+    ControllerLock = 1,
+    ControllerUnlock = 2,
     EndpointWake = 10,
-    Connect = 20, Disconnect = 21, Reconnect = 22,
+    Connect = 20,
+    Disconnect = 21,
+    Reconnect = 22,
     AuthenticationFailure = 30,
-    IdentityFirstSeen = 40, IdentityChanged = 41, IdentityAccepted = 42,
+    IdentityFirstSeen = 40,
+    IdentityChanged = 41,
+    IdentityAccepted = 42,
     ProtectedFocusEnter = 50,
     ClipboardCrossZone = 60,
     FileTransfer = 70,
     PowerCommand = 80,
-    ProjectionPermissionGrant = 90, ProjectionPermissionRevoke = 91,
-    ProjectionStart = 92, ProjectionStop = 93, ProjectionRebind = 94, ProjectionFailure = 95,
+    ProjectionPermissionGrant = 90,
+    ProjectionPermissionRevoke = 91,
+    ProjectionStart = 92,
+    ProjectionStop = 93,
+    ProjectionRebind = 94,
+    ProjectionFailure = 95,
     ActiveOnlyDesktopActivation = 100,
     PolicyChange = 110,
     AppLaunch = 120,  // desktop mode: launch by catalogue id on an endpoint (endpoint, app id)
@@ -244,19 +253,19 @@ struct SettingRecord {
 // Desktop mode (ADR 0010 §5): where THIS controller last presented a remote window. Local presentation
 // state only; nothing here is ever sent to the endpoint except an explicitly applied size.
 struct WindowPlacementRecord {
-    Uuid id;                     // generated on put when nil
+    Uuid id;  // generated on put when nil
     EndpointId endpointId;
-    std::string appKey;          // desktop file / WM_CLASS derived key
-    std::string titleKey;        // role or normalised title ("" = any)
-    std::int32_t ordinal = 0;    // n-th window with the same (app, title) key
-    std::string topology;        // display-topology fingerprint
+    std::string appKey;        // desktop file / WM_CLASS derived key
+    std::string titleKey;      // role or normalised title ("" = any)
+    std::int32_t ordinal = 0;  // n-th window with the same (app, title) key
+    std::string topology;      // display-topology fingerprint
     std::string displayId;
     std::int32_t x = 0, y = 0, width = 0, height = 0;
-    std::int32_t desktop = 0;    // virtual desktop index
-    std::string snap;            // snap slot ("" = none)
+    std::int32_t desktop = 0;  // virtual desktop index
+    std::string snap;          // snap slot ("" = none)
     bool minimised = false;
     bool maximised = false;
-    std::int64_t lastUsedAt = 0; // filled on put when 0
+    std::int64_t lastUsedAt = 0;  // filled on put when 0
     bool operator==(const WindowPlacementRecord&) const = default;
 };
 

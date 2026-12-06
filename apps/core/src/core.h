@@ -3,6 +3,11 @@
 // Single-threaded on the Qt event loop; blocking work (WoL bursts, TCP probes) runs on the
 // global thread pool and reports back through queued calls.
 #pragma once
+#include <QElapsedTimer>
+#include <QObject>
+#include <QProcess>
+#include <QString>
+#include <QTimer>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -12,24 +17,18 @@
 #include <string>
 #include <vector>
 
-#include <QElapsedTimer>
-#include <QObject>
-#include <QProcess>
-#include <QString>
-#include <QTimer>
-
 #include "core_api.pb.h"
 #include "remotewm/audio/policy.h"
 #include "remotewm/base/ids.h"
 #include "remotewm/base/result.h"
 #include "remotewm/clipboard/broker.h"
 #include "remotewm/companion_client/client.h"
-#include "remotewm/network/async_runner.h"
-#include "remotewm/projection/types.h"
-#include "remotewm/session/policy.h"
 #include "remotewm/domain/commands.h"
 #include "remotewm/ipc/server.h"
+#include "remotewm/network/async_runner.h"
+#include "remotewm/projection/types.h"
 #include "remotewm/seamless/host_color.h"
+#include "remotewm/session/policy.h"
 #include "remotewm/session/reconnect.h"
 #include "remotewm/session/state_machine.h"
 #include "remotewm/storage/store.h"
@@ -40,7 +39,7 @@
 namespace remotewm::seamless {
 class AgentClient;
 struct AgentEndpoint;
-}
+}  // namespace remotewm::seamless
 
 namespace remotewm::core {
 // Quotes arguments into one Windows command line (CommandLineToArgvW rules; agentless.cpp).
@@ -49,19 +48,19 @@ std::string windowsCommandLine(const std::vector<std::string>& args);
 inline constexpr const char* kCoreVersion = "0.1.0";
 
 struct Options {
-    QString dataDir;                              // empty: $XDG_DATA_HOME/remotewm (or ~/.local/share/remotewm)
-    QString workerDir;                            // empty: directory of the running executable
-    QString socketPath;                           // empty: remotewm::ipc::coreSocketPath()
-    QString vaultSealer = "secret-service";       // secret-service | passphrase-stdin | insecure-dev-file
-    std::string passphrase;                       // passphrase-stdin: read by main before start()
+    QString dataDir;                         // empty: $XDG_DATA_HOME/remotewm (or ~/.local/share/remotewm)
+    QString workerDir;                       // empty: directory of the running executable
+    QString socketPath;                      // empty: remotewm::ipc::coreSocketPath()
+    QString vaultSealer = "secret-service";  // secret-service | passphrase-stdin | insecure-dev-file
+    std::string passphrase;                  // passphrase-stdin: read by main before start()
     int wakeProbeIntervalMs = 2000;
     int defaultWakeTimeoutS = 120;
-    bool watchDesktopLock = true;                 // subscribe to logind / ScreenSaver signals when built with QtDBus
-    int attemptTimeoutMs = 40000;                 // connect attempt watchdog (worker gets 15 s itself)
-    bool restoreOnStart = true;                   // §38.1: re-activate the last workspace at start (setting can veto)
-    int relayTimeoutMs = 5000;                    // one relay RPC (enrol / wake)
-    int autoWakeProbeMs = 800;                    // reachability pre-check before an automatic wake
-    int clipboardConfirmTimeoutMs = 60000;        // how long a cross-zone paste waits for the user's answer
+    bool watchDesktopLock = true;           // subscribe to logind / ScreenSaver signals when built with QtDBus
+    int attemptTimeoutMs = 40000;           // connect attempt watchdog (worker gets 15 s itself)
+    bool restoreOnStart = true;             // §38.1: re-activate the last workspace at start (setting can veto)
+    int relayTimeoutMs = 5000;              // one relay RPC (enrol / wake)
+    int autoWakeProbeMs = 800;              // reachability pre-check before an automatic wake
+    int clipboardConfirmTimeoutMs = 60000;  // how long a cross-zone paste waits for the user's answer
     // TEST ONLY (`--allow-inline-worker-credentials`): deliver secrets inline to a worker that did not
     // declare WorkerHello.accepts_fd_credentials. Without it such a worker is refused at its hello.
     bool allowInlineWorkerCredentials = false;
@@ -69,13 +68,13 @@ struct Options {
     // at most this many attempts per round (0 = never), delays base, 2*base, 4*base ... capped at 30 s.
     int projectionReattachAttempts = 6;
     int projectionReattachBaseMs = 2000;
-    int shutdownDetachTimeoutMs = 2500;           // stop(): how long core waits for companions to confirm the detach
+    int shutdownDetachTimeoutMs = 2500;  // stop(): how long core waits for companions to confirm the detach
     // A connection that lasted this long proves the endpoint works with this profile: a later refusal while
     // reconnecting (e.g. a VNC server that refuses until its owner answers a consent prompt after a reboot) is
     // retried slowly instead of stopping. Shorter connections that end in a refusal stop (a server that refuses
     // this client's capabilities right after connecting).
     int stableConnectionMs = 30000;
-    int slowRetryFloorMs = 30000;                 // such refusals (and busy servers) are retried no faster than this
+    int slowRetryFloorMs = 30000;  // such refusals (and busy servers) are retried no faster than this
     // File drag and drop (ADR 0012): local staging of remote files (empty: $XDG_CACHE_HOME/remotewm/drops), how long
     // staged transfers are kept, and how long a cross-zone transfer waits for the user's confirmation.
     QString dropsDir;
@@ -96,10 +95,10 @@ struct ClientState {
     bool subscribed = false;
     bool frames = false;
     bool audit = false;
-    bool fdRings = false;         // SubscribeRequest.accepts_fd_rings
-    bool windowSurfaces = false;  // SubscribeRequest.window_surfaces
-    bool hostStats = false;       // SubscribeRequest.host_stats (ADR 0010)
-    bool warnedFdOnly = false;    // told once (log + notification) that fd-only surfaces are withheld from it
+    bool fdRings = false;              // SubscribeRequest.accepts_fd_rings
+    bool windowSurfaces = false;       // SubscribeRequest.window_surfaces
+    bool hostStats = false;            // SubscribeRequest.host_stats (ADR 0010)
+    bool warnedFdOnly = false;         // told once (log + notification) that fd-only surfaces are withheld from it
     std::uint64_t subscribeOrder = 0;  // larger = subscribed later (ring reader election)
     v1::ClientKind kind = v1::CLIENT_KIND_UNSPECIFIED;
 };
@@ -113,18 +112,18 @@ struct CompanionView {
 
 // A Desktop Projection (design 8.13): the persisted definition plus its runtime transport.
 struct ProjectionRt {
-    std::string key;                 // projection id bytes
-    v1::Projection p;                // API form; session/surface ids are filled when published
-    std::string sessionKey;          // transport session ("" until the first start)
+    std::string key;         // projection id bytes
+    v1::Projection p;        // API form; session/surface ids are filled when published
+    std::string sessionKey;  // transport session ("" until the first start)
     std::unique_ptr<companion_client::Tunnel> tunnel;
-    std::uint64_t epoch = 0;         // bumped by every start / stop: stale async completions are dropped
-    bool remoteStarted = false;      // the companion holds an attached projection for this id
+    std::uint64_t epoch = 0;     // bumped by every start / stop: stale async completions are dropped
+    bool remoteStarted = false;  // the companion holds an attached projection for this id
     bool firstFrame = false;
     std::uint32_t reattachAttempt = 0;  // automatic re-attach round: attempts made (0 = none in progress)
     std::uint64_t reattachSeq = 0;      // invalidates scheduled re-attach attempts
     bool reattaching = false;           // an automatic re-attach round is in progress (timer, start or attach)
 };
-struct DesktopCacheEntry {           // last enumeration of one endpoint's companion
+struct DesktopCacheEntry {  // last enumeration of one endpoint's companion
     v1::EndpointVirtualDesktops summary;
     std::vector<v1::VirtualDesktop> desktops;
     std::vector<projection::VirtualDesktopDescriptor> descriptors;
@@ -132,14 +131,14 @@ struct DesktopCacheEntry {           // last enumeration of one endpoint's compa
 
 // A surface core itself produces (per-window seamless stream) or relays with its descriptor.
 struct SurfaceRt {
-    v1::SurfaceInfo info;   // stored form: shm.ring_fd_attached == false
-    vault::UniqueFd fd;     // sealed ring memfd; invalid for named rings
+    v1::SurfaceInfo info;  // stored form: shm.ring_fd_attached == false
+    vault::UniqueFd fd;    // sealed ring memfd; invalid for named rings
 };
 
 struct SessionRt {
     SessionId id;
-    std::string key;          // id as 16 raw bytes
-    std::string endpointKey;  // endpoint id bytes
+    std::string key;            // id as 16 raw bytes
+    std::string endpointKey;    // endpoint id bytes
     std::string projectionKey;  // non-empty: transport session of that Desktop Projection (projection.cpp)
     v1::ConnectionProfile profile;
     session::SessionStateMachine sm;
@@ -150,15 +149,15 @@ struct SessionRt {
     QProcess* proc = nullptr;
     std::string token;
     bool helloOk = false;
-    bool workerLive = false;      // a launched worker has not yet been declared gone
-    bool userStopped = false;     // explicit / policy disconnect: no reconnect
-    bool userRequested = false;   // explicit connect during this run (persistence context)
-    bool userDisconnected = false;  // explicit disconnect, latched until the next explicit connect
-    bool endOfDay = false;        // closed by session.end_of_day; cleared by the next workspace activation / connect
-    bool everNeeded = false;      // referenced by an activated workspace during this run (latched)
+    bool workerLive = false;         // a launched worker has not yet been declared gone
+    bool userStopped = false;        // explicit / policy disconnect: no reconnect
+    bool userRequested = false;      // explicit connect during this run (persistence context)
+    bool userDisconnected = false;   // explicit disconnect, latched until the next explicit connect
+    bool endOfDay = false;           // closed by session.end_of_day; cleared by the next workspace activation / connect
+    bool everNeeded = false;         // referenced by an activated workspace during this run (latched)
     bool hiddenByWorkspace = false;  // no tile in the active workspace
-    bool autoProbe = false;       // reachability pre-check before an automatic wake is in flight
-    qint64 lastAutoConnectMs = -1;  // core uptime of the last policy-driven connect (cooldown)
+    bool autoProbe = false;          // reachability pre-check before an automatic wake is in flight
+    qint64 lastAutoConnectMs = -1;   // core uptime of the last policy-driven connect (cooldown)
     std::uint64_t txSeq = 0;
     std::uint64_t rxSeq = 0;
     QTimer* reconnectTimer = nullptr;
@@ -169,11 +168,11 @@ struct SessionRt {
 
     v1::Capabilities caps;
     bool haveCaps = false;
-    std::map<std::string, v1::SurfaceInfo> surfaces;       // desktop surfaces announced by the worker
-    std::map<std::string, vault::UniqueFd> surfaceFds;     // sealed ring memfd per surface id (subset of `surfaces`)
-    std::map<std::string, SurfaceRt> windowSurfaces;       // per-window seamless surfaces (by surface id)
-    bool workerFdCredentials = false;  // WorkerHello.accepts_fd_credentials
-    bool workerFdRings = false;        // WorkerHello.publishes_fd_rings
+    std::map<std::string, v1::SurfaceInfo> surfaces;    // desktop surfaces announced by the worker
+    std::map<std::string, vault::UniqueFd> surfaceFds;  // sealed ring memfd per surface id (subset of `surfaces`)
+    std::map<std::string, SurfaceRt> windowSurfaces;    // per-window seamless surfaces (by surface id)
+    bool workerFdCredentials = false;                   // WorkerHello.accepts_fd_credentials
+    bool workerFdRings = false;                         // WorkerHello.publishes_fd_rings
     bool warnedInlineCredential = false;
     std::map<std::uint64_t, v1::RemoteWindow> windows;
     v1::PeerIdentity identity;
@@ -188,37 +187,37 @@ struct SessionRt {
     v1::VisibilityTier requestedTier = v1::VISIBILITY_TIER_VISIBLE;
     v1::VisibilityTier appliedTier = v1::VISIBILITY_TIER_UNSPECIFIED;
     bool outputSuppressedByUser = false;
-    std::string audioSent;        // serialized AudioPolicy last sent to this worker ("" = none)
-    bool audioRegistered = false; // known to the audio policy coordinator
+    std::string audioSent;         // serialized AudioPolicy last sent to this worker ("" = none)
+    bool audioRegistered = false;  // known to the audio policy coordinator
     v1::SessionAudioState audio;
     std::uint32_t targetFpsSent = 0;
 
-    v1::AuthenticationRequested pendingAuth;      // request_id != 0 while AUTH_REQUIRED
-    v1::PeerIdentityObserved pendingIdentity;     // request_id/identity while IDENTITY_BLOCKED
+    v1::AuthenticationRequested pendingAuth;   // request_id != 0 while AUTH_REQUIRED
+    v1::PeerIdentityObserved pendingIdentity;  // request_id/identity while IDENTITY_BLOCKED
     bool identityPending = false;
-    bool identityChanged = false;                 // true: pinned fingerprint mismatch; false: first-seen, unverified
-    std::string identityPin;                      // pin the observation was compared against ("" = none)
+    bool identityChanged = false;  // true: pinned fingerprint mismatch; false: first-seen, unverified
+    std::string identityPin;       // pin the observation was compared against ("" = none)
     bool workerAwaitsIdentity = false;
-    std::string acceptedFingerprint;              // accepted for this run without pinning
-    std::string attemptFingerprint;               // identity observed during the current connect attempt
-    bool attemptIdentityTrusted = false;          // ...and it matched the pin / was explicitly accepted
-    bool credentialReleased = false;              // at most one vault release per connect attempt
+    std::string acceptedFingerprint;      // accepted for this run without pinning
+    std::string attemptFingerprint;       // identity observed during the current connect attempt
+    bool attemptIdentityTrusted = false;  // ...and it matched the pin / was explicitly accepted
+    bool credentialReleased = false;      // at most one vault release per connect attempt
     // RDP Gateway (UC-110): its certificate is reviewed and pinned separately from the target's.
-    bool identityGateway = false;                 // the pending identity decision is about the gateway
-    std::string gatewayFingerprint;               // gateway identity observed during the current attempt
+    bool identityGateway = false;    // the pending identity decision is about the gateway
+    std::string gatewayFingerprint;  // gateway identity observed during the current attempt
     bool gatewayTrusted = false;
-    std::string acceptedGatewayFingerprint;       // accepted for this run without pinning
+    std::string acceptedGatewayFingerprint;  // accepted for this run without pinning
     bool gatewayCredentialReleased = false;
-    std::string driveDirectory;                   // broker directory redirected into this session ("" = none)
+    std::string driveDirectory;  // broker directory redirected into this session ("" = none)
     bool driveReadOnly = false;
-    v1::AudioFormatChanged audioOutput;           // last worker report (output_state / muted / volume)
+    v1::AudioFormatChanged audioOutput;  // last worker report (output_state / muted / volume)
     bool haveAudioOutput = false;
     v1::RemoteMonitorLayoutChanged monitorLayout;
     bool haveMonitorLayout = false;
     v1::DisplayRequestResult displayResult;
     bool haveDisplayResult = false;
     std::optional<vault::SecureBuffer> oneTimeSecret;  // projection transport: the one-time RFB password of this attach
-    bool agentViaCompanion = false;               // seamless agent reached through the companion tunnel
+    bool agentViaCompanion = false;                    // seamless agent reached through the companion tunnel
     // ADR 0011 tier 1 without a desktop session: the session's only transport is the companion's seamless
     // tunnel (no worker). Decided at each connect (agentOnlyFor); `desktopRequested` = the user explicitly
     // asked for the RDP/VNC desktop next to a tier-1 host (session.connect desktop=true), latched until an
@@ -231,36 +230,43 @@ struct SessionRt {
     bool perWindowSettled = false;  // a frame arrived, or the first window had its chance: the mode is known
 
     std::shared_ptr<seamless::AgentClient> agent;  // optional seamless-window agent (seamless_agent.cpp)
-    std::string seamlessMode;     // effective: unsupported | region_carved | per_window_capture ("" = not probed)
+    std::string seamlessMode;  // effective: unsupported | region_carved | per_window_capture ("" = not probed)
     std::string seamlessDetail;
-    bool seamlessInput = false;   // window-targeted input is injected by the agent
+    bool seamlessInput = false;  // window-targeted input is injected by the agent
     // Core's role on the agent (several controllers, ONE input owner): owner | observer | unavailable
     // ("" = not probed), and why. Published in EndpointStatus.seamless_detail as "; input=<state>[: reason]".
     std::string seamlessInputState;
     std::string seamlessInputReason;
-    qint64 agentObserverNotifiedMs = 0;  // last "window input dropped: observer" notification (rate limit)
-    std::shared_ptr<WindowRingSink> windowSink;            // outlives `agent`'s worker thread
-    std::unique_ptr<companion_client::Tunnel> agentTunnel; // companion path
-    std::uint64_t agentEpoch = 0; // invalidates tunnel jobs / retries of an earlier agent attempt
+    qint64 agentObserverNotifiedMs = 0;          // last "window input dropped: observer" notification (rate limit)
+    std::shared_ptr<WindowRingSink> windowSink;  // outlives `agent`'s worker thread
+    std::unique_ptr<companion_client::Tunnel> agentTunnel;  // companion path
+    std::uint64_t agentEpoch = 0;  // invalidates tunnel jobs / retries of an earlier agent attempt
     int agentRetry = 0;
-    std::map<std::uint64_t, std::string> windowSurfaceIds; // remote window id -> its surface id
+    std::map<std::uint64_t, std::string> windowSurfaceIds;    // remote window id -> its surface id
     std::map<std::uint64_t, v1::VisibilityTier> windowTiers;  // reported by the shell (ReportWindowVisibility)
     std::map<std::uint64_t, int> windowTiersApplied;          // seamless::StreamTier last sent to the agent
-    std::set<std::uint64_t> agentInputReqs;                // acknowledged input requests in flight
-    struct AgentHeldKey { std::uint64_t window = 0; std::uint32_t keysym = 0, code = 0; };
-    std::map<std::uint64_t, AgentHeldKey> agentKeysDown;   // key identity (physical code, else keysym) -> what was pressed
-    std::uint32_t agentButtons = 0;                        // PointerButtonMask held through the agent
+    std::set<std::uint64_t> agentInputReqs;                   // acknowledged input requests in flight
+    struct AgentHeldKey {
+        std::uint64_t window = 0;
+        std::uint32_t keysym = 0, code = 0;
+    };
+    std::map<std::uint64_t, AgentHeldKey>
+        agentKeysDown;               // key identity (physical code, else keysym) -> what was pressed
+    std::uint32_t agentButtons = 0;  // PointerButtonMask held through the agent
     std::uint64_t agentPointerWindow = 0;
     std::int32_t agentPointerX = 0, agentPointerY = 0, agentWheelX = 0, agentWheelY = 0;
     QTimer* agentTimer = nullptr;
     // ---- desktop mode (ADR 0010, desktop.cpp): what a protocol v3 agent adds
-    int agentProtocol = 0;        // negotiated seamless protocol version (0 = not connected)
-    bool agentMultiInput = false; // every input-capable controller injects: there is no observer role
+    int agentProtocol = 0;         // negotiated seamless protocol version (0 = not connected)
+    bool agentMultiInput = false;  // every input-capable controller injects: there is no observer role
     bool agentApps = false, agentStats = false, agentIcons = false, agentPresence = false, agentWindowStates = false;
-    v1::HostStats hostStats;      // last sample (sampled_unix_ms == 0: none yet)
-    int statsIntervalSent = 0;    // stats subscription currently asked of the agent (ms, 0 = none)
+    v1::HostStats hostStats;    // last sample (sampled_unix_ms == 0: none yet)
+    int statsIntervalSent = 0;  // stats subscription currently asked of the agent (ms, 0 = none)
     std::vector<v1::PresenceClient> presence;
-    struct IconRt { std::uint32_t serial = 0, width = 0, height = 0; std::string argb; };
+    struct IconRt {
+        std::uint32_t serial = 0, width = 0, height = 0;
+        std::string argb;
+    };
     std::map<std::uint64_t, IconRt> windowIcons;  // by window id; bounded by the window count
     // Requests to the agent that a core client is waiting on (by agent request id).
     struct AgentPending {
@@ -274,25 +280,27 @@ struct SessionRt {
     std::map<std::uint64_t, AgentPending> agentPending;
 
     // ---- agentless tier, ADR 0011 (agentless.cpp): RDP RemoteApp
-    std::string railState;   // "" (not RDP) | off | negotiating | active | refused | fallback
+    std::string railState;  // "" (not RDP) | off | negotiating | active | refused | fallback
     std::string railDetail;
     std::string connectDetail;  // ConnectionStateChanged.detail while connecting (e.g. waiting_for_remote_approval)
-    struct RailLaunch { std::uint64_t clientSerial = 0, requestId = 0; };
+    struct RailLaunch {
+        std::uint64_t clientSerial = 0, requestId = 0;
+    };
     std::map<std::uint64_t, RailLaunch> railLaunches;  // worker request id -> waiting client
 
     // ---- RemoteWM native stream, ADR 0013 (stream.cpp). Decided at every explicit connect: when the endpoint's
     // companion grants scope `stream`, attempts first arm a stream session on the companion and run
-    // remotewm-stream-worker; any failure before the stream is up falls back to the profile's own transport (RDP / VNC /
-    // agent only) for the rest of this connection, without user action.
+    // remotewm-stream-worker; any failure before the stream is up falls back to the profile's own transport (RDP / VNC
+    // / agent only) for the rest of this connection, without user action.
     bool streamWanted = false;
-    bool streamActive = false;     // the current worker is remotewm-stream-worker (profile.protocol() == REMOTEWM_STREAM)
-    std::string streamState;       // "" | starting | connecting | connected | fallback
-    std::string streamDetail;      // transport description, or why it fell back
+    bool streamActive = false;  // the current worker is remotewm-stream-worker (profile.protocol() == REMOTEWM_STREAM)
+    std::string streamState;    // "" | starting | connecting | connected | fallback
+    std::string streamDetail;   // transport description, or why it fell back
     v1::Protocol streamFallbackProtocol = v1::PROTOCOL_UNSPECIFIED;  // the profile's own protocol
     std::optional<vault::SecureBuffer> streamSecret;  // TLS-exporter session secret for this attempt (one use)
     std::string streamHost;
     std::uint16_t streamPort = 0;
-    std::uint64_t streamEpoch = 0; // invalidates companion calls / deadlines of earlier attempts
+    std::uint64_t streamEpoch = 0;  // invalidates companion calls / deadlines of earlier attempts
     std::uint32_t streamFallbacks = 0;
 
     std::uint64_t inputForwarded = 0;
@@ -301,7 +309,7 @@ struct SessionRt {
     std::uint32_t reconnectCount = 0;
     std::uint32_t workerRestarts = 0;
     std::uint64_t framesRelayed = 0;
-    qint64 lastFrameMs = -1;      // core uptime of the last relayed frame
+    qint64 lastFrameMs = -1;  // core uptime of the last relayed frame
     qint64 fpsWindowStartMs = 0;
     std::uint64_t fpsWindowFrames = 0;
     std::uint32_t relayFpsX10 = 0;
@@ -417,16 +425,18 @@ private:
     ProjectionRt* projectionByRef(const std::string& ref);
     v1::Projection toProto(const ProjectionRt& pr) const;
     void publishProjection(const ProjectionRt& pr, bool removed = false);
-    void setProjectionState(ProjectionRt& pr, v1::ProjectionState state, const std::string& detail, const Error* error = nullptr,
-                            bool readyButInactive = false);
+    void setProjectionState(ProjectionRt& pr, v1::ProjectionState state, const std::string& detail,
+                            const Error* error = nullptr, bool readyButInactive = false);
     void fillDesktopSummary(const std::string& endpointKey, v1::EndpointVirtualDesktops* out) const;
     void listVirtualDesktops(ClientState& c, std::uint64_t requestId, const v1::ListVirtualDesktopsRequest& req);
-    void adoptEnumeration(const std::string& endpointKey, const Result<companion_client::ProjectionCapabilityReport>& report,
+    void adoptEnumeration(const std::string& endpointKey,
+                          const Result<companion_client::ProjectionCapabilityReport>& report,
                           const Result<std::vector<projection::VirtualDesktopDescriptor>>& desktops);
     Result<v1::Projection> upsertProjection(v1::Projection p);
     Status deleteProjection(const std::string& key);
     Status startProjection(ProjectionRt& pr, bool confirm, ResultMap* result, bool reattach = false);
-    void projectionAttach(ProjectionRt& pr, companion_client::StartedProjection started, std::unique_ptr<companion_client::Tunnel> tunnel);
+    void projectionAttach(ProjectionRt& pr, companion_client::StartedProjection started,
+                          std::unique_ptr<companion_client::Tunnel> tunnel);
     void projectionAuth(SessionRt& s, const v1::AuthenticationRequested& req);
     void projectionSessionDown(SessionRt& s, const v1::Error& err);
     void projectionSessionClosed(SessionRt& s);
@@ -496,7 +506,8 @@ private:
     Status launchWorker(SessionRt& s);
     void teardownWorker(SessionRt& s, bool graceful);
     void sendConnect(SessionRt& s);
-    bool sendToWorker(SessionRt& s, v1::CoreToWorker& msg, bool sensitive = false);  // sensitive: frame wiped once written
+    bool sendToWorker(SessionRt& s, v1::CoreToWorker& msg,
+                      bool sensitive = false);  // sensitive: frame wiped once written
     void onWorkerConnection(SessionRt& s, ipc::Connection* conn);
     void onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::ReceivedFds& fds);
     // Delivers a secret to the session's worker: one-shot descriptor when the worker declared
@@ -528,14 +539,16 @@ private:
     Status wake(const v1::Endpoint& e, ResultMap* result);
     void wakeFailed(const std::string& sessionKey, v1::ErrorCode code, const std::string& message);
     void wakeEmitted(const std::string& sessionKey, const char* mechanism, int packets, int timeoutS);
-    bool probeTarget(const v1::Endpoint& e, const v1::ConnectionProfile& p, std::string* host, std::uint16_t* port) const;
+    bool probeTarget(const v1::Endpoint& e, const v1::ConnectionProfile& p, std::string* host,
+                     std::uint16_t* port) const;
     void probeTick(SessionRt& s);
     static std::pair<std::string, std::uint16_t> targetOf(const v1::Endpoint& e, const v1::ConnectionProfile& p);
     // seamless agent (seamless_agent.cpp)
     void startAgent(SessionRt& s);
     // Tier 1 (ADR 0011): true when the endpoint's session should be the companion seamless tunnel alone.
     // `warn` (optional) is set when an RDP desktop session is opened although a tier-1 host is present.
-    bool agentOnlyFor(const v1::Endpoint& e, const v1::ConnectionProfile& p, bool desktopRequested, bool* warn = nullptr) const;
+    bool agentOnlyFor(const v1::Endpoint& e, const v1::ConnectionProfile& p, bool desktopRequested,
+                      bool* warn = nullptr) const;
     void beginAgentOnlyAttempt(SessionRt& s);
     void agentOnlyDown(SessionRt& s, v1::ErrorCode code, const std::string& why, bool retryable);
     void stopAgent(SessionRt& s);
@@ -556,11 +569,11 @@ private:
     Result<v1::ClientIdentity> setClientIdentity(const v1::SetClientIdentityRequest& req);
     bool handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::ClientToCore& msg);  // false: not one of ours
     void broadcastExcept(v1::StateEvent ev, const ClientState* except);
-    void stampWindow(const SessionRt& s, v1::RemoteWindow* w) const;   // focus client name / colour / focused_by_other
-    void agentCapabilities(SessionRt& s);          // (re)read the v3 capabilities of a connected agent
+    void stampWindow(const SessionRt& s, v1::RemoteWindow* w) const;  // focus client name / colour / focused_by_other
+    void agentCapabilities(SessionRt& s);  // (re)read the v3 capabilities of a connected agent
     bool agentDesktopEvent(SessionRt& s, const void* agentClientEvent);  // true when the event was consumed
     void agentRequestCompleted(SessionRt& s, std::uint64_t req, bool ok, const std::string& error);
-    void agentDesktopReset(SessionRt& s, const std::string& why);       // agent gone: fail waiters, drop caches
+    void agentDesktopReset(SessionRt& s, const std::string& why);  // agent gone: fail waiters, drop caches
     void publishPresence(const SessionRt& s);
     void publishHostStats(const SessionRt& s);
     v1::HostStats hostStatsOf(const SessionRt& s) const;
@@ -569,8 +582,9 @@ private:
     void armDesktopTimer();
     void fillAppsPage(const std::string& endpointKey, std::uint32_t offset, bool withoutIcons, bool fromCache,
                       v1::ListAppsResponse* out) const;
-    void restampWindows(SessionRt& s);             // presence changed: names / colours of the focus owners
-    Status windowGate(const SessionRt& s) const;   // shield / lock / connected / view-only gate of endpoint-changing commands
+    void restampWindows(SessionRt& s);  // presence changed: names / colours of the focus owners
+    Status windowGate(
+        const SessionRt& s) const;  // shield / lock / connected / view-only gate of endpoint-changing commands
     Status launchApp(ClientState& c, std::uint64_t id, const v1::LaunchAppRequest& req);
     Status listApps(ClientState& c, std::uint64_t id, const v1::ListAppsRequest& req, bool* deferred);
     Status getWindowIcon(ClientState& c, std::uint64_t id, const v1::GetWindowIconRequest& req, bool* deferred);
@@ -585,7 +599,8 @@ private:
     void onWorkerWindowIcon(SessionRt& s, const v1::WindowIconData& ic);
     Status railWindowCommand(SessionRt& s, const v1::WindowCommand& wc);
     const v1::ConnectionProfile* remoteAppProfile(const std::string& endpointKey) const;
-    bool listRemoteApps(const v1::ListAppsRequest& req, v1::ListAppsResponse* out) const;  // false: not a RemoteApp endpoint
+    bool listRemoteApps(const v1::ListAppsRequest& req,
+                        v1::ListAppsResponse* out) const;  // false: not a RemoteApp endpoint
     Status launchRemoteApp(ClientState& c, std::uint64_t id, const v1::LaunchAppRequest& req, bool* handled);
     void railSessionReset(SessionRt& s, const std::string& why);
     void fillTier(const v1::Endpoint& e, v1::EndpointStatus* st) const;
@@ -630,7 +645,8 @@ private:
     friend struct TransferOps;
     void initTransfers();
     void stopTransfers();
-    bool handleTransferRequest(ClientState& c, std::uint64_t id, const v1::ClientToCore& msg);  // false: not one of ours
+    bool handleTransferRequest(ClientState& c, std::uint64_t id,
+                               const v1::ClientToCore& msg);              // false: not one of ours
     bool agentTransferEvent(SessionRt& s, const void* agentClientEvent);  // true when the event was consumed
     void onWorkerFileMessage(SessionRt& s, const v1::WorkerToCore& msg);
     void transfersSessionGone(SessionRt& s, bool agentOnly, const std::string& why);  // agent / worker connection ended
@@ -644,7 +660,7 @@ private:
     ipc::Server* server_ = nullptr;
     std::map<ipc::Connection*, ClientState> clients_;
     std::uint64_t eventSeq_ = 0;
-    std::uint64_t ringReader_ = 0;      // serial of the one client that receives ring descriptors (0 = none)
+    std::uint64_t ringReader_ = 0;  // serial of the one client that receives ring descriptors (0 = none)
     std::uint64_t subscribeSeq_ = 0;
     bool stopped_ = false;
 
@@ -653,7 +669,7 @@ private:
     std::string vaultError_;
     std::shared_ptr<std::string> passphrase_ = std::make_shared<std::string>();
 
-    std::map<std::string, v1::Endpoint> endpoints_;      // by id bytes
+    std::map<std::string, v1::Endpoint> endpoints_;  // by id bytes
     std::map<std::string, v1::Workspace> workspaces_;
     std::map<std::string, v1::TopologyProfile> topologies_;
     std::string activeWorkspace_;
@@ -662,11 +678,11 @@ private:
 
     std::map<std::string, std::unique_ptr<SessionRt>> sessions_;  // by session id bytes
     std::map<std::string, v1::VisibilityTier> tierByEndpoint_;
-    std::string focused_;   // session key, empty = controller
+    std::string focused_;  // session key, empty = controller
     v1::FocusState reportedFocus_;
     bool shieldManual_ = false;
     bool controllerLocked_ = false;
-    bool sleepShield_ = false;    // engaged by PrepareForSleep(true), lifted on resume
+    bool sleepShield_ = false;  // engaged by PrepareForSleep(true), lifted on resume
     bool sleeping_ = false;
     std::uint64_t clientSerial_ = 0;
     std::string activeTopology_;
@@ -675,7 +691,7 @@ private:
     std::unique_ptr<companion_client::CompanionStore> companions_;
     std::string companionsError_;
     std::map<std::string, std::unique_ptr<ProjectionRt>> projections_;  // by projection id bytes
-    std::map<std::string, DesktopCacheEntry> desktopCache_;            // by endpoint id bytes
+    std::map<std::string, DesktopCacheEntry> desktopCache_;             // by endpoint id bytes
     audio::AudioPolicyCoordinator audio_;
     audio::AudioMode audioModeBeforeMute_ = audio::AudioMode::FollowFocus;
     std::set<std::string> audioMix_;  // session keys in the mix set
@@ -698,11 +714,11 @@ private:
         std::string sessionKey;
         std::string workerOfferId;
         std::uint64_t clientSerial = 0;
-        bool lazy = false;            // size unknown at offer time: content is fetched only on paste
+        bool lazy = false;  // size unknown at offer time: content is fetched only on paste
         bool hasText = true;
-        std::set<int> richFormats;    // v1::ClipboardFormat values other than text that the origin offers
+        std::set<int> richFormats;  // v1::ClipboardFormat values other than text that the origin offers
     };
-    std::map<clipboard::EntryId, OfferRef> offers_;           // broker entry -> origin worker offer
+    std::map<clipboard::EntryId, OfferRef> offers_;  // broker entry -> origin worker offer
     struct Delivery {
         clipboard::SecureText text;
         std::string targetSession;
@@ -710,29 +726,47 @@ private:
         std::string originSession, originOfferId;  // rich formats are fetched from the origin on demand
         std::set<int> richFormats;
     };
-    struct PendingPaste { std::string targetSession; bool confirmed = false; };  // waiting for a lazy text fetch
+    struct PendingPaste {
+        std::string targetSession;
+        bool confirmed = false;
+    };  // waiting for a lazy text fetch
     std::map<clipboard::EntryId, PendingPaste> pendingPastes_;
     // A controller paste (remote -> this computer) waiting for a lazy origin to deliver the text.
-    struct PendingControllerPaste { std::uint64_t clientSerial = 0, requestId = 0; v1::ClipboardRequest req; };
+    struct PendingControllerPaste {
+        std::uint64_t clientSerial = 0, requestId = 0;
+        v1::ClipboardRequest req;
+    };
     std::map<clipboard::EntryId, PendingControllerPaste> pendingControllerPastes_;
-    struct RichFetch { std::string originSession, originOfferId; int format = 0; std::string targetSession, deliveryId; };
+    struct RichFetch {
+        std::string originSession, originOfferId;
+        int format = 0;
+        std::string targetSession, deliveryId;
+    };
     std::vector<RichFetch> richFetches_;
-    std::map<std::string, Delivery> deliveries_;              // offer id (bytes) -> pending text for target worker
-    struct PendingConfirm { clipboard::EntryId entry = 0; std::string targetSession; qint64 deadlineMs = 0; };  // "" = controller
+    std::map<std::string, Delivery> deliveries_;  // offer id (bytes) -> pending text for target worker
+    struct PendingConfirm {
+        clipboard::EntryId entry = 0;
+        std::string targetSession;
+        qint64 deadlineMs = 0;
+    };  // "" = controller
     std::map<std::uint64_t, PendingConfirm> confirms_;
     std::uint64_t confirmSeq_ = 0;
 
     // desktop mode (ADR 0010)
-    v1::ClientIdentity client_;                 // this controller towards seamless agents (settings client.*)
+    v1::ClientIdentity client_;  // this controller towards seamless agents (settings client.*)
     bool clientColorIsDefault_ = true;
     std::map<std::string, std::vector<v1::AppInfo>> appsCache_;
     std::map<std::string, std::string> railFallback_;  // endpoint id -> why RemoteApp was refused (auto: full desktop)
     std::uint64_t railLaunchSeq_ = 0;
-    struct RailPendingLaunch { std::string appId; std::uint64_t clientSerial = 0, requestId = 0; };
-    std::map<std::string, RailPendingLaunch> railPendingLaunch_;  // endpoint -> launch that is connecting it  // launcher catalogue by endpoint id bytes
-    qint64 statsLeaseUntilMs_ = 0;              // GetHostStats keeps the agents' stats subscriptions alive until then
-    QTimer* desktopTimer_ = nullptr;            // pending agent replies / stats lease
-    std::shared_ptr<TransferHub> transfers_;    // file drag and drop (transfers.cpp)
+    struct RailPendingLaunch {
+        std::string appId;
+        std::uint64_t clientSerial = 0, requestId = 0;
+    };
+    std::map<std::string, RailPendingLaunch>
+        railPendingLaunch_;  // endpoint -> launch that is connecting it  // launcher catalogue by endpoint id bytes
+    qint64 statsLeaseUntilMs_ = 0;            // GetHostStats keeps the agents' stats subscriptions alive until then
+    QTimer* desktopTimer_ = nullptr;          // pending agent replies / stats lease
+    std::shared_ptr<TransferHub> transfers_;  // file drag and drop (transfers.cpp)
 };
 
 }  // namespace remotewm::core

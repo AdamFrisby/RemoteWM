@@ -36,7 +36,7 @@ Result<std::vector<Zone>> makeTemplate(std::string_view templateName, std::strin
                                        double displayAspect = 16.0 / 9.0, std::string_view namePrefix = {});
 
 struct ZoneEditOptions {
-    double minWidth = 0.10;   // normalised minimum tile size
+    double minWidth = 0.10;  // normalised minimum tile size
     double minHeight = 0.10;
     double snapTolerance = 0.012;
     bool snap = true;

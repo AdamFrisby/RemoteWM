@@ -1,8 +1,8 @@
+#include "remotewm/input/keymap.h"
+
 #include <gtest/gtest.h>
 
 #include <set>
-
-#include "remotewm/input/keymap.h"
 
 using namespace remotewm::input;
 
@@ -64,7 +64,8 @@ TEST(Keymap, RdpScancodeSpotChecks) {
     // (code, extended) pairs are unique except documented aliases.
     std::set<std::pair<int, bool>> seen;
     for (const auto& k : keyTable()) {
-        if (k.flags & KeyExtended1) continue;
+        if (k.flags & KeyExtended1)
+            continue;
         if (k.usage == key::NonUsHash || k.usage == key::ConsumerMute || k.usage == key::ConsumerVolUp ||
             k.usage == key::ConsumerVolDown)
             continue;

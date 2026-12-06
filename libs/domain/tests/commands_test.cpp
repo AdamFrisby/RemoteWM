@@ -1,9 +1,9 @@
+#include "remotewm/domain/commands.h"
+
 #include <gtest/gtest.h>
 
 #include <set>
 #include <stdexcept>
-
-#include "remotewm/domain/commands.h"
 
 using namespace remotewm;
 using namespace remotewm::domain;
@@ -12,18 +12,35 @@ TEST(Commands, BuiltinsCoverDesignList) {
     CommandRegistry r;
     ASSERT_TRUE(registerBuiltinCommands(r));
     // §23.4 verbatim.
-    for (const char* id :
-         {"workspace.activate", "workspace.overview", "workspace.edit.toggle", "tile.focus.slot", "tile.focus.direction",
-          "tile.zoom.toggle", "tile.move", "tile.resize", "session.wake", "session.connect", "session.reconnect",
-          "session.disconnect", "session.output.toggle", "session.special_key.send", "audio.follow_focus",
-          "audio.pin.toggle", "clipboard.paste", "clipboard.clear", "security.input.release", "security.shield"})
+    for (const char* id : {"workspace.activate",
+                           "workspace.overview",
+                           "workspace.edit.toggle",
+                           "tile.focus.slot",
+                           "tile.focus.direction",
+                           "tile.zoom.toggle",
+                           "tile.move",
+                           "tile.resize",
+                           "session.wake",
+                           "session.connect",
+                           "session.reconnect",
+                           "session.disconnect",
+                           "session.output.toggle",
+                           "session.special_key.send",
+                           "audio.follow_focus",
+                           "audio.pin.toggle",
+                           "clipboard.paste",
+                           "clipboard.clear",
+                           "security.input.release",
+                           "security.shield"})
         EXPECT_TRUE(r.contains(id)) << id;
     EXPECT_EQ(r.size(), builtinCommands().size());
     std::set<std::string> ids, bindings;
     for (const auto& d : builtinCommands()) {
         EXPECT_TRUE(ids.insert(d.id).second) << d.id;
         EXPECT_FALSE(d.title.empty());
-        if (!d.defaultBinding.empty()) { EXPECT_TRUE(bindings.insert(d.defaultBinding).second) << d.defaultBinding; }
+        if (!d.defaultBinding.empty()) {
+            EXPECT_TRUE(bindings.insert(d.defaultBinding).second) << d.defaultBinding;
+        }
     }
     // Save layout has no dangerous single chord (§12.2).
     EXPECT_TRUE(r.lookup(commands::kWorkspaceLayoutSave)->defaultBinding.empty());
@@ -61,9 +78,9 @@ TEST(Commands, RegisterLookupInvoke) {
     EXPECT_EQ(source, "keyboard");
 
     // Schema violations never reach the handler.
-    for (const CommandArgs& bad : {CommandArgs{}, CommandArgs{{"slot", "0"}}, CommandArgs{{"slot", "10"}},
-                                   CommandArgs{{"slot", "x"}}, CommandArgs{{"slot", "3"}, {"extra", "1"}},
-                                   CommandArgs{{"slot", "3 "}}}) {
+    for (const CommandArgs& bad :
+         {CommandArgs{}, CommandArgs{{"slot", "0"}}, CommandArgs{{"slot", "10"}}, CommandArgs{{"slot", "x"}},
+          CommandArgs{{"slot", "3"}, {"extra", "1"}}, CommandArgs{{"slot", "3 "}}}) {
         auto s = r.invoke(commands::kTileFocusSlot, bad);
         ASSERT_FALSE(s);
         EXPECT_EQ(s.error().code, ErrorCode::InvalidArgument);
@@ -150,7 +167,8 @@ TEST(Commands, PaletteSearch) {
     EXPECT_EQ(hits[0].descriptor->id, "session.disconnect");
     EXPECT_TRUE(r.search("qqqqzzzz").empty());
     EXPECT_EQ(r.search("e", 5).size(), 5u);
-    for (std::size_t i = 1; i < hits.size(); ++i) EXPECT_GE(hits[i - 1].score, hits[i].score);
+    for (std::size_t i = 1; i < hits.size(); ++i)
+        EXPECT_GE(hits[i - 1].score, hits[i].score);
 
     // Empty query lists everything visible; hidden commands never appear.
     CommandDescriptor hidden;
@@ -159,5 +177,6 @@ TEST(Commands, PaletteSearch) {
     hidden.flags.paletteHidden = true;
     ASSERT_TRUE(r.registerCommand(hidden));
     EXPECT_EQ(r.search("", 1000).size(), builtinCommands().size());
-    for (const auto& m : r.search("wake", 1000)) EXPECT_NE(m.descriptor->id, "debug.hidden");
+    for (const auto& m : r.search("wake", 1000))
+        EXPECT_NE(m.descriptor->id, "debug.hidden");
 }

@@ -15,7 +15,11 @@ namespace remotewm::stream {
 
 std::uint64_t nowNs() noexcept {
 #ifdef _WIN32
-    static const std::int64_t freq = [] { LARGE_INTEGER f; ::QueryPerformanceFrequency(&f); return f.QuadPart; }();
+    static const std::int64_t freq = [] {
+        LARGE_INTEGER f;
+        ::QueryPerformanceFrequency(&f);
+        return f.QuadPart;
+    }();
     LARGE_INTEGER c;
     ::QueryPerformanceCounter(&c);
     return static_cast<std::uint64_t>(c.QuadPart / freq) * 1'000'000'000ull +
@@ -28,18 +32,20 @@ std::uint64_t nowNs() noexcept {
 }
 
 void stampSendTime(std::span<std::uint8_t> msg, std::uint64_t ns) noexcept {
-    if (msg.size() >= kVideoHeaderBytes && msg[0] == static_cast<std::uint8_t>(MsgType::Video)) std::memcpy(msg.data() + 16, &ns, 8);
+    if (msg.size() >= kVideoHeaderBytes && msg[0] == static_cast<std::uint8_t>(MsgType::Video))
+        std::memcpy(msg.data() + 16, &ns, 8);
 }
 
 std::size_t parityFor(std::size_t k, std::uint32_t lossPpm) noexcept {
-    if (lossPpm == 0) return 0;
+    if (lossPpm == 0)
+        return 0;
     const double expected = static_cast<double>(k + 1) * lossPpm / 1e6;
     const auto m = static_cast<std::size_t>(std::ceil(2.0 * expected + 0.5));
     return std::clamp<std::size_t>(m, 1, k);
 }
 
-void Packetizer::appendShard(const OutgoingFrame& f, std::uint32_t block, std::uint32_t index, std::uint8_t blockM, bool retransmit,
-                             std::vector<std::vector<std::uint8_t>>& out) {
+void Packetizer::appendShard(const OutgoingFrame& f, std::uint32_t block, std::uint32_t index, std::uint8_t blockM,
+                             bool retransmit, std::vector<std::vector<std::uint8_t>>& out) {
     const auto size = static_cast<std::uint32_t>(f.bytes.size());
     const std::uint32_t k = blockDataShards(size, block);
     VideoFragment h;
@@ -57,7 +63,8 @@ void Packetizer::appendShard(const OutgoingFrame& f, std::uint32_t block, std::u
     if (index < k) {
         const std::size_t off = (std::size_t{block} * kMaxBlockData + index) * kShardBytes;
         const std::size_t n = dataShardBytes(size, block, index);
-        msg.insert(msg.end(), f.bytes.begin() + static_cast<std::ptrdiff_t>(off), f.bytes.begin() + static_cast<std::ptrdiff_t>(off + n));
+        msg.insert(msg.end(), f.bytes.begin() + static_cast<std::ptrdiff_t>(off),
+                   f.bytes.begin() + static_cast<std::ptrdiff_t>(off + n));
     } else {
         // Parity over zero-padded data shards.
         std::vector<std::vector<std::uint8_t>> padded(k);
@@ -89,19 +96,24 @@ void Packetizer::packetize(OutgoingFrame& f, std::uint32_t lossPpm, std::vector<
         const std::uint32_t k = blockDataShards(size, b);
         const auto m = static_cast<std::uint8_t>(std::min<std::size_t>(parityFor(k, lossPpm), fec::kMaxParity));
         f.sentParity[b] = m;
-        for (std::uint32_t i = 0; i < k; ++i) appendShard(f, b, i, m, false, out);
-        for (std::uint32_t j = 0; j < m; ++j) appendShard(f, b, k + j, m, false, out);
+        for (std::uint32_t i = 0; i < k; ++i)
+            appendShard(f, b, i, m, false, out);
+        for (std::uint32_t j = 0; j < m; ++j)
+            appendShard(f, b, k + j, m, false, out);
         f.nextParity[b] = m;
     }
 }
 
-void Packetizer::repair(OutgoingFrame& f, std::uint16_t block, std::size_t need, std::vector<std::vector<std::uint8_t>>& out) {
+void Packetizer::repair(OutgoingFrame& f, std::uint16_t block, std::size_t need,
+                        std::vector<std::vector<std::uint8_t>>& out) {
     const auto size = static_cast<std::uint32_t>(f.bytes.size());
-    if (block >= f.nextParity.size()) return;
+    if (block >= f.nextParity.size())
+        return;
     const std::uint32_t k = blockDataShards(size, block);
     for (std::size_t n = 0; n < need; ++n) {
         const std::uint32_t j = f.nextParity[block];
-        if (j >= fec::kMaxParity || k + j > kMaxShardIndex) return;
+        if (j >= fec::kMaxParity || k + j > kMaxShardIndex)
+            return;
         appendShard(f, block, k + j, f.sentParity[block], true, out);
         ++f.nextParity[block];
     }
@@ -110,18 +122,23 @@ void Packetizer::repair(OutgoingFrame& f, std::uint16_t block, std::size_t need,
 // ---- receiver ---------------------------------------------------------------------------------------------------
 std::optional<CompleteFrame> Reassembler::add(const VideoFragment& v, std::uint64_t now) {
     ++stats_.fragments;
-    if (v.frameId <= floor_) { ++stats_.duplicates; return std::nullopt; }
+    if (v.frameId <= floor_) {
+        ++stats_.duplicates;
+        return std::nullopt;
+    }
     auto it = frames_.find(v.frameId);
     if (it == frames_.end()) {
         // Bound memory: a new frame displaces the oldest one (abandoned if still incomplete).
         while (frames_.size() >= kMaxFramesInFlight * 4) {
             auto old = frames_.begin();
-            if (!old->second.complete) ++stats_.framesAbandoned;
+            if (!old->second.complete)
+                ++stats_.framesAbandoned;
             account(old->second);
             frames_.erase(old);
         }
         std::size_t incomplete = 0;
-        for (auto& [id, fr] : frames_) incomplete += fr.complete ? 0 : 1;
+        for (auto& [id, fr] : frames_)
+            incomplete += fr.complete ? 0 : 1;
         if (incomplete >= kMaxFramesInFlight) {
             for (auto i2 = frames_.begin(); i2 != frames_.end(); ++i2)
                 if (!i2->second.complete) {
@@ -141,16 +158,21 @@ std::optional<CompleteFrame> Reassembler::add(const VideoFragment& v, std::uint6
         it = frames_.emplace(v.frameId, std::move(fr)).first;
     }
     Frame& fr = it->second;
-    if (fr.frameBytes != v.frameBytes || fr.codec != v.codec || (fr.flags & kVideoFlagKeyframe) != (v.flags & kVideoFlagKeyframe)) {
+    if (fr.frameBytes != v.frameBytes || fr.codec != v.codec ||
+        (fr.flags & kVideoFlagKeyframe) != (v.flags & kVideoFlagKeyframe)) {
         ++stats_.rejected;  // inconsistent with earlier fragments of the same frame (authenticated peer bug)
         return std::nullopt;
     }
     ++fr.fragments;
-    if (!(v.flags & kVideoFlagRetransmit)) ++fr.originals;
+    if (!(v.flags & kVideoFlagRetransmit))
+        ++fr.originals;
     fr.lastRecvNs = now;
     fr.firstSendNs = std::min(fr.firstSendNs, v.sendNs);
     fr.lastSendNs = std::max(fr.lastSendNs, v.sendNs);
-    if (fr.complete) { ++stats_.duplicates; return std::nullopt; }
+    if (fr.complete) {
+        ++stats_.duplicates;
+        return std::nullopt;
+    }
     Block& b = fr.blocks[v.block];
     if (!b.seen) {
         b.seen = true;
@@ -160,7 +182,10 @@ std::optional<CompleteFrame> Reassembler::add(const VideoFragment& v, std::uint6
         b.present.assign(b.k, 0);
         b.seenIndex.assign(kMaxShardIndex + 1, false);
     }
-    if (b.done || b.seenIndex[v.index]) { ++stats_.duplicates; return std::nullopt; }
+    if (b.done || b.seenIndex[v.index]) {
+        ++stats_.duplicates;
+        return std::nullopt;
+    }
     b.seenIndex[v.index] = true;
     if (v.index < b.k) {
         b.data[v.index].assign(v.payload.begin(), v.payload.end());
@@ -171,18 +196,24 @@ std::optional<CompleteFrame> Reassembler::add(const VideoFragment& v, std::uint6
         b.parityIndex.push_back(v.index - b.k);
     }
     ++b.have;
-    if (b.have < b.k) return std::nullopt;
+    if (b.have < b.k)
+        return std::nullopt;
     std::size_t missing = 0;
-    for (auto p : b.present) missing += p ? 0 : 1;
+    for (auto p : b.present)
+        missing += p ? 0 : 1;
     if (missing) {
-        if (!fec::recover(b.k, b.data, b.present, b.parity, b.parityIndex, kShardBytes)) { ++stats_.rejected; return std::nullopt; }
+        if (!fec::recover(b.k, b.data, b.present, b.parity, b.parityIndex, kShardBytes)) {
+            ++stats_.rejected;
+            return std::nullopt;
+        }
         fr.recovered += static_cast<std::uint32_t>(missing);
         stats_.recoveredShards += missing;
     }
     b.done = true;
     b.parity.clear();
     b.parityIndex.clear();
-    if (++fr.blocksDone < fr.blocks.size()) return std::nullopt;
+    if (++fr.blocksDone < fr.blocks.size())
+        return std::nullopt;
 
     CompleteFrame out;
     out.id = v.frameId;
@@ -214,7 +245,11 @@ void Reassembler::account(const Frame& f) {
     // look like the first seen one; they are rare and only matter for whole-burst losses).
     std::uint64_t expected = 0;
     std::uint32_t mGuess = 0;
-    for (const auto& b : f.blocks) if (b.seen) { mGuess = b.m; break; }
+    for (const auto& b : f.blocks)
+        if (b.seen) {
+            mGuess = b.m;
+            break;
+        }
     if (f.complete) {
         // Blocks were freed; use the frame-size derived shard count plus proactive parity.
         expected = shardCount(f.frameBytes) + std::uint64_t{blockCount(f.frameBytes)} * mGuess;
@@ -224,7 +259,8 @@ void Reassembler::account(const Frame& f) {
             expected += blockDataShards(f.frameBytes, bi) + (b.seen ? b.m : mGuess);
         }
     }
-    if (expected == 0) return;
+    if (expected == 0)
+        return;
     const double sample = std::clamp(1.0 - static_cast<double>(f.originals) / static_cast<double>(expected), 0.0, 1.0);
     const double w = std::min(1.0, static_cast<double>(expected) / 400.0);
     loss_ = loss_ * (1.0 - w) + sample * w;
@@ -242,22 +278,29 @@ void Reassembler::evict(std::uint64_t now) {
     }
 }
 
-void Reassembler::collectNacks(std::uint64_t now, std::uint64_t quietNs, std::uint64_t repeatNs, std::vector<Nack>& out) {
+void Reassembler::collectNacks(std::uint64_t now, std::uint64_t quietNs, std::uint64_t repeatNs,
+                               std::vector<Nack>& out) {
     // A block is incomplete when a newer frame exists or the frame has been quiet for quietNs.
     const std::uint32_t newest = frames_.empty() ? 0 : frames_.rbegin()->first;
     for (auto& [id, fr] : frames_) {
-        if (fr.complete) continue;
+        if (fr.complete)
+            continue;
         const bool quiet = now - fr.lastRecvNs >= quietNs;
         const bool overtaken = id < newest && now - fr.lastRecvNs >= quietNs / 2;
-        if (!(quiet || overtaken)) continue;
-        if (fr.lastNackNs && now - fr.lastNackNs < repeatNs) continue;
+        if (!(quiet || overtaken))
+            continue;
+        if (fr.lastNackNs && now - fr.lastNackNs < repeatNs)
+            continue;
         bool any = false;
         for (std::uint32_t bi = 0; bi < fr.blocks.size() && out.size() < kMaxNacks; ++bi) {
             const auto& b = fr.blocks[bi];
-            if (b.done) continue;
+            if (b.done)
+                continue;
             const std::uint32_t k = blockDataShards(fr.frameBytes, bi);
             const std::size_t have = b.seen ? b.have : 0;
-            out.push_back(Nack{id, static_cast<std::uint16_t>(bi), static_cast<std::uint8_t>(std::min<std::size_t>(k - have + (fr.nackRounds ? 1 : 0), kMaxBlockData))});
+            out.push_back(Nack{
+                id, static_cast<std::uint16_t>(bi),
+                static_cast<std::uint8_t>(std::min<std::size_t>(k - have + (fr.nackRounds ? 1 : 0), kMaxBlockData))});
             any = true;
         }
         if (any) {
@@ -287,14 +330,17 @@ std::vector<std::uint32_t> Reassembler::expire(std::uint64_t now, std::uint64_t 
     // A frame is given up when it has been QUIET (no fragment, repairs included) for maxAgeNs, not when it is old:
     // a large frame on a slow link legitimately takes longer than the repair budget just to be transmitted.
     for (auto& [id, fr] : frames_)
-        if (!fr.complete && (now - fr.lastRecvNs > maxAgeNs || now - fr.firstRecvNs > 2'000'000'000ull)) upTo = id;
-    if (!upTo) return {};
+        if (!fr.complete && (now - fr.lastRecvNs > maxAgeNs || now - fr.firstRecvNs > 2'000'000'000ull))
+            upTo = id;
+    if (!upTo)
+        return {};
     return abandonUpTo(upTo);
 }
 
 std::optional<std::uint32_t> Reassembler::oldestIncomplete() const {
     for (auto& [id, fr] : frames_)
-        if (!fr.complete) return id;
+        if (!fr.complete)
+            return id;
     return std::nullopt;
 }
 

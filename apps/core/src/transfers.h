@@ -13,8 +13,7 @@
 //   relay                         remote A -> remote B: B's reads are served from A's receiver (on demand)
 #pragma once
 // agent_client.h declares a member named `emit`; it must precede every Qt header.
-#include "remotewm/seamless/agent_client.h"
-
+#include <QTimer>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -24,9 +23,8 @@
 #include <string>
 #include <vector>
 
-#include <QTimer>
-
 #include "core_api.pb.h"
+#include "remotewm/seamless/agent_client.h"
 #include "remotewm/transfer/manifest.h"
 #include "remotewm/transfer/receiver.h"
 #include "remotewm/transfer/sender.h"
@@ -52,12 +50,14 @@ private:
 struct RdpPull {
     std::string listId;                                   // RemoteFileList.list_id
     std::map<std::uint32_t, std::uint32_t> entryToIndex;  // manifest entry id -> cliprdr lindex
-    struct Outstanding { transfer::ReadRequest read; };
-    std::map<std::uint64_t, Outstanding> outstanding;     // worker request id -> receiver read
+    struct Outstanding {
+        transfer::ReadRequest read;
+    };
+    std::map<std::uint64_t, Outstanding> outstanding;  // worker request id -> receiver read
     std::uint64_t nextReq = 1;
     struct Hash {
         transfer::Sha256 sha;
-        std::uint64_t upTo = 0;                               // contiguous prefix hashed
+        std::uint64_t upTo = 0;                                    // contiguous prefix hashed
         std::map<std::uint64_t, std::vector<std::uint8_t>> early;  // out-of-order chunks (bounded by the window)
         bool digestWanted = false;
     };
@@ -68,44 +68,44 @@ struct TransferRt {
     enum class Kind { AgentDrop, RdpPaste, AgentDragOut, RdpIn, Relay };
     transfer::TransferId id;
     transfer::TransferId wire;  // id on the agent / worker wire (the agent assigns it for offers and drag-outs)
-    std::string key;        // 16 bytes
+    std::string key;            // 16 bytes
     Kind kind = Kind::AgentDrop;
-    bool viaAgent = false;  // the endpoint side is a tier 1 agent (else the RDP worker)
-    v1::Transfer t;         // published form
+    bool viaAgent = false;                     // the endpoint side is a tier 1 agent (else the RDP worker)
+    v1::Transfer t;                            // published form
     std::string sourceSession, targetSession;  // session keys ("" = this computer)
     std::string sourceEndpoint, targetEndpoint;
-    qint64 createdMs = 0;   // core uptime
+    qint64 createdMs = 0;  // core uptime
 
     // ---- local / relay source
     transfer::Manifest manifest;
-    std::vector<std::string> localPaths;                   // TO_REMOTE from this computer: index-aligned with manifest
-    std::shared_ptr<transfer::FileSource> source;          // what the agent target reads (FdFileSource / RelaySource)
-    std::map<std::uint32_t, transfer::UniqueFd> rdpFds;    // RDP target: entry id -> descriptor (opened at drag time)
-    bool held = false;            // policy decided "ask first": nothing is offered until confirmed
-    bool offered = false;         // the agent / worker has the manifest
-    bool speculative = false;     // offered as speculative (hover)
-    bool dropWanted = false;      // a drop / paste was asked for
-    bool dropDone = false;        // the target application has the files (drop injected / paste sent)
-    bool hydrated = false;        // the receiving side has every byte (verified)
-    std::uint64_t dropReq = 0;    // agent request id of the drop
-    std::string autoPaste;        // "" | on | off (StartTransferRequest.auto_paste)
+    std::vector<std::string> localPaths;                 // TO_REMOTE from this computer: index-aligned with manifest
+    std::shared_ptr<transfer::FileSource> source;        // what the agent target reads (FdFileSource / RelaySource)
+    std::map<std::uint32_t, transfer::UniqueFd> rdpFds;  // RDP target: entry id -> descriptor (opened at drag time)
+    bool held = false;          // policy decided "ask first": nothing is offered until confirmed
+    bool offered = false;       // the agent / worker has the manifest
+    bool speculative = false;   // offered as speculative (hover)
+    bool dropWanted = false;    // a drop / paste was asked for
+    bool dropDone = false;      // the target application has the files (drop injected / paste sent)
+    bool hydrated = false;      // the receiving side has every byte (verified)
+    std::uint64_t dropReq = 0;  // agent request id of the drop
+    std::string autoPaste;      // "" | on | off (StartTransferRequest.auto_paste)
 
     // ---- from a remote
     std::shared_ptr<transfer::Receiver> receiver;  // FROM_REMOTE: live receiver (lazy reads for relays)
     std::unique_ptr<RdpPull> pull;                 // rdp_clipboard_in
     std::uint64_t dragReq = 0;                     // agent request id of drag_out
     bool dragEnded = false;
-    bool relayOnly = false;                        // the local drop went to another remote window: drop staging after
-    std::set<std::string> dependents;              // RELAY transfers reading from this one
+    bool relayOnly = false;            // the local drop went to another remote window: drop staging after
+    std::set<std::string> dependents;  // RELAY transfers reading from this one
 
     // ---- relay
-    std::string relaySource;                       // key of the FROM_REMOTE transfer it reads from
-    bool relayWaitsForSource = false;              // RDP target: starts once the source is staged
-    bool waitReceiver = false;                     // agent target: starts once the source's receiver exists
+    std::string relaySource;           // key of the FROM_REMOTE transfer it reads from
+    bool relayWaitsForSource = false;  // RDP target: starts once the source is staged
+    bool waitReceiver = false;         // agent target: starts once the source's receiver exists
 
     // ---- policy / bookkeeping
     qint64 confirmDeadlineMs = 0;
-    qint64 linkDownSinceMs = 0;   // the agent connection carrying this transfer is down since (core uptime; 0 = up)
+    qint64 linkDownSinceMs = 0;  // the agent connection carrying this transfer is down since (core uptime; 0 = up)
     bool startAudited = false, endAudited = false;
     qint64 rateAtMs = 0;
     std::uint64_t rateBytes = 0;
@@ -113,8 +113,8 @@ struct TransferRt {
     qint64 lastPublishMs = 0;
     bool finished() const {
         const auto s = t.state();
-        return s == v1::TRANSFER_STATE_COMPLETE || s == v1::TRANSFER_STATE_FAILED || s == v1::TRANSFER_STATE_CANCELLED ||
-               s == v1::TRANSFER_STATE_REFUSED;
+        return s == v1::TRANSFER_STATE_COMPLETE || s == v1::TRANSFER_STATE_FAILED ||
+               s == v1::TRANSFER_STATE_CANCELLED || s == v1::TRANSFER_STATE_REFUSED;
     }
 };
 
@@ -126,7 +126,13 @@ struct TransferHub {
     QTimer* timer = nullptr;
     qint64 lastCleanupMs = -1;
     // Deferred DragOutRequest answers, by session key + agent request id.
-    struct PendingDragOut { std::uint64_t clientSerial = 0, requestId = 0; std::string sessionKey; std::uint64_t window = 0; qint64 deadlineMs = 0; std::uint32_t buttons = 0; };
+    struct PendingDragOut {
+        std::uint64_t clientSerial = 0, requestId = 0;
+        std::string sessionKey;
+        std::uint64_t window = 0;
+        qint64 deadlineMs = 0;
+        std::uint32_t buttons = 0;
+    };
     std::map<std::pair<std::string, std::uint64_t>, PendingDragOut> dragOuts;
     std::map<std::string, std::string> rdpOffered;  // session key -> key of its OFFERED rdp_clipboard_in transfer
 };

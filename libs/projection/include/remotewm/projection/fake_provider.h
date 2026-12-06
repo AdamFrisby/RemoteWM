@@ -13,10 +13,10 @@ public:
     explicit FakeProvider(EndpointId endpoint = EndpointId::generate());
 
     // Scripted endpoint state.
-    VirtualDesktopDescriptor& addDesktop(std::string name, DesktopProjectionMode mode,
-                                         std::string stableId = {}, std::string marker = {});
+    VirtualDesktopDescriptor& addDesktop(std::string name, DesktopProjectionMode mode, std::string stableId = {},
+                                         std::string marker = {});
     void removeDesktop(const std::string& name);
-    void reorder(const std::vector<std::string>& namesInNewOrder);   // rewrites ordinals only
+    void reorder(const std::vector<std::string>& namesInNewOrder);  // rewrites ordinals only
     // Simulates reboot/compositor restart: every enumeration handle (VirtualDesktopId) changes;
     // stable ids survive only for descriptors with stableAcrossReboot.
     void simulateRestart();
@@ -30,7 +30,9 @@ public:
     std::optional<Error> failEnumerate, failStart, failStop, failActivate;
 
     // Observations.
-    struct Calls { int enumerate = 0, start = 0, stop = 0, activate = 0, destroyed = 0; };
+    struct Calls {
+        int enumerate = 0, start = 0, stop = 0, activate = 0, destroyed = 0;
+    };
     Calls calls;
     std::vector<VirtualDesktopId> activations;
     std::vector<ProjectionId> liveProjections;

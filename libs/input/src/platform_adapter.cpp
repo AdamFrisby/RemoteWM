@@ -2,10 +2,14 @@
 
 namespace remotewm::input {
 namespace {
-Status unsupported(const char* what) { return fail(ErrorCode::Unsupported, what); }
+Status unsupported(const char* what) {
+    return fail(ErrorCode::Unsupported, what);
+}
 }  // namespace
 
-PlatformInputCapabilities NullInputPlatformAdapter::capabilities() const { return {}; }
+PlatformInputCapabilities NullInputPlatformAdapter::capabilities() const {
+    return {};
+}
 Status NullInputPlatformAdapter::registerGlobalShortcut(const std::string&, KeyChord) {
     return unsupported("global shortcuts unavailable: no platform adapter");
 }

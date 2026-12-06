@@ -4,15 +4,15 @@
 // audio server), Display Control resize with the new-ring announcement / debounce / recovery,
 // multi-monitor layouts, lazy text + image clipboard both ways with policy, drive redirection
 // negotiation.
-#include "remotewm/frame/frame_ring.h"  // before Qt headers (`slots` member)
-
 #include <gtest/gtest.h>
-
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <QCoreApplication>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -22,30 +22,30 @@
 #include <sstream>
 #include <thread>
 
-#include <QCoreApplication>
-#include <QProcess>
-#include <QProcessEnvironment>
-
-#include "worker_control.pb.h"
-
 #include "remotewm/base/log.h"
+#include "remotewm/frame/frame_ring.h"  // before Qt headers (`slots` member)
 #include "remotewm/ipc/auth.h"
 #include "remotewm/ipc/paths.h"
 #include "remotewm/ipc/server.h"
 #include "remotewm/rdp/logic.h"
 #include "remotewm/vault/credential_delivery.h"
+#include "worker_control.pb.h"
 
 using namespace remotewm;
 namespace pb = remotewm::v1;
 using namespace std::chrono_literals;
 
 namespace {
-std::string env(const char* k) { const char* v = std::getenv(k); return v ? v : ""; }
+std::string env(const char* k) {
+    const char* v = std::getenv(k);
+    return v ? v : "";
+}
 std::string sh(const std::string& cmd) {
     std::string out;
     if (FILE* f = popen(cmd.c_str(), "r")) {
         char buf[512];
-        while (std::fgets(buf, sizeof buf, f)) out += buf;
+        while (std::fgets(buf, sizeof buf, f))
+            out += buf;
         pclose(f);
     }
     return out;
@@ -55,16 +55,22 @@ bool pump(F&& pred, std::chrono::milliseconds timeout = 15s) {
     const auto end = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < end) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        if (pred()) return true;
+        if (pred())
+            return true;
         std::this_thread::sleep_for(5ms);
     }
     return pred();
 }
-void settle(std::chrono::milliseconds t) { pump([] { return false; }, t); }
+void settle(std::chrono::milliseconds t) {
+    pump([] { return false; }, t);
+}
 std::string hex(const std::string& s) {
     static const char* d = "0123456789abcdef";
     std::string o;
-    for (unsigned char c : s) { o.push_back(d[c >> 4]); o.push_back(d[c & 15]); }
+    for (unsigned char c : s) {
+        o.push_back(d[c >> 4]);
+        o.push_back(d[c & 15]);
+    }
     return o;
 }
 
@@ -74,7 +80,8 @@ int ringMemfds(qint64 pid) {  // sealed frame-ring memfds a process (same uid) h
     for (const auto& e : std::filesystem::directory_iterator("/proc/" + std::to_string(pid) + "/fd", ec)) {
         std::error_code lec;
         const auto target = std::filesystem::read_symlink(e.path(), lec);
-        if (!lec && target.string().find("memfd:remotewm-frame-ring") != std::string::npos) ++n;
+        if (!lec && target.string().find("memfd:remotewm-frame-ring") != std::string::npos)
+            ++n;
     }
     return n;
 }
@@ -128,15 +135,19 @@ struct FakeCore {
     bool fdRings() const { return hello.publishes_fd_rings(); }
     // Opens the announced ring the way the shell would: from the received descriptor (consumed) or by name.
     Result<frame::FrameRingReader> openRing(const pb::FrameSurfaceCreated& sf) {
-        if (!sf.ring_fd_attached()) return frame::FrameRingReader::open(sf.shm_name());
+        if (!sf.ring_fd_attached())
+            return frame::FrameRingReader::open(sf.shm_name());
         const auto it = ringFds.find(sf.generation());
-        if (it == ringFds.end() || !it->second.valid()) return fail(ErrorCode::NotFound, "no descriptor received for this generation");
+        if (it == ringFds.end() || !it->second.valid())
+            return fail(ErrorCode::NotFound, "no descriptor received for this generation");
         return frame::FrameRingReader::openFd(it->second.release());
     }
     // Two announcements name different rings (different memfd objects / different shm names).
     bool distinctRings(const pb::FrameSurfaceCreated& a, const pb::FrameSurfaceCreated& b) const {
-        if (a.ring_fd_attached() != b.ring_fd_attached()) return true;
-        if (!a.ring_fd_attached()) return a.shm_name() != b.shm_name();
+        if (a.ring_fd_attached() != b.ring_fd_attached())
+            return true;
+        if (!a.ring_fd_attached())
+            return a.shm_name() != b.shm_name();
         const auto ia = ringInodes.find(a.generation()), ib = ringInodes.find(b.generation());
         return ia != ringInodes.end() && ib != ringInodes.end() && ia->second != ib->second;
     }
@@ -144,11 +155,14 @@ struct FakeCore {
     // reader that was opened before stays valid, and the worker holds exactly the new ring's descriptor.
     void expectOldRingGone(const pb::FrameSurfaceCreated& old, frame::FrameRingReader& oldReader) {
         if (old.ring_fd_attached()) {
-            EXPECT_TRUE(oldReader.acquireLatest(frame::AcquireMode::AllowRepeat).has_value()) << "a reader of the old memfd ring must stay valid";
+            EXPECT_TRUE(oldReader.acquireLatest(frame::AcquireMode::AllowRepeat).has_value())
+                << "a reader of the old memfd ring must stay valid";
             oldReader.release();
-            EXPECT_TRUE(pump([&] { return ringMemfds(proc.processId()) == 1; }, 3s)) << "worker keeps " << ringMemfds(proc.processId()) << " ring descriptors after the resize";
+            EXPECT_TRUE(pump([&] { return ringMemfds(proc.processId()) == 1; }, 3s))
+                << "worker keeps " << ringMemfds(proc.processId()) << " ring descriptors after the resize";
         } else {
-            EXPECT_FALSE(frame::FrameRingReader::open(old.shm_name()).has_value()) << "old ring must be unlinked after the resize";
+            EXPECT_FALSE(frame::FrameRingReader::open(old.shm_name()).has_value())
+                << "old ring must be unlinked after the resize";
         }
     }
     void onPayload(const QByteArray& payload, ipc::ReceivedFds& fds) {
@@ -162,12 +176,15 @@ struct FakeCore {
             ASSERT_EQ(fds.size(), 1u);
             const auto ok = frame::checkRingFd(fds.peek(0), f.shm_size_bytes());
             EXPECT_TRUE(ok.has_value()) << ok.error().message;
-            struct stat st {};
-            if (fstat(fds.peek(0), &st) == 0) ringInodes[f.generation()] = st.st_ino;
+            struct stat st{};
+            if (fstat(fds.peek(0), &st) == 0)
+                ringInodes[f.generation()] = st.st_ino;
             ringFds[f.generation()] = vault::UniqueFd(fds.take(0));
         } else {
             EXPECT_TRUE(fds.empty()) << "descriptor on a message that must not carry one: " << m.event_case();
-            if (m.has_frame_surface_created()) { EXPECT_FALSE(fdRings()) << "named ring announced by a worker that promised fd rings"; }
+            if (m.has_frame_surface_created()) {
+                EXPECT_FALSE(fdRings()) << "named ring announced by a worker that promised fd rings";
+            }
         }
         if (m.has_hello()) {
             hello = m.hello();
@@ -204,8 +221,10 @@ struct FakeCore {
             d->set_offer_id(m.clipboard_request().offer_id());
             d->set_format(m.clipboard_request().format());
             auto it = clipboardAnswers.find(m.clipboard_request().format());
-            if (it == clipboardAnswers.end()) d->mutable_error()->set_code(pb::ERROR_CODE_NOT_FOUND);
-            else d->set_data(it->second);
+            if (it == clipboardAnswers.end())
+                d->mutable_error()->set_code(pb::ERROR_CODE_NOT_FOUND);
+            else
+                d->set_data(it->second);
             send(r);
         }
     }
@@ -231,22 +250,32 @@ struct FakeCore {
     }
     void connectAndWait(pb::CoreToWorker m) {
         send(m);
-        ASSERT_TRUE(pump([&] { return sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 25s));
+        ASSERT_TRUE(pump(
+            [&] {
+                return sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || sawState(pb::WORKER_CONNECTION_STATE_FAILED);
+            },
+            25s));
         ASSERT_TRUE(sawState(pb::WORKER_CONNECTION_STATE_CONNECTED)) << dump();
     }
     template <typename P>
     const pb::WorkerToCore* findLast(P&& pred, std::size_t from = 0) const {
         const pb::WorkerToCore* last = nullptr;
-        for (std::size_t i = from; i < events.size(); ++i) if (pred(events[i])) last = &events[i];
+        for (std::size_t i = from; i < events.size(); ++i)
+            if (pred(events[i]))
+                last = &events[i];
         return last;
     }
     template <typename P>
     int indexOf(P&& pred, std::size_t from = 0) const {
-        for (std::size_t i = from; i < events.size(); ++i) if (pred(events[i])) return static_cast<int>(i);
+        for (std::size_t i = from; i < events.size(); ++i)
+            if (pred(events[i]))
+                return static_cast<int>(i);
         return -1;
     }
     bool sawState(pb::WorkerConnectionState s) const {
-        return indexOf([s](const pb::WorkerToCore& e) { return e.has_connection_state_changed() && e.connection_state_changed().state() == s; }) >= 0;
+        return indexOf([s](const pb::WorkerToCore& e) {
+                   return e.has_connection_state_changed() && e.connection_state_changed().state() == s;
+               }) >= 0;
     }
     const pb::Capabilities* caps() const {
         const auto* e = findLast([](const auto& x) { return x.has_capabilities_changed(); });
@@ -271,9 +300,16 @@ struct FakeCore {
     std::string dump() const {
         std::string out;
         for (const auto& e : events) {
-            if (e.has_frame_ready()) { out += "F"; continue; }
-            if (e.has_metrics_updated() || e.has_cursor_changed()) continue;
-            if (e.has_clipboard_data()) { out += "\n[clipboard_data]"; continue; }
+            if (e.has_frame_ready()) {
+                out += "F";
+                continue;
+            }
+            if (e.has_metrics_updated() || e.has_cursor_changed())
+                continue;
+            if (e.has_clipboard_data()) {
+                out += "\n[clipboard_data]";
+                continue;
+            }
             out += "\n" + e.ShortDebugString().substr(0, 300);
         }
         return out;
@@ -287,18 +323,24 @@ struct FakeCore {
     }
     ~FakeCore() {
         if (proc.state() != QProcess::NotRunning) {
-            if (conn) conn->close();
-            if (!proc.waitForFinished(3000)) { proc.kill(); proc.waitForFinished(3000); }
+            if (conn)
+                conn->close();
+            if (!proc.waitForFinished(3000)) {
+                proc.kill();
+                proc.waitForFinished(3000);
+            }
         }
     }
 };
 
 bool ringPixelIs(frame::FrameRingReader& reader, std::uint32_t x, std::uint32_t y, int r, int g, int b) {
     auto view = reader.acquireLatest(frame::AcquireMode::AllowRepeat);
-    if (!view) return false;
+    if (!view)
+        return false;
     bool ok = false;
     if (x < view->width && y < view->height) {
-        const auto* p = reinterpret_cast<const std::uint8_t*>(view->pixels.data()) + static_cast<std::size_t>(y) * view->stride + x * 4;
+        const auto* p = reinterpret_cast<const std::uint8_t*>(view->pixels.data()) +
+                        static_cast<std::size_t>(y) * view->stride + x * 4;
         ok = std::abs(p[2] - r) <= 12 && std::abs(p[1] - g) <= 12 && std::abs(p[0] - b) <= 12;
     }
     reader.release();
@@ -333,7 +375,8 @@ private:
                 std::this_thread::sleep_for(100ms);
             }
         }
-        if (fd < 0) return;
+        if (fd < 0)
+            return;
         connected = true;
         constexpr int kFrames = 2048;  // ~46 ms
         std::vector<std::uint8_t> msg(8 + kFrames * 4);
@@ -344,11 +387,13 @@ private:
             std::memcpy(msg.data(), &code, 4);
             std::memcpy(msg.data() + 4, &size, 4);
             for (int i = 0; i < kFrames; ++i, ++n) {
-                const auto v = static_cast<std::int16_t>(12000.0 * std::sin(static_cast<double>(n) * 2.0 * M_PI * 440.0 / 44100.0));
+                const auto v = static_cast<std::int16_t>(
+                    12000.0 * std::sin(static_cast<double>(n) * 2.0 * M_PI * 440.0 / 44100.0));
                 std::memcpy(msg.data() + 8 + i * 4, &v, 2);
                 std::memcpy(msg.data() + 8 + i * 4 + 2, &v, 2);
             }
-            if (::send(fd, msg.data(), msg.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(msg.size())) break;
+            if (::send(fd, msg.data(), msg.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(msg.size()))
+                break;
             bytesSent += msg.size() - 8;
             next += std::chrono::microseconds(1000000LL * kFrames / 44100);
             std::this_thread::sleep_until(next);
@@ -367,8 +412,10 @@ private:
 int recordPeak(int seconds) {
     const std::string file = env("REMOTEWM_XRDP_TMP") + "/rec.raw";
     std::remove(file.c_str());
-    sh("timeout " + std::to_string(seconds) + " pw-record --target remotewm-null-sink -P stream.capture.sink=true --format s16 --rate 44100 "
-       "--channels 2 " + file + " >/dev/null 2>&1; true");
+    sh("timeout " + std::to_string(seconds) +
+       " pw-record --target remotewm-null-sink -P stream.capture.sink=true --format s16 --rate 44100 "
+       "--channels 2 " +
+       file + " >/dev/null 2>&1; true");
     std::ifstream f(file, std::ios::binary);
     std::string d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     int peak = 0;
@@ -400,7 +447,12 @@ struct RemoteClipboard {
         owner.start(QString::fromStdString(env("REMOTEWM_X11_CLIP")), args);
         ASSERT_TRUE(owner.waitForStarted(5000));
         QByteArray out;
-        ASSERT_TRUE(pump([&] { out += owner.readAll(); return out.contains("READY") || owner.state() == QProcess::NotRunning; }, 10s));
+        ASSERT_TRUE(pump(
+            [&] {
+                out += owner.readAll();
+                return out.contains("READY") || owner.state() == QProcess::NotRunning;
+            },
+            10s));
         ASSERT_TRUE(out.contains("READY")) << out.toStdString();
     }
     // Asynchronous `get`: the test must keep pumping its event loop (it plays core) meanwhile.
@@ -413,7 +465,10 @@ struct RemoteClipboard {
         p.setProcessChannelMode(QProcess::MergedChannels);
         p.start(QString::fromStdString(env("REMOTEWM_X11_CLIP")), {"get", QString::number(timeoutMs)});
         pump([&] { return p.state() == QProcess::NotRunning; }, std::chrono::milliseconds(timeoutMs + 12000));
-        if (p.state() != QProcess::NotRunning) { p.kill(); p.waitForFinished(2000); }
+        if (p.state() != QProcess::NotRunning) {
+            p.kill();
+            p.waitForFinished(2000);
+        }
         return p.readAll().toStdString();
     }
     ~RemoteClipboard() { stopOwner(); }
@@ -422,10 +477,14 @@ struct RemoteClipboard {
 class RdpRich : public ::testing::Test {
 protected:
     void SetUp() override {
-        if (env("REMOTEWM_XRDP_PORT").empty() || env("REMOTEWM_RDP_WORKER_BIN").empty()) GTEST_SKIP() << "run via run_xrdp_stack.sh";
-        const bool endpointTest = std::string(::testing::UnitTest::GetInstance()->current_test_info()->name()).starts_with("Z_");
-        if (endpointTest != (env("REMOTEWM_RDP_SHARED_ENDPOINT") == "1")) GTEST_SKIP() << "not for this server";
-        if (!endpointTest) sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
+        if (env("REMOTEWM_XRDP_PORT").empty() || env("REMOTEWM_RDP_WORKER_BIN").empty())
+            GTEST_SKIP() << "run via run_xrdp_stack.sh";
+        const bool endpointTest =
+            std::string(::testing::UnitTest::GetInstance()->current_test_info()->name()).starts_with("Z_");
+        if (endpointTest != (env("REMOTEWM_RDP_SHARED_ENDPOINT") == "1"))
+            GTEST_SKIP() << "not for this server";
+        if (!endpointTest)
+            sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
     }
     void TearDown() override {
         settle(300ms);  // let xrdp finish tearing the previous connection down (chansrv serves one client)
@@ -486,25 +545,53 @@ TEST_F(RdpRich, A_DynamicResolutionNewRingDebounceAndGuards) {
     EXPECT_GT(second.generation(), first.generation());
     EXPECT_TRUE(core.distinctRings(first, second));
     EXPECT_EQ(second.ring_fd_attached(), core.fdRings());
-    if (!core.fdRings()) { EXPECT_EQ(second.shm_name(), frame::makeRingName(core.session, second.generation())); }
-    ASSERT_TRUE(pump([&] {
-        return core.indexOf([&](const auto& e) { return e.has_frame_surface_destroyed() && e.frame_surface_destroyed().generation() == first.generation(); }, mark) >= 0;
-    }, 5s));
-    const int created = core.indexOf([&](const auto& e) { return e.has_frame_surface_created() && e.frame_surface_created().generation() == second.generation(); }, mark);
-    const int destroyed = core.indexOf([&](const auto& e) { return e.has_frame_surface_destroyed() && e.frame_surface_destroyed().generation() == first.generation(); }, mark);
+    if (!core.fdRings()) {
+        EXPECT_EQ(second.shm_name(), frame::makeRingName(core.session, second.generation()));
+    }
+    ASSERT_TRUE(pump(
+        [&] {
+            return core.indexOf(
+                       [&](const auto& e) {
+                           return e.has_frame_surface_destroyed() &&
+                                  e.frame_surface_destroyed().generation() == first.generation();
+                       },
+                       mark) >= 0;
+        },
+        5s));
+    const int created = core.indexOf(
+        [&](const auto& e) {
+            return e.has_frame_surface_created() && e.frame_surface_created().generation() == second.generation();
+        },
+        mark);
+    const int destroyed = core.indexOf(
+        [&](const auto& e) {
+            return e.has_frame_surface_destroyed() && e.frame_surface_destroyed().generation() == first.generation();
+        },
+        mark);
     EXPECT_LT(created, destroyed) << "new surface must be announced before the old one is destroyed";
     // both results arrived: one "outstanding" refusal, one applied
-    ASSERT_TRUE(pump([&] {
-        int n = 0;
-        for (std::size_t i = mark; i < core.events.size(); ++i) n += core.events[i].has_display_request_result();
-        return n >= 2;
-    }, 10s)) << core.dump();
+    ASSERT_TRUE(pump(
+        [&] {
+            int n = 0;
+            for (std::size_t i = mark; i < core.events.size(); ++i)
+                n += core.events[i].has_display_request_result();
+            return n >= 2;
+        },
+        10s))
+        << core.dump();
     int applied = 0, refused = 0;
     for (std::size_t i = mark; i < core.events.size(); ++i) {
-        if (!core.events[i].has_display_request_result()) continue;
+        if (!core.events[i].has_display_request_result())
+            continue;
         const auto& r = core.events[i].display_request_result();
-        if (r.applied()) { ++applied; EXPECT_EQ(r.width(), 1280u); EXPECT_EQ(r.height(), 800u); }
-        else { ++refused; EXPECT_EQ(r.error().code(), pb::ERROR_CODE_UNAVAILABLE) << r.error().message(); }
+        if (r.applied()) {
+            ++applied;
+            EXPECT_EQ(r.width(), 1280u);
+            EXPECT_EQ(r.height(), 800u);
+        } else {
+            ++refused;
+            EXPECT_EQ(r.error().code(), pb::ERROR_CODE_UNAVAILABLE) << r.error().message();
+        }
     }
     EXPECT_EQ(applied, 1);
     EXPECT_EQ(refused, 1);
@@ -517,15 +604,19 @@ TEST_F(RdpRich, A_DynamicResolutionNewRingDebounceAndGuards) {
     ASSERT_EQ(core.layout()->monitors_size(), 1);
     EXPECT_EQ(core.layout()->monitors(0).rect().width(), 1280u);
     // the X server really has the new size
-    EXPECT_NE(sh("xdpyinfo -display " + env("REMOTEWM_XRDP_DISPLAY") + " 2>&1 | grep dimensions").find("1280x800"), std::string::npos)
+    EXPECT_NE(sh("xdpyinfo -display " + env("REMOTEWM_XRDP_DISPLAY") + " 2>&1 | grep dimensions").find("1280x800"),
+              std::string::npos)
         << sh("xdpyinfo -display " + env("REMOTEWM_XRDP_DISPLAY") + " 2>&1 | grep dimensions");
     // pixels arrive on the NEW ring, in the area that did not exist before; first frame is full
     auto reader2 = core.openRing(second);
     ASSERT_TRUE(reader2.has_value()) << reader2.error().message;
     ASSERT_TRUE(pump([&] { return ringPixelIs(*reader2, 1200, 780, 0x33, 0x66, 0xcc); }, 10s)) << core.dump();
-    const int frIdx = core.indexOf([&](const auto& e) { return e.has_frame_ready() && e.frame_ready().generation() == second.generation(); }, mark);
+    const int frIdx = core.indexOf(
+        [&](const auto& e) { return e.has_frame_ready() && e.frame_ready().generation() == second.generation(); },
+        mark);
     ASSERT_GE(frIdx, 0);
-    EXPECT_TRUE(core.events[static_cast<std::size_t>(frIdx)].frame_ready().full()) << "first FrameReady of a new surface must be full";
+    EXPECT_TRUE(core.events[static_cast<std::size_t>(frIdx)].frame_ready().full())
+        << "first FrameReady of a new surface must be full";
     sh(env("REMOTEWM_X11_SOLID_ROOT") + " cc3300");
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader2, 1200, 780, 0xcc, 0x33, 0x00); }, 10s));
     sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
@@ -537,7 +628,8 @@ TEST_F(RdpRich, A_DynamicResolutionNewRingDebounceAndGuards) {
     ASSERT_TRUE(pump([&] { return core.displayResult(mark) != nullptr; }, 5s));
     EXPECT_FALSE(core.displayResult(mark)->applied());
     EXPECT_EQ(core.displayResult(mark)->error().code(), pb::ERROR_CODE_UNAVAILABLE);
-    EXPECT_NE(core.displayResult(mark)->error().message().find("rate"), std::string::npos) << core.displayResult(mark)->error().message();
+    EXPECT_NE(core.displayResult(mark)->error().message().find("rate"), std::string::npos)
+        << core.displayResult(mark)->error().message();
     EXPECT_EQ(core.surface()->generation(), second.generation());
     // ... and is admitted once the interval has passed
     settle(5200ms);
@@ -562,7 +654,10 @@ TEST_F(RdpRich, B_MultiMonitorAtConnectAndRuntime) {
     auto* d = m.mutable_connect()->mutable_display();
     auto add = [](pb::DisplayRequest* dr, int x, int y, unsigned w, unsigned h) {
         auto* r = dr->add_monitors();
-        r->set_x(x); r->set_y(y); r->set_width(w); r->set_height(h);
+        r->set_x(x);
+        r->set_y(y);
+        r->set_width(w);
+        r->set_height(h);
     };
     // secondary LEFT of the primary (negative RDP coordinates), given in an arbitrary origin
     add(d, 500, 100, 800, 600);
@@ -572,7 +667,9 @@ TEST_F(RdpRich, B_MultiMonitorAtConnectAndRuntime) {
     ASSERT_TRUE(pump([&] { return core.surface() != nullptr; }));
     EXPECT_EQ(core.surface()->width(), 1824u) << core.dump();
     EXPECT_EQ(core.surface()->height(), 768u);
-    ASSERT_TRUE(pump([&] { return core.layout() && core.layout()->monitors_size() == 2 && core.layout()->max_monitors() > 0; }, 10s)) << core.dump();
+    ASSERT_TRUE(pump(
+        [&] { return core.layout() && core.layout()->monitors_size() == 2 && core.layout()->max_monitors() > 0; }, 10s))
+        << core.dump();
     {
         const auto& l = *core.layout();
         EXPECT_TRUE(l.matches_request());
@@ -590,10 +687,19 @@ TEST_F(RdpRich, B_MultiMonitorAtConnectAndRuntime) {
     }
     ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->video().multi_monitor(); }, 5s));
     // the server side really got two screens
-    EXPECT_TRUE(pump([&] {
-        return sh("grep 'Layout from ClientLayout' " + env("REMOTEWM_XRDP_TMP") + "/xrdp.log | tail -1").find("#screens=2") != std::string::npos;
-    }, 5s)) << sh("grep 'Layout from' " + env("REMOTEWM_XRDP_TMP") + "/xrdp.log | tail -3");
-    EXPECT_TRUE(pump([&] { return sh("xdpyinfo -display " + env("REMOTEWM_XRDP_DISPLAY") + " 2>&1 | grep dimensions").find("1824x768") != std::string::npos; }, 5s))
+    EXPECT_TRUE(pump(
+        [&] {
+            return sh("grep 'Layout from ClientLayout' " + env("REMOTEWM_XRDP_TMP") + "/xrdp.log | tail -1")
+                       .find("#screens=2") != std::string::npos;
+        },
+        5s))
+        << sh("grep 'Layout from' " + env("REMOTEWM_XRDP_TMP") + "/xrdp.log | tail -3");
+    EXPECT_TRUE(pump(
+        [&] {
+            return sh("xdpyinfo -display " + env("REMOTEWM_XRDP_DISPLAY") + " 2>&1 | grep dimensions")
+                       .find("1824x768") != std::string::npos;
+        },
+        5s))
         << sh("xdpyinfo -display " + env("REMOTEWM_XRDP_DISPLAY") + " 2>&1 | grep dimensions");
     auto reader = core.openRing(*core.surface());
     ASSERT_TRUE(reader.has_value());
@@ -640,7 +746,9 @@ TEST_F(RdpRich, B_MultiMonitorAtConnectAndRuntime) {
     core.requestResolution(1024, 768);
     ASSERT_TRUE(pump([&] { return core.displayResult(mark) != nullptr; }, 15s)) << core.dump();
     EXPECT_TRUE(core.displayResult(mark)->applied()) << core.displayResult(mark)->ShortDebugString();
-    ASSERT_TRUE(pump([&] { return core.layout()->monitors_size() == 1 && core.layout()->desktop_width() == 1024u; }, 5s)) << core.dump();
+    ASSERT_TRUE(
+        pump([&] { return core.layout()->monitors_size() == 1 && core.layout()->desktop_width() == 1024u; }, 5s))
+        << core.dump();
     EXPECT_EQ(core.surface()->width(), 1024u);
 }
 
@@ -650,13 +758,16 @@ TEST_F(RdpRich, C_AudioPlaybackPolicyAndShield) {
     FakeCore core;
     start(core);
     core.connectAndWait(core.makeConnect());  // no audio policy in Connect: negotiated but muted
-    ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->audio().playback(); }, 10s)) << "rdpsnd not negotiated\n" << core.dump();
+    ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->audio().playback(); }, 10s)) << "rdpsnd not negotiated\n"
+                                                                                           << core.dump();
     EXPECT_FALSE(core.caps()->audio().capture());
 
     AudioInjector tone(env("REMOTEWM_XRDP_AUDIO_SOCKET"));
-    ASSERT_TRUE(pump([&] { return tone.connected.load(); }, 10s)) << "could not connect to " << env("REMOTEWM_XRDP_AUDIO_SOCKET");
+    ASSERT_TRUE(pump([&] { return tone.connected.load(); }, 10s))
+        << "could not connect to " << env("REMOTEWM_XRDP_AUDIO_SOCKET");
     // remote plays while policy says muted: format is reported, nothing is played
-    ASSERT_TRUE(pump([&] { return core.audio() && core.audio()->output_state() == pb::AUDIO_OUTPUT_STATE_MUTED; }, 10s)) << core.dump();
+    ASSERT_TRUE(pump([&] { return core.audio() && core.audio()->output_state() == pb::AUDIO_OUTPUT_STATE_MUTED; }, 10s))
+        << core.dump();
     EXPECT_EQ(core.audio()->sample_rate(), 44100u);
     EXPECT_EQ(core.audio()->channels(), 2u);
     EXPECT_EQ(core.audio()->bits_per_sample(), 16u);
@@ -665,7 +776,9 @@ TEST_F(RdpRich, C_AudioPlaybackPolicyAndShield) {
     EXPECT_FALSE(core.audio()->playback_active());
     const bool pulse = env("REMOTEWM_XRDP_PULSE") == "1";
     std::printf("[audio] local audio server available: %s\n", pulse ? "yes (PipeWire pulse, null sink)" : "no");
-    if (pulse) { EXPECT_LT(recordPeak(1), 50) << "muted session must be silent on the audio server"; }
+    if (pulse) {
+        EXPECT_LT(recordPeak(1), 50) << "muted session must be silent on the audio server";
+    }
 
     auto policy = [&](pb::AudioMode mode, bool play, float volume) {
         pb::CoreToWorker m;
@@ -684,7 +797,10 @@ TEST_F(RdpRich, C_AudioPlaybackPolicyAndShield) {
     std::size_t mark = core.events.size();
     policy(pb::AUDIO_MODE_FOLLOW_FOCUS, true, 1.0f);
     if (pulse) {
-        ASSERT_TRUE(pump([&] { return core.audio(mark) && core.audio(mark)->output_state() == pb::AUDIO_OUTPUT_STATE_PLAYING; }, 10s)) << core.dump();
+        ASSERT_TRUE(
+            pump([&] { return core.audio(mark) && core.audio(mark)->output_state() == pb::AUDIO_OUTPUT_STATE_PLAYING; },
+                 10s))
+            << core.dump();
         EXPECT_TRUE(core.audio(mark)->playback_active());
         EXPECT_FALSE(core.audio(mark)->muted());
         const int loud = recordPeak(2);
@@ -696,31 +812,47 @@ TEST_F(RdpRich, C_AudioPlaybackPolicyAndShield) {
         const int quiet = recordPeak(2);
         EXPECT_GT(quiet, 1500);
         EXPECT_LT(quiet, loud / 2) << "volume 0.25 must attenuate (loud=" << loud << ")";
-        std::printf("[audio] peak recorded from the audio server: volume 1.0 -> %d, volume 0.25 -> %d (source tone 12000); "
-                    "frames played so far: %llu\n", loud, quiet,
-                    static_cast<unsigned long long>(core.audio() ? core.audio()->frames_played() : 0));
+        std::printf(
+            "[audio] peak recorded from the audio server: volume 1.0 -> %d, volume 0.25 -> %d (source tone 12000); "
+            "frames played so far: %llu\n",
+            loud, quiet, static_cast<unsigned long long>(core.audio() ? core.audio()->frames_played() : 0));
         policy(pb::AUDIO_MODE_FOLLOW_FOCUS, true, 1.0f);
     } else {
         // no audio server in this environment: a distinct, non-fatal state
-        ASSERT_TRUE(pump([&] { return core.audio(mark) && core.audio(mark)->output_state() == pb::AUDIO_OUTPUT_STATE_NO_AUDIO_SERVER; }, 10s)) << core.dump();
+        ASSERT_TRUE(pump(
+            [&] {
+                return core.audio(mark) && core.audio(mark)->output_state() == pb::AUDIO_OUTPUT_STATE_NO_AUDIO_SERVER;
+            },
+            10s))
+            << core.dump();
         EXPECT_FALSE(core.audio(mark)->playback_active());
         EXPECT_FALSE(core.audio(mark)->detail().empty());
     }
     // Shielded visibility mutes regardless of the audio policy
     mark = core.events.size();
     visibility(pb::VISIBILITY_TIER_SHIELDED);
-    ASSERT_TRUE(pump([&] { return core.audio(mark) && core.audio(mark)->output_state() == pb::AUDIO_OUTPUT_STATE_MUTED; }, 10s)) << core.dump();
-    if (pulse) { settle(600ms); EXPECT_LT(recordPeak(1), 50) << "shielded session must be silent"; }
+    ASSERT_TRUE(
+        pump([&] { return core.audio(mark) && core.audio(mark)->output_state() == pb::AUDIO_OUTPUT_STATE_MUTED; }, 10s))
+        << core.dump();
+    if (pulse) {
+        settle(600ms);
+        EXPECT_LT(recordPeak(1), 50) << "shielded session must be silent";
+    }
     mark = core.events.size();
     visibility(pb::VISIBILITY_TIER_FOCUSED);
     if (pulse) {
-        ASSERT_TRUE(pump([&] { return core.audio(mark) && core.audio(mark)->output_state() == pb::AUDIO_OUTPUT_STATE_PLAYING; }, 10s)) << core.dump();
+        ASSERT_TRUE(
+            pump([&] { return core.audio(mark) && core.audio(mark)->output_state() == pb::AUDIO_OUTPUT_STATE_PLAYING; },
+                 10s))
+            << core.dump();
         EXPECT_GT(core.audio(mark)->frames_played(), 0u);
     }
     // focus leaves: core mutes the session
     mark = core.events.size();
     policy(pb::AUDIO_MODE_MUTED, false, 0.0f);
-    ASSERT_TRUE(pump([&] { return core.audio(mark) && core.audio(mark)->output_state() == pb::AUDIO_OUTPUT_STATE_MUTED; }, 10s)) << core.dump();
+    ASSERT_TRUE(
+        pump([&] { return core.audio(mark) && core.audio(mark)->output_state() == pb::AUDIO_OUTPUT_STATE_MUTED; }, 10s))
+        << core.dump();
     EXPECT_GT(core.audio(mark)->frames_dropped(), 0u);
     EXPECT_GT(tone.bytesSent.load(), 100000u);
     EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_FAILED));
@@ -741,12 +873,16 @@ TEST_F(RdpRich, D_AudioWithoutServerAndOptOut) {
         core.connectAndWait(m);
         ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->audio().playback(); }, 10s)) << core.dump();
         AudioInjector tone(env("REMOTEWM_XRDP_AUDIO_SOCKET"));
-        ASSERT_TRUE(pump([&] { return core.audio() && core.audio()->output_state() == pb::AUDIO_OUTPUT_STATE_NO_AUDIO_SERVER; }, 15s)) << core.dump();
+        ASSERT_TRUE(
+            pump([&] { return core.audio() && core.audio()->output_state() == pb::AUDIO_OUTPUT_STATE_NO_AUDIO_SERVER; },
+                 15s))
+            << core.dump();
         EXPECT_FALSE(core.audio()->playback_active());
         EXPECT_FALSE(core.audio()->muted());
         EXPECT_NE(core.audio()->detail().find("audio server"), std::string::npos) << core.audio()->detail();
         settle(500ms);
-        EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_FAILED)) << "a missing audio server must not fail the session";
+        EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_FAILED))
+            << "a missing audio server must not fail the session";
         // frames still flow
         ASSERT_NE(core.surface(), nullptr);
         auto reader = core.openRing(*core.surface());
@@ -772,7 +908,8 @@ TEST_F(RdpRich, D_AudioWithoutServerAndOptOut) {
 // ------------------------------------------------------------------------------------------
 // Clipboard (§16.5): text and images both ways, lazily, with the policy allow-list.
 TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
-    if (env("REMOTEWM_X11_CLIP").empty()) GTEST_SKIP() << "Qt6Gui clipboard helper not built";
+    if (env("REMOTEWM_X11_CLIP").empty())
+        GTEST_SKIP() << "Qt6Gui clipboard helper not built";
     FakeCore core;
     start(core);
     core.connectAndWait(core.makeConnect());
@@ -785,7 +922,9 @@ TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
     auto isOffer = [](const pb::WorkerToCore& e) { return e.has_clipboard_offer(); };
     auto isData = [](const pb::WorkerToCore& e) { return e.has_clipboard_data(); };
     auto hasFormat = [](const pb::ClipboardOffer& o, pb::ClipboardFormat f) {
-        for (const auto& x : o.formats()) if (x.format() == f) return true;
+        for (const auto& x : o.formats())
+            if (x.format() == f)
+                return true;
         return false;
     };
     auto request = [&](const std::string& offerId, pb::ClipboardFormat f, std::uint64_t maxBytes = 0) {
@@ -801,7 +940,9 @@ TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
     const std::string remoteText = "remotewm remote \xE2\x82\xAC text\nline two";
     std::size_t mark = core.events.size();
     remote.own({"set-text", QString::fromUtf8(remoteText.c_str())});
-    ASSERT_TRUE(pump([&] { return core.indexOf(isOffer, mark) >= 0; }, 10s)) << "no ClipboardOffer after a remote copy\n" << core.dump();
+    ASSERT_TRUE(pump([&] { return core.indexOf(isOffer, mark) >= 0; }, 10s))
+        << "no ClipboardOffer after a remote copy\n"
+        << core.dump();
     pb::ClipboardOffer offer = core.findLast(isOffer, mark)->clipboard_offer();
     EXPECT_TRUE(hasFormat(offer, pb::CLIPBOARD_FORMAT_TEXT_UTF8));
     EXPECT_EQ(offer.offer_id().size(), 16u);
@@ -835,10 +976,14 @@ TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
     if (rdp::pngCodecBuilt()) {
         mark = core.events.size();
         remote.own({"set-image", "48", "20", "1f7a3c"});
-        ASSERT_TRUE(pump([&] {
-            const auto* e = core.findLast(isOffer, mark);
-            return e && hasFormat(e->clipboard_offer(), pb::CLIPBOARD_FORMAT_IMAGE_PNG);
-        }, 10s)) << "no image offer after a remote image copy\n" << core.dump();
+        ASSERT_TRUE(pump(
+            [&] {
+                const auto* e = core.findLast(isOffer, mark);
+                return e && hasFormat(e->clipboard_offer(), pb::CLIPBOARD_FORMAT_IMAGE_PNG);
+            },
+            10s))
+            << "no image offer after a remote image copy\n"
+            << core.dump();
         offer = core.findLast(isOffer, mark)->clipboard_offer();
         mark = core.events.size();
         request(offer.offer_id(), pb::CLIPBOARD_FORMAT_IMAGE_PNG);
@@ -872,7 +1017,8 @@ TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
         pb::CoreToWorker m;
         auto* o = m.mutable_offer_clipboard();
         o->set_offer_id(id);
-        for (auto f : formats) o->add_formats()->set_format(f);
+        for (auto f : formats)
+            o->add_formats()->set_format(f);
         core.send(m);
     };
     mark = core.events.size();
@@ -882,7 +1028,11 @@ TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
     std::string pasted = remote.paste();
     EXPECT_NE(pasted.find("text:" + hex(localText)), std::string::npos) << pasted << core.dump();
     {
-        const auto* rq = core.findLast([](const auto& e) { return e.has_clipboard_request() && e.clipboard_request().format() == pb::CLIPBOARD_FORMAT_TEXT_UTF8; }, mark);
+        const auto* rq = core.findLast(
+            [](const auto& e) {
+                return e.has_clipboard_request() && e.clipboard_request().format() == pb::CLIPBOARD_FORMAT_TEXT_UTF8;
+            },
+            mark);
         ASSERT_NE(rq, nullptr) << "paste must be served through a ClipboardRequest to core";
         EXPECT_EQ(rq->clipboard_request().offer_id(), "offer-text-000001");
         EXPECT_GT(rq->clipboard_request().max_bytes(), 0u);
@@ -894,18 +1044,32 @@ TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
         img.width = 40;
         img.height = 24;
         img.bgra.resize(40 * 24 * 4);
-        for (std::size_t i = 0; i < img.bgra.size(); i += 4) { img.bgra[i] = 0x10; img.bgra[i + 1] = 0x90; img.bgra[i + 2] = 0xd0; img.bgra[i + 3] = 255; }
-        img.bgra[0] = 0xff; img.bgra[1] = 0x00; img.bgra[2] = 0x00;  // pixel (0,0) blue
+        for (std::size_t i = 0; i < img.bgra.size(); i += 4) {
+            img.bgra[i] = 0x10;
+            img.bgra[i + 1] = 0x90;
+            img.bgra[i + 2] = 0xd0;
+            img.bgra[i + 3] = 255;
+        }
+        img.bgra[0] = 0xff;
+        img.bgra[1] = 0x00;
+        img.bgra[2] = 0x00;  // pixel (0,0) blue
         auto png = rdp::bgraToPng(img);
         ASSERT_TRUE(png.has_value());
         core.clipboardAnswers[pb::CLIPBOARD_FORMAT_IMAGE_PNG] = std::string(png->begin(), png->end());
         mark = core.events.size();
         offerToRemote("offer-image-00001", {pb::CLIPBOARD_FORMAT_IMAGE_PNG});
         settle(800ms);
-        EXPECT_LT(core.indexOf(isRequest, mark), 0) << core.events[static_cast<std::size_t>(core.indexOf(isRequest, mark))].ShortDebugString();
+        EXPECT_LT(core.indexOf(isRequest, mark), 0)
+            << core.events[static_cast<std::size_t>(core.indexOf(isRequest, mark))].ShortDebugString();
         pasted = remote.paste();
         EXPECT_NE(pasted.find("image:40x24:d09010:0000ff"), std::string::npos) << pasted << core.dump();
-        EXPECT_GE(core.indexOf([](const auto& e) { return e.has_clipboard_request() && e.clipboard_request().format() == pb::CLIPBOARD_FORMAT_IMAGE_PNG; }, mark), 0);
+        EXPECT_GE(core.indexOf(
+                      [](const auto& e) {
+                          return e.has_clipboard_request() &&
+                                 e.clipboard_request().format() == pb::CLIPBOARD_FORMAT_IMAGE_PNG;
+                      },
+                      mark),
+                  0);
     }
 
     // ---- policy: images no longer allowed, direction from-remote only ----
@@ -921,19 +1085,29 @@ TEST_F(RdpRich, E_ClipboardTextAndImagesLazyBothWays) {
     offerToRemote("offer-denied-0001", {pb::CLIPBOARD_FORMAT_TEXT_UTF8});
     settle(500ms);
     pasted = remote.paste(2500);
-    EXPECT_EQ(pasted.find("text:" + hex(localText)), std::string::npos) << "to-remote clipboard must be withdrawn by policy: " << pasted;
+    EXPECT_EQ(pasted.find("text:" + hex(localText)), std::string::npos)
+        << "to-remote clipboard must be withdrawn by policy: " << pasted;
     EXPECT_LT(core.indexOf(isRequest, mark), 0);
     if (rdp::pngCodecBuilt()) {
         mark = core.events.size();
         remote.own({"set-image", "30", "30", "aa5500"});
         settle(1500ms);
         const auto* e = core.findLast(isOffer, mark);
-        if (e) { EXPECT_FALSE(hasFormat(e->clipboard_offer(), pb::CLIPBOARD_FORMAT_IMAGE_PNG)) << "images are not on the allow-list"; }
+        if (e) {
+            EXPECT_FALSE(hasFormat(e->clipboard_offer(), pb::CLIPBOARD_FORMAT_IMAGE_PNG))
+                << "images are not on the allow-list";
+        }
     }
     // text from the remote is still allowed in this direction
     mark = core.events.size();
     remote.own({"set-text", "still allowed"});
-    ASSERT_TRUE(pump([&] { const auto* e = core.findLast(isOffer, mark); return e && hasFormat(e->clipboard_offer(), pb::CLIPBOARD_FORMAT_TEXT_UTF8); }, 10s)) << core.dump();
+    ASSERT_TRUE(pump(
+        [&] {
+            const auto* e = core.findLast(isOffer, mark);
+            return e && hasFormat(e->clipboard_offer(), pb::CLIPBOARD_FORMAT_TEXT_UTF8);
+        },
+        10s))
+        << core.dump();
     offer = core.findLast(isOffer, mark)->clipboard_offer();
     // ... until the policy disables the clipboard: requests are denied
     {
@@ -964,13 +1138,21 @@ TEST_F(RdpRich, F_DriveRedirectionCapabilityGated) {
         dr->set_name("Broker");
         dr->set_read_only(true);
         core.connectAndWait(m);
-        ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->drive_redirection(); }, 10s)) << "rdpdr not negotiated\n" << core.dump();
+        ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->drive_redirection(); }, 10s))
+            << "rdpdr not negotiated\n"
+            << core.dump();
         EXPECT_TRUE(core.caps()->drive_redirection_read_only());
         // the server saw exactly our drive
-        ASSERT_TRUE(pump([&] {
-            return sh("cat $(find " + env("REMOTEWM_XRDP_TMP") + " -name 'xrdp-chansrv*.log') 2>/dev/null | grep -c \"Detected remote drive 'Broker'\"") != "0\n";
-        }, 5s));
-        EXPECT_EQ(sh("cat $(find " + env("REMOTEWM_XRDP_TMP") + " -name 'xrdp-chansrv*.log') 2>/dev/null | grep 'Detected remote drive' | grep -vc \"'Broker'\""), "0\n")
+        ASSERT_TRUE(pump(
+            [&] {
+                return sh("cat $(find " + env("REMOTEWM_XRDP_TMP") +
+                          " -name 'xrdp-chansrv*.log') 2>/dev/null | grep -c \"Detected remote drive 'Broker'\"") !=
+                       "0\n";
+            },
+            5s));
+        EXPECT_EQ(sh("cat $(find " + env("REMOTEWM_XRDP_TMP") +
+                     " -name 'xrdp-chansrv*.log') 2>/dev/null | grep 'Detected remote drive' | grep -vc \"'Broker'\""),
+                  "0\n")
             << "only the explicit broker directory may be redirected";
     }
     settle(500ms);
@@ -992,7 +1174,10 @@ TEST_F(RdpRich, F_DriveRedirectionCapabilityGated) {
         dr->set_directory((dir / "missing").string());
         core.send(m);
         ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 5s));
-        const auto* f = core.findLast([](const auto& e) { return e.has_connection_state_changed() && e.connection_state_changed().state() == pb::WORKER_CONNECTION_STATE_FAILED; });
+        const auto* f = core.findLast([](const auto& e) {
+            return e.has_connection_state_changed() &&
+                   e.connection_state_changed().state() == pb::WORKER_CONNECTION_STATE_FAILED;
+        });
         EXPECT_EQ(f->connection_state_changed().error().code(), pb::ERROR_CODE_NOT_FOUND);
         EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTING));
     }
@@ -1010,18 +1195,30 @@ TEST_F(RdpRich, G_GatewayIsNeverBypassed) {
     m.mutable_connect()->set_gateway_username("gwuser");
     m.mutable_connect()->set_connect_timeout_ms(3000);
     core.send(m);
-    ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_FAILED) || core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED); }, 30s)) << core.dump();
-    EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED)) << "must not fall back to a direct connection when the gateway is unreachable";
+    ASSERT_TRUE(pump(
+        [&] {
+            return core.sawState(pb::WORKER_CONNECTION_STATE_FAILED) ||
+                   core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED);
+        },
+        30s))
+        << core.dump();
+    EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED))
+        << "must not fall back to a direct connection when the gateway is unreachable";
     EXPECT_EQ(core.surface(), nullptr);
     // the target's certificate was never even fetched: the connection attempt went to the gateway
-    EXPECT_LT(core.indexOf([](const auto& e) { return e.has_peer_identity_observed() && !e.peer_identity_observed().gateway(); }), 0) << core.dump();
+    EXPECT_LT(core.indexOf([](const auto& e) {
+        return e.has_peer_identity_observed() && !e.peer_identity_observed().gateway();
+    }),
+              0)
+        << core.dump();
 }
 
 // ------------------------------------------------------------------------------------------
 // §25.4 "timeout/recovery if the server does not apply it": the X server refuses resizes
 // (run_xrdp_stack.sh with REMOTEWM_XRDP_FIXED_SIZE=1).
 TEST_F(RdpRich, H_ResizeNotAppliedByServerRecovers) {
-    if (env("REMOTEWM_XRDP_FIXED_SIZE") != "1") GTEST_SKIP() << "needs REMOTEWM_XRDP_FIXED_SIZE=1";
+    if (env("REMOTEWM_XRDP_FIXED_SIZE") != "1")
+        GTEST_SKIP() << "needs REMOTEWM_XRDP_FIXED_SIZE=1";
     FakeCore core;
     start(core);
     core.connectAndWait(core.makeConnect());
@@ -1046,7 +1243,8 @@ TEST_F(RdpRich, H_ResizeNotAppliedByServerRecovers) {
     core.requestResolution(1152, 864);
     ASSERT_TRUE(pump([&] { return core.displayResult(mark) != nullptr; }, 20s)) << core.dump();
     EXPECT_FALSE(core.displayResult(mark)->applied());
-    EXPECT_EQ(core.displayResult(mark)->error().code(), pb::ERROR_CODE_TIMEOUT) << core.displayResult(mark)->error().message();
+    EXPECT_EQ(core.displayResult(mark)->error().code(), pb::ERROR_CODE_TIMEOUT)
+        << core.displayResult(mark)->error().message();
     EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_FAILED));
     // xrdp 0.10 stops forwarding screen updates after its own failed resize ("VNC server resize
     // failed"), which no client request can undo. Core's recovery is a reconnect on the same worker:
@@ -1059,15 +1257,26 @@ TEST_F(RdpRich, H_ResizeNotAppliedByServerRecovers) {
     settle(500ms);
     mark = core.events.size();
     core.send(*std::make_unique<pb::CoreToWorker>(core.makeConnect()));
-    ASSERT_TRUE(pump([&] {
-        return core.indexOf([](const auto& e) { return e.has_connection_state_changed() && e.connection_state_changed().state() == pb::WORKER_CONNECTION_STATE_CONNECTED; }, mark) >= 0;
-    }, 25s)) << core.dump();
-    ASSERT_TRUE(pump([&] { return core.findLast([](const auto& e) { return e.has_frame_surface_created(); }, mark) != nullptr; }, 10s));
+    ASSERT_TRUE(pump(
+        [&] {
+            return core.indexOf(
+                       [](const auto& e) {
+                           return e.has_connection_state_changed() &&
+                                  e.connection_state_changed().state() == pb::WORKER_CONNECTION_STATE_CONNECTED;
+                       },
+                       mark) >= 0;
+        },
+        25s))
+        << core.dump();
+    ASSERT_TRUE(pump(
+        [&] { return core.findLast([](const auto& e) { return e.has_frame_surface_created(); }, mark) != nullptr; },
+        10s));
     EXPECT_GT(core.surface()->generation(), first.generation());
     auto reader = core.openRing(*core.surface());
     ASSERT_TRUE(reader.has_value());
     sh(env("REMOTEWM_X11_SOLID_ROOT") + " 228844");
-    EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x22, 0x88, 0x44); }, 10s)) << "frames must flow again after the reconnect";
+    EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x22, 0x88, 0x44); }, 10s))
+        << "frames must flow again after the reconnect";
     sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
 }
 
@@ -1075,15 +1284,18 @@ TEST_F(RdpRich, H_ResizeNotAppliedByServerRecovers) {
 // The documented shared test endpoint (tests/integration/endpoints: rdp-xrdp, 127.0.0.1:13389,
 // xrdp + sesman + Xvnc). Not part of ctest (it changes the size of a session other clients may be
 // looking at); run by hand:
-//   REMOTEWM_DOCKER_ARGS="--network host" scripts/dev.sh env REMOTEWM_RDP_SHARED_ENDPOINT=1 REMOTEWM_XRDP_HOST=127.0.0.1
-//     REMOTEWM_XRDP_PORT=13389 REMOTEWM_XRDP_USER=rws REMOTEWM_XRDP_PASSWORD=rwstest1 REMOTEWM_RDP_WORKER_BIN=<build>/bin/remotewm-rdp-worker
-//     <build>/bin/remotewm_rdp_rich_integration_tests --gtest_filter='RdpRich.Z_*'      (one command line)
+//   REMOTEWM_DOCKER_ARGS="--network host" scripts/dev.sh env REMOTEWM_RDP_SHARED_ENDPOINT=1
+//   REMOTEWM_XRDP_HOST=127.0.0.1
+//     REMOTEWM_XRDP_PORT=13389 REMOTEWM_XRDP_USER=rws REMOTEWM_XRDP_PASSWORD=rwstest1
+//     REMOTEWM_RDP_WORKER_BIN=<build>/bin/remotewm-rdp-worker <build>/bin/remotewm_rdp_rich_integration_tests
+//     --gtest_filter='RdpRich.Z_*'      (one command line)
 TEST_F(RdpRich, Z_SharedEndpointDispResize) {
     FakeCore core;
     start(core);
     core.connectAndWait(core.makeConnect(1280, 720));
     ASSERT_TRUE(pump([&] { return core.caps() && core.caps()->video().dynamic_resolution(); }, 20s)) << core.dump();
-    ASSERT_TRUE(pump([&] { return core.surface() != nullptr && core.surface()->width() == 1280u; }, 20s)) << core.dump();
+    ASSERT_TRUE(pump([&] { return core.surface() != nullptr && core.surface()->width() == 1280u; }, 20s))
+        << core.dump();
     const pb::FrameSurfaceCreated first = *core.surface();
     EXPECT_EQ(first.height(), 720u);
     auto reader1 = core.openRing(first);
@@ -1094,16 +1306,34 @@ TEST_F(RdpRich, Z_SharedEndpointDispResize) {
     const auto t0 = std::chrono::steady_clock::now();
     core.requestResolution(1440, 900);
     ASSERT_TRUE(pump([&] { return core.surface()->generation() != first.generation(); }, 30s)) << core.dump();
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    const auto ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     const pb::FrameSurfaceCreated second = *core.surface();
     EXPECT_EQ(second.width(), 1440u);
     EXPECT_EQ(second.height(), 900u);
     EXPECT_TRUE(core.distinctRings(first, second));
-    ASSERT_TRUE(pump([&] {
-        return core.indexOf([&](const auto& e) { return e.has_frame_surface_destroyed() && e.frame_surface_destroyed().generation() == first.generation(); }, mark) >= 0;
-    }, 5s));
-    EXPECT_LT(core.indexOf([&](const auto& e) { return e.has_frame_surface_created() && e.frame_surface_created().generation() == second.generation(); }, mark),
-              core.indexOf([&](const auto& e) { return e.has_frame_surface_destroyed() && e.frame_surface_destroyed().generation() == first.generation(); }, mark));
+    ASSERT_TRUE(pump(
+        [&] {
+            return core.indexOf(
+                       [&](const auto& e) {
+                           return e.has_frame_surface_destroyed() &&
+                                  e.frame_surface_destroyed().generation() == first.generation();
+                       },
+                       mark) >= 0;
+        },
+        5s));
+    EXPECT_LT(core.indexOf(
+                  [&](const auto& e) {
+                      return e.has_frame_surface_created() &&
+                             e.frame_surface_created().generation() == second.generation();
+                  },
+                  mark),
+              core.indexOf(
+                  [&](const auto& e) {
+                      return e.has_frame_surface_destroyed() &&
+                             e.frame_surface_destroyed().generation() == first.generation();
+                  },
+                  mark));
     ASSERT_TRUE(pump([&] { return core.displayResult(mark) != nullptr; }, 10s));
     std::printf("[endpoint] resize 1280x720 -> 1440x900 took %lld ms; result: %s\n", static_cast<long long>(ms),
                 core.displayResult(mark)->ShortDebugString().c_str());
@@ -1112,7 +1342,8 @@ TEST_F(RdpRich, Z_SharedEndpointDispResize) {
     EXPECT_EQ(resized->remote_desktop_resized().width(), 1440u);
     auto reader2 = core.openRing(second);
     ASSERT_TRUE(reader2.has_value());
-    EXPECT_TRUE(pump([&] { return ringPixelIs(*reader2, 700, 330, 0x8a, 0x3b, 0x12); }, 15s)) << "no pixels on the new ring";
+    EXPECT_TRUE(pump([&] { return ringPixelIs(*reader2, 700, 330, 0x8a, 0x3b, 0x12); }, 15s))
+        << "no pixels on the new ring";
     core.expectOldRingGone(first, *reader1);
     EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_FAILED));
 }

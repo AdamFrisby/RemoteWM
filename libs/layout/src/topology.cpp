@@ -8,36 +8,50 @@ namespace remotewm::layout {
 
 const char* toString(FitMode m) noexcept {
     switch (m) {
-        case FitMode::Contain: return "contain";
-        case FitMode::Cover: return "cover";
-        case FitMode::OneToOne: return "one_to_one";
-        case FitMode::Stretch: return "stretch";
-        case FitMode::SmartPan: return "smart_pan";
+        case FitMode::Contain:
+            return "contain";
+        case FitMode::Cover:
+            return "cover";
+        case FitMode::OneToOne:
+            return "one_to_one";
+        case FitMode::Stretch:
+            return "stretch";
+        case FitMode::SmartPan:
+            return "smart_pan";
     }
     return "contain";
 }
-const char* toString(Orientation o) noexcept { return o == Orientation::Portrait ? "portrait" : "landscape"; }
+const char* toString(Orientation o) noexcept {
+    return o == Orientation::Portrait ? "portrait" : "landscape";
+}
 
-std::string DisplayInfo::identity() const { return vendor + "-" + product + "-" + serial; }
+std::string DisplayInfo::identity() const {
+    return vendor + "-" + product + "-" + serial;
+}
 
 int Topology::primaryIndex() const {
-    if (displays.empty()) return -1;
+    if (displays.empty())
+        return -1;
     for (std::size_t i = 0; i < displays.size(); ++i)
-        if (displays[i].primary) return static_cast<int>(i);
+        if (displays[i].primary)
+            return static_cast<int>(i);
     for (std::size_t i = 0; i < displays.size(); ++i)
-        if (displays[i].internal) return static_cast<int>(i);
+        if (displays[i].internal)
+            return static_cast<int>(i);
     int best = 0;
     for (std::size_t i = 1; i < displays.size(); ++i) {
         const auto& a = displays[i].logical;
         const auto& b = displays[static_cast<std::size_t>(best)].logical;
-        if (std::tie(a.x, a.y) < std::tie(b.x, b.y)) best = static_cast<int>(i);
+        if (std::tie(a.x, a.y) < std::tie(b.x, b.y))
+            best = static_cast<int>(i);
     }
     return best;
 }
 
 Rect Topology::bounds() const {
     Rect r{};
-    for (const auto& d : displays) r = unite(r, d.logical);
+    for (const auto& d : displays)
+        r = unite(r, d.logical);
     return r;
 }
 
@@ -79,7 +93,8 @@ std::string hex16(std::uint64_t h) {
 
 std::string fingerprintImpl(const Topology& t, bool loose) {
     std::vector<const DisplayInfo*> order;
-    for (const auto& d : t.displays) order.push_back(&d);
+    for (const auto& d : t.displays)
+        order.push_back(&d);
     std::sort(order.begin(), order.end(), [](const DisplayInfo* a, const DisplayInfo* b) {
         return std::make_tuple(a->logical.x, a->logical.y, a->identity(), a->connector) <
                std::make_tuple(b->logical.x, b->logical.y, b->identity(), b->connector);
@@ -90,11 +105,15 @@ std::string fingerprintImpl(const Topology& t, bool loose) {
     for (const auto* d : order) {
         const auto nm = d->nativeMode();
         s += "[" + d->vendor + "|" + d->product + "|";
-        if (!loose) s += d->serial + "|" + d->connector + "|";
+        if (!loose)
+            s += d->serial + "|" + d->connector + "|";
         s += std::to_string(nm.w) + "x" + std::to_string(nm.h) + "|" + num(d->scale) + "|" +
              toString(d->orientation()) + "|" + (d->internal ? "int" : "ext") + "|";
-        if (loose) s += "#" + std::to_string(idx);
-        else s += num(d->logical.x - b.x) + "," + num(d->logical.y - b.y) + "," + num(d->logical.w) + "," + num(d->logical.h);
+        if (loose)
+            s += "#" + std::to_string(idx);
+        else
+            s += num(d->logical.x - b.x) + "," + num(d->logical.y - b.y) + "," + num(d->logical.w) + "," +
+                 num(d->logical.h);
         s += "]";
         ++idx;
     }
@@ -111,29 +130,40 @@ NeighbourSig neighbourSig(std::size_t n, std::size_t self, Get&& get) {
     NeighbourSig s;
     const Rect me = get(self);
     for (std::size_t i = 0; i < n; ++i) {
-        if (i == self) continue;
+        if (i == self)
+            continue;
         const Rect o = get(i);
-        if (o.cx() < me.x) ++s.l;
-        else if (o.cx() > me.right()) ++s.r;
-        else if (o.cy() < me.y) ++s.u;
-        else if (o.cy() > me.bottom()) ++s.d;
+        if (o.cx() < me.x)
+            ++s.l;
+        else if (o.cx() > me.right())
+            ++s.r;
+        else if (o.cy() < me.y)
+            ++s.u;
+        else if (o.cy() > me.bottom())
+            ++s.d;
     }
     return s;
 }
 
 std::string capitalise(std::string s) {
-    if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] = static_cast<char>(s[0] - 'a' + 'A');
+    if (!s.empty() && s[0] >= 'a' && s[0] <= 'z')
+        s[0] = static_cast<char>(s[0] - 'a' + 'A');
     return s;
 }
 
 }  // namespace
 
-std::string fingerprint(const Topology& t) { return fingerprintImpl(t, false); }
-std::string looseFingerprint(const Topology& t) { return fingerprintImpl(t, true); }
+std::string fingerprint(const Topology& t) {
+    return fingerprintImpl(t, false);
+}
+std::string looseFingerprint(const Topology& t) {
+    return fingerprintImpl(t, true);
+}
 
 int MatchResult::indexOf(std::string_view alias) const {
     for (const auto& a : assignment)
-        if (a.alias == alias) return a.currentIndex;
+        if (a.alias == alias)
+            return a.currentIndex;
     return -1;
 }
 
@@ -141,9 +171,12 @@ MatchResult matchProfile(const TopologyProfile& p, const Topology& t, const Matc
     MatchResult res;
     const std::size_t np = p.displays.size(), nc = t.displays.size();
     Topology savedTopo;
-    for (const auto& d : p.displays) savedTopo.displays.push_back(d.saved);
-    if (!p.savedFingerprint.empty()) res.exactFingerprint = p.savedFingerprint == fingerprint(t);
-    else res.exactFingerprint = np > 0 && fingerprint(savedTopo) == fingerprint(t);
+    for (const auto& d : p.displays)
+        savedTopo.displays.push_back(d.saved);
+    if (!p.savedFingerprint.empty())
+        res.exactFingerprint = p.savedFingerprint == fingerprint(t);
+    else
+        res.exactFingerprint = np > 0 && fingerprint(savedTopo) == fingerprint(t);
 
     struct Pair {
         std::size_t pi, ci;
@@ -163,16 +196,24 @@ MatchResult matchProfile(const TopologyProfile& p, const Topology& t, const Matc
             const bool bothSerial = !s.serial.empty() && !c.serial.empty();
             if (bothSerial) {
                 max += w.serial;
-                if (s.serial == c.serial && s.vendor == c.vendor) score += w.serial;
+                if (s.serial == c.serial && s.vendor == c.vendor)
+                    score += w.serial;
             }
-            const bool sameModel = s.vendor == c.vendor && s.product == c.product && !(s.vendor.empty() && s.product.empty());
-            if (sameModel) score += w.vendorProduct;
-            if (s.nativeMode() == c.nativeMode()) score += w.resolution;
-            if (s.orientation() == c.orientation()) score += w.orientation;
-            if (sSig == cSig) score += w.neighbour;
-            if (!s.connector.empty() && s.connector == c.connector) score += w.connector;
+            const bool sameModel =
+                s.vendor == c.vendor && s.product == c.product && !(s.vendor.empty() && s.product.empty());
+            if (sameModel)
+                score += w.vendorProduct;
+            if (s.nativeMode() == c.nativeMode())
+                score += w.resolution;
+            if (s.orientation() == c.orientation())
+                score += w.orientation;
+            if (sSig == cSig)
+                score += w.neighbour;
+            if (!s.connector.empty() && s.connector == c.connector)
+                score += w.connector;
             // Internal panel identity (§11.4): an internal panel never matches an external display.
-            if (s.internal != c.internal) score = 0;
+            if (s.internal != c.internal)
+                score = 0;
             bool identityEvidence = sameModel || (bothSerial && s.serial == c.serial);
             if (s.anonymous() && c.anonymous() && s.internal == c.internal) {
                 // No identifiers on either side: geometry is all there is (see MatchWeights).
@@ -183,25 +224,31 @@ MatchResult matchProfile(const TopologyProfile& p, const Topology& t, const Matc
                                        std::fabs((s.logical.y - sOrigin.y) - (c.logical.y - cOrigin.y)) < 0.5;
                 if (sameGeometry) {
                     score += w.anonymousGeometry;
-                    if (samePlace) score += w.anonymousPosition;
+                    if (samePlace)
+                        score += w.anonymousPosition;
                     identityEvidence = true;
                 }
             }
-            if (!identityEvidence) score = std::min(score, w.minPairScore - 1);
+            if (!identityEvidence)
+                score = std::min(score, w.minPairScore - 1);
             pairs.push_back({i, j, score, max});
         }
     }
     std::stable_sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) {
-        if (a.score != b.score) return a.score > b.score;
-        if (a.pi != b.pi) return a.pi < b.pi;
+        if (a.score != b.score)
+            return a.score > b.score;
+        if (a.pi != b.pi)
+            return a.pi < b.pi;
         return a.ci < b.ci;
     });
     std::vector<int> pAssigned(np, -1);
     std::vector<bool> cUsed(nc, false);
     std::vector<double> pScore(np, 0), pMax(np, 0);
     for (const auto& pr : pairs) {
-        if (pr.score < w.minPairScore) break;
-        if (pAssigned[pr.pi] >= 0 || cUsed[pr.ci]) continue;
+        if (pr.score < w.minPairScore)
+            break;
+        if (pAssigned[pr.pi] >= 0 || cUsed[pr.ci])
+            continue;
         pAssigned[pr.pi] = static_cast<int>(pr.ci);
         cUsed[pr.ci] = true;
         pScore[pr.pi] = pr.score;
@@ -209,19 +256,22 @@ MatchResult matchProfile(const TopologyProfile& p, const Topology& t, const Matc
     }
     double total = 0, denom = 0;
     for (std::size_t i = 0; i < np; ++i) {
-        if (pAssigned[i] < 0) pMax[i] = maxWithoutSerial + (p.displays[i].saved.serial.empty() ? 0 : w.serial);
+        if (pAssigned[i] < 0)
+            pMax[i] = maxWithoutSerial + (p.displays[i].saved.serial.empty() ? 0 : w.serial);
         total += pScore[i];
         denom += pMax[i];
         res.assignment.push_back({p.displays[i].alias, pAssigned[i], pScore[i]});
     }
     for (std::size_t j = 0; j < nc; ++j) {
-        if (cUsed[j]) continue;
+        if (cUsed[j])
+            continue;
         res.unmatchedCurrent.push_back(static_cast<int>(j));
         denom += maxWithoutSerial;  // extra displays reduce confidence
     }
     res.score = total;
     res.confidence = denom > 0 ? total / denom : 0;
-    if (res.exactFingerprint) res.confidence = 1.0;
+    if (res.exactFingerprint)
+        res.confidence = 1.0;
     return res;
 }
 
@@ -238,10 +288,13 @@ ProfileSelection selectProfile(std::span<const TopologyProfile> profiles, const 
             best.match = std::move(m);
         }
     }
-    if (best.profileIndex < 0) return best;
+    if (best.profileIndex < 0)
+        return best;
     const auto& p = profiles[static_cast<std::size_t>(best.profileIndex)];
-    if (best.match.confidence + 1e-12 >= p.confidenceRequired) best.decision = MatchDecision::AutoActivate;
-    else if (best.match.confidence >= o.promptThreshold) best.decision = MatchDecision::PromptUser;
+    if (best.match.confidence + 1e-12 >= p.confidenceRequired)
+        best.decision = MatchDecision::AutoActivate;
+    else if (best.match.confidence >= o.promptThreshold)
+        best.decision = MatchDecision::PromptUser;
     else {
         best.decision = MatchDecision::DeriveNew;
     }
@@ -253,7 +306,8 @@ TopologyProfile deriveProfile(const Topology& t, std::string name) {
     p.savedFingerprint = fingerprint(t);
     p.id = TopologyProfileId{deterministicUuid("topology-profile:" + p.savedFingerprint)};
     std::vector<std::size_t> order(t.displays.size());
-    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    for (std::size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
     std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
         const auto& ra = t.displays[a].logical;
         const auto& rb = t.displays[b].logical;
@@ -262,21 +316,32 @@ TopologyProfile deriveProfile(const Topology& t, std::string name) {
     std::vector<std::string> aliases(t.displays.size());
     const std::size_t n = order.size();
     std::size_t externals = 0;
-    for (const auto& d : t.displays) externals += d.internal ? 0 : 1;
+    for (const auto& d : t.displays)
+        externals += d.internal ? 0 : 1;
     std::vector<std::size_t> ext;
     for (auto i : order)
-        if (!t.displays[i].internal) ext.push_back(i);
+        if (!t.displays[i].internal)
+            ext.push_back(i);
     for (auto i : order)
-        if (t.displays[i].internal) aliases[i] = "laptop";
-    if (ext.size() == 1) aliases[ext[0]] = "main";
-    else if (ext.size() == 2) { aliases[ext[0]] = "left"; aliases[ext[1]] = "right"; }
-    else if (ext.size() == 3) { aliases[ext[0]] = "left"; aliases[ext[1]] = "centre"; aliases[ext[2]] = "right"; }
-    else
-        for (std::size_t k = 0; k < ext.size(); ++k) aliases[ext[k]] = "display-" + std::to_string(k + 1);
+        if (t.displays[i].internal)
+            aliases[i] = "laptop";
+    if (ext.size() == 1)
+        aliases[ext[0]] = "main";
+    else if (ext.size() == 2) {
+        aliases[ext[0]] = "left";
+        aliases[ext[1]] = "right";
+    } else if (ext.size() == 3) {
+        aliases[ext[0]] = "left";
+        aliases[ext[1]] = "centre";
+        aliases[ext[2]] = "right";
+    } else
+        for (std::size_t k = 0; k < ext.size(); ++k)
+            aliases[ext[k]] = "display-" + std::to_string(k + 1);
     // Several internal panels are not expected; disambiguate anyway.
     int laptops = 0;
     for (auto i : order)
-        if (t.displays[i].internal && laptops++ > 0) aliases[i] = "laptop-" + std::to_string(laptops);
+        if (t.displays[i].internal && laptops++ > 0)
+            aliases[i] = "laptop-" + std::to_string(laptops);
 
     for (auto i : order) {
         const auto& d = t.displays[i];
@@ -284,7 +349,8 @@ TopologyProfile deriveProfile(const Topology& t, std::string name) {
         const double aspect = d.logical.h > 0 ? d.logical.w / d.logical.h : 1.0;
         const std::string prefix = capitalise(aliases[i]) + "/";
         auto zones = makeTemplate(aspect >= 2.3 ? "66/34" : "full", aliases[i], aspect, prefix);
-        if (zones) p.zones.insert(p.zones.end(), zones->begin(), zones->end());
+        if (zones)
+            p.zones.insert(p.zones.end(), zones->begin(), zones->end());
     }
     if (n > 1) {
         Zone all;
@@ -295,9 +361,12 @@ TopologyProfile deriveProfile(const Topology& t, std::string name) {
         p.zones.push_back(all);
     }
     if (name.empty()) {
-        if (n == 1 && externals == 0) name = "Laptop";
-        else if (externals == n) name = "Desk — " + std::to_string(n) + (n == 1 ? " display" : " displays");
-        else name = "Laptop + " + std::to_string(externals) + (externals == 1 ? " display" : " displays");
+        if (n == 1 && externals == 0)
+            name = "Laptop";
+        else if (externals == n)
+            name = "Desk — " + std::to_string(n) + (n == 1 ? " display" : " displays");
+        else
+            name = "Laptop + " + std::to_string(externals) + (externals == 1 ? " display" : " displays");
     }
     p.name = std::move(name);
     return p;
@@ -310,14 +379,17 @@ void learnMatch(TopologyProfile& p, const Topology& t, const MatchResult& m) {
             p.displays[i].saved = t.displays[static_cast<std::size_t>(ci)];
     }
     bool all = !p.displays.empty() && m.unmatchedCurrent.empty();
-    for (const auto& a : m.assignment) all = all && a.currentIndex >= 0;
-    if (all) p.savedFingerprint = fingerprint(t);
+    for (const auto& a : m.assignment)
+        all = all && a.currentIndex >= 0;
+    if (all)
+        p.savedFingerprint = fingerprint(t);
 }
 
 std::optional<Rect> zoneParentRect(const Zone& z, const TopologyProfile& p, const Topology& t, const MatchResult& m) {
     auto rectOf = [&](std::string_view alias) -> std::optional<Rect> {
         const int ci = m.indexOf(alias);
-        if (ci < 0 || static_cast<std::size_t>(ci) >= t.displays.size()) return std::nullopt;
+        if (ci < 0 || static_cast<std::size_t>(ci) >= t.displays.size())
+            return std::nullopt;
         return t.displays[static_cast<std::size_t>(ci)].logical;
     };
     if (z.display == kAllDisplays) {
@@ -325,10 +397,12 @@ std::optional<Rect> zoneParentRect(const Zone& z, const TopologyProfile& p, cons
         Rect r{};
         for (const auto& d : p.displays) {
             auto dr = rectOf(d.alias);
-            if (!dr) return std::nullopt;
+            if (!dr)
+                return std::nullopt;
             r = unite(r, *dr);
         }
-        if (r.empty()) return std::nullopt;
+        if (r.empty())
+            return std::nullopt;
         return r;
     }
     Rect r{};
@@ -336,14 +410,18 @@ std::optional<Rect> zoneParentRect(const Zone& z, const TopologyProfile& p, cons
     const std::string& s = z.display;
     while (start <= s.size()) {
         const auto plus = s.find('+', start);
-        const auto alias = std::string_view(s).substr(start, plus == std::string::npos ? std::string::npos : plus - start);
+        const auto alias =
+            std::string_view(s).substr(start, plus == std::string::npos ? std::string::npos : plus - start);
         auto dr = rectOf(alias);
-        if (!dr) return std::nullopt;
+        if (!dr)
+            return std::nullopt;
         r = unite(r, *dr);
-        if (plus == std::string::npos) break;
+        if (plus == std::string::npos)
+            break;
         start = plus + 1;
     }
-    if (r.empty()) return std::nullopt;
+    if (r.empty())
+        return std::nullopt;
     return r;
 }
 
@@ -358,7 +436,8 @@ std::vector<TopologyAction> TopologyDebouncer::onDisplayChange(Millis now, const
     const std::string fp = fingerprint(t);
     switch (state_) {
         case State::Stable:
-            if (fp == stableFp_) return {};
+            if (fp == stableFp_)
+                return {};
             state_ = State::Debouncing;
             pending_ = t;
             pendingFp_ = fp;
@@ -374,7 +453,8 @@ std::vector<TopologyAction> TopologyDebouncer::onDisplayChange(Millis now, const
             }
             return {};
         case State::AwaitingSolve:
-            if (fp == pendingFp_) return {};
+            if (fp == pendingFp_)
+                return {};
             ++transients_;
             state_ = State::Debouncing;
             pending_ = t;
@@ -386,13 +466,16 @@ std::vector<TopologyAction> TopologyDebouncer::onDisplayChange(Millis now, const
 }
 
 std::optional<Millis> TopologyDebouncer::nextDeadline() const {
-    if (state_ != State::Debouncing) return std::nullopt;
+    if (state_ != State::Debouncing)
+        return std::nullopt;
     return std::min(lastChange_ + cfg_.settle, firstChange_ + cfg_.maxWait);
 }
 
 std::vector<TopologyAction> TopologyDebouncer::poll(Millis now) {
-    if (state_ != State::Debouncing) return {};
-    if (now < *nextDeadline()) return {};
+    if (state_ != State::Debouncing)
+        return {};
+    if (now < *nextDeadline())
+        return {};
     if (pendingFp_ == stableFp_) {
         state_ = State::Stable;
         return {TopologyAction::TopologyUnchanged, TopologyAction::RestoreInput, TopologyAction::UnfreezeRemoteResize};
@@ -402,7 +485,8 @@ std::vector<TopologyAction> TopologyDebouncer::poll(Millis now) {
 }
 
 std::vector<TopologyAction> TopologyDebouncer::onLayoutApplied(bool focusedTileStillValid) {
-    if (state_ != State::AwaitingSolve) return {};
+    if (state_ != State::AwaitingSolve)
+        return {};
     stable_ = pending_;
     stableFp_ = pendingFp_;
     state_ = State::Stable;
@@ -413,8 +497,8 @@ std::vector<TopologyAction> TopologyDebouncer::onLayoutApplied(bool focusedTileS
 // ---- standard topologies ----
 namespace {
 DisplayInfo mk(std::string connector, std::string vendor, std::string product, std::string serial, double x, double y,
-               int pw, int ph, double scale, bool primary = false, bool internal = false,
-               Rotation rot = Rotation::R0, double hz = 60.0) {
+               int pw, int ph, double scale, bool primary = false, bool internal = false, Rotation rot = Rotation::R0,
+               double hz = 60.0) {
     DisplayInfo d;
     d.connector = std::move(connector);
     d.vendor = std::move(vendor);
@@ -436,9 +520,13 @@ DisplayInfo laptopPanel(double x, double y, bool primary) {
 }  // namespace
 
 std::vector<std::string> standardTopologyNames() {
-    return {"laptop",        "laptop-external", "dual-4k",     "ultrawide-portraits", "ultrawide-only",
-            "mixed-dpi",     "4k-portrait",     "1080p",       "1440p",               "3440x1440",
-            "4k-100",        "4k-150",          "4k-200",      "ultrawide-8k-landscape-side"};
+    return {"laptop",         "laptop-external",
+            "dual-4k",        "ultrawide-portraits",
+            "ultrawide-only", "mixed-dpi",
+            "4k-portrait",    "1080p",
+            "1440p",          "3440x1440",
+            "4k-100",         "4k-150",
+            "4k-200",         "ultrawide-8k-landscape-side"};
 }
 
 Result<Topology> standardTopology(std::string_view name) {
@@ -451,17 +539,22 @@ Result<Topology> standardTopology(std::string_view name) {
         d.push_back(laptopPanel(2560, 540, false));
     } else if (name == "dual-4k") {
         d.push_back(mk("DP-1", "LGE", "27UP850", "4KLEFT001", 0, 0, 3840, 2160, 1.5, true));
-        d.push_back(mk("DP-2", "LGE", "27UP850", "4KRIGHT02", 2560, 0, 3840, 2160, 2.0, false, false, Rotation::R0, 144.0));
+        d.push_back(
+            mk("DP-2", "LGE", "27UP850", "4KRIGHT02", 2560, 0, 3840, 2160, 2.0, false, false, Rotation::R0, 144.0));
     } else if (name == "ultrawide-portraits") {
         d.push_back(mk("DP-3", "DEL", "U2520D", "PORTL0001", 0, 0, 1440, 2560, 1.0, false, false, Rotation::R90));
-        d.push_back(mk("DP-1", "SAM", "Odyssey G9", "UW4900001", 1440, 560, 5120, 1440, 1.0, true, false, Rotation::R0, 120.0));
+        d.push_back(
+            mk("DP-1", "SAM", "Odyssey G9", "UW4900001", 1440, 560, 5120, 1440, 1.0, true, false, Rotation::R0, 120.0));
         d.push_back(mk("DP-4", "DEL", "U2520D", "PORTR0002", 6560, 0, 1440, 2560, 1.0, false, false, Rotation::R270));
     } else if (name == "ultrawide-only") {
-        d.push_back(mk("DP-1", "SAM", "Odyssey G9", "UW4900001", 0, 0, 5120, 1440, 1.0, true, false, Rotation::R0, 120.0));
+        d.push_back(
+            mk("DP-1", "SAM", "Odyssey G9", "UW4900001", 0, 0, 5120, 1440, 1.0, true, false, Rotation::R0, 120.0));
     } else if (name == "mixed-dpi") {
         d.push_back(mk("DP-1", "LGE", "27UP850", "4KPRIM001", 0, 0, 3840, 2160, 2.0, true));
-        d.push_back(mk("DP-2", "LGE", "34GN850", "UW3400001", 1920, 0, 3440, 1440, 1.0, false, false, Rotation::R0, 144.0));
-        d.push_back(mk("HDMI-1", "AOC", "24B2XH", "FHDPORT01", 5360, 0, 1080, 1920, 1.0, false, false, Rotation::R90, 75.0));
+        d.push_back(
+            mk("DP-2", "LGE", "34GN850", "UW3400001", 1920, 0, 3440, 1440, 1.0, false, false, Rotation::R0, 144.0));
+        d.push_back(
+            mk("HDMI-1", "AOC", "24B2XH", "FHDPORT01", 5360, 0, 1080, 1920, 1.0, false, false, Rotation::R90, 75.0));
     } else if (name == "4k-portrait") {
         d.push_back(mk("DP-1", "LGE", "27UP850", "4KPRIM001", 0, 0, 3840, 2160, 1.5, true));
         d.push_back(mk("HDMI-1", "AOC", "24B2XH", "FHDPORT01", 2560, 0, 1080, 1920, 1.0, false, false, Rotation::R90));
@@ -478,7 +571,8 @@ Result<Topology> standardTopology(std::string_view name) {
     } else if (name == "4k-200") {
         d.push_back(mk("DP-1", "LGE", "27UP850", "4KPRIM001", 0, 0, 3840, 2160, 2.0, true));
     } else if (name == "ultrawide-8k-landscape-side") {
-        d.push_back(mk("DP-1", "SAM", "Odyssey Neo G9 57", "UW5700001", 0, 0, 7680, 2160, 1.5, true, false, Rotation::R0, 120.0));
+        d.push_back(mk("DP-1", "SAM", "Odyssey Neo G9 57", "UW5700001", 0, 0, 7680, 2160, 1.5, true, false,
+                       Rotation::R0, 120.0));
         d.push_back(mk("DP-2", "DEL", "U2723QE", "QHD000001", 5120, 0, 2560, 1440, 1.0));
     } else {
         return fail(ErrorCode::NotFound, "unknown standard topology");

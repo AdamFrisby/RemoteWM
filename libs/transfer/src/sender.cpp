@@ -8,14 +8,18 @@ namespace remotewm::transfer {
 // ---- Sender ---------------------------------------------------------------------------------------------------
 Sender::Sender(TransferId id, Manifest manifest, std::shared_ptr<FileSource> source, SenderOptions options)
     : id_(id), manifest_(std::move(manifest)), source_(std::move(source)), options_(options) {
-    for (std::size_t i = 0; i < manifest_.entries.size(); ++i) index_[manifest_.entries[i].id] = i;
+    for (std::size_t i = 0; i < manifest_.entries.size(); ++i)
+        index_[manifest_.entries[i].id] = i;
 }
 
 Sender::~Sender() {
-    if (source_) source_->close();
+    if (source_)
+        source_->close();
 }
 
-Offer Sender::offer(bool speculative) const { return Offer{id_, manifest_, speculative}; }
+Offer Sender::offer(bool speculative) const {
+    return Offer{id_, manifest_, speculative};
+}
 
 const Entry* Sender::entry(std::uint32_t id) const {
     auto it = index_.find(id);
@@ -23,19 +27,24 @@ const Entry* Sender::entry(std::uint32_t id) const {
 }
 
 void Sender::finish(State s, std::string error) {
-    if (finished()) return;
+    if (finished())
+        return;
     state_ = s;
     error_ = std::move(error);
     demand_.clear();
     background_.clear();
-    if (source_) source_->close();  // descriptors are released as soon as the transfer ends
+    if (source_)
+        source_->close();  // descriptors are released as soon as the transfer ends
 }
 
 Status Sender::handle(const Message& message) {
-    if (transferIdOf(message) != id_) return fail(ErrorCode::InvalidArgument, "message for another transfer");
-    if (finished()) return {};
+    if (transferIdOf(message) != id_)
+        return fail(ErrorCode::InvalidArgument, "message for another transfer");
+    if (finished())
+        return {};
     if (auto* r = std::get_if<ReadRequest>(&message)) {
-        if (state_ == State::Offered) state_ = State::Accepted;  // a read implies acceptance
+        if (state_ == State::Offered)
+            state_ = State::Accepted;  // a read implies acceptance
         if (demand_.size() + background_.size() >= options_.maxQueuedReads) {
             background_.push_front(Job{*r, false, 0});  // answered ReadFailed busy below (front: answered first)
             background_.front().entry = UINT32_MAX;
@@ -47,35 +56,57 @@ Status Sender::handle(const Message& message) {
     if (auto* d = std::get_if<DigestRequest>(&message)) {
         const Entry* e = entry(d->entry);
         if (!e || e->kind != EntryKind::File) {
-            if (++violations_ > options_.maxViolations) { finish(State::Failed, reason::kProtocol); return fail(ErrorCode::ProtocolError, "bad digest requests"); }
+            if (++violations_ > options_.maxViolations) {
+                finish(State::Failed, reason::kProtocol);
+                return fail(ErrorCode::ProtocolError, "bad digest requests");
+            }
             return {};
         }
         background_.push_back(Job{{}, true, d->entry});
         return {};
     }
     if (std::holds_alternative<Accept>(message)) {
-        if (state_ == State::Offered) state_ = State::Accepted;
+        if (state_ == State::Offered)
+            state_ = State::Accepted;
         return {};
     }
-    if (std::holds_alternative<Complete>(message)) { finish(State::Complete); return {}; }
-    if (auto* c = std::get_if<Cancel>(&message)) { finish(State::Cancelled, c->reason); return {}; }
-    if (std::holds_alternative<Pull>(message)) { reoffer_ = true; return {}; }
+    if (std::holds_alternative<Complete>(message)) {
+        finish(State::Complete);
+        return {};
+    }
+    if (auto* c = std::get_if<Cancel>(&message)) {
+        finish(State::Cancelled, c->reason);
+        return {};
+    }
+    if (std::holds_alternative<Pull>(message)) {
+        reoffer_ = true;
+        return {};
+    }
     // Offer / Data / ReadFailed / DigestReply are receiver-bound: a peer sending them to a sender is broken.
     finish(State::Failed, reason::kProtocol);
     return fail(ErrorCode::ProtocolError, std::string("unexpected ") + typeName(message) + " for a sender");
 }
 
-bool Sender::pending() const noexcept { return !finished() && (reoffer_ || !demand_.empty() || !background_.empty()); }
+bool Sender::pending() const noexcept {
+    return !finished() && (reoffer_ || !demand_.empty() || !background_.empty());
+}
 
 std::optional<Message> Sender::next() {
-    if (finished()) return std::nullopt;
-    if (reoffer_) { reoffer_ = false; return offer(); }
+    if (finished())
+        return std::nullopt;
+    if (reoffer_) {
+        reoffer_ = false;
+        return offer();
+    }
     std::deque<Job>& q = !demand_.empty() ? demand_ : background_;
-    if (q.empty()) return std::nullopt;
+    if (q.empty())
+        return std::nullopt;
     const Job job = q.front();
     q.pop_front();
-    if (job.digest) return digest(job.entry);
-    if (job.entry == UINT32_MAX) return ReadFailed{id_, job.read.req, reason::kBusy};
+    if (job.digest)
+        return digest(job.entry);
+    if (job.entry == UINT32_MAX)
+        return ReadFailed{id_, job.read.req, reason::kBusy};
     return serve(job);
 }
 
@@ -83,8 +114,8 @@ std::optional<Message> Sender::serve(const Job& job) {
     const ReadRequest& r = job.read;
     const Entry* e = entry(r.entry);
     // Only ranges inside the DECLARED size of a listed file: the descriptor may have grown since.
-    if (!e || e->kind != EntryKind::File || r.length == 0 || r.length > options_.limits.maxReadBytes || r.offset > e->size ||
-        e->size - r.offset < r.length) {
+    if (!e || e->kind != EntryKind::File || r.length == 0 || r.length > options_.limits.maxReadBytes ||
+        r.offset > e->size || e->size - r.offset < r.length) {
         if (++violations_ > options_.maxViolations) {
             finish(State::Failed, reason::kProtocol);
             return cancelMessage();
@@ -98,11 +129,13 @@ std::optional<Message> Sender::serve(const Job& job) {
     d.offset = r.offset;
     d.bytes.resize(r.length);
     if (auto s = source_->read(*e, r.offset, d.bytes); !s) {
-        const std::string why = s.error().message.starts_with(reason::kSourceChanged) ? reason::kSourceChanged : reason::kIo;
+        const std::string why =
+            s.error().message.starts_with(reason::kSourceChanged) ? reason::kSourceChanged : reason::kIo;
         return ReadFailed{id_, r.req, why};
     }
     ++stats_.reads;
-    if (r.priority == Priority::Demand) ++stats_.demandReads;
+    if (r.priority == Priority::Demand)
+        ++stats_.demandReads;
     stats_.bytesServed += r.length;
     Hash& h = hashes_[r.entry];
     if (r.offset <= h.upTo && r.offset + r.length > h.upTo) {  // extends the hashed prefix
@@ -144,6 +177,8 @@ Cancel Sender::cancel(std::string why) {
     return Cancel{id_, std::move(why)};
 }
 
-Cancel Sender::cancelMessage() const { return Cancel{id_, error_.empty() ? std::string(reason::kProtocol) : error_}; }
+Cancel Sender::cancelMessage() const {
+    return Cancel{id_, error_.empty() ? std::string(reason::kProtocol) : error_};
+}
 
 }  // namespace remotewm::transfer

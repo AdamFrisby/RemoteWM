@@ -50,7 +50,8 @@ std::int64_t nowMs() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) return usage(stderr);
+    if (argc < 2)
+        return usage(stderr);
     const std::string cmd = argv[1];
     std::filesystem::path configPath = defaultConfigPath(), stateDir = defaultStateDir();
     std::string scopesArg = "health", positional;
@@ -59,56 +60,84 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
         const char* v = nullptr;
-        if (a == "--config" && (v = next())) configPath = v;
-        else if (a == "--state-dir" && (v = next())) stateDir = v;
-        else if (a == "--scopes" && (v = next())) scopesArg = v;
-        else if (a == "--ttl" && (v = next())) ttl = std::strtol(v, nullptr, 10);
-        else if (!a.starts_with("--") && positional.empty()) positional = a;
-        else return usage(stderr);
+        if (a == "--config" && (v = next()))
+            configPath = v;
+        else if (a == "--state-dir" && (v = next()))
+            stateDir = v;
+        else if (a == "--scopes" && (v = next()))
+            scopesArg = v;
+        else if (a == "--ttl" && (v = next()))
+            ttl = std::strtol(v, nullptr, 10);
+        else if (!a.starts_with("--") && positional.empty())
+            positional = a;
+        else
+            return usage(stderr);
     }
-    if (cmd == "help" || cmd == "--help" || cmd == "-h") return usage(stdout);
-    if (cmd == "example-config") { std::fputs(RelayConfig::exampleJson().c_str(), stdout); return 0; }
+    if (cmd == "help" || cmd == "--help" || cmd == "-h")
+        return usage(stdout);
+    if (cmd == "example-config") {
+        std::fputs(RelayConfig::exampleJson().c_str(), stdout);
+        return 0;
+    }
 
     log::setProcessName("remotewm-companion");
     RelayConfig config;
-    if (auto c = RelayConfig::loadFile(configPath)) config = std::move(*c);
-    else if (c.error().code != ErrorCode::NotFound || cmd == "check-config") return die(c.error());
+    if (auto c = RelayConfig::loadFile(configPath))
+        config = std::move(*c);
+    else if (c.error().code != ErrorCode::NotFound || cmd == "check-config")
+        return die(c.error());
     else if (cmd == "run")
-        std::fprintf(stderr, "remotewm-companion: no config at %s; running with defaults (no MAC approved, no projection output, no seamless agent)\n",
+        std::fprintf(stderr,
+                     "remotewm-companion: no config at %s; running with defaults (no MAC approved, no projection "
+                     "output, no seamless agent)\n",
                      configPath.c_str());
-    if (cmd == "check-config") { std::printf("ok: %zu allowed endpoint(s)\n", config.allowed.size()); return 0; }
+    if (cmd == "check-config") {
+        std::printf("ok: %zu allowed endpoint(s)\n", config.allowed.size());
+        return 0;
+    }
 
     StateStore store(stateDir);
-    if (auto s = store.init(config.name); !s) return die(s.error());
+    if (auto s = store.init(config.name); !s)
+        return die(s.error());
 
-    if (cmd == "fingerprint") { std::printf("%s\n", store.fingerprint().c_str()); return 0; }
+    if (cmd == "fingerprint") {
+        std::printf("%s\n", store.fingerprint().c_str());
+        return 0;
+    }
     if (cmd == "enrol-code") {
         auto scopes = parseScopeList(scopesArg);
-        if (!scopes) return die(scopes.error());
+        if (!scopes)
+            return die(scopes.error());
         auto code = store.createEnrolmentCode(*scopes, std::chrono::seconds(ttl), nowMs());
-        if (!code) return die(code.error());
+        if (!code)
+            return die(code.error());
         std::string granted;
-        for (int s : *scopes) granted += (granted.empty() ? "" : ",") + std::string(scopeName(s));
-        std::printf("Enrolment code (one-time, valid %ld s): %s\nCompanion fingerprint: %s\nScopes: %s\n", ttl, code->c_str(),
-                    store.fingerprint().c_str(), granted.c_str());
+        for (int s : *scopes)
+            granted += (granted.empty() ? "" : ",") + std::string(scopeName(s));
+        std::printf("Enrolment code (one-time, valid %ld s): %s\nCompanion fingerprint: %s\nScopes: %s\n", ttl,
+                    code->c_str(), store.fingerprint().c_str(), granted.c_str());
         return 0;
     }
     if (cmd == "list-controllers") {
         auto all = store.controllers();
-        if (!all) return die(all.error());
+        if (!all)
+            return die(all.error());
         for (const auto& c : *all) {
             std::string scopes;
-            for (int s : c.scopes) scopes += (scopes.empty() ? "" : ",") + std::string(scopeName(s));
+            for (int s : c.scopes)
+                scopes += (scopes.empty() ? "" : ",") + std::string(scopeName(s));
             std::printf("%s  %-24s %s\n", c.fingerprint.c_str(), c.name.c_str(), scopes.c_str());
         }
         return 0;
     }
     if (cmd == "revoke") {
-        if (auto s = store.revokeController(positional); !s) return die(s.error());
+        if (auto s = store.revokeController(positional); !s)
+            return die(s.error());
         std::puts("revoked");
         return 0;
     }
-    if (cmd != "run") return usage(stderr);
+    if (cmd != "run")
+        return usage(stderr);
 
     sigset_t set;
     sigemptyset(&set);
@@ -117,7 +146,8 @@ int main(int argc, char** argv) {
     pthread_sigmask(SIG_BLOCK, &set, nullptr);  // inherited by server threads
     RelayServer server(config, store);
     auto port = server.start();
-    if (!port) return die(port.error());
+    if (!port)
+        return die(port.error());
     int sig = 0;
     sigwait(&set, &sig);
     log::info("companion", "relay.stopping", {{"signal", sig}});

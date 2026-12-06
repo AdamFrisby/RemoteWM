@@ -23,9 +23,9 @@ struct KeyInfo {
     std::uint16_t evdev;       // Linux input event code (KEY_*); XKB keycode = evdev + 8
     std::uint8_t rdpScancode;  // set 1 make code, 0 = none
     std::uint8_t flags;
-    std::uint32_t keysym;      // X11 keysym for non-printable keys; 0 for printable keys
-    char base;                 // US-layout character, unshifted (printable keys)
-    char shifted;              // US-layout character, shifted
+    std::uint32_t keysym;  // X11 keysym for non-printable keys; 0 for printable keys
+    char base;             // US-layout character, unshifted (printable keys)
+    char shifted;          // US-layout character, shifted
     const char* name;
 };
 

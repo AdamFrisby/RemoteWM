@@ -1,8 +1,6 @@
 // remotewm-core integration tests for policy-level behaviour: relay wake, desktop lock / sleep over
 // a real D-Bus, persistence policies and visibility tiers, workspace activation and morning
 // restore, audio policy, clipboard brokerage, topology profiles and diagnostics.
-#include "core_fixture.h"
-
 #include <sys/stat.h>
 
 #include <QFile>
@@ -12,6 +10,7 @@
 #include <QTcpSocket>
 #include <QUdpSocket>
 
+#include "core_fixture.h"
 #include "remotewm/wol/mac.h"
 #include "remotewm/wol/packet.h"
 
@@ -19,22 +18,29 @@ using namespace remotewm_core_test;
 
 namespace {
 
-QString binDir() { return QCoreApplication::applicationDirPath(); }
+QString binDir() {
+    return QCoreApplication::applicationDirPath();
+}
 
-std::string hex(const std::string& text) { return QByteArray::fromStdString(text).toHex().toStdString(); }
+std::string hex(const std::string& text) {
+    return QByteArray::fromStdString(text).toHex().toStdString();
+}
 
 struct ProcResult {
     int exitCode = -1;
     std::string out, err;
 };
 // Runs a helper to completion while the in-process core keeps serving it.
-ProcResult runProcess(const QString& program, const QStringList& args, const QByteArray& stdinData = {}, int timeoutMs = 20000,
+ProcResult runProcess(const QString& program, const QStringList& args, const QByteArray& stdinData = {},
+                      int timeoutMs = 20000,
                       const QProcessEnvironment& env = QProcessEnvironment::systemEnvironment()) {
     QProcess p;
     p.setProcessEnvironment(env);
     p.start(program, args);
-    if (!p.waitForStarted(5000)) return {};
-    if (!stdinData.isEmpty()) p.write(stdinData);
+    if (!p.waitForStarted(5000))
+        return {};
+    if (!stdinData.isEmpty())
+        p.write(stdinData);
     p.closeWriteChannel();
     waitFor([&] { return p.state() == QProcess::NotRunning; }, timeoutMs);
     ProcResult r;
@@ -63,7 +69,8 @@ quint16 freeUdpPort() {
 // True once a datagram equal to the magic packet for `mac` has arrived on `sock`.
 bool sawMagicPacket(QUdpSocket& sock, const std::string& mac, int timeoutMs = 8000) {
     const auto parsed = wol::MacAddress::parse(mac);
-    if (!parsed) return false;
+    if (!parsed)
+        return false;
     const auto want = wol::buildMagicPacket(*parsed);
     bool seen = false;
     waitFor(
@@ -71,9 +78,9 @@ bool sawMagicPacket(QUdpSocket& sock, const std::string& mac, int timeoutMs = 80
             while (sock.hasPendingDatagrams()) {
                 QByteArray d(static_cast<int>(sock.pendingDatagramSize()), '\0');
                 sock.readDatagram(d.data(), d.size());
-                seen = seen || (d.size() == static_cast<qsizetype>(want.size()) && std::equal(want.begin(), want.end(), d.begin(), [](std::uint8_t a, char b) {
-                                    return a == static_cast<std::uint8_t>(b);
-                                }));
+                seen = seen || (d.size() == static_cast<qsizetype>(want.size()) &&
+                                std::equal(want.begin(), want.end(), d.begin(),
+                                           [](std::uint8_t a, char b) { return a == static_cast<std::uint8_t>(b); }));
             }
             return seen;
         },
@@ -92,7 +99,8 @@ protected:
     }
     bool hasAudit(const std::string& action, const std::string& detailNeedle = {}) {
         for (const auto& a : auditRows())
-            if (a.action() == action && a.detail().find(detailNeedle) != std::string::npos) return true;
+            if (a.action() == action && a.detail().find(detailNeedle) != std::string::npos)
+                return true;
         return false;
     }
     void reportTier(const std::string& idBytes, v1::VisibilityTier tier) {
@@ -122,7 +130,8 @@ protected:
 
 TEST_F(CoreFeatureTest, RelayEnrolmentAndWakeThroughRealCompanion) {
     const QString companion = binDir() + "/remotewm-companion";
-    if (!QFile::exists(companion)) GTEST_SKIP() << "remotewm-companion not built (apps/companion not configured)";
+    if (!QFile::exists(companion))
+        GTEST_SKIP() << "remotewm-companion not built (apps/companion not configured)";
     subscribe(false);
     const quint16 relayPort = freeTcpPort(), udpPort = freeUdpPort(), probePort = freeTcpPort();
     const std::string approved = "02:00:00:aa:bb:01", unapproved = "02:00:00:aa:bb:02";
@@ -131,7 +140,8 @@ TEST_F(CoreFeatureTest, RelayEnrolmentAndWakeThroughRealCompanion) {
         std::ofstream(config.toStdString())
             << R"({"name":"test-relay","listen_address":"127.0.0.1","port":)" << relayPort
             << R"(,"allowed_endpoints":[{"mac":")" << approved << R"(","name":"sleeper"}],)"
-            << R"("wake":{"ports":[)" << udpPort << R"(],"interface_broadcasts":false,"addresses":["127.0.0.1"],"bursts":1}})";
+            << R"("wake":{"ports":[)" << udpPort
+            << R"(],"interface_broadcasts":false,"addresses":["127.0.0.1"],"bursts":1}})";
     }
     const QStringList common{"--config", config, "--state-dir", state};
     QUdpSocket udp;
@@ -147,11 +157,14 @@ TEST_F(CoreFeatureTest, RelayEnrolmentAndWakeThroughRealCompanion) {
     relay.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     relay.start(companion, QStringList{"run"} + common);
     ASSERT_TRUE(relay.waitForStarted(5000));
-    ASSERT_TRUE(waitFor([&] {
-        QTcpSocket s;
-        s.connectToHost(QHostAddress::LocalHost, relayPort);
-        return s.waitForConnected(200);
-    }, 8000)) << "relay did not start listening";
+    ASSERT_TRUE(waitFor(
+        [&] {
+            QTcpSocket s;
+            s.connectToHost(QHostAddress::LocalHost, relayPort);
+            return s.waitForConnected(200);
+        },
+        8000))
+        << "relay did not start listening";
 
     // A wrong code is refused and nothing is stored.
     v1::ClientToCore bad;
@@ -179,8 +192,9 @@ TEST_F(CoreFeatureTest, RelayEnrolmentAndWakeThroughRealCompanion) {
     EXPECT_EQ(relayInfo.name(), "lan");
     EXPECT_EQ(relayInfo.fingerprint_sha256().size(), 64u);
     EXPECT_NE(std::find(relayInfo.scopes().begin(), relayInfo.scopes().end(), "relay.wake"), relayInfo.scopes().end());
-    for (const char* f : {"companions.json", "controller_key.pem", "controller_cert.pem"}) {  // remotewm::companion_client::CompanionStore
-        struct stat st {};
+    for (const char* f : {"companions.json", "controller_key.pem",
+                          "controller_cert.pem"}) {  // remotewm::companion_client::CompanionStore
+        struct stat st{};
         const std::string file = data_.toStdString() + "/companion/" + f;
         ASSERT_EQ(::stat(file.c_str(), &st), 0) << file;
         EXPECT_EQ(st.st_mode & 0777, 0600u) << file;
@@ -225,10 +239,12 @@ TEST_F(CoreFeatureTest, RelayEnrolmentAndWakeThroughRealCompanion) {
     });
     const std::size_t mark = client_->events().size();
     ASSERT_EQ(client_->invoke("session.wake", {{"endpoint", "stranger"}}).error().code(), v1::ERROR_CODE_OK);
-    ASSERT_TRUE(waitFor([&] {
-        auto s = sessionOf(stranger);
-        return s && s->state() == v1::SESSION_STATE_OFFLINE && s->last_error().code() != v1::ERROR_CODE_OK;
-    }, 15000));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            auto s = sessionOf(stranger);
+            return s && s->state() == v1::SESSION_STATE_OFFLINE && s->last_error().code() != v1::ERROR_CODE_OK;
+        },
+        15000));
     const auto err = sessionOf(stranger)->last_error();
     EXPECT_EQ(err.code(), v1::ERROR_CODE_PERMISSION_DENIED) << err.message();
     EXPECT_NE(err.message().find("relay 'lan' rejected"), std::string::npos) << err.message();
@@ -257,7 +273,8 @@ TEST_F(CoreFeatureTest, RelayEnrolmentAndWakeThroughRealCompanion) {
 TEST_F(CoreFeatureTest, DesktopLockAndSleepOverRealDBus) {
     const QString helper = binDir() + "/remotewm-fake-login1";
     const QString daemon = QStringLiteral("/usr/bin/dbus-daemon");
-    if (!QFile::exists(helper) || !QFile::exists(daemon)) GTEST_SKIP() << "needs dbus-daemon and remotewm-fake-login1 (Qt6DBus)";
+    if (!QFile::exists(helper) || !QFile::exists(daemon))
+        GTEST_SKIP() << "needs dbus-daemon and remotewm-fake-login1 (Qt6DBus)";
     static QTemporaryDir busDir("/tmp/remotewm-bus-XXXXXX");  // outlives the test: QtDBus keeps its connections
     const QString address = "unix:path=" + busDir.path() + "/bus";
     static QProcess bus;
@@ -292,11 +309,13 @@ TEST_F(CoreFeatureTest, DesktopLockAndSleepOverRealDBus) {
     }
 
     const std::string rec = path("ordinary.rec");
-    auto ordinary = addEndpoint("ordinary", {{"mock.record_file", rec}, {"mock.audio", "1"}, {"mock.metrics_ms", "100"}});
+    auto ordinary =
+        addEndpoint("ordinary", {{"mock.record_file", rec}, {"mock.audio", "1"}, {"mock.metrics_ms", "100"}});
     auto sensitive = addEndpoint("sensitive", {}, {}, [](v1::Endpoint& e) {
         e.mutable_profiles(0)->set_persistence_policy(v1::PERSISTENCE_POLICY_SENSITIVE_DISCONNECT_ON_LOCK);
     });
-    auto production = addEndpoint("production", {}, {}, [](v1::Endpoint& e) { e.set_trust_zone(v1::TRUST_ZONE_RESTRICTED); });
+    auto production =
+        addEndpoint("production", {}, {}, [](v1::Endpoint& e) { e.set_trust_zone(v1::TRUST_ZONE_RESTRICTED); });
     const std::string sid = connect(ordinary);
     connect(sensitive);
     connect(production);
@@ -344,7 +363,8 @@ TEST_F(CoreFeatureTest, DesktopLockAndSleepOverRealDBus) {
     EXPECT_FALSE(client_->session(sid)->input_enabled());
     EXPECT_EQ(client_->session(sid)->visibility(), v1::VISIBILITY_TIER_VISIBLE);
     pump(600);
-    EXPECT_EQ(sessionOf(sensitive)->state(), v1::SESSION_STATE_OFFLINE) << "a lock-disconnected sensitive session needs the user";
+    EXPECT_EQ(sessionOf(sensitive)->state(), v1::SESSION_STATE_OFFLINE)
+        << "a lock-disconnected sensitive session needs the user";
 
     // --- stricter policy, lock arriving as ScreenSaver.ActiveChanged: sensitive ZONES are dropped.
     ASSERT_EQ(client_->invoke("policy.set", {{"key", "lock_policy"}, {"value", "disconnect_sensitive"}}).error().code(),
@@ -369,7 +389,8 @@ TEST_F(CoreFeatureTest, DesktopLockAndSleepOverRealDBus) {
     // --- sleep / resume (SES-011): transports re-established, tiles unchanged, nothing focused.
     auto ws = addWorkspace("desk", {ordinary.id()});
     ASSERT_EQ(client_->invoke("workspace.activate", {{"name", "desk"}}).error().code(), v1::ERROR_CODE_OK);
-    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND)) << "activation reconnects what the workspace needs";
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND))
+        << "activation reconnects what the workspace needs";
     focus(sid);
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_FOCUSED));
     const auto tilesBefore = workspaces();
@@ -389,7 +410,8 @@ TEST_F(CoreFeatureTest, DesktopLockAndSleepOverRealDBus) {
 
     signal("resume");
     ASSERT_TRUE(waitFor([&] { return !status().sleeping(); }));
-    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 15000)) << "transport re-established after resume";
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 15000))
+        << "transport re-established after resume";
     EXPECT_FALSE(status().shield_active());
     EXPECT_TRUE(status().focus().session_id().empty()) << "no automatic focus after resume";
     EXPECT_FALSE(client_->session(sid)->input_enabled());
@@ -433,8 +455,10 @@ TEST_F(CoreFeatureTest, PersistencePoliciesVisibilityTiersAndEndOfDay) {
     ASSERT_TRUE(waitEndpointState(whileActive, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     ASSERT_TRUE(waitEndpointState(prod, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     pump(400);
-    EXPECT_FALSE(sessionOf(never) && sessionOf(never)->state() != v1::SESSION_STATE_OFFLINE) << "NeverAutoConnect must not auto-connect";
-    EXPECT_FALSE(sessionOf(b) && sessionOf(b)->state() != v1::SESSION_STATE_OFFLINE) << "b is not in the active workspace";
+    EXPECT_FALSE(sessionOf(never) && sessionOf(never)->state() != v1::SESSION_STATE_OFFLINE)
+        << "NeverAutoConnect must not auto-connect";
+    EXPECT_FALSE(sessionOf(b) && sessionOf(b)->state() != v1::SESSION_STATE_OFFLINE)
+        << "b is not in the active workspace";
     EXPECT_EQ(sessionOf(a)->persistence_policy(), v1::PERSISTENCE_POLICY_MAINTAIN_WHILE_CONTROLLER_LOGGED_IN);
     EXPECT_TRUE(status().focus().session_id().empty()) << "activation never focuses on its own";
     const std::string sa = sessionOf(a)->id();
@@ -466,7 +490,8 @@ TEST_F(CoreFeatureTest, PersistencePoliciesVisibilityTiersAndEndOfDay) {
     EXPECT_LE(client_->session(sa)->metrics().frames_published(), frames + 1) << "no frames while hidden";
     const auto dropped = client_->counter("input_dropped");
     sendKey(sa, true);
-    ASSERT_TRUE(waitFor([&] { return client_->counter("input_dropped") == dropped + 1; })) << "hidden sessions take no input";
+    ASSERT_TRUE(waitFor([&] { return client_->counter("input_dropped") == dropped + 1; }))
+        << "hidden sessions take no input";
     // WhileWorkspaceActive follows the workspace: its transport is closed by policy.
     ASSERT_TRUE(waitEndpointState(whileActive, v1::SESSION_STATE_OFFLINE));
     EXPECT_GE(client_->counter("policy_disconnects"), 1);
@@ -499,7 +524,8 @@ TEST_F(CoreFeatureTest, PersistencePoliciesVisibilityTiersAndEndOfDay) {
     eod = client_->invoke("session.end_of_day", {{"mode", "keep"}});
     EXPECT_EQ(eod.invoke_command().result().at("disconnected"), "0");
     // ...and the configured default (disconnect all). Transports only; nothing reconnects by itself.
-    ASSERT_EQ(client_->invoke("policy.set", {{"key", "end_of_day"}, {"value", "disconnect_all"}}).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_EQ(client_->invoke("policy.set", {{"key", "end_of_day"}, {"value", "disconnect_all"}}).error().code(),
+              v1::ERROR_CODE_OK);
     EXPECT_EQ(status().end_of_day_policy(), "disconnect_all");
     eod = client_->invoke("session.end_of_day");
     ASSERT_EQ(eod.error().code(), v1::ERROR_CODE_OK);
@@ -514,7 +540,8 @@ TEST_F(CoreFeatureTest, PersistencePoliciesVisibilityTiersAndEndOfDay) {
     // The next explicit activation brings the workspace back.
     ASSERT_EQ(client_->invoke("workspace.activate", {{"name", "one"}}).error().code(), v1::ERROR_CODE_OK);
     ASSERT_TRUE(client_->waitState(sa, v1::SESSION_STATE_CONNECTED_BACKGROUND));
-    EXPECT_EQ(client_->invoke("session.end_of_day", {{"mode", "log_out"}}).error().code(), v1::ERROR_CODE_INVALID_ARGUMENT);
+    EXPECT_EQ(client_->invoke("session.end_of_day", {{"mode", "log_out"}}).error().code(),
+              v1::ERROR_CODE_INVALID_ARGUMENT);
 }
 
 TEST_F(CoreFeatureTest, MorningRestoreWakesSleepingEndpointAndRestoresWorkspace) {
@@ -542,7 +569,8 @@ TEST_F(CoreFeatureTest, MorningRestoreWakesSleepingEndpointAndRestoresWorkspace)
     stopCore();
     startCore();
     subscribe(false);
-    ASSERT_TRUE(waitFor([&] { return status().active_workspace_id() == ws.id(); })) << "last workspace restored at start";
+    ASSERT_TRUE(waitFor([&] { return status().active_workspace_id() == ws.id(); }))
+        << "last workspace restored at start";
     EXPECT_EQ(client_->counter("workspace_restores"), 1);
     EXPECT_TRUE(sawMagicPacket(udp, mac)) << "morning restore wakes the sleeping endpoint";
     ASSERT_TRUE(waitEndpointState(desk, v1::SESSION_STATE_PROBING));
@@ -558,7 +586,8 @@ TEST_F(CoreFeatureTest, MorningRestoreWakesSleepingEndpointAndRestoresWorkspace)
     EXPECT_EQ(wss[0].tiles(0).session_id(), sessionOf(desk)->id()) << "the session lands on its tile";
 
     // The restore can be vetoed.
-    ASSERT_EQ(client_->invoke("policy.set", {{"key", "restore_on_start"}, {"value", "false"}}).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_EQ(client_->invoke("policy.set", {{"key", "restore_on_start"}, {"value", "false"}}).error().code(),
+              v1::ERROR_CODE_OK);
     stopCore();
     startCore();
     pump(500);
@@ -569,7 +598,8 @@ TEST_F(CoreFeatureTest, MorningRestoreWakesSleepingEndpointAndRestoresWorkspace)
 TEST_F(CoreFeatureTest, RebootReconnectsToSameTileWithStaleStateAndRemoteLockPassthrough) {
     subscribe(true);
     const std::string gate = path("rebooting"), ctl = path("r.ctl");
-    auto ep = addEndpoint("rebooter", {{"mock.unreachable_file", gate}, {"mock.control_file", ctl}, {"mock.metrics_ms", "100"}});
+    auto ep = addEndpoint("rebooter",
+                          {{"mock.unreachable_file", gate}, {"mock.control_file", ctl}, {"mock.metrics_ms", "100"}});
     auto ws = addWorkspace("main", {ep.id()});
     ASSERT_EQ(client_->invoke("workspace.activate", {{"name", "main"}}).error().code(), v1::ERROR_CODE_OK);
     ASSERT_TRUE(waitEndpointState(ep, v1::SESSION_STATE_CONNECTED_BACKGROUND));
@@ -581,7 +611,9 @@ TEST_F(CoreFeatureTest, RebootReconnectsToSameTileWithStaleStateAndRemoteLockPas
     EXPECT_FALSE(client_->session(sid)->stale());
 
     // The endpoint reboots: transport drops and the host stays unreachable for a while.
-    { std::ofstream(gate) << "down"; }
+    {
+        std::ofstream(gate) << "down";
+    }
     control(ctl, "drop");
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_RECONNECTING));
     auto stale = client_->session(sid);
@@ -589,7 +621,8 @@ TEST_F(CoreFeatureTest, RebootReconnectsToSameTileWithStaleStateAndRemoteLockPas
     EXPECT_TRUE(stale->stale()) << "the last frame must never be presented as live (§5.9)";
     EXPECT_FALSE(stale->input_enabled());
     EXPECT_EQ(workspaces()[0].tiles(0).session_id(), sid);
-    ASSERT_TRUE(waitFor([&] { return client_->session(sid)->reconnect_attempt() >= 2; }, 10000)) << "bounded backoff retries";
+    ASSERT_TRUE(waitFor([&] { return client_->session(sid)->reconnect_attempt() >= 2; }, 10000))
+        << "bounded backoff retries";
     EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_RECONNECTING);
     const auto dropped = client_->counter("input_dropped");
     sendKey(sid, true);
@@ -605,7 +638,10 @@ TEST_F(CoreFeatureTest, RebootReconnectsToSameTileWithStaleStateAndRemoteLockPas
     ASSERT_EQ(tiles.tiles_size(), 1);
     EXPECT_EQ(tiles.tiles(0).id(), tile);
     EXPECT_EQ(tiles.tiles(0).session_id(), sid);
-    ASSERT_TRUE(waitFor([&] { auto s = client_->session(sid); return s->freshness() == "live" && !s->stale(); }));
+    ASSERT_TRUE(waitFor([&] {
+        auto s = client_->session(sid);
+        return s->freshness() == "live" && !s->stale();
+    }));
     EXPECT_TRUE(hasAudit("session.reconnected"));
 
     // Remote lock screen state is passed through, never "solved" (§14.5).
@@ -614,7 +650,8 @@ TEST_F(CoreFeatureTest, RebootReconnectsToSameTileWithStaleStateAndRemoteLockPas
     ASSERT_TRUE(waitFor([&] { return client_->session(sid)->remote_locked(); }));
     EXPECT_TRUE(client_->waitEvent(
         [&](const v1::StateEvent& e) {
-            return e.has_session_changed() && e.session_changed().session().id() == sid && e.session_changed().session().remote_locked();
+            return e.has_session_changed() && e.session_changed().session().id() == sid &&
+                   e.session_changed().session().remote_locked();
         },
         mark));
     EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_CONNECTED_FOCUSED) << "the transport is unaffected";
@@ -635,29 +672,38 @@ TEST_F(CoreFeatureTest, RefusalWhileReconnectingAfterAStableConnectionIsRetriedN
     startCore();
     subscribe(false);
     const std::string down = path("krfb-down"), refuse = path("krfb-refuse"), ctl = path("krfb.ctl");
-    auto ep = addEndpoint("krfb", {{"mock.unreachable_file", down}, {"mock.refuse_file", refuse}, {"mock.control_file", ctl},
+    auto ep = addEndpoint("krfb", {{"mock.unreachable_file", down},
+                                   {"mock.refuse_file", refuse},
+                                   {"mock.control_file", ctl},
                                    {"mock.caps_protocol", "vnc"}});
     const std::string sid = connect(ep);
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     pump(900);  // a stable connection
     // Reboot: unreachable, then the server answers but refuses (not retryable), then it shares again.
-    { std::ofstream(down) << "down"; }
+    {
+        std::ofstream(down) << "down";
+    }
     control(ctl, "drop");
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_RECONNECTING));
-    { std::ofstream(refuse) << "consent pending"; }
+    {
+        std::ofstream(refuse) << "consent pending";
+    }
     std::remove(down.c_str());
     ASSERT_TRUE(waitFor([&] { return client_->counter("reconnect_refusals_retried") >= 2; }, 15000))
-        << v1::SessionState_Name(client_->session(sid)->state()) << " " << client_->session(sid)->last_error().message();
+        << v1::SessionState_Name(client_->session(sid)->state()) << " "
+        << client_->session(sid)->last_error().message();
     EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_RECONNECTING) << "never OFFLINE while it may come back";
     std::remove(refuse.c_str());
-    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 15000)) << "back without a manual connect";
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 15000))
+        << "back without a manual connect";
     ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", "krfb"}}).error().code(), v1::ERROR_CODE_OK);
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
 
     // A server that refuses right after a fresh connect (never stable): terminal, explained, no retry loop.
     auto krdp = addEndpoint("krdp", {{"mock.refuse_after_ms", "100"}, {"mock.caps_protocol", "rdp"}});
     const std::string sk = connect(krdp);
-    ASSERT_TRUE(client_->waitState(sk, v1::SESSION_STATE_OFFLINE, 15000)) << v1::SessionState_Name(client_->session(sk)->state());
+    ASSERT_TRUE(client_->waitState(sk, v1::SESSION_STATE_OFFLINE, 15000))
+        << v1::SessionState_Name(client_->session(sk)->state());
     EXPECT_EQ(client_->session(sk)->last_error().code(), v1::ERROR_CODE_UNSUPPORTED);
     EXPECT_FALSE(client_->session(sk)->last_error().message().empty());
     const auto launched = client_->counter("workers_launched");
@@ -675,12 +721,13 @@ TEST_F(CoreFeatureTest, AudioPolicyDirectivesFollowFocusPinMixMuteAndLock) {
     auto a2 = addEndpoint("a2", {{"mock.audio", "1"}, {"mock.record_file", r2}});
     auto vnc = addEndpoint("vnc", {{"mock.caps_protocol", "vnc"}, {"mock.record_file", rv}});
     const std::string s1 = connect(a1), s2 = connect(a2), sv = connect(vnc);
-    for (const auto& s : {s1, s2, sv}) ASSERT_TRUE(client_->waitState(s, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    for (const auto& s : {s1, s2, sv})
+        ASSERT_TRUE(client_->waitState(s, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     auto audioLine = [&](const std::string& file, const char* needle, std::size_t from = 0) {
         return waitFor([&] { return recordedLine(file, needle, from); }, 5000);
     };
-    const char *kPlay = "audio mode=1 playback=1", *kPinned = "audio mode=2 playback=1", *kMuted = "audio mode=3 playback=0",
-               *kDisabled = "audio mode=0 playback=0";
+    const char *kPlay = "audio mode=1 playback=1", *kPinned = "audio mode=2 playback=1",
+               *kMuted = "audio mode=3 playback=0", *kDisabled = "audio mode=0 playback=0";
     // Default: follow focus. Nothing focused => every capable session is muted (AUD-001/002).
     ASSERT_TRUE(audioLine(r1, kMuted));
     ASSERT_TRUE(audioLine(r2, kMuted));
@@ -763,19 +810,23 @@ TEST_F(CoreFeatureTest, AudioPolicyDirectivesFollowFocusPinMixMuteAndLock) {
 
 TEST_F(CoreFeatureTest, ClipboardBrokerEndToEnd) {
     subscribe(false);
-    const std::string T = "clip-TEXT-remotewm-4711-alpha", T2 = "clip-SECOND-remotewm-9931", C = "controller-CLIP-remotewm-5522";
+    const std::string T = "clip-TEXT-remotewm-4711-alpha", T2 = "clip-SECOND-remotewm-9931",
+                      C = "controller-CLIP-remotewm-5522";
     auto mk = [&](const char* name, v1::TrustZone zone) {
-        return addEndpoint(name, {{"mock.control_file", path((std::string(name) + ".ctl").c_str())},
-                                  {"mock.record_file", path((std::string(name) + ".rec").c_str())}},
-                           {}, [&](v1::Endpoint& e) {
-                               e.set_trust_zone(zone);
-                               e.mutable_profiles(0)->mutable_clipboard_policy()->set_direction(v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL);
-                           });
+        return addEndpoint(
+            name,
+            {{"mock.control_file", path((std::string(name) + ".ctl").c_str())},
+             {"mock.record_file", path((std::string(name) + ".rec").c_str())}},
+            {}, [&](v1::Endpoint& e) {
+                e.set_trust_zone(zone);
+                e.mutable_profiles(0)->mutable_clipboard_policy()->set_direction(v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL);
+            });
     };
     auto A = mk("A", v1::TRUST_ZONE_WORK), B = mk("B", v1::TRUST_ZONE_WORK), P = mk("P", v1::TRUST_ZONE_RESTRICTED),
          Q = mk("Q", v1::TRUST_ZONE_PERSONAL);
     const std::string sA = connect(A), sB = connect(B), sP = connect(P), sQ = connect(Q);
-    for (const auto& s : {sA, sB, sP, sQ}) ASSERT_TRUE(client_->waitState(s, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    for (const auto& s : {sA, sB, sP, sQ})
+        ASSERT_TRUE(client_->waitState(s, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     auto received = [&](const char* name, const std::string& text) {
         return recordedLine(path((std::string(name) + ".rec").c_str()), "clipboard_received " + hex(text));
     };
@@ -791,10 +842,12 @@ TEST_F(CoreFeatureTest, ClipboardBrokerEndToEnd) {
     EXPECT_EQ(offer->SerializeAsString().find(T), std::string::npos) << "offer events never carry content";
     ASSERT_TRUE(waitFor([&] { return client_->counter("clipboard_content_fetched") == 1; }));
     pump(400);
-    for (const char* n : {"B", "P", "Q"}) EXPECT_FALSE(received(n, T)) << n << " got clipboard data without a paste";
+    for (const char* n : {"B", "P", "Q"})
+        EXPECT_FALSE(received(n, T)) << n << " got clipboard data without a paste";
 
     // Explicit paste into the focused endpoint of the same zone.
-    EXPECT_EQ(client_->invoke("clipboard.paste").error().code(), v1::ERROR_CODE_UNAVAILABLE) << "needs a focused target";
+    EXPECT_EQ(client_->invoke("clipboard.paste").error().code(), v1::ERROR_CODE_UNAVAILABLE)
+        << "needs a focused target";
     focus(sB);
     auto paste = client_->invoke("clipboard.paste");
     ASSERT_EQ(paste.error().code(), v1::ERROR_CODE_OK) << paste.error().message();
@@ -840,8 +893,11 @@ TEST_F(CoreFeatureTest, ClipboardBrokerEndToEnd) {
     // Declined first...
     auto no = client_->invoke("clipboard.confirm", {{"request", std::to_string(cr.request_id())}, {"allow", "false"}});
     EXPECT_EQ(no.invoke_command().result().at("status"), "declined");
-    EXPECT_EQ(client_->invoke("clipboard.confirm", {{"request", std::to_string(cr.request_id())}, {"allow", "true"}}).error().code(),
-              v1::ERROR_CODE_NOT_FOUND) << "a confirmation can be answered once";
+    EXPECT_EQ(client_->invoke("clipboard.confirm", {{"request", std::to_string(cr.request_id())}, {"allow", "true"}})
+                  .error()
+                  .code(),
+              v1::ERROR_CODE_NOT_FOUND)
+        << "a confirmation can be answered once";
     pump(300);
     EXPECT_FALSE(received("P", T));
     // ...then asked again and allowed.
@@ -849,8 +905,9 @@ TEST_F(CoreFeatureTest, ClipboardBrokerEndToEnd) {
     ASSERT_EQ(client_->invoke("clipboard.paste").error().code(), v1::ERROR_CODE_OK);
     confirmEv = client_->waitEvent([](const v1::StateEvent& e) { return e.has_clipboard_confirmation(); }, evMark);
     ASSERT_TRUE(confirmEv.has_value());
-    auto yes = client_->invoke("clipboard.confirm",
-                               {{"request", std::to_string(confirmEv->clipboard_confirmation().request_id())}, {"allow", "true"}});
+    auto yes = client_->invoke(
+        "clipboard.confirm",
+        {{"request", std::to_string(confirmEv->clipboard_confirmation().request_id())}, {"allow", "true"}});
     ASSERT_EQ(yes.error().code(), v1::ERROR_CODE_OK) << yes.error().message();
     EXPECT_EQ(yes.invoke_command().result().at("status"), "delivered");
     ASSERT_TRUE(waitFor([&] { return received("P", T); }));
@@ -859,16 +916,19 @@ TEST_F(CoreFeatureTest, ClipboardBrokerEndToEnd) {
     bool crossed = false;
     for (const auto& a : auditRows()) {
         EXPECT_EQ(a.detail().find(T), std::string::npos);
-        if (a.action() != "clipboard.crossed_zone") continue;
+        if (a.action() != "clipboard.crossed_zone")
+            continue;
         crossed = true;
-        EXPECT_NE(a.detail().find("\"byte_count\":\"" + std::to_string(T.size()) + "\""), std::string::npos) << a.detail();
+        EXPECT_NE(a.detail().find("\"byte_count\":\"" + std::to_string(T.size()) + "\""), std::string::npos)
+            << a.detail();
         EXPECT_NE(a.detail().find("production"), std::string::npos);
     }
     EXPECT_TRUE(crossed);
     EXPECT_TRUE(hasAudit("clipboard.denied"));
 
     // Controller-local clipboard bridge. Controller zone = work for this part.
-    ASSERT_EQ(client_->invoke("policy.set", {{"key", "controller_trust_zone"}, {"value", "work"}}).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_EQ(client_->invoke("policy.set", {{"key", "controller_trust_zone"}, {"value", "work"}}).error().code(),
+              v1::ERROR_CODE_OK);
     evMark = client_->events().size();
     v1::ClientToCore co;
     co.mutable_clipboard_offer()->set_offer_id("ctl-offer-1");
@@ -898,22 +958,25 @@ TEST_F(CoreFeatureTest, ClipboardBrokerEndToEnd) {
     ASSERT_EQ(got.error().code(), v1::ERROR_CODE_OK) << got.error().message();
     EXPECT_EQ(got.clipboard_data().data(), T2);
     // With the controller in the personal zone, Work -> controller is denied.
-    ASSERT_EQ(client_->invoke("policy.set", {{"key", "controller_trust_zone"}, {"value", "personal"}}).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_EQ(client_->invoke("policy.set", {{"key", "controller_trust_zone"}, {"value", "personal"}}).error().code(),
+              v1::ERROR_CODE_OK);
     EXPECT_EQ(client_->request(get).error().code(), v1::ERROR_CODE_PERMISSION_DENIED);
 
     // Linux VM finding 4: an endpoint whose clipboard channel is off (the default) or from-remote only is refused
     // with the reason, never counted as delivered (the worker would drop the data).
     for (const auto dir : {v1::CLIPBOARD_DIRECTION_DISABLED, v1::CLIPBOARD_DIRECTION_FROM_REMOTE}) {
         const std::string name = dir == v1::CLIPBOARD_DIRECTION_DISABLED ? "OFF" : "RO";
-        auto off = addEndpoint(name, {{"mock.record_file", path((name + ".rec").c_str())}}, {},
-                               [&](v1::Endpoint& e) { e.mutable_profiles(0)->mutable_clipboard_policy()->set_direction(dir); });
+        auto off = addEndpoint(name, {{"mock.record_file", path((name + ".rec").c_str())}}, {}, [&](v1::Endpoint& e) {
+            e.mutable_profiles(0)->mutable_clipboard_policy()->set_direction(dir);
+        });
         const std::string sOff = connect(off);
         ASSERT_TRUE(client_->waitState(sOff, v1::SESSION_STATE_CONNECTED_BACKGROUND));
         focus(sOff);
         const auto delivered = client_->counter("clipboard_paste_delivered");
         auto refused = client_->invoke("clipboard.paste");
         EXPECT_EQ(refused.error().code(), v1::ERROR_CODE_UNSUPPORTED) << name;
-        EXPECT_NE(refused.error().message().find(dir == v1::CLIPBOARD_DIRECTION_DISABLED ? "is off" : "from-remote"), std::string::npos)
+        EXPECT_NE(refused.error().message().find(dir == v1::CLIPBOARD_DIRECTION_DISABLED ? "is off" : "from-remote"),
+                  std::string::npos)
             << refused.error().message();
         EXPECT_EQ(client_->counter("clipboard_paste_delivered"), delivered) << "a refused paste is not a delivery";
         pump(200);
@@ -929,7 +992,8 @@ TEST_F(CoreFeatureTest, ClipboardBrokerEndToEnd) {
     EXPECT_EQ(client_->request(co).error().code(), v1::ERROR_CODE_LOCKED);
     core_->handleControllerLock(false);
     focus(sB);
-    EXPECT_EQ(client_->invoke("clipboard.paste").error().code(), v1::ERROR_CODE_NOT_FOUND) << "history is cleared on lock";
+    EXPECT_EQ(client_->invoke("clipboard.paste").error().code(), v1::ERROR_CODE_NOT_FOUND)
+        << "history is cleared on lock";
 
     // Diagnostics and every persisted byte are content-free.
     v1::ClientToCore diag;
@@ -940,7 +1004,8 @@ TEST_F(CoreFeatureTest, ClipboardBrokerEndToEnd) {
     for (const auto& secret : {T, T2, C}) {
         EXPECT_EQ(dump.find(secret), std::string::npos) << "clipboard text in diagnostics";
         for (const auto& entry : fs::recursive_directory_iterator(data_.toStdString())) {
-            if (!entry.is_regular_file()) continue;
+            if (!entry.is_regular_file())
+                continue;
             std::ifstream in(entry.path(), std::ios::binary);
             const std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             EXPECT_EQ(content.find(secret), std::string::npos) << "clipboard text persisted in " << entry.path();
@@ -977,8 +1042,9 @@ TEST_F(CoreFeatureTest, TopologyProfilesZonesTilesPersistExportImport) {
     auto* tp = up.mutable_upsert_topology()->mutable_topology();
     tp->set_name("desk");
     *tp->mutable_topology() = desk;
-    for (auto [name, key, x, w] : {std::tuple{"Centre/Main", "DP-1", 0.0, 0.66}, std::tuple{"Centre/Rail", "DP-1", 0.66, 0.34},
-                                   std::tuple{"Right/Full", "DP-2", 0.0, 1.0}}) {
+    for (auto [name, key, x, w] :
+         {std::tuple{"Centre/Main", "DP-1", 0.0, 0.66}, std::tuple{"Centre/Rail", "DP-1", 0.66, 0.34},
+          std::tuple{"Right/Full", "DP-2", 0.0, 1.0}}) {
         auto* z = tp->add_zones();
         z->set_name(name);
         z->set_display_key(key);
@@ -991,7 +1057,8 @@ TEST_F(CoreFeatureTest, TopologyProfilesZonesTilesPersistExportImport) {
     const auto profile = saved.upsert_topology().topology();
     EXPECT_EQ(profile.fingerprint().size(), 16u) << "core derives the fingerprint";
     ASSERT_EQ(profile.zones_size(), 3);
-    for (const auto& z : profile.zones()) EXPECT_EQ(z.id().size(), 16u);
+    for (const auto& z : profile.zones())
+        EXPECT_EQ(z.id().size(), 16u);
     // Invalid zones are refused.
     v1::ClientToCore badZone = up;
     badZone.mutable_upsert_topology()->mutable_topology()->mutable_zones(0)->mutable_rect()->set_width(1.7);
@@ -1031,7 +1098,8 @@ TEST_F(CoreFeatureTest, TopologyProfilesZonesTilesPersistExportImport) {
     ASSERT_EQ(client_->request(report).error().code(), v1::ERROR_CODE_OK);
     EXPECT_EQ(status().active_topology_profile_id(), profile.id());
     EXPECT_TRUE(client_->waitEvent(
-        [&](const v1::StateEvent& e) { return e.has_topology_changed() && e.topology_changed().topology().active(); }, mark));
+        [&](const v1::StateEvent& e) { return e.has_topology_changed() && e.topology_changed().topology().active(); },
+        mark));
     // The same monitors behind a dock (connector names change): still the desk profile.
     v1::DisplayTopology docked = desk;
     docked.mutable_displays(0)->set_key("DP-5");
@@ -1079,7 +1147,8 @@ TEST_F(CoreFeatureTest, TopologyProfilesZonesTilesPersistExportImport) {
         auto ts = client_->request(l).list_topologies();
         const v1::TopologyProfile* d = nullptr;
         for (const auto& t : ts.topologies())
-            if (t.name() == "desk") d = &t;
+            if (t.name() == "desk")
+                d = &t;
         ASSERT_NE(d, nullptr);
         EXPECT_EQ(d->id(), profile.id());
         EXPECT_EQ(d->fingerprint(), profile.fingerprint());
@@ -1134,13 +1203,14 @@ TEST_F(CoreFeatureTest, DiagnosticsMetricsAndRedactedBundle) {
                       clip = "CLIPBOARD-planted-secret-7788", typed = "qzjxkvw";
     const std::string ctl = path("diag.ctl");
     const std::string cred = addCredential();
-    auto ep = addEndpoint(host, {{"mock.expect_password_sha256", passwordHash()}, {"mock.metrics_ms", "100"}, {"mock.control_file", ctl}},
-                          cred, [&](v1::Endpoint& e) {
-                              e.clear_addresses();
-                              e.add_addresses(addr);
-                              e.mutable_profiles(0)->set_username(user);
-                              e.mutable_profiles(0)->set_host(addr);
-                          });
+    auto ep = addEndpoint(
+        host, {{"mock.expect_password_sha256", passwordHash()}, {"mock.metrics_ms", "100"}, {"mock.control_file", ctl}},
+        cred, [&](v1::Endpoint& e) {
+            e.clear_addresses();
+            e.add_addresses(addr);
+            e.mutable_profiles(0)->set_username(user);
+            e.mutable_profiles(0)->set_host(addr);
+        });
     const std::string sid = connect(ep);
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     focus(sid);
@@ -1157,10 +1227,16 @@ TEST_F(CoreFeatureTest, DiagnosticsMetricsAndRedactedBundle) {
     }
     control(ctl, "clip " + hex(clip));
     ASSERT_TRUE(waitFor([&] { return client_->counter("clipboard_content_fetched") == 1; }));
-    ASSERT_TRUE(waitFor([&] { return client_->counter("input_forwarded") == static_cast<std::int64_t>(typed.size()); }));
+    ASSERT_TRUE(
+        waitFor([&] { return client_->counter("input_forwarded") == static_cast<std::int64_t>(typed.size()); }));
     // One worker crash so reconnect counters are non-trivial.
     ASSERT_EQ(::kill(static_cast<pid_t>(client_->session(sid)->worker_pid()), SIGKILL), 0);
-    ASSERT_TRUE(waitFor([&] { auto s = client_->session(sid); return s->reconnect_count() == 1 && s->state() == v1::SESSION_STATE_CONNECTED_FOCUSED; }, 15000));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            auto s = client_->session(sid);
+            return s->reconnect_count() == 1 && s->state() == v1::SESSION_STATE_CONNECTED_FOCUSED;
+        },
+        15000));
     pump(1300);  // a full fps window
 
     v1::ClientToCore dg;
@@ -1192,7 +1268,8 @@ TEST_F(CoreFeatureTest, DiagnosticsMetricsAndRedactedBundle) {
         EXPECT_EQ(blob.find(typed), std::string::npos) << "keystrokes";
         EXPECT_EQ(blob.find(addr), std::string::npos) << "address";
         EXPECT_EQ(blob.find(user), std::string::npos) << "user name";
-        if (!namesAllowed) EXPECT_EQ(blob.find(host), std::string::npos) << "host name";
+        if (!namesAllowed)
+            EXPECT_EQ(blob.find(host), std::string::npos) << "host name";
     };
     scan(d.SerializeAsString(), "GetDiagnostics", false);
     dg.mutable_get_diagnostics()->set_include_names(true);
@@ -1216,13 +1293,15 @@ TEST_F(CoreFeatureTest, DiagnosticsMetricsAndRedactedBundle) {
     const std::string bundle = readAll(zip);
     ASSERT_GT(bundle.size(), 2000u);
     EXPECT_EQ(bundle.compare(0, 2, "PK"), 0);
-    for (const char* member : {"manifest.json", "core-diagnostics.json", "session-metrics.json", "counters.json", "audit.json"})
+    for (const char* member :
+         {"manifest.json", "core-diagnostics.json", "session-metrics.json", "counters.json", "audit.json"})
         EXPECT_NE(bundle.find(member), std::string::npos) << member;
     EXPECT_NE(bundle.find("input_route_latency_us_avg"), std::string::npos);
     EXPECT_NE(bundle.find("endpoint-1"), std::string::npos);
     scan(bundle, "bundle", false);
     scan(run.out, "cli output", false);
-    run = runProcess(remotewm, {"--socket", core_->socketPath(), "diagnostics", "collect", "--output", zipNamed, "--include-names"});
+    run = runProcess(
+        remotewm, {"--socket", core_->socketPath(), "diagnostics", "collect", "--output", zipNamed, "--include-names"});
     ASSERT_EQ(run.exitCode, 0) << run.err;
     const std::string bundleNamed = readAll(zipNamed);
     EXPECT_NE(bundleNamed.find(host), std::string::npos);

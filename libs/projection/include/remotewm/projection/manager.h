@@ -17,7 +17,7 @@ namespace remotewm::projection {
 // §8.13 Desktop Projection (durable binding descriptor → RemoteWM surface).
 struct DesktopProjection {
     ProjectionId id;
-    std::string alias;                                   // "<endpoint> / Build"
+    std::string alias;  // "<endpoint> / Build"
     EndpointId endpoint;
     std::string provider;
     SourceSelector selector;
@@ -28,12 +28,12 @@ struct DesktopProjection {
     float scale = 1.0f;
     ProjectionInputPolicy inputPolicy = ProjectionInputPolicy::Full;
     std::string graphicalSession;
-    bool changesPhysicalConsole = false;                 // drives the persistent indicator
-    std::optional<VirtualDesktopId> boundSource;         // current enumeration handle, if proven
-    std::optional<ProjectionHandle> handle;              // present while Starting/Live
+    bool changesPhysicalConsole = false;          // drives the persistent indicator
+    std::optional<VirtualDesktopId> boundSource;  // current enumeration handle, if proven
+    std::optional<ProjectionHandle> handle;       // present while Starting/Live
     ProjectionState state = ProjectionState::Unavailable;
     std::string stateReason;
-    bool shielded = false;                               // controller or endpoint lock (VDESK-011)
+    bool shielded = false;  // controller or endpoint lock (VDESK-011)
     bool inputEnabled = false;
     std::optional<SurfaceId> surface;
     std::optional<WorkspaceId> workspace;
@@ -42,7 +42,7 @@ struct DesktopProjection {
 
 struct PublishRequest {
     std::string alias;
-    VirtualDesktopId source;            // chosen by the user from the last enumerate()
+    VirtualDesktopId source;  // chosen by the user from the last enumerate()
     DesktopProjectionMode requestedMode = DesktopProjectionMode::Unsupported;  // Unsupported == use descriptor's
     PixelSize canonicalSize{1920, 1080};
     float scale = 1.0f;
@@ -51,7 +51,7 @@ struct PublishRequest {
 };
 
 struct StartOptions {
-    bool confirmConsoleImpact = false;   // REQUIRED for ActiveOnly (VDESK-006)
+    bool confirmConsoleImpact = false;      // REQUIRED for ActiveOnly (VDESK-006)
     bool switchExistingActiveOnly = false;  // demote the live active-only projection instead of rejecting
 };
 
@@ -86,13 +86,13 @@ public:
     Status confirmRebind(ProjectionId, VirtualDesktopId chosen);
 
     // Events.
-    void onTransportLost(ProjectionId);                  // Live → Stale
-    Status onReconnected(ProjectionId);                  // revalidate; see rebind()
-    void onProviderLost();                               // companion gone: everything Unavailable
-    void onPermissionRevoked();                          // → PermissionRequired
-    void onFirstFrame(ProjectionId);                     // Starting → Live
-    void setControllerLocked(bool);                      // shield + disable input
-    void setEndpointLocked(bool);                        // shield + disable input, Live → Suspended
+    void onTransportLost(ProjectionId);  // Live → Stale
+    Status onReconnected(ProjectionId);  // revalidate; see rebind()
+    void onProviderLost();               // companion gone: everything Unavailable
+    void onPermissionRevoked();          // → PermissionRequired
+    void onFirstFrame(ProjectionId);     // Starting → Live
+    void setControllerLocked(bool);      // shield + disable input
+    void setEndpointLocked(bool);        // shield + disable input, Live → Suspended
 
     const DesktopProjection* find(ProjectionId) const;
     std::vector<DesktopProjection> projections() const;

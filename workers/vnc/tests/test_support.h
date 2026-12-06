@@ -11,15 +11,24 @@
 namespace remotewm::rfb::test {
 
 struct Bytes : std::vector<std::uint8_t> {
-    Bytes& u8(unsigned v) { push_back(static_cast<std::uint8_t>(v)); return *this; }
+    Bytes& u8(unsigned v) {
+        push_back(static_cast<std::uint8_t>(v));
+        return *this;
+    }
     Bytes& u16(unsigned v) { return u8(v >> 8).u8(v); }
     Bytes& u32(std::uint32_t v) { return u16(v >> 16).u16(v & 0xFFFF); }
-    Bytes& raw(const std::vector<std::uint8_t>& b) { insert(end(), b.begin(), b.end()); return *this; }
-    Bytes& str(const std::string& s) { insert(end(), s.begin(), s.end()); return *this; }
+    Bytes& raw(const std::vector<std::uint8_t>& b) {
+        insert(end(), b.begin(), b.end());
+        return *this;
+    }
+    Bytes& str(const std::string& s) {
+        insert(end(), s.begin(), s.end());
+        return *this;
+    }
     // canonical wire pixel (BGRX little-endian) from 0xRRGGBB
     Bytes& px(std::uint32_t rgb) { return u8(rgb).u8(rgb >> 8).u8(rgb >> 16).u8(0); }
-    Bytes& cpx(std::uint32_t rgb) { return u8(rgb).u8(rgb >> 8).u8(rgb >> 16); }   // ZRLE CPIXEL
-    Bytes& tpx(std::uint32_t rgb) { return u8(rgb >> 16).u8(rgb >> 8).u8(rgb); }   // Tight TPIXEL
+    Bytes& cpx(std::uint32_t rgb) { return u8(rgb).u8(rgb >> 8).u8(rgb >> 16); }  // ZRLE CPIXEL
+    Bytes& tpx(std::uint32_t rgb) { return u8(rgb >> 16).u8(rgb >> 8).u8(rgb); }  // Tight TPIXEL
     Bytes& update(unsigned nrects) { return u8(0).u8(0).u16(nrects); }
     Bytes& rect(unsigned x, unsigned y, unsigned w, unsigned h, std::int32_t enc) {
         return u16(x).u16(y).u16(w).u16(h).u32(static_cast<std::uint32_t>(enc));
@@ -55,12 +64,14 @@ struct RecordingEvents : ISessionEvents {
     std::vector<std::pair<bool, std::uint16_t>> resizeResults;
     void stateChanged(SessionState s, const Failure* f) override {
         states.push_back(s);
-        if (f) lastFailure = *f;
+        if (f)
+            lastFailure = *f;
     }
     void capabilitiesChanged(const Capabilities& c) override { caps = c; }
     bool requestCredentials(const CredentialRequest&, Credentials& out) override {
         ++credentialRequests;
-        if (!provideCredentials) return false;
+        if (!provideCredentials)
+            return false;
         out.username = username;
         out.password.assign(password.data(), password.size());
         return true;
@@ -89,10 +100,14 @@ struct Harness {
     Status feed(const std::vector<std::uint8_t>& b) { return session.feed(b, now); }
     Status feedByteWise(const std::vector<std::uint8_t>& b) {
         for (std::uint8_t c : b)
-            if (auto st = session.feed({&c, 1}, now); !st) return st;
+            if (auto st = session.feed({&c, 1}, now); !st)
+                return st;
         return {};
     }
-    Bgra at(unsigned x, unsigned y) { const auto s = sink.snapshot(); return s.at(x, y); }
+    Bgra at(unsigned x, unsigned y) {
+        const auto s = sink.snapshot();
+        return s.at(x, y);
+    }
 };
 
 inline constexpr Bgra A = 0xFF000000u;

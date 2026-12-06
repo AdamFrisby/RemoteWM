@@ -8,36 +8,51 @@ using detail::tableDef;
 using detail::toValue;
 
 namespace {
-Value sv(std::string_view s) { return Value{std::string(s)}; }
-Value iv(std::int64_t i) { return Value{i}; }
+Value sv(std::string_view s) {
+    return Value{std::string(s)};
+}
+Value iv(std::int64_t i) {
+    return Value{i};
+}
 }  // namespace
 
 template <typename R, typename Id>
-Status Repository<R, Id>::insert(const R& r) { return detail::writeRow(*db_, tableDef<R>().insertSql, r); }
+Status Repository<R, Id>::insert(const R& r) {
+    return detail::writeRow(*db_, tableDef<R>().insertSql, r);
+}
 
 template <typename R, typename Id>
-Status Repository<R, Id>::upsert(const R& r) { return detail::writeRow(*db_, tableDef<R>().upsertSql, r); }
+Status Repository<R, Id>::upsert(const R& r) {
+    return detail::writeRow(*db_, tableDef<R>().upsertSql, r);
+}
 
 template <typename R, typename Id>
 Status Repository<R, Id>::update(const R& r) {
     const auto& def = tableDef<R>();
     auto st = db_->cached(def.updateSql);
-    if (!st) return std::unexpected(st.error());
+    if (!st)
+        return std::unexpected(st.error());
     int i = 1;
     for (std::size_t c = 1; c < def.cols.size(); ++c) {
-        if (auto s = st->bind(i++, def.cols[c].get(r)); !s) return s;
+        if (auto s = st->bind(i++, def.cols[c].get(r)); !s)
+            return s;
     }
-    if (auto s = st->bind(i, def.cols[0].get(r)); !s) return s;
-    if (auto s = st->run(); !s) return s;
-    if (db_->changes() == 0) return fail(ErrorCode::NotFound, def.table + ": no such row");
+    if (auto s = st->bind(i, def.cols[0].get(r)); !s)
+        return s;
+    if (auto s = st->run(); !s)
+        return s;
+    if (db_->changes() == 0)
+        return fail(ErrorCode::NotFound, def.table + ": no such row");
     return {};
 }
 
 template <typename R, typename Id>
 Status Repository<R, Id>::remove(const Id& id) {
     const auto& def = tableDef<R>();
-    if (auto s = db_->run(def.deleteSql, {toValue(id)}); !s) return s;
-    if (db_->changes() == 0) return fail(ErrorCode::NotFound, def.table + ": no such row");
+    if (auto s = db_->run(def.deleteSql, {toValue(id)}); !s)
+        return s;
+    if (db_->changes() == 0)
+        return fail(ErrorCode::NotFound, def.table + ": no such row");
     return {};
 }
 
@@ -55,7 +70,8 @@ Result<std::vector<R>> Repository<R, Id>::list() const {
 template <typename R, typename Id>
 Result<std::int64_t> Repository<R, Id>::count() const {
     auto v = db_->scalar(tableDef<R>().countSql);
-    if (!v) return std::unexpected(v.error());
+    if (!v)
+        return std::unexpected(v.error());
     return std::get<std::int64_t>(*v);
 }
 
@@ -69,8 +85,10 @@ Result<std::vector<R>> Repository<R, Id>::where(std::string_view clause, std::in
 template <typename R, typename Id>
 Result<R> Repository<R, Id>::one(std::string_view clause, std::initializer_list<Value> args) const {
     auto rows = where(clause, args);
-    if (!rows) return std::unexpected(rows.error());
-    if (rows->empty()) return fail(ErrorCode::NotFound, tableDef<R>().table + ": not found");
+    if (!rows)
+        return std::unexpected(rows.error());
+    if (rows->empty())
+        return fail(ErrorCode::NotFound, tableDef<R>().table + ": not found");
     return std::move(rows->front());
 }
 
@@ -96,15 +114,22 @@ template class Repository<DesktopStateRecord, std::string>;
 // ---- endpoints ---------------------------------------------------------------
 Result<EndpointRecord> EndpointRepository::findByAlias(std::string_view alias) const {
     auto exact = where("presentation_alias=?", {sv(alias)});
-    if (!exact) return std::unexpected(exact.error());
-    if (!exact->empty()) return std::move(exact->front());
+    if (!exact)
+        return std::unexpected(exact.error());
+    if (!exact->empty())
+        return std::move(exact->front());
     auto byName = where("display_name=? COLLATE NOCASE LIMIT 2", {sv(alias)});
-    if (!byName) return std::unexpected(byName.error());
-    if (byName->empty()) return fail(ErrorCode::NotFound, "endpoint alias not found");
-    if (byName->size() > 1) return fail(ErrorCode::InvalidArgument, "endpoint name is ambiguous; use an alias or id");
+    if (!byName)
+        return std::unexpected(byName.error());
+    if (byName->empty())
+        return fail(ErrorCode::NotFound, "endpoint alias not found");
+    if (byName->size() > 1)
+        return fail(ErrorCode::InvalidArgument, "endpoint name is ambiguous; use an alias or id");
     return std::move(byName->front());
 }
-Result<EndpointRecord> EndpointRepository::findBySlot(std::int32_t slot) const { return one("direct_slot=?", {iv(slot)}); }
+Result<EndpointRecord> EndpointRepository::findBySlot(std::int32_t slot) const {
+    return one("direct_slot=?", {iv(slot)});
+}
 
 Result<std::vector<EndpointAddressRecord>> EndpointAddressRepository::listForEndpoint(const EndpointId& id) const {
     return where("endpoint_id=? ORDER BY priority, address", {toValue(id)});
@@ -118,7 +143,8 @@ Result<CredentialProfileRecord> CredentialProfileRepository::findByLabel(std::st
 Result<std::vector<ConnectionProfileRecord>> ConnectionProfileRepository::listForEndpoint(const EndpointId& id) const {
     return where("endpoint_id=? ORDER BY name COLLATE NOCASE", {toValue(id)});
 }
-Result<ConnectionProfileRecord> ConnectionProfileRepository::findByName(const EndpointId& id, std::string_view name) const {
+Result<ConnectionProfileRecord> ConnectionProfileRepository::findByName(const EndpointId& id,
+                                                                        std::string_view name) const {
     return one("endpoint_id=? AND name=? COLLATE NOCASE LIMIT 1", {toValue(id), sv(name)});
 }
 Result<TopologyProfileRecord> TopologyProfileRepository::findByName(std::string_view name) const {
@@ -135,54 +161,74 @@ Result<std::vector<TileRecord>> TileRepository::listForEndpoint(const EndpointId
 }
 
 // ---- workspaces --------------------------------------------------------------
-Result<WorkspaceRecord> WorkspaceRepository::findByName(std::string_view name) const { return one("name=?", {sv(name)}); }
-Result<WorkspaceRecord> WorkspaceRepository::findBySlot(std::int32_t slot) const { return one("direct_slot=?", {iv(slot)}); }
+Result<WorkspaceRecord> WorkspaceRepository::findByName(std::string_view name) const {
+    return one("name=?", {sv(name)});
+}
+Result<WorkspaceRecord> WorkspaceRepository::findBySlot(std::int32_t slot) const {
+    return one("direct_slot=?", {iv(slot)});
+}
 
 Status WorkspaceRepository::saveBundle(const WorkspaceBundle& b) {
     for (const auto& z : b.zones)
-        if (z.workspaceId != b.workspace.id) return fail(ErrorCode::InvalidArgument, "zone belongs to another workspace");
+        if (z.workspaceId != b.workspace.id)
+            return fail(ErrorCode::InvalidArgument, "zone belongs to another workspace");
     for (const auto& t : b.tiles)
-        if (t.workspaceId != b.workspace.id) return fail(ErrorCode::InvalidArgument, "tile belongs to another workspace");
+        if (t.workspaceId != b.workspace.id)
+            return fail(ErrorCode::InvalidArgument, "tile belongs to another workspace");
     auto tx = Transaction::begin(*db_);
-    if (!tx) return std::unexpected(tx.error());
-    if (auto s = upsert(b.workspace); !s) return s;
+    if (!tx)
+        return std::unexpected(tx.error());
+    if (auto s = upsert(b.workspace); !s)
+        return s;
     const Value id = toValue(b.workspace.id);
-    if (auto s = db_->run("DELETE FROM tiles WHERE workspace_id=?", {id}); !s) return s;
-    if (auto s = db_->run("DELETE FROM zones WHERE workspace_id=?", {id}); !s) return s;
+    if (auto s = db_->run("DELETE FROM tiles WHERE workspace_id=?", {id}); !s)
+        return s;
+    if (auto s = db_->run("DELETE FROM zones WHERE workspace_id=?", {id}); !s)
+        return s;
     for (const auto& z : b.zones)
-        if (auto s = detail::writeRow(*db_, tableDef<ZoneRecord>().insertSql, z); !s) return s;
+        if (auto s = detail::writeRow(*db_, tableDef<ZoneRecord>().insertSql, z); !s)
+            return s;
     for (const auto& t : b.tiles)
-        if (auto s = detail::writeRow(*db_, tableDef<TileRecord>().insertSql, t); !s) return s;
+        if (auto s = detail::writeRow(*db_, tableDef<TileRecord>().insertSql, t); !s)
+            return s;
     return tx->commit();
 }
 
 Result<WorkspaceBundle> WorkspaceRepository::loadBundle(const WorkspaceId& id) const {
     WorkspaceBundle b;
     auto tx = Transaction::begin(*db_);  // consistent snapshot of the three tables
-    if (!tx) return std::unexpected(tx.error());
+    if (!tx)
+        return std::unexpected(tx.error());
     auto ws = get(id);
-    if (!ws) return std::unexpected(ws.error());
+    if (!ws)
+        return std::unexpected(ws.error());
     b.workspace = std::move(*ws);
     auto zones = ZoneRepository(*db_).listForWorkspace(id);
-    if (!zones) return std::unexpected(zones.error());
+    if (!zones)
+        return std::unexpected(zones.error());
     b.zones = std::move(*zones);
     auto tiles = TileRepository(*db_).listForWorkspace(id);
-    if (!tiles) return std::unexpected(tiles.error());
+    if (!tiles)
+        return std::unexpected(tiles.error());
     b.tiles = std::move(*tiles);
-    if (auto s = tx->commit(); !s) return std::unexpected(s.error());
+    if (auto s = tx->commit(); !s)
+        return std::unexpected(s.error());
     return b;
 }
 
 // ---- relays / companions / projections ----------------------------------------
-Result<RelayRecord> RelayRepository::findByName(std::string_view name) const { return one("name=?", {sv(name)}); }
+Result<RelayRecord> RelayRepository::findByName(std::string_view name) const {
+    return one("name=?", {sv(name)});
+}
 Result<CompanionRecord> CompanionRepository::findByEndpoint(const EndpointId& id) const {
     return one("endpoint_id=?", {toValue(id)});
 }
-Result<std::vector<VirtualDesktopDescriptorRecord>> VirtualDesktopDescriptorRepository::listForEndpoint(const EndpointId& id) const {
+Result<std::vector<VirtualDesktopDescriptorRecord>> VirtualDesktopDescriptorRepository::listForEndpoint(
+    const EndpointId& id) const {
     return where("endpoint_id=? ORDER BY ordinal, descriptor_id", {toValue(id)});
 }
-Result<VirtualDesktopDescriptorRecord> VirtualDesktopDescriptorRepository::findByProviderId(const EndpointId& id,
-                                                                                            std::string_view providerId) const {
+Result<VirtualDesktopDescriptorRecord> VirtualDesktopDescriptorRepository::findByProviderId(
+    const EndpointId& id, std::string_view providerId) const {
     return one("endpoint_id=? AND provider_id=?", {toValue(id), sv(providerId)});
 }
 Result<ProjectionRecord> ProjectionRepository::findByAlias(std::string_view alias) const {
@@ -196,40 +242,47 @@ Result<std::vector<ProjectionRecord>> ProjectionRepository::listForEndpoint(cons
 Result<std::vector<KnownIdentityRecord>> KnownIdentityRepository::listForProfile(const ConnectionProfileId& id) const {
     return where("profile_id=? ORDER BY first_seen_at, identity_id", {toValue(id)});
 }
-Result<std::vector<KnownIdentityRecord>> KnownIdentityRepository::pinnedForProfile(const ConnectionProfileId& id) const {
+Result<std::vector<KnownIdentityRecord>> KnownIdentityRepository::pinnedForProfile(
+    const ConnectionProfileId& id) const {
     return where("profile_id=? AND state=? ORDER BY first_seen_at, identity_id",
                  {toValue(id), toValue(IdentityState::Pinned)});
 }
-Result<KnownIdentityRecord> KnownIdentityRepository::find(const ConnectionProfileId& id, std::string_view fingerprint) const {
+Result<KnownIdentityRecord> KnownIdentityRepository::find(const ConnectionProfileId& id,
+                                                          std::string_view fingerprint) const {
     return one("profile_id=? AND fingerprint=?", {toValue(id), sv(fingerprint)});
 }
 
 // ---- audit -----------------------------------------------------------------------
 Result<AuditEventRecord> AuditRepository::append(AuditEventRecord e) {
-    if (e.id.isNil()) e.id = Uuid::generate();
-    if (e.timestamp == 0) e.timestamp = nowMs();
-    if (auto s = insert(e); !s) return std::unexpected(s.error());
+    if (e.id.isNil())
+        e.id = Uuid::generate();
+    if (e.timestamp == 0)
+        e.timestamp = nowMs();
+    if (auto s = insert(e); !s)
+        return std::unexpected(s.error());
     return e;
 }
 
 Result<std::vector<AuditEventRecord>> AuditRepository::query(const AuditQuery& q) const {
     // Fixed statement text (cache friendly); absent filters are bound as NULL.
     static const std::string sql = tableDef<AuditEventRecord>().selectSql +
-        " WHERE (?1 IS NULL OR timestamp >= ?1) AND (?2 IS NULL OR timestamp < ?2)"
-        " AND (?3 IS NULL OR event_type = ?3) AND (?4 IS NULL OR endpoint_id = ?4)"
-        " ORDER BY timestamp DESC, event_id LIMIT ?5";
+                                   " WHERE (?1 IS NULL OR timestamp >= ?1) AND (?2 IS NULL OR timestamp < ?2)"
+                                   " AND (?3 IS NULL OR event_type = ?3) AND (?4 IS NULL OR endpoint_id = ?4)"
+                                   " ORDER BY timestamp DESC, event_id LIMIT ?5";
     const Value args[] = {toValue(q.since), toValue(q.until), toValue(q.type), toValue(q.endpointId),
                           iv(q.limit < 0 ? 0 : q.limit)};
     return detail::selectRows<AuditEventRecord>(*db_, sql, args);
 }
 
 Result<std::int64_t> AuditRepository::pruneOlderThan(std::int64_t cutoffMs) {
-    if (auto s = db_->run("DELETE FROM audit_events WHERE timestamp < ?", {iv(cutoffMs)}); !s) return std::unexpected(s.error());
+    if (auto s = db_->run("DELETE FROM audit_events WHERE timestamp < ?", {iv(cutoffMs)}); !s)
+        return std::unexpected(s.error());
     return db_->changes();
 }
 
 Result<std::int64_t> AuditRepository::pruneToMaxRows(std::int64_t maxRows) {
-    if (maxRows < 0) return fail(ErrorCode::InvalidArgument, "maxRows must be >= 0");
+    if (maxRows < 0)
+        return fail(ErrorCode::InvalidArgument, "maxRows must be >= 0");
     if (auto s = db_->run("DELETE FROM audit_events WHERE event_id IN ("
                           "SELECT event_id FROM audit_events ORDER BY timestamp DESC, event_id LIMIT -1 OFFSET ?)",
                           {iv(maxRows)});
@@ -244,8 +297,10 @@ Status SettingRepository::set(std::string_view key, std::string_view valueJson) 
 }
 Result<std::optional<std::string>> SettingRepository::value(std::string_view key) const {
     auto rows = where("key=?", {sv(key)});
-    if (!rows) return std::unexpected(rows.error());
-    if (rows->empty()) return std::optional<std::string>{};
+    if (!rows)
+        return std::unexpected(rows.error());
+    if (rows->empty())
+        return std::optional<std::string>{};
     return std::optional<std::string>{rows->front().valueJson};
 }
 
@@ -258,28 +313,40 @@ Result<WindowPlacementRecord> WindowPlacementRepository::find(const EndpointId& 
 }
 
 Result<WindowPlacementRecord> WindowPlacementRepository::put(WindowPlacementRecord r, std::int64_t maxPerEndpoint) {
-    if (r.appKey.empty() || r.topology.empty()) return fail(ErrorCode::InvalidArgument, "placement needs an app key and a topology");
-    if (r.appKey.size() > 256 || r.titleKey.size() > 256 || r.topology.size() > 256 || r.displayId.size() > 256 || r.snap.size() > 64)
+    if (r.appKey.empty() || r.topology.empty())
+        return fail(ErrorCode::InvalidArgument, "placement needs an app key and a topology");
+    if (r.appKey.size() > 256 || r.titleKey.size() > 256 || r.topology.size() > 256 || r.displayId.size() > 256 ||
+        r.snap.size() > 64)
         return fail(ErrorCode::InvalidArgument, "placement key too long");
-    if (maxPerEndpoint < 1) return fail(ErrorCode::InvalidArgument, "maxPerEndpoint must be >= 1");
+    if (maxPerEndpoint < 1)
+        return fail(ErrorCode::InvalidArgument, "maxPerEndpoint must be >= 1");
     auto tx = Transaction::begin(*db_);
-    if (!tx) return std::unexpected(tx.error());
+    if (!tx)
+        return std::unexpected(tx.error());
     auto existing = find(r.endpointId, r.appKey, r.titleKey, r.ordinal, r.topology);
-    if (!existing && existing.error().code != ErrorCode::NotFound) return std::unexpected(existing.error());
-    if (r.id.isNil()) r.id = existing ? existing->id : Uuid::generate();
+    if (!existing && existing.error().code != ErrorCode::NotFound)
+        return std::unexpected(existing.error());
+    if (r.id.isNil())
+        r.id = existing ? existing->id : Uuid::generate();
     else if (existing && existing->id != r.id) {
         // The caller re-keyed one of its rows onto a natural key another row holds: that row is replaced.
-        if (auto s = remove(existing->id); !s) return std::unexpected(s.error());
+        if (auto s = remove(existing->id); !s)
+            return std::unexpected(s.error());
     }
-    if (r.lastUsedAt == 0) r.lastUsedAt = nowMs();
-    if (auto s = upsert(r); !s) return std::unexpected(s.error());
-    if (auto p = pruneEndpoint(r.endpointId, maxPerEndpoint); !p) return std::unexpected(p.error());
-    if (auto s = tx->commit(); !s) return std::unexpected(s.error());
+    if (r.lastUsedAt == 0)
+        r.lastUsedAt = nowMs();
+    if (auto s = upsert(r); !s)
+        return std::unexpected(s.error());
+    if (auto p = pruneEndpoint(r.endpointId, maxPerEndpoint); !p)
+        return std::unexpected(p.error());
+    if (auto s = tx->commit(); !s)
+        return std::unexpected(s.error());
     return r;
 }
 
 Result<std::vector<WindowPlacementRecord>> WindowPlacementRepository::listForTopology(std::string_view topology) const {
-    if (topology.empty()) return list();
+    if (topology.empty())
+        return list();
     return where("topology=? ORDER BY last_used_at DESC, placement_id", {sv(topology)});
 }
 Result<std::vector<WindowPlacementRecord>> WindowPlacementRepository::listForEndpoint(const EndpointId& id) const {
@@ -287,7 +354,8 @@ Result<std::vector<WindowPlacementRecord>> WindowPlacementRepository::listForEnd
 }
 
 Result<std::int64_t> WindowPlacementRepository::pruneEndpoint(const EndpointId& id, std::int64_t keep) {
-    if (keep < 0) return fail(ErrorCode::InvalidArgument, "keep must be >= 0");
+    if (keep < 0)
+        return fail(ErrorCode::InvalidArgument, "keep must be >= 0");
     if (auto s = db_->run("DELETE FROM window_placements WHERE placement_id IN ("
                           "SELECT placement_id FROM window_placements WHERE endpoint_id=?1 "
                           "ORDER BY last_used_at DESC, placement_id LIMIT -1 OFFSET ?2)",
@@ -297,9 +365,11 @@ Result<std::int64_t> WindowPlacementRepository::pruneEndpoint(const EndpointId& 
     return db_->changes();
 }
 
-Result<std::int64_t> WindowPlacementRepository::clear(const std::optional<EndpointId>& endpoint, std::string_view topology) {
-    if (auto s = db_->run("DELETE FROM window_placements WHERE (?1 IS NULL OR endpoint_id=?1) AND (?2 IS NULL OR topology=?2)",
-                          {toValue(endpoint), topology.empty() ? Value{} : sv(topology)});
+Result<std::int64_t> WindowPlacementRepository::clear(const std::optional<EndpointId>& endpoint,
+                                                      std::string_view topology) {
+    if (auto s = db_->run(
+            "DELETE FROM window_placements WHERE (?1 IS NULL OR endpoint_id=?1) AND (?2 IS NULL OR topology=?2)",
+            {toValue(endpoint), topology.empty() ? Value{} : sv(topology)});
         !s)
         return std::unexpected(s.error());
     return db_->changes();
@@ -307,13 +377,16 @@ Result<std::int64_t> WindowPlacementRepository::clear(const std::optional<Endpoi
 
 // ---- desktop mode: per-topology state -----------------------------------------------
 Status DesktopStateRepository::set(std::string_view topology, std::string_view stateJson) {
-    if (topology.empty() || topology.size() > 256) return fail(ErrorCode::InvalidArgument, "desktop state needs a topology fingerprint");
+    if (topology.empty() || topology.size() > 256)
+        return fail(ErrorCode::InvalidArgument, "desktop state needs a topology fingerprint");
     return upsert(DesktopStateRecord{std::string(topology), std::string(stateJson), nowMs()});
 }
 Result<std::optional<std::string>> DesktopStateRepository::value(std::string_view topology) const {
     auto rows = where("topology=?", {sv(topology)});
-    if (!rows) return std::unexpected(rows.error());
-    if (rows->empty()) return std::optional<std::string>{};
+    if (!rows)
+        return std::unexpected(rows.error());
+    if (rows->empty())
+        return std::optional<std::string>{};
     return std::optional<std::string>{rows->front().stateJson};
 }
 

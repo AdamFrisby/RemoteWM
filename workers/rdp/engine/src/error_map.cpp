@@ -65,7 +65,8 @@ RdpError mapFreeRdpError(std::uint32_t code) {
         case FREERDP_ERROR_RPC_INITIATED_DISCONNECT_BY_USER:
         case FREERDP_ERROR_LOGOFF_BY_USER:
             return mk(ErrorCode::Unavailable, RdpErrorKind::ServerDisconnect, "session ended by server");
-        default: break;
+        default:
+            break;
     }
     // ERRINFO licensing range (MS-RDPBCGR 2.2.5.1.1: 0x100..0x10A).
     if (GET_FREERDP_ERROR_CLASS(code) == FREERDP_ERROR_ERRINFO_CLASS) {
@@ -80,23 +81,29 @@ RdpError mapFreeRdpError(std::uint32_t code) {
 }
 
 std::optional<RdpError> classifyCapabilityRefusal(std::uint32_t code, const GfxNegotiation& gfx) {
-    if (GET_FREERDP_ERROR_CLASS(code) != FREERDP_ERROR_ERRINFO_CLASS) return std::nullopt;
+    if (GET_FREERDP_ERROR_CLASS(code) != FREERDP_ERROR_ERRINFO_CLASS)
+        return std::nullopt;
     const std::uint32_t info = GET_FREERDP_ERROR_TYPE(code);
-    const bool graphicsRefused = info == ERRINFO_GRAPHICS_MODE_NOT_SUPPORTED || info == ERRINFO_GRAPHICS_SUBSYSTEM_FAILED;
+    const bool graphicsRefused =
+        info == ERRINFO_GRAPHICS_MODE_NOT_SUPPORTED || info == ERRINFO_GRAPHICS_SUBSYSTEM_FAILED;
     const bool refusedAfterCaps = info == ERRINFO_RPC_INITIATED_DISCONNECT && gfx.channelOpened && !gfx.capsConfirmed &&
                                   !gfx.offeredH264 && gfx.msSinceChannelOpen <= kGfxRefusalWindowMs;
-    if (!graphicsRefused && !refusedAfterCaps) return std::nullopt;
+    if (!graphicsRefused && !refusedAfterCaps)
+        return std::nullopt;
     std::string msg;
     if (gfx.offeredH264) {
         msg = "the server refused this client's graphics capabilities";
     } else if (gfx.h264Available) {
-        msg = "the server requires H.264 (AVC420) graphics, which is disabled for this connection "
-              "(protocol option rdp.gfx_h264=off)";
+        msg =
+            "the server requires H.264 (AVC420) graphics, which is disabled for this connection "
+            "(protocol option rdp.gfx_h264=off)";
     } else {
-        msg = "the server requires H.264 (AVC420) graphics, which this build cannot decode "
-              "(FreeRDP without an H.264 decoder)";
+        msg =
+            "the server requires H.264 (AVC420) graphics, which this build cannot decode "
+            "(FreeRDP without an H.264 decoder)";
     }
-    if (refusedAfterCaps) msg += ": it closed the connection right after the graphics capability exchange";
+    if (refusedAfterCaps)
+        msg += ": it closed the connection right after the graphics capability exchange";
     if (const char* name = freerdp_get_last_error_name(code)) {
         msg += " (";
         msg += name;

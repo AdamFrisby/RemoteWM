@@ -27,18 +27,21 @@ namespace {
 std::vector<std::uint8_t> bytes(std::size_t n, unsigned seed) {
     std::mt19937 rng(seed);
     std::vector<std::uint8_t> v(n);
-    for (auto& b : v) b = static_cast<std::uint8_t>(rng());
+    for (auto& b : v)
+        b = static_cast<std::uint8_t>(rng());
     return v;
 }
 void writeFile(const std::string& p, const std::vector<std::uint8_t>& d) {
     fs::create_directories(fs::path(p).parent_path());
-    std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+    std::ofstream(p, std::ios::binary)
+        .write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
 }
 bool mounted(const std::string& path) {
     std::ifstream m("/proc/mounts");
     std::string line;
     while (std::getline(m, line))
-        if (line.find(" " + path + " ") != std::string::npos) return true;
+        if (line.find(" " + path + " ") != std::string::npos)
+            return true;
     return false;
 }
 
@@ -55,7 +58,8 @@ struct Rig {
         dir = fs::current_path().string() + "/remotewm-lazyfs-test-" + std::to_string(getpid());
         fs::remove_all(dir);
         content = {{"top.txt", bytes(5000, 1)}, {"big.bin", bytes(3 << 20, 2)}, {"d/inner.dat", bytes(70000, 3)}};
-        for (const auto& [rel, d] : content) writeFile(dir + "/src/" + rel, d);
+        for (const auto& [rel, d] : content)
+            writeFile(dir + "/src/" + rel, d);
         const std::vector<std::string> paths = {dir + "/src/top.txt", dir + "/src/big.bin", dir + "/src/d"};
         auto local = *tr::buildManifest(paths);
         const auto id = tr::TransferId::random();
@@ -82,10 +86,12 @@ struct Rig {
                         (void)sender->handle(m);
                     }
                     if (!paused) {
-                        for (auto& r : parked) (void)sender->handle(r);
+                        for (auto& r : parked)
+                            (void)sender->handle(r);
                         parked.clear();
                     }
-                    while (auto m = sender->next()) (void)receiver->handle(*m);
+                    while (auto m = sender->next())
+                        (void)receiver->handle(*m);
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
@@ -103,18 +109,21 @@ struct Rig {
 
 TEST(LazyFs, RealMountServesDemandReadsBeforeHydrationThenDetaches) {
     std::string why;
-    if (!LazyMount::available(&why)) GTEST_SKIP() << "FUSE unavailable here: " << why;
+    if (!LazyMount::available(&why))
+        GTEST_SKIP() << "FUSE unavailable here: " << why;
     Rig s;
     auto tree = std::make_shared<tr::LazyTree>(s.receiver);
     std::string error;
     auto mount = LazyMount::mount(tree, s.receiver->filesPath(), error);
-    if (!mount) GTEST_SKIP() << "FUSE mount failed here: " << error;
+    if (!mount)
+        GTEST_SKIP() << "FUSE mount failed here: " << error;
     const std::string files = s.receiver->filesPath();
     ASSERT_TRUE(mounted(files));
 
     // Directory listing and attributes come from the manifest; nothing has been transferred yet.
     std::set<std::string> names;
-    for (const auto& e : fs::directory_iterator(files)) names.insert(e.path().filename().string());
+    for (const auto& e : fs::directory_iterator(files))
+        names.insert(e.path().filename().string());
     EXPECT_EQ(names, (std::set<std::string>{"top.txt", "big.bin", "d"}));
     EXPECT_EQ(fs::file_size(files + "/big.bin"), 3u << 20);
     struct stat st{};
@@ -136,10 +145,12 @@ TEST(LazyFs, RealMountServesDemandReadsBeforeHydrationThenDetaches) {
     std::vector<std::uint8_t> buf(4096);
     const auto t0 = std::chrono::steady_clock::now();
     ASSERT_EQ(::pread(fd, buf.data(), buf.size(), 2 << 20), 4096);
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    const auto ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     EXPECT_TRUE(std::equal(buf.begin(), buf.end(), s.content["big.bin"].begin() + (2 << 20)));
     EXPECT_LT(ms, 2000);
-    EXPECT_LT(s.receiver->progress().bytesReceived, 1u << 20) << "only the demanded range (and nothing in the background) arrived";
+    EXPECT_LT(s.receiver->progress().bytesReceived, 1u << 20)
+        << "only the demanded range (and nothing in the background) arrived";
 
     // Controller gone: reads of missing ranges fail with EIO, never wrong bytes.
     s.connected = false;
@@ -169,7 +180,8 @@ TEST(LazyFs, RealMountServesDemandReadsBeforeHydrationThenDetaches) {
     EXPECT_EQ(st.st_mode & 0111, 0u);
     const int wfd = ::open(copy.c_str(), O_WRONLY | O_APPEND);
     EXPECT_GE(wfd, 0) << "the copy must be writable";
-    if (wfd >= 0) ::close(wfd);
+    if (wfd >= 0)
+        ::close(wfd);
     mount->detach();
     EXPECT_FALSE(mounted(files));
     // The open descriptor (through the detached mount) still works ...
@@ -184,7 +196,8 @@ TEST(LazyFs, RealMountServesDemandReadsBeforeHydrationThenDetaches) {
     EXPECT_EQ(st.st_mode & 07777, static_cast<unsigned>(kLazyFileMode));
     ASSERT_EQ(::stat((files + "/d").c_str(), &st), 0);
     EXPECT_EQ(st.st_mode & 07777, static_cast<unsigned>(kLazyDirMode));
-    for (int i = 0; i < 100 && !mount->finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    for (int i = 0; i < 100 && !mount->finished(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     EXPECT_TRUE(mount->finished());
     mount.reset();
 }

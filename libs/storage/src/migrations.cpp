@@ -280,38 +280,49 @@ const std::vector<Migration>& builtinMigrations() {
     return migrations;
 }
 
-int latestSchemaVersion() { return builtinMigrations().back().version; }
+int latestSchemaVersion() {
+    return builtinMigrations().back().version;
+}
 
 Result<int> currentSchemaVersion(Database& db) {
     auto has = db.scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='schema_version'");
-    if (!has) return std::unexpected(has.error());
-    if (std::get<std::int64_t>(*has) == 0) return 0;
+    if (!has)
+        return std::unexpected(has.error());
+    if (std::get<std::int64_t>(*has) == 0)
+        return 0;
     auto st = db.prepare("SELECT coalesce(max(version), 0) FROM schema_version");  // uncached: survives DDL churn
-    if (!st) return std::unexpected(st.error());
+    if (!st)
+        return std::unexpected(st.error());
     auto row = st->step();
-    if (!row) return std::unexpected(row.error());
+    if (!row)
+        return std::unexpected(row.error());
     return static_cast<int>(st->columnInt(0));
 }
 
 Result<MigrationReport> migrate(Database& db, const std::vector<Migration>& migrations, const MigrateOptions& options) {
-    if (migrations.empty()) return fail(ErrorCode::InvalidArgument, "no migrations supplied");
+    if (migrations.empty())
+        return fail(ErrorCode::InvalidArgument, "no migrations supplied");
     int prev = 0;
     for (const auto& m : migrations) {
-        if (m.version <= prev || !m.apply) return fail(ErrorCode::InvalidArgument, "migrations must be strictly increasing");
+        if (m.version <= prev || !m.apply)
+            return fail(ErrorCode::InvalidArgument, "migrations must be strictly increasing");
         prev = m.version;
     }
     auto current = currentSchemaVersion(db);
-    if (!current) return std::unexpected(current.error());
+    if (!current)
+        return std::unexpected(current.error());
     MigrationReport report{*current, *current, std::nullopt};
     const int latest = migrations.back().version;
     if (*current > latest)
         return fail(ErrorCode::Unsupported, "database schema version " + std::to_string(*current) +
                                                 " is newer than this build supports (" + std::to_string(latest) + ")");
-    if (*current == latest) return report;
+    if (*current == latest)
+        return report;
 
     if (options.backup && *current > 0) {
         auto path = backupPathFor(db.path(), *current);
-        if (auto s = db.backupTo(path); !s) return std::unexpected(Error{s.error().code, "pre-migration backup failed: " + s.error().message});
+        if (auto s = db.backupTo(path); !s)
+            return std::unexpected(Error{s.error().code, "pre-migration backup failed: " + s.error().message});
         report.backupPath = path;
     }
 
@@ -320,49 +331,60 @@ Result<MigrationReport> migrate(Database& db, const std::vector<Migration>& migr
     Status status;
     {
         auto tx = Transaction::begin(db);
-        if (!tx) return std::unexpected(tx.error());
-        status = db.exec("CREATE TABLE IF NOT EXISTS schema_version ("
-                          "version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL, "
-                          "app_version TEXT NOT NULL)");
+        if (!tx)
+            return std::unexpected(tx.error());
+        status = db.exec(
+            "CREATE TABLE IF NOT EXISTS schema_version ("
+            "version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL, "
+            "app_version TEXT NOT NULL)");
         for (const auto& m : migrations) {
-            if (!status) break;
-            if (m.version <= *current) continue;
+            if (!status)
+                break;
+            if (m.version <= *current)
+                continue;
             try {
                 status = m.apply(db);
             } catch (const std::exception&) {
                 status = fail(ErrorCode::Internal, "migration threw an exception");
             }
             if (!status) {
-                status = fail(status.error().code,
-                               "migration " + std::to_string(m.version) + " (" + m.name + ") failed: " + status.error().message);
+                status = fail(status.error().code, "migration " + std::to_string(m.version) + " (" + m.name +
+                                                       ") failed: " + status.error().message);
                 break;
             }
             status = db.run("INSERT INTO schema_version (version, name, applied_at, app_version) VALUES (?,?,?,?)",
-                             {Value{static_cast<std::int64_t>(m.version)}, Value{m.name}, Value{nowMs()}, Value{options.appVersion}});
+                            {Value{static_cast<std::int64_t>(m.version)}, Value{m.name}, Value{nowMs()},
+                             Value{options.appVersion}});
         }
         if (status) {
             status = db.integrityCheck(true);  // validate resulting schema before commit
-            if (!status) status = fail(status.error().code, "post-migration validation failed: " + status.error().message);
+            if (!status)
+                status = fail(status.error().code, "post-migration validation failed: " + status.error().message);
         }
-        if (status) status = tx->commit();
+        if (status)
+            status = tx->commit();
         // tx destructor rolls back if we did not commit
     }
     db.clearStatementCache();
-    if (!status) return std::unexpected(status.error());
+    if (!status)
+        return std::unexpected(status.error());
     report.toVersion = latest;
     return report;
 }
 
 Status restoreBackup(const std::filesystem::path& dbPath, const std::filesystem::path& backupPath) {
     std::error_code ec;
-    if (!std::filesystem::exists(backupPath, ec)) return fail(ErrorCode::NotFound, "backup file does not exist");
+    if (!std::filesystem::exists(backupPath, ec))
+        return fail(ErrorCode::NotFound, "backup file does not exist");
     std::filesystem::path tmp(dbPath.string() + ".restore-tmp");
     std::filesystem::copy_file(backupPath, tmp, std::filesystem::copy_options::overwrite_existing, ec);
-    if (ec) return fail(ErrorCode::IoError, "copy backup: " + ec.message());
+    if (ec)
+        return fail(ErrorCode::IoError, "copy backup: " + ec.message());
     std::filesystem::remove(dbPath.string() + "-wal", ec);
     std::filesystem::remove(dbPath.string() + "-shm", ec);
     std::filesystem::rename(tmp, dbPath, ec);  // atomic replace
-    if (ec) return fail(ErrorCode::IoError, "replace database: " + ec.message());
+    if (ec)
+        return fail(ErrorCode::IoError, "replace database: " + ec.message());
     return {};
 }
 

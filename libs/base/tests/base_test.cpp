@@ -49,7 +49,9 @@ struct TempDir {
         std::filesystem::remove_all(path, ec);
     }
 };
-void touch(const std::filesystem::path& p, const std::string& text) { std::ofstream(p) << text; }
+void touch(const std::filesystem::path& p, const std::string& text) {
+    std::ofstream(p) << text;
+}
 std::string slurp(const std::filesystem::path& p) {
     std::ifstream in(p);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -98,8 +100,12 @@ TEST(LegacyPaths, DatabaseMovesWithItsWal) {
 #include "remotewm/base/posix.h"
 
 namespace {
-bool cloexec(int fd) { return (::fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0; }
-bool nonblocking(int fd) { return (::fcntl(fd, F_GETFL) & O_NONBLOCK) != 0; }
+bool cloexec(int fd) {
+    return (::fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0;
+}
+bool nonblocking(int fd) {
+    return (::fcntl(fd, F_GETFL) & O_NONBLOCK) != 0;
+}
 bool readable(int fd, int ms) {
     pollfd p{fd, POLLIN, 0};
     return ::poll(&p, 1, ms) == 1;
@@ -133,7 +139,8 @@ void exercise() {
     ::close(c);
     // The peer is gone: a send must fail with EPIPE / ECONNRESET, never kill the process with SIGPIPE.
     char byte = 'x';
-    for (int i = 0; i < 4 && ::send(acc, &byte, 1, remotewm::posix::kSendNoSignal) >= 0; ++i) ::usleep(20000);
+    for (int i = 0; i < 4 && ::send(acc, &byte, 1, remotewm::posix::kSendNoSignal) >= 0; ++i)
+        ::usleep(20000);
     SUCCEED();
 
     int sv[2];
@@ -153,14 +160,16 @@ void exercise() {
     ASSERT_TRUE(Api::openWake(w));
     EXPECT_TRUE(cloexec(w.readFd));
     EXPECT_FALSE(readable(w.readFd, 0));
-    for (int i = 0; i < 3; ++i) Api::signalWake(w);
+    for (int i = 0; i < 3; ++i)
+        Api::signalWake(w);
     EXPECT_TRUE(readable(w.readFd, 1000));
     Api::drainWake(w);
     EXPECT_FALSE(readable(w.readFd, 0));
     remotewm::posix::closeWake(w);
     EXPECT_FALSE(w.valid());
 
-    for (int fd : {s, nb, acc, sv[0], sv[1], fds[0], fds[1]}) ::close(fd);
+    for (int fd : {s, nb, acc, sv[0], sv[1], fds[0], fds[1]})
+        ::close(fd);
 }
 
 struct Native {
@@ -185,7 +194,9 @@ struct Portable {
 };
 }  // namespace
 
-TEST(Posix, NativeHelpers) { exercise<Native>(); }
+TEST(Posix, NativeHelpers) {
+    exercise<Native>();
+}
 TEST(Posix, PortableFallbacksUsedOnMacOS) {
     ::signal(SIGPIPE, SIG_DFL);  // the portable path must not depend on SIGPIPE being ignored
     exercise<Portable>();

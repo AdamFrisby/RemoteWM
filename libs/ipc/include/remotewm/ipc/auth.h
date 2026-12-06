@@ -15,7 +15,7 @@ class Hello;
 
 namespace remotewm::ipc {
 
-inline constexpr std::uint32_t kSchemaVersion = 1;     // == remotewm.v1.SCHEMA_VERSION_CURRENT
+inline constexpr std::uint32_t kSchemaVersion = 1;  // == remotewm.v1.SCHEMA_VERSION_CURRENT
 inline constexpr std::uint32_t kMinSchemaVersion = 1;
 inline constexpr std::size_t kTokenBytes = 32;
 
@@ -28,8 +28,7 @@ bool constantTimeEqual(std::string_view a, std::string_view b) noexcept;
 // Highest version supported by both sides; Unsupported if ranges do not overlap.
 // A peer advertising min 0 is treated as min == max (single-version peer).
 Result<std::uint32_t> negotiateVersion(std::uint32_t peerMin, std::uint32_t peerMax,
-                                       std::uint32_t ourMin = kMinSchemaVersion,
-                                       std::uint32_t ourMax = kSchemaVersion);
+                                       std::uint32_t ourMin = kMinSchemaVersion, std::uint32_t ourMax = kSchemaVersion);
 
 // Core side: validates a worker's first message. Returns the negotiated version.
 // Errors: Unauthenticated (token / session mismatch), Unsupported (version).

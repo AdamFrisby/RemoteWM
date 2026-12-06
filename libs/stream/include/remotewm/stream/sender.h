@@ -69,7 +69,7 @@ public:
 };
 
 struct SenderOptions {
-    EncoderConfig enc;               // width/height are taken from the capture
+    EncoderConfig enc;  // width/height are taken from the capture
     std::uint32_t maxFps = 240;
     bool verbose = false;
     // Session mode (product use): the sender serves exactly one client and returns when that client has been

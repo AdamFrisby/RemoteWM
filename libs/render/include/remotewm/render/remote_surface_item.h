@@ -1,10 +1,10 @@
 // QQuickItem presenting one remote surface (or a crop of it) from an IFrameSource (design §21.3 step 1).
 #pragma once
 #include <QImage>
-#include <QPointer>
-#include <QRect>
 #include <QPointF>
+#include <QPointer>
 #include <QQuickItem>
+#include <QRect>
 #include <QRectF>
 #include <QSize>
 #include <atomic>

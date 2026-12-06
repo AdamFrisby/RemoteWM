@@ -1,18 +1,21 @@
 #include "settings_apply.h"
 
-#include <vector>
-
 #include <freerdp/channels/rdpdr.h>
 #include <freerdp/channels/rdpsnd.h>
 #include <freerdp/client/cmdline.h>
 #include <freerdp/settings.h>
 
+#include <vector>
+
 namespace remotewm::rdp {
 
 bool applySettingsPlan(rdpSettings* s, const SettingsPlan& plan) {
-    if (!s) return false;
+    if (!s)
+        return false;
     bool ok = true;
-    auto B = [&](FreeRDP_Settings_Keys_Bool k, bool v) { ok = freerdp_settings_set_bool(s, k, v ? TRUE : FALSE) && ok; };
+    auto B = [&](FreeRDP_Settings_Keys_Bool k, bool v) {
+        ok = freerdp_settings_set_bool(s, k, v ? TRUE : FALSE) && ok;
+    };
     auto U = [&](FreeRDP_Settings_Keys_UInt32 k, std::uint32_t v) { ok = freerdp_settings_set_uint32(s, k, v) && ok; };
     auto S = [&](FreeRDP_Settings_Keys_String k, const std::string& v) {
         ok = freerdp_settings_set_string(s, k, v.empty() ? nullptr : v.c_str()) && ok;
@@ -57,7 +60,8 @@ bool applySettingsPlan(rdpSettings* s, const SettingsPlan& plan) {
     B(FreeRDP_NetworkAutoDetect, true);
     U(FreeRDP_ConnectionType, CONNECTION_TYPE_LAN);
     U(FreeRDP_TcpConnectTimeout, plan.connectTimeoutMs);
-    if (plan.keyboardLayout) U(FreeRDP_KeyboardLayout, plan.keyboardLayout);
+    if (plan.keyboardLayout)
+        U(FreeRDP_KeyboardLayout, plan.keyboardLayout);
     // Keep channel callbacks on the engine thread (one-thread ownership of all engine state).
     B(FreeRDP_SynchronousStaticChannels, true);
     B(FreeRDP_SynchronousDynamicChannels, true);
@@ -139,7 +143,8 @@ bool applySettingsPlan(rdpSettings* s, const SettingsPlan& plan) {
     if (plan.driveRedirection) {
         const char* const args[] = {plan.driveName.c_str(), plan.drivePath.c_str()};
         RDPDR_DEVICE* dev = freerdp_device_new(RDPDR_DTYP_FILESYSTEM, 2, args);
-        if (!dev) ok = false;
+        if (!dev)
+            ok = false;
         else if (!freerdp_device_collection_add(s, dev)) {
             freerdp_device_free(dev);
             ok = false;

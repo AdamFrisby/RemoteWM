@@ -14,7 +14,8 @@ Request GesturePolicy::make(Request::Kind kind) {
 }
 
 bool GesturePolicy::remoteReady() const noexcept {
-    if (!remote_.focused || remote_.minimised || !remote_.mapped) return false;
+    if (!remote_.focused || remote_.minimised || !remote_.mapped)
+        return false;
     // With per-window pixels the picture is right regardless of stacking, but input still goes to the
     // remote desktop position, so an occluded window is not ready in any mode that injects desktop input.
     return !remote_.occluded;
@@ -23,7 +24,8 @@ bool GesturePolicy::remoteReady() const noexcept {
 PolicyOutput GesturePolicy::requestFocus(std::uint64_t nowMs) {
     PolicyOutput out;
     out.input = InputDecision::Drop;
-    if (state_ == State::Gone || options_.viewOnly) return out;
+    if (state_ == State::Gone || options_.viewOnly)
+        return out;
     if (!caps_.supports(SeamlessAction::Focus)) {
         out.effect = LocalEffect::NotifyUnsupported;
         return out;
@@ -31,7 +33,8 @@ PolicyOutput GesturePolicy::requestFocus(std::uint64_t nowMs) {
     Request f = make(Request::Kind::Focus);
     focusReq_ = f.req;
     out.requests.push_back(f);
-    if (caps_.supports(SeamlessAction::Raise)) out.requests.push_back(make(Request::Kind::Raise));
+    if (caps_.supports(SeamlessAction::Raise))
+        out.requests.push_back(make(Request::Kind::Raise));
     state_ = State::FocusPending;
     focusDeadline_ = nowMs + options_.focusTimeoutMs;
     out.input = InputDecision::Hold;
@@ -39,8 +42,10 @@ PolicyOutput GesturePolicy::requestFocus(std::uint64_t nowMs) {
 }
 
 PolicyOutput GesturePolicy::onLocalFocusIn(std::uint64_t nowMs) {
-    if (state_ == State::Focused && remoteReady()) return {};
-    if (state_ == State::FocusPending) return {};
+    if (state_ == State::Focused && remoteReady())
+        return {};
+    if (state_ == State::FocusPending)
+        return {};
     if (state_ == State::Unfocused && remoteReady() && !options_.viewOnly) {
         state_ = State::Focused;  // already focused and on top remotely: nothing to ask for
         return {};
@@ -50,13 +55,15 @@ PolicyOutput GesturePolicy::onLocalFocusIn(std::uint64_t nowMs) {
 
 PolicyOutput GesturePolicy::onLocalFocusOut() {
     // Do not touch remote focus: another seamless window of the same host will request its own.
-    if (state_ != State::Gone) state_ = State::Unfocused;
+    if (state_ != State::Gone)
+        state_ = State::Unfocused;
     return {};
 }
 
 PolicyOutput GesturePolicy::onLocalInput(std::uint64_t nowMs) {
     PolicyOutput out;
-    if (state_ == State::Gone || options_.viewOnly) return out;
+    if (state_ == State::Gone || options_.viewOnly)
+        return out;
     if (state_ == State::Focused) {
         if (remoteReady()) {
             out.input = InputDecision::Forward;
@@ -73,7 +80,8 @@ PolicyOutput GesturePolicy::onLocalInput(std::uint64_t nowMs) {
 
 PolicyOutput GesturePolicy::onLocalMoveResizeFinished(const Rect& rect) {
     PolicyOutput out;
-    if (state_ == State::Gone) return out;
+    if (state_ == State::Gone)
+        return out;
     if (options_.viewOnly || !caps_.supports(SeamlessAction::MoveResize) || rect.empty()) {
         out.effect = LocalEffect::RevertGeometry;
         return out;
@@ -87,7 +95,8 @@ PolicyOutput GesturePolicy::onLocalMoveResizeFinished(const Rect& rect) {
 
 PolicyOutput GesturePolicy::onLocalMinimise() {
     PolicyOutput out;
-    if (state_ == State::Gone) return out;
+    if (state_ == State::Gone)
+        return out;
     if (options_.viewOnly || !caps_.supports(SeamlessAction::Minimise)) {
         out.effect = LocalEffect::NotifyUnsupported;
         return out;
@@ -118,8 +127,10 @@ PolicyOutput GesturePolicy::onLocalClose(std::uint64_t nowMs) {
 
 PolicyOutput GesturePolicy::onRemoteState(const WindowState& state) {
     remote_ = state;
-    if (state_ == State::FocusPending && remoteReady()) state_ = State::Focused;
-    else if (state_ == State::Focused && !remoteReady()) state_ = State::Unfocused;
+    if (state_ == State::FocusPending && remoteReady())
+        state_ = State::Focused;
+    else if (state_ == State::Focused && !remoteReady())
+        state_ = State::Unfocused;
     return {};
 }
 
@@ -134,7 +145,8 @@ PolicyOutput GesturePolicy::onRemoteRemoved() {
 
 PolicyOutput GesturePolicy::onRequestResult(const RequestResult& result) {
     PolicyOutput out;
-    if (result.ok || state_ == State::Gone) return out;
+    if (result.ok || state_ == State::Gone)
+        return out;
     if (result.req == focusReq_ && state_ == State::FocusPending) {
         state_ = State::Unfocused;
         out.effect = LocalEffect::NotifyFocusFailed;

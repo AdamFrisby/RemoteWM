@@ -1,6 +1,6 @@
-#include <gtest/gtest.h>
-
 #include "remotewm/session/policy.h"
+
+#include <gtest/gtest.h>
 
 using namespace remotewm::session;
 using remotewm::domain::ControllerLockPolicy;
@@ -16,10 +16,14 @@ TEST(FramePolicy, TierTable) {
         bool pixels, input, suppress;
     };
     const FrameContext def{};
-    const FrameContext small{.protocolMaxFps = 60, .largeTile = false, .motionDemand = false, .supportsSuppressOutput = false};
-    const FrameContext motion{.protocolMaxFps = 60, .largeTile = true, .motionDemand = true, .supportsSuppressOutput = false};
-    const FrameContext slowProto{.protocolMaxFps = 15, .largeTile = true, .motionDemand = false, .supportsSuppressOutput = false};
-    const FrameContext fastProto{.protocolMaxFps = 144, .largeTile = true, .motionDemand = false, .supportsSuppressOutput = true};
+    const FrameContext small{
+        .protocolMaxFps = 60, .largeTile = false, .motionDemand = false, .supportsSuppressOutput = false};
+    const FrameContext motion{
+        .protocolMaxFps = 60, .largeTile = true, .motionDemand = true, .supportsSuppressOutput = false};
+    const FrameContext slowProto{
+        .protocolMaxFps = 15, .largeTile = true, .motionDemand = false, .supportsSuppressOutput = false};
+    const FrameContext fastProto{
+        .protocolMaxFps = 144, .largeTile = true, .motionDemand = false, .supportsSuppressOutput = true};
     const Row rows[] = {
         {VisibilityTier::Focused, def, 60, true, true, false},
         {VisibilityTier::Focused, fastProto, 60, true, true, false},  // local cap 60
@@ -73,7 +77,8 @@ TEST(FramePolicy, TierFor) {
 
 TEST(ControllerLock, Policies) {
     const LockTraits ordinary{};
-    const LockTraits sensitive{.sensitiveProfile = true, .persistence = PersistencePolicy::MaintainWhileControllerLoggedIn};
+    const LockTraits sensitive{.sensitiveProfile = true,
+                               .persistence = PersistencePolicy::MaintainWhileControllerLoggedIn};
     const LockTraits profileDisconnect{.sensitiveProfile = false,
                                        .persistence = PersistencePolicy::SensitiveDisconnectOnLock};
     struct Row {

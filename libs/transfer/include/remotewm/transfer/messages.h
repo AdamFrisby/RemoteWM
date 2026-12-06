@@ -47,10 +47,13 @@ struct Offer {
     bool speculative = false;  // sent ahead of a possible drop (hover); the receiver prefetches only a budget
     bool operator==(const Offer&) const = default;
 };
-struct Accept { TransferId id; bool operator==(const Accept&) const = default; };
+struct Accept {
+    TransferId id;
+    bool operator==(const Accept&) const = default;
+};
 struct ReadRequest {
     TransferId id;
-    std::uint32_t req = 0;     // receiver-chosen, unique among its outstanding requests
+    std::uint32_t req = 0;  // receiver-chosen, unique among its outstanding requests
     std::uint32_t entry = 0;
     std::uint64_t offset = 0;
     std::uint32_t length = 0;  // 1..Limits::maxReadBytes
@@ -67,14 +70,39 @@ struct Data {
     std::vector<std::uint8_t> bytes;
     bool operator==(const Data&) const = default;
 };
-struct ReadFailed { TransferId id; std::uint32_t req = 0; std::string reason; bool operator==(const ReadFailed&) const = default; };
-struct DigestRequest { TransferId id; std::uint32_t entry = 0; bool operator==(const DigestRequest&) const = default; };
-struct DigestReply { TransferId id; std::uint32_t entry = 0; Digest256 sha256{}; bool operator==(const DigestReply&) const = default; };
-struct Complete { TransferId id; bool operator==(const Complete&) const = default; };
-struct Cancel { TransferId id; std::string reason; bool operator==(const Cancel&) const = default; };
-struct Pull { TransferId id; bool operator==(const Pull&) const = default; };
+struct ReadFailed {
+    TransferId id;
+    std::uint32_t req = 0;
+    std::string reason;
+    bool operator==(const ReadFailed&) const = default;
+};
+struct DigestRequest {
+    TransferId id;
+    std::uint32_t entry = 0;
+    bool operator==(const DigestRequest&) const = default;
+};
+struct DigestReply {
+    TransferId id;
+    std::uint32_t entry = 0;
+    Digest256 sha256{};
+    bool operator==(const DigestReply&) const = default;
+};
+struct Complete {
+    TransferId id;
+    bool operator==(const Complete&) const = default;
+};
+struct Cancel {
+    TransferId id;
+    std::string reason;
+    bool operator==(const Cancel&) const = default;
+};
+struct Pull {
+    TransferId id;
+    bool operator==(const Pull&) const = default;
+};
 
-using Message = std::variant<Offer, Accept, ReadRequest, Data, ReadFailed, DigestRequest, DigestReply, Complete, Cancel, Pull>;
+using Message =
+    std::variant<Offer, Accept, ReadRequest, Data, ReadFailed, DigestRequest, DigestReply, Complete, Cancel, Pull>;
 const TransferId& transferIdOf(const Message&) noexcept;
 const char* typeName(const Message&) noexcept;
 
@@ -85,8 +113,8 @@ Result<Message> decode(std::span<const std::uint8_t> payload, const Limits& limi
 
 // Reason tokens used by this library (others may be added; receivers treat unknown tokens as errors).
 namespace reason {
-inline constexpr const char* kUser = "cancelled";             // user / controller cancelled
-inline constexpr const char* kSizeExceeded = "size_exceeded"; // more bytes than declared
+inline constexpr const char* kUser = "cancelled";              // user / controller cancelled
+inline constexpr const char* kSizeExceeded = "size_exceeded";  // more bytes than declared
 inline constexpr const char* kSourceChanged = "source_changed";
 inline constexpr const char* kHashMismatch = "hash_mismatch";
 inline constexpr const char* kBadRange = "bad_range";

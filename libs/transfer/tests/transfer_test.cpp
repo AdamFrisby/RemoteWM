@@ -41,7 +41,8 @@ struct Fixture {
         content[rel] = data;
     }
     void build(std::vector<std::string> top, ReceiverOptions ro = {}, bool speculative = false) {
-        for (auto& t : top) t = dir / ("src/" + t);
+        for (auto& t : top)
+            t = dir / ("src/" + t);
         auto built = buildManifest(top);
         ASSERT_TRUE(built) << built.error().message;
         local = *built;
@@ -66,16 +67,19 @@ struct Fixture {
         }
         for (std::size_t i = 0; i < maxSenderMessages; ++i) {
             auto m = sender->next();
-            if (!m) break;
+            if (!m)
+                break;
             Message w = wire(*m);
-            if (tamper) tamper(w);
+            if (tamper)
+                tamper(w);
             (void)receiver->handle(w);
             ++moved;
         }
         return moved;
     }
     void run(int maxRounds = 100000) {
-        for (int i = 0; i < maxRounds && step() > 0; ++i) {}
+        for (int i = 0; i < maxRounds && step() > 0; ++i) {
+        }
     }
     std::string staged(const std::string& localRel) const { return receiver->filesPath() + "/" + localRel; }
 };
@@ -124,9 +128,11 @@ TEST(Transfer, SmallFilesFirstAndBoundedWindow) {
     EXPECT_EQ(f.local.manifest.find(r.entry)->path, "small");
     std::uint64_t inFlight = 0;
     for (auto& m : first)
-        if (auto* q = std::get_if<ReadRequest>(&m)) inFlight += q->length;
+        if (auto* q = std::get_if<ReadRequest>(&m))
+            inFlight += q->length;
     EXPECT_LE(inFlight, 512u * 1024 + 128 * 1024);
-    for (auto& m : first) (void)f.sender->handle(m);
+    for (auto& m : first)
+        (void)f.sender->handle(m);
     f.run();
     EXPECT_EQ(f.receiver->state(), Receiver::State::Complete);
 }
@@ -140,7 +146,8 @@ TEST(Transfer, DemandReadJumpsTheQueueAndBlocksUntilItArrives) {
     ro.wake = [&] { ++wakes; };
     f.build({"huge"}, ro);
     // Background requests go out first (the sender does not answer them yet).
-    for (auto& m : f.receiver->poll()) (void)f.sender->handle(wire(m));
+    for (auto& m : f.receiver->poll())
+        (void)f.sender->handle(wire(m));
     const std::uint32_t entry = f.local.manifest.entries[0].id;
     std::vector<std::uint8_t> got(4096);
     std::atomic<bool> done{false};
@@ -162,7 +169,8 @@ TEST(Transfer, DemandReadJumpsTheQueueAndBlocksUntilItArrives) {
     EXPECT_EQ(q->priority, Priority::Demand);
     EXPECT_EQ(q->offset, 6u << 20);
     EXPECT_FALSE(done.load());
-    for (auto& m : demand) (void)f.sender->handle(wire(m));
+    for (auto& m : demand)
+        (void)f.sender->handle(wire(m));
     // The sender answers the demand read before the queued background reads.
     auto answer = f.sender->next();
     ASSERT_TRUE(answer);
@@ -219,7 +227,8 @@ TEST(Transfer, SizeLieMoreBytesThanDeclaredFailsTheTransfer) {
     f.addFile("f", 1000, 1);
     f.build({"f"});
     f.tamper = [](Message& m) {
-        if (auto* d = std::get_if<Data>(&m)) d->bytes.push_back(0x41);
+        if (auto* d = std::get_if<Data>(&m))
+            d->bytes.push_back(0x41);
     };
     f.run();
     EXPECT_EQ(f.receiver->state(), Receiver::State::Failed);
@@ -234,9 +243,12 @@ TEST(Transfer, DataForTheWrongRangeOrUnknownRequestIsRejected) {
         f.build({"f"});
         f.tamper = [&](Message& m) {
             if (auto* d = std::get_if<Data>(&m)) {
-                if (variant == 0) d->offset += 1;
-                if (variant == 1) d->req += 1000;
-                if (variant == 2) d->flags = kDataZstd;
+                if (variant == 0)
+                    d->offset += 1;
+                if (variant == 1)
+                    d->req += 1000;
+                if (variant == 2)
+                    d->flags = kDataZstd;
             }
         };
         f.run();
@@ -364,8 +376,9 @@ TEST(Transfer, HostileNamesLandSanitisedInsideStaging) {
     ScratchDir dir;
     auto root = *StagingRoot::open(dir / "drops");
     Manifest m;
-    m.entries = {Entry{1, "..\xE2\x80\xAE", EntryKind::Directory, 0, 0}, Entry{2, "..\xE2\x80\xAE/a\nb", EntryKind::File, 3, 0},
-                 Entry{3, "CON", EntryKind::File, 3, 0},                Entry{4, std::string(255, 'x'), EntryKind::File, 3, 0},
+    m.entries = {Entry{1, "..\xE2\x80\xAE", EntryKind::Directory, 0, 0},
+                 Entry{2, "..\xE2\x80\xAE/a\nb", EntryKind::File, 3, 0}, Entry{3, "CON", EntryKind::File, 3, 0},
+                 Entry{4, std::string(255, 'x'), EntryKind::File, 3, 0},
                  Entry{5, "x\\..\\..\\y", EntryKind::File, 3, 0}};
     for (TargetOs os : {TargetOs::Linux, TargetOs::Windows}) {
         const TransferId id = TransferId::random();
@@ -373,7 +386,8 @@ TEST(Transfer, HostileNamesLandSanitisedInsideStaging) {
         ro.os = os;
         auto r = Receiver::create(Offer{id, m, false}, root, ro);
         ASSERT_TRUE(r) << r.error().message;
-        std::map<std::uint32_t, std::vector<std::uint8_t>> data = {{2, {1, 2, 3}}, {3, {4, 5, 6}}, {4, {7, 8, 9}}, {5, {0, 0, 0}}};
+        std::map<std::uint32_t, std::vector<std::uint8_t>> data = {
+            {2, {1, 2, 3}}, {3, {4, 5, 6}}, {4, {7, 8, 9}}, {5, {0, 0, 0}}};
         for (int round = 0; round < 10; ++round)
             for (auto& msg : (*r)->poll()) {
                 if (auto* q = std::get_if<ReadRequest>(&msg)) {
@@ -398,15 +412,20 @@ TEST(Transfer, HostileNamesLandSanitisedInsideStaging) {
         }
         // Nothing next to the staging root.
         std::size_t rootEntries = 0;
-        for (auto& p : fs::directory_iterator(dir / "drops")) { (void)p; ++rootEntries; }
+        for (auto& p : fs::directory_iterator(dir / "drops")) {
+            (void)p;
+            ++rootEntries;
+        }
         EXPECT_EQ(rootEntries, os == TargetOs::Linux ? 1u : 2u);
     }
     // Over the limits: refused before anything is created.
     Manifest many;
-    for (std::uint32_t i = 1; i <= 11; ++i) many.entries.push_back(Entry{i, "f" + std::to_string(i), EntryKind::File, 1, 0});
+    for (std::uint32_t i = 1; i <= 11; ++i)
+        many.entries.push_back(Entry{i, "f" + std::to_string(i), EntryKind::File, 1, 0});
     ReceiverOptions small;
     small.limits.maxEntries = 10;
-    EXPECT_EQ(Receiver::create(Offer{TransferId::random(), many, false}, root, small).error().code, ErrorCode::ResourceExhausted);
+    EXPECT_EQ(Receiver::create(Offer{TransferId::random(), many, false}, root, small).error().code,
+              ErrorCode::ResourceExhausted);
 }
 
 TEST(Transfer, LazyTreeOperations) {

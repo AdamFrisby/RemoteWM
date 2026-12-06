@@ -11,8 +11,6 @@
 #include "remotewm/base/log.h"
 
 #ifndef _WIN32
-#include "remotewm/base/posix.h"
-
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -25,18 +23,26 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+
+#include "remotewm/base/posix.h"
 #endif
 
 namespace remotewm::companion {
 namespace pb = remotewm::companion::v1;
 
 Status StreamConfig::validate() const {
-    if (!enabled) return {};
-    if (maxSessions < 1 || maxSessions > 16) return fail(ErrorCode::InvalidArgument, "stream.max_sessions must be 1..16");
-    if (maxFps < 1 || maxFps > 240) return fail(ErrorCode::InvalidArgument, "stream.max_fps must be 1..240");
-    if (!validStreamCodecName(codec)) return fail(ErrorCode::InvalidArgument, "stream.codec: unknown codec " + codec);
-    if (display.size() > 64) return fail(ErrorCode::InvalidArgument, "stream.display too long");
-    if (!hostPath.empty() && hostPath[0] != '/') return fail(ErrorCode::InvalidArgument, "stream.host_path must be absolute");
+    if (!enabled)
+        return {};
+    if (maxSessions < 1 || maxSessions > 16)
+        return fail(ErrorCode::InvalidArgument, "stream.max_sessions must be 1..16");
+    if (maxFps < 1 || maxFps > 240)
+        return fail(ErrorCode::InvalidArgument, "stream.max_fps must be 1..240");
+    if (!validStreamCodecName(codec))
+        return fail(ErrorCode::InvalidArgument, "stream.codec: unknown codec " + codec);
+    if (display.size() > 64)
+        return fail(ErrorCode::InvalidArgument, "stream.display too long");
+    if (!hostPath.empty() && hostPath[0] != '/')
+        return fail(ErrorCode::InvalidArgument, "stream.host_path must be absolute");
     return {};
 }
 
@@ -64,7 +70,8 @@ void serveStartStream(const pb::StartStreamRequest& req, tls::Connection& conn, 
     }
     std::string why;
     if (!service || !service->available(&why)) {
-        reply(pb::STATUS_UNSUPPORTED, service ? why.substr(0, 200) : "this endpoint offers no RemoteWM stream (config: stream)");
+        reply(pb::STATUS_UNSUPPORTED,
+              service ? why.substr(0, 200) : "this endpoint offers no RemoteWM stream (config: stream)");
         return;
     }
     StreamSessionArgs args;
@@ -83,7 +90,7 @@ void serveStartStream(const pb::StartStreamRequest& req, tls::Connection& conn, 
     std::fill(args.secret.begin(), args.secret.end(), 0);  // start() wipes it too; belt and braces
     if (!started) {
         const auto code = started.error().code == ErrorCode::ResourceExhausted ? pb::STATUS_RATE_LIMITED
-                          : started.error().code == ErrorCode::Unsupported    ? pb::STATUS_UNSUPPORTED
+                          : started.error().code == ErrorCode::Unsupported     ? pb::STATUS_UNSUPPORTED
                                                                                : pb::STATUS_UNAVAILABLE;
         reply(code, started.error().message.substr(0, 200));
         return;
@@ -96,7 +103,8 @@ void serveStartStream(const pb::StartStreamRequest& req, tls::Connection& conn, 
     out->set_height(started->height);
     out->set_codec(started->codec);
     out->set_capture(started->capture);
-    auditDetail = "codec=" + started->codec + " udp_port=" + std::to_string(started->udpPort) + " capture=" + started->capture;
+    auditDetail =
+        "codec=" + started->codec + " udp_port=" + std::to_string(started->udpPort) + " capture=" + started->capture;
 }
 
 #ifndef _WIN32
@@ -115,8 +123,10 @@ public:
     ProcessStreamService(StreamConfig c, std::function<bool(const std::string&)> authorised)
         : cfg_(std::move(c)), authorised_(std::move(authorised)) {
         if (cfg_.display.empty())
-            if (const char* d = std::getenv("DISPLAY")) cfg_.display = d;
-        if (cfg_.hostPath.empty()) cfg_.hostPath = selfDir() + "/remotewm-stream-host";
+            if (const char* d = std::getenv("DISPLAY"))
+                cfg_.display = d;
+        if (cfg_.hostPath.empty())
+            cfg_.hostPath = selfDir() + "/remotewm-stream-host";
         monitor_ = std::thread([this] { monitorLoop(); });
     }
     ~ProcessStreamService() override {
@@ -126,20 +136,24 @@ public:
             quit_ = true;
         }
         cv_.notify_all();
-        if (monitor_.joinable()) monitor_.join();
+        if (monitor_.joinable())
+            monitor_.join();
     }
 
     bool available(std::string* why) const override {
         if (!cfg_.enabled) {
-            if (why) *why = "the RemoteWM stream is disabled on this endpoint (config: stream.enabled)";
+            if (why)
+                *why = "the RemoteWM stream is disabled on this endpoint (config: stream.enabled)";
             return false;
         }
         if (cfg_.display.empty()) {
-            if (why) *why = "no X display to stream (config: stream.display, or DISPLAY)";
+            if (why)
+                *why = "no X display to stream (config: stream.display, or DISPLAY)";
             return false;
         }
         if (::access(cfg_.hostPath.c_str(), X_OK) != 0) {
-            if (why) *why = "remotewm-stream-host is not installed next to the companion";
+            if (why)
+                *why = "remotewm-stream-host is not installed next to the companion";
             return false;
         }
         return true;
@@ -159,31 +173,35 @@ public:
         int psk[2] = {-1, -1}, ready[2] = {-1, -1};
         if (remotewm::posix::pipe(psk) != 0 || remotewm::posix::pipe(ready) != 0) {
             for (int fd : {psk[0], psk[1], ready[0], ready[1]})
-                if (fd >= 0) ::close(fd);
+                if (fd >= 0)
+                    ::close(fd);
             return fail(ErrorCode::IoError, "pipe failed");
         }
         const std::string codec = a.codec.empty() ? cfg_.codec : a.codec;
         const std::uint32_t fps = a.maxFps ? std::min(a.maxFps, cfg_.maxFps) : cfg_.maxFps;
-        std::vector<std::string> args = {cfg_.hostPath,      "--display",  cfg_.display,
-                                         "--listen",         "0.0.0.0:" + std::to_string(cfg_.udpPort),
-                                         "--transport",      "udp",        "--codec", codec,
-                                         "--max-fps",        std::to_string(fps),
-                                         "--psk-fd",         "3",          "--ready-fd", "4", "--session"};
+        std::vector<std::string> args = {
+            cfg_.hostPath,       "--display", cfg_.display, "--listen",   "0.0.0.0:" + std::to_string(cfg_.udpPort),
+            "--transport",       "udp",       "--codec",    codec,        "--max-fps",
+            std::to_string(fps), "--psk-fd",  "3",          "--ready-fd", "4",
+            "--session"};
         std::vector<char*> argv;
-        for (auto& s : args) argv.push_back(s.data());
+        for (auto& s : args)
+            argv.push_back(s.data());
         argv.push_back(nullptr);
         const pid_t pid = ::fork();
         if (pid < 0) {
-            for (int fd : {psk[0], psk[1], ready[0], ready[1]}) ::close(fd);
+            for (int fd : {psk[0], psk[1], ready[0], ready[1]})
+                ::close(fd);
             return fail(ErrorCode::IoError, "fork failed");
         }
-        if (pid == 0) {  // child: async-signal-safe calls only
+        if (pid == 0) {     // child: async-signal-safe calls only
             sigset_t none;  // the companion blocks SIGTERM/SIGINT for sigwait(); the mask survives exec
             sigemptyset(&none);
             ::pthread_sigmask(SIG_SETMASK, &none, nullptr);
             // No PR_SET_PDEATHSIG: it fires when the forking *thread* (a connection thread) ends. The sender ends
             // by itself when its client is gone (session mode) and the companion terminates it on stop/revoke.
-            if (::dup2(psk[0], 3) < 0 || ::dup2(ready[1], 4) < 0) ::_exit(127);
+            if (::dup2(psk[0], 3) < 0 || ::dup2(ready[1], 4) < 0)
+                ::_exit(127);
             ::close_range(5, ~0U, 0);
             ::execv(argv[0], argv.data());
             ::_exit(127);
@@ -196,13 +214,24 @@ public:
         bool ok = wrote;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
         while (ok && line.find('\n') == std::string::npos && line.size() < 256) {
-            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-            if (left <= 0) { ok = false; break; }
+            const auto left =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now())
+                    .count();
+            if (left <= 0) {
+                ok = false;
+                break;
+            }
             pollfd p{ready[0], POLLIN, 0};
-            if (::poll(&p, 1, static_cast<int>(left)) <= 0) { ok = false; break; }
+            if (::poll(&p, 1, static_cast<int>(left)) <= 0) {
+                ok = false;
+                break;
+            }
             char buf[128];
             const ssize_t n = ::read(ready[0], buf, sizeof buf);
-            if (n <= 0) { ok = false; break; }
+            if (n <= 0) {
+                ok = false;
+                break;
+            }
             line.append(buf, static_cast<std::size_t>(n));
         }
         ::close(ready[0]);
@@ -210,7 +239,8 @@ public:
         if (ok) {
             char cdc[33] = {}, cap[65] = {};
             unsigned port = 0, w = 0, h = 0;
-            ok = std::sscanf(line.c_str(), "READY %u %u %u %32s %64s", &port, &w, &h, cdc, cap) == 5 && port > 0 && port <= 65535;
+            ok = std::sscanf(line.c_str(), "READY %u %u %u %32s %64s", &port, &w, &h, cdc, cap) == 5 && port > 0 &&
+                 port <= 65535;
             info.udpPort = static_cast<std::uint16_t>(port);
             info.width = w;
             info.height = h;
@@ -221,24 +251,28 @@ public:
             ::kill(pid, SIGKILL);
             ::waitpid(pid, nullptr, 0);
             log::warn(kLog, "stream.start_failed", {{"display", cfg_.display}});
-            return fail(ErrorCode::Unavailable, "the stream sender did not start (capture of " + cfg_.display + " failed?)");
+            return fail(ErrorCode::Unavailable,
+                        "the stream sender did not start (capture of " + cfg_.display + " failed?)");
         }
         {
             std::lock_guard lk(m_);
             sessions_.push_back({pid, a.owner, std::chrono::steady_clock::time_point{}});
         }
-        log::info(kLog, "stream.started", {{"pid", static_cast<std::int64_t>(pid)}, {"port", info.udpPort}, {"codec", info.codec}});
+        log::info(kLog, "stream.started",
+                  {{"pid", static_cast<std::int64_t>(pid)}, {"port", info.udpPort}, {"codec", info.codec}});
         return info;
     }
 
     void revokeOwner(const std::string& owner) override {
         std::lock_guard lk(m_);
         for (auto& s : sessions_)
-            if (s.owner == owner) terminateLocked(s);
+            if (s.owner == owner)
+                terminateLocked(s);
     }
     void stopAll() override {
         std::unique_lock lk(m_);
-        for (auto& s : sessions_) terminateLocked(s);
+        for (auto& s : sessions_)
+            terminateLocked(s);
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (!sessions_.empty() && std::chrono::steady_clock::now() < until) {
             reapLocked();
@@ -246,14 +280,17 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             lk.lock();
         }
-        for (auto& s : sessions_) ::kill(s.pid, SIGKILL);
-        for (auto& s : sessions_) ::waitpid(s.pid, nullptr, 0);
+        for (auto& s : sessions_)
+            ::kill(s.pid, SIGKILL);
+        for (auto& s : sessions_)
+            ::waitpid(s.pid, nullptr, 0);
         sessions_.clear();
     }
     int activeSessions() const override {
         std::lock_guard lk(m_);
         return static_cast<int>(sessions_.size());
     }
+
 private:
     struct Session {
         pid_t pid;
@@ -271,11 +308,13 @@ private:
         std::erase_if(sessions_, [&](Session& s) {
             int status = 0;
             if (::waitpid(s.pid, &status, WNOHANG) == s.pid) {
-                log::info(kLog, "stream.ended", {{"pid", static_cast<std::int64_t>(s.pid)},
-                                                 {"status", WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)}});
+                log::info(kLog, "stream.ended",
+                          {{"pid", static_cast<std::int64_t>(s.pid)},
+                           {"status", WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)}});
                 return true;
             }
-            if (s.termAt != std::chrono::steady_clock::time_point{} && now - s.termAt > std::chrono::seconds(2)) ::kill(s.pid, SIGKILL);
+            if (s.termAt != std::chrono::steady_clock::time_point{} && now - s.termAt > std::chrono::seconds(2))
+                ::kill(s.pid, SIGKILL);
             return false;
         });
     }
@@ -286,7 +325,8 @@ private:
             reapLocked();
             if (++tick_ % 4 == 0 && authorised_)
                 for (auto& s : sessions_)
-                    if (!authorised_(s.owner)) terminateLocked(s);
+                    if (!authorised_(s.owner))
+                        terminateLocked(s);
         }
     }
 

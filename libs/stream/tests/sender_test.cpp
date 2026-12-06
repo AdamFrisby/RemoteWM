@@ -1,13 +1,14 @@
 // runSender (sender.h): the product sender loop over a fake capture and the real UDP transport: frames reach a
 // ReceiverSession, input reaches the injector, and session mode ends the sender when no client arrives / when the
 // client goes silent (what remotewm-companion and remotewm-host rely on to reap per-session senders).
+#include "remotewm/stream/sender.h"
+
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <mutex>
 #include <thread>
 
-#include "remotewm/stream/sender.h"
 #include "remotewm/stream/session.h"
 #include "remotewm/stream/udp_transport.h"
 #include "test_support.h"
@@ -37,7 +38,10 @@ public:
     const std::uint8_t* frame() const override { return frame_.data(); }
     std::uint32_t stride() const override { return kW * 4; }
     std::optional<CursorImage> takeCursorShape() override { return std::nullopt; }
-    bool pointer(std::int32_t& x, std::int32_t& y) override { x = y = 1; return true; }
+    bool pointer(std::int32_t& x, std::int32_t& y) override {
+        x = y = 1;
+        return true;
+    }
     void wait(std::uint64_t ns, const Waker& w) override {
         pollfd p{w.fd(), POLLIN, 0};
         ::poll(&p, 1, static_cast<int>(std::min<std::uint64_t>(ns / 1'000'000 + 1, 20)));
@@ -62,11 +66,19 @@ struct Sink : FrameSink {
     std::uint32_t w = 0, h = 0;
     int published = 0;
     std::optional<DecodeTarget> beginFrame(std::uint32_t ww, std::uint32_t hh, bool) override {
-        if (ww != w || hh != h) { w = ww; h = hh; px.assign(std::size_t{w} * h * 4, 0); }
+        if (ww != w || hh != h) {
+            w = ww;
+            h = hh;
+            px.assign(std::size_t{w} * h * 4, 0);
+        }
         return DecodeTarget{px.data(), w * 4, w, h};
     }
-    void publish(const DecodeResult&, FrameTiming& t) override { t.publishNs = nowNs(); ++published; }
-    void cursorShape(std::uint16_t, std::uint16_t, std::uint16_t, std::uint16_t, std::span<const std::uint8_t>) override {}
+    void publish(const DecodeResult&, FrameTiming& t) override {
+        t.publishNs = nowNs();
+        ++published;
+    }
+    void cursorShape(std::uint16_t, std::uint16_t, std::uint16_t, std::uint16_t,
+                     std::span<const std::uint8_t>) override {}
     void cursorPosition(std::int32_t, std::int32_t, bool) override {}
 };
 
@@ -106,8 +118,13 @@ TEST(StreamSender, FramesAndInputThenSessionEndsWhenTheClientGoesSilent) {
     std::atomic<bool> stop{false};
     std::atomic<int> exitCode{-1};
     std::thread sender([&] {
-        const auto e = runSender(**srv, cap, [&](const InputEvent& ev) { std::lock_guard lk(injMu); injected.push_back(ev); },
-                                 sessionOptions(), stop);
+        const auto e = runSender(
+            **srv, cap,
+            [&](const InputEvent& ev) {
+                std::lock_guard lk(injMu);
+                injected.push_back(ev);
+            },
+            sessionOptions(), stop);
         exitCode = static_cast<int>(e);
     });
 
@@ -125,19 +142,29 @@ TEST(StreamSender, FramesAndInputThenSessionEndsWhenTheClientGoesSilent) {
         EXPECT_EQ(sink.w, 128u);
         EXPECT_EQ(sink.px[0], 0x30);
         cap.paint(0x77);
-        ASSERT_TRUE(test::pump({cli->get()}, [&] { return !sink.px.empty() && sink.px[0] == 0x77; }, 3000, tick)) << "damage not streamed";
+        ASSERT_TRUE(test::pump(
+            {cli->get()}, [&] { return !sink.px.empty() && sink.px[0] == 0x77; }, 3000, tick))
+            << "damage not streamed";
         InputEvent k;
         k.kind = InputKind::Key;
         k.pressed = true;
         k.a = 0x61;
         recv.sendInput(k);
-        ASSERT_TRUE(test::pump({cli->get()}, [&] { std::lock_guard lk(injMu); return !injected.empty(); }, 3000, tick)) << "input not injected";
+        ASSERT_TRUE(test::pump(
+            {cli->get()},
+            [&] {
+                std::lock_guard lk(injMu);
+                return !injected.empty();
+            },
+            3000, tick))
+            << "input not injected";
         std::lock_guard lk(injMu);
         EXPECT_EQ(injected.front().kind, InputKind::Key);
         EXPECT_EQ(injected.front().a, 0x61);
     }  // the client goes away without a word
 
-    for (int i = 0; i < 300 && exitCode.load() < 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    for (int i = 0; i < 300 && exitCode.load() < 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     stop = true;
     sender.join();
     EXPECT_EQ(exitCode.load(), static_cast<int>(SenderExit::PeerGone));

@@ -2,14 +2,15 @@
 // freerdp-shadow server started by run_rdp_integration.sh.
 // Covers both frame transports (sealed memfd passed with the announcement / legacy named shm) and
 // both credential deliveries (one-shot descriptor / inline) of docs/protocol/fd-transport-migration.md.
-#include "remotewm/frame/frame_ring.h"  // before Qt headers (`slots` member)
-
 #include <gtest/gtest.h>
-
 #include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <QCoreApplication>
+#include <QDir>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -18,18 +19,13 @@
 #include <sstream>
 #include <thread>
 
-#include <QCoreApplication>
-#include <QDir>
-#include <QProcess>
-#include <QProcessEnvironment>
-
-#include "worker_control.pb.h"
-
 #include "remotewm/base/log.h"
+#include "remotewm/frame/frame_ring.h"  // before Qt headers (`slots` member)
 #include "remotewm/ipc/auth.h"
 #include "remotewm/ipc/paths.h"
 #include "remotewm/ipc/server.h"
 #include "remotewm/vault/credential_delivery.h"
+#include "worker_control.pb.h"
 
 using namespace remotewm;
 namespace pb = remotewm::v1;
@@ -37,12 +33,16 @@ using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 
 namespace {
-std::string env(const char* k) { const char* v = std::getenv(k); return v ? v : ""; }
+std::string env(const char* k) {
+    const char* v = std::getenv(k);
+    return v ? v : "";
+}
 std::string sh(const std::string& cmd) {
     std::string out;
     if (FILE* f = popen(cmd.c_str(), "r")) {
         char buf[512];
-        while (std::fgets(buf, sizeof buf, f)) out += buf;
+        while (std::fgets(buf, sizeof buf, f))
+            out += buf;
         pclose(f);
     }
     return out;
@@ -58,7 +58,8 @@ bool pump(F&& pred, std::chrono::milliseconds timeout = 15s) {
     const auto end = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < end) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        if (pred()) return true;
+        if (pred())
+            return true;
         std::this_thread::sleep_for(5ms);
     }
     return pred();
@@ -77,16 +78,18 @@ std::vector<std::string> fdLinks(qint64 pid) {
 }
 int ringMemfds(qint64 pid) {  // sealed frame-ring memfds the process holds (writer fd, or stray duplicates)
     int n = 0;
-    for (const auto& l : fdLinks(pid)) n += l.find("memfd:remotewm-frame-ring") != std::string::npos;
+    for (const auto& l : fdLinks(pid))
+        n += l.find("memfd:remotewm-frame-ring") != std::string::npos;
     return n;
 }
 std::string joined(const std::vector<std::string>& v) {
     std::string o;
-    for (const auto& x : v) o += x + "\n";
+    for (const auto& x : v)
+        o += x + "\n";
     return o;
 }
 ino_t inodeOf(int fd) {
-    struct stat st {};
+    struct stat st{};
     return fstat(fd, &st) == 0 ? st.st_ino : 0;
 }
 
@@ -101,13 +104,13 @@ struct FakeCore {
     // What a ProvideCredential carries. OneShot is the production contract.
     enum class Delivery { OneShot, Inline, FdFlagWithoutDescriptor };
     Delivery delivery = Delivery::OneShot;
-    QStringList extraArgs;                 // e.g. --fd-rings, --legacy-shm, --forbid-inline-credentials
-    std::string envFdRings;                // REMOTEWM_FD_RINGS for the worker ("" = inherit the test's environment)
+    QStringList extraArgs;   // e.g. --fd-rings, --legacy-shm, --forbid-inline-credentials
+    std::string envFdRings;  // REMOTEWM_FD_RINGS for the worker ("" = inherit the test's environment)
     std::map<std::uint64_t, vault::UniqueFd> ringFds;  // generation -> sealed memfd received with the announcement
     std::map<std::uint64_t, ino_t> ringInodes;         // generation -> identity of that memfd
     std::vector<pb::CredentialKind> credentialKinds;   // every AuthenticationRequested, in order
     pb::WorkerHello hello;
-    QByteArray workerLog;                  // the worker's stderr (also forwarded)
+    QByteArray workerLog;  // the worker's stderr (also forwarded)
     bool acceptCert = true;
     bool helloOk = false;
     std::uint64_t lastSeq = 0;
@@ -182,7 +185,8 @@ struct FakeCore {
         auto parsed = ipc::parseMessage<pb::WorkerToCore>(payload);
         ASSERT_TRUE(parsed.has_value());
         const pb::WorkerToCore& m = *parsed;
-        if (m.sequence() <= lastSeq) seqMonotonic = false;
+        if (m.sequence() <= lastSeq)
+            seqMonotonic = false;
         lastSeq = m.sequence();
         events.push_back(m);
         if (m.has_frame_surface_created() && m.frame_surface_created().ring_fd_attached()) {
@@ -246,63 +250,89 @@ struct FakeCore {
     }
     template <typename P>
     const pb::WorkerToCore* find(P&& pred) const {
-        for (const auto& e : events) if (pred(e)) return &e;
+        for (const auto& e : events)
+            if (pred(e))
+                return &e;
         return nullptr;
     }
     bool sawState(pb::WorkerConnectionState s) const {
-        return find([s](const pb::WorkerToCore& e) { return e.has_connection_state_changed() && e.connection_state_changed().state() == s; });
+        return find([s](const pb::WorkerToCore& e) {
+            return e.has_connection_state_changed() && e.connection_state_changed().state() == s;
+        });
     }
     const pb::FrameSurfaceCreated* surface() const {
         const pb::FrameSurfaceCreated* last = nullptr;
-        for (const auto& e : events) if (e.has_frame_surface_created()) last = &e.frame_surface_created();
+        for (const auto& e : events)
+            if (e.has_frame_surface_created())
+                last = &e.frame_surface_created();
         return last;
     }
     // Opens the announced ring the way the shell would: from the received descriptor (consumed) or by name.
     Result<frame::FrameRingReader> openRing(const pb::FrameSurfaceCreated& sf) {
-        if (!sf.ring_fd_attached()) return frame::FrameRingReader::open(sf.shm_name());
+        if (!sf.ring_fd_attached())
+            return frame::FrameRingReader::open(sf.shm_name());
         const auto it = ringFds.find(sf.generation());
-        if (it == ringFds.end() || !it->second.valid()) return fail(ErrorCode::NotFound, "no descriptor received for this generation");
+        if (it == ringFds.end() || !it->second.valid())
+            return fail(ErrorCode::NotFound, "no descriptor received for this generation");
         return frame::FrameRingReader::openFd(it->second.release());
     }
     bool shmEntryExists() const {  // any named ring of this session left in /dev/shm
         const std::string prefix = frame::makeRingName(session, 1).substr(1, 4 + 32);
         std::error_code ec;
         for (const auto& e : fs::directory_iterator("/dev/shm", ec))
-            if (e.path().filename().string().rfind(prefix, 0) == 0) return true;
+            if (e.path().filename().string().rfind(prefix, 0) == 0)
+                return true;
         return false;
     }
     bool destroyed(std::uint64_t generation) const {
         return find([generation](const pb::WorkerToCore& e) {
-            return e.has_frame_surface_destroyed() && e.frame_surface_destroyed().generation() == generation;
-        }) != nullptr;
+                   return e.has_frame_surface_destroyed() && e.frame_surface_destroyed().generation() == generation;
+               }) != nullptr;
     }
     const pb::ConnectionStateChanged* state(pb::WorkerConnectionState s) const {
-        const auto* e = find([s](const pb::WorkerToCore& x) { return x.has_connection_state_changed() && x.connection_state_changed().state() == s; });
+        const auto* e = find([s](const pb::WorkerToCore& x) {
+            return x.has_connection_state_changed() && x.connection_state_changed().state() == s;
+        });
         return e ? &e->connection_state_changed() : nullptr;
     }
     std::string dump() const {
         std::string out;
         for (const auto& e : events) {
-            if (e.has_frame_ready()) { out += "F"; continue; }
+            if (e.has_frame_ready()) {
+                out += "F";
+                continue;
+            }
             out += "\n[" + std::to_string(e.event_case()) + "] ";
-            if (e.has_metrics_updated() || e.has_connection_state_changed() || e.has_frame_surface_created() || e.has_frame_surface_destroyed())
+            if (e.has_metrics_updated() || e.has_connection_state_changed() || e.has_frame_surface_created() ||
+                e.has_frame_surface_destroyed())
                 out += e.ShortDebugString();
         }
         return out;
     }
     ~FakeCore() {
-        if (proc.state() != QProcess::NotRunning) { proc.kill(); proc.waitForFinished(3000); }
+        if (proc.state() != QProcess::NotRunning) {
+            proc.kill();
+            proc.waitForFinished(3000);
+        }
     }
 };
 
 bool ringPixelIs(frame::FrameRingReader& reader, std::uint32_t x, std::uint32_t y, int r, int g, int b) {
     auto view = reader.acquireLatest(frame::AcquireMode::AllowRepeat);
-    if (!view) { if (getenv("REMOTEWM_DBG")) std::fprintf(stderr, "no view published=%llu\n", (unsigned long long)reader.publishedFrame()); return false; }
+    if (!view) {
+        if (getenv("REMOTEWM_DBG"))
+            std::fprintf(stderr, "no view published=%llu\n", (unsigned long long)reader.publishedFrame());
+        return false;
+    }
     bool ok = false;
-    if (getenv("REMOTEWM_DBG")) std::fprintf(stderr, "view %ux%u stride=%u bytes=%zu\n", view->width, view->height, view->stride, view->pixels.size());
+    if (getenv("REMOTEWM_DBG"))
+        std::fprintf(stderr, "view %ux%u stride=%u bytes=%zu\n", view->width, view->height, view->stride,
+                     view->pixels.size());
     if (x < view->width && y < view->height) {
-        const auto* p = reinterpret_cast<const std::uint8_t*>(view->pixels.data()) + static_cast<std::size_t>(y) * view->stride + x * 4;
-        if (getenv("REMOTEWM_DBG")) std::fprintf(stderr, "px %d %d %d seq=%llu\n", p[2], p[1], p[0], (unsigned long long)view->sequence);
+        const auto* p = reinterpret_cast<const std::uint8_t*>(view->pixels.data()) +
+                        static_cast<std::size_t>(y) * view->stride + x * 4;
+        if (getenv("REMOTEWM_DBG"))
+            std::fprintf(stderr, "px %d %d %d seq=%llu\n", p[2], p[1], p[0], (unsigned long long)view->sequence);
         ok = std::abs(p[2] - r) <= 12 && std::abs(p[1] - g) <= 12 && std::abs(p[0] - b) <= 12;
     }
     reader.release();
@@ -312,7 +342,8 @@ bool ringPixelIs(frame::FrameRingReader& reader, std::uint32_t x, std::uint32_t 
 class RdpWorker : public ::testing::Test {
 protected:
     void SetUp() override {
-        if (env("REMOTEWM_RDP_TEST_PORT").empty() || env("REMOTEWM_RDP_WORKER_BIN").empty()) GTEST_SKIP() << "run via run_rdp_integration.sh";
+        if (env("REMOTEWM_RDP_TEST_PORT").empty() || env("REMOTEWM_RDP_WORKER_BIN").empty())
+            GTEST_SKIP() << "run via run_rdp_integration.sh";
         sh(env("REMOTEWM_X11_SOLID_ROOT") + " 3366cc");
     }
 };
@@ -321,15 +352,24 @@ enum class RingMode { Fd, LegacyShm, WorkerDefault };
 
 void fullSessionAsCore(RingMode mode) {
     FakeCore core;
-    if (mode == RingMode::Fd) core.extraArgs = {"--fd-rings"};
-    if (mode == RingMode::LegacyShm) core.extraArgs = {"--legacy-shm"};
+    if (mode == RingMode::Fd)
+        core.extraArgs = {"--fd-rings"};
+    if (mode == RingMode::LegacyShm)
+        core.extraArgs = {"--legacy-shm"};
     core.launch();
     EXPECT_TRUE(core.hello.accepts_fd_credentials());
-    if (mode != RingMode::WorkerDefault) { EXPECT_EQ(core.hello.publishes_fd_rings(), mode == RingMode::Fd); }
+    if (mode != RingMode::WorkerDefault) {
+        EXPECT_EQ(core.hello.publishes_fd_rings(), mode == RingMode::Fd);
+    }
     const bool fd = core.hello.publishes_fd_rings();  // the worker announces what it is going to do
     ASSERT_TRUE(pump([&] { return core.find([](const auto& e) { return e.has_worker_ready(); }) != nullptr; }));
     core.connect();
-    ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
+    ASSERT_TRUE(pump(
+        [&] {
+            return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) ||
+                   core.sawState(pb::WORKER_CONNECTION_STATE_FAILED);
+        },
+        20s));
     ASSERT_TRUE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED));
 
     // identity + auth went through core
@@ -365,8 +405,12 @@ void fullSessionAsCore(RingMode mode) {
     ASSERT_TRUE(reader.has_value()) << reader.error().message;
     ASSERT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x33, 0x66, 0xcc); }, 10s)) << core.dump();
     // exactly one ring descriptor in the worker: the writer's (the cross-thread duplicate is gone)
-    if (fd) { EXPECT_TRUE(pump([&] { return ringMemfds(core.proc.processId()) == 1; }, 3s)) << joined(fdLinks(core.proc.processId())); }
-    else { EXPECT_EQ(ringMemfds(core.proc.processId()), 0); }
+    if (fd) {
+        EXPECT_TRUE(pump([&] { return ringMemfds(core.proc.processId()) == 1; }, 3s))
+            << joined(fdLinks(core.proc.processId()));
+    } else {
+        EXPECT_EQ(ringMemfds(core.proc.processId()), 0);
+    }
     ASSERT_TRUE(pump([&] { return core.find([](const auto& e) { return e.has_frame_ready(); }) != nullptr; }));
     const auto* fr = core.find([](const auto& e) { return e.has_frame_ready(); });
     EXPECT_GE(fr->frame_ready().generation(), 1u);
@@ -378,7 +422,8 @@ void fullSessionAsCore(RingMode mode) {
 
     // capabilities: only what was negotiated; audio honestly false
     const pb::WorkerToCore* capsEv = nullptr;
-    ASSERT_TRUE(pump([&] { return (capsEv = core.find([](const auto& e) { return e.has_capabilities_changed(); })) != nullptr; }));
+    ASSERT_TRUE(pump(
+        [&] { return (capsEv = core.find([](const auto& e) { return e.has_capabilities_changed(); })) != nullptr; }));
     const auto& caps = capsEv->capabilities_changed().capabilities();
     EXPECT_EQ(caps.protocol(), pb::PROTOCOL_RDP);
     EXPECT_FALSE(caps.audio().playback());
@@ -390,17 +435,21 @@ void fullSessionAsCore(RingMode mode) {
     auto pointer = [&](int x, int y, std::uint32_t buttons) {
         pb::CoreToWorker m;
         auto* p = m.mutable_input()->mutable_pointer();
-        p->set_x(x); p->set_y(y); p->set_buttons(buttons);
+        p->set_x(x);
+        p->set_y(y);
+        p->set_buttons(buttons);
         core.send(m);
     };
     auto key = [&](std::uint32_t usage, bool down) {
         pb::CoreToWorker m;
         auto* k = m.mutable_input()->mutable_keyboard();
-        k->set_physical_usage(usage); k->set_pressed(down);
+        k->set_physical_usage(usage);
+        k->set_pressed(down);
         core.send(m);
     };
     pointer(222, 111, 0);
-    EXPECT_TRUE(pump([&] { return sh("xdotool getmouselocation").find("x:222 y:111") != std::string::npos; }, 5s)) << sh("xdotool getmouselocation");
+    EXPECT_TRUE(pump([&] { return sh("xdotool getmouselocation").find("x:222 y:111") != std::string::npos; }, 5s))
+        << sh("xdotool getmouselocation");
     const std::string xevLog = env("REMOTEWM_RDP_TEST_XEV_LOG");
     const auto logBase = slurp(xevLog).size();
     pointer(150, 120, 0);
@@ -409,10 +458,13 @@ void fullSessionAsCore(RingMode mode) {
     pointer(150, 120, 0);
     key(0x04, true);
     key(0x04, false);
-    EXPECT_TRUE(pump([&] {
-        const std::string l = slurp(xevLog).substr(logBase);
-        return l.find("ButtonPress") != std::string::npos && l.find("keysym 0x61, a") != std::string::npos;
-    }, 5s)) << sh("tail -20 " + xevLog);
+    EXPECT_TRUE(pump(
+        [&] {
+            const std::string l = slurp(xevLog).substr(logBase);
+            return l.find("ButtonPress") != std::string::npos && l.find("keysym 0x61, a") != std::string::npos;
+        },
+        5s))
+        << sh("tail -20 " + xevLog);
     // held modifier released by ReleaseAllInput
     key(0xE1, true);  // left shift
     EXPECT_TRUE(pump([&] { return slurp(xevLog).substr(logBase).find("Shift_L") != std::string::npos; }, 5s));
@@ -421,11 +473,13 @@ void fullSessionAsCore(RingMode mode) {
         m.mutable_release_all_input();
         core.send(m);
     }
-    EXPECT_TRUE(pump([&] {
-        const std::string l = slurp(xevLog);
-        const auto pos = l.rfind("KeyRelease");
-        return pos != std::string::npos && l.find("Shift_L", pos) != std::string::npos;
-    }, 5s));
+    EXPECT_TRUE(pump(
+        [&] {
+            const std::string l = slurp(xevLog);
+            const auto pos = l.rfind("KeyRelease");
+            return pos != std::string::npos && l.find("Shift_L", pos) != std::string::npos;
+        },
+        5s));
 
     // visibility round trip keeps the session alive and frames flowing after return to visible
     {
@@ -440,11 +494,15 @@ void fullSessionAsCore(RingMode mode) {
     EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x33, 0x66, 0xcc); }, 10s));
 
     // metrics ~1 Hz
-    EXPECT_TRUE(pump([&] {
-        int n = 0;
-        for (const auto& e : core.events) if (e.has_metrics_updated() && e.metrics_updated().frames_published() > 0) ++n;
-        return n >= 2;
-    }, 5s));
+    EXPECT_TRUE(pump(
+        [&] {
+            int n = 0;
+            for (const auto& e : core.events)
+                if (e.has_metrics_updated() && e.metrics_updated().frames_published() > 0)
+                    ++n;
+            return n >= 2;
+        },
+        5s));
     EXPECT_TRUE(core.seqMonotonic);
     for (const auto& e : core.events) {
         EXPECT_EQ(e.session_id(), core.session.value.toBytes());
@@ -454,7 +512,8 @@ void fullSessionAsCore(RingMode mode) {
     // worker exits when the socket closes
     ASSERT_NE(core.conn, nullptr);
     core.conn->close();
-    ASSERT_TRUE(pump([&] { return core.proc.state() == QProcess::NotRunning; }, 8s)) << "worker did not exit after IPC close";
+    ASSERT_TRUE(pump([&] { return core.proc.state() == QProcess::NotRunning; }, 8s))
+        << "worker did not exit after IPC close";
     EXPECT_EQ(core.proc.exitStatus(), QProcess::NormalExit);
     if (fd) {  // the received descriptor outlives the worker: still mapped, still the last frame, nothing to unlink
         EXPECT_TRUE(ringPixelIs(*reader, 800, 600, 0x33, 0x66, 0xcc));
@@ -467,18 +526,30 @@ void fullSessionAsCore(RingMode mode) {
 }
 }  // namespace
 
-TEST_F(RdpWorker, A_FullSessionAsCore) { fullSessionAsCore(RingMode::WorkerDefault); }
-TEST_F(RdpWorker, A_FullSessionAsCoreFdRings) { fullSessionAsCore(RingMode::Fd); }
-TEST_F(RdpWorker, A_FullSessionAsCoreLegacyShm) { fullSessionAsCore(RingMode::LegacyShm); }
+TEST_F(RdpWorker, A_FullSessionAsCore) {
+    fullSessionAsCore(RingMode::WorkerDefault);
+}
+TEST_F(RdpWorker, A_FullSessionAsCoreFdRings) {
+    fullSessionAsCore(RingMode::Fd);
+}
+TEST_F(RdpWorker, A_FullSessionAsCoreLegacyShm) {
+    fullSessionAsCore(RingMode::LegacyShm);
+}
 
 TEST_F(RdpWorker, B_WrongPinBlockedBeforeCredentials) {
     FakeCore core;
     core.launch();
     core.connect(std::string(64, '0'));
-    ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
+    ASSERT_TRUE(pump(
+        [&] {
+            return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) ||
+                   core.sawState(pb::WORKER_CONNECTION_STATE_FAILED);
+        },
+        20s));
     EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED));
     const auto* failed = core.find([](const auto& e) {
-        return e.has_connection_state_changed() && e.connection_state_changed().state() == pb::WORKER_CONNECTION_STATE_FAILED;
+        return e.has_connection_state_changed() &&
+               e.connection_state_changed().state() == pb::WORKER_CONNECTION_STATE_FAILED;
     });
     ASSERT_NE(failed, nullptr);
     EXPECT_EQ(failed->connection_state_changed().error().code(), pb::ERROR_CODE_IDENTITY_MISMATCH);
@@ -512,7 +583,8 @@ TEST_F(RdpWorker, C_TofuRejectedByCore) {
     EXPECT_FALSE(id->peer_identity_observed().changed_from_pinned());  // nothing was pinned
     EXPECT_NE(id->peer_identity_observed().request_id(), 0u);
     const auto* failed = core.find([](const auto& e) {
-        return e.has_connection_state_changed() && e.connection_state_changed().state() == pb::WORKER_CONNECTION_STATE_FAILED;
+        return e.has_connection_state_changed() &&
+               e.connection_state_changed().state() == pb::WORKER_CONNECTION_STATE_FAILED;
     });
     EXPECT_EQ(failed->connection_state_changed().error().code(), pb::ERROR_CODE_PERMISSION_DENIED);
     EXPECT_NE(failed->connection_state_changed().error().message().find("unverified"), std::string::npos);
@@ -529,8 +601,11 @@ TEST_F(RdpWorker, D_Kill9AffectsOnlyOneSession) {
     const pb::FrameSurfaceCreated sfA = *a.surface(), sfB = *b.surface();
     const bool fd = sfA.ring_fd_attached();
     const std::string nameA = sfA.shm_name(), nameB = sfB.shm_name();
-    if (fd) { ASSERT_NE(a.ringInodes.at(sfA.generation()), b.ringInodes.at(sfB.generation())); }
-    else { ASSERT_NE(nameA, nameB); }
+    if (fd) {
+        ASSERT_NE(a.ringInodes.at(sfA.generation()), b.ringInodes.at(sfB.generation()));
+    } else {
+        ASSERT_NE(nameA, nameB);
+    }
     auto readerA = fd ? a.openRing(sfA) : Result<frame::FrameRingReader>(fail(ErrorCode::Unavailable, "unused"));
     auto readerB = b.openRing(sfB);
     ASSERT_TRUE(readerB.has_value());
@@ -584,7 +659,12 @@ TEST_F(RdpWorker, E_CoreOrderReconnectWithPinPublishesFrames) {
         const std::string fp = id->peer_identity_observed().identity().fingerprint_sha256();
         core.events.clear();
         core.connect(fp);
-        ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
+        ASSERT_TRUE(pump(
+            [&] {
+                return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) ||
+                       core.sawState(pb::WORKER_CONNECTION_STATE_FAILED);
+            },
+            20s));
         ASSERT_TRUE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED)) << core.dump();
         {
             pb::CoreToWorker v;
@@ -599,14 +679,19 @@ TEST_F(RdpWorker, E_CoreOrderReconnectWithPinPublishesFrames) {
         auto reader = core.openRing(*core.surface());
         ASSERT_TRUE(reader.has_value()) << reader.error().message;
         EXPECT_TRUE(pump([&] { return ringPixelIs(*reader, 800, 600, 0x33, 0x66, 0xcc); }, 10s)) << core.dump();
-        EXPECT_TRUE(pump([&] {
-            for (const auto& e : core.events) if (e.has_metrics_updated() && e.metrics_updated().frames_published() > 0) return true;
-            return false;
-        }, 5s)) << core.dump();
+        EXPECT_TRUE(pump(
+            [&] {
+                for (const auto& e : core.events)
+                    if (e.has_metrics_updated() && e.metrics_updated().frames_published() > 0)
+                        return true;
+                return false;
+            },
+            5s))
+            << core.dump();
         const auto* fr = core.find([](const auto& e) { return e.has_frame_ready(); });
         ASSERT_NE(fr, nullptr);
         EXPECT_TRUE(fr->frame_ready().full()) << "first FrameReady of a surface must be full";
-        EXPECT_EQ(core.surface()->width(), 1024u);  // server-dictated size, not the requested default
+        EXPECT_EQ(core.surface()->width(), 1024u);            // server-dictated size, not the requested default
         if (tier == pb::VISIBILITY_TIER_HIDDEN_PERSISTENT) {  // hidden got its initial frame; now becomes visible again
             pump([] { return false; }, 500ms);
             sh(env("REMOTEWM_X11_SOLID_ROOT") + " 884400");
@@ -627,12 +712,20 @@ TEST_F(RdpWorker, E_CoreOrderReconnectWithPinPublishesFrames) {
 // The transition switch: --fd-rings / --legacy-shm on the command line, REMOTEWM_FD_RINGS in the environment
 // (the command line wins). The worker says in its hello what it is going to do.
 TEST_F(RdpWorker, F_RingModeSwitches) {
-    struct Case { const char* envValue; QStringList args; bool expectFd; };
+    struct Case {
+        const char* envValue;
+        QStringList args;
+        bool expectFd;
+    };
     const Case cases[] = {
-        {"1", {}, true}, {"0", {}, false}, {"1", {"--legacy-shm"}, false}, {"0", {"--fd-rings"}, true},
+        {"1", {}, true},
+        {"0", {}, false},
+        {"1", {"--legacy-shm"}, false},
+        {"0", {"--fd-rings"}, true},
     };
     for (const auto& c : cases) {
-        SCOPED_TRACE(testing::Message() << "REMOTEWM_FD_RINGS=" << c.envValue << " args=" << c.args.join(' ').toStdString());
+        SCOPED_TRACE(testing::Message() << "REMOTEWM_FD_RINGS=" << c.envValue
+                                        << " args=" << c.args.join(' ').toStdString());
         FakeCore core;
         core.envFdRings = c.envValue;
         core.extraArgs = c.args;
@@ -666,7 +759,12 @@ TEST_F(RdpWorker, G_FdRingsReconnectLeavesNoDescriptorsBehind) {
             SCOPED_TRACE(testing::Message() << "cycle " << cycle);
             core.events.clear();
             core.connect();
-            ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
+            ASSERT_TRUE(pump(
+                [&] {
+                    return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) ||
+                           core.sawState(pb::WORKER_CONNECTION_STATE_FAILED);
+                },
+                20s));
             ASSERT_TRUE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED)) << core.dump();
             ASSERT_TRUE(pump([&] { return core.surface() != nullptr; })) << core.dump();
             pump([] { return false; }, 500ms);
@@ -687,7 +785,8 @@ TEST_F(RdpWorker, G_FdRingsReconnectLeavesNoDescriptorsBehind) {
             pb::CoreToWorker d;
             d.mutable_disconnect()->set_reason(pb::DISCONNECT_REASON_USER);
             core.send(d);
-            ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_DISCONNECTED); }, 10s)) << core.dump();
+            ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_DISCONNECTED); }, 10s))
+                << core.dump();
             EXPECT_TRUE(core.destroyed(sf.generation())) << core.dump();
             EXPECT_TRUE(pump([&] { return ringMemfds(pid) == 0; }, 3s)) << joined(fdLinks(pid));
             // the reader opened before the teardown keeps its last frame (no SIGBUS, nothing truncated)
@@ -697,11 +796,15 @@ TEST_F(RdpWorker, G_FdRingsReconnectLeavesNoDescriptorsBehind) {
             idleCounts.push_back(workerFds());
         }
         for (int i = 1; i < kCycles; ++i) {
-            EXPECT_EQ(connectedCounts[static_cast<std::size_t>(i)], connectedCounts[0]) << "worker leaks descriptors per connection: " << joined(fdLinks(pid));
-            EXPECT_EQ(idleCounts[static_cast<std::size_t>(i)], idleCounts[0]) << "worker leaks descriptors per connection: " << joined(fdLinks(pid));
+            EXPECT_EQ(connectedCounts[static_cast<std::size_t>(i)], connectedCounts[0])
+                << "worker leaks descriptors per connection: " << joined(fdLinks(pid));
+            EXPECT_EQ(idleCounts[static_cast<std::size_t>(i)], idleCounts[0])
+                << "worker leaks descriptors per connection: " << joined(fdLinks(pid));
         }
         std::printf("[rdp-worker/fd] worker descriptors connected/idle per cycle:");
-        for (int i = 0; i < kCycles; ++i) std::printf(" %zu/%zu", connectedCounts[static_cast<std::size_t>(i)], idleCounts[static_cast<std::size_t>(i)]);
+        for (int i = 0; i < kCycles; ++i)
+            std::printf(" %zu/%zu", connectedCounts[static_cast<std::size_t>(i)],
+                        idleCounts[static_cast<std::size_t>(i)]);
         std::printf("\n");
         EXPECT_EQ(core.credentialKinds.size(), static_cast<std::size_t>(kCycles));
 
@@ -738,8 +841,14 @@ TEST_F(RdpWorker, H_InlineCredentialPolicy) {
         core.launch();
         const auto t0 = std::chrono::steady_clock::now();
         core.connect();
-        ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
-        EXPECT_LT(std::chrono::steady_clock::now() - t0, 10s) << "a refused credential must fail the attempt right away, not after the credential timeout";
+        ASSERT_TRUE(pump(
+            [&] {
+                return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) ||
+                       core.sawState(pb::WORKER_CONNECTION_STATE_FAILED);
+            },
+            20s));
+        EXPECT_LT(std::chrono::steady_clock::now() - t0, 10s)
+            << "a refused credential must fail the attempt right away, not after the credential timeout";
         EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED));
         EXPECT_EQ(failedWith(core), pb::ERROR_CODE_CANCELLED) << core.dump();
         EXPECT_EQ(core.credentialKinds.size(), 1u);
@@ -750,7 +859,12 @@ TEST_F(RdpWorker, H_InlineCredentialPolicy) {
         core.delivery = FakeCore::Delivery::OneShot;
         core.events.clear();
         core.connect();
-        ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
+        ASSERT_TRUE(pump(
+            [&] {
+                return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) ||
+                       core.sawState(pb::WORKER_CONNECTION_STATE_FAILED);
+            },
+            20s));
         EXPECT_TRUE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED)) << core.dump();
     }
     {
@@ -759,7 +873,12 @@ TEST_F(RdpWorker, H_InlineCredentialPolicy) {
         core.delivery = FakeCore::Delivery::Inline;
         core.launch();
         core.connect();
-        ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
+        ASSERT_TRUE(pump(
+            [&] {
+                return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) ||
+                       core.sawState(pb::WORKER_CONNECTION_STATE_FAILED);
+            },
+            20s));
         EXPECT_TRUE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED)) << core.dump();
         EXPECT_TRUE(pump([&] { return core.workerLog.contains("worker.credential_inline_deprecated"); }, 3s));
         EXPECT_FALSE(core.workerLog.contains(core.password.c_str())) << "secret in the worker log";
@@ -769,7 +888,12 @@ TEST_F(RdpWorker, H_InlineCredentialPolicy) {
         core.delivery = FakeCore::Delivery::Inline;
         core.launch();
         core.connect();
-        ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
+        ASSERT_TRUE(pump(
+            [&] {
+                return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) ||
+                       core.sawState(pb::WORKER_CONNECTION_STATE_FAILED);
+            },
+            20s));
         if (core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED)) {
             EXPECT_TRUE(pump([&] { return core.workerLog.contains("worker.credential_inline_deprecated"); }, 3s));
         } else {
@@ -782,7 +906,12 @@ TEST_F(RdpWorker, H_InlineCredentialPolicy) {
         core.delivery = FakeCore::Delivery::FdFlagWithoutDescriptor;
         core.launch();
         core.connect();
-        ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s));
+        ASSERT_TRUE(pump(
+            [&] {
+                return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) ||
+                       core.sawState(pb::WORKER_CONNECTION_STATE_FAILED);
+            },
+            20s));
         EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED));
         EXPECT_EQ(failedWith(core), pb::ERROR_CODE_CANCELLED) << core.dump();
         EXPECT_EQ(core.proc.state(), QProcess::Running);
@@ -794,23 +923,38 @@ TEST_F(RdpWorker, H_InlineCredentialPolicy) {
 // enough for FreeRDP to verify the gateway certificate and ask for the gateway credential before it
 // speaks HTTP; the connection then fails at the gateway protocol, never falling back to a direct one.
 TEST_F(RdpWorker, I_GatewayCredentialUsesTheSameDelivery) {
-    if (sh("command -v openssl").empty()) GTEST_SKIP() << "openssl not available";
+    if (sh("command -v openssl").empty())
+        GTEST_SKIP() << "openssl not available";
     const fs::path dir = fs::temp_directory_path() / ("remotewm-rdp-gw-" + std::to_string(getpid()));
     fs::create_directories(dir);
     struct Cleanup {
         fs::path d;
-        ~Cleanup() { std::error_code ec; fs::remove_all(d, ec); }
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(d, ec);
+        }
     } cleanup{dir};
-    ASSERT_EQ(std::system(("openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=remotewm-test-gateway -keyout " + (dir / "key.pem").string() +
-                           " -out " + (dir / "cert.pem").string() + " >/dev/null 2>&1").c_str()), 0);
+    ASSERT_EQ(
+        std::system(("openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=remotewm-test-gateway -keyout " +
+                     (dir / "key.pem").string() + " -out " + (dir / "cert.pem").string() + " >/dev/null 2>&1")
+                        .c_str()),
+        0);
     int serial = 0;
     const auto startGateway = [&](QProcess& gw) -> std::uint32_t {
         for (int attempt = 0; attempt < 5; ++attempt) {
             const std::uint32_t candidate = 41000 + static_cast<std::uint32_t>((getpid() * 7 + ++serial * 131) % 20000);
-            gw.start("openssl", {"s_server", "-accept", QString::fromStdString("127.0.0.1:" + std::to_string(candidate)), "-cert",
-                                 QString::fromStdString((dir / "cert.pem").string()), "-key", QString::fromStdString((dir / "key.pem").string()), "-quiet"});
-            if (!gw.waitForStarted(5000)) return 0;
-            if (pump([&] { return gw.state() != QProcess::Running || !sh("ss -ltn 2>/dev/null | grep ':" + std::to_string(candidate) + " '").empty(); }, 5s) &&
+            gw.start("openssl",
+                     {"s_server", "-accept", QString::fromStdString("127.0.0.1:" + std::to_string(candidate)), "-cert",
+                      QString::fromStdString((dir / "cert.pem").string()), "-key",
+                      QString::fromStdString((dir / "key.pem").string()), "-quiet"});
+            if (!gw.waitForStarted(5000))
+                return 0;
+            if (pump(
+                    [&] {
+                        return gw.state() != QProcess::Running ||
+                               !sh("ss -ltn 2>/dev/null | grep ':" + std::to_string(candidate) + " '").empty();
+                    },
+                    5s) &&
                 gw.state() == QProcess::Running)
                 return candidate;
             gw.kill();
@@ -820,11 +964,17 @@ TEST_F(RdpWorker, I_GatewayCredentialUsesTheSameDelivery) {
     };
     struct GwStop {
         QProcess& p;
-        ~GwStop() { if (p.state() != QProcess::NotRunning) { p.kill(); p.waitForFinished(2000); } }
+        ~GwStop() {
+            if (p.state() != QProcess::NotRunning) {
+                p.kill();
+                p.waitForFinished(2000);
+            }
+        }
     };
 
     const auto run = [&](const QStringList& args, FakeCore::Delivery delivery, bool expectAccepted) {
-        SCOPED_TRACE(testing::Message() << "args=" << args.join(' ').toStdString() << " delivery=" << static_cast<int>(delivery));
+        SCOPED_TRACE(testing::Message() << "args=" << args.join(' ').toStdString()
+                                        << " delivery=" << static_cast<int>(delivery));
         QProcess gw;
         GwStop gwStop{gw};
         const std::uint32_t port = startGateway(gw);
@@ -837,7 +987,9 @@ TEST_F(RdpWorker, I_GatewayCredentialUsesTheSameDelivery) {
         core.launch();
         const auto t0 = std::chrono::steady_clock::now();
         core.connect();
-        ASSERT_TRUE(pump([&] { return !core.credentialKinds.empty() || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s)) << core.dump();
+        ASSERT_TRUE(pump(
+            [&] { return !core.credentialKinds.empty() || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 20s))
+            << core.dump();
         if (expectAccepted) {
             // The endpoint never answers the gateway handshake. Give the worker time to (wrongly) reject the
             // credential, then drop the endpoint so that the attempt ends with the gateway's failure.
@@ -846,22 +998,33 @@ TEST_F(RdpWorker, I_GatewayCredentialUsesTheSameDelivery) {
             gw.kill();
             gw.waitForFinished(2000);
         }
-        ASSERT_TRUE(pump([&] { return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) || core.sawState(pb::WORKER_CONNECTION_STATE_FAILED); }, 30s)) << core.dump();
+        ASSERT_TRUE(pump(
+            [&] {
+                return core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED) ||
+                       core.sawState(pb::WORKER_CONNECTION_STATE_FAILED);
+            },
+            30s))
+            << core.dump();
         EXPECT_FALSE(core.sawState(pb::WORKER_CONNECTION_STATE_CONNECTED)) << "there is no gateway behind that port";
         // the gateway's certificate went through core, flagged as the gateway's
         const auto* id = core.find([](const auto& e) { return e.has_peer_identity_observed(); });
         ASSERT_NE(id, nullptr) << core.dump();
         EXPECT_TRUE(id->peer_identity_observed().gateway());
-        EXPECT_EQ(core.find([](const auto& e) { return e.has_peer_identity_observed() && !e.peer_identity_observed().gateway(); }), nullptr)
+        EXPECT_EQ(core.find([](const auto& e) {
+            return e.has_peer_identity_observed() && !e.peer_identity_observed().gateway();
+        }),
+                  nullptr)
             << "the target must not be contacted directly";
         // the gateway credential was asked for, with its own kind and account
         ASSERT_FALSE(core.credentialKinds.empty()) << core.dump();
-        for (const auto k : core.credentialKinds) EXPECT_EQ(k, pb::CREDENTIAL_KIND_GATEWAY_PASSWORD);
+        for (const auto k : core.credentialKinds)
+            EXPECT_EQ(k, pb::CREDENTIAL_KIND_GATEWAY_PASSWORD);
         const auto* req = core.find([](const auto& e) { return e.has_authentication_requested(); });
         EXPECT_EQ(req->authentication_requested().username_hint(), "gwuser");
         const auto* failed = core.state(pb::WORKER_CONNECTION_STATE_FAILED);
         ASSERT_NE(failed, nullptr);
-        if (expectAccepted) {  // taken from the descriptor and handed to FreeRDP: the failure is the gateway's, not ours
+        if (expectAccepted) {  // taken from the descriptor and handed to FreeRDP: the failure is the gateway's, not
+                               // ours
             EXPECT_NE(failed->error().code(), pb::ERROR_CODE_CANCELLED) << core.dump();
             EXPECT_FALSE(core.workerLog.contains("worker.credential_rejected"));
         } else {

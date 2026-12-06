@@ -16,7 +16,8 @@ void HoverFocusPolicy::onPointer(std::optional<SessionId> over, std::optional<Se
 }
 
 std::optional<SessionId> HoverFocusPolicy::poll(std::uint64_t nowNs) {
-    if (!candidate_ || buttonsDown_ || nowNs - since_ < config_.dwellNs) return std::nullopt;
+    if (!candidate_ || buttonsDown_ || nowNs - since_ < config_.dwellNs)
+        return std::nullopt;
     auto out = candidate_;
     candidate_.reset();
     return out;

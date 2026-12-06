@@ -1,14 +1,13 @@
 // remotewm-core entry point. See `remotewm-core --help`.
-#include <csignal>
-#include <cstdio>
-#include <iostream>
-#include <string>
-
 #include <unistd.h>
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QSocketNotifier>
+#include <csignal>
+#include <cstdio>
+#include <iostream>
+#include <string>
 
 #include "core.h"
 #include "remotewm/base/log.h"
@@ -36,21 +35,23 @@ int main(int argc, char** argv) {
     parser.addOption({"data-dir", "State directory (default $XDG_DATA_HOME/remotewm).", "dir"});
     parser.addOption({"worker-dir", "Directory containing remotewm-*-worker (default: next to remotewm-core).", "dir"});
     parser.addOption({"socket", "API socket path (default <runtime dir>/core.sock).", "path"});
-    parser.addOption({"vault-sealer",
-                      "secret-service (default) | passphrase-stdin | insecure-dev-file (UNPROTECTED key; tests/demos only).",
-                      "kind", "secret-service"});
+    parser.addOption(
+        {"vault-sealer",
+         "secret-service (default) | passphrase-stdin | insecure-dev-file (UNPROTECTED key; tests/demos only).", "kind",
+         "secret-service"});
     parser.addOption({"log-level", "trace|debug|info|warn|error", "level", "info"});
-    parser.addOption({"allow-inline-worker-credentials",
-                      "TEST ONLY: also run workers that do not declare accepts_fd_credentials and hand them secrets inline "
-                      "on the control channel. Never use outside tests."});
+    parser.addOption(
+        {"allow-inline-worker-credentials",
+         "TEST ONLY: also run workers that do not declare accepts_fd_credentials and hand them secrets inline "
+         "on the control channel. Never use outside tests."});
     parser.process(app);
 
     const QString lvl = parser.value("log-level");
     remotewm::log::setLevel(lvl == "trace"   ? remotewm::log::Level::Trace
-                       : lvl == "debug" ? remotewm::log::Level::Debug
-                       : lvl == "warn"  ? remotewm::log::Level::Warn
-                       : lvl == "error" ? remotewm::log::Level::Error
-                                        : remotewm::log::Level::Info);
+                            : lvl == "debug" ? remotewm::log::Level::Debug
+                            : lvl == "warn"  ? remotewm::log::Level::Warn
+                            : lvl == "error" ? remotewm::log::Level::Error
+                                             : remotewm::log::Level::Info);
 
     remotewm::core::Core::installLogRing();  // stderr + a bounded ring for `remotewm diagnostics collect`
     remotewm::core::Options opt;
@@ -60,8 +61,9 @@ int main(int argc, char** argv) {
     opt.vaultSealer = parser.value("vault-sealer");
     opt.allowInlineWorkerCredentials = parser.isSet("allow-inline-worker-credentials");
     if (opt.allowInlineWorkerCredentials)
-        remotewm::log::warn("core", "core.inline_worker_credentials_allowed",
-                       {{"warning", "TEST MODE: secrets may be sent inline to workers without accepts_fd_credentials"}});
+        remotewm::log::warn(
+            "core", "core.inline_worker_credentials_allowed",
+            {{"warning", "TEST MODE: secrets may be sent inline to workers without accepts_fd_credentials"}});
     if (opt.vaultSealer == "passphrase-stdin") {
         std::getline(std::cin, opt.passphrase);  // one line; never echoed or logged
     }

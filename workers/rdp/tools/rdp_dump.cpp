@@ -40,13 +40,15 @@ static SecureString readPassword() {
     }
     SecureString s(line);
     volatile char* v = line.data();
-    for (std::size_t i = 0; i < line.size(); ++i) v[i] = 0;
+    for (std::size_t i = 0; i < line.size(); ++i)
+        v[i] = 0;
     return s;
 }
 
 static bool writePpm(const std::string& path, const MemoryFrameSink::Snapshot& s) {
     std::ofstream f(path, std::ios::binary);
-    if (!f) return false;
+    if (!f)
+        return false;
     f << "P6\n" << s.width << " " << s.height << "\n255\n";
     std::string row(static_cast<std::size_t>(s.width) * 3, '\0');
     for (std::uint32_t y = 0; y < s.height; ++y) {
@@ -66,20 +68,35 @@ static bool asciiScancode(char c, std::uint8_t& sc, bool& shift) {
     static const char* rows[] = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"};
     static const std::uint8_t base[] = {0x02, 0x10, 0x1E, 0x2C};
     shift = false;
-    if (c >= 'A' && c <= 'Z') { shift = true; c = static_cast<char>(c - 'A' + 'a'); }
-    if (c == ' ') { sc = 0x39; return true; }
-    if (c == '\n') { sc = 0x1C; return true; }
+    if (c >= 'A' && c <= 'Z') {
+        shift = true;
+        c = static_cast<char>(c - 'A' + 'a');
+    }
+    if (c == ' ') {
+        sc = 0x39;
+        return true;
+    }
+    if (c == '\n') {
+        sc = 0x1C;
+        return true;
+    }
     for (int r = 0; r < 4; ++r)
-        if (const char* p = std::strchr(rows[r], c); p && c) { sc = static_cast<std::uint8_t>(base[r] + (p - rows[r])); return true; }
+        if (const char* p = std::strchr(rows[r], c); p && c) {
+            sc = static_cast<std::uint8_t>(base[r] + (p - rows[r]));
+            return true;
+        }
     return false;
 }
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::fprintf(stderr, "usage: %s <host> <port> <user> [--domain D] [--seconds N] [--out f.ppm] "
-                             "[--security nla|any|tls] [--pin HEX|--tofu] [--size WxH] [--type TEXT] [--click X,Y] [--verbose]\n"
-                             "  [--audio] [--monitors WxH+X+Y,...] [--resize WxH] [--drive DIR[:rw]] [--gateway HOST[:PORT]]\n"
-                             "password is read from stdin\n", argv[0]);
+        std::fprintf(
+            stderr,
+            "usage: %s <host> <port> <user> [--domain D] [--seconds N] [--out f.ppm] "
+            "[--security nla|any|tls] [--pin HEX|--tofu] [--size WxH] [--type TEXT] [--click X,Y] [--verbose]\n"
+            "  [--audio] [--monitors WxH+X+Y,...] [--resize WxH] [--drive DIR[:rw]] [--gateway HOST[:PORT]]\n"
+            "password is read from stdin\n",
+            argv[0]);
         return 2;
     }
     RdpConnectParams p;
@@ -97,20 +114,33 @@ int main(int argc, char** argv) {
     for (int i = 4; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
-        if (a == "--domain") p.domain = next();
-        else if (a == "--seconds") seconds = std::atoi(next().c_str());
-        else if (a == "--out") out = next();
-        else if (a == "--pin") p.pinnedCertSha256 = next();
-        else if (a == "--tofu") tofu = true;
-        else if (a == "--verbose") verbose = true;
-        else if (a == "--type") typeText = next();
-        else if (a == "--h264") h264 = parseGfxH264Option(next()).value_or(GfxH264Option::Auto);
+        if (a == "--domain")
+            p.domain = next();
+        else if (a == "--seconds")
+            seconds = std::atoi(next().c_str());
+        else if (a == "--out")
+            out = next();
+        else if (a == "--pin")
+            p.pinnedCertSha256 = next();
+        else if (a == "--tofu")
+            tofu = true;
+        else if (a == "--verbose")
+            verbose = true;
+        else if (a == "--type")
+            typeText = next();
+        else if (a == "--h264")
+            h264 = parseGfxH264Option(next()).value_or(GfxH264Option::Auto);
         else if (a == "--security") {
             const std::string v = next();
-            p.security = v == "tls" ? SecurityPolicy::TlsOnly : v == "any" ? SecurityPolicy::NlaOrTls : SecurityPolicy::NlaRequired;
+            p.security = v == "tls"   ? SecurityPolicy::TlsOnly
+                         : v == "any" ? SecurityPolicy::NlaOrTls
+                                      : SecurityPolicy::NlaRequired;
         } else if (a == "--size") {
             unsigned w = 0, h = 0;
-            if (std::sscanf(next().c_str(), "%ux%u", &w, &h) == 2) { p.width = w; p.height = h; }
+            if (std::sscanf(next().c_str(), "%ux%u", &w, &h) == 2) {
+                p.width = w;
+                p.height = h;
+            }
         } else if (a == "--audio") {
             p.audioPlayback = true;
         } else if (a == "--resize") {
@@ -119,7 +149,8 @@ int main(int argc, char** argv) {
             std::string v = next();
             for (std::size_t pos = 0; pos < v.size();) {
                 std::size_t comma = v.find(',', pos);
-                if (comma == std::string::npos) comma = v.size();
+                if (comma == std::string::npos)
+                    comma = v.size();
                 int w = 0, h = 0, x = 0, y = 0;
                 if (std::sscanf(v.substr(pos, comma - pos).c_str(), "%dx%d%d%d", &w, &h, &x, &y) == 4)
                     p.monitors.push_back(MonitorRequest{Rect{x, y, w, h}, p.monitors.empty(), 100});
@@ -128,7 +159,10 @@ int main(int argc, char** argv) {
         } else if (a == "--drive") {
             std::string v = next();
             p.drive.enabled = true;
-            if (v.size() > 3 && v.substr(v.size() - 3) == ":rw") { p.drive.readOnly = false; v.resize(v.size() - 3); }
+            if (v.size() > 3 && v.substr(v.size() - 3) == ":rw") {
+                p.drive.readOnly = false;
+                v.resize(v.size() - 3);
+            }
             p.drive.path = v;
         } else if (a == "--gateway") {
             std::string v = next();
@@ -155,11 +189,16 @@ int main(int argc, char** argv) {
     RdpCallbacks cb;
     cb.onState = [&](ConnectionState s, const std::optional<RdpError>& e) {
         std::printf("state=%s\n", toString(s));
-        if (s == ConnectionState::Connected) st = 1;
-        if (s == ConnectionState::Disconnected) { error = e; st = 2; }
+        if (s == ConnectionState::Connected)
+            st = 1;
+        if (s == ConnectionState::Disconnected) {
+            error = e;
+            st = 2;
+        }
     };
     cb.onCredentials = [&](const CredentialRequest& r) -> std::optional<Credentials> {
-        if (password.empty()) return std::nullopt;
+        if (password.empty())
+            return std::nullopt;
         Credentials c;
         c.username = r.usernameHint.empty() ? p.username : r.usernameHint;
         c.domain = p.domain;
@@ -168,35 +207,51 @@ int main(int argc, char** argv) {
     };
     cb.onCertificate = [&](const CertificateInfo& c) {
         std::printf("certificate fingerprint_sha256=%s pin=%s subject=\"%s\"\n", c.fingerprintSha256.c_str(),
-                    c.pin == PinStatus::Match ? "match" : c.pin == PinStatus::Mismatch ? "MISMATCH" : "none", c.subject.c_str());
+                    c.pin == PinStatus::Match      ? "match"
+                    : c.pin == PinStatus::Mismatch ? "MISMATCH"
+                                                   : "none",
+                    c.subject.c_str());
         if (c.pin == PinStatus::NoPin && !tofu)
-            std::fprintf(stderr, "unknown certificate; re-run with --pin %s (or --tofu to trust once)\n", c.fingerprintSha256.c_str());
+            std::fprintf(stderr, "unknown certificate; re-run with --pin %s (or --tofu to trust once)\n",
+                         c.fingerprintSha256.c_str());
         return tofu ? CertDecision::AcceptOnce : CertDecision::Reject;
     };
-    cb.onPointerShape = [](const PointerShape& s) { std::printf("pointer %ux%u hot=%u,%u\n", s.width, s.height, s.hotX, s.hotY); };
+    cb.onPointerShape = [](const PointerShape& s) {
+        std::printf("pointer %ux%u hot=%u,%u\n", s.width, s.height, s.hotX, s.hotY);
+    };
     cb.onRemoteClipboardFormats = [](const ClipFormatSet& f) {
         std::printf("remote clipboard formats: text=%d html=%d image=%d\n", f.text, f.html, f.image);
     };
     cb.onMonitorLayout = [](const MonitorLayout& l) {
-        std::printf("layout desktop=%ux%u matches_request=%d max_monitors=%u monitors=%zu\n", l.desktopWidth, l.desktopHeight,
-                    l.matchesRequest, l.maxMonitors, l.monitors.size());
+        std::printf("layout desktop=%ux%u matches_request=%d max_monitors=%u monitors=%zu\n", l.desktopWidth,
+                    l.desktopHeight, l.matchesRequest, l.maxMonitors, l.monitors.size());
     };
     cb.onDisplayRequestResult = [](const DisplayRequestResult& r) {
-        std::printf("display request applied=%d size=%ux%u %s\n", r.applied, r.width, r.height, r.status ? "" : r.status.error().message.c_str());
+        std::printf("display request applied=%d size=%ux%u %s\n", r.applied, r.width, r.height,
+                    r.status ? "" : r.status.error().message.c_str());
     };
     cb.onCapabilities = [](const RdpCapabilities& c) {
-        std::printf("caps disp=%d max_monitors=%u multimon=%d clipboard=%d audio=%d drive=%d\n", c.dynamicResolution, c.dispMaxMonitors,
-                    c.multiMonitor, c.clipboardText, c.audioPlayback, c.driveRedirection);
+        std::printf("caps disp=%d max_monitors=%u multimon=%d clipboard=%d audio=%d drive=%d\n", c.dynamicResolution,
+                    c.dispMaxMonitors, c.multiMonitor, c.clipboardText, c.audioPlayback, c.driveRedirection);
     };
     // --audio: PCM is counted and discarded (this tool never opens an audio device).
     struct CountingBackend : IAudioBackend {
-        Status open(const AudioFormat& f) override { std::printf("audio open %u Hz %u ch\n", f.sampleRate, f.channels); return {}; }
-        Status write(std::span<const std::uint8_t> pcm) override { total += pcm.size(); return {}; }
-        void close() override { std::printf("audio close, %llu bytes so far\n", static_cast<unsigned long long>(total)); }
+        Status open(const AudioFormat& f) override {
+            std::printf("audio open %u Hz %u ch\n", f.sampleRate, f.channels);
+            return {};
+        }
+        Status write(std::span<const std::uint8_t> pcm) override {
+            total += pcm.size();
+            return {};
+        }
+        void close() override {
+            std::printf("audio close, %llu bytes so far\n", static_cast<unsigned long long>(total));
+        }
         std::uint64_t total = 0;
     };
-    AudioPlayer player([] { return std::make_unique<CountingBackend>(); },
-                       [](const AudioStatus& a) { std::printf("audio state=%s negotiated=%d\n", toString(a.state), a.negotiated); });
+    AudioPlayer player(
+        [] { return std::make_unique<CountingBackend>(); },
+        [](const AudioStatus& a) { std::printf("audio state=%s negotiated=%d\n", toString(a.state), a.negotiated); });
     player.setMuted(false);
 
     RdpEngine engine(sink, cb, p.audioPlayback ? &player : nullptr);
@@ -210,14 +265,17 @@ int main(int argc, char** argv) {
         return 2;
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (st == 0 && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    while (st == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     int rc = 0;
     if (st == 1) {
         const auto c = engine.capabilities();
-        std::printf("connected freerdp=%s security=%s desktop=%ux%u gfx=%d disp=%d clipboard=%d suppress=%d audio=%d "
-                    "relmouse=%d unicode=%d h264=%d\n", c.freerdpVersion.c_str(), c.securityProtocol.c_str(), c.desktopWidth,
-                    c.desktopHeight, c.gfxPipeline, c.dynamicResolution, c.clipboardText, c.suppressOutput, c.audioPlayback,
-                    c.relativeMouse, c.unicodeInput, c.gfxH264);
+        std::printf(
+            "connected freerdp=%s security=%s desktop=%ux%u gfx=%d disp=%d clipboard=%d suppress=%d audio=%d "
+            "relmouse=%d unicode=%d h264=%d\n",
+            c.freerdpVersion.c_str(), c.securityProtocol.c_str(), c.desktopWidth, c.desktopHeight, c.gfxPipeline,
+            c.dynamicResolution, c.clipboardText, c.suppressOutput, c.audioPlayback, c.relativeMouse, c.unicodeInput,
+            c.gfxH264);
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         if (clickX >= 0) {
             const auto x = static_cast<std::uint16_t>(clickX), y = static_cast<std::uint16_t>(clickY);
@@ -228,11 +286,14 @@ int main(int argc, char** argv) {
         for (char ch : typeText) {
             std::uint8_t sc = 0;
             bool shift = false;
-            if (!asciiScancode(ch, sc, shift)) continue;
-            if (shift) (void)engine.sendKey(0x2A, false, true);
+            if (!asciiScancode(ch, sc, shift))
+                continue;
+            if (shift)
+                (void)engine.sendKey(0x2A, false, true);
             (void)engine.sendKey(sc, false, true);
             (void)engine.sendKey(sc, false, false);
-            if (shift) (void)engine.sendKey(0x2A, false, false);
+            if (shift)
+                (void)engine.sendKey(0x2A, false, false);
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
         (void)engine.releaseAllKeys();
@@ -242,25 +303,35 @@ int main(int argc, char** argv) {
             std::printf("resize request: %s\n", rs ? "sent" : rs.error().message.c_str());
         }
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-        while (st == 1 && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        while (st == 1 && std::chrono::steady_clock::now() < end)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
         const auto snap = sink.snapshot();
-        if (snap.width && writePpm(out, snap)) std::printf("wrote %s (%ux%u)\n", out.c_str(), snap.width, snap.height);
-        else { std::fprintf(stderr, "could not write %s\n", out.c_str()); rc = 1; }
+        if (snap.width && writePpm(out, snap))
+            std::printf("wrote %s (%ux%u)\n", out.c_str(), snap.width, snap.height);
+        else {
+            std::fprintf(stderr, "could not write %s\n", out.c_str());
+            rc = 1;
+        }
     }
     engine.stop();
     const auto m = engine.metrics();
     std::printf("frames=%llu rects=%llu pixels=%llu dropped=%llu bytes_in=%lld bytes_out=%lld rtt_ms=n/a\n",
                 static_cast<unsigned long long>(m.frames), static_cast<unsigned long long>(m.damageRects),
                 static_cast<unsigned long long>(m.damagePixels), static_cast<unsigned long long>(m.droppedRects),
-                m.bytesIn ? static_cast<long long>(*m.bytesIn) : -1LL, m.bytesOut ? static_cast<long long>(*m.bytesOut) : -1LL);
+                m.bytesIn ? static_cast<long long>(*m.bytesIn) : -1LL,
+                m.bytesOut ? static_cast<long long>(*m.bytesOut) : -1LL);
     if (error) {
         std::fprintf(stderr, "error: %s kind=%s: %s\n", remotewm::toString(error->error.code), toString(error->kind),
                      error->error.message.c_str());
         switch (error->kind) {
-            case RdpErrorKind::Authentication: return 10;
-            case RdpErrorKind::Identity: return 11;
-            case RdpErrorKind::Network: return 12;
-            default: return 1;
+            case RdpErrorKind::Authentication:
+                return 10;
+            case RdpErrorKind::Identity:
+                return 11;
+            case RdpErrorKind::Network:
+                return 12;
+            default:
+                return 1;
         }
     }
     return rc;

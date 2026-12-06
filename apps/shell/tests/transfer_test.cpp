@@ -24,13 +24,15 @@ namespace {
 void pumpFor(int ms) {
     QElapsedTimer t;
     t.start();
-    while (t.elapsed() < ms) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    while (t.elapsed() < ms)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
 }
 bool until(const std::function<bool()>& pred, int ms = 3000) {
     QElapsedTimer t;
     t.start();
     while (t.elapsed() < ms) {
-        if (pred()) return true;
+        if (pred())
+            return true;
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
     }
     return pred();
@@ -70,7 +72,8 @@ struct Rig {
     }
     QVariantList urls(std::initializer_list<QString> paths) {
         QVariantList out;
-        for (const QString& p : paths) out.push_back(QUrl::fromLocalFile(p));
+        for (const QString& p : paths)
+            out.push_back(QUrl::fromLocalFile(p));
         return out;
     }
     static QVariantMap win(const QString& id) { return {{"windowId", id}}; }
@@ -96,7 +99,8 @@ TEST(Transfers, BadgeSaysWhatADropWouldDoPerTier) {
     EXPECT_FALSE(r.xfer.drop(Rig::win("mac:1"), r.urls({r.fileA}), 1, 1, 1, 1));
     EXPECT_TRUE(r.backend.transferRequests.isEmpty()) << "a refused drop sends nothing";
     // Remote URLs are refused as a whole; so is everything under the shield.
-    d = r.xfer.dragEnter(Rig::win("forge:5"), {QUrl("https://example.com/x.zip"), QUrl::fromLocalFile(r.fileA)}, {}, 10, 10);
+    d = r.xfer.dragEnter(Rig::win("forge:5"), {QUrl("https://example.com/x.zip"), QUrl::fromLocalFile(r.fileA)}, {}, 10,
+                         10);
     EXPECT_EQ(d.value("text").toString(), "Only local files can be dropped");
     r.xfer.dragLeave();
     r.backend.setShield(true);
@@ -135,9 +139,17 @@ TEST(Transfers, HoverStartsSpeculativelyLeaveCancelsDropCommits) {
         << "a committed speculative transfer is not cancelled when the drag ends";
     // The landing marker sits where the drop happened, in that window.
     const QString id = QStringLiteral("%1").arg(3, 32, 16, QLatin1Char('0'));
-    r.backend.setTransfers({QVariantMap{{"id", id}, {"state", "transferring"}, {"files", 1}, {"totalBytes", 1500.0}, {"bytesDone", 300.0},
-                                        {"firstName", "report.pdf"}, {"direction", "to_remote"}, {"progress", 0.2}, {"active", true},
-                                        {"createdMs", 1.0}, {"stateDetail", "Copying — drops when ready"}}});
+    r.backend.setTransfers({QVariantMap{{"id", id},
+                                        {"state", "transferring"},
+                                        {"files", 1},
+                                        {"totalBytes", 1500.0},
+                                        {"bytesDone", 300.0},
+                                        {"firstName", "report.pdf"},
+                                        {"direction", "to_remote"},
+                                        {"progress", 0.2},
+                                        {"active", true},
+                                        {"createdMs", 1.0},
+                                        {"stateDetail", "Copying — drops when ready"}}});
     ASSERT_EQ(r.xfer.markers().size(), 1);
     const QVariantMap m = r.xfer.markers()[0].toMap();
     EXPECT_EQ(m.value("windowId").toString(), "forge:5");
@@ -153,7 +165,8 @@ TEST(Transfers, HoverStartsSpeculativelyLeaveCancelsDropCommits) {
     row["active"] = false;
     row["bytesDone"] = 1500.0;
     r.backend.setTransfers({row});
-    ASSERT_TRUE(until([&] { return !r.xfer.markers().isEmpty() && r.xfer.markers()[0].toMap().value("collapsed").toBool(); }));
+    ASSERT_TRUE(
+        until([&] { return !r.xfer.markers().isEmpty() && r.xfer.markers()[0].toMap().value("collapsed").toBool(); }));
     ASSERT_TRUE(until([&] { return r.xfer.markers().isEmpty(); }));
     EXPECT_EQ(r.xfer.activeCount(), 0);
 }
@@ -172,7 +185,8 @@ TEST(Transfers, DropWithoutHoverAndOnACroppedRemoteAppWindow) {
     // A drop answered with an error: no marker, a notice.
     r.backend.transferResponder = [](const QVariantMap&) { return QVariantMap{}; };
     bool noticed = false;
-    QObject::connect(&r.backend, &ShellBackend::notification, [&](const QString&, const QString& title, const QString&) { noticed = title == "Drop failed"; });
+    QObject::connect(&r.backend, &ShellBackend::notification,
+                     [&](const QString&, const QString& title, const QString&) { noticed = title == "Drop failed"; });
     r.xfer.drop(Rig::win("forge:5"), r.urls({r.fileA}), 1, 1, 1, 1);
     EXPECT_TRUE(noticed);
 }
@@ -180,9 +194,16 @@ TEST(Transfers, DropWithoutHoverAndOnACroppedRemoteAppWindow) {
 TEST(Transfers, CrossZoneConfirmationIsAskedAndAnswered) {
     Rig r;
     const QString id(32, QLatin1Char('a'));
-    const QVariantMap row{{"id", id}, {"state", "awaiting_confirmation"}, {"sourceName", "This computer"}, {"targetName", "win"},
-                          {"sourceZone", "personal"}, {"targetZone", "work"}, {"files", 2}, {"totalBytes", 4000.0},
-                          {"confirmationText", "Copy 2 files (4.0 KB) from This computer (personal) to win (work)?"}, {"active", true}};
+    const QVariantMap row{{"id", id},
+                          {"state", "awaiting_confirmation"},
+                          {"sourceName", "This computer"},
+                          {"targetName", "win"},
+                          {"sourceZone", "personal"},
+                          {"targetZone", "work"},
+                          {"files", 2},
+                          {"totalBytes", 4000.0},
+                          {"confirmationText", "Copy 2 files (4.0 KB) from This computer (personal) to win (work)?"},
+                          {"active", true}};
     r.backend.setTransfers({row});
     EXPECT_EQ(r.xfer.confirmation().value("id").toString(), id) << "a waiting transfer opens the dialog";
     r.xfer.confirm(id, true);
@@ -211,7 +232,8 @@ TEST(Transfers, DragOutStartsALocalDragWithTheStagedFiles) {
     ASSERT_TRUE(r.backend.log.contains("drag_out:" + FakeBackend::sessionIdFor("forge") + ":5:799,300:1"));
     ASSERT_EQ(r.backend.heldTags.size(), 1);
     const QString id(32, QLatin1Char('d'));
-    QVariantMap row{{"id", id}, {"state", "preparing"}, {"direction", "from_remote"}, {"files", 2}, {"sourceName", "forge"}, {"active", true}};
+    QVariantMap row{{"id", id},   {"state", "preparing"},  {"direction", "from_remote"},
+                    {"files", 2}, {"sourceName", "forge"}, {"active", true}};
     r.backend.answerTransfer(r.backend.heldTags[0], row);
     pumpFor(20);
     EXPECT_TRUE(seen.urls().isEmpty()) << "no local drag before the manifest is known";
@@ -221,7 +243,8 @@ TEST(Transfers, DragOutStartsALocalDragWithTheStagedFiles) {
     ASSERT_TRUE(until([&] { return r.backend.log.contains("end_drag_out:" + id + ":1"); }));
     EXPECT_EQ(seen.urls().size(), 2);
     EXPECT_EQ(seen.urls()[0].toLocalFile(), "/cache/remotewm/drops/x/files/a.txt");
-    EXPECT_EQ(seen.data("application/x-remotewm-transfer"), id.toLatin1()) << "another remote window of this shell can relay it";
+    EXPECT_EQ(seen.data("application/x-remotewm-transfer"), id.toLatin1())
+        << "another remote window of this shell can relay it";
     EXPECT_FALSE(r.xfer.dragOutActive());
 
     // Released before the files were known: nothing is dropped.
@@ -240,10 +263,18 @@ TEST(Transfers, DragOutStartsALocalDragWithTheStagedFiles) {
 TEST(Transfers, ReceivedFilesAreAnnouncedAndRdpCopiesLandOnTheClipboard) {
     Rig r;
     QString received;
-    QObject::connect(&r.xfer, &TransferController::filesReceived, [&](const QString& id, const QStringList&, const QString&) { received = id; });
+    QObject::connect(&r.xfer, &TransferController::filesReceived,
+                     [&](const QString& id, const QStringList&, const QString&) { received = id; });
     const QString id(32, QLatin1Char('f'));
-    QVariantMap row{{"id", id}, {"state", "transferring"}, {"direction", "from_remote"}, {"mechanism", "rdp_clipboard_in"}, {"files", 1},
-                    {"sourceName", "win"}, {"localPaths", QStringList{r.fileA}}, {"stagingDir", r.dir.path()}, {"active", true}};
+    QVariantMap row{{"id", id},
+                    {"state", "transferring"},
+                    {"direction", "from_remote"},
+                    {"mechanism", "rdp_clipboard_in"},
+                    {"files", 1},
+                    {"sourceName", "win"},
+                    {"localPaths", QStringList{r.fileA}},
+                    {"stagingDir", r.dir.path()},
+                    {"active", true}};
     r.backend.setTransfers({row});
     EXPECT_TRUE(received.isEmpty());
     row["state"] = "complete";
@@ -277,7 +308,8 @@ TEST(Transfers, QmlPiecesRenderWithRealRows) {
             TransfersTray { objectName: "tray"; x: 700; y: 520; height: 40 }
             TransferBadge { anchors.fill: parent }
             TransferConfirmDialog { anchors.fill: parent }
-        })", QUrl("qrc:/transfer_test.qml"));
+        })",
+                    QUrl("qrc:/transfer_test.qml"));
     ASSERT_FALSE(engine.rootObjects().isEmpty());
     auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
     ASSERT_TRUE(window);
@@ -286,9 +318,19 @@ TEST(Transfers, QmlPiecesRenderWithRealRows) {
     EXPECT_FALSE(tray->isVisible()) << "no transfers: no tray";
     ASSERT_TRUE(r.xfer.drop(Rig::win("forge:5"), r.urls({r.fileA}), 10, 10, 100, 80));
     const QString id = QStringLiteral("%1").arg(1, 32, 16, QLatin1Char('0'));
-    r.backend.setTransfers({QVariantMap{{"id", id}, {"state", "transferring"}, {"files", 3}, {"totalBytes", 3e9}, {"bytesDone", 1e9},
-                                        {"direction", "to_remote"}, {"progress", 0.33}, {"active", true}, {"rate", 1.1e8}, {"etaMs", 18000.0},
-                                        {"sourceName", "This computer"}, {"targetName", "forge"}, {"createdMs", 1.0}}});
+    r.backend.setTransfers({QVariantMap{{"id", id},
+                                        {"state", "transferring"},
+                                        {"files", 3},
+                                        {"totalBytes", 3e9},
+                                        {"bytesDone", 1e9},
+                                        {"direction", "to_remote"},
+                                        {"progress", 0.33},
+                                        {"active", true},
+                                        {"rate", 1.1e8},
+                                        {"etaMs", 18000.0},
+                                        {"sourceName", "This computer"},
+                                        {"targetName", "forge"},
+                                        {"createdMs", 1.0}}});
     pumpFor(50);
     EXPECT_TRUE(tray->isVisible());
     auto* badge = window->findChild<QQuickItem*>("transferBadge");
@@ -302,9 +344,14 @@ TEST(Transfers, QmlPiecesRenderWithRealRows) {
     auto* confirm = window->findChild<QQuickItem*>("transferConfirm");
     ASSERT_TRUE(confirm);
     EXPECT_FALSE(confirm->isVisible());
-    r.backend.requestConfirmation(QVariantMap{{"id", QString(32, QLatin1Char('c'))}, {"state", "awaiting_confirmation"}, {"files", 2},
-                                              {"sourceName", "This computer"}, {"targetName", "win"}, {"sourceZone", "personal"},
-                                              {"targetZone", "work"}, {"totalBytes", 5000.0}});
+    r.backend.requestConfirmation(QVariantMap{{"id", QString(32, QLatin1Char('c'))},
+                                              {"state", "awaiting_confirmation"},
+                                              {"files", 2},
+                                              {"sourceName", "This computer"},
+                                              {"targetName", "win"},
+                                              {"sourceZone", "personal"},
+                                              {"targetZone", "work"},
+                                              {"totalBytes", 5000.0}});
     pumpFor(20);
     EXPECT_TRUE(confirm->isVisible());
 }
@@ -312,9 +359,14 @@ TEST(Transfers, QmlPiecesRenderWithRealRows) {
 TEST(Transfers, ADragOutDroppedOnAnotherHostIsARelayOnItsOwnHostAPlainDrop) {
     Rig r;
     const QString src(32, QLatin1Char('a'));
-    r.backend.setTransfers({QVariantMap{{"id", src}, {"state", "complete"}, {"direction", "from_remote"}, {"files", 1},
-                                        {"sourceSessionId", FakeBackend::sessionIdFor("forge")}, {"sourceName", "forge"},
-                                        {"localPaths", QStringList{r.fileA}}, {"active", false}}});
+    r.backend.setTransfers({QVariantMap{{"id", src},
+                                        {"state", "complete"},
+                                        {"direction", "from_remote"},
+                                        {"files", 1},
+                                        {"sourceSessionId", FakeBackend::sessionIdFor("forge")},
+                                        {"sourceName", "forge"},
+                                        {"localPaths", QStringList{r.fileA}},
+                                        {"active", false}}});
     // Onto another host: a relay (no paths, the source transfer).
     ASSERT_TRUE(r.xfer.drop(Rig::win("win:7"), r.urls({r.fileA}), 310, 210, 5, 5, src));
     QVariantMap req = r.backend.transferRequests.last().toMap();

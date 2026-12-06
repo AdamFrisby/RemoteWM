@@ -1,7 +1,7 @@
 // remotewm-companion persistent state and scopes: enrolled controllers (pinned certificate fingerprints + scopes),
 // one-time enrolment codes, the endpoint's own TLS identity, the audit log. Portable (POSIX and Windows);
-// shared by remotewm-companion and remotewm-host (hosts/remotewm-host). Split out of relay.h so that it does not pull in
-// libs/wol or libs/projection.
+// shared by remotewm-companion and remotewm-host (hosts/remotewm-host). Split out of relay.h so that it does not pull
+// in libs/wol or libs/projection.
 #pragma once
 #include <chrono>
 #include <cstdint>
@@ -52,7 +52,8 @@ public:
     Status revokeController(const std::string& fingerprintPrefix);
 
     // Returns the one-time code to show to the user (never stored: only its derived key is).
-    Result<std::string> createEnrolmentCode(const std::vector<int>& scopes, std::chrono::seconds ttl, std::int64_t nowUnixMs);
+    Result<std::string> createEnrolmentCode(const std::vector<int>& scopes, std::chrono::seconds ttl,
+                                            std::int64_t nowUnixMs);
     // Consumes a pending enrolment whose proof matches. Unauthenticated otherwise (and the
     // failure is counted against all pending codes; 5 failures invalidate a code).
     Result<Controller> completeEnrolment(const tls::Bytes32& exporter, std::string_view clientProof,

@@ -1,6 +1,7 @@
 // Shared fixture: Xvfb + openbox + clients + remotewm-seamless-agent (integration tests, label: integration).
 #pragma once
 #include <fcntl.h>
+#include <gtest/gtest.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -17,36 +18,41 @@
 #include <string>
 #include <vector>
 
-#include <gtest/gtest.h>
-
 #include "remotewm/seamless/agent_client.h"
 #include "remotewm/seamless/protocol.h"
 #include "remotewm/seamless/tracker.h"
-
 
 namespace remotewm::seamless::testing_support {
 
 inline pid_t spawn(const std::vector<std::string>& argv, const std::string& display, int in = -1, int out = -1) {
     const pid_t pid = fork();
-    if (pid != 0) return pid;
-    if (!display.empty()) setenv("DISPLAY", display.c_str(), 1);
-    if (in >= 0) dup2(in, STDIN_FILENO);
+    if (pid != 0)
+        return pid;
+    if (!display.empty())
+        setenv("DISPLAY", display.c_str(), 1);
+    if (in >= 0)
+        dup2(in, STDIN_FILENO);
     const int nul = open("/dev/null", O_WRONLY);
     dup2(out >= 0 ? out : nul, STDOUT_FILENO);
-    if (!getenv("REMOTEWM_TEST_VERBOSE")) dup2(nul, STDERR_FILENO);
-    for (int fd = 3; fd < 256; ++fd) close(fd);
+    if (!getenv("REMOTEWM_TEST_VERBOSE"))
+        dup2(nul, STDERR_FILENO);
+    for (int fd = 3; fd < 256; ++fd)
+        close(fd);
     std::vector<char*> args;
-    for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+    for (const auto& a : argv)
+        args.push_back(const_cast<char*>(a.c_str()));
     args.push_back(nullptr);
     execvp(args[0], args.data());
     _exit(127);
 }
 
 inline void reap(pid_t pid) {
-    if (pid <= 0) return;
+    if (pid <= 0)
+        return;
     kill(pid, SIGTERM);
     for (int i = 0; i < 50; ++i) {
-        if (waitpid(pid, nullptr, WNOHANG) != 0) return;
+        if (waitpid(pid, nullptr, WNOHANG) != 0)
+            return;
         usleep(20000);
     }
     kill(pid, SIGKILL);
@@ -61,14 +67,16 @@ class AgentFixture : public ::testing::Test {
 protected:
     void SetUp() override {
         for (const char* p : {"Xvfb", "openbox", "xterm"})
-            if (!haveProgram(p)) GTEST_SKIP() << p << " not installed";
+            if (!haveProgram(p))
+                GTEST_SKIP() << p << " not installed";
         int displayPipe[2];
         ASSERT_EQ(pipe(displayPipe), 0);
         // -displayfd picks a free display number and tells us once the server is ready.
         const pid_t pid = fork();
         if (pid == 0) {
             dup2(displayPipe[1], 3);
-            for (int fd = 4; fd < 256; ++fd) close(fd);
+            for (int fd = 4; fd < 256; ++fd)
+                close(fd);
             const int nul = open("/dev/null", O_WRONLY);
             dup2(nul, STDERR_FILENO);
             execlp("Xvfb", "Xvfb", "-displayfd", "3", "-screen", "0", "1280x800x24", "-nolisten", "tcp",
@@ -88,10 +96,13 @@ protected:
     }
 
     void TearDown() override {
-        if (toAgent_ >= 0) close(toAgent_);
-        if (fromAgent_ >= 0) close(fromAgent_);
+        if (toAgent_ >= 0)
+            close(toAgent_);
+        if (fromAgent_ >= 0)
+            close(fromAgent_);
         reap(agent_);
-        for (pid_t p : clients_) reap(p);
+        for (pid_t p : clients_)
+            reap(p);
         reap(openbox_);
         reap(xvfb_);
     }
@@ -149,22 +160,29 @@ protected:
                     results_[res->req] = *res;
                 }
             }
-            if (pred()) return true;
-            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                  deadline - std::chrono::steady_clock::now()).count();
-            if (left <= 0) return false;
+            if (pred())
+                return true;
+            const auto left =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now())
+                    .count();
+            if (left <= 0)
+                return false;
             pollfd p{fromAgent_, POLLIN, 0};
-            if (poll(&p, 1, static_cast<int>(left)) <= 0) return false;
+            if (poll(&p, 1, static_cast<int>(left)) <= 0)
+                return false;
             char buf[65536];
             const ssize_t n = read(fromAgent_, buf, sizeof buf);
-            if (n <= 0) return false;
-            if (!framer_.feed(std::string_view(buf, static_cast<std::size_t>(n)))) return false;
+            if (n <= 0)
+                return false;
+            if (!framer_.feed(std::string_view(buf, static_cast<std::size_t>(n))))
+                return false;
         }
     }
 
     const TrackedWindow* byTitle(const std::string& title) const {
         for (const auto& [_, t] : tracker_.windows())
-            if (t.window.title == title && t.role == SurfaceRole::TopLevel) return &t;
+            if (t.window.title == title && t.role == SurfaceRole::TopLevel)
+                return &t;
         return nullptr;
     }
 

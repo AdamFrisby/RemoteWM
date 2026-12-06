@@ -27,7 +27,7 @@ struct EncodedFrame {
     std::vector<std::uint8_t> payload;  // codec bitstream (no envelope)
     bool keyframe = false;
     std::uint64_t encodeStartNs = 0, encodeDoneNs = 0;
-    std::uint32_t tiles = 0;            // tile codecs: tiles sent
+    std::uint32_t tiles = 0;                    // tile codecs: tiles sent
     std::uint64_t convertNs = 0, uploadNs = 0;  // video codecs: CPU colour conversion, upload to the GPU surface
 };
 
@@ -35,13 +35,13 @@ struct EncoderConfig {
     Codec codec = Codec::TilesLz4;
     std::uint32_t width = 0, height = 0;
     std::uint32_t fps = 60;
-    std::uint32_t bitrateKbps = 40'000;    // video codecs: rate-control target
-    std::uint32_t vbvFrames = 2;           // VBV size in frames of the target rate (1 = strict CBR-ish)
-    std::string rateControl = "VBR";       // VBR | CBR | CQP
-    std::uint32_t qp = 22;                 // CQP
-    bool hardware = true;                  // VAAPI (false: OpenH264 for H.264)
+    std::uint32_t bitrateKbps = 40'000;  // video codecs: rate-control target
+    std::uint32_t vbvFrames = 2;         // VBV size in frames of the target rate (1 = strict CBR-ish)
+    std::string rateControl = "VBR";     // VBR | CBR | CQP
+    std::uint32_t qp = 22;               // CQP
+    bool hardware = true;                // VAAPI (false: OpenH264 for H.264)
     std::string device = "/dev/dri/renderD128";
-    std::uint32_t threads = 4;             // colour conversion / tile compression
+    std::uint32_t threads = 4;  // colour conversion / tile compression
     std::uint32_t slices = 1;
 };
 
@@ -64,10 +64,10 @@ struct DecodeTarget {
 };
 
 struct DecodeResult {
-    bool full = true;            // whole target rewritten (video codecs); else `damage`
-    std::vector<Rect> damage;    // tile codecs
-    bool produced = true;        // false: decoder consumed input but has no picture yet
-    std::uint64_t convertNs = 0; // time spent in readback + colour conversion (part of decode)
+    bool full = true;              // whole target rewritten (video codecs); else `damage`
+    std::vector<Rect> damage;      // tile codecs
+    bool produced = true;          // false: decoder consumed input but has no picture yet
+    std::uint64_t convertNs = 0;   // time spent in readback + colour conversion (part of decode)
     std::uint64_t readbackNs = 0;  // of which: GPU surface -> CPU memory
 };
 
@@ -75,12 +75,14 @@ class Decoder {
 public:
     virtual ~Decoder() = default;
     // `target` holds the previous frame's pixels (tile codecs only update damaged tiles).
-    virtual Result<DecodeResult> decode(std::span<const std::uint8_t> payload, bool keyframe, const DecodeTarget& target) = 0;
+    virtual Result<DecodeResult> decode(std::span<const std::uint8_t> payload, bool keyframe,
+                                        const DecodeTarget& target) = 0;
     virtual std::string describe() const = 0;
 };
 
 Result<std::unique_ptr<Encoder>> makeEncoder(const EncoderConfig& cfg);
 Result<std::unique_ptr<Decoder>> makeDecoder(Codec codec, std::uint32_t width, std::uint32_t height, bool hardware,
-                                             const std::string& device = "/dev/dri/renderD128", std::uint32_t threads = 4);
+                                             const std::string& device = "/dev/dri/renderD128",
+                                             std::uint32_t threads = 4);
 
 }  // namespace remotewm::stream

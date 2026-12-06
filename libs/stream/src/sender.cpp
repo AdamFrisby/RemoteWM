@@ -40,7 +40,11 @@ int pollFor(PollFd* p, unsigned n, std::uint64_t ns) {
 
 struct Mailbox {
     std::mutex m;
-    struct Item { Codec codec; bool key; std::vector<std::uint8_t> bytes; };
+    struct Item {
+        Codec codec;
+        bool key;
+        std::vector<std::uint8_t> bytes;
+    };
     std::deque<Item> frames;
     Waker waker;
 };
@@ -67,7 +71,8 @@ struct Shared {
 };
 
 void say(const SenderOptions& o, const std::string& s) {
-    if (o.log) o.log(s);
+    if (o.log)
+        o.log(s);
 }
 
 void captureLoop(const SenderOptions& o, CaptureSource& cap, Shared& sh, Mailbox& mb, const std::atomic<bool>& stop,
@@ -110,12 +115,15 @@ void captureLoop(const SenderOptions& o, CaptureSource& cap, Shared& sh, Mailbox
         }
         if (sh.configChanged.exchange(false)) {
             std::lock_guard lk(sh.cfgMu);
-            if (sh.cfg.codec != Codec::None) ec.codec = sh.cfg.codec;
-            if (sh.cfg.bitrateKbps) ec.bitrateKbps = sh.cfg.bitrateKbps;
+            if (sh.cfg.codec != Codec::None)
+                ec.codec = sh.cfg.codec;
+            if (sh.cfg.bitrateKbps)
+                ec.bitrateKbps = sh.cfg.bitrateKbps;
             makeEnc();
             cap.markAllDamaged();
         }
-        if (!enc) return;
+        if (!enc)
+            return;
         cap.pump();
         if (auto s = cap.takeCursorShape()) {
             std::lock_guard lk(sh.shapeMu);
@@ -137,10 +145,13 @@ void captureLoop(const SenderOptions& o, CaptureSource& cap, Shared& sh, Mailbox
             std::lock_guard lk(sh.lostMu);
             lost.swap(sh.lost);
         }
-        if (!lost.empty()) enc->resync(lost);
-        if (key) cap.markAllDamaged();
+        if (!lost.empty())
+            enc->resync(lost);
+        if (key)
+            cap.markAllDamaged();
         const std::uint64_t now = nowNs();
-        frameTokens = std::min(3.0, frameTokens + static_cast<double>(now - tokenNs) / static_cast<double>(minIntervalNs));
+        frameTokens =
+            std::min(3.0, frameTokens + static_cast<double>(now - tokenNs) / static_cast<double>(minIntervalNs));
         tokenNs = now;
         if (cap.damagePending() || !lost.empty()) {
             if (sh.netBacklog.load() > kBacklogPackets) {
@@ -169,7 +180,8 @@ void captureLoop(const SenderOptions& o, CaptureSource& cap, Shared& sh, Mailbox
                 say(o, "encode: " + e.error().message);
                 continue;
             }
-            if (e->payload.empty() || (isTileCodec(ec.codec) && e->tiles == 0 && !forceKey)) continue;  // nothing changed
+            if (e->payload.empty() || (isTileCodec(ec.codec) && e->tiles == 0 && !forceKey))
+                continue;  // nothing changed
             env.codec = ec.codec;
             env.flags = e->keyframe ? kVideoFlagKeyframe : 0;
             env.width = cap.width();
@@ -192,8 +204,9 @@ void captureLoop(const SenderOptions& o, CaptureSource& cap, Shared& sh, Mailbox
         }
         if (o.verbose && now - statNs > 5'000'000'000ull) {
             char line[160];
-            std::snprintf(line, sizeof line, "%llu frames, %.1f MB, encode avg %.2f ms", static_cast<unsigned long long>(frames),
-                          static_cast<double>(bytes) / 1e6, frames ? static_cast<double>(encNs) / 1e6 / static_cast<double>(frames) : 0.0);
+            std::snprintf(line, sizeof line, "%llu frames, %.1f MB, encode avg %.2f ms",
+                          static_cast<unsigned long long>(frames), static_cast<double>(bytes) / 1e6,
+                          frames ? static_cast<double>(encNs) / 1e6 / static_cast<double>(frames) : 0.0);
             say(o, line);
             statNs = now;
         }
@@ -210,12 +223,14 @@ void captureLoop(const SenderOptions& o, CaptureSource& cap, Shared& sh, Mailbox
 Waker::Waker() {
     // A connected pair of loopback UDP sockets: WSAPoll can wait on the receiving one.
     SOCKET r = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP), w = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (r == INVALID_SOCKET || w == INVALID_SOCKET) return;
+    if (r == INVALID_SOCKET || w == INVALID_SOCKET)
+        return;
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     int len = sizeof a;
-    if (::bind(r, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || ::getsockname(r, reinterpret_cast<sockaddr*>(&a), &len) != 0 ||
+    if (::bind(r, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 ||
+        ::getsockname(r, reinterpret_cast<sockaddr*>(&a), &len) != 0 ||
         ::connect(w, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) {
         ::closesocket(r);
         ::closesocket(w);
@@ -233,12 +248,15 @@ Waker::Waker() {
     wfd_ = static_cast<int>(w);
 }
 Waker::~Waker() {
-    if (rfd_ >= 0) ::closesocket(static_cast<SOCKET>(rfd_));
-    if (wfd_ >= 0) ::closesocket(static_cast<SOCKET>(wfd_));
+    if (rfd_ >= 0)
+        ::closesocket(static_cast<SOCKET>(rfd_));
+    if (wfd_ >= 0)
+        ::closesocket(static_cast<SOCKET>(wfd_));
 }
 void Waker::wake() const {
     const char one = 1;
-    if (wfd_ >= 0) ::send(static_cast<SOCKET>(wfd_), &one, 1, 0);
+    if (wfd_ >= 0)
+        ::send(static_cast<SOCKET>(wfd_), &one, 1, 0);
 }
 void Waker::drain() const {
     char buf[64];
@@ -247,9 +265,12 @@ void Waker::drain() const {
         }
 }
 #else
-Waker::Waker() { rfd_ = wfd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC); }
+Waker::Waker() {
+    rfd_ = wfd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+}
 Waker::~Waker() {
-    if (rfd_ >= 0) ::close(rfd_);
+    if (rfd_ >= 0)
+        ::close(rfd_);
 }
 void Waker::wake() const {
     std::uint64_t one = 1;
@@ -263,23 +284,29 @@ void Waker::drain() const {
 
 const char* toString(SenderExit e) noexcept {
     switch (e) {
-        case SenderExit::Stopped: return "stopped";
-        case SenderExit::TransportFailed: return "transport failed";
-        case SenderExit::PeerGone: return "client gone";
-        case SenderExit::NoPeer: return "no client arrived";
-        case SenderExit::EncoderFailed: return "encoder failed";
+        case SenderExit::Stopped:
+            return "stopped";
+        case SenderExit::TransportFailed:
+            return "transport failed";
+        case SenderExit::PeerGone:
+            return "client gone";
+        case SenderExit::NoPeer:
+            return "no client arrived";
+        case SenderExit::EncoderFailed:
+            return "encoder failed";
     }
     return "?";
 }
 
 // ------------------------------------------------------------------------------------------------- network ----
-SenderExit runSender(Transport& t, CaptureSource& cap, std::function<void(const InputEvent&)> inject, const SenderOptions& o,
-                     const std::atomic<bool>& stop) {
+SenderExit runSender(Transport& t, CaptureSource& cap, std::function<void(const InputEvent&)> inject,
+                     const SenderOptions& o, const std::atomic<bool>& stop) {
     Shared sh;
     Mailbox mb;
     SenderCallbacks cb;
     cb.inject = [&](const InputEvent& e) {
-        if (inject) inject(e);
+        if (inject)
+            inject(e);
         sh.inputSeq = e.seq;
         sh.inputNs = nowNs();
     };
@@ -294,7 +321,8 @@ SenderExit runSender(Transport& t, CaptureSource& cap, std::function<void(const 
     };
     cb.configChanged = [&](const Config& c) {
         std::lock_guard lk(sh.cfgMu);
-        const bool differs = (c.codec != Codec::None && c.codec != o.enc.codec) || (c.bitrateKbps && c.bitrateKbps != o.enc.bitrateKbps);
+        const bool differs =
+            (c.codec != Codec::None && c.codec != o.enc.codec) || (c.bitrateKbps && c.bitrateKbps != o.enc.bitrateKbps);
         sh.cfg = c;
         if (differs) {
             sh.configChanged = true;
@@ -326,8 +354,10 @@ SenderExit runSender(Transport& t, CaptureSource& cap, std::function<void(const 
         p[1].events = POLLIN;
         // ns-resolution wait on Linux: the pacer needs sub-millisecond wake-ups.
         pollFor(p, 2, next > now ? next - now : 0);
-        if (p[0].revents & POLLIN) t.onReadable();
-        if (t.nextTimeoutNs() <= nowNs()) t.onTimeout();
+        if (p[0].revents & POLLIN)
+            t.onReadable();
+        if (t.nextTimeoutNs() <= nowNs())
+            t.onTimeout();
         if (t.failed()) {
             say(o, "transport failed: " + t.failure());
             exit = SenderExit::TransportFailed;
@@ -351,37 +381,46 @@ SenderExit runSender(Transport& t, CaptureSource& cap, std::function<void(const 
                 break;
             }
         }
-        if (p[1].revents & POLLIN) mb.waker.drain();
+        if (p[1].revents & POLLIN)
+            mb.waker.drain();
         std::deque<Mailbox::Item> items;
         {
             std::lock_guard lk(mb.m);
             items.swap(mb.frames);
         }
-        if (sh.width != 0) session.setGeometry(sh.width, sh.height);
+        if (sh.width != 0)
+            session.setGeometry(sh.width, sh.height);
         for (auto& it : items) {
-            if (t.established()) (void)session.submit(it.codec, it.key, std::move(it.bytes));
-            else (void)session.submit(it.codec, it.key, {});  // keep ids aligned; nothing goes out before the handshake
+            if (t.established())
+                (void)session.submit(it.codec, it.key, std::move(it.bytes));
+            else
+                (void)session.submit(it.codec, it.key, {});  // keep ids aligned; nothing goes out before the handshake
         }
         if (sh.shapeDirty.exchange(false)) {
             std::lock_guard lk(sh.shapeMu);
-            if (sh.shape) session.setCursorShape(sh.shape->width, sh.shape->height, sh.shape->hotX, sh.shape->hotY, sh.shape->bgra);
+            if (sh.shape)
+                session.setCursorShape(sh.shape->width, sh.shape->height, sh.shape->hotX, sh.shape->hotY,
+                                       sh.shape->bgra);
         }
         session.setCursorPosition(sh.curX, sh.curY, sh.curVisible);
         session.tick(nowNs());
         t.flush();
         {
             const std::uint64_t backlog = t.stats().queuedVideo;
-            if (sh.netBacklog.exchange(backlog) > kBacklogPackets && backlog <= kBacklogPackets) sh.captureWake.wake();
+            if (sh.netBacklog.exchange(backlog) > kBacklogPackets && backlog <= kBacklogPackets)
+                sh.captureWake.wake();
         }
         if (o.verbose && nowNs() - statNs > 5'000'000'000ull) {
             const auto& s = session.stats();
             const auto ts = t.stats();
             char line[256];
-            std::snprintf(line, sizeof line, "sent %llu frames %.1f MB, repair %llu, nacks %llu, keyreq %llu, loss %.2f%%, rtt %.2f ms, cwnd %llu",
-                          static_cast<unsigned long long>(s.framesSent), static_cast<double>(s.bytesSent) / 1e6,
-                          static_cast<unsigned long long>(s.repairShards), static_cast<unsigned long long>(s.nacks),
-                          static_cast<unsigned long long>(s.keyRequests), s.lossPpm / 1e4, static_cast<double>(s.rttNs) / 1e6,
-                          static_cast<unsigned long long>(ts.cwndBytes));
+            std::snprintf(
+                line, sizeof line,
+                "sent %llu frames %.1f MB, repair %llu, nacks %llu, keyreq %llu, loss %.2f%%, rtt %.2f ms, cwnd %llu",
+                static_cast<unsigned long long>(s.framesSent), static_cast<double>(s.bytesSent) / 1e6,
+                static_cast<unsigned long long>(s.repairShards), static_cast<unsigned long long>(s.nacks),
+                static_cast<unsigned long long>(s.keyRequests), s.lossPpm / 1e4, static_cast<double>(s.rttNs) / 1e6,
+                static_cast<unsigned long long>(ts.cwndBytes));
             say(o, line);
             statNs = nowNs();
         }

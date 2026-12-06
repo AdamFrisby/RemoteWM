@@ -30,13 +30,11 @@ struct DisplayInfo {
     bool internal = false;  // laptop panel
     double refreshHz = 60.0;
 
-    Orientation orientation() const {
-        return logical.h > logical.w ? Orientation::Portrait : Orientation::Landscape;
-    }
+    Orientation orientation() const { return logical.h > logical.w ? Orientation::Portrait : Orientation::Landscape; }
     PixelSize nativeMode() const {  // rotation-independent
         return PixelSize{std::max(pixels.w, pixels.h), std::min(pixels.w, pixels.h)};
     }
-    std::string identity() const;  // "vendor-product-serial"
+    std::string identity() const;                                                           // "vendor-product-serial"
     bool anonymous() const { return vendor.empty() && product.empty() && serial.empty(); }  // no EDID identity
 };
 
@@ -124,13 +122,13 @@ struct DebounceConfig {
 };
 
 enum class TopologyAction {
-    FreezeRemoteResize,     // step 1
-    SnapshotEphemeral,      // step 2
-    TopologyStable,         // steps 4-7: caller matches profile, solves, moves windows, updates tiers
-    TopologyUnchanged,      // transient flapping returned to the previous stable topology
-    RestoreInput,           // step 8 (only if the focused tile remained valid)
-    DropInputFocus,         // step 8 negative
-    UnfreezeRemoteResize,   // step 9
+    FreezeRemoteResize,    // step 1
+    SnapshotEphemeral,     // step 2
+    TopologyStable,        // steps 4-7: caller matches profile, solves, moves windows, updates tiers
+    TopologyUnchanged,     // transient flapping returned to the previous stable topology
+    RestoreInput,          // step 8 (only if the focused tile remained valid)
+    DropInputFocus,        // step 8 negative
+    UnfreezeRemoteResize,  // step 9
 };
 
 class TopologyDebouncer {

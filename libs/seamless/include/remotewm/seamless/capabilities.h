@@ -35,31 +35,31 @@ struct SeamlessCapabilities {
     Provenance provenance = Provenance::None;
     bool windowList = false;
     bool focus = false, raise = false, close = false, moveResize = false, minimise = false;
-    bool perWindowPixels = false;       // pixels independent of remote stacking
-    bool occlusionFlags = false;        // agent flags overlapped windows
-    bool popupTracking = false;         // override-redirect menus/popups are reported
-    bool inputInjection = false;        // agent injects pointer/key input per window (protocol v2, acknowledged)
-    bool cursorShape = false;           // agent sends the remote cursor image on the frame channel
+    bool perWindowPixels = false;  // pixels independent of remote stacking
+    bool occlusionFlags = false;   // agent flags overlapped windows
+    bool popupTracking = false;    // override-redirect menus/popups are reported
+    bool inputInjection = false;   // agent injects pointer/key input per window (protocol v2, acknowledged)
+    bool cursorShape = false;      // agent sends the remote cursor image on the frame channel
     // The frame channel was negotiated (the agent offered per-window pixels and acknowledged frames): `mode` is
     // still RegionCarved until a first frame was decoded, but per-window capture is expected (AgentClient).
     bool perWindowNegotiated = false;
     // Protocol v3 (ADR 0010). fromAgent() sets these from the caps the agent OFFERS; AgentClient reports them
     // only once the agent acknowledged version 3 for this connection (protocolVersion == 3).
-    int protocolVersion = 0;            // negotiated: 0 unknown / not connected, 1, 2, 3 or 4
-    bool multiInput = false;            // every input-capable v3 controller injects (no exclusive owner)
-    bool presence = false;              // presence + focus_owner broadcasts, per-window focusClient
-    bool windowMeta = false;            // class/instance/role/transient/urgent/size hints/desktop file
-    bool icons = false;                 // per-window icon serial + requestIcon()
-    bool apps = false;                  // desktop-entry catalogue + launch by id
-    bool stats = false;                 // host statistics subscription
-    bool windowStates = false;          // maximise / restore / fullscreen / resize requests (implied by v3)
+    int protocolVersion = 0;    // negotiated: 0 unknown / not connected, 1, 2, 3 or 4
+    bool multiInput = false;    // every input-capable v3 controller injects (no exclusive owner)
+    bool presence = false;      // presence + focus_owner broadcasts, per-window focusClient
+    bool windowMeta = false;    // class/instance/role/transient/urgent/size hints/desktop file
+    bool icons = false;         // per-window icon serial + requestIcon()
+    bool apps = false;          // desktop-entry catalogue + launch by id
+    bool stats = false;         // host statistics subscription
+    bool windowStates = false;  // maximise / restore / fullscreen / resize requests (implied by v3)
     // Protocol v4 (ADR 0012), reported once the agent acknowledged version 4 for this connection.
-    bool transfer = false;              // file transfers on a dedicated transfer connection
-    bool dropInject = false;            // native drop injection into remote windows
-    bool dragOut = false;               // catching drags that leave a remote window
-    bool lazyTree = false;              // a drop may happen before the transfer is complete (lazy file tree)
-    std::string agent;                  // agent identification string (remote-claimed)
-    std::vector<std::string> limits;    // human-readable, shown in the capability panel
+    bool transfer = false;            // file transfers on a dedicated transfer connection
+    bool dropInject = false;          // native drop injection into remote windows
+    bool dragOut = false;             // catching drags that leave a remote window
+    bool lazyTree = false;            // a drop may happen before the transfer is complete (lazy file tree)
+    std::string agent;                // agent identification string (remote-claimed)
+    std::vector<std::string> limits;  // human-readable, shown in the capability panel
 
     bool supports(SeamlessAction) const noexcept;
     // ErrorCode::Unsupported (never fake success) when the action is not available.

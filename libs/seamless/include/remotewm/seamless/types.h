@@ -49,9 +49,21 @@ struct SizeHints {
 Size constrainSize(const SizeHints& hints, Size wanted) noexcept;
 
 enum class WindowType : std::uint8_t {
-    Normal, Dialog, Utility, Toolbar, Splash,
-    Menu, DropdownMenu, PopupMenu, Tooltip, Combo, Notification, Dnd,
-    Dock, Desktop, Unknown,
+    Normal,
+    Dialog,
+    Utility,
+    Toolbar,
+    Splash,
+    Menu,
+    DropdownMenu,
+    PopupMenu,
+    Tooltip,
+    Combo,
+    Notification,
+    Dnd,
+    Dock,
+    Desktop,
+    Unknown,
 };
 const char* toString(WindowType) noexcept;
 WindowType windowTypeFromString(std::string_view) noexcept;  // Unknown when unrecognised
@@ -82,17 +94,17 @@ struct RemoteWindow {
     Rect rect;              // client area in remote desktop px
     FrameExtents frame;
     WindowState state;
-    std::uint32_t stacking = 0;      // 0 = bottom-most
-    RemoteWindowId parent = 0;       // transient-for / owner, 0 = none
+    std::uint32_t stacking = 0;  // 0 = bottom-most
+    RemoteWindowId parent = 0;   // transient-for / owner, 0 = none
     WindowType type = WindowType::Normal;
     // --- Protocol v3 metadata (ADR 0010). Empty / zero when the agent or the negotiated version lacks it. ---
-    std::string wmClass;             // WM_CLASS class (the same source as appId)
-    std::string wmInstance;          // WM_CLASS instance
-    std::string role;                // WM_WINDOW_ROLE
-    RemoteWindowId transientFor = 0; // WM_TRANSIENT_FOR target window, 0 = none
+    std::string wmClass;              // WM_CLASS class (the same source as appId)
+    std::string wmInstance;           // WM_CLASS instance
+    std::string role;                 // WM_WINDOW_ROLE
+    RemoteWindowId transientFor = 0;  // WM_TRANSIENT_FOR target window, 0 = none
     SizeHints hints;
-    std::uint32_t iconSerial = 0;    // changes whenever the window's icon changes; 0 = the window has no icon
-    std::string desktopFile;         // best-effort desktop entry id ("firefox.desktop"), "" = unknown
+    std::uint32_t iconSerial = 0;  // changes whenever the window's icon changes; 0 = the window has no icon
+    std::string desktopFile;       // best-effort desktop entry id ("firefox.desktop"), "" = unknown
     // Id of the client (controller) that last gave this window the remote keyboard focus; "" = nobody / the
     // endpoint itself / a controller without an identity (v1, v2).
     std::string focusClient;

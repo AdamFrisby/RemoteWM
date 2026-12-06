@@ -4,11 +4,10 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
-
-#include <nlohmann/json.hpp>
 
 #include "remotewm/base/result.h"
 #include "remotewm/domain/model.h"
@@ -38,7 +37,7 @@ struct AudioCapabilities {
     bool playback = false, capture = false;
     bool operator==(const AudioCapabilities&) const = default;
 };
-struct PersistenceCapabilities {  // JSON key "session"
+struct PersistenceCapabilities {                 // JSON key "session"
     std::string serverSidePersistence = "none";  // "none" | "policy-dependent" | "yes"
     bool suppressOutput = false;
     bool operator==(const PersistenceCapabilities&) const = default;
@@ -79,14 +78,28 @@ Result<RemoteSessionCapabilities> capabilitiesFromJson(const nlohmann::json&);
 Result<RemoteSessionCapabilities> capabilitiesFromJsonText(std::string_view text);
 
 enum class Feature {
-    DynamicResolution, MultiMonitor, RemoteCursor, RelativePointer,
-    UnicodeText, PhysicalScancodes, SecureAttentionSequence,
-    ClipboardText, ClipboardHtml, ClipboardImages, ClipboardFiles,
-    AudioPlayback, AudioCapture,
-    OutputSuppression, ServerSidePersistence,
-    VirtualDesktopEnumerate, ProjectionActiveOnly, ProjectionIndependent,
-    ProjectionDedicatedVirtualOutput, MultipleSimultaneousProjections,
-    EncryptedTransport, PeerVerified,
+    DynamicResolution,
+    MultiMonitor,
+    RemoteCursor,
+    RelativePointer,
+    UnicodeText,
+    PhysicalScancodes,
+    SecureAttentionSequence,
+    ClipboardText,
+    ClipboardHtml,
+    ClipboardImages,
+    ClipboardFiles,
+    AudioPlayback,
+    AudioCapture,
+    OutputSuppression,
+    ServerSidePersistence,
+    VirtualDesktopEnumerate,
+    ProjectionActiveOnly,
+    ProjectionIndependent,
+    ProjectionDedicatedVirtualOutput,
+    MultipleSimultaneousProjections,
+    EncryptedTransport,
+    PeerVerified,
 };
 std::string_view featureName(Feature) noexcept;  // human label, e.g. "Rich clipboard (files)"
 std::string_view featureKey(Feature) noexcept;   // dotted JSON path, e.g. "clipboard.files"

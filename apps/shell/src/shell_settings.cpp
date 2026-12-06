@@ -77,14 +77,15 @@ void ShellSettings::save() const {
     QJsonObject variants;
     for (auto it = m_variants.begin(); it != m_variants.end(); ++it)
         variants.insert(it.key(), QJsonDocument::fromJson(it.value()).object());
-    QJsonObject root{
-        {S("accessibility"), QJsonObject{{S("high_contrast"), m_highContrast},
-                                         {S("reduced_motion"), m_reducedMotion},
-                                         {S("large_target_overlay"), m_largeTarget},
-                                         {S("text_scale"), m_textScale}}},
-        {S("input"), QJsonObject{{S("hover_focus"), m_hoverFocus}, {S("swap_command_ctrl"), m_swapCommandCtrl}, {S("modifier_presets"), presets}}},
-        {S("seamless"), QJsonObject{{S("follow_remote_geometry"), m_followRemote}}},
-        {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers}}}};
+    QJsonObject root{{S("accessibility"), QJsonObject{{S("high_contrast"), m_highContrast},
+                                                      {S("reduced_motion"), m_reducedMotion},
+                                                      {S("large_target_overlay"), m_largeTarget},
+                                                      {S("text_scale"), m_textScale}}},
+                     {S("input"), QJsonObject{{S("hover_focus"), m_hoverFocus},
+                                              {S("swap_command_ctrl"), m_swapCommandCtrl},
+                                              {S("modifier_presets"), presets}}},
+                     {S("seamless"), QJsonObject{{S("follow_remote_geometry"), m_followRemote}}},
+                     {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers}}}};
     if (!m_displayMode.isEmpty())
         root.insert(S("display"), QJsonObject{{S("mode"), m_displayMode}});
     if (!variants.isEmpty())  // legacy entries not imported into remotewm-core yet
@@ -96,12 +97,12 @@ void ShellSettings::save() const {
 }
 
 #define REMOTEWM_SETTER(name, member, type) \
-    void ShellSettings::name(type v) { \
-        if (member == v)               \
-            return;                    \
-        member = v;                    \
-        save();                        \
-        emit changed();                \
+    void ShellSettings::name(type v) {      \
+        if (member == v)                    \
+            return;                         \
+        member = v;                         \
+        save();                             \
+        emit changed();                     \
     }
 REMOTEWM_SETTER(setHighContrast, m_highContrast, bool)
 void ShellSettings::setDisplayMode(const QString& mode) {

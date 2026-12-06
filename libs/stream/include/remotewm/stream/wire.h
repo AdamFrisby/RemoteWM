@@ -25,11 +25,12 @@ inline constexpr std::size_t kMaxMessageBytes = 1240;       // largest app messa
 inline constexpr std::uint32_t kMaxFrameBytes = 24u << 20;  // one encoded frame (4K lossless worst case)
 inline constexpr std::uint32_t kMaxBlockData = 32;          // data shards per FEC block
 inline constexpr std::uint32_t kMaxShardIndex = 254;        // data + parity indices per block (GF(256) RS)
-inline constexpr std::uint32_t kMaxBlocks = (kMaxFrameBytes + kShardBytes * kMaxBlockData - 1) / (kShardBytes * kMaxBlockData);
+inline constexpr std::uint32_t kMaxBlocks =
+    (kMaxFrameBytes + kShardBytes * kMaxBlockData - 1) / (kShardBytes * kMaxBlockData);
 inline constexpr std::uint32_t kMaxDimension = 8192;
-inline constexpr std::size_t kMaxInputEvents = 32;          // per Input message
-inline constexpr std::size_t kMaxNacks = 32;                // per Feedback message
-inline constexpr std::size_t kMaxLostFrames = 16;           // per Feedback message
+inline constexpr std::size_t kMaxInputEvents = 32;  // per Input message
+inline constexpr std::size_t kMaxNacks = 32;        // per Feedback message
+inline constexpr std::size_t kMaxLostFrames = 16;   // per Feedback message
 inline constexpr std::uint32_t kMaxCursorDim = 128;
 inline constexpr std::size_t kCursorChunk = 1152;
 
@@ -52,7 +53,9 @@ enum class Codec : std::uint8_t {
 };
 const char* codecName(Codec c) noexcept;
 std::optional<Codec> parseCodecName(std::string_view s) noexcept;
-inline bool isTileCodec(Codec c) noexcept { return c == Codec::TilesLz4 || c == Codec::TilesZstd; }
+inline bool isTileCodec(Codec c) noexcept {
+    return c == Codec::TilesLz4 || c == Codec::TilesZstd;
+}
 
 // ---- bounds-checked little-endian reader/writer -------------------------------------------------------------
 class Reader {
@@ -65,13 +68,19 @@ public:
     T get() noexcept {
         static_assert(std::is_integral_v<T>);
         T v{};
-        if (!ok_ || b_.size() - pos_ < sizeof(T)) { ok_ = false; return v; }
+        if (!ok_ || b_.size() - pos_ < sizeof(T)) {
+            ok_ = false;
+            return v;
+        }
         std::memcpy(&v, b_.data() + pos_, sizeof(T));  // little-endian host (static_assert in wire.cpp)
         pos_ += sizeof(T);
         return v;
     }
     std::span<const std::uint8_t> bytes(std::size_t n) noexcept {
-        if (!ok_ || b_.size() - pos_ < n) { ok_ = false; return {}; }
+        if (!ok_ || b_.size() - pos_ < n) {
+            ok_ = false;
+            return {};
+        }
         auto s = b_.subspan(pos_, n);
         pos_ += n;
         return s;
@@ -104,19 +113,19 @@ private:
 // One shard of one FEC block of one encoded frame. A frame of N bytes is cut into ceil(N / kShardBytes) data shards;
 // data shard i belongs to block i / kMaxBlockData. Block b has k = min(32, remaining) data shards; indices >= k are
 // Reed-Solomon parity (fec.h). Only the frame's final data shard may be short; parity shards are kShardBytes.
-inline constexpr std::uint8_t kVideoFlagKeyframe = 1u << 0;   // decodable without earlier frames
-inline constexpr std::uint8_t kVideoFlagRetransmit = 1u << 1; // sent in answer to a NACK
+inline constexpr std::uint8_t kVideoFlagKeyframe = 1u << 0;    // decodable without earlier frames
+inline constexpr std::uint8_t kVideoFlagRetransmit = 1u << 1;  // sent in answer to a NACK
 
 struct VideoFragment {
     Codec codec = Codec::None;
     std::uint8_t flags = 0;
-    std::uint8_t blockK = 0;      // data shards in this block (validated against frameBytes)
-    std::uint8_t blockM = 0;      // parity shards sent proactively for this block (loss accounting)
-    std::uint8_t index = 0;       // < blockK: data, else parity
+    std::uint8_t blockK = 0;  // data shards in this block (validated against frameBytes)
+    std::uint8_t blockM = 0;  // parity shards sent proactively for this block (loss accounting)
+    std::uint8_t index = 0;   // < blockK: data, else parity
     std::uint16_t block = 0;
     std::uint32_t frameId = 0;
     std::uint32_t frameBytes = 0;
-    std::uint64_t sendNs = 0;     // sender CLOCK_MONOTONIC when the datagram was handed to the kernel
+    std::uint64_t sendNs = 0;  // sender CLOCK_MONOTONIC when the datagram was handed to the kernel
     std::span<const std::uint8_t> payload;
 };
 inline constexpr std::size_t kVideoHeaderBytes = 24;
@@ -134,13 +143,13 @@ std::optional<VideoFragment> parseVideo(std::span<const std::uint8_t> msg) noexc
 inline constexpr std::uint32_t kEnvelopeMagic = 0x564D5752;  // "RWMV"
 struct FrameEnvelope {
     Codec codec = Codec::None;
-    std::uint8_t flags = 0;          // kVideoFlagKeyframe
+    std::uint8_t flags = 0;  // kVideoFlagKeyframe
     std::uint32_t width = 0, height = 0;
-    std::uint64_t damageNs = 0;      // first XDamage notification folded into this frame
-    std::uint64_t captureNs = 0;     // pixels read back (XShmGetImage done)
+    std::uint64_t damageNs = 0;   // first XDamage notification folded into this frame
+    std::uint64_t captureNs = 0;  // pixels read back (XShmGetImage done)
     std::uint64_t encodeDoneNs = 0;
-    std::uint64_t inputSeq = 0;      // newest input event injected before capture
-    std::uint64_t inputInjectNs = 0; // when it was injected
+    std::uint64_t inputSeq = 0;       // newest input event injected before capture
+    std::uint64_t inputInjectNs = 0;  // when it was injected
 };
 inline constexpr std::size_t kEnvelopeBytes = 56;
 void writeEnvelope(std::vector<std::uint8_t>& out, const FrameEnvelope& e);
@@ -156,12 +165,12 @@ inline constexpr std::uint8_t kFeedbackWantKeyframe = 1u << 0;
 struct Feedback {
     std::uint8_t flags = 0;
     std::uint32_t lastCompleteFrame = 0;
-    std::uint32_t keyRequestSerial = 0;   // bumped for every new keyframe/full-refresh request
+    std::uint32_t keyRequestSerial = 0;  // bumped for every new keyframe/full-refresh request
     std::uint32_t cursorSerialAck = 0;
-    std::uint32_t lossPpm = 0;            // receiver's smoothed fragment loss
+    std::uint32_t lossPpm = 0;  // receiver's smoothed fragment loss
     std::uint64_t clientNs = 0;
-    std::uint64_t echoServerNs = 0;       // newest Status.serverNs seen
-    std::uint64_t echoHoldNs = 0;         // time between receiving that Status and sending this
+    std::uint64_t echoServerNs = 0;  // newest Status.serverNs seen
+    std::uint64_t echoHoldNs = 0;    // time between receiving that Status and sending this
     std::vector<Nack> nacks;
     std::vector<std::uint32_t> lostFrames;  // tile codecs: frames given up on (sender re-sends their tiles)
 };
@@ -171,16 +180,16 @@ std::optional<Feedback> parseFeedback(std::span<const std::uint8_t> msg) noexcep
 // ---- Input (C->S) ----------------------------------------------------------------------------------------------
 enum class InputKind : std::uint8_t { Key = 1, PointerAbs = 2, Wheel = 3, ReleaseAll = 4 };
 struct InputEvent {
-    std::uint64_t seq = 0;   // strictly increasing per session, starts at 1
-    std::uint64_t tNs = 0;   // client CLOCK_MONOTONIC when the event entered the worker
+    std::uint64_t seq = 0;  // strictly increasing per session, starts at 1
+    std::uint64_t tNs = 0;  // client CLOCK_MONOTONIC when the event entered the worker
     InputKind kind = InputKind::Key;
     bool pressed = false;
-    std::int32_t a = 0;      // Key: keysym          Pointer: x   Wheel: dx (120/notch)
-    std::int32_t b = 0;      // Key: XKB keycode     Pointer: y   Wheel: dy
-    std::uint32_t c = 0;     // Pointer: button mask (remotewm::v1::PointerButtonMask)
-                             // Key: PC/AT set-1 scancode of the physical key (bits 0-7 make code, bit 8 E0-extended,
-                             //      bit 9 E1), 0 = unknown. Windows senders inject it (RDP semantics: the host's layout
-                             //      decides the character); X11 senders use the keysym / XKB keycode.
+    std::int32_t a = 0;   // Key: keysym          Pointer: x   Wheel: dx (120/notch)
+    std::int32_t b = 0;   // Key: XKB keycode     Pointer: y   Wheel: dy
+    std::uint32_t c = 0;  // Pointer: button mask (remotewm::v1::PointerButtonMask)
+                          // Key: PC/AT set-1 scancode of the physical key (bits 0-7 make code, bit 8 E0-extended,
+                          //      bit 9 E1), 0 = unknown. Windows senders inject it (RDP semantics: the host's layout
+                          //      decides the character); X11 senders use the keysym / XKB keycode.
 };
 inline constexpr std::size_t kInputEventBytes = 32;
 void serialize(std::vector<std::uint8_t>& out, std::span<const InputEvent> events);
@@ -192,14 +201,14 @@ inline constexpr std::uint8_t kStatusCursorVisible = 1u << 0;
 struct StatusMsg {
     std::uint8_t flags = 0;
     std::int32_t cursorX = 0, cursorY = 0;
-    std::uint32_t cursorSerial = 0;     // current shape serial (0 = none yet)
-    std::uint32_t configSerial = 0;     // newest Config applied
+    std::uint32_t cursorSerial = 0;  // current shape serial (0 = none yet)
+    std::uint32_t configSerial = 0;  // newest Config applied
     std::uint32_t width = 0, height = 0;
-    std::uint32_t fecPermille = 0;      // proactive parity currently added (per mille of data shards)
-    std::uint64_t inputAckSeq = 0;      // every event <= this has been injected
-    std::uint64_t inputAckInjectNs = 0; // when the newest one was injected
+    std::uint32_t fecPermille = 0;       // proactive parity currently added (per mille of data shards)
+    std::uint64_t inputAckSeq = 0;       // every event <= this has been injected
+    std::uint64_t inputAckInjectNs = 0;  // when the newest one was injected
     std::uint64_t serverNs = 0;
-    std::uint64_t echoClientNs = 0;     // newest Feedback.clientNs seen
+    std::uint64_t echoClientNs = 0;  // newest Feedback.clientNs seen
     std::uint64_t echoHoldNs = 0;
 };
 void serialize(std::vector<std::uint8_t>& out, const StatusMsg& s);
@@ -209,7 +218,7 @@ std::optional<StatusMsg> parseStatus(std::span<const std::uint8_t> msg) noexcept
 struct CursorChunk {
     std::uint16_t width = 0, height = 0, hotX = 0, hotY = 0;
     std::uint32_t serial = 0;
-    std::uint32_t offset = 0;   // into width*height*4 bytes of premultiplied BGRA
+    std::uint32_t offset = 0;  // into width*height*4 bytes of premultiplied BGRA
     std::span<const std::uint8_t> data;
 };
 void serialize(std::vector<std::uint8_t>& out, const CursorChunk& c);

@@ -1,6 +1,4 @@
 // AudioPlayer: decouples FreeRDP's rdpsnd callbacks from the (blocking) audio server.
-#include "remotewm/rdp/audio.h"
-
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -11,6 +9,7 @@
 #include <vector>
 
 #include "remotewm/base/log.h"
+#include "remotewm/rdp/audio.h"
 
 namespace remotewm::rdp {
 
@@ -21,18 +20,25 @@ using Clock = std::chrono::steady_clock;
 
 const char* toString(AudioOutputState s) noexcept {
     switch (s) {
-        case AudioOutputState::Idle: return "idle";
-        case AudioOutputState::Playing: return "playing";
-        case AudioOutputState::Muted: return "muted";
-        case AudioOutputState::NoAudioServer: return "no_audio_server";
-        case AudioOutputState::NotBuilt: return "not_built";
+        case AudioOutputState::Idle:
+            return "idle";
+        case AudioOutputState::Playing:
+            return "playing";
+        case AudioOutputState::Muted:
+            return "muted";
+        case AudioOutputState::NoAudioServer:
+            return "no_audio_server";
+        case AudioOutputState::NotBuilt:
+            return "not_built";
     }
     return "unknown";
 }
 
 void applyGainS16(std::span<std::uint8_t> pcm, float gain) noexcept {
-    if (!(gain >= 0.0f)) gain = 0.0f;  // also catches NaN
-    if (gain >= 1.0f) return;
+    if (!(gain >= 0.0f))
+        gain = 0.0f;  // also catches NaN
+    if (gain >= 1.0f)
+        return;
     const auto g = static_cast<std::int32_t>(gain * 32768.0f + 0.5f);  // Q15
     for (std::size_t i = 0; i + 1 < pcm.size(); i += 2) {
         const auto v = static_cast<std::int16_t>(static_cast<std::uint16_t>(pcm[i] | (pcm[i + 1] << 8)));
@@ -52,8 +58,8 @@ struct AudioPlayer::State {
     std::condition_variable cv, finishedCv;
     std::deque<std::vector<std::uint8_t>> queue;
     std::size_t queuedBytes = 0;
-    AudioStatus st;          // guarded by mu
-    AudioStatus notified;    // last status handed to onStatus (guarded by notifyMu)
+    AudioStatus st;        // guarded by mu
+    AudioStatus notified;  // last status handed to onStatus (guarded by notifyMu)
     bool everNotified = false;
     std::mutex notifyMu;
     std::uint64_t openEpoch = 0;  // bumped by audioOpen/audioClose/reset: the thread re-evaluates the backend
@@ -79,23 +85,32 @@ struct AudioPlayer::State {
         }
         {
             std::lock_guard lk(notifyMu);
-            if (everNotified && notified.sameAs(cur)) return;
+            if (everNotified && notified.sameAs(cur))
+                return;
             notified = cur;
             everNotified = true;
         }
-        log::info(kLog, "audio.status", {{"state", toString(cur.state)}, {"rate", cur.format.sampleRate},
-                                         {"channels", cur.format.channels}, {"muted", cur.muted}});
-        if (onStatus) onStatus(cur);
+        log::info(kLog, "audio.status",
+                  {{"state", toString(cur.state)},
+                   {"rate", cur.format.sampleRate},
+                   {"channels", cur.format.channels},
+                   {"muted", cur.muted}});
+        if (onStatus)
+            onStatus(cur);
     }
     void closeBackend() {
-        if (backend && backendOpen) backend->close();
+        if (backend && backendOpen)
+            backend->close();
         backendOpen = false;
     }
     // Computes the state that follows from flags when no PCM is being written.
     static AudioOutputState passiveState(const AudioStatus& s, bool haveFactory, bool failed) {
-        if (!s.remoteActive) return AudioOutputState::Idle;
-        if (s.muted) return AudioOutputState::Muted;
-        if (!haveFactory) return AudioOutputState::NotBuilt;
+        if (!s.remoteActive)
+            return AudioOutputState::Idle;
+        if (s.muted)
+            return AudioOutputState::Muted;
+        if (!haveFactory)
+            return AudioOutputState::NotBuilt;
         return failed ? AudioOutputState::NoAudioServer : AudioOutputState::Playing;
     }
 
@@ -109,7 +124,8 @@ struct AudioPlayer::State {
             {
                 std::unique_lock lk(mu);
                 cv.wait(lk, [&] { return stop || !queue.empty() || openEpoch != seenEpoch; });
-                if (stop) break;
+                if (stop)
+                    break;
                 if (openEpoch != seenEpoch) {
                     seenEpoch = openEpoch;
                     openFailed = false;
@@ -135,17 +151,20 @@ struct AudioPlayer::State {
                 {
                     std::lock_guard lk(mu);
                     st.state = passiveState(st, static_cast<bool>(factory), false);
-                    if (st.state != AudioOutputState::NoAudioServer) st.detail.clear();
+                    if (st.state != AudioOutputState::NoAudioServer)
+                        st.detail.clear();
                 }
                 notify();
                 continue;
             }
-            if (backendOpen && !(backendFormat == fmt)) closeBackend();
+            if (backendOpen && !(backendFormat == fmt))
+                closeBackend();
             if (!backendOpen) {
                 const auto now = Clock::now();
                 if (!openFailed || now - lastOpenAttempt >= std::chrono::milliseconds(cfg.retryOpenMs)) {
                     lastOpenAttempt = now;
-                    if (!backend) backend = factory();
+                    if (!backend)
+                        backend = factory();
                     Status os = backend ? backend->open(fmt) : fail(ErrorCode::Unavailable, "no audio backend");
                     if (os) {
                         backendOpen = true;
@@ -239,7 +258,8 @@ AudioPlayer::~AudioPlayer() {
         // keeps the shared state alive and is abandoned (the process is about to exit).
         done = s_->finishedCv.wait_for(lk, std::chrono::milliseconds(1500), [&] { return s_->finished; });
     }
-    if (done) s_->thread.join();
+    if (done)
+        s_->thread.join();
     else {
         log::warn(kLog, "audio.thread_abandoned");
         s_->onStatus = nullptr;  // best effort; the thread is blocked inside the backend
@@ -250,7 +270,8 @@ AudioPlayer::~AudioPlayer() {
 void AudioPlayer::setMuted(bool muted) {
     {
         std::lock_guard lk(s_->mu);
-        if (s_->st.muted == muted) return;
+        if (s_->st.muted == muted)
+            return;
         s_->st.muted = muted;
         if (muted) {  // drop what is queued: nothing may play after a mute request
             for (const auto& c : s_->queue)
@@ -264,10 +285,12 @@ void AudioPlayer::setMuted(bool muted) {
 }
 
 void AudioPlayer::setVolume(float volume) {
-    if (!(volume >= 0.0f)) volume = 0.0f;
+    if (!(volume >= 0.0f))
+        volume = 0.0f;
     volume = std::min(volume, 1.0f);
     std::lock_guard lk(s_->mu);
-    if (s_->st.volume == volume) return;
+    if (s_->st.volume == volume)
+        return;
     s_->st.volume = volume;
     ++s_->openEpoch;
     s_->cv.notify_all();
@@ -290,7 +313,8 @@ void AudioPlayer::reset() {
 
 void AudioPlayer::audioNegotiated() {
     std::lock_guard lk(s_->mu);
-    if (s_->st.negotiated) return;
+    if (s_->st.negotiated)
+        return;
     s_->st.negotiated = true;
     ++s_->openEpoch;
     s_->cv.notify_all();
@@ -298,7 +322,8 @@ void AudioPlayer::audioNegotiated() {
 
 void AudioPlayer::audioOpen(const AudioFormat& format) {
     std::lock_guard lk(s_->mu);
-    if (!format.valid()) return;
+    if (!format.valid())
+        return;
     if (!(s_->st.format == format)) {
         s_->queue.clear();
         s_->queuedBytes = 0;
@@ -314,9 +339,11 @@ std::uint32_t AudioPlayer::audioPlay(std::span<const std::uint8_t> pcm) {
     std::lock_guard lk(s_->mu);
     State& s = *s_;
     const std::uint32_t bpf = s.st.format.bytesPerFrame();
-    if (!s.st.remoteActive || bpf == 0 || pcm.empty()) return 0;
+    if (!s.st.remoteActive || bpf == 0 || pcm.empty())
+        return 0;
     const std::size_t usable = pcm.size() - pcm.size() % bpf;
-    if (usable == 0) return 0;
+    if (usable == 0)
+        return 0;
     if (s.st.muted) {  // never queue muted audio
         s.st.framesDropped += usable / bpf;
         return 0;
@@ -335,12 +362,14 @@ std::uint32_t AudioPlayer::audioPlay(std::span<const std::uint8_t> pcm) {
     s.queuedBytes += usable;
     s.cv.notify_all();
     const std::uint64_t bps = static_cast<std::uint64_t>(s.st.format.sampleRate) * bpf;
-    return static_cast<std::uint32_t>(std::min<std::uint64_t>(s.queuedBytes * 1000ull / std::max<std::uint64_t>(bps, 1), 10000));
+    return static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(s.queuedBytes * 1000ull / std::max<std::uint64_t>(bps, 1), 10000));
 }
 
 void AudioPlayer::audioClose() {
     std::lock_guard lk(s_->mu);
-    if (!s_->st.remoteActive) return;
+    if (!s_->st.remoteActive)
+        return;
     s_->st.remoteActive = false;
     ++s_->openEpoch;
     s_->cv.notify_all();

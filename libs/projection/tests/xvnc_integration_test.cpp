@@ -1,7 +1,6 @@
 // Integration: really starts Xvnc through XvncVirtualOutputProvider (label: integration).
-#include <gtest/gtest.h>
-
 #include <arpa/inet.h>
+#include <gtest/gtest.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -20,7 +19,9 @@ using namespace remotewm;
 using namespace remotewm::projection;
 
 namespace {
-bool haveXvnc() { return std::system("command -v Xvnc >/dev/null 2>&1 && command -v vncpasswd >/dev/null 2>&1") == 0; }
+bool haveXvnc() {
+    return std::system("command -v Xvnc >/dev/null 2>&1 && command -v vncpasswd >/dev/null 2>&1") == 0;
+}
 
 // Local addresses of LISTEN sockets on `port`, from /proc/net/tcp{,6}.
 std::vector<std::string> listeners(std::uint16_t port) {
@@ -33,9 +34,11 @@ std::vector<std::string> listeners(std::uint16_t port) {
             std::istringstream is(line);
             std::string sl, local, remote, state;
             is >> sl >> local >> remote >> state;
-            if (state != "0A") continue;
+            if (state != "0A")
+                continue;
             const auto colon = local.rfind(':');
-            if (std::stoul(local.substr(colon + 1), nullptr, 16) == port) out.push_back(local.substr(0, colon));
+            if (std::stoul(local.substr(colon + 1), nullptr, 16) == port)
+                out.push_back(local.substr(0, colon));
         }
     }
     return out;
@@ -53,7 +56,8 @@ std::string rfbBanner(std::uint16_t port) {
         ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         char buf[12];
         const ssize_t n = ::recv(fd, buf, sizeof buf, MSG_WAITALL);
-        if (n > 0) banner.assign(buf, static_cast<std::size_t>(n));
+        if (n > 0)
+            banner.assign(buf, static_cast<std::size_t>(n));
     }
     ::close(fd);
     return banner;
@@ -68,7 +72,8 @@ std::string slurp(const std::string& path) {
 
 bool waitGone(int pid) {
     for (int i = 0; i < 200; ++i) {
-        if (::kill(pid, 0) != 0) return true;
+        if (::kill(pid, 0) != 0)
+            return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
     return false;
@@ -76,7 +81,8 @@ bool waitGone(int pid) {
 }  // namespace
 
 TEST(XvncProviderIntegration, VDESK010_StartsLoopbackOnlyAuthenticatedOutputAndStopsCleanly) {
-    if (!haveXvnc()) GTEST_SKIP() << "Xvnc/vncpasswd not installed";
+    if (!haveXvnc())
+        GTEST_SKIP() << "Xvnc/vncpasswd not installed";
     XvncProviderConfig cfg;
     cfg.endpoint = EndpointId::generate();
     cfg.outputs = {{"build", {"xterm"}}};
@@ -110,14 +116,15 @@ TEST(XvncProviderIntegration, VDESK010_StartsLoopbackOnlyAuthenticatedOutputAndS
     // Listens on loopback only (IPv4 127.0.0.1), nothing on a wildcard address.
     const auto ls = listeners(h.transport.port);
     ASSERT_FALSE(ls.empty());
-    for (const auto& addr : ls) EXPECT_EQ(addr, "0100007F") << "non-loopback listener " << addr;
+    for (const auto& addr : ls)
+        EXPECT_EQ(addr, "0100007F") << "non-loopback listener " << addr;
     // No X11-over-TCP listener for this display.
     EXPECT_TRUE(listeners(static_cast<std::uint16_t>(6000 + std::atoi(h.display.c_str() + 1))).empty());
     // It really speaks RFB.
     EXPECT_EQ(rfbBanner(h.transport.port).substr(0, 4), "RFB ");
 
     // Password file: 0600, 8 obfuscated bytes, does not contain the plain password.
-    struct stat sb {};
+    struct stat sb{};
     ASSERT_EQ(::stat(h.transport.passwordFile.c_str(), &sb), 0);
     EXPECT_EQ(sb.st_mode & 0777, 0600u);
     const std::string obf1 = slurp(h.transport.passwordFile);
@@ -171,7 +178,8 @@ TEST(XvncProviderIntegration, MissingBinaryAndWrongModeFailHonestly) {
     ProjectionRequest req{ProjectionId::generate(), (*d)[0].id, {800, 600}, DesktopProjectionMode::Independent, {}};
     EXPECT_EQ(provider.startProjection(req).error().code, ErrorCode::Unsupported);
     EXPECT_EQ(provider.activateForActiveOnly((*d)[0].id).error().code, ErrorCode::Unsupported);
-    if (!haveXvnc()) GTEST_SKIP() << "vncpasswd not installed";
+    if (!haveXvnc())
+        GTEST_SKIP() << "vncpasswd not installed";
     req.requestedMode = DesktopProjectionMode::DedicatedVirtualOutput;
     auto r = provider.startProjection(req);
     ASSERT_FALSE(r);

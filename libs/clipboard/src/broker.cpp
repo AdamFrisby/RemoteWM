@@ -16,32 +16,48 @@ void SecureText::wipe() noexcept {
 
 const char* toString(OfferDisposition d) noexcept {
     switch (d) {
-        case OfferDisposition::Accepted: return "accepted";
-        case OfferDisposition::AcceptedNoText: return "accepted_no_text";
-        case OfferDisposition::SuppressedEcho: return "suppressed_echo";
-        case OfferDisposition::SuppressedDuplicate: return "suppressed_duplicate";
-        case OfferDisposition::RejectedTooLarge: return "rejected_too_large";
+        case OfferDisposition::Accepted:
+            return "accepted";
+        case OfferDisposition::AcceptedNoText:
+            return "accepted_no_text";
+        case OfferDisposition::SuppressedEcho:
+            return "suppressed_echo";
+        case OfferDisposition::SuppressedDuplicate:
+            return "suppressed_duplicate";
+        case OfferDisposition::RejectedTooLarge:
+            return "rejected_too_large";
     }
     return "unknown";
 }
 const char* toString(PasteStatus s) noexcept {
     switch (s) {
-        case PasteStatus::Delivered: return "delivered";
-        case PasteStatus::NeedsConfirmation: return "needs_confirmation";
-        case PasteStatus::Denied: return "denied";
-        case PasteStatus::ContentNotFetched: return "content_not_fetched";
-        case PasteStatus::SuppressedSameOrigin: return "suppressed_same_origin";
-        case PasteStatus::Unsupported: return "unsupported";
+        case PasteStatus::Delivered:
+            return "delivered";
+        case PasteStatus::NeedsConfirmation:
+            return "needs_confirmation";
+        case PasteStatus::Denied:
+            return "denied";
+        case PasteStatus::ContentNotFetched:
+            return "content_not_fetched";
+        case PasteStatus::SuppressedSameOrigin:
+            return "suppressed_same_origin";
+        case PasteStatus::Unsupported:
+            return "unsupported";
     }
     return "unknown";
 }
 const char* toString(AuditRecord::Action a) noexcept {
     switch (a) {
-        case AuditRecord::Action::Offer: return "offer";
-        case AuditRecord::Action::Paste: return "paste";
-        case AuditRecord::Action::Clear: return "clear";
-        case AuditRecord::Action::LockClear: return "lock_clear";
-        case AuditRecord::Action::Expire: return "expire";
+        case AuditRecord::Action::Offer:
+            return "offer";
+        case AuditRecord::Action::Paste:
+            return "paste";
+        case AuditRecord::Action::Clear:
+            return "clear";
+        case AuditRecord::Action::LockClear:
+            return "lock_clear";
+        case AuditRecord::Action::Expire:
+            return "expire";
     }
     return "unknown";
 }
@@ -58,7 +74,8 @@ std::string AuditRecord::toJson() const {
     }
     j += ",\"outcome\":\"" + outcome + "\",\"size\":" + std::to_string(sizeBytes) + ",\"formats\":[";
     for (std::size_t i = 0; i < formats.size(); ++i) {
-        if (i) j += ',';
+        if (i)
+            j += ',';
         j += '"';
         j += toString(formats[i]);
         j += '"';
@@ -69,17 +86,22 @@ std::string AuditRecord::toJson() const {
 
 ClipboardBroker::ClipboardBroker(BrokerConfig config) : config_(std::move(config)) {
     std::random_device rd;
-    for (auto& s : salt_) s = (static_cast<std::uint64_t>(rd()) << 32) ^ rd();
+    for (auto& s : salt_)
+        s = (static_cast<std::uint64_t>(rd()) << 32) ^ rd();
 }
 
 ClipboardBroker::~ClipboardBroker() {
-    for (auto& e : entries_) e.text.wipe();
+    for (auto& e : entries_)
+        e.text.wipe();
 }
 
 ContentDigest ClipboardBroker::digestOf(std::string_view t) const noexcept {
     auto fnv = [&t](std::uint64_t seed) {
         std::uint64_t h = 0xcbf29ce484222325ull ^ seed;
-        for (unsigned char c : t) { h ^= c; h *= 0x100000001b3ull; }
+        for (unsigned char c : t) {
+            h ^= c;
+            h *= 0x100000001b3ull;
+        }
         h ^= t.size();
         h *= 0x100000001b3ull;
         return h;
@@ -88,21 +110,23 @@ ContentDigest ClipboardBroker::digestOf(std::string_view t) const noexcept {
 }
 
 ClipboardBroker::Entry* ClipboardBroker::find(EntryId id) {
-    for (auto& e : entries_) if (e.id == id) return &e;
+    for (auto& e : entries_)
+        if (e.id == id)
+            return &e;
     return nullptr;
 }
 
 void ClipboardBroker::erase(EntryId id) {
     auto it = std::find_if(entries_.begin(), entries_.end(), [id](const Entry& e) { return e.id == id; });
-    if (it == entries_.end()) return;
+    if (it == entries_.end())
+        return;
     bytes_ -= it->text.size();
     it->text.wipe();
     entries_.erase(it);
 }
 
 void ClipboardBroker::trim() {
-    while (!entries_.empty() &&
-           (entries_.size() > config_.maxHistoryEntries || bytes_ > config_.maxHistoryBytes)) {
+    while (!entries_.empty() && (entries_.size() > config_.maxHistoryEntries || bytes_ > config_.maxHistoryBytes)) {
         erase(entries_.front().id);
     }
 }
@@ -114,7 +138,8 @@ bool ClipboardBroker::isEcho(EndpointId ep, const ContentDigest& d, TimePoint no
 
 void ClipboardBroker::record(AuditRecord r) {
     audit_.push_back(std::move(r));
-    while (audit_.size() > config_.maxAuditRecords) audit_.pop_front();
+    while (audit_.size() > config_.maxAuditRecords)
+        audit_.pop_front();
 }
 
 OfferResult ClipboardBroker::announceOffer(const OfferAnnouncement& a, TimePoint now) {
@@ -135,14 +160,16 @@ OfferResult ClipboardBroker::announceOffer(const OfferAnnouncement& a, TimePoint
         record(std::move(rec));
         return res;
     };
-    if (size > config_.policy.maxTextBytes) return finish(OfferDisposition::RejectedTooLarge);
+    if (size > config_.policy.maxTextBytes)
+        return finish(OfferDisposition::RejectedTooLarge);
 
     const bool hasText = std::find(a.formats.begin(), a.formats.end(), ClipboardFormat::PlainText) != a.formats.end() ||
                          a.inlineText.has_value();
     std::optional<ContentDigest> digest;
     if (a.inlineText) {
         digest = digestOf(*a.inlineText);
-        if (isEcho(a.endpoint, *digest, now)) return finish(OfferDisposition::SuppressedEcho);
+        if (isEcho(a.endpoint, *digest, now))
+            return finish(OfferDisposition::SuppressedEcho);
         // Unchanged re-announcement from the same origin: do not create a new item.
         if (!entries_.empty()) {
             auto& last = entries_.back();
@@ -161,7 +188,8 @@ OfferResult ClipboardBroker::announceOffer(const OfferAnnouncement& a, TimePoint
     e.origin.timestamp = now;
     e.origin.sequence = e.id;
     e.origin.formats = a.formats;
-    if (a.inlineText && !hasText) e.origin.formats.push_back(ClipboardFormat::PlainText);
+    if (a.inlineText && !hasText)
+        e.origin.formats.push_back(ClipboardFormat::PlainText);
     e.origin.sizeBytes = size;
     e.origin.sensitive = a.sensitive;
     e.hasText = hasText;
@@ -181,9 +209,12 @@ OfferResult ClipboardBroker::announceOffer(const OfferAnnouncement& a, TimePoint
 
 Result<OfferDisposition> ClipboardBroker::provideContent(EntryId id, std::string_view text, TimePoint now) {
     Entry* e = find(id);
-    if (!e) return fail(ErrorCode::NotFound, "clipboard entry no longer exists");
-    if (!e->hasText) return fail(ErrorCode::Unsupported, "entry has no plain-text format");
-    if (e->hasContent) return fail(ErrorCode::AlreadyExists, "content already provided");
+    if (!e)
+        return fail(ErrorCode::NotFound, "clipboard entry no longer exists");
+    if (!e->hasText)
+        return fail(ErrorCode::Unsupported, "entry has no plain-text format");
+    if (e->hasContent)
+        return fail(ErrorCode::AlreadyExists, "content already provided");
     if (text.size() > config_.policy.maxTextBytes) {
         erase(id);
         return OfferDisposition::RejectedTooLarge;
@@ -209,11 +240,12 @@ Result<OfferDisposition> ClipboardBroker::provideContent(EntryId id, std::string
     return OfferDisposition::Accepted;
 }
 
-Result<PasteOutcome> ClipboardBroker::requestPaste(EntryId id, const PasteTarget& target, bool confirmed,
-                                                   TimePoint now, ClipboardFormat format) {
+Result<PasteOutcome> ClipboardBroker::requestPaste(EntryId id, const PasteTarget& target, bool confirmed, TimePoint now,
+                                                   ClipboardFormat format) {
     expire(now);
     Entry* e = id == 0 ? (entries_.empty() ? nullptr : &entries_.back()) : find(id);
-    if (!e) return fail(ErrorCode::NotFound, "no clipboard item available");
+    if (!e)
+        return fail(ErrorCode::NotFound, "no clipboard item available");
 
     PasteOutcome out;
     out.origin = e->origin;
@@ -246,10 +278,12 @@ Result<PasteOutcome> ClipboardBroker::requestPaste(EntryId id, const PasteTarget
         out.decision.reason = "target is the origin of this item";
         return finish(PasteStatus::SuppressedSameOrigin);  // §16.4: never return an update to its origin
     }
-    if (out.decision.verdict == TransferVerdict::Deny) return finish(PasteStatus::Denied);
+    if (out.decision.verdict == TransferVerdict::Deny)
+        return finish(PasteStatus::Denied);
     if (out.decision.verdict == TransferVerdict::RequireConfirmation && !confirmed)
         return finish(PasteStatus::NeedsConfirmation);
-    if (!e->hasContent) return finish(PasteStatus::ContentNotFetched);
+    if (!e->hasContent)
+        return finish(PasteStatus::ContentNotFetched);
 
     std::string payload = out.decision.sanitise ? sanitisePlainText(e->text.view()) : std::string(e->text.view());
     out.text = SecureText(payload);
@@ -260,7 +294,8 @@ Result<PasteOutcome> ClipboardBroker::requestPaste(EntryId id, const PasteTarget
 }
 
 std::optional<EntryInfo> ClipboardBroker::current() const {
-    if (entries_.empty()) return std::nullopt;
+    if (entries_.empty())
+        return std::nullopt;
     const auto& e = entries_.back();
     return EntryInfo{e.id, e.origin, e.hasContent, e.hasText, e.expiresAt};
 }
@@ -275,7 +310,11 @@ std::vector<EntryInfo> ClipboardBroker::history() const {
 void ClipboardBroker::expire(TimePoint now) {
     std::size_t n = 0;
     for (std::size_t i = 0; i < entries_.size();) {
-        if (entries_[i].expiresAt <= now) { erase(entries_[i].id); ++n; } else ++i;
+        if (entries_[i].expiresAt <= now) {
+            erase(entries_[i].id);
+            ++n;
+        } else
+            ++i;
     }
     for (auto it = delivered_.begin(); it != delivered_.end();)
         it = (now - it->second.at > config_.echoWindow) ? delivered_.erase(it) : std::next(it);
@@ -290,7 +329,8 @@ void ClipboardBroker::expire(TimePoint now) {
 
 std::size_t ClipboardBroker::clearAll(TimePoint now) {
     const std::size_t n = entries_.size();
-    for (auto& e : entries_) e.text.wipe();
+    for (auto& e : entries_)
+        e.text.wipe();
     entries_.clear();
     delivered_.clear();
     bytes_ = 0;
@@ -306,12 +346,17 @@ std::size_t ClipboardBroker::onControllerLocked(TimePoint now) {
     std::size_t n = 0;
     if (config_.clearOnControllerLock) {
         n = entries_.size();
-        for (auto& e : entries_) e.text.wipe();
+        for (auto& e : entries_)
+            e.text.wipe();
         entries_.clear();
         bytes_ = 0;
     } else {
         for (std::size_t i = 0; i < entries_.size();) {
-            if (entries_[i].origin.sensitive) { erase(entries_[i].id); ++n; } else ++i;
+            if (entries_[i].origin.sensitive) {
+                erase(entries_[i].id);
+                ++n;
+            } else
+                ++i;
         }
     }
     delivered_.clear();
@@ -326,15 +371,19 @@ std::size_t ClipboardBroker::onControllerLocked(TimePoint now) {
 void ClipboardBroker::forgetEndpoint(EndpointId ep) {
     delivered_.erase(ep);
     for (std::size_t i = 0; i < entries_.size();) {
-        if (entries_[i].origin.endpoint == ep) erase(entries_[i].id); else ++i;
+        if (entries_[i].origin.endpoint == ep)
+            erase(entries_[i].id);
+        else
+            ++i;
     }
 }
 
 std::string ClipboardBroker::diagnosticsJson() const {
-    std::string j = "{\"entries\":" + std::to_string(entries_.size()) + ",\"bytes\":" + std::to_string(bytes_) +
-                    ",\"audit\":[";
+    std::string j =
+        "{\"entries\":" + std::to_string(entries_.size()) + ",\"bytes\":" + std::to_string(bytes_) + ",\"audit\":[";
     for (std::size_t i = 0; i < audit_.size(); ++i) {
-        if (i) j += ',';
+        if (i)
+            j += ',';
         j += audit_[i].toJson();
     }
     j += "]}";

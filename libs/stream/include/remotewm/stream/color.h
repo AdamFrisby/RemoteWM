@@ -10,10 +10,12 @@ class ParallelFor;
 void bgrxToNv12(const std::uint8_t* src, std::uint32_t srcStride, std::uint32_t w, std::uint32_t h, std::uint8_t* y,
                 std::uint32_t yStride, std::uint8_t* uv, std::uint32_t uvStride, ParallelFor* pool);
 void bgrxToI420(const std::uint8_t* src, std::uint32_t srcStride, std::uint32_t w, std::uint32_t h, std::uint8_t* y,
-                std::uint32_t yStride, std::uint8_t* u, std::uint32_t uStride, std::uint8_t* v, std::uint32_t vStride, ParallelFor* pool);
-void nv12ToBgrx(const std::uint8_t* y, std::uint32_t yStride, const std::uint8_t* uv, std::uint32_t uvStride, std::uint32_t w,
-                std::uint32_t h, std::uint8_t* dst, std::uint32_t dstStride, ParallelFor* pool);
-void i420ToBgrx(const std::uint8_t* y, std::uint32_t yStride, const std::uint8_t* u, std::uint32_t uStride, const std::uint8_t* v,
-                std::uint32_t vStride, std::uint32_t w, std::uint32_t h, std::uint8_t* dst, std::uint32_t dstStride, ParallelFor* pool);
+                std::uint32_t yStride, std::uint8_t* u, std::uint32_t uStride, std::uint8_t* v, std::uint32_t vStride,
+                ParallelFor* pool);
+void nv12ToBgrx(const std::uint8_t* y, std::uint32_t yStride, const std::uint8_t* uv, std::uint32_t uvStride,
+                std::uint32_t w, std::uint32_t h, std::uint8_t* dst, std::uint32_t dstStride, ParallelFor* pool);
+void i420ToBgrx(const std::uint8_t* y, std::uint32_t yStride, const std::uint8_t* u, std::uint32_t uStride,
+                const std::uint8_t* v, std::uint32_t vStride, std::uint32_t w, std::uint32_t h, std::uint8_t* dst,
+                std::uint32_t dstStride, ParallelFor* pool);
 
 }  // namespace remotewm::stream

@@ -65,7 +65,8 @@ TEST(ProtocolV4, HelloExtensions) {
     h.hello.version = 3;
     h.hello.transfer = h.hello.transferOnly = false;
     EXPECT_EQ(encode(h).find("transfer"), std::string::npos);
-    EXPECT_FALSE(parseRequest(R"({"type":"hello","req":1,"version":4,"client":{"id":"a","name":"b","color":"#000000"},"role":"admin"})"));
+    EXPECT_FALSE(parseRequest(
+        R"({"type":"hello","req":1,"version":4,"client":{"id":"a","name":"b","color":"#000000"},"role":"admin"})"));
     HelloAck ack;
     ack.req = 1;
     ack.version = 4;
@@ -84,30 +85,36 @@ TEST(ProtocolV4, DragSourceRoundTripAndLimits) {
     ASSERT_TRUE(back);
     EXPECT_EQ(std::get<DragSource>(*back), d);
     EXPECT_FALSE(parseAgentMessage(R"({"type":"drag_source","req":6,"transfer":"zz","files":3,"bytes":1})"));
-    EXPECT_FALSE(parseAgentMessage(R"({"type":"drag_source","req":6,"transfer":")" + kId + R"(","files":99999999,"bytes":1})"));
-    EXPECT_FALSE(parseAgentMessage(R"({"type":"drag_source","req":6,"transfer":")" + kId + R"(","files":1,"bytes":-1})"));
+    EXPECT_FALSE(
+        parseAgentMessage(R"({"type":"drag_source","req":6,"transfer":")" + kId + R"(","files":99999999,"bytes":1})"));
+    EXPECT_FALSE(
+        parseAgentMessage(R"({"type":"drag_source","req":6,"transfer":")" + kId + R"(","files":1,"bytes":-1})"));
 }
 
 TEST(ProtocolV4, HostileRequestsAreRejected) {
-    for (const char* bad : {
-             R"({"type":"drop","req":1,"id":1,"x":0,"y":0})",                                        // no transfer
-             R"({"type":"drop","req":1,"id":1,"x":0,"y":0,"transfer":"../etc"})",                     // bad id
-             R"({"type":"drop","req":1,"id":0,"x":0,"y":0,"transfer":"0123456789abcdef0123456789abcdef"})",  // window 0
-             R"({"type":"drop","req":1,"id":1,"x":99999999,"y":0,"transfer":"0123456789abcdef0123456789abcdef"})",
-             R"({"type":"drop","req":1,"id":1,"x":0,"y":0,"transfer":"0123456789abcdef0123456789abcdef","actions":"copy"})",
-             R"({"type":"drag_out","req":1,"id":1,"x":0,"y":0,"buttons":8})",
-             R"({"type":"drag_out_end","req":1,"transfer":"0123456789abcdef0123456789abcdef"})",      // no drop flag
-         })
+    for (
+        const char* bad : {
+            R"({"type":"drop","req":1,"id":1,"x":0,"y":0})",                      // no transfer
+            R"({"type":"drop","req":1,"id":1,"x":0,"y":0,"transfer":"../etc"})",  // bad id
+            R"({"type":"drop","req":1,"id":0,"x":0,"y":0,"transfer":"0123456789abcdef0123456789abcdef"})",  // window 0
+            R"({"type":"drop","req":1,"id":1,"x":99999999,"y":0,"transfer":"0123456789abcdef0123456789abcdef"})",
+            R"({"type":"drop","req":1,"id":1,"x":0,"y":0,"transfer":"0123456789abcdef0123456789abcdef","actions":"copy"})",
+            R"({"type":"drag_out","req":1,"id":1,"x":0,"y":0,"buttons":8})",
+            R"({"type":"drag_out_end","req":1,"transfer":"0123456789abcdef0123456789abcdef"})",  // no drop flag
+        })
         EXPECT_FALSE(parseRequest(bad)) << bad;
-    auto unknownAction = parseRequest(R"({"type":"drop","req":1,"id":1,"x":0,"y":0,"transfer":"0123456789abcdef0123456789abcdef","actions":["ask"]})");
+    auto unknownAction = parseRequest(
+        R"({"type":"drop","req":1,"id":1,"x":0,"y":0,"transfer":"0123456789abcdef0123456789abcdef","actions":["ask"]})");
     ASSERT_TRUE(unknownAction);
     EXPECT_EQ(unknownAction->dropActions, 0);
 }
 
 TEST(ProtocolV4, TransferMessagesTravelAsBinaryType3) {
     const auto id = remotewm::transfer::TransferId::random();
-    const auto payload = remotewm::transfer::encode(remotewm::transfer::ReadRequest{id, 1, 2, 3, 4, remotewm::transfer::Priority::Demand});
-    const std::string wire = std::string("{\"type\":\"result\",\"req\":1,\"ok\":true}\n") + encodeTransferMessage(payload) + encode(Sync{1});
+    const auto payload = remotewm::transfer::encode(
+        remotewm::transfer::ReadRequest{id, 1, 2, 3, 4, remotewm::transfer::Priority::Demand});
+    const std::string wire =
+        std::string("{\"type\":\"result\",\"req\":1,\"ok\":true}\n") + encodeTransferMessage(payload) + encode(Sync{1});
     StreamFramer f;
     f.enableBinary();
     ASSERT_TRUE(f.feed(wire));
@@ -117,7 +124,8 @@ TEST(ProtocolV4, TransferMessagesTravelAsBinaryType3) {
     ASSERT_TRUE(b && std::holds_alternative<BinaryMessage>(*b));
     const auto& bin = std::get<BinaryMessage>(*b);
     EXPECT_EQ(bin.type, static_cast<std::uint8_t>(BinaryType::Transfer));
-    auto m = remotewm::transfer::decode(std::span(reinterpret_cast<const std::uint8_t*>(bin.payload.data()), bin.payload.size()));
+    auto m = remotewm::transfer::decode(
+        std::span(reinterpret_cast<const std::uint8_t*>(bin.payload.data()), bin.payload.size()));
     ASSERT_TRUE(m);
     EXPECT_EQ(std::get<remotewm::transfer::ReadRequest>(*m).offset, 3u);
     auto c = f.next();
@@ -134,7 +142,8 @@ TEST(ProtocolV4, FuzzedV4RequestsNeverCrash) {
     };
     for (int i = 0; i < 20000; ++i) {
         std::string s = seeds[static_cast<std::size_t>(i) % seeds.size()];
-        for (int k = 0; k < 3; ++k) s[rng() % s.size()] = static_cast<char>(rng() % 128);
+        for (int k = 0; k < 3; ++k)
+            s[rng() % s.size()] = static_cast<char>(rng() % 128);
         if (auto r = parseRequest(s)) {
             if (r->kind == Request::Kind::Drop || r->kind == Request::Kind::DragOutEnd) {
                 EXPECT_TRUE(validTransferId(r->transfer));

@@ -69,9 +69,9 @@ public:
     Database(const Database&) = delete;
     Database& operator=(const Database&) = delete;
 
-    Status exec(std::string_view sql);                 // one or more statements, no parameters
-    Result<Statement> prepare(std::string_view sql);   // uncached, finalized by the Statement
-    Result<Statement> cached(std::string_view sql);    // from the prepared-statement cache
+    Status exec(std::string_view sql);                // one or more statements, no parameters
+    Result<Statement> prepare(std::string_view sql);  // uncached, finalized by the Statement
+    Result<Statement> cached(std::string_view sql);   // from the prepared-statement cache
     Status run(std::string_view sql, std::initializer_list<Value> args = {});
     Result<Value> scalar(std::string_view sql, std::initializer_list<Value> args = {});  // NULL if no row
     std::int64_t changes() const;

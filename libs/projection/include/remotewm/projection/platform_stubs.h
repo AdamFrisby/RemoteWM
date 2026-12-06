@@ -14,13 +14,14 @@ extern const char* const kMacOsUnsupportedReason;
 class UnsupportedPlatformProvider : public IVirtualDesktopProvider {
 public:
     UnsupportedPlatformProvider(ProviderType type, std::string reason);
-    Result<std::vector<VirtualDesktopDescriptor>> enumerate() override;   // Unsupported
+    Result<std::vector<VirtualDesktopDescriptor>> enumerate() override;  // Unsupported
     Result<ProjectionHandle> startProjection(const ProjectionRequest&) override;
     Status stopProjection(ProjectionId, const StopOptions& = {}) override;
     Status activateForActiveOnly(VirtualDesktopId) override;
     ProjectionCapabilities capabilities() const override;
     const std::string& reason() const noexcept { return reason_; }
     ProviderType type() const noexcept { return type_; }
+
 private:
     ProviderType type_;
     std::string reason_;

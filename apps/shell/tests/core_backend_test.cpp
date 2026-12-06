@@ -1,34 +1,35 @@
 // CoreBackend against a scripted stand-in for remotewm-core (a real remotewm::ipc::Server on a private socket): ring
 // descriptors, surface replacement and removal, projections as rows, per-window surfaces and window-targeted
 // input, freshness / audio honesty, the clipboard confirmation and the local clipboard bridge.
+#include "core_backend.h"
+
+#include <dirent.h>
 #include <gtest/gtest.h>
 
 #include <QBuffer>
 #include <QClipboard>
 #include <QDir>
+#include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTemporaryDir>
-#include <dirent.h>
 #include <fstream>
 
 #include "core_api.pb.h"
-#include "core_backend.h"
 #include "fake_backend.h"
+#include "qt_input.h"
 #include "remotewm/base/ids.h"
 #include "remotewm/frame/frame_ring.h"
 #include "remotewm/ipc/framing.h"
 #include "remotewm/ipc/server.h"
 #include "remotewm/layout/json.h"
 #include "remotewm/render/frame_source_registry.h"
-#include "qt_input.h"
 #include "shell_controller.h"
 #include "shell_settings.h"
 #include "window_manager.h"
@@ -160,7 +161,8 @@ public:
         return nullptr;
     }
     int commands(const std::string& id) const {
-        return count([&](const v1::ClientToCore& m) { return m.has_invoke_command() && m.invoke_command().command_id() == id; });
+        return count(
+            [&](const v1::ClientToCore& m) { return m.has_invoke_command() && m.invoke_command().command_id() == id; });
     }
     const v1::InvokeCommandRequest* command(const std::string& id) const {
         for (auto it = received.rbegin(); it != received.rend(); ++it)
@@ -275,8 +277,9 @@ struct WorkspaceScript {
                 {"workspace_id", uuidText(chosen)},
                 {"base_workspace_id", uuidText(baseOf(chosen))},
                 {"variant", chosen != baseOf(chosen) ? "true" : "false"},
-                {"topology_profile_id",
-                 workspaces[chosen].topology_profile_id().empty() ? "" : uuidText(workspaces[chosen].topology_profile_id())}};
+                {"topology_profile_id", workspaces[chosen].topology_profile_id().empty()
+                                            ? ""
+                                            : uuidText(workspaces[chosen].topology_profile_id())}};
             activate(chosen, out);
         }
     }
@@ -495,7 +498,8 @@ TEST(CoreBackendState, StaleFreshnessAudioAndResizeFollowCore) {
     ASSERT_TRUE(waitFor([&] { return f.backend->audio().value("mutedAll").toBool(); }));
 
     // The one-off resize uses the command core implements, and its outcome is the display_request_result.
-    EXPECT_TRUE(f.backend->requestRemoteResize(remotewm::SessionId{*remotewm::Uuid::fromBytes(f.sess)}, QSize(1600, 900)));
+    EXPECT_TRUE(
+        f.backend->requestRemoteResize(remotewm::SessionId{*remotewm::Uuid::fromBytes(f.sess)}, QSize(1600, 900)));
     ASSERT_TRUE(waitFor([&] { return f.core.commands("session.resize") == 1; }));
     EXPECT_EQ(f.core.commands("session.display.resize"), 0);
     EXPECT_EQ(f.core.command("session.resize")->args().at("width"), "1600");
@@ -566,7 +570,8 @@ TEST(CoreBackendProjection, AProjectionIsARowWithItsOwnSurfaceAndHonestStates) {
     EXPECT_EQ(f.row(f.ep).value("sessionId").toString(), hex(f.sess));
 
     // A tile for it is reported to core by its transport session, never by the endpoint id.
-    f.backend->reportTileGeometry(TileReport{"t", hex(proj), false, QSize(800, 600), remotewm::layout::VisibilityTier::Visible, 1.0});
+    f.backend->reportTileGeometry(
+        TileReport{"t", hex(proj), false, QSize(800, 600), remotewm::layout::VisibilityTier::Visible, 1.0});
     ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kReportTileGeometry) != nullptr; }));
     EXPECT_EQ(f.core.last(v1::ClientToCore::kReportTileGeometry)->report_tile_geometry().tile_id(), psess);
 
@@ -590,8 +595,9 @@ TEST(CoreBackendProjection, AProjectionIsARowWithItsOwnSurfaceAndHonestStates) {
     EXPECT_FALSE(f.row(proj).value("autoTile").toBool());
 
     // Publish asks core with the explicit confirmation only when the caller confirmed; stop never destroys.
-    f.backend->invokeCommand("projection.publish",
-                             {{"endpointId", hex(f.ep)}, {"desktopId", "d1"}, {"name", "x"}, {"width", 1280}, {"height", 720}});
+    f.backend->invokeCommand(
+        "projection.publish",
+        {{"endpointId", hex(f.ep)}, {"desktopId", "d1"}, {"name", "x"}, {"width", 1280}, {"height", 720}});
     ASSERT_TRUE(waitFor([&] { return f.core.commands("projection.publish") == 1; }));
     EXPECT_EQ(f.core.command("projection.publish")->args().count("confirm"), 0u);
     EXPECT_EQ(f.core.command("projection.publish")->args().at("width"), "1280");
@@ -654,7 +660,8 @@ TEST(CoreBackendProjection, ReattachProgressIsShownAndReadyButInactiveNeedsAnExp
     EXPECT_FALSE(row.value("acceptsInput").toBool());
     EXPECT_EQ(row.value("reattachAttempt").toInt(), 2);
     EXPECT_EQ(row.value("reattachMax").toInt(), 5);
-    EXPECT_TRUE(row.value("overlayText").toString().contains("attempt 2 of 5")) << row.value("overlayText").toString().toStdString();
+    EXPECT_TRUE(row.value("overlayText").toString().contains("attempt 2 of 5"))
+        << row.value("overlayText").toString().toStdString();
     EXPECT_TRUE(row.value("overlayText").toString().contains("last frame only"));
     pp->set_reattach_attempt(0);  // the round is over without success
     f.core.event(pe);
@@ -744,7 +751,8 @@ TEST(CoreBackendSeamless, WindowWithItsOwnSurfaceGetsSurfaceLocalInputAndVisibil
     // The surface announcement alone binds it (a late subscriber gets no window_changed for it).
     auto wring = ring(300, 200);
     f.core.surface(wsurf, f.sess, wring, 1, true, 7);
-    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("pixelSource").toString() == "surface"; }));
+    ASSERT_TRUE(
+        waitFor([&] { return f.backend->remoteWindows()->byId(id).value("pixelSource").toString() == "surface"; }));
     w->set_surface_id(wsurf);
     v1::StateEvent wc;
     *wc.mutable_window_changed()->mutable_window() = *w;
@@ -820,7 +828,9 @@ TEST(CoreBackendSeamless, WindowWithItsOwnSurfaceGetsSurfaceLocalInputAndVisibil
     ke.modifiers = remotewm::input::ModShift;
     // The same key for the desktop tile first: the reference envelope.
     f.backend->sendKey(session, ke, 0);
-    ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kInput)->input().keyboard().physical_usage() == remotewm::input::key::A; }));
+    ASSERT_TRUE(waitFor([&] {
+        return f.core.last(v1::ClientToCore::kInput)->input().keyboard().physical_usage() == remotewm::input::key::A;
+    }));
     const auto tileKey = f.core.last(v1::ClientToCore::kInput)->input().keyboard();
     EXPECT_EQ(tileKey.window_id(), 0u);
     EXPECT_EQ(tileKey.physical_usage(), remotewm::input::key::A);
@@ -914,7 +924,8 @@ TEST(CoreBackendSeamless, WindowWithItsOwnSurfaceGetsSurfaceLocalInputAndVisibil
     gone.mutable_surface_changed()->mutable_surface()->mutable_shm()->set_window_id(7);
     gone.mutable_surface_changed()->set_removed(true);
     f.core.event(gone);
-    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("pixelSource").toString() == "crop"; }));
+    ASSERT_TRUE(
+        waitFor([&] { return f.backend->remoteWindows()->byId(id).value("pixelSource").toString() == "crop"; }));
     EXPECT_EQ(f.backend->remoteWindows()->byId(id).value("surfaceId").toString(), "surface:" + hex(f.surf));
     // The session ends: its per-window rings (never listed in Session.surfaces) go with it.
     v1::StateEvent end = f.sessionEvent([](v1::Session&) {});
@@ -1025,8 +1036,9 @@ TEST(CoreBackendEndpoints, EditKeepsTheEndpointAndCarriesGatewayAndDriveFields) 
     EXPECT_TRUE(f.backend->addEndpoint(spec).isEmpty());
 
     // Enrolment: the code is in the one request and nowhere in the backend's published state.
-    f.backend->enrolCompanion({{"name", "c"}, {"address", "127.0.0.1:47810"}, {"scopes", QStringList{"health", "projection"}}},
-                              "ONE-TIME-CODE");
+    f.backend->enrolCompanion(
+        {{"name", "c"}, {"address", "127.0.0.1:47810"}, {"scopes", QStringList{"health", "projection"}}},
+        "ONE-TIME-CODE");
     ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kRelayEnrol) != nullptr; }));
     const auto& en = f.core.last(v1::ClientToCore::kRelayEnrol)->relay_enrol();
     EXPECT_EQ(en.code().secret(), "ONE-TIME-CODE");
@@ -1080,7 +1092,8 @@ const L::DebounceConfig kFastDebounce{std::chrono::milliseconds(20), std::chrono
 QRectF tileRect(WorkspaceController& ws, const QString& endpointId) {
     for (const QVariantMap& t : ws.tiles()->rows())
         if (t.value("endpointId").toString() == endpointId)
-            return QRectF(t.value("x").toDouble(), t.value("y").toDouble(), t.value("w").toDouble(), t.value("h").toDouble());
+            return QRectF(t.value("x").toDouble(), t.value("y").toDouble(), t.value("w").toDouble(),
+                          t.value("h").toDouble());
     return {};
 }
 std::string geometryOf(v1::Workspace w) {  // what must not change: zones and tiles as stored
@@ -1109,7 +1122,8 @@ struct VariantRig {
         core.topologyBecame(deskProfile);
         ASSERT_TRUE(ws->layoutIsAutomatic());
         ASSERT_TRUE(ws->saveLayout());  // the desk layout: created and activated in core
-        ASSERT_TRUE(waitFor([&] { return core.workspaces.size() == 1 && !core.active.empty() && !ws->layoutIsAutomatic(); }));
+        ASSERT_TRUE(
+            waitFor([&] { return core.workspaces.size() == 1 && !core.active.empty() && !ws->layoutIsAutomatic(); }));
         spin(40);
         base = core.active;
         ASSERT_EQ(core.workspaces[base].topology_profile_id(), deskProfile);
@@ -1174,7 +1188,8 @@ TEST(CoreBackendVariants, DeskAndLaptopLayoutsAreSeparateWorkspacesInCoreAndSurv
     ASSERT_TRUE(ws.editBegin(0));
     ASSERT_TRUE(ws.editApplyTemplate("50/50"));
     ASSERT_TRUE(ws.editApply());
-    ASSERT_TRUE(waitFor([&] { return r.core.variants() == 1 && r.f.backend->activeWorkspaceId() == hex(r.variant()); }));
+    ASSERT_TRUE(
+        waitFor([&] { return r.core.variants() == 1 && r.f.backend->activeWorkspaceId() == hex(r.variant()); }));
     spin(40);
     const std::string variant = r.variant();
     const v1::Workspace stored = r.core.workspaces[variant];
@@ -1200,7 +1215,8 @@ TEST(CoreBackendVariants, DeskAndLaptopLayoutsAreSeparateWorkspacesInCoreAndSurv
     ASSERT_TRUE(ws.focusSlot(1));
     ASSERT_TRUE(ws.cycleFit());
     ASSERT_TRUE(waitFor([&] {
-        return r.core.workspaces[variant].tiles_size() == 1 && r.core.workspaces[variant].tiles(0).fit_mode() != stored.tiles(0).fit_mode();
+        return r.core.workspaces[variant].tiles_size() == 1 &&
+               r.core.workspaces[variant].tiles(0).fit_mode() != stored.tiles(0).fit_mode();
     }));
     EXPECT_EQ(r.core.variants(), 1);
     EXPECT_EQ(r.core.workspaces[variant].variant_of(), r.base);
@@ -1401,7 +1417,8 @@ TEST(CoreBackendProjection, StaleTileShowsReattachProgressAndTheInspectorAsksBef
     ASSERT_EQ(workspace.tiles()->count(), 2);
     const QString shots = qEnvironmentVariable("REMOTEWM_SHELL_SHOT_DIR");
     // Visual tree (delegates are not QObject children of the window's content item).
-    const std::function<QQuickItem*(QQuickItem*, const QString&)> find = [&](QQuickItem* root, const QString& name) -> QQuickItem* {
+    const std::function<QQuickItem*(QQuickItem*, const QString&)> find = [&](QQuickItem* root,
+                                                                             const QString& name) -> QQuickItem* {
         if (root->objectName() == name && root->isVisible())
             return root;
         for (QQuickItem* child : root->childItems())
@@ -1508,8 +1525,8 @@ struct DesktopScript {
             auto p = m.put_window_placement().placement();
             for (auto it = placements.begin(); it != placements.end();) {
                 const auto& o = it->second;
-                if (o.endpoint_id() == p.endpoint_id() && o.app_key() == p.app_key() && o.title_key() == p.title_key() &&
-                    o.ordinal() == p.ordinal() && o.topology() == p.topology()) {
+                if (o.endpoint_id() == p.endpoint_id() && o.app_key() == p.app_key() &&
+                    o.title_key() == p.title_key() && o.ordinal() == p.ordinal() && o.topology() == p.topology()) {
                     if (p.id().empty())
                         p.set_id(o.id());
                     it = placements.erase(it);
@@ -1572,7 +1589,8 @@ struct DesktopScript {
         (void)core.conn->send(out);
         const_cast<v1::ClientToCore&>(m).set_request_id(0);
     }
-    static v1::GetWindowIconResponse solidIcon(quint32 serial, unsigned char b, unsigned char g, unsigned char r, unsigned char a) {
+    static v1::GetWindowIconResponse solidIcon(quint32 serial, unsigned char b, unsigned char g, unsigned char r,
+                                               unsigned char a) {
         v1::GetWindowIconResponse icon;
         icon.set_serial(serial);
         icon.set_width(2);
@@ -1706,7 +1724,8 @@ TEST(CoreBackendDesktop, WindowRowsCarryV3MetadataFocusOwnerHostColourAndIcons) 
         w.set_icon_serial(17);
         w.set_title("same icon, new title");
     }));
-    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("title").toString() == "same icon, new title"; }));
+    ASSERT_TRUE(waitFor(
+        [&] { return f.backend->remoteWindows()->byId(id).value("title").toString() == "same icon, new title"; }));
     spin(50);
     EXPECT_EQ(desk.iconRequests, 1) << "cached by serial";
     // A new serial: fetched again, the URL changes.
@@ -1734,9 +1753,11 @@ TEST(CoreBackendDesktop, WindowRowsCarryV3MetadataFocusOwnerHostColourAndIcons) 
     v1::StateEvent ee;
     *ee.mutable_endpoint_changed()->mutable_endpoint() = f.core.snapshot.endpoints(0);
     ee.mutable_endpoint_changed()->mutable_endpoint()->mutable_status()->set_seamless_detail(
-        "remotewm-seamless-agent/0.4 (verified, direct); input=shared: every attached controller may inject (protocol v3)");
+        "remotewm-seamless-agent/0.4 (verified, direct); input=shared: every attached controller may inject (protocol "
+        "v3)");
     f.core.event(ee);
-    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("inputRole").toString() == "shared"; }));
+    ASSERT_TRUE(
+        waitFor([&] { return f.backend->remoteWindows()->byId(id).value("inputRole").toString() == "shared"; }));
     EXPECT_FALSE(f.backend->remoteWindows()->byId(id).value("viewOnly").toBool());
     EXPECT_EQ(f.row(f.ep).value("seamlessInput").toString(), QString("shared"));
 }
@@ -1751,9 +1772,12 @@ TEST(CoreBackendDesktop, SizeCommandsAreDesktopModeAndMinimiseIsLocalOnlyInDeskt
     auto wring = ring(800, 600);
     f.core.surface(wsurf, f.sess, wring, 1, true, 7);
     const QString id = hex(f.sess) + ":7";
-    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("pixelSource").toString() == "surface"; }));
+    ASSERT_TRUE(
+        waitFor([&] { return f.backend->remoteWindows()->byId(id).value("pixelSource").toString() == "surface"; }));
     const auto lastCommand = [&] { return f.core.last(v1::ClientToCore::kWindowCommand)->window_command().command(); };
-    const auto commands = [&] { return f.core.count([](const v1::ClientToCore& m) { return m.has_window_command(); }); };
+    const auto commands = [&] {
+        return f.core.count([](const v1::ClientToCore& m) { return m.has_window_command(); });
+    };
 
     // Shared state: maximise with this client's work area, resize (size only), restore, fullscreen.
     f.backend->windowSizeCommand(id, "maximise", QSize(2560, 1380));
@@ -1802,10 +1826,12 @@ TEST(CoreBackendDesktop, SizeCommandsAreDesktopModeAndMinimiseIsLocalOnlyInDeskt
     ASSERT_TRUE(waitFor([&] { return commands() == 7; }));
     EXPECT_EQ(lastCommand().action(), v1::WINDOW_ACTION_MINIMIZE);
     EXPECT_TRUE(lastCommand().desktop_mode());
-    const int visibilityBefore = f.core.count([](const v1::ClientToCore& m) { return m.has_report_window_visibility(); });
+    const int visibilityBefore =
+        f.core.count([](const v1::ClientToCore& m) { return m.has_report_window_visibility(); });
     f.backend->reportWindowVisibility(id, "visible");
     ASSERT_TRUE(waitFor([&] {
-        return f.core.count([](const v1::ClientToCore& m) { return m.has_report_window_visibility(); }) == visibilityBefore + 1;
+        return f.core.count([](const v1::ClientToCore& m) { return m.has_report_window_visibility(); }) ==
+               visibilityBefore + 1;
     }));
     EXPECT_EQ(f.core.last(v1::ClientToCore::kReportWindowVisibility)->report_window_visibility().visibility(),
               v1::VISIBILITY_TIER_VISIBLE);
@@ -1839,7 +1865,8 @@ TEST(CoreBackendDesktop, PlacementsAndDesktopStateAreCachedLoadedOnceAndFollowCo
     f.start();
     int placementSignals = 0;
     QStringList stateSignals;
-    QObject::connect(f.backend.get(), &ShellBackend::windowPlacementsChanged, f.backend.get(), [&] { ++placementSignals; });
+    QObject::connect(f.backend.get(), &ShellBackend::windowPlacementsChanged, f.backend.get(),
+                     [&] { ++placementSignals; });
     QObject::connect(f.backend.get(), &CoreBackend::desktopStateChanged, f.backend.get(),
                      [&](const QString& t) { stateSignals.push_back(t); });
     ASSERT_TRUE(waitFor([&] { return f.backend->desktopStoreLoaded(); }));
@@ -1865,20 +1892,34 @@ TEST(CoreBackendDesktop, PlacementsAndDesktopStateAreCachedLoadedOnceAndFollowCo
     EXPECT_EQ(f.backend->windowPlacements("").size(), 1);
     EXPECT_EQ(f.backend->desktopState("topo-desk").value("desktops").toInt(), 4);
     EXPECT_EQ(f.backend->desktopState("topo-desk").value("pinned").toStringList(), QStringList{"firefox.desktop"});
-    EXPECT_EQ(f.backend->desktopState("topo-desk").value("taskbar").toMap().value("position").toString(), QString("bottom"));
+    EXPECT_EQ(f.backend->desktopState("topo-desk").value("taskbar").toMap().value("position").toString(),
+              QString("bottom"));
     EXPECT_TRUE(f.backend->desktopState("topo-broken").isEmpty());
     EXPECT_TRUE(f.backend->desktopState("unknown").isEmpty());
 
     // Saving answers from the cache at once and reaches core; the same natural key replaces the row.
-    QVariantMap p{{"endpointId", hex(f.ep)}, {"appKey", "firefox"}, {"titleKey", "browser"}, {"ordinal", 0},
-                  {"topology", "topo-laptop"}, {"displayId", "eDP-1"}, {"x", 30}, {"y", 40}, {"w", 1200}, {"h", 700},
-                  {"desktop", 1}, {"snap", ""}, {"minimised", true}, {"maximised", false}};
+    QVariantMap p{{"endpointId", hex(f.ep)},
+                  {"appKey", "firefox"},
+                  {"titleKey", "browser"},
+                  {"ordinal", 0},
+                  {"topology", "topo-laptop"},
+                  {"displayId", "eDP-1"},
+                  {"x", 30},
+                  {"y", 40},
+                  {"w", 1200},
+                  {"h", 700},
+                  {"desktop", 1},
+                  {"snap", ""},
+                  {"minimised", true},
+                  {"maximised", false}};
     f.backend->saveWindowPlacement(p);
     ASSERT_EQ(f.backend->windowPlacements("topo-laptop").size(), 1) << "visible before core answered";
     ASSERT_TRUE(waitFor([&] { return desk.placements.size() == 2; }));
     // The provisional row adopts the id core gave it.
     ASSERT_TRUE(waitFor([&] {
-        return remotewm::Uuid::parse(f.backend->windowPlacements("topo-laptop").front().toMap().value("id").toString().toStdString()).has_value();
+        return remotewm::Uuid::parse(
+                   f.backend->windowPlacements("topo-laptop").front().toMap().value("id").toString().toStdString())
+            .has_value();
     }));
     const QString newId = f.backend->windowPlacements("topo-laptop").front().toMap().value("id").toString();
     EXPECT_EQ(remotewm::Uuid::parse(newId.toStdString()).has_value(), true) << newId.toStdString();
@@ -1892,11 +1933,15 @@ TEST(CoreBackendDesktop, PlacementsAndDesktopStateAreCachedLoadedOnceAndFollowCo
     f.backend->saveWindowPlacement(p);
     EXPECT_EQ(f.backend->windowPlacements("topo-laptop").size(), 1);
     EXPECT_EQ(f.backend->windowPlacements("topo-laptop").front().toMap().value("x").toInt(), 99);
-    ASSERT_TRUE(waitFor([&] { return desk.placements.size() == 2 && desk.placements.begin()->second.x() + std::next(desk.placements.begin())->second.x() == 199; }));
+    ASSERT_TRUE(waitFor([&] {
+        return desk.placements.size() == 2 &&
+               desk.placements.begin()->second.x() + std::next(desk.placements.begin())->second.x() == 199;
+    }));
     // Incomplete rows never leave the shell.
     const int puts = f.core.count([](const v1::ClientToCore& m) { return m.has_put_window_placement(); });
     f.backend->saveWindowPlacement({{"endpointId", hex(f.ep)}, {"appKey", ""}, {"topology", "t"}});
-    f.backend->saveWindowPlacement({{"endpointId", hex(uuidBytes("no such endpoint"))}, {"appKey", "a"}, {"topology", "t"}});
+    f.backend->saveWindowPlacement(
+        {{"endpointId", hex(uuidBytes("no such endpoint"))}, {"appKey", "a"}, {"topology", "t"}});
     f.backend->saveWindowPlacement({{"endpointId", hex(f.ep)}, {"appKey", "a"}, {"topology", ""}});
     spin(60);
     EXPECT_EQ(f.core.count([](const v1::ClientToCore& m) { return m.has_put_window_placement(); }), puts);
@@ -1948,7 +1993,7 @@ TEST(CoreBackendDesktop, HostStatsPresenceAppsAndLaunch) {
         a.add_categories("Utility");
         desk.apps.push_back(a);
     }
-    {   // one icon as raw argb32, one as a PNG file, one broken
+    {  // one icon as raw argb32, one as a PNG file, one broken
         const auto argb = DesktopScript::solidIcon(1, 0x00, 0xFF, 0x00, 0xFF);
         desk.apps[0].set_icon(argb.data());
         desk.apps[0].set_icon_format("argb32");
@@ -2075,8 +2120,9 @@ TEST(CoreBackendDesktop, HostStatsPresenceAppsAndLaunch) {
 
     // Launch by id; a failure is a notification, never silence.
     QStringList notes;
-    QObject::connect(f.backend.get(), &ShellBackend::notification, f.backend.get(),
-                     [&](const QString&, const QString& title, const QString& body) { notes.push_back(title + "|" + body); });
+    QObject::connect(
+        f.backend.get(), &ShellBackend::notification, f.backend.get(),
+        [&](const QString&, const QString& title, const QString& body) { notes.push_back(title + "|" + body); });
     f.backend->launchApp(hex(f.ep), "firefox.desktop");
     ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kLaunchApp) != nullptr; }));
     EXPECT_EQ(f.core.last(v1::ClientToCore::kLaunchApp)->launch_app().app_id(), "firefox.desktop");
@@ -2098,9 +2144,11 @@ TEST(CoreBackendDesktop, AnUnavailableCatalogueIsNotAToastButOtherFailuresAre) {
     DesktopScript desk(f.core);
     f.start();
     QStringList notes, appSignals;
-    QObject::connect(f.backend.get(), &ShellBackend::notification, f.backend.get(),
-                     [&](const QString&, const QString& title, const QString& body) { notes.push_back(title + "|" + body); });
-    QObject::connect(f.backend.get(), &ShellBackend::appsChanged, f.backend.get(), [&](const QString& e) { appSignals.push_back(e); });
+    QObject::connect(
+        f.backend.get(), &ShellBackend::notification, f.backend.get(),
+        [&](const QString&, const QString& title, const QString& body) { notes.push_back(title + "|" + body); });
+    QObject::connect(f.backend.get(), &ShellBackend::appsChanged, f.backend.get(),
+                     [&](const QString& e) { appSignals.push_back(e); });
     for (const auto code : {v1::ERROR_CODE_UNAVAILABLE, v1::ERROR_CODE_UNSUPPORTED}) {
         desk.appsError = code;
         const int before = appSignals.size();
@@ -2129,7 +2177,8 @@ TEST(CoreBackendSeamless, AWindowWithoutAnyPixelSourceAppearsWithItsOwnSurface) 
         s.set_freshness("live");
     }));
     f.core.event(windowEvent(f.sess, 7, [](v1::RemoteWindow&) {}, true));
-    f.core.event(windowEvent(f.sess, 8, [](v1::RemoteWindow& w) { w.set_state_flags(v1::WINDOW_STATE_FLAG_MINIMIZED); }, true));
+    f.core.event(
+        windowEvent(f.sess, 8, [](v1::RemoteWindow& w) { w.set_state_flags(v1::WINDOW_STATE_FLAG_MINIMIZED); }, true));
     const QString id = hex(f.sess) + ":7";
     ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->count() == 1; }));
     spin(30);
@@ -2137,7 +2186,8 @@ TEST(CoreBackendSeamless, AWindowWithoutAnyPixelSourceAppearsWithItsOwnSurface) 
     EXPECT_FALSE(f.backend->remoteWindows()->byId(hex(f.sess) + ":8").isEmpty()) << "minimised: still listed";
     auto wring = ring(800, 600);
     f.core.surface(uuidBytes("wsurf7"), f.sess, wring, 1, true, 7);
-    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("pixelSource").toString() == "surface"; }));
+    ASSERT_TRUE(
+        waitFor([&] { return f.backend->remoteWindows()->byId(id).value("pixelSource").toString() == "surface"; }));
     EXPECT_EQ(f.backend->remoteWindows()->count(), 2);
     // No desktop ring: the tile has nothing to show ("none"), the windows' own surfaces are live.
     EXPECT_EQ(f.row(f.ep).value("freshness").toString(), QString("none"));

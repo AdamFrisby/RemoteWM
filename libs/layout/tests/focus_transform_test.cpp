@@ -6,8 +6,12 @@ using namespace remotewm::layout;
 using namespace remotewm::layout::test;
 
 namespace {
-remotewm::TileId tid(const std::string& s) { return remotewm::TileId{deterministicUuid("t:" + s)}; }
-FocusCandidate cand(const std::string& s, Rect r, std::uint64_t seq = 0) { return FocusCandidate{tid(s), r, seq, std::nullopt}; }
+remotewm::TileId tid(const std::string& s) {
+    return remotewm::TileId{deterministicUuid("t:" + s)};
+}
+FocusCandidate cand(const std::string& s, Rect r, std::uint64_t seq = 0) {
+    return FocusCandidate{tid(s), r, seq, std::nullopt};
+}
 }  // namespace
 
 TEST(DirectionalFocus, AcrossDisplaysOnTheDesk) {  // §11.6
@@ -15,7 +19,8 @@ TEST(DirectionalFocus, AcrossDisplaysOnTheDesk) {  // §11.6
     const TopologyProfile p = deriveProfile(desk);
     const SolvedLayout l = solveOk(codeWorkspace(), p, desk);
     std::vector<FocusCandidate> c;
-    for (const auto& t : l.tiles) c.push_back({t.id, t.logical, 0, std::nullopt});
+    for (const auto& t : l.tiles)
+        c.push_back({t.id, t.logical, 0, std::nullopt});
     const auto main = tileOf(l, "main-linux").id, win = tileOf(l, "windows-workstation").id;
     const auto gpu = tileOf(l, "gpu-host").id, mac = tileOf(l, "mac-build").id;
     EXPECT_EQ(directionalFocus(c, main, Direction::Right), win);
@@ -45,7 +50,8 @@ TEST(DirectionalFocus, MixedSizesOverlapPreferenceAndTieBreak) {
     EXPECT_EQ(directionalFocus(c, tid("big"), Direction::Down), tid("strip"));
     EXPECT_EQ(directionalFocus(c, tid("strip"), Direction::Up), tid("big"));  // smaller angular deviation
     // overlapping projection beats a nearer diagonal candidate
-    std::vector<FocusCandidate> d{cand("a", {0, 0, 100, 100}), cand("diag", {110, 150, 100, 100}), cand("level", {600, 20, 100, 100})};
+    std::vector<FocusCandidate> d{cand("a", {0, 0, 100, 100}), cand("diag", {110, 150, 100, 100}),
+                                  cand("level", {600, 20, 100, 100})};
     EXPECT_EQ(directionalFocus(d, tid("a"), Direction::Right), tid("level"));
     // only non-overlapping candidates: still reachable
     d.pop_back();
@@ -91,8 +97,8 @@ TEST(Transform, ContainLetterboxReportsNotOnRemote) {  // §11.8, §13.2, DISP-0
     const ContentMapping m = computeFit({FitMode::Contain, Size{1000, 1000}, PixelSize{1920, 1080}, 2.0, {}});
     EXPECT_TRUE(nearlyEqual(m.content, Rect{0, 218.75, 1000, 562.5}));
     EXPECT_TRUE(nearlyEqual(m.visible, m.content));
-    EXPECT_FALSE(tileToRemote(m, TileLocalPoint{500, 100}).has_value());   // top letterbox
-    EXPECT_FALSE(tileToRemote(m, TileLocalPoint{500, 900}).has_value());   // bottom letterbox
+    EXPECT_FALSE(tileToRemote(m, TileLocalPoint{500, 100}).has_value());  // top letterbox
+    EXPECT_FALSE(tileToRemote(m, TileLocalPoint{500, 900}).has_value());  // bottom letterbox
     EXPECT_FALSE(tileToRemote(m, TileLocalPoint{-1, 500}).has_value());
     auto c = tileToRemote(m, TileLocalPoint{500, 500});
     ASSERT_TRUE(c.has_value());
@@ -113,7 +119,13 @@ TEST(Transform, ContainLetterboxReportsNotOnRemote) {  // §11.8, §13.2, DISP-0
 }
 
 TEST(Transform, RoundTripsForEveryFitMode) {
-    struct Case { FitMode mode; Size tile; PixelSize remote; double scale; NormalizedPoint pan; };
+    struct Case {
+        FitMode mode;
+        Size tile;
+        PixelSize remote;
+        double scale;
+        NormalizedPoint pan;
+    };
     const Case cases[] = {
         {FitMode::Contain, {1000, 1000}, {1920, 1080}, 2.0, {0.5, 0.5}},
         {FitMode::Contain, {1706.67, 960}, {1280, 1024}, 1.5, {0.5, 0.5}},

@@ -29,7 +29,7 @@ struct SettingsPlan {
     bool gfx = false, gfxH264 = false, remoteFx = false, nsCodec = false;
     bool displayControl = false;
     bool clipboard = false;
-    bool audioPlayback = false;              // rdpsnd static + dynamic channel with our device plugin
+    bool audioPlayback = false;  // rdpsnd static + dynamic channel with our device plugin
     // multi-monitor (§25.5): empty = single monitor; otherwise >= 2 entries in RDP coordinates
     // (primary at 0,0) and width/height hold the bounding box.
     std::vector<MonitorRequest> monitors;
@@ -45,10 +45,10 @@ struct SettingsPlan {
     bool driveReadOnly = true;
     std::uint32_t keyboardLayout = 0;
     std::uint32_t connectTimeoutMs = 15000;
-    bool autoReconnect = false;              // always false: reconnect is the caller's policy
+    bool autoReconnect = false;                 // always false: reconnect is the caller's policy
     bool externalCertificateManagement = true;  // always true: every certificate reaches our callback
-    bool ignoreCertificate = false;          // always false (§32.5)
-    bool remoteApp = false;                  // RAIL (ADR 0011): RemoteApplicationMode + language bar support
+    bool ignoreCertificate = false;             // always false (§32.5)
+    bool remoteApp = false;                     // RAIL (ADR 0011): RemoteApplicationMode + language bar support
     bool operator==(const SettingsPlan&) const = default;
 };
 Result<SettingsPlan> buildSettingsPlan(const RdpConnectParams& params);
@@ -151,11 +151,16 @@ public:
     explicit ResizeDebouncer(Config c) : cfg_(c) {}
     // Unavailable => try again later (rate limit / outstanding); InvalidArgument => bad size;
     // AlreadyExists => not different enough from the current size.
-    Status admit(std::uint32_t w, std::uint32_t h, std::uint32_t curW, std::uint32_t curH,
-                 Clock::time_point now, bool force);
-    void sent(Clock::time_point now) { outstanding_ = true; lastSent_ = now; everSent_ = true; }
+    Status admit(std::uint32_t w, std::uint32_t h, std::uint32_t curW, std::uint32_t curH, Clock::time_point now,
+                 bool force);
+    void sent(Clock::time_point now) {
+        outstanding_ = true;
+        lastSent_ = now;
+        everSent_ = true;
+    }
     void applied() { outstanding_ = false; }
     bool outstanding(Clock::time_point now);
+
 private:
     Config cfg_;
     bool outstanding_ = false, everSent_ = false;
@@ -178,10 +183,10 @@ RdpError mapFreeRdpError(std::uint32_t freerdpLastError);
 
 // What the client knows about the RDPGFX capability exchange when the connection ends.
 struct GfxNegotiation {
-    bool channelOpened = false;      // the server opened the RDPGFX channel (our CapsAdvertise was sent)
-    bool capsConfirmed = false;      // the server answered with CapsConfirm
-    bool offeredH264 = false;        // our CapsAdvertise contained AVC420/AVC444
-    bool h264Available = false;      // this build could have offered H.264 (decoder present)
+    bool channelOpened = false;            // the server opened the RDPGFX channel (our CapsAdvertise was sent)
+    bool capsConfirmed = false;            // the server answered with CapsConfirm
+    bool offeredH264 = false;              // our CapsAdvertise contained AVC420/AVC444
+    bool h264Available = false;            // this build could have offered H.264 (decoder present)
     std::uint32_t msSinceChannelOpen = 0;  // time from the channel opening to the disconnect
 };
 inline constexpr std::uint32_t kGfxRefusalWindowMs = 10000;

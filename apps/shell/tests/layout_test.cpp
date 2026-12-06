@@ -1,4 +1,5 @@
-// Topology -> profile -> remotewm::layout::solve integration through WorkspaceController (design §11, §27, §38.3, §38.4).
+// Topology -> profile -> remotewm::layout::solve integration through WorkspaceController (design §11, §27, §38.3,
+// §38.4).
 #include <gtest/gtest.h>
 
 #include <set>

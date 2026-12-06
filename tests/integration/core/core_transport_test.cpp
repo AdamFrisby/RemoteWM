@@ -10,8 +10,10 @@ namespace {
 class TransportTest : public CoreTest {
 protected:
     static void workerMode(bool legacy) {
-        if (legacy) qputenv("REMOTEWM_MOCK_WORKER_FLAGS", "--legacy-rings --legacy-credentials");
-        else qunsetenv("REMOTEWM_MOCK_WORKER_FLAGS");
+        if (legacy)
+            qputenv("REMOTEWM_MOCK_WORKER_FLAGS", "--legacy-rings --legacy-credentials");
+        else
+            qunsetenv("REMOTEWM_MOCK_WORKER_FLAGS");
     }
     std::unique_ptr<ApiClient> extraClient(bool fdRings, v1::ClientKind kind = v1::CLIENT_KIND_SHELL) {
         auto c = std::make_unique<ApiClient>(core_->socketPath());
@@ -22,12 +24,13 @@ protected:
     static bool readsFrames(frame::FrameRingReader& reader) {
         return waitFor([&] {
             auto v = reader.acquireLatest(frame::AcquireMode::AllowRepeat);
-            if (v) reader.release();
+            if (v)
+                reader.release();
             return v.has_value();
         });
     }
-    static std::optional<v1::StateEvent> surfaceEvent(ApiClient& c, const std::string& sid, bool removed, std::size_t from = 0,
-                                                      int timeoutMs = 8000) {
+    static std::optional<v1::StateEvent> surfaceEvent(ApiClient& c, const std::string& sid, bool removed,
+                                                      std::size_t from = 0, int timeoutMs = 8000) {
         return c.waitEvent(
             [&](const v1::StateEvent& e) {
                 return e.has_surface_changed() && e.surface_changed().removed() == removed &&
@@ -54,7 +57,8 @@ TEST_F(TransportTest, RingDescriptorReachesReaderLateSubscriberAndLegacyShellSee
     EXPECT_TRUE(readsFrames(*reader));
     // Nothing is published under a name.
     for (const auto& entry : fs::directory_iterator("/dev/shm"))
-        EXPECT_EQ(entry.path().filename().string().find(SessionId{*Uuid::fromBytes(sid)}.toString()), std::string::npos);
+        EXPECT_EQ(entry.path().filename().string().find(SessionId{*Uuid::fromBytes(sid)}.toString()),
+                  std::string::npos);
 
     // The session copy (snapshot / session_changed / ListSessions) never claims a descriptor.
     auto listed = client_->session(sid);
@@ -75,10 +79,14 @@ TEST_F(TransportTest, RingDescriptorReachesReaderLateSubscriberAndLegacyShellSee
     EXPECT_EQ(legacy->fdsSeen(), 0u);
     ASSERT_TRUE(legacy->events().front().has_snapshot());
     for (const auto& s : legacy->events().front().snapshot().sessions())
-        if (s.id() == sid) EXPECT_EQ(s.surfaces_size(), 0) << "snapshot must not list a surface the client cannot open";
+        if (s.id() == sid)
+            EXPECT_EQ(s.surfaces_size(), 0) << "snapshot must not list a surface the client cannot open";
     EXPECT_EQ(legacy->session(sid)->surfaces_size(), 0) << "ListSessions must not list it either";
     EXPECT_TRUE(legacy->waitEvent(
-        [](const v1::StateEvent& e) { return e.has_notification() && e.notification().text().find("accepts_fd_rings") != std::string::npos; }, 0, 3000))
+        [](const v1::StateEvent& e) {
+            return e.has_notification() && e.notification().text().find("accepts_fd_rings") != std::string::npos;
+        },
+        0, 3000))
         << "the legacy shell is told that surfaces are hidden from it";
     EXPECT_EQ(client_->counter("legacy_clients_warned"), 1);
     {
@@ -119,14 +127,17 @@ TEST_F(TransportTest, RingDescriptorReachesReaderLateSubscriberAndLegacyShellSee
     ASSERT_TRUE(fresh.has_value());
     EXPECT_TRUE(fresh->surface_changed().surface().shm().ring_fd_attached());
     EXPECT_FALSE(surfaceEvent(*client_, sid, false, firstMark, 300).has_value());
-    EXPECT_GE(client_->counter("surfaces_withheld_from_legacy_shell"), 1) << "withholding from a legacy shell is counted";
+    EXPECT_GE(client_->counter("surfaces_withheld_from_legacy_shell"), 1)
+        << "withholding from a legacy shell is counted";
     EXPECT_EQ(client_->counter("legacy_clients_warned"), 1) << "one warning per subscription, not per surface";
-    EXPECT_TRUE(surfaceEvent(*cli, sid, false, cliMark, 3000).has_value()) << "CLI watchers get the descriptor-less event";
+    EXPECT_TRUE(surfaceEvent(*cli, sid, false, cliMark, 3000).has_value())
+        << "CLI watchers get the descriptor-less event";
     EXPECT_EQ(cli->fdsSeen(), 0u);
     EXPECT_EQ(cli->session(sid)->surfaces_size(), 1) << "non-shell clients keep the metadata";
     // session_changed sent to the legacy shell never lists the fd-only surface either.
     for (const auto& e : legacy->events())
-        if (e.has_session_changed() && e.session_changed().session().id() == sid) EXPECT_EQ(e.session_changed().session().surfaces_size(), 0);
+        if (e.has_session_changed() && e.session_changed().session().id() == sid)
+            EXPECT_EQ(e.session_changed().session().surfaces_size(), 0);
     EXPECT_EQ(legacy->session(sid)->surfaces_size(), 0);
 
     // The reader leaves: the remaining fd-capable subscriber takes over and gets descriptors again.
@@ -143,9 +154,12 @@ TEST_F(TransportTest, RingDescriptorReachesReaderLateSubscriberAndLegacyShellSee
 TEST_F(TransportTest, LegacyWorkerNamedRingStillServedToEveryClient) {
     workerMode(true);
     stopCore();
-    tune_ = [](core::Options& o) { o.allowInlineWorkerCredentials = true; };  // the legacy mock worker declares neither capability
+    tune_ = [](core::Options& o) {
+        o.allowInlineWorkerCredentials = true;
+    };  // the legacy mock worker declares neither capability
     startCore();
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     ASSERT_EQ(client_->request(subscribeRequest(true, true)).error().code(), v1::ERROR_CODE_OK);
     auto legacyShell = extraClient(false);
     auto ep = addEndpoint("named-alpha", {});
@@ -209,7 +223,8 @@ TEST_F(TransportTest, CredentialsUseTheOneShotDescriptorAndInlineIsRefusedWithou
         stopCore();
         tune_ = [](core::Options& o) { o.allowInlineWorkerCredentials = false; };
         startCore();
-        if (HasFatalFailure()) return;
+        if (HasFatalFailure())
+            return;
     }
     subscribe();
     std::size_t logMark = 0;  // the log sink is shared by every test of this process
@@ -221,7 +236,8 @@ TEST_F(TransportTest, CredentialsUseTheOneShotDescriptorAndInlineIsRefusedWithou
     EXPECT_GE(client_->counter("sensitive_requests_wiped"), 1) << "SetCredential frames must be wiped";
 
     workerMode(false);
-    auto fdEp = addEndpoint("cred-fd", {{"mock.expect_password_sha256", passwordHash()}, {"mock.record_file", path("fd.rec")}}, cred);
+    auto fdEp = addEndpoint(
+        "cred-fd", {{"mock.expect_password_sha256", passwordHash()}, {"mock.record_file", path("fd.rec")}}, cred);
     const std::string fdSid = connect(fdEp);
     ASSERT_TRUE(client_->waitState(fdSid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     EXPECT_TRUE(recordedLine(path("fd.rec"), "credential via=fd"));
@@ -233,7 +249,8 @@ TEST_F(TransportTest, CredentialsUseTheOneShotDescriptorAndInlineIsRefusedWithou
     }
 
     // The interactive path (prompt answered through SetCredential) uses the descriptor too.
-    auto promptEp = addEndpoint("cred-prompt", {{"mock.expect_password_sha256", passwordHash()}, {"mock.record_file", path("prompt.rec")}});
+    auto promptEp = addEndpoint(
+        "cred-prompt", {{"mock.expect_password_sha256", passwordHash()}, {"mock.record_file", path("prompt.rec")}});
     const std::string promptSid = connect(promptEp);
     ASSERT_TRUE(client_->waitState(promptSid, v1::SESSION_STATE_AUTH_REQUIRED));
     {
@@ -250,7 +267,9 @@ TEST_F(TransportTest, CredentialsUseTheOneShotDescriptorAndInlineIsRefusedWithou
     // A worker that does not declare accepts_fd_credentials is refused at its hello: it is never
     // told about the endpoint, no secret is released, and the session stops with an explicit error.
     workerMode(true);
-    auto refusedEp = addEndpoint("cred-refused", {{"mock.expect_password_sha256", passwordHash()}, {"mock.record_file", path("refused.rec")}}, cred);
+    auto refusedEp =
+        addEndpoint("cred-refused",
+                    {{"mock.expect_password_sha256", passwordHash()}, {"mock.record_file", path("refused.rec")}}, cred);
     const std::string refusedSid = connect(refusedEp);
     ASSERT_TRUE(waitFor([&] { return client_->counter("workers_rejected_no_fd_credentials") >= 1; }));
     ASSERT_TRUE(client_->waitState(refusedSid, v1::SESSION_STATE_OFFLINE));
@@ -278,9 +297,12 @@ TEST_F(TransportTest, CredentialsUseTheOneShotDescriptorAndInlineIsRefusedWithou
     stopCore();
     tune_ = [](core::Options& o) { o.allowInlineWorkerCredentials = true; };
     startCore();
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     const auto wipedBefore = ipc::Connection::sensitiveBytesWiped();
-    auto inlineEp = addEndpoint("cred-inline", {{"mock.expect_password_sha256", passwordHash()}, {"mock.record_file", path("inline.rec")}}, cred);
+    auto inlineEp =
+        addEndpoint("cred-inline",
+                    {{"mock.expect_password_sha256", passwordHash()}, {"mock.record_file", path("inline.rec")}}, cred);
     const std::string inlineSid = connect(inlineEp);
     ASSERT_TRUE(client_->waitState(inlineSid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     EXPECT_TRUE(recordedLine(path("inline.rec"), "credential via=inline"));

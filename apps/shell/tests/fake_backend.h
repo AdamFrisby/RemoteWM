@@ -1,9 +1,9 @@
 // Backend double for controller tests: records every effect the shell asks for, in order.
 #pragma once
-#include <functional>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QStringList>
+#include <functional>
 #include <ostream>
 
 #include "remotewm/input/keymap.h"
@@ -19,7 +19,8 @@ public:
         QSize remote{1920, 1080};
         // ADR 0011: "agent" | "rail" | "" (agentless: shown as its own remote desktop in desktop mode)
         QString seamlessSource = QStringLiteral("agent");
-        QString tier;  // EndpointStatus.tier (ADR 0011): "" unknown | remotewm_host | agentless_rdp[_remoteapp] | agentless_vnc
+        QString tier;  // EndpointStatus.tier (ADR 0011): "" unknown | remotewm_host | agentless_rdp[_remoteapp] |
+                       // agentless_vnc
     };
     FakeBackend() { setCoreState(QStringLiteral("connected")); }
 
@@ -52,25 +53,27 @@ public:
     void publish() {
         QVariantList rows;
         for (const Ep& e : eps)
-            rows.push_back(QVariantMap{{"id", endpointId(e.alias)},
-                                       {"name", e.alias},
-                                       {"alias", e.alias},
-                                       {"os", e.os},
-                                       {"protocol", e.protocol},
-                                       {"state", e.live ? "Live" : "Offline"},
-                                       {"freshness", e.live ? "live" : "cached"},
-                                       {"acceptsInput", e.live && e.hasSession && !shielded()},
-                                       {"slot", e.slot},
-                                       {"colour", "#4FC3F7"},
-                                       {"sessionId", e.hasSession ? sessionIdFor(e.alias) : QString()},
-                                       {"surfaceId", e.hasSession && e.seamlessSource.isEmpty() ? QStringLiteral("surface:") + e.alias : QString()},
-                                       {"identityState", QString()},
-                                       {"remoteWidth", e.remote.width()},
-                                       {"remoteHeight", e.remote.height()},
-                                       {"dynamicResolution", e.dynamicResolution},
-                                       {"relativePointer", e.relativePointer},
-                                       {"seamlessSource", e.seamlessSource},
-                                       {"tier", e.tier}});
+            rows.push_back(QVariantMap{
+                {"id", endpointId(e.alias)},
+                {"name", e.alias},
+                {"alias", e.alias},
+                {"os", e.os},
+                {"protocol", e.protocol},
+                {"state", e.live ? "Live" : "Offline"},
+                {"freshness", e.live ? "live" : "cached"},
+                {"acceptsInput", e.live && e.hasSession && !shielded()},
+                {"slot", e.slot},
+                {"colour", "#4FC3F7"},
+                {"sessionId", e.hasSession ? sessionIdFor(e.alias) : QString()},
+                {"surfaceId",
+                 e.hasSession && e.seamlessSource.isEmpty() ? QStringLiteral("surface:") + e.alias : QString()},
+                {"identityState", QString()},
+                {"remoteWidth", e.remote.width()},
+                {"remoteHeight", e.remote.height()},
+                {"dynamicResolution", e.dynamicResolution},
+                {"relativePointer", e.relativePointer},
+                {"seamlessSource", e.seamlessSource},
+                {"tier", e.tier}});
         syncEndpoints(rows);
     }
     void setShield(bool on) {
@@ -162,9 +165,11 @@ public:
     }
     // Another client attaches to / leaves an endpoint, and takes the remote focus of a window.
     void setOtherClient(const QString& alias, bool attached) {
-        QVariantList list{QVariantMap{{"id", "me"}, {"name", "laptop"}, {"color", "#F5B83D"}, {"input", true}, {"self", true}}};
+        QVariantList list{
+            QVariantMap{{"id", "me"}, {"name", "laptop"}, {"color", "#F5B83D"}, {"input", true}, {"self", true}}};
         if (attached)
-            list.push_back(QVariantMap{{"id", "other"}, {"name", "home-desktop"}, {"color", "#FF7AC6"}, {"input", true}, {"self", false}});
+            list.push_back(QVariantMap{
+                {"id", "other"}, {"name", "home-desktop"}, {"color", "#FF7AC6"}, {"input", true}, {"self", false}});
         presenceByEndpoint.insert(endpointId(alias), list);
         emit presenceChanged(endpointId(alias));
     }
@@ -202,9 +207,9 @@ public:
                    .arg(p.value("w").toInt())
                    .arg(p.value("h").toInt())
                    .arg(p.value("desktop").toInt())
-                   .arg(p.value("minimised").toBool() ? ":min" : "", p.value("snap").toString().isEmpty()
-                                                                         ? QString()
-                                                                         : QStringLiteral(":") + p.value("snap").toString());
+                   .arg(p.value("minimised").toBool() ? ":min" : "",
+                        p.value("snap").toString().isEmpty() ? QString()
+                                                             : QStringLiteral(":") + p.value("snap").toString());
         placements.removeIf([&](const QVariant& v) { return v.toMap().value("id") == p.value("id"); });
         placements.push_back(p);
     }
@@ -227,13 +232,15 @@ public:
             return;
         const QVariantMap row = windowRow(windowId);
         if (action == QLatin1String("resize"))
-            updateWindow(windowId, {{"rw", size.width()}, {"rh", size.height()}, {"sw", size.width()}, {"sh", size.height()}});
+            updateWindow(windowId,
+                         {{"rw", size.width()}, {"rh", size.height()}, {"sw", size.width()}, {"sh", size.height()}});
         else if (action == QLatin1String("maximise"))
-            updateWindow(windowId, {{"maximised", true},
-                                    {"restoreW", row.value("maximised").toBool() ? row.value("restoreW") : row.value("rw")},
-                                    {"restoreH", row.value("maximised").toBool() ? row.value("restoreH") : row.value("rh")},
-                                    {"rw", size.width()},
-                                    {"rh", size.height()}});
+            updateWindow(windowId,
+                         {{"maximised", true},
+                          {"restoreW", row.value("maximised").toBool() ? row.value("restoreW") : row.value("rw")},
+                          {"restoreH", row.value("maximised").toBool() ? row.value("restoreH") : row.value("rh")},
+                          {"rw", size.width()},
+                          {"rh", size.height()}});
         else if (action == QLatin1String("restore"))
             updateWindow(windowId, {{"maximised", false},
                                     {"rw", row.contains("restoreW") ? row.value("restoreW") : row.value("rw")},
@@ -296,8 +303,8 @@ public:
                    .arg(ev.pressed && ev.modifiers ? QStringLiteral(":mods=%1").arg(ev.modifiers) : QString(),
                         windowId ? QStringLiteral(":win=%1").arg(windowId) : QString());
     }
-    void sendPointer(const remotewm::SessionId& s, const remotewm::input::PointerEvent& ev, quint32 buttons, quint64 windowId,
-                     const QString& surfaceId) override {
+    void sendPointer(const remotewm::SessionId& s, const remotewm::input::PointerEvent& ev, quint32 buttons,
+                     quint64 windowId, const QString& surfaceId) override {
         using K = remotewm::input::PointerEvent::Kind;
         log << QStringLiteral("ptr:%1:%2:%3,%4:buttons=%5%6%7")
                    .arg(aliasOfSession(s), ev.kind == K::Move    ? "move"
@@ -342,16 +349,26 @@ public:
             heldTags.push_back(tag);
             return;
         }
-        answerTransfer(tag, transferResponder ? transferResponder(req) : QVariantMap{{"id", nextTransferId()}, {"state", req.value("speculative").toBool() ? "speculative" : "transferring"}});
+        answerTransfer(
+            tag, transferResponder
+                     ? transferResponder(req)
+                     : QVariantMap{{"id", nextTransferId()},
+                                   {"state", req.value("speculative").toBool() ? "speculative" : "transferring"}});
     }
-    void answerTransfer(const QString& tag, const QVariantMap& row, const QString& error = {}) { emit transferAnswer(tag, row, error); }
+    void answerTransfer(const QString& tag, const QVariantMap& row, const QString& error = {}) {
+        emit transferAnswer(tag, row, error);
+    }
     void cancelTransfer(const QString& id) override { log << QStringLiteral("transfer_cancel:") + id; }
-    void confirmTransfer(const QString& id, bool allow) override { log << QStringLiteral("transfer_confirm:%1:%2").arg(id).arg(allow); }
+    void confirmTransfer(const QString& id, bool allow) override {
+        log << QStringLiteral("transfer_confirm:%1:%2").arg(id).arg(allow);
+    }
     void dragOut(const QString& sessionId, quint64 windowId, int x, int y, int buttons, const QString& tag) override {
         log << QStringLiteral("drag_out:%1:%2:%3,%4:%5").arg(sessionId).arg(windowId).arg(x).arg(y).arg(buttons);
         heldTags.push_back(tag);
     }
-    void endDragOut(const QString& id, bool dropped) override { log << QStringLiteral("end_drag_out:%1:%2").arg(id).arg(dropped); }
+    void endDragOut(const QString& id, bool dropped) override {
+        log << QStringLiteral("end_drag_out:%1:%2").arg(id).arg(dropped);
+    }
     void setTransfers(const QVariantList& rows) {
         transferList = rows;
         emit transfersChanged();

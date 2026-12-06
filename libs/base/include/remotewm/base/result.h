@@ -13,16 +13,16 @@ enum class ErrorCode {
     AlreadyExists,
     PermissionDenied,
     Unauthenticated,
-    IdentityMismatch,   // peer certificate / fingerprint changed: fail closed
-    Unsupported,        // capability honestly absent; never fake success
-    Unavailable,        // transient: endpoint offline, worker gone
+    IdentityMismatch,  // peer certificate / fingerprint changed: fail closed
+    Unsupported,       // capability honestly absent; never fake success
+    Unavailable,       // transient: endpoint offline, worker gone
     Timeout,
     ProtocolError,      // malformed/hostile remote or IPC input
     ResourceExhausted,  // size/dimension/limit exceeded
     IoError,
     Internal,
     Cancelled,
-    Locked,             // vault or controller locked
+    Locked,  // vault or controller locked
 };
 
 const char* toString(ErrorCode) noexcept;

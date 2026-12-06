@@ -1,8 +1,8 @@
+#include "remotewm/session/reconnect.h"
+
 #include <gtest/gtest.h>
 
 #include <random>
-
-#include "remotewm/session/reconnect.h"
 
 using namespace remotewm::session;
 using F = FailureCategory;
@@ -17,7 +17,8 @@ ReconnectScheduler fixed(double u, ReconnectPolicy p = {}) {
 TEST(Reconnect, BaseScheduleMatchesDesign) {
     ReconnectPolicy p;
     const int expected[] = {500, 1000, 2000, 4000, 8000, 15000, 30000, 60000, 60000, 60000};
-    for (int i = 0; i < 10; ++i) EXPECT_EQ(baseDelay(p, i + 1).count(), expected[i]) << i;
+    for (int i = 0; i < 10; ++i)
+        EXPECT_EQ(baseDelay(p, i + 1).count(), expected[i]) << i;
     EXPECT_EQ(baseDelay(p, 0).count(), 500);
     EXPECT_EQ(baseDelay(p, 1000000).count(), 60000);
 
@@ -45,7 +46,8 @@ TEST(Reconnect, JitterStaysWithinBoundsAndIsCapped) {
         EXPECT_LE(static_cast<double>(d.delay.count()), base * (1.0 + p.jitterFraction) + 1.0) << i;
         EXPECT_LE(d.delay, p.maxDelay);  // hard bound, jitter included
         EXPECT_GE(d.delay, p.minDelay);
-        if (d.delay.count() != baseDelay(p, i).count()) sawDifferent = true;
+        if (d.delay.count() != baseDelay(p, i).count())
+            sawDifferent = true;
     }
     EXPECT_TRUE(sawDifferent);
 
@@ -72,10 +74,9 @@ TEST(Reconnect, StopConditions) {
         F category;
         A action;
     };
-    for (const Case& c : {Case{F::CredentialRejected, A::StopAuthRequired},
-                          Case{F::CertificateChanged, A::StopIdentityBlocked},
-                          Case{F::ProtocolIncompatible, A::Stop}, Case{F::UserDisconnect, A::Stop},
-                          Case{F::RemoteLogout, A::Stop}}) {
+    for (const Case& c :
+         {Case{F::CredentialRejected, A::StopAuthRequired}, Case{F::CertificateChanged, A::StopIdentityBlocked},
+          Case{F::ProtocolIncompatible, A::Stop}, Case{F::UserDisconnect, A::Stop}, Case{F::RemoteLogout, A::Stop}}) {
         auto s = fixed(0.5);
         (void)s.onFailure(F::NetworkUnavailable, Millis{0});
         auto d = s.onFailure(c.category, Millis{10});
@@ -135,7 +136,8 @@ TEST(Reconnect, AttemptAccountingAndExhaustion) {
 
 TEST(Reconnect, ResetsOnlyAfterStableConnection) {
     auto s = fixed(0.5);
-    for (int i = 0; i < 4; ++i) (void)s.onFailure(F::NetworkUnavailable, Millis{0});
+    for (int i = 0; i < 4; ++i)
+        (void)s.onFailure(F::NetworkUnavailable, Millis{0});
     EXPECT_EQ(s.attempts(), 4);
 
     // Flapping: connected for 5 s only -> backoff continues where it left off.

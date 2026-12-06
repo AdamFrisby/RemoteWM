@@ -73,8 +73,8 @@ private:
     void save() const;
 
     QString m_path;
-    bool m_highContrast = false, m_reducedMotion = false, m_largeTarget = false, m_hoverFocus = false, m_swapCommandCtrl = true,
-         m_followRemote = false, m_localClipboardOffers = true;
+    bool m_highContrast = false, m_reducedMotion = false, m_largeTarget = false, m_hoverFocus = false,
+         m_swapCommandCtrl = true, m_followRemote = false, m_localClipboardOffers = true;
     double m_textScale = 1.0;
     QString m_displayMode;
     QHash<QString, QString> m_modifierPresets;

@@ -1,6 +1,7 @@
+#include "remotewm/domain/serialization.h"
+
 #include <gtest/gtest.h>
 
-#include "remotewm/domain/serialization.h"
 #include "remotewm/domain/validation.h"
 
 using namespace remotewm;
@@ -72,10 +73,13 @@ const char* kWorkspace = R"({
 // True when every key/value in `subset` is present and equal in `full` (recursively).
 ::testing::AssertionResult contains(const json& full, const json& subset, const std::string& path = "") {
     if (subset.is_object()) {
-        if (!full.is_object()) return ::testing::AssertionFailure() << path << " is not an object";
+        if (!full.is_object())
+            return ::testing::AssertionFailure() << path << " is not an object";
         for (auto it = subset.begin(); it != subset.end(); ++it) {
-            if (!full.contains(it.key())) return ::testing::AssertionFailure() << path << "." << it.key() << " missing";
-            if (auto r = contains(full[it.key()], *it, path + "." + it.key()); !r) return r;
+            if (!full.contains(it.key()))
+                return ::testing::AssertionFailure() << path << "." << it.key() << " missing";
+            if (auto r = contains(full[it.key()], *it, path + "." + it.key()); !r)
+                return r;
         }
         return ::testing::AssertionSuccess();
     }
@@ -83,10 +87,12 @@ const char* kWorkspace = R"({
         if (!full.is_array() || full.size() != subset.size())
             return ::testing::AssertionFailure() << path << " array size differs";
         for (std::size_t i = 0; i < subset.size(); ++i)
-            if (auto r = contains(full[i], subset[i], path + "[" + std::to_string(i) + "]"); !r) return r;
+            if (auto r = contains(full[i], subset[i], path + "[" + std::to_string(i) + "]"); !r)
+                return r;
         return ::testing::AssertionSuccess();
     }
-    if (full != subset) return ::testing::AssertionFailure() << path << ": " << full << " != " << subset;
+    if (full != subset)
+        return ::testing::AssertionFailure() << path << ": " << full << " != " << subset;
     return ::testing::AssertionSuccess();
 }
 }  // namespace
@@ -193,9 +199,10 @@ TEST(Serialization, RejectsHostileOrWrongInput) {
     EXPECT_FALSE(endpointFromJson(mutate(kEndpoint, [](json& j) { j["endpoint"]["os_family"] = "beos"; })));
     EXPECT_FALSE(endpointFromJson(mutate(kEndpoint, [](json& j) { j["endpoint"]["profiles"][0]["mode"] = 7; })));
     EXPECT_FALSE(endpointFromJson(mutate(kEndpoint, [](json& j) { j["endpoint"]["profiles"] = "x"; })));
-    EXPECT_FALSE(endpointFromJson(
-        mutate(kEndpoint, [](json& j) { j["endpoint"]["profiles"][0]["display"]["width"] = 18446744073709551615ull; })));
-    EXPECT_FALSE(endpointFromJson(mutate(kEndpoint, [](json& j) { j["endpoint"]["name"] = std::string(100000, 'a'); })));
+    EXPECT_FALSE(endpointFromJson(mutate(
+        kEndpoint, [](json& j) { j["endpoint"]["profiles"][0]["display"]["width"] = 18446744073709551615ull; })));
+    EXPECT_FALSE(
+        endpointFromJson(mutate(kEndpoint, [](json& j) { j["endpoint"]["name"] = std::string(100000, 'a'); })));
     auto err = endpointFromJson(mutate(kEndpoint, [](json& j) { j["endpoint"]["addresses"][1]["scope"] = "moon"; }));
     ASSERT_FALSE(err);
     EXPECT_EQ(err.error().message, "endpoint.addresses[1].scope has an unknown value");

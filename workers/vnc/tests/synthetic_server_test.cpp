@@ -1,12 +1,13 @@
 // End-to-end tests of the threaded Client against the in-tree synthetic RFB server:
 // handshake matrix (version x security), encoding matrix, pixel formats, input, misbehaviour.
+#include "remotewm/rfb_testing/synthetic_server.h"
+
 #include <gtest/gtest.h>
 
 #include <thread>
 
 #include "remotewm/rfb/client.h"
 #include "remotewm/rfb/memory_sink.h"
-#include "remotewm/rfb_testing/synthetic_server.h"
 
 using namespace remotewm::rfb;
 using namespace remotewm::rfb::testing;
@@ -52,7 +53,8 @@ template <typename Pred>
 bool eventually(Pred p, ms timeout = ms(5000)) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
-        if (p()) return true;
+        if (p())
+            return true;
         std::this_thread::sleep_for(ms(5));
     }
     return p();
@@ -68,7 +70,8 @@ std::size_t mismatches(const MemoryFrameSink::Snapshot& f, const PixelFormat& wi
                 sx = x - (f.width - 32u);
                 sy = y - (f.height - 32u);
             }
-            if (f.at(x, y) != codec.quantise(patternPixel(sx, sy, f.width, f.height, 0))) ++bad;
+            if (f.at(x, y) != codec.quantise(patternPixel(sx, sy, f.width, f.height, 0)))
+                ++bad;
         }
     return bad;
 }
@@ -119,25 +122,40 @@ TEST_P(HandshakeEncodingMatrix, ConnectsAndDecodesExactPattern) {
     EXPECT_EQ(f.name, "remotewm-synthetic");
     const auto st = client.stats();
     switch (p.encoding) {
-        case 0: EXPECT_GT(st.rectsRaw, 0u); break;
-        case 2: EXPECT_GT(st.rectsRre, 0u); break;
-        case 5: EXPECT_GT(st.rectsHextile, 0u); break;
-        case 16: EXPECT_GT(st.rectsZrle, 0u); break;
-        case 7: EXPECT_GT(st.rectsTight, 0u); break;
-        default: break;
+        case 0:
+            EXPECT_GT(st.rectsRaw, 0u);
+            break;
+        case 2:
+            EXPECT_GT(st.rectsRre, 0u);
+            break;
+        case 5:
+            EXPECT_GT(st.rectsHextile, 0u);
+            break;
+        case 16:
+            EXPECT_GT(st.rectsZrle, 0u);
+            break;
+        case 7:
+            EXPECT_GT(st.rectsTight, 0u);
+            break;
+        default:
+            break;
     }
     client.stop();
     EXPECT_EQ(client.state(), SessionState::Closed);
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    All, HandshakeEncodingMatrix,
-    ::testing::Values(MatrixParam{"RFB 003.008\n", false, 0, "v38_none_raw"}, MatrixParam{"RFB 003.008\n", true, 16, "v38_auth_zrle"},
-                      MatrixParam{"RFB 003.008\n", false, 5, "v38_none_hextile"}, MatrixParam{"RFB 003.008\n", true, 7, "v38_auth_tight"},
-                      MatrixParam{"RFB 003.008\n", false, 2, "v38_none_rre"}, MatrixParam{"RFB 003.007\n", false, 16, "v37_none_zrle"},
-                      MatrixParam{"RFB 003.007\n", true, 5, "v37_auth_hextile"}, MatrixParam{"RFB 003.003\n", false, 7, "v33_none_tight"},
-                      MatrixParam{"RFB 003.003\n", true, 0, "v33_auth_raw"}, MatrixParam{"RFB 003.889\n", true, 2, "v3889_auth_rre"}),
-    [](const auto& paramInfo) { return std::string(paramInfo.param.name); });
+INSTANTIATE_TEST_SUITE_P(All, HandshakeEncodingMatrix,
+                         ::testing::Values(MatrixParam{"RFB 003.008\n", false, 0, "v38_none_raw"},
+                                           MatrixParam{"RFB 003.008\n", true, 16, "v38_auth_zrle"},
+                                           MatrixParam{"RFB 003.008\n", false, 5, "v38_none_hextile"},
+                                           MatrixParam{"RFB 003.008\n", true, 7, "v38_auth_tight"},
+                                           MatrixParam{"RFB 003.008\n", false, 2, "v38_none_rre"},
+                                           MatrixParam{"RFB 003.007\n", false, 16, "v37_none_zrle"},
+                                           MatrixParam{"RFB 003.007\n", true, 5, "v37_auth_hextile"},
+                                           MatrixParam{"RFB 003.003\n", false, 7, "v33_none_tight"},
+                                           MatrixParam{"RFB 003.003\n", true, 0, "v33_auth_raw"},
+                                           MatrixParam{"RFB 003.889\n", true, 2, "v3889_auth_rre"}),
+                         [](const auto& paramInfo) { return std::string(paramInfo.param.name); });
 
 TEST(SyntheticServer, WrongPasswordIsAuthenticationFailed) {
     for (const char* version : {"RFB 003.008\n", "RFB 003.007\n", "RFB 003.003\n"}) {
@@ -199,7 +217,8 @@ TEST_P(NativeFormatMatrix, ConvertsServerNativeFormat) {
     ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000))) << client.failure().error.message;
     EXPECT_EQ(mismatches(sink.snapshot(), p.format, false), 0u);
     EXPECT_EQ(client.capabilities().wireFormat, p.format);
-    for (const auto& e : server.events()) EXPECT_NE(e.kind, InputEvent::Kind::SetPixelFormat);
+    for (const auto& e : server.events())
+        EXPECT_NE(e.kind, InputEvent::Kind::SetPixelFormat);
 }
 
 namespace {
@@ -224,12 +243,14 @@ PixelFormat rgb30() {
 
 INSTANTIATE_TEST_SUITE_P(
     All, NativeFormatMatrix,
-    ::testing::Values(FormatParam{PixelFormat::rgb565(false), 0, "rgb565le_raw"}, FormatParam{PixelFormat::rgb565(true), 16, "rgb565be_zrle"},
-                      FormatParam{PixelFormat::rgb565(true), 5, "rgb565be_hextile"}, FormatParam{PixelFormat::rgb565(false), 7, "rgb565le_tight"},
-                      FormatParam{PixelFormat::bgr233(), 16, "bgr233_zrle"}, FormatParam{PixelFormat::bgr233(), 2, "bgr233_rre"},
-                      FormatParam{rgbx32be(), 16, "rgbx32be_zrle"}, FormatParam{rgbx32be(), 7, "rgbx32be_tight"},
-                      FormatParam{rgbx32be(), 5, "rgbx32be_hextile"}, FormatParam{rgb30(), 16, "rgb30_zrle"},
-                      FormatParam{rgb30(), 7, "rgb30_tight"}),
+    ::testing::Values(FormatParam{PixelFormat::rgb565(false), 0, "rgb565le_raw"},
+                      FormatParam{PixelFormat::rgb565(true), 16, "rgb565be_zrle"},
+                      FormatParam{PixelFormat::rgb565(true), 5, "rgb565be_hextile"},
+                      FormatParam{PixelFormat::rgb565(false), 7, "rgb565le_tight"},
+                      FormatParam{PixelFormat::bgr233(), 16, "bgr233_zrle"},
+                      FormatParam{PixelFormat::bgr233(), 2, "bgr233_rre"}, FormatParam{rgbx32be(), 16, "rgbx32be_zrle"},
+                      FormatParam{rgbx32be(), 7, "rgbx32be_tight"}, FormatParam{rgbx32be(), 5, "rgbx32be_hextile"},
+                      FormatParam{rgb30(), 16, "rgb30_zrle"}, FormatParam{rgb30(), 7, "rgb30_tight"}),
     [](const auto& paramInfo) { return std::string(paramInfo.param.name); });
 
 TEST(SyntheticServer, InputEventsClipboardBellAndResize) {
@@ -253,8 +274,10 @@ TEST(SyntheticServer, InputEventsClipboardBellAndResize) {
     ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.bells == 1 && s.cutText == "echo:h\xC3\xA9llo"; }, ms(5000)));
     std::vector<InputEvent> keys, pointers;
     for (const auto& e : server.events()) {
-        if (e.kind == InputEvent::Kind::Key) keys.push_back(e);
-        if (e.kind == InputEvent::Kind::Pointer) pointers.push_back(e);
+        if (e.kind == InputEvent::Kind::Key)
+            keys.push_back(e);
+        if (e.kind == InputEvent::Kind::Pointer)
+            pointers.push_back(e);
     }
     ASSERT_EQ(keys.size(), 4u);
     EXPECT_EQ(keys[0].keysym, 0xFFE1u);
@@ -282,7 +305,8 @@ TEST(SyntheticServer, InputEventsClipboardBellAndResize) {
 }
 
 TEST(SyntheticServer, ExtendedClipboardUtf8RoundTripAndLatin1Fallback) {
-    const std::string text = "za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 \xE2\x9C\x93\nsecond line";  // not representable in Latin-1
+    const std::string text =
+        "za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 \xE2\x9C\x93\nsecond line";  // not representable in Latin-1
     {
         SyntheticServerOptions opt;
         SyntheticServer server(opt);
@@ -293,9 +317,11 @@ TEST(SyntheticServer, ExtendedClipboardUtf8RoundTripAndLatin1Fallback) {
         ASSERT_TRUE(client.start().has_value());
         ASSERT_TRUE(eventually([&] { return client.capabilities().clipboardUtf8; })) << client.failure().error.message;
         client.clientCutText(text);
-        ASSERT_TRUE(sink.waitFor([&](const auto& s) { return s.cutText == "echo:" + text; }, ms(5000))) << sink.snapshot().cutText;
+        ASSERT_TRUE(sink.waitFor([&](const auto& s) { return s.cutText == "echo:" + text; }, ms(5000)))
+            << sink.snapshot().cutText;
         bool seen = false;
-        for (const auto& e : server.events()) seen = seen || (e.kind == InputEvent::Kind::CutText && e.text == text);
+        for (const auto& e : server.events())
+            seen = seen || (e.kind == InputEvent::Kind::CutText && e.text == text);
         EXPECT_TRUE(seen);
         client.clientCutText("bell");  // a second exchange on the same connection
         ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.bells == 1; }, ms(5000)));
@@ -312,13 +338,15 @@ TEST(SyntheticServer, ExtendedClipboardUtf8RoundTripAndLatin1Fallback) {
         ASSERT_TRUE(client.start().has_value());
         ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000)));
         client.clientCutText("h\xC3\xA9llo \xE2\x9C\x93");
-        ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.cutText == "echo:h\xC3\xA9llo ?"; }, ms(5000))) << sink.snapshot().cutText;
+        ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.cutText == "echo:h\xC3\xA9llo ?"; }, ms(5000)))
+            << sink.snapshot().cutText;
         EXPECT_FALSE(client.capabilities().clipboardUtf8);
     }
 }
 
 TEST(SyntheticServer, TightJpegDecodedOnlyWhenAdvertised) {
-    if (!SyntheticServer::jpegSupported() || !jpegAvailable()) GTEST_SKIP() << "built without libturbojpeg";
+    if (!SyntheticServer::jpegSupported() || !jpegAvailable())
+        GTEST_SKIP() << "built without libturbojpeg";
     SyntheticServerOptions opt;
     opt.tightJpeg = true;
     opt.forceEncoding = 7;
@@ -329,7 +357,8 @@ TEST(SyntheticServer, TightJpegDecodedOnlyWhenAdvertised) {
         Events ev;
         Client client(configFor(server), sink, ev);  // default encodings: Tight + JPEG quality level 8
         ASSERT_TRUE(client.start().has_value());
-        ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000))) << client.failure().error.message;
+        ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000)))
+            << client.failure().error.message;
         EXPECT_EQ(client.capabilities().jpegQualityLevel, 8);
         EXPECT_GT(client.stats().rectsTightJpeg, 0u);
         EXPECT_GT(server.jpegRectsSent(), 0u);
@@ -343,11 +372,13 @@ TEST(SyntheticServer, TightJpegDecodedOnlyWhenAdvertised) {
                 const Bgra got = f.at(x, y), want = patternPixel(x, y, f.width, f.height, 0);
                 EXPECT_EQ(got >> 24, 0xFFu);
                 for (int sh : {0, 8, 16}) {
-                    const unsigned d = static_cast<unsigned>(std::abs(static_cast<int>((got >> sh) & 0xFF) - static_cast<int>((want >> sh) & 0xFF)));
+                    const unsigned d = static_cast<unsigned>(
+                        std::abs(static_cast<int>((got >> sh) & 0xFF) - static_cast<int>((want >> sh) & 0xFF)));
                     sum += d;
                     worst = std::max(worst, d);
                 }
-                if (::testing::Test::HasFailure()) return;
+                if (::testing::Test::HasFailure())
+                    return;
             }
         const double mean = sum / (3.0 * f.width * f.height);
         std::printf("[synthetic/jpeg] jpeg rects=%llu mean abs error=%.3f worst=%u\n",
@@ -362,7 +393,8 @@ TEST(SyntheticServer, TightJpegDecodedOnlyWhenAdvertised) {
         cfg.session.jpegQuality = -1;  // lossless only: the same server must not send JPEG
         Client client(cfg, sink, ev);
         ASSERT_TRUE(client.start().has_value());
-        ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000))) << client.failure().error.message;
+        ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000)))
+            << client.failure().error.message;
         EXPECT_EQ(client.capabilities().jpegQualityLevel, -1);
         EXPECT_EQ(client.stats().rectsTightJpeg, 0u);
         EXPECT_GT(client.stats().rectsTight, 0u);
@@ -383,7 +415,8 @@ TEST(SyntheticServer, TargetFpsCapsUpdateRequestRate) {
     ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 3; }, ms(5000)));
     auto requests = [&] {
         std::size_t n = 0;
-        for (const auto& e : server.events()) n += e.kind == InputEvent::Kind::UpdateRequest;
+        for (const auto& e : server.events())
+            n += e.kind == InputEvent::Kind::UpdateRequest;
         return n;
     };
     client.setTargetFps(3);
@@ -443,15 +476,19 @@ ResizeRun requestOnce(SyntheticServerOptions opt, ms timeout = ms(5000), bool wa
     Client client(cfg, sink, ev);
     EXPECT_TRUE(client.start().has_value());
     EXPECT_TRUE(client.waitForState(SessionState::Running, ms(5000)));
-    if (waitForResizeCap) { EXPECT_TRUE(eventually([&] { return client.capabilities().resize; })); }
-    else { EXPECT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000))); }
+    if (waitForResizeCap) {
+        EXPECT_TRUE(eventually([&] { return client.capabilities().resize; }));
+    } else {
+        EXPECT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(5000)));
+    }
     client.requestDesktopSize(400, 300);
     EXPECT_TRUE(eventually([&] { return !ev.settled().empty(); }, timeout + ms(5000)));
     std::this_thread::sleep_for(ms(150));
     run.outcomes = ev.settled();
     run.caps = client.capabilities();
     run.state = client.state();
-    for (const auto& e : server.events()) run.setDesktopSizeSeen += e.kind == InputEvent::Kind::SetDesktopSize;
+    for (const auto& e : server.events())
+        run.setDesktopSizeSeen += e.kind == InputEvent::Kind::SetDesktopSize;
     return run;
 }
 }  // namespace
@@ -469,9 +506,9 @@ TEST(SyntheticServerResize, AcceptedRequestSettlesAppliedWithTheNewSize) {
 
 TEST(SyntheticServerResize, RefusalStatusesMapToDistinctErrors) {
     const std::pair<std::uint16_t, remotewm::ErrorCode> cases[] = {{1, remotewm::ErrorCode::PermissionDenied},
-                                                              {2, remotewm::ErrorCode::ResourceExhausted},
-                                                              {3, remotewm::ErrorCode::InvalidArgument},
-                                                              {9, remotewm::ErrorCode::Unknown}};
+                                                                   {2, remotewm::ErrorCode::ResourceExhausted},
+                                                                   {3, remotewm::ErrorCode::InvalidArgument},
+                                                                   {9, remotewm::ErrorCode::Unknown}};
     for (const auto& [status, code] : cases) {
         SyntheticServerOptions opt;
         opt.allowResize = false;
@@ -544,7 +581,8 @@ TEST(SyntheticServer, ServerResizeMidStreamIsFollowed) {
     Events ev;
     Client client(configFor(server), sink, ev);
     ASSERT_TRUE(client.start().has_value());
-    ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.width == 160 && s.height == 120 && s.frames >= 3; }, ms(5000)))
+    ASSERT_TRUE(
+        sink.waitFor([](const auto& s) { return s.width == 160 && s.height == 120 && s.frames >= 3; }, ms(5000)))
         << client.failure().error.message;
     EXPECT_EQ(mismatches(sink.snapshot(), PixelFormat::canonical(), false), 0u);
     EXPECT_EQ(client.state(), SessionState::Running);
@@ -566,7 +604,8 @@ TEST(SyntheticServer, ContinuousUpdatesPushFramesWithoutRequestsWhileFocused) {
     ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 3; }, ms(5000)));
     auto requests = [&] {
         std::size_t n = 0;
-        for (const auto& e : server.events()) n += e.kind == InputEvent::Kind::UpdateRequest;
+        for (const auto& e : server.events())
+            n += e.kind == InputEvent::Kind::UpdateRequest;
         return n;
     };
     std::this_thread::sleep_for(ms(300));
@@ -598,7 +637,7 @@ TEST(SyntheticServer, AnimatedPatternAtTiers) {
     std::this_thread::sleep_for(ms(300));
     const auto before = sink.snapshot().frames;
     std::this_thread::sleep_for(ms(500));
-    EXPECT_LE(sink.snapshot().frames, before + 1);  // suppressed while hidden
+    EXPECT_LE(sink.snapshot().frames, before + 1);     // suppressed while hidden
     EXPECT_EQ(client.state(), SessionState::Running);  // transport kept alive
     client.setVisibilityTier(VisibilityTier::Focused);
     ASSERT_TRUE(sink.waitFor([&](const auto& s) { return s.frames >= before + 3; }, ms(5000)));  // reveal resumes
@@ -613,7 +652,8 @@ class MisbehaviourTable : public ::testing::TestWithParam<MisParam> {};
 
 TEST_P(MisbehaviourTable, FailsCleanly) {
     const auto p = GetParam();
-    if ((p.mis == Misbehaviour::JpegWrongSize || p.mis == Misbehaviour::JpegTruncated) && !(SyntheticServer::jpegSupported() && jpegAvailable()))
+    if ((p.mis == Misbehaviour::JpegWrongSize || p.mis == Misbehaviour::JpegTruncated) &&
+        !(SyntheticServer::jpegSupported() && jpegAvailable()))
         GTEST_SKIP() << "built without libturbojpeg";
     SyntheticServerOptions opt;
     opt.misbehave = p.mis;
@@ -635,7 +675,8 @@ INSTANTIATE_TEST_SUITE_P(
     All, MisbehaviourTable,
     ::testing::Values(MisParam{Misbehaviour::OversizedRect, FailureKind::ProtocolViolation, "oversized_rect"},
                       MisParam{Misbehaviour::TruncatedStream, FailureKind::ConnectionLost, "truncated_stream"},
-                      MisParam{Misbehaviour::HugeCutText, FailureKind::ConnectionLost, "huge_cut_text_skipped_then_eof"},
+                      MisParam{Misbehaviour::HugeCutText, FailureKind::ConnectionLost,
+                               "huge_cut_text_skipped_then_eof"},
                       MisParam{Misbehaviour::ZlibBomb, FailureKind::ProtocolViolation, "zlib_bomb"},
                       MisParam{Misbehaviour::HugeDimensions, FailureKind::LimitExceeded, "huge_dimensions"},
                       MisParam{Misbehaviour::HugeName, FailureKind::LimitExceeded, "huge_name"},

@@ -25,7 +25,8 @@ FramePolicy framePolicyFor(VisibilityTier tier, const FrameContext& ctx) noexcep
             break;
         case VisibilityTier::Visible: {
             int cap = ctx.largeTile ? kVisibleLargeFps : kVisibleSmallFps;
-            if (ctx.largeTile && ctx.motionDemand) cap = kMotionFps;
+            if (ctx.largeTile && ctx.motionDemand)
+                cap = kMotionFps;
             p.targetFps = std::min(protoMax, cap);
             p.showPixels = true;
             p.audioAllowed = true;
@@ -36,8 +37,12 @@ FramePolicy framePolicyFor(VisibilityTier tier, const FrameContext& ctx) noexcep
             p.targetFps = std::min(protoMax, kThumbnailFps);
             p.showPixels = true;
             break;
-        case VisibilityTier::HiddenPersistent: suppress(); break;
-        case VisibilityTier::Shielded: suppress(); break;
+        case VisibilityTier::HiddenPersistent:
+            suppress();
+            break;
+        case VisibilityTier::Shielded:
+            suppress();
+            break;
         case VisibilityTier::Disconnected:
             p.targetFps = 0;
             p.showPixels = true;  // cached frame only, and only stale-labelled
@@ -49,10 +54,14 @@ FramePolicy framePolicyFor(VisibilityTier tier, const FrameContext& ctx) noexcep
 }
 
 VisibilityTier tierFor(const TierInputs& in) noexcept {
-    if (!isConnected(in.state)) return VisibilityTier::Disconnected;
-    if (in.shielded) return VisibilityTier::Shielded;
-    if (in.overview) return VisibilityTier::Thumbnail;
-    if (!in.tileVisible || in.state == SessionState::OutputSuppressed) return VisibilityTier::HiddenPersistent;
+    if (!isConnected(in.state))
+        return VisibilityTier::Disconnected;
+    if (in.shielded)
+        return VisibilityTier::Shielded;
+    if (in.overview)
+        return VisibilityTier::Thumbnail;
+    if (!in.tileVisible || in.state == SessionState::OutputSuppressed)
+        return VisibilityTier::HiddenPersistent;
     return in.state == SessionState::ConnectedFocused ? VisibilityTier::Focused : VisibilityTier::Visible;
 }
 
@@ -61,9 +70,14 @@ LockDecision onControllerLock(ControllerLockPolicy policy, const LockTraits& t) 
     const bool profileDemandsDisconnect = t.persistence == PersistencePolicy::SensitiveDisconnectOnLock;
     bool disconnect = profileDemandsDisconnect;
     switch (policy) {
-        case ControllerLockPolicy::ShieldedPersistence: break;
-        case ControllerLockPolicy::DisconnectSensitive: disconnect = disconnect || t.sensitiveProfile; break;
-        case ControllerLockPolicy::DisconnectAll: disconnect = true; break;
+        case ControllerLockPolicy::ShieldedPersistence:
+            break;
+        case ControllerLockPolicy::DisconnectSensitive:
+            disconnect = disconnect || t.sensitiveProfile;
+            break;
+        case ControllerLockPolicy::DisconnectAll:
+            disconnect = true;
+            break;
     }
     d.disconnect = disconnect;
     d.keepTransport = !disconnect;
@@ -129,20 +143,29 @@ PersistenceDecision decidePersistence(PersistencePolicy policy, const Persistenc
             d.reason = c.controllerLocked ? "sensitive profile disconnects on lock" : "sensitive profile";
             break;
     }
-    if (c.controllerLocked) d.autoReconnect = d.autoReconnect && d.wantConnected && c.vaultUnlocked;
+    if (c.controllerLocked)
+        d.autoReconnect = d.autoReconnect && d.wantConnected && c.vaultUnlocked;
     return d;
 }
 
 std::string_view toString(Freshness f) noexcept {
     switch (f) {
-        case Freshness::Live: return "live";
-        case Freshness::QuietLive: return "quiet_live";
-        case Freshness::Suppressed: return "suppressed";
-        case Freshness::Reconnecting: return "reconnecting";
-        case Freshness::Offline: return "offline";
-        case Freshness::IdentityBlocked: return "identity_blocked";
-        case Freshness::Shielded: return "shielded";
-        case Freshness::NoFrame: break;
+        case Freshness::Live:
+            return "live";
+        case Freshness::QuietLive:
+            return "quiet_live";
+        case Freshness::Suppressed:
+            return "suppressed";
+        case Freshness::Reconnecting:
+            return "reconnecting";
+        case Freshness::Offline:
+            return "offline";
+        case Freshness::IdentityBlocked:
+            return "identity_blocked";
+        case Freshness::Shielded:
+            return "shielded";
+        case Freshness::NoFrame:
+            break;
     }
     return "no_frame";
 }
@@ -150,18 +173,23 @@ std::string_view toString(Freshness f) noexcept {
 FreshnessClass classOf(Freshness f) noexcept {
     switch (f) {
         case Freshness::Live:
-        case Freshness::QuietLive: return FreshnessClass::Live;
+        case Freshness::QuietLive:
+            return FreshnessClass::Live;
         case Freshness::Suppressed:
-        case Freshness::Reconnecting: return FreshnessClass::Stale;
-        case Freshness::Offline: return FreshnessClass::Cached;
-        default: return FreshnessClass::Hidden;
+        case Freshness::Reconnecting:
+            return FreshnessClass::Stale;
+        case Freshness::Offline:
+            return FreshnessClass::Cached;
+        default:
+            return FreshnessClass::Hidden;
     }
 }
 
 FreshnessResult classifyFreshness(const FreshnessInputs& in) noexcept {
     FreshnessResult r;
     const bool haveFrame = in.lastFrameAt.has_value();
-    if (haveFrame && in.now > *in.lastFrameAt) r.age = in.now - *in.lastFrameAt;
+    if (haveFrame && in.now > *in.lastFrameAt)
+        r.age = in.now - *in.lastFrameAt;
 
     // Order matters: lock and identity block hide pixels before anything else.
     if (in.shielded) {

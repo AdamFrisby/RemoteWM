@@ -1,11 +1,12 @@
 // Linux VM finding 3: xfwm4's internal 5x5 override-redirect window (at -1000,-1000) was published as a popup of
 // the focused application. Unit rules (window_filter.h) and the agent against a real X server.
+#include "window_filter.h"
+
 #include <xcb/xcb.h>
 
 #include <cstring>
 
 #include "agent_fixture.h"
-#include "window_filter.h"
 
 using namespace remotewm::seamless;
 using namespace remotewm::seamless::testing_support;
@@ -61,7 +62,8 @@ TEST(WindowFilter, OnlyVisibleApplicationPopupsArePublished) {
         f.type = t;
         EXPECT_TRUE(ignoreUnmanaged(f, &why));
     }
-    for (auto t : {WindowType::PopupMenu, WindowType::Tooltip, WindowType::DropdownMenu, WindowType::Combo, WindowType::Dnd}) {
+    for (auto t :
+         {WindowType::PopupMenu, WindowType::Tooltip, WindowType::DropdownMenu, WindowType::Combo, WindowType::Dnd}) {
         auto f = popup({50, 50, 120, 30});
         f.type = t;
         EXPECT_FALSE(ignoreUnmanaged(f, &why)) << why;
@@ -79,19 +81,22 @@ struct XClient {
     }
     ~XClient() { xcb_disconnect(c); }
     xcb_atom_t atom(const char* name) {
-        auto* r = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, static_cast<std::uint16_t>(std::strlen(name)), name), nullptr);
+        auto* r = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, static_cast<std::uint16_t>(std::strlen(name)), name),
+                                        nullptr);
         const xcb_atom_t a = r ? r->atom : 0;
         free(r);
         return a;
     }
-    xcb_window_t window(std::int16_t x, std::int16_t y, std::uint16_t w, std::uint16_t h, const std::string& title, bool map = true) {
+    xcb_window_t window(std::int16_t x, std::int16_t y, std::uint16_t w, std::uint16_t h, const std::string& title,
+                        bool map = true) {
         const xcb_window_t win = xcb_generate_id(c);
         const std::uint32_t values[] = {screen->white_pixel, 1};
         xcb_create_window(c, XCB_COPY_FROM_PARENT, win, screen->root, x, y, w, h, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT,
                           screen->root_visual, XCB_CW_BACK_PIXEL | XCB_CW_OVERRIDE_REDIRECT, values);
         xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8,
                             static_cast<std::uint32_t>(title.size()), title.data());
-        if (map) xcb_map_window(c, win);
+        if (map)
+            xcb_map_window(c, win);
         xcb_flush(c);
         return win;
     }
@@ -101,7 +106,8 @@ struct XClient {
 TEST_F(AgentFixture, WindowManagerInternalsAndParkedWindowsAreNotPublishedAsPopups) {
     auto any = [&](const std::string& title) -> const TrackedWindow* {  // popups are child surfaces, not top-levels
         for (const auto& [_, t] : tracker_.windows())
-            if (t.window.title == title) return &t;
+            if (t.window.title == title)
+                return &t;
         return nullptr;
     };
     xterm("app", "60x15+20+40");
@@ -112,15 +118,16 @@ TEST_F(AgentFixture, WindowManagerInternalsAndParkedWindowsAreNotPublishedAsPopu
     const xcb_atom_t wmCheck = fakeWm.atom("_NET_SUPPORTING_WM_CHECK");
     xcb_change_property(fakeWm.c, XCB_PROP_MODE_REPLACE, check, wmCheck, XCB_ATOM_WINDOW, 32, 1, &check);
     xcb_change_property(fakeWm.c, XCB_PROP_MODE_REPLACE, fakeWm.screen->root, wmCheck, XCB_ATOM_WINDOW, 32, 1, &check);
-    fakeWm.window(-1000, -1000, 5, 5, "Xfwm4");           // the finding: parked and tiny
-    fakeWm.window(400, 300, 300, 80, "wm-switcher");      // on screen, but the window manager's own
-    app.window(-1000, -1000, 5, 5, "app-parked");         // an application's parked helper
-    app.window(200, 200, 160, 120, "app-menu");           // a real popup
+    fakeWm.window(-1000, -1000, 5, 5, "Xfwm4");       // the finding: parked and tiny
+    fakeWm.window(400, 300, 300, 80, "wm-switcher");  // on screen, but the window manager's own
+    app.window(-1000, -1000, 5, 5, "app-parked");     // an application's parked helper
+    app.window(200, 200, 160, 120, "app-menu");       // a real popup
     usleep(500 * 1000);
     startAgent();
     ASSERT_TRUE(waitFor([&] { return gotHello_ && byTitle("app") && any("app-menu"); })) << describeAll();
     usleep(500 * 1000);
-    for (const char* hidden : {"Xfwm4", "wm-switcher", "app-parked"}) EXPECT_EQ(any(hidden), nullptr) << hidden << "\n" << describeAll();
+    for (const char* hidden : {"Xfwm4", "wm-switcher", "app-parked"})
+        EXPECT_EQ(any(hidden), nullptr) << hidden << "\n" << describeAll();
     EXPECT_TRUE(any("app-menu")->window.state.overrideRedirect);
     // A popup that appears later is published, a later parked one is not.
     app.window(500, 100, 140, 60, "late-menu");

@@ -1,10 +1,10 @@
+#include "remotewm/session/state_machine.h"
+
 #include <gtest/gtest.h>
 
 #include <map>
 #include <utility>
 #include <vector>
-
-#include "remotewm/session/state_machine.h"
 
 using namespace remotewm;
 using namespace remotewm::session;
@@ -46,14 +46,19 @@ const std::vector<Edge> kDiagram = {
     {S::Disconnecting, E::Disconnected, S::Offline},
 };
 
-SessionStateMachine at(S s, bool shielded = false) { return SessionStateMachine(s, shielded); }
-bool flagOnly(E e) { return e == E::Shield || e == E::Unshield || e == E::Degraded || e == E::Recovered; }
+SessionStateMachine at(S s, bool shielded = false) {
+    return SessionStateMachine(s, shielded);
+}
+bool flagOnly(E e) {
+    return e == E::Shield || e == E::Unshield || e == E::Degraded || e == E::Recovered;
+}
 }  // namespace
 
 TEST(SessionStateMachine, DiagramEdgesMatchTableExactly) {
     std::map<std::pair<S, E>, S> diagramRows;
     for (const auto& t : transitionTable())
-        if (t.diagram) diagramRows[{t.from, t.event}] = t.to;
+        if (t.diagram)
+            diagramRows[{t.from, t.event}] = t.to;
     EXPECT_EQ(diagramRows.size(), kDiagram.size());
     for (const auto& e : kDiagram) {
         auto it = diagramRows.find({e.from, e.event});
@@ -75,14 +80,17 @@ TEST(SessionStateMachine, TableIsDeterministicAndEverythingElseRejected) {
             << "duplicate row " << toString(t.from) << " + " << toString(t.event);
         EXPECT_NE(t.from, t.to);
         // Supplementary edges only ever reduce privilege.
-        if (!t.diagram) { EXPECT_TRUE(t.to == S::Offline || t.to == S::Reconnecting); }
+        if (!t.diagram) {
+            EXPECT_TRUE(t.to == S::Offline || t.to == S::Reconnecting);
+        }
     }
     int rejected = 0;
     for (int s = 0; s < kSessionStateCount; ++s) {
         for (int e = 0; e < kSessionEventCount; ++e) {
             const auto state = static_cast<S>(s);
             const auto event = static_cast<E>(e);
-            if (flagOnly(event)) continue;
+            if (flagOnly(event))
+                continue;
             auto m = at(state);
             const auto gen = m.generation();
             auto r = m.apply(event);
@@ -108,7 +116,9 @@ TEST(SessionStateMachine, TableIsDeterministicAndEverythingElseRejected) {
 TEST(SessionStateMachine, NoShortcutsAroundAuthOrIdentity) {
     // Nothing reaches a connected state except through Connecting.
     for (const auto& t : transitionTable())
-        if (isConnected(t.to) && !isConnected(t.from)) { EXPECT_EQ(t.from, S::Connecting); }
+        if (isConnected(t.to) && !isConnected(t.from)) {
+            EXPECT_EQ(t.from, S::Connecting);
+        }
     // Connecting is only reachable from Authenticating with accepted credentials.
     for (const auto& t : transitionTable())
         if (t.to == S::Connecting) {
@@ -117,7 +127,9 @@ TEST(SessionStateMachine, NoShortcutsAroundAuthOrIdentity) {
         }
     // IdentityBlocked leaves only by explicit user acceptance or going Offline.
     for (const auto& t : transitionTable())
-        if (t.from == S::IdentityBlocked) { EXPECT_TRUE(t.event == E::UserAcceptedIdentity || t.to == S::Offline); }
+        if (t.from == S::IdentityBlocked) {
+            EXPECT_TRUE(t.event == E::UserAcceptedIdentity || t.to == S::Offline);
+        }
     EXPECT_FALSE(at(S::IdentityBlocked).apply(E::CredentialsAccepted));
     EXPECT_FALSE(at(S::IdentityBlocked).apply(E::EndpointReachable));
     EXPECT_FALSE(at(S::AuthRequired).apply(E::CredentialsAccepted));
@@ -164,9 +176,9 @@ TEST(SessionStateMachine, FullLifecycleWithObserverAndDegraded) {
     SessionStateMachine m;
     std::vector<std::pair<S, S>> seen;
     m.setObserver([&](S from, E, S to) { seen.emplace_back(from, to); });
-    for (E e : {E::WakeRequested, E::WakePacketSent, E::EndpointReachable, E::AuthNeeded, E::UserResolvedAuth,
-                E::IdentityMismatch, E::UserAcceptedIdentity, E::CredentialsAccepted, E::ReadyBackground,
-                E::FocusEntered})
+    for (E e :
+         {E::WakeRequested, E::WakePacketSent, E::EndpointReachable, E::AuthNeeded, E::UserResolvedAuth,
+          E::IdentityMismatch, E::UserAcceptedIdentity, E::CredentialsAccepted, E::ReadyBackground, E::FocusEntered})
         ASSERT_TRUE(m.apply(e)) << toString(e);
     EXPECT_EQ(m.state(), S::ConnectedFocused);
     EXPECT_EQ(seen.size(), 10u);

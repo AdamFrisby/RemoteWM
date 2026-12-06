@@ -706,7 +706,8 @@ QVariantMap DesktopController::windowRow(const D::Window& w, int z) const {
     const D::Presentation p = m_model.presentation(w);
     const QVariantMap ep = m_backend->endpoint(endpointId);
     const bool own = src.value(S("pixelSource")).toString() == S("surface");
-    const QString fresh = ep.value(own && ep.contains(S("windowFreshness")) ? S("windowFreshness") : S("freshness")).toString();
+    const QString fresh =
+        ep.value(own && ep.contains(S("windowFreshness")) ? S("windowFreshness") : S("freshness")).toString();
     return QVariantMap{{S("id"), id},
                        {S("endpointId"), endpointId},
                        {S("endpointName"), endpointName(endpointId, src)},
@@ -862,9 +863,11 @@ void DesktopController::publish() {
             d.insert(S("endpointName"), e.value(S("name")).toString().left(80));
             d.insert(S("hostColor"), hostColor(ep, {}));
             d.insert(S("windowId"), S("rd:") + ep);  // thumbnailInfo / thumbnailSource of the remote screen
-            d.insert(S("online"), !e.value(S("sessionId")).toString().isEmpty() && !e.value(S("surfaceId")).toString().isEmpty());
+            d.insert(S("online"),
+                     !e.value(S("sessionId")).toString().isEmpty() && !e.value(S("surfaceId")).toString().isEmpty());
             d.insert(S("stateLabel"), e.isEmpty() ? S("Removed") : e.value(S("state")).toString().left(40));
-            d.insert(S("thumbRevision"), e.value(S("remoteWidth")).toInt() * 65536 + e.value(S("remoteHeight")).toInt() +
+            d.insert(S("thumbRevision"), e.value(S("remoteWidth")).toInt() * 65536 +
+                                             e.value(S("remoteHeight")).toInt() +
                                              (d.value(S("online")).toBool() ? 1 << 30 : 0));
         }
         desktops.push_back(d);
@@ -918,7 +921,7 @@ void DesktopController::reportTiers() {
             // ADR 0011: a remote desktop is the session's whole surface: its tier is the session's (shown here =
             // live; elsewhere it still feeds the live pager / overview thumbnails at the thumbnail rate).
             const bool shown = m_model.visible(w);
-            const L::VisibilityTier t = !shown ? L::VisibilityTier::Thumbnail
+            const L::VisibilityTier t = !shown                     ? L::VisibilityTier::Thumbnail
                                         : w.id == m_model.active() ? L::VisibilityTier::Focused
                                                                    : L::VisibilityTier::Visible;
             const D::Presentation p = m_model.presentation(w);
@@ -1475,8 +1478,9 @@ void DesktopController::moveWindowToDesktop(const QString& id, int index) {
     if (!m_model.moveWindowToDesktop(str(id), index)) {
         const D::Window* w = m_model.find(str(id));
         if (w && w->fill)
-            refuse(S("Cannot move a remote desktop"),
-                   S("It is its own virtual desktop. Use \"Show as window\" in its menu to place it on another desktop."));
+            refuse(
+                S("Cannot move a remote desktop"),
+                S("It is its own virtual desktop. Use \"Show as window\" in its menu to place it on another desktop."));
         else if (w && m_model.isRemoteDesktop(index))
             refuse(S("Cannot move the window there"),
                    S("\"%1\" is a remote desktop: it shows one machine's whole screen and holds no other windows.")
@@ -1682,7 +1686,8 @@ QVariantList DesktopController::windowMenu(const QString& id) const {
         // ADR 0011: an endpoint's whole remote desktop.
         const QString ep = qs(w->endpointId);
         const QString view = endpointView(ep);
-        QVariantList out{item("endpointView", S("Show as desktop  (its own virtual desktop)"), view == S("desktop"), true, S("desktop")),
+        QVariantList out{item("endpointView", S("Show as desktop  (its own virtual desktop)"), view == S("desktop"),
+                              true, S("desktop")),
                          item("endpointView", S("Show as window"), view == S("window"), true, S("window"))};
         if (!w->fill) {
             out.push_back(sep);
@@ -2320,7 +2325,8 @@ bool DesktopController::goToEndpoint(const QString& endpointId) {
 
 QVariantList DesktopController::remoteDesktopRows() const {
     QVariantList out;
-    const D::Rect wa = m_model.displays().empty() ? D::Rect{0, 0, 1280, 800} : m_model.workArea(m_model.primaryDisplay());
+    const D::Rect wa =
+        m_model.displays().empty() ? D::Rect{0, 0, 1280, 800} : m_model.workArea(m_model.primaryDisplay());
     for (const QVariantMap& e : m_backend->endpoints()->rows()) {
         const QString id = e.value(S("id")).toString();
         if (id.isEmpty() || e.value(S("kind")).toString() == S("projection") || endpointView(id) == S("off"))

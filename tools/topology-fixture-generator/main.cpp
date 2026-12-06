@@ -16,21 +16,26 @@
 using namespace remotewm::layout;
 
 static int usage() {
-    std::fprintf(stderr, "usage: remotewm-topology-fixture-generator --list | <name> | --profile <name> | --out <dir> | --check\n");
+    std::fprintf(
+        stderr,
+        "usage: remotewm-topology-fixture-generator --list | <name> | --profile <name> | --out <dir> | --check\n");
     return 2;
 }
 
 int main(int argc, char** argv) {
     const std::vector<std::string> args(argv + 1, argv + argc);
-    if (args.empty()) return usage();
+    if (args.empty())
+        return usage();
     if (args[0] == "--list") {
-        for (const auto& n : standardTopologyNames()) std::printf("%s\n", n.c_str());
+        for (const auto& n : standardTopologyNames())
+            std::printf("%s\n", n.c_str());
         return 0;
     }
     if (args[0] == "--check") {
         for (const auto& n : standardTopologyNames()) {
             auto t = standardTopology(n);
-            if (!t) return 1;
+            if (!t)
+                return 1;
             auto back = topologyFromJson(topologyToJson(*t));
             if (!back || fingerprint(*back) != fingerprint(*t)) {
                 std::fprintf(stderr, "round trip failed: %s\n", n.c_str());
@@ -46,12 +51,14 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (args[0] == "--out") {
-        if (args.size() != 2) return usage();
+        if (args.size() != 2)
+            return usage();
         std::error_code ec;
         std::filesystem::create_directories(args[1], ec);
         for (const auto& n : standardTopologyNames()) {
             auto t = standardTopology(n);
-            if (!t) return 1;
+            if (!t)
+                return 1;
             std::ofstream a(std::filesystem::path(args[1]) / (n + ".topology.json"));
             a << topologyToJson(*t) << "\n";
             std::ofstream b(std::filesystem::path(args[1]) / (n + ".profile.json"));
@@ -64,7 +71,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     const bool profile = args[0] == "--profile";
-    if (profile && args.size() != 2) return usage();
+    if (profile && args.size() != 2)
+        return usage();
     auto t = standardTopology(profile ? args[1] : args[0]);
     if (!t) {
         std::fprintf(stderr, "unknown topology '%s' (try --list)\n", (profile ? args[1] : args[0]).c_str());

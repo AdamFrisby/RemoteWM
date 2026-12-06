@@ -1,8 +1,18 @@
 // Integration tests for the companion as the authenticated carrier of endpoint-side features:
 // projection scope, stream tunnel, client library and CompanionStore. Real relay on loopback,
 // real TLS; the Xvnc and seamless-agent tests spawn the real programs and skip when missing.
+#include <arpa/inet.h>
+#include <fcntl.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -12,17 +22,6 @@
 #include <mutex>
 #include <sstream>
 #include <thread>
-
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "companion.pb.h"
 #include "relay.h"
@@ -49,7 +48,8 @@ namespace {
 constexpr int kHealth = 1, kEnumerate = 9, kProject = 10, kManage = 11, kSeamless = 12;
 
 std::int64_t nowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+        .count();
 }
 
 bool haveProgram(const char* name) {
@@ -59,7 +59,8 @@ bool haveProgram(const char* name) {
 bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds timeout = 10s) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (!pred()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
         std::this_thread::sleep_for(20ms);
     }
     return true;
@@ -85,7 +86,8 @@ bool readN(int fd, void* out, std::size_t n) {
     auto* p = static_cast<std::uint8_t*>(out);
     while (n > 0) {
         const ssize_t r = ::recv(fd, p, n, 0);
-        if (r <= 0) return false;
+        if (r <= 0)
+            return false;
         p += r;
         n -= static_cast<std::size_t>(r);
     }
@@ -96,7 +98,8 @@ bool writeN(int fd, const void* data, std::size_t n) {
     auto* p = static_cast<const std::uint8_t*>(data);
     while (n > 0) {
         const ssize_t w = ::send(fd, p, n, MSG_NOSIGNAL);
-        if (w <= 0) return false;
+        if (w <= 0)
+            return false;
         p += w;
         n -= static_cast<std::size_t>(w);
     }
@@ -145,7 +148,8 @@ public:
             std::filesystem::create_directories(cfg.projectionRuntimeDir);
         }
         server = std::make_unique<RelayServer>(cfg, *store);
-        if (provider) server->setProjectionProvider(std::move(provider), "test-provider");
+        if (provider)
+            server->setProjectionProvider(std::move(provider), "test-provider");
         auto port = server->start();
         EXPECT_TRUE(port) << (port ? "" : port.error().message);
         address = cc::CompanionAddress{"127.0.0.1", port.value_or(0), 5000ms};
@@ -199,7 +203,8 @@ public:
     ~UnixEchoServer() {
         stop_ = true;
         thread_.join();
-        for (auto& t : workers_) t.join();
+        for (auto& t : workers_)
+            t.join();
         ::close(fd_);
         ::unlink(path.c_str());
     }
@@ -212,18 +217,23 @@ private:
     void run() {
         while (!stop_) {
             pollfd p{fd_, POLLIN, 0};
-            if (::poll(&p, 1, 50) <= 0) continue;
+            if (::poll(&p, 1, 50) <= 0)
+                continue;
             const int c = ::accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC);
-            if (c < 0) continue;
+            if (c < 0)
+                continue;
             ++accepted;
             workers_.emplace_back([this, c] {
                 std::vector<char> buf(32 * 1024);
                 while (!stop_ && !drop_) {
                     pollfd cp{c, POLLIN, 0};
-                    if (::poll(&cp, 1, 50) <= 0) continue;
+                    if (::poll(&cp, 1, 50) <= 0)
+                        continue;
                     const ssize_t n = ::recv(c, buf.data(), buf.size(), 0);
-                    if (n <= 0) break;
-                    if (!writeN(c, buf.data(), static_cast<std::size_t>(n))) break;
+                    if (n <= 0)
+                        break;
+                    if (!writeN(c, buf.data(), static_cast<std::size_t>(n)))
+                        break;
                 }
                 ::close(c);
                 ++finished;
@@ -238,7 +248,9 @@ private:
 
 // ---- Minimal RFB 3.8 client (RFC 6143): handshake, VncAuth, one raw framebuffer update ----
 
-std::uint16_t be16(const std::uint8_t* p) { return static_cast<std::uint16_t>((p[0] << 8) | p[1]); }
+std::uint16_t be16(const std::uint8_t* p) {
+    return static_cast<std::uint16_t>((p[0] << 8) | p[1]);
+}
 std::uint32_t be32(const std::uint8_t* p) {
     return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) | (std::uint32_t{p[2]} << 8) | p[3];
 }
@@ -251,46 +263,65 @@ struct RfbSession {
     std::uint8_t bitsPerPixel = 0;
     std::string name;
     ~RfbSession() {
-        if (fd >= 0) ::close(fd);
+        if (fd >= 0)
+            ::close(fd);
     }
 
     // Returns "" on success, otherwise what failed.
     std::string handshake(std::uint16_t port, std::string_view password) {
         fd = connectLoopback(port);
-        if (fd < 0) return "connect";
+        if (fd < 0)
+            return "connect";
         char banner[12];
-        if (!readN(fd, banner, 12)) return "banner";
-        if (std::string_view(banner, 4) != "RFB ") return "not RFB";
-        if (!writeN(fd, "RFB 003.008\n", 12)) return "version";
+        if (!readN(fd, banner, 12))
+            return "banner";
+        if (std::string_view(banner, 4) != "RFB ")
+            return "not RFB";
+        if (!writeN(fd, "RFB 003.008\n", 12))
+            return "version";
         std::uint8_t count = 0;
-        if (!readN(fd, &count, 1) || count == 0) return "security types";
+        if (!readN(fd, &count, 1) || count == 0)
+            return "security types";
         securityTypes.resize(count);
-        if (!readN(fd, securityTypes.data(), count)) return "security list";
+        if (!readN(fd, securityTypes.data(), count))
+            return "security list";
         const std::uint8_t vncAuth = 2;
-        if (std::ranges::find(securityTypes, vncAuth) == securityTypes.end()) return "VncAuth not offered";
-        if (!writeN(fd, &vncAuth, 1)) return "choose";
+        if (std::ranges::find(securityTypes, vncAuth) == securityTypes.end())
+            return "VncAuth not offered";
+        if (!writeN(fd, &vncAuth, 1))
+            return "choose";
         std::uint8_t challenge[16], response[16];
-        if (!readN(fd, challenge, 16)) return "challenge";
-        rfb::vncAuthResponse({reinterpret_cast<const std::uint8_t*>(password.data()), password.size()}, challenge, response);
-        if (!writeN(fd, response, 16)) return "response";
+        if (!readN(fd, challenge, 16))
+            return "challenge";
+        rfb::vncAuthResponse({reinterpret_cast<const std::uint8_t*>(password.data()), password.size()}, challenge,
+                             response);
+        if (!writeN(fd, response, 16))
+            return "response";
         std::uint8_t res[4];
-        if (!readN(fd, res, 4)) return "auth result";
+        if (!readN(fd, res, 4))
+            return "auth result";
         authResult = be32(res);
-        if (authResult != 0) return "auth rejected";
+        if (authResult != 0)
+            return "auth rejected";
         const std::uint8_t shared = 1;
-        if (!writeN(fd, &shared, 1)) return "client init";
+        if (!writeN(fd, &shared, 1))
+            return "client init";
         std::uint8_t init[24];
-        if (!readN(fd, init, 24)) return "server init";
+        if (!readN(fd, init, 24))
+            return "server init";
         width = be16(init);
         height = be16(init + 2);
         bitsPerPixel = init[4];
         const std::uint32_t nameLen = be32(init + 20);
-        if (nameLen > 4096) return "name length";
+        if (nameLen > 4096)
+            return "name length";
         name.resize(nameLen);
-        if (nameLen && !readN(fd, name.data(), nameLen)) return "name";
+        if (nameLen && !readN(fd, name.data(), nameLen))
+            return "name";
         // SetEncodings: Raw only, so every rectangle is w*h*bpp/8 bytes.
         const std::uint8_t enc[8] = {2, 0, 0, 1, 0, 0, 0, 0};
-        if (!writeN(fd, enc, sizeof enc)) return "set encodings";
+        if (!writeN(fd, enc, sizeof enc))
+            return "set encodings";
         return {};
     }
 
@@ -298,31 +329,49 @@ struct RfbSession {
     // how many were non-zero and how many were 0xFF (white areas).
     std::string fullUpdate(std::size_t& pixelBytes, std::size_t& nonZero, std::size_t& white) {
         pixelBytes = nonZero = white = 0;
-        const std::uint8_t req[10] = {3, 0, 0, 0, 0, 0, static_cast<std::uint8_t>(width >> 8), static_cast<std::uint8_t>(width),
-                                      static_cast<std::uint8_t>(height >> 8), static_cast<std::uint8_t>(height)};
-        if (!writeN(fd, req, sizeof req)) return "update request";
+        const std::uint8_t req[10] = {3,
+                                      0,
+                                      0,
+                                      0,
+                                      0,
+                                      0,
+                                      static_cast<std::uint8_t>(width >> 8),
+                                      static_cast<std::uint8_t>(width),
+                                      static_cast<std::uint8_t>(height >> 8),
+                                      static_cast<std::uint8_t>(height)};
+        if (!writeN(fd, req, sizeof req))
+            return "update request";
         for (;;) {
             std::uint8_t type = 0;
-            if (!readN(fd, &type, 1)) return "message type";
-            if (type == 2) continue;  // Bell
-            if (type == 3) {          // ServerCutText
+            if (!readN(fd, &type, 1))
+                return "message type";
+            if (type == 2)
+                continue;     // Bell
+            if (type == 3) {  // ServerCutText
                 std::uint8_t h[7];
-                if (!readN(fd, h, 7)) return "cut text";
+                if (!readN(fd, h, 7))
+                    return "cut text";
                 std::vector<char> skip(std::min<std::uint32_t>(be32(h + 3), 1 << 20));
-                if (!skip.empty() && !readN(fd, skip.data(), skip.size())) return "cut text body";
+                if (!skip.empty() && !readN(fd, skip.data(), skip.size()))
+                    return "cut text body";
                 continue;
             }
-            if (type != 0) return "unexpected message " + std::to_string(type);
+            if (type != 0)
+                return "unexpected message " + std::to_string(type);
             std::uint8_t h[3];
-            if (!readN(fd, h, 3)) return "update header";
+            if (!readN(fd, h, 3))
+                return "update header";
             const std::uint16_t rects = be16(h + 1);
             for (std::uint16_t i = 0; i < rects; ++i) {
                 std::uint8_t r[12];
-                if (!readN(fd, r, 12)) return "rect header";
+                if (!readN(fd, r, 12))
+                    return "rect header";
                 const std::size_t w = be16(r + 4), hgt = be16(r + 6);
-                if (be32(r + 8) != 0) return "non-raw encoding";
+                if (be32(r + 8) != 0)
+                    return "non-raw encoding";
                 std::vector<std::uint8_t> px(w * hgt * (bitsPerPixel / 8));
-                if (!px.empty() && !readN(fd, px.data(), px.size())) return "pixels";
+                if (!px.empty() && !readN(fd, px.data(), px.size()))
+                    return "pixels";
                 pixelBytes += px.size();
                 nonZero += static_cast<std::size_t>(std::ranges::count_if(px, [](std::uint8_t b) { return b != 0; }));
                 white += static_cast<std::size_t>(std::ranges::count(px, std::uint8_t{0xFF}));
@@ -332,7 +381,9 @@ struct RfbSession {
     }
 };
 
-bool pidAlive(int pid) { return pid > 0 && ::kill(pid, 0) == 0; }
+bool pidAlive(int pid) {
+    return pid > 0 && ::kill(pid, 0) == 0;
+}
 
 }  // namespace
 
@@ -341,7 +392,8 @@ bool pidAlive(int pid) { return pid > 0 && ::kill(pid, 0) == 0; }
 
 TEST(CompanionProjection, DedicatedVirtualOutputThroughAuthenticatedTunnel) {
     for (const char* p : {"Xvnc", "vncpasswd", "xterm"})
-        if (!haveProgram(p)) GTEST_SKIP() << p << " not installed";
+        if (!haveProgram(p))
+            GTEST_SKIP() << p << " not installed";
 
     // The provider is created by the test only so that it can observe process ids; the relay
     // drives it exactly as it drives the one it would create from the configuration.
@@ -431,7 +483,8 @@ TEST(CompanionProjection, DedicatedVirtualOutputThroughAuthenticatedTunnel) {
             for (int i = 0; i < 60 && !painted && err.empty(); ++i) {
                 err = rfb.fullUpdate(bytes, nonZero, white);
                 painted = white >= 3u * 100u * 100u;
-                if (!painted) std::this_thread::sleep_for(250ms);
+                if (!painted)
+                    std::this_thread::sleep_for(250ms);
             }
             ASSERT_EQ(err, "");
             EXPECT_EQ(bytes, 800u * 600u * (rfb.bitsPerPixel / 8u));
@@ -506,8 +559,8 @@ TEST(CompanionProjection, DedicatedVirtualOutputThroughAuthenticatedTunnel) {
 
         // Audit: metadata for every step, never the one-time passwords.
         const std::string log = h.auditLog();
-        for (const char* op : {"projection.capabilities", "projection.list", "projection.start", "tunnel.open", "tunnel.close",
-                               "projection.stop", "projection.destroy", "projection.status"})
+        for (const char* op : {"projection.capabilities", "projection.list", "projection.start", "tunnel.open",
+                               "tunnel.close", "projection.stop", "projection.destroy", "projection.status"})
             EXPECT_THAT(log, HasSubstr(std::string("\"op\":\"") + op + "\""));
         EXPECT_THAT(log, HasSubstr(req.projection.toString()));
         EXPECT_THAT(log, HasSubstr("\"bytes_from_target\""));
@@ -521,7 +574,8 @@ TEST(CompanionProjection, DedicatedVirtualOutputThroughAuthenticatedTunnel) {
 
 TEST(CompanionProjection, DestroyAfterPlainStopRemovesTheOutput) {
     for (const char* p : {"Xvnc", "vncpasswd", "xterm"})
-        if (!haveProgram(p)) GTEST_SKIP() << p << " not installed";
+        if (!haveProgram(p))
+            GTEST_SKIP() << p << " not installed";
     RelayConfig cfg;  // this time the relay builds the provider from its configuration
     cfg.projectionOutputs = {{"scratch", {"xterm"}}};
     Harness h(cfg);
@@ -575,7 +629,8 @@ TEST_F(CompanionScopes, ControllerWithoutProjectionScopeGetsPermissionRequired) 
     EXPECT_EQ(caps->enumeratePermission, pj::PermissionState::Required);
     EXPECT_EQ(caps->projectPermission, pj::PermissionState::Required);
     EXPECT_EQ(caps->managePermission, pj::PermissionState::Required);
-    EXPECT_EQ(caps->capabilities.bestMode, pj::DesktopProjectionMode::Unsupported) << "nothing about the endpoint is disclosed";
+    EXPECT_EQ(caps->capabilities.bestMode, pj::DesktopProjectionMode::Unsupported)
+        << "nothing about the endpoint is disclosed";
     EXPECT_THAT(caps->capabilities.unsupportedReason, HasSubstr("permission required"));
 
     auto list = healthOnly.listDesktops();
@@ -620,7 +675,8 @@ TEST_F(CompanionScopes, ControllerWithoutProjectionScopeGetsPermissionRequired) 
     ASSERT_TRUE(health);
     EXPECT_THAT(health->implementedScopes,
                 testing::ElementsAre(cc::Scope::HealthRead, cc::Scope::RelayWake, cc::Scope::VirtualDesktopEnumerate,
-                                     cc::Scope::VirtualDesktopProject, cc::Scope::VirtualOutputManage, cc::Scope::SeamlessWindows));
+                                     cc::Scope::VirtualDesktopProject, cc::Scope::VirtualOutputManage,
+                                     cc::Scope::SeamlessWindows));
 }
 
 TEST_F(CompanionScopes, ConsoleImpactNeedsConfirmationAndModesAreNeverSubstituted) {
@@ -671,7 +727,8 @@ TEST_F(CompanionScopes, TunnelsReachOnlyOwnedTargets) {
     ASSERT_TRUE(started) << started.error().message;
 
     // Unknown projection, and somebody else's projection: both NotFound (indistinguishable).
-    EXPECT_EQ(alice.openTunnel(cc::TunnelTarget::projectionRfb(ProjectionId::generate())).error().code, ErrorCode::NotFound);
+    EXPECT_EQ(alice.openTunnel(cc::TunnelTarget::projectionRfb(ProjectionId::generate())).error().code,
+              ErrorCode::NotFound);
     EXPECT_EQ(bob.openTunnel(cc::TunnelTarget::projectionRfb(started->projection)).error().code, ErrorCode::NotFound);
     EXPECT_EQ(bob.stopProjection(started->projection).error().code, ErrorCode::NotFound);
     EXPECT_TRUE(bob.projectionStatus()->projections.empty());
@@ -689,7 +746,8 @@ TEST_F(CompanionScopes, TunnelsReachOnlyOwnedTargets) {
     // "host:port" would send) is refused. The protocol has no way to express an arbitrary address.
     {
         namespace pb = remotewm::companion::v1;
-        auto ctx = tls::Context::create(tls::Identity{h->identities[0].certificatePem, h->identities[0].privateKeyPem}, false);
+        auto ctx =
+            tls::Context::create(tls::Identity{h->identities[0].certificatePem, h->identities[0].privateKeyPem}, false);
         ASSERT_TRUE(ctx);
         for (const bool seamlessFalse : {false, true}) {
             auto conn = tls::Connection::connect(**ctx, "127.0.0.1", h->address.port, 3000ms);
@@ -697,7 +755,8 @@ TEST_F(CompanionScopes, TunnelsReachOnlyOwnedTargets) {
             pb::Request req;
             req.set_protocol_version(1);
             auto* ot = req.mutable_open_tunnel();
-            if (seamlessFalse) ot->set_seamless_agent(false);
+            if (seamlessFalse)
+                ot->set_seamless_agent(false);
             // Field 15 (string "127.0.0.1:22") and field 16 (varint 22): not part of the protocol.
             auto* unknown = ot->GetReflection()->MutableUnknownFields(ot);
             unknown->AddLengthDelimited(15, "127.0.0.1:22");
@@ -742,7 +801,8 @@ TEST_F(CompanionScopes, RevocationDetachesProjectionsAndStartsAreRateLimited) {
     auto client = h->enrolled({kHealth, kEnumerate, kProject});
     auto req = request(client, "Build");
     req.projection = ProjectionId::generate();
-    for (int i = 0; i < 6; ++i) ASSERT_TRUE(client.startProjection(req)) << i;  // re-attach each time
+    for (int i = 0; i < 6; ++i)
+        ASSERT_TRUE(client.startProjection(req)) << i;  // re-attach each time
     auto limited = client.startProjection(req);
     ASSERT_FALSE(limited);
     EXPECT_EQ(limited.error().code, ErrorCode::ResourceExhausted);
@@ -754,7 +814,8 @@ TEST_F(CompanionScopes, RevocationDetachesProjectionsAndStartsAreRateLimited) {
     ASSERT_TRUE(controllers);
     ASSERT_TRUE(h->store->revokeController(controllers->front().fingerprint.substr(0, 16)));
     EXPECT_EQ(client.listDesktops().error().code, ErrorCode::Unauthenticated);
-    EXPECT_EQ(client.openTunnel(cc::TunnelTarget::projectionRfb(req.projection)).error().code, ErrorCode::Unauthenticated);
+    EXPECT_EQ(client.openTunnel(cc::TunnelTarget::projectionRfb(req.projection)).error().code,
+              ErrorCode::Unauthenticated);
     EXPECT_TRUE(fake->liveProjections.empty()) << "a revoked controller's projection must be detached";
     EXPECT_EQ(fake->calls.destroyed, 0) << "revocation never destroys endpoint state";
 }
@@ -762,8 +823,10 @@ TEST_F(CompanionScopes, RevocationDetachesProjectionsAndStartsAreRateLimited) {
 TEST(CompanionProjectionPlatforms, UnsupportedPlatformsReportHonestReasons) {
     for (const bool windows : {true, false}) {
         std::shared_ptr<pj::IVirtualDesktopProvider> stub;
-        if (windows) stub = pj::makeWindowsProvider();
-        else stub = pj::makeMacOsProvider();
+        if (windows)
+            stub = pj::makeWindowsProvider();
+        else
+            stub = pj::makeMacOsProvider();
         Harness h({}, stub);
         auto client = h.enrolled({kHealth, kEnumerate, kProject, kManage});
         auto caps = client.projectionCapabilities();
@@ -853,7 +916,7 @@ TEST_F(CompanionTunnel, CarriesLargeStreamsIntactAndClosesWithTheLocalClient) {
 
 TEST_F(CompanionTunnel, EndsWhenTargetClosesOnCancelOnTimeoutAndOnRevocation) {
     auto client = h->enrolled({kHealth, kSeamless});
-    {   // target side closes
+    {  // target side closes
         ClosedProbe closed;
         auto tunnel = client.openTunnel(cc::TunnelTarget::seamlessAgent(), closed.options());
         ASSERT_TRUE(tunnel) << tunnel.error().message;
@@ -870,7 +933,7 @@ TEST_F(CompanionTunnel, EndsWhenTargetClosesOnCancelOnTimeoutAndOnRevocation) {
     }
     echo.reset();
     echo = std::make_unique<UnixEchoServer>(sockDir + "/agent.sock");
-    {   // nobody connects locally
+    {  // nobody connects locally
         ClosedProbe closed;
         auto tunnel = client.openTunnel(cc::TunnelTarget::seamlessAgent(), closed.options(300ms));
         ASSERT_TRUE(tunnel) << tunnel.error().message;
@@ -878,7 +941,7 @@ TEST_F(CompanionTunnel, EndsWhenTargetClosesOnCancelOnTimeoutAndOnRevocation) {
         EXPECT_EQ(closed.last.reason, cc::TunnelClosed::Reason::AcceptTimeout);
         EXPECT_LT(connectLoopback((*tunnel)->localPort()), 0) << "listener must be gone";
     }
-    {   // explicit close while connected
+    {  // explicit close while connected
         ClosedProbe closed;
         auto tunnel = client.openTunnel(cc::TunnelTarget::seamlessAgent(), closed.options());
         ASSERT_TRUE(tunnel) << tunnel.error().message;
@@ -894,7 +957,7 @@ TEST_F(CompanionTunnel, EndsWhenTargetClosesOnCancelOnTimeoutAndOnRevocation) {
         ::close(fd);
     }
     ASSERT_TRUE(waitUntil([&] { return echo->finished.load() == echo->accepted.load(); }));
-    {   // tunnel limit, then revocation closes open streams
+    {  // tunnel limit, then revocation closes open streams
         ClosedProbe c1, c2;
         auto t1 = client.openTunnel(cc::TunnelTarget::seamlessAgent(), c1.options());
         auto t2 = client.openTunnel(cc::TunnelTarget::seamlessAgent(), c2.options());
@@ -926,24 +989,31 @@ TEST_F(CompanionTunnel, EndsWhenTargetClosesOnCancelOnTimeoutAndOnRevocation) {
 namespace {
 pid_t spawnWithDisplay(const std::vector<std::string>& argv, const std::string& display) {
     const pid_t pid = ::fork();
-    if (pid != 0) return pid;
-    if (!display.empty()) ::setenv("DISPLAY", display.c_str(), 1);
+    if (pid != 0)
+        return pid;
+    if (!display.empty())
+        ::setenv("DISPLAY", display.c_str(), 1);
     const int nul = ::open("/dev/null", O_RDWR);
     ::dup2(nul, STDIN_FILENO);
     ::dup2(nul, STDOUT_FILENO);
-    if (!::getenv("REMOTEWM_TEST_VERBOSE")) ::dup2(nul, STDERR_FILENO);
-    for (int fd = 3; fd < 256; ++fd) ::close(fd);
+    if (!::getenv("REMOTEWM_TEST_VERBOSE"))
+        ::dup2(nul, STDERR_FILENO);
+    for (int fd = 3; fd < 256; ++fd)
+        ::close(fd);
     std::vector<char*> args;
-    for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+    for (const auto& a : argv)
+        args.push_back(const_cast<char*>(a.c_str()));
     args.push_back(nullptr);
     ::execvp(args[0], args.data());
     ::_exit(127);
 }
 void reap(pid_t pid) {
-    if (pid <= 0) return;
+    if (pid <= 0)
+        return;
     ::kill(pid, SIGTERM);
     for (int i = 0; i < 100; ++i) {
-        if (::waitpid(pid, nullptr, WNOHANG) != 0) return;
+        if (::waitpid(pid, nullptr, WNOHANG) != 0)
+            return;
         ::usleep(20000);
     }
     ::kill(pid, SIGKILL);
@@ -953,18 +1023,22 @@ void reap(pid_t pid) {
 
 TEST(CompanionSeamless, AgentHelloAndSnapshotArriveThroughTheTunnel) {
     for (const char* p : {"Xvfb", "openbox", "xterm"})
-        if (!haveProgram(p)) GTEST_SKIP() << p << " not installed";
-    if (::access(REMOTEWM_AGENT_PATH, X_OK) != 0) GTEST_SKIP() << "remotewm-seamless-agent not built (" << REMOTEWM_AGENT_PATH << ")";
+        if (!haveProgram(p))
+            GTEST_SKIP() << p << " not installed";
+    if (::access(REMOTEWM_AGENT_PATH, X_OK) != 0)
+        GTEST_SKIP() << "remotewm-seamless-agent not built (" << REMOTEWM_AGENT_PATH << ")";
 
     int displayPipe[2];
     ASSERT_EQ(::pipe(displayPipe), 0);
     const pid_t xvfb = ::fork();
     if (xvfb == 0) {
         ::dup2(displayPipe[1], 3);
-        for (int fd = 4; fd < 256; ++fd) ::close(fd);
+        for (int fd = 4; fd < 256; ++fd)
+            ::close(fd);
         const int nul = ::open("/dev/null", O_WRONLY);
         ::dup2(nul, STDERR_FILENO);
-        ::execlp("Xvfb", "Xvfb", "-displayfd", "3", "-screen", "0", "1280x800x24", "-nolisten", "tcp", static_cast<char*>(nullptr));
+        ::execlp("Xvfb", "Xvfb", "-displayfd", "3", "-screen", "0", "1280x800x24", "-nolisten", "tcp",
+                 static_cast<char*>(nullptr));
         ::_exit(127);
     }
     // Everything spawned here is reaped even when an assertion returns early.
@@ -972,9 +1046,11 @@ TEST(CompanionSeamless, AgentHelloAndSnapshotArriveThroughTheTunnel) {
         std::vector<pid_t> pids;
         std::string dir;
         ~Cleanup() {
-            for (auto it = pids.rbegin(); it != pids.rend(); ++it) reap(*it);
+            for (auto it = pids.rbegin(); it != pids.rend(); ++it)
+                reap(*it);
             std::error_code ec;
-            if (!dir.empty()) std::filesystem::remove_all(dir, ec);
+            if (!dir.empty())
+                std::filesystem::remove_all(dir, ec);
         }
     } cleanup;
     cleanup.pids.push_back(xvfb);
@@ -987,8 +1063,8 @@ TEST(CompanionSeamless, AgentHelloAndSnapshotArriveThroughTheTunnel) {
     const std::string display = ":" + std::to_string(std::atoi(num));
     cleanup.pids.push_back(spawnWithDisplay({"openbox"}, display));
     ::usleep(500 * 1000);
-    cleanup.pids.push_back(
-        spawnWithDisplay({"xterm", "-T", "tunnelled-alpha", "-geometry", "60x15+20+40", "-e", "sleep", "600"}, display));
+    cleanup.pids.push_back(spawnWithDisplay(
+        {"xterm", "-T", "tunnelled-alpha", "-geometry", "60x15+20+40", "-e", "sleep", "600"}, display));
     ::usleep(800 * 1000);
 
     char tmpl[] = "/tmp/remotewm-companion-agent-XXXXXX";
@@ -998,7 +1074,8 @@ TEST(CompanionSeamless, AgentHelloAndSnapshotArriveThroughTheTunnel) {
     const pid_t agent = spawnWithDisplay({REMOTEWM_AGENT_PATH, "--listen-unix", sock}, display);
     cleanup.pids.push_back(agent);
     ASSERT_TRUE(waitUntil([&] { return ::access(sock.c_str(), F_OK) == 0; }, 30s))
-        << "agent socket did not appear (agent " << (::waitpid(agent, nullptr, WNOHANG) == 0 ? "still starting" : "exited") << ")";
+        << "agent socket did not appear (agent "
+        << (::waitpid(agent, nullptr, WNOHANG) == 0 ? "still starting" : "exited") << ")";
     {
         RelayConfig cfg;
         cfg.seamlessAgentUnixSocket = sock;
@@ -1028,7 +1105,8 @@ TEST(CompanionSeamless, AgentHelloAndSnapshotArriveThroughTheTunnel) {
                 if (const auto* c = std::get_if<seamless::CapabilitiesChanged>(&ev))
                     hello = hello || (c->desktopWidth == 1280 && c->desktopHeight == 800);
             }
-            for (const auto& w : agentClient.windows()) window = window || w.window.title == "tunnelled-alpha";
+            for (const auto& w : agentClient.windows())
+                window = window || w.window.title == "tunnelled-alpha";
         }
         EXPECT_TRUE(hello) << "no hello through the tunnel";
         EXPECT_TRUE(window) << "snapshot did not list the xterm";
@@ -1070,10 +1148,10 @@ TEST(CompanionStoreTest, PersistsIdentityPinsAndScopesWithPrivatePermissions) {
         EXPECT_EQ(rec->companionId, h.store->companionId());
         EXPECT_EQ(rec->fingerprint, h.store->fingerprint());
         EXPECT_EQ(rec->name, "test-companion");
-        EXPECT_THAT(rec->grantedScopes,
-                    testing::ElementsAre(cc::Scope::HealthRead, cc::Scope::VirtualDesktopEnumerate, cc::Scope::SeamlessWindows));
+        EXPECT_THAT(rec->grantedScopes, testing::ElementsAre(cc::Scope::HealthRead, cc::Scope::VirtualDesktopEnumerate,
+                                                             cc::Scope::SeamlessWindows));
     }
-    struct stat sb {};
+    struct stat sb{};
     ASSERT_EQ(::stat(dir.c_str(), &sb), 0);
     EXPECT_EQ(sb.st_mode & 0777, 0700u);
     for (const char* f : {"controller_key.pem", "controller_cert.pem", "companions.json"}) {
@@ -1100,15 +1178,15 @@ TEST(CompanionStoreTest, PersistsIdentityPinsAndScopesWithPrivatePermissions) {
     ASSERT_EQ(all->size(), 1u);
     EXPECT_EQ(all->front().address.port, h.address.port);
     for (const std::string& key : {companionId, std::string("test-companion"), std::string("127.0.0.1"),
-                                  "127.0.0.1:" + std::to_string(h.address.port)})
+                                   "127.0.0.1:" + std::to_string(h.address.port)})
         EXPECT_TRUE(reopened.find(key)) << key;
     EXPECT_EQ(reopened.find("nope").error().code, ErrorCode::NotFound);
     auto client = reopened.clientFor("test-companion");
     ASSERT_TRUE(client) << client.error().message;
     auto health = client->health();
     ASSERT_TRUE(health) << health.error().message;
-    EXPECT_THAT(health->grantedScopes,
-                testing::ElementsAre(cc::Scope::HealthRead, cc::Scope::VirtualDesktopEnumerate, cc::Scope::SeamlessWindows));
+    EXPECT_THAT(health->grantedScopes, testing::ElementsAre(cc::Scope::HealthRead, cc::Scope::VirtualDesktopEnumerate,
+                                                            cc::Scope::SeamlessWindows));
 
     // Re-enrolling the same companion replaces its record instead of duplicating it.
     ASSERT_TRUE(reopened.enrolAndStore(h.code({kHealth}), h.address));
@@ -1124,7 +1202,9 @@ TEST(CompanionStoreTest, PersistsIdentityPinsAndScopesWithPrivatePermissions) {
     EXPECT_EQ(looseOpen.error().code, ErrorCode::PermissionDenied);
     EXPECT_THAT(looseOpen.error().message, Not(HasSubstr("PRIVATE")));
     ASSERT_EQ(::chmod((dir / "controller_key.pem").c_str(), 0600), 0);
-    { std::ofstream(dir / "companions.json") << "{ not json"; }
+    {
+        std::ofstream(dir / "companions.json") << "{ not json";
+    }
     cc::CompanionStore corrupt(dir);
     ASSERT_TRUE(corrupt.open("desk-controller"));
     EXPECT_FALSE(corrupt.companions());
@@ -1152,7 +1232,8 @@ TEST(CompanionConfigTest, ParsesProjectionAndSeamlessSectionsAndScopeLists) {
     EXPECT_FALSE(RelayConfig::fromJson(R"({"projection":{"outputs":[{"name":"../x"}]}})"));
     EXPECT_FALSE(RelayConfig::fromJson(R"({"seamless":{"agent_unix_socket":"relative.sock"}})"));
     EXPECT_FALSE(RelayConfig::fromJson(R"({"seamless":{"agent_unix_socket":"/a.sock","agent_tcp_port":7000}})"));
-    EXPECT_FALSE(RelayConfig::fromJson(R"({"seamless":{"agent_host":"10.0.0.1"}})"));  // no such thing as a remote target
+    EXPECT_FALSE(
+        RelayConfig::fromJson(R"({"seamless":{"agent_host":"10.0.0.1"}})"));  // no such thing as a remote target
 
     auto scopes = parseScopeList("health,projection,seamless");
     ASSERT_TRUE(scopes);

@@ -1,7 +1,3 @@
-#include <algorithm>
-#include <cerrno>
-#include <cstring>
-
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -10,6 +6,10 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
 
 #include "companion.pb.h"
 #include "relay.h"
@@ -44,7 +44,8 @@ public:
 
 private:
     void put(std::string_view key, const std::string& raw) {
-        if (!body_.empty()) body_ += ",";
+        if (!body_.empty())
+            body_ += ",";
         body_ += '"' + log::jsonEscape(key) + "\":" + raw;
     }
     std::string body_;
@@ -59,20 +60,30 @@ pb::Response reply(pb::StatusCode status, std::string message = {}) {
 
 pb::StatusCode wireStatus(const Error& e) {
     switch (e.code) {
-        case ErrorCode::InvalidArgument: return pb::STATUS_INVALID_ARGUMENT;
-        case ErrorCode::NotFound: return pb::STATUS_NOT_FOUND;
-        case ErrorCode::AlreadyExists: return pb::STATUS_ALREADY_EXISTS;
+        case ErrorCode::InvalidArgument:
+            return pb::STATUS_INVALID_ARGUMENT;
+        case ErrorCode::NotFound:
+            return pb::STATUS_NOT_FOUND;
+        case ErrorCode::AlreadyExists:
+            return pb::STATUS_ALREADY_EXISTS;
         case ErrorCode::PermissionDenied:
-            return e.message.starts_with(kConfirmationRequired) ? pb::STATUS_CONFIRMATION_REQUIRED : pb::STATUS_PERMISSION_DENIED;
-        case ErrorCode::Unsupported: return pb::STATUS_UNSUPPORTED;
+            return e.message.starts_with(kConfirmationRequired) ? pb::STATUS_CONFIRMATION_REQUIRED
+                                                                : pb::STATUS_PERMISSION_DENIED;
+        case ErrorCode::Unsupported:
+            return pb::STATUS_UNSUPPORTED;
         case ErrorCode::Unavailable:
-        case ErrorCode::Timeout: return pb::STATUS_UNAVAILABLE;
-        case ErrorCode::ResourceExhausted: return pb::STATUS_RATE_LIMITED;
-        default: return pb::STATUS_INTERNAL;
+        case ErrorCode::Timeout:
+            return pb::STATUS_UNAVAILABLE;
+        case ErrorCode::ResourceExhausted:
+            return pb::STATUS_RATE_LIMITED;
+        default:
+            return pb::STATUS_INTERNAL;
     }
 }
 
-pb::Response replyError(const Error& e) { return reply(wireStatus(e), e.message.substr(0, 512)); }
+pb::Response replyError(const Error& e) {
+    return reply(wireStatus(e), e.message.substr(0, 512));
+}
 
 void setSize(pb::Size* out, projection::PixelSize s) {
     out->set_width(s.width);
@@ -82,7 +93,8 @@ void setSize(pb::Size* out, projection::PixelSize s) {
 // Blocking connect with a deadline to a LOCAL stream socket. `sa` is 127.0.0.1:port or a unix path.
 int connectLocal(const sockaddr* sa, socklen_t len, int family, std::chrono::milliseconds timeout) {
     const int fd = remotewm::posix::socket(family, SOCK_STREAM, 0, remotewm::posix::kNonblock);
-    if (fd < 0) return -1;
+    if (fd < 0)
+        return -1;
     if (::connect(fd, sa, len) != 0) {
         bool ok = false;
         if (errno == EINPROGRESS) {
@@ -115,7 +127,8 @@ int connectLoopbackTcp(std::uint16_t port) {
 int connectUnix(const std::string& path) {
     sockaddr_un a{};
     a.sun_family = AF_UNIX;
-    if (path.empty() || path.size() >= sizeof a.sun_path) return -1;
+    if (path.empty() || path.size() >= sizeof a.sun_path)
+        return -1;
     std::memcpy(a.sun_path, path.data(), path.size());
     return connectLocal(reinterpret_cast<const sockaddr*>(&a), sizeof a, AF_UNIX, std::chrono::milliseconds(2000));
 }
@@ -125,14 +138,18 @@ int connectUnix(const std::string& path) {
 RelayServer::RelayServer(RelayConfig config, StateStore& store, NowFn now)
     : config_(std::move(config)), store_(store), now_(now ? std::move(now) : NowFn(systemNowMs)) {}
 
-void RelayServer::setProjectionProvider(std::shared_ptr<projection::IVirtualDesktopProvider> provider, std::string name) {
+void RelayServer::setProjectionProvider(std::shared_ptr<projection::IVirtualDesktopProvider> provider,
+                                        std::string name) {
     projection_ = std::make_unique<ProjectionService>(std::move(provider), std::move(name), now_);
 }
 
-RelayServer::~RelayServer() { stop(); }
+RelayServer::~RelayServer() {
+    stop();
+}
 
 Result<std::uint16_t> RelayServer::start() {
-    if (auto s = config_.validate(); !s) return std::unexpected(s.error());
+    if (auto s = config_.validate(); !s)
+        return std::unexpected(s.error());
     if (!projection_) {
         std::string name;
         auto provider = makePlatformProjectionProvider(config_, name);
@@ -144,7 +161,8 @@ Result<std::uint16_t> RelayServer::start() {
             return c && c->has(pb::SCOPE_STREAM);
         });
     auto ctx = tls::Context::create(store_.identity(), true);
-    if (!ctx) return std::unexpected(ctx.error());
+    if (!ctx)
+        return std::unexpected(ctx.error());
     ctx_ = *ctx;
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -152,7 +170,8 @@ Result<std::uint16_t> RelayServer::start() {
     if (::inet_pton(AF_INET, config_.listenAddress.c_str(), &addr.sin_addr) != 1)
         return fail(ErrorCode::InvalidArgument, "listen_address must be a numeric IPv4 address");
     listenFd_ = remotewm::posix::socket(AF_INET, SOCK_STREAM, 0);
-    if (listenFd_ < 0) return fail(ErrorCode::IoError, "socket failed");
+    if (listenFd_ < 0)
+        return fail(ErrorCode::IoError, "socket failed");
     int one = 1;
     ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     if (::bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || ::listen(listenFd_, 16) != 0) {
@@ -166,14 +185,15 @@ Result<std::uint16_t> RelayServer::start() {
     stopping_ = false;
     acceptThread_ = std::thread([this] { acceptLoop(); });
     const std::uint16_t port = ntohs(addr.sin_port);
-    log::info("companion", "relay.listening", {{"address", config_.listenAddress}, {"port", port},
-                                                {"allowed_endpoints", config_.allowed.size()}});
+    log::info("companion", "relay.listening",
+              {{"address", config_.listenAddress}, {"port", port}, {"allowed_endpoints", config_.allowed.size()}});
     return port;
 }
 
 void RelayServer::stop() {
     stopping_ = true;
-    if (acceptThread_.joinable()) acceptThread_.join();
+    if (acceptThread_.joinable())
+        acceptThread_.join();
     if (listenFd_ >= 0) {
         ::close(listenFd_);
         listenFd_ = -1;
@@ -181,17 +201,20 @@ void RelayServer::stop() {
     std::unique_lock lock(mutex_);
     idle_.wait(lock, [this] { return active_ == 0; });
     lock.unlock();
-    if (stream_) stream_->stopAll();
+    if (stream_)
+        stream_->stopAll();
 }
 
 void RelayServer::acceptLoop() {
     while (!stopping_) {
         pollfd p{listenFd_, POLLIN, 0};
-        if (::poll(&p, 1, 100) <= 0) continue;
+        if (::poll(&p, 1, 100) <= 0)
+            continue;
         sockaddr_in peer{};
         socklen_t len = sizeof peer;
         int fd = remotewm::posix::accept(listenFd_, reinterpret_cast<sockaddr*>(&peer), &len);
-        if (fd < 0) continue;
+        if (fd < 0)
+            continue;
         char buf[INET_ADDRSTRLEN] = {};
         ::inet_ntop(AF_INET, &peer.sin_addr, buf, sizeof buf);
         {
@@ -220,18 +243,21 @@ void RelayServer::serve(int fd, std::string peerAddress) {
     }
     for (int i = 0; i < 16 && !stopping_; ++i) {  // bounded requests per connection
         auto frame = tls::readFrame(**conn);
-        if (!frame) return;
+        if (!frame)
+            return;
         PendingTunnel tunnel;
         const bool written = static_cast<bool>(tls::writeFrame(**conn, handle(*frame, **conn, peerAddress, tunnel)));
         if (tunnel.targetFd >= 0) {  // authorised and connected: this connection is now the stream
             runTunnel(**conn, tunnel, peerAddress, written);  // !written: only closes and accounts
             return;
         }
-        if (!written) return;
+        if (!written)
+            return;
     }
 }
 
-void RelayServer::runTunnel(tls::Connection& conn, PendingTunnel& tunnel, const std::string& peerAddress, bool relayable) {
+void RelayServer::runTunnel(tls::Connection& conn, PendingTunnel& tunnel, const std::string& peerAddress,
+                            bool relayable) {
     using Clock = std::chrono::steady_clock;
     const auto started = Clock::now();
     auto lastCheck = started;
@@ -239,8 +265,10 @@ void RelayServer::runTunnel(tls::Connection& conn, PendingTunnel& tunnel, const 
     tls::RelayResult r;
     if (relayable) {
         r = conn.relay(tunnel.targetFd, [&] {
-            if (stopping_) return true;
-            if (tunnel.live && !tunnel.live->load()) return true;  // projection stopped / re-attached / revoked
+            if (stopping_)
+                return true;
+            if (tunnel.live && !tunnel.live->load())
+                return true;  // projection stopped / re-attached / revoked
             const auto now = Clock::now();
             if (now - lastCheck >= std::chrono::seconds(2)) {  // revocation takes effect on open streams too
                 lastCheck = now;
@@ -259,13 +287,16 @@ void RelayServer::runTunnel(tls::Connection& conn, PendingTunnel& tunnel, const 
         std::lock_guard lock(mutex_);
         --tunnels_;
     }
-    if (tunnel.projection) projection_->tunnelClosed(*tunnel.projection, false);
-    if (revoked && tunnel.scope == pb::SCOPE_VIRTUAL_DESKTOP_PROJECT) projection_->revokeOwner(tunnel.fingerprint);
+    if (tunnel.projection)
+        projection_->tunnelClosed(*tunnel.projection, false);
+    if (revoked && tunnel.scope == pb::SCOPE_VIRTUAL_DESKTOP_PROJECT)
+        projection_->revokeOwner(tunnel.fingerprint);
 
-    const char* end = revoked ? "revoked"
+    const char* end = revoked                                         ? "revoked"
                       : r.end == tls::RelayResult::End::TlsPeerClosed ? "controller_closed"
-                      : r.end == tls::RelayResult::End::PlainClosed ? "target_closed"
-                      : r.end == tls::RelayResult::End::Stopped ? "stopped" : "error";
+                      : r.end == tls::RelayResult::End::PlainClosed   ? "target_closed"
+                      : r.end == tls::RelayResult::End::Stopped       ? "stopped"
+                                                                      : "error";
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
     AuditLine audit;  // metadata only: never stream contents
     audit.set("ts_unix_ms", now_());
@@ -274,14 +305,18 @@ void RelayServer::runTunnel(tls::Connection& conn, PendingTunnel& tunnel, const 
     audit.set("op", "tunnel.close");
     audit.set("tunnel_id", tunnel.id);
     audit.set("target", tunnel.kind);
-    if (tunnel.projection) audit.set("projection_id", tunnel.projection->toString());
+    if (tunnel.projection)
+        audit.set("projection_id", tunnel.projection->toString());
     audit.set("end", end);
     audit.set("bytes_to_target", static_cast<std::int64_t>(r.tlsToPlain));
     audit.set("bytes_from_target", static_cast<std::int64_t>(r.plainToTls));
     audit.set("duration_ms", static_cast<std::int64_t>(ms));
     store_.audit(audit.dump());
-    log::info("companion", "audit.tunnel_closed", {{"tunnel_id", tunnel.id}, {"target", tunnel.kind}, {"end", end},
-                                                    {"controller_fp", tunnel.fingerprint.substr(0, 16)}});
+    log::info("companion", "audit.tunnel_closed",
+              {{"tunnel_id", tunnel.id},
+               {"target", tunnel.kind},
+               {"end", end},
+               {"controller_fp", tunnel.fingerprint.substr(0, 16)}});
 }
 
 std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn, const std::string& peerAddress,
@@ -299,8 +334,11 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         audit.set("op", op);
         audit.set("result", pb::StatusCode_Name(resp.status()));
         store_.audit(audit.dump());
-        log::info("companion", "audit.request", {{"op", op}, {"result", pb::StatusCode_Name(resp.status())},
-                                                  {"controller_fp", fp.substr(0, 16)}, {"peer", peerAddress}});
+        log::info("companion", "audit.request",
+                  {{"op", op},
+                   {"result", pb::StatusCode_Name(resp.status())},
+                   {"controller_fp", fp.substr(0, 16)},
+                   {"peer", peerAddress}});
         std::string out;
         resp.SerializeToString(&out);
         return out;
@@ -322,8 +360,9 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         tls::Bytes32 serverProof{};
         auto c = store_.completeEnrolment(*exporter, e.proof(), fp, sanitise(e.controller_name()), now, serverProof);
         if (!c) {
-            resp = reply(c.error().code == ErrorCode::Unauthenticated ? pb::STATUS_UNAUTHENTICATED : pb::STATUS_INTERNAL,
-                         "enrolment rejected");
+            resp =
+                reply(c.error().code == ErrorCode::Unauthenticated ? pb::STATUS_UNAUTHENTICATED : pb::STATUS_INTERNAL,
+                      "enrolment rejected");
             return finish("enrol");
         }
         resp = reply(pb::STATUS_OK);
@@ -359,7 +398,8 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         h->set_companion_id(store_.companionId());
         h->set_version(kVersion);
         h->set_unix_time_ms(now);
-        for (int s : controller->scopes) h->add_granted_scopes(static_cast<pb::Scope>(s));
+        for (int s : controller->scopes)
+            h->add_granted_scopes(static_cast<pb::Scope>(s));
         for (int sc = 1; sc <= kScopeCount; ++sc)
             if (scopeImplemented(sc) && (sc != pb::SCOPE_STREAM || (stream_ && stream_->available(nullptr))))
                 h->add_implemented_scopes(static_cast<pb::Scope>(sc));
@@ -369,12 +409,15 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
     // Scope gate shared by the projection / tunnel operations. A missing grant is the
     // controller-side "PermissionRequired" state: nothing about the endpoint is disclosed.
     auto requireScope = [&](int scope) {
-        if (controller->has(scope)) return true;
+        if (controller->has(scope))
+            return true;
         resp = reply(pb::STATUS_PERMISSION_DENIED, std::string("permission required: scope ") + scopeName(scope) +
                                                        " was not granted to this controller at enrolment");
         return false;
     };
-    auto permission = [&](int scope) { return controller->has(scope) ? pb::PERMISSION_GRANTED : pb::PERMISSION_REQUIRED; };
+    auto permission = [&](int scope) {
+        return controller->has(scope) ? pb::PERMISSION_GRANTED : pb::PERMISSION_REQUIRED;
+    };
 
     if (req.has_projection_capabilities()) {
         resp = reply(pb::STATUS_OK);
@@ -383,7 +426,8 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         out->set_project_permission(permission(pb::SCOPE_VIRTUAL_DESKTOP_PROJECT));
         out->set_manage_permission(permission(pb::SCOPE_VIRTUAL_OUTPUT_MANAGE));
         if (!controller->has(pb::SCOPE_VIRTUAL_DESKTOP_ENUMERATE)) {
-            out->set_unsupported_reason("permission required: scope vdesktop.enumerate was not granted to this controller");
+            out->set_unsupported_reason(
+                "permission required: scope vdesktop.enumerate was not granted to this controller");
             out->set_capture_permission(pb::PERMISSION_REQUIRED);
             out->set_control_permission(pb::PERMISSION_REQUIRED);
             return finish("projection.capabilities");
@@ -399,14 +443,18 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         out->set_simultaneous_projection_limit(c.simultaneousProjectionLimit);
         out->set_input_isolation(c.inputIsolation);
         out->set_changes_physical_console(c.changesPhysicalConsole);
-        for (std::size_t i = 0; i < c.supportedSizes.size() && i < 64; ++i) setSize(out->add_supported_sizes(), c.supportedSizes[i]);
-        for (std::size_t i = 0; i < c.supportedScales.size() && i < 16; ++i) out->add_supported_scales(c.supportedScales[i]);
+        for (std::size_t i = 0; i < c.supportedSizes.size() && i < 64; ++i)
+            setSize(out->add_supported_sizes(), c.supportedSizes[i]);
+        for (std::size_t i = 0; i < c.supportedScales.size() && i < 16; ++i)
+            out->add_supported_scales(c.supportedScales[i]);
         // Provider permission, further limited by what this controller was granted.
         const bool unsupported = c.bestMode == projection::DesktopProjectionMode::Unsupported;
         out->set_capture_permission(unsupported || controller->has(pb::SCOPE_VIRTUAL_DESKTOP_PROJECT)
-                                        ? static_cast<pb::Permission>(c.capturePermission) : pb::PERMISSION_REQUIRED);
+                                        ? static_cast<pb::Permission>(c.capturePermission)
+                                        : pb::PERMISSION_REQUIRED);
         out->set_control_permission(unsupported || controller->has(pb::SCOPE_VIRTUAL_DESKTOP_PROJECT)
-                                        ? static_cast<pb::Permission>(c.controlPermission) : pb::PERMISSION_REQUIRED);
+                                        ? static_cast<pb::Permission>(c.controlPermission)
+                                        : pb::PERMISSION_REQUIRED);
         out->set_survives_endpoint_lock(c.survivesEndpointLock);
         out->set_survives_reorder(c.survivesReorder);
         out->set_survives_reconnect(c.survivesReconnect);
@@ -418,7 +466,8 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
     }
 
     if (req.has_list_desktops()) {
-        if (!requireScope(pb::SCOPE_VIRTUAL_DESKTOP_ENUMERATE)) return finish("projection.list");
+        if (!requireScope(pb::SCOPE_VIRTUAL_DESKTOP_ENUMERATE))
+            return finish("projection.list");
         auto list = projection_->enumerate();
         if (!list) {
             resp = replyError(list.error());
@@ -460,18 +509,22 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         audit.set("width", std::int64_t{sp.canonical_size().width()});
         audit.set("height", std::int64_t{sp.canonical_size().height()});
         audit.set("confirm_console_impact", sp.confirm_console_impact() ? "true" : "false");
-        if (!requireScope(pb::SCOPE_VIRTUAL_DESKTOP_PROJECT)) return finish("projection.start");
+        if (!requireScope(pb::SCOPE_VIRTUAL_DESKTOP_PROJECT))
+            return finish("projection.start");
         ProjectionService::StartArgs args;
         const auto source = VirtualDesktopId::parse(sp.source_id());
-        const auto pid = sp.projection_id().empty() ? std::optional<ProjectionId>(ProjectionId{}) : ProjectionId::parse(sp.projection_id());
+        const auto pid = sp.projection_id().empty() ? std::optional<ProjectionId>(ProjectionId{})
+                                                    : ProjectionId::parse(sp.projection_id());
         if (!source || !pid || sp.requested_mode() < 0 || sp.requested_mode() > 3) {
-            resp = reply(pb::STATUS_INVALID_ARGUMENT, "source_id/projection_id must be UUIDs and the mode a known value");
+            resp =
+                reply(pb::STATUS_INVALID_ARGUMENT, "source_id/projection_id must be UUIDs and the mode a known value");
             return finish("projection.start");
         }
         {
             std::lock_guard lock(mutex_);  // bounds process spawning and helper execution per controller
             auto& mine = projectionStartTimes_[fp];
-            while (!mine.empty() && mine.front() <= now - 60'000) mine.pop_front();
+            while (!mine.empty() && mine.front() <= now - 60'000)
+                mine.pop_front();
             if (static_cast<int>(mine.size()) >= config_.maxProjectionStartsPerMinute) {
                 resp = reply(pb::STATUS_RATE_LIMITED, "projection start rate limit exceeded");
                 return finish("projection.start");
@@ -507,9 +560,11 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         const bool destroy = sp.destroy_virtual_output();
         const char* op = destroy ? "projection.destroy" : "projection.stop";
         audit.set("projection_id", sanitise(sp.projection_id()));
-        if (!requireScope(pb::SCOPE_VIRTUAL_DESKTOP_PROJECT)) return finish(op);
+        if (!requireScope(pb::SCOPE_VIRTUAL_DESKTOP_PROJECT))
+            return finish(op);
         // Removing an output closes its applications: a stronger grant than control (§31.3).
-        if (destroy && !requireScope(pb::SCOPE_VIRTUAL_OUTPUT_MANAGE)) return finish(op);
+        if (destroy && !requireScope(pb::SCOPE_VIRTUAL_OUTPUT_MANAGE))
+            return finish(op);
         const auto pid = ProjectionId::parse(sp.projection_id());
         if (!pid) {
             resp = reply(pb::STATUS_INVALID_ARGUMENT, "projection_id must be a UUID");
@@ -525,7 +580,8 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
     }
 
     if (req.has_projection_status()) {
-        if (!requireScope(pb::SCOPE_VIRTUAL_DESKTOP_PROJECT)) return finish("projection.status");
+        if (!requireScope(pb::SCOPE_VIRTUAL_DESKTOP_PROJECT))
+            return finish("projection.status");
         const auto snap = projection_->status(fp, req.projection_status().after_seq());
         resp = reply(pb::STATUS_OK);
         auto* out = resp.mutable_projection_status();
@@ -559,11 +615,13 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         const bool toSeamless = ot.target_case() == pb::OpenTunnelRequest::kSeamlessAgent && ot.seamless_agent();
         audit.set("target", toProjection ? "projection" : toSeamless ? "seamless" : "invalid");
         if (!toProjection && !toSeamless) {
-            resp = reply(pb::STATUS_INVALID_ARGUMENT, "tunnel target must be one of this controller's projections or the seamless agent");
+            resp = reply(pb::STATUS_INVALID_ARGUMENT,
+                         "tunnel target must be one of this controller's projections or the seamless agent");
             return finish("tunnel.open");
         }
         const int scope = toProjection ? pb::SCOPE_VIRTUAL_DESKTOP_PROJECT : pb::SCOPE_SEAMLESS_WINDOWS;
-        if (!requireScope(scope)) return finish("tunnel.open");
+        if (!requireScope(scope))
+            return finish("tunnel.open");
         std::optional<ProjectionId> pid;
         if (toProjection) {
             audit.set("projection_id", sanitise(ot.projection_id()));
@@ -573,7 +631,8 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
                 return finish("tunnel.open");
             }
         } else if (config_.seamlessAgentUnixSocket.empty() && config_.seamlessAgentTcpPort == 0) {
-            resp = reply(pb::STATUS_UNSUPPORTED, "no seamless agent is configured on this companion (config: seamless)");
+            resp =
+                reply(pb::STATUS_UNSUPPORTED, "no seamless agent is configured on this companion (config: seamless)");
             return finish("tunnel.open");
         }
         {
@@ -596,7 +655,8 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
             }
             live = grant->live;
             fd = connectLoopbackTcp(grant->loopbackPort);
-            if (fd < 0) projection_->tunnelClosed(*pid, true);
+            if (fd < 0)
+                projection_->tunnelClosed(*pid, true);
         } else {
             fd = !config_.seamlessAgentUnixSocket.empty() ? connectUnix(config_.seamlessAgentUnixSocket)
                                                           : connectLoopbackTcp(config_.seamlessAgentTcpPort);
@@ -624,10 +684,12 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
     }
 
     if (req.has_start_stream()) {
-        if (!requireScope(pb::SCOPE_STREAM)) return finish("stream.start");
+        if (!requireScope(pb::SCOPE_STREAM))
+            return finish("stream.start");
         std::string detail;
         serveStartStream(req.start_stream(), conn, fp, stream_.get(), resp, detail);
-        if (!detail.empty()) audit.set("stream", detail);
+        if (!detail.empty())
+            audit.set("stream", detail);
         return finish("stream.start");
     }
 
@@ -661,7 +723,8 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
     // Freshness: short expiry + bounded clock skew.
     const std::int64_t window = config_.freshnessWindow.count();
     const std::int64_t issued = w.issued_at_unix_ms(), expires = w.expires_at_unix_ms();
-    if (issued > now + window || issued < now - window || expires <= now || expires < issued || expires - issued > 2 * window) {
+    if (issued > now + window || issued < now - window || expires <= now || expires < issued ||
+        expires - issued > 2 * window) {
         resp = reply(pb::STATUS_EXPIRED, "request timestamp outside the freshness window");
         return finish("wake");
     }
@@ -682,7 +745,8 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         seenNonces_[key] = std::max(expires, now) + window;
 
         // Allow-list: the relay only ever wakes pre-approved MACs.
-        const bool allowed = std::ranges::any_of(config_.allowed, [&](const AllowedEndpoint& a) { return a.mac == mac; });
+        const bool allowed =
+            std::ranges::any_of(config_.allowed, [&](const AllowedEndpoint& a) { return a.mac == mac; });
         if (!allowed) {
             resp = reply(pb::STATUS_MAC_NOT_ALLOWED, "MAC address is not approved on this relay");
             return finish("wake");
@@ -690,7 +754,8 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
 
         // Rate limit (sliding 60 s window), per controller and global.
         auto prune = [&](std::deque<std::int64_t>& q) {
-            while (!q.empty() && q.front() <= now - 60'000) q.pop_front();
+            while (!q.empty() && q.front() <= now - 60'000)
+                q.pop_front();
         };
         auto& mine = wakeTimes_[fp];
         prune(mine);

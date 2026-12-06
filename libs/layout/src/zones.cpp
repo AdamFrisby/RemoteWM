@@ -27,13 +27,15 @@ Zone mkZone(std::string_view display, std::string_view prefix, std::string_view 
 std::optional<int> parseInt(std::string_view s) {
     int v = 0;
     auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
-    if (ec != std::errc{} || p != s.data() + s.size()) return std::nullopt;
+    if (ec != std::errc{} || p != s.data() + s.size())
+        return std::nullopt;
     return v;
 }
 
 const Zone* findZone(std::span<const Zone> zones, const ZoneId& id) {
     for (const auto& z : zones)
-        if (z.id == id) return &z;
+        if (z.id == id)
+            return &z;
     return nullptr;
 }
 
@@ -43,7 +45,9 @@ bool tooSmall(const NormRect& r, const ZoneEditOptions& o) {
 bool outOfBounds(const NormRect& r) {
     return r.x < -kEps || r.y < -kEps || r.right() > 1 + kEps || r.bottom() > 1 + kEps || r.w <= 0 || r.h <= 0;
 }
-bool spansOverlap(double a0, double a1, double b0, double b1) { return std::min(a1, b1) - std::max(a0, b0) > kEps; }
+bool spansOverlap(double a0, double a1, double b0, double b1) {
+    return std::min(a1, b1) - std::max(a0, b0) > kEps;
+}
 }  // namespace
 
 ZoneId zoneIdFor(std::string_view display, std::string_view name) {
@@ -51,14 +55,28 @@ ZoneId zoneIdFor(std::string_view display, std::string_view name) {
 }
 
 std::vector<std::string> templateNames() {
-    return {"full",          "50/50",       "66/34",          "34/66",           "25/50/25",
-            "33/34/33",      "main+right-rail", "main+two-stacked-right", "centre-16:9+rails", "four-quadrants",
-            "full+pip",      "full+2pip",   "top-strip+main", "halves-stacked",  "grid-6"};
+    return {"full",
+            "50/50",
+            "66/34",
+            "34/66",
+            "25/50/25",
+            "33/34/33",
+            "main+right-rail",
+            "main+two-stacked-right",
+            "centre-16:9+rails",
+            "four-quadrants",
+            "full+pip",
+            "full+2pip",
+            "top-strip+main",
+            "halves-stacked",
+            "grid-6"};
 }
 
 Result<std::vector<Zone>> makeTemplate(std::string_view t, std::string_view d, double aspect, std::string_view p) {
     std::vector<Zone> z;
-    auto add = [&](std::string_view name, NormRect r, bool floating = false) { z.push_back(mkZone(d, p, name, r, floating)); };
+    auto add = [&](std::string_view name, NormRect r, bool floating = false) {
+        z.push_back(mkZone(d, p, name, r, floating));
+    };
     if (t == "full") {
         add("Full", {0, 0, 1, 1});
     } else if (t == "50/50") {
@@ -86,9 +104,11 @@ Result<std::vector<Zone>> makeTemplate(std::string_view t, std::string_view d, d
         add("Right Top", {0.66, 0, 0.34, 0.5});
         add("Right Bottom", {0.66, 0.5, 0.34, 0.5});
     } else if (t == "centre-16:9+rails") {
-        if (!(aspect > 0)) return fail(ErrorCode::InvalidArgument, "display aspect required");
+        if (!(aspect > 0))
+            return fail(ErrorCode::InvalidArgument, "display aspect required");
         const double cw = (16.0 / 9.0) / aspect;
-        if (cw > 0.9) return fail(ErrorCode::InvalidArgument, "display is not wide enough for 16:9 centre + rails");
+        if (cw > 0.9)
+            return fail(ErrorCode::InvalidArgument, "display is not wide enough for 16:9 centre + rails");
         const double rail = (1.0 - cw) / 2.0;
         add("Left Rail", {0, 0, rail, 1});
         add("Centre", {rail, 0, cw, 1});
@@ -116,21 +136,26 @@ Result<std::vector<Zone>> makeTemplate(std::string_view t, std::string_view d, d
         int cols = 0, rows = 0, count = 0;
         if (const auto x = spec.find('x'); x != std::string_view::npos) {
             auto c = parseInt(spec.substr(0, x)), r = parseInt(spec.substr(x + 1));
-            if (!c || !r) return fail(ErrorCode::InvalidArgument, "bad grid spec");
+            if (!c || !r)
+                return fail(ErrorCode::InvalidArgument, "bad grid spec");
             cols = *c;
             rows = *r;
             count = cols * rows;
         } else {
             auto n = parseInt(spec);
-            if (!n) return fail(ErrorCode::InvalidArgument, "bad grid spec");
+            if (!n)
+                return fail(ErrorCode::InvalidArgument, "bad grid spec");
             count = *n;
-            if (count < 1 || count > 64) return fail(ErrorCode::InvalidArgument, "grid size out of range");
+            if (count < 1 || count > 64)
+                return fail(ErrorCode::InvalidArgument, "grid size out of range");
             // near-square cells for the display aspect
-            cols = std::max(1, static_cast<int>(std::lround(std::ceil(std::sqrt(count * std::max(aspect, 0.1) / (16.0 / 9.0))))));
+            cols = std::max(
+                1, static_cast<int>(std::lround(std::ceil(std::sqrt(count * std::max(aspect, 0.1) / (16.0 / 9.0))))));
             cols = std::min(cols, count);
             rows = (count + cols - 1) / cols;
         }
-        if (cols < 1 || rows < 1 || cols > 16 || rows > 16) return fail(ErrorCode::InvalidArgument, "grid size out of range");
+        if (cols < 1 || rows < 1 || cols > 16 || rows > 16)
+            return fail(ErrorCode::InvalidArgument, "grid size out of range");
         int k = 0;
         for (int r = 0; r < rows && k < count; ++r) {
             const int inRow = std::min(cols, count - k);  // last row stretches to fill the full width
@@ -151,15 +176,22 @@ std::vector<ZoneIssue> validateZones(std::span<const Zone> zones, const ZoneEdit
     std::set<std::string> names;
     for (std::size_t i = 0; i < zones.size(); ++i) {
         const auto& a = zones[i];
-        if (a.name.empty()) issues.push_back({ZoneIssueKind::EmptyName, a.name, {}});
-        else if (!names.insert(a.name).second) issues.push_back({ZoneIssueKind::DuplicateName, a.name, a.name});
-        if (outOfBounds(a.rect)) issues.push_back({ZoneIssueKind::OutOfBounds, a.name, {}});
-        if (tooSmall(a.rect, o)) issues.push_back({ZoneIssueKind::TooSmall, a.name, {}});
-        if (a.floating) continue;
+        if (a.name.empty())
+            issues.push_back({ZoneIssueKind::EmptyName, a.name, {}});
+        else if (!names.insert(a.name).second)
+            issues.push_back({ZoneIssueKind::DuplicateName, a.name, a.name});
+        if (outOfBounds(a.rect))
+            issues.push_back({ZoneIssueKind::OutOfBounds, a.name, {}});
+        if (tooSmall(a.rect, o))
+            issues.push_back({ZoneIssueKind::TooSmall, a.name, {}});
+        if (a.floating)
+            continue;
         for (std::size_t j = i + 1; j < zones.size(); ++j) {
             const auto& b = zones[j];
-            if (b.floating || b.display != a.display) continue;
-            if (intersect(a.rect, b.rect).area() > 1e-9) issues.push_back({ZoneIssueKind::Overlap, a.name, b.name});
+            if (b.floating || b.display != a.display)
+                continue;
+            if (intersect(a.rect, b.rect).area() > 1e-9)
+                issues.push_back({ZoneIssueKind::Overlap, a.name, b.name});
         }
     }
     return issues;
@@ -168,7 +200,8 @@ std::vector<ZoneIssue> validateZones(std::span<const Zone> zones, const ZoneEdit
 double coveredArea(std::span<const Zone> zones, std::string_view display) {
     double a = 0;
     for (const auto& z : zones)
-        if (!z.floating && z.display == display) a += z.rect.area();
+        if (!z.floating && z.display == display)
+            a += z.rect.area();
     return a;
 }
 
@@ -184,12 +217,13 @@ double snapValue(double v, std::span<const double> lines, double tol) {
     return best;
 }
 
-std::vector<double> snapLines(std::span<const Zone> zones, std::string_view display, Axis axis, const ZoneEditOptions& o,
-                              ZoneId exclude) {
+std::vector<double> snapLines(std::span<const Zone> zones, std::string_view display, Axis axis,
+                              const ZoneEditOptions& o, ZoneId exclude) {
     std::vector<double> lines{0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0};
     lines.insert(lines.end(), o.extraSnapLines.begin(), o.extraSnapLines.end());
     for (const auto& z : zones) {
-        if (z.display != display || z.id == exclude) continue;
+        if (z.display != display || z.id == exclude)
+            continue;
         if (axis == Axis::Vertical) {
             lines.push_back(z.rect.x);
             lines.push_back(z.rect.right());
@@ -199,22 +233,26 @@ std::vector<double> snapLines(std::span<const Zone> zones, std::string_view disp
         }
     }
     std::sort(lines.begin(), lines.end());
-    lines.erase(std::unique(lines.begin(), lines.end(), [](double a, double b) { return std::fabs(a - b) < kEps; }), lines.end());
+    lines.erase(std::unique(lines.begin(), lines.end(), [](double a, double b) { return std::fabs(a - b) < kEps; }),
+                lines.end());
     return lines;
 }
 
 Result<std::vector<Zone>> splitZone(std::span<const Zone> zones, ZoneId id, Axis axis, double ratio,
                                     const ZoneEditOptions& o, std::string newName) {
     const Zone* z = findZone(zones, id);
-    if (!z) return fail(ErrorCode::NotFound, "zone not found");
-    if (!(ratio > 0 && ratio < 1)) return fail(ErrorCode::InvalidArgument, "split ratio must be within (0,1)");
+    if (!z)
+        return fail(ErrorCode::NotFound, "zone not found");
+    if (!(ratio > 0 && ratio < 1))
+        return fail(ErrorCode::InvalidArgument, "split ratio must be within (0,1)");
     const NormRect r = z->rect;
     double pos = axis == Axis::Vertical ? r.x + r.w * ratio : r.y + r.h * ratio;
     if (o.snap) {
         const auto lines = snapLines(zones, z->display, axis, o, id);
         const double s = snapValue(pos, lines, o.snapTolerance);
         const double lo = axis == Axis::Vertical ? r.x : r.y, hi = axis == Axis::Vertical ? r.right() : r.bottom();
-        if (s > lo + kEps && s < hi - kEps) pos = s;
+        if (s > lo + kEps && s < hi - kEps)
+            pos = s;
     }
     NormRect a = r, b = r;
     if (axis == Axis::Vertical) {
@@ -226,10 +264,13 @@ Result<std::vector<Zone>> splitZone(std::span<const Zone> zones, ZoneId id, Axis
         b.y = pos;
         b.h = r.bottom() - pos;
     }
-    if (tooSmall(a, o) || tooSmall(b, o)) return fail(ErrorCode::InvalidArgument, "split would violate minimum zone size");
-    if (newName.empty()) newName = z->name + " 2";
+    if (tooSmall(a, o) || tooSmall(b, o))
+        return fail(ErrorCode::InvalidArgument, "split would violate minimum zone size");
+    if (newName.empty())
+        newName = z->name + " 2";
     for (const auto& other : zones)
-        if (other.name == newName) return fail(ErrorCode::AlreadyExists, "zone name already in use");
+        if (other.name == newName)
+            return fail(ErrorCode::AlreadyExists, "zone name already in use");
     std::vector<Zone> out;
     for (const auto& src : zones) {
         if (src.id != id) {
@@ -251,7 +292,8 @@ Result<std::vector<Zone>> splitZone(std::span<const Zone> zones, ZoneId id, Axis
 Result<std::vector<Zone>> resizeZoneEdge(std::span<const Zone> zones, ZoneId id, Edge edge, double delta,
                                          const ZoneEditOptions& o) {
     const Zone* z = findZone(zones, id);
-    if (!z) return fail(ErrorCode::NotFound, "zone not found");
+    if (!z)
+        return fail(ErrorCode::NotFound, "zone not found");
     const bool vertical = edge == Edge::Left || edge == Edge::Right;  // moving a vertical line
     auto lo = [&](const NormRect& r) { return vertical ? r.x : r.y; };
     auto hi = [&](const NormRect& r) { return vertical ? r.right() : r.bottom(); };
@@ -266,14 +308,21 @@ Result<std::vector<Zone>> resizeZoneEdge(std::span<const Zone> zones, ZoneId id,
         changed = false;
         for (std::size_t i = 0; i < zones.size(); ++i) {
             const auto& c = zones[i];
-            if (role[i] != 0 || c.display != z->display) continue;
-            if (c.floating != z->floating) continue;
-            if (c.floating && c.id != id) continue;
+            if (role[i] != 0 || c.display != z->display)
+                continue;
+            if (c.floating != z->floating)
+                continue;
+            if (c.floating && c.id != id)
+                continue;
             int r = 0;
-            if (std::fabs(hi(c.rect) - line) < kEps) r = 1;
-            else if (std::fabs(lo(c.rect) - line) < kEps) r = 2;
-            if (r == 0) continue;
-            if (c.id != id && !spansOverlap(oLo(c.rect), oHi(c.rect), s0, s1)) continue;
+            if (std::fabs(hi(c.rect) - line) < kEps)
+                r = 1;
+            else if (std::fabs(lo(c.rect) - line) < kEps)
+                r = 2;
+            if (r == 0)
+                continue;
+            if (c.id != id && !spansOverlap(oLo(c.rect), oHi(c.rect), s0, s1))
+                continue;
             role[i] = r;
             s0 = std::min(s0, oLo(c.rect));
             s1 = std::max(s1, oHi(c.rect));
@@ -285,7 +334,8 @@ Result<std::vector<Zone>> resizeZoneEdge(std::span<const Zone> zones, ZoneId id,
         std::vector<double> lines{0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0};
         lines.insert(lines.end(), o.extraSnapLines.begin(), o.extraSnapLines.end());
         for (std::size_t i = 0; i < zones.size(); ++i) {
-            if (role[i] != 0 || zones[i].display != z->display) continue;
+            if (role[i] != 0 || zones[i].display != z->display)
+                continue;
             lines.push_back(lo(zones[i].rect));
             lines.push_back(hi(zones[i].rect));
         }
@@ -293,14 +343,18 @@ Result<std::vector<Zone>> resizeZoneEdge(std::span<const Zone> zones, ZoneId id,
         std::erase_if(lines, [&](double l) { return std::fabs(l - line) < kEps || (delta > 0 ? l < line : l > line); });
         target = snapValue(target, lines, o.snapTolerance);
     }
-    if (std::fabs(target - line) < kEps) return fail(ErrorCode::InvalidArgument, "edge cannot move further");
+    if (std::fabs(target - line) < kEps)
+        return fail(ErrorCode::InvalidArgument, "edge cannot move further");
     std::vector<Zone> out(zones.begin(), zones.end());
     for (std::size_t i = 0; i < out.size(); ++i) {
-        if (role[i] == 0) continue;
+        if (role[i] == 0)
+            continue;
         NormRect& r = out[i].rect;
         if (role[i] == 1) {  // high edge moves
-            if (vertical) r.w = target - r.x;
-            else r.h = target - r.y;
+            if (vertical)
+                r.w = target - r.x;
+            else
+                r.h = target - r.y;
         } else {  // low edge moves
             if (vertical) {
                 const double right = r.right();
@@ -319,23 +373,31 @@ Result<std::vector<Zone>> resizeZoneEdge(std::span<const Zone> zones, ZoneId id,
 }
 
 Result<std::vector<Zone>> setZoneRect(std::span<const Zone> zones, ZoneId id, NormRect rect, const ZoneEditOptions& o) {
-    if (!findZone(zones, id)) return fail(ErrorCode::NotFound, "zone not found");
-    if (outOfBounds(rect)) return fail(ErrorCode::InvalidArgument, "zone rect out of bounds");
-    if (tooSmall(rect, o)) return fail(ErrorCode::InvalidArgument, "zone below minimum size");
+    if (!findZone(zones, id))
+        return fail(ErrorCode::NotFound, "zone not found");
+    if (outOfBounds(rect))
+        return fail(ErrorCode::InvalidArgument, "zone rect out of bounds");
+    if (tooSmall(rect, o))
+        return fail(ErrorCode::InvalidArgument, "zone below minimum size");
     std::vector<Zone> out(zones.begin(), zones.end());
     for (auto& z : out)
-        if (z.id == id) z.rect = rect;
+        if (z.id == id)
+            z.rect = rect;
     for (const auto& issue : validateZones(out, o))
-        if (issue.kind == ZoneIssueKind::Overlap) return fail(ErrorCode::InvalidArgument, "zone would overlap " + issue.other);
+        if (issue.kind == ZoneIssueKind::Overlap)
+            return fail(ErrorCode::InvalidArgument, "zone would overlap " + issue.other);
     return out;
 }
 
 Result<std::vector<Zone>> mergeZones(std::span<const Zone> zones, ZoneId a, ZoneId b) {
     const Zone* za = findZone(zones, a);
     const Zone* zb = findZone(zones, b);
-    if (!za || !zb) return fail(ErrorCode::NotFound, "zone not found");
-    if (a == b) return fail(ErrorCode::InvalidArgument, "cannot merge a zone with itself");
-    if (za->display != zb->display) return fail(ErrorCode::InvalidArgument, "zones are on different displays");
+    if (!za || !zb)
+        return fail(ErrorCode::NotFound, "zone not found");
+    if (a == b)
+        return fail(ErrorCode::InvalidArgument, "cannot merge a zone with itself");
+    if (za->display != zb->display)
+        return fail(ErrorCode::InvalidArgument, "zones are on different displays");
     const NormRect& ra = za->rect;
     const NormRect& rb = zb->rect;
     const double x0 = std::min(ra.x, rb.x), y0 = std::min(ra.y, rb.y);
@@ -344,21 +406,27 @@ Result<std::vector<Zone>> mergeZones(std::span<const Zone> zones, ZoneId a, Zone
         return fail(ErrorCode::InvalidArgument, "zones do not form a rectangle");
     std::vector<Zone> out;
     for (const auto& z : zones) {
-        if (z.id == b) continue;
+        if (z.id == b)
+            continue;
         out.push_back(z);
-        if (z.id == a) out.back().rect = u;
+        if (z.id == a)
+            out.back().rect = u;
     }
     return out;
 }
 
 Result<std::vector<Zone>> renameZone(std::span<const Zone> zones, ZoneId id, std::string name) {
-    if (name.empty()) return fail(ErrorCode::InvalidArgument, "zone name must not be empty");
-    if (!findZone(zones, id)) return fail(ErrorCode::NotFound, "zone not found");
+    if (name.empty())
+        return fail(ErrorCode::InvalidArgument, "zone name must not be empty");
+    if (!findZone(zones, id))
+        return fail(ErrorCode::NotFound, "zone not found");
     for (const auto& z : zones)
-        if (z.name == name && z.id != id) return fail(ErrorCode::AlreadyExists, "zone name already in use");
+        if (z.name == name && z.id != id)
+            return fail(ErrorCode::AlreadyExists, "zone name already in use");
     std::vector<Zone> out(zones.begin(), zones.end());
     for (auto& z : out)
-        if (z.id == id) z.name = std::move(name);  // id is kept: tiles referencing the id stay attached
+        if (z.id == id)
+            z.name = std::move(name);  // id is kept: tiles referencing the id stay attached
     return out;
 }
 

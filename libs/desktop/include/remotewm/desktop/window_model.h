@@ -137,11 +137,11 @@ public:
     bool isRemoteDesktop(int index) const;
     bool removeDesktop(int index);  // its windows move to the neighbour; the last desktop cannot be removed
     bool renameDesktop(int index, std::string name);
-    bool moveDesktop(int from, int to);                       // reorder; windows stay on "their" desktop
+    bool moveDesktop(int from, int to);  // reorder; windows stay on "their" desktop
     // Transients follow. Refused onto an endpoint's remote desktop (it shows one machine's screen), and for a fill
     // window (it lives on its own endpoint desktop).
     bool moveWindowToDesktop(const WindowId& id, int index);
-    int windowCount(int desktop) const;                       // top-level windows shown there
+    int windowCount(int desktop) const;  // top-level windows shown there
 
     static constexpr int kMaxDesktops = 20;
 

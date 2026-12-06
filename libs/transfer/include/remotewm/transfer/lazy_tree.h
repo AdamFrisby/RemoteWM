@@ -23,11 +23,11 @@ public:
     static constexpr std::uint64_t kRootInode = 1;
     struct Node {
         std::uint64_t inode = 0, parent = 0;
-        std::string name;               // sanitised local name ("" for the root)
+        std::string name;  // sanitised local name ("" for the root)
         bool directory = false;
         std::uint64_t size = 0;
         std::int64_t mtimeNs = 0;
-        std::uint32_t entry = 0;        // manifest entry id (0 for the root)
+        std::uint32_t entry = 0;              // manifest entry id (0 for the root)
         std::vector<std::uint64_t> children;  // directories: in manifest order
     };
 

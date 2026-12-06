@@ -1,17 +1,15 @@
 // Session manager, worker supervisor, focus/input routing, shield, wake, clipboard.
 // frame_ring.h has a member named `slots`; it must precede Qt headers (Qt keyword macro).
-#include "remotewm/frame/frame_ring.h"
-
-#include <algorithm>
-
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QPointer>
 #include <QThreadPool>
+#include <algorithm>
 
 #include "core.h"
 #include "persist.h"
 #include "remotewm/base/log.h"
+#include "remotewm/frame/frame_ring.h"
 #include "remotewm/ipc/auth.h"
 #include "remotewm/ipc/paths.h"
 #include "remotewm/network/probe.h"
@@ -40,8 +38,10 @@ std::string clean(const std::string& in, std::size_t max = 256) {
     std::string out;
     out.reserve(std::min(in.size(), max));
     for (unsigned char c : in) {
-        if (out.size() >= max) break;
-        if (c >= 0x20 && c != 0x7f) out.push_back(static_cast<char>(c));
+        if (out.size() >= max)
+            break;
+        if (c >= 0x20 && c != 0x7f)
+            out.push_back(static_cast<char>(c));
     }
     return out;
 }
@@ -59,27 +59,36 @@ SessionRt* Core::sessionByKey(const std::string& key) {
 SessionRt* Core::sessionForEndpoint(const std::string& endpointKey) {
     // The endpoint's own session; projection transports of the same endpoint are separate sessions.
     for (auto& [k, s] : sessions_)
-        if (s->endpointKey == endpointKey && s->projectionKey.empty()) return s.get();
+        if (s->endpointKey == endpointKey && s->projectionKey.empty())
+            return s.get();
     return nullptr;
 }
 
 // Not shown by the active workspace? A projection is shown by a tile naming it (Tile.projection_id).
 bool Core::hiddenByActiveWorkspace(const SessionRt& s) const {
-    if (activeWorkspace_.empty()) return false;
-    if (s.projectionKey.empty()) return !inActiveWorkspace(s.endpointKey);
+    if (activeWorkspace_.empty())
+        return false;
+    if (s.projectionKey.empty())
+        return !inActiveWorkspace(s.endpointKey);
     auto wit = workspaces_.find(activeWorkspace_);
-    if (wit == workspaces_.end()) return false;
+    if (wit == workspaces_.end())
+        return false;
     for (const auto& t : wit->second.tiles())
-        if (t.projection_id() == s.projectionKey) return false;
+        if (t.projection_id() == s.projectionKey)
+            return false;
     return true;
 }
 
 bool Core::inputEligible(const SessionRt& s) const {
-    if (shieldActive() || focused_ != s.key || !s.sm.inputAllowed()) return false;
-    if (s.agentOnly ? !s.agent : (!s.worker || !s.helloOk)) return false;  // agent only: its connection is the transport
+    if (shieldActive() || focused_ != s.key || !s.sm.inputAllowed())
+        return false;
+    if (s.agentOnly ? !s.agent : (!s.worker || !s.helloOk))
+        return false;                // agent only: its connection is the transport
     if (!s.projectionKey.empty()) {  // §14.8: input only into a Live projection (not while the endpoint is locked)
         auto pit = projections_.find(s.projectionKey);
-        if (pit == projections_.end() || pit->second->p.state() != v1::PROJECTION_STATE_LIVE || pit->second->p.view_only()) return false;
+        if (pit == projections_.end() || pit->second->p.state() != v1::PROJECTION_STATE_LIVE ||
+            pit->second->p.view_only())
+            return false;
     }
     auto it = s.profile.protocol_options().find("view_only");
     return it == s.profile.protocol_options().end() || it->second != "true";
@@ -97,27 +106,33 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
     out.set_seamless_multi_input(s.agentMultiInput);
     out.set_can_launch_apps(s.agentApps || (railActive(s) && remoteAppProfile(s.endpointKey) != nullptr));
     out.set_seamless_source(s.agent && !s.seamlessMode.empty() && s.seamlessMode != "unsupported" ? "agent"
-                            : railActive(s)                                                      ? "rail"
-                                                                                                 : "");
+                            : railActive(s)                                                       ? "rail"
+                                                                                                  : "");
     out.set_rail_state(s.railState);
     out.set_connect_detail(s.connectDetail);
     out.set_rail_detail(s.railDetail);
     out.set_state(static_cast<v1::SessionState>(static_cast<int>(s.sm.state()) + 1));
     out.set_visibility(session::isConnected(s.sm.state()) ? effectiveTier(s) : v1::VISIBILITY_TIER_DISCONNECTED);
-    if (s.haveCaps) *out.mutable_capabilities() = s.caps;
+    if (s.haveCaps)
+        *out.mutable_capabilities() = s.caps;
     // A legacy shell (no accepts_fd_rings) cannot open an fd-only surface: do not list it.
     const bool hideFd = hidesFdSurfaces(viewer);
     for (const auto& [k, surf] : s.surfaces)
-        if (!hideFd || !s.surfaceFds.count(k)) *out.add_surfaces() = surf;
-    if (s.lastError.code() != v1::ERROR_CODE_OK) *out.mutable_last_error() = s.lastError;
-    if (s.haveIdentity) *out.mutable_peer_identity() = s.identity;
+        if (!hideFd || !s.surfaceFds.count(k))
+            *out.add_surfaces() = surf;
+    if (s.lastError.code() != v1::ERROR_CODE_OK)
+        *out.mutable_last_error() = s.lastError;
+    if (s.haveIdentity)
+        *out.mutable_peer_identity() = s.identity;
     *out.mutable_metrics() = s.metrics;
     out.set_remote_locked(s.remoteLocked);
     out.set_input_enabled(inputEligible(s));
     out.set_reconnect_attempt(s.reconnectAttempt);
     out.set_connected_since_unix_ms(s.connectedSinceMs);
-    if (s.proc && s.proc->state() == QProcess::Running) out.set_worker_pid(static_cast<std::uint32_t>(s.proc->processId()));
-    if (s.sm.state() == SessionState::AuthRequired) out.set_pending_auth_request_id(s.pendingAuth.request_id());
+    if (s.proc && s.proc->state() == QProcess::Running)
+        out.set_worker_pid(static_cast<std::uint32_t>(s.proc->processId()));
+    if (s.sm.state() == SessionState::AuthRequired)
+        out.set_pending_auth_request_id(s.pendingAuth.request_id());
     if (s.sm.state() == SessionState::IdentityBlocked)
         out.set_pending_identity_request_id(std::max<std::uint64_t>(1, s.pendingIdentity.request_id()));
     // Clients that present window surfaces learn which surface backs each window (the surface
@@ -127,21 +142,25 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
         auto* win = out.add_windows();
         *win = w;
         if (windowIds)
-            if (auto it = s.windowSurfaceIds.find(id); it != s.windowSurfaceIds.end()) win->set_surface_id(it->second);
+            if (auto it = s.windowSurfaceIds.find(id); it != s.windowSurfaceIds.end())
+                win->set_surface_id(it->second);
     }
     // Freshness (§10.3): shells must never present cached pixels as live.
     session::FreshnessInputs fi;
     fi.state = s.sm.state();
     fi.shielded = shieldActive();
     fi.now = session::Millis{uptime_.elapsed()};
-    if (s.lastFrameMs >= 0) fi.lastFrameAt = session::Millis{s.lastFrameMs};
+    if (s.lastFrameMs >= 0)
+        fi.lastFrameAt = session::Millis{s.lastFrameMs};
     fi.showCachedWhenOffline = true;
     const auto fr = session::classifyFreshness(fi);
     out.set_freshness(std::string(session::toString(fr.freshness)));
     out.set_stale(!fr.looksLive);
-    out.set_last_frame_age_ms(s.lastFrameMs >= 0 ? static_cast<std::uint64_t>(std::max<qint64>(0, uptime_.elapsed() - s.lastFrameMs)) : 0);
+    out.set_last_frame_age_ms(
+        s.lastFrameMs >= 0 ? static_cast<std::uint64_t>(std::max<qint64>(0, uptime_.elapsed() - s.lastFrameMs)) : 0);
     out.set_reconnect_count(s.reconnectCount);
-    if (s.audioRegistered) *out.mutable_audio() = s.audio;
+    if (s.audioRegistered)
+        *out.mutable_audio() = s.audio;
     if (s.haveAudioOutput && session::isConnected(s.sm.state())) {
         static const char* kStates[] = {"", "idle", "playing", "muted", "no_audio_server", "not_built"};
         auto* a = out.mutable_audio();
@@ -155,12 +174,15 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
     }
     out.set_drive_directory(s.driveDirectory);
     out.set_drive_read_only(s.driveReadOnly);
-    if (s.haveMonitorLayout) *out.mutable_monitor_layout() = s.monitorLayout;
-    if (s.haveDisplayResult) *out.mutable_last_display_result() = s.displayResult;
+    if (s.haveMonitorLayout)
+        *out.mutable_monitor_layout() = s.monitorLayout;
+    if (s.haveDisplayResult)
+        *out.mutable_last_display_result() = s.displayResult;
     out.set_hidden_by_workspace(s.hiddenByWorkspace);
     out.set_target_fps(session::isConnected(s.sm.state()) ? s.targetFpsSent : 0);
     if (auto eit = endpoints_.find(s.endpointKey); eit != endpoints_.end())
-        out.set_persistence_policy(static_cast<v1::PersistencePolicy>(static_cast<int>(persistenceOf(eit->second, s.profile)) + 1));
+        out.set_persistence_policy(
+            static_cast<v1::PersistencePolicy>(static_cast<int>(persistenceOf(eit->second, s.profile)) + 1));
     return out;
 }
 
@@ -170,7 +192,8 @@ void Core::publishSession(SessionRt& s, bool removed) {
     const auto now = static_cast<std::uint64_t>(uptime_.nsecsElapsed());
     std::optional<v1::CoreToClient> variants[4];
     for (auto& [conn, c] : clients_) {
-        if (!c.subscribed) continue;
+        if (!c.subscribed)
+            continue;
         auto& out = variants[(hidesFdSurfaces(&c) ? 2 : 0) + (c.windowSurfaces ? 1 : 0)];
         if (!out) {
             out.emplace();
@@ -186,8 +209,10 @@ void Core::publishSession(SessionRt& s, bool removed) {
 
 bool Core::applyEvent(SessionRt& s, SessionEvent e) {
     auto r = s.sm.apply(e);
-    if (!r) return false;
-    if (r->stateChanged) noteState(s);
+    if (!r)
+        return false;
+    if (r->stateChanged)
+        noteState(s);
     if (r->stateChanged)
         log::info(kLog, "session.state_changed",
                   {{"session", s.id.toString()},
@@ -200,22 +225,24 @@ bool Core::applyEvent(SessionRt& s, SessionEvent e) {
 void Core::forceOffline(SessionRt& s) {
     s.acceptedFingerprint.clear();  // "accept for this session" ends with the session
     s.acceptedGatewayFingerprint.clear();
-    static const SessionEvent order[] = {SessionEvent::Disconnected,      SessionEvent::DisconnectRequested,
-                                         SessionEvent::TransportLost,     SessionEvent::ReconnectExhausted,
-                                         SessionEvent::ProbeTimeout,      SessionEvent::WorkerCrashed};
+    static const SessionEvent order[] = {SessionEvent::Disconnected,  SessionEvent::DisconnectRequested,
+                                         SessionEvent::TransportLost, SessionEvent::ReconnectExhausted,
+                                         SessionEvent::ProbeTimeout,  SessionEvent::WorkerCrashed};
     for (int round = 0; round < 4 && s.sm.state() != SessionState::Offline; ++round)
         for (auto e : order)
             if (s.sm.state() != SessionState::Offline && s.sm.canApply(e)) {
                 applyEvent(s, e);
                 break;
             }
-    if (s.sm.state() != SessionState::Offline) s.sm = session::SessionStateMachine(SessionState::Offline, shieldActive());
+    if (s.sm.state() != SessionState::Offline)
+        s.sm = session::SessionStateMachine(SessionState::Offline, shieldActive());
 }
 
 Result<SessionRt*> Core::ensureSession(const v1::Endpoint& e) {
     const v1::ConnectionProfile* profile = nullptr;
     for (const auto& p : e.profiles())
-        if (p.is_default() || !profile) profile = (p.is_default() || !profile) ? &p : profile;
+        if (p.is_default() || !profile)
+            profile = (p.is_default() || !profile) ? &p : profile;
     // Tier 1 (ADR 0011): an endpoint reached only through its companion's seamless tunnel needs no profile.
     static const v1::ConnectionProfile kAgentOnlyProfile;
     if (!profile) {
@@ -225,11 +252,13 @@ Result<SessionRt*> Core::ensureSession(const v1::Endpoint& e) {
         profile = &kAgentOnlyProfile;
     }
     if (auto* existing = sessionForEndpoint(e.id())) {
-        if (existing->sm.state() == SessionState::Offline) existing->profile = *profile;
+        if (existing->sm.state() == SessionState::Offline)
+            existing->profile = *profile;
         return existing;
     }
     auto* raw = createSession(e.id(), *profile);
-    if (auto it = tierByEndpoint_.find(e.id()); it != tierByEndpoint_.end()) raw->requestedTier = it->second;
+    if (auto it = tierByEndpoint_.find(e.id()); it != tierByEndpoint_.end())
+        raw->requestedTier = it->second;
     publishEndpoint(e.id());
     return raw;
 }
@@ -250,28 +279,31 @@ SessionRt* Core::createSession(const std::string& endpointKey, const v1::Connect
     s->reconnectTimer = new QTimer(this);
     s->reconnectTimer->setSingleShot(true);
     connect(s->reconnectTimer, &QTimer::timeout, this, [this, key] {
-        if (auto* sp = sessionByKey(key);
-            sp && !sp->userStopped && !sleeping_ &&  // asleep: the resume pass retries
+        if (auto* sp = sessionByKey(key); sp && !sp->userStopped && !sleeping_ &&  // asleep: the resume pass retries
 
-            (sp->sm.state() == SessionState::Reconnecting || (sp->sm.state() == SessionState::Probing && !sp->workerLive))) {
+                                          (sp->sm.state() == SessionState::Reconnecting ||
+                                           (sp->sm.state() == SessionState::Probing && !sp->workerLive))) {
             count("reconnect_attempts");
             beginAttempt(*sp);
         }
     });
     s->wakeTimer = new QTimer(this);
     connect(s->wakeTimer, &QTimer::timeout, this, [this, key] {
-        if (auto* sp = sessionByKey(key)) probeTick(*sp);
+        if (auto* sp = sessionByKey(key))
+            probeTick(*sp);
     });
     s->attemptWatchdog = new QTimer(this);
     s->attemptWatchdog->setSingleShot(true);
     connect(s->attemptWatchdog, &QTimer::timeout, this, [this, key] {
         auto* sp = sessionByKey(key);
-        if (!sp) return;
+        if (!sp)
+            return;
         const auto st = sp->sm.state();
         if (st != SessionState::Probing && st != SessionState::Authenticating && st != SessionState::Connecting &&
             st != SessionState::Reconnecting)
             return;
-        if (st == SessionState::Probing && sp->wakeTimer->isActive()) return;  // wake has its own deadline
+        if (st == SessionState::Probing && sp->wakeTimer->isActive())
+            return;  // wake has its own deadline
         log::warn(kLog, "session.attempt_timeout", {{"session", sp->id.toString()}, {"state", session::toString(st)}});
         count("attempt_timeouts");
         teardownWorker(*sp, false);
@@ -288,15 +320,18 @@ SessionRt* Core::createSession(const std::string& endpointKey, const v1::Connect
 
 std::pair<std::string, std::uint16_t> Core::targetOf(const v1::Endpoint& e, const v1::ConnectionProfile& p) {
     std::string host = p.host();
-    if (host.empty() && e.addresses_size() > 0) host = e.addresses(0);
+    if (host.empty() && e.addresses_size() > 0)
+        host = e.addresses(0);
     std::uint32_t port = p.port();
-    if (port == 0) port = p.protocol() == v1::PROTOCOL_RDP ? 3389 : 5900;
+    if (port == 0)
+        port = p.protocol() == v1::PROTOCOL_RDP ? 3389 : 5900;
     return {host, static_cast<std::uint16_t>(std::min<std::uint32_t>(port, 65535))};
 }
 
 Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
     auto sr = ensureSession(e);
-    if (!sr) return std::unexpected(sr.error());
+    if (!sr)
+        return std::unexpected(sr.error());
     SessionRt& s = **sr;
     if (userRequested) {  // explicit user action: lifts every "stay disconnected" latch
         s.userRequested = true;
@@ -318,7 +353,8 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
         broadcast(credentialPromptEvent(s));
         return {};
     }
-    if (s.sm.state() != SessionState::Offline) return {};  // already active: idempotent
+    if (s.sm.state() != SessionState::Offline)
+        return {};  // already active: idempotent
     s.userStopped = false;
     s.sched.reset();
     s.hadStableConnection = false;
@@ -339,11 +375,13 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
         warnRdp = false;  // the stream mirrors the console session; no RDP login takes it over
     }
     if (warnRdp)
-        notify("warning",
-               "Opening an RDP session to " + e.display_name().substr(0, 80) +
-                   " although remotewm-host is installed there: on client Windows an RDP login as the same user takes over the "
-                   "console session that remotewm-host shows (its windows go away until you sign in at the console again)",
-               e.id());
+        notify(
+            "warning",
+            "Opening an RDP session to " + e.display_name().substr(0, 80) +
+                " although remotewm-host is installed there: on client Windows an RDP login as the same user takes "
+                "over the "
+                "console session that remotewm-host shows (its windows go away until you sign in at the console again)",
+            e.id());
     applyEvent(s, SessionEvent::ConnectRequested);
     beginAttempt(s);
     publishSession(s);
@@ -352,8 +390,10 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
 
 void Core::beginAttempt(SessionRt& s) {
     s.attemptWatchdog->start(options_.attemptTimeoutMs);
-    if (s.agentOnly) return beginAgentOnlyAttempt(s);  // tier 1: the companion's seamless tunnel is the transport
-    if (s.streamWanted && s.streamState != "fallback") return beginStreamAttempt(s);  // ADR 0013 (stream.cpp)
+    if (s.agentOnly)
+        return beginAgentOnlyAttempt(s);  // tier 1: the companion's seamless tunnel is the transport
+    if (s.streamWanted && s.streamState != "fallback")
+        return beginStreamAttempt(s);  // ADR 0013 (stream.cpp)
     if (s.worker && s.helloOk && s.workerLive) {
         sendConnect(s);
         return;
@@ -371,31 +411,44 @@ Status Core::launchWorker(SessionRt& s) {
     teardownWorker(s, false);
     const char* exe = nullptr;
     switch (s.profile.protocol()) {
-        case v1::PROTOCOL_RDP: exe = "remotewm-rdp-worker"; break;
+        case v1::PROTOCOL_RDP:
+            exe = "remotewm-rdp-worker";
+            break;
         case v1::PROTOCOL_VNC:
-        case v1::PROTOCOL_COMPANION_RFB: exe = "remotewm-vnc-worker"; break;
-        case v1::PROTOCOL_REMOTEWM_STREAM: exe = "remotewm-stream-worker"; break;
-        case v1::PROTOCOL_FAKE: exe = "remotewm-mock-worker"; break;
-        default: return fail(ErrorCode::InvalidArgument, "connection profile has no protocol");
+        case v1::PROTOCOL_COMPANION_RFB:
+            exe = "remotewm-vnc-worker";
+            break;
+        case v1::PROTOCOL_REMOTEWM_STREAM:
+            exe = "remotewm-stream-worker";
+            break;
+        case v1::PROTOCOL_FAKE:
+            exe = "remotewm-mock-worker";
+            break;
+        default:
+            return fail(ErrorCode::InvalidArgument, "connection profile has no protocol");
     }
     const QString dir = options_.workerDir.isEmpty() ? QCoreApplication::applicationDirPath() : options_.workerDir;
     const QString path = dir + "/" + exe;
     if (!QFileInfo(path).isExecutable())
         return fail(ErrorCode::Unavailable, std::string("worker executable not found: ") + exe);
     auto token = ipc::generateToken();
-    if (!token) return std::unexpected(token.error());
+    if (!token)
+        return std::unexpected(token.error());
     s.token = *token;
     const std::string key = s.key;
     if (!s.server) {
         s.server = new ipc::Server(this);
         connect(s.server, &ipc::Server::newConnection, this, [this, key](ipc::Connection* conn) {
-            if (auto* sp = sessionByKey(key)) onWorkerConnection(*sp, conn);
-            else conn->deleteLater();
+            if (auto* sp = sessionByKey(key))
+                onWorkerConnection(*sp, conn);
+            else
+                conn->deleteLater();
         });
     }
     const QString sock = ipc::workerSocketPath(s.id);
     if (!s.server->isListening())
-        if (auto st = s.server->listen(sock); !st) return st;
+        if (auto st = s.server->listen(sock); !st)
+            return st;
 
     auto* proc = new QProcess(this);
     s.proc = proc;
@@ -404,11 +457,14 @@ Status Core::launchWorker(SessionRt& s) {
     proc->setProcessChannelMode(QProcess::ForwardedErrorChannel);
     proc->setStandardOutputFile(QProcess::nullDevice());
     connect(proc, &QProcess::finished, this, [this, key, proc](int, QProcess::ExitStatus) {
-        if (auto* sp = sessionByKey(key); sp && sp->proc == proc) onWorkerGone(*sp, true);
+        if (auto* sp = sessionByKey(key); sp && sp->proc == proc)
+            onWorkerGone(*sp, true);
     });
     connect(proc, &QProcess::errorOccurred, this, [this, key, proc](QProcess::ProcessError err) {
-        if (err != QProcess::FailedToStart) return;
-        if (auto* sp = sessionByKey(key); sp && sp->proc == proc) onWorkerGone(*sp, true);
+        if (err != QProcess::FailedToStart)
+            return;
+        if (auto* sp = sessionByKey(key); sp && sp->proc == proc)
+            onWorkerGone(*sp, true);
     });
     s.workerLive = true;
     s.helloOk = false;
@@ -420,7 +476,8 @@ Status Core::launchWorker(SessionRt& s) {
     log::info(kLog, "worker.launched", {{"session", s.id.toString()}, {"worker", exe}});
     // Hello deadline: a worker that never authenticates is treated as gone.
     QTimer::singleShot(10000, proc, [this, key, proc] {
-        if (auto* sp = sessionByKey(key); sp && sp->proc == proc && !sp->helloOk) onWorkerGone(*sp, true);
+        if (auto* sp = sessionByKey(key); sp && sp->proc == proc && !sp->helloOk)
+            onWorkerGone(*sp, true);
     });
     return {};
 }
@@ -445,8 +502,10 @@ void Core::teardownWorker(SessionRt& s, bool graceful) {
         p->disconnect(this);
         if (p->state() != QProcess::NotRunning) {
             connect(p, &QProcess::finished, p, &QObject::deleteLater);
-            if (graceful) QTimer::singleShot(1500, p, [p] { p->kill(); });
-            else p->kill();
+            if (graceful)
+                QTimer::singleShot(1500, p, [p] { p->kill(); });
+            else
+                p->kill();
         } else {
             p->deleteLater();
         }
@@ -462,7 +521,8 @@ void Core::teardownWorker(SessionRt& s, bool graceful) {
 }
 
 bool Core::sendToWorker(SessionRt& s, v1::CoreToWorker& msg, bool sensitive) {
-    if (!s.worker || !s.worker->isOpen()) return false;
+    if (!s.worker || !s.worker->isOpen())
+        return false;
     msg.set_sequence(++s.txSeq);
     return (sensitive ? s.worker->sendSensitive(msg) : s.worker->send(msg)).has_value();
 }
@@ -472,11 +532,13 @@ bool Core::sendToWorker(SessionRt& s, v1::CoreToWorker& msg, bool sensitive) {
 // its hello; only a core started with the test switch (Options::allowInlineWorkerCredentials)
 // still serves it the inline form (wiped frame buffer), with a warning.
 bool Core::sendCredentialToWorker(SessionRt& s, v1::CoreToWorker& msg, vault::SecureBuffer secret) {
-    if (!s.worker || !s.worker->isOpen() || !msg.has_provide_credential()) return false;
+    if (!s.worker || !s.worker->isOpen() || !msg.has_provide_credential())
+        return false;
     msg.set_sequence(++s.txSeq);
     if (s.workerFdCredentials) {
         if (auto sent = vault::sendCredentialOneShot(*s.worker, msg, std::move(secret)); !sent) {
-            log::warn(kLog, "credential.delivery_failed", {{"session", s.id.toString()}, {"reason", sent.error().message}});
+            log::warn(kLog, "credential.delivery_failed",
+                      {{"session", s.id.toString()}, {"reason", sent.error().message}});
             count("credential_delivery_failures");
             return false;
         }
@@ -489,9 +551,10 @@ bool Core::sendCredentialToWorker(SessionRt& s, v1::CoreToWorker& msg, vault::Se
     }
     if (!s.warnedInlineCredential) {
         s.warnedInlineCredential = true;
-        log::warn(kLog, "credential.inline_delivery_deprecated",
-                  {{"session", s.id.toString()},
-                   {"hint", "TEST MODE (--allow-inline-worker-credentials): worker did not declare accepts_fd_credentials"}});
+        log::warn(
+            kLog, "credential.inline_delivery_deprecated",
+            {{"session", s.id.toString()},
+             {"hint", "TEST MODE (--allow-inline-worker-credentials): worker did not declare accepts_fd_credentials"}});
     }
     auto* pc = msg.mutable_provide_credential();
     pc->set_inline_secret(secret.data(), secret.size());
@@ -503,7 +566,8 @@ bool Core::sendCredentialToWorker(SessionRt& s, v1::CoreToWorker& msg, vault::Se
 
 void Core::sendConnect(SessionRt& s) {
     auto eit = endpoints_.find(s.endpointKey);
-    if (eit == endpoints_.end()) return;
+    if (eit == endpoints_.end())
+        return;
     const auto& p = s.profile;
     v1::CoreToWorker m;
     auto* c = m.mutable_connect();
@@ -515,8 +579,10 @@ void Core::sendConnect(SessionRt& s) {
     c->set_session_mode(p.session_mode());
     *c->mutable_security() = p.security();
     std::string pin = p.security().pinned_fingerprint_sha256();
-    if (pin.empty()) pin = persist::pinnedFingerprint(*store_, persist::idFromBytes<ConnectionProfileId>(p.id()));
-    if (!s.acceptedFingerprint.empty()) pin = s.acceptedFingerprint;
+    if (pin.empty())
+        pin = persist::pinnedFingerprint(*store_, persist::idFromBytes<ConnectionProfileId>(p.id()));
+    if (!s.acceptedFingerprint.empty())
+        pin = s.acceptedFingerprint;
     c->mutable_security()->set_pinned_fingerprint_sha256(pin);
     *c->mutable_display() = p.display();
     *c->mutable_protocol_options() = p.protocol_options();
@@ -534,7 +600,8 @@ void Core::sendConnect(SessionRt& s) {
         c->set_gateway_username(p.gateway_username().empty() ? p.username() : p.gateway_username());
         c->set_gateway_domain(p.gateway_domain().empty() ? p.domain() : p.gateway_domain());
         std::string gpin = lower(gatewayPin(p.id()));
-        if (!s.acceptedGatewayFingerprint.empty()) gpin = s.acceptedGatewayFingerprint;
+        if (!s.acceptedGatewayFingerprint.empty())
+            gpin = s.acceptedGatewayFingerprint;
         c->set_gateway_pinned_fingerprint_sha256(gpin);
     }
     fillDriveRedirection(s, c);
@@ -559,12 +626,15 @@ void Core::onWorkerConnection(SessionRt& s, ipc::Connection* conn) {
     }
     s.worker = conn;
     const std::string key = s.key;
-    conn->onMessageWithFds<v1::WorkerToCore>(this, [this, key, conn](const v1::WorkerToCore& msg, ipc::ReceivedFds& fds) {
-        if (auto* sp = sessionByKey(key); sp && sp->worker == conn) onWorkerMessage(*sp, msg, fds);
-    });
+    conn->onMessageWithFds<v1::WorkerToCore>(this,
+                                             [this, key, conn](const v1::WorkerToCore& msg, ipc::ReceivedFds& fds) {
+                                                 if (auto* sp = sessionByKey(key); sp && sp->worker == conn)
+                                                     onWorkerMessage(*sp, msg, fds);
+                                             });
     connect(conn, &ipc::Connection::disconnected, this, [this, key, conn] {
         auto* sp = sessionByKey(key);
-        if (!sp || sp->worker != conn) return;
+        if (!sp || sp->worker != conn)
+            return;
         sp->worker = nullptr;
         conn->deleteLater();
         onWorkerGone(*sp, true);
@@ -572,10 +642,12 @@ void Core::onWorkerConnection(SessionRt& s, ipc::Connection* conn) {
 }
 
 void Core::onWorkerGone(SessionRt& s, bool crashed) {
-    if (!s.workerLive) return;
+    if (!s.workerLive)
+        return;
     log::warn(kLog, "worker.gone", {{"session", s.id.toString()}, {"state", session::toString(s.sm.state())}});
     count("worker_exits");
-    if (crashed && !s.userStopped) ++s.workerRestarts;
+    if (crashed && !s.userStopped)
+        ++s.workerRestarts;
     teardownWorker(s, false);
     dropSurfaces(s);
     v1::Error err;
@@ -589,7 +661,8 @@ void Core::dropSurfaces(SessionRt& s) {
     for (auto& [k, surf] : s.surfaces) {
         // A killed worker cannot unlink a named ring; do it here so shm objects do not leak.
         // (A memfd ring has no name: it disappears with the last descriptor / mapping.)
-        if (frame::isValidRingName(surf.shm().shm_name())) (void)frame::unlinkRing(surf.shm().shm_name());
+        if (frame::isValidRingName(surf.shm().shm_name()))
+            (void)frame::unlinkRing(surf.shm().shm_name());
         auto fit = s.surfaceFds.find(k);
         announceSurface(surf, fit != s.surfaceFds.end() ? fit->second.get() : -1, true);
     }
@@ -631,17 +704,21 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
         if (!msg.hello().accepts_fd_credentials() && !options_.allowInlineWorkerCredentials) {
             hr->set_accepted(false);
             hr->mutable_error()->set_code(v1::ERROR_CODE_UNSUPPORTED);
-            hr->mutable_error()->set_message("worker must declare accepts_fd_credentials (one-shot credential descriptors)");
+            hr->mutable_error()->set_message(
+                "worker must declare accepts_fd_credentials (one-shot credential descriptors)");
             sendToWorker(s, reply);
             s.worker->flush(200);
             count("workers_rejected_no_fd_credentials");
             log::error(kLog, "worker.fd_credentials_required",
                        {{"session", s.id.toString()},
-                        {"hint", "the worker did not declare WorkerHello.accepts_fd_credentials; inline secrets are test-only "
-                                 "(remotewm-core --allow-inline-worker-credentials)"}});
+                        {"hint",
+                         "the worker did not declare WorkerHello.accepts_fd_credentials; inline secrets are test-only "
+                         "(remotewm-core --allow-inline-worker-credentials)"}});
             v1::Error err;
             err.set_code(v1::ERROR_CODE_UNSUPPORTED);
-            err.set_message("worker does not accept one-shot credential descriptors; refusing to run it (inline secrets are test-only)");
+            err.set_message(
+                "worker does not accept one-shot credential descriptors; refusing to run it (inline secrets are "
+                "test-only)");
             teardownWorker(s, false);
             dropSurfaces(s);
             onTransportDown(s, err, false, false);
@@ -702,10 +779,12 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
                         err.set_code(v1::ERROR_CODE_UNAVAILABLE);
                         err.set_message(c.detail().empty() ? "transport closed" : clean(c.detail()));
                     }
-                    onTransportDown(s, err, c.state() == v1::WORKER_CONNECTION_STATE_DISCONNECTED || c.retryable(), false);
+                    onTransportDown(s, err, c.state() == v1::WORKER_CONNECTION_STATE_DISCONNECTED || c.retryable(),
+                                    false);
                     break;
                 }
-                default: break;
+                default:
+                    break;
             }
             break;
         }
@@ -735,7 +814,8 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
                       f.height() <= 16384 && f.buffer_count() != 0 && f.buffer_count() <= 16 &&
                       (s.surfaces.size() < 160 || s.surfaces.count(f.surface_id()));
             if (viaFd)
-                ok = ok && f.shm_name().empty() && fds.size() == 1 && frame::checkRingFd(fds.peek(0), f.shm_size_bytes()).has_value();
+                ok = ok && f.shm_name().empty() && fds.size() == 1 &&
+                     frame::checkRingFd(fds.peek(0), f.shm_size_bytes()).has_value();
             else
                 ok = ok && !s.workerFdRings && fds.empty() && frame::isValidRingName(f.shm_name());
             if (!ok) {
@@ -747,12 +827,15 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
             info.set_surface_id(f.surface_id());
             info.set_session_id(s.key);
             *info.mutable_shm() = f;
-            info.mutable_shm()->set_ring_fd_attached(false);  // stored form: Snapshot / SessionChanged carry no descriptor
+            info.mutable_shm()->set_ring_fd_attached(
+                false);  // stored form: Snapshot / SessionChanged carry no descriptor
             // Window surfaces are core's own (seamless agent), except a RemoteApp window's own GFX surface that
             // the RDP worker publishes (ADR 0011): kept only for a window this session reported.
-            if (!(f.window_id() != 0 && !s.agent && s.windows.count(f.window_id()))) info.mutable_shm()->set_window_id(0);
+            if (!(f.window_id() != 0 && !s.agent && s.windows.count(f.window_id())))
+                info.mutable_shm()->set_window_id(0);
             info.set_scale_percent(100);
-            if (!s.projectionKey.empty()) info.set_projection_id(s.projectionKey);
+            if (!s.projectionKey.empty())
+                info.set_projection_id(s.projectionKey);
             s.surfaces[f.surface_id()] = info;
             int ringFd = -1;
             if (viaFd) {
@@ -768,11 +851,11 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
         }
         case W::kFrameSurfaceDestroyed: {
             auto it = s.surfaces.find(msg.frame_surface_destroyed().surface_id());
-            if (it != s.surfaces.end() &&
-                it->second.shm().generation() == msg.frame_surface_destroyed().generation()) {
+            if (it != s.surfaces.end() && it->second.shm().generation() == msg.frame_surface_destroyed().generation()) {
                 auto fit = s.surfaceFds.find(it->first);
                 announceSurface(it->second, fit != s.surfaceFds.end() ? fit->second.get() : -1, true);
-                if (fit != s.surfaceFds.end()) s.surfaceFds.erase(fit);
+                if (fit != s.surfaceFds.end())
+                    s.surfaceFds.erase(fit);
                 s.surfaces.erase(it);
             }
             break;
@@ -780,9 +863,11 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
         case W::kFrameReady: {
             const auto& f = msg.frame_ready();
             auto it = s.surfaces.find(f.surface_id());
-            if (it == s.surfaces.end() || f.dirty_rects_size() > 64) break;
+            if (it == s.surfaces.end() || f.dirty_rects_size() > 64)
+                break;
             it->second.set_last_frame_sequence(f.frame_sequence());
-            if (!s.projectionKey.empty()) projectionFrame(s);
+            if (!s.projectionKey.empty())
+                projectionFrame(s);
             count("frames_relayed");
             noteFrame(s);
             v1::StateEvent ev;
@@ -805,8 +890,10 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
         case W::kRemoteDesktopResized: {
             const auto& r = msg.remote_desktop_resized();
             auto it = s.surfaces.find(r.surface_id());
-            if (it == s.surfaces.end()) break;
-            if (r.scale_percent() != 0) it->second.set_scale_percent(r.scale_percent());
+            if (it == s.surfaces.end())
+                break;
+            if (r.scale_percent() != 0)
+                it->second.set_scale_percent(r.scale_percent());
             v1::StateEvent ev;  // metadata only (ring_fd_attached == false): the ring itself is unchanged
             *ev.mutable_surface_changed()->mutable_surface() = it->second;
             broadcast(std::move(ev));
@@ -821,8 +908,10 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
             if (s.remoteLocked != msg.remote_session_locked().locked()) {
                 s.remoteLocked = msg.remote_session_locked().locked();
                 count(s.remoteLocked ? "remote_lock_reports" : "remote_unlock_reports");
-                if (s.remoteLocked) notify("info", "Remote session is showing its lock screen", s.endpointKey);
-                if (!s.projectionKey.empty()) projectionRemoteLock(s);
+                if (s.remoteLocked)
+                    notify("info", "Remote session is showing its lock screen", s.endpointKey);
+                if (!s.projectionKey.empty())
+                    projectionRemoteLock(s);
             }
             publishSession(s);
             break;
@@ -830,44 +919,69 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
             s.lastError = msg.fatal_protocol_error().error();
             s.lastError.set_message(clean(s.lastError.message()));
             count("worker_fatal_errors");
-            log::error(kLog, "worker.fatal_protocol_error",
-                       {{"session", s.id.toString()},
-                        {"hostile", msg.fatal_protocol_error().hostile_input_suspected()}});
+            log::error(
+                kLog, "worker.fatal_protocol_error",
+                {{"session", s.id.toString()}, {"hostile", msg.fatal_protocol_error().hostile_input_suspected()}});
             publishSession(s);
             break;
         case W::kWorkerExiting:
-            log::info(kLog, "worker.exiting", {{"session", s.id.toString()}, {"code", msg.worker_exiting().exit_code()}});
+            log::info(kLog, "worker.exiting",
+                      {{"session", s.id.toString()}, {"code", msg.worker_exiting().exit_code()}});
             break;
-        case W::kClipboardOffer: onWorkerClipboardOffer(s, msg.clipboard_offer()); break;
-        case W::kClipboardData: onWorkerClipboardData(s, msg.clipboard_data()); break;
-        case W::kClipboardRequest: onWorkerClipboardRequest(s, msg.clipboard_request()); break;
-        case W::kAudioFormatChanged: onAudioFormat(s, msg.audio_format_changed()); break;
-        case W::kRemoteMonitorLayoutChanged: onMonitorLayout(s, msg.remote_monitor_layout_changed()); break;
-        case W::kDisplayRequestResult: onDisplayResult(s, msg.display_request_result()); break;
-        case W::kRailStatus: onRailStatus(s, msg.rail_status()); break;
-        case W::kRemoteAppLaunchResult: onRemoteAppLaunchResult(s, msg.remote_app_launch_result()); break;
-        case W::kWindowIcon: onWorkerWindowIcon(s, msg.window_icon()); break;
+        case W::kClipboardOffer:
+            onWorkerClipboardOffer(s, msg.clipboard_offer());
+            break;
+        case W::kClipboardData:
+            onWorkerClipboardData(s, msg.clipboard_data());
+            break;
+        case W::kClipboardRequest:
+            onWorkerClipboardRequest(s, msg.clipboard_request());
+            break;
+        case W::kAudioFormatChanged:
+            onAudioFormat(s, msg.audio_format_changed());
+            break;
+        case W::kRemoteMonitorLayoutChanged:
+            onMonitorLayout(s, msg.remote_monitor_layout_changed());
+            break;
+        case W::kDisplayRequestResult:
+            onDisplayResult(s, msg.display_request_result());
+            break;
+        case W::kRailStatus:
+            onRailStatus(s, msg.rail_status());
+            break;
+        case W::kRemoteAppLaunchResult:
+            onRemoteAppLaunchResult(s, msg.remote_app_launch_result());
+            break;
+        case W::kWindowIcon:
+            onWorkerWindowIcon(s, msg.window_icon());
+            break;
         case W::kFileClipboardStatus:
         case W::kRemoteFileList:
-        case W::kRemoteFileData: onWorkerFileMessage(s, msg); break;  // file drag and drop (transfers.cpp)
+        case W::kRemoteFileData:
+            onWorkerFileMessage(s, msg);
+            break;  // file drag and drop (transfers.cpp)
         case W::kWindowAdded:
         case W::kWindowChanged: {
-            v1::RemoteWindow w = msg.event_case() == W::kWindowAdded ? msg.window_added().window()
-                                                                      : msg.window_changed().window();
-            if (s.windows.size() >= 1024 && !s.windows.count(w.window_id())) break;
+            v1::RemoteWindow w =
+                msg.event_case() == W::kWindowAdded ? msg.window_added().window() : msg.window_changed().window();
+            if (s.windows.size() >= 1024 && !s.windows.count(w.window_id()))
+                break;
             w.set_title(clean(w.title(), 512));
             w.set_app_id(clean(w.app_id(), 256));
             w.set_session_id(s.key);
             const bool isNew = !s.windows.count(w.window_id());
             s.windows[w.window_id()] = w;
             v1::StateEvent ev;
-            if (isNew) *ev.mutable_window_added()->mutable_window() = w;
-            else *ev.mutable_window_changed()->mutable_window() = w;
+            if (isNew)
+                *ev.mutable_window_added()->mutable_window() = w;
+            else
+                *ev.mutable_window_changed()->mutable_window() = w;
             broadcast(std::move(ev));
             break;
         }
         case W::kWindowRemoved: {
-            if (s.windows.erase(msg.window_removed().window_id()) == 0) break;
+            if (s.windows.erase(msg.window_removed().window_id()) == 0)
+                break;
             v1::StateEvent ev;
             ev.mutable_window_removed()->set_session_id(s.key);
             ev.mutable_window_removed()->set_window_id(msg.window_removed().window_id());
@@ -885,9 +999,11 @@ void Core::onTransportConnected(SessionRt& s) {
     const bool wasReconnect = s.sm.state() == SessionState::Reconnecting;
     if (s.sm.state() == SessionState::Probing || s.sm.state() == SessionState::Reconnecting)
         applyEvent(s, SessionEvent::EndpointReachable);
-    if (s.sm.state() == SessionState::Authenticating) applyEvent(s, SessionEvent::CredentialsAccepted);
+    if (s.sm.state() == SessionState::Authenticating)
+        applyEvent(s, SessionEvent::CredentialsAccepted);
     if (s.sm.state() == SessionState::Connecting)
-        applyEvent(s, focused_ == s.key && !shieldActive() ? SessionEvent::ReadyFocused : SessionEvent::ReadyBackground);
+        applyEvent(s,
+                   focused_ == s.key && !shieldActive() ? SessionEvent::ReadyFocused : SessionEvent::ReadyBackground);
     if (!session::isConnected(s.sm.state())) {
         log::warn(kLog, "session.unexpected_connected", {{"session", s.id.toString()}});
         return;
@@ -906,7 +1022,8 @@ void Core::onTransportConnected(SessionRt& s) {
     audit(wasReconnect ? storage::AuditEventType::Reconnect : storage::AuditEventType::Connect,
           wasReconnect ? "session.reconnected" : "session.connected", s.endpointKey, s.key);
     count(wasReconnect ? "sessions_reconnected" : "sessions_connected");
-    if (wasReconnect) ++s.reconnectCount;
+    if (wasReconnect)
+        ++s.reconnectCount;
     s.remoteLocked = false;
     applyVisibility(s, true);
     {
@@ -915,11 +1032,13 @@ void Core::onTransportConnected(SessionRt& s) {
         sendToWorker(s, refresh);
     }
     audioSessionUp(s);
-    if (!s.agentOnly) startAgent(s);  // agent only: the agent connection that just came up IS the transport
+    if (!s.agentOnly)
+        startAgent(s);  // agent only: the agent connection that just came up IS the transport
     applyRailSeamless(s);
     publishSession(s);
     publishEndpoint(s.endpointKey);
-    if (s.projectionKey.empty()) kickStaleProjections(s.endpointKey);  // the endpoint is back: so may be its companion
+    if (s.projectionKey.empty())
+        kickStaleProjections(s.endpointKey);  // the endpoint is back: so may be its companion
 }
 
 void Core::enterAuthRequired(SessionRt& s) {
@@ -927,8 +1046,10 @@ void Core::enterAuthRequired(SessionRt& s) {
     s.attemptWatchdog->stop();  // waiting for the user is not a hang
     if (s.sm.state() == SessionState::Probing || s.sm.state() == SessionState::Reconnecting)
         applyEvent(s, SessionEvent::EndpointReachable);
-    if (s.sm.state() == SessionState::Authenticating) applyEvent(s, SessionEvent::AuthNeeded);
-    if (focused_ == s.key) releaseInput(s);
+    if (s.sm.state() == SessionState::Authenticating)
+        applyEvent(s, SessionEvent::AuthNeeded);
+    if (focused_ == s.key)
+        releaseInput(s);
 }
 
 void Core::enterIdentityBlocked(SessionRt& s) {
@@ -936,7 +1057,8 @@ void Core::enterIdentityBlocked(SessionRt& s) {
     s.attemptWatchdog->stop();  // waiting for the user is not a hang
     if (s.sm.state() == SessionState::Probing || s.sm.state() == SessionState::Reconnecting)
         applyEvent(s, SessionEvent::EndpointReachable);
-    if (s.sm.state() == SessionState::Authenticating) applyEvent(s, SessionEvent::IdentityMismatch);
+    if (s.sm.state() == SessionState::Authenticating)
+        applyEvent(s, SessionEvent::IdentityMismatch);
 }
 
 void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, bool crashed) {
@@ -948,7 +1070,8 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
     transfersSessionGone(s, false, {});  // RDP file clipboard transfers do not survive the transport
     const SessionState st = s.sm.state();
     if (st == SessionState::Offline || st == SessionState::AuthRequired || st == SessionState::IdentityBlocked) {
-        if (crashed && st != SessionState::Offline) publishSession(s);  // worker pid changed
+        if (crashed && st != SessionState::Offline)
+            publishSession(s);  // worker pid changed
         return;
     }
     if (s.userStopped || st == SessionState::Disconnecting) {
@@ -962,39 +1085,47 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
     }
     using session::FailureCategory;
     FailureCategory cat = crashed ? FailureCategory::WorkerCrashed : FailureCategory::NetworkUnavailable;
-    if (err.code() == v1::ERROR_CODE_IDENTITY_MISMATCH) cat = FailureCategory::CertificateChanged;
+    if (err.code() == v1::ERROR_CODE_IDENTITY_MISMATCH)
+        cat = FailureCategory::CertificateChanged;
     else if (err.code() == v1::ERROR_CODE_UNAUTHENTICATED || err.code() == v1::ERROR_CODE_PERMISSION_DENIED)
         cat = FailureCategory::CredentialRejected;
-    else if (!crashed && !retryable) cat = FailureCategory::ProtocolIncompatible;
+    else if (!crashed && !retryable)
+        cat = FailureCategory::ProtocolIncompatible;
     s.lastError = err;
 
     if (cat == FailureCategory::CredentialRejected) {
         audit(storage::AuditEventType::AuthenticationFailure, "session.auth_failed", s.endpointKey, s.key);
         enterAuthRequired(s);
-        if (s.sm.state() != SessionState::AuthRequired) forceOffline(s);
+        if (s.sm.state() != SessionState::AuthRequired)
+            forceOffline(s);
         publishSession(s);
         return;
     }
     if (cat == FailureCategory::CertificateChanged) {
         enterIdentityBlocked(s);
-        if (s.sm.state() != SessionState::IdentityBlocked) forceOffline(s);
+        if (s.sm.state() != SessionState::IdentityBlocked)
+            forceOffline(s);
         publishSession(s);
         return;
     }
-    if (session::isConnected(st) && s.connectedSinceMs > 0 && persist::nowMs() - s.connectedSinceMs >= options_.stableConnectionMs)
+    if (session::isConnected(st) && s.connectedSinceMs > 0 &&
+        persist::nowMs() - s.connectedSinceMs >= options_.stableConnectionMs)
         s.hadStableConnection = true;
     // Linux VM finding 9: after an endpoint reboot its server may answer but refuse for a while (Krfb until the
     // portal consent is given again). A refusal is final only for a session that never worked stably with this
     // profile; one that did is retried at the slow cadence with the reason shown.
-    if (cat == FailureCategory::ProtocolIncompatible && s.hadStableConnection && (session::isConnected(st) || st == SessionState::Reconnecting)) {
+    if (cat == FailureCategory::ProtocolIncompatible && s.hadStableConnection &&
+        (session::isConnected(st) || st == SessionState::Reconnecting)) {
         cat = FailureCategory::ServerBusy;
         count("reconnect_refusals_retried");
-        log::info(kLog, "session.refusal_retried_slowly", {{"session", s.id.toString()}, {"reason", err.message().substr(0, 160)}});
+        log::info(kLog, "session.refusal_retried_slowly",
+                  {{"session", s.id.toString()}, {"reason", err.message().substr(0, 160)}});
     }
     if (session::isConnected(st)) {
         stopAgent(s);
         audioSessionDown(s);
-        if (focused_ == s.key) releaseInput(s);
+        if (focused_ == s.key)
+            releaseInput(s);
         applyEvent(s, crashed ? SessionEvent::WorkerCrashed : SessionEvent::TransportLost);
         s.connectedSinceMs = 0;
     }
@@ -1014,7 +1145,8 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
         constexpr int kInitialRetries = 5;
         const bool transient = (cat == FailureCategory::NetworkUnavailable || cat == FailureCategory::WorkerCrashed) &&
                                (err.code() == v1::ERROR_CODE_UNAVAILABLE || err.code() == v1::ERROR_CODE_TIMEOUT);
-        if (transient && s.reconnectTimer->isActive()) return;
+        if (transient && s.reconnectTimer->isActive())
+            return;
         forceOffline(s);
         if (transient) {
             auto d = s.sched.onFailure(cat, session::Millis{uptime_.elapsed()});
@@ -1030,7 +1162,8 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
         publishEndpoint(s.endpointKey);
         return;
     }
-    if (s.reconnectTimer->isActive()) return;  // a retry is already scheduled for this failure
+    if (s.reconnectTimer->isActive())
+        return;  // a retry is already scheduled for this failure
     auto decision = s.sched.onFailure(cat, session::Millis{uptime_.elapsed()});
     if (session::isRetry(decision.action)) {
         s.reconnectAttempt = static_cast<std::uint32_t>(decision.attempt);
@@ -1048,13 +1181,16 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
 }
 
 void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqIn) {
-    if (!s.projectionKey.empty()) return projectionAuth(s, reqIn);  // one-time password, never the vault or a prompt
-    if (s.streamActive) return streamAuth(s, reqIn);  // TLS-exporter session secret, never the vault or a prompt
+    if (!s.projectionKey.empty())
+        return projectionAuth(s, reqIn);  // one-time password, never the vault or a prompt
+    if (s.streamActive)
+        return streamAuth(s, reqIn);  // TLS-exporter session secret, never the vault or a prompt
     v1::AuthenticationRequested req = reqIn;
     req.set_prompt(clean(req.prompt()));
     req.set_username_hint(clean(req.username_hint()));
     req.set_domain_hint(clean(req.domain_hint()));
-    if (s.sm.state() == SessionState::Probing) applyEvent(s, SessionEvent::EndpointReachable);
+    if (s.sm.state() == SessionState::Probing)
+        applyEvent(s, SessionEvent::EndpointReachable);
     auto prompt = [&] {
         s.pendingAuth = req;
         enterAuthRequired(s);
@@ -1082,9 +1218,13 @@ void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqI
     if (!stateOk || s.identityPending || s.userStopped || !identityOk || released) {
         count("credentials_withheld");
         log::warn(kLog, "credential.withheld",
-                  {{"session", s.id.toString()}, {"state", session::toString(st)}, {"identity_ok", identityOk},
-                   {"already_released", released}, {"gateway", gateway}});
-        if (released && stateOk && !s.identityPending && identityOk) prompt();
+                  {{"session", s.id.toString()},
+                   {"state", session::toString(st)},
+                   {"identity_ok", identityOk},
+                   {"already_released", released},
+                   {"gateway", gateway}});
+        if (released && stateOk && !s.identityPending && identityOk)
+            prompt();
         return;
     }
     const std::string credentialKey = gateway ? s.profile.gateway_credential_id() : s.profile.credential_id();
@@ -1099,10 +1239,14 @@ void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqI
     std::string domain = gateway ? s.profile.gateway_domain() : s.profile.domain();
     if (auto creds = persist::loadCredentials(*store_)) {
         for (const auto& c : *creds) {
-            if (c.id() != credentialKey) continue;
-            for (const auto& raw : c.allowed_endpoint_ids()) allowed.push_back(persist::idFromBytes<EndpointId>(raw));
-            if (username.empty()) username = c.username();
-            if (domain.empty()) domain = c.domain();
+            if (c.id() != credentialKey)
+                continue;
+            for (const auto& raw : c.allowed_endpoint_ids())
+                allowed.push_back(persist::idFromBytes<EndpointId>(raw));
+            if (username.empty())
+                username = c.username();
+            if (domain.empty())
+                domain = c.domain();
         }
     }
     // Vault rule: an empty allow-list means nobody. The binding is persisted when the credential
@@ -1115,8 +1259,8 @@ void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqI
         return;
     }
     vault::AccessRequest access{endpoint, allowed, !production, false};
-    const auto kind = req.kind() == v1::CREDENTIAL_KIND_VNC_PASSWORD ? vault::SecretKind::VncPassword
-                                                                     : vault::SecretKind::Password;
+    const auto kind =
+        req.kind() == v1::CREDENTIAL_KIND_VNC_PASSWORD ? vault::SecretKind::VncPassword : vault::SecretKind::Password;
     auto secret = vault_->get(cred, kind, access);
     // The account password may stand in for a VNC password only over a transport the worker
     // reported as encrypted.
@@ -1134,14 +1278,16 @@ void Core::onAuthRequested(SessionRt& s, const v1::AuthenticationRequested& reqI
     pc->set_kind(req.kind());
     pc->set_username(username);
     pc->set_domain(domain);
-    if (!sendCredentialToWorker(s, m, std::move(*secret))) return;  // the attempt watchdog / worker timeout handles the rest
+    if (!sendCredentialToWorker(s, m, std::move(*secret)))
+        return;  // the attempt watchdog / worker timeout handles the rest
     released = true;
     count(gateway ? "gateway_credentials_delivered" : "credentials_delivered");
 }
 
 void Core::onIdentityObserved(SessionRt& s, const v1::PeerIdentityObserved& obs) {
     const std::string fp = lower(obs.identity().fingerprint_sha256());
-    if (fp.empty() || fp.size() > 128) return;
+    if (fp.empty() || fp.size() > 128)
+        return;
     // An RDP Gateway presents its own certificate (obs.gateway): reviewed and pinned separately,
     // and never mixed up with the target host's identity (Session.peer_identity stays the target's).
     const bool gateway = obs.gateway();
@@ -1154,19 +1300,23 @@ void Core::onIdentityObserved(SessionRt& s, const v1::PeerIdentityObserved& obs)
         s.gatewayFingerprint = fp;
         s.gatewayTrusted = false;
         pin = lower(gatewayPin(s.profile.id()));
-        if (!s.acceptedGatewayFingerprint.empty()) pin = s.acceptedGatewayFingerprint;
+        if (!s.acceptedGatewayFingerprint.empty())
+            pin = s.acceptedGatewayFingerprint;
     } else {
         s.identity = ident;
         s.haveIdentity = true;
         s.attemptFingerprint = fp;
         s.attemptIdentityTrusted = false;
         pin = lower(s.profile.security().pinned_fingerprint_sha256());
-        if (pin.empty()) pin = lower(persist::pinnedFingerprint(*store_, persist::idFromBytes<ConnectionProfileId>(s.profile.id())));
-        if (!s.acceptedFingerprint.empty()) pin = s.acceptedFingerprint;
+        if (pin.empty())
+            pin = lower(persist::pinnedFingerprint(*store_, persist::idFromBytes<ConnectionProfileId>(s.profile.id())));
+        if (!s.acceptedFingerprint.empty())
+            pin = s.acceptedFingerprint;
     }
     bool& trusted = gateway ? s.gatewayTrusted : s.attemptIdentityTrusted;
     auto decide = [&](bool accept) {
-        if (obs.request_id() == 0) return;
+        if (obs.request_id() == 0)
+            return;
         v1::CoreToWorker m;
         auto* d = m.mutable_certificate_decision();
         d->set_request_id(obs.request_id());
@@ -1185,8 +1335,9 @@ void Core::onIdentityObserved(SessionRt& s, const v1::PeerIdentityObserved& obs)
         s.identityPin = pin;
         // The two cases are distinguishable everywhere the session is published (never both "changed").
         s.lastError.set_code(changed ? v1::ERROR_CODE_IDENTITY_MISMATCH : v1::ERROR_CODE_PERMISSION_DENIED);
-        s.lastError.set_message(std::string(gateway ? "gateway " : "") +
-                                (changed ? "changed: pinned fingerprint mismatch" : "unverified: first connection, awaiting review"));
+        s.lastError.set_message(
+            std::string(gateway ? "gateway " : "") +
+            (changed ? "changed: pinned fingerprint mismatch" : "unverified: first connection, awaiting review"));
         enterIdentityBlocked(s);
         broadcast(identityRequestEvent(s));
         publishSession(s);
@@ -1211,12 +1362,14 @@ void Core::onIdentityObserved(SessionRt& s, const v1::PeerIdentityObserved& obs)
         decide(false);
         s.workerAwaitsIdentity = false;
         block(true);
-        notify("error", gateway ? "RDP Gateway identity changed; reconnect blocked until you review it"
-                                : "Peer identity changed; reconnect blocked until you review it",
+        notify("error",
+               gateway ? "RDP Gateway identity changed; reconnect blocked until you review it"
+                       : "Peer identity changed; reconnect blocked until you review it",
                s.endpointKey);
         return;
     }
-    if (obs.request_id() == 0) return;  // informational only; worker does not need a decision
+    if (obs.request_id() == 0)
+        return;  // informational only; worker does not need a decision
     audit(storage::AuditEventType::IdentityFirstSeen, "identity.first_seen", s.endpointKey, s.key,
           {{"fingerprint", fp}, {"peer", gateway ? "gateway" : "target"}});
     s.workerAwaitsIdentity = true;  // trust on first use: the user decides
@@ -1225,13 +1378,15 @@ void Core::onIdentityObserved(SessionRt& s, const v1::PeerIdentityObserved& obs)
 
 Status Core::decideIdentity(const v1::CertificateDecisionRequest& req) {
     auto* sp = sessionByKey(req.session_id());
-    if (!sp) return fail(ErrorCode::NotFound, "no such session");
+    if (!sp)
+        return fail(ErrorCode::NotFound, "no such session");
     SessionRt& s = *sp;
     if (s.sm.state() != SessionState::IdentityBlocked || !s.identityPending)
         return fail(ErrorCode::InvalidArgument, "session has no pending identity decision");
     const std::string fp = lower(s.pendingIdentity.identity().fingerprint_sha256());
     if (req.decision().accept() && lower(req.decision().fingerprint_sha256()) != fp)
-        return fail(ErrorCode::InvalidArgument, "accepting requires fingerprint_sha256 equal to the observed fingerprint");
+        return fail(ErrorCode::InvalidArgument,
+                    "accepting requires fingerprint_sha256 equal to the observed fingerprint");
     if (!req.decision().fingerprint_sha256().empty() && lower(req.decision().fingerprint_sha256()) != fp)
         return fail(ErrorCode::InvalidArgument, "decision does not match the observed fingerprint");
     // A CHANGED identity is never replaced implicitly: the decision must be an explicit
@@ -1239,7 +1394,8 @@ Status Core::decideIdentity(const v1::CertificateDecisionRequest& req) {
     if (req.decision().accept() && s.identityChanged &&
         (!req.decision().pin() || lower(req.decision().fingerprint_sha256()) != fp))
         return fail(ErrorCode::PermissionDenied,
-                    "changed identity: replacing the pin requires accept=true, pin=true and fingerprint_sha256 set to the new fingerprint");
+                    "changed identity: replacing the pin requires accept=true, pin=true and fingerprint_sha256 set to "
+                    "the new fingerprint");
     v1::CoreToWorker m;
     auto* d = m.mutable_certificate_decision();
     d->set_request_id(s.pendingIdentity.request_id());
@@ -1250,7 +1406,8 @@ Status Core::decideIdentity(const v1::CertificateDecisionRequest& req) {
     s.identityPending = false;
     s.workerAwaitsIdentity = false;
     if (!req.decision().accept()) {
-        if (waiting) sendToWorker(s, m);
+        if (waiting)
+            sendToWorker(s, m);
         s.userStopped = true;
         teardownWorker(s, true);
         dropSurfaces(s);
@@ -1260,12 +1417,15 @@ Status Core::decideIdentity(const v1::CertificateDecisionRequest& req) {
     }
     if (s.identityGateway) {  // the gateway's own pin, kept apart from the target's
         if (req.decision().pin())
-            if (auto st = setGatewayPin(s.profile.id(), fp); !st) return st;
+            if (auto st = setGatewayPin(s.profile.id(), fp); !st)
+                return st;
         s.acceptedGatewayFingerprint = fp;
         s.gatewayTrusted = s.gatewayFingerprint == fp;
     } else {
         if (req.decision().pin()) {
-            if (auto st = persist::pinFingerprint(*store_, persist::idFromBytes<ConnectionProfileId>(s.profile.id()), fp); !st)
+            if (auto st =
+                    persist::pinFingerprint(*store_, persist::idFromBytes<ConnectionProfileId>(s.profile.id()), fp);
+                !st)
                 return st;
             if (auto it = endpoints_.find(s.endpointKey); it != endpoints_.end()) {
                 it->second.set_last_fingerprint_sha256(fp);
@@ -1278,37 +1438,44 @@ Status Core::decideIdentity(const v1::CertificateDecisionRequest& req) {
         s.attemptIdentityTrusted = s.attemptFingerprint == fp;
     }
     audit(storage::AuditEventType::IdentityAccepted, "identity.accepted", s.endpointKey, s.key,
-          {{"fingerprint", fp}, {"mode", req.decision().pin() ? "pinned" : "this_session"},
+          {{"fingerprint", fp},
+           {"mode", req.decision().pin() ? "pinned" : "this_session"},
            {"peer", s.identityGateway ? "gateway" : "target"}});
     s.lastError.Clear();
     s.userStopped = false;
     s.sched.reset();
     applyEvent(s, SessionEvent::UserAcceptedIdentity);
     s.attemptWatchdog->start(options_.attemptTimeoutMs);
-    if (waiting) sendToWorker(s, m);
-    else beginAttempt(s);
+    if (waiting)
+        sendToWorker(s, m);
+    else
+        beginAttempt(s);
     publishSession(s);
     return {};
 }
 
 Status Core::disconnectSession(SessionRt& s, v1::DisconnectReason reason) {
     s.userStopped = true;
-    if (reason == v1::DISCONNECT_REASON_USER) s.userDisconnected = true;
-    if (reason == v1::DISCONNECT_REASON_USER) s.desktopRequested = false;
+    if (reason == v1::DISCONNECT_REASON_USER)
+        s.userDisconnected = true;
+    if (reason == v1::DISCONNECT_REASON_USER)
+        s.desktopRequested = false;
     s.userRequested = false;
     audioSessionDown(s);
     s.acceptedFingerprint.clear();
     s.reconnectTimer->stop();
     s.attemptWatchdog->stop();
     s.wakeTimer->stop();
-    if (focused_ == s.key) releaseInput(s);
+    if (focused_ == s.key)
+        releaseInput(s);
     const bool wasConnected = session::isConnected(s.sm.state());
     if (s.worker) {
         v1::CoreToWorker m;
         m.mutable_disconnect()->set_reason(reason);
         sendToWorker(s, m);
     }
-    if (wasConnected) applyEvent(s, SessionEvent::DisconnectRequested);
+    if (wasConnected)
+        applyEvent(s, SessionEvent::DisconnectRequested);
     teardownWorker(s, true);
     dropSurfaces(s);
     forceOffline(s);
@@ -1321,7 +1488,8 @@ Status Core::disconnectSession(SessionRt& s, v1::DisconnectReason reason) {
               {{"reason", reason == v1::DISCONNECT_REASON_CONTROLLER_LOCK ? "controller_lock"
                           : reason == v1::DISCONNECT_REASON_POLICY        ? "policy"
                                                                           : "user"}});
-    if (!s.projectionKey.empty()) projectionSessionClosed(s);
+    if (!s.projectionKey.empty())
+        projectionSessionClosed(s);
     publishSession(s);
     publishEndpoint(s.endpointKey);
     return {};
@@ -1329,14 +1497,16 @@ Status Core::disconnectSession(SessionRt& s, v1::DisconnectReason reason) {
 
 void Core::removeSession(const std::string& key) {
     auto it = sessions_.find(key);
-    if (it == sessions_.end()) return;
+    if (it == sessions_.end())
+        return;
     SessionRt& s = *it->second;
     disconnectSession(s, v1::DISCONNECT_REASON_USER);
     if (s.audioRegistered) {
         (void)audio_.removeSession(s.id);
         s.audioRegistered = false;
     }
-    if (focused_ == key) setFocus({});
+    if (focused_ == key)
+        setFocus({});
     publishSession(s, true);
     if (s.server) {
         s.server->close();
@@ -1345,7 +1515,8 @@ void Core::removeSession(const std::string& key) {
     s.reconnectTimer->deleteLater();
     s.wakeTimer->deleteLater();
     s.attemptWatchdog->deleteLater();
-    if (s.agentTimer) s.agentTimer->deleteLater();
+    if (s.agentTimer)
+        s.agentTimer->deleteLater();
     sessions_.erase(it);
 }
 
@@ -1373,9 +1544,12 @@ v1::StateEvent Core::credentialPromptEvent(const SessionRt& s) const {
 void Core::sendPendingPrompts(ClientState& c) {
     for (const auto& [k, s] : sessions_) {
         v1::StateEvent ev;
-        if (s->sm.state() == SessionState::IdentityBlocked && s->identityPending) ev = identityRequestEvent(*s);
-        else if (s->sm.state() == SessionState::AuthRequired && s->pendingAuth.request_id() != 0) ev = credentialPromptEvent(*s);
-        else continue;
+        if (s->sm.state() == SessionState::IdentityBlocked && s->identityPending)
+            ev = identityRequestEvent(*s);
+        else if (s->sm.state() == SessionState::AuthRequired && s->pendingAuth.request_id() != 0)
+            ev = credentialPromptEvent(*s);
+        else
+            continue;
         ev.set_sequence(++eventSeq_);
         ev.set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
         v1::CoreToClient out;
@@ -1387,30 +1561,39 @@ void Core::sendPendingPrompts(ClientState& c) {
 // ---------------- visibility, audio, focus, input, shield ----------------
 
 v1::VisibilityTier Core::effectiveTier(const SessionRt& s) const {
-    if (shieldActive()) return v1::VISIBILITY_TIER_SHIELDED;
-    if (focused_ == s.key) return v1::VISIBILITY_TIER_FOCUSED;
-    if (s.outputSuppressedByUser || s.hiddenByWorkspace) return v1::VISIBILITY_TIER_HIDDEN_PERSISTENT;
-    if (s.requestedTier == v1::VISIBILITY_TIER_FOCUSED) return v1::VISIBILITY_TIER_VISIBLE;  // only core grants focus
+    if (shieldActive())
+        return v1::VISIBILITY_TIER_SHIELDED;
+    if (focused_ == s.key)
+        return v1::VISIBILITY_TIER_FOCUSED;
+    if (s.outputSuppressedByUser || s.hiddenByWorkspace)
+        return v1::VISIBILITY_TIER_HIDDEN_PERSISTENT;
+    if (s.requestedTier == v1::VISIBILITY_TIER_FOCUSED)
+        return v1::VISIBILITY_TIER_VISIBLE;  // only core grants focus
     return s.requestedTier;
 }
 
 void Core::applyVisibility(SessionRt& s, bool force) {
-    if (!session::isConnected(s.sm.state())) return;
+    if (!session::isConnected(s.sm.state()))
+        return;
     const auto tier = effectiveTier(s);
     const bool hidden = tier == v1::VISIBILITY_TIER_HIDDEN_PERSISTENT;
-    if (hidden && s.sm.state() == SessionState::ConnectedBackground) applyEvent(s, SessionEvent::OutputSuppress);
+    if (hidden && s.sm.state() == SessionState::ConnectedBackground)
+        applyEvent(s, SessionEvent::OutputSuppress);
     if (!hidden && tier != v1::VISIBILITY_TIER_SHIELDED && s.sm.state() == SessionState::OutputSuppressed)
         applyEvent(s, SessionEvent::OutputResume);
     // Frame policy for the tier (§14.3, PERF-005): background / thumbnail sessions are throttled,
     // hidden and shielded ones produce no frames at all while the transport stays up.
     const std::uint32_t fps = targetFpsFor(s, tier);
-    if (!force && tier == s.appliedTier && fps == s.targetFpsSent) return;
-    const bool reveal = (s.appliedTier == v1::VISIBILITY_TIER_HIDDEN_PERSISTENT || s.appliedTier == v1::VISIBILITY_TIER_SHIELDED) &&
-                        fps > 0;
+    if (!force && tier == s.appliedTier && fps == s.targetFpsSent)
+        return;
+    const bool reveal =
+        (s.appliedTier == v1::VISIBILITY_TIER_HIDDEN_PERSISTENT || s.appliedTier == v1::VISIBILITY_TIER_SHIELDED) &&
+        fps > 0;
     v1::CoreToWorker m;
     m.mutable_set_visibility()->set_tier(tier);
     m.mutable_set_visibility()->set_target_fps(fps);
-    if (!sendToWorker(s, m)) return;
+    if (!sendToWorker(s, m))
+        return;
     s.appliedTier = tier;
     s.targetFpsSent = fps;
     if (reveal) {  // §38.5: switching back shows the cached frame and requests a live refresh
@@ -1429,9 +1612,12 @@ void Core::releaseInput(SessionRt& s) {
 
 void Core::setFocus(const std::string& sessionKeyIn, const v1::FocusState* reported) {
     std::string key = sessionKeyIn;
-    if (!key.empty() && (shieldActive() || !sessionByKey(key))) key.clear();  // fail closed
-    if (reported) reportedFocus_ = *reported;
-    else reportedFocus_.Clear();
+    if (!key.empty() && (shieldActive() || !sessionByKey(key)))
+        key.clear();  // fail closed
+    if (reported)
+        reportedFocus_ = *reported;
+    else
+        reportedFocus_.Clear();
     const std::string old = focused_;
     if (old != key) {
         // Safe transition (§13, Appendix B): release everything on the old target first.
@@ -1453,8 +1639,10 @@ void Core::setFocus(const std::string& sessionKeyIn, const v1::FocusState* repor
             publishSession(*n);
         }
         count("focus_switches");
-        if (auto* n = sessionByKey(key); n && session::isConnected(n->sm.state())) (void)audio_.setFocus(n->id);
-        else (void)audio_.setFocus(std::nullopt);
+        if (auto* n = sessionByKey(key); n && session::isConnected(n->sm.state()))
+            (void)audio_.setFocus(n->id);
+        else
+            (void)audio_.setFocus(std::nullopt);
         syncAudio();
     }
     v1::StateEvent ev;
@@ -1465,10 +1653,17 @@ void Core::setFocus(const std::string& sessionKeyIn, const v1::FocusState* repor
 void Core::routeInput(const v1::InputEnvelope& input) {
     std::string key;
     switch (input.event_case()) {
-        case v1::InputEnvelope::kKeyboard: key = input.keyboard().session_id(); break;
-        case v1::InputEnvelope::kPointer: key = input.pointer().session_id(); break;
-        case v1::InputEnvelope::kReleaseAll: key = input.release_all().session_id(); break;
-        default: return;
+        case v1::InputEnvelope::kKeyboard:
+            key = input.keyboard().session_id();
+            break;
+        case v1::InputEnvelope::kPointer:
+            key = input.pointer().session_id();
+            break;
+        case v1::InputEnvelope::kReleaseAll:
+            key = input.release_all().session_id();
+            break;
+        default:
+            return;
     }
     auto* s = sessionByKey(key);
     if (!s) {
@@ -1480,7 +1675,8 @@ void Core::routeInput(const v1::InputEnvelope& input) {
         return;
     }
     // Window-targeted input of a window with its own stream is injected by the seamless agent.
-    if (routeWindowInput(*s, input)) return;
+    if (routeWindowInput(*s, input))
+        return;
     if (!inputEligible(*s)) {
         ++s->inputDropped;
         count("input_dropped");
@@ -1492,7 +1688,8 @@ void Core::routeInput(const v1::InputEnvelope& input) {
         ++s->inputForwarded;
         count("input_forwarded");
         // Routing latency (§34.1): client timestamp (CLOCK_MONOTONIC) -> handed to the worker socket.
-        const std::uint64_t t = input.has_keyboard() ? input.keyboard().monotonic_time_ns() : input.pointer().monotonic_time_ns();
+        const std::uint64_t t =
+            input.has_keyboard() ? input.keyboard().monotonic_time_ns() : input.pointer().monotonic_time_ns();
         const std::uint64_t now = frame::monotonicNowNs();
         if (t != 0 && now >= t && now - t < 10'000'000'000ull) {
             const auto us = static_cast<std::uint32_t>((now - t) / 1000);
@@ -1513,12 +1710,14 @@ void Core::setShieldState(bool manual, bool controllerLocked, bool sleepShield) 
     if (was != now && now) {
         // §14.6 / §38.6: a lock has priority over everything. Block input first (release keys and
         // buttons, drop the input target), then suppress output, mute, and clear the clipboard.
-        for (auto& [k, s] : sessions_) releaseInput(*s);
+        for (auto& [k, s] : sessions_)
+            releaseInput(*s);
         const std::string old = focused_;
         focused_.clear();
         reportedFocus_.Clear();
         for (auto& [k, s] : sessions_) {
-            if (k == old) applyEvent(*s, SessionEvent::FocusLeft);
+            if (k == old)
+                applyEvent(*s, SessionEvent::FocusLeft);
             applyEvent(*s, SessionEvent::Shield);
             applyVisibility(*s);
         }
@@ -1536,8 +1735,10 @@ void Core::setShieldState(bool manual, bool controllerLocked, bool sleepShield) 
                 s->acceptedGatewayFingerprint.clear();
             }
         if (vault_) {
-            if (controllerLocked) (void)vault_->onControllerLocked(vault::ControllerLockPolicy::ShieldedPersistence);
-            else vault_->onControllerUnlocked();
+            if (controllerLocked)
+                (void)vault_->onControllerLocked(vault::ControllerLockPolicy::ShieldedPersistence);
+            else
+                vault_->onControllerUnlocked();
         }
         audit(controllerLocked ? storage::AuditEventType::ControllerLock : storage::AuditEventType::ControllerUnlock,
               controllerLocked ? "controller.locked" : "controller.unlocked", {}, {},
@@ -1554,9 +1755,11 @@ void Core::setShieldState(bool manual, bool controllerLocked, bool sleepShield) 
         (void)audio_.setControllerLocked(now);  // AUD-003
         updateWindowStreamDemand();             // per-window streams pause under the shield
         syncAudio();
-        log::info(kLog, "shield.changed", {{"active", now}, {"controller_locked", controllerLocked_}, {"sleep", sleepShield_}});
+        log::info(kLog, "shield.changed",
+                  {{"active", now}, {"controller_locked", controllerLocked_}, {"sleep", sleepShield_}});
     }
-    if (controllerLocked && lockChanged) applyLockPolicy();
+    if (controllerLocked && lockChanged)
+        applyLockPolicy();
     if (was != now || lockChanged) {
         v1::StateEvent ev;
         ev.mutable_shield_changed()->set_shield_active(now);
@@ -1566,10 +1769,12 @@ void Core::setShieldState(bool manual, bool controllerLocked, bool sleepShield) 
         v1::StateEvent fe;
         *fe.mutable_focus_changed()->mutable_focus() = focusState();
         broadcast(std::move(fe));
-        for (auto& [k, s] : sessions_) publishSession(*s);
+        for (auto& [k, s] : sessions_)
+            publishSession(*s);
     }
     // Unlock: sessions the lock policy closed (and anything else the policy wants) come back.
-    if (!controllerLocked && lockChanged) evaluatePersistence("controller unlocked", true);
+    if (!controllerLocked && lockChanged)
+        evaluatePersistence("controller unlocked", true);
 }
 
 }  // namespace remotewm::core

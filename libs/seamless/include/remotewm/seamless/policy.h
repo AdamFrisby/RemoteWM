@@ -19,9 +19,9 @@
 namespace remotewm::seamless {
 
 struct PolicyOptions {
-    std::uint64_t focusTimeoutMs = 1500;   // focus+raise not confirmed in time -> back to Unfocused
-    std::uint64_t closeGraceMs = 5000;     // after this a pending close is reported as unresponsive
-    bool viewOnly = false;                 // e.g. view-only session: no input, no requests at all
+    std::uint64_t focusTimeoutMs = 1500;  // focus+raise not confirmed in time -> back to Unfocused
+    std::uint64_t closeGraceMs = 5000;    // after this a pending close is reported as unresponsive
+    bool viewOnly = false;                // e.g. view-only session: no input, no requests at all
 };
 
 enum class InputDecision {
@@ -32,11 +32,11 @@ enum class InputDecision {
 
 enum class LocalEffect {
     None,
-    DestroyLocalWindow,      // remote window is gone
-    RevertGeometry,          // move/resize unsupported or refused: snap local window back to remote geometry
-    NotifyUnsupported,       // action unavailable in this capability tier
-    NotifyCloseUnresponsive, // app did not close within the grace period (it may be asking to save)
-    NotifyFocusFailed,       // remote refused/ignored focus; input stays blocked
+    DestroyLocalWindow,       // remote window is gone
+    RevertGeometry,           // move/resize unsupported or refused: snap local window back to remote geometry
+    NotifyUnsupported,        // action unavailable in this capability tier
+    NotifyCloseUnresponsive,  // app did not close within the grace period (it may be asking to save)
+    NotifyFocusFailed,        // remote refused/ignored focus; input stays blocked
 };
 
 struct PolicyOutput {

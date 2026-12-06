@@ -6,16 +6,19 @@ namespace remotewm::input {
 
 bool PressedStateTracker::keyDown(const SessionId& target, Usage physical, const KeyEvent& sent) {
     auto& s = states_[target];
-    if (!s.keys.emplace(physical, sent).second) return false;
+    if (!s.keys.emplace(physical, sent).second)
+        return false;
     s.order.push_back(physical);
     return true;
 }
 
 std::optional<KeyEvent> PressedStateTracker::keyUp(const SessionId& target, Usage physical, std::uint64_t timeNs) {
     auto it = states_.find(target);
-    if (it == states_.end()) return std::nullopt;
+    if (it == states_.end())
+        return std::nullopt;
     auto k = it->second.keys.find(physical);
-    if (k == it->second.keys.end()) return std::nullopt;
+    if (k == it->second.keys.end())
+        return std::nullopt;
     KeyEvent up = k->second;
     up.pressed = false;
     up.repeat = false;
@@ -27,21 +30,24 @@ std::optional<KeyEvent> PressedStateTracker::keyUp(const SessionId& target, Usag
 
 const KeyEvent* PressedStateTracker::sentFor(const SessionId& target, Usage physical) const {
     auto it = states_.find(target);
-    if (it == states_.end()) return nullptr;
+    if (it == states_.end())
+        return nullptr;
     auto k = it->second.keys.find(physical);
     return k == it->second.keys.end() ? nullptr : &k->second;
 }
 
 bool PressedStateTracker::buttonDown(const SessionId& target, PointerButton b) {
     auto& s = states_[target];
-    if (buttonBit(b) == 0 || (s.buttons & buttonBit(b))) return false;
+    if (buttonBit(b) == 0 || (s.buttons & buttonBit(b)))
+        return false;
     s.buttons |= buttonBit(b);
     return true;
 }
 
 bool PressedStateTracker::buttonUp(const SessionId& target, PointerButton b) {
     auto it = states_.find(target);
-    if (it == states_.end() || !(it->second.buttons & buttonBit(b))) return false;
+    if (it == states_.end() || !(it->second.buttons & buttonBit(b)))
+        return false;
     it->second.buttons &= ~buttonBit(b);
     return true;
 }
@@ -59,7 +65,8 @@ TargetReleases PressedStateTracker::releaseAll(const SessionId& target, std::uin
     for (int pass = 0; pass < 2; ++pass) {
         for (auto it = s.order.rbegin(); it != s.order.rend(); ++it) {
             const KeyEvent& sent = s.keys.at(*it);
-            if (isModifierKey(sent.usage) != (pass == 1)) continue;
+            if (isModifierKey(sent.usage) != (pass == 1))
+                continue;
             KeyEvent up = sent;
             up.pressed = false;
             up.repeat = false;
@@ -69,7 +76,8 @@ TargetReleases PressedStateTracker::releaseAll(const SessionId& target, std::uin
     }
     for (unsigned i = 1; i <= 5; ++i) {
         const auto b = static_cast<PointerButton>(i);
-        if (s.buttons & buttonBit(b)) out.buttonUps.push_back(b);
+        if (s.buttons & buttonBit(b))
+            out.buttonUps.push_back(b);
     }
     s.keys.clear();
     s.order.clear();
@@ -92,7 +100,8 @@ bool PressedStateTracker::anyDown(const SessionId& target) const {
 }
 
 bool PressedStateTracker::empty() const {
-    return std::ranges::all_of(states_, [](const auto& kv) { return kv.second.keys.empty() && kv.second.buttons == 0; });
+    return std::ranges::all_of(states_,
+                               [](const auto& kv) { return kv.second.keys.empty() && kv.second.buttons == 0; });
 }
 
 std::size_t PressedStateTracker::keysDown(const SessionId& target) const {

@@ -161,8 +161,8 @@
 // Transfer messages are binary messages on the connection's byte stream (frame_codec.h header, both
 //   directions once hello_ack said "transfer":true):
 //     0xF5 'W' type=3 0x00 payloadLength:u32le payload
-//   payload = one remotewm::transfer message (remotewm/transfer/messages.h: Offer, Accept, ReadRequest, Data, ReadFailed,
-//   DigestRequest, DigestReply, Complete, Cancel, Pull), capped at remotewm::transfer::maxMessageBytes().
+//   payload = one remotewm::transfer message (remotewm/transfer/messages.h: Offer, Accept, ReadRequest, Data,
+//   ReadFailed, DigestRequest, DigestReply, Complete, Cancel, Pull), capped at remotewm::transfer::maxMessageBytes().
 //   The model is RECEIVER-DRIVEN: the side that has the files sends Offer (manifest); the receiver requests byte
 //   ranges (priority demand | background); demand reads (a lazy-tree read blocked in an application) jump the
 //   queue; background hydration always runs to completion; each complete file is verified by SHA-256 (Digest);
@@ -239,27 +239,27 @@ struct Limits {
     std::size_t maxCaps = 32;
     std::size_t maxCapBytes = 48;
     int maxDepth = 5;
-    std::int32_t maxCoordinate = 65535;   // |x|,|y| bound
-    std::int32_t maxDimension = 32767;    // w,h bound (also desktop size)
+    std::int32_t maxCoordinate = 65535;  // |x|,|y| bound
+    std::int32_t maxDimension = 32767;   // w,h bound (also desktop size)
     std::int32_t maxFrameExtent = 1024;
     std::int32_t maxWheelSteps = 32;
     // --- protocol v3 ---
-    std::size_t maxClients = 16;            // presence entries
-    std::size_t maxClientIdBytes = 64;      // [A-Za-z0-9._-]+
+    std::size_t maxClients = 16;        // presence entries
+    std::size_t maxClientIdBytes = 64;  // [A-Za-z0-9._-]+
     std::size_t maxClientNameBytes = 64;
     std::size_t maxRoleBytes = 128;
-    std::size_t maxDesktopIdBytes = 255;    // desktop entry id ("org.foo.Bar.desktop")
-    std::int32_t maxIconExtent = 64;        // icon width / height
+    std::size_t maxDesktopIdBytes = 255;  // desktop entry id ("org.foo.Bar.desktop")
+    std::int32_t maxIconExtent = 64;      // icon width / height
     std::size_t maxPngIconBytes = 48 * 1024;
-    std::size_t maxApps = 1024;             // whole catalogue (all pages)
+    std::size_t maxApps = 1024;  // whole catalogue (all pages)
     std::size_t maxAppsPerMessage = 256;
-    std::size_t maxAppNameBytes = 128;      // name, generic name
+    std::size_t maxAppNameBytes = 128;  // name, generic name
     std::size_t maxAppCommentBytes = 256;
     std::size_t maxAppCategories = 16;
     std::size_t maxAppCategoryBytes = 48;
     std::size_t maxHostnameBytes = 255;
     // --- protocol v4 ---
-    std::uint64_t maxDragFiles = 10000;     // drag_source "files"
+    std::uint64_t maxDragFiles = 10000;  // drag_source "files"
 };
 
 struct Hello {
@@ -277,7 +277,10 @@ inline constexpr std::size_t kMaxControllers = 4;
 // Protocol v4: dedicated transfer connections ("role":"transfer") do not count against kMaxControllers.
 inline constexpr std::size_t kMaxTransferConnections = 4;
 // Unsolicited: this connection gained (or lost) the exclusive right to inject input.
-struct InputOwner { bool input = false; std::string reason{}; };
+struct InputOwner {
+    bool input = false;
+    std::string reason{};
+};
 // Agent's answer to the controller's v2 hello: what is actually switched on for this connection.
 struct HelloAck {
     std::uint64_t req = 0;
@@ -291,13 +294,27 @@ struct HelloAck {
     bool transfer = false;  // transfer binary messages may be sent on this connection (both directions)
     bool lazy = false;      // the agent can drop a not yet complete transfer (lazy tree)
 };
-struct Sync { std::uint64_t seq = 0; };
+struct Sync {
+    std::uint64_t seq = 0;
+};
 inline constexpr std::uint64_t kMaxUnackedSyncs = 3;
-struct WindowAdded { std::uint64_t seq = 0; RemoteWindow window; };
-struct WindowChanged { std::uint64_t seq = 0; RemoteWindow window; };
-struct WindowRemoved { std::uint64_t seq = 0; RemoteWindowId id = 0; };
-struct RequestResult { std::uint64_t req = 0; bool ok = false; std::string error; };
-
+struct WindowAdded {
+    std::uint64_t seq = 0;
+    RemoteWindow window;
+};
+struct WindowChanged {
+    std::uint64_t seq = 0;
+    RemoteWindow window;
+};
+struct WindowRemoved {
+    std::uint64_t seq = 0;
+    RemoteWindowId id = 0;
+};
+struct RequestResult {
+    std::uint64_t req = 0;
+    bool ok = false;
+    std::string error;
+};
 
 // ---- Protocol v3 (see the spec above) ----------------------------------------------------------------------
 // A controller's identity. id: 1..Limits::maxClientIdBytes of [A-Za-z0-9._-] (e.g. a UUID), stable per client
@@ -317,7 +334,9 @@ struct ClientInfo {
     bool self = false;   // this entry is the receiving connection
     bool operator==(const ClientInfo&) const = default;
 };
-struct Presence { std::vector<ClientInfo> clients; };
+struct Presence {
+    std::vector<ClientInfo> clients;
+};
 // Remote keyboard focus: window (0 = none) and the client that caused it ("" = endpoint / unknown).
 struct FocusOwner {
     RemoteWindowId id = 0;
@@ -335,7 +354,7 @@ struct WindowIcon {
 };
 enum class IconFormat : std::uint8_t { None, Png, Argb32 };
 struct AppEntry {
-    std::string id;       // desktop entry id; the only thing `launch` accepts
+    std::string id;  // desktop entry id; the only thing `launch` accepts
     std::string name, genericName, comment;
     std::vector<std::string> categories;
     IconFormat iconFormat = IconFormat::None;
@@ -351,7 +370,7 @@ struct AppList {
 struct HostStats {
     double load1 = 0, load5 = 0, load15 = 0;
     std::uint32_t cpus = 0;
-    double cpuPercent = 0;  // 0..100, all CPUs
+    double cpuPercent = 0;                                                      // 0..100, all CPUs
     std::uint64_t memTotal = 0, memAvailable = 0, swapTotal = 0, swapFree = 0;  // bytes
     std::uint64_t uptimeSeconds = 0;
     std::string hostname;
@@ -373,8 +392,9 @@ struct DragSource {
     bool operator==(const DragSource&) const = default;
 };
 
-using AgentMessage = std::variant<Hello, DesktopSnapshot, WindowAdded, WindowChanged, WindowRemoved, RequestResult, HelloAck, Sync,
-                                  InputOwner, Presence, FocusOwner, WindowIcon, AppList, HostStats, DragSource>;
+using AgentMessage =
+    std::variant<Hello, DesktopSnapshot, WindowAdded, WindowChanged, WindowRemoved, RequestResult, HelloAck, Sync,
+                 InputOwner, Presence, FocusOwner, WindowIcon, AppList, HostStats, DragSource>;
 
 // Per-window update-rate tier of the frame stream. The agent never exceeds the tier's rate and always sends
 // the latest contents (damage accumulates while a window waits; nothing is queued).
@@ -404,7 +424,7 @@ struct KeyInput {
     constexpr KeyInput() = default;
     constexpr KeyInput(std::uint32_t keysym_, bool down_, std::uint32_t modifiers_ = 0, std::uint32_t code_ = 0)
         : keysym(keysym_), down(down_), modifiers(modifiers_), code(code_) {}
-    std::uint32_t keysym = 0;     // X11 keysym (Latin-1 code points, 0xffXX function keys, 0x01000000+U for Unicode)
+    std::uint32_t keysym = 0;  // X11 keysym (Latin-1 code points, 0xffXX function keys, 0x01000000+U for Unicode)
     bool down = true;
     // KeyModifier bits the controller reports as held for this key-down. Control/Alt/Super are held around the
     // press when not already down. Shift is decided by the keysym for character keys ('>' gets Shift, 'a' does
@@ -416,7 +436,7 @@ struct KeyInput {
     bool operator==(const KeyInput&) const = default;
 };
 struct ControllerHello {
-    int version = 2;      // 3 requires `client` (see the v3 spec above)
+    int version = 2;  // 3 requires `client` (see the v3 spec above)
     bool frames = false;
     bool input = false;
     std::vector<PixelEncoding> encodings;  // accepted, in order of preference
@@ -428,11 +448,32 @@ struct ControllerHello {
 
 struct Request {
     enum class Kind {
-        Focus, Raise, Close, MoveResize, Minimise, Snapshot, Hello, SetTier, Pointer, Key, Refresh, SyncAck,
+        Focus,
+        Raise,
+        Close,
+        MoveResize,
+        Minimise,
+        Snapshot,
+        Hello,
+        SetTier,
+        Pointer,
+        Key,
+        Refresh,
+        SyncAck,
         // v3
-        Maximise, Restore, Fullscreen, Unfullscreen, Resize, GetIcon, ListApps, Launch, SubscribeStats,
+        Maximise,
+        Restore,
+        Fullscreen,
+        Unfullscreen,
+        Resize,
+        GetIcon,
+        ListApps,
+        Launch,
+        SubscribeStats,
         // v4
-        Drop, DragOut, DragOutEnd,
+        Drop,
+        DragOut,
+        DragOutEnd,
     } kind = Kind::Focus;
     std::uint64_t req = 0;  // SyncAck: the acknowledged sync seq
     RemoteWindowId window = 0;
@@ -446,11 +487,11 @@ struct Request {
     std::string app{};                   // Launch: desktop entry id
     std::uint32_t intervalMs = 0;        // SubscribeStats (0 = stop)
     // v4
-    Point point{};                       // Drop / DragOut: window-local position
-    std::string transfer{};              // Drop / DragOutEnd: transfer id (validTransferId)
-    std::uint8_t dropActions = 0;        // Drop: DropAction bits the source allows (0 = copy)
-    std::uint32_t buttons = 0;           // DragOut: held buttons, bit0 left, bit1 middle, bit2 right
-    bool dropped = false;                // DragOutEnd: true = drop, false = cancel
+    Point point{};                 // Drop / DragOut: window-local position
+    std::string transfer{};        // Drop / DragOutEnd: transfer id (validTransferId)
+    std::uint8_t dropActions = 0;  // Drop: DropAction bits the source allows (0 = copy)
+    std::uint32_t buttons = 0;     // DragOut: held buttons, bit0 left, bit1 middle, bit2 right
+    bool dropped = false;          // DragOutEnd: true = drop, false = cancel
     bool operator==(const Request&) const = default;
 };
 const char* toString(Request::Kind) noexcept;
@@ -499,8 +540,8 @@ std::string sanitizeDisplayText(std::string_view utf8);
 class LineFramer {
 public:
     explicit LineFramer(std::size_t maxLineBytes = Limits{}.maxMessageBytes) : max_(maxLineBytes) {}
-    Status feed(std::string_view bytes);     // ResourceExhausted when a line exceeds the cap
-    std::optional<std::string> next();       // next complete line (without '\n' / '\r\n'); empty lines skipped
+    Status feed(std::string_view bytes);  // ResourceExhausted when a line exceeds the cap
+    std::optional<std::string> next();    // next complete line (without '\n' / '\r\n'); empty lines skipped
     bool failed() const noexcept { return failed_; }
 
 private:

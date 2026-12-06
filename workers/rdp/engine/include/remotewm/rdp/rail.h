@@ -18,10 +18,10 @@ namespace remotewm::rdp {
 
 // ---- limits on what one server may make us track ----
 inline constexpr std::size_t kMaxRailWindows = 512;
-inline constexpr std::size_t kMaxRailRects = 256;          // window / visibility rects per order
-inline constexpr std::size_t kMaxRailTitleBytes = 512;     // UTF-8, after conversion
-inline constexpr std::int32_t kRailCoordLimit = 32767;     // |x|, |y|, w, h
-inline constexpr std::size_t kMaxRailProgramChars = 259;   // MAX_PATH - 1 (MS-RDPERP 2.2.2.3.1)
+inline constexpr std::size_t kMaxRailRects = 256;         // window / visibility rects per order
+inline constexpr std::size_t kMaxRailTitleBytes = 512;    // UTF-8, after conversion
+inline constexpr std::int32_t kRailCoordLimit = 32767;    // |x|, |y|, w, h
+inline constexpr std::size_t kMaxRailProgramChars = 259;  // MAX_PATH - 1 (MS-RDPERP 2.2.2.3.1)
 inline constexpr std::size_t kMaxRailArgumentsChars = 8000;
 inline constexpr std::uint32_t kMaxRailIconDim = 64;
 
@@ -103,10 +103,10 @@ struct RailWindow {
     std::uint32_t owner = 0;
     std::uint32_t style = 0, exStyle = 0, showState = rail::kShowHide;
     std::string title;
-    Rect window;   // window rectangle in desktop pixels (includes Windows' invisible resize borders)
-    Rect client;   // client area in desktop pixels (0x0 = unknown)
-    Rect visible;  // what is really drawn: bounds of the window / visibility region, inside `window`
-    std::vector<Rect> windowRects;      // shape, relative to the window offset
+    Rect window;                    // window rectangle in desktop pixels (includes Windows' invisible resize borders)
+    Rect client;                    // client area in desktop pixels (0x0 = unknown)
+    Rect visible;                   // what is really drawn: bounds of the window / visibility region, inside `window`
+    std::vector<Rect> windowRects;  // shape, relative to the window offset
     std::int32_t visibleOffsetX = 0, visibleOffsetY = 0;
     std::vector<Rect> visibilityRects;  // relative to visibleOffset
     // min/max from the Server Min Max Info PDU (0 = unknown)
@@ -121,12 +121,12 @@ struct RailWindowView {
     std::uint32_t id = 0;
     RailRole role = RailRole::Hidden;
     std::string title;
-    Rect rect;                    // visible bounds, desktop pixels: the crop of the session surface
-    std::uint32_t parent = 0;     // popups: the owner (0 = none known)
+    Rect rect;                       // visible bounds, desktop pixels: the crop of the session surface
+    std::uint32_t parent = 0;        // popups: the owner (0 = none known)
     std::uint32_t transientFor = 0;  // dialogs: the owner
-    bool modal = false;           // dialog whose owner is disabled
+    bool modal = false;              // dialog whose owner is disabled
     bool focused = false, minimized = false, maximized = false, resizable = false, topmost = false;
-    std::uint32_t z = 0;          // 0 = topmost (server z-order)
+    std::uint32_t z = 0;                                  // 0 = topmost (server z-order)
     std::int32_t minW = 0, minH = 0, maxW = 0, maxH = 0;  // content (visible) size limits; 0 = unknown
     std::uint32_t iconSerial = 0;
     std::string appId;
@@ -180,9 +180,9 @@ private:
 
 // ---- Client Execute (MS-RDPERP 2.2.2.3.1) ----
 struct RailExec {
-    std::string program;     // "||alias" or a path
+    std::string program;  // "||alias" or a path
     std::string workingDir;
-    std::string arguments;   // one Windows command line
+    std::string arguments;  // one Windows command line
 };
 // Rejects what the server would mis-parse or what could smuggle more than one program: empty / too long fields,
 // control characters, NUL; an alias must be "||" + [A-Za-z0-9 _.-]{1,64}.

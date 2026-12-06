@@ -186,15 +186,16 @@ private:
     std::map<std::string, remotewm::v1::Projection> m_projectionsById;
     std::map<std::string, remotewm::v1::RemoteWindow> m_windows;                // key: session bytes + ':' + window id
     std::map<std::string, remotewm::v1::IdentityDecisionRequested> m_identity;  // by session id
-    std::map<std::string, Surface> m_surfaces;                             // by surface id bytes
+    std::map<std::string, Surface> m_surfaces;                                  // by surface id bytes
     std::map<std::string, remotewm::v1::CursorChanged> m_agentCursor;           // seamless agent cursor, by session
-    std::map<std::string, Desktops> m_desktops;                            // by endpoint id bytes
+    std::map<std::string, Desktops> m_desktops;                                 // by endpoint id bytes
     std::vector<remotewm::v1::RelayInfo> m_relays;
     quint64 m_ringsFromFd = 0;
     mutable std::map<std::string, qint64> m_lastFrameAt;  // session -> wall clock of its last frame (debounced)
     bool m_seamlessActive = false;
     std::map<std::string, remotewm::v1::VisibilityTier> m_windowTiers;  // last tier sent, by window key
-    std::map<std::pair<std::string, remotewm::input::Usage>, std::uint32_t> m_windowKeysyms;  // keysym sent per held key
+    std::map<std::pair<std::string, remotewm::input::Usage>, std::uint32_t>
+        m_windowKeysyms;  // keysym sent per held key
     std::string m_audioMode = "follow_focus";
     // clipboard
     bool m_offerLocalCopies = true, m_settingClipboard = false;
@@ -228,9 +229,9 @@ private:
         quint32 wanted = 0;  // serial being fetched (0 = none)
         QString url;
     };
-    std::map<std::string, WindowIconEntry> m_windowIcons;          // by window key
+    std::map<std::string, WindowIconEntry> m_windowIcons;               // by window key
     std::map<std::string, remotewm::v1::WindowPlacement> m_placements;  // by placement id bytes
-    std::map<std::string, QVariantMap> m_desktopStates;            // by topology fingerprint
+    std::map<std::string, QVariantMap> m_desktopStates;                 // by topology fingerprint
     bool m_placementsLoaded = false, m_desktopStatesLoaded = false;
     // file drag and drop (core_backend_transfers.cpp)
     void loadTransfers();

@@ -55,7 +55,10 @@ public:
     // Missing sub-ranges of [begin, end), in order.
     std::vector<std::pair<std::uint64_t, std::uint64_t>> missing(std::uint64_t begin, std::uint64_t end) const;
     bool empty() const noexcept { return ranges_.empty(); }
-    void clear() { ranges_.clear(); covered_ = 0; }
+    void clear() {
+        ranges_.clear();
+        covered_ = 0;
+    }
 
 private:
     std::map<std::uint64_t, std::uint64_t> ranges_;  // begin -> end
@@ -72,9 +75,9 @@ struct Progress {
 struct ReceiverOptions {
     Limits limits{};
     TargetOs os = hostOs();
-    std::uint32_t readBytes = 128u << 10;      // size of one background read (<= limits.maxReadBytes)
-    std::uint64_t windowBytes = 2u << 20;      // outstanding background bytes
-    std::uint32_t maxDemandReads = 64;         // outstanding demand reads
+    std::uint32_t readBytes = 128u << 10;  // size of one background read (<= limits.maxReadBytes)
+    std::uint64_t windowBytes = 2u << 20;  // outstanding background bytes
+    std::uint32_t maxDemandReads = 64;     // outstanding demand reads
     std::uint32_t parallelFiles = 4;
     std::uint64_t smallFileBytes = 1u << 20;
     std::uint64_t speculativeBudget = 8u << 20;
@@ -90,7 +93,8 @@ public:
     // Validates the offer's manifest against options.limits, plans sanitised local names, creates the transfer's
     // staging directory with its directory tree and finalises empty files. AlreadyExists when the staging
     // directory exists (a resumed transfer re-uses its live Receiver: see setConnected()).
-    static Result<std::shared_ptr<Receiver>> create(const Offer& offer, std::shared_ptr<StagingRoot> root, ReceiverOptions options = {});
+    static Result<std::shared_ptr<Receiver>> create(const Offer& offer, std::shared_ptr<StagingRoot> root,
+                                                    ReceiverOptions options = {});
     ~Receiver();
 
     const TransferId& id() const noexcept { return id_; }
@@ -113,7 +117,7 @@ public:
     Result<std::size_t> read(std::uint32_t entry, std::uint64_t offset, std::span<std::uint8_t> out,
                              std::chrono::milliseconds timeout = std::chrono::seconds(120));
 
-    void commit();                 // a speculative transfer becomes a real one (prefetch everything)
+    void commit();  // a speculative transfer becomes a real one (prefetch everything)
     bool speculative() const;
     // Transport state. false: outstanding requests are forgotten, blocked readers of missing ranges fail with
     // IoError ("disconnected"); true: hydration resumes where it was (re-requesting what was lost).
@@ -144,7 +148,12 @@ private:
         bool created = false, digestAsked = false, complete = false;
         std::uint64_t demandWaiters = 0;
     };
-    struct Outstanding { std::uint32_t entry = 0; std::uint64_t offset = 0; std::uint32_t length = 0; Priority priority{}; };
+    struct Outstanding {
+        std::uint32_t entry = 0;
+        std::uint64_t offset = 0;
+        std::uint32_t length = 0;
+        Priority priority{};
+    };
 
     Receiver(const Offer& offer, std::shared_ptr<StagingRoot> root, std::unique_ptr<StagedTransfer> staged,
              std::vector<std::string> local, ReceiverOptions options);

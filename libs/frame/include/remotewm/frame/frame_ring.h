@@ -135,8 +135,8 @@ struct RingHeader {
     std::uint32_t bufferCount;  // 2..3
     std::uint32_t controlOffset;
     std::uint32_t pixelsOffset;
-    std::uint64_t slotSpacing;  // bytes between consecutive pixel buffers
-    std::uint64_t totalSize;    // pixelsOffset + slotSpacing * bufferCount
+    std::uint64_t slotSpacing;                  // bytes between consecutive pixel buffers
+    std::uint64_t totalSize;                    // pixelsOffset + slotSpacing * bufferCount
     std::atomic<std::uint64_t> publishedFrame;  // sequence of the newest published frame
     std::atomic<std::uint64_t> droppedFrames;   // frames overwritten before the reader consumed them
     SlotMeta slotMeta[kMaxBuffers];
@@ -186,7 +186,7 @@ enum class BeginMode {
 };
 
 struct PublishInfo {
-    std::uint64_t timestampNs = 0;     // 0 => monotonicNowNs()
+    std::uint64_t timestampNs = 0;  // 0 => monotonicNowNs()
     std::uint64_t cursorSequence = 0;
 };
 
@@ -206,15 +206,13 @@ public:
     /// Sealed anonymous memfd ring (the production path). The writer keeps the fd open for its whole
     /// lifetime so it can be handed to peers at any time: pass fd() to
     /// remotewm::ipc::Connection::sendWithFds() (which duplicates it) or use dupFd().
-    static Result<FrameRingWriter> createMemfd(std::uint32_t width, std::uint32_t height,
-                                               std::uint32_t bufferCount = 3,
-                                               PixelFormat format = PixelFormat::Bgrx8888,
-                                               std::uint32_t stride = 0);
+    static Result<FrameRingWriter> createMemfd(std::uint32_t width, std::uint32_t height, std::uint32_t bufferCount = 3,
+                                               PixelFormat format = PixelFormat::Bgrx8888, std::uint32_t stride = 0);
 
     /// Legacy named POSIX shm ring (tests / local tools). Unlinks the name on destruction.
     static Result<FrameRingWriter> create(std::string name, std::uint32_t width, std::uint32_t height,
-                                          std::uint32_t bufferCount = 3,
-                                          PixelFormat format = PixelFormat::Bgrx8888, std::uint32_t stride = 0);
+                                          std::uint32_t bufferCount = 3, PixelFormat format = PixelFormat::Bgrx8888,
+                                          std::uint32_t stride = 0);
 
     FrameRingWriter(FrameRingWriter&&) noexcept;
     FrameRingWriter& operator=(FrameRingWriter&&) noexcept;
@@ -271,14 +269,14 @@ private:
     layout::RingControl* control_ = nullptr;
     bool unlinkOnDestroy_ = false;
 
-    std::uint8_t latest_ = layout::kNoSlot;         // newest published slot (content source)
-    std::uint8_t current_ = layout::kNoSlot;        // slot between beginFrame and publish
+    std::uint8_t latest_ = layout::kNoSlot;   // newest published slot (content source)
+    std::uint8_t current_ = layout::kNoSlot;  // slot between beginFrame and publish
     bool currentDiscard_ = false;
     std::uint64_t lastSequence_ = 0;
     std::uint64_t dropped_ = 0;
     bool slotWritten_[kMaxBuffers] = {};
-    Damage slotStale_[kMaxBuffers];                 // damage each slot is missing relative to latest
-    std::vector<HistoryEntry> history_;             // per-frame damage newer than the reader's ack
+    Damage slotStale_[kMaxBuffers];      // damage each slot is missing relative to latest
+    std::vector<HistoryEntry> history_;  // per-frame damage newer than the reader's ack
 };
 
 /// A pinned frame. Valid until FrameRingReader::release(), the next successful acquireLatest(),
@@ -338,8 +336,8 @@ public:
     void invalidateDamageHistory() noexcept { lastAcquired_ = 0; }
 
     const RingGeometry& geometry() const noexcept { return geo_; }
-    std::uint64_t publishedFrame() const noexcept;   // writer's counter (untrusted, informational)
-    std::uint64_t droppedFrames() const noexcept;    // writer's counter (untrusted, informational)
+    std::uint64_t publishedFrame() const noexcept;  // writer's counter (untrusted, informational)
+    std::uint64_t droppedFrames() const noexcept;   // writer's counter (untrusted, informational)
     std::uint64_t tornFrames() const noexcept { return torn_; }
     bool holdsFrame() const noexcept { return held_ != layout::kNoSlot; }
 

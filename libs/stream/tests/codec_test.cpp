@@ -1,9 +1,10 @@
+#include "remotewm/stream/codec.h"
+
 #include <gtest/gtest.h>
 #include <unistd.h>
 
 #include <random>
 
-#include "remotewm/stream/codec.h"
 #include "remotewm/stream/color.h"
 
 using namespace remotewm::stream;
@@ -26,7 +27,8 @@ std::vector<std::uint8_t> pattern(std::uint32_t w, std::uint32_t h, int seed) {
 double meanAbsDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
     double s = 0;
     std::size_t n = 0;
-    for (std::size_t i = 0; i < a.size(); i += 4, ++n) s += std::abs(a[i] - b[i]) + std::abs(a[i + 1] - b[i + 1]) + std::abs(a[i + 2] - b[i + 2]);
+    for (std::size_t i = 0; i < a.size(); i += 4, ++n)
+        s += std::abs(a[i] - b[i]) + std::abs(a[i + 1] - b[i + 1]) + std::abs(a[i + 2] - b[i + 2]);
     return s / (3.0 * static_cast<double>(n));
 }
 }  // namespace
@@ -51,7 +53,9 @@ TEST(StreamCodec, TilesAreLosslessAndDamageOnly) {
         EXPECT_EQ(out, a);
         // Change one small region: only its tiles travel.
         auto b = a;
-        for (std::uint32_t y = 70; y < 80; ++y) for (std::uint32_t x = 130; x < 140; ++x) b[(y * w + x) * 4] ^= 0xFF;
+        for (std::uint32_t y = 70; y < 80; ++y)
+            for (std::uint32_t x = 130; x < 140; ++x)
+                b[(y * w + x) * 4] ^= 0xFF;
         Rect r{130, 70, 10, 10};
         auto e2 = (*enc)->encode(RawFrame{b.data(), w * 4, w, h, std::span<const Rect>(&r, 1), false}, false);
         ASSERT_TRUE(e2);
@@ -81,9 +85,11 @@ static void videoRoundTrip(Codec c, bool hw) {
     cfg.hardware = hw;
     cfg.bitrateKbps = 8000;
     auto enc = makeEncoder(cfg);
-    if (!enc) GTEST_SKIP() << enc.error().message;
+    if (!enc)
+        GTEST_SKIP() << enc.error().message;
     auto dec = makeDecoder(c, w, h, hw);
-    if (!dec) GTEST_SKIP() << dec.error().message;
+    if (!dec)
+        GTEST_SKIP() << dec.error().message;
     std::vector<std::uint8_t> out(std::size_t{w} * h * 4);
     DecodeTarget t{out.data(), w * 4, w, h};
     for (int i = 0; i < 5; ++i) {
@@ -91,20 +97,26 @@ static void videoRoundTrip(Codec c, bool hw) {
         auto e = (*enc)->encode(RawFrame{a.data(), w * 4, w, h, {}, true}, i == 0);
         ASSERT_TRUE(e) << e.error().message;
         ASSERT_FALSE(e->payload.empty()) << "encoder held the frame back (async depth > 1?)";
-        if (i == 0) EXPECT_TRUE(e->keyframe);
+        if (i == 0)
+            EXPECT_TRUE(e->keyframe);
         auto d = (*dec)->decode(e->payload, e->keyframe, t);
         ASSERT_TRUE(d) << d.error().message;
         EXPECT_TRUE(d->produced) << "decoder delayed output (frame " << i << ")";
-        if (d->produced) EXPECT_LT(meanAbsDiff(a, out), 20.0) << "frame " << i;
+        if (d->produced)
+            EXPECT_LT(meanAbsDiff(a, out), 20.0) << "frame " << i;
     }
 }
 
 TEST(StreamCodec, H264VaapiLowDelay) {
-    if (access("/dev/dri/renderD128", R_OK | W_OK) != 0) GTEST_SKIP() << "no render node";
+    if (access("/dev/dri/renderD128", R_OK | W_OK) != 0)
+        GTEST_SKIP() << "no render node";
     videoRoundTrip(Codec::H264, true);
 }
 TEST(StreamCodec, HevcVaapiLowDelay) {
-    if (access("/dev/dri/renderD128", R_OK | W_OK) != 0) GTEST_SKIP() << "no render node";
+    if (access("/dev/dri/renderD128", R_OK | W_OK) != 0)
+        GTEST_SKIP() << "no render node";
     videoRoundTrip(Codec::Hevc, true);
 }
-TEST(StreamCodec, H264OpenH264Software) { videoRoundTrip(Codec::H264, false); }
+TEST(StreamCodec, H264OpenH264Software) {
+    videoRoundTrip(Codec::H264, false);
+}

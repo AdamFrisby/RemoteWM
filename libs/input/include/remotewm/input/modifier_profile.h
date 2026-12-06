@@ -11,12 +11,12 @@
 namespace remotewm::input {
 
 enum class ModifierPreset : std::uint8_t {
-    Physical,       // preserve key positions (identity)
-    NativeTarget,   // local Super -> Command (macOS) / Super (Linux) / Windows key: HID GUI on every target
-    MacFromPc,      // PC keyboard driving macOS: Alt (next to space) -> Command, Super/Win -> Option
+    Physical,                // preserve key positions (identity)
+    NativeTarget,            // local Super -> Command (macOS) / Super (Linux) / Windows key: HID GUI on every target
+    MacFromPc,               // PC keyboard driving macOS: Alt (next to space) -> Command, Super/Win -> Option
     MacFromPcCtrlAsCommand,  // PC keyboard driving macOS, shortcut-preserving: Ctrl <-> Command (Ctrl+C acts as
                              // Command+C; the Windows key becomes Control, Alt stays Option)
-    PcFromMac,      // Mac keyboard driving Windows/Linux: Command -> Windows/Super, Option -> Alt
+    PcFromMac,               // Mac keyboard driving Windows/Linux: Command -> Windows/Super, Option -> Alt
     PcFromMacCommandAsCtrl,  // variant: Command -> Ctrl, Ctrl -> Super, Option -> Alt (Cmd+C acts as Ctrl+C)
     Custom,
 };
@@ -24,7 +24,7 @@ enum class ModifierPreset : std::uint8_t {
 // Order: LeftCtrl, LeftShift, LeftAlt, LeftGui, RightCtrl, RightShift, RightAlt, RightGui (HID 0xE0..0xE7).
 struct ModifierProfile {
     ModifierPreset preset = ModifierPreset::Physical;
-    std::array<Usage, 8> map{key::LeftCtrl, key::LeftShift, key::LeftAlt, key::LeftGui,
+    std::array<Usage, 8> map{key::LeftCtrl,  key::LeftShift,  key::LeftAlt,  key::LeftGui,
                              key::RightCtrl, key::RightShift, key::RightAlt, key::RightGui};
     bool keepRightAltAsAltGr = true;  // never remap RightAlt when the event carries ModAltGr
 
@@ -39,9 +39,9 @@ ModifierProfile makeModifierProfile(ModifierPreset preset, TargetOs target);
 
 // ---- Send Special Key (§12.10) ----
 enum class SpecialKey : std::uint8_t {
-    CtrlAltDelete,      // secure attention
+    CtrlAltDelete,  // secure attention
     CtrlAltBackspace,
-    SuperKey,           // Windows / Super / Command tap
+    SuperKey,  // Windows / Super / Command tap
     AltTab,
     AltF4,
     CtrlEsc,
@@ -49,13 +49,13 @@ enum class SpecialKey : std::uint8_t {
     PrintScreen,
     AltPrintScreen,
     Pause,
-    Break,              // Ctrl+Pause
+    Break,  // Ctrl+Pause
     LockScreen,
     CommandSpace,
     CommandTab,
     CommandOptionEsc,
-    FunctionKey,        // arg = 1..24
-    CtrlAltFunctionKey, // Linux VT switch, arg = 1..12
+    FunctionKey,         // arg = 1..24
+    CtrlAltFunctionKey,  // Linux VT switch, arg = 1..12
 };
 
 struct KeyStroke {

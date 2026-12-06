@@ -35,8 +35,8 @@ public:
     // Framebuffer (re)allocated. Return a buffer of width x height BGRA pixels; a null
     // `data` aborts the session with ResourceExhausted.
     virtual FrameBufferView resize(std::uint16_t width, std::uint16_t height) = 0;
-    virtual void damage(const Rect& rect) = 0;          // pixels in rect were updated
-    virtual void frameComplete() = 0;                   // one FramebufferUpdate fully applied
+    virtual void damage(const Rect& rect) = 0;  // pixels in rect were updated
+    virtual void frameComplete() = 0;           // one FramebufferUpdate fully applied
     virtual void cursor(const CursorShape&) {}
     virtual void bell() {}
     virtual void serverCutText(const std::string& /*utf8*/) {}
@@ -51,18 +51,18 @@ enum class FailureKind {
     None,
     ConnectFailed,
     Timeout,
-    ProtocolViolation,          // malformed/hostile server data
-    LimitExceeded,              // dimension/length/decompression cap hit
+    ProtocolViolation,  // malformed/hostile server data
+    LimitExceeded,      // dimension/length/decompression cap hit
     UnsupportedVersion,
-    UnsupportedSecurity,        // only unknown security types offered: fail closed
-    InsecureTransportRefused,   // unencrypted VNC over non-loopback without trusted-tunnel policy
+    UnsupportedSecurity,       // only unknown security types offered: fail closed
+    InsecureTransportRefused,  // unencrypted VNC over non-loopback without trusted-tunnel policy
     AuthenticationFailed,
-    AuthenticationCancelled,    // credential callback declined
-    ServerIdentityRejected,     // certificate pin callback rejected the server
+    AuthenticationCancelled,  // credential callback declined
+    ServerIdentityRejected,   // certificate pin callback rejected the server
     TlsFailed,
-    ServerRefused,              // server sent a failure reason during negotiation
+    ServerRefused,  // server sent a failure reason during negotiation
     ConnectionLost,
-    Unsupported,                // server used a feature we did not advertise
+    Unsupported,  // server used a feature we did not advertise
 };
 const char* toString(FailureKind) noexcept;
 
@@ -73,22 +73,34 @@ struct Failure {
 
 // AppleDh = security type 30 (rfbproto "Diffie-Hellman Authentication", macOS Screen Sharing with a macOS
 // account), AppleRsa = Apple type 33 (unpublished; see apple_auth.h). Both protect only the credentials.
-enum class SecurityScheme { None, VncAuth, TlsNone, TlsVnc, TlsPlain, X509None, X509Vnc, X509Plain, Plain, AppleDh, AppleRsa };
+enum class SecurityScheme {
+    None,
+    VncAuth,
+    TlsNone,
+    TlsVnc,
+    TlsPlain,
+    X509None,
+    X509Vnc,
+    X509Plain,
+    Plain,
+    AppleDh,
+    AppleRsa
+};
 const char* toString(SecurityScheme) noexcept;
 
 // Security policy (design §9.4, §15.6, §26.4, §32.3). Defaults are the shipping policy.
 struct SecurityPolicy {
-    bool allowNone = false;            // "None": explicit developer/test mode, loopback only
-    bool allowVncAuth = true;          // legacy; only over loopback or a trusted tunnel when unencrypted
-    bool trustedTunnel = false;        // profile explicitly marks the path as a trusted encrypted tunnel
+    bool allowNone = false;      // "None": explicit developer/test mode, loopback only
+    bool allowVncAuth = true;    // legacy; only over loopback or a trusted tunnel when unencrypted
+    bool trustedTunnel = false;  // profile explicitly marks the path as a trusted encrypted tunnel
     bool allowVeNCrypt = true;
-    bool allowAnonymousTls = false;    // TLS* subtypes: encrypted but server identity unverifiable
-    bool allowNoAuthOverTls = false;   // TLSNone/X509None
-    bool requireEncryption = false;    // refuse every plaintext scheme, even on loopback / trusted tunnel
+    bool allowAnonymousTls = false;   // TLS* subtypes: encrypted but server identity unverifiable
+    bool allowNoAuthOverTls = false;  // TLSNone/X509None
+    bool requireEncryption = false;   // refuse every plaintext scheme, even on loopback / trusted tunnel
     // Apple schemes (macOS Screen Sharing). They encrypt the credentials but neither the session nor the server's
     // identity is protected, so like VNC Authentication they are only used where plaintext is permitted.
-    bool allowAppleDh = true;          // type 30: preferred over VNC Authentication when offered
-    bool allowAppleRsa = false;        // type 33: preferred over type 30 when enabled; wire format unverified (opt-in)
+    bool allowAppleDh = true;    // type 30: preferred over VNC Authentication when offered
+    bool allowAppleRsa = false;  // type 33: preferred over type 30 when enabled; wire format unverified (opt-in)
 };
 
 // Hostile-input limits (design §26.10).
@@ -97,9 +109,9 @@ struct Limits {
     std::uint64_t maxPixels = 16384ull * 8192ull;
     std::uint32_t maxNameLength = 4096;
     std::uint32_t maxReasonLength = 4096;
-    std::uint32_t maxCutTextLength = 4u << 20;       // larger server cut text is skipped, not buffered
-    std::uint32_t maxCompressedBlock = 32u << 20;    // ZRLE/Tight compressed block
-    std::uint32_t maxZlibTrailingBytes = 1u << 16;   // tolerated inflate output beyond what a rect needs
+    std::uint32_t maxCutTextLength = 4u << 20;      // larger server cut text is skipped, not buffered
+    std::uint32_t maxCompressedBlock = 32u << 20;   // ZRLE/Tight compressed block
+    std::uint32_t maxZlibTrailingBytes = 1u << 16;  // tolerated inflate output beyond what a rect needs
     std::uint32_t maxCursorDimension = 1024;
     std::uint32_t maxRectsPerUpdate = 65535;
     std::uint32_t maxSecurityTypes = 255;
@@ -116,21 +128,21 @@ struct Pacing {  // minimum spacing between incremental FramebufferUpdateRequest
 
 // Honest capability snapshot (design §9.5, §26.9): only what negotiation actually established.
 struct Capabilities {
-    int protocolMinor = 0;                  // 3, 7 or 8
+    int protocolMinor = 0;  // 3, 7 or 8
     SecurityScheme security = SecurityScheme::None;
-    bool encrypted = false;                 // transport is TLS (VeNCrypt)
-    bool serverIdentityVerified = false;    // certificate accepted by the pin callback
-    bool legacyPasswordAuth = false;        // VNC Authentication was used (not encryption)
-    bool appleAuth = false;                 // Apple type 30/33 login with a macOS account (session itself unencrypted)
-    std::string serverKeySha256;            // Apple type 33: SHA-256 of the server's RSA public key (DER), hex
-    bool resize = false;                    // server sent ExtendedDesktopSize: SetDesktopSize possible
-    bool desktopSizeNotify = true;          // we follow server-initiated size changes
-    bool remoteCursor = false;              // server sent a Cursor pseudo-rect
-    bool clipboardText = true;              // Latin-1 cut text baseline
-    bool clipboardUtf8 = false;             // extended clipboard (UTF-8 text) negotiated with the server
-    int jpegQualityLevel = -1;              // Tight JPEG quality level advertised (0..9); -1 = lossless only
-    bool audio = false;                     // generic RFB has none
-    bool files = false;                     // generic RFB has none
+    bool encrypted = false;               // transport is TLS (VeNCrypt)
+    bool serverIdentityVerified = false;  // certificate accepted by the pin callback
+    bool legacyPasswordAuth = false;      // VNC Authentication was used (not encryption)
+    bool appleAuth = false;               // Apple type 30/33 login with a macOS account (session itself unencrypted)
+    std::string serverKeySha256;          // Apple type 33: SHA-256 of the server's RSA public key (DER), hex
+    bool resize = false;                  // server sent ExtendedDesktopSize: SetDesktopSize possible
+    bool desktopSizeNotify = true;        // we follow server-initiated size changes
+    bool remoteCursor = false;            // server sent a Cursor pseudo-rect
+    bool clipboardText = true;            // Latin-1 cut text baseline
+    bool clipboardUtf8 = false;           // extended clipboard (UTF-8 text) negotiated with the server
+    int jpegQualityLevel = -1;            // Tight JPEG quality level advertised (0..9); -1 = lossless only
+    bool audio = false;                   // generic RFB has none
+    bool files = false;                   // generic RFB has none
     std::uint16_t width = 0, height = 0;
     PixelFormat wireFormat;
     std::string desktopName;
@@ -155,7 +167,7 @@ private:
 
 struct CredentialRequest {
     SecurityScheme scheme = SecurityScheme::VncAuth;
-    bool needUsername = false;       // *Plain subtypes
+    bool needUsername = false;  // *Plain subtypes
     bool transportEncrypted = false;
 };
 struct Credentials {
@@ -164,7 +176,7 @@ struct Credentials {
 };
 
 struct CertificateInfo {
-    std::string sha256Fingerprint;   // lowercase hex of the DER leaf certificate
+    std::string sha256Fingerprint;  // lowercase hex of the DER leaf certificate
     std::string subject, issuer;
     std::vector<std::uint8_t> der;
     bool chainTrustedBySystem = false;  // informational only; pinning decides
@@ -182,9 +194,10 @@ struct TlsRequest {
 // (SessionConfig::desktopSizeTimeout) or by the session failing. Client additionally reports requests
 // the session refused to send (not running, unsupported, invalid size, one already outstanding).
 struct DesktopSizeOutcome {
-    bool applied = false;               // the desktop now has exactly the requested size
-    Status status;                      // the reason when !applied
-    std::uint16_t serverStatus = 0;     // ExtendedDesktopSize status of a refusal (1 prohibited, 2 out of resources, 3 invalid layout)
+    bool applied = false;  // the desktop now has exactly the requested size
+    Status status;         // the reason when !applied
+    std::uint16_t serverStatus =
+        0;  // ExtendedDesktopSize status of a refusal (1 prohibited, 2 out of resources, 3 invalid layout)
     std::uint16_t requestedWidth = 0, requestedHeight = 0;
     std::uint16_t width = 0, height = 0;  // desktop size in effect once the request settled
 };
@@ -212,7 +225,7 @@ struct Stats {
     std::uint64_t bytesIn = 0, bytesOut = 0;
     std::uint64_t frames = 0, rects = 0;
     std::uint64_t rectsRaw = 0, rectsCopy = 0, rectsRre = 0, rectsHextile = 0, rectsZrle = 0, rectsTight = 0;
-    std::uint64_t rectsTightJpeg = 0;       // subset of rectsTight that was JPEG-compressed (lossy)
+    std::uint64_t rectsTightJpeg = 0;  // subset of rectsTight that was JPEG-compressed (lossy)
     std::uint64_t updateRequests = 0;
 };
 

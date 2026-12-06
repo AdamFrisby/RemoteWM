@@ -19,9 +19,9 @@
 namespace remotewm::rdp {
 
 struct ClipFileEntry {
-    std::string path;        // relative, UTF-8, '/'-separated ("dir/file.txt"); the wire uses '\\'
+    std::string path;  // relative, UTF-8, '/'-separated ("dir/file.txt"); the wire uses '\\'
     bool directory = false;
-    std::uint64_t size = 0;  // files only
+    std::uint64_t size = 0;    // files only
     std::int64_t mtimeNs = 0;  // 0 = unknown
     bool operator==(const ClipFileEntry&) const = default;
 };
@@ -34,10 +34,10 @@ public:
     virtual Status read(std::uint32_t index, std::uint64_t offset, std::span<std::uint8_t> out) = 0;
 };
 
-inline constexpr std::size_t kFileDescriptorBytes = 592;        // sizeof(FILEDESCRIPTORW)
-inline constexpr std::uint32_t kMaxClipFiles = 10000;           // ADR 0012 limit
-inline constexpr std::size_t kMaxClipPathUnits = 259;           // cFileName[260] incl. the terminator
-inline constexpr std::uint32_t kMaxFileContentsChunk = 8u << 20; // largest RANGE answer we produce
+inline constexpr std::size_t kFileDescriptorBytes = 592;          // sizeof(FILEDESCRIPTORW)
+inline constexpr std::uint32_t kMaxClipFiles = 10000;             // ADR 0012 limit
+inline constexpr std::size_t kMaxClipPathUnits = 259;             // cFileName[260] incl. the terminator
+inline constexpr std::uint32_t kMaxFileContentsChunk = 8u << 20;  // largest RANGE answer we produce
 inline constexpr const char* kFmtNameFileGroupW = "FileGroupDescriptorW";
 inline constexpr const char* kFmtNameDropEffect = "Preferred DropEffect";
 inline constexpr std::uint32_t kDropEffectCopy = 1;
@@ -48,7 +48,8 @@ Result<std::vector<std::uint8_t>> encodeFileGroupDescriptor(std::span<const Clip
 // Strict decoder for the server's list: count bounded by `maxEntries` and by the data length, names must be
 // NUL-terminated within cFileName, valid UTF-16, relative, without "." / ".." / empty components or control
 // characters. Sizes are taken only when FD_FILESIZE is set.
-Result<std::vector<ClipFileEntry>> decodeFileGroupDescriptor(std::span<const std::uint8_t> data, std::uint32_t maxEntries = kMaxClipFiles);
+Result<std::vector<ClipFileEntry>> decodeFileGroupDescriptor(std::span<const std::uint8_t> data,
+                                                             std::uint32_t maxEntries = kMaxClipFiles);
 
 // FILETIME (100 ns ticks since 1601) <-> Unix ns.
 std::uint64_t unixNsToFileTime(std::int64_t ns) noexcept;

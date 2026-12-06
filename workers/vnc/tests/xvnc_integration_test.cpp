@@ -1,9 +1,8 @@
 // Integration tests against a real TigerVNC Xvnc (GPL, run as a separate process only).
 // Verifies connect, framebuffer content, key + pointer injection, ExtendedDesktopSize resize,
 // VNC authentication and the VeNCrypt TLS paths. Skipped when Xvnc is not installed.
-#include <gtest/gtest.h>
-
 #include <arpa/inet.h>
+#include <gtest/gtest.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -31,7 +30,7 @@ namespace {
 
 struct Events : ISessionEvents {
     std::string password;
-    std::string pin;          // accept only this fingerprint when set
+    std::string pin;  // accept only this fingerprint when set
     bool acceptAny = false;
     std::mutex mu;
     std::string seenFingerprint;
@@ -64,7 +63,8 @@ template <typename Pred>
 bool eventually(Pred p, ms timeout = ms(10000)) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
-        if (p()) return true;
+        if (p())
+            return true;
         std::this_thread::sleep_for(ms(20));
     }
     return p();
@@ -73,9 +73,11 @@ bool eventually(Pred p, ms timeout = ms(10000)) {
 std::string run(const std::string& cmd) {
     std::string out;
     FILE* f = ::popen(cmd.c_str(), "r");
-    if (!f) return out;
+    if (!f)
+        return out;
     char buf[512];
-    while (std::fgets(buf, sizeof(buf), f)) out += buf;
+    while (std::fgets(buf, sizeof(buf), f))
+        out += buf;
     ::pclose(f);
     return out;
 }
@@ -100,14 +102,17 @@ protected:
     static int counter_;
 
     void SetUp() override {
-        if (::access("/usr/bin/Xvnc", X_OK) != 0) GTEST_SKIP() << "Xvnc not installed";
+        if (::access("/usr/bin/Xvnc", X_OK) != 0)
+            GTEST_SKIP() << "Xvnc not installed";
         display_ = 70 + (static_cast<int>(::getpid()) % 300) + counter_++;
         port_ = static_cast<std::uint16_t>(15900 + display_);
-        dir_ = fs::temp_directory_path() / ("remotewm-xvnc-" + std::to_string(::getpid()) + "-" + std::to_string(display_));
+        dir_ = fs::temp_directory_path() /
+               ("remotewm-xvnc-" + std::to_string(::getpid()) + "-" + std::to_string(display_));
         fs::create_directories(dir_);
     }
     void TearDown() override {
-        for (pid_t p : pids_) ::kill(p, SIGTERM);
+        for (pid_t p : pids_)
+            ::kill(p, SIGTERM);
         for (pid_t p : pids_) {
             int st = 0;
             ::waitpid(p, &st, 0);
@@ -126,7 +131,8 @@ protected:
             f = std::freopen("/dev/null", "w", stdout);
             ::setenv("DISPLAY", displayName().c_str(), 1);
             std::vector<char*> argv;
-            for (auto& a : args) argv.push_back(a.data());
+            for (auto& a : args)
+                argv.push_back(a.data());
             argv.push_back(nullptr);
             ::execvp(argv[0], argv.data());
             _exit(127);
@@ -136,8 +142,9 @@ protected:
     }
 
     bool startXvnc(const std::vector<std::string>& extra) {
-        std::vector<std::string> args = {"Xvnc", displayName(), "-rfbport", std::to_string(port_), "-localhost", "-geometry", "640x480",
-                                         "-depth", "24", "-AcceptSetDesktopSize=1", "-AlwaysShared=1"};
+        std::vector<std::string> args = {
+            "Xvnc",    displayName(), "-rfbport", std::to_string(port_),     "-localhost",     "-geometry",
+            "640x480", "-depth",      "24",       "-AcceptSetDesktopSize=1", "-AlwaysShared=1"};
         args.insert(args.end(), extra.begin(), extra.end());
         spawn(args, "xvnc.log");
         return eventually([&] { return portOpen(port_); }, ms(10000));
@@ -173,7 +180,8 @@ int XvncTest::counter_ = 0;
 
 std::size_t countColour(const MemoryFrameSink::Snapshot& s, Bgra c) {
     std::size_t n = 0;
-    for (Bgra p : s.pixels) n += p == c;
+    for (Bgra p : s.pixels)
+        n += p == c;
     return n;
 }
 
@@ -214,8 +222,9 @@ TEST_F(XvncTest, NoneAuthFramebufferInputAndResize) {
     // Pointer injection observed by the X server.
     client.sendPointer(123, 77, 0);
     const std::string env = "DISPLAY=" + displayName() + " ";
-    ASSERT_TRUE(eventually([&] { return run(env + "xdotool getmouselocation 2>/dev/null").find("x:123 y:77") != std::string::npos; }))
-        << run(env + "xdotool getmouselocation 2>&1");
+    ASSERT_TRUE(eventually([&] {
+        return run(env + "xdotool getmouselocation 2>/dev/null").find("x:123 y:77") != std::string::npos;
+    })) << run(env + "xdotool getmouselocation 2>&1");
 
     // Key injection observed by a real X client (xterm -> shell `read`).
     for (char ch : std::string("remotewm42ok")) {
@@ -229,10 +238,12 @@ TEST_F(XvncTest, NoneAuthFramebufferInputAndResize) {
         std::string line;
         std::getline(f, line);
         return line == "remotewm42ok";
-    })) << "typed file: " << run("cat '" + typed + "' 2>&1");
+    })) << "typed file: "
+        << run("cat '" + typed + "' 2>&1");
 
     // Resize via ExtendedDesktopSize / SetDesktopSize.
-    ASSERT_TRUE(eventually([&] { return client.capabilities().resize; })) << "server did not advertise ExtendedDesktopSize";
+    ASSERT_TRUE(eventually([&] { return client.capabilities().resize; }))
+        << "server did not advertise ExtendedDesktopSize";
     client.requestDesktopSize(800, 600);
     ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.width == 800 && s.height == 600; }, ms(10000)));
     EXPECT_NE(run(env + "xdpyinfo 2>/dev/null | grep dimensions").find("800x600"), std::string::npos);
@@ -251,12 +262,13 @@ TEST_F(XvncTest, NoneAuthFramebufferInputAndResize) {
     }
     ASSERT_TRUE(eventually([&] { return countColour(sink.snapshot(), 0xFF336699u) > 50000; }, ms(15000)));
     const auto st = client.stats();
-    std::printf("[xvnc] frames=%llu rects=%llu tight=%llu zrle=%llu hextile=%llu raw=%llu copy=%llu bytes_in=%llu cursor=%d\n",
-                static_cast<unsigned long long>(st.frames), static_cast<unsigned long long>(st.rects),
-                static_cast<unsigned long long>(st.rectsTight), static_cast<unsigned long long>(st.rectsZrle),
-                static_cast<unsigned long long>(st.rectsHextile), static_cast<unsigned long long>(st.rectsRaw),
-                static_cast<unsigned long long>(st.rectsCopy), static_cast<unsigned long long>(st.bytesIn),
-                client.capabilities().remoteCursor);
+    std::printf(
+        "[xvnc] frames=%llu rects=%llu tight=%llu zrle=%llu hextile=%llu raw=%llu copy=%llu bytes_in=%llu cursor=%d\n",
+        static_cast<unsigned long long>(st.frames), static_cast<unsigned long long>(st.rects),
+        static_cast<unsigned long long>(st.rectsTight), static_cast<unsigned long long>(st.rectsZrle),
+        static_cast<unsigned long long>(st.rectsHextile), static_cast<unsigned long long>(st.rectsRaw),
+        static_cast<unsigned long long>(st.rectsCopy), static_cast<unsigned long long>(st.bytesIn),
+        client.capabilities().remoteCursor);
     EXPECT_EQ(client.state(), SessionState::Running);
 }
 
@@ -271,11 +283,14 @@ TEST_F(XvncTest, SetDesktopSizeRefusedByServerPolicyIsSettledAsFailure) {
     cfg.session.policy.allowNone = true;
     Client client(cfg, sink, ev);
     ASSERT_TRUE(client.start().has_value());
-    ASSERT_TRUE(client.waitForState(SessionState::Running, ms(10000))) << client.failure().error.message << "\n" << xvncLog();
+    ASSERT_TRUE(client.waitForState(SessionState::Running, ms(10000))) << client.failure().error.message << "\n"
+                                                                       << xvncLog();
     ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(10000)));
-    ASSERT_TRUE(eventually([&] { return client.capabilities().resize; }, ms(3000))) << "Xvnc stopped advertising ExtendedDesktopSize";
+    ASSERT_TRUE(eventually([&] { return client.capabilities().resize; }, ms(3000)))
+        << "Xvnc stopped advertising ExtendedDesktopSize";
     client.requestDesktopSize(800, 600);
-    ASSERT_TRUE(eventually([&] { return !ev.settled().empty(); })) << "no outcome for a refused SetDesktopSize\n" << xvncLog();
+    ASSERT_TRUE(eventually([&] { return !ev.settled().empty(); })) << "no outcome for a refused SetDesktopSize\n"
+                                                                   << xvncLog();
     std::this_thread::sleep_for(ms(200));
     const auto outcomes = ev.settled();
     ASSERT_EQ(outcomes.size(), 1u);
@@ -296,7 +311,9 @@ class XvncEncodings : public XvncTest, public ::testing::WithParamInterface<std:
 // Each real encoding against a real server must reproduce the same pixels.
 TEST_P(XvncEncodings, EachEncodingDecodesRealServerOutput) {
     ASSERT_TRUE(startXvnc({"-SecurityTypes", "None"})) << xvncLog();
-    spawn({"xterm", "-bg", "#336699", "-fg", "#f0f0f0", "-geometry", "90x30+0+0", "-e", "sh", "-c", "ls -la /usr/bin | head -25; sleep 60"}, "xterm.log");
+    spawn({"xterm", "-bg", "#336699", "-fg", "#f0f0f0", "-geometry", "90x30+0+0", "-e", "sh", "-c",
+           "ls -la /usr/bin | head -25; sleep 60"},
+          "xterm.log");
     MemoryFrameSink sink;
     Events ev;
     auto cfg = config();
@@ -304,7 +321,8 @@ TEST_P(XvncEncodings, EachEncodingDecodesRealServerOutput) {
     cfg.session.encodings = {GetParam(), encoding::CopyRect, encoding::DesktopSize, encoding::LastRect};
     Client client(cfg, sink, ev);
     ASSERT_TRUE(client.start().has_value());
-    ASSERT_TRUE(eventually([&] { return countColour(sink.snapshot(), 0xFF336699u) > 50000; }, ms(15000))) << client.failure().error.message;
+    ASSERT_TRUE(eventually([&] { return countColour(sink.snapshot(), 0xFF336699u) > 50000; }, ms(15000)))
+        << client.failure().error.message;
     std::this_thread::sleep_for(ms(300));
     // Reference: a second connection using Raw only must see identical pixels.
     MemoryFrameSink rawSink;
@@ -317,25 +335,39 @@ TEST_P(XvncEncodings, EachEncodingDecodesRealServerOutput) {
     ASSERT_TRUE(eventually([&] { return sink.snapshot().pixels == rawSink.snapshot().pixels; }, ms(5000)));
     const auto st = client.stats();
     switch (GetParam()) {
-        case encoding::Tight: EXPECT_GT(st.rectsTight, 0u); break;
-        case encoding::ZRLE: EXPECT_GT(st.rectsZrle, 0u); break;
-        case encoding::Hextile: EXPECT_GT(st.rectsHextile, 0u); break;
-        case encoding::RRE: EXPECT_GT(st.rectsRre + st.rectsRaw, 0u); break;
-        default: EXPECT_GT(st.rectsRaw, 0u); break;
+        case encoding::Tight:
+            EXPECT_GT(st.rectsTight, 0u);
+            break;
+        case encoding::ZRLE:
+            EXPECT_GT(st.rectsZrle, 0u);
+            break;
+        case encoding::Hextile:
+            EXPECT_GT(st.rectsHextile, 0u);
+            break;
+        case encoding::RRE:
+            EXPECT_GT(st.rectsRre + st.rectsRaw, 0u);
+            break;
+        default:
+            EXPECT_GT(st.rectsRaw, 0u);
+            break;
     }
     EXPECT_EQ(client.state(), SessionState::Running);
 }
-INSTANTIATE_TEST_SUITE_P(Real, XvncEncodings, ::testing::Values(encoding::Raw, encoding::RRE, encoding::Hextile, encoding::ZRLE, encoding::Tight));
+INSTANTIATE_TEST_SUITE_P(Real, XvncEncodings,
+                         ::testing::Values(encoding::Raw, encoding::RRE, encoding::Hextile, encoding::ZRLE,
+                                           encoding::Tight));
 
 // Tight JPEG from a real server: TigerVNC only sends JPEG for photographic content, and only to a
 // client that advertised a quality level. Compared against a lossless (Raw) view of the same screen.
 TEST_F(XvncTest, TightJpegPhotographicContentMatchesLosslessView) {
-    if (!jpegAvailable()) GTEST_SKIP() << "engine built without libturbojpeg";
+    if (!jpegAvailable())
+        GTEST_SKIP() << "engine built without libturbojpeg";
     ASSERT_TRUE(startXvnc({"-SecurityTypes", "None"})) << xvncLog();
     const std::string image = (dir_ / "plasma.png").string();
     const std::string env = "DISPLAY=" + displayName() + " ";
     run("convert -size 640x480 plasma:fractal -depth 8 '" + image + "' 2>&1");
-    if (!fs::exists(image)) GTEST_SKIP() << "ImageMagick cannot render the test image";
+    if (!fs::exists(image))
+        GTEST_SKIP() << "ImageMagick cannot render the test image";
     spawn({"display", "-window", "root", image}, "display.log");
 
     auto distinctColours = [](const MemoryFrameSink::Snapshot& f) {
@@ -351,7 +383,8 @@ TEST_F(XvncTest, TightJpegPhotographicContentMatchesLosslessView) {
     Client rawClient(rawCfg, rawSink, ev2);
     ASSERT_TRUE(rawClient.start().has_value());
     if (!eventually([&] { return distinctColours(rawSink.snapshot()) > 5000; }, ms(15000)))
-        GTEST_SKIP() << "could not paint a photographic root window (colours: " << distinctColours(rawSink.snapshot()) << ")";
+        GTEST_SKIP() << "could not paint a photographic root window (colours: " << distinctColours(rawSink.snapshot())
+                     << ")";
 
     MemoryFrameSink sink;
     Events ev;
@@ -363,19 +396,24 @@ TEST_F(XvncTest, TightJpegPhotographicContentMatchesLosslessView) {
     EXPECT_EQ(client.capabilities().jpegQualityLevel, 8);
     auto meanError = [&] {
         const auto a = sink.snapshot(), b = rawSink.snapshot();
-        if (a.pixels.size() != b.pixels.size() || a.pixels.empty()) return 1e9;
+        if (a.pixels.size() != b.pixels.size() || a.pixels.empty())
+            return 1e9;
         double sum = 0;
         for (std::size_t i = 0; i < a.pixels.size(); ++i)
-            for (int sh : {0, 8, 16}) sum += std::abs(static_cast<int>((a.pixels[i] >> sh) & 0xFF) - static_cast<int>((b.pixels[i] >> sh) & 0xFF));
+            for (int sh : {0, 8, 16})
+                sum += std::abs(static_cast<int>((a.pixels[i] >> sh) & 0xFF) -
+                                static_cast<int>((b.pixels[i] >> sh) & 0xFF));
         return sum / (3.0 * static_cast<double>(a.pixels.size()));
     };
     ASSERT_TRUE(eventually([&] { return client.stats().rectsTightJpeg > 0 && meanError() < 6.0; }, ms(15000)))
-        << "jpeg rects=" << client.stats().rectsTightJpeg << " mean error=" << meanError() << " " << client.failure().error.message;
+        << "jpeg rects=" << client.stats().rectsTightJpeg << " mean error=" << meanError() << " "
+        << client.failure().error.message;
     const auto st = client.stats();
     std::printf("[xvnc/jpeg] tight rects=%llu of which jpeg=%llu, mean abs error vs raw=%.3f, colours=%zu\n",
-                static_cast<unsigned long long>(st.rectsTight), static_cast<unsigned long long>(st.rectsTightJpeg), meanError(),
-                distinctColours(rawSink.snapshot()));
-    for (Bgra p : sink.snapshot().pixels) ASSERT_EQ(p >> 24, 0xFFu);
+                static_cast<unsigned long long>(st.rectsTight), static_cast<unsigned long long>(st.rectsTightJpeg),
+                meanError(), distinctColours(rawSink.snapshot()));
+    for (Bgra p : sink.snapshot().pixels)
+        ASSERT_EQ(p >> 24, 0xFFu);
     EXPECT_EQ(client.state(), SessionState::Running);
 
     // Lossless-only client against the same screen: no JPEG, identical pixels.
@@ -385,7 +423,11 @@ TEST_F(XvncTest, TightJpegPhotographicContentMatchesLosslessView) {
     exactCfg.session.jpegQuality = -1;
     Client exact(exactCfg, exactSink, ev3);
     ASSERT_TRUE(exact.start().has_value());
-    ASSERT_TRUE(eventually([&] { return !exactSink.snapshot().pixels.empty() && exactSink.snapshot().pixels == rawSink.snapshot().pixels; }, ms(15000)));
+    ASSERT_TRUE(eventually(
+        [&] {
+            return !exactSink.snapshot().pixels.empty() && exactSink.snapshot().pixels == rawSink.snapshot().pixels;
+        },
+        ms(15000)));
     EXPECT_EQ(exact.stats().rectsTightJpeg, 0u);
     EXPECT_GT(exact.stats().rectsTight, 0u);
 }
@@ -393,16 +435,22 @@ TEST_F(XvncTest, TightJpegPhotographicContentMatchesLosslessView) {
 // Extended clipboard against TigerVNC: UTF-8 text beyond Latin-1 in both directions, observed by real
 // X clients (xterm pastes what we announce; we receive what is selected in an xterm).
 TEST_F(XvncTest, ExtendedClipboardUtf8BothWays) {
-    ASSERT_TRUE(startXvnc({"-SecurityTypes", "None", "-SendPrimary=1", "-SetPrimary=1", "-AcceptCutText=1", "-SendCutText=1"})) << xvncLog();
+    ASSERT_TRUE(
+        startXvnc({"-SecurityTypes", "None", "-SendPrimary=1", "-SetPrimary=1", "-AcceptCutText=1", "-SendCutText=1"}))
+        << xvncLog();
     const std::string pasted = (dir_ / "pasted.txt").string();
-    const std::string toRemote = "za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87-\xE2\x9C\x93-gr\xC3\xBC\xC3\x9F" "e";  // "zażółć-✓-grüße"
-    const std::string fromRemote = "\xC5\xBC\xC3\xB3\xC5\x82w-\xE2\x82\xAC-na\xC3\xAF" "f";                 // "żółw-€-naïf"
+    const std::string toRemote =
+        "za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87-\xE2\x9C\x93-gr\xC3\xBC\xC3\x9F"
+        "e";  // "zażółć-✓-grüße"
+    const std::string fromRemote =
+        "\xC5\xBC\xC3\xB3\xC5\x82w-\xE2\x82\xAC-na\xC3\xAF"
+        "f";  // "żółw-€-naïf"
     // Top xterm: every non-empty line typed/pasted into it lands in a file. Bottom xterm: shows a line to select.
-    spawn({"env", "LC_ALL=C.UTF-8", "xterm", "-u8", "-bg", "#336699", "-fg", "#f0f0f0", "-geometry", "80x10+0+0", "-e", "sh", "-c",
-           "while read line; do [ -n \"$line\" ] && printf '%s' \"$line\" > '" + pasted + "'; done"},
+    spawn({"env", "LC_ALL=C.UTF-8", "xterm", "-u8", "-bg", "#336699", "-fg", "#f0f0f0", "-geometry", "80x10+0+0", "-e",
+           "sh", "-c", "while read line; do [ -n \"$line\" ] && printf '%s' \"$line\" > '" + pasted + "'; done"},
           "xterm-a.log");
-    spawn({"env", "LC_ALL=C.UTF-8", "xterm", "-u8", "-bg", "#996633", "-fg", "#f0f0f0", "-geometry", "80x6+0+260", "-e", "sh", "-c",
-           "printf '" + fromRemote + "'; sleep 120"},
+    spawn({"env", "LC_ALL=C.UTF-8", "xterm", "-u8", "-bg", "#996633", "-fg", "#f0f0f0", "-geometry", "80x6+0+260", "-e",
+           "sh", "-c", "printf '" + fromRemote + "'; sleep 120"},
           "xterm-b.log");
     MemoryFrameSink sink;
     Events ev;
@@ -411,9 +459,14 @@ TEST_F(XvncTest, ExtendedClipboardUtf8BothWays) {
     Client client(cfg, sink, ev);
     ASSERT_TRUE(client.start().has_value());
     ASSERT_TRUE(client.waitForState(SessionState::Running, ms(10000))) << client.failure().error.message;
-    ASSERT_TRUE(eventually([&] { return client.capabilities().clipboardUtf8; })) << "TigerVNC did not negotiate the extended clipboard";
-    ASSERT_TRUE(eventually([&] { return countColour(sink.snapshot(), 0xFF336699u) > 20000 && countColour(sink.snapshot(), 0xFF996633u) > 10000; },
-                           ms(15000)));
+    ASSERT_TRUE(eventually([&] { return client.capabilities().clipboardUtf8; }))
+        << "TigerVNC did not negotiate the extended clipboard";
+    ASSERT_TRUE(eventually(
+        [&] {
+            return countColour(sink.snapshot(), 0xFF336699u) > 20000 &&
+                   countColour(sink.snapshot(), 0xFF996633u) > 10000;
+        },
+        ms(15000)));
 
     // Controller -> remote: announce, then middle-click paste in the top xterm (X PRIMARY, owned by Xvnc
     // on our behalf); Xvnc asks us for the text only now.
@@ -422,31 +475,40 @@ TEST_F(XvncTest, ExtendedClipboardUtf8BothWays) {
         std::ifstream f(pasted);
         return std::string(std::istreambuf_iterator<char>(f), {});
     };
-    ASSERT_TRUE(eventually([&] {
-        client.sendPointer(120, 60, 0);
-        client.sendPointer(120, 60, 2);  // middle button
-        client.sendPointer(120, 60, 0);
-        std::this_thread::sleep_for(ms(150));
-        client.sendKey(0xFF0D, true);
-        client.sendKey(0xFF0D, false);
-        std::this_thread::sleep_for(ms(150));
-        return pastedText().find(toRemote) != std::string::npos;
-    }, ms(10000))) << "pasted: '" << pastedText() << "'\n" << xvncLog();
+    ASSERT_TRUE(eventually(
+        [&] {
+            client.sendPointer(120, 60, 0);
+            client.sendPointer(120, 60, 2);  // middle button
+            client.sendPointer(120, 60, 0);
+            std::this_thread::sleep_for(ms(150));
+            client.sendKey(0xFF0D, true);
+            client.sendKey(0xFF0D, false);
+            std::this_thread::sleep_for(ms(150));
+            return pastedText().find(toRemote) != std::string::npos;
+        },
+        ms(10000)))
+        << "pasted: '" << pastedText() << "'\n"
+        << xvncLog();
     std::printf("[xvnc/clipboard] remote application received %zu bytes of UTF-8 intact\n", toRemote.size());
 
     // Remote -> controller: triple-click selects the line in the bottom xterm; Xvnc announces it, we fetch it.
     auto rstrip = [](std::string t) {
-        while (!t.empty() && (t.back() == '\n' || t.back() == '\r' || t.back() == ' ')) t.pop_back();
+        while (!t.empty() && (t.back() == '\n' || t.back() == '\r' || t.back() == ' '))
+            t.pop_back();
         return t;
     };
-    ASSERT_TRUE(eventually([&] {
-        for (int i = 0; i < 3; ++i) {
-            client.sendPointer(60, 270, 1);
-            client.sendPointer(60, 270, 0);
-        }
-        std::this_thread::sleep_for(ms(400));
-        return rstrip(sink.snapshot().cutText) == fromRemote;
-    }, ms(10000))) << "cut text: '" << sink.snapshot().cutText << "'\n" << xvncLog();
+    ASSERT_TRUE(eventually(
+        [&] {
+            for (int i = 0; i < 3; ++i) {
+                client.sendPointer(60, 270, 1);
+                client.sendPointer(60, 270, 0);
+            }
+            std::this_thread::sleep_for(ms(400));
+            return rstrip(sink.snapshot().cutText) == fromRemote;
+        },
+        ms(10000)))
+        << "cut text: '" << sink.snapshot().cutText << "'\n"
+        << xvncLog();
     std::printf("[xvnc/clipboard] controller received \"%s\"\n", rstrip(sink.snapshot().cutText).c_str());
     EXPECT_EQ(client.state(), SessionState::Running);
 }
@@ -454,7 +516,9 @@ TEST_F(XvncTest, ExtendedClipboardUtf8BothWays) {
 // SetVisibility.target_fps against a real server that always has something new to send.
 TEST_F(XvncTest, TargetFpsPacesARealBusyServer) {
     ASSERT_TRUE(startXvnc({"-SecurityTypes", "None"})) << xvncLog();
-    spawn({"xterm", "-bg", "#336699", "-fg", "#f0f0f0", "-geometry", "90x30+0+0", "-e", "sh", "-c", "while :; do date +%s%N; done"}, "xterm.log");
+    spawn({"xterm", "-bg", "#336699", "-fg", "#f0f0f0", "-geometry", "90x30+0+0", "-e", "sh", "-c",
+           "while :; do date +%s%N; done"},
+          "xterm.log");
     MemoryFrameSink sink(false);
     Events ev;
     auto cfg = config();
@@ -474,10 +538,11 @@ TEST_F(XvncTest, TargetFpsPacesARealBusyServer) {
     client.setTargetFps(0);
     std::this_thread::sleep_for(ms(300));
     const auto again = framesIn(ms(2000));
-    std::printf("[xvnc/fps] frames in 2 s: default %llu, target 5 fps %llu, default again %llu\n", static_cast<unsigned long long>(unpaced),
-                static_cast<unsigned long long>(paced), static_cast<unsigned long long>(again));
-    EXPECT_GE(unpaced, 30u);          // the screen really is busy
-    EXPECT_LE(paced, 12u);            // 10 expected; hard upper bound with slack
+    std::printf("[xvnc/fps] frames in 2 s: default %llu, target 5 fps %llu, default again %llu\n",
+                static_cast<unsigned long long>(unpaced), static_cast<unsigned long long>(paced),
+                static_cast<unsigned long long>(again));
+    EXPECT_GE(unpaced, 30u);  // the screen really is busy
+    EXPECT_LE(paced, 12u);    // 10 expected; hard upper bound with slack
     EXPECT_GE(paced, 6u);
     EXPECT_GE(again, 30u);
     EXPECT_EQ(client.state(), SessionState::Running);
@@ -492,7 +557,8 @@ TEST_F(XvncTest, VncAuthRightAndWrongPassword) {
         ev.password = "tiger42x";
         Client client(config(), sink, ev);
         ASSERT_TRUE(client.start().has_value());
-        ASSERT_TRUE(client.waitForState(SessionState::Running, ms(10000))) << client.failure().error.message << "\n" << xvncLog();
+        ASSERT_TRUE(client.waitForState(SessionState::Running, ms(10000))) << client.failure().error.message << "\n"
+                                                                           << xvncLog();
         ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(10000)));
         EXPECT_EQ(client.capabilities().security, SecurityScheme::VncAuth);
         EXPECT_TRUE(client.capabilities().legacyPasswordAuth);
@@ -511,13 +577,15 @@ TEST_F(XvncTest, VncAuthRightAndWrongPassword) {
 
 TEST_F(XvncTest, VeNCryptX509VncWithPinning) {
     const std::string cert = (dir_ / "cert.pem").string(), key = (dir_ / "key.pem").string();
-    run("openssl req -x509 -newkey rsa:2048 -nodes -keyout '" + key + "' -out '" + cert + "' -subj /CN=localhost -days 2 2>&1");
+    run("openssl req -x509 -newkey rsa:2048 -nodes -keyout '" + key + "' -out '" + cert +
+        "' -subj /CN=localhost -days 2 2>&1");
     ASSERT_TRUE(fs::exists(cert));
     std::string expected = run("openssl x509 -in '" + cert + "' -noout -fingerprint -sha256");
     expected = expected.substr(expected.find('=') + 1);
     std::string fp;
     for (char c : expected)
-        if (std::isxdigit(static_cast<unsigned char>(c))) fp.push_back(static_cast<char>(std::tolower(c)));
+        if (std::isxdigit(static_cast<unsigned char>(c)))
+            fp.push_back(static_cast<char>(std::tolower(c)));
     ASSERT_EQ(fp.size(), 64u);
     const std::string pwFile = writePasswordFile("tiger42x");
     if (!startXvnc({"-SecurityTypes", "X509Vnc", "-X509Cert", cert, "-X509Key", key, "-PasswordFile", pwFile}))
@@ -529,7 +597,8 @@ TEST_F(XvncTest, VeNCryptX509VncWithPinning) {
         ev.pin = fp;  // correct pin
         Client client(config(), sink, ev);
         ASSERT_TRUE(client.start().has_value());
-        ASSERT_TRUE(client.waitForState(SessionState::Running, ms(10000))) << client.failure().error.message << "\n" << xvncLog();
+        ASSERT_TRUE(client.waitForState(SessionState::Running, ms(10000))) << client.failure().error.message << "\n"
+                                                                           << xvncLog();
         ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(10000)));
         const auto caps = client.capabilities();
         EXPECT_EQ(caps.security, SecurityScheme::X509Vnc);
@@ -538,9 +607,10 @@ TEST_F(XvncTest, VeNCryptX509VncWithPinning) {
         EXPECT_EQ(ev.seenFingerprint, fp);
         client.sendPointer(50, 60, 0);
         const std::string env = "DISPLAY=" + displayName() + " ";
-        EXPECT_TRUE(eventually([&] { return run(env + "xdotool getmouselocation 2>/dev/null").find("x:50 y:60") != std::string::npos; }));
-        std::printf("[xvnc-tls] security=%s encrypted=%d fingerprint=%s frames=%llu\n", toString(caps.security), caps.encrypted,
-                    ev.seenFingerprint.c_str(), static_cast<unsigned long long>(client.stats().frames));
+        EXPECT_TRUE(eventually(
+            [&] { return run(env + "xdotool getmouselocation 2>/dev/null").find("x:50 y:60") != std::string::npos; }));
+        std::printf("[xvnc-tls] security=%s encrypted=%d fingerprint=%s frames=%llu\n", toString(caps.security),
+                    caps.encrypted, ev.seenFingerprint.c_str(), static_cast<unsigned long long>(client.stats().frames));
     }
     {
         MemoryFrameSink sink;
@@ -557,7 +627,8 @@ TEST_F(XvncTest, VeNCryptX509VncWithPinning) {
 
 TEST_F(XvncTest, VeNCryptAnonymousTlsVncRequiresOptIn) {
     const std::string pwFile = writePasswordFile("tiger42x");
-    if (!startXvnc({"-SecurityTypes", "TLSVnc", "-PasswordFile", pwFile})) GTEST_SKIP() << "Xvnc does not support TLSVnc: " << xvncLog();
+    if (!startXvnc({"-SecurityTypes", "TLSVnc", "-PasswordFile", pwFile}))
+        GTEST_SKIP() << "Xvnc does not support TLSVnc: " << xvncLog();
     {
         MemoryFrameSink sink;  // default policy refuses anonymous TLS
         Events ev;
@@ -577,7 +648,8 @@ TEST_F(XvncTest, VeNCryptAnonymousTlsVncRequiresOptIn) {
         ASSERT_TRUE(client.start().has_value());
         const bool ok = client.waitForState(SessionState::Running, ms(10000));
         if (!ok && client.failure().kind == FailureKind::TlsFailed)
-            GTEST_SKIP() << "anonymous TLS cipher suites not interoperable with this OpenSSL/GnuTLS pair: " << client.failure().error.message;
+            GTEST_SKIP() << "anonymous TLS cipher suites not interoperable with this OpenSSL/GnuTLS pair: "
+                         << client.failure().error.message;
         ASSERT_TRUE(ok) << client.failure().error.message << "\n" << xvncLog();
         ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 1; }, ms(10000)));
         EXPECT_TRUE(client.capabilities().encrypted);

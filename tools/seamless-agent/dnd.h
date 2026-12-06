@@ -46,9 +46,11 @@ public:
     std::vector<xcb_window_t> windows() const { return {srcWin_, catchWin_}; }
 
     // Drop: returns "" when started (done() follows exactly once) or an error token.
-    std::string startDrop(int rootX, int rootY, std::vector<std::string> paths, std::function<void(const std::string&)> done);
+    std::string startDrop(int rootX, int rootY, std::vector<std::string> paths,
+                          std::function<void(const std::string&)> done);
     // Drag-out: returns "" when started; done(error, paths) follows exactly once.
-    std::string startCatch(int rootX, int rootY, std::function<void(const std::string&, std::vector<std::string>)> done);
+    std::string startCatch(int rootX, int rootY,
+                           std::function<void(const std::string&, std::vector<std::string>)> done);
     // Ends a caught drag; done(error) follows exactly once.
     std::string endCatch(bool drop, std::function<void(const std::string&)> done);
     bool catching() const noexcept { return tgt_.state == TgtState::Caught; }
@@ -80,7 +82,8 @@ private:
         std::function<void(const std::string&, std::vector<std::string>)> caught;
         std::function<void(const std::string&)> ended;
     };
-    void send(xcb_window_t to, const char* type, std::uint32_t d0, std::uint32_t d1, std::uint32_t d2, std::uint32_t d3, std::uint32_t d4);
+    void send(xcb_window_t to, const char* type, std::uint32_t d0, std::uint32_t d1, std::uint32_t d2, std::uint32_t d3,
+              std::uint32_t d4);
     void finishSource(const std::string& error);
     void sendPosition();
     void answerSelection(const xcb_selection_request_event_t* req);

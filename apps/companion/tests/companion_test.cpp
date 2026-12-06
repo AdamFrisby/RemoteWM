@@ -1,17 +1,16 @@
 // Integration tests: real relay on loopback, real TLS, real UDP emission to a loopback port.
+#include <arpa/inet.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include "relay.h"
 #include "remotewm/companion_client/client.h"
@@ -40,7 +39,8 @@ struct UdpListener {
     ~UdpListener() { ::close(fd); }
     std::vector<std::uint8_t> recv(int timeoutMs) {
         pollfd p{fd, POLLIN, 0};
-        if (::poll(&p, 1, timeoutMs) <= 0) return {};
+        if (::poll(&p, 1, timeoutMs) <= 0)
+            return {};
         std::vector<std::uint8_t> buf(512);
         auto n = ::recv(fd, buf.data(), buf.size(), 0);
         buf.resize(n > 0 ? static_cast<std::size_t>(n) : 0);
@@ -48,7 +48,8 @@ struct UdpListener {
     }
     int drain(int timeoutMs = 150) {
         int n = 0;
-        while (!recv(timeoutMs).empty()) ++n;
+        while (!recv(timeoutMs).empty())
+            ++n;
         return n;
     }
 };
@@ -167,7 +168,8 @@ TEST_F(RelayTest, EnrolledControllerWakeEmitsMagicPacket) {
     EXPECT_EQ(h->unixTimeMs, clock_.load());
     EXPECT_THAT(h->implementedScopes,
                 testing::ElementsAre(cc::Scope::HealthRead, cc::Scope::RelayWake, cc::Scope::VirtualDesktopEnumerate,
-                                     cc::Scope::VirtualDesktopProject, cc::Scope::VirtualOutputManage, cc::Scope::SeamlessWindows));
+                                     cc::Scope::VirtualDesktopProject, cc::Scope::VirtualOutputManage,
+                                     cc::Scope::SeamlessWindows));
 
     const auto log = auditLog();
     EXPECT_THAT(log, HasSubstr("\"op\":\"wake\""));
@@ -202,7 +204,8 @@ TEST_F(RelayTest, EnrolmentCodeLockedOutAfterRepeatedFailures) {
     ASSERT_TRUE(code);
     auto id = cc::generateIdentity("guesser");
     cc::Client guesser(address_, *id);
-    for (int i = 0; i < 5; ++i) EXPECT_FALSE(guesser.enrol("1111-1111-1111-1111-1111-1111-1111-1111", "guesser"));
+    for (int i = 0; i < 5; ++i)
+        EXPECT_FALSE(guesser.enrol("1111-1111-1111-1111-1111-1111-1111-1111", "guesser"));
     EXPECT_EQ(guesser.enrol(*code, "guesser").error().code, ErrorCode::Unauthenticated);  // real code is now dead
 }
 
@@ -273,7 +276,8 @@ TEST_F(RelayTest, RateLimitEnforced) {
         opts.issuedAtUnixMs = clock_.load();
         return client.wake(approved_, opts);
     };
-    for (int i = 0; i < 3; ++i) EXPECT_TRUE(wakeNow()) << i;
+    for (int i = 0; i < 3; ++i)
+        EXPECT_TRUE(wakeNow()) << i;
     auto limited = wakeNow();
     ASSERT_FALSE(limited);
     EXPECT_EQ(limited.error().code, ErrorCode::ResourceExhausted);
@@ -296,16 +300,18 @@ TEST_F(RelayTest, ScopesAreEnforcedAndUnimplementedOnesAreUnsupported) {
 
     auto full = enrolled();
     // No scope has a generic operation (the implemented ones have dedicated messages): never fake success.
-    for (auto s : {cc::Scope::NotificationRead, cc::Scope::AudioCapture, cc::Scope::FileTransfer, cc::Scope::PowerActions,
-                   cc::Scope::ProcessJob, cc::Scope::SessionState, cc::Scope::VirtualDesktopEnumerate,
-                   cc::Scope::VirtualDesktopProject, cc::Scope::VirtualOutputManage, cc::Scope::SeamlessWindows}) {
+    for (auto s :
+         {cc::Scope::NotificationRead, cc::Scope::AudioCapture, cc::Scope::FileTransfer, cc::Scope::PowerActions,
+          cc::Scope::ProcessJob, cc::Scope::SessionState, cc::Scope::VirtualDesktopEnumerate,
+          cc::Scope::VirtualDesktopProject, cc::Scope::VirtualOutputManage, cc::Scope::SeamlessWindows}) {
         auto r = full.requestScope(s);
         ASSERT_FALSE(r) << cc::toString(s);
         EXPECT_EQ(r.error().code, ErrorCode::Unsupported) << cc::toString(s);
     }
     // Unimplemented scopes cannot even be granted; the implemented endpoint scopes can.
     for (int unimplemented : {3, 4, 5, 6, 7, 8})
-        EXPECT_EQ(store_->createEnrolmentCode({unimplemented}, std::chrono::seconds(60), clock_).error().code, ErrorCode::Unsupported);
+        EXPECT_EQ(store_->createEnrolmentCode({unimplemented}, std::chrono::seconds(60), clock_).error().code,
+                  ErrorCode::Unsupported);
     EXPECT_TRUE(store_->createEnrolmentCode({1, 9, 10, 11, 12, 13}, std::chrono::seconds(60), clock_));
 }
 
@@ -431,5 +437,5 @@ TEST(RelayConfigTest, ParsesExampleAndRejectsBadInput) {
     EXPECT_FALSE(RelayConfig::fromJson(R"({"allowed_endpoints":[{"mac":"nope"}]})"));
     EXPECT_FALSE(RelayConfig::fromJson(R"({"limits":{"wakes_per_minute_per_controller":100000}})"));
     EXPECT_FALSE(RelayConfig::fromJson(R"({"allowed_endpoint":[]})"));  // unknown key (typo) is an error
-    EXPECT_TRUE(RelayConfig::fromJson("{}")->allowed.empty());  // default: nothing may be woken
+    EXPECT_TRUE(RelayConfig::fromJson("{}")->allowed.empty());          // default: nothing may be woken
 }

@@ -1,3 +1,5 @@
+#include "remotewm/transfer/manifest.h"
+
 #include <gtest/gtest.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -5,7 +7,6 @@
 #include <cstring>
 #include <filesystem>
 
-#include "remotewm/transfer/manifest.h"
 #include "test_util.h"
 
 using namespace remotewm;
@@ -57,7 +58,8 @@ namespace {
 Manifest make(std::initializer_list<std::pair<const char*, bool>> items) {
     Manifest m;
     std::uint32_t id = 1;
-    for (auto [p, dir] : items) m.entries.push_back(Entry{id++, p, dir ? EntryKind::Directory : EntryKind::File, dir ? 0u : 10u, 0});
+    for (auto [p, dir] : items)
+        m.entries.push_back(Entry{id++, p, dir ? EntryKind::Directory : EntryKind::File, dir ? 0u : 10u, 0});
     return m;
 }
 }  // namespace
@@ -83,9 +85,9 @@ TEST(Validate, RejectsTraversalAndMalformedPaths) {
 
 TEST(Validate, RejectsDuplicatesOrphansAndBadIds) {
     EXPECT_FALSE(validateManifest(make({{"a", false}, {"a", false}})));
-    EXPECT_FALSE(validateManifest(make({{"d/x", false}})));                 // parent not listed
-    EXPECT_FALSE(validateManifest(make({{"d/x", false}, {"d", true}})));    // parent listed after
-    EXPECT_FALSE(validateManifest(make({{"d", false}, {"d/x", false}})));   // parent is a file
+    EXPECT_FALSE(validateManifest(make({{"d/x", false}})));                // parent not listed
+    EXPECT_FALSE(validateManifest(make({{"d/x", false}, {"d", true}})));   // parent listed after
+    EXPECT_FALSE(validateManifest(make({{"d", false}, {"d/x", false}})));  // parent is a file
     Manifest ids = make({{"a", false}, {"b", false}});
     ids.entries[1].id = 1;
     EXPECT_FALSE(validateManifest(ids));
@@ -99,16 +101,19 @@ TEST(Validate, RejectsDuplicatesOrphansAndBadIds) {
 TEST(Validate, Limits) {
     Limits l;
     l.maxEntries = 3;
-    EXPECT_EQ(validateManifest(make({{"a", false}, {"b", false}, {"c", false}, {"d", false}}), l).error().code, ErrorCode::ResourceExhausted);
+    EXPECT_EQ(validateManifest(make({{"a", false}, {"b", false}, {"c", false}, {"d", false}}), l).error().code,
+              ErrorCode::ResourceExhausted);
     l = Limits{};
     l.maxDepth = 2;
-    EXPECT_EQ(validateManifest(make({{"a", true}, {"a/b", true}, {"a/b/c", false}}), l).error().code, ErrorCode::ResourceExhausted);
+    EXPECT_EQ(validateManifest(make({{"a", true}, {"a/b", true}, {"a/b/c", false}}), l).error().code,
+              ErrorCode::ResourceExhausted);
     l = Limits{};
     Manifest longName = make({{"x", false}});
     longName.entries[0].path = std::string(256, 'n');
     EXPECT_EQ(validateManifest(longName, l).error().code, ErrorCode::ResourceExhausted);
     longName.entries[0].path.clear();
-    for (int i = 0; i < 128; ++i) longName.entries[0].path += "\xF0\x9F\x98\x80";  // 256 UTF-16 units, 128 code points
+    for (int i = 0; i < 128; ++i)
+        longName.entries[0].path += "\xF0\x9F\x98\x80";  // 256 UTF-16 units, 128 code points
     EXPECT_FALSE(validateManifest(longName, l));
     Manifest big = make({{"a", false}, {"b", false}});
     big.entries[0].size = (20ull << 30);
@@ -133,13 +138,15 @@ TEST(Build, RecursiveTreeSymlinksAndSpecialFilesSkipped) {
     auto built = buildManifest(paths);
     ASSERT_TRUE(built) << built.error().message;
     std::vector<std::string> names;
-    for (const auto& e : built->manifest.entries) names.push_back(e.path);
+    for (const auto& e : built->manifest.entries)
+        names.push_back(e.path);
     EXPECT_EQ(names, (std::vector<std::string>{"one.txt", "tree", "tree/sub", "tree/sub/three", "tree/two.bin"}));
     EXPECT_EQ(built->manifest.totalBytes(), 1010u);
     EXPECT_EQ(built->localPaths.size(), built->manifest.entries.size());
     EXPECT_EQ(built->localPaths[4], dir / "src/tree/two.bin");
     std::map<std::string, std::string> skipped;
-    for (const auto& s : built->skipped) skipped[std::filesystem::path(s.path).filename().string()] = s.reason;
+    for (const auto& s : built->skipped)
+        skipped[std::filesystem::path(s.path).filename().string()] = s.reason;
     EXPECT_EQ(skipped["link"], "symlink");
     EXPECT_EQ(skipped["dirlink"], "symlink");
     EXPECT_EQ(skipped["fifo"], "special_file");
@@ -159,7 +166,8 @@ TEST(Build, TopLevelCollisionsAndLimits) {
     EXPECT_EQ(built->manifest.entries[1].path, "report (2).txt");
     EXPECT_EQ(built->manifest.entries[2].path, "report (3).txt");
 
-    for (int i = 0; i < 20; ++i) writeFile(dir / ("many/f" + std::to_string(i)), {});
+    for (int i = 0; i < 20; ++i)
+        writeFile(dir / ("many/f" + std::to_string(i)), {});
     Limits l;
     l.maxEntries = 10;
     const std::vector<std::string> many = {dir / "many"};

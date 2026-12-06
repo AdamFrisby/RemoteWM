@@ -8,14 +8,21 @@ namespace remotewm::layout {
 ContentMapping computeFit(const FitParams& p) {
     ContentMapping m;
     m.remote = p.remote;
-    if (p.tile.w <= 0 || p.tile.h <= 0 || p.remote.w <= 0 || p.remote.h <= 0 || !(p.scale > 0)) return m;
+    if (p.tile.w <= 0 || p.tile.h <= 0 || p.remote.w <= 0 || p.remote.h <= 0 || !(p.scale > 0))
+        return m;
     const double rw = p.remote.w, rh = p.remote.h;
     double sx = 1, sy = 1;  // DIP per remote pixel
     switch (p.mode) {
-        case FitMode::Contain: sx = sy = std::min(p.tile.w / rw, p.tile.h / rh); break;
-        case FitMode::Cover: sx = sy = std::max(p.tile.w / rw, p.tile.h / rh); break;
+        case FitMode::Contain:
+            sx = sy = std::min(p.tile.w / rw, p.tile.h / rh);
+            break;
+        case FitMode::Cover:
+            sx = sy = std::max(p.tile.w / rw, p.tile.h / rh);
+            break;
         case FitMode::OneToOne:
-        case FitMode::SmartPan: sx = sy = 1.0 / p.scale; break;  // 1 remote px == 1 physical px
+        case FitMode::SmartPan:
+            sx = sy = 1.0 / p.scale;
+            break;  // 1 remote px == 1 physical px
         case FitMode::Stretch:
             sx = p.tile.w / rw;
             sy = p.tile.h / rh;
@@ -40,18 +47,24 @@ NormalizedPoint panForFocus(const FitParams& p, RemotePixelPoint focus) {
     q.pan = {0.5, 0.5};
     const ContentMapping m = computeFit(q);
     NormalizedPoint pan{0.5, 0.5};
-    if (!m.valid()) return pan;
+    if (!m.valid())
+        return pan;
     const double overX = p.tile.w - m.content.w, overY = p.tile.h - m.content.h;
-    if (overX < 0) pan.x = std::clamp((p.tile.w / 2 - (focus.x + 0.5) / m.remotePerDipX) / overX, 0.0, 1.0);
-    if (overY < 0) pan.y = std::clamp((p.tile.h / 2 - (focus.y + 0.5) / m.remotePerDipY) / overY, 0.0, 1.0);
+    if (overX < 0)
+        pan.x = std::clamp((p.tile.w / 2 - (focus.x + 0.5) / m.remotePerDipX) / overX, 0.0, 1.0);
+    if (overY < 0)
+        pan.y = std::clamp((p.tile.h / 2 - (focus.y + 0.5) / m.remotePerDipY) / overY, 0.0, 1.0);
     return pan;
 }
 
 std::optional<RemotePixelPoint> tileToRemote(const ContentMapping& m, TileLocalPoint p, bool clampOutside) {
-    if (!m.valid()) return std::nullopt;
-    if (!std::isfinite(p.x) || !std::isfinite(p.y)) return std::nullopt;
+    if (!m.valid())
+        return std::nullopt;
+    if (!std::isfinite(p.x) || !std::isfinite(p.y))
+        return std::nullopt;
     if (!m.visible.contains(p.x, p.y)) {
-        if (!clampOutside) return std::nullopt;  // letterbox / outside: not on remote (§13.2)
+        if (!clampOutside)
+            return std::nullopt;  // letterbox / outside: not on remote (§13.2)
         p.x = std::clamp(p.x, m.visible.x, m.visible.right());
         p.y = std::clamp(p.y, m.visible.y, m.visible.bottom());
     }
@@ -66,7 +79,8 @@ std::optional<RemotePixelPoint> tileToRemote(const ContentMapping& m, TileLocalP
 }
 
 TileLocalPoint remoteToTile(const ContentMapping& m, RemotePixelPoint r) {
-    if (!m.valid()) return {};
+    if (!m.valid())
+        return {};
     return TileLocalPoint{m.content.x + (r.x + 0.5) / m.remotePerDipX, m.content.y + (r.y + 0.5) / m.remotePerDipY};
 }
 
@@ -84,12 +98,19 @@ WorkspacePoint PointerTransform::dipToWorkspace(LocalDipPoint p) const {
 LocalDipPoint PointerTransform::workspaceToDip(WorkspacePoint p) const {
     return LocalDipPoint{p.x - displayLogical.x, p.y - displayLogical.y};
 }
-TileLocalPoint PointerTransform::workspaceToTile(WorkspacePoint p) const { return TileLocalPoint{p.x - tile.x, p.y - tile.y}; }
-WorkspacePoint PointerTransform::tileToWorkspace(TileLocalPoint p) const { return WorkspacePoint{p.x + tile.x, p.y + tile.y}; }
-bool PointerTransform::insideTile(WorkspacePoint p) const { return tile.contains(p.x, p.y); }
+TileLocalPoint PointerTransform::workspaceToTile(WorkspacePoint p) const {
+    return TileLocalPoint{p.x - tile.x, p.y - tile.y};
+}
+WorkspacePoint PointerTransform::tileToWorkspace(TileLocalPoint p) const {
+    return WorkspacePoint{p.x + tile.x, p.y + tile.y};
+}
+bool PointerTransform::insideTile(WorkspacePoint p) const {
+    return tile.contains(p.x, p.y);
+}
 
 std::optional<RemotePixelPoint> PointerTransform::workspaceToRemote(WorkspacePoint p, bool clampOutside) const {
-    if (!clampOutside && !insideTile(p)) return std::nullopt;
+    if (!clampOutside && !insideTile(p))
+        return std::nullopt;
     return tileToRemote(mapping, workspaceToTile(p), clampOutside);
 }
 std::optional<RemotePixelPoint> PointerTransform::physicalToRemote(PhysicalPixelPoint p, bool clampOutside) const {

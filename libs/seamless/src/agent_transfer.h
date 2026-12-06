@@ -18,8 +18,10 @@ public:
     TransferLink(AgentEndpoint endpoint, AgentClientOptions options, std::function<void(AgentClientEvent)> emit);
     ~TransferLink();
 
-    Result<transfer::TransferId> offer(transfer::Manifest manifest, std::shared_ptr<transfer::FileSource> source, bool speculative);
-    Status pull(const transfer::TransferId& id, std::shared_ptr<transfer::StagingRoot> root, transfer::ReceiverOptions options);
+    Result<transfer::TransferId> offer(transfer::Manifest manifest, std::shared_ptr<transfer::FileSource> source,
+                                       bool speculative);
+    Status pull(const transfer::TransferId& id, std::shared_ptr<transfer::StagingRoot> root,
+                transfer::ReceiverOptions options);
     Status cancel(const transfer::TransferId& id, const std::string& reason);
     std::shared_ptr<transfer::Receiver> receiver(const transfer::TransferId& id) const;
     bool connected() const;
@@ -56,11 +58,11 @@ private:
     std::condition_variable cv_;
     std::map<transfer::TransferId, Outgoing> out_;
     std::map<transfer::TransferId, Incoming> in_;
-    std::string control_;  // queued control messages (binary, already framed)
+    std::string control_;                    // queued control messages (binary, already framed)
     std::vector<AgentClientEvent> pending_;  // emitted without the lock held
     bool stopping_ = false, connected_ = false;
     std::uint64_t lastProgressMs_ = 0;
-    int wakeFd_ = -1;                 // owned by the holder captured in wake_ (receivers may outlive the link)
+    int wakeFd_ = -1;  // owned by the holder captured in wake_ (receivers may outlive the link)
     std::function<void()> wake_;
     std::thread thread_;
 };

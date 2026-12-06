@@ -19,9 +19,9 @@ struct SourceSelector {
 };
 
 enum class RebindPolicy : std::uint8_t {
-    StableIdOnly,              // only a unique stable provider id rebinds
-    StableIdOrMarker,          // also a unique companion marker (default)
-    AllowNameWithConfirmation, // additionally offer a unique same-name candidate, never automatic
+    StableIdOnly,               // only a unique stable provider id rebinds
+    StableIdOrMarker,           // also a unique companion marker (default)
+    AllowNameWithConfirmation,  // additionally offer a unique same-name candidate, never automatic
 };
 
 enum class RebindOutcome : std::uint8_t { Bound, NeedsConfirmation, Unbound };
@@ -29,15 +29,14 @@ const char* toString(RebindOutcome) noexcept;
 
 struct RebindResult {
     RebindOutcome outcome = RebindOutcome::Unbound;
-    std::optional<VirtualDesktopDescriptor> descriptor;   // Bound: the proven source
-    std::vector<VirtualDesktopDescriptor> candidates;     // NeedsConfirmation: user must choose
+    std::optional<VirtualDesktopDescriptor> descriptor;  // Bound: the proven source
+    std::vector<VirtualDesktopDescriptor> candidates;    // NeedsConfirmation: user must choose
     std::string reason;
 };
 
 // Pure. Never binds by ordinal alone, never substitutes the active desktop; any ambiguity
 // or missing proof yields Unbound (or NeedsConfirmation when policy allows offering names).
-RebindResult resolveSource(const SourceSelector& selector,
-                           const std::vector<VirtualDesktopDescriptor>& enumerated,
+RebindResult resolveSource(const SourceSelector& selector, const std::vector<VirtualDesktopDescriptor>& enumerated,
                            RebindPolicy policy = RebindPolicy::StableIdOrMarker);
 
 }  // namespace remotewm::projection

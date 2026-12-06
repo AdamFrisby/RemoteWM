@@ -26,13 +26,13 @@ namespace remotewm::stream {
 enum class Channel : std::uint8_t { Video, Feedback, Status, Input, Cursor, Config };
 
 struct TransportStats {
-    std::uint64_t bytesSent = 0, bytesReceived = 0;       // UDP payload bytes incl. all overhead
+    std::uint64_t bytesSent = 0, bytesReceived = 0;  // UDP payload bytes incl. all overhead
     std::uint64_t datagramsSent = 0, datagramsReceived = 0;
-    std::uint64_t rejected = 0;                           // failed authentication / parsing
-    std::uint64_t dropped = 0;                            // video dropped by the transport (stale / no room)
+    std::uint64_t rejected = 0;  // failed authentication / parsing
+    std::uint64_t dropped = 0;   // video dropped by the transport (stale / no room)
     std::uint64_t smoothedRttNs = 0;
-    std::uint64_t cwndBytes = 0;                          // QUIC only
-    std::uint64_t queuedVideo = 0;                        // currently waiting for pacing / congestion window
+    std::uint64_t cwndBytes = 0;    // QUIC only
+    std::uint64_t queuedVideo = 0;  // currently waiting for pacing / congestion window
 };
 
 class Transport {
@@ -59,7 +59,8 @@ public:
 
 protected:
     void deliver(std::span<const std::uint8_t> msg) {
-        if (handler_) handler_(msg);
+        if (handler_)
+            handler_(msg);
     }
     Handler handler_;
 };

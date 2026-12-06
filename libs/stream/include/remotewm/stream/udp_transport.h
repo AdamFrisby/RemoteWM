@@ -75,7 +75,7 @@ private:
     std::uint64_t rxHighest_ = 0;
     std::array<std::uint64_t, 16> rxWindow_{};  // 1024-bit sliding window below rxHighest_
     std::uint64_t lastRxNs_ = 0, nextHelloNs_ = 0;
-    std::vector<std::uint8_t> clientHello_, serverHello_;   // cached for retransmission
+    std::vector<std::uint8_t> clientHello_, serverHello_;  // cached for retransmission
     std::deque<std::array<std::uint8_t, 32>> seenClientNonces_;
     // pacing
     std::deque<std::vector<std::uint8_t>> videoQueue_;

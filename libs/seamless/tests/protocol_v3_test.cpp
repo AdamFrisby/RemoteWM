@@ -1,9 +1,9 @@
 // Protocol v3 (ADR 0010): round trips, v2 compatibility of the wire, limits and hostile input.
-#include "remotewm/seamless/protocol.h"
-
 #include <gtest/gtest.h>
 
 #include <random>
+
+#include "remotewm/seamless/protocol.h"
 
 using namespace remotewm::seamless;
 using remotewm::ErrorCode;
@@ -37,14 +37,16 @@ RemoteWindow v3Window() {
 }
 std::vector<std::uint8_t> bytes(std::size_t n, std::uint8_t seed = 1) {
     std::vector<std::uint8_t> v(n);
-    for (std::size_t i = 0; i < n; ++i) v[i] = static_cast<std::uint8_t>(seed + i * 7);
+    for (std::size_t i = 0; i < n; ++i)
+        v[i] = static_cast<std::uint8_t>(seed + i * 7);
     return v;
 }
 // Smallest thing pngDimensions accepts: signature + IHDR header with the given size.
 std::vector<std::uint8_t> fakePng(std::uint32_t w, std::uint32_t h) {
     std::vector<std::uint8_t> p = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
     for (std::uint32_t v : {w, h})
-        for (int s = 24; s >= 0; s -= 8) p.push_back(static_cast<std::uint8_t>(v >> s));
+        for (int s = 24; s >= 0; s -= 8)
+            p.push_back(static_cast<std::uint8_t>(v >> s));
     p.resize(64, 0);
     return p;
 }
@@ -59,18 +61,26 @@ TEST(ProtocolV3, WindowMetadataRoundTripsAndIsAbsentFromTheV2Wire) {
     // What a v1/v2 connection is sent: no v3 key at all, and the same bytes as before v3 existed for a window
     // without v3 data.
     const std::string v2 = encode(WindowChanged{5, w}, 2);
-    for (const char* key : {"\"class\"", "\"instance\"", "\"role\"", "transient_for", "\"min\"", "\"max\"", "\"inc\"", "\"base\"",
-                            "\"icon\"", "desktop_file", "focus_client", "urgent", "\"modal\":"})
+    for (const char* key : {"\"class\"", "\"instance\"", "\"role\"", "transient_for", "\"min\"", "\"max\"", "\"inc\"",
+                            "\"base\"", "\"icon\"", "desktop_file", "focus_client", "urgent", "\"modal\":"})
         EXPECT_EQ(v2.find(key), std::string::npos) << key << " leaked into the v2 wire: " << v2;
     auto v2back = parseAgentMessage(strip(v2));
     ASSERT_TRUE(v2back);
     RemoteWindow plain = w;
-    plain.wmClass.clear(); plain.wmInstance.clear(); plain.role.clear(); plain.transientFor = 0; plain.hints = {};
-    plain.iconSerial = 0; plain.desktopFile.clear(); plain.focusClient.clear(); plain.state.urgent = false;
+    plain.wmClass.clear();
+    plain.wmInstance.clear();
+    plain.role.clear();
+    plain.transientFor = 0;
+    plain.hints = {};
+    plain.iconSerial = 0;
+    plain.desktopFile.clear();
+    plain.focusClient.clear();
+    plain.state.urgent = false;
     EXPECT_EQ(std::get<WindowChanged>(*v2back).window, plain);
     RemoteWindow bare = plain;
     bare.state.modal = false;  // "modal":true is a v3 key
-    EXPECT_EQ(encode(WindowChanged{5, bare}, 3), encode(WindowChanged{5, bare}, 2)) << "default v3 values must be omitted";
+    EXPECT_EQ(encode(WindowChanged{5, bare}, 3), encode(WindowChanged{5, bare}, 2))
+        << "default v3 values must be omitted";
 
     DesktopSnapshot s;
     s.seq = 9;
@@ -133,25 +143,30 @@ TEST(ProtocolV3, ControllerHelloCarriesTheClientIdentity) {
     EXPECT_EQ(std::get<HelloAck>(*a).version, 3);
 
     const char* bad[] = {
-        R"({"type":"hello","req":1,"version":3})",                                                          // no client
+        R"({"type":"hello","req":1,"version":3})",  // no client
         R"({"type":"hello","req":1,"version":3,"client":"me"})",
-        R"({"type":"hello","req":1,"version":3,"client":{"name":"x","color":"#000000"}})",                   // no id
+        R"({"type":"hello","req":1,"version":3,"client":{"name":"x","color":"#000000"}})",  // no id
         R"({"type":"hello","req":1,"version":3,"client":{"id":"","name":"x","color":"#000000"}})",
-        R"({"type":"hello","req":1,"version":3,"client":{"id":"a b","name":"x","color":"#000000"}})",        // charset
+        R"({"type":"hello","req":1,"version":3,"client":{"id":"a b","name":"x","color":"#000000"}})",  // charset
         R"({"type":"hello","req":1,"version":3,"client":{"id":"a\"b","name":"x","color":"#000000"}})",
         R"({"type":"hello","req":1,"version":3,"client":{"id":"../x","name":"x","color":"#000000"}})",
-        R"({"type":"hello","req":1,"version":3,"client":{"id":"a","name":"x"}})",                            // no colour
+        R"({"type":"hello","req":1,"version":3,"client":{"id":"a","name":"x"}})",  // no colour
         R"({"type":"hello","req":1,"version":3,"client":{"id":"a","name":"x","color":"red"}})",
         R"({"type":"hello","req":1,"version":3,"client":{"id":"a","name":"x","color":"#12345g"}})",
         R"({"type":"hello","req":1,"version":3,"client":{"id":"a","name":"x","color":"#1234567"}})",
         R"({"type":"hello","req":1,"version":3,"client":{"id":"a","name":7,"color":"#123456"}})",
     };
-    for (const char* line : bad) EXPECT_FALSE(parseRequest(line)) << line;
+    for (const char* line : bad)
+        EXPECT_FALSE(parseRequest(line)) << line;
     const std::string longId(Limits{}.maxClientIdBytes + 1, 'a'), longName(Limits{}.maxClientNameBytes + 1, 'n');
-    EXPECT_FALSE(parseRequest(R"({"type":"hello","req":1,"version":3,"client":{"id":")" + longId + R"(","color":"#000000"}})"));
-    EXPECT_FALSE(parseRequest(R"({"type":"hello","req":1,"version":3,"client":{"id":"a","name":")" + longName + R"(","color":"#000000"}})"));
+    EXPECT_FALSE(
+        parseRequest(R"({"type":"hello","req":1,"version":3,"client":{"id":")" + longId + R"(","color":"#000000"}})"));
+    EXPECT_FALSE(parseRequest(R"({"type":"hello","req":1,"version":3,"client":{"id":"a","name":")" + longName +
+                              R"(","color":"#000000"}})"));
     // Display names are sanitised like titles (bidi override, control characters).
-    auto spoof = parseRequest("{\"type\":\"hello\",\"req\":1,\"version\":3,\"client\":{\"id\":\"a\",\"name\":\"ok\xE2\x80\xAE\\u0007x\",\"color\":\"#000000\"}}");
+    auto spoof = parseRequest(
+        "{\"type\":\"hello\",\"req\":1,\"version\":3,\"client\":{\"id\":\"a\",\"name\":\"ok\xE2\x80\xAE\\u0007x\","
+        "\"color\":\"#000000\"}}");
     ASSERT_TRUE(spoof);
     EXPECT_EQ(spoof->hello.client.name, "ok x");
 }
@@ -165,7 +180,8 @@ TEST(ProtocolV3, RequestsRoundTrip) {
     Request r;
     r.req = 5;
     r.window = 123;
-    for (auto k : {Request::Kind::Restore, Request::Kind::Fullscreen, Request::Kind::Unfullscreen, Request::Kind::GetIcon}) {
+    for (auto k :
+         {Request::Kind::Restore, Request::Kind::Fullscreen, Request::Kind::Unfullscreen, Request::Kind::GetIcon}) {
         r.kind = k;
         rt(r);
     }
@@ -194,14 +210,15 @@ TEST(ProtocolV3, RequestsRoundTrip) {
     rt(stats);
     // Intervals are clamped, never rejected.
     EXPECT_EQ(parseRequest(R"({"type":"subscribe_stats","req":1,"interval_ms":5})")->intervalMs, kMinStatsIntervalMs);
-    EXPECT_EQ(parseRequest(R"({"type":"subscribe_stats","req":1,"interval_ms":4000000000})")->intervalMs, kMaxStatsIntervalMs);
+    EXPECT_EQ(parseRequest(R"({"type":"subscribe_stats","req":1,"interval_ms":4000000000})")->intervalMs,
+              kMaxStatsIntervalMs);
 }
 
 TEST(ProtocolV3, HostileRequestsAreRejected) {
     const char* bad[] = {
-        R"({"type":"maximise","req":1})",                               // no window
+        R"({"type":"maximise","req":1})",  // no window
         R"({"type":"maximise","req":1,"id":0})",
-        R"({"type":"maximise","req":1,"id":5,"w":100})",                // half a work area
+        R"({"type":"maximise","req":1,"id":5,"w":100})",  // half a work area
         R"({"type":"maximise","req":1,"id":5,"w":-1,"h":5})",
         R"({"type":"maximise","req":1,"id":5,"w":40000,"h":5})",
         R"({"type":"maximise","req":1,"id":5,"w":1.5,"h":5})",
@@ -214,24 +231,27 @@ TEST(ProtocolV3, HostileRequestsAreRejected) {
         R"({"type":"launch","req":1})",
         R"({"type":"launch","req":1,"app":7})",
         R"({"type":"launch","req":1,"app":""})",
-        R"({"type":"launch","req":1,"app":"xterm"})",                      // not an id
+        R"({"type":"launch","req":1,"app":"xterm"})",  // not an id
         R"({"type":"launch","req":1,"app":".desktop"})",
-        R"({"type":"launch","req":1,"app":"../../bin/sh.desktop"})",       // path
+        R"({"type":"launch","req":1,"app":"../../bin/sh.desktop"})",  // path
         R"({"type":"launch","req":1,"app":"/usr/share/applications/x.desktop"})",
         R"({"type":"launch","req":1,"app":"a b.desktop"})",
         R"({"type":"launch","req":1,"app":"a\u0000b.desktop"})",
         R"({"type":"launch","req":1,"app":"a\nb.desktop"})",
         R"({"type":"launch","req":1,"app":".hidden.desktop"})",
         R"({"type":"launch","req":1,"app":"sh -c reboot;.desktop"})",
-        R"({"type":"launch","req":1,"app":"xterm.desktop","cmd":"rm -rf /","app":"rm -rf /"})",  // last duplicate wins: invalid
+        R"({"type":"launch","req":1,"app":"xterm.desktop","cmd":"rm -rf /","app":"rm -rf /"})",  // last duplicate wins:
+                                                                                                 // invalid
         R"({"type":"subscribe_stats","req":1})",
         R"({"type":"subscribe_stats","req":1,"interval_ms":-1})",
         R"({"type":"subscribe_stats","req":1,"interval_ms":"2000"})",
-        R"({"type":"exec","req":1,"cmd":"xterm"})",                         // there is no arbitrary-command request
+        R"({"type":"exec","req":1,"cmd":"xterm"})",  // there is no arbitrary-command request
         R"({"type":"launch_command","req":1,"argv":["sh"]})",
     };
-    for (const char* line : bad) EXPECT_FALSE(parseRequest(line)) << line;
-    EXPECT_FALSE(parseRequest(R"({"type":"launch","req":1,"app":")" + std::string(Limits{}.maxDesktopIdBytes, 'a') + R"(.desktop"})"));
+    for (const char* line : bad)
+        EXPECT_FALSE(parseRequest(line)) << line;
+    EXPECT_FALSE(parseRequest(R"({"type":"launch","req":1,"app":")" + std::string(Limits{}.maxDesktopIdBytes, 'a') +
+                              R"(.desktop"})"));
     EXPECT_TRUE(validDesktopId("org.gnome.Calculator.desktop"));
     EXPECT_FALSE(validDesktopId("org.gnome.Calculator"));
     // Extra members of a launch request are ignored, never executed: only "app" is read.
@@ -258,7 +278,8 @@ TEST(ProtocolV3, PresenceAndFocusOwnerRoundTripAndLimits) {
     EXPECT_EQ(std::get<FocusOwner>(*parseAgentMessage(strip(encode(FocusOwner{1, "not valid!"})))).client, "");
 
     std::string many = R"({"type":"presence","clients":[)";
-    for (std::size_t i = 0; i <= Limits{}.maxClients; ++i) many += std::string(i ? "," : "") + R"({"id":"c)" + std::to_string(i) + R"("})";
+    for (std::size_t i = 0; i <= Limits{}.maxClients; ++i)
+        many += std::string(i ? "," : "") + R"({"id":"c)" + std::to_string(i) + R"("})";
     many += "]}";
     auto tooMany = parseAgentMessage(many);
     ASSERT_FALSE(tooMany);
@@ -287,12 +308,15 @@ TEST(ProtocolV3, PresenceAndFocusOwnerRoundTripAndLimits) {
         R"({"type":"window_added","window":{"id":1,"x":0,"y":0,"w":1,"h":1,"transient_for":-5}})",
         R"({"type":"window_added","window":{"id":1,"x":0,"y":0,"w":1,"h":1,"role":5}})",
     };
-    for (const char* line : bad) EXPECT_FALSE(parseAgentMessage(line)) << line;
+    for (const char* line : bad)
+        EXPECT_FALSE(parseAgentMessage(line)) << line;
     const std::string longRole(Limits{}.maxRoleBytes + 1, 'r');
-    EXPECT_FALSE(parseAgentMessage(R"({"type":"window_added","window":{"id":1,"x":0,"y":0,"w":1,"h":1,"role":")" + longRole + R"("}})"));
+    EXPECT_FALSE(parseAgentMessage(R"({"type":"window_added","window":{"id":1,"x":0,"y":0,"w":1,"h":1,"role":")" +
+                                   longRole + R"("}})"));
     // Metadata strings are display text: sanitised.
-    auto w = parseAgentMessage("{\"type\":\"window_added\",\"window\":{\"id\":1,\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"class\":\"a\\u0007b\","
-                               "\"transient_for\":1}}");
+    auto w = parseAgentMessage(
+        "{\"type\":\"window_added\",\"window\":{\"id\":1,\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"class\":\"a\\u0007b\","
+        "\"transient_for\":1}}");
     ASSERT_TRUE(w);
     EXPECT_EQ(std::get<WindowAdded>(*w).window.wmClass, "a b");
     EXPECT_EQ(std::get<WindowAdded>(*w).window.transientFor, 0u) << "a window cannot be transient for itself";
@@ -332,10 +356,13 @@ TEST(ProtocolV3, Base64IsStrict) {
         auto out = base64Decode(base64Encode(in), n);
         ASSERT_TRUE(out) << n;
         EXPECT_EQ(*out, in);
-        if (n > 0) { EXPECT_FALSE(base64Decode(base64Encode(in), n - 1)) << "cap " << n - 1; }
+        if (n > 0) {
+            EXPECT_FALSE(base64Decode(base64Encode(in), n - 1)) << "cap " << n - 1;
+        }
     }
     EXPECT_EQ(base64Encode(std::vector<std::uint8_t>{'f', 'o', 'o', 'b', 'a'}), "Zm9vYmE=");
-    for (const char* bad : {"Zm9v\n", "Zm9", "Zm=v", "Z===", "====", "Zm9v=", "Zh==", "Zm9=", " m9v", "Zm9v Zm9v", "Zm-_"})
+    for (const char* bad :
+         {"Zm9v\n", "Zm9", "Zm=v", "Z===", "====", "Zm9v=", "Zh==", "Zm9=", " m9v", "Zm9v Zm9v", "Zm-_"})
         EXPECT_FALSE(base64Decode(bad, 100)) << bad;
     EXPECT_TRUE(base64Decode("Zg==", 100));
     EXPECT_EQ(base64Decode(std::string(4000, 'A'), 100).error().code, ErrorCode::ResourceExhausted);
@@ -391,8 +418,10 @@ TEST(ProtocolV3, AppCatalogueRoundTripPagingAndLimits) {
     EXPECT_LT(std::get<AppList>(*some).apps.size(), 400u);
 
     auto app = [](const std::string& body) { return R"({"type":"apps","req":1,"apps":[)" + body + "]}"; };
-    const std::string png = base64Encode(fakePng(48, 48)), bigPng = base64Encode(fakePng(256, 256)), raw = base64Encode(bytes(4 * 4 * 4));
-    EXPECT_TRUE(parseAgentMessage(app(R"({"id":"a.desktop","name":"A","icon_format":"png","icon_w":48,"icon_h":48,"icon":")" + png + "\"}")));
+    const std::string png = base64Encode(fakePng(48, 48)), bigPng = base64Encode(fakePng(256, 256)),
+                      raw = base64Encode(bytes(4 * 4 * 4));
+    EXPECT_TRUE(parseAgentMessage(
+        app(R"({"id":"a.desktop","name":"A","icon_format":"png","icon_w":48,"icon_h":48,"icon":")" + png + "\"}")));
     const std::string bad[] = {
         R"({"type":"apps","req":1})",
         R"({"type":"apps","req":1,"apps":{}})",
@@ -403,23 +432,28 @@ TEST(ProtocolV3, AppCatalogueRoundTripPagingAndLimits) {
         app(R"({"id":"a.desktop","name":5})"),
         app(R"({"id":"a.desktop","categories":"Network"})"),
         app(R"({"id":"a.desktop","categories":[1]})"),
-        app(R"({"id":"a.desktop"},{"id":"a.desktop"})"),                                                          // duplicate
-        app(R"({"id":"a.desktop","icon_format":"png","icon_w":48,"icon_h":48,"icon":")" + raw + "\"}"),             // not a PNG
-        app(R"({"id":"a.desktop","icon_format":"png","icon_w":48,"icon_h":48,"icon":")" + bigPng + "\"}"),          // IHDR says 256
-        app(R"({"id":"a.desktop","icon_format":"png","icon_w":256,"icon_h":256,"icon":")" + bigPng + "\"}"),        // > 64
+        app(R"({"id":"a.desktop"},{"id":"a.desktop"})"),                                                 // duplicate
+        app(R"({"id":"a.desktop","icon_format":"png","icon_w":48,"icon_h":48,"icon":")" + raw + "\"}"),  // not a PNG
+        app(R"({"id":"a.desktop","icon_format":"png","icon_w":48,"icon_h":48,"icon":")" + bigPng +
+            "\"}"),  // IHDR says 256
+        app(R"({"id":"a.desktop","icon_format":"png","icon_w":256,"icon_h":256,"icon":")" + bigPng + "\"}"),  // > 64
         app(R"({"id":"a.desktop","icon_format":"svg","icon_w":4,"icon_h":4,"icon":")" + raw + "\"}"),
-        app(R"({"id":"a.desktop","icon_w":4,"icon_h":4,"icon":")" + raw + "\"}"),                                   // no format
-        app(R"({"id":"a.desktop","icon_format":"argb32","icon":")" + raw + "\"}"),                                  // no size
+        app(R"({"id":"a.desktop","icon_w":4,"icon_h":4,"icon":")" + raw + "\"}"),   // no format
+        app(R"({"id":"a.desktop","icon_format":"argb32","icon":")" + raw + "\"}"),  // no size
         app(R"({"id":"a.desktop","icon_format":"argb32","icon_w":4,"icon_h":5,"icon":")" + raw + "\"}"),
         app(R"({"id":"a.desktop","icon_format":"argb32","icon_w":4,"icon_h":4,"icon":"@@@@"})"),
     };
-    for (const auto& line2 : bad) EXPECT_FALSE(parseAgentMessage(line2)) << line2.substr(0, 200);
-    EXPECT_FALSE(parseAgentMessage(app(R"({"id":"a.desktop","name":")" + std::string(Limits{}.maxAppNameBytes + 1, 'n') + "\"}")));
+    for (const auto& line2 : bad)
+        EXPECT_FALSE(parseAgentMessage(line2)) << line2.substr(0, 200);
+    EXPECT_FALSE(parseAgentMessage(
+        app(R"({"id":"a.desktop","name":")" + std::string(Limits{}.maxAppNameBytes + 1, 'n') + "\"}")));
     std::string cats;
-    for (std::size_t i = 0; i <= Limits{}.maxAppCategories; ++i) cats += std::string(i ? "," : "") + "\"C\"";
+    for (std::size_t i = 0; i <= Limits{}.maxAppCategories; ++i)
+        cats += std::string(i ? "," : "") + "\"C\"";
     EXPECT_FALSE(parseAgentMessage(app(R"({"id":"a.desktop","categories":[)" + cats + "]}")));
     std::string many;
-    for (std::size_t i = 0; i <= Limits{}.maxAppsPerMessage; ++i) many += std::string(i ? "," : "") + R"({"id":"a)" + std::to_string(i) + R"(.desktop"})";
+    for (std::size_t i = 0; i <= Limits{}.maxAppsPerMessage; ++i)
+        many += std::string(i ? "," : "") + R"({"id":"a)" + std::to_string(i) + R"(.desktop"})";
     EXPECT_EQ(parseAgentMessage(app(many)).error().code, ErrorCode::ResourceExhausted);
     // Names are display text.
     auto spoof = parseAgentMessage(app("{\"id\":\"a.desktop\",\"name\":\"Safe\xE2\x80\xAEx\"}"));
@@ -429,10 +463,15 @@ TEST(ProtocolV3, AppCatalogueRoundTripPagingAndLimits) {
 
 TEST(ProtocolV3, StatsRoundTripAndHostileStats) {
     HostStats s;
-    s.load1 = 0.42; s.load5 = 0.3; s.load15 = 12.25;
+    s.load1 = 0.42;
+    s.load5 = 0.3;
+    s.load15 = 12.25;
     s.cpus = 16;
     s.cpuPercent = 7.5;
-    s.memTotal = 67430191104ull; s.memAvailable = 31234567168ull; s.swapTotal = 8589930496ull; s.swapFree = 8589930496ull;
+    s.memTotal = 67430191104ull;
+    s.memAvailable = 31234567168ull;
+    s.swapTotal = 8589930496ull;
+    s.swapFree = 8589930496ull;
     s.uptimeSeconds = 1234567;
     s.hostname = "build-box";
     s.windows = 12;
@@ -466,7 +505,8 @@ TEST(ProtocolV3, StatsRoundTripAndHostileStats) {
         R"({"type":"stats","load":[0.1,0.2,0.3],"mem_total":99999999999999999999})",
         R"({"type":"stats","load":[0.1,0.2,0.3],"hostname":5})",
     };
-    for (const char* line : bad) EXPECT_FALSE(parseAgentMessage(line)) << line;
+    for (const char* line : bad)
+        EXPECT_FALSE(parseAgentMessage(line)) << line;
     EXPECT_FALSE(parseAgentMessage(R"({"type":"stats","load":[0,0,0],"hostname":")" + std::string(300, 'h') + "\"}"));
 }
 
@@ -515,9 +555,12 @@ TEST(ProtocolV3, MutatedMessagesNeverEscapeTheLimits) {
     HostStats st;
     st.hostname = "h";
     const std::vector<std::string> agentSeeds = {
-        strip(encode(WindowAdded{1, v3Window()})), strip(encode(Presence{{{"a", "A", "#000000", true, true}}})),
-        strip(encode(FocusOwner{5, "a"})),         strip(encode(WindowIcon{1, 5, 2, 2, 2, bytes(16)})),
-        strip(encode(apps)),                       strip(encode(st)),
+        strip(encode(WindowAdded{1, v3Window()})),
+        strip(encode(Presence{{{"a", "A", "#000000", true, true}}})),
+        strip(encode(FocusOwner{5, "a"})),
+        strip(encode(WindowIcon{1, 5, 2, 2, 2, bytes(16)})),
+        strip(encode(apps)),
+        strip(encode(st)),
     };
     const std::vector<std::string> requestSeeds = {strip(encode(hello)), strip(encode(launch)), strip(encode(maxi))};
     std::mt19937 rng(20261205);
@@ -528,10 +571,18 @@ TEST(ProtocolV3, MutatedMessagesNeverEscapeTheLimits) {
         for (int i = 0; i < edits && !s.empty(); ++i) {
             const std::size_t at = rng() % s.size();
             switch (rng() % 4) {
-                case 0: s[at] = alphabet[rng() % (sizeof alphabet - 1)]; break;
-                case 1: s.erase(at, 1 + rng() % 3); break;
-                case 2: s.insert(at, 1, alphabet[rng() % (sizeof alphabet - 1)]); break;
-                default: s.insert(at, s.substr(at, rng() % 24)); break;
+                case 0:
+                    s[at] = alphabet[rng() % (sizeof alphabet - 1)];
+                    break;
+                case 1:
+                    s.erase(at, 1 + rng() % 3);
+                    break;
+                case 2:
+                    s.insert(at, 1, alphabet[rng() % (sizeof alphabet - 1)]);
+                    break;
+                default:
+                    s.insert(at, s.substr(at, rng() % 24));
+                    break;
             }
         }
         return s;
@@ -543,7 +594,8 @@ TEST(ProtocolV3, MutatedMessagesNeverEscapeTheLimits) {
             if (auto* ic = std::get_if<WindowIcon>(&*m)) {
                 ASSERT_LE(ic->width, lim.maxIconExtent);
                 ASSERT_LE(ic->height, lim.maxIconExtent);
-                ASSERT_EQ(ic->argb.size(), static_cast<std::size_t>(ic->width) * static_cast<std::size_t>(ic->height) * 4);
+                ASSERT_EQ(ic->argb.size(),
+                          static_cast<std::size_t>(ic->width) * static_cast<std::size_t>(ic->height) * 4);
             } else if (auto* l = std::get_if<AppList>(&*m)) {
                 for (const auto& a : l->apps) {
                     ASSERT_TRUE(validDesktopId(a.id));
@@ -551,7 +603,8 @@ TEST(ProtocolV3, MutatedMessagesNeverEscapeTheLimits) {
                     ASSERT_LE(a.categories.size(), lim.maxAppCategories);
                 }
             } else if (auto* p = std::get_if<Presence>(&*m)) {
-                for (const auto& c : p->clients) ASSERT_TRUE(validClientId(c.id));
+                for (const auto& c : p->clients)
+                    ASSERT_TRUE(validClientId(c.id));
             } else if (auto* f = std::get_if<FocusOwner>(&*m)) {
                 ASSERT_TRUE(f->client.empty() || validClientId(f->client));
             } else if (auto* w = std::get_if<WindowAdded>(&*m)) {
@@ -565,13 +618,19 @@ TEST(ProtocolV3, MutatedMessagesNeverEscapeTheLimits) {
         }
         if (auto r = parseRequest(mutate(requestSeeds[rng() % requestSeeds.size()]), lim)) {
             ++accepted;
-            if (r->kind == Request::Kind::Launch) { ASSERT_TRUE(validDesktopId(r->app)) << r->app; }
+            if (r->kind == Request::Kind::Launch) {
+                ASSERT_TRUE(validDesktopId(r->app)) << r->app;
+            }
             if (r->kind == Request::Kind::Hello && r->hello.version >= 3) {
                 ASSERT_TRUE(validClientId(r->hello.client.id));
                 ASSERT_TRUE(validClientColor(r->hello.client.color));
             }
-            if (r->kind == Request::Kind::Maximise) { ASSERT_LE(r->rect.w, lim.maxDimension); ASSERT_GE(r->rect.w, 0); }
+            if (r->kind == Request::Kind::Maximise) {
+                ASSERT_LE(r->rect.w, lim.maxDimension);
+                ASSERT_GE(r->rect.w, 0);
+            }
         }
     }
-    EXPECT_GT(accepted, 100) << "the mutations should leave some messages valid, or the bounds checks above prove nothing";
+    EXPECT_GT(accepted, 100)
+        << "the mutations should leave some messages valid, or the bounds checks above prove nothing";
 }

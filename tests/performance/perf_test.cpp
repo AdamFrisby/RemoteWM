@@ -5,6 +5,15 @@
 // The soak variant additionally SIGKILLs a worker every few seconds and asserts that nothing
 // leaks: shm rings, file descriptors, processes, memory.
 // These are sanity bounds for a mock workload, not the qualified-hardware benchmark.
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <QThread>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -17,17 +26,6 @@
 #include <sstream>
 #include <string>
 #include <vector>
-
-#include <unistd.h>
-
-#include <gtest/gtest.h>
-
-#include <QCoreApplication>
-#include <QElapsedTimer>
-#include <QFile>
-#include <QProcess>
-#include <QTemporaryDir>
-#include <QThread>
 
 #include "core_api.pb.h"
 #include "remotewm/base/ids.h"
@@ -43,7 +41,8 @@ constexpr int kSessions = 8;
 
 std::uint64_t nowNs() {
     return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
 }
 
 int envInt(const char* name, int def) {
@@ -57,7 +56,8 @@ bool waitFor(const std::function<bool()>& pred, int timeoutMs) {
     QElapsedTimer t;
     t.start();
     while (t.elapsed() < timeoutMs) {
-        if (pred()) return true;
+        if (pred())
+            return true;
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
         QThread::msleep(1);
     }
@@ -66,7 +66,7 @@ bool waitFor(const std::function<bool()>& pred, int timeoutMs) {
 
 // ---- /proc sampling ----
 struct ProcSample {
-    double cpuSeconds = 0;   // utime + stime
+    double cpuSeconds = 0;  // utime + stime
     long rssKb = 0, peakKb = 0;
     int fds = 0, threads = 0;
 };
@@ -80,17 +80,23 @@ ProcSample sample(qint64 pid) {
         std::istringstream rest(line.substr(close + 2));
         std::string field;
         std::vector<std::string> f;
-        while (rest >> field) f.push_back(field);
-        if (f.size() > 12) s.cpuSeconds = (std::stod(f[11]) + std::stod(f[12])) / static_cast<double>(sysconf(_SC_CLK_TCK));
+        while (rest >> field)
+            f.push_back(field);
+        if (f.size() > 12)
+            s.cpuSeconds = (std::stod(f[11]) + std::stod(f[12])) / static_cast<double>(sysconf(_SC_CLK_TCK));
     }
     std::ifstream status("/proc/" + std::to_string(pid) + "/status");
     while (std::getline(status, line)) {
-        if (line.rfind("VmRSS:", 0) == 0) s.rssKb = std::stol(line.substr(6));
-        else if (line.rfind("VmHWM:", 0) == 0) s.peakKb = std::stol(line.substr(6));
-        else if (line.rfind("Threads:", 0) == 0) s.threads = static_cast<int>(std::stol(line.substr(8)));
+        if (line.rfind("VmRSS:", 0) == 0)
+            s.rssKb = std::stol(line.substr(6));
+        else if (line.rfind("VmHWM:", 0) == 0)
+            s.peakKb = std::stol(line.substr(6));
+        else if (line.rfind("Threads:", 0) == 0)
+            s.threads = static_cast<int>(std::stol(line.substr(8)));
     }
     std::error_code ec;
-    for (auto it = fs::directory_iterator("/proc/" + std::to_string(pid) + "/fd", ec); !ec && it != fs::directory_iterator(); it.increment(ec))
+    for (auto it = fs::directory_iterator("/proc/" + std::to_string(pid) + "/fd", ec);
+         !ec && it != fs::directory_iterator(); it.increment(ec))
         ++s.fds;
     return s;
 }
@@ -99,39 +105,47 @@ std::vector<qint64> childrenOf(qint64 pid) {
     std::error_code ec;
     for (auto it = fs::directory_iterator("/proc", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
         const std::string name = it->path().filename().string();
-        if (name.find_first_not_of("0123456789") != std::string::npos) continue;
+        if (name.find_first_not_of("0123456789") != std::string::npos)
+            continue;
         std::ifstream stat(it->path() / "stat");
         std::string line;
         std::getline(stat, line);
         const auto close = line.rfind(')');
-        if (close == std::string::npos) continue;
+        if (close == std::string::npos)
+            continue;
         std::istringstream rest(line.substr(close + 2));
         std::string state;
         qint64 ppid = 0;
         rest >> state >> ppid;
-        if (ppid == pid && state != "Z") out.push_back(std::stoll(name));
+        if (ppid == pid && state != "Z")
+            out.push_back(std::stoll(name));
     }
     return out;
 }
 bool alive(qint64 pid) {
     std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
     std::string line;
-    if (!std::getline(stat, line)) return false;
+    if (!std::getline(stat, line))
+        return false;
     const auto close = line.rfind(')');
     return close != std::string::npos && close + 2 < line.size() && line[close + 2] != 'Z';
 }
 // Transport mode of the mock workers: sealed-memfd rings by default, named shm rings when
 // REMOTEWM_MOCK_WORKER_FLAGS contains --legacy-rings (both are measured the same way otherwise).
-bool legacyRings() { return qgetenv("REMOTEWM_MOCK_WORKER_FLAGS").contains("--legacy-rings"); }
+bool legacyRings() {
+    return qgetenv("REMOTEWM_MOCK_WORKER_FLAGS").contains("--legacy-rings");
+}
 
 // Ring descriptors remotewm-core holds: one sealed memfd ("remotewm-frame-ring") per live fd surface.
 std::size_t memfdRingsOf(qint64 pid) {
     std::size_t n = 0;
     std::error_code ec;
-    for (auto it = fs::directory_iterator("/proc/" + std::to_string(pid) + "/fd", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+    for (auto it = fs::directory_iterator("/proc/" + std::to_string(pid) + "/fd", ec);
+         !ec && it != fs::directory_iterator(); it.increment(ec)) {
         std::error_code lec;
         const std::string target = fs::read_symlink(it->path(), lec).string();
-        if (!lec && target.find("memfd:remotewm-frame-ring") != std::string::npos) ++n;
+        if (!lec && target.find("memfd:remotewm-frame-ring") != std::string::npos)
+            ++n;
     }
     return n;
 }
@@ -142,9 +156,11 @@ std::vector<std::string> ringsOf(const std::set<std::string>& sessionHex) {
     std::error_code ec;
     for (auto it = fs::directory_iterator("/dev/shm", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
         const std::string name = it->path().filename().string();
-        if (name.rfind("remotewm-", 0) != 0) continue;
+        if (name.rfind("remotewm-", 0) != 0)
+            continue;
         const std::string id = name.substr(4, name.find('-', 4) - 4);
-        if (sessionHex.count(id)) out.push_back(name);
+        if (sessionHex.count(id))
+            out.push_back(name);
     }
     return out;
 }
@@ -156,14 +172,19 @@ public:
         client_.setAutoReconnect(false);
         QObject::connect(&client_, &ipc::Client::messageReceived, &client_, [this](const QByteArray& payload) {
             v1::CoreToClient m;
-            if (!m.ParseFromArray(payload.constData(), static_cast<int>(payload.size()))) return;
-            if (m.has_response()) responses_[m.response().request_id()] = m.response();
-            else if (m.event().has_frame_ready()) ++frameEvents;
-            else ++otherEvents;
+            if (!m.ParseFromArray(payload.constData(), static_cast<int>(payload.size())))
+                return;
+            if (m.has_response())
+                responses_[m.response().request_id()] = m.response();
+            else if (m.event().has_frame_ready())
+                ++frameEvents;
+            else
+                ++otherEvents;
         });
     }
     bool hello() {
-        if (!client_.connectBlocking(5000)) return false;
+        if (!client_.connectBlocking(5000))
+            return false;
         v1::ClientToCore req;
         req.mutable_hello()->set_schema_version(ipc::kSchemaVersion);
         req.mutable_hello()->set_min_schema_version(ipc::kMinSchemaVersion);
@@ -189,7 +210,8 @@ public:
     v1::Response invoke(const std::string& cmd, const std::map<std::string, std::string>& args = {}) {
         v1::ClientToCore req;
         req.mutable_invoke_command()->set_command_id(cmd);
-        for (const auto& [k, v] : args) (*req.mutable_invoke_command()->mutable_args())[k] = v;
+        for (const auto& [k, v] : args)
+            (*req.mutable_invoke_command()->mutable_args())[k] = v;
         return request(req);
     }
     std::vector<v1::Session> sessions() {
@@ -225,11 +247,12 @@ protected:
         auto env = QProcessEnvironment::systemEnvironment();
         env.insert("REMOTEWM_RUNTIME_DIR", tmp_.path() + "/run");
         env.remove("REMOTEWM_CORE_SOCKET");
-        if (!env.contains("LC_ALL")) env.insert("LC_ALL", "C.UTF-8");  // quiet Qt locale notices from core and workers
+        if (!env.contains("LC_ALL"))
+            env.insert("LC_ALL", "C.UTF-8");  // quiet Qt locale notices from core and workers
         core_.setProcessEnvironment(env);
         core_.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         core_.start(bin + "/remotewm-core", {"--data-dir", tmp_.path() + "/data", "--vault-sealer", "insecure-dev-file",
-                                        "--socket", tmp_.path() + "/core.sock", "--log-level", "error"});
+                                             "--socket", tmp_.path() + "/core.sock", "--log-level", "error"});
         ASSERT_TRUE(core_.waitForStarted(5000));
         ASSERT_TRUE(waitFor([&] { return QFile::exists(tmp_.path() + "/core.sock"); }, 10000));
         api_ = std::make_unique<Api>(tmp_.path() + "/core.sock");
@@ -239,7 +262,8 @@ protected:
         api_.reset();
         if (core_.state() != QProcess::NotRunning) {
             core_.terminate();
-            if (!core_.waitForFinished(8000)) core_.kill();
+            if (!core_.waitForFinished(8000))
+                core_.kill();
             core_.waitForFinished(2000);
         }
     }
@@ -249,7 +273,8 @@ protected:
         v1::ClientToCore sub;
         sub.mutable_subscribe()->set_include_snapshot(true);
         sub.mutable_subscribe()->set_frame_notifications(true);  // like the shell
-        sub.mutable_subscribe()->set_accepts_fd_rings(!legacyRings());  // ring descriptors are relayed (and dropped here)
+        sub.mutable_subscribe()->set_accepts_fd_rings(
+            !legacyRings());  // ring descriptors are relayed (and dropped here)
         ASSERT_EQ(api_->request(sub).error().code(), v1::ERROR_CODE_OK);
         v1::ClientToCore ws;
         ws.mutable_upsert_workspace()->mutable_workspace()->set_name("perf");
@@ -280,13 +305,14 @@ protected:
         ASSERT_TRUE(waitAllConnected(30000)) << "sessions did not connect";
         for (const auto& s : api_->sessions()) {
             for (int i = 0; i < kSessions; ++i)
-                if (s.endpoint_id() == endpoints_[static_cast<std::size_t>(i)]) sessionOf_[i] = s.id();
+                if (s.endpoint_id() == endpoints_[static_cast<std::size_t>(i)])
+                    sessionOf_[i] = s.id();
             sessionHex_.insert(hexId(s.id()));
         }
         for (int i = 0; i < kSessions; ++i) {
             v1::ClientToCore g;
             g.mutable_report_tile_geometry()->set_tile_id(endpoints_[static_cast<std::size_t>(i)]);
-            g.mutable_report_tile_geometry()->set_visibility(i < 4 ? v1::VISIBILITY_TIER_VISIBLE
+            g.mutable_report_tile_geometry()->set_visibility(i < 4   ? v1::VISIBILITY_TIER_VISIBLE
                                                              : i < 6 ? v1::VISIBILITY_TIER_THUMBNAIL
                                                                      : v1::VISIBILITY_TIER_HIDDEN_PERSISTENT);
             ASSERT_EQ(api_->request(g).error().code(), v1::ERROR_CODE_OK);
@@ -303,7 +329,8 @@ protected:
             [&] {
                 const auto ss = api_->sessions();
                 int n = 0;
-                for (const auto& s : ss) n += connectedState(s.state()) && s.surfaces_size() == 1;
+                for (const auto& s : ss)
+                    n += connectedState(s.state()) && s.surfaces_size() == 1;
                 return n == kSessions;
             },
             timeoutMs);
@@ -323,7 +350,8 @@ protected:
         p->set_monotonic_time_ns(nowNs());
         api_->fire(in);
         ++inputSent_;
-        if (tick % 8 != 0) return;
+        if (tick % 8 != 0)
+            return;
         for (bool pressed : {true, false}) {
             v1::ClientToCore key;
             auto* k = key.mutable_input()->mutable_keyboard();
@@ -363,7 +391,8 @@ TEST_F(PerfWorkload, EightSessionsCoreCpuRssAndInputLatency) {
     std::uint64_t tick = 0;
     qint64 nextPoll = 1000;
     while (t.elapsed() < qint64{seconds} * 1000) {
-        if (t.elapsed() >= static_cast<qint64>(tick) * 8) sendInput(tick++);  // 125 Hz
+        if (t.elapsed() >= static_cast<qint64>(tick) * 8)
+            sendInput(tick++);  // 125 Hz
         QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
         if (t.elapsed() >= nextPoll) {  // the mock reports its client->worker input latency once per second
             nextPoll += 1000;
@@ -383,7 +412,8 @@ TEST_F(PerfWorkload, EightSessionsCoreCpuRssAndInputLatency) {
     std::uint64_t framesRelayed = 0;
     for (const auto& m : diag.session_metrics()) {
         framesRelayed += m.frames_relayed();
-        if (m.session_id() == sessionOf_[0]) focused = &m;
+        if (m.session_id() == sessionOf_[0])
+            focused = &m;
     }
     ASSERT_NE(focused, nullptr);
     const double cpuPct = (after.cpuSeconds - before.cpuSeconds) / wall * 100.0;
@@ -394,21 +424,28 @@ TEST_F(PerfWorkload, EightSessionsCoreCpuRssAndInputLatency) {
         workersCpu += ws.cpuSeconds;
         workersRss += ws.rssKb;
     }
-    std::printf("[perf] duration_s=%.1f sessions=%d (1 focused@60fps 1280x720, 3 visible@20, 2 thumbnail@2, 2 hidden)\n", wall, kSessions);
-    std::printf("[perf] core_cpu_percent_of_one_core=%.1f core_rss_mb=%.1f core_rss_peak_mb=%.1f core_fds=%d core_threads=%d\n",
-                cpuPct, after.rssKb / 1024.0, after.peakKb / 1024.0, after.fds, after.threads);
+    std::printf(
+        "[perf] duration_s=%.1f sessions=%d (1 focused@60fps 1280x720, 3 visible@20, 2 thumbnail@2, 2 hidden)\n", wall,
+        kSessions);
+    std::printf(
+        "[perf] core_cpu_percent_of_one_core=%.1f core_rss_mb=%.1f core_rss_peak_mb=%.1f core_fds=%d core_threads=%d\n",
+        cpuPct, after.rssKb / 1024.0, after.peakKb / 1024.0, after.fds, after.threads);
     std::printf("[perf] frame_notifications_per_s=%.1f frames_relayed_total=%llu focused_relay_fps=%.1f\n",
-                static_cast<double>(api_->frameEvents - framesBefore) / wall, static_cast<unsigned long long>(framesRelayed),
-                focused->relay_fps_x10() / 10.0);
+                static_cast<double>(api_->frameEvents - framesBefore) / wall,
+                static_cast<unsigned long long>(framesRelayed), focused->relay_fps_x10() / 10.0);
     std::printf("[perf] input_events_sent=%llu forwarded=%llu dropped=%llu rate_hz=%.0f\n",
-                static_cast<unsigned long long>(inputSent_), static_cast<unsigned long long>(focused->input_forwarded()),
+                static_cast<unsigned long long>(inputSent_),
+                static_cast<unsigned long long>(focused->input_forwarded()),
                 static_cast<unsigned long long>(focused->input_dropped()), static_cast<double>(inputSent_) / wall);
-    std::printf("[perf] input_route_latency_us avg=%u max=%u (client timestamp -> core hands it to the worker socket)\n",
-                focused->input_route_latency_us_avg(), focused->input_route_latency_us_max());
-    std::printf("[perf] input_end_to_end_latency_us avg=%llu worst_1s_avg=%u (client timestamp -> received by the worker)\n",
-                static_cast<unsigned long long>(workerLatencyN ? workerLatencySum / workerLatencyN : 0), workerLatencyMax);
-    std::printf("[perf] workers_total_cpu_s=%.1f workers_total_rss_mb=%.1f (mock pattern painter, not a protocol decoder)\n",
-                workersCpu, workersRss / 1024.0);
+    std::printf(
+        "[perf] input_route_latency_us avg=%u max=%u (client timestamp -> core hands it to the worker socket)\n",
+        focused->input_route_latency_us_avg(), focused->input_route_latency_us_max());
+    std::printf(
+        "[perf] input_end_to_end_latency_us avg=%llu worst_1s_avg=%u (client timestamp -> received by the worker)\n",
+        static_cast<unsigned long long>(workerLatencyN ? workerLatencySum / workerLatencyN : 0), workerLatencyMax);
+    std::printf(
+        "[perf] workers_total_cpu_s=%.1f workers_total_rss_mb=%.1f (mock pattern painter, not a protocol decoder)\n",
+        workersCpu, workersRss / 1024.0);
 
     // Sanity bounds (generous: shared CI machines). The numbers above are what gets recorded.
     EXPECT_TRUE(waitAllConnected(5000)) << "every session must still be connected";
@@ -419,7 +456,8 @@ TEST_F(PerfWorkload, EightSessionsCoreCpuRssAndInputLatency) {
     EXPECT_LT(cpuPct, 60.0);
     EXPECT_LT(after.rssKb, 256 * 1024);
     for (const auto& m : diag.session_metrics())
-        if (m.visibility() == v1::VISIBILITY_TIER_HIDDEN_PERSISTENT) EXPECT_EQ(m.relay_fps_x10(), 0u) << "hidden sessions are suppressed";
+        if (m.visibility() == v1::VISIBILITY_TIER_HIDDEN_PERSISTENT)
+            EXPECT_EQ(m.relay_fps_x10(), 0u) << "hidden sessions are suppressed";
 }
 
 TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
@@ -430,7 +468,8 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
     std::set<qint64> everSeenWorkers;
     auto noteWorkers = [&] {
         for (const auto& s : api_->sessions())
-            if (s.worker_pid()) everSeenWorkers.insert(s.worker_pid());
+            if (s.worker_pid())
+                everSeenWorkers.insert(s.worker_pid());
     };
     // Warm-up, then the baseline every later sample is compared with.
     QElapsedTimer t;
@@ -439,7 +478,8 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
     auto run = [&](qint64 untilMs, const std::function<void()>& periodic, int periodMs) {
         qint64 next = t.elapsed() + periodMs;
         while (t.elapsed() < untilMs) {
-            if (t.elapsed() >= static_cast<qint64>(tick) * 8) sendInput(tick++);
+            if (t.elapsed() >= static_cast<qint64>(tick) * 8)
+                sendInput(tick++);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
             if (periodic && t.elapsed() >= next) {
                 next += periodMs;
@@ -454,23 +494,27 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
     // One ring per session: a named object in legacy mode, otherwise one sealed memfd held by core.
     auto ringCount = [&] { return legacyRings() ? ringsOf(sessionHex_).size() : memfdRingsOf(pid); };
     ASSERT_EQ(ringCount(), static_cast<std::size_t>(kSessions));
-    if (!legacyRings()) ASSERT_TRUE(ringsOf(sessionHex_).empty()) << "memfd rings have no name anywhere";
+    if (!legacyRings())
+        ASSERT_TRUE(ringsOf(sessionHex_).empty()) << "memfd rings have no name anywhere";
     ASSERT_EQ(childrenOf(pid).size(), static_cast<std::size_t>(kSessions));
 
     int kills = 0, victim = 0;
     std::vector<ProcSample> samples;
     qint64 nextSample = t.elapsed() + 10000;
-    run(4000 + qint64{seconds} * 1000,
+    run(
+        4000 + qint64{seconds} * 1000,
         [&] {
             const auto ss = api_->sessions();
             for (const auto& s : ss)
-                if (s.worker_pid()) everSeenWorkers.insert(s.worker_pid());
+                if (s.worker_pid())
+                    everSeenWorkers.insert(s.worker_pid());
             // Round-robin over the sessions; skip one that is still recovering.
             for (int attempt = 0; attempt < kSessions; ++attempt) {
                 const std::string& want = sessionOf_[victim++ % kSessions];
                 for (const auto& s : ss)
                     if (s.id() == want && connectedState(s.state()) && s.worker_pid() != 0) {
-                        if (::kill(static_cast<pid_t>(s.worker_pid()), SIGKILL) == 0) ++kills;
+                        if (::kill(static_cast<pid_t>(s.worker_pid()), SIGKILL) == 0)
+                            ++kills;
                         attempt = kSessions;
                         break;
                     }
@@ -479,8 +523,8 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
                 nextSample += 10000;
                 samples.push_back(sample(pid));
                 std::printf("[soak] t=%llds kills=%d core_rss_mb=%.1f core_fds=%d rings=%zu workers=%zu\n",
-                            static_cast<long long>(t.elapsed() / 1000), kills, samples.back().rssKb / 1024.0, samples.back().fds,
-                            ringCount(), childrenOf(pid).size());
+                            static_cast<long long>(t.elapsed() / 1000), kills, samples.back().rssKb / 1024.0,
+                            samples.back().fds, ringCount(), childrenOf(pid).size());
                 std::fflush(stdout);
             }
         },
@@ -503,10 +547,13 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
     const auto children = childrenOf(pid);
     std::printf("[soak] duration_s=%d kills=%d worker_restarts=%llu reconnects=%llu\n", seconds, kills,
                 static_cast<unsigned long long>(restarts), static_cast<unsigned long long>(reconnects));
-    std::printf("[soak] core_rss_mb baseline=%.1f end=%.1f peak=%.1f | core_fds baseline=%d end=%d | threads baseline=%d end=%d\n",
-                baseline.rssKb / 1024.0, end.rssKb / 1024.0, end.peakKb / 1024.0, baseline.fds, end.fds, baseline.threads, end.threads);
-    std::printf("[soak] rings=%zu (%s) worker_processes=%zu workers_ever=%zu\n", rings, legacyRings() ? "named shm" : "sealed memfd in core",
-                children.size(), everSeenWorkers.size());
+    std::printf(
+        "[soak] core_rss_mb baseline=%.1f end=%.1f peak=%.1f | core_fds baseline=%d end=%d | threads baseline=%d "
+        "end=%d\n",
+        baseline.rssKb / 1024.0, end.rssKb / 1024.0, end.peakKb / 1024.0, baseline.fds, end.fds, baseline.threads,
+        end.threads);
+    std::printf("[soak] rings=%zu (%s) worker_processes=%zu workers_ever=%zu\n", rings,
+                legacyRings() ? "named shm" : "sealed memfd in core", children.size(), everSeenWorkers.size());
 
     EXPECT_GT(kills, 0);
     EXPECT_EQ(static_cast<int>(reconnects), kills) << "every kill is one recovered session";
@@ -526,11 +573,15 @@ TEST_F(PerfSoak, PeriodicWorkerKillsLeakNoShmFdsProcessesOrMemory) {
     api_.reset();
     core_.terminate();
     ASSERT_TRUE(core_.waitForFinished(15000));
-    ASSERT_TRUE(waitFor([&] {
-        for (auto w : everSeenWorkers)
-            if (alive(w)) return false;
-        return true;
-    }, 10000)) << "worker processes outlived remotewm-core";
+    ASSERT_TRUE(waitFor(
+        [&] {
+            for (auto w : everSeenWorkers)
+                if (alive(w))
+                    return false;
+            return true;
+        },
+        10000))
+        << "worker processes outlived remotewm-core";
     EXPECT_TRUE(waitFor([&] { return ringsOf(sessionHex_).empty(); }, 5000)) << "shm rings left behind after shutdown";
 }
 

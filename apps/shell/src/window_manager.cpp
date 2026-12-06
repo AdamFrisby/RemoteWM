@@ -51,8 +51,8 @@ L::Topology WindowManager::topologyFromScreens(bool primaryOnly) {
             static bool warned = false;
             if (!warned)
                 remotewm::log::warn("shell.windows", "screen_ignored",
-                               {{"reason", "separate X screen outside the primary virtual desktop"},
-                                {"name", s->name().left(64).toStdString()}});
+                                    {{"reason", "separate X screen outside the primary virtual desktop"},
+                                     {"name", s->name().left(64).toStdString()}});
             warned = true;
             continue;
         }
@@ -275,8 +275,9 @@ void WindowManager::syncWindows() {
             m_entries[k].window->deleteLater();
         }
     m_entries = std::move(next);
-    remotewm::log::info("shell.windows", "windows_synced",
-                   {{"displays", std::to_string(t.displays.size())}, {"windows", std::to_string(m_entries.size())}});
+    remotewm::log::info(
+        "shell.windows", "windows_synced",
+        {{"displays", std::to_string(t.displays.size())}, {"windows", std::to_string(m_entries.size())}});
 }
 
 QList<QQuickWindow*> WindowManager::displayWindows() const {

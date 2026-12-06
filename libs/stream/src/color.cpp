@@ -9,8 +9,12 @@ namespace {
 
 constexpr std::uint32_t kBand = 16;  // rows per parallel task (even)
 
-inline std::uint8_t clamp8(int v) { return static_cast<std::uint8_t>(std::clamp(v, 0, 255)); }
-inline std::uint8_t lumaOf(int r, int g, int b) { return static_cast<std::uint8_t>(((47 * r + 157 * g + 16 * b + 128) >> 8) + 16); }
+inline std::uint8_t clamp8(int v) {
+    return static_cast<std::uint8_t>(std::clamp(v, 0, 255));
+}
+inline std::uint8_t lumaOf(int r, int g, int b) {
+    return static_cast<std::uint8_t>(((47 * r + 157 * g + 16 * b + 128) >> 8) + 16);
+}
 
 template <typename Fn>
 void bands(std::uint32_t h, ParallelFor* pool, Fn&& fn) {
@@ -19,15 +23,17 @@ void bands(std::uint32_t h, ParallelFor* pool, Fn&& fn) {
         const auto y0 = static_cast<std::uint32_t>(i) * kBand;
         fn(y0, std::min(h, y0 + kBand));
     };
-    if (pool) pool->run(n, task);
+    if (pool)
+        pool->run(n, task);
     else
-        for (std::size_t i = 0; i < n; ++i) task(i);
+        for (std::size_t i = 0; i < n; ++i)
+            task(i);
 }
 
 // Shared core: writes luma for rows [y0,y1) and chroma (Cb, Cr) per 2x2 block through `put`.
 template <typename PutChroma>
-void toYuv420(const std::uint8_t* src, std::uint32_t ss, std::uint32_t w, std::uint32_t y0, std::uint32_t y1, std::uint8_t* Y,
-              std::uint32_t ys, PutChroma&& put) {
+void toYuv420(const std::uint8_t* src, std::uint32_t ss, std::uint32_t w, std::uint32_t y0, std::uint32_t y1,
+              std::uint8_t* Y, std::uint32_t ys, PutChroma&& put) {
     for (std::uint32_t row = y0; row < y1; row += 2) {
         const std::uint8_t* s0 = src + std::size_t{row} * ss;
         const std::uint8_t* s1 = s0 + ss;
@@ -62,8 +68,8 @@ inline void yuvToBgrx(int yy, int cb, int cr, std::uint8_t* d) {
 }
 
 template <typename GetChroma>
-void fromYuv420(const std::uint8_t* Y, std::uint32_t ys, std::uint32_t w, std::uint32_t y0, std::uint32_t y1, std::uint8_t* dst,
-                std::uint32_t ds, GetChroma&& get) {
+void fromYuv420(const std::uint8_t* Y, std::uint32_t ys, std::uint32_t w, std::uint32_t y0, std::uint32_t y1,
+                std::uint8_t* dst, std::uint32_t ds, GetChroma&& get) {
     for (std::uint32_t row = y0; row < y1; ++row) {
         const std::uint8_t* yl = Y + std::size_t{row} * ys;
         std::uint8_t* d = dst + std::size_t{row} * ds;
@@ -78,8 +84,8 @@ void fromYuv420(const std::uint8_t* Y, std::uint32_t ys, std::uint32_t w, std::u
 
 }  // namespace
 
-void bgrxToNv12(const std::uint8_t* src, std::uint32_t ss, std::uint32_t w, std::uint32_t h, std::uint8_t* y, std::uint32_t ys,
-                std::uint8_t* uv, std::uint32_t uvs, ParallelFor* pool) {
+void bgrxToNv12(const std::uint8_t* src, std::uint32_t ss, std::uint32_t w, std::uint32_t h, std::uint8_t* y,
+                std::uint32_t ys, std::uint8_t* uv, std::uint32_t uvs, ParallelFor* pool) {
     bands(h, pool, [&](std::uint32_t a, std::uint32_t b) {
         toYuv420(src, ss, w, a, b, y, ys, [&](std::uint32_t cy, std::uint32_t cx, std::uint8_t cb, std::uint8_t cr) {
             std::uint8_t* p = uv + std::size_t{cy} * uvs + cx * 2;
@@ -89,8 +95,9 @@ void bgrxToNv12(const std::uint8_t* src, std::uint32_t ss, std::uint32_t w, std:
     });
 }
 
-void bgrxToI420(const std::uint8_t* src, std::uint32_t ss, std::uint32_t w, std::uint32_t h, std::uint8_t* y, std::uint32_t ys,
-                std::uint8_t* u, std::uint32_t us, std::uint8_t* v, std::uint32_t vs, ParallelFor* pool) {
+void bgrxToI420(const std::uint8_t* src, std::uint32_t ss, std::uint32_t w, std::uint32_t h, std::uint8_t* y,
+                std::uint32_t ys, std::uint8_t* u, std::uint32_t us, std::uint8_t* v, std::uint32_t vs,
+                ParallelFor* pool) {
     bands(h, pool, [&](std::uint32_t a, std::uint32_t b) {
         toYuv420(src, ss, w, a, b, y, ys, [&](std::uint32_t cy, std::uint32_t cx, std::uint8_t cb, std::uint8_t cr) {
             u[std::size_t{cy} * us + cx] = cb;
@@ -99,8 +106,8 @@ void bgrxToI420(const std::uint8_t* src, std::uint32_t ss, std::uint32_t w, std:
     });
 }
 
-void nv12ToBgrx(const std::uint8_t* y, std::uint32_t ys, const std::uint8_t* uv, std::uint32_t uvs, std::uint32_t w, std::uint32_t h,
-                std::uint8_t* dst, std::uint32_t ds, ParallelFor* pool) {
+void nv12ToBgrx(const std::uint8_t* y, std::uint32_t ys, const std::uint8_t* uv, std::uint32_t uvs, std::uint32_t w,
+                std::uint32_t h, std::uint8_t* dst, std::uint32_t ds, ParallelFor* pool) {
     bands(h, pool, [&](std::uint32_t a, std::uint32_t b) {
         fromYuv420(y, ys, w, a, b, dst, ds, [&](std::uint32_t cy, std::uint32_t cx, int& cb, int& cr) {
             const std::uint8_t* p = uv + std::size_t{cy} * uvs + cx * 2;
@@ -110,8 +117,9 @@ void nv12ToBgrx(const std::uint8_t* y, std::uint32_t ys, const std::uint8_t* uv,
     });
 }
 
-void i420ToBgrx(const std::uint8_t* y, std::uint32_t ys, const std::uint8_t* u, std::uint32_t us, const std::uint8_t* v, std::uint32_t vs,
-                std::uint32_t w, std::uint32_t h, std::uint8_t* dst, std::uint32_t ds, ParallelFor* pool) {
+void i420ToBgrx(const std::uint8_t* y, std::uint32_t ys, const std::uint8_t* u, std::uint32_t us, const std::uint8_t* v,
+                std::uint32_t vs, std::uint32_t w, std::uint32_t h, std::uint8_t* dst, std::uint32_t ds,
+                ParallelFor* pool) {
     bands(h, pool, [&](std::uint32_t a, std::uint32_t b) {
         fromYuv420(y, ys, w, a, b, dst, ds, [&](std::uint32_t cy, std::uint32_t cx, int& cb, int& cr) {
             cb = u[std::size_t{cy} * us + cx];

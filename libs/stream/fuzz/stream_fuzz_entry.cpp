@@ -11,7 +11,8 @@ namespace remotewm::stream {
 
 int fuzzStreamOne(const std::uint8_t* data, std::size_t size) {
     std::span<const std::uint8_t> in(data, size);
-    if (size == 0) return 0;
+    if (size == 0)
+        return 0;
     // Selector byte picks the target so one corpus covers them all.
     const std::uint8_t sel = in[0];
     auto body = in.subspan(1);
@@ -33,8 +34,10 @@ int fuzzStreamOne(const std::uint8_t* data, std::size_t size) {
             while (off + 2 <= body.size()) {
                 const std::size_t n = body[off] | (std::size_t{body[off + 1]} << 8);
                 off += 2;
-                if (n > body.size() - off) break;
-                if (auto v = parseVideo(body.subspan(off, n))) (void)r.add(*v, t += 1000);
+                if (n > body.size() - off)
+                    break;
+                if (auto v = parseVideo(body.subspan(off, n)))
+                    (void)r.add(*v, t += 1000);
                 off += n;
             }
             std::vector<Nack> nacks;

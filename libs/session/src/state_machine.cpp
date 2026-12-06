@@ -61,60 +61,100 @@ constexpr Transition kTable[] = {
 };
 }  // namespace
 
-std::span<const Transition> transitionTable() noexcept { return kTable; }
+std::span<const Transition> transitionTable() noexcept {
+    return kTable;
+}
 
 std::string_view toString(SessionState s) noexcept {
     switch (s) {
-        case S::Offline: return "Offline";
-        case S::Waking: return "Waking";
-        case S::Probing: return "Probing";
-        case S::Authenticating: return "Authenticating";
-        case S::AuthRequired: return "AuthRequired";
-        case S::IdentityBlocked: return "IdentityBlocked";
-        case S::Connecting: return "Connecting";
-        case S::ConnectedFocused: return "ConnectedFocused";
-        case S::ConnectedBackground: return "ConnectedBackground";
-        case S::OutputSuppressed: return "OutputSuppressed";
-        case S::Reconnecting: return "Reconnecting";
-        case S::Disconnecting: return "Disconnecting";
+        case S::Offline:
+            return "Offline";
+        case S::Waking:
+            return "Waking";
+        case S::Probing:
+            return "Probing";
+        case S::Authenticating:
+            return "Authenticating";
+        case S::AuthRequired:
+            return "AuthRequired";
+        case S::IdentityBlocked:
+            return "IdentityBlocked";
+        case S::Connecting:
+            return "Connecting";
+        case S::ConnectedFocused:
+            return "ConnectedFocused";
+        case S::ConnectedBackground:
+            return "ConnectedBackground";
+        case S::OutputSuppressed:
+            return "OutputSuppressed";
+        case S::Reconnecting:
+            return "Reconnecting";
+        case S::Disconnecting:
+            return "Disconnecting";
     }
     return "Unknown";
 }
 
 std::string_view toString(SessionEvent e) noexcept {
     switch (e) {
-        case E::WakeRequested: return "WakeRequested";
-        case E::WakePacketSent: return "WakePacketSent";
-        case E::ConnectRequested: return "ConnectRequested";
-        case E::EndpointReachable: return "EndpointReachable";
-        case E::ProbeTimeout: return "ProbeTimeout";
-        case E::CredentialsAccepted: return "CredentialsAccepted";
-        case E::AuthNeeded: return "AuthNeeded";
-        case E::IdentityMismatch: return "IdentityMismatch";
-        case E::ReadyFocused: return "ReadyFocused";
-        case E::ReadyBackground: return "ReadyBackground";
-        case E::FocusEntered: return "FocusEntered";
-        case E::FocusLeft: return "FocusLeft";
-        case E::OutputSuppress: return "OutputSuppress";
-        case E::OutputResume: return "OutputResume";
-        case E::TransportLost: return "TransportLost";
-        case E::ReconnectExhausted: return "ReconnectExhausted";
-        case E::UserResolvedAuth: return "UserResolvedAuth";
-        case E::UserAcceptedIdentity: return "UserAcceptedIdentity";
-        case E::DisconnectRequested: return "DisconnectRequested";
-        case E::Disconnected: return "Disconnected";
-        case E::WorkerCrashed: return "WorkerCrashed";
-        case E::Degraded: return "Degraded";
-        case E::Recovered: return "Recovered";
-        case E::Shield: return "Shield";
-        case E::Unshield: return "Unshield";
+        case E::WakeRequested:
+            return "WakeRequested";
+        case E::WakePacketSent:
+            return "WakePacketSent";
+        case E::ConnectRequested:
+            return "ConnectRequested";
+        case E::EndpointReachable:
+            return "EndpointReachable";
+        case E::ProbeTimeout:
+            return "ProbeTimeout";
+        case E::CredentialsAccepted:
+            return "CredentialsAccepted";
+        case E::AuthNeeded:
+            return "AuthNeeded";
+        case E::IdentityMismatch:
+            return "IdentityMismatch";
+        case E::ReadyFocused:
+            return "ReadyFocused";
+        case E::ReadyBackground:
+            return "ReadyBackground";
+        case E::FocusEntered:
+            return "FocusEntered";
+        case E::FocusLeft:
+            return "FocusLeft";
+        case E::OutputSuppress:
+            return "OutputSuppress";
+        case E::OutputResume:
+            return "OutputResume";
+        case E::TransportLost:
+            return "TransportLost";
+        case E::ReconnectExhausted:
+            return "ReconnectExhausted";
+        case E::UserResolvedAuth:
+            return "UserResolvedAuth";
+        case E::UserAcceptedIdentity:
+            return "UserAcceptedIdentity";
+        case E::DisconnectRequested:
+            return "DisconnectRequested";
+        case E::Disconnected:
+            return "Disconnected";
+        case E::WorkerCrashed:
+            return "WorkerCrashed";
+        case E::Degraded:
+            return "Degraded";
+        case E::Recovered:
+            return "Recovered";
+        case E::Shield:
+            return "Shield";
+        case E::Unshield:
+            return "Unshield";
     }
     return "Unknown";
 }
 
 std::optional<SessionState> nextState(SessionState s, SessionEvent e) noexcept {
     for (const auto& t : kTable)
-        if (t.from == s && t.event == e) return t.to;
+        if (t.from == s && t.event == e)
+            return t.to;
     return std::nullopt;
 }
 
@@ -125,18 +165,30 @@ bool isConnected(SessionState s) noexcept {
 domain::EndpointStatus statusFor(SessionState s) noexcept {
     using D = domain::EndpointStatus;
     switch (s) {
-        case S::Offline: return D::Offline;
-        case S::Waking: return D::Waking;
-        case S::Probing: return D::Probing;
-        case S::Authenticating: return D::Authenticating;
-        case S::AuthRequired: return D::AuthRequired;
-        case S::IdentityBlocked: return D::IdentityChanged;
-        case S::Connecting: return D::Connecting;
-        case S::ConnectedFocused: return D::Live;
-        case S::ConnectedBackground: return D::Background;
-        case S::OutputSuppressed: return D::OutputPaused;
-        case S::Reconnecting: return D::Reconnecting;
-        case S::Disconnecting: return D::Offline;
+        case S::Offline:
+            return D::Offline;
+        case S::Waking:
+            return D::Waking;
+        case S::Probing:
+            return D::Probing;
+        case S::Authenticating:
+            return D::Authenticating;
+        case S::AuthRequired:
+            return D::AuthRequired;
+        case S::IdentityBlocked:
+            return D::IdentityChanged;
+        case S::Connecting:
+            return D::Connecting;
+        case S::ConnectedFocused:
+            return D::Live;
+        case S::ConnectedBackground:
+            return D::Background;
+        case S::OutputSuppressed:
+            return D::OutputPaused;
+        case S::Reconnecting:
+            return D::Reconnecting;
+        case S::Disconnecting:
+            return D::Offline;
     }
     return D::Error;
 }
@@ -144,10 +196,13 @@ domain::EndpointStatus statusFor(SessionState s) noexcept {
 bool SessionStateMachine::canApply(SessionEvent e) const noexcept {
     switch (e) {
         case E::Shield:
-        case E::Unshield: return true;
+        case E::Unshield:
+            return true;
         case E::Degraded:
-        case E::Recovered: return isConnected(state_);
-        default: return nextState(state_, e).has_value();
+        case E::Recovered:
+            return isConnected(state_);
+        default:
+            return nextState(state_, e).has_value();
     }
 }
 
@@ -155,8 +210,12 @@ Result<TransitionResult> SessionStateMachine::apply(SessionEvent e) {
     const SessionState from = state_;
     SessionState to = from;
     switch (e) {
-        case E::Shield: shielded_ = true; break;
-        case E::Unshield: shielded_ = false; break;
+        case E::Shield:
+            shielded_ = true;
+            break;
+        case E::Unshield:
+            shielded_ = false;
+            break;
         case E::Degraded:
         case E::Recovered:
             if (!isConnected(state_))
@@ -173,22 +232,29 @@ Result<TransitionResult> SessionStateMachine::apply(SessionEvent e) {
                                                             std::string(toString(from)));
             to = *next;
             state_ = to;
-            if (!isConnected(to)) degraded_ = false;
+            if (!isConnected(to))
+                degraded_ = false;
         }
     }
     ++generation_;
-    if (observer_) observer_(from, e, to);
+    if (observer_)
+        observer_(from, e, to);
     return TransitionResult{from, to, from != to};
 }
 
 domain::VisibilityTier SessionStateMachine::impliedTier() const noexcept {
     using T = domain::VisibilityTier;
-    if (!isConnected(state_)) return T::Disconnected;
-    if (shielded_) return T::Shielded;
+    if (!isConnected(state_))
+        return T::Disconnected;
+    if (shielded_)
+        return T::Shielded;
     switch (state_) {
-        case S::ConnectedFocused: return T::Focused;
-        case S::ConnectedBackground: return T::Visible;
-        default: return T::HiddenPersistent;
+        case S::ConnectedFocused:
+            return T::Focused;
+        case S::ConnectedBackground:
+            return T::Visible;
+        default:
+            return T::HiddenPersistent;
     }
 }
 

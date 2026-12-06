@@ -5,12 +5,12 @@
 //                      as SCM_RIGHTS ancillary data attached to the frame's first byte
 // A frame without descriptors is byte-identical to the original "u32 length + payload" format.
 // All input is treated as hostile: oversize frames and bad fd counts are hard errors (design 24.1, 32.5).
+#include <google/protobuf/message_lite.h>
+
+#include <QByteArray>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-
-#include <QByteArray>
-#include <google/protobuf/message_lite.h>
 
 #include "remotewm/base/result.h"
 
@@ -40,7 +40,8 @@ Status parsePayload(const QByteArray& payload, google::protobuf::MessageLite* ou
 template <typename M>
 Result<M> parseMessage(const QByteArray& payload) {
     M m;
-    if (auto s = parsePayload(payload, &m); !s) return std::unexpected(s.error());
+    if (auto s = parsePayload(payload, &m); !s)
+        return std::unexpected(s.error());
     return m;
 }
 

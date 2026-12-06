@@ -13,15 +13,15 @@ using Millis = std::chrono::milliseconds;
 
 // §14.4 retry categories (+ user disconnect / worker crash).
 enum class FailureCategory {
-    NetworkUnavailable,     // retry
-    HostSleeping,           // wake, then retry
-    CredentialRejected,     // stop -> AuthRequired
-    CertificateChanged,     // stop -> IdentityBlocked
-    ServerBusy,             // retry slowly with visible reason (also licence denied)
-    ProtocolIncompatible,   // stop
-    RemoteLogout,           // retry only if policy creates a new session
-    UserDisconnect,         // stop
-    WorkerCrashed,          // retry (fresh worker)
+    NetworkUnavailable,    // retry
+    HostSleeping,          // wake, then retry
+    CredentialRejected,    // stop -> AuthRequired
+    CertificateChanged,    // stop -> IdentityBlocked
+    ServerBusy,            // retry slowly with visible reason (also licence denied)
+    ProtocolIncompatible,  // stop
+    RemoteLogout,          // retry only if policy creates a new session
+    UserDisconnect,        // stop
+    WorkerCrashed,         // retry (fresh worker)
 };
 std::string_view toString(FailureCategory) noexcept;
 
@@ -42,7 +42,7 @@ struct ReconnectPolicy {
     // §14.4: 0.5 s, 1 s, 2 s, 4 s, 8 s, 15 s, 30 s, then 60 s.
     std::vector<Millis> schedule{Millis{500},  Millis{1000},  Millis{2000},  Millis{4000},
                                  Millis{8000}, Millis{15000}, Millis{30000}, Millis{60000}};
-    double jitterFraction = 0.2;   // delay is base * (1 ± jitterFraction), clamped to [minDelay, maxDelay]
+    double jitterFraction = 0.2;  // delay is base * (1 ± jitterFraction), clamped to [minDelay, maxDelay]
     Millis minDelay{100};
     Millis maxDelay{60000};        // hard upper bound, jitter included
     Millis slowRetryFloor{30000};  // ServerBusy never retries faster than this
@@ -54,8 +54,8 @@ struct ReconnectPolicy {
 
 struct ReconnectDecision {
     ReconnectAction action = ReconnectAction::Stop;
-    Millis delay{0};       // wait before the attempt (0 for stop actions)
-    int attempt = 0;       // 1-based number of the attempt this decision schedules (0 for stops)
+    Millis delay{0};          // wait before the attempt (0 for stop actions)
+    int attempt = 0;          // 1-based number of the attempt this decision schedules (0 for stops)
     std::string_view reason;  // stable, user-presentable short reason
 };
 
@@ -75,7 +75,7 @@ public:
     // Explicit reset (user pressed reconnect, identity accepted, credentials fixed).
     void reset() noexcept;
 
-    int attempts() const noexcept { return attempts_; }           // attempts scheduled since last reset
+    int attempts() const noexcept { return attempts_; }            // attempts scheduled since last reset
     int totalAttempts() const noexcept { return totalAttempts_; }  // lifetime, never reset
     bool stopped() const noexcept { return stopped_; }             // a stop decision is latched until reset()
     const ReconnectPolicy& policy() const noexcept { return policy_; }

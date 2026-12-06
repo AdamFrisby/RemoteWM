@@ -1,10 +1,11 @@
+#include "remotewm/transfer/staging.h"
+
 #include <gtest/gtest.h>
 #include <sys/stat.h>
 #include <utime.h>
 
 #include <filesystem>
 
-#include "remotewm/transfer/staging.h"
 #include "test_util.h"
 
 using namespace remotewm;
@@ -19,7 +20,8 @@ mode_t modeOf(const std::string& p) {
     return st.st_mode & 07777;
 }
 Status writeAll(int fd, std::string_view s) {
-    if (::write(fd, s.data(), s.size()) != static_cast<ssize_t>(s.size())) return fail(ErrorCode::IoError, "write");
+    if (::write(fd, s.data(), s.size()) != static_cast<ssize_t>(s.size()))
+        return fail(ErrorCode::IoError, "write");
     return {};
 }
 }  // namespace
@@ -77,7 +79,8 @@ TEST(Staging, UnsafeComponentsAndPlantedSymlinksCannotEscape) {
     auto root = *StagingRoot::open(dir / "drops");
     const TransferId id = TransferId::random();
     auto t = *root->create(id);
-    for (const char* bad : {"../x", "a/../../x", "/abs", "", "a//b", ".", "a/./b"}) EXPECT_FALSE(t->makeDirectory(bad)) << bad;
+    for (const char* bad : {"../x", "a/../../x", "/abs", "", "a//b", ".", "a/./b"})
+        EXPECT_FALSE(t->makeDirectory(bad)) << bad;
     // Someone plants a symlink inside files/ pointing outside: writes through it are refused.
     fs::create_directory_symlink(dir / "outside", t->filesPath() + "/evil");
     EXPECT_FALSE(t->makeDirectory("evil/sub"));

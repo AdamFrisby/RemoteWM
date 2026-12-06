@@ -7,20 +7,28 @@ namespace remotewm::input {
 
 const char* toString(Ownership o) noexcept {
     switch (o) {
-        case Ownership::LocalCommand: return "LocalCommand";
-        case Ownership::RemoteFocused: return "RemoteFocused";
-        case Ownership::RemoteExclusive: return "RemoteExclusive";
-        case Ownership::NoTarget: return "NoTarget";
-        case Ownership::Shielded: return "Shielded";
+        case Ownership::LocalCommand:
+            return "LocalCommand";
+        case Ownership::RemoteFocused:
+            return "RemoteFocused";
+        case Ownership::RemoteExclusive:
+            return "RemoteExclusive";
+        case Ownership::NoTarget:
+            return "NoTarget";
+        case Ownership::Shielded:
+            return "Shielded";
     }
     return "?";
 }
 
 const char* toString(KeyDisposition d) noexcept {
     switch (d) {
-        case KeyDisposition::ConsumedLocally: return "ConsumedLocally";
-        case KeyDisposition::Forwarded: return "Forwarded";
-        case KeyDisposition::NotRouted: return "NotRouted";
+        case KeyDisposition::ConsumedLocally:
+            return "ConsumedLocally";
+        case KeyDisposition::Forwarded:
+            return "Forwarded";
+        case KeyDisposition::NotRouted:
+            return "NotRouted";
     }
     return "?";
 }
@@ -29,14 +37,18 @@ InputRouter::InputRouter(RouterConfig config)
     : config_(std::move(config)), leader_(config_.leader, config_.keymap), hover_(config_.hover) {}
 
 std::optional<SessionId> InputRouter::activeTarget() const {
-    if (target_ && eligible_.contains(*target_)) return target_;
+    if (target_ && eligible_.contains(*target_))
+        return target_;
     return std::nullopt;
 }
 
 OwnershipState InputRouter::ownership() const {
-    if (shielded_) return {Ownership::Shielded, std::nullopt};
-    if (localUi_ || leader_.pending()) return {Ownership::LocalCommand, std::nullopt};
-    if (auto t = activeTarget()) return {exclusive_ ? Ownership::RemoteExclusive : Ownership::RemoteFocused, t};
+    if (shielded_)
+        return {Ownership::Shielded, std::nullopt};
+    if (localUi_ || leader_.pending())
+        return {Ownership::LocalCommand, std::nullopt};
+    if (auto t = activeTarget())
+        return {exclusive_ ? Ownership::RemoteExclusive : Ownership::RemoteFocused, t};
     return {Ownership::NoTarget, std::nullopt};
 }
 
@@ -64,10 +76,13 @@ void InputRouter::syncOwnership(Actions& out) {
 }
 
 void InputRouter::releaseTarget(Actions& out, std::uint64_t nowNs) {
-    if (!target_) return;
-    if (!tracker_.anyDown(*target_)) return;
+    if (!target_)
+        return;
+    if (!tracker_.anyDown(*target_))
+        return;
     auto rel = tracker_.releaseAll(*target_, nowNs);
-    for (const auto& up : rel.keyUps) out.push_back(SendKey{*target_, up, true});
+    for (const auto& up : rel.keyUps)
+        out.push_back(SendKey{*target_, up, true});
     for (auto b : rel.buttonUps) {
         PointerEvent pe;
         pe.kind = PointerEvent::Kind::Button;
@@ -83,14 +98,16 @@ void InputRouter::releaseTarget(Actions& out, std::uint64_t nowNs) {
 }
 
 void InputRouter::doExitExclusive(Actions& out) {
-    if (!exclusive_ && !pointerMode_.captured()) return;
+    if (!exclusive_ && !pointerMode_.captured())
+        return;
     exclusive_ = false;
     pointerMode_.release();
     out.push_back(PointerCaptureChanged{false, PointerMode::Absolute, target_});
 }
 
 void InputRouter::switchTarget(Actions& out, std::optional<SessionId> target, std::uint64_t nowNs) {
-    if (target == target_) return;
+    if (target == target_)
+        return;
     // §12.5: 1 stop accepting (synchronous), 2+3 release keys/buttons on the old session, 4 clear tracking,
     // 5 set the new target, 6 confirmation, 7 forwarding resumes with *new* events only.
     releaseTarget(out, nowNs);
@@ -127,7 +144,8 @@ Actions InputRouter::sessionDisconnecting(const SessionId& session, std::uint64_
     Actions out;
     if (tracker_.anyDown(session)) {
         auto rel = tracker_.releaseAll(session, nowNs);
-        for (const auto& up : rel.keyUps) out.push_back(SendKey{session, up, true});
+        for (const auto& up : rel.keyUps)
+            out.push_back(SendKey{session, up, true});
         for (auto b : rel.buttonUps) {
             PointerEvent pe;
             pe.kind = PointerEvent::Kind::Button;
@@ -149,14 +167,16 @@ Actions InputRouter::sessionLost(const SessionId& session) {
     tracker_.forget(session);
     eligible_.erase(session);
     profiles_.erase(session);
-    if (target_ == session) switchTarget(out, std::nullopt, 0);
+    if (target_ == session)
+        switchTarget(out, std::nullopt, 0);
     syncOwnership(out);
     return out;
 }
 
 Actions InputRouter::setLocalUiActive(bool active, std::uint64_t nowNs) {
     Actions out;
-    if (active && !localUi_) releaseTarget(out, nowNs);
+    if (active && !localUi_)
+        releaseTarget(out, nowNs);
     localUi_ = active;
     syncOwnership(out);
     return out;
@@ -200,7 +220,8 @@ Result<Actions> InputRouter::enterExclusive(bool relativePointer, bool targetSup
 
 Actions InputRouter::exitExclusive(std::uint64_t nowNs) {
     Actions out;
-    if (exclusive_) releaseTarget(out, nowNs);  // §28.3 "escape capture": release then clear
+    if (exclusive_)
+        releaseTarget(out, nowNs);  // §28.3 "escape capture": release then clear
     doExitExclusive(out);
     syncOwnership(out);
     return out;
@@ -209,23 +230,30 @@ Actions InputRouter::exitExclusive(std::uint64_t nowNs) {
 Actions InputRouter::sendKeyStrokes(const std::vector<KeyStroke>& strokes, std::uint64_t nowNs) {
     Actions out;
     const auto t = activeTarget();
-    if (!t || shielded_) return out;
+    if (!t || shielded_)
+        return out;
     // Balance check: refuse sequences that would leave a key down.
     std::unordered_set<Usage> down;
     for (const auto& s : strokes) {
-        if (s.pressed) down.insert(s.usage);
-        else if (down.erase(s.usage) == 0) return out;
+        if (s.pressed)
+            down.insert(s.usage);
+        else if (down.erase(s.usage) == 0)
+            return out;
     }
-    if (!down.empty()) return out;
+    if (!down.empty())
+        return out;
     releaseTarget(out, nowNs);  // start from a clean modifier state on the remote
-    for (const auto& ev : strokesToKeyEvents(strokes, nowNs)) out.push_back(SendKey{*t, ev, true});
+    for (const auto& ev : strokesToKeyEvents(strokes, nowNs))
+        out.push_back(SendKey{*t, ev, true});
     return out;
 }
 
 void InputRouter::pollHover(Actions& out, std::uint64_t nowNs) {
-    if (shielded_ || localUi_ || leader_.pending() || exclusive_) return;
+    if (shielded_ || localUi_ || leader_.pending() || exclusive_)
+        return;
     if (auto s = hover_.poll(nowNs)) {
-        if (eligible_.contains(*s) && !(target_ && tracker_.buttons(*target_))) switchTarget(out, s, nowNs);
+        if (eligible_.contains(*s) && !(target_ && tracker_.buttons(*target_)))
+            switchTarget(out, s, nowNs);
     }
 }
 
@@ -241,15 +269,18 @@ KeyOutcome InputRouter::routeKey(const KeyEvent& ev) {
     KeyOutcome res;
     Actions& out = res.actions;
     const std::uint64_t now = ev.timeNs;
-    if (shielded_) return res;  // no endpoint input, no commands
+    if (shielded_)
+        return res;  // no endpoint input, no commands
 
     const LeaderOutput lo = leader_.onKey(ev, now);
     res.leaderActivated = lo.activated;
     res.leaderCancelled = lo.cancelled;
-    if (lo.activated) releaseTarget(out, now);  // also takes the chord's own modifiers off the remote
+    if (lo.activated)
+        releaseTarget(out, now);  // also takes the chord's own modifiers off the remote
     if (lo.command) {
         if (lo.command->id == cmd::SecurityInputRelease) {
-            if (exclusive_) releaseTarget(out, now);
+            if (exclusive_)
+                releaseTarget(out, now);
             doExitExclusive(out);
         }
         out.push_back(InvokeCommand{*lo.command});
@@ -258,34 +289,42 @@ KeyOutcome InputRouter::routeKey(const KeyEvent& ev) {
     if (lo.sendLeaderToRemote && canSend()) {
         const KeyChord chord = leader_.config().leader;
         std::vector<KeyStroke> strokes;
-        static constexpr std::pair<std::uint32_t, Usage> mods[] = {
-            {ModCtrl, key::LeftCtrl}, {ModShift, key::LeftShift}, {ModAlt, key::LeftAlt}, {ModSuper, key::LeftGui},
-            {ModAltGr, key::RightAlt}};
+        static constexpr std::pair<std::uint32_t, Usage> mods[] = {{ModCtrl, key::LeftCtrl},
+                                                                   {ModShift, key::LeftShift},
+                                                                   {ModAlt, key::LeftAlt},
+                                                                   {ModSuper, key::LeftGui},
+                                                                   {ModAltGr, key::RightAlt}};
         for (auto [bit, u] : mods)
-            if (chord.mods & bit) strokes.push_back({u, true});
+            if (chord.mods & bit)
+                strokes.push_back({u, true});
         strokes.push_back({chord.key, true});
         strokes.push_back({chord.key, false});
         for (auto it = std::rbegin(mods); it != std::rend(mods); ++it)
-            if (chord.mods & it->first) strokes.push_back({it->second, false});
+            if (chord.mods & it->first)
+                strokes.push_back({it->second, false});
         const auto& profile = profileFor(*target_);
-        for (const auto& k : strokesToKeyEvents(strokes, now)) out.push_back(SendKey{*target_, profile.translate(k), true});
+        for (const auto& k : strokesToKeyEvents(strokes, now))
+            out.push_back(SendKey{*target_, profile.translate(k), true});
         res.leaderSentToRemote = true;
     }
     if (lo.consumed) {
         res.disposition = KeyDisposition::ConsumedLocally;
         return res;
     }
-    if (!canSend()) return res;
+    if (!canSend())
+        return res;
     res.disposition = KeyDisposition::Forwarded;
 
     const SessionId& t = *target_;
     if (ev.usage == kNoUsage) {  // committed text: stateless tap, encoder emits down+up
-        if (ev.pressed && ev.unicode != 0) out.push_back(SendKey{t, profileFor(t).translate(ev), false});
+        if (ev.pressed && ev.unicode != 0)
+            out.push_back(SendKey{t, profileFor(t).translate(ev), false});
         return res;
     }
     if (ev.pressed && !ev.repeat) {
         const KeyEvent sent = profileFor(t).translate(ev);
-        if (tracker_.keyDown(t, ev.usage, sent)) out.push_back(SendKey{t, sent, false});
+        if (tracker_.keyDown(t, ev.usage, sent))
+            out.push_back(SendKey{t, sent, false});
     } else if (ev.pressed) {
         // Auto-repeat only for keys whose press this target actually received.
         if (const KeyEvent* sent = tracker_.sentFor(t, ev.usage)) {
@@ -303,13 +342,15 @@ KeyOutcome InputRouter::routeKey(const KeyEvent& ev) {
 Actions InputRouter::onPointer(const PointerEvent& ev) {
     Actions out;
     const std::uint64_t now = ev.timeNs;
-    if (shielded_ || localUi_ || leader_.pending()) return out;
+    if (shielded_ || localUi_ || leader_.pending())
+        return out;
 
     if (exclusive_) {
         if (auto t = activeTarget()) {
             if (ev.kind == PointerEvent::Kind::Button) {
                 const bool ok = ev.pressed ? tracker_.buttonDown(*t, ev.button) : tracker_.buttonUp(*t, ev.button);
-                if (!ok) return out;
+                if (!ok)
+                    return out;
             }
             lastX_ = ev.x;
             lastY_ = ev.y;
@@ -325,16 +366,20 @@ Actions InputRouter::onPointer(const PointerEvent& ev) {
     switch (ev.kind) {
         case PointerEvent::Kind::Button:
             if (!ev.pressed) {
-                if (t && tracker_.buttonUp(*t, ev.button)) out.push_back(SendPointer{*t, ev, false});
+                if (t && tracker_.buttonUp(*t, ev.button))
+                    out.push_back(SendPointer{*t, ev, false});
                 break;  // release without press on this target: dropped
             }
-            if (!ev.over || !ev.insideContent) break;  // local chrome is never forwarded (§13.1)
+            if (!ev.over || !ev.insideContent)
+                break;  // local chrome is never forwarded (§13.1)
             if (ev.over != t) {
-                if (dragging || !eligible_.contains(*ev.over)) break;
+                if (dragging || !eligible_.contains(*ev.over))
+                    break;
                 switchTarget(out, ev.over, now);  // click-to-focus
                 syncOwnership(out);
                 t = activeTarget();
-                if (!config_.clickFocusPassesClick || !t) break;
+                if (!config_.clickFocusPassesClick || !t)
+                    break;
             }
             if (tracker_.buttonDown(*t, ev.button)) {
                 lastX_ = ev.x;
@@ -350,7 +395,8 @@ Actions InputRouter::onPointer(const PointerEvent& ev) {
             }
             break;
         case PointerEvent::Kind::Wheel:
-            if (t && ev.over == t && ev.insideContent) out.push_back(SendPointer{*t, ev, false});
+            if (t && ev.over == t && ev.insideContent)
+                out.push_back(SendPointer{*t, ev, false});
             break;
     }
     pollHover(out, now);

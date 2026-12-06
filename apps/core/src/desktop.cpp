@@ -11,19 +11,17 @@
 // Agent-facing pieces that need the AgentClient live at the end of seamless_agent.cpp's event loop
 // (pollAgent calls agentDesktopEvent / agentRequestCompleted here).
 // agent_client.h declares a member named `emit`; it must precede every Qt header.
-#include "remotewm/seamless/agent_client.h"
-
-#include <cmath>
-
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSysInfo>
+#include <cmath>
 
 #include "core.h"
 #include "persist.h"
 #include "remotewm/base/log.h"
+#include "remotewm/seamless/agent_client.h"
 
 namespace remotewm::core {
 
@@ -44,38 +42,50 @@ constexpr std::size_t kMaxAppIconBytes = 96 * 1024;  // a 64x64 argb32 icon is 1
 std::string cleanText(const std::string& in, std::size_t max) {
     std::string out;
     for (unsigned char ch : in) {
-        if (out.size() >= max) break;
-        if (ch >= 0x20 && ch != 0x7f) out.push_back(static_cast<char>(ch));
+        if (out.size() >= max)
+            break;
+        if (ch >= 0x20 && ch != 0x7f)
+            out.push_back(static_cast<char>(ch));
     }
     if (out.size() < in.size() && !out.empty()) {  // the cap may have cut a UTF-8 sequence in half
         std::size_t n = out.size();
-        while (n > 0 && (static_cast<unsigned char>(out[n - 1]) & 0xc0) == 0x80) --n;
+        while (n > 0 && (static_cast<unsigned char>(out[n - 1]) & 0xc0) == 0x80)
+            --n;
         if (n > 0 && static_cast<unsigned char>(out[n - 1]) >= 0xc0) {
             const unsigned char lead = static_cast<unsigned char>(out[n - 1]);
             const std::size_t need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
-            if (out.size() - (n - 1) < need) out.resize(n - 1);
+            if (out.size() - (n - 1) < need)
+                out.resize(n - 1);
         }
     }
     return out;
 }
 
 std::string jsonString(const std::string& s) {
-    return QJsonDocument(QJsonArray{QString::fromStdString(s)}).toJson(QJsonDocument::Compact).mid(1).chopped(1).toStdString();
+    return QJsonDocument(QJsonArray{QString::fromStdString(s)})
+        .toJson(QJsonDocument::Compact)
+        .mid(1)
+        .chopped(1)
+        .toStdString();
 }
 std::optional<std::string> settingString(storage::Store& store, const std::string& key) {
     auto v = store.settings.value(key);
-    if (!v || !*v) return std::nullopt;
+    if (!v || !*v)
+        return std::nullopt;
     const auto doc = QJsonDocument::fromJson(QByteArray::fromStdString("[" + **v + "]"));
-    if (!doc.isArray() || doc.array().size() != 1 || !doc.array().at(0).isString()) return std::nullopt;
+    if (!doc.isArray() || doc.array().size() != 1 || !doc.array().at(0).isString())
+        return std::nullopt;
     return doc.array().at(0).toString().toStdString();
 }
 
 std::string derivedColor(const std::string& clientId) {
     const auto palette = seamless::HostColorAssigner::palette();
     EndpointId asEndpoint;
-    if (auto u = Uuid::parse(clientId)) asEndpoint = EndpointId{*u};
+    if (auto u = Uuid::parse(clientId))
+        asEndpoint = EndpointId{*u};
     int slot = seamless::HostColorAssigner::preferredSlot(asEndpoint);
-    if (slot < 0 || static_cast<std::size_t>(slot) >= palette.size()) slot = 0;
+    if (slot < 0 || static_cast<std::size_t>(slot) >= palette.size())
+        slot = 0;
     return palette[static_cast<std::size_t>(slot)].toHex();
 }
 
@@ -105,42 +115,53 @@ v1::WindowPlacement placementProto(const storage::WindowPlacementRecord& r) {
 
 void Core::loadClientIdentity() {
     std::string id;
-    if (auto v = settingString(*store_, "client.id"); v && Uuid::parse(*v)) id = *v;
+    if (auto v = settingString(*store_, "client.id"); v && Uuid::parse(*v))
+        id = *v;
     if (id.empty()) {  // generated once; survives as long as the state directory does
         id = Uuid::generate().toString();
         (void)store_->settings.set("client.id", jsonString(id));
     }
     client_.set_id(id);
     std::string name = cleanText(settingString(*store_, "client.name").value_or(std::string()), 64);
-    if (name.empty()) name = cleanText(QSysInfo::machineHostName().toStdString(), 64);
-    if (name.empty()) name = "controller";
+    if (name.empty())
+        name = cleanText(QSysInfo::machineHostName().toStdString(), 64);
+    if (name.empty())
+        name = "controller";
     client_.set_name(name);
     std::string color = settingString(*store_, "client.color").value_or(std::string());
     clientColorIsDefault_ = !seamless::Rgb::parseHex(color).has_value();
     client_.set_color(clientColorIsDefault_ ? derivedColor(id) : seamless::Rgb::parseHex(color)->toHex());
 }
 
-v1::ClientIdentity Core::clientIdentity() const { return client_; }
+v1::ClientIdentity Core::clientIdentity() const {
+    return client_;
+}
 
 Result<v1::ClientIdentity> Core::setClientIdentity(const v1::SetClientIdentityRequest& req) {
     const v1::ClientIdentity before = client_;
     if (!req.name().empty()) {
         const std::string name = cleanText(req.name(), 64);
-        if (name.empty() || name != req.name()) return fail(ErrorCode::InvalidArgument, "client name: 1-64 bytes, no control characters");
-        if (auto st = store_->settings.set("client.name", jsonString(name)); !st) return std::unexpected(st.error());
+        if (name.empty() || name != req.name())
+            return fail(ErrorCode::InvalidArgument, "client name: 1-64 bytes, no control characters");
+        if (auto st = store_->settings.set("client.name", jsonString(name)); !st)
+            return std::unexpected(st.error());
     }
     if (!req.color().empty()) {
         if (req.color() == "default") {
-            if (auto st = store_->settings.set("client.color", "\"\""); !st) return std::unexpected(st.error());
+            if (auto st = store_->settings.set("client.color", "\"\""); !st)
+                return std::unexpected(st.error());
         } else {
             auto rgb = seamless::Rgb::parseHex(req.color());
-            if (!rgb) return fail(ErrorCode::InvalidArgument, "client colour: expected #rrggbb or \"default\"");
-            if (auto st = store_->settings.set("client.color", jsonString(rgb->toHex())); !st) return std::unexpected(st.error());
+            if (!rgb)
+                return fail(ErrorCode::InvalidArgument, "client colour: expected #rrggbb or \"default\"");
+            if (auto st = store_->settings.set("client.color", jsonString(rgb->toHex())); !st)
+                return std::unexpected(st.error());
         }
     }
     loadClientIdentity();
     if (client_.name() != before.name() || client_.color() != before.color()) {
-        audit(storage::AuditEventType::PolicyChange, "client.identity_changed", {}, {}, {{"name", client_.name()}, {"color", client_.color()}});
+        audit(storage::AuditEventType::PolicyChange, "client.identity_changed", {}, {},
+              {{"name", client_.name()}, {"color", client_.color()}});
         v1::StateEvent ev;
         *ev.mutable_client_identity_changed() = client_;
         broadcast(std::move(ev));
@@ -148,7 +169,8 @@ Result<v1::ClientIdentity> Core::setClientIdentity(const v1::SetClientIdentityRe
         // controllers see the new name / colour.
         std::vector<std::string> keys;
         for (const auto& [k, s] : sessions_)
-            if (s->agent) keys.push_back(k);
+            if (s->agent)
+                keys.push_back(k);
         for (const auto& k : keys)
             if (auto* s = sessionByKey(k); s && session::isConnected(s->sm.state())) {
                 startAgent(*s);
@@ -164,14 +186,17 @@ void Core::broadcastExcept(v1::StateEvent ev, const ClientState* except) {
     v1::CoreToClient out;
     *out.mutable_event() = std::move(ev);
     for (auto& [conn, c] : clients_)
-        if (c.subscribed && &c != except) (void)conn->send(out);
+        if (c.subscribed && &c != except)
+            (void)conn->send(out);
 }
 
 // Endpoint-changing window / launcher commands: the same gate the window commands always had
 // (no shield, live session) plus the view-only rule of input.
 Status Core::windowGate(const SessionRt& s) const {
-    if (shieldActive()) return fail(ErrorCode::Unavailable, "session is not available (shield / controller lock)");
-    if (!session::isConnected(s.sm.state())) return fail(ErrorCode::Unavailable, "session is not available");
+    if (shieldActive())
+        return fail(ErrorCode::Unavailable, "session is not available (shield / controller lock)");
+    if (!session::isConnected(s.sm.state()))
+        return fail(ErrorCode::Unavailable, "session is not available");
     auto it = s.profile.protocol_options().find("view_only");
     if (it != s.profile.protocol_options().end() && it->second == "true")
         return fail(ErrorCode::PermissionDenied, "the connection profile is view-only");
@@ -185,8 +210,10 @@ bool Core::handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::Clie
     v1::Response r;
     r.set_request_id(id);
     auto done = [&](const Status& st) {
-        if (st) sendOk(c, id);
-        else sendError(c, id, st.error());
+        if (st)
+            sendOk(c, id);
+        else
+            sendError(c, id, st.error());
         return true;
     };
     auto err = [&](ErrorCode code, const char* text) {
@@ -204,32 +231,38 @@ bool Core::handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::Clie
             break;
         case R::kSetClientIdentity: {
             auto ci = setClientIdentity(msg.set_client_identity());
-            if (!ci) return done(std::unexpected(ci.error()));
+            if (!ci)
+                return done(std::unexpected(ci.error()));
             *r.mutable_client_identity()->mutable_identity() = *ci;
             break;
         }
         case R::kListWindowPlacements: {
             const auto& q = msg.list_window_placements();
-            if (q.topology_fingerprint().size() > 256) return err(ErrorCode::InvalidArgument, "topology fingerprint too long");
+            if (q.topology_fingerprint().size() > 256)
+                return err(ErrorCode::InvalidArgument, "topology fingerprint too long");
             auto rows = store_->windowPlacements.listForTopology(q.topology_fingerprint());
-            if (!rows) return done(std::unexpected(rows.error()));
+            if (!rows)
+                return done(std::unexpected(rows.error()));
             auto* out = r.mutable_list_window_placements();
             for (const auto& row : *rows) {
-                if (!q.endpoint_id().empty() && row.endpointId.value.toBytes() != q.endpoint_id()) continue;
+                if (!q.endpoint_id().empty() && row.endpointId.value.toBytes() != q.endpoint_id())
+                    continue;
                 *out->add_placements() = placementProto(row);
             }
             break;
         }
         case R::kPutWindowPlacement: {
             const auto& p = msg.put_window_placement().placement();
-            if (!endpoints_.count(p.endpoint_id())) return err(ErrorCode::NotFound, "placement: no such endpoint");
-            if (p.width() > 65535 || p.height() > 65535 || p.ordinal() > 4096 || std::abs(static_cast<long long>(p.x())) > 1000000 ||
-                std::abs(static_cast<long long>(p.y())) > 1000000)
+            if (!endpoints_.count(p.endpoint_id()))
+                return err(ErrorCode::NotFound, "placement: no such endpoint");
+            if (p.width() > 65535 || p.height() > 65535 || p.ordinal() > 4096 ||
+                std::abs(static_cast<long long>(p.x())) > 1000000 || std::abs(static_cast<long long>(p.y())) > 1000000)
                 return err(ErrorCode::InvalidArgument, "placement: geometry out of range");
             storage::WindowPlacementRecord rec;
             if (!p.id().empty()) {
                 auto u = Uuid::fromBytes(p.id());
-                if (!u) return err(ErrorCode::InvalidArgument, "placement: bad id");
+                if (!u)
+                    return err(ErrorCode::InvalidArgument, "placement: bad id");
                 rec.id = *u;
             }
             rec.endpointId = persist::idFromBytes<EndpointId>(p.endpoint_id());
@@ -248,7 +281,8 @@ bool Core::handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::Clie
             rec.maximised = p.maximised();
             rec.lastUsedAt = p.last_used_unix_ms() > 0 ? p.last_used_unix_ms() : 0;
             auto stored = store_->windowPlacements.put(rec);
-            if (!stored) return done(std::unexpected(stored.error()));
+            if (!stored)
+                return done(std::unexpected(stored.error()));
             count("window_placements_saved");
             *r.mutable_put_window_placement()->mutable_placement() = placementProto(*stored);
             placementsChanged();
@@ -260,32 +294,40 @@ bool Core::handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::Clie
             if (d.clear()) {
                 std::optional<EndpointId> ep;
                 if (!d.endpoint_id().empty()) {
-                    if (!Uuid::fromBytes(d.endpoint_id())) return err(ErrorCode::InvalidArgument, "placement: bad endpoint id");
+                    if (!Uuid::fromBytes(d.endpoint_id()))
+                        return err(ErrorCode::InvalidArgument, "placement: bad endpoint id");
                     ep = persist::idFromBytes<EndpointId>(d.endpoint_id());
                 }
                 auto n = store_->windowPlacements.clear(ep, d.topology_fingerprint());
-                if (!n) return done(std::unexpected(n.error()));
+                if (!n)
+                    return done(std::unexpected(n.error()));
                 deleted = *n;
             } else {
                 auto u = Uuid::fromBytes(d.id());
-                if (!u) return err(ErrorCode::InvalidArgument, "placement: bad id");
-                if (auto st = store_->windowPlacements.remove(*u); !st) return done(st);
+                if (!u)
+                    return err(ErrorCode::InvalidArgument, "placement: bad id");
+                if (auto st = store_->windowPlacements.remove(*u); !st)
+                    return done(st);
                 deleted = 1;
             }
             r.mutable_delete_window_placement()->set_deleted(static_cast<std::uint32_t>(deleted));
-            if (deleted > 0) placementsChanged();
+            if (deleted > 0)
+                placementsChanged();
             break;
         }
         case R::kGetDesktopState: {
             const auto& topo = msg.get_desktop_state().topology_fingerprint();
-            if (topo.size() > 256) return err(ErrorCode::InvalidArgument, "desktop state: topology fingerprint too long");
+            if (topo.size() > 256)
+                return err(ErrorCode::InvalidArgument, "desktop state: topology fingerprint too long");
             if (topo.empty()) {  // every topology (a shell loads them once at start)
                 auto rows = store_->desktopStates.list();
-                if (!rows) return done(std::unexpected(rows.error()));
+                if (!rows)
+                    return done(std::unexpected(rows.error()));
                 std::size_t bytes = 0;
                 auto* out = r.mutable_get_desktop_state();
                 for (const auto& row : *rows) {
-                    if (bytes + row.stateJson.size() > kMaxAppsPageBytes) break;
+                    if (bytes + row.stateJson.size() > kMaxAppsPageBytes)
+                        break;
                     bytes += row.stateJson.size();
                     auto* e = out->add_all();
                     e->set_topology_fingerprint(row.topology);
@@ -294,14 +336,16 @@ bool Core::handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::Clie
                 break;
             }
             auto v = store_->desktopStates.value(topo);
-            if (!v) return done(std::unexpected(v.error()));
+            if (!v)
+                return done(std::unexpected(v.error()));
             r.mutable_get_desktop_state()->set_topology_fingerprint(topo);
             r.mutable_get_desktop_state()->set_json(v->value_or(std::string()));
             break;
         }
         case R::kPutDesktopState: {
             const auto& p = msg.put_desktop_state();
-            if (p.json().size() > kMaxDesktopStateBytes) return err(ErrorCode::ResourceExhausted, "desktop state: document too large");
+            if (p.json().size() > kMaxDesktopStateBytes)
+                return err(ErrorCode::ResourceExhausted, "desktop state: document too large");
             if (!QJsonDocument::fromJson(QByteArray::fromStdString(p.json())).isObject())
                 return err(ErrorCode::InvalidArgument, "desktop state: a JSON object is required");
             return done(store_->desktopStates.set(p.topology_fingerprint(), p.json()));
@@ -311,45 +355,57 @@ bool Core::handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::Clie
             updateStatsDemand();
             auto* out = r.mutable_get_host_stats();
             for (const auto& [k, s] : sessions_)
-                if (s->agent && s->projectionKey.empty()) *out->add_hosts() = hostStatsOf(*s);
+                if (s->agent && s->projectionKey.empty())
+                    *out->add_hosts() = hostStatsOf(*s);
             break;
         }
         case R::kListPresence: {
             const auto& want = msg.list_presence().endpoint_id();
-            if (!want.empty() && !endpoints_.count(want)) return err(ErrorCode::NotFound, "no such endpoint");
+            if (!want.empty() && !endpoints_.count(want))
+                return err(ErrorCode::NotFound, "no such endpoint");
             auto* out = r.mutable_list_presence();
             for (const auto& [k, s] : sessions_) {
-                if (!s->agent || !s->agentPresence || (!want.empty() && s->endpointKey != want)) continue;
+                if (!s->agent || !s->agentPresence || (!want.empty() && s->endpointKey != want))
+                    continue;
                 auto* e = out->add_endpoints();
                 e->set_endpoint_id(s->endpointKey);
                 e->set_session_id(s->key);
-                for (const auto& pc : s->presence) *e->add_clients() = pc;
+                for (const auto& pc : s->presence)
+                    *e->add_clients() = pc;
             }
             break;
         }
         case R::kListApps: {
-            if (listRemoteApps(msg.list_apps(), r.mutable_list_apps())) break;  // agentless launcher: the pinned list
+            if (listRemoteApps(msg.list_apps(), r.mutable_list_apps()))
+                break;  // agentless launcher: the pinned list
             bool deferred = false;
             auto st = listApps(c, id, msg.list_apps(), &deferred);
-            if (!st) return done(st);
-            if (deferred) return true;
+            if (!st)
+                return done(st);
+            if (deferred)
+                return true;
             fillAppsPage(msg.list_apps().endpoint_id(), msg.list_apps().offset(), msg.list_apps().without_icons(), true,
                          r.mutable_list_apps());
             break;
         }
         case R::kLaunchApp: {
             bool remoteApp = false;
-            if (auto st = launchRemoteApp(c, id, msg.launch_app(), &remoteApp); !st) return done(st);
-            if (remoteApp) return true;  // answered by the worker's RemoteAppLaunchResult
+            if (auto st = launchRemoteApp(c, id, msg.launch_app(), &remoteApp); !st)
+                return done(st);
+            if (remoteApp)
+                return true;  // answered by the worker's RemoteAppLaunchResult
             auto st = launchApp(c, id, msg.launch_app());
-            if (!st) return done(st);
+            if (!st)
+                return done(st);
             return true;  // answered by the agent's result
         }
         case R::kGetWindowIcon: {
             bool deferred = false;
             auto st = getWindowIcon(c, id, msg.get_window_icon(), &deferred);
-            if (!st) return done(st);
-            if (deferred) return true;
+            if (!st)
+                return done(st);
+            if (deferred)
+                return true;
             const auto& q = msg.get_window_icon();
             auto* out = r.mutable_get_window_icon();
             out->set_session_id(q.session_id());
@@ -367,7 +423,8 @@ bool Core::handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::Clie
         default:
             return false;
     }
-    if (id != 0) sendResponse(c, std::move(r));
+    if (id != 0)
+        sendResponse(c, std::move(r));
     return true;
 }
 
@@ -380,7 +437,8 @@ v1::HostStats Core::hostStatsOf(const SessionRt& s) const {
     h.set_online(s.agentProtocol >= 3 && s.agentStats);
     h.set_can_launch(s.agentApps);
     h.set_agent_protocol(static_cast<std::uint32_t>(std::max(0, s.agentProtocol)));
-    if (h.windows() == 0 && h.sampled_unix_ms() == 0) h.set_windows(static_cast<std::uint32_t>(s.windows.size()));
+    if (h.windows() == 0 && h.sampled_unix_ms() == 0)
+        h.set_windows(static_cast<std::uint32_t>(s.windows.size()));
     return h;
 }
 
@@ -391,7 +449,8 @@ void Core::publishHostStats(const SessionRt& s) {
     ev->set_monotonic_time_ns(static_cast<std::uint64_t>(uptime_.nsecsElapsed()));
     *ev->mutable_host_stats_changed()->mutable_host() = hostStatsOf(s);
     for (auto& [conn, c] : clients_)
-        if (c.subscribed && c.hostStats) (void)conn->send(out);
+        if (c.subscribed && c.hostStats)
+            (void)conn->send(out);
 }
 
 void Core::publishPresence(const SessionRt& s) {
@@ -399,7 +458,8 @@ void Core::publishPresence(const SessionRt& s) {
     auto* p = ev.mutable_presence_changed()->mutable_presence();
     p->set_endpoint_id(s.endpointKey);
     p->set_session_id(s.key);
-    for (const auto& pc : s.presence) *p->add_clients() = pc;
+    for (const auto& pc : s.presence)
+        *p->add_clients() = pc;
     broadcast(std::move(ev));
 }
 
@@ -412,7 +472,8 @@ void Core::stampWindow(const SessionRt& s, v1::RemoteWindow* w) const {
     w->clear_focus_client_color();
     w->set_focused_by_other(false);
     const std::string& id = w->focus_client_id();
-    if (id.empty()) return;
+    if (id.empty())
+        return;
     if (id == client_.id()) {
         w->set_focus_client_name(client_.name());
         w->set_focus_client_color(client_.color());
@@ -427,29 +488,35 @@ void Core::stampWindow(const SessionRt& s, v1::RemoteWindow* w) const {
 }
 
 void Core::armDesktopTimer() {
-    if (stopped_) return;
+    if (stopped_)
+        return;
     if (!desktopTimer_) {
         desktopTimer_ = new QTimer(this);
         desktopTimer_->setInterval(500);
         connect(desktopTimer_, &QTimer::timeout, this, [this] { desktopTick(); });
     }
-    if (!desktopTimer_->isActive()) desktopTimer_->start();
+    if (!desktopTimer_->isActive())
+        desktopTimer_->start();
 }
 
 // Statistics are only pulled from the agents while somebody looks at them.
 void Core::updateStatsDemand() {
-    if (stopped_) return;
+    if (stopped_)
+        return;
     bool want = statsLeaseUntilMs_ > uptime_.elapsed();
-    for (const auto& [conn, c] : clients_) want = want || (c.subscribed && c.hostStats);
+    for (const auto& [conn, c] : clients_)
+        want = want || (c.subscribed && c.hostStats);
     const int target = want ? kStatsIntervalMs : 0;
     for (auto& [k, s] : sessions_) {
-        if (!s->agent || !s->agentStats || s->statsIntervalSent == target) continue;
+        if (!s->agent || !s->agentStats || s->statsIntervalSent == target)
+            continue;
         if (s->agent->subscribeStats(static_cast<std::uint32_t>(target))) {
             s->statsIntervalSent = target;
             count(target ? "host_stats_subscriptions" : "host_stats_unsubscriptions");
         }
     }
-    if (statsLeaseUntilMs_ != 0) armDesktopTimer();
+    if (statsLeaseUntilMs_ != 0)
+        armDesktopTimer();
 }
 
 void Core::restampWindows(SessionRt& s) {
@@ -469,14 +536,16 @@ void Core::fillAppsPage(const std::string& endpointKey, std::uint32_t offset, bo
     out->set_endpoint_id(endpointKey);
     out->set_from_cache(fromCache);
     auto it = appsCache_.find(endpointKey);
-    if (it == appsCache_.end()) return;
+    if (it == appsCache_.end())
+        return;
     const auto& apps = it->second;
     out->set_total(static_cast<std::uint32_t>(apps.size()));
     std::size_t bytes = 0;
     std::size_t i = std::min<std::size_t>(offset, apps.size());
     for (; i < apps.size(); ++i) {
         const std::size_t cost = apps[i].ByteSizeLong() - (withoutIcons ? apps[i].icon().size() : 0) + 16;
-        if (bytes != 0 && bytes + cost > kMaxAppsPageBytes) break;
+        if (bytes != 0 && bytes + cost > kMaxAppsPageBytes)
+            break;
         bytes += cost;
         auto* app = out->add_apps();
         *app = apps[i];
@@ -493,17 +562,25 @@ void Core::fillAppsPage(const std::string& endpointKey, std::uint32_t offset, bo
 // ---------------------------------------------------------------- launcher / icons (requests)
 
 Status Core::listApps(ClientState& c, std::uint64_t id, const v1::ListAppsRequest& req, bool* deferred) {
-    if (!endpoints_.count(req.endpoint_id())) return fail(ErrorCode::NotFound, "no such endpoint");
+    if (!endpoints_.count(req.endpoint_id()))
+        return fail(ErrorCode::NotFound, "no such endpoint");
     const bool cached = appsCache_.count(req.endpoint_id()) != 0;
     // Later pages always come from the catalogue the first page was cut from.
-    if (cached && (!req.refresh() || req.offset() != 0)) return {};
+    if (cached && (!req.refresh() || req.offset() != 0))
+        return {};
     auto* s = sessionForEndpoint(req.endpoint_id());
-    if (!s || !s->agent || s->agentProtocol == 0) return fail(ErrorCode::Unavailable, "the endpoint has no connected seamless agent");
-    if (!s->agentApps) return fail(ErrorCode::Unsupported, "the endpoint's seamless agent does not offer an application catalogue (protocol v3)");
-    if (id == 0) return fail(ErrorCode::InvalidArgument, "list_apps needs a request id");
-    if (s->agentPending.size() >= kMaxPendingPerSession) return fail(ErrorCode::ResourceExhausted, "too many requests waiting on the agent");
+    if (!s || !s->agent || s->agentProtocol == 0)
+        return fail(ErrorCode::Unavailable, "the endpoint has no connected seamless agent");
+    if (!s->agentApps)
+        return fail(ErrorCode::Unsupported,
+                    "the endpoint's seamless agent does not offer an application catalogue (protocol v3)");
+    if (id == 0)
+        return fail(ErrorCode::InvalidArgument, "list_apps needs a request id");
+    if (s->agentPending.size() >= kMaxPendingPerSession)
+        return fail(ErrorCode::ResourceExhausted, "too many requests waiting on the agent");
     auto r = s->agent->listApps();
-    if (!r) return std::unexpected(r.error());
+    if (!r)
+        return std::unexpected(r.error());
     SessionRt::AgentPending p;
     p.kind = SessionRt::AgentPending::Kind::Apps;
     p.clientSerial = c.serial;
@@ -518,27 +595,35 @@ Status Core::listApps(ClientState& c, std::uint64_t id, const v1::ListAppsReques
 }
 
 Status Core::launchApp(ClientState& c, std::uint64_t id, const v1::LaunchAppRequest& req) {
-    if (!endpoints_.count(req.endpoint_id())) return fail(ErrorCode::NotFound, "no such endpoint");
+    if (!endpoints_.count(req.endpoint_id()))
+        return fail(ErrorCode::NotFound, "no such endpoint");
     // An id from the catalogue, never a path or a command line (the agent refuses unknown ids as well).
     const std::string& app = req.app_id();
     bool valid = !app.empty() && app.size() <= 255 && app.front() != '-' && app.front() != '.';
-    for (unsigned char ch : app) valid = valid && (std::isalnum(ch) || ch == '.' || ch == '_' || ch == '-' || ch == '+' || ch == '@');
-    if (!valid) return fail(ErrorCode::InvalidArgument, "launch takes a desktop entry id (e.g. firefox.desktop)");
+    for (unsigned char ch : app)
+        valid = valid && (std::isalnum(ch) || ch == '.' || ch == '_' || ch == '-' || ch == '+' || ch == '@');
+    if (!valid)
+        return fail(ErrorCode::InvalidArgument, "launch takes a desktop entry id (e.g. firefox.desktop)");
     auto* s = sessionForEndpoint(req.endpoint_id());
-    if (!s || !s->agent || s->agentProtocol == 0) return fail(ErrorCode::Unavailable, "the endpoint has no connected seamless agent");
+    if (!s || !s->agent || s->agentProtocol == 0)
+        return fail(ErrorCode::Unavailable, "the endpoint has no connected seamless agent");
     if (auto gate = windowGate(*s); !gate) {
         count("desktop_app_launch_refused");
         return gate;
     }
-    if (!s->agentApps) return fail(ErrorCode::Unsupported, "the endpoint's seamless agent cannot launch applications (protocol v3)");
-    if (s->agentPending.size() >= kMaxPendingPerSession) return fail(ErrorCode::ResourceExhausted, "too many requests waiting on the agent");
+    if (!s->agentApps)
+        return fail(ErrorCode::Unsupported, "the endpoint's seamless agent cannot launch applications (protocol v3)");
+    if (s->agentPending.size() >= kMaxPendingPerSession)
+        return fail(ErrorCode::ResourceExhausted, "too many requests waiting on the agent");
     auto r = s->agent->launchApp(app);
-    if (!r) return std::unexpected(r.error());
+    if (!r)
+        return std::unexpected(r.error());
     // Metadata only: which endpoint, which catalogue id.
     audit(storage::AuditEventType::AppLaunch, "app.launch", s->endpointKey, s->key, {{"app", app}});
     count("desktop_app_launches");
     log::info(kLog, "app.launch", {{"session", s->id.toString()}, {"app", app}});
-    if (id == 0) return {};  // fire-and-forget: nobody to answer
+    if (id == 0)
+        return {};  // fire-and-forget: nobody to answer
     SessionRt::AgentPending p;
     p.kind = SessionRt::AgentPending::Kind::Launch;
     p.clientSerial = c.serial;
@@ -551,20 +636,27 @@ Status Core::launchApp(ClientState& c, std::uint64_t id, const v1::LaunchAppRequ
 
 Status Core::getWindowIcon(ClientState& c, std::uint64_t id, const v1::GetWindowIconRequest& req, bool* deferred) {
     auto* s = sessionByKey(req.session_id());
-    if (!s) return fail(ErrorCode::NotFound, "no such remote window");
+    if (!s)
+        return fail(ErrorCode::NotFound, "no such remote window");
     auto wit = s->windows.find(req.window_id());
-    if (wit == s->windows.end()) return fail(ErrorCode::NotFound, "no such remote window");
+    if (wit == s->windows.end())
+        return fail(ErrorCode::NotFound, "no such remote window");
     const std::uint32_t serial = wit->second.icon_serial();
     if (serial == 0) {  // the window has no icon: answered with serial 0
         s->windowIcons.erase(req.window_id());
         return {};
     }
-    if (auto it = s->windowIcons.find(req.window_id()); it != s->windowIcons.end() && it->second.serial == serial) return {};
-    if (!s->agent || !s->agentIcons) return fail(ErrorCode::Unsupported, "the endpoint's seamless agent does not deliver icons (protocol v3)");
-    if (id == 0) return fail(ErrorCode::InvalidArgument, "get_window_icon needs a request id");
-    if (s->agentPending.size() >= kMaxPendingPerSession) return fail(ErrorCode::ResourceExhausted, "too many requests waiting on the agent");
+    if (auto it = s->windowIcons.find(req.window_id()); it != s->windowIcons.end() && it->second.serial == serial)
+        return {};
+    if (!s->agent || !s->agentIcons)
+        return fail(ErrorCode::Unsupported, "the endpoint's seamless agent does not deliver icons (protocol v3)");
+    if (id == 0)
+        return fail(ErrorCode::InvalidArgument, "get_window_icon needs a request id");
+    if (s->agentPending.size() >= kMaxPendingPerSession)
+        return fail(ErrorCode::ResourceExhausted, "too many requests waiting on the agent");
     auto r = s->agent->requestIcon(req.window_id());
-    if (!r) return std::unexpected(r.error());
+    if (!r)
+        return std::unexpected(r.error());
     SessionRt::AgentPending p;
     p.kind = SessionRt::AgentPending::Kind::Icon;
     p.clientSerial = c.serial;
@@ -585,12 +677,14 @@ bool Core::agentDesktopEvent(SessionRt& s, const void* agentClientEvent) {
     if (const auto* p = std::get_if<seamless::PresenceChanged>(&ev)) {
         std::vector<v1::PresenceClient> next;
         for (const auto& ci : p->clients) {
-            if (next.size() >= 16) break;
+            if (next.size() >= 16)
+                break;
             v1::PresenceClient pc;
             pc.set_id(cleanText(ci.id, 64));
             pc.set_name(cleanText(ci.name, 64));
             // Another client's colour is drawn as local chrome: anything that is not #rrggbb is dropped.
-            if (auto rgb = seamless::Rgb::parseHex(ci.color)) pc.set_color(rgb->toHex());
+            if (auto rgb = seamless::Rgb::parseHex(ci.color))
+                pc.set_color(rgb->toHex());
             pc.set_input(ci.input);
             pc.set_self(ci.self || ci.id == client_.id());
             next.push_back(std::move(pc));
@@ -615,8 +709,9 @@ bool Core::agentDesktopEvent(SessionRt& s, const void* agentClientEvent) {
     }
     if (const auto* ic = std::get_if<seamless::WindowIconReceived>(&ev)) {
         const auto& icon = ic->icon;
-        const bool sane = icon.width > 0 && icon.height > 0 && icon.width <= 256 && icon.height <= 256 &&
-                          icon.argb.size() == static_cast<std::size_t>(icon.width) * static_cast<std::size_t>(icon.height) * 4;
+        const bool sane =
+            icon.width > 0 && icon.height > 0 && icon.width <= 256 && icon.height <= 256 &&
+            icon.argb.size() == static_cast<std::size_t>(icon.width) * static_cast<std::size_t>(icon.height) * 4;
         if (sane && s.windows.count(icon.id)) {
             auto& slot = s.windowIcons[icon.id];
             slot.serial = icon.serial;
@@ -653,21 +748,26 @@ bool Core::agentDesktopEvent(SessionRt& s, const void* agentClientEvent) {
     if (const auto* al = std::get_if<seamless::AppsListed>(&ev)) {
         std::vector<v1::AppInfo> apps;
         for (const auto& a : al->apps) {
-            if (apps.size() >= kMaxApps) break;
-            if (a.id.empty() || a.id.size() > 255) continue;
+            if (apps.size() >= kMaxApps)
+                break;
+            if (a.id.empty() || a.id.size() > 255)
+                continue;
             v1::AppInfo out;
             out.set_id(a.id);
             out.set_name(cleanText(a.name, 128));
             out.set_generic_name(cleanText(a.genericName, 128));
             out.set_comment(cleanText(a.comment, 256));
             for (const auto& cat : a.categories) {
-                if (out.categories_size() >= 16) break;
+                if (out.categories_size() >= 16)
+                    break;
                 out.add_categories(cleanText(cat, 48));
             }
-            const bool png = a.iconFormat == seamless::IconFormat::Png, argb = a.iconFormat == seamless::IconFormat::Argb32;
+            const bool png = a.iconFormat == seamless::IconFormat::Png,
+                       argb = a.iconFormat == seamless::IconFormat::Argb32;
             const bool dims = a.iconWidth > 0 && a.iconHeight > 0 && a.iconWidth <= 256 && a.iconHeight <= 256;
             if (!a.icon.empty() && a.icon.size() <= kMaxAppIconBytes && dims &&
-                (png || (argb && a.icon.size() == static_cast<std::size_t>(a.iconWidth) * static_cast<std::size_t>(a.iconHeight) * 4))) {
+                (png || (argb && a.icon.size() == static_cast<std::size_t>(a.iconWidth) *
+                                                      static_cast<std::size_t>(a.iconHeight) * 4))) {
                 out.set_icon(a.icon.data(), a.icon.size());
                 out.set_icon_format(png ? "png" : "argb32");
                 out.set_icon_width(static_cast<std::uint32_t>(a.iconWidth));
@@ -715,7 +815,8 @@ bool Core::agentDesktopEvent(SessionRt& s, const void* agentClientEvent) {
 
 void Core::agentRequestCompleted(SessionRt& s, std::uint64_t req, bool ok, const std::string& error) {
     auto it = s.agentPending.find(req);
-    if (it == s.agentPending.end()) return;
+    if (it == s.agentPending.end())
+        return;
     const SessionRt::AgentPending p = it->second;
     s.agentPending.erase(it);
     auto* c = clientBySerial(p.clientSerial);
@@ -724,19 +825,29 @@ void Core::agentRequestCompleted(SessionRt& s, std::uint64_t req, bool ok, const
     switch (p.kind) {
         case K::Launch:
             count(ok ? "desktop_app_launch_ok" : "desktop_app_launch_failed");
-            if (!ok) log::warn(kLog, "app.launch_failed", {{"session", s.id.toString()}, {"reason", why}});
-            if (!c) break;
-            if (ok) sendOk(*c, p.requestId);
-            else if (why == "unknown_app") sendError(*c, p.requestId, Error{ErrorCode::NotFound, "the endpoint has no application with that id"});
-            else sendError(*c, p.requestId, Error{ErrorCode::Unavailable, "the endpoint could not launch the application (" + why + ")"});
+            if (!ok)
+                log::warn(kLog, "app.launch_failed", {{"session", s.id.toString()}, {"reason", why}});
+            if (!c)
+                break;
+            if (ok)
+                sendOk(*c, p.requestId);
+            else if (why == "unknown_app")
+                sendError(*c, p.requestId, Error{ErrorCode::NotFound, "the endpoint has no application with that id"});
+            else
+                sendError(*c, p.requestId,
+                          Error{ErrorCode::Unavailable, "the endpoint could not launch the application (" + why + ")"});
             break;
         case K::Apps:  // a successful listing was answered by AppsListed already
-            if (c) sendError(*c, p.requestId, Error{ErrorCode::Unavailable, "the agent did not list its applications (" + why + ")"});
+            if (c)
+                sendError(*c, p.requestId,
+                          Error{ErrorCode::Unavailable, "the agent did not list its applications (" + why + ")"});
             break;
         case K::Icon: {
-            if (!c) break;
+            if (!c)
+                break;
             if (!ok && why != "no_icon") {
-                sendError(*c, p.requestId, Error{ErrorCode::Unavailable, "the agent did not deliver the icon (" + why + ")"});
+                sendError(*c, p.requestId,
+                          Error{ErrorCode::Unavailable, "the agent did not deliver the icon (" + why + ")"});
                 break;
             }
             v1::Response r;  // "no_icon" (or a result without an icon line): the window has none
@@ -753,7 +864,8 @@ void Core::agentRequestCompleted(SessionRt& s, std::uint64_t req, bool ok, const
 // connection is presented as current.
 void Core::agentDesktopReset(SessionRt& s, const std::string& why) {
     for (const auto& [req, p] : s.agentPending)
-        if (auto* c = clientBySerial(p.clientSerial)) sendError(*c, p.requestId, Error{ErrorCode::Unavailable, why});
+        if (auto* c = clientBySerial(p.clientSerial))
+            sendError(*c, p.requestId, Error{ErrorCode::Unavailable, why});
     s.agentPending.clear();
     s.windowIcons.clear();
     const bool hadPresence = !s.presence.empty();
@@ -763,9 +875,12 @@ void Core::agentDesktopReset(SessionRt& s, const std::string& why) {
     s.agentMultiInput = s.agentApps = s.agentStats = s.agentIcons = s.agentPresence = s.agentWindowStates = false;
     s.statsIntervalSent = 0;
     s.hostStats.Clear();
-    if (stopped_) return;
-    if (hadPresence) publishPresence(s);
-    if (wasV3) publishHostStats(s);
+    if (stopped_)
+        return;
+    if (hadPresence)
+        publishPresence(s);
+    if (wasV3)
+        publishHostStats(s);
 }
 
 void Core::desktopTick() {
@@ -778,7 +893,8 @@ void Core::desktopTick() {
                 continue;
             }
             if (auto* c = clientBySerial(it->second.clientSerial))
-                sendError(*c, it->second.requestId, Error{ErrorCode::Timeout, "the seamless agent did not answer in time"});
+                sendError(*c, it->second.requestId,
+                          Error{ErrorCode::Timeout, "the seamless agent did not answer in time"});
             count("desktop_agent_timeouts");
             it = s->agentPending.erase(it);
         }
@@ -788,7 +904,8 @@ void Core::desktopTick() {
         statsLeaseUntilMs_ = 0;
         updateStatsDemand();
     }
-    if (!pending && statsLeaseUntilMs_ == 0 && desktopTimer_) desktopTimer_->stop();
+    if (!pending && statsLeaseUntilMs_ == 0 && desktopTimer_)
+        desktopTimer_->stop();
 }
 
 }  // namespace remotewm::core

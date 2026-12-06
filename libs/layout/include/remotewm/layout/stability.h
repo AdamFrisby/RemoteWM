@@ -15,7 +15,7 @@ struct ResizeConfig {
     std::int32_t minDelta = 16;  // ignore smaller changes
     PixelSize minSize{640, 480};
     PixelSize maxSize{8192, 8192};
-    std::int32_t align = 2;      // round down to multiple
+    std::int32_t align = 2;  // round down to multiple
 };
 
 enum class ResizeCause { AdaptiveFocus, WorkspaceActivated, UserOneOff, MultiMonitorConfirmed };

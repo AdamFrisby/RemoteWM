@@ -69,7 +69,12 @@ TEST_F(Fixture, AUD002_PinnedBackgroundKeepsPlaying) {
 }
 
 TEST_F(Fixture, PolicyTable) {
-    struct Row { AudioMode mode; bool focusA, pinA, mixA, mutedA, locked; AudioAction expect; AudioReason reason; };
+    struct Row {
+        AudioMode mode;
+        bool focusA, pinA, mixA, mutedA, locked;
+        AudioAction expect;
+        AudioReason reason;
+    };
     const Row rows[] = {
         {AudioMode::FollowFocus, true, false, false, false, false, AudioAction::Play, AudioReason::Focused},
         {AudioMode::FollowFocus, false, false, false, false, false, AudioAction::Mute, AudioReason::Background},
@@ -140,7 +145,8 @@ TEST_F(Fixture, MixModeAndGainAndDuck) {
 
 TEST_F(Fixture, AUD005_MicrophoneOffUnlessExplicit) {
     c.setFocus(rdpA);
-    for (const auto& d : c.directives()) EXPECT_FALSE(d.microphoneEnabled);
+    for (const auto& d : c.directives())
+        EXPECT_FALSE(d.microphoneEnabled);
     EXPECT_FALSE(c.anyMicrophoneActive());
     EXPECT_EQ(c.enableMicrophone(rdpA, false).error().code, ErrorCode::PermissionDenied);
     EXPECT_EQ(c.enableMicrophone(rdpA, true, false).error().code, ErrorCode::PermissionDenied);

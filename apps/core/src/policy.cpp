@@ -26,10 +26,10 @@ std::string lowerCopy(std::string s) {
     return s;
 }
 const std::pair<const char*, v1::TrustZone> kZones[] = {{"personal", v1::TRUST_ZONE_PERSONAL},
-                                                         {"work", v1::TRUST_ZONE_WORK},
-                                                         {"restricted", v1::TRUST_ZONE_RESTRICTED},
-                                                         {"untrusted", v1::TRUST_ZONE_UNTRUSTED},
-                                                         {"custom", v1::TRUST_ZONE_CUSTOM}};
+                                                        {"work", v1::TRUST_ZONE_WORK},
+                                                        {"restricted", v1::TRUST_ZONE_RESTRICTED},
+                                                        {"untrusted", v1::TRUST_ZONE_UNTRUSTED},
+                                                        {"custom", v1::TRUST_ZONE_CUSTOM}};
 }  // namespace
 
 // ---------------- settings ----------------
@@ -40,9 +40,11 @@ void Core::loadPolicySettings() {
         return v && *v ? fromJsonString(**v) : std::string();
     };
     // Stored values were validated when set; an unreadable value keeps the secure default.
-    for (const char* key : {"lock_policy", "sensitive_zones", "end_of_day", "restore_on_start", "controller_trust_zone"}) {
+    for (const char* key :
+         {"lock_policy", "sensitive_zones", "end_of_day", "restore_on_start", "controller_trust_zone"}) {
         const std::string v = get((std::string("policy.") + key).c_str());
-        if (!v.empty()) (void)setPolicy(key, v);
+        if (!v.empty())
+            (void)setPolicy(key, v);
     }
 }
 
@@ -50,7 +52,8 @@ void Core::fillPolicy(ResultMap* out) const {
     (*out)["lock_policy"] = std::string(domain::toString(lockPolicy_));
     std::string zones;
     for (const auto& [name, zone] : kZones)
-        if (sensitiveZones_.count(zone)) zones += (zones.empty() ? "" : ",") + std::string(name);
+        if (sensitiveZones_.count(zone))
+            zones += (zones.empty() ? "" : ",") + std::string(name);
     (*out)["sensitive_zones"] = zones;
     (*out)["end_of_day"] = endOfDayPolicy_;
     (*out)["restore_on_start"] = restoreSetting_ ? "true" : "false";
@@ -62,7 +65,8 @@ Status Core::setPolicy(const std::string& key, const std::string& valueIn) {
     if (key == "lock_policy") {
         domain::ControllerLockPolicy p;
         if (!domain::fromString(value, p))
-            return fail(ErrorCode::InvalidArgument, "lock_policy must be shielded_persistence, disconnect_sensitive or disconnect_all");
+            return fail(ErrorCode::InvalidArgument,
+                        "lock_policy must be shielded_persistence, disconnect_sensitive or disconnect_all");
         lockPolicy_ = p;
     } else if (key == "sensitive_zones") {
         std::set<int> zones;
@@ -71,14 +75,17 @@ Status Core::setPolicy(const std::string& key, const std::string& valueIn) {
             const auto comma = std::min(value.find(',', start), value.size());
             const std::string name = value.substr(start, comma - start);
             start = comma + 1;
-            if (name.empty() || name == "none") continue;
+            if (name.empty() || name == "none")
+                continue;
             bool known = false;
             for (const auto& [n, z] : kZones)
                 if (name == n) {
                     zones.insert(z);
                     known = true;
                 }
-            if (!known) return fail(ErrorCode::InvalidArgument, "unknown trust zone '" + name + "' (personal, work, restricted, untrusted, custom)");
+            if (!known)
+                return fail(ErrorCode::InvalidArgument,
+                            "unknown trust zone '" + name + "' (personal, work, restricted, untrusted, custom)");
         }
         sensitiveZones_ = std::move(zones);
     } else if (key == "end_of_day") {
@@ -86,15 +93,19 @@ Status Core::setPolicy(const std::string& key, const std::string& valueIn) {
             return fail(ErrorCode::InvalidArgument, "end_of_day must be keep, disconnect_all or disconnect_sensitive");
         endOfDayPolicy_ = value;
     } else if (key == "restore_on_start") {
-        if (value != "true" && value != "false") return fail(ErrorCode::InvalidArgument, "restore_on_start must be true or false");
+        if (value != "true" && value != "false")
+            return fail(ErrorCode::InvalidArgument, "restore_on_start must be true or false");
         restoreSetting_ = value == "true";
     } else if (key == "controller_trust_zone") {
         auto z = clipboard::parseTrustZone(value);
-        if (!z) return fail(ErrorCode::InvalidArgument, "controller_trust_zone must be personal, work, production, lab or untrusted");
+        if (!z)
+            return fail(ErrorCode::InvalidArgument,
+                        "controller_trust_zone must be personal, work, production, lab or untrusted");
         controllerZone_ = *z;
     } else {
-        return fail(ErrorCode::NotFound, "unknown policy key '" + key.substr(0, 64) +
-                                             "' (lock_policy, sensitive_zones, end_of_day, restore_on_start, controller_trust_zone)");
+        return fail(ErrorCode::NotFound,
+                    "unknown policy key '" + key.substr(0, 64) +
+                        "' (lock_policy, sensitive_zones, end_of_day, restore_on_start, controller_trust_zone)");
     }
     return store_->settings.set("policy." + key, jsonString(value));
 }
@@ -108,7 +119,8 @@ domain::PersistencePolicy Core::persistenceOf(const v1::Endpoint& e, const v1::C
         auto wit = workspaces_.find(activeWorkspace_);
         if (wit != workspaces_.end() && wit->second.activation_policy() != v1::PERSISTENCE_POLICY_UNSPECIFIED)
             for (const auto& t : wit->second.tiles())
-                if (t.endpoint_id() == e.id()) pp = wit->second.activation_policy();
+                if (t.endpoint_id() == e.id())
+                    pp = wit->second.activation_policy();
     }
     if (pp == v1::PERSISTENCE_POLICY_UNSPECIFIED || pp > v1::PERSISTENCE_POLICY_NEVER_AUTO_CONNECT)
         return domain::PersistencePolicy::MaintainWhileControllerLoggedIn;  // recommended default
@@ -117,14 +129,17 @@ domain::PersistencePolicy Core::persistenceOf(const v1::Endpoint& e, const v1::C
 
 bool Core::inActiveWorkspace(const std::string& endpointKey) const {
     auto wit = workspaces_.find(activeWorkspace_);
-    if (wit == workspaces_.end()) return false;
+    if (wit == workspaces_.end())
+        return false;
     for (const auto& t : wit->second.tiles())
-        if (t.endpoint_id() == endpointKey) return true;
+        if (t.endpoint_id() == endpointKey)
+            return true;
     return false;
 }
 
 bool Core::isSensitive(const std::string& endpointKey, const v1::ConnectionProfile& p) const {
-    if (p.persistence_policy() == v1::PERSISTENCE_POLICY_SENSITIVE_DISCONNECT_ON_LOCK) return true;
+    if (p.persistence_policy() == v1::PERSISTENCE_POLICY_SENSITIVE_DISCONNECT_ON_LOCK)
+        return true;
     auto it = endpoints_.find(endpointKey);
     return it != endpoints_.end() && sensitiveZones_.count(it->second.trust_zone()) > 0;
 }
@@ -133,15 +148,18 @@ session::PersistenceDecision Core::persistenceDecision(const v1::Endpoint& e, co
     const v1::ConnectionProfile* profile = s ? &s->profile : nullptr;
     if (!profile)
         for (const auto& p : e.profiles())
-            if (!profile || p.is_default()) profile = &p;
-    if (!profile) return {};
+            if (!profile || p.is_default())
+                profile = &p;
+    if (!profile)
+        return {};
     const bool inWs = inActiveWorkspace(e.id());
     session::PersistenceContext c;
     c.controllerLocked = controllerLocked_;
     c.vaultUnlocked = vault_ && vault_->isUnlocked();
     c.workspaceActive = inWs;
     c.endpointNeeded = inWs || (s && s->everNeeded);
-    c.tileVisible = inWs && (!s || (s->requestedTier != v1::VISIBILITY_TIER_HIDDEN_PERSISTENT && !s->outputSuppressedByUser));
+    c.tileVisible =
+        inWs && (!s || (s->requestedTier != v1::VISIBILITY_TIER_HIDDEN_PERSISTENT && !s->outputSuppressedByUser));
     c.userRequestedConnect = s && s->userRequested;
     c.userDisconnected = s && (s->userDisconnected || s->endOfDay);
     return session::decidePersistence(persistenceOf(e, *profile), c);
@@ -153,18 +171,21 @@ session::PersistenceDecision Core::persistenceDecision(const v1::Endpoint& e, co
 // (tile reports, layout edits) leave an endpoint that just failed alone for a while, so an
 // unreachable host is not hammered outside the reconnect backoff.
 void Core::evaluatePersistence(const char* why, bool deliberate) {
-    if (stopped_ || sleeping_) return;
+    if (stopped_ || sleeping_)
+        return;
     constexpr qint64 kAutoConnectCooldownMs = 30000;
     const qint64 now = uptime_.elapsed();
     std::vector<std::string> toConnect, toDisconnect;
     for (const auto& [key, e] : endpoints_) {
         SessionRt* s = sessionForEndpoint(key);
-        if (s && inActiveWorkspace(key)) s->everNeeded = true;
+        if (s && inActiveWorkspace(key))
+            s->everNeeded = true;
         const auto d = persistenceDecision(e, s);
         const bool offline = !s || s->sm.state() == SessionState::Offline;
-        const bool cooling = !deliberate && s && s->lastError.code() != v1::ERROR_CODE_OK && s->lastAutoConnectMs >= 0 &&
-                             now - s->lastAutoConnectMs < kAutoConnectCooldownMs;
-        if (offline && d.autoConnect && !shieldActive() && !cooling) toConnect.push_back(key);
+        const bool cooling = !deliberate && s && s->lastError.code() != v1::ERROR_CODE_OK &&
+                             s->lastAutoConnectMs >= 0 && now - s->lastAutoConnectMs < kAutoConnectCooldownMs;
+        if (offline && d.autoConnect && !shieldActive() && !cooling)
+            toConnect.push_back(key);
         else if (s && !offline && !d.wantConnected && !s->userRequested && s->sm.state() != SessionState::Disconnecting)
             toDisconnect.push_back(key);
     }
@@ -176,8 +197,10 @@ void Core::evaluatePersistence(const char* why, bool deliberate) {
         }
     for (const auto& key : toConnect) {
         auto it = endpoints_.find(key);
-        if (it == endpoints_.end()) continue;
-        log::info(kLog, "policy.auto_connect", {{"endpoint", persist::idFromBytes<EndpointId>(key).toString()}, {"why", why}});
+        if (it == endpoints_.end())
+            continue;
+        log::info(kLog, "policy.auto_connect",
+                  {{"endpoint", persist::idFromBytes<EndpointId>(key).toString()}, {"why", why}});
         count("policy_auto_connects");
         const v1::Endpoint copy = it->second;
         autoConnect(copy);
@@ -194,13 +217,16 @@ void Core::evaluatePersistence(const char* why, bool deliberate) {
 void Core::applyLockPolicy() {
     std::vector<std::string> toDrop;
     for (auto& [k, s] : sessions_) {
-        if (s->sm.state() == SessionState::Offline) continue;
+        if (s->sm.state() == SessionState::Offline)
+            continue;
         auto eit = endpoints_.find(s->endpointKey);
-        if (eit == endpoints_.end()) continue;
+        if (eit == endpoints_.end())
+            continue;
         session::LockTraits traits;
         traits.sensitiveProfile = isSensitive(s->endpointKey, s->profile);
         traits.persistence = persistenceOf(eit->second, s->profile);
-        if (session::onControllerLock(lockPolicy_, traits).disconnect) toDrop.push_back(k);
+        if (session::onControllerLock(lockPolicy_, traits).disconnect)
+            toDrop.push_back(k);
     }
     for (const auto& k : toDrop)
         if (auto* s = sessionByKey(k)) {
@@ -210,7 +236,8 @@ void Core::applyLockPolicy() {
 }
 
 std::uint32_t Core::targetFpsFor(const SessionRt& s, v1::VisibilityTier tier) const {
-    if (tier == v1::VISIBILITY_TIER_UNSPECIFIED || tier > v1::VISIBILITY_TIER_DISCONNECTED) return 0;
+    if (tier == v1::VISIBILITY_TIER_UNSPECIFIED || tier > v1::VISIBILITY_TIER_DISCONNECTED)
+        return 0;
     session::FrameContext ctx;
     ctx.supportsSuppressOutput = s.haveCaps && s.caps.session().suppress_output();
     const auto fp = session::framePolicyFor(static_cast<domain::VisibilityTier>(static_cast<int>(tier) - 1), ctx);
@@ -221,21 +248,26 @@ std::uint32_t Core::targetFpsFor(const SessionRt& s, v1::VisibilityTier tier) co
 
 Status Core::activateWorkspace(const std::string& workspaceKey, bool explicitByUser, ResultMap* result) {
     auto wit = workspaces_.find(workspaceKey);
-    if (wit == workspaces_.end()) return fail(ErrorCode::NotFound, "no such workspace");
+    if (wit == workspaces_.end())
+        return fail(ErrorCode::NotFound, "no such workspace");
     const v1::Workspace& w = wit->second;
     const std::string previous = activeWorkspace_;
     activeWorkspace_ = workspaceKey;
-    (void)store_->settings.set("core.active_workspace", jsonString(persist::idFromBytes<WorkspaceId>(workspaceKey).toString()));
+    (void)store_->settings.set("core.active_workspace",
+                               jsonString(persist::idFromBytes<WorkspaceId>(workspaceKey).toString()));
     count("workspace_activations");
 
     // Visibility tiers (step 6): what the workspace does not show becomes HiddenPersistent —
     // suppressed, not disconnected (§38.5). What it shows returns to its reported tier.
     for (auto& [k, s] : sessions_) {
         const bool hidden = hiddenByActiveWorkspace(*s);
-        if (explicitByUser) s->endOfDay = false;
-        if (hidden == s->hiddenByWorkspace) continue;
+        if (explicitByUser)
+            s->endOfDay = false;
+        if (hidden == s->hiddenByWorkspace)
+            continue;
         s->hiddenByWorkspace = hidden;
-        if (hidden && focused_ == k) setFocus({});  // SES-002: hidden sessions cannot hold input
+        if (hidden && focused_ == k)
+            setFocus({});  // SES-002: hidden sessions cannot hold input
         applyVisibility(*s);
         publishSession(*s);
     }
@@ -244,12 +276,14 @@ Status Core::activateWorkspace(const std::string& workspaceKey, bool explicitByU
 
     // Audio policy (step 7): per-workspace mode and pinned tiles.
     if (w.audio_mode() == v1::AUDIO_MODE_MUTED || w.audio_mode() == v1::AUDIO_MODE_DISABLED) {
-        if (w.audio_mode() == v1::AUDIO_MODE_MUTED) (void)audio_.setMode(audio::AudioMode::MuteAll);
+        if (w.audio_mode() == v1::AUDIO_MODE_MUTED)
+            (void)audio_.setMode(audio::AudioMode::MuteAll);
     } else if (w.audio_mode() == v1::AUDIO_MODE_FOLLOW_FOCUS) {
         (void)audio_.setMode(audio::AudioMode::FollowFocus);
     }
     for (const auto& t : w.tiles())
-        if (auto* s = sessionForEndpoint(t.endpoint_id()); s && s->audioRegistered && t.audio_pinned()) (void)audio_.setPinned(s->id, true);
+        if (auto* s = sessionForEndpoint(t.endpoint_id()); s && s->audioRegistered && t.audio_pinned())
+            (void)audio_.setPinned(s->id, true);
     syncAudio();
 
     // Sessions (step 4): connect / wake what the workspace needs; never waits for the network.
@@ -274,11 +308,14 @@ Status Core::activateWorkspace(const std::string& workspaceKey, bool explicitByU
 // §38.1 morning restore: the last active workspace comes back and its sessions start
 // connecting (waking sleeping endpoints) as soon as core is up and the vault is unlocked.
 void Core::restoreAtStart() {
-    if (!options_.restoreOnStart || !restoreSetting_) return;
+    if (!options_.restoreOnStart || !restoreSetting_)
+        return;
     auto v = store_->settings.value("core.active_workspace");
-    if (!v || !*v) return;
+    if (!v || !*v)
+        return;
     auto id = WorkspaceId::parse(fromJsonString(**v));
-    if (!id || !workspaces_.count(id->value.toBytes())) return;
+    if (!id || !workspaces_.count(id->value.toBytes()))
+        return;
     log::info(kLog, "workspace.restored_at_start", {{"workspace", id->toString()}});
     count("workspace_restores");
     (void)activateWorkspace(id->value.toBytes(), false, nullptr);
@@ -294,16 +331,21 @@ Status Core::endOfDay(const Args& args, ResultMap* result) {
         return fail(ErrorCode::InvalidArgument, "mode must be keep, disconnect_all or disconnect_sensitive");
     // Save the active workspace and the focus target so the next start / activation restores them.
     if (!activeWorkspace_.empty())
-        (void)store_->settings.set("core.active_workspace", jsonString(persist::idFromBytes<WorkspaceId>(activeWorkspace_).toString()));
+        (void)store_->settings.set("core.active_workspace",
+                                   jsonString(persist::idFromBytes<WorkspaceId>(activeWorkspace_).toString()));
     if (auto* f = sessionByKey(focused_))
-        (void)store_->settings.set("core.last_focus_endpoint", jsonString(persist::idFromBytes<EndpointId>(f->endpointKey).toString()));
+        (void)store_->settings.set("core.last_focus_endpoint",
+                                   jsonString(persist::idFromBytes<EndpointId>(f->endpointKey).toString()));
     int closed = 0, kept = 0;
     std::vector<std::string> keys;
-    for (auto& [k, s] : sessions_) keys.push_back(k);
+    for (auto& [k, s] : sessions_)
+        keys.push_back(k);
     for (const auto& k : keys) {
         auto* s = sessionByKey(k);
-        if (!s || s->sm.state() == SessionState::Offline) continue;
-        const bool drop = mode == "disconnect_all" || (mode == "disconnect_sensitive" && isSensitive(s->endpointKey, s->profile));
+        if (!s || s->sm.state() == SessionState::Offline)
+            continue;
+        const bool drop =
+            mode == "disconnect_all" || (mode == "disconnect_sensitive" && isSensitive(s->endpointKey, s->profile));
         if (!drop) {
             ++kept;
             continue;
@@ -312,7 +354,8 @@ Status Core::endOfDay(const Args& args, ResultMap* result) {
         s->endOfDay = true;  // stays closed until the next explicit activation / connect
         ++closed;
     }
-    if (mode != "keep") setFocus({});
+    if (mode != "keep")
+        setFocus({});
     audit(storage::AuditEventType::PolicyChange, "session.end_of_day", {}, {},
           {{"mode", mode}, {"disconnected", std::to_string(closed)}, {"kept", std::to_string(kept)}});
     count("end_of_day_runs");

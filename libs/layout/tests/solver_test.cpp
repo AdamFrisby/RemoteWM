@@ -9,19 +9,22 @@ namespace {
 void expectInBoundsNoOverlap(const SolvedLayout& l, const Topology& t) {
     for (std::size_t i = 0; i < l.tiles.size(); ++i) {
         const auto& a = l.tiles[i];
-        if (!a.visible) continue;
+        if (!a.visible)
+            continue;
         ASSERT_GE(a.displayIndex, 0);
         const Rect D = t.displays[static_cast<std::size_t>(a.displayIndex)].logical;
         EXPECT_TRUE(nearlyEqual(intersect(a.logical, D), a.logical, 1e-6)) << a.endpointAlias;
         for (std::size_t j = i + 1; j < l.tiles.size(); ++j) {
             const auto& b = l.tiles[j];
-            if (!b.visible || a.pip || b.pip) continue;
+            if (!b.visible || a.pip || b.pip)
+                continue;
             EXPECT_LT(intersect(a.logical, b.logical).area(), 1e-6) << a.endpointAlias << " vs " << b.endpointAlias;
         }
     }
 }
 bool sameGeometry(const SolvedLayout& a, const SolvedLayout& b, double tol = 1e-6) {
-    if (a.tiles.size() != b.tiles.size()) return false;
+    if (a.tiles.size() != b.tiles.size())
+        return false;
     for (std::size_t i = 0; i < a.tiles.size(); ++i) {
         const auto& x = a.tiles[i];
         const auto& y = b.tiles[i];
@@ -75,7 +78,7 @@ TEST(Solver, UndockToLaptopAndBackPreservesDeskLayout) {  // §11.5, §38.4, DIS
     EXPECT_FALSE(main.compact);
     EXPECT_DOUBLE_EQ(main.logical.w, 1440);  // main laptop zone, full width
     EXPECT_GT(main.logical.h, 900 * 0.65);
-    EXPECT_EQ(main.physical.w, 2880);        // HiDPI scale 2
+    EXPECT_EQ(main.physical.w, 2880);  // HiDPI scale 2
     for (const char* e : {"windows-workstation", "mac-build", "gpu-host"}) {
         const auto& t = tileOf(onLaptop, e);
         EXPECT_TRUE(t.visible) << e;
@@ -232,7 +235,8 @@ TEST(Solver, DisplayMatrixMixedScaleAndOrientation) {  // §39.4
         const auto& d = t.displays[0];
         for (const auto& tpl : templateNames()) {
             auto zones = makeTemplate(tpl, p.displays[0].alias, d.logical.w / d.logical.h);
-            if (!zones) continue;
+            if (!zones)
+                continue;
             WorkspaceLayout ws;
             ws.name = tpl;
             ws.zones = *zones;
@@ -248,7 +252,8 @@ TEST(Solver, DisplayMatrixMixedScaleAndOrientation) {  // §39.4
             const SolvedLayout l = solveOk(ws, p, t);
             expectInBoundsNoOverlap(l, t);
             for (const auto& s : l.tiles)
-                if (!s.pip) pixelArea += static_cast<long>(s.physical.w) * s.physical.h;
+                if (!s.pip)
+                    pixelArea += static_cast<long>(s.physical.w) * s.physical.h;
             EXPECT_EQ(pixelArea, static_cast<long>(d.pixels.w) * d.pixels.h) << name << " " << tpl;  // gap-free pixels
         }
     }

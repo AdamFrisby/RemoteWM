@@ -3,11 +3,10 @@
 #include <unistd.h>
 
 #include <QClipboard>
-#include <QCryptographicHash>
 #include <QCommandLineParser>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QGuiApplication>
-#include <QSurfaceFormat>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -20,6 +19,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QSocketNotifier>
+#include <QSurfaceFormat>
 #include <QTimer>
 #include <cmath>
 #include <cstdio>
@@ -28,17 +28,17 @@
 #include "core_backend.h"
 #include "demo_backend.h"
 #include "desktop_controller.h"
-#include "transfer_controller.h"
 #include "qt_input.h"
 #include "remotewm/base/log.h"
-#include "remotewm/render/frame_latency.h"
 #include "remotewm/input/keymap.h"
 #include "remotewm/layout/json.h"
+#include "remotewm/render/frame_latency.h"
 #include "remotewm/render/frame_source_registry.h"
 #include "remotewm/render/remote_surface_item.h"
 #include "remotewm/render/shm_frame_source.h"
 #include "shell_controller.h"
 #include "shell_settings.h"
+#include "transfer_controller.h"
 #include "window_manager.h"
 #include "workspace_controller.h"
 
@@ -556,7 +556,8 @@ int main(int argc, char** argv) {
     if (qgetenv("REMOTEWM_LATENCY_STATS") == "1") {
         auto* t = new QTimer(&app);
         QObject::connect(t, &QTimer::timeout, [] {
-            remotewm::log::info("render", "frame_latency", {{"summary", remotewm::render::FrameLatencyStats::instance().summary()}});
+            remotewm::log::info("render", "frame_latency",
+                                {{"summary", remotewm::render::FrameLatencyStats::instance().summary()}});
         });
         t->start(10000);
     }
@@ -611,10 +612,11 @@ int main(int argc, char** argv) {
             "ultrawide-portraits, …) or a topology JSON file. Development and screenshots.",
             "name|file");
     QCommandLineOption debounceOpt = opt("debounce-ms", "Display hot-plug settle time (default 1500).", "ms", "1500");
-    QCommandLineOption configOpt = opt("config",
-                                       "Shell settings file (default: $XDG_CONFIG_HOME/remotewm/shell.json; not used with "
-                                       "--demo or --screenshot unless given).",
-                                       "path");
+    QCommandLineOption configOpt =
+        opt("config",
+            "Shell settings file (default: $XDG_CONFIG_HOME/remotewm/shell.json; not used with "
+            "--demo or --screenshot unless given).",
+            "path");
     QCommandLineOption contrastOpt = opt("high-contrast", "High-contrast focus markers and chrome.");
     QCommandLineOption motionOpt = opt("reduced-motion", "No geometry animation or flashes.");
     QCommandLineOption textScaleOpt = opt("text-scale", "Scale local UI text (0.8–2.0).", "factor");
@@ -722,7 +724,7 @@ int main(int argc, char** argv) {
     }
     // --mode wins; otherwise the mode used last (shell settings), else desktop mode. Screenshots and the demo
     // keep no settings file, so without --mode they start in desktop mode too.
-    const QString mode = cli.isSet(modeOpt)                    ? cli.value(modeOpt).toLower()
+    const QString mode = cli.isSet(modeOpt)                  ? cli.value(modeOpt).toLower()
                          : !settings.displayMode().isEmpty() ? settings.displayMode()
                                                              : QStringLiteral("desktop");
     if (mode != QLatin1String("tiles") && mode != QLatin1String("desktop")) {
@@ -741,7 +743,8 @@ int main(int argc, char** argv) {
     TransferController transfers(&backend);  // file drag and drop (ADR 0012)
     transfers.setDesktopNotifications(!screenshotMode);
     shell.setMode(mode);
-    QObject::connect(&shell, &ShellController::modeChanged, &settings, [&settings, &shell] { settings.setDisplayMode(shell.mode()); });
+    QObject::connect(&shell, &ShellController::modeChanged, &settings,
+                     [&settings, &shell] { settings.setDisplayMode(shell.mode()); });
     const bool fullscreen = cli.isSet(fullOpt);
     remotewm::shell::QtInputPlatformAdapter adapter(fullscreen);
     shell.setPlatformAdapter(&adapter, (fullscreen || cli.isSet(grabOpt)) && !cli.isSet(noGrabOpt));

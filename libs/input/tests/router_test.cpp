@@ -1,11 +1,11 @@
+#include "remotewm/input/router.h"
+
 #include <gtest/gtest.h>
 
 #include <functional>
 #include <map>
 #include <random>
 #include <set>
-
-#include "remotewm/input/router.h"
 
 using namespace remotewm;
 using namespace remotewm::input;
@@ -14,20 +14,33 @@ namespace {
 constexpr std::uint64_t ms = 1'000'000;
 
 KeyEvent kev(Usage u, bool pressed, std::uint32_t mods = 0, std::uint64_t t = 0) {
-    KeyEvent e; e.usage = u; e.pressed = pressed; e.modifiers = mods; e.timeNs = t; return e;
+    KeyEvent e;
+    e.usage = u;
+    e.pressed = pressed;
+    e.modifiers = mods;
+    e.timeNs = t;
+    return e;
 }
 PointerEvent pev(PointerEvent::Kind k, std::optional<SessionId> over, std::uint64_t t = 0) {
-    PointerEvent e; e.kind = k; e.over = over; e.timeNs = t; return e;
+    PointerEvent e;
+    e.kind = k;
+    e.over = over;
+    e.timeNs = t;
+    return e;
 }
 PointerEvent btn(PointerButton b, bool pressed, std::optional<SessionId> over, std::uint64_t t = 0) {
-    auto e = pev(PointerEvent::Kind::Button, over, t); e.button = b; e.pressed = pressed; return e;
+    auto e = pev(PointerEvent::Kind::Button, over, t);
+    e.button = b;
+    e.pressed = pressed;
+    return e;
 }
 
 template <typename T>
 std::vector<T> only(const Actions& a) {
     std::vector<T> out;
     for (const auto& x : a)
-        if (auto* p = std::get_if<T>(&x)) out.push_back(*p);
+        if (auto* p = std::get_if<T>(&x))
+            out.push_back(*p);
     return out;
 }
 
@@ -78,7 +91,8 @@ TEST(Router, FocusSwitchWithHeldModifier) {
     EXPECT_EQ(tc->previous, f.a);
     EXPECT_EQ(tc->current, f.b);
     // Auto-repeat of the still-held Ctrl and its physical release: nothing reaches B.
-    auto rep = kev(key::LeftCtrl, true, ModCtrl); rep.repeat = true;
+    auto rep = kev(key::LeftCtrl, true, ModCtrl);
+    rep.repeat = true;
     EXPECT_TRUE(only<SendKey>(f.r.onKey(rep)).empty());
     EXPECT_TRUE(only<SendKey>(f.r.onKey(kev(key::LeftCtrl, false))).empty());
     // New keys go to B only.
@@ -92,7 +106,8 @@ TEST(Router, LeaderSlotFlowSuppressesChordKeys) {
     std::vector<SendKey> toA;
     auto feed = [&](KeyEvent e) {
         auto acts = f.r.onKey(e);
-        for (auto& s : only<SendKey>(acts)) toA.push_back(s);
+        for (auto& s : only<SendKey>(acts))
+            toA.push_back(s);
         return acts;
     };
     feed(kev(key::LeftCtrl, true, ModCtrl));
@@ -104,7 +119,8 @@ TEST(Router, LeaderSlotFlowSuppressesChordKeys) {
     ASSERT_EQ(toA.size(), 4u);
     EXPECT_FALSE(toA[2].event.pressed);
     EXPECT_FALSE(toA[3].event.pressed);
-    for (auto& s : toA) EXPECT_NE(s.event.usage, key::Space);
+    for (auto& s : toA)
+        EXPECT_NE(s.event.usage, key::Space);
     acts = feed(kev(key::Digit2, true, ModCtrl | ModAlt));
     auto cmds = only<InvokeCommand>(acts);
     ASSERT_EQ(cmds.size(), 1u);
@@ -120,7 +136,8 @@ TEST(Router, LeaderSlotFlowSuppressesChordKeys) {
 }
 
 TEST(Router, LeaderTimeoutReturnsOwnership) {
-    RouterConfig c; c.leader = LeaderConfig::functionKey();
+    RouterConfig c;
+    c.leader = LeaderConfig::functionKey();
     Fixture f(c);
     f.r.onKey(kev(key::F13, true, 0, 0));
     EXPECT_EQ(f.r.ownership().state, Ownership::LocalCommand);
@@ -154,8 +171,10 @@ TEST(Router, DoubleLeaderSendsBalancedLeaderTap) {
     EXPECT_FALSE(s[3].event.pressed);
     EXPECT_FALSE(s[5].event.pressed);
     std::map<Usage, int> bal;
-    for (auto& k : s) bal[k.event.usage] += k.event.pressed ? 1 : -1;
-    for (auto& [u, n] : bal) EXPECT_EQ(n, 0);
+    for (auto& k : s)
+        bal[k.event.usage] += k.event.pressed ? 1 : -1;
+    for (auto& [u, n] : bal)
+        EXPECT_EQ(n, 0);
 }
 
 TEST(Router, IneligibleTargetBlocksInputWithoutReplay) {
@@ -226,7 +245,8 @@ TEST(Router, SessionLostClearsWithoutSending) {
 
 // §39.5 "remote application capturing relative input" + INP-003.
 TEST(Router, ExclusiveCaptureAndLeaderEscape) {
-    RouterConfig c; c.leader = LeaderConfig::functionKey();
+    RouterConfig c;
+    c.leader = LeaderConfig::functionKey();
     Fixture f(c);
     auto bad = f.r.enterExclusive(true, false);
     ASSERT_FALSE(bad.has_value());
@@ -236,7 +256,8 @@ TEST(Router, ExclusiveCaptureAndLeaderEscape) {
     EXPECT_EQ(f.r.ownership(), (OwnershipState{Ownership::RemoteExclusive, f.a}));
     EXPECT_EQ(f.r.pointerMode().mode(), PointerMode::Relative);
     // While captured every pointer event goes to the exclusive tile, wherever the pointer is.
-    auto mv = pev(PointerEvent::Kind::Move, f.b); mv.dx = 3;
+    auto mv = pev(PointerEvent::Kind::Move, f.b);
+    mv.dx = 3;
     auto ps = only<SendPointer>(f.r.onPointer(mv));
     ASSERT_EQ(ps.size(), 1u);
     EXPECT_EQ(ps[0].target, f.a);
@@ -253,7 +274,8 @@ TEST(Router, ExclusiveCaptureAndLeaderEscape) {
     ASSERT_EQ(pc.size(), 1u);
     EXPECT_FALSE(pc[0].captured);
     EXPECT_EQ(f.r.ownership(), (OwnershipState{Ownership::RemoteFocused, f.a}));
-    for (auto& a : acts) EXPECT_FALSE(std::holds_alternative<SendKey>(a));  // Esc never reaches the remote
+    for (auto& a : acts)
+        EXPECT_FALSE(std::holds_alternative<SendKey>(a));  // Esc never reaches the remote
 }
 
 TEST(Router, ClickToFocusAndChrome) {
@@ -261,7 +283,8 @@ TEST(Router, ClickToFocusAndChrome) {
     // Moves over a non-focused tile and clicks on chrome are not forwarded.
     EXPECT_TRUE(only<SendPointer>(f.r.onPointer(pev(PointerEvent::Kind::Move, f.b))).empty());
     EXPECT_TRUE(f.r.onPointer(btn(PointerButton::Left, true, std::nullopt)).empty());
-    auto outside = btn(PointerButton::Left, true, f.a); outside.insideContent = false;
+    auto outside = btn(PointerButton::Left, true, f.a);
+    outside.insideContent = false;
     EXPECT_TRUE(f.r.onPointer(outside).empty());
     EXPECT_TRUE(f.r.onPointer(btn(PointerButton::Left, false, f.a)).empty());  // release without press
     // Drag on A continues over B and does not refocus.
@@ -283,7 +306,8 @@ TEST(Router, ClickToFocusAndChrome) {
 }
 
 TEST(Router, HoverFocusDwellAndDragRefusal) {
-    RouterConfig c; c.hover = {true, 150 * ms};
+    RouterConfig c;
+    c.hover = {true, 150 * ms};
     Fixture f(c);
     // One-pixel crossing and moving back: cancelled.
     f.r.onPointer(pev(PointerEvent::Kind::Move, f.b, 0));
@@ -345,13 +369,14 @@ TEST(Router, RandomStuckKeyInvariant) {
         InputRouter r(cfg);
         std::vector<SessionId> sessions{SessionId::generate(), SessionId::generate(), SessionId::generate()};
         r.setModifierProfile(sessions[1], makeModifierProfile(ModifierPreset::MacFromPc, TargetOs::MacOs));
-        r.setModifierProfile(sessions[2], makeModifierProfile(ModifierPreset::PcFromMacCommandAsCtrl, TargetOs::Windows));
-        const std::vector<Usage> pool{key::LeftCtrl, key::LeftAlt, key::LeftShift, key::LeftGui, key::RightAlt,
-                                      key::Space, key::A, key::H, key::Digit1, key::Digit2, key::Digit3,
-                                      key::Escape, key::Enter, key::X, key::F5, key::Tab};
+        r.setModifierProfile(sessions[2],
+                             makeModifierProfile(ModifierPreset::PcFromMacCommandAsCtrl, TargetOs::Windows));
+        const std::vector<Usage> pool{
+            key::LeftCtrl, key::LeftAlt, key::LeftShift, key::LeftGui, key::RightAlt, key::Space, key::A,  key::H,
+            key::Digit1,   key::Digit2,  key::Digit3,    key::Escape,  key::Enter,    key::X,     key::F5, key::Tab};
         std::set<Usage> physical;
         std::set<PointerButton> physButtons;
-        std::map<SessionId, std::set<Usage>> down;       // model of each remote's key state
+        std::map<SessionId, std::set<Usage>> down;  // model of each remote's key state
         std::map<SessionId, std::set<PointerButton>> bdown;
         std::set<SessionId> alive(sessions.begin(), sessions.end());
         std::optional<SessionId> current;
@@ -360,7 +385,8 @@ TEST(Router, RandomStuckKeyInvariant) {
 
         auto mods = [&] {
             std::uint32_t m = 0;
-            for (Usage u : physical) m |= modifierBitFor(u);
+            for (Usage u : physical)
+                m |= modifierBitFor(u);
             return m;
         };
         std::function<void(const Actions&)> apply = [&](const Actions& acts) {
@@ -369,17 +395,24 @@ TEST(Router, RandomStuckKeyInvariant) {
                     ASSERT_FALSE(shielded) << "seed " << seed;
                     ASSERT_TRUE(current && *current == k->target) << "key sent to non-current target, seed " << seed;
                     ASSERT_TRUE(alive.contains(k->target));
-                    if (k->event.usage == kNoUsage) continue;
+                    if (k->event.usage == kNoUsage)
+                        continue;
                     auto& d = down[k->target];
-                    if (k->event.pressed && k->event.repeat) ASSERT_TRUE(d.contains(k->event.usage)) << seed;
-                    else if (k->event.pressed) ASSERT_TRUE(d.insert(k->event.usage).second) << "double press, seed " << seed;
-                    else ASSERT_EQ(d.erase(k->event.usage), 1u) << "release without press, seed " << seed;
+                    if (k->event.pressed && k->event.repeat)
+                        ASSERT_TRUE(d.contains(k->event.usage)) << seed;
+                    else if (k->event.pressed)
+                        ASSERT_TRUE(d.insert(k->event.usage).second) << "double press, seed " << seed;
+                    else
+                        ASSERT_EQ(d.erase(k->event.usage), 1u) << "release without press, seed " << seed;
                 } else if (auto* p = std::get_if<SendPointer>(&act)) {
                     ASSERT_TRUE(current && *current == p->target) << seed;
-                    if (p->event.kind != PointerEvent::Kind::Button) continue;
+                    if (p->event.kind != PointerEvent::Kind::Button)
+                        continue;
                     auto& d = bdown[p->target];
-                    if (p->event.pressed) ASSERT_TRUE(d.insert(p->event.button).second) << seed;
-                    else ASSERT_EQ(d.erase(p->event.button), 1u) << seed;
+                    if (p->event.pressed)
+                        ASSERT_TRUE(d.insert(p->event.button).second) << seed;
+                    else
+                        ASSERT_EQ(d.erase(p->event.button), 1u) << seed;
                 } else if (auto* t = std::get_if<TargetChanged>(&act)) {
                     ASSERT_EQ(t->previous, current);
                     if (current) {
@@ -389,7 +422,9 @@ TEST(Router, RandomStuckKeyInvariant) {
                     current = t->current;
                 } else if (auto* o = std::get_if<OwnershipChanged>(&act)) {
                     if (o->state.state != Ownership::RemoteFocused && o->state.state != Ownership::RemoteExclusive) {
-                        for (auto& [s, d] : down) { ASSERT_TRUE(d.empty()) << "keys held while not remote, seed " << seed; }
+                        for (auto& [s, d] : down) {
+                            ASSERT_TRUE(d.empty()) << "keys held while not remote, seed " << seed;
+                        }
                     }
                 }
             }
@@ -400,14 +435,16 @@ TEST(Router, RandomStuckKeyInvariant) {
             for (const auto& c : only<InvokeCommand>(acts)) {
                 if (c.command.id == cmd::TileFocusSlot) {
                     const auto slot = static_cast<std::size_t>(std::stoi(*c.command.arg("slot")) - 1);
-                    if (slot < sessions.size() && alive.contains(sessions[slot])) apply(r.requestTarget(sessions[slot], now));
+                    if (slot < sessions.size() && alive.contains(sessions[slot]))
+                        apply(r.requestTarget(sessions[slot], now));
                 } else if (c.command.id == cmd::InputFocusClear) {
                     apply(r.requestTarget(std::nullopt, now));
                 }
             }
         };
 
-        for (auto& s : sessions) apply(r.setSessionEligible(s, true));
+        for (auto& s : sessions)
+            apply(r.setSessionEligible(s, true));
         apply(r.requestTarget(sessions[0]));
 
         for (int step = 0; step < 3000; ++step) {
@@ -423,10 +460,18 @@ TEST(Router, RandomStuckKeyInvariant) {
                 if (kind == 0) {  // spurious event, inconsistent with physical state
                     e.pressed = rng() % 2;
                     e.repeat = e.pressed && rng() % 2;
-                    if (e.pressed) physical.insert(u); else physical.erase(u);
+                    if (e.pressed)
+                        physical.insert(u);
+                    else
+                        physical.erase(u);
                 } else if (physical.contains(u)) {
-                    if (kind < 4) { e.pressed = true; e.repeat = true; }
-                    else { e.pressed = false; physical.erase(u); }
+                    if (kind < 4) {
+                        e.pressed = true;
+                        e.repeat = true;
+                    } else {
+                        e.pressed = false;
+                        physical.erase(u);
+                    }
                 } else {
                     e.pressed = true;
                     physical.insert(u);
@@ -434,33 +479,47 @@ TEST(Router, RandomStuckKeyInvariant) {
                 e.modifiers = mods();
                 invoke(r.onKey(e));
             } else if (op < 62) {
-                KeyEvent text; text.pressed = true; text.unicode = U'é'; text.timeNs = now;
+                KeyEvent text;
+                text.pressed = true;
+                text.unicode = U'é';
+                text.timeNs = now;
                 invoke(r.onKey(text));
             } else if (op < 72) {
-                if (alive.contains(s)) apply(r.requestTarget(s, now));
+                if (alive.contains(s))
+                    apply(r.requestTarget(s, now));
             } else if (op < 75) {
                 apply(r.requestTarget(std::nullopt, now));
             } else if (op < 85) {
                 const auto b = static_cast<PointerButton>(1 + rng() % 3);
                 const bool press = !physButtons.contains(b);
-                if (press) physButtons.insert(b); else physButtons.erase(b);
+                if (press)
+                    physButtons.insert(b);
+                else
+                    physButtons.erase(b);
                 auto e = btn(b, press, rng() % 5 ? std::optional(s) : std::nullopt, now);
                 apply(r.onPointer(e));
             } else if (op < 90) {
                 apply(r.onPointer(pev(PointerEvent::Kind::Move, s, now)));
                 apply(r.tick(now + 25 * ms));
             } else if (op < 92) {
-                if (!shielded) { apply(r.setShielded(true, now)); shielded = true; }
-                else { shielded = false; apply(r.setShielded(false, now)); }
+                if (!shielded) {
+                    apply(r.setShielded(true, now));
+                    shielded = true;
+                } else {
+                    shielded = false;
+                    apply(r.setShielded(false, now));
+                }
             } else if (op < 94) {
                 apply(r.setLocalUiActive(rng() % 2, now));
             } else if (op < 95) {
                 apply(r.appDeactivated(now));
-                for (auto& [sid, d] : down) ASSERT_TRUE(d.empty());
+                for (auto& [sid, d] : down)
+                    ASSERT_TRUE(d.empty());
             } else if (op < 96) {
                 apply(r.setSessionEligible(s, rng() % 2, now));
             } else if (op < 97) {
-                if (auto res = r.enterExclusive(false, false)) apply(*res);
+                if (auto res = r.enterExclusive(false, false))
+                    apply(*res);
             } else if (op < 98) {
                 apply(r.exitExclusive(now));
             } else if (op < 99) {
@@ -472,23 +531,33 @@ TEST(Router, RandomStuckKeyInvariant) {
             } else {
                 apply(r.tick(now));
             }
-            if (::testing::Test::HasFatalFailure()) return;
+            if (::testing::Test::HasFatalFailure())
+                return;
             // Model and tracker agree at every step.
-            for (auto& sid : sessions) ASSERT_EQ(r.tracker().keysDown(sid), down[sid].size()) << "seed " << seed;
+            for (auto& sid : sessions)
+                ASSERT_EQ(r.tracker().keysDown(sid), down[sid].size()) << "seed " << seed;
         }
         // Physically release everything, then drop focus: nothing may remain down anywhere.
-        for (Usage u : std::set<Usage>(physical)) invoke(r.onKey(kev(u, false, 0, now)));
-        for (auto b : std::set<PointerButton>(physButtons)) apply(r.onPointer(btn(b, false, current, now)));
-        if (shielded) { shielded = false; apply(r.setShielded(false, now)); }
+        for (Usage u : std::set<Usage>(physical))
+            invoke(r.onKey(kev(u, false, 0, now)));
+        for (auto b : std::set<PointerButton>(physButtons))
+            apply(r.onPointer(btn(b, false, current, now)));
+        if (shielded) {
+            shielded = false;
+            apply(r.setShielded(false, now));
+        }
         apply(r.requestTarget(std::nullopt, now));
-        for (auto& [sid, d] : down) EXPECT_TRUE(d.empty()) << "seed " << seed;
-        for (auto& [sid, d] : bdown) EXPECT_TRUE(d.empty()) << "seed " << seed;
+        for (auto& [sid, d] : down)
+            EXPECT_TRUE(d.empty()) << "seed " << seed;
+        for (auto& [sid, d] : bdown)
+            EXPECT_TRUE(d.empty()) << "seed " << seed;
         EXPECT_TRUE(r.tracker().empty());
     }
 }
 
 TEST(Router, RouteKeyReportsDisposition) {
-    RouterConfig c; c.leader = LeaderConfig::functionKey();
+    RouterConfig c;
+    c.leader = LeaderConfig::functionKey();
     {
         InputRouter r(c);  // NoTarget
         const KeyOutcome o = r.routeKey(kev(key::A, true));
@@ -513,7 +582,8 @@ TEST(Router, RouteKeyReportsDisposition) {
     o = f.r.routeKey(kev(key::F13, true));
     EXPECT_TRUE(o.consumedLocally());
     EXPECT_TRUE(o.leaderActivated);
-    KeyEvent rep = kev(key::F13, true); rep.repeat = true;
+    KeyEvent rep = kev(key::F13, true);
+    rep.repeat = true;
     EXPECT_TRUE(f.r.routeKey(rep).consumedLocally());
     EXPECT_TRUE(f.r.routeKey(kev(key::F13, false)).consumedLocally());
     o = f.r.routeKey(kev(key::P, true));
@@ -543,7 +613,8 @@ TEST(Router, RouteKeyReportsDisposition) {
 
 // <Leader> Space with a Ctrl+Space Leader reaches its binding through the router; nothing leaks to the remote.
 TEST(Router, BindingOnLeaderKeyInvokesCommand) {
-    RouterConfig c; c.leader = LeaderConfig::tmuxPrefix(key::Space);
+    RouterConfig c;
+    c.leader = LeaderConfig::tmuxPrefix(key::Space);
     Fixture f(c);
     f.r.onKey(kev(key::LeftCtrl, true, ModCtrl));
     f.r.onKey(kev(key::Space, true, ModCtrl));

@@ -36,8 +36,8 @@ struct BroadcastInterface {
 Result<std::vector<BroadcastInterface>> enumerateBroadcastInterfaces(std::string_view onlyInterface = {});
 
 struct BurstPolicy {
-    int bursts = 3;                              // how many times the full target set is sent
-    std::chrono::milliseconds interval{150};     // gap between bursts
+    int bursts = 3;                           // how many times the full target set is sent
+    std::chrono::milliseconds interval{150};  // gap between bursts
     static constexpr int kMaxBursts = 20;
     static constexpr std::chrono::milliseconds kMaxInterval{5000};
     Status validate() const;
@@ -47,11 +47,11 @@ struct WakeRequest {
     MacAddress mac;
     std::optional<SecureOnPassword> secureOn;
     std::vector<std::uint16_t> ports{9, 7};
-    std::string interfaceName;                 // empty = every broadcast-capable interface
-    bool interfaceBroadcasts = true;           // per-interface subnet (directed) broadcast
-    bool limitedBroadcast = false;             // also 255.255.255.255
-    std::vector<std::string> extraAddresses;   // configured directed broadcast / unicast (numeric IPv4)
-    std::vector<UdpTarget> explicitTargets;    // fully specified targets (address+port), used verbatim
+    std::string interfaceName;                // empty = every broadcast-capable interface
+    bool interfaceBroadcasts = true;          // per-interface subnet (directed) broadcast
+    bool limitedBroadcast = false;            // also 255.255.255.255
+    std::vector<std::string> extraAddresses;  // configured directed broadcast / unicast (numeric IPv4)
+    std::vector<UdpTarget> explicitTargets;   // fully specified targets (address+port), used verbatim
     BurstPolicy burst;
 };
 

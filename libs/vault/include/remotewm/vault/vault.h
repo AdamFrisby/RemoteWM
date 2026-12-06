@@ -29,8 +29,8 @@ inline constexpr std::uint32_t kVaultFormatVersion = 1;
 enum class ControllerLockPolicy { ShieldedPersistence, DisconnectSensitive, DisconnectAll };
 
 struct LockOutcome {
-    bool keyRetained = false;                 // vault key still held by the broker
-    bool disconnectSensitiveSessions = false; // caller must drop sensitive transports + their secrets
+    bool keyRetained = false;                  // vault key still held by the broker
+    bool disconnectSensitiveSessions = false;  // caller must drop sensitive transports + their secrets
     bool disconnectAllSessions = false;
 };
 

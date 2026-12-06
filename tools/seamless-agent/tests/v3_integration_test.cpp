@@ -28,18 +28,24 @@ constexpr std::uint32_t kShiftL = 0xffe1;
 struct Probe {
     xcb_connection_t* c = nullptr;
     explicit Probe(const std::string& display) { c = xcb_connect(display.c_str(), nullptr); }
-    ~Probe() { if (c) xcb_disconnect(c); }
+    ~Probe() {
+        if (c)
+            xcb_disconnect(c);
+    }
     bool ok() const { return c && !xcb_connection_has_error(c); }
     int keysDown() const {
         xcb_query_keymap_reply_t* r = xcb_query_keymap_reply(c, xcb_query_keymap(c), nullptr);
-        if (!r) return -1;
+        if (!r)
+            return -1;
         int n = 0;
-        for (std::uint8_t b : r->keys) n += __builtin_popcount(b);
+        for (std::uint8_t b : r->keys)
+            n += __builtin_popcount(b);
         std::free(r);
         return n;
     }
     xcb_atom_t atom(const char* name) const {
-        xcb_intern_atom_reply_t* r = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, static_cast<std::uint16_t>(std::strlen(name)), name), nullptr);
+        xcb_intern_atom_reply_t* r = xcb_intern_atom_reply(
+            c, xcb_intern_atom(c, 0, static_cast<std::uint16_t>(std::strlen(name)), name), nullptr);
         const xcb_atom_t a = r ? r->atom : 0;
         std::free(r);
         return a;
@@ -66,33 +72,41 @@ struct Ctl {
     std::vector<AgentClientEvent> events;
     std::string id;
 
-    void drain() { for (auto& e : c->drainEvents()) events.push_back(std::move(e)); }
+    void drain() {
+        for (auto& e : c->drainEvents())
+            events.push_back(std::move(e));
+    }
     std::optional<TrackedWindow> find(const std::string& title) const {
         for (const auto& t : c->windows())
-            if (t.window.title == title) return t;
+            if (t.window.title == title)
+                return t;
         return std::nullopt;
     }
     std::optional<TrackedWindow> byId(RemoteWindowId id_) const {
         for (const auto& t : c->windows())
-            if (t.window.id == id_) return t;
+            if (t.window.id == id_)
+                return t;
         return std::nullopt;
     }
     std::optional<RequestResult> result(std::uint64_t req) const {
         for (const auto& e : events)
             if (auto* r = std::get_if<RequestCompleted>(&e))
-                if (r->result.req == req) return r->result;
+                if (r->result.req == req)
+                    return r->result;
         return std::nullopt;
     }
     template <typename T>
     const T* last() const {
         for (auto it = events.rbegin(); it != events.rend(); ++it)
-            if (auto* p = std::get_if<T>(&*it)) return p;
+            if (auto* p = std::get_if<T>(&*it))
+                return p;
         return nullptr;
     }
     template <typename T>
     int count() const {
         int n = 0;
-        for (const auto& e : events) n += std::holds_alternative<T>(e);
+        for (const auto& e : events)
+            n += std::holds_alternative<T>(e);
         return n;
     }
 };
@@ -103,7 +117,8 @@ protected:
         a_.c.reset();
         b_.c.reset();
         PerWindowFixture::TearDown();
-        if (!dataDir_.empty()) (void)!std::system(("rm -rf '" + dataDir_ + "'").c_str());
+        if (!dataDir_.empty())
+            (void)!std::system(("rm -rf '" + dataDir_ + "'").c_str());
         unsetenv("XDG_DATA_HOME");
         unsetenv("XDG_DATA_DIRS");
     }
@@ -116,7 +131,8 @@ protected:
         o.maxProtocolVersion = 3;  // these tests pin the v3 behaviour (v4 is covered in dnd_integration_test)
         Ctl ctl;
         ctl.id = id;
-        ctl.c = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
+        ctl.c = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), remotewm::SessionId::generate(),
+                                              remotewm::EndpointId::generate(), o);
         EXPECT_TRUE(ctl.c->start());
         return ctl;
     }
@@ -126,16 +142,22 @@ protected:
         a_ = client("client-a", "Laptop", "#3366cc");
         ASSERT_TRUE(wait([&] { return a_.c->protocolVersion() == 3; })) << "A did not negotiate v3";
         b_ = client("client-b", "Home desktop", "#cc3333");
-        ASSERT_TRUE(wait([&] { return b_.c->protocolVersion() == 3 && a_.c->presence().size() == 2 && b_.c->presence().size() == 2; }))
-            << "presence: A sees " << a_.c->presence().size() << ", B sees " << b_.c->presence().size();
+        ASSERT_TRUE(wait([&] {
+            return b_.c->protocolVersion() == 3 && a_.c->presence().size() == 2 && b_.c->presence().size() == 2;
+        })) << "presence: A sees "
+            << a_.c->presence().size() << ", B sees " << b_.c->presence().size();
     }
     bool wait(const std::function<bool()>& pred, int timeoutMs = 10000) {
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
         for (;;) {
-            if (a_.c) a_.drain();
-            if (b_.c) b_.drain();
-            if (pred()) return true;
-            if (Clock::now() >= deadline) return false;
+            if (a_.c)
+                a_.drain();
+            if (b_.c)
+                b_.drain();
+            if (pred())
+                return true;
+            if (Clock::now() >= deadline)
+                return false;
             (a_.c ? a_.c : b_.c)->waitForEvents(15);
         }
     }
@@ -145,8 +167,10 @@ protected:
         EXPECT_TRUE(ctl.result(*req)->ok) << what << ": " << ctl.result(*req)->error;
     }
     std::string error(Ctl& ctl, const remotewm::Result<std::uint64_t>& req) {
-        if (!req) return "local: " + req.error().message;
-        if (!wait([&] { return ctl.result(*req).has_value(); })) return "no result";
+        if (!req)
+            return "local: " + req.error().message;
+        if (!wait([&] { return ctl.result(*req).has_value(); }))
+            return "no result";
         return ctl.result(*req)->ok ? "ok" : ctl.result(*req)->error;
     }
     void tap(Ctl& ctl, RemoteWindowId id, std::uint32_t keysym) {
@@ -154,11 +178,13 @@ protected:
         ok(ctl, ctl.c->sendKey(id, KeyInput{keysym, false, 0}), "key up");
     }
     void typeText(Ctl& ctl, RemoteWindowId id, const std::string& text) {
-        for (char ch : text) tap(ctl, id, static_cast<std::uint32_t>(static_cast<unsigned char>(ch)));
+        for (char ch : text)
+            tap(ctl, id, static_cast<std::uint32_t>(static_cast<unsigned char>(ch)));
     }
     void terminal(const std::string& title, const std::string& geometry, const std::string& file) {
-        clients_.push_back(spawn({"env", "LC_ALL=C", "xterm", "-T", title, "-geometry", geometry, "+u8", "+lc", "+sb", "-e", "sh", "-c",
-                                  "stty -icanon -echo min 1 time 0; cat > " + file + "; sleep 600"}, display_));  // byte by byte, no line buffering
+        clients_.push_back(spawn({"env", "LC_ALL=C", "xterm", "-T", title, "-geometry", geometry, "+u8", "+lc", "+sb",
+                                  "-e", "sh", "-c", "stty -icanon -echo min 1 time 0; cat > " + file + "; sleep 600"},
+                                 display_));  // byte by byte, no line buffering
     }
     bool fileIs(const std::string& file, const std::string& want) {
         return wait([&] { return slurp(file) == want; }, 8000);
@@ -166,14 +192,17 @@ protected:
     std::string both() const {
         std::string s;
         for (const Ctl* ctl : {&a_, &b_}) {
-            if (!ctl->c) continue;
-            s += ctl->id + " (v" + std::to_string(ctl->c->protocolVersion()) + ", focus owner " + std::to_string(ctl->c->focusOwner().id) + " by '" +
-                 ctl->c->focusOwner().client + "'):\n";
+            if (!ctl->c)
+                continue;
+            s += ctl->id + " (v" + std::to_string(ctl->c->protocolVersion()) + ", focus owner " +
+                 std::to_string(ctl->c->focusOwner().id) + " by '" + ctl->c->focusOwner().client + "'):\n";
             for (const auto& t : ctl->c->windows())
-                s += "  " + std::to_string(t.window.id) + " '" + t.window.title + "' " + std::to_string(t.window.rect.w) + "x" +
-                     std::to_string(t.window.rect.h) + (t.window.state.focused ? " focused" : "") + (t.window.state.maximised ? " maximised" : "") +
-                     (t.window.state.fullscreen ? " fullscreen" : "") + " class=" + t.window.wmClass + "/" + t.window.wmInstance + " desktop=" +
-                     t.window.desktopFile + " icon=" + std::to_string(t.window.iconSerial) + " focus_client='" + t.window.focusClient + "'\n";
+                s += "  " + std::to_string(t.window.id) + " '" + t.window.title + "' " +
+                     std::to_string(t.window.rect.w) + "x" + std::to_string(t.window.rect.h) +
+                     (t.window.state.focused ? " focused" : "") + (t.window.state.maximised ? " maximised" : "") +
+                     (t.window.state.fullscreen ? " fullscreen" : "") + " class=" + t.window.wmClass + "/" +
+                     t.window.wmInstance + " desktop=" + t.window.desktopFile +
+                     " icon=" + std::to_string(t.window.iconSerial) + " focus_client='" + t.window.focusClient + "'\n";
         }
         return s;
     }
@@ -182,7 +211,8 @@ protected:
         dataDir_ = ::testing::TempDir() + "/remotewm_v3_data_" + std::to_string(getpid());
         (void)!std::system(("rm -rf '" + dataDir_ + "' && mkdir -p '" + dataDir_ + "/home/applications' '" + dataDir_ +
                             "/sys/applications/sub' '" + dataDir_ + "/sys/icons/hicolor/128x128/apps' '" + dataDir_ +
-                            "/sys/icons/hicolor/32x32/apps' '" + dataDir_ + "/out'").c_str());
+                            "/sys/icons/hicolor/32x32/apps' '" + dataDir_ + "/out'")
+                               .c_str());
         setenv("XDG_DATA_HOME", (dataDir_ + "/home").c_str(), 1);
         setenv("XDG_DATA_DIRS", (dataDir_ + "/sys:" + dataDir_ + "/does-not-exist").c_str(), 1);
     }
@@ -199,7 +229,10 @@ struct RawLines {
     int fd = -1;
     LineFramer framer;
     std::vector<std::string> lines;
-    ~RawLines() { if (fd >= 0) ::close(fd); }
+    ~RawLines() {
+        if (fd >= 0)
+            ::close(fd);
+    }
     bool open(const std::string& path) {
         fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
         sockaddr_un sa{};
@@ -207,23 +240,30 @@ struct RawLines {
         std::memcpy(sa.sun_path, path.c_str(), std::min(path.size(), sizeof sa.sun_path - 1));
         return ::connect(fd, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
     }
-    void send(const std::string& line) { EXPECT_EQ(::write(fd, line.data(), line.size()), static_cast<ssize_t>(line.size())); }
+    void send(const std::string& line) {
+        EXPECT_EQ(::write(fd, line.data(), line.size()), static_cast<ssize_t>(line.size()));
+    }
     void pump(int ms) {
         const auto deadline = Clock::now() + std::chrono::milliseconds(ms);
         for (;;) {
-            while (auto l = framer.next()) lines.push_back(*l);
+            while (auto l = framer.next())
+                lines.push_back(*l);
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
-            if (left <= 0) return;
+            if (left <= 0)
+                return;
             pollfd p{fd, POLLIN, 0};
-            if (poll(&p, 1, static_cast<int>(left)) <= 0) continue;
+            if (poll(&p, 1, static_cast<int>(left)) <= 0)
+                continue;
             char buf[65536];
             const ssize_t n = ::read(fd, buf, sizeof buf);
-            if (n <= 0) return;
+            if (n <= 0)
+                return;
             (void)framer.feed(std::string_view(buf, static_cast<std::size_t>(n)));
         }
     }
     bool any(const std::string& needle) const {
-        return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return l.find(needle) != std::string::npos; });
+        return std::any_of(lines.begin(), lines.end(),
+                           [&](const std::string& l) { return l.find(needle) != std::string::npos; });
     }
 };
 
@@ -237,7 +277,8 @@ TEST_F(V3Fixture, TwoClientsBothInjectFocusOwnerIsAttributedAndPresenceFollowsDi
     Probe probe(display_);
     ASSERT_TRUE(probe.ok());
     connectBoth();
-    ASSERT_TRUE(wait([&] { return a_.find("left") && a_.find("right") && b_.find("left") && b_.find("right"); })) << both();
+    ASSERT_TRUE(wait([&] { return a_.find("left") && a_.find("right") && b_.find("left") && b_.find("right"); }))
+        << both();
     const RemoteWindowId left = a_.find("left")->window.id, right = a_.find("right")->window.id;
 
     // Presence: both know both, each knows which one it is, both may inject.
@@ -247,22 +288,29 @@ TEST_F(V3Fixture, TwoClientsBothInjectFocusOwnerIsAttributedAndPresenceFollowsDi
         int selves = 0;
         for (const auto& c : p) {
             EXPECT_TRUE(c.input) << c.id;
-            if (c.self) { ++selves; EXPECT_EQ(c.id, ctl->id); }
+            if (c.self) {
+                ++selves;
+                EXPECT_EQ(c.id, ctl->id);
+            }
         }
         EXPECT_EQ(selves, 1);
         EXPECT_EQ(p[0].id, "client-a");
         EXPECT_EQ(p[1].name, "Home desktop");
         EXPECT_EQ(p[1].color, "#cc3333");
         const auto caps = ctl->c->capabilities();
-        EXPECT_TRUE(caps.inputInjection && caps.multiInput && caps.presence && caps.windowMeta) << "input is not exclusive in v3";
+        EXPECT_TRUE(caps.inputInjection && caps.multiInput && caps.presence && caps.windowMeta)
+            << "input is not exclusive in v3";
         EXPECT_EQ(caps.protocolVersion, 3);
     }
 
     auto ownerIs = [&](RemoteWindowId win, const std::string& who) {
-        return wait([&] {
-            return a_.c->focusOwner() == FocusOwner{win, who} && b_.c->focusOwner() == FocusOwner{win, who} && a_.byId(win) && b_.byId(win) &&
-                   a_.byId(win)->window.focusClient == who && b_.byId(win)->window.focusClient == who && a_.byId(win)->window.state.focused;
-        }, 6000);
+        return wait(
+            [&] {
+                return a_.c->focusOwner() == FocusOwner{win, who} && b_.c->focusOwner() == FocusOwner{win, who} &&
+                       a_.byId(win) && b_.byId(win) && a_.byId(win)->window.focusClient == who &&
+                       b_.byId(win)->window.focusClient == who && a_.byId(win)->window.state.focused;
+            },
+            6000);
     };
 
     // A types into "left": the focus goes there and belongs to A - for both clients.
@@ -278,7 +326,8 @@ TEST_F(V3Fixture, TwoClientsBothInjectFocusOwnerIsAttributedAndPresenceFollowsDi
     EXPECT_TRUE(fileIs(rightFile, "xyz")) << slurp(rightFile);
     ASSERT_TRUE(ownerIs(right, "client-b")) << both();
     EXPECT_TRUE(b_.last<FocusOwnerChanged>()->self);
-    EXPECT_EQ(a_.byId(left)->window.focusClient, "client-a") << "the window A last focused keeps A's mark while unfocused";
+    EXPECT_EQ(a_.byId(left)->window.focusClient, "client-a")
+        << "the window A last focused keeps A's mark while unfocused";
     EXPECT_EQ(b_.byId(left)->window.focusClient, "client-a");
     EXPECT_FALSE(a_.byId(left)->window.state.focused);
 
@@ -308,10 +357,12 @@ TEST_F(V3Fixture, TwoClientsBothInjectFocusOwnerIsAttributedAndPresenceFollowsDi
 
     // A drag in progress is not disturbed by the other client's pointer; its button-down takes over.
     ok(a_, a_.c->sendPointer(left, PointerInput{PointerInput::Action::ButtonDown, 30, 30, 1}), "A button down");
-    EXPECT_EQ(error(b_, b_.c->sendPointer(right, PointerInput{PointerInput::Action::Wheel, 10, 10, 0, 0, 1})), "pointer_busy");
+    EXPECT_EQ(error(b_, b_.c->sendPointer(right, PointerInput{PointerInput::Action::Wheel, 10, 10, 0, 0, 1})),
+              "pointer_busy");
     ok(b_, b_.c->sendPointer(right, PointerInput{PointerInput::Action::ButtonDown, 10, 10, 1}), "B takes the pointer");
     ok(b_, b_.c->sendPointer(right, PointerInput{PointerInput::Action::ButtonUp, 10, 10, 1}), "B button up");
-    ok(a_, a_.c->sendPointer(left, PointerInput{PointerInput::Action::ButtonUp, 30, 30, 1}), "A's late button up is harmless");
+    ok(a_, a_.c->sendPointer(left, PointerInput{PointerInput::Action::ButtonUp, 30, 30, 1}),
+       "A's late button up is harmless");
     ASSERT_TRUE(ownerIs(right, "client-b")) << both();
 
     // The endpoint itself moves the focus (a new window is mapped and focused by the WM): nobody's.
@@ -331,15 +382,19 @@ TEST_F(V3Fixture, TwoClientsBothInjectFocusOwnerIsAttributedAndPresenceFollowsDi
     EXPECT_TRUE(a_.c->presence()[0].self);
     EXPECT_EQ(a_.c->presence()[0].id, "client-a");
     ASSERT_TRUE(wait([&] {
-        return a_.c->focusOwner() == FocusOwner{right, ""} && a_.byId(right)->window.focusClient.empty() && a_.byId(left)->window.focusClient == "client-a";
+        return a_.c->focusOwner() == FocusOwner{right, ""} && a_.byId(right)->window.focusClient.empty() &&
+               a_.byId(left)->window.focusClient == "client-a";
     })) << both();
     EXPECT_TRUE(wait([&] { return probe.keysDown() == 0; }, 3000)) << "B's Shift stayed down after it disconnected";
 
     // B comes back (a reconnect): it is told everything again.
     b_ = client("client-b", "Home desktop", "#cc3333");
-    ASSERT_TRUE(wait([&] { return b_.c->protocolVersion() == 3 && a_.c->presence().size() == 2 && b_.c->presence().size() == 2; }));
-    ASSERT_TRUE(wait([&] { return b_.byId(left) && b_.byId(left)->window.focusClient == "client-a" && b_.c->focusOwner() == FocusOwner{right, ""}; }))
-        << both();
+    ASSERT_TRUE(wait(
+        [&] { return b_.c->protocolVersion() == 3 && a_.c->presence().size() == 2 && b_.c->presence().size() == 2; }));
+    ASSERT_TRUE(wait([&] {
+        return b_.byId(left) && b_.byId(left)->window.focusClient == "client-a" &&
+               b_.c->focusOwner() == FocusOwner{right, ""};
+    })) << both();
 }
 
 TEST_F(V3Fixture, MaximiseRestoreResizeAndFullscreenAreSharedStateBothClientsSee) {
@@ -347,8 +402,10 @@ TEST_F(V3Fixture, MaximiseRestoreResizeAndFullscreenAreSharedStateBothClientsSee
     usleep(900 * 1000);
     connectBoth();
     // (The v3 metadata arrives with the snapshot that follows the hello_ack.)
-    ASSERT_TRUE(wait([&] { return a_.find("shared") && b_.find("shared") && a_.find("shared")->window.hints.inc.w > 0 && b_.find("shared")->window.hints.inc.w > 0; }))
-        << both();
+    ASSERT_TRUE(wait([&] {
+        return a_.find("shared") && b_.find("shared") && a_.find("shared")->window.hints.inc.w > 0 &&
+               b_.find("shared")->window.hints.inc.w > 0;
+    })) << both();
     const RemoteWindowId win = a_.find("shared")->window.id;
     const SizeHints hints = a_.find("shared")->window.hints;
     EXPECT_GT(hints.inc.w, 1) << "xterm resizes in character cells";
@@ -357,7 +414,9 @@ TEST_F(V3Fixture, MaximiseRestoreResizeAndFullscreenAreSharedStateBothClientsSee
     const Point origin{a_.find("shared")->window.rect.x, a_.find("shared")->window.rect.y};
 
     auto bothSee = [&](const std::function<bool(const RemoteWindow&)>& pred) {
-        return wait([&] { return a_.byId(win) && b_.byId(win) && pred(a_.byId(win)->window) && pred(b_.byId(win)->window); }, 6000);
+        return wait(
+            [&] { return a_.byId(win) && b_.byId(win) && pred(a_.byId(win)->window) && pred(b_.byId(win)->window); },
+            6000);
     };
     auto sized = [](Size s) { return [s](const RemoteWindow& w) { return w.rect.w == s.w && w.rect.h == s.h; }; };
 
@@ -373,17 +432,22 @@ TEST_F(V3Fixture, MaximiseRestoreResizeAndFullscreenAreSharedStateBothClientsSee
 
     // Maximise with a work area larger than the endpoint: the WM's own maximisation.
     ok(a_, a_.c->maximise(win, Size{4000, 3000}), "maximise (large work area)");
-    ASSERT_TRUE(bothSee([](const RemoteWindow& w) { return w.state.maximised && w.rect.w > 1100 && w.rect.h > 650; })) << both();
+    ASSERT_TRUE(bothSee([](const RemoteWindow& w) { return w.state.maximised && w.rect.w > 1100 && w.rect.h > 650; }))
+        << both();
     EXPECT_LE(a_.byId(win)->window.rect.w, 1280);
     // ... which the OTHER client undoes: back to the size from before.
     ok(b_, b_.c->restore(win), "restore");
-    ASSERT_TRUE(bothSee([&](const RemoteWindow& w) { return !w.state.maximised && w.rect.w == want.w && w.rect.h == want.h; })) << both();
+    ASSERT_TRUE(bothSee([&](const RemoteWindow& w) {
+        return !w.state.maximised && w.rect.w == want.w && w.rect.h == want.h;
+    })) << both();
 
     // Maximise for a client whose work area is smaller than the endpoint's: no larger than that work area,
     // and still reported as maximised to everybody.
     const Size smallArea{640, 420};
     ok(b_, b_.c->maximise(win, smallArea), "maximise (small work area)");
-    ASSERT_TRUE(bothSee([&](const RemoteWindow& w) { return w.state.maximised && w.rect.w <= smallArea.w && w.rect.h <= smallArea.h; })) << both();
+    ASSERT_TRUE(bothSee([&](const RemoteWindow& w) {
+        return w.state.maximised && w.rect.w <= smallArea.w && w.rect.h <= smallArea.h;
+    })) << both();
     const RemoteWindow small = a_.byId(win)->window;
     EXPECT_GT(small.rect.w, smallArea.w - hints.inc.w - 40) << "as large as the work area allows";
     EXPECT_GT(small.rect.h, smallArea.h - hints.inc.h - 60);
@@ -393,7 +457,9 @@ TEST_F(V3Fixture, MaximiseRestoreResizeAndFullscreenAreSharedStateBothClientsSee
     a_.drain();
     EXPECT_TRUE(a_.byId(win)->window.state.maximised);
     ok(a_, a_.c->restore(win), "restore (agent-side)");
-    ASSERT_TRUE(bothSee([&](const RemoteWindow& w) { return !w.state.maximised && w.rect.w == want.w && w.rect.h == want.h; })) << both();
+    ASSERT_TRUE(bothSee([&](const RemoteWindow& w) {
+        return !w.state.maximised && w.rect.w == want.w && w.rect.h == want.h;
+    })) << both();
     ok(a_, a_.c->restore(win), "restore of a window that is not maximised is a no-op");
 
     // A shared resize ends the maximised state.
@@ -401,7 +467,9 @@ TEST_F(V3Fixture, MaximiseRestoreResizeAndFullscreenAreSharedStateBothClientsSee
     ASSERT_TRUE(bothSee([](const RemoteWindow& w) { return w.state.maximised; })) << both();
     const Size third = constrainSize(hints, Size{360, 240});
     ok(a_, a_.c->resize(win, Size{360, 240}), "resize while maximised");
-    ASSERT_TRUE(bothSee([&](const RemoteWindow& w) { return !w.state.maximised && w.rect.w == third.w && w.rect.h == third.h; })) << both();
+    ASSERT_TRUE(bothSee([&](const RemoteWindow& w) {
+        return !w.state.maximised && w.rect.w == third.w && w.rect.h == third.h;
+    })) << both();
 
     // Fullscreen.
     ok(a_, a_.c->setFullscreen(win, true), "fullscreen");
@@ -424,14 +492,16 @@ TEST_F(V3Fixture, MaximiseRestoreResizeAndFullscreenAreSharedStateBothClientsSee
 }
 
 TEST_F(V3Fixture, WindowMetadataIconsUrgencyAndHostStats) {
-    clients_.push_back(spawn({"xterm", "-T", "meta", "-name", "metaterm", "-geometry", "60x10+60+60", "-e", "sleep", "600"}, display_));
+    clients_.push_back(spawn(
+        {"xterm", "-T", "meta", "-name", "metaterm", "-geometry", "60x10+60+60", "-e", "sleep", "600"}, display_));
     clients_.push_back(spawn({"xterm", "-T", "other", "-geometry", "30x5+60+400", "-e", "sleep", "600"}, display_));
     usleep(900 * 1000);
     Probe probe(display_);
     ASSERT_TRUE(probe.ok());
     connectBoth();
     ASSERT_TRUE(wait([&] {
-        return a_.find("meta") && b_.find("meta") && a_.find("other") && !a_.find("meta")->window.wmClass.empty() && !b_.find("meta")->window.wmClass.empty();
+        return a_.find("meta") && b_.find("meta") && a_.find("other") && !a_.find("meta")->window.wmClass.empty() &&
+               !b_.find("meta")->window.wmClass.empty();
     })) << both();
     const RemoteWindowId win = a_.find("meta")->window.id;
     EXPECT_EQ(a_.find("meta")->window.wmClass, "XTerm");
@@ -446,14 +516,17 @@ TEST_F(V3Fixture, WindowMetadataIconsUrgencyAndHostStats) {
     for (Ctl* ctl : {&a_, &b_})
         ASSERT_TRUE(wait([&] {
             const auto w = ctl->byId(win);
-            return w && w->window.role == "editor-main" && w->window.transientFor == a_.find("other")->window.id && w->window.state.urgent;
+            return w && w->window.role == "editor-main" && w->window.transientFor == a_.find("other")->window.id &&
+                   w->window.state.urgent;
         })) << both();
     probe.set32(win, "WM_HINTS", XCB_ATOM_WM_HINTS, {1u, 1, 0, 0, 0, 0, 0, 0, 0});
-    ASSERT_TRUE(wait([&] { return !a_.byId(win)->window.state.urgent && !b_.byId(win)->window.state.urgent; })) << both();
+    ASSERT_TRUE(wait([&] { return !a_.byId(win)->window.state.urgent && !b_.byId(win)->window.state.urgent; }))
+        << both();
 
     // Icon: a 16x16 and a 128x96 image; the one nearest to 48 px from above is used, scaled into 64x64.
     probe.remove(win, "_NET_WM_ICON");
-    ASSERT_TRUE(wait([&] { return a_.byId(win)->window.iconSerial == 0 && b_.byId(win)->window.iconSerial == 0; })) << both();
+    ASSERT_TRUE(wait([&] { return a_.byId(win)->window.iconSerial == 0 && b_.byId(win)->window.iconSerial == 0; }))
+        << both();
     EXPECT_EQ(error(a_, a_.c->requestIcon(win)), "no_icon");
     auto iconProperty = [](std::uint32_t argb) {
         std::vector<std::uint32_t> v = {16, 16};
@@ -461,21 +534,27 @@ TEST_F(V3Fixture, WindowMetadataIconsUrgencyAndHostStats) {
         v.push_back(128);
         v.push_back(96);
         for (int y = 0; y < 96; ++y)
-            for (int x = 0; x < 128; ++x) v.push_back(x < 64 ? argb : 0x00000000u);  // left half solid, right half transparent
+            for (int x = 0; x < 128; ++x)
+                v.push_back(x < 64 ? argb : 0x00000000u);  // left half solid, right half transparent
         return v;
     };
     probe.set32(win, "_NET_WM_ICON", XCB_ATOM_CARDINAL, iconProperty(0xffff0000u));
-    ASSERT_TRUE(wait([&] { return a_.byId(win)->window.iconSerial != 0 && b_.byId(win)->window.iconSerial == a_.byId(win)->window.iconSerial; })) << both();
+    ASSERT_TRUE(wait([&] {
+        return a_.byId(win)->window.iconSerial != 0 &&
+               b_.byId(win)->window.iconSerial == a_.byId(win)->window.iconSerial;
+    })) << both();
     const std::uint32_t serial1 = a_.byId(win)->window.iconSerial;
     auto fetch = [&](Ctl& ctl) -> WindowIcon {
         const std::size_t before = static_cast<std::size_t>(ctl.count<WindowIconReceived>());
         const auto req = ctl.c->requestIcon(win);
         EXPECT_TRUE(req);
-        if (!req) return {};
+        if (!req)
+            return {};
         EXPECT_TRUE(wait([&] { return ctl.result(*req).has_value(); }));
         EXPECT_EQ(static_cast<std::size_t>(ctl.count<WindowIconReceived>()), before + 1);
         const auto* got = ctl.last<WindowIconReceived>();
-        if (!got) return {};
+        if (!got)
+            return {};
         EXPECT_EQ(got->icon.req, *req);
         return got->icon;
     };
@@ -486,7 +565,9 @@ TEST_F(V3Fixture, WindowMetadataIconsUrgencyAndHostStats) {
     EXPECT_EQ(red.height, 48);
     ASSERT_EQ(red.argb.size(), 64u * 48u * 4u);
     auto pixel = [](const WindowIcon& i, int x, int y) {
-        const std::uint8_t* p = i.argb.data() + (static_cast<std::size_t>(y) * static_cast<std::size_t>(i.width) + static_cast<std::size_t>(x)) * 4;
+        const std::uint8_t* p =
+            i.argb.data() +
+            (static_cast<std::size_t>(y) * static_cast<std::size_t>(i.width) + static_cast<std::size_t>(x)) * 4;
         return (std::uint32_t{p[3]} << 24) | (std::uint32_t{p[2]} << 16) | (std::uint32_t{p[1]} << 8) | p[0];
     };
     EXPECT_EQ(pixel(red, 5, 5), 0xffff0000u) << "B,G,R,A byte order, opaque red";
@@ -496,7 +577,9 @@ TEST_F(V3Fixture, WindowMetadataIconsUrgencyAndHostStats) {
     EXPECT_EQ(forB, red) << "both clients get the same icon";
     // The icon changes: a new serial, new pixels.
     probe.set32(win, "_NET_WM_ICON", XCB_ATOM_CARDINAL, iconProperty(0xff0000ffu));
-    ASSERT_TRUE(wait([&] { return a_.byId(win)->window.iconSerial != serial1 && a_.byId(win)->window.iconSerial != 0; })) << both();
+    ASSERT_TRUE(wait([&] {
+        return a_.byId(win)->window.iconSerial != serial1 && a_.byId(win)->window.iconSerial != 0;
+    })) << both();
     const WindowIcon blue = fetch(a_);
     EXPECT_EQ(blue.serial, a_.byId(win)->window.iconSerial);
     EXPECT_EQ(pixel(blue, 5, 5), 0xff0000ffu);
@@ -508,7 +591,8 @@ TEST_F(V3Fixture, WindowMetadataIconsUrgencyAndHostStats) {
     // Host statistics: only for the client that subscribed, periodically, and they stop on request.
     EXPECT_FALSE(a_.c->hostStats());
     ok(a_, a_.c->subscribeStats(1000), "subscribe");
-    ASSERT_TRUE(wait([&] { return a_.count<HostStatsUpdated>() >= 3; }, 6000)) << "got " << a_.count<HostStatsUpdated>() << " stats messages";
+    ASSERT_TRUE(wait([&] { return a_.count<HostStatsUpdated>() >= 3; }, 6000))
+        << "got " << a_.count<HostStatsUpdated>() << " stats messages";
     const HostStats st = *a_.c->hostStats();
     EXPECT_GT(st.cpus, 0u);
     EXPECT_GT(st.memTotal, 64ull << 20);
@@ -527,28 +611,37 @@ TEST_F(V3Fixture, WindowMetadataIconsUrgencyAndHostStats) {
 }
 
 TEST_F(V3Fixture, CatalogueListsLaunchableEntriesAndLaunchStartsARealAppWhoseWindowAppears) {
-    if (!haveProgram("xclock")) GTEST_SKIP() << "xclock not installed";
+    if (!haveProgram("xclock"))
+        GTEST_SKIP() << "xclock not installed";
     useDataDir();
-    const bool havePng = haveProgram("convert") &&
-                         std::system(("convert -size 128x128 xc:'#ff0000' PNG32:'" + dataDir_ + "/sys/icons/hicolor/128x128/apps/remotewm-clock.png' && "
-                                      "convert -size 32x32 xc:'#0000ff' PNG32:'" + dataDir_ + "/sys/icons/hicolor/32x32/apps/remotewm-term.png'").c_str()) == 0;
+    const bool havePng =
+        haveProgram("convert") && std::system(("convert -size 128x128 xc:'#ff0000' PNG32:'" + dataDir_ +
+                                               "/sys/icons/hicolor/128x128/apps/remotewm-clock.png' && "
+                                               "convert -size 32x32 xc:'#0000ff' PNG32:'" +
+                                               dataDir_ + "/sys/icons/hicolor/32x32/apps/remotewm-term.png'")
+                                                  .c_str()) == 0;
     const std::string out = dataDir_ + "/out";
     entry("sys/applications/remotewm-clock.desktop",
-          "Type=Application\nName=RemoteWM Clock\nName[de]=Uhr\nGenericName=Clock\nComment=Shows the time\nCategories=Utility;Clock;\n"
-          "Icon=remotewm-clock\nExec=xclock -name remotewmclock -geometry 160x160+700+80 %U\nStartupWMClass=remotewmclock\n");
+          "Type=Application\nName=RemoteWM Clock\nName[de]=Uhr\nGenericName=Clock\nComment=Shows the "
+          "time\nCategories=Utility;Clock;\n"
+          "Icon=remotewm-clock\nExec=xclock -name remotewmclock -geometry 160x160+700+80 "
+          "%U\nStartupWMClass=remotewmclock\n");
     entry("sys/applications/sub/remotewm-term.desktop",  // id: sub-remotewm-term.desktop
-          "Type=Application\nName=A Terminal\nIcon=remotewm-term\nExec=xterm -T \"launched term\" -geometry 30x5+700+300 -e sleep 600\n");
+          "Type=Application\nName=A Terminal\nIcon=remotewm-term\nExec=xterm -T \"launched term\" -geometry "
+          "30x5+700+300 -e sleep 600\n");
     // The user's copy wins over the system one (same id).
     entry("home/applications/remotewm-clock.desktop",
           "Type=Application\nName=My Clock\nGenericName=Clock\nComment=Shows the time\nCategories=Utility;Clock;\n"
-          "Icon=remotewm-clock\nExec=xclock -name remotewmclock -geometry 160x160+700+80 %U\nStartupWMClass=remotewmclock\n");
+          "Icon=remotewm-clock\nExec=xclock -name remotewmclock -geometry 160x160+700+80 "
+          "%U\nStartupWMClass=remotewmclock\n");
     // No shell is involved: this creates one oddly named file and nothing else.
     entry("sys/applications/remotewm-touch.desktop",
           "Type=Application\nName=Touch\nPath=" + out + "\nExec=touch \"a b; \\\\$(touch pwned) >c\" %f 100%%\n");
     // Entries a menu would not show - and that therefore cannot be launched either.
     entry("sys/applications/hidden.desktop", "Type=Application\nName=Hidden\nExec=xclock\nHidden=true\n");
     entry("sys/applications/nodisplay.desktop", "Type=Application\nName=NoDisplay\nExec=xclock\nNoDisplay=true\n");
-    entry("sys/applications/missing.desktop", "Type=Application\nName=Missing\nExec=xclock\nTryExec=/nonexistent/prog\n");
+    entry("sys/applications/missing.desktop",
+          "Type=Application\nName=Missing\nExec=xclock\nTryExec=/nonexistent/prog\n");
     entry("sys/applications/noprog.desktop", "Type=Application\nName=NoProg\nExec=remotewm-no-such-program --flag\n");
     entry("sys/applications/link.desktop", "Type=Link\nName=Link\nURL=http://example.invalid/\n");
     entry("sys/applications/gnomeonly.desktop", "Type=Application\nName=GnomeOnly\nExec=xclock\nOnlyShowIn=GNOME;\n");
@@ -567,8 +660,11 @@ TEST_F(V3Fixture, CatalogueListsLaunchableEntriesAndLaunchStartsARealAppWhoseWin
     ASSERT_NE(listed, nullptr);
     EXPECT_EQ(listed->req, *req);
     std::vector<std::string> ids;
-    for (const auto& app : listed->apps) ids.push_back(app.id);
-    EXPECT_EQ(ids, (std::vector<std::string>{"sub-remotewm-term.desktop", "remotewm-clock.desktop", "remotewm-touch.desktop"})) << "sorted by name";
+    for (const auto& app : listed->apps)
+        ids.push_back(app.id);
+    EXPECT_EQ(ids, (std::vector<std::string>{"sub-remotewm-term.desktop", "remotewm-clock.desktop",
+                                             "remotewm-touch.desktop"}))
+        << "sorted by name";
     const AppEntry clock = listed->apps[1], term = listed->apps[0];
     EXPECT_EQ(clock.name, "My Clock");
     EXPECT_EQ(clock.genericName, "Clock");
@@ -591,10 +687,13 @@ TEST_F(V3Fixture, CatalogueListsLaunchableEntriesAndLaunchStartsARealAppWhoseWin
     ok(b_, b_.c->launchApp("remotewm-clock.desktop"), "launch clock");
     auto launched = [&](Ctl& ctl) -> std::optional<TrackedWindow> {
         for (const auto& t : ctl.c->windows())
-            if (t.window.wmInstance == "remotewmclock") return t;
+            if (t.window.wmInstance == "remotewmclock")
+                return t;
         return std::nullopt;
     };
-    ASSERT_TRUE(wait([&] { return launched(a_) && launched(b_); }, 15000)) << "the launched app's window did not appear\n" << both();
+    ASSERT_TRUE(wait([&] { return launched(a_) && launched(b_); }, 15000))
+        << "the launched app's window did not appear\n"
+        << both();
     EXPECT_EQ(launched(a_)->window.wmClass, "XClock");
     EXPECT_EQ(launched(a_)->window.desktopFile, "remotewm-clock.desktop");
     EXPECT_EQ(launched(b_)->window.desktopFile, "remotewm-clock.desktop");
@@ -607,14 +706,16 @@ TEST_F(V3Fixture, CatalogueListsLaunchableEntriesAndLaunchStartsARealAppWhoseWin
     ASSERT_TRUE(wait([&] { return access((out + "/a b; $(touch pwned) >c").c_str(), F_OK) == 0; }, 5000))
         << "the quoted argument did not arrive as one literal argument (in the entry's Path)";
     EXPECT_EQ(access((out + "/100%").c_str(), F_OK), 0) << "%% is a literal percent sign";
-    for (const char* f : {"/pwned", "/c", "/a"}) EXPECT_NE(access((out + f).c_str(), F_OK), 0) << "something interpreted the Exec line: " << f;
+    for (const char* f : {"/pwned", "/c", "/a"})
+        EXPECT_NE(access((out + f).c_str(), F_OK), 0) << "something interpreted the Exec line: " << f;
 
     // Only ids of listed entries can be launched.
-    for (const char* id : {"nope.desktop", "hidden.desktop", "nodisplay.desktop", "missing.desktop", "noprog.desktop", "link.desktop",
-                           "gnomeonly.desktop", "badquote.desktop", "masked.desktop", "xclock.desktop"})
+    for (const char* id : {"nope.desktop", "hidden.desktop", "nodisplay.desktop", "missing.desktop", "noprog.desktop",
+                           "link.desktop", "gnomeonly.desktop", "badquote.desktop", "masked.desktop", "xclock.desktop"})
         EXPECT_EQ(error(a_, a_.c->launchApp(id)), "unknown_app") << id;
     // Not ids at all: refused before anything is sent.
-    for (const char* id : {"xclock", "../sys/applications/remotewm-clock.desktop", "/usr/bin/xclock", "remotewm-clock.desktop; xclock"})
+    for (const char* id :
+         {"xclock", "../sys/applications/remotewm-clock.desktop", "/usr/bin/xclock", "remotewm-clock.desktop; xclock"})
         EXPECT_FALSE(a_.c->launchApp(id)) << id;
 
     // A new entry is picked up without restarting the agent.
@@ -636,21 +737,27 @@ TEST_F(V3Fixture, V1AndV2ConnectionsNextToV3ClientsSeeExactlyTheV2Wire) {
     // An old controller: AgentClient without an identity speaks v2 and owns input among v2 controllers.
     AgentClientOptions o;
     o.backoffInitialMs = 50;
-    client_ = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
+    client_ = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), remotewm::SessionId::generate(),
+                                            remotewm::EndpointId::generate(), o);
     ASSERT_TRUE(client_->start());
-    ASSERT_TRUE(until([&] { return client_->protocolVersion() == 2 && find("compat") && client_->capabilities().inputInjection; }));
+    ASSERT_TRUE(until(
+        [&] { return client_->protocolVersion() == 2 && find("compat") && client_->capabilities().inputInjection; }));
     const RemoteWindowId win = find("compat")->window.id;
     a_ = client("client-a", "Laptop", "#3366cc");
-    ASSERT_TRUE(wait([&] { return a_.c->protocolVersion() == 3 && a_.find("compat") && a_.c->capabilities().inputInjection && !a_.c->presence().empty(); }));
+    ASSERT_TRUE(wait([&] {
+        return a_.c->protocolVersion() == 3 && a_.find("compat") && a_.c->capabilities().inputInjection &&
+               !a_.c->presence().empty();
+    }));
     EXPECT_EQ(a_.c->presence().size(), 1u) << "v2 controllers have no identity and are not listed";
-    RawLines v1;   // never says hello
-    RawLines v2;   // says the v2 hello by hand
+    RawLines v1;  // never says hello
+    RawLines v2;  // says the v2 hello by hand
     ASSERT_TRUE(v1.open(sock_));
     ASSERT_TRUE(v2.open(sock_));
     v2.send("{\"type\":\"hello\",\"req\":1,\"version\":2,\"input\":true}\n");
     v2.send("{\"type\":\"list_apps\",\"req\":2}\n{\"type\":\"maximise\",\"req\":3,\"id\":" + std::to_string(win) +
             "}\n{\"type\":\"subscribe_stats\",\"req\":4,\"interval_ms\":1000}\n");
-    v1.send("{\"type\":\"resize\",\"req\":5,\"id\":" + std::to_string(win) + ",\"w\":300,\"h\":200}\n{\"type\":\"launch\",\"req\":6,\"app\":\"xterm.desktop\"}\n"
+    v1.send("{\"type\":\"resize\",\"req\":5,\"id\":" + std::to_string(win) +
+            ",\"w\":300,\"h\":200}\n{\"type\":\"launch\",\"req\":6,\"app\":\"xterm.desktop\"}\n"
             "{\"type\":\"hello\",\"req\":7,\"version\":3}\n");
 
     // Everybody types into the same window: v2 owner, v3 client, v2 owner again. All of it arrives in order.
@@ -659,32 +766,39 @@ TEST_F(V3Fixture, V1AndV2ConnectionsNextToV3ClientsSeeExactlyTheV2Wire) {
     ASSERT_TRUE(wait([&] { return a_.c->focusOwner() == FocusOwner{win, "client-a"}; })) << both();
     type(win, 'c');
     ASSERT_TRUE(wait([&] { return slurp(file) == "abc"; }, 8000)) << slurp(file);
-    ASSERT_TRUE(wait([&] { return a_.c->focusOwner() == FocusOwner{win, ""}; })) << "typing by a controller without identity is nobody's focus\n" << both();
+    ASSERT_TRUE(wait([&] { return a_.c->focusOwner() == FocusOwner{win, ""}; }))
+        << "typing by a controller without identity is nobody's focus\n"
+        << both();
     EXPECT_TRUE(client_->capabilities().inputInjection);
     EXPECT_FALSE(client_->capabilities().multiInput);
     // v3 state changes while the old connections listen.
     const Rect before = a_.byId(win)->window.rect;
     ok(a_, a_.c->resize(win, Size{420, 260}), "resize");
-    ASSERT_TRUE(wait([&] { return a_.byId(win)->window.rect != before && find("compat")->window.rect == a_.byId(win)->window.rect; }));
+    ASSERT_TRUE(wait([&] {
+        return a_.byId(win)->window.rect != before && find("compat")->window.rect == a_.byId(win)->window.rect;
+    }));
     v1.pump(700);
     v2.pump(300);
 
     for (const RawLines* raw : {&v1, &v2}) {
         ASSERT_GE(raw->lines.size(), 2u);
         EXPECT_NE(raw->lines[0].find("\"max_version\":4"), std::string::npos) << raw->lines[0];
-        for (const char* v3only : {"\"type\":\"presence\"", "\"type\":\"focus_owner\"", "\"type\":\"icon\"", "\"type\":\"stats\"",
-                                   "\"type\":\"apps\"", "\"focus_client\":", "\"class\":", "\"instance\":", "\"icon\":", "\"desktop_file\":",
-                                   "\"inc\":", "\"min\":", "\"base\":"})
+        for (const char* v3only :
+             {"\"type\":\"presence\"", "\"type\":\"focus_owner\"", "\"type\":\"icon\"", "\"type\":\"stats\"",
+              "\"type\":\"apps\"", "\"focus_client\":", "\"class\":", "\"instance\":", "\"icon\":", "\"desktop_file\":",
+              "\"inc\":", "\"min\":", "\"base\":"})
             EXPECT_FALSE(raw->any(v3only)) << v3only << " reached a v1/v2 connection";
         EXPECT_TRUE(raw->any("\"window_changed\"")) << "the shared resize is still visible to old controllers";
     }
     // v3 requests are refused honestly on connections that did not negotiate v3 - and a v3 hello needs an identity.
     EXPECT_TRUE(v2.any("{\"type\":\"hello_ack\",\"req\":1,\"version\":2,"));
-    for (const char* r : {"\"req\":2,\"ok\":false,\"error\":\"unsupported_version\"", "\"req\":3,\"ok\":false,\"error\":\"unsupported_version\"",
+    for (const char* r : {"\"req\":2,\"ok\":false,\"error\":\"unsupported_version\"",
+                          "\"req\":3,\"ok\":false,\"error\":\"unsupported_version\"",
                           "\"req\":4,\"ok\":false,\"error\":\"unsupported_version\""})
         EXPECT_TRUE(v2.any(r)) << r;
     EXPECT_TRUE(v2.any("\"input\":false")) << "input stays exclusive among v2 controllers";
-    for (const char* r : {"\"req\":5,\"ok\":false,\"error\":\"hello_required\"", "\"req\":6,\"ok\":false,\"error\":\"hello_required\"",
-                          "\"req\":0,\"ok\":false,\"error\":\"bad_request\""})
+    for (const char* r :
+         {"\"req\":5,\"ok\":false,\"error\":\"hello_required\"", "\"req\":6,\"ok\":false,\"error\":\"hello_required\"",
+          "\"req\":0,\"ok\":false,\"error\":\"bad_request\""})
         EXPECT_TRUE(v1.any(r)) << r;
 }

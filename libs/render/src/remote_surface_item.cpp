@@ -465,7 +465,7 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
         }
     } else
 #endif
-    if (m_textureDirty || !node->texture()) {
+        if (m_textureDirty || !node->texture()) {
         // Software scene graph: re-wrap the CPU image (the raster renderer repaints only dirty item regions).
         node->setTexture(window()->createTextureFromImage(m_image, QQuickWindow::TextureIsOpaque));
         m_textureDirty = false;
@@ -477,8 +477,8 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
     node->setSourceRect(QRectF(fit.src.x, fit.src.y, fit.src.w, fit.src.h));
 
     auto* cursorNode = static_cast<QSGImageNode*>(node->firstChild());
-    const bool showCursor =
-        m_cursorOverlay && !m_localCursor && m_cursor.known && m_cursor.visible && !m_cursor.hidden && m_freshness <= QuietLive;
+    const bool showCursor = m_cursorOverlay && !m_localCursor && m_cursor.known && m_cursor.visible &&
+                            !m_cursor.hidden && m_freshness <= QuietLive;
     PointD cp{};
     bool cursorInside = false;
     if (showCursor) {

@@ -41,7 +41,8 @@ unsigned countRequests(const std::vector<std::uint8_t>& out, int incremental = -
     // Output here consists only of 10-byte FramebufferUpdateRequests.
     unsigned n = 0;
     for (std::size_t i = 0; i + 10 <= out.size(); i += 10)
-        if (out[i] == 3 && (incremental < 0 || out[i + 1] == incremental)) ++n;
+        if (out[i] == 3 && (incremental < 0 || out[i + 1] == incremental))
+            ++n;
     return n;
 }
 
@@ -57,7 +58,8 @@ TEST(Handshake, Rfb38NoneOnLoopbackWithExplicitPolicy) {
     // VNC auth is preferred over None when both are offered and permitted.
     EXPECT_EQ(h.take(), Bytes().u8(2));
     Bytes challenge;
-    for (int i = 0; i < 16; ++i) challenge.u8(i);
+    for (int i = 0; i < 16; ++i)
+        challenge.u8(i);
     h.ev.password = "secret";
     ASSERT_TRUE(h.feed(challenge));
     std::uint8_t expected[16];
@@ -80,7 +82,8 @@ TEST(Handshake, Rfb38NoneOnLoopbackWithExplicitPolicy) {
         std::vector<std::int32_t> sent;
         for (std::size_t i = 0; i < n; ++i) {
             const std::size_t o = 24 + 4 * i;
-            sent.push_back(static_cast<std::int32_t>((static_cast<std::uint32_t>(init[o]) << 24) | (init[o + 1] << 16) | (init[o + 2] << 8) | init[o + 3]));
+            sent.push_back(static_cast<std::int32_t>((static_cast<std::uint32_t>(init[o]) << 24) | (init[o + 1] << 16) |
+                                                     (init[o + 2] << 8) | init[o + 3]));
         }
         EXPECT_EQ(std::count(sent.begin(), sent.end(), encoding::JpegQualityLevel0 + 8), jpegAvailable() ? 1 : 0);
         EXPECT_EQ(std::count(sent.begin(), sent.end(), encoding::ExtendedClipboard), 1);
@@ -129,7 +132,8 @@ TEST(Handshake, Rfb33And37Flows) {
         h.ev.password = "pw";
         Bytes b;
         b.str("RFB 003.003\n").u32(2);
-        for (int i = 0; i < 16; ++i) b.u8(0);
+        for (int i = 0; i < 16; ++i)
+            b.u8(0);
         b.u32(1);
         EXPECT_FALSE(h.feed(b));
         EXPECT_EQ(h.s.failure().kind, FailureKind::AuthenticationFailed);
@@ -191,7 +195,8 @@ TEST(SecurityPolicy, PasswordCallbackDeclineCancels) {
     h.ev.provideCredentials = false;
     Bytes b;
     b.str("RFB 003.008\n").u8(1).u8(2);
-    for (int i = 0; i < 16; ++i) b.u8(1);
+    for (int i = 0; i < 16; ++i)
+        b.u8(1);
     EXPECT_FALSE(h.feed(b));
     EXPECT_EQ(h.s.failure().kind, FailureKind::AuthenticationCancelled);
     EXPECT_EQ(h.s.failure().error.code, remotewm::ErrorCode::Cancelled);
@@ -218,7 +223,8 @@ TEST(VeNCrypt, X509VncNegotiationPinningAndInnerAuth) {
     EXPECT_EQ(h.ev.certChecks, 1);
     EXPECT_EQ(h.ev.fingerprint, "ab12");
     Bytes challenge;
-    for (int i = 0; i < 16; ++i) challenge.u8(i);
+    for (int i = 0; i < 16; ++i)
+        challenge.u8(i);
     ASSERT_TRUE(h.feed(challenge));
     EXPECT_EQ(h.take().size(), 16u);
     ASSERT_TRUE(h.feed(Bytes().u32(0)));
@@ -253,7 +259,8 @@ TEST(VeNCrypt, PinMismatchFailsClosedAndAnonTlsNeedsOptIn) {
         Hs h(cfg, false);
         h.ev.username = "u";
         h.ev.password = "p";
-        ASSERT_TRUE(h.feed(Bytes().str("RFB 003.008\n").u8(1).u8(19).u8(0).u8(2).u8(0).u8(1).u32(259).u8(1)));  // TLSPlain
+        ASSERT_TRUE(
+            h.feed(Bytes().str("RFB 003.008\n").u8(1).u8(19).u8(0).u8(2).u8(0).u8(1).u32(259).u8(1)));  // TLSPlain
         auto req = h.s.takeTlsRequest();
         ASSERT_TRUE(req.has_value());
         EXPECT_EQ(req->mode, TlsMode::Anonymous);
@@ -395,7 +402,7 @@ TEST(Scheduling, ResizeTriggersFullRequest) {
 
 TEST(Input, KeyPointerCutTextAndReleaseAll) {
     Harness h(100, 50);
-    ASSERT_TRUE(h.session.sendKey(0xFFE1, true).has_value());   // Shift_L
+    ASSERT_TRUE(h.session.sendKey(0xFFE1, true).has_value());  // Shift_L
     ASSERT_TRUE(h.session.sendKey(0x61, true).has_value());
     ASSERT_TRUE(h.session.sendKey(0x61, false).has_value());
     ASSERT_TRUE(h.session.sendPointer(500, 10, 0x01).has_value());  // clamped to framebuffer
@@ -413,7 +420,10 @@ TEST(Input, KeyPointerCutTextAndReleaseAll) {
     h.session.output().clear();
     ASSERT_TRUE(h.session.releaseAll().has_value());
     EXPECT_TRUE(h.session.output().empty());
-    ASSERT_TRUE(h.session.clientCutText("na\xC3\xAF" "f \xE2\x82\xAC").has_value());  // euro sign is not Latin-1
+    ASSERT_TRUE(h.session
+                    .clientCutText("na\xC3\xAF"
+                                   "f \xE2\x82\xAC")
+                    .has_value());  // euro sign is not Latin-1
     Bytes cut;
     cut.u8(6).u8(0).u8(0).u8(0).u32(6).u8('n').u8('a').u8(0xEF).u8('f').u8(' ').u8('?');
     EXPECT_EQ(h.session.output(), static_cast<const std::vector<std::uint8_t>&>(cut));

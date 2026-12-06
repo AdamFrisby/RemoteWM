@@ -4,8 +4,9 @@
 // Test vectors: AES-128 from FIPS-197 appendix C.1, MD5 from RFC 1321 appendix A.5. The type-30 vector was
 // derived independently with Python (int pow, hashlib.md5, pyca/cryptography AES-ECB) from the RFC 2409 group 2
 // prime and fixed exponents chosen so the shared secret starts with a zero byte (exercises the left padding).
-#include <gtest/gtest.h>
+#include "remotewm/rfb/apple_auth.h"
 
+#include <gtest/gtest.h>
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
@@ -15,7 +16,6 @@
 #include <mutex>
 #include <thread>
 
-#include "remotewm/rfb/apple_auth.h"
 #include "remotewm/rfb/client.h"
 #include "remotewm/rfb/memory_sink.h"
 #include "remotewm/rfb_testing/synthetic_server.h"
@@ -30,10 +30,13 @@ namespace {
 
 std::vector<std::uint8_t> hex(std::string_view h) {
     std::vector<std::uint8_t> v;
-    for (std::size_t i = 0; i + 1 < h.size(); i += 2) v.push_back(static_cast<std::uint8_t>(std::stoi(std::string(h.substr(i, 2)), nullptr, 16)));
+    for (std::size_t i = 0; i + 1 < h.size(); i += 2)
+        v.push_back(static_cast<std::uint8_t>(std::stoi(std::string(h.substr(i, 2)), nullptr, 16)));
     return v;
 }
-std::span<const std::uint8_t> bytes(std::string_view s) { return {reinterpret_cast<const std::uint8_t*>(s.data()), s.size()}; }
+std::span<const std::uint8_t> bytes(std::string_view s) {
+    return {reinterpret_cast<const std::uint8_t*>(s.data()), s.size()};
+}
 
 constexpr std::string_view kGroup2 =
     "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A43"
@@ -63,7 +66,8 @@ constexpr std::string_view kEncrypted =
 
 std::array<std::uint8_t, 128> vectorFill() {
     std::array<std::uint8_t, 128> f{};
-    for (std::size_t i = 0; i < f.size(); ++i) f[i] = static_cast<std::uint8_t>((i * 37 + 11) & 0xFF);
+    for (std::size_t i = 0; i < f.size(); ++i)
+        f[i] = static_cast<std::uint8_t>((i * 37 + 11) & 0xFF);
     return f;
 }
 
@@ -107,8 +111,10 @@ TEST(AppleAuth, CredentialBlockLayout) {
     EXPECT_EQ(out[127], fill[127]);
     // 63 bytes + NUL fit; 64 do not (never silently truncated).
     EXPECT_TRUE(apple::packCredentials(std::string(63, 'u'), bytes(std::string(63, 'p')), fill, out));
-    EXPECT_EQ(apple::packCredentials(std::string(64, 'u'), bytes("p"), fill, out).error().code, ErrorCode::InvalidArgument);
-    EXPECT_EQ(apple::packCredentials("u", bytes(std::string(64, 'p')), fill, out).error().code, ErrorCode::InvalidArgument);
+    EXPECT_EQ(apple::packCredentials(std::string(64, 'u'), bytes("p"), fill, out).error().code,
+              ErrorCode::InvalidArgument);
+    EXPECT_EQ(apple::packCredentials("u", bytes(std::string(64, 'p')), fill, out).error().code,
+              ErrorCode::InvalidArgument);
     EXPECT_FALSE(apple::packCredentials(std::string("a\0b", 3), bytes("p"), fill, out));
     // UTF-8 passes through unchanged.
     ASSERT_TRUE(apple::packCredentials("j\xC3\xB6rg", bytes("p\xE2\x82\xAC"), fill, out));
@@ -195,21 +201,25 @@ struct RsaKey {
 }  // namespace
 
 TEST(AppleAuth, Type33PacketLayout) {
-    EXPECT_EQ(apple::rsaKeyRequest(), hex("0000000a0100525341310000" "0000"));
+    EXPECT_EQ(apple::rsaKeyRequest(), hex("0000000a0100525341310000"
+                                          "0000"));
     RsaKey k(2048);
     ASSERT_EQ(*apple::rsaKeyBits(k.der), 2048u);
     const auto aes = hex("000102030405060708090a0b0c0d0e0f");
     const auto fill = vectorFill();
-    auto pkt = apple::rsaCredentialPacket(k.der, "alice", bytes("correct horse"), std::span<const std::uint8_t, 16>(aes.data(), 16), fill);
+    auto pkt = apple::rsaCredentialPacket(k.der, "alice", bytes("correct horse"),
+                                          std::span<const std::uint8_t, 16>(aes.data(), 16), fill);
     ASSERT_TRUE(pkt) << pkt.error().message;
     ASSERT_EQ(pkt->size(), 4u + 394u);  // 394 = 2 + 4 + 2 + 128 + 2 + 256 for a 2048-bit key
-    EXPECT_EQ(std::vector<std::uint8_t>(pkt->begin(), pkt->begin() + 12), hex("0000018a01005253413100" "01"));
+    EXPECT_EQ(std::vector<std::uint8_t>(pkt->begin(), pkt->begin() + 12), hex("0000018a01005253413100"
+                                                                              "01"));
     EXPECT_EQ((*pkt)[4 + 136], 0);
     EXPECT_EQ((*pkt)[4 + 137], 1);
     const auto wrapped = k.decrypt({pkt->data() + 4 + 138, 256});
     EXPECT_EQ(wrapped, aes);
     std::array<std::uint8_t, 128> plain{};
-    ASSERT_TRUE(apple::aes128Ecb(std::span<const std::uint8_t, 16>(aes.data(), 16), {pkt->data() + 4 + 8, 128}, plain, false));
+    ASSERT_TRUE(
+        apple::aes128Ecb(std::span<const std::uint8_t, 16>(aes.data(), 16), {pkt->data() + 4 + 8, 128}, plain, false));
     std::array<std::uint8_t, 128> expect{};
     ASSERT_TRUE(apple::packCredentials("alice", bytes("correct horse"), fill, expect));
     EXPECT_EQ(plain, expect);
@@ -288,11 +298,16 @@ TEST(AppleSession, PrefersType30OverVncAuthAndNeverPicksSrp) {
     EXPECT_EQ(h.ev.approvals, 1);
     ASSERT_TRUE(h.feed(Bytes().u32(0)));  // approved: SecurityResult OK
     EXPECT_EQ(h.take(), Bytes().u8(1));   // ClientInit
-    ASSERT_TRUE(h.feed(Bytes().u16(64).u16(48).raw([] {
-        std::uint8_t raw[16];
-        PixelFormat::canonical().serialize(raw);
-        return std::vector<std::uint8_t>(raw, raw + 16);
-    }()).u32(4).str("iMac")));
+    ASSERT_TRUE(h.feed(Bytes()
+                           .u16(64)
+                           .u16(48)
+                           .raw([] {
+                               std::uint8_t raw[16];
+                               PixelFormat::canonical().serialize(raw);
+                               return std::vector<std::uint8_t>(raw, raw + 16);
+                           }())
+                           .u32(4)
+                           .str("iMac")));
     EXPECT_EQ(h.s.state(), SessionState::Running);
     EXPECT_EQ(h.s.capabilities().security, SecurityScheme::AppleDh);
     EXPECT_TRUE(h.s.capabilities().appleAuth);
@@ -372,9 +387,11 @@ TEST(AppleSession, MissingUsernameOrWeakGroupNeverSendsCredentials) {
     ASSERT_TRUE(w.feed(Bytes().str("RFB 003.889\n").u8(1).u8(30)));
     w.take();
     Bytes weak = Bytes().u16(2).u16(64);
-    for (int i = 0; i < 63; ++i) weak.u8(0xFF);
+    for (int i = 0; i < 63; ++i)
+        weak.u8(0xFF);
     weak.u8(0xFD);
-    for (int i = 0; i < 63; ++i) weak.u8(0);
+    for (int i = 0; i < 63; ++i)
+        weak.u8(0);
     weak.u8(5);
     EXPECT_FALSE(w.feed(weak));
     EXPECT_EQ(w.s.failure().kind, FailureKind::UnsupportedSecurity);
@@ -532,7 +549,8 @@ TEST(AppleEndToEnd, ApprovalWaitThenRunning) {
     EXPECT_EQ(ev.approvals.load(), 1);
     // Update arrives after the extension messages were skipped.
     const auto deadline = std::chrono::steady_clock::now() + ms(3000);
-    while (client.stats().frames == 0 && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(ms(10));
+    while (client.stats().frames == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(ms(10));
     EXPECT_GT(client.stats().frames, 0u);
     EXPECT_GT(client.stats().rectsZrle, 0u);  // ZRLE chosen when the server lacks Tight
     client.stop();

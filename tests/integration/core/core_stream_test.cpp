@@ -3,8 +3,6 @@
 // remotewm-stream-host on a private Xvfb desktop -> remotewm-stream-worker -> sealed-memfd ring -> this test (a shell).
 // Plus the automatic fallback to the profile's transport (here the mock worker) when the stream cannot start.
 // Skips when a program is missing (configure libs/stream + workers/stream + tools/stream-host, remotewm-stream image).
-#include "core_fixture.h"
-
 #include <QFile>
 #include <QProcess>
 #include <QRegularExpression>
@@ -12,12 +10,18 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 
+#include "core_fixture.h"
+
 using namespace remotewm_core_test;
 
 namespace {
 
-QString binDir() { return QCoreApplication::applicationDirPath(); }
-bool haveProgram(const char* name) { return !QStandardPaths::findExecutable(QString::fromLatin1(name)).isEmpty(); }
+QString binDir() {
+    return QCoreApplication::applicationDirPath();
+}
+bool haveProgram(const char* name) {
+    return !QStandardPaths::findExecutable(QString::fromLatin1(name)).isEmpty();
+}
 quint16 freeTcpPort() {
     QTcpServer s;
     s.listen(QHostAddress::LocalHost, 0);
@@ -28,7 +32,9 @@ bool portOpen(quint16 port) {
     s.connectToHost(QHostAddress::LocalHost, port);
     return s.waitForConnected(300);
 }
-std::string uuid(const std::string& bytes) { return Uuid::fromBytes(bytes)->toString(); }
+std::string uuid(const std::string& bytes) {
+    return Uuid::fromBytes(bytes)->toString();
+}
 
 class StreamTest : public CoreTest {
 protected:
@@ -37,25 +43,35 @@ protected:
         for (auto* p : {&xterm_, &xvfb_})
             if (p->state() != QProcess::NotRunning) {
                 p->terminate();
-                if (!p->waitForFinished(3000)) p->kill();
+                if (!p->waitForFinished(3000))
+                    p->kill();
                 p->waitForFinished(2000);
             }
         CoreTest::TearDown();
     }
     static bool prerequisites(std::string* missing) {
         for (const char* f : {"/remotewm-companion", "/remotewm-stream-host", "/remotewm-stream-worker"})
-            if (!QFile::exists(binDir() + f)) return *missing = std::string(f) + " not built", false;
+            if (!QFile::exists(binDir() + f))
+                return *missing = std::string(f) + " not built", false;
         for (const char* p : {"Xvfb", "xterm"})
-            if (!haveProgram(p)) return *missing = std::string(p) + " not installed", false;
+            if (!haveProgram(p))
+                return *missing = std::string(p) + " not installed", false;
         return true;
     }
     // Private X server with a red xterm in the top-left corner (something to recognise in the ring).
     bool startDesktop() {
         xvfb_.setStandardErrorFile(QProcess::nullDevice());
         xvfb_.start("Xvfb", {"-displayfd", "1", "-screen", "0", "1024x768x24", "-nolisten", "tcp"});
-        if (!xvfb_.waitForStarted(5000)) return false;
+        if (!xvfb_.waitForStarted(5000))
+            return false;
         QByteArray line;
-        if (!waitFor([&] { line += xvfb_.readAllStandardOutput(); return line.contains('\n'); }, 15000)) return false;
+        if (!waitFor(
+                [&] {
+                    line += xvfb_.readAllStandardOutput();
+                    return line.contains('\n');
+                },
+                15000))
+            return false;
         display_ = ":" + QString::fromLatin1(line.trimmed());
         auto env = QProcessEnvironment::systemEnvironment();
         env.insert("DISPLAY", display_);
@@ -66,11 +82,14 @@ protected:
         pump(800);
         return xterm_.waitForStarted(5000);
     }
-    static std::pair<int, std::string> run(const QString& program, const QStringList& args, const QByteArray& input = {}) {
+    static std::pair<int, std::string> run(const QString& program, const QStringList& args,
+                                           const QByteArray& input = {}) {
         QProcess p;
         p.start(program, args);
-        if (!p.waitForStarted(5000)) return {-1, {}};
-        if (!input.isEmpty()) p.write(input);
+        if (!p.waitForStarted(5000))
+            return {-1, {}};
+        if (!input.isEmpty())
+            p.write(input);
         p.closeWriteChannel();
         waitFor([&] { return p.state() == QProcess::NotRunning; }, 30000);
         if (p.state() != QProcess::NotRunning) {
@@ -81,12 +100,14 @@ protected:
         return {p.exitCode(), (p.readAllStandardOutput() + p.readAllStandardError()).toStdString()};
     }
     void startCompanion(bool streamEnabled) {
-        if (port_ == 0) port_ = freeTcpPort();
+        if (port_ == 0)
+            port_ = freeTcpPort();
         config_ = tmp_.path() + "/companion.json";
         state_ = tmp_.path() + "/companion-state";
-        std::ofstream(config_.toStdString()) << R"({"name":"stream-companion","listen_address":"127.0.0.1","port":)" << port_
-                                             << R"(,"stream":{"enabled":)" << (streamEnabled ? "true" : "false") << R"(,"display":")"
-                                             << display_.toStdString() << R"("}})";
+        std::ofstream(config_.toStdString())
+            << R"({"name":"stream-companion","listen_address":"127.0.0.1","port":)" << port_
+            << R"(,"stream":{"enabled":)" << (streamEnabled ? "true" : "false") << R"(,"display":")"
+            << display_.toStdString() << R"("}})";
         companion_ = std::make_unique<QProcess>();
         companion_->setProcessChannelMode(QProcess::ForwardedErrorChannel);
         companion_->start(binDir() + "/remotewm-companion", {"run", "--config", config_, "--state-dir", state_});
@@ -94,14 +115,17 @@ protected:
         ASSERT_TRUE(waitFor([&] { return portOpen(port_); }, 10000)) << "companion did not start listening";
     }
     void stopCompanion() {
-        if (!companion_) return;
+        if (!companion_)
+            return;
         companion_->terminate();
-        if (!companion_->waitForFinished(8000)) companion_->kill();
+        if (!companion_->waitForFinished(8000))
+            companion_->kill();
         companion_->waitForFinished(2000);
         companion_.reset();
     }
     std::string enrol(const QString& scopes) {
-        auto [rc, out] = run(binDir() + "/remotewm-companion", {"enrol-code", "--scopes", scopes, "--config", config_, "--state-dir", state_});
+        auto [rc, out] = run(binDir() + "/remotewm-companion",
+                             {"enrol-code", "--scopes", scopes, "--config", config_, "--state-dir", state_});
         EXPECT_EQ(rc, 0) << out;
         const auto m = QRegularExpression(R"(valid \d+ s\): (\S+))").match(QString::fromStdString(out));
         EXPECT_TRUE(m.hasMatch()) << out;
@@ -128,17 +152,21 @@ protected:
         v1::ClientToCore req;
         req.mutable_list_endpoints();
         for (const auto& e : client_->request(req).list_endpoints().endpoints())
-            if (e.id() == ep.id()) return e.status();
+            if (e.id() == ep.id())
+                return e.status();
         return {};
     }
     std::optional<v1::SurfaceInfo> surfaceOf(const std::string& sid) {
         std::optional<v1::SurfaceInfo> out;
-        waitFor([&] {
-            for (const auto& ev : client_->events())
-                if (ev.has_surface_changed() && !ev.surface_changed().removed() && ev.surface_changed().surface().session_id() == sid)
-                    out = ev.surface_changed().surface();
-            return out.has_value();
-        }, 10000);
+        waitFor(
+            [&] {
+                for (const auto& ev : client_->events())
+                    if (ev.has_surface_changed() && !ev.surface_changed().removed() &&
+                        ev.surface_changed().surface().session_id() == sid)
+                        out = ev.surface_changed().surface();
+                return out.has_value();
+            },
+            10000);
         return out;
     }
 
@@ -151,11 +179,13 @@ protected:
 
 TEST_F(StreamTest, DesktopThroughNativeStreamKeyedByCompanionThenFallbackToProfile) {
     std::string missing;
-    if (!prerequisites(&missing)) GTEST_SKIP() << missing;
+    if (!prerequisites(&missing))
+        GTEST_SKIP() << missing;
     ASSERT_TRUE(startDesktop());
     ASSERT_EQ(client_->request(subscribeRequest(true, true)).error().code(), v1::ERROR_CODE_OK);
     startCompanion(true);
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     const std::string relay = enrol("health,stream");
     ASSERT_EQ(relay.size(), 16u);
     auto ep = streamEndpoint(relay);
@@ -168,11 +198,13 @@ TEST_F(StreamTest, DesktopThroughNativeStreamKeyedByCompanionThenFallbackToProfi
     // 1. The stream: companion arms a session, the worker proves the exporter-derived secret, frames arrive.
     const std::string sid = connect(ep);
     ASSERT_TRUE(waitEndpointState(ep, v1::SESSION_STATE_CONNECTED_BACKGROUND, 20000))
-        << endpointStatus(ep).display_transport_detail() << " / " << (sessionOf(ep) ? sessionOf(ep)->last_error().message() : "");
+        << endpointStatus(ep).display_transport_detail() << " / "
+        << (sessionOf(ep) ? sessionOf(ep)->last_error().message() : "");
     auto st = endpointStatus(ep);
     EXPECT_EQ(st.display_transport(), "remotewm_stream") << st.display_transport_detail();
     EXPECT_EQ(st.stream_state(), "connected");
-    EXPECT_NE(st.display_transport_detail().find("x11-xdamage-xshm"), std::string::npos) << st.display_transport_detail();
+    EXPECT_NE(st.display_transport_detail().find("x11-xdamage-xshm"), std::string::npos)
+        << st.display_transport_detail();
     EXPECT_GE(client_->counter("stream_secrets_delivered"), 1);
     EXPECT_EQ(client_->counter("stream_fallbacks"), 0);
 
@@ -185,15 +217,18 @@ TEST_F(StreamTest, DesktopThroughNativeStreamKeyedByCompanionThenFallbackToProfi
     // The red xterm is in the top-left corner of the streamed desktop (lossless tiles: exact colour).
     bool red = false;
     std::uint64_t seq = 0;
-    waitFor([&] {
-        auto f = reader->acquireLatest(frame::AcquireMode::AllowRepeat);
-        if (!f) return false;
-        const auto* px = reinterpret_cast<const std::uint8_t*>(f->pixels.data()) + 40 * f->stride + 40 * 4;  // BGRX
-        red = px[2] == 0xff && px[1] == 0 && px[0] == 0;
-        seq = f->sequence;
-        reader->release();
-        return red;
-    }, 10000);
+    waitFor(
+        [&] {
+            auto f = reader->acquireLatest(frame::AcquireMode::AllowRepeat);
+            if (!f)
+                return false;
+            const auto* px = reinterpret_cast<const std::uint8_t*>(f->pixels.data()) + 40 * f->stride + 40 * 4;  // BGRX
+            red = px[2] == 0xff && px[1] == 0 && px[0] == 0;
+            seq = f->sequence;
+            reader->release();
+            return red;
+        },
+        10000);
     EXPECT_TRUE(red) << "streamed pixels do not show the red xterm";
 
     // Input travels back over the stream: the pointer moves over the xterm (no window manager: focus follows the
@@ -212,12 +247,16 @@ TEST_F(StreamTest, DesktopThroughNativeStreamKeyedByCompanionThenFallbackToProfi
         sendKey(sid, true);
         sendKey(sid, false);
     }
-    EXPECT_TRUE(waitFor([&] {
-        auto f = reader->acquireLatest(frame::AcquireMode::NewOnly);
-        const bool newer = f && f->sequence > seq;
-        if (f) reader->release();
-        return newer;
-    }, 8000)) << "no new frame after typing";
+    EXPECT_TRUE(waitFor(
+        [&] {
+            auto f = reader->acquireLatest(frame::AcquireMode::NewOnly);
+            const bool newer = f && f->sequence > seq;
+            if (f)
+                reader->release();
+            return newer;
+        },
+        8000))
+        << "no new frame after typing";
     // Every published frame reached core as a FrameReady (a full-screen tile frame has hundreds of tiles: the worker
     // coalesces them to the 64 rectangles a FrameReady may carry).
     EXPECT_GE(client_->counter("frames_relayed"), 2);
@@ -232,12 +271,19 @@ TEST_F(StreamTest, DesktopThroughNativeStreamKeyedByCompanionThenFallbackToProfi
     //    Unsupported -> core uses the profile's own transport (mock worker) for this connection, no user action.
     stopCompanion();
     startCompanion(false);
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     const std::string sid2 = connect(ep);
-    ASSERT_TRUE(waitFor([&] { auto s = sessionOf(ep); return s && (s->state() == v1::SESSION_STATE_CONNECTED_BACKGROUND ||
-                                                                   s->state() == v1::SESSION_STATE_CONNECTED_FOCUSED); }, 20000))
+    ASSERT_TRUE(waitFor(
+        [&] {
+            auto s = sessionOf(ep);
+            return s && (s->state() == v1::SESSION_STATE_CONNECTED_BACKGROUND ||
+                         s->state() == v1::SESSION_STATE_CONNECTED_FOCUSED);
+        },
+        20000))
         << endpointStatus(ep).display_transport() << " / " << endpointStatus(ep).display_transport_detail() << " / "
-        << (sessionOf(ep) ? v1::SessionState_Name(sessionOf(ep)->state()) + " " + sessionOf(ep)->last_error().message() : "");
+        << (sessionOf(ep) ? v1::SessionState_Name(sessionOf(ep)->state()) + " " + sessionOf(ep)->last_error().message()
+                          : "");
     st = endpointStatus(ep);
     EXPECT_EQ(st.display_transport(), "mock") << st.display_transport_detail();
     EXPECT_EQ(st.stream_state(), "fallback");
@@ -249,13 +295,15 @@ TEST_F(StreamTest, DesktopThroughNativeStreamKeyedByCompanionThenFallbackToProfi
 
 TEST_F(StreamTest, StreamOffInTheProfileAndNoCompanionKeepTheProfileTransport) {
     std::string missing;
-    if (!prerequisites(&missing)) GTEST_SKIP() << missing;
+    if (!prerequisites(&missing))
+        GTEST_SKIP() << missing;
     // No companion: nothing to stream from.
     auto plain = addEndpoint("plain", {});
     EXPECT_FALSE(endpointStatus(plain).stream_available());
     ASSERT_TRUE(startDesktop());
     startCompanion(true);
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     const std::string relay = enrol("health,stream");
     auto ep = addEndpoint("stream-off", {{"stream", "off"}});
     ep.set_companion_id(relay);
@@ -274,10 +322,12 @@ TEST_F(StreamTest, StreamOffInTheProfileAndNoCompanionKeepTheProfileTransport) {
 // A companion that does not grant `stream` (enrolled before the scope existed / without it): no stream attempt.
 TEST_F(StreamTest, CompanionWithoutStreamScopeIsNotAStreamEndpoint) {
     std::string missing;
-    if (!prerequisites(&missing)) GTEST_SKIP() << missing;
+    if (!prerequisites(&missing))
+        GTEST_SKIP() << missing;
     ASSERT_TRUE(startDesktop());
     startCompanion(true);
-    if (HasFatalFailure()) return;
+    if (HasFatalFailure())
+        return;
     auto ep = streamEndpoint(enrol("health"));
     const auto st = endpointStatus(ep);
     EXPECT_FALSE(st.stream_available());

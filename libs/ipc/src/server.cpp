@@ -18,20 +18,26 @@ Server::Server(QObject* parent) : QObject(parent), allowedUid_(static_cast<std::
     connect(&server_, &QLocalServer::newConnection, this, &Server::onNewConnection);
 }
 
-Server::~Server() { close(); }
+Server::~Server() {
+    close();
+}
 
 Status Server::listen(const QString& path) {
-    if (server_.isListening()) return fail(ErrorCode::AlreadyExists, "ipc server already listening");
+    if (server_.isListening())
+        return fail(ErrorCode::AlreadyExists, "ipc server already listening");
     const QFileInfo info(path);
-    if (!info.isAbsolute()) return fail(ErrorCode::InvalidArgument, "ipc socket path must be absolute");
+    if (!info.isAbsolute())
+        return fail(ErrorCode::InvalidArgument, "ipc socket path must be absolute");
     const QByteArray native = QFile::encodeName(path);
     if (static_cast<std::size_t>(native.size()) >= sizeof(sockaddr_un{}.sun_path))
         return fail(ErrorCode::InvalidArgument, "ipc socket path too long");
-    if (auto s = ensurePrivateDir(info.absolutePath()); !s) return s;
+    if (auto s = ensurePrivateDir(info.absolutePath()); !s)
+        return s;
 
-    struct stat st {};
+    struct stat st{};
     if (::lstat(native.constData(), &st) == 0) {
-        if (!S_ISSOCK(st.st_mode)) return fail(ErrorCode::AlreadyExists, "ipc path exists and is not a socket");
+        if (!S_ISSOCK(st.st_mode))
+            return fail(ErrorCode::AlreadyExists, "ipc path exists and is not a socket");
         // Stale-socket check: if something answers, the path is live and not ours to take.
         QLocalSocket probe;
         probe.connectToServer(path);
@@ -39,11 +45,13 @@ Status Server::listen(const QString& path) {
             probe.abort();
             return fail(ErrorCode::AlreadyExists, "another instance is listening on the ipc socket");
         }
-        if (::unlink(native.constData()) != 0) return fail(ErrorCode::IoError, "cannot remove stale ipc socket");
+        if (::unlink(native.constData()) != 0)
+            return fail(ErrorCode::IoError, "cannot remove stale ipc socket");
         log::info("ipc", "stale_socket_removed");
     }
 
-    if (!server_.listen(path)) return fail(ErrorCode::IoError, "cannot listen on ipc socket");
+    if (!server_.listen(path))
+        return fail(ErrorCode::IoError, "cannot listen on ipc socket");
     if (::chmod(native.constData(), 0600) != 0) {
         server_.close();
         ::unlink(native.constData());
@@ -54,12 +62,16 @@ Status Server::listen(const QString& path) {
 }
 
 void Server::close() {
-    if (!server_.isListening()) return;
+    if (!server_.isListening())
+        return;
     server_.close();
-    if (!path_.isEmpty()) ::unlink(QFile::encodeName(path_).constData());
+    if (!path_.isEmpty())
+        ::unlink(QFile::encodeName(path_).constData());
 }
 
-bool Server::isListening() const { return server_.isListening(); }
+bool Server::isListening() const {
+    return server_.isListening();
+}
 
 void Server::onNewConnection() {
     while (QLocalSocket* socket = server_.nextPendingConnection()) {

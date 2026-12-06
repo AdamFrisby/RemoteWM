@@ -20,10 +20,10 @@ struct PointD {
 
 struct FitResult {
     bool valid = false;
-    RectD dest;                           // where pixels land, in item coordinates (always inside the item)
-    RectD src;                            // which remote pixels are shown, in remote framebuffer coordinates
+    RectD dest;                                // where pixels land, in item coordinates (always inside the item)
+    RectD src;                                 // which remote pixels are shown, in remote framebuffer coordinates
     remotewm::layout::ContentMapping mapping;  // relative to the source crop's top-left
-    double originX = 0, originY = 0;      // top-left of the source crop in remote framebuffer pixels
+    double originX = 0, originY = 0;           // top-left of the source crop in remote framebuffer pixels
 };
 
 // source: region of the remote framebuffer to present (whole surface or a seamless-window crop).

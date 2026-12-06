@@ -25,6 +25,7 @@ LegacyMoveResult migrateLegacyPath(const std::filesystem::path& legacy, const st
 
 // migrateLegacyPath for a SQLite database: the main file and its -wal / -shm / -journal companions move together, and
 // only when the main file moves.
-LegacyMoveResult migrateLegacyDatabase(const std::filesystem::path& legacy, const std::filesystem::path& current) noexcept;
+LegacyMoveResult migrateLegacyDatabase(const std::filesystem::path& legacy,
+                                       const std::filesystem::path& current) noexcept;
 
 }  // namespace remotewm

@@ -36,8 +36,8 @@ struct HostColor {
 
 class HostColorAssigner {
 public:
-    // Okabe-Ito colour-blind-safe set plus five additions (12 total, pairwise CIE76 > 15 also under deuteranopia); black/white/grey are excluded
-    // because they read as ordinary window chrome.
+    // Okabe-Ito colour-blind-safe set plus five additions (12 total, pairwise CIE76 > 15 also under deuteranopia);
+    // black/white/grey are excluded because they read as ordinary window chrome.
     static std::span<const Rgb> palette() noexcept;
     // Pure function of the id: preferred palette slot. Stable across restarts and machines.
     static int preferredSlot(const EndpointId& id) noexcept;
@@ -53,7 +53,7 @@ public:
 
     struct Assignment {
         EndpointId endpoint;
-        int paletteIndex = -1;          // -1 when only an override exists
+        int paletteIndex = -1;  // -1 when only an override exists
         std::optional<Rgb> userOverride;
     };
     std::vector<Assignment> exportAssignments() const;

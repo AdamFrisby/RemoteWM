@@ -17,13 +17,17 @@
 #include <algorithm>
 
 namespace {
-QString S(const char* s) { return QString::fromUtf8(s); }
+QString S(const char* s) {
+    return QString::fromUtf8(s);
+}
 constexpr const char* kTransferMime = "application/x-remotewm-transfer";
 
 bool finishedState(const QString& s) {
     return s == S("complete") || s == S("failed") || s == S("cancelled") || s == S("refused");
 }
-bool settledState(const QString& s) { return finishedState(s) || s == S("available"); }
+bool settledState(const QString& s) {
+    return finishedState(s) || s == S("available");
+}
 }  // namespace
 
 TransferController::TransferController(ShellBackend* backend, QObject* parent) : QObject(parent), m_backend(backend) {
@@ -38,14 +42,17 @@ TransferController::TransferController(ShellBackend* backend, QObject* parent) :
     connect(m_backend, &ShellBackend::transferAnswer, this, &TransferController::onAnswer);
     connect(m_backend, &ShellBackend::transferConfirmationRequested, this, &TransferController::onConfirmation);
     connect(m_backend, &ShellBackend::shieldedChanged, this, [this] {
-        if (m_backend->shielded()) dragLeave();
+        if (m_backend->shielded())
+            dragLeave();
     });
     rebuildRows();
 }
 
 TransferController::~TransferController() = default;
 
-QString TransferController::nextTag(const char* kind) { return QString::fromLatin1(kind) + QString::number(++m_tagSeq); }
+QString TransferController::nextTag(const char* kind) {
+    return QString::fromLatin1(kind) + QString::number(++m_tagSeq);
+}
 
 // ---------------------------------------------------------------- formatting
 
@@ -57,15 +64,20 @@ QString TransferController::sizeText(double bytes) {
         v /= 1000.0;
         ++u;
     }
-    if (u == 0) return QString::number(static_cast<qint64>(v)) + S(" B");
+    if (u == 0)
+        return QString::number(static_cast<qint64>(v)) + S(" B");
     return QString::number(v, 'f', v < 10 ? 1 : 0) + S(" ") + QString::fromLatin1(units[u]);
 }
 
 QString TransferController::durationText(double ms) {
-    if (ms < 0) return {};
+    if (ms < 0)
+        return {};
     const qint64 s = static_cast<qint64>((ms + 999) / 1000);
-    if (s < 60) return QString::number(std::max<qint64>(1, s)) + S(" s");
-    if (s < 3600) return QString::number(s / 60) + S(" min ") + QString::number(s % 60).rightJustified(2, QLatin1Char('0')) + S(" s");
+    if (s < 60)
+        return QString::number(std::max<qint64>(1, s)) + S(" s");
+    if (s < 3600)
+        return QString::number(s / 60) + S(" min ") + QString::number(s % 60).rightJustified(2, QLatin1Char('0')) +
+               S(" s");
     return QString::number(s / 3600) + S(" h ") + QString::number((s % 3600) / 60) + S(" min");
 }
 
@@ -76,7 +88,8 @@ TransferController::Target TransferController::resolve(const QVariantMap& target
     const QString windowRow = target.value(S("windowId")).toString();
     if (!windowRow.isEmpty()) {
         const QVariantMap w = m_backend->remoteWindows()->byId(windowRow);
-        if (w.isEmpty()) return t;
+        if (w.isEmpty())
+            return t;
         t.windowRow = windowRow;
         t.sessionId = w.value(S("sessionId")).toString();
         t.endpointId = w.value(S("endpointId")).toString();
@@ -93,10 +106,12 @@ TransferController::Target TransferController::resolve(const QVariantMap& target
     }
     const QVariantMap ep = m_backend->endpointsById().value(t.endpointId).toMap();
     t.hostName = ep.value(S("name")).toString();
-    if (t.hostName.isEmpty()) t.hostName = S("the endpoint");
+    if (t.hostName.isEmpty())
+        t.hostName = S("the endpoint");
     t.tier = ep.value(S("tier")).toString();
     t.protocol = ep.value(S("protocol")).toString().toUpper();
-    if (t.sessionId.isEmpty()) t.sessionId = ep.value(S("sessionId")).toString();
+    if (t.sessionId.isEmpty())
+        t.sessionId = ep.value(S("sessionId")).toString();
     return t;
 }
 
@@ -114,10 +129,13 @@ QStringList TransferController::localPaths(const QVariantList& urls, bool* allLo
             continue;
         }
         const QString p = u.toLocalFile();
-        if (!p.isEmpty() && QFileInfo(p).isAbsolute()) out.push_back(p);
-        else local = false;
+        if (!p.isEmpty() && QFileInfo(p).isAbsolute())
+            out.push_back(p);
+        else
+            local = false;
     }
-    if (allLocal) *allLocal = local;
+    if (allLocal)
+        *allLocal = local;
     return out;
 }
 
@@ -128,16 +146,20 @@ QVariantMap TransferController::describe(const Target& t, const QStringList& pat
     bool folders = false;
     for (const QString& p : paths) {
         const QFileInfo fi(p);
-        if (fi.isDir()) folders = true;
-        else bytes += static_cast<double>(fi.size());
+        if (fi.isDir())
+            folders = true;
+        else
+            bytes += static_cast<double>(fi.size());
     }
     if (relay)
         if (const QVariantMap src = m_byId.value(m_drag.relaySource); !src.isEmpty()) {
             count = src.value(S("files")).toInt();
             bytes = src.value(S("totalBytes")).toDouble();
         }
-    QString what = count == 1 && !folders ? QFileInfo(paths.value(0)).fileName() : QString::number(count) + (count == 1 ? S(" item") : S(" items"));
-    if (relay) what = QString::number(count) + (count == 1 ? S(" file") : S(" files"));
+    QString what = count == 1 && !folders ? QFileInfo(paths.value(0)).fileName()
+                                          : QString::number(count) + (count == 1 ? S(" item") : S(" items"));
+    if (relay)
+        what = QString::number(count) + (count == 1 ? S(" file") : S(" files"));
     d.insert(S("count"), count);
     d.insert(S("sizeText"), folders ? (bytes > 0 ? sizeText(bytes) + S(" + folders") : S("folders")) : sizeText(bytes));
     d.insert(S("detail"), what + S(" · ") + d.value(S("sizeText")).toString());
@@ -164,7 +186,8 @@ QVariantMap TransferController::describe(const Target& t, const QStringList& pat
     }
     if (agent || t.tier.isEmpty()) {
         d.insert(S("kind"), S("drop"));
-        d.insert(S("text"), S("Drop on ") + t.hostName + (t.title.isEmpty() || t.remoteDesktop ? QString() : S(" — ") + t.title));
+        d.insert(S("text"),
+                 S("Drop on ") + t.hostName + (t.title.isEmpty() || t.remoteDesktop ? QString() : S(" — ") + t.title));
     } else if (t.tier == S("agentless_rdp_remoteapp") && !t.remoteDesktop) {
         d.insert(S("kind"), S("paste"));
         d.insert(S("text"), S("Paste into ") + (t.title.isEmpty() ? t.hostName : t.title) + S(" (RemoteApp)"));
@@ -177,18 +200,22 @@ QVariantMap TransferController::describe(const Target& t, const QStringList& pat
 
 // ---------------------------------------------------------------- hover and drop
 
-QVariantMap TransferController::dragEnter(const QVariantMap& target, const QVariantList& urls, const QStringList& formats, qreal sceneX,
-                                          qreal sceneY, const QString& sourceTransfer) {
+QVariantMap TransferController::dragEnter(const QVariantMap& target, const QVariantList& urls,
+                                          const QStringList& formats, qreal sceneX, qreal sceneY,
+                                          const QString& sourceTransfer) {
     Q_UNUSED(formats);
     const Target t = resolve(target);
-    if (m_drag.target.valid() && (m_drag.target.windowRow != t.windowRow || m_drag.target.sessionId != t.sessionId)) cancelSpeculative();
+    if (m_drag.target.valid() && (m_drag.target.windowRow != t.windowRow || m_drag.target.sessionId != t.sessionId))
+        cancelSpeculative();
     bool allLocal = false;
     m_drag.target = t;
     // Dragged out of a window of this same endpoint and back onto it: not a relay, a plain drop of the staged copy.
-    m_drag.relaySource = m_byId.value(sourceTransfer).value(S("sourceSessionId")).toString() == t.sessionId ? QString() : sourceTransfer;
+    m_drag.relaySource =
+        m_byId.value(sourceTransfer).value(S("sourceSessionId")).toString() == t.sessionId ? QString() : sourceTransfer;
     const QString relaySource = m_drag.relaySource;
     m_drag.paths = localPaths(urls, &allLocal);
-    if (!allLocal && relaySource.isEmpty()) m_drag.paths.clear();  // a drag with remote URLs is refused as a whole
+    if (!allLocal && relaySource.isEmpty())
+        m_drag.paths.clear();  // a drag with remote URLs is refused as a whole
     const bool relay = !relaySource.isEmpty();
     QVariantMap d = describe(t, m_drag.paths, relay);
     m_drag.refused = d.value(S("kind")).toString() == S("refuse");
@@ -199,12 +226,15 @@ QVariantMap TransferController::dragEnter(const QVariantMap& target, const QVari
     m_hover = d;
     emit hoverChanged();
     // Speculative start: tier 1 agents only (an RDP clipboard announce would replace the remote clipboard).
-    if (!m_drag.refused && !relay && t.tier == S("remotewm_host") && m_drag.specId.isEmpty() && m_drag.specTag.isEmpty()) m_specTimer.start();
+    if (!m_drag.refused && !relay && t.tier == S("remotewm_host") && m_drag.specId.isEmpty() &&
+        m_drag.specTag.isEmpty())
+        m_specTimer.start();
     return d;
 }
 
 void TransferController::dragMove(qreal sceneX, qreal sceneY) {
-    if (!m_hover.value(S("active")).toBool()) return;
+    if (!m_hover.value(S("active")).toBool())
+        return;
     m_hover.insert(S("sceneX"), sceneX);
     m_hover.insert(S("sceneY"), sceneY);
     emit hoverChanged();
@@ -221,7 +251,9 @@ void TransferController::dragLeave() {
 }
 
 void TransferController::startSpeculative() {
-    if (!m_drag.target.valid() || m_drag.refused || m_drag.paths.isEmpty() || !m_drag.specTag.isEmpty() || !m_drag.specId.isEmpty()) return;
+    if (!m_drag.target.valid() || m_drag.refused || m_drag.paths.isEmpty() || !m_drag.specTag.isEmpty() ||
+        !m_drag.specId.isEmpty())
+        return;
     m_drag.specTag = nextTag("spec");
     QVariantMap req{{S("paths"), m_drag.paths},
                     {S("sessionId"), m_drag.target.sessionId},
@@ -232,21 +264,24 @@ void TransferController::startSpeculative() {
 
 void TransferController::cancelSpeculative() {
     m_specTimer.stop();
-    if (!m_drag.specId.isEmpty()) m_backend->cancelTransfer(m_drag.specId);
+    if (!m_drag.specId.isEmpty())
+        m_backend->cancelTransfer(m_drag.specId);
     // An answer still in flight is cancelled when it arrives (onAnswer: tag no longer current).
     m_drag.specId.clear();
     m_drag.specTag.clear();
 }
 
-bool TransferController::drop(const QVariantMap& target, const QVariantList& urls, qreal remoteX, qreal remoteY, qreal markerX,
-                              qreal markerY, const QString& sourceTransferIn) {
+bool TransferController::drop(const QVariantMap& target, const QVariantList& urls, qreal remoteX, qreal remoteY,
+                              qreal markerX, qreal markerY, const QString& sourceTransferIn) {
     const Target t = resolve(target);
     // Back onto the endpoint it came from: drop the staged copy like any local files (see dragEnter).
-    const QString sourceTransfer =
-        m_byId.value(sourceTransferIn).value(S("sourceSessionId")).toString() == t.sessionId ? QString() : sourceTransferIn;
+    const QString sourceTransfer = m_byId.value(sourceTransferIn).value(S("sourceSessionId")).toString() == t.sessionId
+                                       ? QString()
+                                       : sourceTransferIn;
     bool allLocal = false;
     QStringList paths = localPaths(urls, &allLocal);
-    if (!allLocal && sourceTransfer.isEmpty()) paths.clear();
+    if (!allLocal && sourceTransfer.isEmpty())
+        paths.clear();
     const QVariantMap d = describe(t, paths, !sourceTransfer.isEmpty());
     m_specTimer.stop();
     if (d.value(S("kind")).toString() == S("refuse")) {
@@ -265,13 +300,20 @@ bool TransferController::drop(const QVariantMap& target, const QVariantList& url
     pd.mx = markerX;
     pd.my = markerY;
     const bool sameSpec = m_drag.target.sessionId == t.sessionId && m_drag.target.windowRow == t.windowRow;
-    QVariantMap req{{S("sessionId"), t.sessionId}, {S("windowId"), t.windowNumber}, {S("x"), pd.x}, {S("y"), pd.y}, {S("drop"), true}};
-    if (!sourceTransfer.isEmpty()) req.insert(S("sourceTransferId"), sourceTransfer);
-    else req.insert(S("paths"), paths);
+    QVariantMap req{{S("sessionId"), t.sessionId},
+                    {S("windowId"), t.windowNumber},
+                    {S("x"), pd.x},
+                    {S("y"), pd.y},
+                    {S("drop"), true}};
+    if (!sourceTransfer.isEmpty())
+        req.insert(S("sourceTransferId"), sourceTransfer);
+    else
+        req.insert(S("paths"), paths);
     if (sameSpec && !m_drag.specTag.isEmpty() && m_drag.specId.isEmpty()) {
         m_dropAfterSpec.insert(m_drag.specTag, pd);  // commit once the speculative transfer exists
     } else {
-        if (sameSpec && !m_drag.specId.isEmpty()) req.insert(S("transferId"), m_drag.specId);
+        if (sameSpec && !m_drag.specId.isEmpty())
+            req.insert(S("transferId"), m_drag.specId);
         const QString tag = nextTag("drop");
         m_pendingDrops.insert(tag, pd);
         m_backend->startTransfer(req, tag);
@@ -288,9 +330,15 @@ void TransferController::onAnswer(const QString& tag, const QVariantMap& row, co
     if (tag.startsWith(S("spec"))) {
         if (m_dropAfterSpec.contains(tag)) {
             PendingDrop pd = m_dropAfterSpec.take(tag);
-            QVariantMap req{{S("sessionId"), pd.target.sessionId}, {S("windowId"), pd.target.windowNumber}, {S("x"), pd.x}, {S("y"), pd.y}, {S("drop"), true}};
-            if (error.isEmpty()) req.insert(S("transferId"), id);
-            else req.insert(S("paths"), pd.paths);
+            QVariantMap req{{S("sessionId"), pd.target.sessionId},
+                            {S("windowId"), pd.target.windowNumber},
+                            {S("x"), pd.x},
+                            {S("y"), pd.y},
+                            {S("drop"), true}};
+            if (error.isEmpty())
+                req.insert(S("transferId"), id);
+            else
+                req.insert(S("paths"), pd.paths);
             const QString t = nextTag("drop");
             m_pendingDrops.insert(t, pd);
             m_backend->startTransfer(req, t);
@@ -298,7 +346,8 @@ void TransferController::onAnswer(const QString& tag, const QVariantMap& row, co
         }
         if (tag == m_drag.specTag) {
             m_drag.specId = id;
-            if (!error.isEmpty()) m_drag.specTag.clear();
+            if (!error.isEmpty())
+                m_drag.specTag.clear();
         } else if (!id.isEmpty()) {
             m_backend->cancelTransfer(id);  // the pointer left before the speculative transfer existed
         }
@@ -325,17 +374,20 @@ void TransferController::onAnswer(const QString& tag, const QVariantMap& row, co
             m_dragOut = DragOut{};
             emit dragOutChanged();
             // A pointer that merely left the window with a button held (a text selection) is no drag: say nothing.
-            if (!error.contains(S("No drag"), Qt::CaseInsensitive)) emit m_backend->notification(S("warn"), S("Drag out"), error);
+            if (!error.contains(S("No drag"), Qt::CaseInsensitive))
+                emit m_backend->notification(S("warn"), S("Drag out"), error);
             return;
         }
         m_dragOut.id = id;
-        m_dragOut.text = S("Fetching ") + row.value(S("files")).toString() + S(" file(s) from ") + row.value(S("sourceName")).toString() + S("…");
+        m_dragOut.text = S("Fetching ") + row.value(S("files")).toString() + S(" file(s) from ") +
+                         row.value(S("sourceName")).toString() + S("…");
         emit dragOutChanged();
         if (m_dragOut.released) {
             finishDragOut(false);
             return;
         }
-        if (!row.value(S("localPaths")).toStringList().isEmpty()) QTimer::singleShot(0, this, [this, row] { startLocalDrag(row); });
+        if (!row.value(S("localPaths")).toStringList().isEmpty())
+            QTimer::singleShot(0, this, [this, row] { startLocalDrag(row); });
     }
 }
 
@@ -346,7 +398,9 @@ void TransferController::onConfirmation(const QVariantMap& row) {
 
 // ---------------------------------------------------------------- tray actions
 
-void TransferController::cancel(const QString& id) { m_backend->cancelTransfer(id); }
+void TransferController::cancel(const QString& id) {
+    m_backend->cancelTransfer(id);
+}
 
 void TransferController::confirm(const QString& id, bool allow) {
     m_backend->confirmTransfer(id, allow);
@@ -358,7 +412,8 @@ void TransferController::confirm(const QString& id, bool allow) {
 
 void TransferController::review(const QString& id) {
     const QVariantMap r = m_byId.value(id);
-    if (r.value(S("state")).toString() != S("awaiting_confirmation")) return;
+    if (r.value(S("state")).toString() != S("awaiting_confirmation"))
+        return;
     m_dismissed.remove(id);
     m_confirmation = r;
     emit confirmationChanged();
@@ -371,12 +426,14 @@ void TransferController::accept(const QString& id) {
 void TransferController::showInFolder(const QString& id) {
     const QVariantMap r = m_byId.value(id);
     const QString dir = r.value(S("stagingDir")).toString();
-    if (!dir.isEmpty()) QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+    if (!dir.isEmpty())
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
 
 void TransferController::copyToClipboard(const QString& id) {
     const QStringList paths = m_byId.value(id).value(S("localPaths")).toStringList();
-    if (paths.isEmpty() || !qobject_cast<QGuiApplication*>(QCoreApplication::instance())) return;
+    if (paths.isEmpty() || !qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        return;
     auto* mime = new QMimeData;
     QList<QUrl> urls;
     QByteArray gnome("copy");
@@ -403,13 +460,15 @@ void TransferController::dismiss(const QString& id) {
 void TransferController::clearFinished() {
     for (const QVariant& v : m_backend->transferRows()) {
         const QVariantMap r = v.toMap();
-        if (!r.value(S("active")).toBool()) dismiss(r.value(S("id")).toString());
+        if (!r.value(S("active")).toBool())
+            dismiss(r.value(S("id")).toString());
     }
 }
 
 void TransferController::expandMarker(const QString& id) {
     auto it = m_markers.find(id);
-    if (it == m_markers.end()) return;
+    if (it == m_markers.end())
+        return;
     it->collapsed = false;
     it->settledAt = m_clock.elapsed();
     rebuildMarkers();
@@ -418,9 +477,11 @@ void TransferController::expandMarker(const QString& id) {
 // ---------------------------------------------------------------- drag out
 
 void TransferController::beginDragOut(const QString& windowRowId, qreal remoteX, qreal remoteY, int buttons) {
-    if (dragOutActive() || !m_backend->transfersSupported() || m_backend->shielded()) return;
+    if (dragOutActive() || !m_backend->transfersSupported() || m_backend->shielded())
+        return;
     const Target t = resolve(QVariantMap{{S("windowId"), windowRowId}});
-    if (!t.valid() || t.windowNumber == 0 || t.tier != S("remotewm_host")) return;  // tier 1 agents only (ADR 0012)
+    if (!t.valid() || t.windowNumber == 0 || t.tier != S("remotewm_host"))
+        return;  // tier 1 agents only (ADR 0012)
     const int x = static_cast<int>(std::lround(remoteX - (t.crop ? t.rx : 0)));
     const int y = static_cast<int>(std::lround(remoteY - (t.crop ? t.ry : 0)));
     m_dragOut = DragOut{};
@@ -431,13 +492,16 @@ void TransferController::beginDragOut(const QString& windowRowId, qreal remoteX,
 }
 
 void TransferController::dragOutButtonReleased() {
-    if (!dragOutActive() || m_dragOut.started) return;
+    if (!dragOutActive() || m_dragOut.started)
+        return;
     m_dragOut.released = true;
-    if (!m_dragOut.id.isEmpty()) finishDragOut(false);
+    if (!m_dragOut.id.isEmpty())
+        finishDragOut(false);
 }
 
 void TransferController::startLocalDrag(const QVariantMap& row) {
-    if (m_dragOut.started || m_dragOut.id != row.value(S("id")).toString()) return;
+    if (m_dragOut.started || m_dragOut.id != row.value(S("id")).toString())
+        return;
     if (m_dragOut.released) {
         finishDragOut(false);
         return;
@@ -445,7 +509,8 @@ void TransferController::startLocalDrag(const QVariantMap& row) {
     m_dragOut.started = true;
     auto* mime = new QMimeData;
     QList<QUrl> urls;
-    for (const QString& p : row.value(S("localPaths")).toStringList()) urls.push_back(QUrl::fromLocalFile(p));
+    for (const QString& p : row.value(S("localPaths")).toStringList())
+        urls.push_back(QUrl::fromLocalFile(p));
     mime->setUrls(urls);
     mime->setData(QString::fromLatin1(kTransferMime), row.value(S("id")).toString().toLatin1());
     Qt::DropAction action = Qt::IgnoreAction;
@@ -457,8 +522,9 @@ void TransferController::startLocalDrag(const QVariantMap& row) {
         drag->setMimeData(mime);
         // Drag image: a small card "N files from <host>" in the shell's palette.
         const int files = row.value(S("files")).toInt();
-        const QString text = (files == 1 ? QFileInfo(urls.value(0).toLocalFile()).fileName() : QString::number(files) + S(" files")) +
-                             S("  ·  from ") + row.value(S("sourceName")).toString();
+        const QString text =
+            (files == 1 ? QFileInfo(urls.value(0).toLocalFile()).fileName() : QString::number(files) + S(" files")) +
+            S("  ·  from ") + row.value(S("sourceName")).toString();
         QFont f;
         f.setPixelSize(13);
         f.setBold(true);
@@ -478,7 +544,8 @@ void TransferController::startLocalDrag(const QVariantMap& row) {
             p.drawRoundedRect(QRectF(10, 9, 14, 16), 2, 2);
             p.setPen(QColor(0xE8, 0xEC, 0xF1));
             p.setFont(f);
-            p.drawText(QRectF(32, 0, w - 38, 34), Qt::AlignVCenter | Qt::AlignLeft, QFontMetrics(f).elidedText(text, Qt::ElideMiddle, w - 40));
+            p.drawText(QRectF(32, 0, w - 38, 34), Qt::AlignVCenter | Qt::AlignLeft,
+                       QFontMetrics(f).elidedText(text, Qt::ElideMiddle, w - 40));
         }
         drag->setPixmap(pm);
         drag->setHotSpot(QPoint(-14, 40));  // the card sits above-right of the pointer; the badge goes below it
@@ -491,11 +558,14 @@ void TransferController::startLocalDrag(const QVariantMap& row) {
 
 void TransferController::finishDragOut(bool dropped) {
     const QString id = m_dragOut.id;
-    if (!id.isEmpty()) m_backend->endDragOut(id, dropped);
+    if (!id.isEmpty())
+        m_backend->endDragOut(id, dropped);
     m_dragOut = DragOut{};
     emit dragOutChanged();
-    if (!dropped) m_notified.insert(id);  // declined: nothing arrived anywhere
-    QTimer::singleShot(0, this, &TransferController::rebuildRows);  // a completed drag-out is announced now (unless relayed)
+    if (!dropped)
+        m_notified.insert(id);  // declined: nothing arrived anywhere
+    QTimer::singleShot(0, this,
+                       &TransferController::rebuildRows);  // a completed drag-out is announced now (unless relayed)
 }
 
 // ---------------------------------------------------------------- rows, markers, notifications
@@ -503,17 +573,22 @@ void TransferController::finishDragOut(bool dropped) {
 void TransferController::notifyReceived(const QVariantMap& r) {
     const QString id = r.value(S("id")).toString();
     const QStringList paths = r.value(S("localPaths")).toStringList();
-    if (paths.isEmpty()) return;
+    if (paths.isEmpty())
+        return;
     emit filesReceived(id, paths, r.value(S("sourceName")).toString());
     const bool clipboardIn = r.value(S("mechanism")).toString() == S("rdp_clipboard_in");
-    if (clipboardIn) copyToClipboard(id);  // "copy on Windows, paste here": the files are on this computer's clipboard now
-    if (!m_osNotify) return;
+    if (clipboardIn)
+        copyToClipboard(id);  // "copy on Windows, paste here": the files are on this computer's clipboard now
+    if (!m_osNotify)
+        return;
     const QString notifySend = QStandardPaths::findExecutable(S("notify-send"));
-    if (notifySend.isEmpty()) return;
+    if (notifySend.isEmpty())
+        return;
     const int files = r.value(S("files")).toInt();
-    const QString title = S("Received ") + QString::number(files) + (files == 1 ? S(" file") : S(" files")) + S(" from ") +
-                          r.value(S("sourceName")).toString();
-    const QString body = sizeText(r.value(S("totalBytes")).toDouble()) + S(" in ") + r.value(S("stagingDir")).toString() +
+    const QString title = S("Received ") + QString::number(files) + (files == 1 ? S(" file") : S(" files")) +
+                          S(" from ") + r.value(S("sourceName")).toString();
+    const QString body = sizeText(r.value(S("totalBytes")).toDouble()) + S(" in ") +
+                         r.value(S("stagingDir")).toString() +
                          (clipboardIn ? S("\nOn the clipboard: paste them anywhere.") : QString());
     QProcess::startDetached(notifySend, {S("--app-name=Remote Workspace"), S("--icon=folder-download"), title, body});
 }
@@ -531,7 +606,8 @@ void TransferController::rebuildRows() {
         m_byId.insert(id, r);
         const QString was = m_lastState.value(id);
         m_lastState.insert(id, state);
-        if (was.isEmpty() && finishedState(state)) m_notified.insert(id);  // known from before (reload): not news
+        if (was.isEmpty() && finishedState(state))
+            m_notified.insert(id);  // known from before (reload): not news
         // Transitions: files arrived here; the drag-out manifest is known; a confirmation was answered elsewhere.
         // (a drag-out is announced once its drag ended: the drop may still go to another remote window = a relay)
         if (state == S("complete") && r.value(S("direction")).toString() == S("from_remote") && id != m_dragOut.id &&
@@ -539,8 +615,10 @@ void TransferController::rebuildRows() {
             m_notified.insert(id);
             // A drag-out dropped on another remote window is a relay: no "received" notice for it.
             bool relayed = false;
-            for (const QVariant& o : rows) relayed = relayed || o.toMap().value(S("sourceTransferId")).toString() == id;
-            if (!relayed) notifyReceived(r);
+            for (const QVariant& o : rows)
+                relayed = relayed || o.toMap().value(S("sourceTransferId")).toString() == id;
+            if (!relayed)
+                notifyReceived(r);
         }
         if (id == m_dragOut.id && !m_dragOut.started && !r.value(S("localPaths")).toStringList().isEmpty())
             QTimer::singleShot(0, this, [this, r] { startLocalDrag(r); });
@@ -566,7 +644,8 @@ void TransferController::rebuildRows() {
             total += r.value(S("totalBytes")).toDouble();
         }
         // Speculative hovers stay out of the tray (they are the cursor badge's business), also once the hover ended.
-        if (state == S("speculative") || m_dismissed.contains(id) || (state == S("cancelled") && r.value(S("wasSpeculative")).toBool())) {
+        if (state == S("speculative") || m_dismissed.contains(id) ||
+            (state == S("cancelled") && r.value(S("wasSpeculative")).toBool())) {
             if (id == m_drag.specId && total >= 0) {
                 const double t = r.value(S("totalBytes")).toDouble();
                 m_hover.insert(S("progress"), t > 0 ? r.value(S("bytesDone")).toDouble() / t : 1.0);
@@ -579,29 +658,36 @@ void TransferController::rebuildRows() {
         const QString first = r.value(S("firstName")).toString();
         // "report.pdf", "album (12 files)", "report.pdf and 2 more", else "N files".
         QString title = QString::number(files) + (files == 1 ? S(" file") : S(" files"));
-        if (!first.isEmpty() && top == 1) title = dirs > 0 ? first + S(" (") + title + S(")") : first;
-        else if (!first.isEmpty() && top > 1) title = first + S(" and ") + QString::number(top - 1) + S(" more");
-        else if (!first.isEmpty() && files == 1 && dirs == 0) title = first;
+        if (!first.isEmpty() && top == 1)
+            title = dirs > 0 ? first + S(" (") + title + S(")") : first;
+        else if (!first.isEmpty() && top > 1)
+            title = first + S(" and ") + QString::number(top - 1) + S(" more");
+        else if (!first.isEmpty() && files == 1 && dirs == 0)
+            title = first;
         r.insert(S("title"), title);
         r.insert(S("route"), r.value(S("sourceName")).toString() + S("  →  ") + r.value(S("targetName")).toString());
         r.insert(S("sizeText"), sizeText(r.value(S("totalBytes")).toDouble()));
-        r.insert(S("progressText"), sizeText(r.value(S("bytesDone")).toDouble()) + S(" of ") + sizeText(r.value(S("totalBytes")).toDouble()));
-        r.insert(S("rateText"), r.value(S("rate")).toDouble() > 0 ? sizeText(r.value(S("rate")).toDouble()) + S("/s") : QString());
+        r.insert(S("progressText"), sizeText(r.value(S("bytesDone")).toDouble()) + S(" of ") +
+                                        sizeText(r.value(S("totalBytes")).toDouble()));
+        r.insert(S("rateText"),
+                 r.value(S("rate")).toDouble() > 0 ? sizeText(r.value(S("rate")).toDouble()) + S("/s") : QString());
         const double eta = r.value(S("etaMs")).toDouble();
         r.insert(S("etaText"), eta > 0 && !fin ? durationText(eta) + S(" left") : QString());
         r.insert(S("icon"), dirs > 0 ? S("folder") : files > 1 ? S("stack") : S("file"));
         r.insert(S("finished"), fin);
-        r.insert(S("tone"), state == S("complete") || state == S("available") ? S("ok")
-                            : state == S("failed") || state == S("refused") ? S("error")
-                            : state == S("cancelled") || state == S("awaiting_confirmation") ? S("warn") : S("info"));
+        r.insert(S("tone"), state == S("complete") || state == S("available")                ? S("ok")
+                            : state == S("failed") || state == S("refused")                  ? S("error")
+                            : state == S("cancelled") || state == S("awaiting_confirmation") ? S("warn")
+                                                                                             : S("info"));
         r.insert(S("canCancel"), !fin && state != S("offered"));
         r.insert(S("canAccept"), state == S("offered"));
         const bool here = r.value(S("direction")).toString() == S("from_remote") && state == S("complete") &&
                           !r.value(S("localPaths")).toStringList().isEmpty();
         r.insert(S("canShow"), here);
         r.insert(S("canCopy"), here);
-        r.insert(S("headline"), fin && !r.value(S("errorText")).toString().isEmpty() && state != S("complete") ? r.value(S("errorText"))
-                                                                                                                  : r.value(S("stateDetail")));
+        r.insert(S("headline"), fin && !r.value(S("errorText")).toString().isEmpty() && state != S("complete")
+                                    ? r.value(S("errorText"))
+                                    : r.value(S("stateDetail")));
         out.push_back(r);
     }
     std::reverse(out.begin(), out.end());  // newest first
@@ -614,7 +700,8 @@ void TransferController::rebuildRows() {
 
 QVariantMap TransferController::marker(const QString& id) const {
     for (const QVariant& v : m_markerRows)
-        if (v.toMap().value(S("id")).toString() == id) return v.toMap();
+        if (v.toMap().value(S("id")).toString() == id)
+            return v.toMap();
     return {};
 }
 
@@ -624,10 +711,12 @@ void TransferController::rebuildMarkers() {
     for (auto it = m_markers.begin(); it != m_markers.end(); ++it) {
         QVariantMap r;
         for (const QVariant& v : m_rows)
-            if (v.toMap().value(S("id")).toString() == it->id) r = v.toMap();
+            if (v.toMap().value(S("id")).toString() == it->id)
+                r = v.toMap();
         if (r.isEmpty()) {
             r = m_byId.value(it->id);
-            if (r.isEmpty()) continue;
+            if (r.isEmpty())
+                continue;
         }
         r.insert(S("windowId"), it->windowId);
         r.insert(S("mx"), it->x);
@@ -654,7 +743,8 @@ void TransferController::tick() {
             changed = true;
             continue;
         }
-        if (settledState(state) && it->settledAt == 0) it->settledAt = now;
+        if (settledState(state) && it->settledAt == 0)
+            it->settledAt = now;
         const bool ok = state == S("complete") || state == S("available");
         if (it->settledAt && !it->collapsed && now - it->settledAt > m_collapseMs) {
             it->collapsed = true;  // collapses to a chip (error chips keep their reason)
@@ -668,5 +758,6 @@ void TransferController::tick() {
         Q_UNUSED(ok);
         ++it;
     }
-    if (changed) rebuildMarkers();
+    if (changed)
+        rebuildMarkers();
 }

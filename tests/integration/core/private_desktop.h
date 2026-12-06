@@ -20,24 +20,36 @@ public:
     ~PrivateDesktop() { stop(); }
     static QString agentBinary() {
         const QString env = qEnvironmentVariable("REMOTEWM_SEAMLESS_AGENT_BIN");
-        if (!env.isEmpty()) return QFile::exists(env) ? env : QString();
+        if (!env.isEmpty())
+            return QFile::exists(env) ? env : QString();
         const QString local = QCoreApplication::applicationDirPath() + "/remotewm-seamless-agent";
         return QFile::exists(local) ? local : QString();
     }
     static bool available() { return !agentBinary().isEmpty() && have("Xvfb") && have("openbox") && have("xterm"); }
-    static const char* missing() { return "needs Xvfb, openbox, xterm and remotewm-seamless-agent (next to the test binary, or REMOTEWM_SEAMLESS_AGENT_BIN)"; }
+    static const char* missing() {
+        return "needs Xvfb, openbox, xterm and remotewm-seamless-agent (next to the test binary, or "
+               "REMOTEWM_SEAMLESS_AGENT_BIN)";
+    }
 
     bool start() {
         // -displayfd picks a free display number and reports it once the server accepts clients.
         xvfb_.setProcessChannelMode(QProcess::SeparateChannels);
         xvfb_.setStandardErrorFile(QProcess::nullDevice());
         xvfb_.start("Xvfb", {"-displayfd", "1", "-screen", "0", "1280x800x24", "-nolisten", "tcp"});
-        if (!xvfb_.waitForStarted(5000)) return false;
+        if (!xvfb_.waitForStarted(5000))
+            return false;
         QByteArray line;
-        if (!waitFor([&] { line += xvfb_.readAllStandardOutput(); return line.contains('\n'); }, 15000)) return false;
+        if (!waitFor(
+                [&] {
+                    line += xvfb_.readAllStandardOutput();
+                    return line.contains('\n');
+                },
+                15000))
+            return false;
         env_ = QProcessEnvironment::systemEnvironment();
         env_.insert("DISPLAY", ":" + QString::fromLatin1(line.trimmed()));
-        for (auto it = extraEnv_.begin(); it != extraEnv_.end(); ++it) env_.insert(it.key(), it.value());
+        for (auto it = extraEnv_.begin(); it != extraEnv_.end(); ++it)
+            env_.insert(it.key(), it.value());
         spawn("openbox", {});
         pump(600);  // the agent wants an EWMH window manager
         port_ = freePort();
@@ -61,7 +73,8 @@ public:
         p.setStandardOutputFile(QProcess::nullDevice());
         p.setStandardErrorFile(QProcess::nullDevice());
         p.start(program, args);
-        if (!p.waitForStarted(3000)) return -1;
+        if (!p.waitForStarted(3000))
+            return -1;
         waitFor([&] { return p.state() == QProcess::NotRunning; }, timeoutMs);
         if (p.state() != QProcess::NotRunning) {
             p.kill();
@@ -76,13 +89,15 @@ public:
     void stop() {
         for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
             (*it)->terminate();
-            if (!(*it)->waitForFinished(3000)) (*it)->kill();
+            if (!(*it)->waitForFinished(3000))
+                (*it)->kill();
             (*it)->waitForFinished(2000);
         }
         children_.clear();
         if (xvfb_.state() != QProcess::NotRunning) {
             xvfb_.terminate();
-            if (!xvfb_.waitForFinished(5000)) xvfb_.kill();
+            if (!xvfb_.waitForFinished(5000))
+                xvfb_.kill();
             xvfb_.waitForFinished(2000);
         }
     }

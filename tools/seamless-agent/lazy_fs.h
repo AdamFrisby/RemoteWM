@@ -33,7 +33,8 @@ public:
     // Whether lazy mounts can work here (compiled in, /dev/fuse usable, fusermount3 present). `why` explains.
     static bool available(std::string* why = nullptr);
     // Mounts `tree` on `mountpoint` (an existing empty directory) and starts serving it.
-    static std::unique_ptr<LazyMount> mount(std::shared_ptr<transfer::LazyTree> tree, const std::string& mountpoint, std::string& error);
+    static std::unique_ptr<LazyMount> mount(std::shared_ptr<transfer::LazyTree> tree, const std::string& mountpoint,
+                                            std::string& error);
     ~LazyMount();  // detaches (if still mounted) and waits for the serving thread
     // Detaches the mount (lazy unmount): new lookups see the underlying directory; open files are still served.
     void detach();

@@ -20,7 +20,7 @@ struct ClientConfig {
     std::string host = "127.0.0.1";
     std::uint16_t port = 5900;
     std::chrono::milliseconds connectTimeout{10000};
-    std::string tlsServerName;   // SNI; defaults to host
+    std::string tlsServerName;  // SNI; defaults to host
     SessionConfig session;
     // Optional transport factory (tests, tunnels). Default: TcpTransport::connect(host, port).
     std::function<Result<std::unique_ptr<ITransport>>()> transportFactory;
@@ -33,8 +33,8 @@ public:
     Client(const Client&) = delete;
     Client& operator=(const Client&) = delete;
 
-    Status start();          // spawn the engine thread (connects asynchronously)
-    void stop();             // request shutdown and join; idempotent
+    Status start();  // spawn the engine thread (connects asynchronously)
+    void stop();     // request shutdown and join; idempotent
     bool running() const noexcept { return threadRunning_.load(); }
 
     // Thread-safe commands (queued to the engine thread).
@@ -55,7 +55,8 @@ public:
     Failure failure() const;
     Capabilities capabilities() const;
     Stats stats() const;
-    bool waitForState(SessionState wanted, std::chrono::milliseconds timeout) const;  // true if reached; false on timeout/failure
+    bool waitForState(SessionState wanted,
+                      std::chrono::milliseconds timeout) const;  // true if reached; false on timeout/failure
 
 private:
     void run();

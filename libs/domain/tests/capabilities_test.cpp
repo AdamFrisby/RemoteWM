@@ -1,6 +1,6 @@
-#include <gtest/gtest.h>
-
 #include "remotewm/domain/capabilities.h"
+
+#include <gtest/gtest.h>
 
 using namespace remotewm;
 using namespace remotewm::domain;
@@ -84,8 +84,7 @@ TEST(Capabilities, MergeBySourceWithProvenance) {
                              json::parse(R"({"protocol":"vnc","mode":"ConsoleMirror",
                                  "clipboard":{"text":true},"audio":{"playback":false},
                                  "identity":{"encrypted_transport":true}})")};
-    CapabilityLayer companion{CapabilitySource::Companion,
-                              json::parse(R"({"audio":{"playback":true},
+    CapabilityLayer companion{CapabilitySource::Companion, json::parse(R"({"audio":{"playback":true},
                                   "virtual_desktops":{"enumerate":true,"projection_modes":["Independent"],
                                                       "requires_companion":true}})")};
     // Given out of order on purpose: sources decide precedence, not call order.

@@ -1,24 +1,24 @@
 // Credential delivery over remotewm::ipc: security review 2026-12-05 finding 3 (AUTH-006/007).
+#include "remotewm/vault/credential_delivery.h"
+
 #include <fcntl.h>
+#include <gtest/gtest.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QLocalSocket>
 #include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
 
-#include <QCoreApplication>
-#include <QElapsedTimer>
-#include <QLocalSocket>
-#include <gtest/gtest.h>
-
 #include "remotewm/ipc/connection.h"
 #include "remotewm/ipc/fd_passing.h"
-#include "remotewm/vault/credential_delivery.h"
 
 using namespace remotewm;
 using namespace remotewm::vault;
@@ -31,7 +31,8 @@ bool spinUntil(const std::function<bool()>& pred, int timeoutMs = 3000) {
     QElapsedTimer t;
     t.start();
     while (!pred()) {
-        if (t.elapsed() > timeoutMs) return false;
+        if (t.elapsed() > timeoutMs)
+            return false;
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
@@ -46,7 +47,8 @@ void settle() {
 int openFdCount() {
     int n = 0;
     for (int fd = 0; fd < 4096; ++fd)
-        if (::fcntl(fd, F_GETFD) != -1) ++n;
+        if (::fcntl(fd, F_GETFD) != -1)
+            ++n;
     return n;
 }
 
@@ -100,7 +102,8 @@ struct RawCapture {
             msg.msg_control = control;
             msg.msg_controllen = sizeof(control);
             const ssize_t n = ::recvmsg(sock, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
-            if (n <= 0) return;
+            if (n <= 0)
+                return;
             bytes.append(buf, static_cast<std::size_t>(n));
             for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
                 const std::size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
@@ -125,14 +128,15 @@ TEST(CredentialDelivery, OneShotRoundTripOverConnections) {
         Result<SecureBuffer> got = fail(ErrorCode::Unknown);
         v1::ProvideCredential seen;
         std::size_t fdCount = 99;
-        p.worker->onMessageWithFds<v1::CoreToWorker>(p.worker.get(), [&](const v1::CoreToWorker& m, ipc::ReceivedFds& fds) {
-            ++handled;
-            fdCount = fds.size();
-            v1::ProvideCredential pc = m.provide_credential();
-            seen = pc;
-            got = receiveCredential(pc, fds);  // production policy: inline forbidden
-            EXPECT_TRUE(fds.empty());          // consumed
-        });
+        p.worker->onMessageWithFds<v1::CoreToWorker>(
+            p.worker.get(), [&](const v1::CoreToWorker& m, ipc::ReceivedFds& fds) {
+                ++handled;
+                fdCount = fds.size();
+                v1::ProvideCredential pc = m.provide_credential();
+                seen = pc;
+                got = receiveCredential(pc, fds);  // production policy: inline forbidden
+                EXPECT_TRUE(fds.empty());          // consumed
+            });
         auto m = provide(7);
         ASSERT_TRUE(sendCredentialOneShot(*p.core, m, sb(kSecret)));
         EXPECT_TRUE(m.provide_credential().credential_fd_passed());
@@ -149,17 +153,18 @@ TEST(CredentialDelivery, OneShotRoundTripOverConnections) {
         handled = 0;
         std::vector<std::string> secrets;
         p.worker->disconnect();
-        p.worker->onMessageWithFds<v1::CoreToWorker>(p.worker.get(), [&](const v1::CoreToWorker& msg, ipc::ReceivedFds& fds) {
-            ++handled;
-            if (!msg.has_provide_credential()) {
-                EXPECT_TRUE(fds.empty());
-                return;
-            }
-            v1::ProvideCredential pc = msg.provide_credential();
-            auto s = receiveCredential(pc, fds);
-            ASSERT_TRUE(s);
-            secrets.emplace_back(reinterpret_cast<const char*>(s->data()), s->size());
-        });
+        p.worker->onMessageWithFds<v1::CoreToWorker>(
+            p.worker.get(), [&](const v1::CoreToWorker& msg, ipc::ReceivedFds& fds) {
+                ++handled;
+                if (!msg.has_provide_credential()) {
+                    EXPECT_TRUE(fds.empty());
+                    return;
+                }
+                v1::ProvideCredential pc = msg.provide_credential();
+                auto s = receiveCredential(pc, fds);
+                ASSERT_TRUE(s);
+                secrets.emplace_back(reinterpret_cast<const char*>(s->data()), s->size());
+            });
         for (std::uint64_t i = 0; i < 20; ++i) {
             auto pm = provide(100 + i);
             ASSERT_TRUE(sendCredentialOneShot(*p.core, pm, sb("pw-" + std::to_string(i))));
@@ -169,7 +174,8 @@ TEST(CredentialDelivery, OneShotRoundTripOverConnections) {
         }
         ASSERT_TRUE(spinUntil([&] { return handled == 40; }));
         ASSERT_EQ(secrets.size(), 20u);
-        for (std::size_t i = 0; i < 20; ++i) EXPECT_EQ(secrets[i], "pw-" + std::to_string(i));
+        for (std::size_t i = 0; i < 20; ++i)
+            EXPECT_EQ(secrets[i], "pw-" + std::to_string(i));
     }
     settle();
     EXPECT_EQ(openFdCount(), before) << "descriptor leak";
@@ -233,7 +239,8 @@ TEST(CredentialDelivery, CrossProcessWorker) {
             cap.drain(p->second);
             if (cap.fds.size() == 1) {
                 auto got = receiveCredentialOneShot(cap.fds[0]);
-                if (got && eq(*got, kSecret) && cap.bytes.find(kSecret) == std::string::npos) ok = 'Y';
+                if (got && eq(*got, kSecret) && cap.bytes.find(kSecret) == std::string::npos)
+                    ok = 'Y';
             }
         }
         (void)!::write(report[1], &ok, 1);
@@ -263,15 +270,17 @@ TEST(CredentialDelivery, InlineOnlyBehindExplicitTestFlag) {
         std::vector<Result<SecureBuffer>> results;
         std::vector<bool> wiped;
         InlineSecretPolicy policy = InlineSecretPolicy::Forbid;
-        p.worker->onMessageWithFds<v1::CoreToWorker>(p.worker.get(), [&](const v1::CoreToWorker& m, ipc::ReceivedFds& fds) {
-            v1::ProvideCredential pc = m.provide_credential();
-            results.push_back(receiveCredential(pc, fds, policy));
-            wiped.push_back(pc.secret_case() != v1::ProvideCredential::kInlineSecret && pc.inline_secret().empty());
-        });
+        p.worker->onMessageWithFds<v1::CoreToWorker>(
+            p.worker.get(), [&](const v1::CoreToWorker& m, ipc::ReceivedFds& fds) {
+                v1::ProvideCredential pc = m.provide_credential();
+                results.push_back(receiveCredential(pc, fds, policy));
+                wiped.push_back(pc.secret_case() != v1::ProvideCredential::kInlineSecret && pc.inline_secret().empty());
+            });
         const std::uint64_t wipedBefore = ipc::Connection::sensitiveBytesWiped();
         auto m = provide(1);
         ASSERT_TRUE(sendCredentialInlineForTests(*p.core, m, sb(kSecret)));
-        EXPECT_EQ(m.provide_credential().secret_case(), v1::ProvideCredential::SECRET_NOT_SET) << "sender copy not cleared";
+        EXPECT_EQ(m.provide_credential().secret_case(), v1::ProvideCredential::SECRET_NOT_SET)
+            << "sender copy not cleared";
         EXPECT_GT(ipc::Connection::sensitiveBytesWiped() - wipedBefore, kSecret.size()) << "frame buffer not zeroised";
         ASSERT_TRUE(spinUntil([&] { return results.size() == 1; }));
         ASSERT_FALSE(results[0]);  // default policy: production workers refuse inline secrets
@@ -305,11 +314,12 @@ TEST(CredentialDelivery, RejectsWrongDescriptorsAndBadInputs) {
     {
         Pair p;
         std::vector<ErrorCode> codes;
-        p.worker->onMessageWithFds<v1::CoreToWorker>(p.worker.get(), [&](const v1::CoreToWorker& m, ipc::ReceivedFds& fds) {
-            v1::ProvideCredential pc = m.provide_credential();
-            auto r = receiveCredential(pc, fds, InlineSecretPolicy::Forbid, std::chrono::milliseconds(200));
-            codes.push_back(r ? ErrorCode::Unknown : r.error().code);
-        });
+        p.worker->onMessageWithFds<v1::CoreToWorker>(
+            p.worker.get(), [&](const v1::CoreToWorker& m, ipc::ReceivedFds& fds) {
+                v1::ProvideCredential pc = m.provide_credential();
+                auto r = receiveCredential(pc, fds, InlineSecretPolicy::Forbid, std::chrono::milliseconds(200));
+                codes.push_back(r ? ErrorCode::Unknown : r.error().code);
+            });
         auto claim = provide(1);
         claim.mutable_provide_credential()->set_credential_fd_passed(true);
 
@@ -362,11 +372,12 @@ TEST(CredentialDelivery, RejectsWrongDescriptorsAndBadInputs) {
         Result<SecureBuffer> got = fail(ErrorCode::Unknown);
         p.worker->disconnect();
         bool done = false;
-        p.worker->onMessageWithFds<v1::CoreToWorker>(p.worker.get(), [&](const v1::CoreToWorker& msg, ipc::ReceivedFds& fds) {
-            v1::ProvideCredential pc = msg.provide_credential();
-            got = receiveCredential(pc, fds);
-            done = true;
-        });
+        p.worker->onMessageWithFds<v1::CoreToWorker>(p.worker.get(),
+                                                     [&](const v1::CoreToWorker& msg, ipc::ReceivedFds& fds) {
+                                                         v1::ProvideCredential pc = msg.provide_credential();
+                                                         got = receiveCredential(pc, fds);
+                                                         done = true;
+                                                     });
         m = provide(10);
         ASSERT_TRUE(sendCredentialOneShot(*p.core, m, std::move(*copy)));
         ASSERT_TRUE(spinUntil([&] { return done; }));

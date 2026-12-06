@@ -21,9 +21,11 @@ struct FuzzEvents : ISessionEvents {
 };
 
 inline int runOne(const std::uint8_t* data, std::size_t size) {
-    static const bool quiet = (log::setSink([](log::Level, std::string_view, std::string_view, const std::string&) {}), true);
+    static const bool quiet =
+        (log::setSink([](log::Level, std::string_view, std::string_view, const std::string&) {}), true);
     (void)quiet;
-    if (size < 2) return 0;
+    if (size < 2)
+        return 0;
     const unsigned mode = data[0] & 7u;
     const std::size_t chunk = data[1] == 0 ? size : data[1];
     data += 2;
@@ -44,10 +46,18 @@ inline int runOne(const std::uint8_t* data, std::size_t size) {
     const Session::Clock::time_point now{};
     switch (mode) {
         case 0:
-        case 1: session.start(now, /*loopback*/ mode == 0); break;
-        case 2: (void)session.debugForceRunning(64, 64, PixelFormat::canonical(), now); break;
-        case 3: (void)session.debugForceRunning(70, 33, PixelFormat::rgb565(true), now); break;
-        case 4: (void)session.debugForceRunning(64, 64, PixelFormat::bgr233(), now); break;
+        case 1:
+            session.start(now, /*loopback*/ mode == 0);
+            break;
+        case 2:
+            (void)session.debugForceRunning(64, 64, PixelFormat::canonical(), now);
+            break;
+        case 3:
+            (void)session.debugForceRunning(70, 33, PixelFormat::rgb565(true), now);
+            break;
+        case 4:
+            (void)session.debugForceRunning(64, 64, PixelFormat::bgr233(), now);
+            break;
         case 5: {
             PixelFormat pf;
             pf.bitsPerPixel = 8;
@@ -65,18 +75,22 @@ inline int runOne(const std::uint8_t* data, std::size_t size) {
             (void)session.debugForceRunning(200, 100, pf, now);
             break;
         }
-        default: (void)session.debugForceRunning(1, 1, PixelFormat::rgb565(false), now); break;
+        default:
+            (void)session.debugForceRunning(1, 1, PixelFormat::rgb565(false), now);
+            break;
     }
     std::size_t off = 0;
     while (off < size) {
         const std::size_t n = chunk < size - off ? chunk : size - off;
-        if (!session.feed({data + off, n}, now)) break;
+        if (!session.feed({data + off, n}, now))
+            break;
         off += n;
         if (session.takeTlsRequest()) {
             CertificateInfo cert;
             cert.der = {1, 2, 3};
             cert.sha256Fingerprint = "00";
-            if (!session.tlsEstablished(cert, now)) break;
+            if (!session.tlsEstablished(cert, now))
+                break;
         }
         session.output().clear();
         (void)session.tick(now);

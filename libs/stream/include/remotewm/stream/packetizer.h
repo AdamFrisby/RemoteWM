@@ -37,7 +37,8 @@ public:
     // (blocks in order, parity right after their block so a loss burst is repaired as early as possible).
     static void packetize(OutgoingFrame& f, std::uint32_t lossPpm, std::vector<std::vector<std::uint8_t>>& out);
     // `need` further parity shards for one block (fresh indices: any k shards recover a block).
-    static void repair(OutgoingFrame& f, std::uint16_t block, std::size_t need, std::vector<std::vector<std::uint8_t>>& out);
+    static void repair(OutgoingFrame& f, std::uint16_t block, std::size_t need,
+                       std::vector<std::vector<std::uint8_t>>& out);
 
 private:
     static void appendShard(const OutgoingFrame& f, std::uint32_t block, std::uint32_t index, std::uint8_t blockM,
@@ -50,7 +51,7 @@ struct CompleteFrame {
     Codec codec = Codec::None;
     std::uint8_t flags = 0;
     std::vector<std::uint8_t> bytes;
-    std::uint64_t firstSendNs = 0, lastSendNs = 0;   // sender clock (only comparable when clocks are shared)
+    std::uint64_t firstSendNs = 0, lastSendNs = 0;  // sender clock (only comparable when clocks are shared)
     std::uint64_t firstRecvNs = 0, completeNs = 0;
     std::uint32_t fragments = 0, recoveredShards = 0, nackRounds = 0;
 };

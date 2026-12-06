@@ -16,7 +16,8 @@ std::string slurp(const char* path) {
     if (std::FILE* f = std::fopen(path, "re")) {
         char buf[4096];
         std::size_t n;
-        while (out.size() < 64 * 1024 && (n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+        while (out.size() < 64 * 1024 && (n = std::fread(buf, 1, sizeof buf, f)) > 0)
+            out.append(buf, n);
         std::fclose(f);
     }
     return out;
@@ -27,10 +28,12 @@ std::uint64_t meminfoBytes(const std::string& text, const char* key) {
     std::size_t pos = 0;
     while (pos < text.size()) {
         std::size_t nl = text.find('\n', pos);
-        if (nl == std::string::npos) nl = text.size();
+        if (nl == std::string::npos)
+            nl = text.size();
         if (text.compare(pos, needle.size(), needle) == 0) {
             unsigned long long kb = 0;
-            if (std::sscanf(text.c_str() + pos + needle.size(), "%llu", &kb) == 1) return std::min<unsigned long long>(kb, 1ull << 42) * 1024;
+            if (std::sscanf(text.c_str() + pos + needle.size(), "%llu", &kb) == 1)
+                return std::min<unsigned long long>(kb, 1ull << 42) * 1024;
             return 0;
         }
         pos = nl + 1;
@@ -43,17 +46,21 @@ CpuSample readCpuSample() {
     CpuSample s;
     const std::string text = slurp("/proc/stat");
     unsigned long long v[8] = {};  // user nice system idle iowait irq softirq steal
-    if (std::sscanf(text.c_str(), "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) < 4)
+    if (std::sscanf(text.c_str(), "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &v[0], &v[1], &v[2], &v[3], &v[4],
+                    &v[5], &v[6], &v[7]) < 4)
         return s;
-    for (int i = 0; i < 8; ++i) s.total += v[i];
+    for (int i = 0; i < 8; ++i)
+        s.total += v[i];
     s.busy = s.total - v[3] - v[4];  // everything but idle and iowait
     s.valid = true;
     return s;
 }
 
 double cpuPercent(const CpuSample& before, const CpuSample& now) {
-    if (!before.valid || !now.valid || now.total <= before.total || now.busy < before.busy) return 0;
-    const double pct = 100.0 * static_cast<double>(now.busy - before.busy) / static_cast<double>(now.total - before.total);
+    if (!before.valid || !now.valid || now.total <= before.total || now.busy < before.busy)
+        return 0;
+    const double pct =
+        100.0 * static_cast<double>(now.busy - before.busy) / static_cast<double>(now.total - before.total);
     return std::clamp(pct, 0.0, 100.0);
 }
 
@@ -73,9 +80,11 @@ seamless::HostStats readHostStats() {
     s.swapTotal = meminfoBytes(mem, "SwapTotal");
     s.swapFree = meminfoBytes(mem, "SwapFree");
     double up = 0;
-    if (std::sscanf(slurp("/proc/uptime").c_str(), "%lf", &up) == 1 && up > 0) s.uptimeSeconds = static_cast<std::uint64_t>(std::min(up, 1e12));
+    if (std::sscanf(slurp("/proc/uptime").c_str(), "%lf", &up) == 1 && up > 0)
+        s.uptimeSeconds = static_cast<std::uint64_t>(std::min(up, 1e12));
     char host[256] = {};
-    if (gethostname(host, sizeof host - 1) == 0) s.hostname = host;
+    if (gethostname(host, sizeof host - 1) == 0)
+        s.hostname = host;
     return s;
 }
 

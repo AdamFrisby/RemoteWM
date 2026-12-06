@@ -12,22 +12,46 @@ using namespace remotewm::seamless;
 using remotewm::ErrorCode;
 
 namespace {
-std::span<const std::byte> bytes(const std::string& s) { return std::as_bytes(std::span(s.data(), s.size())); }
-std::span<const std::byte> payloadOf(const std::string& message) { return bytes(message).subspan(kBinaryHeaderBytes); }
+std::span<const std::byte> bytes(const std::string& s) {
+    return std::as_bytes(std::span(s.data(), s.size()));
+}
+std::span<const std::byte> payloadOf(const std::string& message) {
+    return bytes(message).subspan(kBinaryHeaderBytes);
+}
 
-void put16(std::string& s, unsigned v) { s.push_back(static_cast<char>(v & 0xff)); s.push_back(static_cast<char>((v >> 8) & 0xff)); }
-void put32(std::string& s, unsigned v) { put16(s, v & 0xffff); put16(s, v >> 16); }
-void put64(std::string& s, std::uint64_t v) { put32(s, static_cast<unsigned>(v & 0xffffffffu)); put32(s, static_cast<unsigned>(v >> 32)); }
+void put16(std::string& s, unsigned v) {
+    s.push_back(static_cast<char>(v & 0xff));
+    s.push_back(static_cast<char>((v >> 8) & 0xff));
+}
+void put32(std::string& s, unsigned v) {
+    put16(s, v & 0xffff);
+    put16(s, v >> 16);
+}
+void put64(std::string& s, std::uint64_t v) {
+    put32(s, static_cast<unsigned>(v & 0xffffffffu));
+    put32(s, static_cast<unsigned>(v >> 32));
+}
 
-std::string frameHeader(std::uint64_t window, unsigned generation, unsigned w, unsigned h, unsigned flags, unsigned rects) {
+std::string frameHeader(std::uint64_t window, unsigned generation, unsigned w, unsigned h, unsigned flags,
+                        unsigned rects) {
     std::string s;
-    put64(s, window); put32(s, generation); put16(s, w); put16(s, h); put16(s, flags); put16(s, rects);
+    put64(s, window);
+    put32(s, generation);
+    put16(s, w);
+    put16(s, h);
+    put16(s, flags);
+    put16(s, rects);
     return s;
 }
 std::string rect(unsigned x, unsigned y, unsigned w, unsigned h, unsigned enc, const std::string& data, int pad = 0) {
     std::string s;
-    put16(s, x); put16(s, y); put16(s, w); put16(s, h);
-    s.push_back(static_cast<char>(enc)); s.push_back(static_cast<char>(pad)); s.append(2, '\0');
+    put16(s, x);
+    put16(s, y);
+    put16(s, w);
+    put16(s, h);
+    s.push_back(static_cast<char>(enc));
+    s.push_back(static_cast<char>(pad));
+    s.append(2, '\0');
     put32(s, static_cast<unsigned>(data.size()));
     return s + data;
 }
@@ -35,7 +59,8 @@ std::string deflated(const std::string& raw) {
     uLongf n = compressBound(static_cast<uLong>(raw.size()));
     std::string out(n, '\0');
     EXPECT_EQ(compress2(reinterpret_cast<Bytef*>(out.data()), &n, reinterpret_cast<const Bytef*>(raw.data()),
-                        static_cast<uLong>(raw.size()), 6), Z_OK);
+                        static_cast<uLong>(raw.size()), 6),
+              Z_OK);
     out.resize(n);
     return out;
 }
@@ -55,7 +80,8 @@ TEST(FrameCodec, RoundTripsRawAndZlibRectsWithStride) {
         e.begin(0x1234567890ull, 3, 300, 200, kFramePremultipliedAlpha | kFrameKeyframe);
         // Source stride larger than the row: only w*4 bytes per row may be taken.
         std::vector<std::byte> padded(30 * 200, std::byte{0xEE});
-        for (std::size_t y = 0; y < 30; ++y) std::memcpy(padded.data() + y * 200, flat.data() + y * 160, 160);
+        for (std::size_t y = 0; y < 30; ++y)
+            std::memcpy(padded.data() + y * 200, flat.data() + y * 160, 160);
         ASSERT_TRUE(e.addRect(Rect{10, 20, 40, 30}, padded.data(), 200));
         ASSERT_TRUE(e.addRect(Rect{284, 191, 16, 9}, noisy.data(), 64));
         EXPECT_EQ(e.rectCount(), 2u);
@@ -75,9 +101,11 @@ TEST(FrameCodec, RoundTripsRawAndZlibRectsWithStride) {
         EXPECT_TRUE(f->end());
         ASSERT_EQ(f->rects.size(), 2u);
         EXPECT_EQ(f->rects[0].rect, (Rect{10, 20, 40, 30}));
-        EXPECT_EQ(f->rects[0].encoding, enc);                     // flat content compresses
-        EXPECT_EQ(f->rects[1].encoding, PixelEncoding::Raw);      // noise does not: stored raw even when zlib is asked
-        if (enc == PixelEncoding::Zlib) { EXPECT_LT(f->rects[0].data.size(), flat.size() / 4); }
+        EXPECT_EQ(f->rects[0].encoding, enc);                 // flat content compresses
+        EXPECT_EQ(f->rects[1].encoding, PixelEncoding::Raw);  // noise does not: stored raw even when zlib is asked
+        if (enc == PixelEncoding::Zlib) {
+            EXPECT_LT(f->rects[0].data.size(), flat.size() / 4);
+        }
 
         // Decode into a destination with a larger stride; bytes outside the rows stay untouched.
         std::vector<std::byte> dst(30 * 176, std::byte{0x55});
@@ -121,7 +149,11 @@ TEST(FrameCodec, HostileFramePayloadsAreRejected) {
     small.maxWindowPixels = 5000;
     small.maxRectsPerMessage = 2;
     small.maxBinaryMessageBytes = 4096;
-    struct Case { const char* name; std::string payload; ErrorCode code; };
+    struct Case {
+        const char* name;
+        std::string payload;
+        ErrorCode code;
+    };
     const std::vector<Case> cases = {
         {"empty", "", ErrorCode::ProtocolError},
         {"truncated header", frameHeader(1, 1, 10, 10, 0, 0).substr(0, 19), ErrorCode::ProtocolError},
@@ -134,22 +166,33 @@ TEST(FrameCodec, HostileFramePayloadsAreRejected) {
         {"height over cap", frameHeader(1, 1, 10, 65535, 0, 0), ErrorCode::ResourceExhausted},
         {"area over cap", frameHeader(1, 1, 100, 51, 0, 0), ErrorCode::ResourceExhausted},
         {"unknown flag", frameHeader(1, 1, 10, 10, 0x8000, 0), ErrorCode::ProtocolError},
-        {"too many rects", frameHeader(1, 1, 10, 10, 0, 3) + rect(0, 0, 2, 2, 0, raw4) + rect(0, 0, 2, 2, 0, raw4) + rect(0, 0, 2, 2, 0, raw4),
+        {"too many rects",
+         frameHeader(1, 1, 10, 10, 0, 3) + rect(0, 0, 2, 2, 0, raw4) + rect(0, 0, 2, 2, 0, raw4) +
+             rect(0, 0, 2, 2, 0, raw4),
          ErrorCode::ResourceExhausted},
-        {"rect count larger than data", frameHeader(1, 1, 10, 10, 0, 2) + rect(0, 0, 2, 2, 0, raw4), ErrorCode::ProtocolError},
+        {"rect count larger than data", frameHeader(1, 1, 10, 10, 0, 2) + rect(0, 0, 2, 2, 0, raw4),
+         ErrorCode::ProtocolError},
         {"rect past right edge", frameHeader(1, 1, 10, 10, 0, 1) + rect(9, 0, 2, 2, 0, raw4), ErrorCode::ProtocolError},
-        {"rect past bottom edge", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 9, 2, 2, 0, raw4), ErrorCode::ProtocolError},
+        {"rect past bottom edge", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 9, 2, 2, 0, raw4),
+         ErrorCode::ProtocolError},
         {"rect x wraps", frameHeader(1, 1, 10, 10, 0, 1) + rect(65535, 0, 2, 2, 0, raw4), ErrorCode::ProtocolError},
         {"zero-size rect", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 0, 2, 0, ""), ErrorCode::ProtocolError},
         {"unknown encoding", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 2, 2, 9, raw4), ErrorCode::ProtocolError},
         {"padding not zero", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 2, 2, 0, raw4, 1), ErrorCode::ProtocolError},
-        {"raw too short", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 2, 2, 0, raw4.substr(1)), ErrorCode::ProtocolError},
+        {"raw too short", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 2, 2, 0, raw4.substr(1)),
+         ErrorCode::ProtocolError},
         {"raw too long", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 2, 2, 0, raw4 + "x"), ErrorCode::ProtocolError},
         {"zlib with no data", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 2, 2, 1, ""), ErrorCode::ProtocolError},
-        {"data length beyond payload", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 2, 2, 0, raw4).substr(0, 20), ErrorCode::ProtocolError},
-        {"declared length 4 GiB", [&] { std::string s = frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 2, 2, 1, "abcd");
-                                         s[kWindowFrameHeaderBytes + 12] = s[kWindowFrameHeaderBytes + 13] = s[kWindowFrameHeaderBytes + 14] =
-                                             s[kWindowFrameHeaderBytes + 15] = '\xff'; return s; }(), ErrorCode::ProtocolError},
+        {"data length beyond payload", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 2, 2, 0, raw4).substr(0, 20),
+         ErrorCode::ProtocolError},
+        {"declared length 4 GiB",
+         [&] {
+             std::string s = frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 2, 2, 1, "abcd");
+             s[kWindowFrameHeaderBytes + 12] = s[kWindowFrameHeaderBytes + 13] = s[kWindowFrameHeaderBytes + 14] =
+                 s[kWindowFrameHeaderBytes + 15] = '\xff';
+             return s;
+         }(),
+         ErrorCode::ProtocolError},
         {"trailing bytes", frameHeader(1, 1, 10, 10, 0, 1) + rect(0, 0, 2, 2, 0, raw4) + "z", ErrorCode::ProtocolError},
         {"message over cap", frameHeader(1, 1, 10, 10, 0, 0) + std::string(5000, 'x'), ErrorCode::ResourceExhausted},
     };
@@ -165,7 +208,10 @@ TEST(FrameCodec, HostileFramePayloadsAreRejected) {
 TEST(FrameCodec, HostileCompressedPixelsAreRejectedWithoutOverrunningTheDestination) {
     const std::size_t w = 8, h = 4, need = w * h * 4;
     const std::string exact(need, '\x11');
-    struct Case { const char* name; std::string data; };
+    struct Case {
+        const char* name;
+        std::string data;
+    };
     std::string corrupt = deflated(exact);
     corrupt[corrupt.size() / 2] = static_cast<char>(corrupt[corrupt.size() / 2] ^ 0x5a);
     const std::vector<Case> cases = {
@@ -202,7 +248,7 @@ TEST(FrameCodec, HostileCompressedPixelsAreRejectedWithoutOverrunningTheDestinat
     EXPECT_TRUE(decodeRect(ok, dst.data(), w * 4));
     EXPECT_FALSE(decodeRect(ok, dst.data(), w * 4 - 1));  // stride smaller than a row
     EXPECT_FALSE(decodeRect(ok, nullptr, w * 4));
-    ok.encoding = PixelEncoding::Raw;                      // raw with a wrong length
+    ok.encoding = PixelEncoding::Raw;  // raw with a wrong length
     EXPECT_FALSE(decodeRect(ok, dst.data(), w * 4));
 }
 
@@ -232,14 +278,19 @@ TEST(FrameCodec, CursorRoundTripAndHostileInput) {
 
     auto cursor = [](unsigned w, unsigned h, unsigned hx, unsigned hy, unsigned enc, const std::string& data) {
         std::string s;
-        put32(s, 1); put16(s, w); put16(s, h); put16(s, hx); put16(s, hy);
-        s.push_back(static_cast<char>(enc)); s.append(3, '\0');
+        put32(s, 1);
+        put16(s, w);
+        put16(s, h);
+        put16(s, hx);
+        put16(s, hy);
+        s.push_back(static_cast<char>(enc));
+        s.append(3, '\0');
         put32(s, static_cast<unsigned>(data.size()));
         return s + data;
     };
     const std::string px(2 * 2 * 4, '\1');
     EXPECT_TRUE(parseCursor(bytes(cursor(2, 2, 1, 1, 0, px))));
-    EXPECT_FALSE(parseCursor(bytes(cursor(2, 2, 2, 1, 0, px))));      // hotspot outside
+    EXPECT_FALSE(parseCursor(bytes(cursor(2, 2, 2, 1, 0, px))));  // hotspot outside
     EXPECT_FALSE(parseCursor(bytes(cursor(0, 2, 0, 0, 0, px))));
     EXPECT_FALSE(parseCursor(bytes(cursor(2, 2, 0, 0, 0, px + "x"))));
     EXPECT_FALSE(parseCursor(bytes(cursor(2, 2, 0, 0, 3, px))));
@@ -257,8 +308,12 @@ TEST(StreamFramer, InterleavesLinesAndBinaryMessagesAtAnyChunking) {
     ASSERT_TRUE(e.addRect(Rect{0, 0, 4, 4}, p.data(), 16));
     const std::string frame = e.finish(true);
     std::string unknown;  // unknown binary type: delivered so the caller can skip it
-    unknown += static_cast<char>(kBinaryMagic0); unknown += static_cast<char>(kBinaryMagic1); unknown += '\x63'; unknown += '\0';
-    put32(unknown, 3); unknown += "abc";
+    unknown += static_cast<char>(kBinaryMagic0);
+    unknown += static_cast<char>(kBinaryMagic1);
+    unknown += '\x63';
+    unknown += '\0';
+    put32(unknown, 3);
+    unknown += "abc";
     const std::string stream = "{\"a\":1}\n" + frame + frame + "\r\n{\"b\":2}\r\n" + unknown + "\n\n{\"c\":3}\n";
     for (std::size_t chunk : {std::size_t{1}, std::size_t{3}, std::size_t{7}, stream.size()}) {
         StreamFramer f;
@@ -267,16 +322,20 @@ TEST(StreamFramer, InterleavesLinesAndBinaryMessagesAtAnyChunking) {
         for (std::size_t off = 0; off < stream.size(); off += chunk) {
             ASSERT_TRUE(f.feed(std::string_view(stream).substr(off, chunk)));
             while (auto item = f.next()) {
-                if (auto* line = std::get_if<std::string>(&*item)) got.push_back("L:" + *line);
+                if (auto* line = std::get_if<std::string>(&*item))
+                    got.push_back("L:" + *line);
                 else {
                     const auto& b = std::get<BinaryMessage>(*item);
                     got.push_back("B" + std::to_string(b.type) + ":" + std::to_string(b.payload.size()));
-                    if (b.type == 1) { EXPECT_TRUE(parseWindowFrame(bytes(b.payload))); }
+                    if (b.type == 1) {
+                        EXPECT_TRUE(parseWindowFrame(bytes(b.payload)));
+                    }
                 }
             }
         }
         const std::string fsz = std::to_string(frame.size() - kBinaryHeaderBytes);
-        EXPECT_EQ(got, (std::vector<std::string>{"L:{\"a\":1}", "B1:" + fsz, "B1:" + fsz, "L:{\"b\":2}", "B99:3", "L:{\"c\":3}"}))
+        EXPECT_EQ(got, (std::vector<std::string>{"L:{\"a\":1}", "B1:" + fsz, "B1:" + fsz, "L:{\"b\":2}", "B99:3",
+                                                 "L:{\"c\":3}"}))
             << "chunk " << chunk;
         EXPECT_FALSE(f.failed());
     }
@@ -285,11 +344,19 @@ TEST(StreamFramer, InterleavesLinesAndBinaryMessagesAtAnyChunking) {
 TEST(StreamFramer, HostileStreamsFail) {
     auto header = [](unsigned magic1, unsigned reserved, unsigned len) {
         std::string s;
-        s += static_cast<char>(kBinaryMagic0); s += static_cast<char>(magic1); s += '\1'; s += static_cast<char>(reserved);
+        s += static_cast<char>(kBinaryMagic0);
+        s += static_cast<char>(magic1);
+        s += '\1';
+        s += static_cast<char>(reserved);
         put32(s, len);
         return s;
     };
-    struct Case { const char* name; std::string data; bool binary; ErrorCode code; };
+    struct Case {
+        const char* name;
+        std::string data;
+        bool binary;
+        ErrorCode code;
+    };
     const std::vector<Case> cases = {
         {"bad second magic byte", header('X', 0, 4) + "abcd", true, ErrorCode::ProtocolError},
         {"reserved byte set", header(kBinaryMagic1, 1, 4) + "abcd", true, ErrorCode::ProtocolError},
@@ -300,14 +367,16 @@ TEST(StreamFramer, HostileStreamsFail) {
     };
     for (const auto& c : cases) {
         StreamFramer f(1024, 4096);
-        if (c.binary) f.enableBinary();
+        if (c.binary)
+            f.enableBinary();
         ASSERT_TRUE(f.feed(c.data)) << c.name;
         EXPECT_FALSE(f.next()) << c.name;
         ASSERT_TRUE(f.failed()) << c.name;
         EXPECT_EQ(f.error().code, c.code) << c.name;
         EXPECT_FALSE(f.feed("{}\n")) << c.name;  // stays failed
     }
-    // Before binary is negotiated a 0xF5 byte is just (invalid) text: it comes out as a line for the JSON parser to reject.
+    // Before binary is negotiated a 0xF5 byte is just (invalid) text: it comes out as a line for the JSON parser to
+    // reject.
     StreamFramer text(1024, 4096);
     ASSERT_TRUE(text.feed(header(kBinaryMagic1, 0, 0) + "\n"));
     auto item = text.next();

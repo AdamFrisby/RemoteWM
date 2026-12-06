@@ -24,18 +24,19 @@
 namespace remotewm::stream {
 
 struct QuicOptions {
-    std::string certFile, keyFile;          // own identity (PEM); key file must be 0600
-    std::string peerFingerprintSha256;      // lowercase hex of the peer's DER certificate; required
-    std::string cc = "cubic";               // cubic | bbr | reno
-    bool videoStreams = false;              // stream per frame (reset when stale) instead of DATAGRAM
-    bool inputDatagrams = false;            // Input as DATAGRAM + app redundancy instead of a stream
+    std::string certFile, keyFile;      // own identity (PEM); key file must be 0600
+    std::string peerFingerprintSha256;  // lowercase hex of the peer's DER certificate; required
+    std::string cc = "cubic";           // cubic | bbr | reno
+    bool videoStreams = false;          // stream per frame (reset when stale) instead of DATAGRAM
+    bool inputDatagrams = false;        // Input as DATAGRAM + app redundancy instead of a stream
     std::uint64_t maxAckDelayNs = 1'000'000;
     std::uint64_t initialRttNs = 10'000'000;
 };
 
 class QuicTransport final : public Transport {
 public:
-    static Result<std::unique_ptr<QuicTransport>> listen(const std::string& bindAddress, std::uint16_t port, QuicOptions o);
+    static Result<std::unique_ptr<QuicTransport>> listen(const std::string& bindAddress, std::uint16_t port,
+                                                         QuicOptions o);
     static Result<std::unique_ptr<QuicTransport>> connect(const std::string& host, std::uint16_t port, QuicOptions o);
     ~QuicTransport() override;
 

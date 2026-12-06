@@ -1,12 +1,11 @@
 #pragma once
 // Per-user local IPC listener (design 24.1): socket under a 0700 directory, socket
 // mode 0600, stale-socket cleanup, peers of other uids rejected before any byte is read.
-#include <cstdint>
-#include <optional>
-
 #include <QLocalServer>
 #include <QObject>
 #include <QString>
+#include <cstdint>
+#include <optional>
 
 #include "remotewm/base/result.h"
 #include "remotewm/ipc/connection.h"

@@ -1,14 +1,9 @@
-#include <atomic>
-#include <cstring>
-#include <functional>
-#include <thread>
-#include <memory>
 #include <fcntl.h>
+#include <gtest/gtest.h>
 #include <poll.h>
-#include <span>
 #include <sys/socket.h>
-#include <sys/uio.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -17,10 +12,14 @@
 #include <QFile>
 #include <QLocalSocket>
 #include <QTemporaryDir>
-#include <gtest/gtest.h>
+#include <atomic>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <span>
+#include <thread>
 
 #include "core_api.pb.h"
-#include "worker_control.pb.h"
 #include "remotewm/ipc/auth.h"
 #include "remotewm/ipc/client.h"
 #include "remotewm/ipc/connection.h"
@@ -28,6 +27,7 @@
 #include "remotewm/ipc/framing.h"
 #include "remotewm/ipc/paths.h"
 #include "remotewm/ipc/server.h"
+#include "worker_control.pb.h"
 
 using namespace remotewm;
 using namespace remotewm::ipc;
@@ -38,7 +38,8 @@ bool spinUntil(const std::function<bool()>& pred, int timeoutMs = 3000) {
     QElapsedTimer t;
     t.start();
     while (!pred()) {
-        if (t.elapsed() > timeoutMs) return false;
+        if (t.elapsed() > timeoutMs)
+            return false;
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
@@ -71,7 +72,8 @@ TEST(Framing, RoundTripByteByByteAndCoalesced) {
 
     FrameDecoder d;
     const QByteArray all = *fa + *fb;
-    for (qsizetype i = 0; i < all.size(); ++i) ASSERT_TRUE(d.feed(all.constData() + i, 1));
+    for (qsizetype i = 0; i < all.size(); ++i)
+        ASSERT_TRUE(d.feed(all.constData() + i, 1));
     ASSERT_TRUE(d.hasFrame());
     auto pa = parseMessage<v1::ClientToCore>(d.takeFrame());
     auto pb = parseMessage<v1::ClientToCore>(d.takeFrame());
@@ -180,7 +182,7 @@ TEST(Auth, WorkerHelloTokenMismatchRejected) {
 TEST_F(Fixture, EndToEndRoundTripPermissionsAndPeerUid) {
     Server server;
     ASSERT_TRUE(server.listen(sock()));
-    struct stat st {};
+    struct stat st{};
     ASSERT_EQ(::stat(QFile::encodeName(sock()).constData(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0600u);
     ASSERT_EQ(::stat(QFile::encodeName(tmp.path() + "/remotewm").constData(), &st), 0);
@@ -212,7 +214,8 @@ TEST_F(Fixture, EndToEndRoundTripPermissionsAndPeerUid) {
     EXPECT_TRUE(serverSide->peerIsSameUser());
     EXPECT_TRUE(client.connection()->peerIsSameUser());
 
-    for (std::uint64_t i = 1; i <= 50; ++i) ASSERT_TRUE(client.send(makeInvoke(i, "tile.focus.slot")));
+    for (std::uint64_t i = 1; i <= 50; ++i)
+        ASSERT_TRUE(client.send(makeInvoke(i, "tile.focus.slot")));
     ASSERT_TRUE(spinUntil([&] { return replies.size() == 50; }));
     ASSERT_EQ(got.size(), 50u);
     EXPECT_EQ(got[49].request_id(), 50u);
@@ -321,9 +324,8 @@ TEST_F(Fixture, BlockingCallSkipsUnrelatedMessages) {
         v1::ClientToCore req;
         req.set_request_id(42);
         req.mutable_get_status();
-        result = client.call<v1::CoreToClient>(req, 3000, [](const v1::CoreToClient& m) {
-            return m.has_response() && m.response().request_id() == 42;
-        });
+        result = client.call<v1::CoreToClient>(
+            req, 3000, [](const v1::CoreToClient& m) { return m.has_response() && m.response().request_id() == 42; });
         // timeout path
         v1::ClientToCore silent;  // server replies to everything, so use a matcher that never accepts
         auto t = client.call<v1::CoreToClient>(req, 200, [](const v1::CoreToClient&) { return false; });
@@ -442,7 +444,8 @@ namespace {
 int openFdCount() {
     int n = 0;
     for (int fd = 0; fd < 4096; ++fd)
-        if (::fcntl(fd, F_GETFD) != -1) ++n;
+        if (::fcntl(fd, F_GETFD) != -1)
+            ++n;
     return n;
 }
 
@@ -457,7 +460,8 @@ void settle() {
 // receiver can verify by reading it to EOF.
 int tokenFd(const std::string& token) {
     int p[2];
-    if (::pipe2(p, O_CLOEXEC) != 0) return -1;
+    if (::pipe2(p, O_CLOEXEC) != 0)
+        return -1;
     EXPECT_EQ(::write(p[1], token.data(), token.size()), static_cast<ssize_t>(token.size()));
     ::close(p[1]);
     return p[0];
@@ -465,12 +469,14 @@ int tokenFd(const std::string& token) {
 
 // Consumes fd.
 std::string readToken(int fd) {
-    if (fd < 0) return "<bad fd>";
+    if (fd < 0)
+        return "<bad fd>";
     std::string out;
     char buf[128];
     for (;;) {
         const ssize_t n = ::read(fd, buf, sizeof(buf));
-        if (n <= 0) break;
+        if (n <= 0)
+            break;
         out.append(buf, static_cast<std::size_t>(n));
     }
     ::close(fd);
@@ -481,10 +487,14 @@ std::string tokenFor(char side, std::uint64_t id, std::size_t index) {
     return std::string(1, side) + ":" + std::to_string(id) + ":" + std::to_string(index);
 }
 
-std::size_t fdCountFor(std::uint64_t id) { return static_cast<std::size_t>(id % 5); }  // 0..4
+std::size_t fdCountFor(std::uint64_t id) {
+    return static_cast<std::size_t>(id % 5);
+}  // 0..4
 std::size_t paddingFor(std::uint64_t id) {
-    if (id % 23 == 0) return 700 * 1024;  // far beyond the socket buffer: forces partial writes
-    if (id % 7 == 0) return 90 * 1024;
+    if (id % 23 == 0)
+        return 700 * 1024;  // far beyond the socket buffer: forces partial writes
+    if (id % 7 == 0)
+        return 90 * 1024;
     return id % 64;
 }
 
@@ -493,11 +503,13 @@ template <typename Sender>
 bool sendTagged(Sender& sender, char side, std::uint64_t id) {
     int fds[kMaxFdsPerMessage];
     const std::size_t n = fdCountFor(id);
-    for (std::size_t i = 0; i < n; ++i) fds[i] = tokenFd(tokenFor(side, id, i));
+    for (std::size_t i = 0; i < n; ++i)
+        fds[i] = tokenFd(tokenFor(side, id, i));
     const auto m = makeInvoke(id, std::string(paddingFor(id), 'p'));
-    const bool ok = n == 0 && id % 2 ? sender.send(m).has_value()
-                                    : sender.sendWithFds(m, std::span<const int>(fds, n)).has_value();
-    for (std::size_t i = 0; i < n; ++i) ::close(fds[i]);  // the connection holds its own duplicates
+    const bool ok =
+        n == 0 && id % 2 ? sender.send(m).has_value() : sender.sendWithFds(m, std::span<const int>(fds, n)).has_value();
+    for (std::size_t i = 0; i < n; ++i)
+        ::close(fds[i]);  // the connection holds its own duplicates
     return ok;
 }
 
@@ -506,13 +518,18 @@ struct TaggedReceiver {
     std::uint64_t next = 1;
     int errors = 0;
     void operator()(const v1::ClientToCore& m, ReceivedFds& fds) {
-        if (m.request_id() != next) ++errors;  // strictly in order, nothing lost or duplicated
+        if (m.request_id() != next)
+            ++errors;  // strictly in order, nothing lost or duplicated
         next = m.request_id() + 1;
-        if (m.invoke_command().command_id().size() != paddingFor(m.request_id())) ++errors;
-        if (fds.size() != fdCountFor(m.request_id())) ++errors;
+        if (m.invoke_command().command_id().size() != paddingFor(m.request_id()))
+            ++errors;
+        if (fds.size() != fdCountFor(m.request_id()))
+            ++errors;
         for (std::size_t i = 0; i < fds.size(); ++i) {
-            if (i % 2 == 1 && m.request_id() % 3 == 0) continue;  // leave some unclaimed on purpose
-            if (readToken(fds.take(i)) != tokenFor(side, m.request_id(), i)) ++errors;
+            if (i % 2 == 1 && m.request_id() % 3 == 0)
+                continue;  // leave some unclaimed on purpose
+            if (readToken(fds.take(i)) != tokenFor(side, m.request_id(), i))
+                ++errors;
         }
     }
 };
@@ -537,14 +554,16 @@ struct RawPeer {
             ++messages;
             ReceivedFds fds = conn->takeReceivedFds();
             fdCounts.push_back(fds.size());
-            for (std::size_t i = 0; i < fds.size(); ++i) tokens.push_back(readToken(fds.take(i)));
+            for (std::size_t i = 0; i < fds.size(); ++i)
+                tokens.push_back(readToken(fds.take(i)));
         });
         QObject::connect(conn.get(), &Connection::protocolError, [this] { ++errors; });
         QObject::connect(conn.get(), &Connection::disconnected, [this] { ++disconnects; });
     }
     ~RawPeer() { closeRaw(); }
     void closeRaw() {
-        if (raw >= 0) ::close(raw);
+        if (raw >= 0)
+            ::close(raw);
         raw = -1;
     }
     // One sendmsg: `bytes` with `fds` attached. Returns bytes written.
@@ -575,11 +594,13 @@ QByteArray rawFrame(std::uint64_t id, std::size_t declaredFds, const std::string
 
 std::vector<int> tokenFds(std::size_t n, const std::string& prefix) {
     std::vector<int> v;
-    for (std::size_t i = 0; i < n; ++i) v.push_back(tokenFd(prefix + std::to_string(i)));
+    for (std::size_t i = 0; i < n; ++i)
+        v.push_back(tokenFd(prefix + std::to_string(i)));
     return v;
 }
 void closeAll(const std::vector<int>& v) {
-    for (int fd : v) ::close(fd);
+    for (int fd : v)
+        ::close(fd);
 }
 
 }  // namespace
@@ -589,8 +610,8 @@ TEST(Framing, FdCountInHeader) {
     const auto with3 = encodeFrame(makeInvoke(1, "a"), kDefaultMaxMessageBytes, 3);
     ASSERT_TRUE(plain && with3);
     EXPECT_EQ(plain->mid(0, 3), with3->mid(0, 3));
-    EXPECT_EQ(static_cast<unsigned char>(plain->at(3)), 0u);         // fd-less frames: unchanged wire format
-    EXPECT_EQ(static_cast<unsigned char>(with3->at(3)), 3u << 5);    // bits 29..31
+    EXPECT_EQ(static_cast<unsigned char>(plain->at(3)), 0u);       // fd-less frames: unchanged wire format
+    EXPECT_EQ(static_cast<unsigned char>(with3->at(3)), 3u << 5);  // bits 29..31
     EXPECT_EQ(encodeFrame(makeInvoke(1, "a"), kDefaultMaxMessageBytes, 5).error().code, ErrorCode::InvalidArgument);
 
     FrameDecoder d;
@@ -703,37 +724,40 @@ TEST(FdTransport, PartialWriteCarriesFdsOnceAndInOrder) {
         std::size_t offset = 0;
         std::vector<v1::ClientToCore> got;
         std::vector<char> buf(256 * 1024);
-        ASSERT_TRUE(spinUntil([&] {
-            for (;;) {
-                iovec iov{buf.data(), buf.size()};
-                alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * 8)];
-                msghdr msg{};
-                msg.msg_iov = &iov;
-                msg.msg_iovlen = 1;
-                msg.msg_control = control;
-                msg.msg_controllen = sizeof(control);
-                const ssize_t n = ::recvmsg(peer.raw, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
-                if (n <= 0) break;
-                for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
-                    const std::size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-                    for (std::size_t i = 0; i < count; ++i) {
-                        int fd;
-                        std::memcpy(&fd, CMSG_DATA(c) + i * sizeof(int), sizeof(int));
-                        arrivals.emplace_back(offset, fd);
+        ASSERT_TRUE(spinUntil(
+            [&] {
+                for (;;) {
+                    iovec iov{buf.data(), buf.size()};
+                    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * 8)];
+                    msghdr msg{};
+                    msg.msg_iov = &iov;
+                    msg.msg_iovlen = 1;
+                    msg.msg_control = control;
+                    msg.msg_controllen = sizeof(control);
+                    const ssize_t n = ::recvmsg(peer.raw, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+                    if (n <= 0)
+                        break;
+                    for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+                        const std::size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+                        for (std::size_t i = 0; i < count; ++i) {
+                            int fd;
+                            std::memcpy(&fd, CMSG_DATA(c) + i * sizeof(int), sizeof(int));
+                            arrivals.emplace_back(offset, fd);
+                        }
+                    }
+                    EXPECT_TRUE(dec.feed(buf.data(), static_cast<std::size_t>(n)));
+                    offset += static_cast<std::size_t>(n);
+                    while (dec.hasFrame()) {
+                        const std::size_t declared = dec.nextFrameFdCount();
+                        auto m = parseMessage<v1::ClientToCore>(dec.takeFrame());
+                        EXPECT_TRUE(m);
+                        EXPECT_EQ(declared, m->request_id() == 1 ? 2u : (m->request_id() == 2 ? 1u : 0u));
+                        got.push_back(*m);
                     }
                 }
-                EXPECT_TRUE(dec.feed(buf.data(), static_cast<std::size_t>(n)));
-                offset += static_cast<std::size_t>(n);
-                while (dec.hasFrame()) {
-                    const std::size_t declared = dec.nextFrameFdCount();
-                    auto m = parseMessage<v1::ClientToCore>(dec.takeFrame());
-                    EXPECT_TRUE(m);
-                    EXPECT_EQ(declared, m->request_id() == 1 ? 2u : (m->request_id() == 2 ? 1u : 0u));
-                    got.push_back(*m);
-                }
-            }
-            return got.size() == 3;
-        }, 20000));
+                return got.size() == 3;
+            },
+            20000));
         EXPECT_EQ(got[0].invoke_command().command_id().size(), big.size());
         EXPECT_EQ(got[1].invoke_command().command_id(), "secret-bearing");
         EXPECT_EQ(got[2].invoke_command().command_id(), "plain");
@@ -759,7 +783,8 @@ TEST(FdTransport, PartialWriteCarriesFdsOnceAndInOrder) {
         ASSERT_TRUE(peer.conn->sendSensitive(makeInvoke(5, "never written")));
         const std::uint64_t mid = Connection::sensitiveBytesWiped();
         peer.conn.reset();
-        EXPECT_EQ(Connection::sensitiveBytesWiped() - mid, kFrameHeaderBytes + makeInvoke(5, "never written").ByteSizeLong());
+        EXPECT_EQ(Connection::sensitiveBytesWiped() - mid,
+                  kFrameHeaderBytes + makeInvoke(5, "never written").ByteSizeLong());
     }
     settle();
     EXPECT_EQ(openFdCount(), before) << "descriptor leak";
@@ -809,7 +834,8 @@ TEST(FdTransport, FdCountCapAndInvalidDescriptors) {
         f[3] = static_cast<char>(5 << 5);
         EXPECT_GT(p.rawSend(f), 0);
     });
-    expectRejected("header declares a descriptor, none attached", [](RawPeer& p) { EXPECT_GT(p.rawSend(rawFrame(1, 1)), 0); });
+    expectRejected("header declares a descriptor, none attached",
+                   [](RawPeer& p) { EXPECT_GT(p.rawSend(rawFrame(1, 1)), 0); });
     expectRejected("header declares two descriptors, one attached", [](RawPeer& p) {
         const auto fds = tokenFds(1, "x");
         EXPECT_GT(p.rawSend(rawFrame(1, 2), fds), 0);
@@ -847,7 +873,8 @@ TEST(FdTransport, RawPeerSplitFramesAndPeerClosingMidMessage) {
         const auto a = tokenFds(2, "a"), b = tokenFds(4, "b");
         const QByteArray fa = rawFrame(1, 2), fplain = rawFrame(2, 0), fb = rawFrame(3, 4);
         ASSERT_EQ(peer.rawSend(fa.left(1), a), 1);
-        for (qsizetype i = 1; i < fa.size(); ++i) ASSERT_EQ(peer.rawSend(fa.mid(i, 1)), 1);
+        for (qsizetype i = 1; i < fa.size(); ++i)
+            ASSERT_EQ(peer.rawSend(fa.mid(i, 1)), 1);
         ASSERT_GT(peer.rawSend(fplain), 0);
         ASSERT_GT(peer.rawSend(fb, b), 0);
         closeAll(a);
@@ -910,7 +937,8 @@ TEST(FdTransport, RawPeerSplitFramesAndPeerClosingMidMessage) {
         ::close(helper.raw);
         helper.raw = pair->second;
         const auto fds = tokenFds(4, "u");
-        for (std::uint64_t i = 0; i < 50; ++i) ASSERT_GT(helper.rawSend(rawFrame(i, 4), fds), 0);
+        for (std::uint64_t i = 0; i < 50; ++i)
+            ASSERT_GT(helper.rawSend(rawFrame(i, 4), fds), 0);
         closeAll(fds);
         ASSERT_TRUE(spinUntil([&] { return seen == 50; }));
         EXPECT_TRUE(conn.takeReceivedFds().empty());
@@ -946,7 +974,8 @@ TEST_F(Fixture, BlockingReceiveAndCallKeepDescriptors) {
             Client client(sock());
             QObject::connect(&client, &Client::messageReceived, [&](const QByteArray&) {
                 ReceivedFds fds = client.takeReceivedFds();
-                if (fds.size() == 1) deferredToken = readToken(fds.take(0));
+                if (fds.size() == 1)
+                    deferredToken = readToken(fds.take(0));
             });
             v1::ClientToCore req;
             req.set_request_id(42);
@@ -964,8 +993,10 @@ TEST_F(Fixture, BlockingReceiveAndCallKeepDescriptors) {
             auto m1 = client.connection()->waitForMessageWithFds(3000);
             auto m2 = client.connection()->waitForMessageWithFds(3000);
             EXPECT_TRUE(m1 && m2);
-            if (m1 && m1->fds.size() == 1) blockingEvent = readToken(m1->fds.take(0));
-            if (m2 && m2->fds.size() == 1) blockingReply = readToken(m2->fds.take(0));
+            if (m1 && m1->fds.size() == 1)
+                blockingEvent = readToken(m1->fds.take(0));
+            if (m2 && m2->fds.size() == 1)
+                blockingReply = readToken(m2->fds.take(0));
 
             req.set_request_id(44);  // plain waitForMessage(): descriptors dropped, not leaked
             EXPECT_TRUE(client.send(req));

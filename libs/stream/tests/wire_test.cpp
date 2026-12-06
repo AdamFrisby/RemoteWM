@@ -1,6 +1,6 @@
-#include <gtest/gtest.h>
-
 #include "remotewm/stream/wire.h"
+
+#include <gtest/gtest.h>
 
 using namespace remotewm::stream;
 
@@ -24,7 +24,7 @@ TEST(StreamWire, VideoRoundTripAndStrictness) {
     m.push_back(0);
     EXPECT_FALSE(parseVideo(m));  // trailing byte
     m.pop_back();
-    m[3] = 3;                     // wrong k for this frame size
+    m[3] = 3;  // wrong k for this frame size
     EXPECT_FALSE(parseVideo(m));
 }
 
@@ -41,7 +41,11 @@ TEST(StreamWire, FeedbackInputStatusRoundTrip) {
     EXPECT_EQ(f2->lostFrames.size(), 2u);
 
     std::vector<InputEvent> ev(3);
-    for (std::size_t i = 0; i < ev.size(); ++i) { ev[i].seq = i + 10; ev[i].kind = InputKind::Key; ev[i].a = 0x61; }
+    for (std::size_t i = 0; i < ev.size(); ++i) {
+        ev[i].seq = i + 10;
+        ev[i].kind = InputKind::Key;
+        ev[i].a = 0x61;
+    }
     m.clear();
     serialize(m, ev);
     auto e2 = parseInput(m);

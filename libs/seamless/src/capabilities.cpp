@@ -6,57 +6,81 @@ namespace remotewm::seamless {
 
 const char* toString(SeamlessMode m) noexcept {
     switch (m) {
-        case SeamlessMode::Unsupported: return "unsupported";
-        case SeamlessMode::RegionCarved: return "region_carved";
-        case SeamlessMode::PerWindowCapture: return "per_window_capture";
-        case SeamlessMode::RailNative: return "rail_native";
+        case SeamlessMode::Unsupported:
+            return "unsupported";
+        case SeamlessMode::RegionCarved:
+            return "region_carved";
+        case SeamlessMode::PerWindowCapture:
+            return "per_window_capture";
+        case SeamlessMode::RailNative:
+            return "rail_native";
     }
     return "unsupported";
 }
 
 SeamlessMode seamlessModeFromString(std::string_view s) noexcept {
-    if (s == "region_carved") return SeamlessMode::RegionCarved;
-    if (s == "per_window_capture") return SeamlessMode::PerWindowCapture;
-    if (s == "rail_native") return SeamlessMode::RailNative;
+    if (s == "region_carved")
+        return SeamlessMode::RegionCarved;
+    if (s == "per_window_capture")
+        return SeamlessMode::PerWindowCapture;
+    if (s == "rail_native")
+        return SeamlessMode::RailNative;
     return SeamlessMode::Unsupported;
 }
 
 const char* toString(Provenance p) noexcept {
     switch (p) {
-        case Provenance::None: return "none";
-        case Provenance::AgentReported: return "agent_reported";
-        case Provenance::Negotiated: return "negotiated";
-        case Provenance::Verified: return "verified";
-        case Provenance::UserForced: return "user_forced";
+        case Provenance::None:
+            return "none";
+        case Provenance::AgentReported:
+            return "agent_reported";
+        case Provenance::Negotiated:
+            return "negotiated";
+        case Provenance::Verified:
+            return "verified";
+        case Provenance::UserForced:
+            return "user_forced";
     }
     return "none";
 }
 
 const char* toString(SeamlessAction a) noexcept {
     switch (a) {
-        case SeamlessAction::Focus: return "focus";
-        case SeamlessAction::Raise: return "raise";
-        case SeamlessAction::Close: return "close";
-        case SeamlessAction::MoveResize: return "move_resize";
-        case SeamlessAction::Minimise: return "minimise";
+        case SeamlessAction::Focus:
+            return "focus";
+        case SeamlessAction::Raise:
+            return "raise";
+        case SeamlessAction::Close:
+            return "close";
+        case SeamlessAction::MoveResize:
+            return "move_resize";
+        case SeamlessAction::Minimise:
+            return "minimise";
     }
     return "?";
 }
 
 bool SeamlessCapabilities::supports(SeamlessAction a) const noexcept {
-    if (mode == SeamlessMode::Unsupported) return false;
+    if (mode == SeamlessMode::Unsupported)
+        return false;
     switch (a) {
-        case SeamlessAction::Focus: return focus;
-        case SeamlessAction::Raise: return raise;
-        case SeamlessAction::Close: return close;
-        case SeamlessAction::MoveResize: return moveResize;
-        case SeamlessAction::Minimise: return minimise;
+        case SeamlessAction::Focus:
+            return focus;
+        case SeamlessAction::Raise:
+            return raise;
+        case SeamlessAction::Close:
+            return close;
+        case SeamlessAction::MoveResize:
+            return moveResize;
+        case SeamlessAction::Minimise:
+            return minimise;
     }
     return false;
 }
 
 Status SeamlessCapabilities::require(SeamlessAction a) const {
-    if (supports(a)) return {};
+    if (supports(a))
+        return {};
     return fail(ErrorCode::Unsupported, std::string("seamless action not supported: ") + toString(a));
 }
 
@@ -110,7 +134,8 @@ SeamlessCapabilities SeamlessCapabilities::fromAgent(SeamlessMode claimedMode, c
         c.limits.emplace_back(
             "Windows are cropped from the remote desktop image: a covered part of a window shows whatever is on top "
             "of it remotely. The focused window is raised to keep it fully visible.");
-        if (!c.occlusionFlags) c.limits.emplace_back("Agent does not flag overlapped windows.");
+        if (!c.occlusionFlags)
+            c.limits.emplace_back("Agent does not flag overlapped windows.");
         if (!c.focus || !c.raise)
             c.limits.emplace_back("Agent cannot focus/raise windows; input is not forwarded to seamless windows.");
     }
@@ -122,8 +147,10 @@ SeamlessCapabilities SeamlessCapabilities::fromAgent(SeamlessMode claimedMode, c
             "Input is injected into the single remote desktop session: the remote window is focused and raised "
             "first, and only one window per host can be interacted with at a time.");
     }
-    if (!c.close) c.limits.emplace_back("Closing a local window cannot close the remote window.");
-    if (!c.moveResize) c.limits.emplace_back("Local move/resize is not mirrored to the remote window.");
+    if (!c.close)
+        c.limits.emplace_back("Closing a local window cannot close the remote window.");
+    if (!c.moveResize)
+        c.limits.emplace_back("Local move/resize is not mirrored to the remote window.");
     return c;
 }
 

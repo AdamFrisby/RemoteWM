@@ -10,7 +10,8 @@ namespace enc = remotewm::rfb::encoding;
 namespace {
 
 // Feed a stream whole and byte-by-byte; both must give the same framebuffer.
-MemoryFrameSink::Snapshot decodeBoth(const Bytes& stream, unsigned w = 8, unsigned h = 8, PixelFormat pf = PixelFormat::canonical()) {
+MemoryFrameSink::Snapshot decodeBoth(const Bytes& stream, unsigned w = 8, unsigned h = 8,
+                                     PixelFormat pf = PixelFormat::canonical()) {
     Harness whole(w, h, pf), bytewise(w, h, pf);
     auto st = whole.feed(stream);
     EXPECT_TRUE(st.has_value()) << (st ? "" : st.error().message);
@@ -127,7 +128,8 @@ TEST(Decoder, HextileAllSubencodings) {
 TEST(Decoder, ZrleSubencodingsAndStreamPersistence) {
     Bytes t1;  // 4x2 rect, raw tile
     t1.u8(0);
-    for (unsigned i = 0; i < 8; ++i) t1.cpx(0x010000u * (i + 1));
+    for (unsigned i = 0; i < 8; ++i)
+        t1.cpx(0x010000u * (i + 1));
     Bytes t2;  // solid
     t2.u8(1).cpx(0x00FF00);
     Bytes t3;  // packed palette of 2, 4x2: rows 1010 / 0101
@@ -174,12 +176,30 @@ TEST(Decoder, ZrleSubencodingsAndStreamPersistence) {
 TEST(Decoder, ZrleMultiTileLongRuns) {
     ZStream z;
     Bytes t;  // 70x66 => tiles 64x64, 6x64, 64x2, 6x2
-    t.u8(128).cpx(0x123456).u8(255).u8(255).u8(255).u8(255).u8(255).u8(255).u8(255).u8(255).u8(255).u8(255).u8(255).u8(255).u8(255)
-        .u8(255).u8(255).u8(255).u8(15);  // run = 1 + 16*255 + 15 = 4096
+    t.u8(128)
+        .cpx(0x123456)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(255)
+        .u8(15);  // run = 1 + 16*255 + 15 = 4096
     t.u8(1).cpx(0x0A0B0C);
     t.u8(1).cpx(0x0D0E0F);
     t.u8(0);
-    for (unsigned i = 0; i < 12; ++i) t.cpx(i);
+    for (unsigned i = 0; i < 12; ++i)
+        t.cpx(i);
     const auto zd = z.deflateSync(t);
     Bytes s;
     s.update(1).rect(1, 1, 70, 66, enc::ZRLE).u32(static_cast<std::uint32_t>(zd.size())).raw(zd);
@@ -202,7 +222,8 @@ TEST(Decoder, TightFillBasicPaletteAndStreams) {
     s.update(1).rect(0, 2, 2, 1, enc::Tight).u8(0x00).tpx(0xFF0000).tpx(0x00FF00);
     // basic copy compressed on stream 0 (4x2 = 24 bytes)
     Bytes d;
-    for (unsigned i = 0; i < 8; ++i) d.tpx(0x000100u * (i + 1));
+    for (unsigned i = 0; i < 8; ++i)
+        d.tpx(0x000100u * (i + 1));
     auto zd = z0.deflateSync(d);
     s.update(1).rect(0, 3, 4, 2, enc::Tight).u8(0x00).u8(static_cast<unsigned>(zd.size())).raw(zd);
     // again on the same stream (persistence)
@@ -212,9 +233,19 @@ TEST(Decoder, TightFillBasicPaletteAndStreams) {
     s.update(1).rect(0, 5, 8, 2, enc::Tight).u8(0x50).u8(1).u8(1).tpx(0x000001).tpx(0x000002).u8(0xF0).u8(0x0F);
     // palette filter, 3 colours, 8x2 = 16 index bytes, compressed on stream 1
     Bytes idx;
-    for (unsigned i = 0; i < 16; ++i) idx.u8(i % 3);
+    for (unsigned i = 0; i < 16; ++i)
+        idx.u8(i % 3);
     zd = z1.deflateSync(idx);
-    s.update(1).rect(0, 7, 8, 2, enc::Tight).u8(0x50).u8(1).u8(2).tpx(0xA0).tpx(0xB0).tpx(0xC0).u8(static_cast<unsigned>(zd.size())).raw(zd);
+    s.update(1)
+        .rect(0, 7, 8, 2, enc::Tight)
+        .u8(0x50)
+        .u8(1)
+        .u8(2)
+        .tpx(0xA0)
+        .tpx(0xB0)
+        .tpx(0xC0)
+        .u8(static_cast<unsigned>(zd.size()))
+        .raw(zd);
     // stream 0 reset flag followed by a fresh zlib stream
     ZStream fresh;
     zd = fresh.deflateSync(d);
@@ -249,7 +280,10 @@ TEST(Decoder, TightThreeByteCompactLength) {
     ASSERT_GT(zd.size(), 16384u);
     Bytes s;
     s.update(1).rect(0, 0, 100, 80, enc::Tight).u8(0x00);
-    s.u8((zd.size() & 0x7F) | 0x80).u8(((zd.size() >> 7) & 0x7F) | 0x80).u8(static_cast<unsigned>(zd.size() >> 14)).raw(zd);
+    s.u8((zd.size() & 0x7F) | 0x80)
+        .u8(((zd.size() >> 7) & 0x7F) | 0x80)
+        .u8(static_cast<unsigned>(zd.size() >> 14))
+        .raw(zd);
     Harness h(100, 80);
     ASSERT_TRUE(h.feed(s).has_value());
     v = 12345 * 1664525u + 1013904223u;
@@ -274,10 +308,10 @@ TEST(Decoder, PseudoEncodingsCursorDesktopSizeLastRect) {
     EXPECT_EQ(f.cursor.hotspotX, 1);
     EXPECT_EQ(f.cursor.hotspotY, 2);
     ASSERT_EQ(f.cursor.pixels.size(), 4u);
-    EXPECT_EQ(f.cursor.pixels[0], 0xFFFFFFFFu);       // opaque
-    EXPECT_EQ(f.cursor.pixels[1], 0x00000000u);       // transparent
-    EXPECT_EQ(f.cursor.pixels[2], 0x00111111u);       // transparent
-    EXPECT_EQ(f.cursor.pixels[3], 0xFF222222u);       // opaque
+    EXPECT_EQ(f.cursor.pixels[0], 0xFFFFFFFFu);  // opaque
+    EXPECT_EQ(f.cursor.pixels[1], 0x00000000u);  // transparent
+    EXPECT_EQ(f.cursor.pixels[2], 0x00111111u);  // transparent
+    EXPECT_EQ(f.cursor.pixels[3], 0xFF222222u);  // opaque
     EXPECT_TRUE(h.session.capabilities().remoteCursor);
     EXPECT_EQ(h.session.capabilities().width, 16);
 }
@@ -287,12 +321,24 @@ TEST(Decoder, ExtendedDesktopSizeAndSetDesktopSize) {
     EXPECT_FALSE(h.session.capabilities().resize);
     EXPECT_EQ(h.session.requestDesktopSize(32, 16).error().code, remotewm::ErrorCode::Unsupported);
     Bytes s;
-    s.update(1).rect(0, 0, 8, 8, enc::ExtendedDesktopSize).u8(1).u8(0).u8(0).u8(0).u32(77).u16(0).u16(0).u16(8).u16(8).u32(0);
+    s.update(1)
+        .rect(0, 0, 8, 8, enc::ExtendedDesktopSize)
+        .u8(1)
+        .u8(0)
+        .u8(0)
+        .u8(0)
+        .u32(77)
+        .u16(0)
+        .u16(0)
+        .u16(8)
+        .u16(8)
+        .u32(0);
     ASSERT_TRUE(h.feed(s).has_value());
     EXPECT_TRUE(h.session.capabilities().resize);
     h.session.output().clear();
     ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
-    const Bytes expected = Bytes().u8(251).u8(0).u16(32).u16(16).u8(1).u8(0).u32(77).u16(0).u16(0).u16(32).u16(16).u32(0);
+    const Bytes expected =
+        Bytes().u8(251).u8(0).u16(32).u16(16).u8(1).u8(0).u32(77).u16(0).u16(0).u16(32).u16(16).u32(0);
     EXPECT_EQ(h.session.output(), static_cast<const std::vector<std::uint8_t>&>(expected));
     // server refuses (reason 1 = client, status 1 = prohibited): geometry unchanged, failure reported
     Bytes refuse;
@@ -304,7 +350,18 @@ TEST(Decoder, ExtendedDesktopSizeAndSetDesktopSize) {
     // server accepts a later request
     ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
     Bytes ok;
-    ok.update(1).rect(1, 0, 32, 16, enc::ExtendedDesktopSize).u8(1).u8(0).u8(0).u8(0).u32(77).u16(0).u16(0).u16(32).u16(16).u32(0);
+    ok.update(1)
+        .rect(1, 0, 32, 16, enc::ExtendedDesktopSize)
+        .u8(1)
+        .u8(0)
+        .u8(0)
+        .u8(0)
+        .u32(77)
+        .u16(0)
+        .u16(0)
+        .u16(32)
+        .u16(16)
+        .u32(0);
     ASSERT_TRUE(h.feed(ok).has_value());
     EXPECT_EQ(h.session.capabilities().width, 32);
     EXPECT_EQ(h.sink.snapshot().resizes, 2u);
@@ -316,7 +373,18 @@ namespace {
 // ExtendedDesktopSize pseudo-rectangle: x = reason (0 server, 1 this client, 2 other client), y = status.
 Bytes extDesktopSize(unsigned reason, unsigned status, unsigned w, unsigned h) {
     Bytes b;
-    b.update(1).rect(reason, status, w, h, enc::ExtendedDesktopSize).u8(1).u8(0).u8(0).u8(0).u32(77).u16(0).u16(0).u16(w).u16(h).u32(0);
+    b.update(1)
+        .rect(reason, status, w, h, enc::ExtendedDesktopSize)
+        .u8(1)
+        .u8(0)
+        .u8(0)
+        .u8(0)
+        .u32(77)
+        .u16(0)
+        .u16(0)
+        .u16(w)
+        .u16(h)
+        .u32(0);
     return b;
 }
 // A running 8x8 session whose server has advertised ExtendedDesktopSize.
@@ -330,10 +398,10 @@ struct ResizeHarness : Harness {
 
 TEST(DesktopSizeRequest, EveryRefusalStatusSettlesOnceWithTheCurrentSize) {
     const std::pair<unsigned, remotewm::ErrorCode> cases[] = {{1, remotewm::ErrorCode::PermissionDenied},
-                                                         {2, remotewm::ErrorCode::ResourceExhausted},
-                                                         {3, remotewm::ErrorCode::InvalidArgument},
-                                                         {4, remotewm::ErrorCode::Unknown},
-                                                         {0xFFFF, remotewm::ErrorCode::Unknown}};
+                                                              {2, remotewm::ErrorCode::ResourceExhausted},
+                                                              {3, remotewm::ErrorCode::InvalidArgument},
+                                                              {4, remotewm::ErrorCode::Unknown},
+                                                              {0xFFFF, remotewm::ErrorCode::Unknown}};
     for (const auto& [status, code] : cases) {
         ResizeHarness h;
         ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
@@ -348,7 +416,7 @@ TEST(DesktopSizeRequest, EveryRefusalStatusSettlesOnceWithTheCurrentSize) {
         EXPECT_EQ(o.serverStatus, status);
         EXPECT_EQ(o.requestedWidth, 32);
         EXPECT_EQ(o.requestedHeight, 16);
-        EXPECT_EQ(o.width, 8);   // geometry kept
+        EXPECT_EQ(o.width, 8);  // geometry kept
         EXPECT_EQ(o.height, 8);
         EXPECT_EQ(h.session.capabilities().width, 8);
         EXPECT_FALSE(h.session.desktopSizeRequestOutstanding());
@@ -486,7 +554,8 @@ TEST(DesktopSizeRequest, SessionFailureSettlesTheOutstandingRequest) {
         EXPECT_EQ(h.events.states.back(), SessionState::Failed);
     }
     {
-        ResizeHarness h;  // hostile reply: "accepted" with a size beyond the limits kills the session, still one outcome
+        ResizeHarness
+            h;  // hostile reply: "accepted" with a size beyond the limits kills the session, still one outcome
         ASSERT_TRUE(h.session.requestDesktopSize(32, 16).has_value());
         EXPECT_FALSE(h.feed(extDesktopSize(1, 0, 65535, 65535)).has_value());
         EXPECT_EQ(h.session.failure().kind, FailureKind::LimitExceeded);
@@ -504,11 +573,14 @@ TEST(Decoder, BellAndCutTextLatin1ToUtf8) {
     ASSERT_TRUE(h.feedByteWise(s).has_value());
     const auto f = h.sink.snapshot();
     EXPECT_EQ(f.bells, 1u);
-    EXPECT_EQ(f.cutText, "na\xC3\xAF" "f");
+    EXPECT_EQ(f.cutText,
+              "na\xC3\xAF"
+              "f");
 }
 
 namespace {
-constexpr std::uint32_t kText = 1u << 0, kCaps = 1u << 24, kRequest = 1u << 25, kPeek = 1u << 26, kNotify = 1u << 27, kProvide = 1u << 28;
+constexpr std::uint32_t kText = 1u << 0, kCaps = 1u << 24, kRequest = 1u << 25, kPeek = 1u << 26, kNotify = 1u << 27,
+                        kProvide = 1u << 28;
 // Server -> client extended clipboard message (ServerCutText with a negative length).
 Bytes extClip(std::uint32_t flags, const std::vector<std::uint8_t>& payload = {}) {
     Bytes b;
@@ -519,11 +591,15 @@ Bytes extClip(std::uint32_t flags, const std::vector<std::uint8_t>& payload = {}
 std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> clientExtClip(const std::vector<std::uint8_t>& out) {
     std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> msgs;
     std::size_t i = 0;
-    auto u32 = [&](std::size_t o) { return (static_cast<std::uint32_t>(out[o]) << 24) | (out[o + 1] << 16) | (out[o + 2] << 8) | out[o + 3]; };
+    auto u32 = [&](std::size_t o) {
+        return (static_cast<std::uint32_t>(out[o]) << 24) | (out[o + 1] << 16) | (out[o + 2] << 8) | out[o + 3];
+    };
     while (i + 12 <= out.size() && out[i] == 6) {
         const std::uint32_t n = 0u - u32(i + 4);
-        if (n < 4 || i + 8 + n > out.size()) break;
-        msgs.emplace_back(u32(i + 8), std::vector<std::uint8_t>(out.begin() + static_cast<std::ptrdiff_t>(i + 12), out.begin() + static_cast<std::ptrdiff_t>(i + 8 + n)));
+        if (n < 4 || i + 8 + n > out.size())
+            break;
+        msgs.emplace_back(u32(i + 8), std::vector<std::uint8_t>(out.begin() + static_cast<std::ptrdiff_t>(i + 12),
+                                                                out.begin() + static_cast<std::ptrdiff_t>(i + 8 + n)));
         i += 8 + n;
     }
     EXPECT_EQ(i, out.size()) << "output is not a clean sequence of extended clipboard messages";
@@ -550,11 +626,13 @@ TEST(Decoder, ExtendedClipboardNegotiationAndUtf8BothWays) {
     EXPECT_FALSE(h.session.capabilities().clipboardUtf8);
     // Before the server's caps: legacy Latin-1 cut text.
     ASSERT_TRUE(h.session.clientCutText("x").has_value());
-    EXPECT_EQ(h.session.output(), static_cast<const std::vector<std::uint8_t>&>(Bytes().u8(6).u8(0).u8(0).u8(0).u32(1).u8('x')));
+    EXPECT_EQ(h.session.output(),
+              static_cast<const std::vector<std::uint8_t>&>(Bytes().u8(6).u8(0).u8(0).u8(0).u32(1).u8('x')));
     h.session.output().clear();
 
     // Server caps (as TigerVNC sends them: text, max unsolicited size 0) -> our caps, capability true.
-    ASSERT_TRUE(h.feedByteWise(extClip(kCaps | kText | kRequest | kPeek | kNotify | kProvide, {0, 0, 0, 0})).has_value());
+    ASSERT_TRUE(
+        h.feedByteWise(extClip(kCaps | kText | kRequest | kPeek | kNotify | kProvide, {0, 0, 0, 0})).has_value());
     EXPECT_TRUE(h.session.capabilities().clipboardUtf8);
     EXPECT_TRUE(h.events.caps.clipboardUtf8);
     auto out = clientExtClip(h.session.output());
@@ -594,11 +672,17 @@ TEST(Decoder, ExtendedClipboardNegotiationAndUtf8BothWays) {
     h.session.output().clear();
     {
         ZStream z;
-        const std::string text = "gr\xC3\xBC\xC3\x9F" "e\r\n" + kPolish + std::string(1, '\0');
+        const std::string text =
+            "gr\xC3\xBC\xC3\x9F"
+            "e\r\n" +
+            kPolish + std::string(1, '\0');
         const auto zdata = z.deflateSync(Bytes().u32(static_cast<std::uint32_t>(text.size())).str(text));
         ASSERT_TRUE(h.feedByteWise(extClip(kProvide | kText, zdata)).has_value());
     }
-    EXPECT_EQ(h.sink.snapshot().cutText, "gr\xC3\xBC\xC3\x9F" "e\n" + kPolish);
+    EXPECT_EQ(h.sink.snapshot().cutText,
+              "gr\xC3\xBC\xC3\x9F"
+              "e\n" +
+                  kPolish);
     // The server's announcement superseded our clipboard: a late request is not answered with stale text.
     ASSERT_TRUE(h.feed(extClip(kRequest | kText)).has_value());
     ASSERT_TRUE(h.feed(extClip(kPeek)).has_value());
@@ -646,7 +730,8 @@ TEST(Decoder, ExtendedClipboardNotAdvertisedOrUnusableFallsBackToLatin1) {
         Harness h(8, 8, PixelFormat::canonical(), cfg);
         Bytes s;
         s.u8(3).u8(0).u8(0).u8(0).u32(0u - 8u);
-        for (int i = 0; i < 8; ++i) s.u8(0);
+        for (int i = 0; i < 8; ++i)
+            s.u8(0);
         s.u8(2);
         (void)h.feed(s);  // 4 GiB "text" is skipped: the 8 bytes and the bell disappear into the skip
         EXPECT_EQ(h.session.state(), SessionState::Running);
@@ -669,7 +754,8 @@ TEST(Decoder, OversizedCutTextIsSkippedNotBuffered) {
     Harness h(8, 8, PixelFormat::canonical(), cfg);
     Bytes s;
     s.u8(3).u8(0).u8(0).u8(0).u32(1000);
-    for (int i = 0; i < 1000; ++i) s.u8('x');
+    for (int i = 0; i < 1000; ++i)
+        s.u8('x');
     s.u8(2);  // bell after the skipped text proves we stayed in sync
     ASSERT_TRUE(h.feed(s).has_value());
     EXPECT_EQ(h.sink.snapshot().cutText, "");

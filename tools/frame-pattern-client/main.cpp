@@ -27,7 +27,9 @@ using namespace remotewm::frame;
 namespace {
 
 volatile sig_atomic_t gStop = 0;
-void onSignal(int) { gStop = 1; }
+void onSignal(int) {
+    gStop = 1;
+}
 
 struct Canvas {
     std::span<std::byte> px;
@@ -65,18 +67,26 @@ void paintBars(const Canvas& c, Rect r) {
 void paintDigit(const Canvas& c, std::uint32_t x, std::uint32_t y, std::uint32_t s, int digit, std::uint32_t colour) {
     static constexpr std::uint8_t seg[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
     const std::uint8_t m = seg[digit % 10];
-    if (m & 0x01) c.fill({x, y, 4 * s, s}, colour);                  // a top
-    if (m & 0x02) c.fill({x + 3 * s, y, s, 4 * s}, colour);          // b upper right
-    if (m & 0x04) c.fill({x + 3 * s, y + 3 * s, s, 4 * s}, colour);  // c lower right
-    if (m & 0x08) c.fill({x, y + 6 * s, 4 * s, s}, colour);          // d bottom
-    if (m & 0x10) c.fill({x, y + 3 * s, s, 4 * s}, colour);          // e lower left
-    if (m & 0x20) c.fill({x, y, s, 4 * s}, colour);                  // f upper left
-    if (m & 0x40) c.fill({x, y + 3 * s, 4 * s, s}, colour);          // g middle
+    if (m & 0x01)
+        c.fill({x, y, 4 * s, s}, colour);  // a top
+    if (m & 0x02)
+        c.fill({x + 3 * s, y, s, 4 * s}, colour);  // b upper right
+    if (m & 0x04)
+        c.fill({x + 3 * s, y + 3 * s, s, 4 * s}, colour);  // c lower right
+    if (m & 0x08)
+        c.fill({x, y + 6 * s, 4 * s, s}, colour);  // d bottom
+    if (m & 0x10)
+        c.fill({x, y + 3 * s, s, 4 * s}, colour);  // e lower left
+    if (m & 0x20)
+        c.fill({x, y, s, 4 * s}, colour);  // f upper left
+    if (m & 0x40)
+        c.fill({x, y + 3 * s, 4 * s, s}, colour);  // g middle
 }
 
 Rect boxAt(std::uint64_t frame, std::uint32_t w, std::uint32_t h, std::uint32_t size) {
     auto bounce = [](std::uint64_t t, std::uint32_t range) -> std::uint32_t {
-        if (range == 0) return 0;
+        if (range == 0)
+            return 0;
         const std::uint64_t p = t % (2ull * range);
         return static_cast<std::uint32_t>(p < range ? p : 2ull * range - p);
     };
@@ -86,7 +96,8 @@ Rect boxAt(std::uint64_t frame, std::uint32_t w, std::uint32_t h, std::uint32_t 
 
 int runWriter(std::uint32_t width, std::uint32_t height, double fps, std::uint32_t buffers, std::uint64_t maxFrames,
               std::string name) {
-    if (name.empty()) name = "/remotewm-pattern-" + std::to_string(::getpid());
+    if (name.empty())
+        name = "/remotewm-pattern-" + std::to_string(::getpid());
     auto ring = FrameRingWriter::create(name, width, height, buffers);
     if (!ring) {
         std::fprintf(stderr, "remotewm-frame-pattern: create failed: %s\n", ring.error().message.c_str());
@@ -94,10 +105,10 @@ int runWriter(std::uint32_t width, std::uint32_t height, double fps, std::uint32
     }
     std::printf("%s\n", ring->name().c_str());
     std::fflush(stdout);
-    std::fprintf(stderr, "remotewm-frame-pattern: %ux%u stride %u, %u buffers, %.1f fps\n", width, height, ring->stride(),
-                 buffers, fps);
+    std::fprintf(stderr, "remotewm-frame-pattern: %ux%u stride %u, %u buffers, %.1f fps\n", width, height,
+                 ring->stride(), buffers, fps);
 
-    struct sigaction sa {};
+    struct sigaction sa{};
     sa.sa_handler = onSignal;
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
@@ -115,7 +126,8 @@ int runWriter(std::uint32_t width, std::uint32_t height, double fps, std::uint32
         Canvas c{ring->beginFrame(BeginMode::PreserveLatest), width, height, ring->stride()};
         std::vector<Rect> dirty;
         const bool first = frame == 0;
-        if (first) paintBars(c, {0, 0, width, height});
+        if (first)
+            paintBars(c, {0, 0, width, height});
 
         if (!prevBox.empty()) {  // erase the old box
             paintBars(c, prevBox);
@@ -162,11 +174,13 @@ int runReader(const std::string& name, const std::string& out, int waitMs) {
     for (int attempt = 0; attempt < 3 && !view; ++attempt) {
         while (!(view = ring->acquireLatest(AcquireMode::AllowRepeat)) && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        if (!view) break;
+        if (!view)
+            break;
         // Convert BGRX -> RGB while pinned, then verify the frame was not torn.
         std::vector<unsigned char> rgbData(std::size_t{view->width} * view->height * 3);
         for (std::uint32_t y = 0; y < view->height; ++y) {
-            const auto* row = reinterpret_cast<const unsigned char*>(view->pixels.data()) + std::size_t{y} * view->stride;
+            const auto* row =
+                reinterpret_cast<const unsigned char*>(view->pixels.data()) + std::size_t{y} * view->stride;
             unsigned char* dst = rgbData.data() + std::size_t{y} * view->width * 3;
             for (std::uint32_t x = 0; x < view->width; ++x) {
                 dst[x * 3 + 0] = row[x * 4 + 2];
@@ -188,7 +202,8 @@ int runReader(const std::string& name, const std::string& out, int waitMs) {
         }
         std::fprintf(f, "P6\n%u %u\n255\n", w, h);
         std::fwrite(rgbData.data(), 1, rgbData.size(), f);
-        if (f != stdout) std::fclose(f);
+        if (f != stdout)
+            std::fclose(f);
         std::fprintf(stderr, "remotewm-frame-pattern: frame %llu (%ux%u, t=%llu ns, published %llu, dropped %llu)\n",
                      static_cast<unsigned long long>(seq), w, h, static_cast<unsigned long long>(ts),
                      static_cast<unsigned long long>(ring->publishedFrame()),
@@ -219,19 +234,32 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         auto value = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
         const char* v = nullptr;
-        if (a == "--help" || a == "-h") return usage();
-        if (!(v = value())) return usage();
-        if (a == "--width") width = static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10));
-        else if (a == "--height") height = static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10));
-        else if (a == "--fps") fps = std::strtod(v, nullptr);
-        else if (a == "--buffers") buffers = static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10));
-        else if (a == "--frames") frames = std::strtoull(v, nullptr, 10);
-        else if (a == "--name") name = v;
-        else if (a == "--read") readName = v;
-        else if (a == "--out") out = v;
-        else if (a == "--wait-ms") waitMs = std::atoi(v);
-        else return usage();
+        if (a == "--help" || a == "-h")
+            return usage();
+        if (!(v = value()))
+            return usage();
+        if (a == "--width")
+            width = static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10));
+        else if (a == "--height")
+            height = static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10));
+        else if (a == "--fps")
+            fps = std::strtod(v, nullptr);
+        else if (a == "--buffers")
+            buffers = static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10));
+        else if (a == "--frames")
+            frames = std::strtoull(v, nullptr, 10);
+        else if (a == "--name")
+            name = v;
+        else if (a == "--read")
+            readName = v;
+        else if (a == "--out")
+            out = v;
+        else if (a == "--wait-ms")
+            waitMs = std::atoi(v);
+        else
+            return usage();
     }
-    if (!readName.empty()) return runReader(readName, out, waitMs);
+    if (!readName.empty())
+        return runReader(readName, out, waitMs);
     return runWriter(width, height, fps, buffers, frames, name);
 }

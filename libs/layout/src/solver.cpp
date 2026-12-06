@@ -7,46 +7,66 @@ namespace remotewm::layout {
 
 const char* toString(VisibilityTier t) noexcept {
     switch (t) {
-        case VisibilityTier::Focused: return "Focused";
-        case VisibilityTier::Visible: return "Visible";
-        case VisibilityTier::Thumbnail: return "Thumbnail";
-        case VisibilityTier::HiddenPersistent: return "HiddenPersistent";
+        case VisibilityTier::Focused:
+            return "Focused";
+        case VisibilityTier::Visible:
+            return "Visible";
+        case VisibilityTier::Thumbnail:
+            return "Thumbnail";
+        case VisibilityTier::HiddenPersistent:
+            return "HiddenPersistent";
     }
     return "HiddenPersistent";
 }
 const char* toString(CollapsePolicy p) noexcept {
     switch (p) {
-        case CollapsePolicy::CompactStrip: return "compact_strip";
-        case CollapsePolicy::OverviewOnly: return "overview_only";
-        case CollapsePolicy::TabStack: return "tab_stack";
+        case CollapsePolicy::CompactStrip:
+            return "compact_strip";
+        case CollapsePolicy::OverviewOnly:
+            return "overview_only";
+        case CollapsePolicy::TabStack:
+            return "tab_stack";
     }
     return "compact_strip";
 }
 const char* toString(StabilityPolicy p) noexcept {
     switch (p) {
-        case StabilityPolicy::StableCanvas: return "stable_canvas";
-        case StabilityPolicy::AdaptiveFocus: return "adaptive_focus";
-        case StabilityPolicy::WorkspaceBound: return "workspace_bound";
-        case StabilityPolicy::ExplicitMultiMonitor: return "explicit_multi_monitor";
+        case StabilityPolicy::StableCanvas:
+            return "stable_canvas";
+        case StabilityPolicy::AdaptiveFocus:
+            return "adaptive_focus";
+        case StabilityPolicy::WorkspaceBound:
+            return "workspace_bound";
+        case StabilityPolicy::ExplicitMultiMonitor:
+            return "explicit_multi_monitor";
     }
     return "stable_canvas";
 }
 const char* toString(RemapReason r) noexcept {
     switch (r) {
-        case RemapReason::None: return "none";
-        case RemapReason::ZoneMissing: return "zone_missing";
-        case RemapReason::DisplayMissing: return "display_missing";
-        case RemapReason::DisplacedByPrimary: return "displaced_by_primary";
-        case RemapReason::ShrunkForStrip: return "shrunk_for_strip";
-        case RemapReason::ClampedToDisplay: return "clamped_to_display";
-        case RemapReason::MinimumSize: return "minimum_size";
-        case RemapReason::CollapsedToOverview: return "collapsed_to_overview";
+        case RemapReason::None:
+            return "none";
+        case RemapReason::ZoneMissing:
+            return "zone_missing";
+        case RemapReason::DisplayMissing:
+            return "display_missing";
+        case RemapReason::DisplacedByPrimary:
+            return "displaced_by_primary";
+        case RemapReason::ShrunkForStrip:
+            return "shrunk_for_strip";
+        case RemapReason::ClampedToDisplay:
+            return "clamped_to_display";
+        case RemapReason::MinimumSize:
+            return "minimum_size";
+        case RemapReason::CollapsedToOverview:
+            return "collapsed_to_overview";
     }
     return "none";
 }
 
 void WorkspaceVariants::save(const TopologyProfileId& topology, WorkspaceLayout layout) {
-    if (!first_) first_ = layout.preferredTopology.value_or(topology);
+    if (!first_)
+        first_ = layout.preferredTopology.value_or(topology);
     variants_[topology] = std::move(layout);
 }
 const WorkspaceLayout* WorkspaceVariants::find(const TopologyProfileId& topology) const {
@@ -54,21 +74,26 @@ const WorkspaceLayout* WorkspaceVariants::find(const TopologyProfileId& topology
     return it == variants_.end() ? nullptr : &it->second;
 }
 const WorkspaceLayout* WorkspaceVariants::resolve(const TopologyProfileId& topology) const {
-    if (auto* v = find(topology)) return v;
+    if (auto* v = find(topology))
+        return v;
     if (first_)
-        if (auto* v = find(*first_)) return v;
+        if (auto* v = find(*first_))
+            return v;
     return variants_.empty() ? nullptr : &variants_.begin()->second;
 }
 
 const SolvedTile* SolvedLayout::find(const TileId& id) const {
     for (const auto& t : tiles)
-        if (t.id == id) return &t;
+        if (t.id == id)
+            return &t;
     return nullptr;
 }
 
 std::string tileLabel(std::string_view endpointName, std::string_view sourceLabel, std::string_view presentationAlias) {
-    if (!presentationAlias.empty()) return std::string(presentationAlias);
-    if (sourceLabel.empty()) return std::string(endpointName);
+    if (!presentationAlias.empty())
+        return std::string(presentationAlias);
+    if (sourceLabel.empty())
+        return std::string(endpointName);
     return std::string(endpointName) + " / " + std::string(sourceLabel);
 }
 
@@ -77,14 +102,18 @@ namespace {
 const Zone* lookupZone(const WorkspaceLayout& ws, const TopologyProfile& p, const TilePlacement& t) {
     if (!t.zoneId.isNil()) {
         for (const auto& z : ws.zones)
-            if (z.id == t.zoneId) return &z;
+            if (z.id == t.zoneId)
+                return &z;
         for (const auto& z : p.zones)
-            if (z.id == t.zoneId) return &z;
+            if (z.id == t.zoneId)
+                return &z;
     }
     for (const auto& z : ws.zones)
-        if (z.name == t.zone) return &z;
+        if (z.name == t.zone)
+            return &z;
     for (const auto& z : p.zones)
-        if (z.name == t.zone) return &z;
+        if (z.name == t.zone)
+            return &z;
     return nullptr;
 }
 
@@ -111,13 +140,16 @@ struct Work {
 }  // namespace
 
 Result<SolvedLayout> solve(const SolveInput& in) {
-    if (!in.workspace || !in.profile || !in.current) return fail(ErrorCode::InvalidArgument, "solve: missing input");
+    if (!in.workspace || !in.profile || !in.current)
+        return fail(ErrorCode::InvalidArgument, "solve: missing input");
     const WorkspaceLayout& ws = *in.workspace;
     const TopologyProfile& profile = *in.profile;
     const Topology& topo = *in.current;
-    if (topo.displays.empty()) return fail(ErrorCode::Unavailable, "solve: no displays");
+    if (topo.displays.empty())
+        return fail(ErrorCode::Unavailable, "solve: no displays");
     for (const auto& d : topo.displays)
-        if (d.logical.empty() || !(d.scale > 0)) return fail(ErrorCode::InvalidArgument, "solve: invalid display geometry");
+        if (d.logical.empty() || !(d.scale > 0))
+            return fail(ErrorCode::InvalidArgument, "solve: invalid display geometry");
 
     SolvedLayout out;
     out.match = in.match ? *in.match : matchProfile(profile, topo);
@@ -127,7 +159,8 @@ Result<SolvedLayout> solve(const SolveInput& in) {
 
     auto indexOfTile = [&](const TileId& id) -> int {
         for (std::size_t i = 0; i < n; ++i)
-            if (ws.tiles[i].id == id) return static_cast<int>(i);
+            if (ws.tiles[i].id == id)
+                return static_cast<int>(i);
         return -1;
     };
 
@@ -140,7 +173,8 @@ Result<SolvedLayout> solve(const SolveInput& in) {
         s.endpointAlias = t.endpointAlias;
         s.fit = t.fit;
         s.z = t.zOrder;
-        if (auto it = in.temp.availability.find(t.id); it != in.temp.availability.end()) s.availability = it->second;
+        if (auto it = in.temp.availability.find(t.id); it != in.temp.availability.end())
+            s.availability = it->second;
         const Zone* zone = lookupZone(ws, profile, t);
         if (!zone) {
             s.reason = RemapReason::ZoneMissing;
@@ -158,38 +192,46 @@ Result<SolvedLayout> solve(const SolveInput& in) {
         work[i].placed = work[i].display >= 0;
         work[i].spansDisplays = zone->display == kAllDisplays || zone->display.find('+') != std::string::npos;
         s.pip = zone->floating;
-        if (zone->floating) s.z += 1000;
+        if (zone->floating)
+            s.z += 1000;
     }
 
     // --- 2. primary tile (priority 1: keep primary endpoint visible) ---
     int primary = -1;
-    if (in.temp.focused) primary = indexOfTile(*in.temp.focused);
+    if (in.temp.focused)
+        primary = indexOfTile(*in.temp.focused);
     if (primary < 0 && !ws.policy.focusOnActivate.empty())
         for (std::size_t i = 0; i < n && primary < 0; ++i)
-            if (ws.tiles[i].endpointAlias == ws.policy.focusOnActivate) primary = static_cast<int>(i);
+            if (ws.tiles[i].endpointAlias == ws.policy.focusOnActivate)
+                primary = static_cast<int>(i);
     if (primary < 0) {
         for (std::size_t i = 0; i < n; ++i) {
-            if (!ws.tiles[i].visible) continue;
+            if (!ws.tiles[i].visible)
+                continue;
             if (primary < 0 || ws.tiles[i].priority > ws.tiles[static_cast<std::size_t>(primary)].priority)
                 primary = static_cast<int>(i);
         }
     }
-    if (primary >= 0) out.primary = ws.tiles[static_cast<std::size_t>(primary)].id;
+    if (primary >= 0)
+        out.primary = ws.tiles[static_cast<std::size_t>(primary)].id;
 
     // --- 3. remap orphans (§11.5) ---
     std::vector<std::size_t> orphans;
     for (std::size_t i = 0; i < n; ++i)
-        if (!work[i].placed && ws.tiles[i].visible) orphans.push_back(i);
+        if (!work[i].placed && ws.tiles[i].visible)
+            orphans.push_back(i);
     int target = topo.primaryIndex();
     if (!orphans.empty()) {
         out.remapped = true;
         const auto pi = static_cast<std::size_t>(std::max(primary, 0));
-        if (primary >= 0 && work[pi].placed) target = work[pi].display;
+        if (primary >= 0 && work[pi].placed)
+            target = work[pi].display;
         const Rect D = topo.displays[static_cast<std::size_t>(target)].logical;
         if (primary >= 0 && !work[pi].placed) {
             // Primary endpoint takes the main zone of the remaining display; its previous occupants make room.
             for (std::size_t i = 0; i < n; ++i) {
-                if (i == pi || !work[i].placed || work[i].display != target || !ws.tiles[i].visible) continue;
+                if (i == pi || !work[i].placed || work[i].display != target || !ws.tiles[i].visible)
+                    continue;
                 work[i].placed = false;
                 out.tiles[i].reason = RemapReason::DisplacedByPrimary;
                 out.tiles[i].reasonDetail = "made room for the primary endpoint";
@@ -201,7 +243,8 @@ Result<SolvedLayout> solve(const SolveInput& in) {
             std::erase(orphans, pi);
         }
         std::stable_sort(orphans.begin(), orphans.end(), [&](std::size_t a, std::size_t b) {
-            if (ws.tiles[a].priority != ws.tiles[b].priority) return ws.tiles[a].priority > ws.tiles[b].priority;
+            if (ws.tiles[a].priority != ws.tiles[b].priority)
+                return ws.tiles[a].priority > ws.tiles[b].priority;
             return a < b;  // preserve relative ordering (priority 6)
         });
         std::size_t stripCount = 0;
@@ -209,11 +252,14 @@ Result<SolvedLayout> solve(const SolveInput& in) {
             const double stripH = std::clamp(D.h * 0.22, std::min(120.0, D.h * 0.3), D.h * 0.3);
             const double slotW = std::max(stripH * 1.6, 160.0);
             const bool roomForMain = D.h - stripH >= std::min(ws.policy.minTile.h, D.h * 0.6);
-            if (roomForMain) stripCount = std::min<std::size_t>(orphans.size(), static_cast<std::size_t>(std::max(1.0, std::floor(D.w / slotW))));
+            if (roomForMain)
+                stripCount = std::min<std::size_t>(orphans.size(),
+                                                   static_cast<std::size_t>(std::max(1.0, std::floor(D.w / slotW))));
             if (stripCount > 0) {
                 const Rect main{D.x, D.y, D.w, D.h - stripH};
                 for (std::size_t i = 0; i < n; ++i) {
-                    if (!work[i].placed || work[i].display != target || work[i].spansDisplays) continue;
+                    if (!work[i].placed || work[i].display != target || work[i].spansDisplays)
+                        continue;
                     work[i].rect = resolve(normalise(intersect(work[i].rect, D), D), main);
                     if (out.tiles[i].reason == RemapReason::None) {
                         out.tiles[i].reason = RemapReason::ShrunkForStrip;
@@ -240,9 +286,12 @@ Result<SolvedLayout> solve(const SolveInput& in) {
             } else {
                 s.overviewOnly = true;
                 if (s.reason == RemapReason::None || ws.policy.collapse == CollapsePolicy::CompactStrip) {
-                    if (s.reasonDetail.empty()) s.reasonDetail = "collapsed to overview";
-                    else s.reasonDetail += "; collapsed to overview";
-                    if (s.reason == RemapReason::None) s.reason = RemapReason::CollapsedToOverview;
+                    if (s.reasonDetail.empty())
+                        s.reasonDetail = "collapsed to overview";
+                    else
+                        s.reasonDetail += "; collapsed to overview";
+                    if (s.reason == RemapReason::None)
+                        s.reason = RemapReason::CollapsedToOverview;
                 }
             }
         }
@@ -264,7 +313,8 @@ Result<SolvedLayout> solve(const SolveInput& in) {
             const int disp = work[mi].placed ? work[mi].display : target;
             const Rect D = topo.displays[static_cast<std::size_t>(disp)].logical;
             for (std::size_t i = 0; i < n; ++i)
-                if (i != mi && work[i].placed && work[i].display == disp) covered[i] = true;
+                if (i != mi && work[i].placed && work[i].display == disp)
+                    covered[i] = true;
             work[mi].placed = true;
             work[mi].display = disp;
             work[mi].rect = D;
@@ -276,12 +326,14 @@ Result<SolvedLayout> solve(const SolveInput& in) {
             std::size_t k = 0;
             for (const auto& pid : in.temp.pip) {
                 const int p = indexOfTile(pid);
-                if (p < 0 || p == m) continue;
+                if (p < 0 || p == m)
+                    continue;
                 const auto pidx = static_cast<std::size_t>(p);
                 const double w = D.w * 0.22, h = D.h * 0.22, margin = std::min(D.w, D.h) * 0.02;
                 work[pidx].placed = true;
                 work[pidx].display = disp;
-                work[pidx].rect = Rect{D.right() - margin - w, D.bottom() - (margin + h) * static_cast<double>(k + 1), w, h};
+                work[pidx].rect =
+                    Rect{D.right() - margin - w, D.bottom() - (margin + h) * static_cast<double>(k + 1), w, h};
                 covered[pidx] = false;
                 auto& ps = out.tiles[pidx];
                 ps.pip = ps.compact = ps.temporary = true;
@@ -321,7 +373,8 @@ Result<SolvedLayout> solve(const SolveInput& in) {
                 const Rect c = intersect(r, D);
                 if (!nearlyEqual(c, r, 1e-6)) {
                     r = c.empty() ? D : c;
-                    if (s.reason == RemapReason::None) s.reason = RemapReason::ClampedToDisplay;
+                    if (s.reason == RemapReason::None)
+                        s.reason = RemapReason::ClampedToDisplay;
                 }
                 if (!s.compact && !s.pip) {
                     const double minW = std::min(ws.policy.minTile.w, D.w), minH = std::min(ws.policy.minTile.h, D.h);
@@ -330,7 +383,8 @@ Result<SolvedLayout> solve(const SolveInput& in) {
                         r.h = std::max(r.h, minH);
                         r.x = std::clamp(r.x, D.x, D.right() - r.w);
                         r.y = std::clamp(r.y, D.y, D.bottom() - r.h);
-                        if (s.reason == RemapReason::None) s.reason = RemapReason::MinimumSize;
+                        if (s.reason == RemapReason::None)
+                            s.reason = RemapReason::MinimumSize;
                     }
                 }
             }
@@ -340,15 +394,20 @@ Result<SolvedLayout> solve(const SolveInput& in) {
             s.physical = toPixels(s.displayLocal, disp.scale);
         }
         s.visible = t.visible && w.placed && !covered[i] && !s.overviewOnly && !s.tabbed;
-        if (s.visible && isFocused) s.tier = VisibilityTier::Focused;
-        else if (s.visible) s.tier = in.temp.overview ? VisibilityTier::Thumbnail : VisibilityTier::Visible;
-        else if (s.overviewOnly || (in.temp.overview && t.visible)) s.tier = VisibilityTier::Thumbnail;
-        else s.tier = VisibilityTier::HiddenPersistent;
+        if (s.visible && isFocused)
+            s.tier = VisibilityTier::Focused;
+        else if (s.visible)
+            s.tier = in.temp.overview ? VisibilityTier::Thumbnail : VisibilityTier::Visible;
+        else if (s.overviewOnly || (in.temp.overview && t.visible))
+            s.tier = VisibilityTier::Thumbnail;
+        else
+            s.tier = VisibilityTier::HiddenPersistent;
     }
     // §27.4 step 8: focus survives only if the focused tile is still visible.
     if (in.temp.focused) {
         const auto* f = out.find(*in.temp.focused);
-        if (f && f->visible) out.focusHint = f->id;
+        if (f && f->visible)
+            out.focusHint = f->id;
     } else if (primary >= 0 && out.tiles[static_cast<std::size_t>(primary)].visible) {
         out.focusHint = out.tiles[static_cast<std::size_t>(primary)].id;
     }

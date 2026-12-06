@@ -21,7 +21,7 @@ struct PixelFormat {
     static PixelFormat rgb565(bool bigEndian);
     static PixelFormat bgr233();
 
-    bool valid() const noexcept;        // supported & internally consistent
+    bool valid() const noexcept;  // supported & internally consistent
     bool isCanonical() const noexcept;
     std::size_t bytesPerPixel() const noexcept { return bitsPerPixel / 8u; }
     // ZRLE CPIXEL (RFC 6143 §7.7.6): 3 bytes when 32bpp true-colour fits in 3 bytes.

@@ -47,13 +47,24 @@ class MemoryFrameSink : public IFrameSink {
 public:
     Result<FrameBuffer> resize(std::uint32_t w, std::uint32_t h, PixelFormat) override {
         std::lock_guard lk(m_);
-        w_ = w; h_ = h;
+        w_ = w;
+        h_ = h;
         px_.assign(static_cast<std::size_t>(w) * h * 4, 0);
         return FrameBuffer{px_.data(), w, h, w * 4};
     }
-    void damage(const Rect& r) override { std::lock_guard lk(m_); ++rects_; last_ = r; }
-    void frameComplete(const FrameInfo&) override { std::lock_guard lk(m_); ++frames_; }
-    void desktopResized(std::uint32_t, std::uint32_t) override { std::lock_guard lk(m_); ++resizes_; }
+    void damage(const Rect& r) override {
+        std::lock_guard lk(m_);
+        ++rects_;
+        last_ = r;
+    }
+    void frameComplete(const FrameInfo&) override {
+        std::lock_guard lk(m_);
+        ++frames_;
+    }
+    void desktopResized(std::uint32_t, std::uint32_t) override {
+        std::lock_guard lk(m_);
+        ++resizes_;
+    }
 
     struct Snapshot {
         std::uint32_t width = 0, height = 0;

@@ -31,26 +31,32 @@ public:
 
 protected:
     void dragEnterEvent(QDragEnterEvent* e) override {
-        if (e->mimeData()->hasUrls()) e->acceptProposedAction();
+        if (e->mimeData()->hasUrls())
+            e->acceptProposedAction();
     }
     void dragMoveEvent(QDragMoveEvent* e) override { e->acceptProposedAction(); }
     void dropEvent(QDropEvent* e) override {
         QElapsedTimer timer;
         timer.start();
-        const char* action = e->dropAction() == Qt::CopyAction ? "copy" : e->dropAction() == Qt::MoveAction ? "move"
-                             : e->dropAction() == Qt::LinkAction ? "link" : "?";
+        const char* action = e->dropAction() == Qt::CopyAction   ? "copy"
+                             : e->dropAction() == Qt::MoveAction ? "move"
+                             : e->dropAction() == Qt::LinkAction ? "link"
+                                                                 : "?";
         gLog += QStringLiteral("drop %1 action=%2 formats=%3\n")
                     .arg(QDateTime::currentMSecsSinceEpoch())
                     .arg(QString::fromLatin1(action))
                     .arg(e->mimeData()->formats().join(QLatin1Char(',')));
         const QList<QUrl> urls = e->mimeData()->urls();
-        for (const QUrl& u : urls) gLog += QStringLiteral("url %1\n").arg(u.toString(QUrl::FullyEncoded));
+        for (const QUrl& u : urls)
+            gLog += QStringLiteral("url %1\n").arg(u.toString(QUrl::FullyEncoded));
         e->acceptProposedAction();
         for (const QUrl& u : urls) {
-            if (!u.isLocalFile() || !QFileInfo(u.toLocalFile()).isFile()) continue;
+            if (!u.isLocalFile() || !QFileInfo(u.toLocalFile()).isFile())
+                continue;
             QFile f(u.toLocalFile());
             QByteArray data;
-            if (f.open(QIODevice::ReadOnly)) data = gRead >= 0 ? f.read(gRead) : f.readAll();
+            if (f.open(QIODevice::ReadOnly))
+                data = gRead >= 0 ? f.read(gRead) : f.readAll();
             gLog += QStringLiteral("read %1 %2 %3 %4\n")
                         .arg(data.size())
                         .arg(timer.elapsed())
@@ -72,10 +78,12 @@ protected:
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "xcb");
     QApplication app(argc, argv);
-    if (argc < 3) return 2;
+    if (argc < 3)
+        return 2;
     gReport = QString::fromLocal8Bit(argv[2]);
     for (int i = 3; i + 1 < argc; ++i)
-        if (QString::fromLatin1(argv[i]) == QStringLiteral("--read")) gRead = QString::fromLatin1(argv[i + 1]).toLongLong();
+        if (QString::fromLatin1(argv[i]) == QStringLiteral("--read"))
+            gRead = QString::fromLatin1(argv[i + 1]).toLongLong();
     Target w;
     w.setWindowTitle(QString::fromLocal8Bit(argv[1]));
     w.resize(320, 240);

@@ -26,6 +26,11 @@
 //     claims them (takeReceivedFds() / ReceivedFds::take()). Whatever is not claimed by the time the
 //     message handler returns is closed. Descriptors queued for sending are private duplicates,
 //     closed after transmission or when the connection goes away. Nothing leaks on any error path.
+#include <QByteArray>
+#include <QLocalSocket>
+#include <QObject>
+#include <QSocketNotifier>
+#include <QString>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -34,12 +39,6 @@
 #include <optional>
 #include <span>
 #include <vector>
-
-#include <QByteArray>
-#include <QLocalSocket>
-#include <QObject>
-#include <QSocketNotifier>
-#include <QString>
 
 #include "remotewm/base/result.h"
 #include "remotewm/ipc/framing.h"
@@ -86,7 +85,8 @@ public:
     // Transfers ownership of descriptor `index` to the caller (who must close it). -1 if out of
     // range or already taken.
     [[nodiscard]] int take(std::size_t index) noexcept {
-        if (index >= count_) return -1;
+        if (index >= count_)
+            return -1;
         const int fd = fds_[index];
         fds_[index] = -1;
         return fd;
@@ -187,17 +187,18 @@ public:
     // handler(const M&, ReceivedFds&). `context` must live in the connection's thread.
     template <typename M, typename F>
     QMetaObject::Connection onMessageWithFds(QObject* context, F handler) {
-        return connect(this, &Connection::messageReceived, context,
-                       [this, handler = std::move(handler)](const QByteArray& payload) mutable {
-                           ReceivedFds fds = takeReceivedFds();
-                           auto parsed = parseMessage<M>(payload);
-                           if (!parsed) {
-                               reject(QStringLiteral("malformed protobuf payload"));
-                               return;
-                           }
-                           handler(*parsed, fds);
-                       },
-                       Qt::DirectConnection);
+        return connect(
+            this, &Connection::messageReceived, context,
+            [this, handler = std::move(handler)](const QByteArray& payload) mutable {
+                ReceivedFds fds = takeReceivedFds();
+                auto parsed = parseMessage<M>(payload);
+                if (!parsed) {
+                    reject(QStringLiteral("malformed protobuf payload"));
+                    return;
+                }
+                handler(*parsed, fds);
+            },
+            Qt::DirectConnection);
     }
 
 signals:
@@ -226,9 +227,9 @@ private:
     void ensureNotifiers();
     Status enqueue(const google::protobuf::MessageLite* message, const QByteArray* payload, std::span<const int> fds,
                    bool sensitive);
-    bool writeSome();                           // false on a hard write error
-    ReadOutcome readSome(QString* violation);   // decodes into inbox_
-    void pump(bool readable);                   // notifier entry point
+    bool writeSome();                          // false on a hard write error
+    ReadOutcome readSome(QString* violation);  // decodes into inbox_
+    void pump(bool readable);                  // notifier entry point
     void dispatch();
     void scheduleDispatch();
     void handleClosed();
@@ -241,9 +242,9 @@ private:
     QSocketNotifier* writeNotifier_ = nullptr;
 
     FrameDecoder decoder_;
-    std::deque<int> rxFds_;             // received, not yet associated with a frame
+    std::deque<int> rxFds_;              // received, not yet associated with a frame
     std::deque<ReceivedMessage> inbox_;  // decoded, not yet delivered
-    ReceivedFds currentFds_;            // descriptors of the message being emitted
+    ReceivedFds currentFds_;             // descriptors of the message being emitted
     std::deque<OutFrame> out_;
     std::size_t pendingOutBytes_ = 0;
 

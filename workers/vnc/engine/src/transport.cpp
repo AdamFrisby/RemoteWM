@@ -28,8 +28,10 @@ bool sockaddrIsLoopback(const sockaddr* sa) {
     }
     if (sa->sa_family == AF_INET6) {
         const auto* in6 = reinterpret_cast<const sockaddr_in6*>(sa);
-        if (IN6_IS_ADDR_LOOPBACK(&in6->sin6_addr)) return true;
-        if (IN6_IS_ADDR_V4MAPPED(&in6->sin6_addr)) return in6->sin6_addr.s6_addr[12] == 127;
+        if (IN6_IS_ADDR_LOOPBACK(&in6->sin6_addr))
+            return true;
+        if (IN6_IS_ADDR_V4MAPPED(&in6->sin6_addr))
+            return in6->sin6_addr.s6_addr[12] == 127;
     }
     return false;
 }
@@ -47,7 +49,8 @@ Result<std::unique_ptr<TcpTransport>> TcpTransport::connect(const std::string& h
     std::string lastError = "no addresses";
     for (addrinfo* ai = res; ai != nullptr; ai = ai->ai_next) {
         const int fd = ::socket(ai->ai_family, ai->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, ai->ai_protocol);
-        if (fd < 0) continue;
+        if (fd < 0)
+            continue;
         int rc = ::connect(fd, ai->ai_addr, ai->ai_addrlen);
         if (rc < 0 && errno == EINPROGRESS) {
             pollfd pfd{fd, POLLOUT, 0};
@@ -61,7 +64,8 @@ Result<std::unique_ptr<TcpTransport>> TcpTransport::connect(const std::string& h
             socklen_t len = sizeof(err);
             ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
             rc = err == 0 && rc > 0 ? 0 : -1;
-            if (rc < 0) errno = err;
+            if (rc < 0)
+                errno = err;
         }
         if (rc < 0) {
             lastError = std::strerror(errno);
@@ -85,16 +89,21 @@ std::unique_ptr<TcpTransport> TcpTransport::adopt(int fd, bool loopback) {
 }
 
 TcpTransport::~TcpTransport() {
-    if (fd_ >= 0) ::close(fd_);
+    if (fd_ >= 0)
+        ::close(fd_);
 }
 
 Result<std::size_t> TcpTransport::read(std::span<std::uint8_t> buffer) {
     for (;;) {
         const ssize_t n = ::recv(fd_, buffer.data(), buffer.size(), 0);
-        if (n > 0) return static_cast<std::size_t>(n);
-        if (n == 0) return fail(ErrorCode::Unavailable, "connection closed by server");
-        if (errno == EINTR) continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK) return std::size_t{0};
+        if (n > 0)
+            return static_cast<std::size_t>(n);
+        if (n == 0)
+            return fail(ErrorCode::Unavailable, "connection closed by server");
+        if (errno == EINTR)
+            continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+            return std::size_t{0};
         return fail(ErrorCode::IoError, std::string("recv: ") + std::strerror(errno));
     }
 }
@@ -102,9 +111,12 @@ Result<std::size_t> TcpTransport::read(std::span<std::uint8_t> buffer) {
 Result<std::size_t> TcpTransport::write(std::span<const std::uint8_t> data) {
     for (;;) {
         const ssize_t n = ::send(fd_, data.data(), data.size(), MSG_NOSIGNAL);
-        if (n >= 0) return static_cast<std::size_t>(n);
-        if (errno == EINTR) continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK) return std::size_t{0};
+        if (n >= 0)
+            return static_cast<std::size_t>(n);
+        if (errno == EINTR)
+            continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+            return std::size_t{0};
         return fail(ErrorCode::IoError, std::string("send: ") + std::strerror(errno));
     }
 }
@@ -117,8 +129,10 @@ struct TlsTransport::Impl {
     BIO* rbio = nullptr;  // owned by ssl
     BIO* wbio = nullptr;  // owned by ssl
     ~Impl() {
-        if (ssl) SSL_free(ssl);
-        if (ctx) SSL_CTX_free(ctx);
+        if (ssl)
+            SSL_free(ssl);
+        if (ctx)
+            SSL_CTX_free(ctx);
     }
 };
 
@@ -126,7 +140,8 @@ namespace {
 std::string sslError(const char* what) {
     char buf[256] = "unknown";
     const unsigned long e = ERR_get_error();
-    if (e != 0) ERR_error_string_n(e, buf, sizeof(buf));
+    if (e != 0)
+        ERR_error_string_n(e, buf, sizeof(buf));
     ERR_clear_error();
     return std::string(what) + ": " + buf;
 }
@@ -142,7 +157,8 @@ Result<std::unique_ptr<TlsTransport>> TlsTransport::wrap(std::unique_ptr<ITransp
     t->mode_ = mode;
     auto& im = *t->impl_;
     im.ctx = SSL_CTX_new(TLS_client_method());
-    if (!im.ctx) return fail(ErrorCode::Internal, sslError("SSL_CTX_new"));
+    if (!im.ctx)
+        return fail(ErrorCode::Internal, sslError("SSL_CTX_new"));
     SSL_CTX_set_min_proto_version(im.ctx, TLS1_2_VERSION);
     // Identity is decided by certificate pinning in the session layer, not the web PKI.
     SSL_CTX_set_verify(im.ctx, SSL_VERIFY_NONE, nullptr);
@@ -155,13 +171,16 @@ Result<std::unique_ptr<TlsTransport>> TlsTransport::wrap(std::unique_ptr<ITransp
         SSL_CTX_set_default_verify_paths(im.ctx);
     }
     im.ssl = SSL_new(im.ctx);
-    if (!im.ssl) return fail(ErrorCode::Internal, sslError("SSL_new"));
+    if (!im.ssl)
+        return fail(ErrorCode::Internal, sslError("SSL_new"));
     im.rbio = BIO_new(BIO_s_mem());
     im.wbio = BIO_new(BIO_s_mem());
     SSL_set_bio(im.ssl, im.rbio, im.wbio);
     SSL_set_connect_state(im.ssl);
-    if (!serverName.empty() && mode == TlsMode::X509) SSL_set_tlsext_host_name(im.ssl, serverName.c_str());
-    if (auto st = t->driveHandshake(); !st) return std::unexpected(st.error());
+    if (!serverName.empty() && mode == TlsMode::X509)
+        SSL_set_tlsext_host_name(im.ssl, serverName.c_str());
+    if (auto st = t->driveHandshake(); !st)
+        return std::unexpected(st.error());
     return t;
 }
 
@@ -170,7 +189,8 @@ Status TlsTransport::flush() {
     for (;;) {
         if (pendingOut_.empty()) {
             const std::size_t pending = BIO_ctrl_pending(im.wbio);
-            if (pending == 0) break;
+            if (pending == 0)
+                break;
             pendingOut_.resize(pending);
             const int n = BIO_read(im.wbio, pendingOut_.data(), static_cast<int>(pending));
             if (n <= 0) {
@@ -180,10 +200,13 @@ Status TlsTransport::flush() {
             pendingOut_.resize(static_cast<std::size_t>(n));
         }
         auto w = inner_->write(pendingOut_);
-        if (!w) return std::unexpected(w.error());
-        if (*w == 0) break;
+        if (!w)
+            return std::unexpected(w.error());
+        if (*w == 0)
+            break;
         pendingOut_.erase(pendingOut_.begin(), pendingOut_.begin() + static_cast<std::ptrdiff_t>(*w));
-        if (!pendingOut_.empty()) break;
+        if (!pendingOut_.empty())
+            break;
     }
     return inner_->flush();
 }
@@ -191,15 +214,19 @@ Status TlsTransport::flush() {
 Status TlsTransport::pumpIn() {
     std::uint8_t buf[16384];
     auto n = inner_->read(buf);
-    if (!n) return std::unexpected(n.error());
-    if (*n > 0) BIO_write(impl_->rbio, buf, static_cast<int>(*n));
+    if (!n)
+        return std::unexpected(n.error());
+    if (*n > 0)
+        BIO_write(impl_->rbio, buf, static_cast<int>(*n));
     return {};
 }
 
 Status TlsTransport::driveHandshake() {
-    if (handshakeDone_) return {};
+    if (handshakeDone_)
+        return {};
     const int rc = SSL_do_handshake(impl_->ssl);
-    if (rc == 1) handshakeDone_ = true;
+    if (rc == 1)
+        handshakeDone_ = true;
     else {
         const int err = SSL_get_error(impl_->ssl, rc);
         if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) {
@@ -213,31 +240,41 @@ Status TlsTransport::driveHandshake() {
 Result<std::size_t> TlsTransport::read(std::span<std::uint8_t> buffer) {
     Status pumped = pumpIn();
     if (!handshakeDone_) {
-        if (auto st = driveHandshake(); !st) return std::unexpected(st.error());
+        if (auto st = driveHandshake(); !st)
+            return std::unexpected(st.error());
         if (!handshakeDone_) {
-            if (!pumped) return std::unexpected(pumped.error());
+            if (!pumped)
+                return std::unexpected(pumped.error());
             return std::size_t{0};
         }
     }
     const int n = SSL_read(impl_->ssl, buffer.data(), static_cast<int>(std::min<std::size_t>(buffer.size(), 1 << 30)));
-    if (auto st = flush(); !st) return std::unexpected(st.error());
-    if (n > 0) return static_cast<std::size_t>(n);
+    if (auto st = flush(); !st)
+        return std::unexpected(st.error());
+    if (n > 0)
+        return static_cast<std::size_t>(n);
     const int err = SSL_get_error(impl_->ssl, n);
     if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
         ERR_clear_error();
-        if (!pumped) return std::unexpected(pumped.error());
+        if (!pumped)
+            return std::unexpected(pumped.error());
         return std::size_t{0};
     }
-    if (err == SSL_ERROR_ZERO_RETURN) return fail(ErrorCode::Unavailable, "TLS connection closed by server");
-    if (!pumped) return std::unexpected(pumped.error());
+    if (err == SSL_ERROR_ZERO_RETURN)
+        return fail(ErrorCode::Unavailable, "TLS connection closed by server");
+    if (!pumped)
+        return std::unexpected(pumped.error());
     return fail(ErrorCode::ProtocolError, sslError("TLS read failed"));
 }
 
 Result<std::size_t> TlsTransport::write(std::span<const std::uint8_t> data) {
-    if (!handshakeDone_ || data.empty()) return std::size_t{0};
+    if (!handshakeDone_ || data.empty())
+        return std::size_t{0};
     if (pendingOut_.size() > (1u << 20)) {  // back-pressure
-        if (auto st = flush(); !st) return std::unexpected(st.error());
-        if (pendingOut_.size() > (1u << 20)) return std::size_t{0};
+        if (auto st = flush(); !st)
+            return std::unexpected(st.error());
+        if (pendingOut_.size() > (1u << 20))
+            return std::size_t{0};
     }
     const int n = SSL_write(impl_->ssl, data.data(), static_cast<int>(std::min<std::size_t>(data.size(), 1 << 20)));
     if (n <= 0) {
@@ -248,7 +285,8 @@ Result<std::size_t> TlsTransport::write(std::span<const std::uint8_t> data) {
         }
         return fail(ErrorCode::IoError, sslError("TLS write failed"));
     }
-    if (auto st = flush(); !st) return std::unexpected(st.error());
+    if (auto st = flush(); !st)
+        return std::unexpected(st.error());
     return static_cast<std::size_t>(n);
 }
 
@@ -259,7 +297,8 @@ std::string TlsTransport::cipherName() const {
 
 CertificateInfo TlsTransport::peerInfo() const {
     CertificateInfo info;
-    if (!handshakeDone_) return info;
+    if (!handshakeDone_)
+        return info;
     X509* cert = SSL_get1_peer_certificate(impl_->ssl);
     if (!cert) {
         info.anonymous = true;
@@ -281,8 +320,10 @@ CertificateInfo TlsTransport::peerInfo() const {
         OPENSSL_free(der);
     }
     char name[512];
-    if (X509_NAME_oneline(X509_get_subject_name(cert), name, sizeof(name))) info.subject = name;
-    if (X509_NAME_oneline(X509_get_issuer_name(cert), name, sizeof(name))) info.issuer = name;
+    if (X509_NAME_oneline(X509_get_subject_name(cert), name, sizeof(name)))
+        info.subject = name;
+    if (X509_NAME_oneline(X509_get_issuer_name(cert), name, sizeof(name)))
+        info.issuer = name;
     info.chainTrustedBySystem = SSL_get_verify_result(impl_->ssl) == X509_V_OK;
     X509_free(cert);
     return info;

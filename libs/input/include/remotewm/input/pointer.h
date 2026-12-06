@@ -19,7 +19,10 @@ struct HoverFocusConfig {
 class HoverFocusPolicy {
 public:
     explicit HoverFocusPolicy(HoverFocusConfig config = {}) : config_(config) {}
-    void setConfig(HoverFocusConfig c) { config_ = c; cancel(); }
+    void setConfig(HoverFocusConfig c) {
+        config_ = c;
+        cancel();
+    }
     const HoverFocusConfig& config() const { return config_; }
 
     // Feed every pointer observation. `over`: tile under the pointer; `focused`: current keyboard target;
@@ -47,7 +50,10 @@ public:
     PointerMode mode() const { return mode_; }
     bool captured() const { return captured_; }
     Status enterCapture(bool relative, bool targetSupportsRelative);
-    void release() { captured_ = false; mode_ = PointerMode::Absolute; }  // <Leader> Esc path
+    void release() {
+        captured_ = false;
+        mode_ = PointerMode::Absolute;
+    }  // <Leader> Esc path
 
 private:
     PointerMode mode_ = PointerMode::Absolute;

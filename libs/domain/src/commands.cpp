@@ -6,15 +6,21 @@
 
 namespace remotewm::domain {
 namespace {
-char lower(char c) noexcept { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
-bool isBoundary(char c) noexcept { return c == ' ' || c == '.' || c == '_' || c == '-' || c == '/'; }
+char lower(char c) noexcept {
+    return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+}
+bool isBoundary(char c) noexcept {
+    return c == ' ' || c == '.' || c == '_' || c == '-' || c == '/';
+}
 
 bool validId(std::string_view id) noexcept {
-    if (id.empty() || id.size() > 96 || id.front() == '.' || id.back() == '.') return false;
+    if (id.empty() || id.size() > 96 || id.front() == '.' || id.back() == '.')
+        return false;
     char prev = 'a';
     for (char c : id) {
         const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.';
-        if (!ok || (c == '.' && prev == '.')) return false;
+        if (!ok || (c == '.' && prev == '.'))
+            return false;
         prev = c;
     }
     return true;
@@ -62,22 +68,33 @@ CommandDescriptor make(CommandId id, std::string title, CommandCategory cat, std
 
 std::string_view toString(CommandCategory c) noexcept {
     switch (c) {
-        case CommandCategory::Workspace: return "workspace";
-        case CommandCategory::Tile: return "tile";
-        case CommandCategory::Session: return "session";
-        case CommandCategory::Audio: return "audio";
-        case CommandCategory::Clipboard: return "clipboard";
-        case CommandCategory::Security: return "security";
-        case CommandCategory::Power: return "power";
-        case CommandCategory::Projection: return "projection";
-        case CommandCategory::General: break;
+        case CommandCategory::Workspace:
+            return "workspace";
+        case CommandCategory::Tile:
+            return "tile";
+        case CommandCategory::Session:
+            return "session";
+        case CommandCategory::Audio:
+            return "audio";
+        case CommandCategory::Clipboard:
+            return "clipboard";
+        case CommandCategory::Security:
+            return "security";
+        case CommandCategory::Power:
+            return "power";
+        case CommandCategory::Projection:
+            return "projection";
+        case CommandCategory::General:
+            break;
     }
     return "general";
 }
 
 std::optional<int> fuzzyScore(std::string_view query, std::string_view cand) noexcept {
-    if (query.empty()) return 0;
-    if (cand.empty()) return std::nullopt;
+    if (query.empty())
+        return 0;
+    if (cand.empty())
+        return std::nullopt;
     int score = 0;
     std::size_t qi = 0;
     bool prevMatched = false;
@@ -92,36 +109,48 @@ std::optional<int> fuzzyScore(std::string_view query, std::string_view cand) noe
         }
         if (lower(cand[ci]) == q) {
             score += 10;
-            if (prevMatched) score += 15;
-            if (ci == 0 || isBoundary(cand[ci - 1])) score += 20;
-            if (firstMatch == std::string_view::npos) firstMatch = ci;
+            if (prevMatched)
+                score += 15;
+            if (ci == 0 || isBoundary(cand[ci - 1]))
+                score += 20;
+            if (firstMatch == std::string_view::npos)
+                firstMatch = ci;
             prevMatched = true;
             ++qi;
         } else {
-            if (firstMatch != std::string_view::npos) score -= 1;
+            if (firstMatch != std::string_view::npos)
+                score -= 1;
             prevMatched = false;
         }
     }
-    while (qi < query.size() && query[qi] == ' ') ++qi;
-    if (qi < query.size()) return std::nullopt;
-    if (firstMatch == 0) score += 15;
-    if (query.size() == cand.size()) score += 30;  // exact (case-insensitive) match
+    while (qi < query.size() && query[qi] == ' ')
+        ++qi;
+    if (qi < query.size())
+        return std::nullopt;
+    if (firstMatch == 0)
+        score += 15;
+    if (query.size() == cand.size())
+        score += 30;  // exact (case-insensitive) match
     // Prefer shorter candidates slightly so "Connect" beats "Connect/reconnect all".
     score -= static_cast<int>(std::min<std::size_t>(cand.size(), 60)) / 6;
     return score;
 }
 
 Status CommandRegistry::registerCommand(CommandDescriptor d, CommandHandler handler) {
-    if (!validId(d.id)) return fail(ErrorCode::InvalidArgument, "command id must be dotted lower_snake segments");
-    if (d.title.empty()) return fail(ErrorCode::InvalidArgument, "command '" + d.id + "' needs a title");
+    if (!validId(d.id))
+        return fail(ErrorCode::InvalidArgument, "command id must be dotted lower_snake segments");
+    if (d.title.empty())
+        return fail(ErrorCode::InvalidArgument, "command '" + d.id + "' needs a title");
     for (const auto& a : d.args) {
-        if (a.name.empty()) return fail(ErrorCode::InvalidArgument, "command '" + d.id + "' has an unnamed argument");
+        if (a.name.empty())
+            return fail(ErrorCode::InvalidArgument, "command '" + d.id + "' has an unnamed argument");
         if (a.type == ArgType::Enum && a.enumValues.empty())
             return fail(ErrorCode::InvalidArgument, "command '" + d.id + "' enum argument has no values");
         if (a.type == ArgType::Integer && a.min > a.max)
             return fail(ErrorCode::InvalidArgument, "command '" + d.id + "' integer range is inverted");
     }
-    if (entries_.contains(d.id)) return fail(ErrorCode::AlreadyExists, "command '" + d.id + "' already registered");
+    if (entries_.contains(d.id))
+        return fail(ErrorCode::AlreadyExists, "command '" + d.id + "' already registered");
     std::string key = d.id;
     entries_.emplace(std::move(key), Entry{std::move(d), std::move(handler)});
     return {};
@@ -129,7 +158,8 @@ Status CommandRegistry::registerCommand(CommandDescriptor d, CommandHandler hand
 
 Status CommandRegistry::setHandler(CommandId id, CommandHandler handler) {
     auto it = entries_.find(id);
-    if (it == entries_.end()) return fail(ErrorCode::NotFound, "unknown command '" + std::string(id) + "'");
+    if (it == entries_.end())
+        return fail(ErrorCode::NotFound, "unknown command '" + std::string(id) + "'");
     it->second.handler = std::move(handler);
     return {};
 }
@@ -141,41 +171,49 @@ const CommandDescriptor* CommandRegistry::lookup(CommandId id) const noexcept {
 
 Status CommandRegistry::validateArgs(CommandId id, const CommandArgs& args) const {
     const CommandDescriptor* d = lookup(id);
-    if (!d) return fail(ErrorCode::NotFound, "unknown command '" + std::string(id) + "'");
+    if (!d)
+        return fail(ErrorCode::NotFound, "unknown command '" + std::string(id) + "'");
     for (const auto& [name, value] : args) {
         (void)value;
-        const bool known = std::any_of(d->args.begin(), d->args.end(), [&](const ArgSpec& a) { return a.name == name; });
-        if (!known) return fail(ErrorCode::InvalidArgument, d->id + ": unknown argument '" + name + "'");
+        const bool known =
+            std::any_of(d->args.begin(), d->args.end(), [&](const ArgSpec& a) { return a.name == name; });
+        if (!known)
+            return fail(ErrorCode::InvalidArgument, d->id + ": unknown argument '" + name + "'");
     }
     for (const auto& spec : d->args) {
         auto it = args.find(spec.name);
         if (it == args.end()) {
-            if (spec.required) return fail(ErrorCode::InvalidArgument, d->id + ": missing argument '" + spec.name + "'");
+            if (spec.required)
+                return fail(ErrorCode::InvalidArgument, d->id + ": missing argument '" + spec.name + "'");
             continue;
         }
         const std::string& v = it->second;
         switch (spec.type) {
             case ArgType::String:
-                if (v.size() > 1024) return fail(ErrorCode::InvalidArgument, d->id + ": argument '" + spec.name + "' too long");
+                if (v.size() > 1024)
+                    return fail(ErrorCode::InvalidArgument, d->id + ": argument '" + spec.name + "' too long");
                 break;
             case ArgType::Integer: {
                 std::int64_t n = 0;
                 auto [p, ec] = std::from_chars(v.data(), v.data() + v.size(), n);
                 if (ec != std::errc{} || p != v.data() + v.size() || v.empty())
-                    return fail(ErrorCode::InvalidArgument, d->id + ": argument '" + spec.name + "' must be an integer");
-                if (!(spec.min == 0 && spec.max == 0) && (n < spec.min || n > spec.max))
                     return fail(ErrorCode::InvalidArgument,
-                                d->id + ": argument '" + spec.name + "' must be between " + std::to_string(spec.min) +
-                                    " and " + std::to_string(spec.max));
+                                d->id + ": argument '" + spec.name + "' must be an integer");
+                if (!(spec.min == 0 && spec.max == 0) && (n < spec.min || n > spec.max))
+                    return fail(ErrorCode::InvalidArgument, d->id + ": argument '" + spec.name + "' must be between " +
+                                                                std::to_string(spec.min) + " and " +
+                                                                std::to_string(spec.max));
                 break;
             }
             case ArgType::Bool:
                 if (v != "true" && v != "false")
-                    return fail(ErrorCode::InvalidArgument, d->id + ": argument '" + spec.name + "' must be true or false");
+                    return fail(ErrorCode::InvalidArgument,
+                                d->id + ": argument '" + spec.name + "' must be true or false");
                 break;
             case ArgType::Enum:
                 if (std::find(spec.enumValues.begin(), spec.enumValues.end(), v) == spec.enumValues.end())
-                    return fail(ErrorCode::InvalidArgument, d->id + ": argument '" + spec.name + "' has an invalid value");
+                    return fail(ErrorCode::InvalidArgument,
+                                d->id + ": argument '" + spec.name + "' has an invalid value");
                 break;
         }
     }
@@ -184,12 +222,15 @@ Status CommandRegistry::validateArgs(CommandId id, const CommandArgs& args) cons
 
 Status CommandRegistry::invoke(CommandId id, const CommandArgs& args, const InvokeOptions& options) const {
     auto it = entries_.find(id);
-    if (it == entries_.end()) return fail(ErrorCode::NotFound, "unknown command '" + std::string(id) + "'");
-    if (auto s = validateArgs(id, args); !s) return s;
+    if (it == entries_.end())
+        return fail(ErrorCode::NotFound, "unknown command '" + std::string(id) + "'");
+    if (auto s = validateArgs(id, args); !s)
+        return s;
     const Entry& e = it->second;
     if (e.descriptor.flags.requiresConfirm && !options.confirmed)
         return fail(ErrorCode::PermissionDenied, "command '" + e.descriptor.id + "' requires confirmation");
-    if (!e.handler) return fail(ErrorCode::Unavailable, "command '" + e.descriptor.id + "' has no handler");
+    if (!e.handler)
+        return fail(ErrorCode::Unavailable, "command '" + e.descriptor.id + "' has no handler");
     try {
         return e.handler(CommandInvocation{e.descriptor, args, options});
     } catch (...) {
@@ -201,7 +242,8 @@ std::vector<const CommandDescriptor*> CommandRegistry::list(std::optional<Comman
     std::vector<const CommandDescriptor*> out;
     for (const auto& [id, e] : entries_) {
         (void)id;
-        if (!category || e.descriptor.category == *category) out.push_back(&e.descriptor);
+        if (!category || e.descriptor.category == *category)
+            out.push_back(&e.descriptor);
     }
     return out;
 }
@@ -209,17 +251,21 @@ std::vector<const CommandDescriptor*> CommandRegistry::list(std::optional<Comman
 std::vector<CommandMatch> CommandRegistry::search(std::string_view query, std::size_t limit) const {
     std::vector<CommandMatch> out;
     for (const auto& [id, e] : entries_) {
-        if (e.descriptor.flags.paletteHidden) continue;
+        if (e.descriptor.flags.paletteHidden)
+            continue;
         const auto a = fuzzyScore(query, e.descriptor.title);
         const auto b = fuzzyScore(query, id);
-        if (!a && !b) continue;
+        if (!a && !b)
+            continue;
         out.push_back({&e.descriptor, std::max(a.value_or(INT32_MIN), b.value_or(INT32_MIN))});
     }
     std::stable_sort(out.begin(), out.end(), [](const CommandMatch& x, const CommandMatch& y) {
-        if (x.score != y.score) return x.score > y.score;
+        if (x.score != y.score)
+            return x.score > y.score;
         return x.descriptor->title < y.descriptor->title;
     });
-    if (out.size() > limit) out.resize(limit);
+    if (out.size() > limit)
+        out.resize(limit);
     return out;
 }
 
@@ -270,10 +316,10 @@ const std::vector<CommandDescriptor>& builtinCommands() {
         v.push_back(make(c::kSessionOutputToggle, "Suppress / resume output", C::Session, "<Leader> Q"));
         v.push_back(make(c::kSessionPersistenceToggle, "Toggle persistence policy", C::Session));
         v.push_back(make(c::kSessionSpecialKeySend, "Send special key", C::Session, "<Leader> S",
-                         {enumArg("key", {"ctrl_alt_del", "print_screen", "super", "alt_tab", "ctrl_alt_backspace"}, false,
-                                  "special key")}));
-        v.push_back(make(c::kProjectionInspect, "Publish / inspect virtual desktop projection", C::Projection,
-                         "<Leader> G"));
+                         {enumArg("key", {"ctrl_alt_del", "print_screen", "super", "alt_tab", "ctrl_alt_backspace"},
+                                  false, "special key")}));
+        v.push_back(
+            make(c::kProjectionInspect, "Publish / inspect virtual desktop projection", C::Projection, "<Leader> G"));
         // Media and data
         v.push_back(make(c::kAudioFollowFocus, "Audio follows focused endpoint", C::Audio, "<Leader> A"));
         v.push_back(make(c::kAudioPinToggle, "Pin / unpin focused audio", C::Audio, "<Leader> Shift+A"));
@@ -286,11 +332,14 @@ const std::vector<CommandDescriptor>& builtinCommands() {
         v.push_back(make(c::kSecurityInputRelease, "Release all remote input", C::Security));
         v.push_back(make(c::kSecurityShield, "Shield all remote sessions", C::Security));
         // Power (§14.7): never implicit, always confirmed.
-        v.push_back(make(c::kEndpointLogout, "Log out remote user", C::Power, "", {strArg("endpoint", false, "")}, confirm));
+        v.push_back(
+            make(c::kEndpointLogout, "Log out remote user", C::Power, "", {strArg("endpoint", false, "")}, confirm));
         v.push_back(make(c::kEndpointLock, "Lock endpoint", C::Power, "", {strArg("endpoint", false, "")}));
         v.push_back(make(c::kEndpointSleep, "Sleep endpoint", C::Power, "", {strArg("endpoint", false, "")}, confirm));
-        v.push_back(make(c::kEndpointRestart, "Restart endpoint", C::Power, "", {strArg("endpoint", false, "")}, confirm));
-        v.push_back(make(c::kEndpointShutdown, "Shut down endpoint", C::Power, "", {strArg("endpoint", false, "")}, confirm));
+        v.push_back(
+            make(c::kEndpointRestart, "Restart endpoint", C::Power, "", {strArg("endpoint", false, "")}, confirm));
+        v.push_back(
+            make(c::kEndpointShutdown, "Shut down endpoint", C::Power, "", {strArg("endpoint", false, "")}, confirm));
         return v;
     }();
     return kAll;
@@ -298,7 +347,8 @@ const std::vector<CommandDescriptor>& builtinCommands() {
 
 Status registerBuiltinCommands(CommandRegistry& r) {
     for (const auto& d : builtinCommands())
-        if (auto s = r.registerCommand(d); !s) return s;
+        if (auto s = r.registerCommand(d); !s)
+            return s;
     return {};
 }
 

@@ -5,7 +5,8 @@
 namespace remotewm::stream {
 
 ParallelFor::ParallelFor(std::size_t threads) {
-    for (std::size_t i = 1; i < threads; ++i) workers_.emplace_back([this] { loop(); });
+    for (std::size_t i = 1; i < threads; ++i)
+        workers_.emplace_back([this] { loop(); });
 }
 
 ParallelFor::~ParallelFor() {
@@ -14,7 +15,8 @@ ParallelFor::~ParallelFor() {
         stop_ = true;
     }
     cv_.notify_all();
-    for (auto& t : workers_) t.join();
+    for (auto& t : workers_)
+        t.join();
 }
 
 void ParallelFor::loop() {
@@ -22,7 +24,8 @@ void ParallelFor::loop() {
     for (;;) {
         std::unique_lock lk(m_);
         cv_.wait(lk, [&] { return stop_ || generation_ != seen; });
-        if (stop_) return;
+        if (stop_)
+            return;
         seen = generation_;
         while (next_ < n_) {
             const std::size_t i = next_++;
@@ -30,15 +33,18 @@ void ParallelFor::loop() {
             lk.unlock();
             (*fn)(i);
             lk.lock();
-            if (++finished_ == n_) done_.notify_all();
+            if (++finished_ == n_)
+                done_.notify_all();
         }
     }
 }
 
 void ParallelFor::run(std::size_t n, const std::function<void(std::size_t)>& fn) {
-    if (n == 0) return;
+    if (n == 0)
+        return;
     if (workers_.empty() || n == 1) {
-        for (std::size_t i = 0; i < n; ++i) fn(i);
+        for (std::size_t i = 0; i < n; ++i)
+            fn(i);
         return;
     }
     std::unique_lock lk(m_);
@@ -53,7 +59,8 @@ void ParallelFor::run(std::size_t n, const std::function<void(std::size_t)>& fn)
         lk.unlock();
         fn(i);
         lk.lock();
-        if (++finished_ == n_) done_.notify_all();
+        if (++finished_ == n_)
+            done_.notify_all();
     }
     done_.wait(lk, [&] { return finished_ == n_; });
     fn_ = nullptr;

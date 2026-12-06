@@ -33,7 +33,8 @@ ProjectionCapabilities UnsupportedPlatformProvider::capabilities() const {
 }
 
 std::unique_ptr<UnsupportedPlatformProvider> makeWindowsProvider() {
-    return std::make_unique<UnsupportedPlatformProvider>(ProviderType::WindowsVirtualDesktop, kWindowsUnsupportedReason);
+    return std::make_unique<UnsupportedPlatformProvider>(ProviderType::WindowsVirtualDesktop,
+                                                         kWindowsUnsupportedReason);
 }
 std::unique_ptr<UnsupportedPlatformProvider> makeMacOsProvider() {
     return std::make_unique<UnsupportedPlatformProvider>(ProviderType::MacOsSpace, kMacOsUnsupportedReason);

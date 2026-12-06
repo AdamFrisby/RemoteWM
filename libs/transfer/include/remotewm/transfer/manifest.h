@@ -27,14 +27,14 @@ namespace remotewm::transfer {
 // Configurable bounds (ADR 0012 defaults). Every count and size coming from the other side is checked
 // against these before anything is allocated.
 struct Limits {
-    std::uint64_t maxEntries = 10000;              // files + directories
-    std::uint64_t maxTotalBytes = 20ull << 30;     // sum of file sizes (20 GiB)
-    std::uint32_t maxDepth = 32;                   // path components
-    std::uint32_t maxNameUnits = 255;              // UTF-16 code units per component
-    std::uint32_t maxPathBytes = 4096;             // UTF-8 bytes of one relative path
-    std::uint32_t maxManifestBytes = 8u << 20;     // encoded Offer message
-    std::uint32_t maxReadBytes = 256u << 10;       // one ReadRequest / Data payload
-    std::uint32_t maxReasonBytes = 64;             // error tokens
+    std::uint64_t maxEntries = 10000;           // files + directories
+    std::uint64_t maxTotalBytes = 20ull << 30;  // sum of file sizes (20 GiB)
+    std::uint32_t maxDepth = 32;                // path components
+    std::uint32_t maxNameUnits = 255;           // UTF-16 code units per component
+    std::uint32_t maxPathBytes = 4096;          // UTF-8 bytes of one relative path
+    std::uint32_t maxManifestBytes = 8u << 20;  // encoded Offer message
+    std::uint32_t maxReadBytes = 256u << 10;    // one ReadRequest / Data payload
+    std::uint32_t maxReasonBytes = 64;          // error tokens
 };
 
 // 128-bit random transfer id; text form is 32 lowercase hex digits (also the staging directory name).
@@ -50,11 +50,11 @@ struct TransferId {
 enum class EntryKind : std::uint8_t { File = 0, Directory = 1 };
 
 struct Entry {
-    std::uint32_t id = 0;        // stable, unique, non-zero
-    std::string path;            // wire form, see above
+    std::uint32_t id = 0;  // stable, unique, non-zero
+    std::string path;      // wire form, see above
     EntryKind kind = EntryKind::File;
-    std::uint64_t size = 0;      // files only (0 for directories)
-    std::int64_t mtimeNs = 0;    // modification time, ns since the Unix epoch (0 = unknown)
+    std::uint64_t size = 0;    // files only (0 for directories)
+    std::int64_t mtimeNs = 0;  // modification time, ns since the Unix epoch (0 = unknown)
     bool operator==(const Entry&) const = default;
 };
 

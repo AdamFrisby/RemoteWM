@@ -45,11 +45,12 @@ struct Events : ISessionEvents {
     bool trustAny = false;
     std::string seenFingerprint;
     bool requestCredentials(const CredentialRequest& req, Credentials& out) override {
-        if (!passwordStdin) return false;
+        if (!passwordStdin)
+            return false;
         const bool apple = req.scheme == SecurityScheme::AppleDh || req.scheme == SecurityScheme::AppleRsa;
         std::string pw = readSecretFromStdin(req.transportEncrypted ? "Password: "
-                                             : apple ? "macOS account password (session not encrypted): "
-                                                     : "Password (legacy VNC auth, not encrypted): ");
+                                             : apple                ? "macOS account password (session not encrypted): "
+                                                                    : "Password (legacy VNC auth, not encrypted): ");
         out.password.assign(pw.data(), pw.size());
         secureZero(pw.data(), pw.size());
         out.username = username;
@@ -61,25 +62,29 @@ struct Events : ISessionEvents {
     }
     bool verifyServerCertificate(const CertificateInfo& info) override {
         seenFingerprint = info.sha256Fingerprint;
-        std::fprintf(stderr, "server certificate sha256=%s subject=%s\n", info.sha256Fingerprint.c_str(), info.subject.c_str());
-        if (trustAny) return true;
+        std::fprintf(stderr, "server certificate sha256=%s subject=%s\n", info.sha256Fingerprint.c_str(),
+                     info.subject.c_str());
+        if (trustAny)
+            return true;
         return !pin.empty() && pin == info.sha256Fingerprint;
     }
 };
 
 int usage() {
-    std::fprintf(stderr,
-                 "usage: remotewm-rfb-dump <host> <port> [--seconds N] [--out file.ppm] [--password-stdin] [--user NAME]\n"
-                 "       [--allow-none] [--trusted-tunnel] [--anon-tls] [--pin SHA256HEX | --insecure-accept-any-cert]\n"
-                 "       [--native-format] [--encodings 16,5,0] [--tier focused|visible|thumbnail|hidden]\n"
-                 "       [--apple-auth dh|rsa|off]   (macOS Screen Sharing: --user is the macOS account name)\n");
+    std::fprintf(
+        stderr,
+        "usage: remotewm-rfb-dump <host> <port> [--seconds N] [--out file.ppm] [--password-stdin] [--user NAME]\n"
+        "       [--allow-none] [--trusted-tunnel] [--anon-tls] [--pin SHA256HEX | --insecure-accept-any-cert]\n"
+        "       [--native-format] [--encodings 16,5,0] [--tier focused|visible|thumbnail|hidden]\n"
+        "       [--apple-auth dh|rsa|off]   (macOS Screen Sharing: --user is the macOS account name)\n");
     return 2;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 3) return usage();
+    if (argc < 3)
+        return usage();
     ClientConfig cfg;
     cfg.host = argv[1];
     cfg.port = static_cast<std::uint16_t>(std::atoi(argv[2]));
@@ -89,38 +94,54 @@ int main(int argc, char** argv) {
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
-        if (a == "--seconds") seconds = std::atoi(next().c_str());
-        else if (a == "--out") out = next();
-        else if (a == "--password-stdin") events.passwordStdin = true;
-        else if (a == "--user") events.username = next();
-        else if (a == "--allow-none") { cfg.session.policy.allowNone = true; cfg.session.policy.allowNoAuthOverTls = true; }
-        else if (a == "--trusted-tunnel") cfg.session.policy.trustedTunnel = true;
-        else if (a == "--anon-tls") cfg.session.policy.allowAnonymousTls = true;
+        if (a == "--seconds")
+            seconds = std::atoi(next().c_str());
+        else if (a == "--out")
+            out = next();
+        else if (a == "--password-stdin")
+            events.passwordStdin = true;
+        else if (a == "--user")
+            events.username = next();
+        else if (a == "--allow-none") {
+            cfg.session.policy.allowNone = true;
+            cfg.session.policy.allowNoAuthOverTls = true;
+        } else if (a == "--trusted-tunnel")
+            cfg.session.policy.trustedTunnel = true;
+        else if (a == "--anon-tls")
+            cfg.session.policy.allowAnonymousTls = true;
         else if (a == "--apple-auth") {
             const std::string m = next();
-            if (m != "dh" && m != "rsa" && m != "off") return usage();
+            if (m != "dh" && m != "rsa" && m != "off")
+                return usage();
             cfg.session.policy.allowAppleDh = m != "off";
             cfg.session.policy.allowAppleRsa = m == "rsa";
-        }
-        else if (a == "--pin") events.pin = next();
-        else if (a == "--insecure-accept-any-cert") events.trustAny = true;
-        else if (a == "--native-format") cfg.session.requestCanonicalFormat = false;
+        } else if (a == "--pin")
+            events.pin = next();
+        else if (a == "--insecure-accept-any-cert")
+            events.trustAny = true;
+        else if (a == "--native-format")
+            cfg.session.requestCanonicalFormat = false;
         else if (a == "--encodings") {
             std::string list = next();
             std::size_t pos = 0;
             while (pos < list.size()) {
                 const std::size_t comma = list.find(',', pos);
                 cfg.session.encodings.push_back(std::atoi(list.substr(pos, comma - pos).c_str()));
-                if (comma == std::string::npos) break;
+                if (comma == std::string::npos)
+                    break;
                 pos = comma + 1;
             }
-            for (std::int32_t pseudo : {encoding::Cursor, encoding::DesktopSize, encoding::LastRect, encoding::ExtendedDesktopSize})
+            for (std::int32_t pseudo :
+                 {encoding::Cursor, encoding::DesktopSize, encoding::LastRect, encoding::ExtendedDesktopSize})
                 cfg.session.encodings.push_back(pseudo);
         } else if (a == "--tier") {
             const std::string t = next();
-            cfg.session.initialTier = t == "visible" ? VisibilityTier::Visible : t == "thumbnail" ? VisibilityTier::Thumbnail
-                                    : t == "hidden" ? VisibilityTier::Hidden : VisibilityTier::Focused;
-        } else return usage();
+            cfg.session.initialTier = t == "visible"     ? VisibilityTier::Visible
+                                      : t == "thumbnail" ? VisibilityTier::Thumbnail
+                                      : t == "hidden"    ? VisibilityTier::Hidden
+                                                         : VisibilityTier::Focused;
+        } else
+            return usage();
     }
     log::setProcessName("remotewm-rfb-dump");
     MemoryFrameSink sink;
@@ -130,7 +151,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-    while (std::chrono::steady_clock::now() < deadline && client.running()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    while (std::chrono::steady_clock::now() < deadline && client.running())
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     const auto state = client.state();
     const auto failure = client.failure();
     const auto caps = client.capabilities();
@@ -139,19 +161,24 @@ int main(int argc, char** argv) {
     const auto snap = sink.snapshot();
     std::printf("state=%s\n", toString(state));
     if (failure.kind != FailureKind::None)
-        std::printf("failure=%s code=%s message=%s\n", toString(failure.kind), remotewm::toString(failure.error.code), failure.error.message.c_str());
-    std::printf("desktop=\"%s\" size=%ux%u protocol=3.%d security=%s encrypted=%d identity_verified=%d\n", caps.desktopName.c_str(),
-                caps.width, caps.height, caps.protocolMinor, toString(caps.security), caps.encrypted, caps.serverIdentityVerified);
-    if (!caps.serverKeySha256.empty()) std::printf("apple_rsa_host_key_sha256=%s\n", caps.serverKeySha256.c_str());
-    std::printf("capabilities: resize=%d cursor=%d clipboard_text=%d audio=%d files=%d\n", caps.resize, caps.remoteCursor,
-                caps.clipboardText, caps.audio, caps.files);
-    std::printf("stats: frames=%llu rects=%llu raw=%llu copy=%llu rre=%llu hextile=%llu zrle=%llu tight=%llu bytes_in=%llu bytes_out=%llu requests=%llu\n",
-                static_cast<unsigned long long>(stats.frames), static_cast<unsigned long long>(stats.rects),
-                static_cast<unsigned long long>(stats.rectsRaw), static_cast<unsigned long long>(stats.rectsCopy),
-                static_cast<unsigned long long>(stats.rectsRre), static_cast<unsigned long long>(stats.rectsHextile),
-                static_cast<unsigned long long>(stats.rectsZrle), static_cast<unsigned long long>(stats.rectsTight),
-                static_cast<unsigned long long>(stats.bytesIn), static_cast<unsigned long long>(stats.bytesOut),
-                static_cast<unsigned long long>(stats.updateRequests));
+        std::printf("failure=%s code=%s message=%s\n", toString(failure.kind), remotewm::toString(failure.error.code),
+                    failure.error.message.c_str());
+    std::printf("desktop=\"%s\" size=%ux%u protocol=3.%d security=%s encrypted=%d identity_verified=%d\n",
+                caps.desktopName.c_str(), caps.width, caps.height, caps.protocolMinor, toString(caps.security),
+                caps.encrypted, caps.serverIdentityVerified);
+    if (!caps.serverKeySha256.empty())
+        std::printf("apple_rsa_host_key_sha256=%s\n", caps.serverKeySha256.c_str());
+    std::printf("capabilities: resize=%d cursor=%d clipboard_text=%d audio=%d files=%d\n", caps.resize,
+                caps.remoteCursor, caps.clipboardText, caps.audio, caps.files);
+    std::printf(
+        "stats: frames=%llu rects=%llu raw=%llu copy=%llu rre=%llu hextile=%llu zrle=%llu tight=%llu bytes_in=%llu "
+        "bytes_out=%llu requests=%llu\n",
+        static_cast<unsigned long long>(stats.frames), static_cast<unsigned long long>(stats.rects),
+        static_cast<unsigned long long>(stats.rectsRaw), static_cast<unsigned long long>(stats.rectsCopy),
+        static_cast<unsigned long long>(stats.rectsRre), static_cast<unsigned long long>(stats.rectsHextile),
+        static_cast<unsigned long long>(stats.rectsZrle), static_cast<unsigned long long>(stats.rectsTight),
+        static_cast<unsigned long long>(stats.bytesIn), static_cast<unsigned long long>(stats.bytesOut),
+        static_cast<unsigned long long>(stats.updateRequests));
     if (!out.empty() && snap.width > 0) {
         std::ofstream f(out, std::ios::binary);
         f << "P6\n" << snap.width << " " << snap.height << "\n255\n";

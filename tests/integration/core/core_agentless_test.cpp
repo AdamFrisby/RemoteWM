@@ -46,7 +46,8 @@ protected:
         v1::ClientToCore req;
         req.mutable_list_endpoints();
         for (const auto& e : client_->request(req).list_endpoints().endpoints())
-            if (e.id() == id) return e;
+            if (e.id() == id)
+                return e;
         return {};
     }
 };
@@ -74,7 +75,10 @@ TEST_F(AgentlessTest, RemoteAppLauncherWindowsAndCommands) {
 
     const std::string sid = connect(ep);
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
-    ASSERT_TRUE(waitFor([&] { auto s = client_->session(sid); return s && s->rail_state() == "active"; }));
+    ASSERT_TRUE(waitFor([&] {
+        auto s = client_->session(sid);
+        return s && s->rail_state() == "active";
+    }));
     auto s = client_->session(sid);
     EXPECT_EQ(s->seamless_mode(), "region_carved");
     EXPECT_EQ(s->seamless_source(), "rail");
@@ -95,7 +99,8 @@ TEST_F(AgentlessTest, RemoteAppLauncherWindowsAndCommands) {
     std::optional<v1::RemoteWindow> win;
     ASSERT_TRUE(waitFor([&] {
         for (const auto& e : client_->events())
-            if (e.has_window_added() && e.window_added().window().session_id() == sid) win = e.window_added().window();
+            if (e.has_window_added() && e.window_added().window().session_id() == sid)
+                win = e.window_added().window();
         return win.has_value();
     }));
     EXPECT_TRUE(win->surface_id().empty());
@@ -109,16 +114,21 @@ TEST_F(AgentlessTest, RemoteAppLauncherWindowsAndCommands) {
     // Desktop-mode commands: positions are local (MOVE refused, MOVE_RESIZE becomes a resize, MINIMIZE never
     // reaches the endpoint); maximise / close are shared.
     const auto id = win->window_id();
-    EXPECT_EQ(windowCommand(sid, id, v1::WINDOW_ACTION_MOVE, true, 10, 10).error().code(), v1::ERROR_CODE_PERMISSION_DENIED);
-    EXPECT_EQ(windowCommand(sid, id, v1::WINDOW_ACTION_MOVE_RESIZE, true, 500, 500, 640, 480).error().code(), v1::ERROR_CODE_OK);
-    ASSERT_TRUE(waitFor([&] { return recordedLine(rec, "window_command action=4 id=" + std::to_string(id) + " rect=500,500 640x480"); }));
+    EXPECT_EQ(windowCommand(sid, id, v1::WINDOW_ACTION_MOVE, true, 10, 10).error().code(),
+              v1::ERROR_CODE_PERMISSION_DENIED);
+    EXPECT_EQ(windowCommand(sid, id, v1::WINDOW_ACTION_MOVE_RESIZE, true, 500, 500, 640, 480).error().code(),
+              v1::ERROR_CODE_OK);
+    ASSERT_TRUE(waitFor([&] {
+        return recordedLine(rec, "window_command action=4 id=" + std::to_string(id) + " rect=500,500 640x480");
+    }));
     EXPECT_EQ(windowCommand(sid, id, v1::WINDOW_ACTION_MINIMIZE, true).error().code(), v1::ERROR_CODE_OK);
     EXPECT_EQ(windowCommand(sid, id, v1::WINDOW_ACTION_FULLSCREEN, true).error().code(), v1::ERROR_CODE_UNSUPPORTED);
     EXPECT_EQ(windowCommand(sid, id, v1::WINDOW_ACTION_MAXIMIZE, true).error().code(), v1::ERROR_CODE_OK);
     EXPECT_EQ(windowCommand(sid, id, v1::WINDOW_ACTION_CLOSE, false).error().code(), v1::ERROR_CODE_OK);
     ASSERT_TRUE(waitFor([&] {
         for (const auto& e : client_->events())
-            if (e.has_window_removed() && e.window_removed().window_id() == id) return true;
+            if (e.has_window_removed() && e.window_removed().window_id() == id)
+                return true;
         return false;
     }));
     EXPECT_FALSE(recordedLine(rec, "window_command action=6 "));  // minimise stayed local
@@ -132,14 +142,17 @@ TEST_F(AgentlessTest, AutoFallsBackToTheFullDesktopWhenRemoteAppIsRefused) {
     auto ep = addRemoteAppEndpoint("win-auto", "auto", rec, {{"mock.rail", "refuse"}});
     const std::string sid = connect(ep);
     // Refused -> core reconnects once without RemoteApp and remembers it for this endpoint.
-    ASSERT_TRUE(waitFor([&] {
-        auto s = sessionOf(ep);
-        return s && s->rail_state() == "fallback" && s->state() == v1::SESSION_STATE_CONNECTED_BACKGROUND;
-    }, 15000));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            auto s = sessionOf(ep);
+            return s && s->rail_state() == "fallback" && s->state() == v1::SESSION_STATE_CONNECTED_BACKGROUND;
+        },
+        15000));
     EXPECT_EQ(client_->counter("rail_status_refused"), 1);
     std::vector<std::string> connects;
     for (const auto& l : recorded(rec))
-        if (l.rfind("connect ", 0) == 0) connects.push_back(l);
+        if (l.rfind("connect ", 0) == 0)
+            connects.push_back(l);
     EXPECT_GE(connects.size(), 2u);
     auto e = endpoint(ep.id());
     EXPECT_EQ(e.status().tier(), "agentless_rdp");

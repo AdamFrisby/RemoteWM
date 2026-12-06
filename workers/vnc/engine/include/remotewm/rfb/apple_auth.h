@@ -31,10 +31,10 @@
 
 namespace remotewm::rfb::apple {
 
-constexpr std::size_t kFieldSize = 64;            // each credential field, NUL included
+constexpr std::size_t kFieldSize = 64;  // each credential field, NUL included
 constexpr std::size_t kCredentialBlock = 2 * kFieldSize;
-constexpr std::size_t kMinDhKeyBytes = 128;       // refuse DH groups below 1024 bits
-constexpr std::size_t kMaxDhKeyBytes = 1024;      // 8192 bits: bounds the work a hostile server can cause
+constexpr std::size_t kMinDhKeyBytes = 128;   // refuse DH groups below 1024 bits
+constexpr std::size_t kMaxDhKeyBytes = 1024;  // 8192 bits: bounds the work a hostile server can cause
 constexpr std::size_t kMinRsaBits = 2048;
 constexpr std::size_t kMaxRsaKeyDer = 4096;
 
@@ -63,12 +63,15 @@ struct DhResponse {
 // kMinDhKeyBytes, ProtocolError for malformed values.
 Status validateDh(const DhServerParams& p);
 // Deterministic core (test vectors): `clientPrivate` is the exponent, `fill` the padding bytes.
-Result<DhResponse> dhRespond(const DhServerParams& p, std::span<const std::uint8_t> clientPrivate, std::string_view username,
-                             std::span<const std::uint8_t> password, std::span<const std::uint8_t, kCredentialBlock> fill);
+Result<DhResponse> dhRespond(const DhServerParams& p, std::span<const std::uint8_t> clientPrivate,
+                             std::string_view username, std::span<const std::uint8_t> password,
+                             std::span<const std::uint8_t, kCredentialBlock> fill);
 // Production: random exponent and padding from the OpenSSL CSPRNG.
-Result<DhResponse> dhRespond(const DhServerParams& p, std::string_view username, std::span<const std::uint8_t> password);
+Result<DhResponse> dhRespond(const DhServerParams& p, std::string_view username,
+                             std::span<const std::uint8_t> password);
 // MD5(left-padded shared secret) for a given exponent and peer value; exposed for the test server.
-Result<std::array<std::uint8_t, 16>> dhSharedKey(std::span<const std::uint8_t> prime, std::span<const std::uint8_t> privateExp,
+Result<std::array<std::uint8_t, 16>> dhSharedKey(std::span<const std::uint8_t> prime,
+                                                 std::span<const std::uint8_t> privateExp,
                                                  std::span<const std::uint8_t> peerPublic);
 
 // ---- type 33 ----

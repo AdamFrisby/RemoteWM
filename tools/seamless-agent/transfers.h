@@ -54,7 +54,9 @@ public:
     // ("not_staged": no lazy mount and not complete yet).
     std::vector<std::string> dropPaths(const transfer::TransferId& id, std::string& error);
     // Called with (id, ok) whenever an incoming transfer finishes (complete or failed).
-    void onIncomingFinished(std::function<void(const transfer::TransferId&, bool)> f) { incomingFinished_ = std::move(f); }
+    void onIncomingFinished(std::function<void(const transfer::TransferId&, bool)> f) {
+        incomingFinished_ = std::move(f);
+    }
 
     // --- outgoing (drag-out from this desktop) ---
     transfer::TransferId addOutgoing(transfer::LocalManifest local, std::shared_ptr<transfer::FileSource> source);
@@ -88,7 +90,7 @@ private:
     std::shared_ptr<int> wakeHolder_;
     std::map<transfer::TransferId, In> in_;
     std::map<transfer::TransferId, Out> out_;
-    std::map<int, std::string> control_;  // per connection: framed messages to send first
+    std::map<int, std::string> control_;                // per connection: framed messages to send first
     std::vector<std::unique_ptr<LazyMount>> detached_;  // waiting for applications to close their files
     std::function<void(const transfer::TransferId&, bool)> incomingFinished_;
     std::uint64_t nextCleanupMs_ = 0;

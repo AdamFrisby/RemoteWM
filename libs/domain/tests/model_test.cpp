@@ -1,8 +1,9 @@
+#include "remotewm/domain/model.h"
+
 #include <gtest/gtest.h>
 
 #include <set>
 
-#include "remotewm/domain/model.h"
 #include "remotewm/domain/validation.h"
 
 using namespace remotewm;
@@ -71,7 +72,8 @@ TEST(HostColor, StableDistinctAndOverridable) {
     ASSERT_TRUE(fixed);
     EXPECT_EQ(autoHostColor(*fixed), autoHostColor(*fixed));
     std::set<std::string> seen;
-    for (int i = 0; i < 200; ++i) seen.insert(autoHostColor(EndpointId::generate()).toHex());
+    for (int i = 0; i < 200; ++i)
+        seen.insert(autoHostColor(EndpointId::generate()).toHex());
     EXPECT_GT(seen.size(), 6u);
     EXPECT_LE(seen.size(), kHostColorPaletteSize);
 

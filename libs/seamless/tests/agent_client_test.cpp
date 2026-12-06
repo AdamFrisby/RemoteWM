@@ -31,19 +31,33 @@ struct FakeAgent {
         EXPECT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&sa), sizeof sa), 0);
         EXPECT_EQ(::listen(listener, 4), 0);
     }
-    ~FakeAgent() { hangup(); ::close(listener); ::unlink(path.c_str()); }
-    void accept() { conn = ::accept(listener, nullptr, nullptr); ASSERT_GE(conn, 0); }
+    ~FakeAgent() {
+        hangup();
+        ::close(listener);
+        ::unlink(path.c_str());
+    }
+    void accept() {
+        conn = ::accept(listener, nullptr, nullptr);
+        ASSERT_GE(conn, 0);
+    }
     void say(const std::string& s) { ASSERT_EQ(::write(conn, s.data(), s.size()), static_cast<ssize_t>(s.size())); }
-    void hangup() { if (conn >= 0) ::close(conn); conn = -1; }
+    void hangup() {
+        if (conn >= 0)
+            ::close(conn);
+        conn = -1;
+    }
     std::string readLine() {
         std::string out;
         char c;
-        while (::read(conn, &c, 1) == 1 && c != '\n') out.push_back(c);
+        while (::read(conn, &c, 1) == 1 && c != '\n')
+            out.push_back(c);
         return out;
     }
 };
 
-Hello hello() { return Hello{1, "fake/1", SeamlessMode::RegionCarved, {"window_list", "focus", "raise", "close"}, 800, 600}; }
+Hello hello() {
+    return Hello{1, "fake/1", SeamlessMode::RegionCarved, {"window_list", "focus", "raise", "close"}, 800, 600};
+}
 RemoteWindow win(RemoteWindowId id, const char* title) {
     RemoteWindow w;
     w.id = id;
@@ -57,9 +71,12 @@ template <typename Pred>
 bool pump(AgentClient& c, std::vector<AgentClientEvent>& all, Pred pred, int timeoutMs = 5000) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     for (;;) {
-        for (auto& e : c.drainEvents()) all.push_back(std::move(e));
-        if (pred()) return true;
-        if (std::chrono::steady_clock::now() >= deadline) return false;
+        for (auto& e : c.drainEvents())
+            all.push_back(std::move(e));
+        if (pred())
+            return true;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
         c.waitForEvents(50);
     }
 }
@@ -107,8 +124,8 @@ TEST(AgentClient, HelloSnapshotRequestsAndReconnect) {
     // (The tracker is updated before its events are queued one by one: wait for the events, not just the state.)
     ASSERT_TRUE(pump(c, ev, [&] {
         return c.windows().size() == 2 && std::count_if(ev.begin(), ev.end(), [](const AgentClientEvent& e) {
-                   return std::holds_alternative<WindowEvent>(e);
-               }) == 2;
+                                              return std::holds_alternative<WindowEvent>(e);
+                                          }) == 2;
     }));
     EXPECT_EQ(c.state(), AgentConnectionState::Connected);
     EXPECT_EQ(c.capabilities().mode, SeamlessMode::RegionCarved);
@@ -116,8 +133,12 @@ TEST(AgentClient, HelloSnapshotRequestsAndReconnect) {
     EXPECT_EQ(c.windows()[0].window.session, session);
     int added = 0, capsEvents = 0;
     for (const auto& e : ev) {
-        if (auto* w = std::get_if<WindowEvent>(&e)) added += w->kind == WindowEvent::Kind::Added;
-        if (auto* k = std::get_if<CapabilitiesChanged>(&e)) { ++capsEvents; EXPECT_EQ(k->desktopWidth, 800); }
+        if (auto* w = std::get_if<WindowEvent>(&e))
+            added += w->kind == WindowEvent::Kind::Added;
+        if (auto* k = std::get_if<CapabilitiesChanged>(&e)) {
+            ++capsEvents;
+            EXPECT_EQ(k->desktopWidth, 800);
+        }
     }
     EXPECT_EQ(added, 2);
     EXPECT_EQ(capsEvents, 1);
@@ -139,7 +160,8 @@ TEST(AgentClient, HelloSnapshotRequestsAndReconnect) {
     ASSERT_TRUE(pump(c, ev, [&] { return c.windows().size() == 1; }));  // unknown type skipped, stream continues
     bool completed = false;
     for (const auto& e : ev)
-        if (auto* r = std::get_if<RequestCompleted>(&e)) completed = r->result.req == *req && r->result.ok;
+        if (auto* r = std::get_if<RequestCompleted>(&e))
+            completed = r->result.req == *req && r->result.ok;
     EXPECT_TRUE(completed);
 
     // Agent goes away: windows removed, capabilities drop to Unsupported, client reconnects with backoff.
@@ -152,7 +174,8 @@ TEST(AgentClient, HelloSnapshotRequestsAndReconnect) {
     ASSERT_TRUE(pump(c, ev, [&] { return c.windows().size() == 2; }));
     int removed = 0;
     for (const auto& e : ev)
-        if (auto* w = std::get_if<WindowEvent>(&e)) removed += w->kind == WindowEvent::Kind::Removed;
+        if (auto* w = std::get_if<WindowEvent>(&e))
+            removed += w->kind == WindowEvent::Kind::Removed;
     // The earlier WindowRemoved may be drained either before or after ev.clear() (state is updated
     // before the event is queued to us), so one or two removals are both correct here.
     EXPECT_GE(removed, 1);
@@ -167,12 +190,12 @@ TEST(AgentClient, HelloSnapshotRequestsAndReconnect) {
 
 TEST(AgentClient, HostileAgentIsDisconnected) {
     const std::vector<std::string> attacks = {
-        encode(WindowAdded{1, win(1, "early")}),                      // message before hello
+        encode(WindowAdded{1, win(1, "early")}),  // message before hello
         "{\"type\":\"hello\",\"version\":99,\"mode\":\"region_carved\",\"desktop\":{\"w\":1,\"h\":1}}\n",
         "this is not json\n",
         encode(hello()) + "{\"type\":\"snapshot\",\"desktop\":{\"w\":1,\"h\":1},\"windows\":[{\"id\":-1}]}\n",
-        encode(hello()) + encode(hello()),                            // duplicate hello
-        std::string(100000, 'x'),                                     // unbounded line (limit lowered below)
+        encode(hello()) + encode(hello()),  // duplicate hello
+        std::string(100000, 'x'),           // unbounded line (limit lowered below)
     };
     for (std::size_t i = 0; i < attacks.size(); ++i) {
         FakeAgent agent;
@@ -186,7 +209,8 @@ TEST(AgentClient, HostileAgentIsDisconnected) {
         auto failed = [&] {
             for (const auto& e : ev)
                 if (auto* s = std::get_if<ConnectionChanged>(&e))
-                    if (s->state == AgentConnectionState::Backoff && s->error.code != ErrorCode::Unknown) return true;
+                    if (s->state == AgentConnectionState::Backoff && s->error.code != ErrorCode::Unknown)
+                        return true;
             return false;
         };
         EXPECT_TRUE(pump(c, ev, failed)) << "attack " << i;
@@ -205,7 +229,8 @@ TEST(AgentClient, SilentAgentTimesOutAndNoReconnectStops) {
     ASSERT_TRUE(pump(c, ev, [&] { return c.state() == AgentConnectionState::Stopped; }));
     bool timeout = false;
     for (const auto& e : ev)
-        if (auto* s = std::get_if<ConnectionChanged>(&e)) timeout = timeout || s->error.code == ErrorCode::Timeout;
+        if (auto* s = std::get_if<ConnectionChanged>(&e))
+            timeout = timeout || s->error.code == ErrorCode::Timeout;
     EXPECT_TRUE(timeout);
 }
 
@@ -229,18 +254,43 @@ struct RecordingSink : IWindowFrameSink {
                         const WindowFrameFormat& f) override {
         std::lock_guard lock(m);
         Surface& s = surfaces[id];
-        s.w = w; s.h = h; s.generation = generation; s.premultiplied = f.premultipliedAlpha; s.closed = false;
+        s.w = w;
+        s.h = h;
+        s.generation = generation;
+        s.premultiplied = f.premultipliedAlpha;
+        s.closed = false;
         s.px.assign(static_cast<std::size_t>(w) * h * 4, std::byte{0});
         ++s.resizes;
-        if (refuse) return {};
+        if (refuse)
+            return {};
         return WindowBuffer{s.px.data(), static_cast<std::size_t>(w) * 4, s.px.size()};
     }
-    WindowBuffer beginFrame(RemoteWindowId id) override { std::lock_guard lock(m); ++surfaces[id].begins; return {}; }
-    void damage(RemoteWindowId id, const Rect& r) override { std::lock_guard lock(m); surfaces[id].damage.push_back(r); }
-    void frameComplete(RemoteWindowId id) override { std::lock_guard lock(m); ++surfaces[id].frames; }
-    void windowClosed(RemoteWindowId id) override { std::lock_guard lock(m); surfaces[id].closed = true; }
-    void cursorChanged(const CursorImage&) override { std::lock_guard lock(m); ++cursors; }
-    Surface get(RemoteWindowId id) const { std::lock_guard lock(m); auto it = surfaces.find(id); return it == surfaces.end() ? Surface{} : it->second; }
+    WindowBuffer beginFrame(RemoteWindowId id) override {
+        std::lock_guard lock(m);
+        ++surfaces[id].begins;
+        return {};
+    }
+    void damage(RemoteWindowId id, const Rect& r) override {
+        std::lock_guard lock(m);
+        surfaces[id].damage.push_back(r);
+    }
+    void frameComplete(RemoteWindowId id) override {
+        std::lock_guard lock(m);
+        ++surfaces[id].frames;
+    }
+    void windowClosed(RemoteWindowId id) override {
+        std::lock_guard lock(m);
+        surfaces[id].closed = true;
+    }
+    void cursorChanged(const CursorImage&) override {
+        std::lock_guard lock(m);
+        ++cursors;
+    }
+    Surface get(RemoteWindowId id) const {
+        std::lock_guard lock(m);
+        auto it = surfaces.find(id);
+        return it == surfaces.end() ? Surface{} : it->second;
+    }
 };
 
 Hello helloV2() {
@@ -249,7 +299,8 @@ Hello helloV2() {
     h.maxVersion = 2;
     return h;
 }
-std::string solid(RemoteWindowId id, std::uint32_t gen, int w, int h, Rect r, std::uint8_t value, std::uint16_t flags, bool end = true) {
+std::string solid(RemoteWindowId id, std::uint32_t gen, int w, int h, Rect r, std::uint8_t value, std::uint16_t flags,
+                  bool end = true) {
     FrameEncoder e;
     std::vector<std::byte> px(static_cast<std::size_t>(r.w) * static_cast<std::size_t>(r.h) * 4, std::byte{value});
     e.begin(id, gen, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), flags);
@@ -260,7 +311,8 @@ template <typename Pred>
 bool until(Pred pred, int timeoutMs = 5000) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     while (!pred()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
         usleep(5000);
     }
     return true;
@@ -275,7 +327,8 @@ Request negotiate(FakeAgent& agent, bool frames = true, bool input = true) {
     agent.say(encode(helloV2()) + encode(s));
     auto req = parseRequest(agent.readLine());
     EXPECT_TRUE(req);
-    if (!req) return {};
+    if (!req)
+        return {};
     EXPECT_EQ(req->kind, Request::Kind::Hello);
     HelloAck ack;
     ack.req = req->req;
@@ -361,7 +414,10 @@ TEST(AgentClientV2, StreamsFramesIntoTheSinkAndReportsPerWindowCaptureOnlyOnceFr
     cur.width = cur.height = 8;
     cur.bgra.assign(8 * 8 * 4, std::byte{0x7f});
     agent.say(encodeCursor(cur, PixelEncoding::Zlib));
-    ASSERT_TRUE(until([&] { std::lock_guard lock(sink.m); return sink.cursors == 1; }));
+    ASSERT_TRUE(until([&] {
+        std::lock_guard lock(sink.m);
+        return sink.cursors == 1;
+    }));
 
     // Tier / input requests reach the wire in the documented form.
     auto tier = c.setStreamTier(5, StreamTier::Background);
@@ -438,7 +494,7 @@ TEST(AgentClientV2, StreamsFramesIntoTheSinkAndReportsPerWindowCaptureOnlyOnceFr
 }
 
 TEST(AgentClientV2, WithoutASinkOrWithAV1AgentNothingIsNegotiated) {
-    {   // v2 agent, no sink, input switched off: no controller hello at all.
+    {  // v2 agent, no sink, input switched off: no controller hello at all.
         FakeAgent agent;
         AgentClientOptions o = fast();
         o.inputInjection = false;
@@ -456,7 +512,7 @@ TEST(AgentClientV2, WithoutASinkOrWithAV1AgentNothingIsNegotiated) {
         EXPECT_EQ(c.sendKey(1, KeyInput{0x61, true, 0}).error().code, ErrorCode::Unsupported);
         EXPECT_EQ(c.setStreamTier(1, StreamTier::Paused).error().code, ErrorCode::Unsupported);
     }
-    {   // no sink but input wanted: hello asks for input only.
+    {  // no sink but input wanted: hello asks for input only.
         FakeAgent agent;
         AgentClient c(AgentEndpoint::unixSocket(agent.path), {}, {}, fast());
         ASSERT_TRUE(c.start());
@@ -467,7 +523,7 @@ TEST(AgentClientV2, WithoutASinkOrWithAV1AgentNothingIsNegotiated) {
         EXPECT_EQ(c.capabilities().mode, SeamlessMode::RegionCarved);
         EXPECT_EQ(c.setStreamTier(5, StreamTier::Paused).error().code, ErrorCode::Unsupported);
     }
-    {   // v1 agent (no max_version) with a sink: old agents keep working, RegionCarved.
+    {  // v1 agent (no max_version) with a sink: old agents keep working, RegionCarved.
         FakeAgent agent;
         RecordingSink sink;
         AgentClient c(AgentEndpoint::unixSocket(agent.path), {}, {}, fast());
@@ -485,7 +541,7 @@ TEST(AgentClientV2, WithoutASinkOrWithAV1AgentNothingIsNegotiated) {
         EXPECT_EQ(c.capabilities().mode, SeamlessMode::RegionCarved);
         EXPECT_FALSE(c.capabilities().inputInjection);
     }
-    {   // agent that refuses frames in its ack: RegionCarved with the reason listed.
+    {  // agent that refuses frames in its ack: RegionCarved with the reason listed.
         FakeAgent agent;
         RecordingSink sink;
         AgentClient c(AgentEndpoint::unixSocket(agent.path), {}, {}, fast());
@@ -496,34 +552,63 @@ TEST(AgentClientV2, WithoutASinkOrWithAV1AgentNothingIsNegotiated) {
         const auto caps = c.capabilities();
         EXPECT_EQ(caps.mode, SeamlessMode::RegionCarved);
         bool noted = false;
-        for (const auto& l : caps.limits) noted = noted || l.find("per-window capture") != std::string::npos;
+        for (const auto& l : caps.limits)
+            noted = noted || l.find("per-window capture") != std::string::npos;
         EXPECT_TRUE(noted);
     }
 }
 
 TEST(AgentClientV2, HostileFrameChannelDropsTheConnectionAndFallsBackToRegionCarved) {
-    auto rawFrame = [](std::uint64_t window, std::uint32_t generation, std::uint16_t w, std::uint16_t h, std::uint16_t flags,
-                       std::uint16_t rx, std::uint16_t rw, const std::string& data, std::uint8_t enc) {
+    auto rawFrame = [](std::uint64_t window, std::uint32_t generation, std::uint16_t w, std::uint16_t h,
+                       std::uint16_t flags, std::uint16_t rx, std::uint16_t rw, const std::string& data,
+                       std::uint8_t enc) {
         std::string p;
-        auto p16 = [&](unsigned v) { p.push_back(static_cast<char>(v & 0xff)); p.push_back(static_cast<char>(v >> 8)); };
-        auto p32 = [&](unsigned v) { p16(v & 0xffff); p16(v >> 16); };
-        p32(static_cast<unsigned>(window)); p32(0); p32(generation); p16(w); p16(h); p16(flags); p16(1);
-        p16(rx); p16(0); p16(rw); p16(1); p.push_back(static_cast<char>(enc)); p.append(3, '\0'); p32(static_cast<unsigned>(data.size()));
+        auto p16 = [&](unsigned v) {
+            p.push_back(static_cast<char>(v & 0xff));
+            p.push_back(static_cast<char>(v >> 8));
+        };
+        auto p32 = [&](unsigned v) {
+            p16(v & 0xffff);
+            p16(v >> 16);
+        };
+        p32(static_cast<unsigned>(window));
+        p32(0);
+        p32(generation);
+        p16(w);
+        p16(h);
+        p16(flags);
+        p16(1);
+        p16(rx);
+        p16(0);
+        p16(rw);
+        p16(1);
+        p.push_back(static_cast<char>(enc));
+        p.append(3, '\0');
+        p32(static_cast<unsigned>(data.size()));
         p += data;
         std::string m;
-        m += static_cast<char>(kBinaryMagic0); m += static_cast<char>(kBinaryMagic1); m += '\1'; m += '\0';
+        m += static_cast<char>(kBinaryMagic0);
+        m += static_cast<char>(kBinaryMagic1);
+        m += '\1';
+        m += '\0';
         const auto n = static_cast<unsigned>(p.size());
-        m.push_back(static_cast<char>(n & 0xff)); m.push_back(static_cast<char>((n >> 8) & 0xff));
-        m.push_back(static_cast<char>((n >> 16) & 0xff)); m.push_back(static_cast<char>(n >> 24));
+        m.push_back(static_cast<char>(n & 0xff));
+        m.push_back(static_cast<char>((n >> 8) & 0xff));
+        m.push_back(static_cast<char>((n >> 16) & 0xff));
+        m.push_back(static_cast<char>(n >> 24));
         return m + p;
     };
     const std::string good = solid(5, 2, 20, 10, Rect{0, 0, 20, 10}, 1, kFrameKeyframe);
     std::string oversized;
-    oversized += static_cast<char>(kBinaryMagic0); oversized += static_cast<char>(kBinaryMagic1); oversized += '\1'; oversized += '\0';
+    oversized += static_cast<char>(kBinaryMagic0);
+    oversized += static_cast<char>(kBinaryMagic1);
+    oversized += '\1';
+    oversized += '\0';
     oversized += std::string("\xff\xff\xff\x7f", 4);
     const std::vector<std::pair<const char*, std::string>> attacks = {
         {"rect outside the window", rawFrame(5, 1, 20, 10, kFrameKeyframe | kFrameEnd, 19, 2, std::string(8, 'x'), 0)},
-        {"window larger than the cap", rawFrame(5, 1, 60000, 60000, kFrameKeyframe | kFrameEnd, 0, 1, std::string(4, 'x'), 0)},
+        {"window larger than the cap",
+         rawFrame(5, 1, 60000, 60000, kFrameKeyframe | kFrameEnd, 0, 1, std::string(4, 'x'), 0)},
         {"garbage zlib", rawFrame(5, 1, 20, 10, kFrameKeyframe | kFrameEnd, 0, 20, std::string(50, 'x'), 1)},
         {"generation going backwards", good + solid(5, 1, 20, 10, Rect{0, 0, 20, 10}, 1, kFrameKeyframe)},
         {"size change without a new generation", good + solid(5, 2, 21, 10, Rect{0, 0, 1, 1}, 1, 0)},
@@ -549,13 +634,14 @@ TEST(AgentClientV2, HostileFrameChannelDropsTheConnectionAndFallsBackToRegionCar
         const auto caps = c.capabilities();
         EXPECT_EQ(caps.mode, SeamlessMode::RegionCarved) << name;
         bool noted = false;
-        for (const auto& l : caps.limits) noted = noted || l.find("frame-channel error") != std::string::npos;
+        for (const auto& l : caps.limits)
+            noted = noted || l.find("frame-channel error") != std::string::npos;
         EXPECT_TRUE(noted) << name;
     }
 }
 
 TEST(AgentClientV2, BinaryBeforeNegotiationAndUnrequestedFramesAreProtocolErrors) {
-    {   // binary bytes without a hello_ack are just an invalid line
+    {  // binary bytes without a hello_ack are just an invalid line
         FakeAgent agent;
         RecordingSink sink;
         AgentClient c(AgentEndpoint::unixSocket(agent.path), {}, {}, fast());
@@ -563,10 +649,12 @@ TEST(AgentClientV2, BinaryBeforeNegotiationAndUnrequestedFramesAreProtocolErrors
         ASSERT_TRUE(c.start());
         agent.accept();
         agent.say(encode(helloV2()) + solid(5, 1, 20, 10, Rect{0, 0, 20, 10}, 1, kFrameKeyframe) + "\n");
-        ASSERT_TRUE(until([&] { return c.state() == AgentConnectionState::Backoff || c.state() == AgentConnectionState::Connecting; }));
+        ASSERT_TRUE(until([&] {
+            return c.state() == AgentConnectionState::Backoff || c.state() == AgentConnectionState::Connecting;
+        }));
         EXPECT_EQ(sink.get(5).resizes, 0);
     }
-    {   // an agent may not switch frames on when the controller did not ask (no sink)
+    {  // an agent may not switch frames on when the controller did not ask (no sink)
         FakeAgent agent;
         AgentClient c(AgentEndpoint::unixSocket(agent.path), {}, {}, fast());
         ASSERT_TRUE(c.start());
@@ -580,7 +668,7 @@ TEST(AgentClientV2, BinaryBeforeNegotiationAndUnrequestedFramesAreProtocolErrors
         agent.say(encode(ack));
         ASSERT_TRUE(until([&] { return c.state() != AgentConnectionState::Connected; }));
     }
-    {   // a sink that supplies no buffer: the stream is tracked but nothing is decoded or written
+    {  // a sink that supplies no buffer: the stream is tracked but nothing is decoded or written
         FakeAgent agent;
         RecordingSink sink;
         sink.refuse = true;
@@ -622,7 +710,9 @@ TEST(AgentClientV2, ExplicitRefusalIsReportedAndInputOwnershipCanArriveLater) {
     };
     ASSERT_TRUE(pump(c, ev, refused));
     for (const auto& e : ev) {
-        if (auto* s = std::get_if<ConnectionChanged>(&e)) { EXPECT_NE(s->state, AgentConnectionState::Connected); }
+        if (auto* s = std::get_if<ConnectionChanged>(&e)) {
+            EXPECT_NE(s->state, AgentConnectionState::Connected);
+        }
     }
     agent.hangup();
 
@@ -657,6 +747,7 @@ TEST(AgentClientV2, ExplicitRefusalIsReportedAndInputOwnershipCanArriveLater) {
     agent.say(encode(InputOwner{true, {}}));
     ASSERT_TRUE(until([&] { return c.capabilities().inputInjection; }));
     EXPECT_TRUE(c.sendKey(5, KeyInput{0x61, true, 0}));
-    for (const auto& l : c.capabilities().limits) EXPECT_EQ(l.find("Input injection"), std::string::npos) << l;
+    for (const auto& l : c.capabilities().limits)
+        EXPECT_EQ(l.find("Input injection"), std::string::npos) << l;
     c.stop();
 }

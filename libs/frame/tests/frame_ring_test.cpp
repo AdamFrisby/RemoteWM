@@ -1,6 +1,7 @@
-#include <gtest/gtest.h>
+#include "remotewm/frame/frame_ring.h"
 
 #include <fcntl.h>
+#include <gtest/gtest.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -13,8 +14,6 @@
 #include <random>
 #include <thread>
 
-#include "remotewm/frame/frame_ring.h"
-
 using namespace remotewm::frame;
 using remotewm::ErrorCode;
 
@@ -25,7 +24,9 @@ std::string testName() {
     return "/remotewm-test-" + std::to_string(::getpid()) + "-" + std::to_string(n++);
 }
 
-std::uint32_t valueFor(std::uint64_t seq) { return static_cast<std::uint32_t>(seq * 2654435761u + 12345u); }
+std::uint32_t valueFor(std::uint64_t seq) {
+    return static_cast<std::uint32_t>(seq * 2654435761u + 12345u);
+}
 
 void fill(std::span<std::byte> px, std::uint32_t v) {
     auto* p = reinterpret_cast<std::uint32_t*>(px.data());
@@ -49,7 +50,8 @@ std::uint32_t pixelAt(const FrameView& v, std::uint32_t x, std::uint32_t y) {
 bool allEqual(std::span<const std::byte> px, std::uint32_t v) {
     const auto* p = reinterpret_cast<const std::uint32_t*>(px.data());
     for (std::size_t i = 0; i < px.size() / 4; ++i)
-        if (p[i] != v) return false;
+        if (p[i] != v)
+            return false;
     return true;
 }
 
@@ -303,7 +305,8 @@ TEST(FrameRing, DirtyRectOverflowBecomesFull) {
     ASSERT_TRUE(r->acquireLatest());
     // Reader never acks again; writer publishes many frames with scattered rects.
     std::vector<Rect> rects;
-    for (std::uint32_t i = 0; i < 200; ++i) rects.push_back({(i * 37) % 1000, (i * 91) % 1000, 3, 3});
+    for (std::uint32_t i = 0; i < 200; ++i)
+        rects.push_back({(i * 37) % 1000, (i * 91) % 1000, 3, 3});
     (void)w->beginFrame();
     ASSERT_TRUE(w->publish(rects));
     auto v = r->acquireLatest();
@@ -335,7 +338,11 @@ TEST(FrameRingHostile, HeaderTable) {
         {"format99", [](auto& h) { h.pixelFormat = 99; }},
         {"width0", [](auto& h) { h.width = 0; }},
         {"widthHuge", [](auto& h) { h.width = 0xFFFFFFFFu; }},
-        {"widthOverMax", [](auto& h) { h.width = 16385; h.stride = 16385 * 4; }},
+        {"widthOverMax",
+         [](auto& h) {
+             h.width = 16385;
+             h.stride = 16385 * 4;
+         }},
         {"widthGtStride", [](auto& h) { h.width = 64; }},
         {"height0", [](auto& h) { h.height = 0; }},
         {"heightHuge", [](auto& h) { h.height = 0xFFFFFFFFu; }},
@@ -525,24 +532,29 @@ StressResult solidStress(std::uint32_t buffers, std::uint64_t frames, bool slowR
                 }
                 sum += p[i];
             }
-            if (p[n - 1] != ~sum) ++res.errors;
+            if (p[n - 1] != ~sum)
+                ++res.errors;
         };
         for (;;) {
             const bool finishing = done.load(std::memory_order_acquire);
             auto v = r->acquireLatest();
             if (v) {
-                if (v->sequence <= last) ++res.errors;
+                if (v->sequence <= last)
+                    ++res.errors;
                 last = v->sequence;
                 check(*v);
-                if (slowReader) std::this_thread::yield();
+                if (slowReader)
+                    std::this_thread::yield();
                 check(*v);  // still intact after the writer had time to run
-                if (!r->release()) ++res.errors;
+                if (!r->release())
+                    ++res.errors;
                 ++res.framesRead;
             } else if (finishing) {
                 break;
             }
         }
-        if (last != frames) ++res.errors;  // the final frame must always be delivered
+        if (last != frames)
+            ++res.errors;  // the final frame must always be delivered
     });
 
     for (std::uint64_t s = 1; s <= frames; ++s) {
@@ -603,7 +615,8 @@ TEST(FrameRingStress, PartialDamageShadowMatches) {
                 const bool finishing = done.load(std::memory_order_acquire);
                 auto v = r->acquireLatest();
                 if (!v) {
-                    if (finishing) break;
+                    if (finishing)
+                        break;
                     continue;
                 }
                 if (v->full) {
@@ -616,8 +629,10 @@ TEST(FrameRingStress, PartialDamageShadowMatches) {
                                         v->pixels.data() + std::size_t{y} * v->stride + std::size_t{d.x} * 4,
                                         std::size_t{d.width} * 4);
                 }
-                if (std::memcmp(shadow.data(), v->pixels.data(), shadow.size()) != 0) ++errors;
-                if (!r->release()) ++errors;
+                if (std::memcmp(shadow.data(), v->pixels.data(), shadow.size()) != 0)
+                    ++errors;
+                if (!r->release())
+                    ++errors;
                 ++reads;
             }
         });
@@ -643,9 +658,11 @@ TEST(FrameRingStress, PartialDamageShadowMatches) {
                     std::fill_n(model.begin() + std::size_t{y} * W + d.x, d.width, static_cast<std::uint32_t>(s));
             }
             // The slot handed out must already equal the model (PreserveLatest correctness).
-            if (s % 97 == 0 && std::memcmp(px.data(), model.data(), px.size()) != 0) ++errors;
+            if (s % 97 == 0 && std::memcmp(px.data(), model.data(), px.size()) != 0)
+                ++errors;
             ASSERT_TRUE(w->publish(rects));
-            if (s % 8 == 0) std::this_thread::yield();
+            if (s % 8 == 0)
+                std::this_thread::yield();
         }
         done.store(true, std::memory_order_release);
         reader.join();
@@ -662,7 +679,8 @@ namespace {
 int openFdCount() {
     int n = 0;
     for (int fd = 0; fd < 1024; ++fd)
-        if (::fcntl(fd, F_GETFD) != -1) ++n;
+        if (::fcntl(fd, F_GETFD) != -1)
+            ++n;
     return n;
 }
 
@@ -692,9 +710,11 @@ int recvOneFd(int sock) {
     msg.msg_iovlen = 1;
     msg.msg_control = control;
     msg.msg_controllen = sizeof(control);
-    if (::recvmsg(sock, &msg, MSG_CMSG_CLOEXEC) != 1) return -1;
+    if (::recvmsg(sock, &msg, MSG_CMSG_CLOEXEC) != 1)
+        return -1;
     cmsghdr* c = CMSG_FIRSTHDR(&msg);
-    if (!c || c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) return -1;
+    if (!c || c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS)
+        return -1;
     int fd = -1;
     std::memcpy(&fd, CMSG_DATA(c), sizeof(int));
     return fd;
@@ -718,7 +738,7 @@ TEST(FrameRingMemfd, CreateSealsAndRoundTrips) {
         EXPECT_EQ(static_cast<unsigned>(F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL), requiredRingSeals());
         EXPECT_EQ(seals & F_SEAL_WRITE, 0);  // the writer still needs writable mappings
 
-        struct stat st {};
+        struct stat st{};
         ASSERT_EQ(::fstat(w->fd(), &st), 0);
         EXPECT_EQ(static_cast<std::uint64_t>(st.st_size), w->geometry().totalSize);
 
@@ -819,8 +839,7 @@ TEST(FrameRingMemfd, ReaderRejectsUnsealedWrongKindAndWrongSize) {
         EXPECT_EQ(r.error().code, ErrorCode::ProtocolError);
     }
     // memfd created without MFD_ALLOW_SEALING (carries F_SEAL_SEAL only).
-    EXPECT_EQ(FrameRingReader::openFd(makeCopy(MFD_CLOEXEC, geo->totalSize, 0)).error().code,
-              ErrorCode::ProtocolError);
+    EXPECT_EQ(FrameRingReader::openFd(makeCopy(MFD_CLOEXEC, geo->totalSize, 0)).error().code, ErrorCode::ProtocolError);
     // Wrong size: larger than the header says, smaller than the header says, smaller than the fixed regions.
     EXPECT_EQ(
         FrameRingReader::openFd(makeCopy(MFD_CLOEXEC | MFD_ALLOW_SEALING, geo->totalSize + 4096, all)).error().code,
@@ -884,15 +903,21 @@ TEST(FrameRingMemfd, FdSurvivesPassingToAnotherProcessAndWriterExit) {
         // second frame the reader has to see through the passed fd, then die without any cleanup.
         ::close(sv[0]);
         auto w = FrameRingWriter::createMemfd(W, H, 3);
-        if (!w) ::_exit(10);
+        if (!w)
+            ::_exit(10);
         fill(w->beginFrame(BeginMode::Discard), valueFor(1));
-        if (!w->publish({}, true)) ::_exit(11);
-        if (!sendOneFd(sv[1], w->fd())) ::_exit(12);
+        if (!w->publish({}, true))
+            ::_exit(11);
+        if (!sendOneFd(sv[1], w->fd()))
+            ::_exit(12);
         char go = 0;
-        if (::read(sv[1], &go, 1) != 1) ::_exit(13);
+        if (::read(sv[1], &go, 1) != 1)
+            ::_exit(13);
         fill(w->beginFrame(BeginMode::Discard), valueFor(2));
-        if (!w->publish({}, true)) ::_exit(14);
-        if (::write(sv[1], "d", 1) != 1) ::_exit(15);
+        if (!w->publish({}, true))
+            ::_exit(14);
+        if (::write(sv[1], "d", 1) != 1)
+            ::_exit(15);
         ::_exit(0);  // no destructors: like a crashed/killed worker
     }
     ::close(sv[1]);

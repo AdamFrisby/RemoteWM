@@ -2,11 +2,11 @@
 // stands in for the server side of the channel (it calls the Server* callbacks the FreeRDP channel would call and
 // records the Client* PDUs the engine sends). This TU compiles engine.cpp itself to reach RdpEngine::Impl (the
 // linker then takes engine.o from this test instead of the library).
-#include "../src/engine.cpp"  // NOLINT(bugprone-suspicious-include)
-
 #include <gtest/gtest.h>
 
 #include <cstring>
+
+#include "../src/engine.cpp"  // NOLINT(bugprone-suspicious-include)
 
 namespace {
 
@@ -55,7 +55,8 @@ UINT sendFormatDataRequest(CliprdrClientContext*, const CLIPRDR_FORMAT_DATA_REQU
 UINT sendFormatDataResponse(CliprdrClientContext*, const CLIPRDR_FORMAT_DATA_RESPONSE* r) {
     Pdu p{"format_data_response"};
     p.flags = r->common.msgFlags;
-    if (r->requestedFormatData) p.data.assign(r->requestedFormatData, r->requestedFormatData + r->common.dataLen);
+    if (r->requestedFormatData)
+        p.data.assign(r->requestedFormatData, r->requestedFormatData + r->common.dataLen);
     g_sent.push_back(p);
     return CHANNEL_RC_OK;
 }
@@ -69,7 +70,8 @@ UINT sendFileContentsResponse(CliprdrClientContext*, const CLIPRDR_FILE_CONTENTS
     Pdu p{"file_contents_response"};
     p.flags = r->common.msgFlags;
     p.streamId = r->streamId;
-    if (r->requestedData) p.data.assign(r->requestedData, r->requestedData + r->cbRequested);
+    if (r->requestedData)
+        p.data.assign(r->requestedData, r->requestedData + r->cbRequested);
     g_sent.push_back(p);
     return CHANNEL_RC_OK;
 }
@@ -81,7 +83,8 @@ public:
     int reads = 0;
     Status read(std::uint32_t index, std::uint64_t offset, std::span<std::uint8_t> out) override {
         ++reads;
-        if (index >= content.size() || offset + out.size() > content[index].size()) return fail(ErrorCode::IoError, "source_changed");
+        if (index >= content.size() || offset + out.size() > content[index].size())
+            return fail(ErrorCode::IoError, "source_changed");
         std::memcpy(out.data(), content[index].data() + offset, out.size());
         return {};
     }
@@ -92,16 +95,17 @@ protected:
     void SetUp() override {
         g_sent.clear();
         RdpCallbacks cb;
-        cb.onClipboardFilesEvent = [this](std::uint64_t id, ClipFilesEvent ev, std::uint64_t bytes, std::uint64_t reads, std::uint32_t touched) {
-            events.push_back({id, ev, bytes, reads, touched});
-        };
+        cb.onClipboardFilesEvent = [this](std::uint64_t id, ClipFilesEvent ev, std::uint64_t bytes, std::uint64_t reads,
+                                          std::uint32_t touched) { events.push_back({id, ev, bytes, reads, touched}); };
         cb.onRemoteClipboardFiles = [this](std::uint64_t serial, std::vector<ClipFileEntry> e, std::string err) {
             listSerial = serial;
             remoteList = std::move(e);
             listError = std::move(err);
             ++lists;
         };
-        cb.onRemoteFileData = [this](std::uint64_t id, Result<std::vector<std::uint8_t>> r) { fileData.emplace_back(id, std::move(r)); };
+        cb.onRemoteFileData = [this](std::uint64_t id, Result<std::vector<std::uint8_t>> r) {
+            fileData.emplace_back(id, std::move(r));
+        };
         impl = std::make_unique<RdpEngine::Impl>(sink, std::move(cb), nullptr);
         ctx = {};
         ctx.custom = impl.get();
@@ -129,12 +133,14 @@ protected:
     void TearDown() override { impl->clip = nullptr; }
     const Pdu* last(const std::string& kind) const {
         for (auto it = g_sent.rbegin(); it != g_sent.rend(); ++it)
-            if (it->kind == kind) return &*it;
+            if (it->kind == kind)
+                return &*it;
         return nullptr;
     }
     std::size_t countOf(const std::string& kind) const {
         std::size_t n = 0;
-        for (const auto& p : g_sent) n += p.kind == kind;
+        for (const auto& p : g_sent)
+            n += p.kind == kind;
         return n;
     }
     void serverListResponse(bool ok) {
@@ -165,8 +171,10 @@ protected:
     void serverCopies(const std::vector<std::pair<UINT32, std::string>>& formats) {
         std::vector<std::string> names;
         std::vector<CLIPRDR_FORMAT> f;
-        for (const auto& [id, name] : formats) names.push_back(name);
-        for (std::size_t i = 0; i < formats.size(); ++i) f.push_back(CLIPRDR_FORMAT{formats[i].first, names[i].empty() ? nullptr : names[i].data()});
+        for (const auto& [id, name] : formats)
+            names.push_back(name);
+        for (std::size_t i = 0; i < formats.size(); ++i)
+            f.push_back(CLIPRDR_FORMAT{formats[i].first, names[i].empty() ? nullptr : names[i].data()});
         CLIPRDR_FORMAT_LIST l{};
         l.numFormats = static_cast<UINT32>(f.size());
         l.formats = f.data();
@@ -191,7 +199,12 @@ protected:
         impl->drain();
     }
 
-    struct Ev { std::uint64_t id; ClipFilesEvent ev; std::uint64_t bytes, reads; std::uint32_t touched; };
+    struct Ev {
+        std::uint64_t id;
+        ClipFilesEvent ev;
+        std::uint64_t bytes, reads;
+        std::uint32_t touched;
+    };
     MemoryFrameSink sink;
     std::unique_ptr<RdpEngine::Impl> impl;
     CliprdrClientContext ctx{};
@@ -215,7 +228,8 @@ TEST_F(FakeServer, ClientAdvertisesFileStreamsAndKnowsTheServerDoes) {
 TEST_F(FakeServer, DropByPasteServesTheListAndClampedRangesFromTheSource) {
     auto src = std::make_shared<Source>();
     src->content = {"", "hello world, and more bytes than declared", "", "0123456789"};
-    impl->offerFiles(42, {{"dir", true, 0, 0}, {"dir/a.txt", false, 11, 0}, {"empty", false, 0, 0}, {"b.bin", false, 10, 0}}, src);
+    impl->offerFiles(
+        42, {{"dir", true, 0, 0}, {"dir/a.txt", false, 11, 0}, {"empty", false, 0, 0}, {"b.bin", false, 10, 0}}, src);
     impl->drain();
     // Format list: exactly the file formats (they replace text / HTML / images).
     const Pdu* fl = last("format_list");
@@ -298,7 +312,8 @@ TEST_F(FakeServer, ServerFilesAreListedAndPulledInRanges) {
     ASSERT_TRUE(ask);
     EXPECT_EQ(ask->formatId, groupId);
     EXPECT_EQ(countOf("file_contents_request"), 0u) << "no content before anyone asks";
-    auto desc = encodeFileGroupDescriptor(std::vector<ClipFileEntry>{{"report.docx", false, 70000, 0}, {"pics", true, 0, 0}});
+    auto desc =
+        encodeFileGroupDescriptor(std::vector<ClipFileEntry>{{"report.docx", false, 70000, 0}, {"pics", true, 0, 0}});
     serverSendsData(*desc);
     ASSERT_EQ(lists, 1);
     EXPECT_TRUE(listError.empty());

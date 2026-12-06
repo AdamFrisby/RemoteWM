@@ -31,19 +31,23 @@ std::vector<std::uint8_t> randomBytes(std::size_t n, unsigned seed) {
     std::vector<std::uint8_t> v(n);
     for (std::size_t i = 0; i < n; i += 8) {
         const std::uint64_t x = rng();
-        for (std::size_t k = 0; k < 8 && i + k < n; ++k) v[i + k] = static_cast<std::uint8_t>(x >> (8 * k));
+        for (std::size_t k = 0; k < 8 && i + k < n; ++k)
+            v[i + k] = static_cast<std::uint8_t>(x >> (8 * k));
     }
     return v;
 }
 void writeFile(const std::string& p, const std::vector<std::uint8_t>& d) {
     fs::create_directories(fs::path(p).parent_path());
-    std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+    std::ofstream(p, std::ios::binary)
+        .write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
 }
 std::vector<std::uint8_t> readFile(const std::string& p) {
     std::ifstream f(p, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
-std::string sha(const std::vector<std::uint8_t>& d) { return tr::toHex(tr::Sha256::of(d)); }
+std::string sha(const std::vector<std::uint8_t>& d) {
+    return tr::toHex(tr::Sha256::of(d));
+}
 std::string percentDecode(const std::string& s) {
     std::string out;
     for (std::size_t i = 0; i < s.size(); ++i) {
@@ -62,7 +66,11 @@ struct Report {
     std::string action, formats;
     long long dropMs = 0;
     std::vector<std::string> urls;
-    struct Read { std::string path; long long bytes = 0, ms = 0; std::string sha; };
+    struct Read {
+        std::string path;
+        long long bytes = 0, ms = 0;
+        std::string sha;
+    };
     std::vector<Read> reads;
 };
 Report parseReport(const std::string& text) {
@@ -86,7 +94,8 @@ Report parseReport(const std::string& text) {
             Report::Read rd;
             l >> rd.bytes >> rd.ms >> rd.sha;
             std::getline(l, rd.path);
-            if (!rd.path.empty() && rd.path[0] == ' ') rd.path.erase(0, 1);
+            if (!rd.path.empty() && rd.path[0] == ' ')
+                rd.path.erase(0, 1);
             r.reads.push_back(rd);
         } else if (kind == "done") {
             r.done = true;
@@ -98,13 +107,15 @@ Report parseReport(const std::string& text) {
 // Serves deterministic bytes for a manifest built in memory (hostile-name test).
 struct PatternSource : tr::FileSource {
     remotewm::Status read(const tr::Entry& e, std::uint64_t offset, std::span<std::uint8_t> out) override {
-        for (std::size_t i = 0; i < out.size(); ++i) out[i] = static_cast<std::uint8_t>((e.id * 31 + offset + i) & 0xff);
+        for (std::size_t i = 0; i < out.size(); ++i)
+            out[i] = static_cast<std::uint8_t>((e.id * 31 + offset + i) & 0xff);
         return {};
     }
 };
 
 long long epochMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+        .count();
 }
 
 }  // namespace
@@ -113,8 +124,10 @@ class DndFixture : public PerWindowFixture {
 protected:
     void SetUp() override {
         PerWindowFixture::SetUp();
-        if (IsSkipped()) return;
-        if (!fs::exists(REMOTEWM_DND_TARGET_PATH) || !fs::exists(REMOTEWM_DND_SOURCE_PATH)) GTEST_SKIP() << "Qt test apps not built";
+        if (IsSkipped())
+            return;
+        if (!fs::exists(REMOTEWM_DND_TARGET_PATH) || !fs::exists(REMOTEWM_DND_SOURCE_PATH))
+            GTEST_SKIP() << "Qt test apps not built";
         // Scratch space on the build tree's drive, never /tmp (RAM-backed on the dev machines).
         scratch_ = fs::current_path().string() + "/remotewm-dnd-it-" + std::to_string(getpid());
         fs::remove_all(scratch_);
@@ -129,7 +142,9 @@ protected:
         unsetenv("REMOTEWM_AGENT_NO_LAZY");
         // A lazy mount left behind by a failed test must not keep the directory busy.
         if (!scratch_.empty()) {
-            (void)!std::system(("for m in $(grep -o '" + scratch_ + "[^ ]*' /proc/mounts 2>/dev/null); do fusermount3 -u -z \"$m\"; done").c_str());
+            (void)!std::system(("for m in $(grep -o '" + scratch_ +
+                                "[^ ]*' /proc/mounts 2>/dev/null); do fusermount3 -u -z \"$m\"; done")
+                                   .c_str());
             fs::remove_all(scratch_);
         }
     }
@@ -139,7 +154,8 @@ protected:
         o.backoffInitialMs = 50;
         o.backoffMaxMs = 200;
         o.client = {"dnd-test", "DnD test", "#336699"};
-        client_ = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), o);
+        client_ = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), remotewm::SessionId::generate(),
+                                                remotewm::EndpointId::generate(), o);
         ASSERT_TRUE(client_->start());
         ASSERT_TRUE(until([&] { return client_->protocolVersion() == 4 && client_->capabilities().transfer; }))
             << "no v4: version " << client_->protocolVersion();
@@ -153,26 +169,38 @@ protected:
     }
     RemoteWindowId windowOf(const std::string& title) {
         std::optional<TrackedWindow> w;
-        EXPECT_TRUE(until([&] { w = find(title); return w && w->window.state.mapped; })) << title << " did not appear";
+        EXPECT_TRUE(until([&] {
+            w = find(title);
+            return w && w->window.state.mapped;
+        })) << title
+            << " did not appear";
         return w ? w->window.id : 0;
     }
     template <typename T>
     const T* lastEvent(const std::function<bool(const T&)>& match = {}) const {
         for (auto it = events_.rbegin(); it != events_.rend(); ++it)
-            if (auto* p = std::get_if<T>(&*it); p && (!match || match(*p))) return p;
+            if (auto* p = std::get_if<T>(&*it); p && (!match || match(*p)))
+                return p;
         return nullptr;
     }
     const TransferFinished* finished(const tr::TransferId& id) const {
         return lastEvent<TransferFinished>([&](const TransferFinished& f) { return f.id == id; });
     }
     std::string resultOf(const remotewm::Result<std::uint64_t>& req, int timeoutMs = 20000) {
-        if (!req) return "local: " + req.error().message;
-        if (!until([&] { return result(*req).has_value(); }, timeoutMs)) return "no result";
+        if (!req)
+            return "local: " + req.error().message;
+        if (!until([&] { return result(*req).has_value(); }, timeoutMs))
+            return "no result";
         return result(*req)->ok ? "ok" : result(*req)->error;
     }
     Report waitReport(const std::string& file, int timeoutMs = 20000) {
         Report r;
-        until([&] { r = parseReport(slurp(file)); return r.done; }, timeoutMs);
+        until(
+            [&] {
+                r = parseReport(slurp(file));
+                return r.done;
+            },
+            timeoutMs);
         return r;
     }
 
@@ -188,12 +216,15 @@ TEST_F(DndFixture, StagedFilesAndANestedDirectoryAreDroppedIntoARealQtTarget) {
     const RemoteWindowId target = windowOf("DropTarget");
     ASSERT_NE(target, 0u);
 
-    std::map<std::string, std::vector<std::uint8_t>> content = {
-        {"one.txt", randomBytes(17, 1)}, {"two words.bin", randomBytes(300000, 2)}, {"three%.dat", randomBytes(1, 3)},
-        {"folder/inner.txt", randomBytes(5000, 4)}, {"folder/deeper/last.bin", randomBytes(700000, 5)}};
-    for (const auto& [rel, data] : content) writeFile(scratch_ + "/src/" + rel, data);
-    const std::vector<std::string> paths = {scratch_ + "/src/one.txt", scratch_ + "/src/two words.bin", scratch_ + "/src/three%.dat",
-                                            scratch_ + "/src/folder"};
+    std::map<std::string, std::vector<std::uint8_t>> content = {{"one.txt", randomBytes(17, 1)},
+                                                                {"two words.bin", randomBytes(300000, 2)},
+                                                                {"three%.dat", randomBytes(1, 3)},
+                                                                {"folder/inner.txt", randomBytes(5000, 4)},
+                                                                {"folder/deeper/last.bin", randomBytes(700000, 5)}};
+    for (const auto& [rel, data] : content)
+        writeFile(scratch_ + "/src/" + rel, data);
+    const std::vector<std::string> paths = {scratch_ + "/src/one.txt", scratch_ + "/src/two words.bin",
+                                            scratch_ + "/src/three%.dat", scratch_ + "/src/folder"};
     auto local = tr::buildManifest(paths);
     ASSERT_TRUE(local);
     auto src = tr::FdFileSource::openAll(*local);
@@ -203,7 +234,8 @@ TEST_F(DndFixture, StagedFilesAndANestedDirectoryAreDroppedIntoARealQtTarget) {
     ASSERT_TRUE(until([&] { return finished(*id) != nullptr; }, 30000)) << "transfer did not finish";
     ASSERT_TRUE(finished(*id)->ok) << finished(*id)->error;
     const std::string files = staging_ + "/" + id->str() + "/files";
-    for (const auto& [rel, data] : content) EXPECT_EQ(readFile(files + "/" + rel), data) << rel;
+    for (const auto& [rel, data] : content)
+        EXPECT_EQ(readFile(files + "/" + rel), data) << rel;
     struct stat st{};
     ASSERT_EQ(::stat((staging_ + "/" + id->str()).c_str(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0700u);
@@ -218,7 +250,8 @@ TEST_F(DndFixture, StagedFilesAndANestedDirectoryAreDroppedIntoARealQtTarget) {
         ASSERT_TRUE(u.starts_with("file://")) << u;
         got.insert(percentDecode(u.substr(7)));
     }
-    EXPECT_EQ(got, (std::set<std::string>{files + "/one.txt", files + "/two words.bin", files + "/three%.dat", files + "/folder"}));
+    EXPECT_EQ(got, (std::set<std::string>{files + "/one.txt", files + "/two words.bin", files + "/three%.dat",
+                                          files + "/folder"}));
     ASSERT_EQ(r.reads.size(), 3u) << "the app reads the three top-level files";
     for (const auto& rd : r.reads) {
         const std::string rel = rd.path.substr(files.size() + 1);
@@ -232,7 +265,8 @@ TEST_F(DndFixture, DragOutOfARealQtSourcePullsTheFilesByteExact) {
     writeFile(scratch_ + "/remote/alpha.bin", a);
     writeFile(scratch_ + "/remote/beta.txt", b);
     const std::string report = scratch_ + "/source.report";
-    app({REMOTEWM_DND_SOURCE_PATH, "DragSource", report, scratch_ + "/remote/alpha.bin", scratch_ + "/remote/beta.txt"});
+    app({REMOTEWM_DND_SOURCE_PATH, "DragSource", report, scratch_ + "/remote/alpha.bin",
+         scratch_ + "/remote/beta.txt"});
     const RemoteWindowId source = windowOf("DragSource");
     ASSERT_NE(source, 0u);
     const auto w = find("DragSource");
@@ -283,7 +317,8 @@ TEST_F(DndFixture, DragOutOfARealQtSourcePullsTheFilesByteExact) {
     ASSERT_TRUE(id2);
     EXPECT_NE(*id2, *id);
     EXPECT_EQ(resultOf(client_->endDragOut(*id2, false)), "ok");
-    ASSERT_TRUE(until([&] { return slurp(report) == "result ignore\n"; }, 10000)) << "source reported: " << slurp(report);
+    ASSERT_TRUE(until([&] { return slurp(report) == "result ignore\n"; }, 10000))
+        << "source reported: " << slurp(report);
     // Nothing was dragged: drag_out answers no_drag.
     EXPECT_EQ(resultOf(client_->dragOut(source, {150, 150}, 1)), "no_drag");
 }
@@ -304,7 +339,8 @@ TEST_F(DndFixture, CancelMidTransferRemovesTheAgentStaging) {
     auto id = client_->offerFiles(local->manifest, *tr::FdFileSource::openAll(*local));
     ASSERT_TRUE(id);
     ASSERT_TRUE(until([&] {
-        auto* p = lastEvent<TransferProgressed>([&](const TransferProgressed& e) { return e.id == *id && e.progress.bytesReceived > 0; });
+        auto* p = lastEvent<TransferProgressed>(
+            [&](const TransferProgressed& e) { return e.id == *id && e.progress.bytesReceived > 0; });
         return p != nullptr;
     }));
     ASSERT_TRUE(fs::exists(staging_ + "/" + id->str()));
@@ -323,9 +359,12 @@ TEST_F(DndFixture, HostileNamesLandSanitisedInsideTheStagingDirectory) {
     setenv("REMOTEWM_AGENT_NO_LAZY", "1", 1);
     connectV4();
     tr::Manifest m;
-    m.entries = {tr::Entry{1, "..\xE2\x80\xAE", tr::EntryKind::Directory, 0, 0}, tr::Entry{2, "..\xE2\x80\xAE/a\nb.txt", tr::EntryKind::File, 10, 0},
-                 tr::Entry{3, "CON", tr::EntryKind::File, 10, 0}, tr::Entry{4, "x\\..\\..\\y", tr::EntryKind::File, 10, 0},
-                 tr::Entry{5, "-rf", tr::EntryKind::File, 3, 0}, tr::Entry{6, std::string(255, 'n'), tr::EntryKind::File, 1, 0}};
+    m.entries = {tr::Entry{1, "..\xE2\x80\xAE", tr::EntryKind::Directory, 0, 0},
+                 tr::Entry{2, "..\xE2\x80\xAE/a\nb.txt", tr::EntryKind::File, 10, 0},
+                 tr::Entry{3, "CON", tr::EntryKind::File, 10, 0},
+                 tr::Entry{4, "x\\..\\..\\y", tr::EntryKind::File, 10, 0},
+                 tr::Entry{5, "-rf", tr::EntryKind::File, 3, 0},
+                 tr::Entry{6, std::string(255, 'n'), tr::EntryKind::File, 1, 0}};
     auto id = client_->offerFiles(m, std::make_shared<PatternSource>());
     ASSERT_TRUE(id);
     ASSERT_TRUE(until([&] { return finished(*id) != nullptr; }, 20000));
@@ -338,20 +377,25 @@ TEST_F(DndFixture, HostileNamesLandSanitisedInsideTheStagingDirectory) {
         EXPECT_TRUE(c.starts_with(files.string() + "/")) << c;
         EXPECT_EQ(e.path().filename().string().find('\n'), std::string::npos);
         EXPECT_EQ(e.path().filename().string().find("\xE2\x80\xAE"), std::string::npos);
-        if (e.is_regular_file()) EXPECT_EQ(fs::status(e.path()).permissions() & fs::perms::owner_exec, fs::perms::none);
+        if (e.is_regular_file())
+            EXPECT_EQ(fs::status(e.path()).permissions() & fs::perms::owner_exec, fs::perms::none);
     }
     EXPECT_EQ(count, 6u);
     EXPECT_TRUE(fs::exists(files / ".._" / "a_b.txt"));
     // Nothing escaped next to the staging root.
     std::size_t rootEntries = 0;
-    for (const auto& e : fs::directory_iterator(staging_)) { (void)e; ++rootEntries; }
+    for (const auto& e : fs::directory_iterator(staging_)) {
+        (void)e;
+        ++rootEntries;
+    }
     EXPECT_EQ(rootEntries, 1u);
     EXPECT_FALSE(fs::exists(fs::path(staging_).parent_path() / "y"));
 }
 
 TEST_F(DndFixture, LazyDropOfA512MiBFileIsAvailableAtOnceAndHydratesInTheBackground) {
     connectV4();
-    if (!client_->capabilities().lazyTree) GTEST_SKIP() << "the agent has no lazy tree here (FUSE unavailable: /dev/fuse or fusermount3)";
+    if (!client_->capabilities().lazyTree)
+        GTEST_SKIP() << "the agent has no lazy tree here (FUSE unavailable: /dev/fuse or fusermount3)";
     const std::string report = scratch_ + "/lazy.report";
     app({REMOTEWM_DND_TARGET_PATH, "LazyTarget", report, "--read", "4096"});
     const RemoteWindowId target = windowOf("LazyTarget");
@@ -378,7 +422,8 @@ TEST_F(DndFixture, LazyDropOfA512MiBFileIsAvailableAtOnceAndHydratesInTheBackgro
     ASSERT_EQ(r.reads.size(), 1u);
     EXPECT_EQ(r.reads[0].bytes, 4096);
     EXPECT_EQ(r.reads[0].sha, sha(first4k));
-    std::printf("[ lazy ] drop reached the app %lld ms after the offer; first 4 KiB read in %lld ms\n", dropLatency, r.reads[0].ms);
+    std::printf("[ lazy ] drop reached the app %lld ms after the offer; first 4 KiB read in %lld ms\n", dropLatency,
+                r.reads[0].ms);
     EXPECT_LT(dropLatency, 1500) << "the drop must not wait for the 512 MiB";
     EXPECT_LT(r.reads[0].ms, 1000);
     // Hydration was still going on when the app had its bytes...
@@ -389,7 +434,9 @@ TEST_F(DndFixture, LazyDropOfA512MiBFileIsAvailableAtOnceAndHydratesInTheBackgro
     ASSERT_TRUE(until([&] { return finished(*id) != nullptr; }, 120000)) << "hydration did not complete";
     ASSERT_TRUE(finished(*id)->ok) << finished(*id)->error;
     const std::string staged = staging_ + "/" + id->str() + "/files/big.bin";
-    ASSERT_TRUE(until([&] { return slurp("/proc/mounts").find(staging_ + "/" + id->str()) == std::string::npos; }, 10000)) << "mount not detached";
+    ASSERT_TRUE(
+        until([&] { return slurp("/proc/mounts").find(staging_ + "/" + id->str()) == std::string::npos; }, 10000))
+        << "mount not detached";
     EXPECT_EQ(fs::file_size(staged), 512ull << 20);
     std::ifstream f(staged, std::ios::binary);
     std::vector<std::uint8_t> got(4096);

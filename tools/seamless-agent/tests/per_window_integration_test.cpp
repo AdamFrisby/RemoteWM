@@ -25,7 +25,8 @@ TEST_F(PerWindowFixture, CoveredWindowStreamsItsOwnPixelsAcrossResizeOffscreenAn
     EXPECT_TRUE(client_->capabilities().inputInjection);
 
     // The covered window's stream shows its own colour everywhere: nothing of the occluder leaks in.
-    ASSERT_TRUE(until([&] { return share(sink_.get(green.id)).green > 0.9 && share(sink_.get(red.id)).red > 0.9; })) << dump();
+    ASSERT_TRUE(until([&] { return share(sink_.get(green.id)).green > 0.9 && share(sink_.get(red.id)).red > 0.9; }))
+        << dump();
     auto g = sink_.get(green.id);
     EXPECT_EQ(g.w, static_cast<std::uint32_t>(green.rect.w));
     EXPECT_EQ(g.h, static_cast<std::uint32_t>(green.rect.h));
@@ -39,17 +40,22 @@ TEST_F(PerWindowFixture, CoveredWindowStreamsItsOwnPixelsAcrossResizeOffscreenAn
         const auto streams = client_->streams();
         EXPECT_GE(streams.size(), 2u);
         bool seen = false;
-        for (const auto& s : streams) seen = seen || (s.window == green.id && s.generation == 1 && s.frames >= 1);
+        for (const auto& s : streams)
+            seen = seen || (s.window == green.id && s.generation == 1 && s.frames >= 1);
         EXPECT_TRUE(seen);
     }
-    ASSERT_TRUE(until([&] { std::lock_guard lock(sink_.m); return sink_.cursors >= 1; })) << "cursor shape is sent on the frame channel";
+    ASSERT_TRUE(until([&] {
+        std::lock_guard lock(sink_.m);
+        return sink_.cursors >= 1;
+    })) << "cursor shape is sent on the frame channel";
 
     // Resize: new backing storage => new generation, new size, full repaint, still no occluder pixels.
     ASSERT_TRUE(client_->moveResize(green.id, Rect{green.rect.x, green.rect.y, green.rect.w + 120, green.rect.h + 52}));
     ASSERT_TRUE(until([&] {
         const auto w = find("green");
         const auto s = sink_.get(green.id);
-        return w && w->window.rect.w > green.rect.w && s.generation >= 2 && s.w == static_cast<std::uint32_t>(w->window.rect.w) &&
+        return w && w->window.rect.w > green.rect.w && s.generation >= 2 &&
+               s.w == static_cast<std::uint32_t>(w->window.rect.w) &&
                s.h == static_cast<std::uint32_t>(w->window.rect.h) && share(s).green > 0.9;
     })) << dump();
     g = sink_.get(green.id);
@@ -60,7 +66,10 @@ TEST_F(PerWindowFixture, CoveredWindowStreamsItsOwnPixelsAcrossResizeOffscreenAn
     // Partly off-screen: the desktop is 1280 wide; park the window so that most of it hangs off the right edge.
     const RemoteWindow big = find("green")->window;
     ASSERT_TRUE(client_->moveResize(green.id, Rect{1280 - 60, 300, big.rect.w, big.rect.h}));
-    ASSERT_TRUE(until([&] { const auto w = find("green"); return w && w->window.rect.x == 1280 - 60; })) << dump();
+    ASSERT_TRUE(until([&] {
+        const auto w = find("green");
+        return w && w->window.rect.x == 1280 - 60;
+    })) << dump();
     const std::uint64_t before = sink_.frames(green.id);
     ASSERT_TRUE(client_->requestKeyframe(green.id));
     ASSERT_TRUE(until([&] { return sink_.frames(green.id) > before; })) << dump();
@@ -71,7 +80,8 @@ TEST_F(PerWindowFixture, CoveredWindowStreamsItsOwnPixelsAcrossResizeOffscreenAn
     // Closing a window ends its stream.
     ASSERT_TRUE(client_->close(red.id));
     ASSERT_TRUE(until([&] { return !find("red") && sink_.get(red.id).closed; })) << dump();
-    for (const auto& s : client_->streams()) EXPECT_NE(s.window, red.id);
+    for (const auto& s : client_->streams())
+        EXPECT_NE(s.window, red.id);
     EXPECT_FALSE(sink_.get(green.id).closed);
 
     // Agent gone: every stream ends and the capability drops.
@@ -97,16 +107,22 @@ TEST_F(PerWindowFixture, InjectedKeysReachACoveredUnfocusedWindowAndOnlyThatWind
     xtermRun("cover", "40x10+90+90", "#ff0000", "read l; printf '%s' \"$l\" > " + fileB + "; sleep 600");
     usleep(600 * 1000);
     connect();
-    ASSERT_TRUE(until([&] { return find("target") && find("cover") && client_->capabilities().inputInjection; })) << dump();
-    ASSERT_TRUE(until([&] { return find("cover")->window.state.focused && find("target")->window.state.occluded; })) << dump();
+    ASSERT_TRUE(until([&] { return find("target") && find("cover") && client_->capabilities().inputInjection; }))
+        << dump();
+    ASSERT_TRUE(until([&] { return find("cover")->window.state.focused && find("target")->window.state.occluded; }))
+        << dump();
     const RemoteWindow target = find("target")->window, cover = find("cover")->window;
     EXPECT_FALSE(target.state.focused);
 
     // "Ab1" + Return: lower case, a shifted letter (the agent adds Shift itself) and a digit.
-    for (std::uint32_t keysym : {0x41u, 0x62u, 0x31u, 0xff0du}) type(target.id, keysym);
-    ASSERT_TRUE(until([&] { return slurp(fileA) == "Ab1"; })) << "typed text did not arrive in the target window: '" << slurp(fileA) << "'\n" << dump();
+    for (std::uint32_t keysym : {0x41u, 0x62u, 0x31u, 0xff0du})
+        type(target.id, keysym);
+    ASSERT_TRUE(until([&] { return slurp(fileA) == "Ab1"; }))
+        << "typed text did not arrive in the target window: '" << slurp(fileA) << "'\n"
+        << dump();
     EXPECT_EQ(slurp(fileB), "") << "keys leaked into the window that was on top";
-    EXPECT_TRUE(until([&] { return find("target")->window.state.focused; }, 3000)) << "the agent focuses the window before injecting keys";
+    EXPECT_TRUE(until([&] { return find("target")->window.state.focused; }, 3000))
+        << "the agent focuses the window before injecting keys";
 
     // Pointer: a click inside the (now raised) target is accepted; coordinates are window-local and bounded.
     PointerInput down;
@@ -127,7 +143,8 @@ TEST_F(PerWindowFixture, InjectedKeysReachACoveredUnfocusedWindowAndOnlyThatWind
     expectOk(client_->sendPointer(target.id, where), "click covered point of target");
     where.action = PointerInput::Action::ButtonUp;
     expectOk(client_->sendPointer(target.id, where), "release");
-    ASSERT_TRUE(until([&] { return find("target")->window.state.focused && !find("target")->window.state.occluded; })) << dump();
+    ASSERT_TRUE(until([&] { return find("target")->window.state.focused && !find("target")->window.state.occluded; }))
+        << dump();
     PointerInput move;
     move.x = 5;
     move.y = 5;
@@ -192,11 +209,14 @@ TEST_F(PerWindowFixture, PopupMenuBecomesAChildSurfaceWithItsOwnStream) {
     xtermRun("menus", "60x20+100+100", "#00ff00", "sleep 600", "#000000");
     usleep(600 * 1000);
     connect();
-    ASSERT_TRUE(until([&] { return find("menus") && client_->capabilities().inputInjection && sink_.frames(find("menus")->window.id) > 0; })) << dump();
+    ASSERT_TRUE(until([&] {
+        return find("menus") && client_->capabilities().inputInjection && sink_.frames(find("menus")->window.id) > 0;
+    })) << dump();
     const RemoteWindow parent = find("menus")->window;
     auto popup = [&]() -> std::optional<TrackedWindow> {
         for (const auto& t : client_->windows())
-            if (t.role == SurfaceRole::ChildSurface && t.window.state.overrideRedirect) return t;
+            if (t.role == SurfaceRole::ChildSurface && t.window.state.overrideRedirect)
+                return t;
         return std::nullopt;
     };
     ASSERT_FALSE(popup().has_value());
@@ -216,7 +236,8 @@ TEST_F(PerWindowFixture, PopupMenuBecomesAChildSurfaceWithItsOwnStream) {
     const Point offset = childSurfaceOffset(menu, *find("menus"));
     EXPECT_EQ(offset.x, menu.window.rect.x - parent.rect.x);
     EXPECT_EQ(offset.y, menu.window.rect.y - parent.rect.y);
-    EXPECT_TRUE((Rect{offset.x, offset.y, menu.window.rect.w, menu.window.rect.h}).contains(Point{press.x, press.y})) << dump();
+    EXPECT_TRUE((Rect{offset.x, offset.y, menu.window.rect.w, menu.window.rect.h}).contains(Point{press.x, press.y}))
+        << dump();
     // It is streamed as its own surface with its own size and its own contents (labels on the menu background).
     ASSERT_TRUE(until([&] {
         const auto s = sink_.get(menu.window.id);
@@ -238,7 +259,8 @@ TEST_F(PerWindowFixture, PopupMenuBecomesAChildSurfaceWithItsOwnStream) {
 
 TEST_F(PerWindowFixture, StreamTiersBoundTheFrameRateAndASlowConsumerIsNotFlooded) {
     // Continuous output: the window is damaged far more often than any tier allows.
-    xtermRun("busy", "60x20+100+100", "#000000", "i=0; while :; do i=$((i+1)); echo \"line $i ......................................\"; done");
+    xtermRun("busy", "60x20+100+100", "#000000",
+             "i=0; while :; do i=$((i+1)); echo \"line $i ......................................\"; done");
     usleep(800 * 1000);
     connect();
     ASSERT_TRUE(until([&] { return find("busy") && sink_.frames(find("busy")->window.id) > 2; })) << dump();

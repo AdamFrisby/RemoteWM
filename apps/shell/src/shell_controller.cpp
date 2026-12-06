@@ -860,13 +860,12 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
         return true;
     }
     if (id == S("input.modifiers.cycle")) {
-        static const QStringList order{S("physical"),    S("native"), S("mac-ctrl-cmd"), S("mac-from-pc"),
-                                       S("pc-from-mac"), S("pc-from-mac-cmd-ctrl")};
+        static const QStringList order{S("physical"),    S("native"),      S("mac-ctrl-cmd"),
+                                       S("mac-from-pc"), S("pc-from-mac"), S("pc-from-mac-cmd-ctrl")};
         const QVariantMap ep = targetEndpoint();
         if (!m_settings || ep.isEmpty())
             return false;
-        const QString next =
-            order[(order.indexOf(effectivePreset(m_settings, ep)) + 1) % order.size()];
+        const QString next = order[(order.indexOf(effectivePreset(m_settings, ep)) + 1) % order.size()];
         m_settings->setModifierPreset(ep.value(S("id")).toString(), next);
         emit m_backend->notification(S("info"), S("Modifier profile"), ep.value(S("name")).toString() + S(": ") + next);
         return true;
@@ -1438,7 +1437,8 @@ bool ShellController::eventFilter(QObject* watched, QEvent* event) {
         case QEvent::MouseButtonPress:
         case QEvent::MouseButtonRelease:
         case QEvent::Wheel: {
-            if (m_desktop && event->type() == QEvent::MouseButtonPress && window->property("remotewmDisplayIndex").isValid())
+            if (m_desktop && event->type() == QEvent::MouseButtonPress &&
+                window->property("remotewmDisplayIndex").isValid())
                 setUiDisplay(window->property("remotewmDisplayIndex").toInt());
             if (!(m_captured && m_relative))
                 return false;

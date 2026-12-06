@@ -68,20 +68,21 @@ public:
 
     // ---- drops onto remote targets. target: {windowId: remote window row id} or {sessionId, endpointId} (a tile).
     // urls: the drag's URLs (only local files are accepted). sceneX/Y: pointer in the window's scene (badge).
-    Q_INVOKABLE QVariantMap dragEnter(const QVariantMap& target, const QVariantList& urls, const QStringList& formats, qreal sceneX,
-                                      qreal sceneY, const QString& sourceTransfer = {});
+    Q_INVOKABLE QVariantMap dragEnter(const QVariantMap& target, const QVariantList& urls, const QStringList& formats,
+                                      qreal sceneX, qreal sceneY, const QString& sourceTransfer = {});
     Q_INVOKABLE void dragMove(qreal sceneX, qreal sceneY);
     Q_INVOKABLE void dragLeave();
     // remoteX/Y: the drop point in remote pixels as RemoteSurface.mapToRemote() gives it; markerX/Y: where the landing
     // marker goes inside the target's content area. sourceTransfer: the application/x-remotewm-transfer of a drag that
     // started in another remote window (relay). Returns false when the drop is refused (the badge said why).
-    Q_INVOKABLE bool drop(const QVariantMap& target, const QVariantList& urls, qreal remoteX, qreal remoteY, qreal markerX,
-                          qreal markerY, const QString& sourceTransfer = {});
+    Q_INVOKABLE bool drop(const QVariantMap& target, const QVariantList& urls, qreal remoteX, qreal remoteY,
+                          qreal markerX, qreal markerY, const QString& sourceTransfer = {});
     // ---- tray / markers
     Q_INVOKABLE void cancel(const QString& id);
     Q_INVOKABLE void confirm(const QString& id, bool allow);
     Q_INVOKABLE void review(const QString& id);  // (re)open the confirmation of a transfer waiting for it
-    Q_INVOKABLE void accept(const QString& id);  // files copied on an RDP endpoint: fetch them, then the clipboard has them
+    Q_INVOKABLE void accept(
+        const QString& id);  // files copied on an RDP endpoint: fetch them, then the clipboard has them
     Q_INVOKABLE void showInFolder(const QString& id);
     Q_INVOKABLE void copyToClipboard(const QString& id);
     Q_INVOKABLE void dismiss(const QString& id);
@@ -117,11 +118,11 @@ signals:
 
 private:
     struct Target {
-        QString windowRow;      // remote window row id ("" for a tile)
+        QString windowRow;  // remote window row id ("" for a tile)
         QString sessionId, endpointId, hostName, title;
         quint64 windowNumber = 0;
         bool crop = false, remoteDesktop = false;
-        qreal rx = 0, ry = 0;   // crop origin (desktop pixels) of a cropped window
+        qreal rx = 0, ry = 0;  // crop origin (desktop pixels) of a cropped window
         QString tier, protocol;
         bool valid() const { return !sessionId.isEmpty(); }
     };
@@ -180,7 +181,7 @@ private:
         int x = 0, y = 0;
         qreal mx = 0, my = 0;
     };
-    QHash<QString, PendingDrop> m_pendingDrops;  // tag -> drop (answer creates the marker)
+    QHash<QString, PendingDrop> m_pendingDrops;   // tag -> drop (answer creates the marker)
     QHash<QString, PendingDrop> m_dropAfterSpec;  // speculative tag -> drop to commit when its answer arrives
     // drag out
     struct DragOut {

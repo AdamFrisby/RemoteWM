@@ -47,20 +47,20 @@ struct Damage {
 };
 
 /// Validates (clamps to bounds), coalesces and caps `rects`. `full` short-circuits to Damage::fullFrame().
-Damage normalizeDamage(std::span<const Rect> rects, bool full, std::uint32_t boundsWidth,
-                       std::uint32_t boundsHeight, std::size_t maxCount = kMaxDirtyRects);
+Damage normalizeDamage(std::span<const Rect> rects, bool full, std::uint32_t boundsWidth, std::uint32_t boundsHeight,
+                       std::size_t maxCount = kMaxDirtyRects);
 
 /// a ∪= b (both already normalized for the same bounds).
 void mergeDamage(Damage& a, const Damage& b, std::size_t maxCount = kMaxDirtyRects);
 
 struct UploadPolicy {
-    std::size_t maxRects = 16;             // more sub-uploads than this are not worth it
-    double fullUploadAreaFraction = 0.5;   // damaged area above this fraction of the surface => full upload
+    std::size_t maxRects = 16;            // more sub-uploads than this are not worth it
+    double fullUploadAreaFraction = 0.5;  // damaged area above this fraction of the surface => full upload
 };
 
 struct UploadPlan {
-    bool full = false;          // upload the whole texture
-    std::vector<Rect> rects;    // otherwise: sub-rect uploads (may be empty = nothing changed)
+    bool full = false;        // upload the whole texture
+    std::vector<Rect> rects;  // otherwise: sub-rect uploads (may be empty = nothing changed)
 };
 
 /// §24.4 steps 1-4: validate + coalesce, cap count, apply area threshold.

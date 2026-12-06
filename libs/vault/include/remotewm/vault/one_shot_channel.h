@@ -20,14 +20,19 @@ public:
     ~UniqueFd() { reset(); }
     UniqueFd(UniqueFd&& o) noexcept : fd_(o.release()) {}
     UniqueFd& operator=(UniqueFd&& o) noexcept {
-        if (this != &o) reset(o.release());
+        if (this != &o)
+            reset(o.release());
         return *this;
     }
     UniqueFd(const UniqueFd&) = delete;
     UniqueFd& operator=(const UniqueFd&) = delete;
     int get() const noexcept { return fd_; }
     bool valid() const noexcept { return fd_ >= 0; }
-    int release() noexcept { int f = fd_; fd_ = -1; return f; }
+    int release() noexcept {
+        int f = fd_;
+        fd_ = -1;
+        return f;
+    }
     void reset(int fd = -1) noexcept;
 
 private:
@@ -63,7 +68,6 @@ inline constexpr std::size_t kMaxCredentialOneShotBytes = 64 * 1024;
 // `fd` is the descriptor that arrived with ProvideCredential{credential_fd_passed}. ALWAYS consumes
 // (closes) fd. Checks that it is an AF_UNIX stream socket whose peer runs as this user, then reads
 // exactly one framed secret straight into secure memory (receiveSecret). No intermediate copies.
-Result<SecureBuffer> receiveCredentialOneShot(int fd,
-                                              std::chrono::milliseconds timeout = std::chrono::seconds(5));
+Result<SecureBuffer> receiveCredentialOneShot(int fd, std::chrono::milliseconds timeout = std::chrono::seconds(5));
 
 }  // namespace remotewm::vault

@@ -16,8 +16,8 @@ struct Uuid {
     static Uuid generate();                                   // random v4 (v7-style time prefix not guaranteed)
     static std::optional<Uuid> parse(std::string_view text);  // canonical 8-4-4-4-12 hex
     static std::optional<Uuid> fromBytes(std::string_view raw16);
-    std::string toString() const;                             // canonical lowercase
-    std::string toBytes() const;                              // 16 raw bytes (protobuf `bytes`)
+    std::string toString() const;  // canonical lowercase
+    std::string toBytes() const;   // 16 raw bytes (protobuf `bytes`)
     bool isNil() const noexcept;
     auto operator<=>(const Uuid&) const = default;
 };
@@ -28,7 +28,8 @@ struct TypedId {
 
     static TypedId generate() { return TypedId{Uuid::generate()}; }
     static std::optional<TypedId> parse(std::string_view text) {
-        if (auto u = Uuid::parse(text)) return TypedId{*u};
+        if (auto u = Uuid::parse(text))
+            return TypedId{*u};
         return std::nullopt;
     }
     std::string toString() const { return value.toString(); }
@@ -57,11 +58,16 @@ template <>
 struct std::hash<remotewm::Uuid> {
     std::size_t operator()(const remotewm::Uuid& u) const noexcept {
         std::uint64_t a = 0, b = 0;
-        for (int i = 0; i < 8; ++i) { a = (a << 8) | u.bytes[i]; b = (b << 8) | u.bytes[8 + i]; }
+        for (int i = 0; i < 8; ++i) {
+            a = (a << 8) | u.bytes[i];
+            b = (b << 8) | u.bytes[8 + i];
+        }
         return std::hash<std::uint64_t>{}(a ^ (b * 0x9E3779B97F4A7C15ull));
     }
 };
 template <typename Tag>
 struct std::hash<remotewm::TypedId<Tag>> {
-    std::size_t operator()(const remotewm::TypedId<Tag>& id) const noexcept { return std::hash<remotewm::Uuid>{}(id.value); }
+    std::size_t operator()(const remotewm::TypedId<Tag>& id) const noexcept {
+        return std::hash<remotewm::Uuid>{}(id.value);
+    }
 };

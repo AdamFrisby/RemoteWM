@@ -58,21 +58,41 @@ enum class DesktopProviderType {
 enum class PermissionState { Unknown, NotRequired, Required, Granted, Denied, Revoked };
 enum class IdentityStability { None, ProviderSession, AcrossReconnect, AcrossReboot };
 enum class ProjectionState {
-    Unavailable, PermissionRequired, Ready, ReadyButInactive, Starting, Live,
-    Suspended, Stale, Error, Unbound, Stopped,
+    Unavailable,
+    PermissionRequired,
+    Ready,
+    ReadyButInactive,
+    Starting,
+    Live,
+    Suspended,
+    Stale,
+    Error,
+    Unbound,
+    Stopped,
 };
 enum class ProjectionRoute { RdpNative, Rfb, AuthenticatedCompanionTunnel };
 enum class AmbiguousSourcePolicy { Unbound, Prompt };
 // §10.4 status labels.
 enum class EndpointStatus {
-    Offline, Sleeping, Waking, Probing, Authenticating, Connecting, Live, Background,
-    OutputPaused, Reconnecting, AuthRequired, IdentityChanged, Error,
+    Offline,
+    Sleeping,
+    Waking,
+    Probing,
+    Authenticating,
+    Connecting,
+    Live,
+    Background,
+    OutputPaused,
+    Reconnecting,
+    AuthRequired,
+    IdentityChanged,
+    Error,
 };
 
 // snake_case names used by export/import (Appendix A). fromString is lenient:
 // case-insensitive, ignores '_', '-' and spaces ("StableCanvas" == "stable_canvas").
-#define REMOTEWM_DOMAIN_ENUM(E)                      \
-    std::string_view toString(E) noexcept;      \
+#define REMOTEWM_DOMAIN_ENUM(E)            \
+    std::string_view toString(E) noexcept; \
     bool fromString(std::string_view, E&) noexcept;
 REMOTEWM_DOMAIN_ENUM(OsFamily)
 REMOTEWM_DOMAIN_ENUM(Protocol)
@@ -330,7 +350,7 @@ struct Tile {
     TileId id;
     std::string endpoint;  // endpoint reference (id or export slug)
     std::optional<ProjectionId> projection;
-    std::string zone;  // zone name
+    std::string zone;                  // zone name
     std::optional<NormRect> geometry;  // overrides the zone rect when set
     int zOrder = 0;
     FitMode fit = FitMode::Contain;

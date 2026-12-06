@@ -29,9 +29,9 @@ enum class ReachabilityAction {
 };
 
 struct WakePolicy {
-    std::chrono::milliseconds totalWindow{120'000};       // §18.4 default 120 s
+    std::chrono::milliseconds totalWindow{120'000};  // §18.4 default 120 s
     std::chrono::milliseconds firstProbeDelay{2'000};
-    std::chrono::milliseconds probeInterval{2'000};       // grows by probeBackoff up to maxProbeInterval
+    std::chrono::milliseconds probeInterval{2'000};  // grows by probeBackoff up to maxProbeInterval
     double probeBackoff = 1.5;
     std::chrono::milliseconds maxProbeInterval{10'000};
     std::chrono::milliseconds packetResendInterval{10'000};
@@ -50,13 +50,13 @@ public:
 
     ReachabilityState state() const noexcept { return state_; }
 
-    Actions requestProbe();                   // ignored while Waking (schedule owns probing)
-    Actions requestWake();                    // no-op if Reachable or already Waking
+    Actions requestProbe();  // ignored while Waking (schedule owns probing)
+    Actions requestWake();   // no-op if Reachable or already Waking
     Actions onProbeResult(bool serviceReachable);
     Actions onWakePacketResult(bool anyPacketSent);
     Actions tick();
-    void cancelWake();                        // Waking -> Unreachable
-    void reset();                             // -> Unknown
+    void cancelWake();  // Waking -> Unreachable
+    void reset();       // -> Unknown
 
     std::optional<TimePoint> nextDeadline() const;  // only while Waking
     // Diagnostics for honest status text.

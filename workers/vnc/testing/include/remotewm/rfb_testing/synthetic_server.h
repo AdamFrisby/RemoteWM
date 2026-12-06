@@ -14,25 +14,25 @@ namespace remotewm::rfb::testing {
 
 enum class Misbehaviour {
     None,
-    ResizeMidStream,   // second update carries a DesktopSize change to half size
-    OversizedRect,     // rectangle extends beyond the framebuffer
-    TruncatedStream,   // closes the socket in the middle of a rectangle
-    HugeCutText,       // ServerCutText claiming ~2 GiB
-    ZlibBomb,          // ZRLE block inflating far beyond the rectangle
-    HugeDimensions,    // ServerInit advertises 65535x65535
-    HugeName,          // ServerInit name length 0x7fffffff
-    UnknownSecurity,   // offers only security type 99
-    GarbageVersion,    // greeting is not RFB
-    StallHandshake,    // accepts and never speaks
-    JpegWrongSize,     // Tight JPEG whose image is one pixel narrower than its rectangle (implies tightJpeg)
-    JpegTruncated,     // Tight JPEG cut off in the middle of its entropy data (implies tightJpeg)
+    ResizeMidStream,  // second update carries a DesktopSize change to half size
+    OversizedRect,    // rectangle extends beyond the framebuffer
+    TruncatedStream,  // closes the socket in the middle of a rectangle
+    HugeCutText,      // ServerCutText claiming ~2 GiB
+    ZlibBomb,         // ZRLE block inflating far beyond the rectangle
+    HugeDimensions,   // ServerInit advertises 65535x65535
+    HugeName,         // ServerInit name length 0x7fffffff
+    UnknownSecurity,  // offers only security type 99
+    GarbageVersion,   // greeting is not RFB
+    StallHandshake,   // accepts and never speaks
+    JpegWrongSize,    // Tight JPEG whose image is one pixel narrower than its rectangle (implies tightJpeg)
+    JpegTruncated,    // Tight JPEG cut off in the middle of its entropy data (implies tightJpeg)
 };
 
 struct AuthAttempt {
     std::uint8_t securityType = 0;
-    std::string username;            // as decrypted (Apple schemes)
+    std::string username;  // as decrypted (Apple schemes)
     bool ok = false;
-    bool paddingRandom = false;      // Apple: bytes after each NUL were not all zero
+    bool paddingRandom = false;  // Apple: bytes after each NUL were not all zero
 };
 
 struct InputEvent {
@@ -50,15 +50,17 @@ struct SyntheticServerOptions {
     std::uint16_t width = 320, height = 240;
     std::string version = "RFB 003.008\n";
     bool vncAuth = false;
-    std::string password;            // VNC Authentication, or the macOS account password for Apple types 30/33
+    std::string password;  // VNC Authentication, or the macOS account password for Apple types 30/33
     // Security types offered to RFB 3.7+ clients, in order. Empty: {2} with vncAuth, else {1}. Supported here:
     // 1, 2, 30 (Apple Diffie-Hellman) and 33 (Apple RSA); anything else is offered but closes the connection
     // when chosen (e.g. 35/36, which a client must never pick).
     std::vector<std::uint8_t> securityTypes;
-    std::string appleUsername;       // account name the Apple schemes accept (with `password`)
-    std::uint16_t appleDhKeyBytes = 128;  // 128 = RFC 2409 group 2 (what macOS is reported to use), 256 = RFC 3526 group 14
+    std::string appleUsername;  // account name the Apple schemes accept (with `password`)
+    std::uint16_t appleDhKeyBytes =
+        128;  // 128 = RFC 2409 group 2 (what macOS is reported to use), 256 = RFC 3526 group 14
     unsigned appleRsaBits = 2048;
-    // Hold the (successful) SecurityResult, and so ServerInit, this long after the login (macOS waiting for the person at the Mac to approve).
+    // Hold the (successful) SecurityResult, and so ServerInit, this long after the login (macOS waiting for the person
+    // at the Mac to approve).
     unsigned serverInitDelayMs = 0;
     // Before the first update, send messages a client never asked for but whose framing is known
     // (EndOfContinuousUpdates, ServerFence, xvp): a robust client skips them.
@@ -67,10 +69,10 @@ struct SyntheticServerOptions {
     std::vector<std::int32_t> enabledEncodings = {0, 1, 2, 5, 7, 16};
     PixelFormat nativeFormat = PixelFormat::canonical();
     bool ignoreSetPixelFormat = false;
-    bool animate = false;            // advance the pattern every 100 ms
-    bool sendCursor = true;          // if the client advertises the Cursor pseudo-encoding
-    bool extendedDesktopSize = true; // if the client advertises it
-    bool allowResize = true;         // honour SetDesktopSize; false = refuse with resizeRefusalStatus
+    bool animate = false;             // advance the pattern every 100 ms
+    bool sendCursor = true;           // if the client advertises the Cursor pseudo-encoding
+    bool extendedDesktopSize = true;  // if the client advertises it
+    bool allowResize = true;          // honour SetDesktopSize; false = refuse with resizeRefusalStatus
     // ExtendedDesktopSize status sent for a refused SetDesktopSize: 1 prohibited, 2 out of resources,
     // 3 invalid screen layout (anything else is passed through as given).
     std::uint16_t resizeRefusalStatus = 1;
@@ -87,7 +89,7 @@ struct SyntheticServerOptions {
     bool tightJpeg = false;
     std::string desktopName = "remotewm-synthetic";
     Misbehaviour misbehave = Misbehaviour::None;
-    bool verbose = false;            // log input events to stderr
+    bool verbose = false;  // log input events to stderr
 };
 
 // Deterministic pattern pixel (BGRA, alpha 0xFF) for frame `frame`.
@@ -98,7 +100,7 @@ public:
     explicit SyntheticServer(SyntheticServerOptions options);
     ~SyntheticServer();
     static bool jpegSupported() noexcept;  // built with libturbojpeg
-    bool start();  // binds 127.0.0.1 and spawns the accept thread
+    bool start();                          // binds 127.0.0.1 and spawns the accept thread
     void stop();
     std::uint16_t port() const noexcept { return port_; }
     std::vector<InputEvent> events() const;

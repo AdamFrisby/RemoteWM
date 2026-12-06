@@ -18,7 +18,7 @@ void readWindowMeta(X& x, xcb_window_t win, seamless::RemoteWindow& w);
 // property changes, so "same serial" means "same pixels" for the lifetime of the agent.
 class Icons {
 public:
-    std::uint32_t serial(X& x, xcb_window_t win);         // 0 = the window has no icon
+    std::uint32_t serial(X& x, xcb_window_t win);  // 0 = the window has no icon
     void propertyChanged(xcb_window_t win) { state_.erase(win); }
     void forget(const std::map<seamless::RemoteWindowId, seamless::RemoteWindow>& known);
     // The _NET_WM_ICON image nearest to 48 px, scaled down to at most 64x64. nullopt: no (usable) icon.

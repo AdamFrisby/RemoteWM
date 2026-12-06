@@ -1,19 +1,31 @@
-#include <gtest/gtest.h>
-
 #include "remotewm/input/leader.h"
+
+#include <gtest/gtest.h>
 
 using namespace remotewm::input;
 
 namespace {
 constexpr std::uint64_t ms = 1'000'000;
 KeyEvent dn(Usage u, std::uint32_t mods = 0, std::uint64_t t = 0) {
-    KeyEvent e; e.usage = u; e.pressed = true; e.modifiers = mods; e.timeNs = t; return e;
+    KeyEvent e;
+    e.usage = u;
+    e.pressed = true;
+    e.modifiers = mods;
+    e.timeNs = t;
+    return e;
 }
 KeyEvent up(Usage u, std::uint32_t mods = 0, std::uint64_t t = 0) {
-    KeyEvent e; e.usage = u; e.pressed = false; e.modifiers = mods; e.timeNs = t; return e;
+    KeyEvent e;
+    e.usage = u;
+    e.pressed = false;
+    e.modifiers = mods;
+    e.timeNs = t;
+    return e;
 }
 // Leader = F13 for simple sequences.
-LeaderStateMachine f13() { return LeaderStateMachine(LeaderConfig::functionKey()); }
+LeaderStateMachine f13() {
+    return LeaderStateMachine(LeaderConfig::functionKey());
+}
 
 std::optional<Command> seq(LeaderStateMachine& m, Usage k, std::uint32_t mods = 0) {
     auto a = m.onKey(dn(key::F13), 0);
@@ -54,19 +66,35 @@ TEST(Leader, DefaultCommandMap) {
     c = seq(m, key::L, ModCtrl);
     EXPECT_EQ(c->id, "tile.resize");
     EXPECT_EQ(*c->arg("direction"), "right");
-    struct { Usage k; std::uint32_t mods; const char* id; } simple[] = {
-        {key::Grave, 0, "tile.focus.previous"}, {key::Tab, 0, "tile.focus.cycle_recent"},
-        {key::Space, 0, "workspace.overview"},  {key::P, 0, "palette.open"},
-        {key::Digit0, 0, "input.focus.clear"},  {key::Escape, 0, "security.input.release"},
-        {key::Enter, 0, "tile.zoom.toggle"},    {key::Z, 0, "tile.peek"},
-        {key::M, 0, "tile.move"},               {key::I, 0, "tile.pip.toggle"},
-        {key::F, 0, "tile.fit.toggle"},         {key::W, 0, "session.wake"},
-        {key::R, 0, "session.reconnect"},       {key::D, 0, "session.disconnect"},
-        {key::E, 0, "session.inspect"},         {key::Q, 0, "session.output.toggle"},
-        {key::S, 0, "session.special_key.send"},{key::G, 0, "projection.inspect"},
-        {key::A, 0, "audio.follow_focus"},      {key::A, ModShift, "audio.pin.toggle"},
-        {key::U, 0, "audio.mute_all"},          {key::C, 0, "clipboard.history"},
-        {key::V, 0, "clipboard.paste"},         {key::L, ModCtrl | ModShift, "workspace.edit.toggle"},
+    struct {
+        Usage k;
+        std::uint32_t mods;
+        const char* id;
+    } simple[] = {
+        {key::Grave, 0, "tile.focus.previous"},
+        {key::Tab, 0, "tile.focus.cycle_recent"},
+        {key::Space, 0, "workspace.overview"},
+        {key::P, 0, "palette.open"},
+        {key::Digit0, 0, "input.focus.clear"},
+        {key::Escape, 0, "security.input.release"},
+        {key::Enter, 0, "tile.zoom.toggle"},
+        {key::Z, 0, "tile.peek"},
+        {key::M, 0, "tile.move"},
+        {key::I, 0, "tile.pip.toggle"},
+        {key::F, 0, "tile.fit.toggle"},
+        {key::W, 0, "session.wake"},
+        {key::R, 0, "session.reconnect"},
+        {key::D, 0, "session.disconnect"},
+        {key::E, 0, "session.inspect"},
+        {key::Q, 0, "session.output.toggle"},
+        {key::S, 0, "session.special_key.send"},
+        {key::G, 0, "projection.inspect"},
+        {key::A, 0, "audio.follow_focus"},
+        {key::A, ModShift, "audio.pin.toggle"},
+        {key::U, 0, "audio.mute_all"},
+        {key::C, 0, "clipboard.history"},
+        {key::V, 0, "clipboard.paste"},
+        {key::L, ModCtrl | ModShift, "workspace.edit.toggle"},
     };
     for (const auto& s : simple) {
         c = seq(m, s.k, s.mods);
@@ -138,7 +166,8 @@ TEST(Leader, ChordLeaderIgnoresHeldChordModifiers) {
     EXPECT_EQ(*r.command->arg("slot"), "2");
 
     // Release chord modifiers, then a fresh Ctrl+H is a resize.
-    m.onKey(up(key::Digit2), 0); m.onKey(up(key::Space), 0);
+    m.onKey(up(key::Digit2), 0);
+    m.onKey(up(key::Space), 0);
     m.onKey(dn(key::Space, ModCtrl | ModAlt), 0);
     m.onKey(up(key::LeftCtrl, ModAlt), 0);
     m.onKey(up(key::LeftAlt, 0), 0);
@@ -174,10 +203,13 @@ TEST(Leader, Rebinding) {
 TEST(Leader, RepeatAndTextWhilePendingAreConsumed) {
     auto m = f13();
     m.onKey(dn(key::F13), 0);
-    KeyEvent rep = dn(key::F13); rep.repeat = true;
+    KeyEvent rep = dn(key::F13);
+    rep.repeat = true;
     EXPECT_TRUE(m.onKey(rep, 0).consumed);
     EXPECT_TRUE(m.pending());
-    KeyEvent text; text.pressed = true; text.unicode = U'x';
+    KeyEvent text;
+    text.pressed = true;
+    text.unicode = U'x';
     EXPECT_TRUE(m.onKey(text, 0).consumed);
     EXPECT_TRUE(m.pending());
 }

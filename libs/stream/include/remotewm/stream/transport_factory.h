@@ -10,10 +10,10 @@
 namespace remotewm::stream {
 
 struct TransportSpec {
-    std::string kind = "udp";          // udp | quic
+    std::string kind = "udp";  // udp | quic
     std::string host = "0.0.0.0";
     std::uint16_t port = 47700;
-    std::vector<std::uint8_t> psk;     // udp: 32-byte session secret
+    std::vector<std::uint8_t> psk;  // udp: 32-byte session secret
     UdpOptions udp;
     QuicOptions quic;
 };

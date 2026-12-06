@@ -48,12 +48,21 @@ struct CompanionAddress {
 };
 
 enum class Scope {  // design §31.3; numeric values match companion.proto
-    HealthRead = 1, RelayWake = 2, NotificationRead = 3, AudioCapture = 4, FileTransfer = 5, PowerActions = 6,
-    ProcessJob = 7, SessionState = 8, VirtualDesktopEnumerate = 9, VirtualDesktopProject = 10, VirtualOutputManage = 11,
+    HealthRead = 1,
+    RelayWake = 2,
+    NotificationRead = 3,
+    AudioCapture = 4,
+    FileTransfer = 5,
+    PowerActions = 6,
+    ProcessJob = 7,
+    SessionState = 8,
+    VirtualDesktopEnumerate = 9,
+    VirtualDesktopProject = 10,
+    VirtualOutputManage = 11,
     SeamlessWindows = 12,  // tunnel to the endpoint's remotewm-seamless-agent
     Stream = 13,           // RemoteWM native low-latency stream of the desktop (ADR 0013)
 };
-const char* toString(Scope) noexcept;                       // "health", "relay.wake", "vdesktop.project", "seamless", ...
+const char* toString(Scope) noexcept;  // "health", "relay.wake", "vdesktop.project", "seamless", ...
 std::optional<Scope> scopeFromString(std::string_view) noexcept;
 
 struct EnrolResult {
@@ -80,10 +89,10 @@ struct WakeEmission {
 };
 
 struct WakeOptions {
-    std::string endpointId;                               // optional, audit metadata on the relay
-    std::chrono::milliseconds validity{15'000};           // request expiry
-    std::optional<std::array<std::uint8_t, 16>> nonce;    // default: fresh random (override only in tests)
-    std::optional<std::int64_t> issuedAtUnixMs;           // default: system clock
+    std::string endpointId;                             // optional, audit metadata on the relay
+    std::chrono::milliseconds validity{15'000};         // request expiry
+    std::optional<std::array<std::uint8_t, 16>> nonce;  // default: fresh random (override only in tests)
+    std::optional<std::int64_t> issuedAtUnixMs;         // default: system clock
 };
 
 // ---- Virtual desktop projection (design §5.15, §8.13; types from remotewm::projection) ----
@@ -93,15 +102,15 @@ struct WakeOptions {
 // (PermissionState::Required) and `capabilities.unsupportedReason` says so.
 struct ProjectionCapabilityReport {
     projection::ProjectionCapabilities capabilities;  // transport is CompanionTunnelledRfb when supported
-    std::string provider;                              // e.g. "xvnc-virtual-output"
+    std::string provider;                             // e.g. "xvnc-virtual-output"
     projection::PermissionState enumeratePermission = projection::PermissionState::Unknown;
     projection::PermissionState projectPermission = projection::PermissionState::Unknown;
     projection::PermissionState managePermission = projection::PermissionState::Unknown;
 };
 
 struct StartProjectionRequest {
-    ProjectionId projection;          // nil: the companion picks one. Re-using an id re-attaches (new password).
-    VirtualDesktopId source;          // VirtualDesktopDescriptor::id from the latest listDesktops()
+    ProjectionId projection;  // nil: the companion picks one. Re-using an id re-attaches (new password).
+    VirtualDesktopId source;  // VirtualDesktopDescriptor::id from the latest listDesktops()
     projection::PixelSize canonicalSize{1920, 1080};
     // Unsupported == "the descriptor's mode". Any other value must equal it: never downgraded.
     projection::DesktopProjectionMode requestedMode = projection::DesktopProjectionMode::Unsupported;
@@ -133,7 +142,7 @@ struct StartedProjection {
     ProjectionId projection;
     projection::DesktopProjectionMode negotiatedMode = projection::DesktopProjectionMode::Unsupported;
     projection::PixelSize size;
-    SensitiveBytes rfbPassword;         // one-time VncAuth password of the tunnelled RFB service
+    SensitiveBytes rfbPassword;  // one-time VncAuth password of the tunnelled RFB service
     bool changesPhysicalConsole = false;
 };
 
@@ -145,7 +154,13 @@ struct StopProjectionOptions {
 
 enum class ProjectionLifecycle { Unknown = 0, Live = 1, Stopped = 2, Destroyed = 3, PermissionRequired = 4, Error = 5 };
 enum class ProjectionEventKind {
-    Unknown = 0, Started = 1, Stopped = 2, Destroyed = 3, TunnelOpened = 4, TunnelClosed = 5, PermissionRevoked = 6,
+    Unknown = 0,
+    Started = 1,
+    Stopped = 2,
+    Destroyed = 3,
+    TunnelOpened = 4,
+    TunnelClosed = 5,
+    PermissionRevoked = 6,
     TransportFailed = 7,
 };
 const char* toString(ProjectionLifecycle) noexcept;
@@ -176,9 +191,9 @@ struct ProjectionStatus {
 // ---- RemoteWM native stream (ADR 0013) ----
 
 struct StartStreamRequest {
-    SessionId sessionId;        // controller-chosen, never nil: the exporter context of the session secret
-    std::string codec;          // "" = the endpoint's choice
-    std::uint32_t maxFps = 0;   // 0 = the endpoint's default
+    SessionId sessionId;       // controller-chosen, never nil: the exporter context of the session secret
+    std::string codec;         // "" = the endpoint's choice
+    std::uint32_t maxFps = 0;  // 0 = the endpoint's default
 };
 
 struct StartedStream {
@@ -202,11 +217,11 @@ struct TunnelTarget {
 
 struct TunnelClosed {
     enum class Reason {
-        LocalClosed,     // the local client (worker / AgentClient) disconnected
-        RemoteClosed,    // companion closed: projection stopped, scope revoked, target exited, companion down
-        AcceptTimeout,   // nobody connected to the local port in time
-        Cancelled,       // Tunnel::close() / destructor
-        Error,           // transport failure
+        LocalClosed,    // the local client (worker / AgentClient) disconnected
+        RemoteClosed,   // companion closed: projection stopped, scope revoked, target exited, companion down
+        AcceptTimeout,  // nobody connected to the local port in time
+        Cancelled,      // Tunnel::close() / destructor
+        Error,          // transport failure
     } reason = Reason::Error;
     std::uint64_t bytesToCompanion = 0, bytesFromCompanion = 0;
 };
@@ -228,9 +243,9 @@ public:
     ~Tunnel();
     Tunnel(const Tunnel&) = delete;
     Tunnel& operator=(const Tunnel&) = delete;
-    std::uint16_t localPort() const noexcept;  // connect the unmodified VNC worker / seamless::AgentClient here
-    bool isOpen() const noexcept;              // false once the tunnel has ended
-    void close();                              // idempotent; blocks until the tunnel thread has finished
+    std::uint16_t localPort() const noexcept;      // connect the unmodified VNC worker / seamless::AgentClient here
+    bool isOpen() const noexcept;                  // false once the tunnel has ended
+    void close();                                  // idempotent; blocks until the tunnel thread has finished
     const std::string& tunnelId() const noexcept;  // companion audit correlation id
 
 private:
@@ -308,10 +323,10 @@ bool isConfirmationRequired(const Error&) noexcept;
 // ---- Enrolment data for remotewm-core ----
 
 struct CompanionRecord {
-    std::string companionId;   // stable key (UUID chosen by the companion)
+    std::string companionId;  // stable key (UUID chosen by the companion)
     std::string name;
     CompanionAddress address;
-    std::string fingerprint;   // pinned certificate SHA-256
+    std::string fingerprint;  // pinned certificate SHA-256
     std::vector<Scope> grantedScopes;
     std::int64_t enrolledAtUnixMs = 0;
     bool has(Scope s) const noexcept;
@@ -331,7 +346,7 @@ public:
     // Creates the directory and, on first use, the controller identity named `controllerName`.
     Status open(std::string_view controllerName);
 
-    const Identity& identity() const noexcept { return identity_; }          // valid after open()
+    const Identity& identity() const noexcept { return identity_; }  // valid after open()
     const std::string& controllerFingerprint() const noexcept { return fingerprint_; }
     const std::string& controllerName() const noexcept { return name_; }
     const std::filesystem::path& dir() const noexcept { return dir_; }

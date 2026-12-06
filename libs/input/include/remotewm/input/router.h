@@ -27,14 +27,35 @@ struct OwnershipState {
     bool operator==(const OwnershipState&) const = default;
 };
 
-struct SendKey { SessionId target; KeyEvent event; bool synthesized = false; };
-struct SendPointer { SessionId target; PointerEvent event; bool synthesized = false; };
+struct SendKey {
+    SessionId target;
+    KeyEvent event;
+    bool synthesized = false;
+};
+struct SendPointer {
+    SessionId target;
+    PointerEvent event;
+    bool synthesized = false;
+};
 // Emitted after the individual synthesized releases; an idempotent "release everything" backstop for the worker.
-struct ReleaseAll { SessionId target; std::uint64_t generation = 0; };
-struct InvokeCommand { Command command; };
-struct TargetChanged { std::optional<SessionId> previous, current; };  // show target confirmation (§12.5 step 6)
-struct OwnershipChanged { OwnershipState state; };
-struct PointerCaptureChanged { bool captured = false; PointerMode mode = PointerMode::Absolute; std::optional<SessionId> session; };
+struct ReleaseAll {
+    SessionId target;
+    std::uint64_t generation = 0;
+};
+struct InvokeCommand {
+    Command command;
+};
+struct TargetChanged {
+    std::optional<SessionId> previous, current;
+};  // show target confirmation (§12.5 step 6)
+struct OwnershipChanged {
+    OwnershipState state;
+};
+struct PointerCaptureChanged {
+    bool captured = false;
+    PointerMode mode = PointerMode::Absolute;
+    std::optional<SessionId> session;
+};
 using Action = std::variant<SendKey, SendPointer, ReleaseAll, InvokeCommand, TargetChanged, OwnershipChanged,
                             PointerCaptureChanged>;
 using Actions = std::vector<Action>;
@@ -53,17 +74,17 @@ const char* toString(KeyDisposition) noexcept;
 struct KeyOutcome {
     Actions actions;
     KeyDisposition disposition = KeyDisposition::NotRouted;
-    bool leaderActivated = false;       // this event started the Leader prefix
-    bool leaderCancelled = false;       // the prefix ended without a command (unbound key or timeout seen here)
-    bool leaderSentToRemote = false;    // <Leader><Leader> pass-through was delivered to the target
+    bool leaderActivated = false;     // this event started the Leader prefix
+    bool leaderCancelled = false;     // the prefix ended without a command (unbound key or timeout seen here)
+    bool leaderSentToRemote = false;  // <Leader><Leader> pass-through was delivered to the target
     bool consumedLocally() const { return disposition == KeyDisposition::ConsumedLocally; }
 };
 
 struct RouterConfig {
     LeaderConfig leader;
     Keymap keymap = Keymap::defaults();
-    HoverFocusConfig hover;               // disabled by default: click-to-focus (INP-012)
-    bool clickFocusPassesClick = true;    // the click that focuses a tile is also delivered to it
+    HoverFocusConfig hover;             // disabled by default: click-to-focus (INP-012)
+    bool clickFocusPassesClick = true;  // the click that focuses a tile is also delivered to it
 };
 
 class InputRouter {
@@ -94,7 +115,7 @@ public:
     Actions setShielded(bool shielded, std::uint64_t nowNs = 0);     // controller lock / security overlay
     Actions appDeactivated(std::uint64_t nowNs = 0);                 // strict setting: release everything
     Result<Actions> enterExclusive(bool relativePointer, bool targetSupportsRelative);
-    Actions exitExclusive(std::uint64_t nowNs = 0);                  // also done by <Leader> Esc
+    Actions exitExclusive(std::uint64_t nowNs = 0);  // also done by <Leader> Esc
     // Send a balanced special-key sequence (§12.10) to the current target; empty if no target can receive.
     Actions sendKeyStrokes(const std::vector<KeyStroke>& strokes, std::uint64_t nowNs = 0);
 

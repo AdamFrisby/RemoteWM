@@ -17,9 +17,9 @@ using seamless::Rect;
 using seamless::WindowType;
 
 struct UnmanagedFacts {
-    Rect rect;                         // root coordinates
+    Rect rect;  // root coordinates
     std::int32_t rootWidth = 0, rootHeight = 0;
-    bool inputOutput = true;           // false: an InputOnly window (never has pixels)
+    bool inputOutput = true;  // false: an InputOnly window (never has pixels)
     bool viewable = true;
     bool overrideRedirect = true;
     WindowType type = WindowType::Unknown;  // _NET_WM_WINDOW_TYPE when the window sets one

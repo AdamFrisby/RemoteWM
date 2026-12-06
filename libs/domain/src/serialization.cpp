@@ -11,14 +11,17 @@ constexpr std::size_t kMaxString = 4096;
 constexpr std::size_t kMaxArray = 4096;
 
 template <typename E>
-std::string es(E e) { return std::string(toString(e)); }
+std::string es(E e) {
+    return std::string(toString(e));
+}
 
 // Records the first error; later reads become no-ops so call sites stay linear.
 struct Ctx {
     bool failed = false;
     Error error;
     void set(std::string msg) {
-        if (failed) return;
+        if (failed)
+            return;
         failed = true;
         error = Error{ErrorCode::InvalidArgument, std::move(msg)};
     }
@@ -30,7 +33,8 @@ struct Reader {
     Ctx* ctx = nullptr;
 
     const json* find(const char* key) const {
-        if (!o || ctx->failed) return nullptr;
+        if (!o || ctx->failed)
+            return nullptr;
         auto it = o->find(key);
         return it == o->end() || it->is_null() ? nullptr : &*it;
     }
@@ -39,42 +43,54 @@ struct Reader {
     void str(const char* key, std::string& out, bool required = false) const {
         const json* v = find(key);
         if (!v) {
-            if (required && !ctx->failed) ctx->set(at(key) + " is required");
+            if (required && !ctx->failed)
+                ctx->set(at(key) + " is required");
             return;
         }
-        if (!v->is_string()) return ctx->set(at(key) + " must be a string");
+        if (!v->is_string())
+            return ctx->set(at(key) + " must be a string");
         const auto& s = v->get_ref<const std::string&>();
-        if (s.size() > kMaxString) return ctx->set(at(key) + " is too long");
+        if (s.size() > kMaxString)
+            return ctx->set(at(key) + " is too long");
         out = s;
     }
     void boolean(const char* key, bool& out) const {
         const json* v = find(key);
-        if (!v) return;
-        if (!v->is_boolean()) return ctx->set(at(key) + " must be a boolean");
+        if (!v)
+            return;
+        if (!v->is_boolean())
+            return ctx->set(at(key) + " must be a boolean");
         out = v->get<bool>();
     }
     template <typename T>
     void integer(const char* key, T& out, std::int64_t lo, std::int64_t hi) const {
         const json* v = find(key);
-        if (!v) return;
-        if (!v->is_number_integer()) return ctx->set(at(key) + " must be an integer");
+        if (!v)
+            return;
+        if (!v->is_number_integer())
+            return ctx->set(at(key) + " must be an integer");
         const auto n = v->get<std::int64_t>();
         if (v->is_number_unsigned() && v->get<std::uint64_t>() > static_cast<std::uint64_t>(hi))
             return ctx->set(at(key) + " out of range");
-        if (n < lo || n > hi) return ctx->set(at(key) + " out of range");
+        if (n < lo || n > hi)
+            return ctx->set(at(key) + " out of range");
         out = static_cast<T>(n);
     }
     void number(const char* key, double& out) const {
         const json* v = find(key);
-        if (!v) return;
-        if (!v->is_number()) return ctx->set(at(key) + " must be a number");
+        if (!v)
+            return;
+        if (!v->is_number())
+            return ctx->set(at(key) + " must be a number");
         out = v->get<double>();
-        if (!std::isfinite(out)) ctx->set(at(key) + " must be finite");
+        if (!std::isfinite(out))
+            ctx->set(at(key) + " must be finite");
     }
     template <typename E>
     void en(const char* key, E& out) const {
         const json* v = find(key);
-        if (!v) return;
+        if (!v)
+            return;
         if (!v->is_string() || !fromString(v->get_ref<const std::string&>(), out))
             ctx->set(at(key) + " has an unknown value");
     }
@@ -90,21 +106,28 @@ struct Reader {
     template <typename Fn>
     void objects(const char* key, Fn&& fn) const {
         const json* v = find(key);
-        if (!v) return;
-        if (!v->is_array()) return ctx->set(at(key) + " must be an array");
-        if (v->size() > kMaxArray) return ctx->set(at(key) + " has too many entries");
+        if (!v)
+            return;
+        if (!v->is_array())
+            return ctx->set(at(key) + " must be an array");
+        if (v->size() > kMaxArray)
+            return ctx->set(at(key) + " has too many entries");
         std::size_t i = 0;
         for (const auto& el : *v) {
             const std::string p = at(key) + "[" + std::to_string(i++) + "]";
-            if (!el.is_object()) return ctx->set(p + " must be an object");
+            if (!el.is_object())
+                return ctx->set(p + " must be an object");
             fn(Reader{&el, p, ctx});
-            if (ctx->failed) return;
+            if (ctx->failed)
+                return;
         }
     }
     void strings(const char* key, std::vector<std::string>& out) const {
         const json* v = find(key);
-        if (!v) return;
-        if (!v->is_array() || v->size() > kMaxArray) return ctx->set(at(key) + " must be an array");
+        if (!v)
+            return;
+        if (!v->is_array() || v->size() > kMaxArray)
+            return ctx->set(at(key) + " must be an array");
         for (const auto& el : *v) {
             if (!el.is_string() || el.get_ref<const std::string&>().size() > kMaxString)
                 return ctx->set(at(key) + " must contain strings");
@@ -115,23 +138,28 @@ struct Reader {
     void id(const char* key, Id& out, bool required = false) const {
         std::string s;
         str(key, s, required);
-        if (s.empty() || ctx->failed) return;
+        if (s.empty() || ctx->failed)
+            return;
         auto parsed = Id::parse(s);
-        if (!parsed) return ctx->set(at(key) + " must be a UUID");
+        if (!parsed)
+            return ctx->set(at(key) + " must be a UUID");
         out = *parsed;
     }
 };
 
 // Validates the envelope and returns a reader for the named root object.
 Result<Reader> open(const json& doc, const char* root, Ctx& ctx) {
-    if (!doc.is_object()) return fail(ErrorCode::InvalidArgument, "document must be a JSON object");
+    if (!doc.is_object())
+        return fail(ErrorCode::InvalidArgument, "document must be a JSON object");
     auto ver = doc.find("schema_version");
     if (ver == doc.end() || !ver->is_number_integer())
         return fail(ErrorCode::InvalidArgument, "schema_version is required");
     const auto v = ver->get<std::int64_t>();
-    if (v < 1) return fail(ErrorCode::InvalidArgument, "schema_version must be >= 1");
+    if (v < 1)
+        return fail(ErrorCode::InvalidArgument, "schema_version must be >= 1");
     if (v > kExportSchemaVersion)
-        return fail(ErrorCode::Unsupported, "schema_version " + std::to_string(v) + " is newer than supported version " +
+        return fail(ErrorCode::Unsupported, "schema_version " + std::to_string(v) +
+                                                " is newer than supported version " +
                                                 std::to_string(kExportSchemaVersion));
     auto it = doc.find(root);
     if (it == doc.end() || !it->is_object())
@@ -141,7 +169,8 @@ Result<Reader> open(const json& doc, const char* root, Ctx& ctx) {
 
 json displayToJson(const DisplaySettings& d, bool withFit) {
     json j{{"policy", es(d.policy)}, {"width", d.width}, {"height", d.height}};
-    if (withFit) j["fit"] = es(d.fit);
+    if (withFit)
+        j["fit"] = es(d.fit);
     return j;
 }
 void readDisplay(const Reader& r, DisplaySettings& d) {
@@ -169,12 +198,18 @@ json profileToJson(const ConnectionProfile& p) {
           {"stable_reset_seconds", p.reconnect.stableResetSeconds},
           {"new_session_after_remote_logout", p.reconnect.newSessionAfterRemoteLogout}}},
     };
-    if (!p.id.isNil()) j["id"] = p.id.toString();
-    if (p.port) j["port"] = p.port;
-    if (!p.protocolVersion.empty()) j["protocol_version"] = p.protocolVersion;
-    if (!p.gateway.empty()) j["gateway"] = p.gateway;
-    if (!p.keyboardMapping.empty()) j["keyboard_mapping"] = p.keyboardMapping;
-    if (!p.protocolSettings.empty()) j["protocol_settings"] = p.protocolSettings;
+    if (!p.id.isNil())
+        j["id"] = p.id.toString();
+    if (p.port)
+        j["port"] = p.port;
+    if (!p.protocolVersion.empty())
+        j["protocol_version"] = p.protocolVersion;
+    if (!p.gateway.empty())
+        j["gateway"] = p.gateway;
+    if (!p.keyboardMapping.empty())
+        j["keyboard_mapping"] = p.keyboardMapping;
+    if (!p.protocolSettings.empty())
+        j["protocol_settings"] = p.protocolSettings;
     return j;
 }
 
@@ -205,7 +240,8 @@ void readProfile(const Reader& r, ConnectionProfile& p) {
     rc.boolean("new_session_after_remote_logout", p.reconnect.newSessionAfterRemoteLogout);
     auto ps = r.child("protocol_settings");
     if (ps.o) {
-        if (ps.o->size() > 256) return r.ctx->set(ps.path + " has too many entries");
+        if (ps.o->size() > 256)
+            return r.ctx->set(ps.path + " has too many entries");
         for (auto it = ps.o->begin(); it != ps.o->end(); ++it) {
             if (!it->is_string() || it->get_ref<const std::string&>().size() > kMaxString)
                 return r.ctx->set(ps.path + "." + it.key() + " must be a string");
@@ -235,7 +271,8 @@ json projectionToJson(const DesktopProjection& p) {
          {{"projection_permission", p.explicitPermission ? "explicit" : "implicit"},
           {"shield_on_endpoint_lock", p.shieldOnEndpointLock}}},
     };
-    if (!p.id.isNil()) j["uuid"] = p.id.toString();
+    if (!p.id.isNil())
+        j["uuid"] = p.id.toString();
     return j;
 }
 
@@ -267,17 +304,23 @@ void readProjection(const Reader& r, DesktopProjection& p) {
     sec.boolean("shield_on_endpoint_lock", p.shieldOnEndpointLock);
 }
 
-json rectToJson(const NormRect& r) { return json::array({r.x, r.y, r.w, r.h}); }
+json rectToJson(const NormRect& r) {
+    return json::array({r.x, r.y, r.w, r.h});
+}
 
 void readRect(const Reader& r, const char* key, NormRect& out) {
     const json* v = r.find(key);
-    if (!v) return;
-    if (!v->is_array() || v->size() != 4) return r.ctx->set(r.at(key) + " must be [x, y, w, h]");
+    if (!v)
+        return;
+    if (!v->is_array() || v->size() != 4)
+        return r.ctx->set(r.at(key) + " must be [x, y, w, h]");
     double vals[4];
     for (std::size_t i = 0; i < 4; ++i) {
-        if (!(*v)[i].is_number()) return r.ctx->set(r.at(key) + " must contain numbers");
+        if (!(*v)[i].is_number())
+            return r.ctx->set(r.at(key) + " must contain numbers");
         vals[i] = (*v)[i].get<double>();
-        if (!std::isfinite(vals[i])) return r.ctx->set(r.at(key) + " must be finite");
+        if (!std::isfinite(vals[i]))
+            return r.ctx->set(r.at(key) + " must be finite");
     }
     out = NormRect{vals[0], vals[1], vals[2], vals[3]};
 }
@@ -299,26 +342,33 @@ json endpointToJson(const Endpoint& e) {
         {"tags", e.tags},
         {"notes", e.notes},
     };
-    if (e.directSlot) j["direct_slot"] = *e.directSlot;
-    if (e.colorOverride) j["color"] = e.colorOverride->toHex();
-    if (e.companion) j["companion"] = e.companion->toString();
-    if (!e.lastKnownFingerprint.empty()) j["identity_fingerprint"] = e.lastKnownFingerprint;
+    if (e.directSlot)
+        j["direct_slot"] = *e.directSlot;
+    if (e.colorOverride)
+        j["color"] = e.colorOverride->toHex();
+    if (e.companion)
+        j["companion"] = e.companion->toString();
+    if (!e.lastKnownFingerprint.empty())
+        j["identity_fingerprint"] = e.lastKnownFingerprint;
     j["addresses"] = json::array();
     for (const auto& a : e.addresses)
         j["addresses"].push_back({{"value", a.value}, {"scope", es(a.scope)}, {"priority", a.priority}});
     if (e.wake)
         j["wake"] = {{"mac", e.wake->mac}, {"relay", e.wake->relay}, {"timeout_seconds", e.wake->timeoutSeconds}};
     j["profiles"] = json::array();
-    for (const auto& p : e.profiles) j["profiles"].push_back(profileToJson(p));
+    for (const auto& p : e.profiles)
+        j["profiles"].push_back(profileToJson(p));
     j["projections"] = json::array();
-    for (const auto& p : e.projections) j["projections"].push_back(projectionToJson(p));
+    for (const auto& p : e.projections)
+        j["projections"].push_back(projectionToJson(p));
     return envelope("endpoint", std::move(j));
 }
 
 Result<Endpoint> endpointFromJson(const json& doc) {
     Ctx ctx;
     auto opened = open(doc, "endpoint", ctx);
-    if (!opened) return std::unexpected(opened.error());
+    if (!opened)
+        return std::unexpected(opened.error());
     const Reader& r = *opened;
     Endpoint e;
     r.id("id", e.id, true);
@@ -335,7 +385,8 @@ Result<Endpoint> endpointFromJson(const json& doc) {
     r.str("color", color);
     if (!color.empty()) {
         e.colorOverride = Rgb::parseHex(color);
-        if (!e.colorOverride) ctx.set("endpoint.color must be #rrggbb");
+        if (!e.colorOverride)
+            ctx.set("endpoint.color must be #rrggbb");
     }
     if (r.find("companion")) {
         CompanionId c;
@@ -370,24 +421,28 @@ Result<Endpoint> endpointFromJson(const json& doc) {
         readProjection(p, proj);
         e.projections.push_back(std::move(proj));
     });
-    if (ctx.failed) return std::unexpected(ctx.error);
+    if (ctx.failed)
+        return std::unexpected(ctx.error);
     return e;
 }
 
 // ---- topology --------------------------------------------------------------
 json topologyToJson(const TopologyProfile& t) {
     json j{{"name", t.name}, {"match", {{"confidence_required", t.confidenceRequired}}}};
-    if (!t.id.isNil()) j["id"] = t.id.toString();
+    if (!t.id.isNil())
+        j["id"] = t.id.toString();
     j["displays"] = json::array();
     for (const auto& d : t.displays) {
         json dj{{"alias", d.alias}, {"identity", d.identity}, {"orientation", es(d.orientation)}};
-        if (d.primary) dj["primary"] = true;
+        if (d.primary)
+            dj["primary"] = true;
         j["displays"].push_back(std::move(dj));
     }
     j["zones"] = json::array();
     for (const auto& z : t.zones) {
         json zj{{"name", z.name}, {"display", z.display}, {"rect", rectToJson(z.rect)}};
-        if (!z.id.isNil()) zj["id"] = z.id.toString();
+        if (!z.id.isNil())
+            zj["id"] = z.id.toString();
         j["zones"].push_back(std::move(zj));
     }
     return envelope("topology", std::move(j));
@@ -396,7 +451,8 @@ json topologyToJson(const TopologyProfile& t) {
 Result<TopologyProfile> topologyFromJson(const json& doc) {
     Ctx ctx;
     auto opened = open(doc, "topology", ctx);
-    if (!opened) return std::unexpected(opened.error());
+    if (!opened)
+        return std::unexpected(opened.error());
     const Reader& r = *opened;
     TopologyProfile t;
     r.id("id", t.id);
@@ -418,7 +474,8 @@ Result<TopologyProfile> topologyFromJson(const json& doc) {
         readRect(z, "rect", zone.rect);
         t.zones.push_back(std::move(zone));
     });
-    if (ctx.failed) return std::unexpected(ctx.error);
+    if (ctx.failed)
+        return std::unexpected(ctx.error);
     return t;
 }
 
@@ -427,22 +484,35 @@ json workspaceToJson(const Workspace& w) {
     json j{
         {"name", w.name},
         {"policy",
-         {{"focus_on_activate", w.focusOnActivate}, {"privacy_mode", w.privacyMode}, {"layout_locked", w.layoutLocked}}},
+         {{"focus_on_activate", w.focusOnActivate},
+          {"privacy_mode", w.privacyMode},
+          {"layout_locked", w.layoutLocked}}},
     };
-    if (!w.id.isNil()) j["id"] = w.id.toString();
-    if (w.directSlot) j["direct_slot"] = *w.directSlot;
-    if (!w.topology.empty()) j["topology"] = w.topology;
+    if (!w.id.isNil())
+        j["id"] = w.id.toString();
+    if (w.directSlot)
+        j["direct_slot"] = *w.directSlot;
+    if (!w.topology.empty())
+        j["topology"] = w.topology;
     j["tiles"] = json::array();
     for (const auto& t : w.tiles) {
         json tj{{"endpoint", t.endpoint}, {"zone", t.zone}, {"fit", es(t.fit)}};
-        if (!t.id.isNil()) tj["id"] = t.id.toString();
-        if (t.projection) tj["projection"] = t.projection->toString();
-        if (t.geometry) tj["rect"] = rectToJson(*t.geometry);
-        if (t.zOrder) tj["z_order"] = t.zOrder;
-        if (!t.visibilityPriority.empty()) tj["visibility_priority"] = t.visibilityPriority;
-        if (t.pinnedAudio) tj["pinned_audio"] = true;
-        if (!t.labelVisible) tj["label_visible"] = false;
-        if (t.layoutLocked) tj["layout_locked"] = true;
+        if (!t.id.isNil())
+            tj["id"] = t.id.toString();
+        if (t.projection)
+            tj["projection"] = t.projection->toString();
+        if (t.geometry)
+            tj["rect"] = rectToJson(*t.geometry);
+        if (t.zOrder)
+            tj["z_order"] = t.zOrder;
+        if (!t.visibilityPriority.empty())
+            tj["visibility_priority"] = t.visibilityPriority;
+        if (t.pinnedAudio)
+            tj["pinned_audio"] = true;
+        if (!t.labelVisible)
+            tj["label_visible"] = false;
+        if (t.layoutLocked)
+            tj["layout_locked"] = true;
         j["tiles"].push_back(std::move(tj));
     }
     return envelope("workspace", std::move(j));
@@ -451,7 +521,8 @@ json workspaceToJson(const Workspace& w) {
 Result<Workspace> workspaceFromJson(const json& doc) {
     Ctx ctx;
     auto opened = open(doc, "workspace", ctx);
-    if (!opened) return std::unexpected(opened.error());
+    if (!opened)
+        return std::unexpected(opened.error());
     const Reader& r = *opened;
     Workspace w;
     r.id("id", w.id);
@@ -489,15 +560,19 @@ Result<Workspace> workspaceFromJson(const json& doc) {
         t.boolean("layout_locked", tile.layoutLocked);
         w.tiles.push_back(std::move(tile));
     });
-    if (ctx.failed) return std::unexpected(ctx.error);
+    if (ctx.failed)
+        return std::unexpected(ctx.error);
     return w;
 }
 
-std::string toJsonText(const json& j) { return j.dump(2, ' ', false, json::error_handler_t::replace); }
+std::string toJsonText(const json& j) {
+    return j.dump(2, ' ', false, json::error_handler_t::replace);
+}
 
 Result<json> parseJsonText(std::string_view text) {
     json j = json::parse(text, nullptr, /*allow_exceptions=*/false);
-    if (j.is_discarded()) return fail(ErrorCode::InvalidArgument, "not valid JSON");
+    if (j.is_discarded())
+        return fail(ErrorCode::InvalidArgument, "not valid JSON");
     return j;
 }
 

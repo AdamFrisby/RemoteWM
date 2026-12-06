@@ -1,8 +1,8 @@
 // RemoteApp (RAIL) window-order handling with fake orders (ADR 0011): roles, geometry, z-order, owner / modal,
 // hostile input, command-line quoting, execute validation and icons.
-#include <gtest/gtest.h>
-
 #include "remotewm/rdp/rail.h"
+
+#include <gtest/gtest.h>
 
 using namespace remotewm;
 using namespace remotewm::rdp;
@@ -11,8 +11,8 @@ namespace R = remotewm::rdp::rail;
 namespace {
 constexpr std::uint32_t kAllGeometry = R::kFieldWndOffset | R::kFieldWndSize | R::kFieldClientAreaOffset |
                                        R::kFieldClientAreaSize | R::kFieldVisOffset | R::kFieldVisibility;
-constexpr std::uint32_t kOverlapped = R::WS_CAPTION_ | R::WS_SYSMENU_ | R::WS_THICKFRAME_ | R::WS_MINIMIZEBOX_ |
-                                      R::WS_MAXIMIZEBOX_ | R::WS_VISIBLE_;
+constexpr std::uint32_t kOverlapped =
+    R::WS_CAPTION_ | R::WS_SYSMENU_ | R::WS_THICKFRAME_ | R::WS_MINIMIZEBOX_ | R::WS_MAXIMIZEBOX_ | R::WS_VISIBLE_;
 
 // A Windows 10/11 style top-level window: 7 px invisible borders left/right/bottom around the visible part.
 RailWindowOrder appWindow(std::uint32_t id, int x, int y, int w, int h, std::string title = "Untitled - Notepad") {
@@ -42,7 +42,8 @@ RailWindowOrder menu(std::uint32_t id, std::uint32_t owner, int x, int y, int w,
     RailWindowOrder o;
     o.windowId = id;
     o.isNew = true;
-    o.fieldFlags = R::kStateNew | R::kFieldOwner | R::kFieldStyle | R::kFieldShow | R::kFieldWndOffset | R::kFieldWndSize;
+    o.fieldFlags =
+        R::kStateNew | R::kFieldOwner | R::kFieldStyle | R::kFieldShow | R::kFieldWndOffset | R::kFieldWndSize;
     o.ownerWindowId = owner;
     o.style = R::WS_POPUP_ | R::WS_VISIBLE_;
     o.extendedStyle = R::WS_EX_TOOLWINDOW_ | R::WS_EX_TOPMOST_;
@@ -56,7 +57,8 @@ RailWindowOrder menu(std::uint32_t id, std::uint32_t owner, int x, int y, int w,
 
 const RailChange* find(const std::vector<RailChange>& cs, std::uint32_t id, RailChangeKind k) {
     for (const auto& c : cs)
-        if (c.view.id == id && c.kind == k) return &c;
+        if (c.view.id == id && c.kind == k)
+            return &c;
     return nullptr;
 }
 }  // namespace
@@ -240,11 +242,16 @@ TEST(RailTracker, HostileOrdersAreDroppedWithoutStateChange) {
     EXPECT_GE(t.droppedOrders(), 2u);
     // Bounded number of windows.
     RailWindowTracker many;
-    for (std::uint32_t i = 0; i < kMaxRailWindows + 10; ++i) (void)many.apply(appWindow(i + 1, 0, 0, 50, 50));
+    for (std::uint32_t i = 0; i < kMaxRailWindows + 10; ++i)
+        (void)many.apply(appWindow(i + 1, 0, 0, 50, 50));
     EXPECT_EQ(many.size(), kMaxRailWindows);
     // Titles: control characters and invalid UTF-8 never pass, length is bounded.
     RailWindowTracker titles;
-    auto cs = titles.apply(appWindow(1, 0, 0, 50, 50, std::string("a\x01" "b\xff\xfe" "c") + std::string(2000, 'x')));
+    auto cs = titles.apply(appWindow(1, 0, 0, 50, 50,
+                                     std::string("a\x01"
+                                                 "b\xff\xfe"
+                                                 "c") +
+                                         std::string(2000, 'x')));
     ASSERT_EQ(cs.size(), 1u);
     EXPECT_EQ(cs[0].view.title.substr(0, 4), "a bc");
     EXPECT_LE(cs[0].view.title.size(), kMaxRailTitleBytes);
@@ -284,8 +291,8 @@ TEST(RailExecValidation, ResultTexts) {
 
 TEST(RailIcon, ThirtyTwoBitWithAlphaAndBottomUpRows) {
     // 2x2: bottom row first in the data.
-    const std::vector<std::uint8_t> color{1, 2, 3, 255, 4, 5, 6, 128,   // bottom row
-                                          7, 8, 9, 0, 10, 11, 12, 64};  // top row
+    const std::vector<std::uint8_t> color{1, 2, 3, 255, 4,  5,  6,  128,  // bottom row
+                                          7, 8, 9, 0,   10, 11, 12, 64};  // top row
     RailIconBits ic;
     ic.bpp = 32;
     ic.width = ic.height = 2;
@@ -313,9 +320,9 @@ TEST(RailIcon, PaletteWithAndMaskAndBoundsChecks) {
     ic.bitsMask = mask;
     auto out = railIconToBgra(ic);
     ASSERT_TRUE(out.has_value());
-    EXPECT_EQ((*out)[3], 0);           // x=0 transparent
-    EXPECT_EQ((*out)[0], 0);           // black
-    EXPECT_EQ((*out)[7 * 4], 255);     // x=7 white
+    EXPECT_EQ((*out)[3], 0);            // x=0 transparent
+    EXPECT_EQ((*out)[0], 0);            // black
+    EXPECT_EQ((*out)[7 * 4], 255);      // x=7 white
     EXPECT_EQ((*out)[7 * 4 + 3], 255);  // opaque
     ic.width = 100;
     EXPECT_FALSE(railIconToBgra(ic).has_value());

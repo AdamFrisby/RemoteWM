@@ -20,8 +20,8 @@ namespace remotewm::stream {
 
 // ======================================================= sender ===================================================
 struct SenderCallbacks {
-    std::function<void(const InputEvent&)> inject;         // inject one event now (XTest on Linux)
-    std::function<void()> keyframeRequested;               // next frame must be decodable on its own
+    std::function<void(const InputEvent&)> inject;               // inject one event now (XTest on Linux)
+    std::function<void()> keyframeRequested;                     // next frame must be decodable on its own
     std::function<void(std::span<const std::uint32_t>)> resync;  // tile codecs: frames the receiver lost
     std::function<void(const Config&)> configChanged;
 };
@@ -40,8 +40,12 @@ public:
     std::uint32_t submit(Codec codec, bool keyframe, std::vector<std::uint8_t> bytes);
     std::uint32_t peekNextFrameId() const noexcept { return nextFrameId_; }
     void setCursorPosition(std::int32_t x, std::int32_t y, bool visible);
-    void setCursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hotX, std::uint16_t hotY, std::vector<std::uint8_t> bgra);
-    void setGeometry(std::uint32_t w, std::uint32_t h) { width_ = w; height_ = h; }
+    void setCursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hotX, std::uint16_t hotY,
+                        std::vector<std::uint8_t> bgra);
+    void setGeometry(std::uint32_t w, std::uint32_t h) {
+        width_ = w;
+        height_ = h;
+    }
     void tick(std::uint64_t now);
     std::uint64_t nextTimeoutNs() const;
     std::uint64_t lastInjectedSeq() const noexcept { return injectedSeq_; }
@@ -63,7 +67,11 @@ private:
     std::int32_t cursorX_ = 0, cursorY_ = 0;
     bool cursorVisible_ = true, statusDue_ = false;
     std::uint32_t width_ = 0, height_ = 0;
-    struct Shape { std::uint16_t w = 0, h = 0, hx = 0, hy = 0; std::uint32_t serial = 0; std::vector<std::uint8_t> bgra; } shape_;
+    struct Shape {
+        std::uint16_t w = 0, h = 0, hx = 0, hy = 0;
+        std::uint32_t serial = 0;
+        std::vector<std::uint8_t> bgra;
+    } shape_;
     std::uint32_t shapeAcked_ = 0;
     SenderStats stats_;
 };
@@ -89,23 +97,24 @@ public:
     virtual std::optional<DecodeTarget> beginFrame(std::uint32_t w, std::uint32_t h, bool preserve) = 0;
     // Publishes the buffer from beginFrame(); fills timing.publishNs.
     virtual void publish(const DecodeResult& r, FrameTiming& timing) = 0;
-    virtual void cursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hotX, std::uint16_t hotY, std::span<const std::uint8_t> bgra) = 0;
+    virtual void cursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hotX, std::uint16_t hotY,
+                             std::span<const std::uint8_t> bgra) = 0;
     virtual void cursorPosition(std::int32_t x, std::int32_t y, bool visible) = 0;
 };
 
 struct ReceiverConfig {
-    Config request;                 // codec / fps / bitrate asked of the sender
+    Config request;  // codec / fps / bitrate asked of the sender
     bool hardwareDecode = true;
     std::string device = "/dev/dri/renderD128";
     std::uint32_t decodeThreads = 4;
-    bool inputReliable = false;     // transport delivers Input reliably (QUIC stream): no app redundancy
+    bool inputReliable = false;  // transport delivers Input reliably (QUIC stream): no app redundancy
     bool configReliable = false;
 };
 
 struct ReceiverStats {
     std::uint64_t framesDecoded = 0, framesDropped = 0, decodeErrors = 0, keyRequests = 0;
     std::uint64_t inputSent = 0, inputResent = 0, inputAcked = 0;
-    std::uint64_t lastInputAckLatencyNs = 0;   // event entered worker -> Status ack received
+    std::uint64_t lastInputAckLatencyNs = 0;  // event entered worker -> Status ack received
     std::uint64_t rttNs = 0;
     std::uint64_t decodeNsTotal = 0;
     ReassemblerStats reassembly;

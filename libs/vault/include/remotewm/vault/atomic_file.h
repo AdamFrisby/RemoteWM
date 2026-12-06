@@ -18,8 +18,7 @@ Status writeFileAtomic(const std::filesystem::path& path, std::span<const std::u
 
 // Reads a regular file owned by the current user with no group/other
 // permission bits; anything else is PermissionDenied. Size is capped.
-Result<std::vector<std::uint8_t>> readPrivateFile(const std::filesystem::path& path,
-                                                  std::size_t maxSize);
+Result<std::vector<std::uint8_t>> readPrivateFile(const std::filesystem::path& path, std::size_t maxSize);
 
 namespace testhooks {
 // Fault injection: the next writeFileAtomic fails after this many payload bytes

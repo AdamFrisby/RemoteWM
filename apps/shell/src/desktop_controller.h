@@ -281,7 +281,7 @@ private:
     QVariantList remoteDesktopRows() const;
     void syncRemoteDesktops();  // desktops of agentless endpoints + their window rows (backend extra rows)
     void applyEndpointView(remotewm::desktop::Window* w, const QVariantMap& row);
-    void fitRemoteDesktops();   // ask dynamic resolution for the work area of fill windows
+    void fitRemoteDesktops();  // ask dynamic resolution for the work area of fill windows
     QVariantList mergedHosts() const;
     void refuse(const QString& title, const QString& body);
     QString activeId() const { return QString::fromStdString(m_model.active()); }
@@ -303,7 +303,7 @@ private:
     QHash<QString, QPointer<QQuickItem>> m_contentItems;
     QHash<int, QSizeF> m_surfaceSizes;
     QSet<QString> m_dirtyPlacements, m_sharedNoticeShown, m_appsRequested, m_onlineHosts;
-    QHash<QString, QString> m_pinnedIcons;  // "endpoint|appId" -> iconUrl
+    QHash<QString, QString> m_pinnedIcons;    // "endpoint|appId" -> iconUrl
     QHash<QString, QString> m_endpointViews;  // explicit choice per endpoint: desktop | window | off (this topology)
     QHash<QString, QSize> m_rdResizeSent;     // last dynamic-resolution request per remote desktop window
     QVariantList m_taskbarRows, m_desktopRows, m_hosts, m_recentApps;

@@ -1,8 +1,8 @@
 // RDP clipboard files (ADR 0012): FileGroupDescriptorW encoding / strict decoding, FILETIME, range clamping
 // and served-read accounting.
-#include <gtest/gtest.h>
-
 #include "remotewm/rdp/file_clip.h"
+
+#include <gtest/gtest.h>
 
 using namespace remotewm;
 using namespace remotewm::rdp;
@@ -86,7 +86,8 @@ TEST(FileClip, DecoderTreatsTheServerListAsHostile) {
     }
     auto unterminated = *ok;
     std::uint8_t* d = unterminated.data() + 4;
-    for (std::size_t k = 0; k < 260; ++k) d[72 + 2 * k] = 'x';
+    for (std::size_t k = 0; k < 260; ++k)
+        d[72 + 2 * k] = 'x';
     EXPECT_FALSE(decodeFileGroupDescriptor(unterminated));
     // Extra trailing bytes are tolerated (Windows pads); the count rules.
     auto padded = *ok;

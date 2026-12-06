@@ -29,9 +29,9 @@ const char* toString(AudioSupport) noexcept;
 
 struct SessionAudioCapability {
     AudioSupport playback = AudioSupport::Unsupported;
-    bool microphone = false;            // redirection technically available
-    std::string unsupportedReason;      // shown verbatim when playback is Unsupported
-    static SessionAudioCapability vnc();          // "Audio unavailable in this connection mode."
+    bool microphone = false;              // redirection technically available
+    std::string unsupportedReason;        // shown verbatim when playback is Unsupported
+    static SessionAudioCapability vnc();  // "Audio unavailable in this connection mode."
     static SessionAudioCapability rdp(bool micCapable = false);
 };
 
@@ -39,28 +39,34 @@ enum class AudioAction : std::uint8_t { Play, Mute, Unavailable };
 const char* toString(AudioAction) noexcept;
 
 enum class AudioReason : std::uint8_t {
-    Focused, Pinned, Mixed, Ducked,                       // why it plays
-    Background, UserMuted, MuteAll, ControllerLocked,     // why it is muted
-    Unsupported,                                          // why it is unavailable
+    Focused,
+    Pinned,
+    Mixed,
+    Ducked,  // why it plays
+    Background,
+    UserMuted,
+    MuteAll,
+    ControllerLocked,  // why it is muted
+    Unsupported,       // why it is unavailable
 };
 const char* toString(AudioReason) noexcept;
 
 struct AudioDirective {
     SessionId session;
     AudioAction action = AudioAction::Mute;
-    float volume = 0.0f;              // effective linear gain 0..1 (0 unless Play)
+    float volume = 0.0f;  // effective linear gain 0..1 (0 unless Play)
     AudioReason reason = AudioReason::Background;
-    AudioSupport support = AudioSupport::Unsupported;   // for honest UI state
+    AudioSupport support = AudioSupport::Unsupported;  // for honest UI state
     bool pinned = false;
-    bool microphoneEnabled = false;   // true only after explicit activation (§17.4)
-    std::string detail;               // e.g. the unsupported reason
+    bool microphoneEnabled = false;  // true only after explicit activation (§17.4)
+    std::string detail;              // e.g. the unsupported reason
     bool operator==(const AudioDirective&) const = default;
 };
 
 struct AudioPolicyConfig {
     AudioMode mode = AudioMode::FollowFocus;
-    bool muteOnControllerLock = true;            // AUD-003: MUST stay true in shipping policy
-    std::optional<float> duckBackgroundVolume;   // optional "duck background" instead of mute
+    bool muteOnControllerLock = true;           // AUD-003: MUST stay true in shipping policy
+    std::optional<float> duckBackgroundVolume;  // optional "duck background" instead of mute
 };
 
 class AudioPolicyCoordinator {
@@ -76,7 +82,7 @@ public:
     std::vector<AudioDirective> setPinned(SessionId, bool pinned);
     std::vector<AudioDirective> setMixed(SessionId, bool inMix);
     std::vector<AudioDirective> setSessionMuted(SessionId, bool muted);
-    std::vector<AudioDirective> setSessionGain(SessionId, float gain);   // clamped to 0..1
+    std::vector<AudioDirective> setSessionGain(SessionId, float gain);  // clamped to 0..1
     std::vector<AudioDirective> setDuckBackground(std::optional<float> volume);
     std::vector<AudioDirective> setControllerLocked(bool locked);
 
@@ -86,12 +92,12 @@ public:
     Result<std::vector<AudioDirective>> enableMicrophone(SessionId, bool explicitUserAction,
                                                          bool allowedByTrustPolicy = true);
     std::vector<AudioDirective> disableMicrophone(SessionId);
-    bool anyMicrophoneActive() const noexcept;   // drives the persistent indicator
+    bool anyMicrophoneActive() const noexcept;  // drives the persistent indicator
 
     AudioMode mode() const noexcept { return config_.mode; }
     bool locked() const noexcept { return locked_; }
     std::optional<SessionId> focus() const noexcept { return focus_; }
-    std::vector<AudioDirective> directives() const;                  // registration order
+    std::vector<AudioDirective> directives() const;  // registration order
     std::optional<AudioDirective> directive(SessionId) const;
 
 private:

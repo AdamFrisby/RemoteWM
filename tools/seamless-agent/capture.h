@@ -55,13 +55,17 @@ public:
     // Stops once `budget` bytes were produced; the rest waits (damage keeps accumulating: latest wins).
     void pump(ConsumerId id, std::uint64_t now, std::string& out, std::size_t budget);
     // Set when capture noticed that its view of a window is stale (e.g. pixmap gone): refresh the model.
-    bool takeResyncRequest() noexcept { const bool r = resync_; resync_ = false; return r; }
+    bool takeResyncRequest() noexcept {
+        const bool r = resync_;
+        resync_ = false;
+        return r;
+    }
 
 private:
-    struct View {                     // one consumer's delivery state of one window
+    struct View {  // one consumer's delivery state of one window
         xcb_damage_damage_t damage = 0;
-        bool full = true;             // next update is a keyframe
-        bool dirty = false;           // damage pending
+        bool full = true;    // next update is a keyframe
+        bool dirty = false;  // damage pending
         seamless::StreamTier tier = seamless::StreamTier::Auto;
         std::uint64_t lastSent = 0;
     };
@@ -69,7 +73,7 @@ private:
         xcb_window_t id = 0;
         xcb_pixmap_t pixmap = 0;
         bool redirected = false;
-        bool unsupported = false;     // depth we cannot stream
+        bool unsupported = false;  // depth we cannot stream
         std::int32_t modelW = -1, modelH = -1;
         std::uint32_t width = 0, height = 0, border = 0;  // stream size / offset inside the pixmap
         std::uint8_t depth = 0;

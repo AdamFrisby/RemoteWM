@@ -8,24 +8,29 @@ namespace remotewm::vault {
 namespace {
 
 void wipeString(std::string* s) {
-    if (!s) return;
+    if (!s)
+        return;
     s->resize(s->capacity());  // no reallocation; makes the slack beyond size() addressable too
     secureZero(s->data(), s->size());
     s->clear();
 }
 
 void wipeInline(v1::ProvideCredential& pc) {
-    if (pc.secret_case() == v1::ProvideCredential::kInlineSecret) wipeString(pc.mutable_inline_secret());
+    if (pc.secret_case() == v1::ProvideCredential::kInlineSecret)
+        wipeString(pc.mutable_inline_secret());
 }
 
 }  // namespace
 
 Status sendCredentialOneShot(ipc::Connection& connection, const google::protobuf::MessageLite& requestMessage,
                              SecureBuffer secret) {
-    if (secret.size() > kMaxCredentialOneShotBytes) return fail(ErrorCode::ResourceExhausted, "secret too large");
-    if (!connection.isOpen()) return fail(ErrorCode::Unavailable, "ipc connection closed");
+    if (secret.size() > kMaxCredentialOneShotBytes)
+        return fail(ErrorCode::ResourceExhausted, "secret too large");
+    if (!connection.isOpen())
+        return fail(ErrorCode::Unavailable, "ipc connection closed");
     auto channel = createOneShotChannel();
-    if (!channel) return std::unexpected(channel.error());
+    if (!channel)
+        return std::unexpected(channel.error());
 
     // 1. The message, with the read end attached to it. The connection duplicates the descriptor,
     //    so our copy can go right away: afterwards only the in-flight duplicate can read the secret.

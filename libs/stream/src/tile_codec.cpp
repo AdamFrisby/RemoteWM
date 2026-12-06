@@ -39,7 +39,8 @@ public:
     }
 
     std::string describe() const override {
-        return std::string(codecName(cfg_.codec)) + " lossless 64x64 tiles, " + std::to_string(pool_.threads()) + " threads";
+        return std::string(codecName(cfg_.codec)) + " lossless 64x64 tiles, " + std::to_string(pool_.threads()) +
+               " threads";
     }
 
     void resync(std::span<const std::uint32_t> lost) override {
@@ -49,35 +50,47 @@ public:
                 std::fill(resync_.begin(), resync_.end(), true);
                 continue;
             }
-            for (std::uint32_t t : it->second) resync_[t] = true;
+            for (std::uint32_t t : it->second)
+                resync_[t] = true;
         }
     }
 
     void assignedFrameId(std::uint32_t id) override {
         sentTiles_[id] = std::move(lastTiles_);
         lastTiles_.clear();
-        while (sentTiles_.size() > 256) sentTiles_.erase(sentTiles_.begin());
+        while (sentTiles_.size() > 256)
+            sentTiles_.erase(sentTiles_.begin());
     }
 
     Result<EncodedFrame> encode(const RawFrame& f, bool forceKey) override {
-        if (f.width != cfg_.width || f.height != cfg_.height) return fail(ErrorCode::InvalidArgument, "frame size changed");
+        if (f.width != cfg_.width || f.height != cfg_.height)
+            return fail(ErrorCode::InvalidArgument, "frame size changed");
         EncodedFrame out;
         out.encodeStartNs = nowNs();
         const std::size_t nTiles = std::size_t{geo_.tilesX} * geo_.tilesY;
         std::vector<bool> cand(nTiles, false), forced(nTiles, false);
-        if (forceKey || f.full) std::fill(cand.begin(), cand.end(), true);
-        if (forceKey) std::fill(forced.begin(), forced.end(), true);
+        if (forceKey || f.full)
+            std::fill(cand.begin(), cand.end(), true);
+        if (forceKey)
+            std::fill(forced.begin(), forced.end(), true);
         for (const Rect& r : f.damage) {
-            if (r.w == 0 || r.h == 0 || r.x >= f.width || r.y >= f.height) continue;
+            if (r.w == 0 || r.h == 0 || r.x >= f.width || r.y >= f.height)
+                continue;
             const std::uint32_t x1 = std::min(f.width, r.x + r.w), y1 = std::min(f.height, r.y + r.h);
             for (std::uint32_t ty = r.y / kTile; ty <= (y1 - 1) / kTile; ++ty)
-                for (std::uint32_t tx = r.x / kTile; tx <= (x1 - 1) / kTile; ++tx) cand[ty * geo_.tilesX + tx] = true;
+                for (std::uint32_t tx = r.x / kTile; tx <= (x1 - 1) / kTile; ++tx)
+                    cand[ty * geo_.tilesX + tx] = true;
         }
         for (std::size_t i = 0; i < nTiles; ++i)
-            if (resync_[i]) { cand[i] = true; forced[i] = true; resync_[i] = false; }
+            if (resync_[i]) {
+                cand[i] = true;
+                forced[i] = true;
+                resync_[i] = false;
+            }
         std::vector<std::uint32_t> list;
         for (std::size_t i = 0; i < nTiles; ++i)
-            if (cand[i]) list.push_back(static_cast<std::uint32_t>(i));
+            if (cand[i])
+                list.push_back(static_cast<std::uint32_t>(i));
         // Compare + code in parallel; each task owns its output buffer.
         std::vector<std::vector<std::uint8_t>> coded(list.size());
         pool_.run(list.size(), [&](std::size_t li) {
@@ -88,15 +101,22 @@ public:
             std::uint8_t* old = prev_.data() + (std::size_t{ty} * kTile * cfg_.width + std::size_t{tx} * kTile) * 4;
             bool changed = forced[t];
             for (std::uint32_t row = 0; row < th && !changed; ++row)
-                changed = std::memcmp(src + std::size_t{row} * f.stride, old + std::size_t{row} * cfg_.width * 4, std::size_t{tw} * 4) != 0;
-            if (!changed) return;
+                changed = std::memcmp(src + std::size_t{row} * f.stride, old + std::size_t{row} * cfg_.width * 4,
+                                      std::size_t{tw} * 4) != 0;
+            if (!changed)
+                return;
             for (std::uint32_t row = 0; row < th; ++row)
-                std::memcpy(old + std::size_t{row} * cfg_.width * 4, src + std::size_t{row} * f.stride, std::size_t{tw} * 4);
+                std::memcpy(old + std::size_t{row} * cfg_.width * 4, src + std::size_t{row} * f.stride,
+                            std::size_t{tw} * 4);
             codeTile(src, f.stride, tx, ty, tw, th, coded[li]);
         });
         std::uint32_t count = 0;
         std::size_t bytes = 6;
-        for (auto& c : coded) if (!c.empty()) { ++count; bytes += c.size(); }
+        for (auto& c : coded)
+            if (!c.empty()) {
+                ++count;
+                bytes += c.size();
+            }
         out.payload.reserve(bytes);
         Writer w(out.payload);
         w.put<std::uint16_t>(kTile);
@@ -114,8 +134,8 @@ public:
     }
 
 private:
-    void codeTile(const std::uint8_t* src, std::uint32_t stride, std::uint32_t tx, std::uint32_t ty, std::uint32_t tw, std::uint32_t th,
-                  std::vector<std::uint8_t>& out) {
+    void codeTile(const std::uint8_t* src, std::uint32_t stride, std::uint32_t tx, std::uint32_t ty, std::uint32_t tw,
+                  std::uint32_t th, std::vector<std::uint8_t>& out) {
         Writer w(out);
         w.put<std::uint16_t>(static_cast<std::uint16_t>(tx));
         w.put<std::uint16_t>(static_cast<std::uint16_t>(ty));
@@ -129,7 +149,10 @@ private:
             for (std::uint32_t x = 0; x < tw; ++x) {
                 std::uint32_t v;
                 std::memcpy(&v, p + x * 4, 4);
-                if ((v & 0x00FFFFFF) != first) { solid = false; break; }
+                if ((v & 0x00FFFFFF) != first) {
+                    solid = false;
+                    break;
+                }
             }
         }
         if (solid) {
@@ -156,12 +179,19 @@ private:
             thread_local ZSTD_CCtx* cctx = ZSTD_createCCtx();
             comp.resize(ZSTD_compressBound(raw));
             const std::size_t r = ZSTD_compressCCtx(cctx, comp.data(), comp.size(), packed.data(), raw, 1);
-            if (!ZSTD_isError(r) && r < raw) { clen = r; method = kZstd; }
+            if (!ZSTD_isError(r) && r < raw) {
+                clen = r;
+                method = kZstd;
+            }
         } else {
             comp.resize(static_cast<std::size_t>(LZ4_compressBound(static_cast<int>(raw))));
-            const int r = LZ4_compress_default(reinterpret_cast<const char*>(packed.data()), reinterpret_cast<char*>(comp.data()),
-                                               static_cast<int>(raw), static_cast<int>(comp.size()));
-            if (r > 0 && static_cast<std::size_t>(r) < raw) { clen = static_cast<std::size_t>(r); method = kLz4; }
+            const int r =
+                LZ4_compress_default(reinterpret_cast<const char*>(packed.data()), reinterpret_cast<char*>(comp.data()),
+                                     static_cast<int>(raw), static_cast<int>(comp.size()));
+            if (r > 0 && static_cast<std::size_t>(r) < raw) {
+                clen = static_cast<std::size_t>(r);
+                method = kLz4;
+            }
         }
         w.put<std::uint8_t>(method);
         if (method == kRaw) {
@@ -185,17 +215,26 @@ private:
 class TileDecoder final : public Decoder {
 public:
     TileDecoder(Codec c, std::uint32_t w, std::uint32_t h, std::uint32_t threads)
-        : codec_(c), pool_(std::max<std::uint32_t>(1, threads)), geo_{(w + kTile - 1) / kTile, (h + kTile - 1) / kTile, w, h} {}
+        : codec_(c),
+          pool_(std::max<std::uint32_t>(1, threads)),
+          geo_{(w + kTile - 1) / kTile, (h + kTile - 1) / kTile, w, h} {}
 
     std::string describe() const override { return std::string(codecName(codec_)) + " decoder"; }
 
     Result<DecodeResult> decode(std::span<const std::uint8_t> payload, bool, const DecodeTarget& t) override {
-        if (t.width != geo_.w || t.height != geo_.h) return fail(ErrorCode::InvalidArgument, "target size mismatch");
+        if (t.width != geo_.w || t.height != geo_.h)
+            return fail(ErrorCode::InvalidArgument, "target size mismatch");
         Reader r(payload);
-        if (r.get<std::uint16_t>() != kTile) return fail(ErrorCode::ProtocolError, "tile size");
+        if (r.get<std::uint16_t>() != kTile)
+            return fail(ErrorCode::ProtocolError, "tile size");
         const std::uint32_t count = r.get<std::uint32_t>();
-        if (!r.ok() || count > geo_.tilesX * geo_.tilesY) return fail(ErrorCode::ProtocolError, "tile count");
-        struct Item { std::uint32_t tx, ty; std::uint8_t method; std::span<const std::uint8_t> data; };
+        if (!r.ok() || count > geo_.tilesX * geo_.tilesY)
+            return fail(ErrorCode::ProtocolError, "tile count");
+        struct Item {
+            std::uint32_t tx, ty;
+            std::uint8_t method;
+            std::span<const std::uint8_t> data;
+        };
         std::vector<Item> items;
         items.reserve(count);
         for (std::uint32_t i = 0; i < count; ++i) {
@@ -204,15 +243,18 @@ public:
             it.ty = r.get<std::uint16_t>();
             it.method = r.get<std::uint8_t>();
             const std::uint32_t len = r.get<std::uint32_t>();
-            if (!r.ok() || it.tx >= geo_.tilesX || it.ty >= geo_.tilesY || it.method > kZstd) return fail(ErrorCode::ProtocolError, "tile header");
+            if (!r.ok() || it.tx >= geo_.tilesX || it.ty >= geo_.tilesY || it.method > kZstd)
+                return fail(ErrorCode::ProtocolError, "tile header");
             const std::size_t raw = std::size_t{geo_.tw(it.tx)} * geo_.th(it.ty) * 3;
             if ((it.method == kSolid && len != 4) || (it.method == kRaw && len != raw) || len > raw + 64)
                 return fail(ErrorCode::ProtocolError, "tile length");
             it.data = r.bytes(len);
-            if (!r.ok()) return fail(ErrorCode::ProtocolError, "tile truncated");
+            if (!r.ok())
+                return fail(ErrorCode::ProtocolError, "tile truncated");
             items.push_back(it);
         }
-        if (r.remaining() != 0) return fail(ErrorCode::ProtocolError, "trailing bytes");
+        if (r.remaining() != 0)
+            return fail(ErrorCode::ProtocolError, "trailing bytes");
         std::atomic<bool> bad{false};
         pool_.run(items.size(), [&](std::size_t i) {
             const Item& it = items[i];
@@ -224,7 +266,8 @@ public:
                 v |= 0xFF000000u;
                 for (std::uint32_t row = 0; row < th; ++row) {
                     auto* p = dst + std::size_t{row} * t.stride;
-                    for (std::uint32_t x = 0; x < tw; ++x) std::memcpy(p + x * 4, &v, 4);
+                    for (std::uint32_t x = 0; x < tw; ++x)
+                        std::memcpy(p + x * 4, &v, 4);
                 }
                 return;
             }
@@ -234,13 +277,20 @@ public:
             if (it.method != kRaw) {
                 buf.resize(raw);
                 if (it.method == kLz4) {
-                    const int n = LZ4_decompress_safe(reinterpret_cast<const char*>(it.data.data()), reinterpret_cast<char*>(buf.data()),
+                    const int n = LZ4_decompress_safe(reinterpret_cast<const char*>(it.data.data()),
+                                                      reinterpret_cast<char*>(buf.data()),
                                                       static_cast<int>(it.data.size()), static_cast<int>(raw));
-                    if (n != static_cast<int>(raw)) { bad = true; return; }
+                    if (n != static_cast<int>(raw)) {
+                        bad = true;
+                        return;
+                    }
                 } else {
                     thread_local ZSTD_DCtx* dctx = ZSTD_createDCtx();
                     const std::size_t n = ZSTD_decompressDCtx(dctx, buf.data(), raw, it.data.data(), it.data.size());
-                    if (ZSTD_isError(n) || n != raw) { bad = true; return; }
+                    if (ZSTD_isError(n) || n != raw) {
+                        bad = true;
+                        return;
+                    }
                 }
                 px = buf.data();
             }
@@ -254,10 +304,12 @@ public:
                 }
             }
         });
-        if (bad) return fail(ErrorCode::ProtocolError, "tile decompression failed");
+        if (bad)
+            return fail(ErrorCode::ProtocolError, "tile decompression failed");
         DecodeResult res;
         res.full = false;
-        for (const Item& it : items) res.damage.push_back(Rect{it.tx * kTile, it.ty * kTile, geo_.tw(it.tx), geo_.th(it.ty)});
+        for (const Item& it : items)
+            res.damage.push_back(Rect{it.tx * kTile, it.ty * kTile, geo_.tw(it.tx), geo_.th(it.ty)});
         return res;
     }
 
@@ -269,7 +321,9 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Encoder> makeTileEncoder(const EncoderConfig& c) { return std::make_unique<TileEncoder>(c); }
+std::unique_ptr<Encoder> makeTileEncoder(const EncoderConfig& c) {
+    return std::make_unique<TileEncoder>(c);
+}
 std::unique_ptr<Decoder> makeTileDecoder(Codec c, std::uint32_t w, std::uint32_t h, std::uint32_t threads) {
     return std::make_unique<TileDecoder>(c, w, h, threads);
 }

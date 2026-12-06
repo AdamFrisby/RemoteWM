@@ -134,7 +134,7 @@ struct AuditQuery {
     std::optional<std::int64_t> until;  // exclusive, ms
     std::optional<AuditEventType> type;
     std::optional<EndpointId> endpointId;
-    std::int64_t limit = 1000;          // newest first
+    std::int64_t limit = 1000;  // newest first
 };
 
 class AuditRepository : public Repository<AuditEventRecord, Uuid> {
@@ -169,13 +169,14 @@ public:
     Result<std::vector<WindowPlacementRecord>> listForTopology(std::string_view topology) const;
     Result<std::vector<WindowPlacementRecord>> listForEndpoint(const EndpointId&) const;
     Result<std::int64_t> pruneEndpoint(const EndpointId&, std::int64_t keep);  // rows deleted
-    Result<std::int64_t> clear(const std::optional<EndpointId>& endpoint = {}, std::string_view topology = {});  // rows deleted
+    Result<std::int64_t> clear(const std::optional<EndpointId>& endpoint = {},
+                               std::string_view topology = {});  // rows deleted
 };
 
 class DesktopStateRepository : public Repository<DesktopStateRecord, std::string> {
 public:
     using Repository::Repository;
-    Status set(std::string_view topology, std::string_view stateJson);  // InvalidArgument when not valid JSON
+    Status set(std::string_view topology, std::string_view stateJson);          // InvalidArgument when not valid JSON
     Result<std::optional<std::string>> value(std::string_view topology) const;  // nullopt when unset
 };
 

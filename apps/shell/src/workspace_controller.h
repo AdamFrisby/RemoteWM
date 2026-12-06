@@ -76,7 +76,7 @@ public:
     QString topologyName() const { return QString::fromStdString(m_profile.name); }
     QString topologyState() const {
         return m_debouncer.state() == remotewm::layout::TopologyDebouncer::State::Stable ? QStringLiteral("stable")
-                                                                                    : QStringLiteral("settling");
+                                                                                         : QStringLiteral("settling");
     }
     bool remapped() const { return m_remapped; }
     QString remapSummary() const { return m_remapSummary; }
@@ -192,8 +192,9 @@ private:
     remotewm::layout::Topology stageTopology() const;
     remotewm::layout::WorkspaceLayout automaticLayout(const QString& workspaceId, const QString& name) const;
     // Effective layout of a saved workspace under the current profile; sets *solveProfile / *match accordingly.
-    remotewm::layout::WorkspaceLayout effectiveFor(const WorkspaceInfo& info, remotewm::layout::TopologyProfile* solveProfile,
-                                              remotewm::layout::MatchResult* match, bool* variant) const;
+    remotewm::layout::WorkspaceLayout effectiveFor(const WorkspaceInfo& info,
+                                                   remotewm::layout::TopologyProfile* solveProfile,
+                                                   remotewm::layout::MatchResult* match, bool* variant) const;
     static remotewm::WorkspaceId variantIdFor(const QString& baseId, const QString& profileId);
     const WorkspaceInfo* variantInfo(const QString& baseId, const remotewm::TopologyProfileId& profile) const;
     void importLegacyVariants();
@@ -216,7 +217,7 @@ private:
     std::optional<remotewm::layout::Direction> parseDirection(const QString& d) const;
     QString neighbour(const QString& tileId, remotewm::layout::Direction d) const;
     const remotewm::layout::Zone* zoneOfTile(const remotewm::layout::WorkspaceLayout& l,
-                                        const remotewm::layout::TilePlacement& t) const;
+                                             const remotewm::layout::TilePlacement& t) const;
     std::string primaryAlias(const remotewm::layout::TopologyProfile& p) const;
     void editTouched(const QString& message = {});
     std::chrono::milliseconds now() const { return std::chrono::milliseconds(m_clock.elapsed()); }
@@ -243,7 +244,7 @@ private:
     bool m_auto = false, m_variant = false, m_remapped = false, m_overview = false;
     QString m_remapSummary;
     QHash<QString, remotewm::layout::WorkspaceLayout> m_optimistic;  // saved but not yet echoed by the backend
-    QSet<QString> m_importing;                                  // legacy shell.json variants being handed over
+    QSet<QString> m_importing;                                       // legacy shell.json variants being handed over
 
     QString m_focused, m_previous, m_maximised, m_peek;
     QStringList m_pip;

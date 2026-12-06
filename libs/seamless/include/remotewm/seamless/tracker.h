@@ -18,11 +18,11 @@ enum class SurfaceRole {
 struct TrackerOptions {
     bool ignoreDocks = true;
     bool ignoreDesktop = true;
-    bool ignoreTooltips = true;         // false: tooltips become child surfaces
+    bool ignoreTooltips = true;  // false: tooltips become child surfaces
     bool ignoreNotifications = true;
-    bool keepMinimised = true;          // minimised top-levels stay tracked (local window is minimised too)
-    std::int32_t minSize = 1;           // windows smaller than this in either dimension are ignored
-    std::size_t maxTracked = 512;       // extra windows are ignored (bottom-most first kept)
+    bool keepMinimised = true;     // minimised top-levels stay tracked (local window is minimised too)
+    std::int32_t minSize = 1;      // windows smaller than this in either dimension are ignored
+    std::size_t maxTracked = 512;  // extra windows are ignored (bottom-most first kept)
 };
 
 // Stable controller-side id: constant for the life of one remote window; a reused remote id after
@@ -34,8 +34,8 @@ enum ChangeBits : std::uint32_t {
     kChangedTitle = 1u << 1,
     kChangedState = 1u << 2,
     kChangedStacking = 1u << 3,
-    kChangedParent = 1u << 4,   // parent / attachedTo
-    kChangedOther = 1u << 5,    // appId, pid, type, frame extents
+    kChangedParent = 1u << 4,  // parent / attachedTo
+    kChangedOther = 1u << 5,   // appId, pid, type, frame extents
     kChangedRole = 1u << 6,
     kChangedMeta = 1u << 7,         // v3: class/instance, role, transient-for, size hints, icon serial, desktop file
     kChangedFocusClient = 1u << 8,  // v3: RemoteWindow::focusClient

@@ -38,21 +38,32 @@ struct FakeAgent {
         EXPECT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&sa), sizeof sa), 0);
         EXPECT_EQ(::listen(listener, 4), 0);
     }
-    ~FakeAgent() { ::close(listener); ::unlink(path.c_str()); }
+    ~FakeAgent() {
+        ::close(listener);
+        ::unlink(path.c_str());
+    }
     int accept() { return ::accept(listener, nullptr, nullptr); }
 };
 
-void say(int fd, const std::string& s) { ASSERT_EQ(::write(fd, s.data(), s.size()), static_cast<ssize_t>(s.size())); }
+void say(int fd, const std::string& s) {
+    ASSERT_EQ(::write(fd, s.data(), s.size()), static_cast<ssize_t>(s.size()));
+}
 std::string readLine(int fd) {
     std::string out;
     char c;
-    while (::read(fd, &c, 1) == 1 && c != '\n') out.push_back(c);
+    while (::read(fd, &c, 1) == 1 && c != '\n')
+        out.push_back(c);
     return out;
 }
 
 Hello helloV4() {
-    Hello h{1, "fake/4", SeamlessMode::RegionCarved,
-            {"window_list", "focus", "raise", "input", "multi_input", "presence", "transfer", "drop_inject", "drag_out"}, 800, 600};
+    Hello h{
+        1,
+        "fake/4",
+        SeamlessMode::RegionCarved,
+        {"window_list", "focus", "raise", "input", "multi_input", "presence", "transfer", "drop_inject", "drag_out"},
+        800,
+        600};
     h.maxVersion = 4;
     return h;
 }
@@ -61,16 +72,20 @@ template <typename Pred>
 bool pump(AgentClient& c, std::vector<AgentClientEvent>& all, Pred pred, int timeoutMs = 10000) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     for (;;) {
-        for (auto& e : c.drainEvents()) all.push_back(std::move(e));
-        if (pred()) return true;
-        if (std::chrono::steady_clock::now() >= deadline) return false;
+        for (auto& e : c.drainEvents())
+            all.push_back(std::move(e));
+        if (pred())
+            return true;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
         c.waitForEvents(20);
     }
 }
 template <typename T>
 const T* last(const std::vector<AgentClientEvent>& ev) {
     for (auto it = ev.rbegin(); it != ev.rend(); ++it)
-        if (auto* p = std::get_if<T>(&*it)) return p;
+        if (auto* p = std::get_if<T>(&*it))
+            return p;
     return nullptr;
 }
 
@@ -113,18 +128,24 @@ struct Peer {
             framer.enableBinary();
             while (!stop) {
                 std::string out;
-                for (auto& m : produce()) out += encodeTransferMessage(tr::encode(m));
-                if (!out.empty() && ::send(fd, out.data(), out.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(out.size())) return;
+                for (auto& m : produce())
+                    out += encodeTransferMessage(tr::encode(m));
+                if (!out.empty() &&
+                    ::send(fd, out.data(), out.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(out.size()))
+                    return;
                 pollfd p{fd, POLLIN, 0};
-                if (::poll(&p, 1, 5) <= 0) continue;
+                if (::poll(&p, 1, 5) <= 0)
+                    continue;
                 char buf[65536];
                 const ssize_t n = ::recv(fd, buf, sizeof buf, 0);
-                if (n <= 0) return;
+                if (n <= 0)
+                    return;
                 ASSERT_TRUE(framer.feed(std::string_view(buf, static_cast<std::size_t>(n))));
                 while (auto item = framer.next()) {
                     auto* bin = std::get_if<BinaryMessage>(&*item);
                     ASSERT_TRUE(bin);
-                    auto m = tr::decode(std::span(reinterpret_cast<const std::uint8_t*>(bin->payload.data()), bin->payload.size()));
+                    auto m = tr::decode(
+                        std::span(reinterpret_cast<const std::uint8_t*>(bin->payload.data()), bin->payload.size()));
                     ASSERT_TRUE(m);
                     consume(*m);
                 }
@@ -133,8 +154,10 @@ struct Peer {
     }
     ~Peer() {
         stop = true;
-        if (thread.joinable()) thread.join();
-        if (fd >= 0) ::close(fd);
+        if (thread.joinable())
+            thread.join();
+        if (fd >= 0)
+            ::close(fd);
     }
 };
 
@@ -156,7 +179,8 @@ int acceptTransferConnection(FakeAgent& agent) {
 struct Scratch {
     std::string path;
     Scratch() {
-        path = fs::current_path().string() + "/remotewm-agent-v4-test-" + std::to_string(getpid()) + "-" + std::to_string(std::rand());
+        path = fs::current_path().string() + "/remotewm-agent-v4-test-" + std::to_string(getpid()) + "-" +
+               std::to_string(std::rand());
         fs::create_directories(path);
     }
     ~Scratch() { fs::remove_all(path); }
@@ -164,12 +188,14 @@ struct Scratch {
 std::vector<std::uint8_t> bytes(std::size_t n, unsigned seed) {
     std::mt19937 rng(seed);
     std::vector<std::uint8_t> v(n);
-    for (auto& b : v) b = static_cast<std::uint8_t>(rng());
+    for (auto& b : v)
+        b = static_cast<std::uint8_t>(rng());
     return v;
 }
 void writeFile(const std::string& p, const std::vector<std::uint8_t>& d) {
     fs::create_directories(fs::path(p).parent_path());
-    std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+    std::ofstream(p, std::ios::binary)
+        .write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
 }
 std::vector<std::uint8_t> readFile(const std::string& p) {
     std::ifstream f(p, std::ios::binary);
@@ -180,7 +206,8 @@ std::vector<std::uint8_t> readFile(const std::string& p) {
 
 TEST(AgentClientV4, NegotiatesV4AndSendsDropAndDragOutRequests) {
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(),
+                  remotewm::EndpointId::generate(), options());
     std::vector<AgentClientEvent> ev;
     const auto id = tr::TransferId::random();
     EXPECT_EQ(c.drop(1, {1, 2}, id).error().code, ErrorCode::Unavailable);
@@ -199,7 +226,10 @@ TEST(AgentClientV4, NegotiatesV4AndSendsDropAndDragOutRequests) {
     EXPECT_EQ(r->transfer, id.str());
     EXPECT_EQ(r->dropActions, kDropCopy | kDropMove);
     say(fd, encode(RequestResult{*req, false, "no_drop_target"}));
-    ASSERT_TRUE(pump(c, ev, [&] { auto* rc = last<RequestCompleted>(ev); return rc && rc->result.req == *req; }));
+    ASSERT_TRUE(pump(c, ev, [&] {
+        auto* rc = last<RequestCompleted>(ev);
+        return rc && rc->result.req == *req;
+    }));
     EXPECT_EQ(last<RequestCompleted>(ev)->result.error, "no_drop_target");
 
     auto out = c.dragOut(42, {-3, 50}, 1);
@@ -223,7 +253,8 @@ TEST(AgentClientV4, NegotiatesV4AndSendsDropAndDragOutRequests) {
 
 TEST(AgentClientV4, V3AgentMeansNoTransfers) {
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(),
+                  remotewm::EndpointId::generate(), options());
     std::vector<AgentClientEvent> ev;
     ASSERT_TRUE(c.start());
     const int fd = agent.accept();
@@ -257,7 +288,8 @@ TEST(AgentClientV4, OfferedFilesReachTheAgentOverTheTransferConnection) {
     ASSERT_TRUE(source);
 
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(),
+                  remotewm::EndpointId::generate(), options());
     std::vector<AgentClientEvent> ev;
     ASSERT_TRUE(c.start());
     const int main = negotiate(agent, c, ev);
@@ -312,7 +344,8 @@ TEST(AgentClientV4, PulledDragOutContentArrivesAndCancelReachesTheAgent) {
     bool pulled = false;
 
     FakeAgent agent;
-    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(), remotewm::EndpointId::generate(), options());
+    AgentClient c(AgentEndpoint::unixSocket(agent.path), remotewm::SessionId::generate(),
+                  remotewm::EndpointId::generate(), options());
     std::vector<AgentClientEvent> ev;
     ASSERT_TRUE(c.start());
     const int main = negotiate(agent, c, ev);
@@ -325,12 +358,14 @@ TEST(AgentClientV4, PulledDragOutContentArrivesAndCancelReachesTheAgent) {
         [&] {
             std::lock_guard lock(m);
             std::vector<tr::Message> out;
-            while (auto msg = sender.next()) out.push_back(*msg);
+            while (auto msg = sender.next())
+                out.push_back(*msg);
             return out;
         },
         [&](const tr::Message& msg) {
             std::lock_guard lock(m);
-            if (std::holds_alternative<tr::Pull>(msg)) pulled = true;
+            if (std::holds_alternative<tr::Pull>(msg))
+                pulled = true;
             (void)sender.handle(msg);
         });
     ASSERT_TRUE(pump(c, ev, [&] { return last<TransferFinished>(ev) != nullptr; }, 20000));
@@ -355,7 +390,8 @@ TEST(AgentClientV4, PulledDragOutContentArrivesAndCancelReachesTheAgent) {
     EXPECT_EQ(c.cancelTransfer(id2).error().code, ErrorCode::NotFound);
     ASSERT_TRUE(pump(c, ev, [&] {
         for (auto& e : ev)
-            if (auto* f = std::get_if<TransferFinished>(&e); f && f->id == id2) return !f->ok && f->error == "cancelled";
+            if (auto* f = std::get_if<TransferFinished>(&e); f && f->id == id2)
+                return !f->ok && f->error == "cancelled";
         return false;
     }));
     c.stop();

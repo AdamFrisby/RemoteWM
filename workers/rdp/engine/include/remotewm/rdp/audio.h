@@ -56,7 +56,7 @@ struct AudioStatus {
     AudioFormat format;         // last opened format
     bool muted = true;
     float volume = 1.0f;
-    std::string detail;         // why the backend is unavailable (non-secret)
+    std::string detail;  // why the backend is unavailable (non-secret)
     std::uint64_t framesPlayed = 0, framesDropped = 0;
     // Equality ignores the counters (used to decide whether to notify).
     bool sameAs(const AudioStatus& o) const {
@@ -69,8 +69,8 @@ struct AudioStatus {
 class AudioPlayer : public IAudioSink {
 public:
     struct Config {
-        std::uint32_t maxQueueMs = 400;   // overflow => oldest audio dropped
-        std::uint32_t retryOpenMs = 2000; // how often a missing audio server is retried while audio flows
+        std::uint32_t maxQueueMs = 400;    // overflow => oldest audio dropped
+        std::uint32_t retryOpenMs = 2000;  // how often a missing audio server is retried while audio flows
     };
     // factory == nullptr => AudioOutputState::NotBuilt whenever the remote plays.
     // onStatus is invoked on the audio thread (or the caller's thread for setMuted/setVolume
@@ -81,10 +81,10 @@ public:
     AudioPlayer(const AudioPlayer&) = delete;
     AudioPlayer& operator=(const AudioPlayer&) = delete;
 
-    void setMuted(bool muted);    // starts muted
-    void setVolume(float volume); // clamped to 0..1
+    void setMuted(bool muted);     // starts muted
+    void setVolume(float volume);  // clamped to 0..1
     AudioStatus status() const;
-    void reset();                 // connection ended: forget negotiation, close the backend
+    void reset();  // connection ended: forget negotiation, close the backend
 
     void audioNegotiated() override;
     void audioOpen(const AudioFormat& format) override;
@@ -92,6 +92,7 @@ public:
     void audioClose() override;
 
     struct State;
+
 private:
     std::shared_ptr<State> s_;
 };

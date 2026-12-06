@@ -38,9 +38,15 @@
 namespace remotewm::companion::tls {
 namespace {
 
-struct BioDeleter { void operator()(BIO* b) const { BIO_free_all(b); } };
-struct X509Deleter { void operator()(X509* x) const { X509_free(x); } };
-struct PkeyDeleter { void operator()(EVP_PKEY* k) const { EVP_PKEY_free(k); } };
+struct BioDeleter {
+    void operator()(BIO* b) const { BIO_free_all(b); }
+};
+struct X509Deleter {
+    void operator()(X509* x) const { X509_free(x); }
+};
+struct PkeyDeleter {
+    void operator()(EVP_PKEY* k) const { EVP_PKEY_free(k); }
+};
 using BioPtr = std::unique_ptr<BIO, BioDeleter>;
 using X509Ptr = std::unique_ptr<X509, X509Deleter>;
 using PkeyPtr = std::unique_ptr<EVP_PKEY, PkeyDeleter>;
@@ -59,25 +65,38 @@ X509Ptr certFromPem(std::string_view pem) {
 Result<std::string> fingerprintOf(X509* x) {
     unsigned char md[EVP_MAX_MD_SIZE];
     unsigned int len = 0;
-    if (X509_digest(x, EVP_sha256(), md, &len) != 1 || len != 32) return fail(ErrorCode::Internal, "certificate digest failed");
+    if (X509_digest(x, EVP_sha256(), md, &len) != 1 || len != 32)
+        return fail(ErrorCode::Internal, "certificate digest failed");
     return toHex({md, len});
 }
 
-int acceptAnyChain(int, X509_STORE_CTX*) { return 1; }  // identity is enforced by fingerprint pinning
+int acceptAnyChain(int, X509_STORE_CTX*) {
+    return 1;
+}  // identity is enforced by fingerprint pinning
 
 // ---- socket portability (POSIX / Winsock) ----
 #ifdef _WIN32
 using SockLen = int;
 using SSizeT = int;
-inline SOCKET sk(int fd) { return static_cast<SOCKET>(static_cast<unsigned int>(fd)); }
-inline int lastSockError() { return WSAGetLastError(); }
-inline bool sockWouldBlock(int e) { return e == WSAEWOULDBLOCK || e == WSAEINTR || e == WSAEINPROGRESS; }
-inline void closeFd(int fd) { ::closesocket(sk(fd)); }
+inline SOCKET sk(int fd) {
+    return static_cast<SOCKET>(static_cast<unsigned int>(fd));
+}
+inline int lastSockError() {
+    return WSAGetLastError();
+}
+inline bool sockWouldBlock(int e) {
+    return e == WSAEWOULDBLOCK || e == WSAEINTR || e == WSAEINPROGRESS;
+}
+inline void closeFd(int fd) {
+    ::closesocket(sk(fd));
+}
 inline bool setBlocking(int fd, bool blocking) {
     u_long nb = blocking ? 0 : 1;
     return ::ioctlsocket(sk(fd), FIONBIO, &nb) == 0;
 }
-inline int pollFds(pollfd* fds, unsigned n, int timeoutMs) { return ::WSAPoll(fds, n, timeoutMs); }
+inline int pollFds(pollfd* fds, unsigned n, int timeoutMs) {
+    return ::WSAPoll(fds, n, timeoutMs);
+}
 inline SSizeT sendNoSignal(int fd, const void* p, std::size_t n) {
     return ::send(sk(fd), static_cast<const char*>(p), static_cast<int>(std::min<std::size_t>(n, 1u << 30)), 0);
 }
@@ -85,22 +104,38 @@ inline SSizeT recvSome(int fd, void* p, std::size_t n) {
     return ::recv(sk(fd), static_cast<char*>(p), static_cast<int>(std::min<std::size_t>(n, 1u << 30)), 0);
 }
 constexpr int kErrTimedOut = WSAETIMEDOUT, kErrHostUnreach = WSAEHOSTUNREACH;
-std::string errText(int e) { return "socket error " + std::to_string(e); }
+std::string errText(int e) {
+    return "socket error " + std::to_string(e);
+}
 #else
 using SockLen = socklen_t;
 using SSizeT = ssize_t;
-inline int lastSockError() { return errno; }
-inline bool sockWouldBlock(int e) { return e == EAGAIN || e == EWOULDBLOCK || e == EINTR; }
-inline void closeFd(int fd) { ::close(fd); }
+inline int lastSockError() {
+    return errno;
+}
+inline bool sockWouldBlock(int e) {
+    return e == EAGAIN || e == EWOULDBLOCK || e == EINTR;
+}
+inline void closeFd(int fd) {
+    ::close(fd);
+}
 inline bool setBlocking(int fd, bool blocking) {
     const int flags = ::fcntl(fd, F_GETFL);
     return flags >= 0 && ::fcntl(fd, F_SETFL, blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK)) == 0;
 }
-inline int pollFds(pollfd* fds, unsigned n, int timeoutMs) { return ::poll(fds, n, timeoutMs); }
-inline SSizeT sendNoSignal(int fd, const void* p, std::size_t n) { return ::send(fd, p, n, remotewm::posix::kSendNoSignal); }
-inline SSizeT recvSome(int fd, void* p, std::size_t n) { return ::recv(fd, p, n, 0); }
+inline int pollFds(pollfd* fds, unsigned n, int timeoutMs) {
+    return ::poll(fds, n, timeoutMs);
+}
+inline SSizeT sendNoSignal(int fd, const void* p, std::size_t n) {
+    return ::send(fd, p, n, remotewm::posix::kSendNoSignal);
+}
+inline SSizeT recvSome(int fd, void* p, std::size_t n) {
+    return ::recv(fd, p, n, 0);
+}
 constexpr int kErrTimedOut = ETIMEDOUT, kErrHostUnreach = EHOSTUNREACH;
-std::string errText(int e) { return std::strerror(e); }
+std::string errText(int e) {
+    return std::strerror(e);
+}
 #endif
 
 void platformInitOnce() {
@@ -148,11 +183,17 @@ Result<int> tcpConnect(const std::string& host, std::uint16_t port, std::chrono:
     for (auto* ai = list; ai && result < 0; ai = ai->ai_next) {
 #ifdef _WIN32
         const SOCKET raw = ::socket(ai->ai_family, SOCK_STREAM, ai->ai_protocol);
-        if (raw == INVALID_SOCKET) { lastErr = lastSockError(); continue; }
+        if (raw == INVALID_SOCKET) {
+            lastErr = lastSockError();
+            continue;
+        }
         const int fd = static_cast<int>(raw);
 #else
         const int fd = remotewm::posix::socket(ai->ai_family, SOCK_STREAM, ai->ai_protocol);
-        if (fd < 0) { lastErr = errno; continue; }
+        if (fd < 0) {
+            lastErr = errno;
+            continue;
+        }
 #endif
         setBlocking(fd, false);
         int err = 0;
@@ -162,19 +203,30 @@ Result<int> tcpConnect(const std::string& host, std::uint16_t port, std::chrono:
         if (::connect(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
 #endif
             const int e = lastSockError();
-            if (!sockWouldBlock(e) && e != EINPROGRESS) err = e;
+            if (!sockWouldBlock(e) && e != EINPROGRESS)
+                err = e;
             else {
                 for (;;) {
-                    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-                    if (left <= 0) { err = kErrTimedOut; break; }
+                    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline -
+                                                                                      std::chrono::steady_clock::now())
+                                    .count();
+                    if (left <= 0) {
+                        err = kErrTimedOut;
+                        break;
+                    }
 #ifdef _WIN32
                     // select() rather than WSAPoll: older WSAPoll never reports a failed connect.
                     fd_set wr, ex;
-                    FD_ZERO(&wr); FD_ZERO(&ex);
-                    FD_SET(sk(fd), &wr); FD_SET(sk(fd), &ex);
+                    FD_ZERO(&wr);
+                    FD_ZERO(&ex);
+                    FD_SET(sk(fd), &wr);
+                    FD_SET(sk(fd), &ex);
                     timeval tv{static_cast<long>(left / 1000), static_cast<long>((left % 1000) * 1000)};
                     const int n = ::select(0, nullptr, &wr, &ex, &tv);
-                    if (n <= 0) { err = n == 0 ? kErrTimedOut : lastSockError(); break; }
+                    if (n <= 0) {
+                        err = n == 0 ? kErrTimedOut : lastSockError();
+                        break;
+                    }
                     int soErr = 0;
                     int len = sizeof soErr;
                     ::getsockopt(sk(fd), SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &len);
@@ -183,8 +235,12 @@ Result<int> tcpConnect(const std::string& host, std::uint16_t port, std::chrono:
 #else
                     pollfd p{fd, POLLOUT, 0};
                     int n = ::poll(&p, 1, static_cast<int>(left));
-                    if (n < 0 && errno == EINTR) continue;
-                    if (n <= 0) { err = n == 0 ? ETIMEDOUT : errno; break; }
+                    if (n < 0 && errno == EINTR)
+                        continue;
+                    if (n <= 0) {
+                        err = n == 0 ? ETIMEDOUT : errno;
+                        break;
+                    }
                     socklen_t len = sizeof err;
                     ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
                     break;
@@ -192,7 +248,11 @@ Result<int> tcpConnect(const std::string& host, std::uint16_t port, std::chrono:
                 }
             }
         }
-        if (err != 0) { lastErr = err; closeFd(fd); continue; }
+        if (err != 0) {
+            lastErr = err;
+            closeFd(fd);
+            continue;
+        }
         setBlocking(fd, true);
         result = fd;
     }
@@ -209,17 +269,27 @@ std::string toHex(std::span<const std::uint8_t> data) {
     static const char* d = "0123456789abcdef";
     std::string out;
     out.reserve(data.size() * 2);
-    for (auto b : data) { out.push_back(d[b >> 4]); out.push_back(d[b & 0xF]); }
+    for (auto b : data) {
+        out.push_back(d[b >> 4]);
+        out.push_back(d[b & 0xF]);
+    }
     return out;
 }
 
 Result<std::vector<std::uint8_t>> fromHex(std::string_view hex) {
-    if (hex.size() % 2) return fail(ErrorCode::InvalidArgument, "odd hex length");
-    auto v = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+    if (hex.size() % 2)
+        return fail(ErrorCode::InvalidArgument, "odd hex length");
+    auto v = [](char c) {
+        return c >= '0' && c <= '9'   ? c - '0'
+               : c >= 'a' && c <= 'f' ? c - 'a' + 10
+               : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                      : -1;
+    };
     std::vector<std::uint8_t> out(hex.size() / 2);
     for (std::size_t i = 0; i < out.size(); ++i) {
         int hi = v(hex[2 * i]), lo = v(hex[2 * i + 1]);
-        if (hi < 0 || lo < 0) return fail(ErrorCode::InvalidArgument, "invalid hex");
+        if (hi < 0 || lo < 0)
+            return fail(ErrorCode::InvalidArgument, "invalid hex");
         out[i] = static_cast<std::uint8_t>((hi << 4) | lo);
     }
     return out;
@@ -234,8 +304,8 @@ Bytes32 sha256(std::string_view data) {
 Bytes32 hmacSha256(std::span<const std::uint8_t> key, std::string_view data) {
     Bytes32 out{};
     unsigned int len = 0;
-    HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), reinterpret_cast<const unsigned char*>(data.data()), data.size(),
-         out.data(), &len);
+    HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), reinterpret_cast<const unsigned char*>(data.data()),
+         data.size(), out.data(), &len);
     return out;
 }
 
@@ -244,20 +314,24 @@ bool constantTimeEqual(std::span<const std::uint8_t> a, std::span<const std::uin
 }
 
 Status randomBytes(std::span<std::uint8_t> out) {
-    if (RAND_bytes(out.data(), static_cast<int>(out.size())) != 1) return fail(ErrorCode::Internal, "CSPRNG failure");
+    if (RAND_bytes(out.data(), static_cast<int>(out.size())) != 1)
+        return fail(ErrorCode::Internal, "CSPRNG failure");
     return {};
 }
 
 std::string normaliseEnrolCode(std::string_view code) {
     std::string out;
     for (char c : code) {
-        if (c == '-' || c == ' ' || c == '\n' || c == '\r' || c == '\t') continue;  // also CRLF from Windows tools
+        if (c == '-' || c == ' ' || c == '\n' || c == '\r' || c == '\t')
+            continue;  // also CRLF from Windows tools
         out.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
     }
     return out;
 }
 
-Bytes32 enrolKeyFromCode(std::string_view code) { return sha256("remotewm-companion-enrol-v1" + normaliseEnrolCode(code)); }
+Bytes32 enrolKeyFromCode(std::string_view code) {
+    return sha256("remotewm-companion-enrol-v1" + normaliseEnrolCode(code));
+}
 
 Bytes32 enrolProof(const Bytes32& key, std::string_view role, const Bytes32& exporter) {
     std::string msg(role);
@@ -266,25 +340,31 @@ Bytes32 enrolProof(const Bytes32& key, std::string_view role, const Bytes32& exp
 }
 
 Result<Identity> generateIdentity(std::string_view commonName) {
-    if (commonName.empty() || commonName.size() > 64) return fail(ErrorCode::InvalidArgument, "identity name must be 1..64 chars");
+    if (commonName.empty() || commonName.size() > 64)
+        return fail(ErrorCode::InvalidArgument, "identity name must be 1..64 chars");
     PkeyPtr key(EVP_PKEY_Q_keygen(nullptr, nullptr, "ED25519"));
     X509Ptr cert(X509_new());
-    if (!key || !cert) return fail(ErrorCode::Internal, "key generation failed");
+    if (!key || !cert)
+        return fail(ErrorCode::Internal, "key generation failed");
     std::uint8_t serial[16];
-    if (auto s = randomBytes(serial); !s) return std::unexpected(s.error());
+    if (auto s = randomBytes(serial); !s)
+        return std::unexpected(s.error());
     serial[0] &= 0x7F;
     BIGNUM* bn = BN_bin2bn(serial, sizeof serial, nullptr);
     BN_to_ASN1_INTEGER(bn, X509_get_serialNumber(cert.get()));
     BN_free(bn);
     X509_set_version(cert.get(), 2);
     X509_gmtime_adj(X509_getm_notBefore(cert.get()), -3600);
-    X509_gmtime_adj(X509_getm_notAfter(cert.get()), 60L * 60 * 24 * 365 * 20);  // trust is the pin, not the validity period
+    X509_gmtime_adj(X509_getm_notAfter(cert.get()),
+                    60L * 60 * 24 * 365 * 20);  // trust is the pin, not the validity period
     X509_set_pubkey(cert.get(), key.get());
     X509_NAME* name = X509_get_subject_name(cert.get());
     const std::string cn(commonName);
-    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_UTF8, reinterpret_cast<const unsigned char*>(cn.c_str()), -1, -1, 0);
+    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_UTF8, reinterpret_cast<const unsigned char*>(cn.c_str()), -1, -1,
+                               0);
     X509_set_issuer_name(cert.get(), name);
-    if (X509_sign(cert.get(), key.get(), nullptr) <= 0) return fail(ErrorCode::Internal, "certificate signing failed");
+    if (X509_sign(cert.get(), key.get(), nullptr) <= 0)
+        return fail(ErrorCode::Internal, "certificate signing failed");
     BioPtr cb(BIO_new(BIO_s_mem())), kb(BIO_new(BIO_s_mem()));
     if (!cb || !kb || PEM_write_bio_X509(cb.get(), cert.get()) != 1 ||
         PEM_write_bio_PrivateKey(kb.get(), key.get(), nullptr, nullptr, 0, nullptr, nullptr) != 1)
@@ -294,7 +374,8 @@ Result<Identity> generateIdentity(std::string_view commonName) {
 
 Result<std::string> fingerprintOfPem(std::string_view pem) {
     auto x = certFromPem(pem);
-    if (!x) return fail(ErrorCode::InvalidArgument, "not a PEM certificate");
+    if (!x)
+        return fail(ErrorCode::InvalidArgument, "not a PEM certificate");
     return fingerprintOf(x.get());
 }
 
@@ -302,7 +383,8 @@ Result<std::shared_ptr<Context>> Context::create(const Identity& identity, bool 
     platformInitOnce();
     auto ctx = std::shared_ptr<Context>(new Context());
     ctx->ctx_ = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
-    if (!ctx->ctx_) return fail(ErrorCode::Internal, "SSL_CTX_new failed");
+    if (!ctx->ctx_)
+        return fail(ErrorCode::Internal, "SSL_CTX_new failed");
     SSL_CTX_set_min_proto_version(ctx->ctx_, TLS1_3_VERSION);
     SSL_CTX_set_max_proto_version(ctx->ctx_, TLS1_3_VERSION);
     SSL_CTX_set_session_cache_mode(ctx->ctx_, SSL_SESS_CACHE_OFF);
@@ -311,7 +393,8 @@ Result<std::shared_ptr<Context>> Context::create(const Identity& identity, bool 
     auto cert = certFromPem(identity.certificatePem);
     BioPtr kb(BIO_new_mem_buf(identity.privateKeyPem.data(), static_cast<int>(identity.privateKeyPem.size())));
     PkeyPtr key(kb ? PEM_read_bio_PrivateKey(kb.get(), nullptr, nullptr, nullptr) : nullptr);
-    if (!cert || !key) return fail(ErrorCode::InvalidArgument, "identity is not a valid PEM certificate/key pair");
+    if (!cert || !key)
+        return fail(ErrorCode::InvalidArgument, "identity is not a valid PEM certificate/key pair");
     if (SSL_CTX_use_certificate(ctx->ctx_, cert.get()) != 1 || SSL_CTX_use_PrivateKey(ctx->ctx_, key.get()) != 1 ||
         SSL_CTX_check_private_key(ctx->ctx_) != 1)
         return fail(ErrorCode::InvalidArgument, "identity certificate and key do not match");
@@ -319,7 +402,8 @@ Result<std::shared_ptr<Context>> Context::create(const Identity& identity, bool 
 }
 
 Context::~Context() {
-    if (ctx_) SSL_CTX_free(ctx_);
+    if (ctx_)
+        SSL_CTX_free(ctx_);
 }
 
 Connection::~Connection() {
@@ -327,24 +411,29 @@ Connection::~Connection() {
         SSL_shutdown(ssl_);
         SSL_free(ssl_);
     }
-    if (fd_ >= 0) closeFd(fd_);
+    if (fd_ >= 0)
+        closeFd(fd_);
 }
 
 Status Connection::handshake(Context& ctx, bool server, std::chrono::milliseconds timeout) {
     setTimeouts(fd_, timeout);
     ssl_ = SSL_new(ctx.native());
-    if (!ssl_ || SSL_set_fd(ssl_, fd_) != 1) return fail(ErrorCode::Internal, "SSL setup failed");
+    if (!ssl_ || SSL_set_fd(ssl_, fd_) != 1)
+        return fail(ErrorCode::Internal, "SSL setup failed");
     ERR_clear_error();
     int rc = server ? SSL_accept(ssl_) : SSL_connect(ssl_);
     if (rc != 1) {
         int e = SSL_get_error(ssl_, rc);
-        if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) return fail(ErrorCode::Timeout, "TLS handshake timed out");
+        if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE)
+            return fail(ErrorCode::Timeout, "TLS handshake timed out");
         return fail(ErrorCode::Unauthenticated, "TLS handshake failed");
     }
     X509Ptr peer(SSL_get1_peer_certificate(ssl_));
-    if (!peer) return fail(ErrorCode::Unauthenticated, "peer presented no certificate");
+    if (!peer)
+        return fail(ErrorCode::Unauthenticated, "peer presented no certificate");
     auto fp = fingerprintOf(peer.get());
-    if (!fp) return std::unexpected(fp.error());
+    if (!fp)
+        return std::unexpected(fp.error());
     peerFingerprint_ = std::move(*fp);
     return {};
 }
@@ -352,25 +441,28 @@ Status Connection::handshake(Context& ctx, bool server, std::chrono::millisecond
 Result<std::unique_ptr<Connection>> Connection::connect(Context& ctx, const std::string& host, std::uint16_t port,
                                                         std::chrono::milliseconds timeout) {
     auto fd = tcpConnect(host, port, timeout);
-    if (!fd) return std::unexpected(fd.error());
+    if (!fd)
+        return std::unexpected(fd.error());
     std::unique_ptr<Connection> c(new Connection());
     c->fd_ = *fd;
-    if (auto s = c->handshake(ctx, false, timeout); !s) return std::unexpected(s.error());
+    if (auto s = c->handshake(ctx, false, timeout); !s)
+        return std::unexpected(s.error());
     return c;
 }
 
 Result<std::unique_ptr<Connection>> Connection::accept(Context& ctx, int fd, std::chrono::milliseconds timeout) {
     std::unique_ptr<Connection> c(new Connection());
     c->fd_ = fd;
-    if (auto s = c->handshake(ctx, true, timeout); !s) return std::unexpected(s.error());
+    if (auto s = c->handshake(ctx, true, timeout); !s)
+        return std::unexpected(s.error());
     return c;
 }
 
 Result<Bytes32> Connection::exportKeyingMaterial(std::string_view label, std::string_view context) {
     Bytes32 out{};
     const auto* ctx = reinterpret_cast<const unsigned char*>(context.data());
-    if (SSL_export_keying_material(ssl_, out.data(), out.size(), label.data(), label.size(), context.empty() ? nullptr : ctx,
-                                   context.size(), context.empty() ? 0 : 1) != 1)
+    if (SSL_export_keying_material(ssl_, out.data(), out.size(), label.data(), label.size(),
+                                   context.empty() ? nullptr : ctx, context.size(), context.empty() ? 0 : 1) != 1)
         return fail(ErrorCode::Internal, "TLS exporter failed");
     return out;
 }
@@ -382,7 +474,8 @@ Status Connection::writeAll(std::span<const std::uint8_t> data) {
         int n = SSL_write(ssl_, data.data() + off, static_cast<int>(data.size() - off));
         if (n <= 0) {
             int e = SSL_get_error(ssl_, n);
-            if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) return fail(ErrorCode::Timeout, "write timed out");
+            if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE)
+                return fail(ErrorCode::Timeout, "write timed out");
             return fail(ErrorCode::IoError, "TLS write failed");
         }
         off += static_cast<std::size_t>(n);
@@ -397,7 +490,8 @@ Status Connection::readExact(std::span<std::uint8_t> out) {
         int n = SSL_read(ssl_, out.data() + off, static_cast<int>(out.size() - off));
         if (n <= 0) {
             int e = SSL_get_error(ssl_, n);
-            if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) return fail(ErrorCode::Timeout, "read timed out");
+            if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE)
+                return fail(ErrorCode::Timeout, "read timed out");
             if (off == 0 && (e == SSL_ERROR_ZERO_RETURN || e == SSL_ERROR_SYSCALL || e == SSL_ERROR_SSL))
                 return fail(ErrorCode::Unavailable, "eof");
             return fail(ErrorCode::IoError, "TLS read failed");
@@ -407,11 +501,14 @@ Status Connection::readExact(std::span<std::uint8_t> out) {
     return {};
 }
 
-void Connection::setIoTimeout(std::chrono::milliseconds timeout) { setTimeouts(fd_, timeout); }
+void Connection::setIoTimeout(std::chrono::milliseconds timeout) {
+    setTimeouts(fd_, timeout);
+}
 
 RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldStop) {
     RelayResult result;
-    if (plainFd < 0 || !ssl_ || !setBlocking(fd_, false) || !setBlocking(plainFd, false)) return result;
+    if (plainFd < 0 || !ssl_ || !setBlocking(fd_, false) || !setBlocking(plainFd, false))
+        return result;
 
     constexpr std::size_t kBuf = 64 * 1024;
     std::vector<std::uint8_t> toPlain(kBuf), toTls(kBuf);
@@ -434,8 +531,10 @@ RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldSt
                 progress = true;
             } else {
                 const int e = SSL_get_error(ssl_, n);
-                if (e == SSL_ERROR_WANT_READ) tlsIn = true;
-                else if (e == SSL_ERROR_WANT_WRITE) tlsOut = true;
+                if (e == SSL_ERROR_WANT_READ)
+                    tlsIn = true;
+                else if (e == SSL_ERROR_WANT_WRITE)
+                    tlsOut = true;
                 else {
                     tlsEof = true;  // close_notify, reset, or a protocol error: the stream is over
                     failed = failed || e == SSL_ERROR_SSL;
@@ -448,7 +547,8 @@ RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldSt
             if (n > 0) {
                 toPlainOff += static_cast<std::size_t>(n);
                 result.tlsToPlain += static_cast<std::uint64_t>(n);
-                if (toPlainOff == toPlainLen) toPlainLen = toPlainOff = 0;
+                if (toPlainOff == toPlainLen)
+                    toPlainLen = toPlainOff = 0;
                 progress = true;
             } else if (n < 0 && sockWouldBlock(lastSockError())) {
                 plainOut = true;
@@ -479,12 +579,15 @@ RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldSt
             if (n > 0) {
                 toTlsOff += static_cast<std::size_t>(n);
                 result.plainToTls += static_cast<std::uint64_t>(n);
-                if (toTlsOff == toTlsLen) toTlsLen = toTlsOff = 0;
+                if (toTlsOff == toTlsLen)
+                    toTlsLen = toTlsOff = 0;
                 progress = true;
             } else {
                 const int e = SSL_get_error(ssl_, n);
-                if (e == SSL_ERROR_WANT_WRITE) tlsOut = true;
-                else if (e == SSL_ERROR_WANT_READ) tlsIn = true;
+                if (e == SSL_ERROR_WANT_WRITE)
+                    tlsOut = true;
+                else if (e == SSL_ERROR_WANT_READ)
+                    tlsIn = true;
                 else {
                     tlsEof = true;
                     failed = failed || e == SSL_ERROR_SSL;
@@ -503,7 +606,8 @@ RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldSt
             return result;
         }
         if (tlsEof || plainEof) {
-            if (!drainDeadline) drainDeadline = Clock::now() + std::chrono::seconds(2);
+            if (!drainDeadline)
+                drainDeadline = Clock::now() + std::chrono::seconds(2);
             else if (Clock::now() >= *drainDeadline) {
                 result.end = tlsEof ? RelayResult::End::TlsPeerClosed : RelayResult::End::PlainClosed;
                 return result;
@@ -513,17 +617,22 @@ RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldSt
             result.end = RelayResult::End::Stopped;
             return result;
         }
-        if (progress) continue;
+        if (progress)
+            continue;
 
 #ifdef _WIN32
         pollfd fds[2] = {{sk(fd_), 0, 0}, {sk(plainFd), 0, 0}};
 #else
         pollfd fds[2] = {{fd_, 0, 0}, {plainFd, 0, 0}};
 #endif
-        if (tlsIn) fds[0].events |= POLLIN;
-        if (tlsOut) fds[0].events |= POLLOUT;
-        if (plainIn) fds[1].events |= POLLIN;
-        if (plainOut) fds[1].events |= POLLOUT;
+        if (tlsIn)
+            fds[0].events |= POLLIN;
+        if (tlsOut)
+            fds[0].events |= POLLOUT;
+        if (plainIn)
+            fds[1].events |= POLLIN;
+        if (plainOut)
+            fds[1].events |= POLLOUT;
         if (fds[0].events == 0 && fds[1].events == 0) {  // WSAPoll rejects an all-empty set
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
@@ -533,24 +642,31 @@ RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldSt
 }
 
 Status writeFrame(Connection& c, const std::string& payload) {
-    if (payload.size() > kMaxFrame) return fail(ErrorCode::ResourceExhausted, "frame too large");
+    if (payload.size() > kMaxFrame)
+        return fail(ErrorCode::ResourceExhausted, "frame too large");
     std::vector<std::uint8_t> buf(4 + payload.size());
     const auto n = static_cast<std::uint32_t>(payload.size());
-    buf[0] = static_cast<std::uint8_t>(n >> 24); buf[1] = static_cast<std::uint8_t>(n >> 16);
-    buf[2] = static_cast<std::uint8_t>(n >> 8);  buf[3] = static_cast<std::uint8_t>(n);
+    buf[0] = static_cast<std::uint8_t>(n >> 24);
+    buf[1] = static_cast<std::uint8_t>(n >> 16);
+    buf[2] = static_cast<std::uint8_t>(n >> 8);
+    buf[3] = static_cast<std::uint8_t>(n);
     std::memcpy(buf.data() + 4, payload.data(), payload.size());
     return c.writeAll(buf);
 }
 
 Result<std::string> readFrame(Connection& c) {
     std::uint8_t hdr[4];
-    if (auto s = c.readExact(hdr); !s) return std::unexpected(s.error());
-    const std::uint32_t n = (std::uint32_t{hdr[0]} << 24) | (std::uint32_t{hdr[1]} << 16) | (std::uint32_t{hdr[2]} << 8) | hdr[3];
-    if (n > kMaxFrame) return fail(ErrorCode::ProtocolError, "oversized frame");
+    if (auto s = c.readExact(hdr); !s)
+        return std::unexpected(s.error());
+    const std::uint32_t n =
+        (std::uint32_t{hdr[0]} << 24) | (std::uint32_t{hdr[1]} << 16) | (std::uint32_t{hdr[2]} << 8) | hdr[3];
+    if (n > kMaxFrame)
+        return fail(ErrorCode::ProtocolError, "oversized frame");
     std::string payload(n, '\0');
     if (n > 0) {
         if (auto s = c.readExact({reinterpret_cast<std::uint8_t*>(payload.data()), n}); !s)
-            return fail(s.error().code == ErrorCode::Unavailable ? ErrorCode::ProtocolError : s.error().code, "truncated frame");
+            return fail(s.error().code == ErrorCode::Unavailable ? ErrorCode::ProtocolError : s.error().code,
+                        "truncated frame");
     }
     return payload;
 }

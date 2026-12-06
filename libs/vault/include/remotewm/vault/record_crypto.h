@@ -44,10 +44,9 @@ struct SealedRecord {
 
 // `key` must be kVaultKeyBytes. Plaintext is length-padded (ISO/IEC 7816-4, 64-byte
 // blocks) before encryption so ciphertext length does not reveal password length.
-Result<SealedRecord> sealRecord(const SecureBuffer& key, const Uuid& vaultId,
-                                const RecordHeader& header, const SecureBuffer& plaintext);
+Result<SealedRecord> sealRecord(const SecureBuffer& key, const Uuid& vaultId, const RecordHeader& header,
+                                const SecureBuffer& plaintext);
 // Unauthenticated on any tamper / wrong key / wrong binding. Never returns partial plaintext.
-Result<SecureBuffer> openRecord(const SecureBuffer& key, const Uuid& vaultId,
-                                const SealedRecord& record);
+Result<SecureBuffer> openRecord(const SecureBuffer& key, const Uuid& vaultId, const SealedRecord& record);
 
 }  // namespace remotewm::vault

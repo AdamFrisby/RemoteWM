@@ -1,5 +1,7 @@
 // Unit tests of the PCM path with a fake audio backend: gain, mute, queue bounds, "no audio
 // server" state and recovery, format changes. No FreeRDP objects, no real audio device.
+#include "remotewm/rdp/audio.h"
+
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -8,8 +10,6 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
-
-#include "remotewm/rdp/audio.h"
 
 using namespace remotewm;
 using namespace remotewm::rdp;
@@ -32,14 +32,16 @@ public:
     explicit FakeBackend(std::shared_ptr<Shared> s) : s_(std::move(s)) {}
     Status open(const AudioFormat& f) override {
         std::lock_guard lk(s_->m);
-        if (!s_->serverUp) return fail(ErrorCode::Unavailable, "audio server unreachable: Connection refused");
+        if (!s_->serverUp)
+            return fail(ErrorCode::Unavailable, "audio server unreachable: Connection refused");
         s_->opens.push_back(f);
         return {};
     }
     Status write(std::span<const std::uint8_t> pcm) override {
         std::unique_lock lk(s_->m);
         s_->cv.wait(lk, [&] { return !s_->blockWrites; });
-        if (s_->failWrites) return fail(ErrorCode::IoError, "audio write failed: Connection terminated");
+        if (s_->failWrites)
+            return fail(ErrorCode::IoError, "audio write failed: Connection terminated");
         s_->written.insert(s_->written.end(), pcm.begin(), pcm.end());
         return {};
     }
@@ -47,6 +49,7 @@ public:
         std::lock_guard lk(s_->m);
         ++s_->closes;
     }
+
 private:
     std::shared_ptr<Shared> s_;
 };
@@ -54,7 +57,8 @@ template <typename F>
 bool waitFor(F&& pred, std::chrono::milliseconds t = 3s) {
     const auto end = std::chrono::steady_clock::now() + t;
     while (std::chrono::steady_clock::now() < end) {
-        if (pred()) return true;
+        if (pred())
+            return true;
         std::this_thread::sleep_for(2ms);
     }
     return pred();
@@ -75,11 +79,15 @@ struct Rig {
     std::unique_ptr<AudioPlayer> player;
     explicit Rig(AudioPlayer::Config cfg = {}, bool withBackend = true) {
         AudioBackendFactory f;
-        if (withBackend) f = [s = sh]() -> std::unique_ptr<IAudioBackend> { return std::make_unique<FakeBackend>(s); };
-        player = std::make_unique<AudioPlayer>(f, [s = sh](const AudioStatus& st) {
-            std::lock_guard lk(s->m);
-            s->statuses.push_back(st);
-        }, cfg);
+        if (withBackend)
+            f = [s = sh]() -> std::unique_ptr<IAudioBackend> { return std::make_unique<FakeBackend>(s); };
+        player = std::make_unique<AudioPlayer>(
+            f,
+            [s = sh](const AudioStatus& st) {
+                std::lock_guard lk(s->m);
+                s->statuses.push_back(st);
+            },
+            cfg);
     }
     std::size_t written() {
         std::lock_guard lk(sh->m);
@@ -87,7 +95,9 @@ struct Rig {
     }
     bool sawState(AudioOutputState st) {
         std::lock_guard lk(sh->m);
-        for (const auto& s : sh->statuses) if (s.state == st) return true;
+        for (const auto& s : sh->statuses)
+            if (s.state == st)
+                return true;
         return false;
     }
 };
@@ -163,7 +173,10 @@ TEST(AudioPlayer, PlaysWithGainThenMuteStopsImmediately) {
     ASSERT_TRUE(waitFor([&] { return r.written() == 12; }));
     // mute: stream released, nothing more is written
     r.player->setMuted(true);
-    ASSERT_TRUE(waitFor([&] { std::lock_guard lk(r.sh->m); return r.sh->closes >= 1; }));
+    ASSERT_TRUE(waitFor([&] {
+        std::lock_guard lk(r.sh->m);
+        return r.sh->closes >= 1;
+    }));
     r.player->audioPlay(samples({9, 9, 9, 9}));
     std::this_thread::sleep_for(50ms);
     EXPECT_EQ(r.written(), 12u);
@@ -248,7 +261,8 @@ TEST(AudioPlayer, QueueIsBoundedAndNeverBlocksTheCaller) {
     const std::vector<std::uint8_t> chunk(4096, 1);
     const auto t0 = std::chrono::steady_clock::now();
     std::uint32_t latency = 0;
-    for (int i = 0; i < 200; ++i) latency = r.player->audioPlay(chunk);
+    for (int i = 0; i < 200; ++i)
+        latency = r.player->audioPlay(chunk);
     EXPECT_LT(std::chrono::steady_clock::now() - t0, 500ms) << "audioPlay must not block on a stalled server";
     EXPECT_LE(latency, 110u);
     EXPECT_GT(r.player->status().framesDropped, 0u);

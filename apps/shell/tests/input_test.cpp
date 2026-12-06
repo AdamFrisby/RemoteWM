@@ -369,11 +369,16 @@ TEST(Input, CommandsFromPaletteLeaderAndCoreShareOnePath) {
 // key that types the character on a US layout, and the text the synthetic event carries must be the character.
 TEST(Input, ScriptTextChordsCarryShiftForShiftedPunctuation) {
     using remotewm::shell::usChordForChar;
-    struct Case { char32_t c; Qt::Key key; bool shift; };
-    for (const Case& k : {Case{U'!', Qt::Key_1, true}, Case{U'>', Qt::Key_Period, true}, Case{U'~', Qt::Key_QuoteLeft, true},
-                          Case{U'"', Qt::Key_Apostrophe, true}, Case{U'_', Qt::Key_Minus, true}, Case{U'A', Qt::Key_A, true},
-                          Case{U'a', Qt::Key_A, false}, Case{U'1', Qt::Key_1, false}, Case{U'.', Qt::Key_Period, false},
-                          Case{U' ', Qt::Key_Space, false}, Case{U'/', Qt::Key_Slash, false}, Case{U'?', Qt::Key_Slash, true}}) {
+    struct Case {
+        char32_t c;
+        Qt::Key key;
+        bool shift;
+    };
+    for (const Case& k :
+         {Case{U'!', Qt::Key_1, true}, Case{U'>', Qt::Key_Period, true}, Case{U'~', Qt::Key_QuoteLeft, true},
+          Case{U'"', Qt::Key_Apostrophe, true}, Case{U'_', Qt::Key_Minus, true}, Case{U'A', Qt::Key_A, true},
+          Case{U'a', Qt::Key_A, false}, Case{U'1', Qt::Key_1, false}, Case{U'.', Qt::Key_Period, false},
+          Case{U' ', Qt::Key_Space, false}, Case{U'/', Qt::Key_Slash, false}, Case{U'?', Qt::Key_Slash, true}}) {
         const QKeyCombination kc = usChordForChar(k.c);
         EXPECT_EQ(kc.key(), k.key) << static_cast<unsigned>(k.c);
         EXPECT_EQ((kc.keyboardModifiers() & Qt::ShiftModifier) != 0, k.shift) << static_cast<unsigned>(k.c);
