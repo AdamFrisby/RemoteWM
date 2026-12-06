@@ -2164,6 +2164,9 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
         removeDesktop(args.contains(S("index")) ? args.value(S("index")).toInt() - 1 : current);
     } else if (id == S("desktop.switch")) {
         switchDesktop(args.value(S("index")).toInt() - 1);  // 1-based, as on the keys
+    } else if (id ==
+               S("desktop.endpoint.show")) {  // an endpoint's own desktop (shown if hidden), e.g. to send Ctrl+Alt+Del
+        return goToEndpoint(args.value(S("endpointId")).toString());
     } else if (id == S("desktop.switch.next")) {
         switchDesktop(std::min(current + 1, count - 1));
     } else if (id == S("desktop.switch.previous")) {
