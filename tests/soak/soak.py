@@ -33,6 +33,7 @@ ENDPOINTS = [
     ("soak-shadow", "rdp-shadow", "rdp", 25390, 3389, ["--mode", "session", "--username", "rws"]),
 ]
 EXTRA_PORTS = {"soak-vnc": [(25951, 5950)]}
+SOAK_NET, SOAK_SUBNET = "remotewm-soak", "172.31.77"
 
 
 def now():
@@ -86,7 +87,11 @@ class Soak:
 
     # ------------------------------------------------------------------ setup
     def start_endpoints(self):
-        for name, cmd, _proto, port, native, _flags in ENDPOINTS:
+        # A network of its own with fixed addresses: `docker restart` (the reboot fault) keeps the address, as a
+        # real machine with a DHCP reservation or a static address would (the default bridge reassigns them).
+        if self.docker("network", "inspect", SOAK_NET, check=False).returncode != 0:
+            self.docker("network", "create", "--subnet", SOAK_SUBNET + ".0/24", "--label", "remotewm-soak=1", SOAK_NET)
+        for i, (name, cmd, _proto, port, native, _flags) in enumerate(ENDPOINTS):
             cname = f"remotewm-{name}"
             self.docker("rm", "-f", cname, check=False)
             ports = ["-p", f"127.0.0.1:{port}:{native}"]
@@ -103,7 +108,8 @@ class Soak:
                     shutil.copy2(agent, os.path.join(adir, n))
                 vol = ["-v", f"{adir}:/opt/remotewm-seamless:ro", "-v", f"{adir}:/opt/rws-seamless:ro"]
             self.docker("run", "-d", "--name", cname, "--init", "--shm-size", "256m", "--hostname", name,
-                        "--label", "remotewm-soak=1", *ports, *vol, "remotewm-endpoints", cmd)
+                        "--network", SOAK_NET, "--ip", f"{SOAK_SUBNET}.{10 + i}", "--label", "remotewm-soak=1",
+                        *ports, *vol, "remotewm-endpoints", cmd)
         for name, _cmd, _proto, port, _n, _f in ENDPOINTS:
             self.wait_port(port, 60)
         # The controller talks to the containers' own addresses on the docker bridge, not the published ports: those
