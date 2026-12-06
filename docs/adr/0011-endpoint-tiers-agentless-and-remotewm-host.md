@@ -54,6 +54,8 @@ Design §31.1 already says the companion enhances and never replaces RDP/VNC as 
      `%LOCALAPPDATA%\Programs\RemoteWM Host` with a logon autostart entry and an uninstaller; macOS = an app bundle
      run as a login item (Screen Recording + Accessibility permissions are requested from the user). An optional
      elevated component (wake relay service, virtual display driver) is out of scope here and needs its own ADR.
+     The first one is the optional `RemoteWM Host Service` for the lock / logon screen and sign-in before login:
+     ADR 0014.
    - per-window capture must run in the interactive user session (never a Windows service in session 0).
 
 4. **Capability detection, never configuration first.** Core decides the tier per endpoint from what answers:

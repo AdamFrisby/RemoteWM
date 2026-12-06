@@ -15,6 +15,7 @@
 | 0011 | Endpoint tiers: agentless (RDP/VNC, RemoteApp) by default, installed `remotewm-host` for owned machines | accepted |
 | 0012 | File drag and drop between local and remote windows (staged transfer, native drop injection, drop-by-paste fallback) | accepted |
 | 0013 | Native low-latency stream for hosts running remotewm-host (UDP, low-delay hardware encode, local cursor) | accepted, integrated |
+| [0014](0014-remote-unlock-and-sign-in-before-login.md) | Remote unlock and sign-in before login (Windows host service, secure-desktop stream, scopes `unlock`/`logon`) | accepted |
 
 Template: Context / Decision / Consequences / Status. Open decisions that still need ADRs are listed in design section 50.
 New ADRs take the next number; superseded ADRs are kept and marked.
