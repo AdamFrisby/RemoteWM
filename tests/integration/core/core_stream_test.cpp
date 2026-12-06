@@ -218,6 +218,9 @@ TEST_F(StreamTest, DesktopThroughNativeStreamKeyedByCompanionThenFallbackToProfi
         if (f) reader->release();
         return newer;
     }, 8000)) << "no new frame after typing";
+    // Every published frame reached core as a FrameReady (a full-screen tile frame has hundreds of tiles: the worker
+    // coalesces them to the 64 rectangles a FrameReady may carry).
+    EXPECT_GE(client_->counter("frames_relayed"), 2);
 
     ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
     ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE, 10000));

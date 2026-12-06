@@ -572,17 +572,23 @@ std::optional<st::DecodeTarget> Engine::beginFrame(std::uint32_t w, std::uint32_
 }
 
 void Engine::publish(const st::DecodeResult& r, st::FrameTiming& t) {
-    std::vector<frame::Rect> rects;
-    for (const auto& d : r.damage) rects.push_back(frame::Rect{d.x, d.y, d.w, d.h});
+    std::vector<frame::Rect> raw;
+    raw.reserve(r.damage.size());
+    for (const auto& d : r.damage) raw.push_back(frame::Rect{d.x, d.y, d.w, d.h});
+    // Tile codecs report one rectangle per 64x64 tile: coalesce to <= kMaxDirtyRects (FrameReady carries at most
+    // that many; core ignores a FrameReady with more), or "full" when that covers most of the frame anyway.
+    const auto dmg = frame::normalizeDamage(raw, r.full, writer_->width(), writer_->height());
+    std::vector<frame::Rect> rects = dmg.full ? std::vector<frame::Rect>{} : dmg.rects;
+    const bool full = dmg.full;
     frame::PublishInfo info;
     // The shell shows now - timestamp as frame age: the sender's capture time is only comparable on a shared clock
     // (lab); otherwise the moment the frame's first datagram arrived here, as the VNC/RDP workers do.
     const std::uint64_t stampNs = sharedClock_ ? t.captureNs : (t.firstRecvNs ? t.firstRecvNs : st::nowNs());
     info.timestampNs = stampNs;
-    if (!writer_->publish(rects, r.full, info)) return;
+    if (!writer_->publish(rects, full, info)) return;
     t.publishNs = st::nowNs();
     published.fetch_add(1);
-    worker_.postFrame(generation_, writer_->publishedFrame(), std::move(rects), r.full, stampNs);
+    worker_.postFrame(generation_, writer_->publishedFrame(), std::move(rects), full, stampNs);
 }
 
 void Engine::cursorPosition(std::int32_t, std::int32_t, bool visible) {
