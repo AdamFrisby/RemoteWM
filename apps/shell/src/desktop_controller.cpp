@@ -17,6 +17,7 @@
 #include "rws/render/frame_source_registry.h"
 
 namespace D = rws::desktop;
+namespace L = rws::layout;
 namespace in = rws::input;
 
 namespace {
@@ -916,6 +917,28 @@ void DesktopController::reportTiers() {
     // never sent to the endpoint.
     for (const D::Window& w : m_model.windows()) {
         const QString id = qs(w.id);
+        if (id.startsWith(S("rd:"))) {
+            // ADR 0011: a remote desktop is the session's whole surface: its tier is the session's (shown here =
+            // live; elsewhere it still feeds the live pager / overview thumbnails at the thumbnail rate).
+            const bool shown = m_model.visible(w);
+            const L::VisibilityTier t = !shown ? L::VisibilityTier::Thumbnail
+                                        : w.id == m_model.active() ? L::VisibilityTier::Focused
+                                                                   : L::VisibilityTier::Visible;
+            const D::Presentation p = m_model.presentation(w);
+            const QString stamp = QString::number(static_cast<int>(t)) + QLatin1Char(':') + QString::number(p.dest.w) +
+                                  QLatin1Char('x') + QString::number(p.dest.h);
+            if (m_tiers.value(id) != stamp && !m_backendRows.value(id).value(S("sessionId")).toString().isEmpty()) {
+                m_tiers.insert(id, stamp);
+                TileReport r;
+                r.tileId = qs(w.endpointId);
+                r.endpointId = qs(w.endpointId);
+                r.tilePersisted = false;
+                r.pixelSize = QSize(p.dest.w, p.dest.h);
+                r.tier = t;
+                m_backend->reportTileGeometry(r);
+            }
+            continue;
+        }
         if (m_backendRows.value(id).value(S("pixelSource")).toString() != S("surface"))
             continue;
         QString tier = S("visible");

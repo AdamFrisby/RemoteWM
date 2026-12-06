@@ -110,7 +110,7 @@ Status Core::normaliseRemoteApps(v1::ConnectionProfile& p) const {
     if (p.remote_apps_size() > kMaxRemoteApps) return fail(ErrorCode::ResourceExhausted, "too many RemoteApps (64 at most)");
     if (auto mode = option(p, "seamless"); !mode.empty() && mode != "rail" && mode != "auto" && mode != "off")
         return fail(ErrorCode::InvalidArgument, "protocol option seamless must be rail, auto or off");
-    if (p.remote_apps_size() > 0 && p.protocol() != v1::PROTOCOL_RDP)
+    if (p.remote_apps_size() > 0 && p.protocol() != v1::PROTOCOL_RDP && p.protocol() != v1::PROTOCOL_FAKE)
         return fail(ErrorCode::InvalidArgument, "RemoteApps need an RDP profile");
     for (int i = 0; i < p.remote_apps_size(); ++i) {
         v1::RemoteApp& a = *p.mutable_remote_apps(i);
@@ -151,7 +151,9 @@ Status Core::normaliseRemoteApps(v1::ConnectionProfile& p) const {
 
 // What the worker is asked for: rail | off. `auto` without pinned programs has nothing to launch and is a desktop.
 std::string Core::effectiveRailMode(const SessionRt& s) const {
-    if (s.profile.protocol() != v1::PROTOCOL_RDP || !s.projectionKey.empty()) return "off";
+    // PROTOCOL_FAKE: the mock worker simulates a RemoteApp session for tests.
+    if ((s.profile.protocol() != v1::PROTOCOL_RDP && s.profile.protocol() != v1::PROTOCOL_FAKE) || !s.projectionKey.empty())
+        return "off";
     const std::string mode = option(s.profile, "seamless");
     if (mode == "rail") return "rail";
     if (mode == "auto") {
@@ -182,7 +184,7 @@ void Core::adjustConnectForRail(SessionRt& s, v1::Connect* c) {
     }
     s.railState = mode == "rail" ? "negotiating" : (railFallback_.count(s.endpointKey) ? "fallback" : "off");
     s.railDetail = railFallback_.count(s.endpointKey) ? railFallback_.at(s.endpointKey) : std::string();
-    if (s.profile.protocol() != v1::PROTOCOL_RDP) s.railState.clear();
+    if (s.profile.protocol() != v1::PROTOCOL_RDP && s.profile.protocol() != v1::PROTOCOL_FAKE) s.railState.clear();
 }
 
 bool Core::railActive(const SessionRt& s) const { return s.railState == "active"; }
@@ -304,7 +306,7 @@ const v1::ConnectionProfile* Core::remoteAppProfile(const std::string& endpointK
     auto eit = endpoints_.find(endpointKey);
     if (eit == endpoints_.end()) return nullptr;
     const v1::ConnectionProfile* p = defaultProfile(eit->second);
-    if (!p || p->protocol() != v1::PROTOCOL_RDP) return nullptr;
+    if (!p || (p->protocol() != v1::PROTOCOL_RDP && p->protocol() != v1::PROTOCOL_FAKE)) return nullptr;
     const std::string mode = option(*p, "seamless");
     if ((mode != "rail" && mode != "auto") || p->remote_apps_size() == 0) return nullptr;
     return p;
@@ -392,7 +394,9 @@ void Core::fillTier(const v1::Endpoint& e, v1::EndpointStatus* st) const {
     if (const auto comp = companionForEndpoint(e.id()))
         for (auto sc : comp->record.grantedScopes)
             host = host || std::string(companion_client::toString(sc)) == "seamless";
-    const bool rdp = p && p->protocol() == v1::PROTOCOL_RDP;
+    // The mock worker stands in for RDP when it says so (mock.caps_protocol=rdp; tests).
+    const bool rdp = p && (p->protocol() == v1::PROTOCOL_RDP ||
+                           (p->protocol() == v1::PROTOCOL_FAKE && option(*p, "mock.caps_protocol") == "rdp"));
     const bool vnc = p && p->protocol() == v1::PROTOCOL_VNC;
     const bool railOn = s && s->railState == "active";
     const std::string mode = p ? option(*p, "seamless") : std::string();

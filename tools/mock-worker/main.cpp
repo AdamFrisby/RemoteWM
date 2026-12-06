@@ -28,6 +28,12 @@
 //                                DisplayRequestResult + RemoteMonitorLayoutChanged (mock.resize_refuse=1: refused)
 // Further record_file lines: `connect ...` (gateway / drive / clipboard policy / monitors of every Connect),
 // `resolution ...`, `clipboard_requested format=<n>`, `clipboard_received_html <hex>`, `credential via=... kind=<n>`.
+// RemoteApp (ADR 0011): Connect.protocol_options seamless=rail behaves like an RDP RemoteApp session: RailStatus
+// negotiating -> active (mock.rail=refuse: refused), capability seamless_windows. LaunchRemoteApp is recorded as
+// `rail_launch program=<p> dir=<d> args=<hex of the command line>` and answered OK with a new window (one WindowAdded
+// per launch, title = the program) unless the program contains "missing" (NOT_FOUND). WindowCommand is recorded as
+// `window_command action=<n> id=<id> rect=<x>,<y> <w>x<h>`; CLOSE removes the window, MINIMIZE / MAXIMIZE /
+// RESTORE / RESIZE / MOVE_RESIZE update it.
 // With mock.audio=1 every SetAudioPolicy is answered with AudioFormatChanged (playing / muted, volume).
 // Transport (docs/protocol/worker-launch.md): by default the ring is a sealed memfd attached to
 // FrameSurfaceCreated and credentials arrive through the one-shot descriptor (hello declares
@@ -73,6 +79,7 @@ const char* kGlyphs[16] = {"111101101101111", "010110010010111", "11100111110011
                            "111100100100111", "110101101101110", "111100111100111", "111100111100100"};
 
 class MockWorker : public QObject {
+    std::map<std::uint64_t, v1::RemoteWindow> railWindows_;  // RemoteApp (seamless=rail) windows
 public:
     MockWorker(SessionId session, QString path, std::string token, bool legacyRings, bool legacyCredentials)
         : session_(session), client_(std::move(path)), token_(std::move(token)), legacyRings_(legacyRings),
@@ -363,8 +370,76 @@ private:
                 QCoreApplication::exit(0);
                 break;
             }
+            case C::kLaunchRemoteApp: {
+                const auto& l = m.launch_remote_app();
+                record("rail_launch program=" + l.program() + " dir=" + l.working_dir() + " args=" +
+                       QByteArray::fromStdString(l.arguments()).toHex().toStdString());
+                v1::WorkerToCore r;
+                auto* res = r.mutable_remote_app_launch_result();
+                res->set_request_id(l.request_id());
+                if (l.program().find("missing") != std::string::npos) {
+                    res->set_rail_result(5);
+                    res->mutable_error()->set_code(v1::ERROR_CODE_NOT_FOUND);
+                    res->mutable_error()->set_message("program not found on the host");
+                    send(r);
+                    break;
+                }
+                send(r);
+                v1::RemoteWindow w;
+                w.set_window_id(0x10000 + railWindows_.size() * 16);
+                w.set_title(l.program());
+                w.set_app_id(l.program());
+                w.mutable_rect()->set_x(40 + 30 * static_cast<int>(railWindows_.size()));
+                w.mutable_rect()->set_y(40);
+                w.mutable_rect()->set_width(200);
+                w.mutable_rect()->set_height(120);
+                w.set_state_flags(v1::WINDOW_STATE_FLAG_VISIBLE | v1::WINDOW_STATE_FLAG_DECORATED | v1::WINDOW_STATE_FLAG_RESIZABLE);
+                railWindows_[w.window_id()] = w;
+                v1::WorkerToCore a;
+                *a.mutable_window_added()->mutable_window() = w;
+                send(a);
+                break;
+            }
+            case C::kWindowCommand: {
+                const auto& wc = m.window_command();
+                record("window_command action=" + std::to_string(static_cast<int>(wc.action())) + " id=" + std::to_string(wc.window_id()) +
+                       " rect=" + std::to_string(wc.rect().x()) + "," + std::to_string(wc.rect().y()) + " " +
+                       std::to_string(wc.rect().width()) + "x" + std::to_string(wc.rect().height()));
+                auto it = railWindows_.find(wc.window_id());
+                if (it == railWindows_.end()) break;
+                v1::RemoteWindow& w = it->second;
+                v1::WorkerToCore e;
+                switch (wc.action()) {
+                    case v1::WINDOW_ACTION_CLOSE:
+                        e.mutable_window_removed()->set_window_id(w.window_id());
+                        railWindows_.erase(it);
+                        send(e);
+                        break;
+                    case v1::WINDOW_ACTION_MINIMIZE: w.set_state_flags(v1::WINDOW_STATE_FLAG_MINIMIZED | v1::WINDOW_STATE_FLAG_DECORATED); break;
+                    case v1::WINDOW_ACTION_MAXIMIZE: w.set_maximised(true); break;
+                    case v1::WINDOW_ACTION_RESTORE:
+                        w.set_maximised(false);
+                        w.set_state_flags(v1::WINDOW_STATE_FLAG_VISIBLE | v1::WINDOW_STATE_FLAG_DECORATED);
+                        break;
+                    case v1::WINDOW_ACTION_RESIZE:
+                    case v1::WINDOW_ACTION_MOVE_RESIZE:
+                        if (wc.action() == v1::WINDOW_ACTION_MOVE_RESIZE) {
+                            w.mutable_rect()->set_x(wc.rect().x());
+                            w.mutable_rect()->set_y(wc.rect().y());
+                        }
+                        w.mutable_rect()->set_width(wc.rect().width());
+                        w.mutable_rect()->set_height(wc.rect().height());
+                        break;
+                    default: break;
+                }
+                if (wc.action() != v1::WINDOW_ACTION_CLOSE && railWindows_.count(wc.window_id())) {
+                    *e.mutable_window_changed()->mutable_window() = w;
+                    send(e);
+                }
+                break;
+            }
             default:
-                break;  // clipboard/audio/window commands: the mock has nothing to do
+                break;  // clipboard/audio commands: the mock has nothing to do
         }
     }
 
@@ -531,6 +606,23 @@ private:
         else send(sc);
         phase_ = Phase::Connected;
         state(v1::WORKER_CONNECTION_STATE_CONNECTED);
+        if (opt("seamless") == "rail") {
+            railWindows_.clear();
+            v1::WorkerToCore st;
+            st.mutable_rail_status()->set_state("negotiating");
+            send(st);
+            const bool refuse = opt("mock.rail") == "refuse";
+            v1::WorkerToCore done;
+            done.mutable_rail_status()->set_state(refuse ? "refused" : "active");
+            done.mutable_rail_status()->set_detail(refuse ? "mock: RemoteApp refused" : "mock: RemoteApp handshake done");
+            done.mutable_rail_status()->set_server_build(22631);
+            send(done);
+            if (!refuse) {
+                v1::WorkerToCore k = caps;
+                k.mutable_capabilities_changed()->mutable_capabilities()->set_seamless_windows(true);
+                send(k);
+            }
+        }
         paint();
         applyTier();
         metricsTimer_.start(static_cast<int>(num("mock.metrics_ms", 1000)));
