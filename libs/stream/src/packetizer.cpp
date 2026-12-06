@@ -1,6 +1,9 @@
 #include "rws/stream/packetizer.h"
 
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -11,9 +14,17 @@
 namespace rws::stream {
 
 std::uint64_t nowNs() noexcept {
+#ifdef _WIN32
+    static const std::int64_t freq = [] { LARGE_INTEGER f; ::QueryPerformanceFrequency(&f); return f.QuadPart; }();
+    LARGE_INTEGER c;
+    ::QueryPerformanceCounter(&c);
+    return static_cast<std::uint64_t>(c.QuadPart / freq) * 1'000'000'000ull +
+           static_cast<std::uint64_t>(c.QuadPart % freq) * 1'000'000'000ull / static_cast<std::uint64_t>(freq);
+#else
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<std::uint64_t>(ts.tv_sec) * 1'000'000'000ull + static_cast<std::uint64_t>(ts.tv_nsec);
+#endif
 }
 
 void stampSendTime(std::span<std::uint8_t> msg, std::uint64_t ns) noexcept {

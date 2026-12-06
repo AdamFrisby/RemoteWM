@@ -1,15 +1,21 @@
 #include "rws/stream/udp_transport.h"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netdb.h>
 #include <sodium.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <mutex>
+
+#ifdef _WIN32
+#include <mswsock.h>  // SIO_UDP_CONNRESET
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include "rws/stream/packetizer.h"
 #include "rws/stream/wire.h"
@@ -29,19 +35,55 @@ void put64(std::uint8_t* p, std::uint64_t v) { std::memcpy(p, &v, 8); }
 std::uint32_t get32(const std::uint8_t* p) { std::uint32_t v; std::memcpy(&v, p, 4); return v; }
 std::uint64_t get64(const std::uint8_t* p) { std::uint64_t v; std::memcpy(&v, p, 8); return v; }
 
+#ifdef _WIN32
+// Winsock: the socket is a SOCKET stored in an int (Windows handles fit in 32 bits); errors via WSAGetLastError.
+using socklen_t = int;
+int closeFd(int fd) { return ::closesocket(static_cast<SOCKET>(fd)); }
+int lastSocketError() { return ::WSAGetLastError(); }
+bool wouldBlockOrFull(int e) { return e == WSAEWOULDBLOCK || e == WSAENOBUFS; }
+std::string socketErrorText(int e) { return "winsock error " + std::to_string(e); }
+bool winsockReady() {
+    static std::once_flag once;
+    static bool ok = false;
+    std::call_once(once, [] {
+        WSADATA d{};
+        ok = ::WSAStartup(MAKEWORD(2, 2), &d) == 0;
+    });
+    return ok;
+}
+#else
+int closeFd(int fd) { return ::close(fd); }
+int lastSocketError() { return errno; }
+bool wouldBlockOrFull(int e) { return e == EAGAIN || e == ENOBUFS; }
+std::string socketErrorText(int e) { return std::strerror(e); }
+#endif
+
 rws::Status sodiumReady() {
     if (sodium_init() < 0) return fail(ErrorCode::Internal, "libsodium init failed");
     return {};
 }
 
 Result<int> makeSocket() {
+#ifdef _WIN32
+    if (!winsockReady()) return fail(ErrorCode::IoError, "WSAStartup failed");
+    const SOCKET s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return fail(ErrorCode::IoError, "socket: " + socketErrorText(lastSocketError()));
+    const int fd = static_cast<int>(s);
+    u_long nb = 1;
+    ::ioctlsocket(s, FIONBIO, &nb);
+    // An ICMP port-unreachable must not turn the next recvfrom() into WSAECONNRESET (the peer may restart).
+    BOOL noReset = FALSE;
+    DWORD ret = 0;
+    ::WSAIoctl(s, SIO_UDP_CONNRESET, &noReset, sizeof noReset, nullptr, 0, &ret, nullptr, nullptr);
+#else
     const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return fail(ErrorCode::IoError, std::string("socket: ") + std::strerror(errno));
+#endif
     int buf = 8 << 20;
-    ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof buf);
-    ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof buf);
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&buf), sizeof buf);
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&buf), sizeof buf);
     int tos = 0xB8;  // DSCP EF: low-latency class (honoured on managed LANs / Wi-Fi WMM voice/video queues)
-    ::setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof tos);
+    ::setsockopt(fd, IPPROTO_IP, IP_TOS, reinterpret_cast<const char*>(&tos), sizeof tos);
     return fd;
 }
 
@@ -74,7 +116,7 @@ struct UdpTransport::Keys {
 };
 
 UdpTransport::~UdpTransport() {
-    if (fd_ >= 0) ::close(fd_);
+    if (fd_ >= 0) closeFd(fd_);
 }
 
 std::uint16_t UdpTransport::localPort() const {
@@ -105,7 +147,7 @@ Result<std::unique_ptr<UdpTransport>> UdpTransport::listen(const std::string& bi
     auto addr = resolve(bindAddress.empty() ? "0.0.0.0" : bindAddress, port);
     if (!addr) return std::unexpected(addr.error());
     if (::bind(t->fd_, reinterpret_cast<const sockaddr*>(&*addr), sizeof *addr) != 0)
-        return fail(ErrorCode::IoError, std::string("bind: ") + std::strerror(errno));
+        return fail(ErrorCode::IoError, "bind: " + socketErrorText(lastSocketError()));
     return t;
 }
 
@@ -150,8 +192,9 @@ void UdpTransport::sendClientHello() {
 
 void UdpTransport::sendRaw(std::span<const std::uint8_t> d) {
     if (!havePeer_) return;
-    const ssize_t n = ::sendto(fd_, d.data(), d.size(), 0, reinterpret_cast<const sockaddr*>(&peer_), sizeof peer_);
-    if (n == static_cast<ssize_t>(d.size())) {
+    const auto n = ::sendto(fd_, reinterpret_cast<const char*>(d.data()), static_cast<int>(d.size()), 0,
+                            reinterpret_cast<const sockaddr*>(&peer_), sizeof peer_);
+    if (static_cast<long long>(n) == static_cast<long long>(d.size())) {
         stats_.bytesSent += d.size();
         ++stats_.datagramsSent;
     }
@@ -321,6 +364,22 @@ void UdpTransport::handleDatagram(std::span<const std::uint8_t> d, const sockadd
     deliver(std::span<const std::uint8_t>(plain.data(), plen));
 }
 
+#ifdef _WIN32
+void UdpTransport::onReadable() {
+    static thread_local std::array<std::uint8_t, 1500> buf;
+    for (int i = 0; i < 256; ++i) {
+        sockaddr_in from{};
+        int len = sizeof from;
+        const int n = ::recvfrom(static_cast<SOCKET>(fd_), reinterpret_cast<char*>(buf.data()), static_cast<int>(buf.size()), 0,
+                                 reinterpret_cast<sockaddr*>(&from), &len);
+        if (n < 0) {
+            if (lastSocketError() == WSAEMSGSIZE) { ++stats_.rejected; continue; }
+            return;  // WSAEWOULDBLOCK (drained) or an error: poll again
+        }
+        handleDatagram(std::span<const std::uint8_t>(buf.data(), static_cast<std::size_t>(n)), from);
+    }
+}
+#else
 void UdpTransport::onReadable() {
     constexpr int kBatch = 64;
     static thread_local std::array<std::array<std::uint8_t, 1500>, kBatch> bufs;
@@ -345,6 +404,7 @@ void UdpTransport::onReadable() {
         if (n < kBatch) return;
     }
 }
+#endif
 
 std::uint64_t UdpTransport::nextTimeoutNs() const {
     std::uint64_t t = UINT64_MAX;
@@ -380,10 +440,12 @@ rws::Status UdpTransport::sealAndSend(std::span<const std::uint8_t> msg) {
         crypto_aead_chacha20poly1305_ietf_encrypt(&out[kDataHeader], &clen, msg.data(), msg.size(), out.data(), kDataHeader, nullptr,
                                                   nonce.data(), keys_->tx.data());
     const std::size_t total = kDataHeader + clen;
-    const ssize_t n = ::sendto(fd_, out.data(), total, 0, reinterpret_cast<const sockaddr*>(&peer_), sizeof peer_);
+    const auto n = ::sendto(fd_, reinterpret_cast<const char*>(out.data()), static_cast<int>(total), 0,
+                            reinterpret_cast<const sockaddr*>(&peer_), sizeof peer_);
     if (n < 0) {
-        if (errno == EAGAIN || errno == ENOBUFS) { ++stats_.dropped; return {}; }
-        return fail(ErrorCode::IoError, std::string("sendto: ") + std::strerror(errno));
+        const int e = lastSocketError();
+        if (wouldBlockOrFull(e)) { ++stats_.dropped; return {}; }
+        return fail(ErrorCode::IoError, "sendto: " + socketErrorText(e));
     }
     stats_.bytesSent += total;
     ++stats_.datagramsSent;

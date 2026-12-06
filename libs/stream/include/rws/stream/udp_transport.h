@@ -6,7 +6,12 @@
 // id) and hands to the worker over the one-shot credential descriptor; the handshake below then adds forward
 // secrecy (ephemeral X25519) and mutual proof of the session secret.
 #pragma once
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <netinet/in.h>
+#endif
 
 #include <array>
 #include <cstdint>

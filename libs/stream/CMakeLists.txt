@@ -1,6 +1,30 @@
 # rws::stream - native low-latency stream (ADR 0013): wire format, FEC, packetiser, transports, codecs.
 # Needs (rws-stream image, docker/stream.Dockerfile): libsodium, lz4, zstd, libva, ngtcp2 + ngtcp2_crypto_ossl,
 # OpenSSL 3.5, and an LGPL-only FFmpeg (tools/stream-host/build-ffmpeg-lgpl.sh) found via RWS_STREAM_FFMPEG_PREFIX.
+if(WIN32)
+  # rws-host for Windows (mingw, docker/mingw.Dockerfile): the bespoke AEAD UDP transport, the lossless tile codecs and
+  # the sender loop only. Static libsodium / zstd / lz4 from /opt/mingw; no FFmpeg, no QUIC, no key files.
+  find_path(RWS_STREAM_SODIUM_INCLUDE sodium.h)
+  find_library(RWS_STREAM_SODIUM_LIB NAMES libsodium.a sodium)
+  find_path(RWS_STREAM_ZSTD_INCLUDE zstd.h)
+  find_library(RWS_STREAM_ZSTD_LIB NAMES libzstd.a zstd)
+  find_path(RWS_STREAM_LZ4_INCLUDE lz4.h)
+  find_library(RWS_STREAM_LZ4_LIB NAMES liblz4.a lz4)
+  if(NOT RWS_STREAM_SODIUM_LIB OR NOT RWS_STREAM_ZSTD_LIB OR NOT RWS_STREAM_LZ4_LIB)
+    message(STATUS "rws stream (Windows): libsodium/zstd/lz4 not found (rebuild the rws-mingw image); rws::stream not built")
+    return()
+  endif()
+  find_package(Threads REQUIRED)
+  rws_add_library(stream
+    SOURCES src/wire.cpp src/fec.cpp src/packetizer.cpp src/udp_transport.cpp src/parallel.cpp src/color.cpp
+            src/tile_codec.cpp src/codec_factory_tiles.cpp src/session.cpp src/sender.cpp
+    DEPS rws::base Threads::Threads)
+  target_include_directories(rws_stream PRIVATE ${RWS_STREAM_SODIUM_INCLUDE} ${RWS_STREAM_ZSTD_INCLUDE} ${RWS_STREAM_LZ4_INCLUDE})
+  target_compile_definitions(rws_stream PRIVATE SODIUM_STATIC=1 NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+  target_link_libraries(rws_stream PRIVATE ${RWS_STREAM_SODIUM_LIB} ${RWS_STREAM_ZSTD_LIB} ${RWS_STREAM_LZ4_LIB} ws2_32 mswsock)
+  return()
+endif()
+
 find_package(PkgConfig QUIET)
 set(RWS_STREAM_FFMPEG_PREFIX "/mnt/data/RemoteWM/stream/ffmpeg-lgpl" CACHE PATH "LGPL-only FFmpeg install prefix")
 if(PkgConfig_FOUND)

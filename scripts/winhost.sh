@@ -46,7 +46,7 @@ case "$cmd" in
     type="${1:-Release}"
     in_image cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE="$type" \
       -DCMAKE_TOOLCHAIN_FILE="$ROOT/docker/mingw-w64.cmake" -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-      -DRWS_BUILD_TESTS=OFF -DRWS_MODULES="libs/base;libs/seamless;apps/companion;hosts" \
+      -DRWS_BUILD_TESTS=OFF -DRWS_MODULES="libs/base;libs/seamless;libs/stream;apps/companion;hosts" \
       -DOPENSSL_ROOT_DIR=/opt/mingw -DOPENSSL_USE_STATIC_LIBS=ON -DProtobuf_USE_STATIC_LIBS=ON \
       -DZLIB_LIBRARY=/usr/x86_64-w64-mingw32/lib/libz.a -DZLIB_INCLUDE_DIR=/usr/x86_64-w64-mingw32/include
     in_image cmake --build "$BUILD" --target rws-host -j "$(nproc)"

@@ -49,5 +49,32 @@ RUN cfg=$(ls ${MINGW_PREFIX}/lib/cmake/protobuf/protobuf-config.cmake) && printf
       '  set_target_properties(protobuf::protoc PROPERTIES IMPORTED_LOCATION /usr/bin/protoc)' \
       'endif()' >> "$cfg" && tail -5 "$cfg"
 
+# Native stream (ADR 0013, libs/stream in rws-host): libsodium (ISC; bespoke AEAD UDP transport), zstd (BSD-3-Clause
+# licence option) and LZ4 (BSD-2-Clause library) for the lossless tile codec. Static, cross-built like the above.
+# Kept as the LAST layer so the cached toolchain / OpenSSL / protobuf layers stay valid.
+ARG SODIUM_VERSION=1.0.20
+ARG ZSTD_VERSION=1.5.7
+ARG LZ4_VERSION=1.10.0
+RUN curl -fsSL -o sodium.tgz https://github.com/jedisct1/libsodium/releases/download/${SODIUM_VERSION}-RELEASE/libsodium-${SODIUM_VERSION}.tar.gz \
+    && tar xzf sodium.tgz && cd libsodium-${SODIUM_VERSION} \
+    && ./configure --host=x86_64-w64-mingw32 --prefix=${MINGW_PREFIX} --disable-shared --enable-static --disable-dependency-tracking \
+         CC=x86_64-w64-mingw32-gcc-posix \
+    && make -j"$(nproc)" && make install \
+    && cd .. && rm -rf libsodium-${SODIUM_VERSION} sodium.tgz \
+    && curl -fsSL -o zstd.tgz https://github.com/facebook/zstd/releases/download/v${ZSTD_VERSION}/zstd-${ZSTD_VERSION}.tar.gz \
+    && tar xzf zstd.tgz && cd zstd-${ZSTD_VERSION} \
+    && cmake -S build/cmake -B b -G Ninja -DCMAKE_TOOLCHAIN_FILE=/opt/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release \
+         -DCMAKE_INSTALL_PREFIX=${MINGW_PREFIX} -DZSTD_BUILD_SHARED=OFF -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_PROGRAMS=OFF \
+         -DZSTD_BUILD_TESTS=OFF -DZSTD_LEGACY_SUPPORT=OFF -DZSTD_MULTITHREAD_SUPPORT=OFF \
+    && cmake --build b -j"$(nproc)" && cmake --install b \
+    && cd .. && rm -rf zstd-${ZSTD_VERSION} zstd.tgz \
+    && curl -fsSL -o lz4.tgz https://github.com/lz4/lz4/releases/download/v${LZ4_VERSION}/lz4-${LZ4_VERSION}.tar.gz \
+    && tar xzf lz4.tgz && cd lz4-${LZ4_VERSION} \
+    && cmake -S build/cmake -B b -G Ninja -DCMAKE_TOOLCHAIN_FILE=/opt/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release \
+         -DCMAKE_INSTALL_PREFIX=${MINGW_PREFIX} -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DLZ4_BUILD_CLI=OFF \
+    && cmake --build b -j"$(nproc)" && cmake --install b \
+    && cd .. && rm -rf lz4-${LZ4_VERSION} lz4.tgz \
+    && ls ${MINGW_PREFIX}/lib/libsodium.a ${MINGW_PREFIX}/lib/libzstd.a ${MINGW_PREFIX}/lib/liblz4.a
+
 ENV CCACHE_DIR=/ccache
 WORKDIR /src
