@@ -7,7 +7,7 @@ descriptors, see "Descriptors on the control channel"). The migration from the n
 are the defaults of `remotewm-vnc-worker`, `remotewm-rdp-worker` and `remotewm-mock-worker`.
 
 ## Launch
-1. Core generates a session id and a random token (`remotewm::ipc::generateToken`), and listens with an `remotewm::ipc::Server`
+1. Core generates a session id and a random token (`remotewm::ipc::generateToken`), and listens with a `remotewm::ipc::Server`
    on `remotewm::ipc::workerSocketPath(sessionId)`.
 2. Core starts the worker executable found next to its own binary:
    `remotewm-vnc-worker | remotewm-rdp-worker | remotewm-mock-worker  --session-id <uuid> --ipc <socket-path> --token-stdin`
@@ -55,7 +55,7 @@ for `CertificateDecision` before authenticating when the security level requires
 does not match => worker reports the mismatch and disconnects (fail closed, UC-017). Core never auto-accepts a change.
 
 ## Frames
-The worker owns an `remotewm::frame::FrameRingWriter` per surface, created with **`FrameRingWriter::createMemfd(w, h, 3)`**:
+The worker owns a `remotewm::frame::FrameRingWriter` per surface, created with **`FrameRingWriter::createMemfd(w, h, 3)`**:
 an anonymous memfd, sized once and sealed with `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL` (security review 2026-12-05
 finding 4). The ring has no name anywhere; it can never be truncated or resized, so mapping it cannot SIGBUS.
 

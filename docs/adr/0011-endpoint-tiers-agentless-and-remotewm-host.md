@@ -75,7 +75,7 @@ Design §31.1 already says the companion enhances and never replaces RDP/VNC as 
   metadata and actions, NSWorkspace/LaunchServices for the app catalogue and launch. Public APIs only (§31.5).
   It cannot be built or tested on the Linux development host; it ships unverified until a Mac is available.
 - **Test bed**: a Windows 11 Enterprise evaluation VM under KVM (`scripts/winvm.sh`, images on
-  `/mnt/data/RemoteWM/vm`), with a clean snapshot (tier 0 only) and an `remotewm-host` overlay (tier 1).
+  `/mnt/data/RemoteWM/vm`), with a clean snapshot (tier 0 only) and a `remotewm-host` overlay (tier 1).
 
 
 ## Tier 0 as built (agentless stream, 2026-12-06)
