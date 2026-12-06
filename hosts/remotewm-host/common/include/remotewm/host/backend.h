@@ -5,7 +5,7 @@
 // platform backend per OS that implements this interface:
 //
 //   hosts/remotewm-host/windows   Win32 (EnumWindows + WinEvent hooks, PrintWindow, SendInput, Start-menu .lnk)
-//   hosts/remotewm-host/macos     (later) ScreenCaptureKit, CGEvent, AX, NSWorkspace
+//   hosts/remotewm-host/macos     ScreenCaptureKit, CGEvent, AX, NSWorkspace (implemented, unverified on a Mac)
 //   hosts/remotewm-host/common/tests/fake_backend.h   in-memory backend driving the protocol end to end in tests
 //
 // What stays portable (and must NOT be re-implemented per OS): controllers and their limits, protocol parsing and

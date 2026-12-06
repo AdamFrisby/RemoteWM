@@ -11,6 +11,8 @@
 #include "remotewm/base/log.h"
 
 #ifndef _WIN32
+#include "remotewm/base/posix.h"
+
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -155,7 +157,7 @@ public:
                 return fail(ErrorCode::ResourceExhausted, "too many stream sessions on this endpoint");
         }
         int psk[2] = {-1, -1}, ready[2] = {-1, -1};
-        if (::pipe2(psk, O_CLOEXEC) != 0 || ::pipe2(ready, O_CLOEXEC) != 0) {
+        if (remotewm::posix::pipe(psk) != 0 || remotewm::posix::pipe(ready) != 0) {
             for (int fd : {psk[0], psk[1], ready[0], ready[1]})
                 if (fd >= 0) ::close(fd);
             return fail(ErrorCode::IoError, "pipe failed");

@@ -15,7 +15,6 @@ if [ "$(uname -s)" != Darwin ]; then
   exit 2
 fi
 command -v brew >/dev/null || { echo "build.sh: Homebrew is required (https://brew.sh)" >&2; exit 2; }
-SHIM="$ROOT/hosts/remotewm-host/macos/ci"
 case "$ROOT" in *" "*) echo "build.sh: the checkout path must not contain spaces (compiler flags)" >&2; exit 2 ;; esac
 cmake -S "$ROOT" -B "$BUILD" -G Ninja \
   -DCMAKE_BUILD_TYPE="$TYPE" \
@@ -23,7 +22,6 @@ cmake -S "$ROOT" -B "$BUILD" -G Ninja \
   -DREMOTEWM_MODULES="libs/base;libs/seamless;libs/wol;libs/projection;apps/companion;hosts" \
   -DCMAKE_PREFIX_PATH="$(brew --prefix)" \
   -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
-  -DCMAKE_CXX_FLAGS="-include $SHIM/darwin_posix_shim.h -isystem $SHIM/include" \
   -DREMOTEWM_MAC_SIGN_IDENTITY="${REMOTEWM_MAC_SIGN_IDENTITY:--}"
 cmake --build "$BUILD" --target remotewm-host remotewm_host_tests remotewm_host_mac_tests remotewm-host-probe -j "$(sysctl -n hw.logicalcpu)"
 echo "built: $BUILD/bin/remotewm-host.app"

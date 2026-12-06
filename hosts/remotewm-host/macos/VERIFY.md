@@ -18,8 +18,8 @@ Conventions: `MAC` = the Mac's host name or IP, `CTL` = a Linux machine with thi
 2. `git clone` the repository to a path **without spaces**, then `hosts/remotewm-host/macos/build.sh` (optionally
    `build.sh <dir> Debug`). Expected: `built: …/build/mac-host/bin/remotewm-host.app`, no errors. Warnings in `src/*.mm` are
    bugs to fix (the code was written blind against the SDK documentation).
-   - If the build fails inside `libs/`, `apps/companion` or `hosts/remotewm-host/common` on a Linux-only call, extend
-     `ci/darwin_posix_shim.h` (and report the call site: README "Needed elsewhere").
+   - If the build fails inside `libs/`, `apps/companion` or `hosts/remotewm-host/common` on a Linux-only call, route
+     it through `libs/base/include/remotewm/base/posix.h` (socket/accept/pipe flags, wake fd, random bytes).
    - If libc++ lacks a C++23 facility, `brew install llvm` and configure with
      `CC=$(brew --prefix llvm)/bin/clang CXX=$(brew --prefix llvm)/bin/clang++` (Objective-C++ still uses the SDK).
 3. `build/mac-host/bin/remotewm_host_mac_tests` and `build/mac-host/bin/remotewm_host_tests` → all tests pass.

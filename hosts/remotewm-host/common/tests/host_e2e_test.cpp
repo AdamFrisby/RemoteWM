@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <deque>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -195,13 +196,16 @@ protected:
     std::uint16_t port = 0;
     std::vector<std::unique_ptr<cc::CompanionStore>> stores;
     std::vector<std::unique_ptr<cc::Tunnel>> tunnels;
+    // Frame sinks outlive the clients that call them (members are destroyed in reverse order): a client's thread
+    // still reports closed windows to its sink while it shuts down.
+    std::deque<Sink> sinks;
     std::vector<std::unique_ptr<AgentClient>> clients;
     std::vector<AppEntry> lastApps;
     std::optional<WindowIcon> lastIcon;
 };
 
 TEST_F(HostE2E, WindowListMetadataAndFramesThroughAnAuthenticatedTunnel) {
-    Sink sink;
+    Sink& sink = sinks.emplace_back();
     AgentClient& c = connect("laptop", "laptop-1", &sink);
     ASSERT_TRUE(eventually([&] { return c.windows().size() == 2; }));
     auto ed = window(c, 101);

@@ -22,6 +22,8 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include "remotewm/base/posix.h"
 #endif
 
 #include <openssl/err.h>
@@ -95,7 +97,7 @@ inline bool setBlocking(int fd, bool blocking) {
     return flags >= 0 && ::fcntl(fd, F_SETFL, blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK)) == 0;
 }
 inline int pollFds(pollfd* fds, unsigned n, int timeoutMs) { return ::poll(fds, n, timeoutMs); }
-inline SSizeT sendNoSignal(int fd, const void* p, std::size_t n) { return ::send(fd, p, n, MSG_NOSIGNAL); }
+inline SSizeT sendNoSignal(int fd, const void* p, std::size_t n) { return ::send(fd, p, n, remotewm::posix::kSendNoSignal); }
 inline SSizeT recvSome(int fd, void* p, std::size_t n) { return ::recv(fd, p, n, 0); }
 constexpr int kErrTimedOut = ETIMEDOUT, kErrHostUnreach = EHOSTUNREACH;
 std::string errText(int e) { return std::strerror(e); }
@@ -149,7 +151,7 @@ Result<int> tcpConnect(const std::string& host, std::uint16_t port, std::chrono:
         if (raw == INVALID_SOCKET) { lastErr = lastSockError(); continue; }
         const int fd = static_cast<int>(raw);
 #else
-        const int fd = ::socket(ai->ai_family, SOCK_STREAM | SOCK_CLOEXEC, ai->ai_protocol);
+        const int fd = remotewm::posix::socket(ai->ai_family, SOCK_STREAM, ai->ai_protocol);
         if (fd < 0) { lastErr = errno; continue; }
 #endif
         setBlocking(fd, false);

@@ -4,7 +4,6 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
-#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -13,6 +12,8 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+
+#include "remotewm/base/posix.h"
 
 namespace remotewm::seamless::detail {
 
@@ -23,16 +24,15 @@ std::uint64_t nowMs() {
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-// The receivers' wake hook can outlive the link (applications keep Receiver pointers): the eventfd lives in a
-// shared holder that is closed by the last owner.
-struct WakeFd {
-    int fd = -1;
-    WakeFd() : fd(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {}
-    ~WakeFd() { if (fd >= 0) ::close(fd); }
-    void poke() const {
-        const std::uint64_t one = 1;
-        if (fd >= 0) (void)!::write(fd, &one, sizeof one);
-    }
+// The receivers' wake hook can outlive the link (applications keep Receiver pointers): the wake descriptor
+// (posix::WakeFd: eventfd on Linux, a pipe elsewhere) lives in a shared holder that is closed by the last owner.
+struct WakeHolder {
+    posix::WakeFd w;
+    WakeHolder() { (void)posix::openWake(w); }
+    ~WakeHolder() { posix::closeWake(w); }
+    WakeHolder(const WakeHolder&) = delete;
+    WakeHolder& operator=(const WakeHolder&) = delete;
+    void poke() const { posix::signalWake(w); }
 };
 
 std::string frame(const transfer::Message& m) { return encodeTransferMessage(transfer::encode(m)); }
@@ -44,8 +44,8 @@ constexpr std::uint64_t kIdleCloseMs = 3000;      // an idle transfer connection
 
 TransferLink::TransferLink(AgentEndpoint endpoint, AgentClientOptions options, std::function<void(AgentClientEvent)> emit)
     : endpoint_(std::move(endpoint)), options_(std::move(options)), emit_(std::move(emit)) {
-    auto holder = std::make_shared<WakeFd>();
-    wakeFd_ = holder->fd;
+    auto holder = std::make_shared<WakeHolder>();
+    wakeFd_ = holder->w.readFd;
     wake_ = [holder] { holder->poke(); };
     thread_ = std::thread([this] { run(); });
 }
@@ -146,7 +146,7 @@ void TransferLink::flushEvents() {
 
 int TransferLink::connectOnce(Error& why) {
     const bool tcp = endpoint_.kind == AgentEndpoint::Kind::Tcp;
-    const int fd = ::socket(tcp ? AF_INET : AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const int fd = posix::socket(tcp ? AF_INET : AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) { why = {ErrorCode::IoError, "socket failed"}; return -1; }
     int rc;
     if (tcp) {
@@ -269,9 +269,9 @@ bool TransferLink::session(int fd) {
         if (!acked && nowMs() > ackDeadline) return false;
         pollfd p[2] = {{fd, static_cast<short>(POLLIN | (outOff < outbuf.size() ? POLLOUT : 0)), 0}, {wakeFd_, POLLIN, 0}};
         if (::poll(p, 2, 100) < 0 && errno != EINTR) return acked;
-        if (p[1].revents) { std::uint64_t v; (void)!::read(wakeFd_, &v, sizeof v); }
+        if (p[1].revents) posix::drainWake({wakeFd_, -1});
         if (p[0].revents & POLLOUT) {
-            const ssize_t n = ::send(fd, outbuf.data() + outOff, outbuf.size() - outOff, MSG_NOSIGNAL);
+            const ssize_t n = ::send(fd, outbuf.data() + outOff, outbuf.size() - outOff, posix::kSendNoSignal);
             if (n < 0 && errno != EAGAIN && errno != EINTR) return acked;
             if (n > 0) outOff += static_cast<std::size_t>(n);
             if (outOff >= outbuf.size()) { outbuf.clear(); outOff = 0; }

@@ -14,6 +14,7 @@
 #include "companion.pb.h"
 #include "relay.h"
 #include "remotewm/base/log.h"
+#include "remotewm/base/posix.h"
 
 namespace remotewm::companion {
 namespace pb = remotewm::companion::v1;
@@ -80,7 +81,7 @@ void setSize(pb::Size* out, projection::PixelSize s) {
 
 // Blocking connect with a deadline to a LOCAL stream socket. `sa` is 127.0.0.1:port or a unix path.
 int connectLocal(const sockaddr* sa, socklen_t len, int family, std::chrono::milliseconds timeout) {
-    const int fd = ::socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    const int fd = remotewm::posix::socket(family, SOCK_STREAM, 0, remotewm::posix::kNonblock);
     if (fd < 0) return -1;
     if (::connect(fd, sa, len) != 0) {
         bool ok = false;
@@ -150,7 +151,7 @@ Result<std::uint16_t> RelayServer::start() {
     addr.sin_port = htons(config_.port);
     if (::inet_pton(AF_INET, config_.listenAddress.c_str(), &addr.sin_addr) != 1)
         return fail(ErrorCode::InvalidArgument, "listen_address must be a numeric IPv4 address");
-    listenFd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    listenFd_ = remotewm::posix::socket(AF_INET, SOCK_STREAM, 0);
     if (listenFd_ < 0) return fail(ErrorCode::IoError, "socket failed");
     int one = 1;
     ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -189,7 +190,7 @@ void RelayServer::acceptLoop() {
         if (::poll(&p, 1, 100) <= 0) continue;
         sockaddr_in peer{};
         socklen_t len = sizeof peer;
-        int fd = ::accept4(listenFd_, reinterpret_cast<sockaddr*>(&peer), &len, SOCK_CLOEXEC);
+        int fd = remotewm::posix::accept(listenFd_, reinterpret_cast<sockaddr*>(&peer), &len);
         if (fd < 0) continue;
         char buf[INET_ADDRSTRLEN] = {};
         ::inet_ntop(AF_INET, &peer.sin_addr, buf, sizeof buf);

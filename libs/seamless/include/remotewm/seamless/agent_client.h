@@ -309,7 +309,8 @@ private:
     std::uint64_t nextReq_ = 1;
     bool stopping_ = false;
     bool started_ = false;
-    int wakeFd_ = -1;
+    int wakeFd_ = -1;       // polled; remotewm::posix::WakeFd (eventfd on Linux, a pipe elsewhere)
+    int wakeWriteFd_ = -1;  // == wakeFd_ for an eventfd
     std::thread thread_;
     std::unique_ptr<detail::TransferLink> transfers_;  // created on first use (under transferMutex_)
     mutable std::mutex transferMutex_;

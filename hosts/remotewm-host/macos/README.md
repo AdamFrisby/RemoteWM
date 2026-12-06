@@ -87,16 +87,8 @@ see below), `~/Library/Logs/RemoteWM Host/remotewm-host.log` (JSON lines, metada
 
 ## Needed elsewhere (not changed by this stream)
 
-1. **POSIX portability of shared modules** (blocks the macOS build without `ci/darwin_posix_shim.h`):
-   `SOCK_CLOEXEC` / `SOCK_NONBLOCK` / `accept4` / `MSG_NOSIGNAL` in `apps/companion/common/tls.cpp`,
-   `apps/companion/client/client.cpp`, `hosts/remotewm-host/common/src/net.cpp` and `companion_host.cpp`,
-   `libs/seamless/src/agent_client.cpp` / `agent_transfer.cpp`, `libs/wol/src/sender.cpp`,
-   `libs/projection/src/xvnc_provider.cpp` (also `pipe2`, `getrandom`); `eventfd` in `libs/seamless` (AgentClient's
-   wake fd: a pipe or socketpair would do). Fix at the call sites (`fcntl` after `socket()`, `SO_NOSIGPIPE`), then delete
-   `ci/` and the flags in `build.sh`.
-2. **Keychain for the identity key**: `StateStore` (apps/companion/server/state.*) writes `key.pem` as a 0600 file.
+1. **Keychain for the identity key**: `StateStore` (apps/companion/server/state.*) writes `key.pem` as a 0600 file.
    A pluggable key store (load/save callbacks) would let remotewm-host keep it in the login Keychain
    (`SecItemAdd` with `kSecClassKey`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).
-3. `hosts/remotewm-host/README.md` still lists `macos/` as "(later)"; `backend.h` mentions it as "(later)".
-4. Capabilities are read once by `AgentEngine`; a "capabilities changed" hook would avoid the restart on permission
+2. Capabilities are read once by `AgentEngine`; a "capabilities changed" hook would avoid the restart on permission
    changes.

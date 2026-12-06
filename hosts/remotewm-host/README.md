@@ -13,7 +13,7 @@ On Linux the equivalent is the `remotewm-companion` + `remotewm-seamless-agent` 
 | `common/…/load.h`, `image.h`, `net.h` | synthetic load average, PNG / down-scaling, portable sockets |
 | `common/tests/` | `FakeBackend` + end-to-end tests (enrol → mTLS tunnel → `seamless::AgentClient` v3 → engine) |
 | `windows/` | Win32 backend + `remotewm-host.exe` (install, enrol, tray, logs) |
-| `macos/` | (later) ScreenCaptureKit / CGEvent / AX / NSWorkspace backend implementing the same interface |
+| `macos/` | ScreenCaptureKit / CGEvent / AX / NSWorkspace backend implementing the same interface; implemented, never run on a Mac yet (`macos/README.md`, `macos/VERIFY.md`) |
 | `tools/probe.cpp` | `remotewm-host-probe`: scriptable Linux controller used to verify real hosts (PNG evidence) |
 
 Shared with `remotewm-companion` (made portable for this): `apps/companion/common/tls.*` (Winsock), `apps/companion/server/state.*`

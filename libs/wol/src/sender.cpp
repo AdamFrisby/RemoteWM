@@ -12,6 +12,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "remotewm/base/posix.h"
+
 namespace remotewm::wol {
 namespace {
 
@@ -35,7 +37,7 @@ void addUnique(std::vector<UdpTarget>& v, UdpTarget t) {
 // Sends one datagram. Returns errno (0 on success).
 int sendDatagram(const UdpTarget& target, const std::vector<std::uint8_t>& packet,
                  const std::vector<BroadcastInterface>& ifaces) {
-    Fd s{::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)};
+    Fd s{remotewm::posix::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)};
     if (s.fd < 0) return errno;
     int one = 1;
     if (::setsockopt(s.fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof one) != 0) return errno;
@@ -59,7 +61,7 @@ int sendDatagram(const UdpTarget& target, const std::vector<std::uint8_t>& packe
     if (!parseIpv4(target.address, dst.sin_addr)) return EINVAL;
     ssize_t n;
     do {
-        n = ::sendto(s.fd, packet.data(), packet.size(), MSG_NOSIGNAL, reinterpret_cast<const sockaddr*>(&dst), sizeof dst);
+        n = ::sendto(s.fd, packet.data(), packet.size(), remotewm::posix::kSendNoSignal, reinterpret_cast<const sockaddr*>(&dst), sizeof dst);
     } while (n < 0 && errno == EINTR);
     if (n < 0) return errno;
     if (static_cast<std::size_t>(n) != packet.size()) return EMSGSIZE;

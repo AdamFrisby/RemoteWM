@@ -1,2 +1,6 @@
-remotewm_add_library(base SOURCES src/log.cpp src/ids.cpp src/legacy_paths.cpp)
+set(_base_sources src/log.cpp src/ids.cpp src/legacy_paths.cpp)
+if(NOT WIN32)
+  list(APPEND _base_sources src/posix.cpp)  # POSIX helpers (Linux natively, portable fallbacks elsewhere)
+endif()
+remotewm_add_library(base SOURCES ${_base_sources})
 remotewm_add_test(remotewm_base_tests SOURCES tests/base_test.cpp DEPS remotewm::base)

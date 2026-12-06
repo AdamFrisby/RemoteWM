@@ -106,7 +106,8 @@ through remotewm-host (DXGI capture) in a tile, with the last line typed through
   redirection negotiates but file I/O is unverified.
 - Projection providers: only the Linux dedicated-virtual-output provider exists; active-only/independent
   projection of existing desktops, Windows and macOS providers are not implemented. Seamless agents exist for X11
-  only (no Wayland or macOS agent). RDP RemoteApp works on client Windows only with the
+  and Windows (remotewm-host); the macOS remotewm-host (`hosts/remotewm-host/macos`) is implemented but has never run
+  on a Mac, and there is no Wayland agent. RDP RemoteApp works on client Windows only with the
   `TSAppAllowList\fDisabledAllowList=1` policy, with full program paths (no `||alias`), one session per user.
 - Tier 1 Windows (`remotewm-host`) without an RDP session is verified in one Windows 11 VM only, driven by scripts.
   remotewm-host paces bursts of injected keys (Windows 11 Notepad read Shift late and typed `.` for `>` otherwise), so
@@ -124,8 +125,8 @@ through remotewm-host (DXGI capture) in a tile, with the last line typed through
   border move around; two clients resizing one window fight (last request wins). With another client attached
   and a different display arrangement, every window offers "apply my size" because history is scaled. The
   scaled presentation of a window maximised for another client's larger work area is tested with the demo
-  backend only. No Wayland or macOS agent: desktop mode is X11 endpoints, Windows with remotewm-host (tier 1) and
-  RemoteApp windows.
+  backend only. No Wayland agent, and the macOS remotewm-host is unverified: desktop mode is X11 endpoints,
+  Windows with remotewm-host (tier 1) and RemoteApp windows.
 - Native stream (ADR 0013): bespoke UDP only (no QUIC session yet, no TCP fallback when UDP is blocked), no
   congestion/rate controller (fine on a LAN, not yet for Wi-Fi/WAN), lossless tiles only in the product path
   (hardware video is in the library but not selected automatically), no resize/multi-monitor/audio/clipboard over

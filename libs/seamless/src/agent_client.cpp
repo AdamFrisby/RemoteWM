@@ -1,13 +1,13 @@
 #include "remotewm/seamless/agent_client.h"
 
 #include "agent_transfer.h"
+#include "remotewm/base/posix.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
-#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -80,8 +80,10 @@ Status AgentClient::start() {
                                         !validClientColor(options_.client.color) ||
                                         options_.client.name.size() > options_.limits.maxClientNameBytes))
         return fail(ErrorCode::InvalidArgument, "invalid client identity (id: [A-Za-z0-9._-]{1,64}, color: #rrggbb)");
-    wakeFd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (wakeFd_ < 0) return fail(ErrorCode::IoError, "eventfd failed");
+    posix::WakeFd w;
+    if (!posix::openWake(w)) return fail(ErrorCode::IoError, "wake fd failed");
+    wakeFd_ = w.readFd;
+    wakeWriteFd_ = w.writeFd;
     stopping_ = false;
     started_ = true;
     thread_ = std::thread([this] { run(); });
@@ -101,14 +103,14 @@ void AgentClient::stop() {
     wake();
     if (thread_.joinable()) thread_.join();
     std::lock_guard lock(mutex_);
-    ::close(wakeFd_);
-    wakeFd_ = -1;
+    posix::WakeFd w{wakeFd_, wakeWriteFd_};
+    posix::closeWake(w);
+    wakeFd_ = wakeWriteFd_ = -1;
     started_ = false;
 }
 
 void AgentClient::wake() {
-    const std::uint64_t one = 1;
-    if (wakeFd_ >= 0) (void)!::write(wakeFd_, &one, sizeof one);
+    if (wakeWriteFd_ >= 0) posix::signalWake({wakeFd_, wakeWriteFd_});
 }
 
 void AgentClient::emit(AgentClientEvent ev) {
@@ -512,16 +514,13 @@ bool AgentClient::sleepInterruptible(std::uint32_t ms) {  // false when stopping
         { std::lock_guard lock(mutex_); if (stopping_) return false; }
         const std::uint64_t now = nowMs();
         if (now >= until) return true;
-        if (poll(&p, 1, static_cast<int>(until - now)) > 0) {
-            std::uint64_t v;
-            (void)!::read(wakeFd_, &v, sizeof v);
-        }
+        if (poll(&p, 1, static_cast<int>(until - now)) > 0) posix::drainWake({wakeFd_, wakeWriteFd_});
     }
 }
 
 int AgentClient::connectOnce(Error& why) {
     const bool tcp = endpoint_.kind == AgentEndpoint::Kind::Tcp;
-    const int fd = ::socket(tcp ? AF_INET : AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    const int fd = posix::socket(tcp ? AF_INET : AF_UNIX, SOCK_STREAM, 0, posix::kNonblock);
     if (fd < 0) { why = {ErrorCode::IoError, "socket failed"}; return -1; }
     int rc;
     if (tcp) {
@@ -553,7 +552,7 @@ int AgentClient::connectOnce(Error& why) {
             const std::uint64_t now = nowMs();
             if (now >= until) { ::close(fd); why = {ErrorCode::Timeout, "connect timed out"}; return -1; }
             if (poll(p, 2, static_cast<int>(until - now)) < 0 && errno != EINTR) break;
-            if (p[1].revents) { std::uint64_t v; (void)!::read(wakeFd_, &v, sizeof v); }
+            if (p[1].revents) posix::drainWake({wakeFd_, wakeWriteFd_});
             if (p[0].revents) break;
         }
         int err = 0;
@@ -724,9 +723,9 @@ bool AgentClient::session(int fd, Error& why) {
             timeout = static_cast<int>(helloDeadline - now);
         }
         if (poll(p, 2, timeout) < 0 && errno != EINTR) { why = {ErrorCode::IoError, "poll failed"}; return gotHello; }
-        if (p[1].revents) { std::uint64_t v; (void)!::read(wakeFd_, &v, sizeof v); }
+        if (p[1].revents) posix::drainWake({wakeFd_, wakeWriteFd_});
         if (!writing.empty() && (p[0].revents & POLLOUT)) {
-            const ssize_t n = ::send(fd, writing.data() + written, writing.size() - written, MSG_NOSIGNAL);
+            const ssize_t n = ::send(fd, writing.data() + written, writing.size() - written, posix::kSendNoSignal);
             if (n < 0 && errno != EAGAIN && errno != EINTR) { why = {ErrorCode::Unavailable, "agent connection lost"}; return gotHello; }
             if (n > 0) written += static_cast<std::size_t>(n);
             if (written >= writing.size()) writing.clear();
@@ -839,9 +838,9 @@ bool AgentClient::session(int fd, Error& why) {
                 continue;
             }
             // v3 messages are only meaningful on a connection that negotiated v3; anything else is ignored.
-            if (auto* p = std::get_if<Presence>(&*msg)) {
-                { std::lock_guard lock(mutex_); if (version_ < 3) continue; presence_ = p->clients; }
-                emit(AgentClientEvent{PresenceChanged{std::move(p->clients)}});
+            if (auto* pres = std::get_if<Presence>(&*msg)) {
+                { std::lock_guard lock(mutex_); if (version_ < 3) continue; presence_ = pres->clients; }
+                emit(AgentClientEvent{PresenceChanged{std::move(pres->clients)}});
                 continue;
             }
             if (auto* f = std::get_if<FocusOwner>(&*msg)) {

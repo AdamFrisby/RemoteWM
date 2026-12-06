@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -87,3 +88,106 @@ TEST(LegacyPaths, DatabaseMovesWithItsWal) {
     EXPECT_EQ(slurp(t.path / "remotewm.sqlite-wal"), "wal");
     EXPECT_FALSE(std::filesystem::exists(t.path / "rws.sqlite-wal"));
 }
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <unistd.h>
+
+#include "remotewm/base/posix.h"
+
+namespace {
+bool cloexec(int fd) { return (::fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0; }
+bool nonblocking(int fd) { return (::fcntl(fd, F_GETFL) & O_NONBLOCK) != 0; }
+bool readable(int fd, int ms) {
+    pollfd p{fd, POLLIN, 0};
+    return ::poll(&p, 1, ms) == 1;
+}
+
+// One battery for both the native (Linux) and the portable (macOS etc.) implementations.
+template <typename Api>
+void exercise() {
+    const int s = Api::socket(AF_INET, SOCK_STREAM, 0, 0);
+    ASSERT_GE(s, 0);
+    EXPECT_TRUE(cloexec(s));
+    EXPECT_FALSE(nonblocking(s));
+    const int nb = Api::socket(AF_INET, SOCK_DGRAM, 0, remotewm::posix::kNonblock);
+    ASSERT_GE(nb, 0);
+    EXPECT_TRUE(cloexec(nb));
+    EXPECT_TRUE(nonblocking(nb));
+
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof a;
+    ASSERT_EQ(::bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a), 0);
+    ASSERT_EQ(::listen(s, 1), 0);
+    ASSERT_EQ(::getsockname(s, reinterpret_cast<sockaddr*>(&a), &len), 0);
+    const int c = Api::socket(AF_INET, SOCK_STREAM, 0, 0);
+    ASSERT_EQ(::connect(c, reinterpret_cast<sockaddr*>(&a), sizeof a), 0);
+    const int acc = Api::accept(s, nullptr, nullptr, remotewm::posix::kNonblock);
+    ASSERT_GE(acc, 0);
+    EXPECT_TRUE(cloexec(acc));
+    EXPECT_TRUE(nonblocking(acc));
+    ::close(c);
+    // The peer is gone: a send must fail with EPIPE / ECONNRESET, never kill the process with SIGPIPE.
+    char byte = 'x';
+    for (int i = 0; i < 4 && ::send(acc, &byte, 1, remotewm::posix::kSendNoSignal) >= 0; ++i) ::usleep(20000);
+    SUCCEED();
+
+    int sv[2];
+    ASSERT_EQ(Api::socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+    EXPECT_TRUE(cloexec(sv[0]) && cloexec(sv[1]));
+    int fds[2];
+    ASSERT_EQ(Api::pipe(fds, 0), 0);
+    EXPECT_TRUE(cloexec(fds[0]) && cloexec(fds[1]));
+    EXPECT_FALSE(nonblocking(fds[0]));
+
+    unsigned char r1[32] = {}, r2[32] = {};
+    ASSERT_TRUE(Api::randomBytes(r1, sizeof r1));
+    ASSERT_TRUE(Api::randomBytes(r2, sizeof r2));
+    EXPECT_NE(std::string(reinterpret_cast<char*>(r1), sizeof r1), std::string(reinterpret_cast<char*>(r2), sizeof r2));
+
+    remotewm::posix::WakeFd w;
+    ASSERT_TRUE(Api::openWake(w));
+    EXPECT_TRUE(cloexec(w.readFd));
+    EXPECT_FALSE(readable(w.readFd, 0));
+    for (int i = 0; i < 3; ++i) Api::signalWake(w);
+    EXPECT_TRUE(readable(w.readFd, 1000));
+    Api::drainWake(w);
+    EXPECT_FALSE(readable(w.readFd, 0));
+    remotewm::posix::closeWake(w);
+    EXPECT_FALSE(w.valid());
+
+    for (int fd : {s, nb, acc, sv[0], sv[1], fds[0], fds[1]}) ::close(fd);
+}
+
+struct Native {
+    static int socket(int d, int t, int p, int f) { return remotewm::posix::socket(d, t, p, f); }
+    static int accept(int l, sockaddr* a, socklen_t* n, int f) { return remotewm::posix::accept(l, a, n, f); }
+    static int socketpair(int d, int t, int p, int sv[2]) { return remotewm::posix::socketpair(d, t, p, sv); }
+    static int pipe(int fds[2], int f) { return remotewm::posix::pipe(fds, f); }
+    static bool randomBytes(void* b, std::size_t n) { return remotewm::posix::randomBytes(b, n); }
+    static bool openWake(remotewm::posix::WakeFd& w) { return remotewm::posix::openWake(w); }
+    static void signalWake(const remotewm::posix::WakeFd& w) { remotewm::posix::signalWake(w); }
+    static void drainWake(const remotewm::posix::WakeFd& w) { remotewm::posix::drainWake(w); }
+};
+struct Portable {
+    static int socket(int d, int t, int p, int f) { return remotewm::posix::portable::socket(d, t, p, f); }
+    static int accept(int l, sockaddr* a, socklen_t* n, int f) { return remotewm::posix::portable::accept(l, a, n, f); }
+    static int socketpair(int d, int t, int p, int sv[2]) { return remotewm::posix::portable::socketpair(d, t, p, sv); }
+    static int pipe(int fds[2], int f) { return remotewm::posix::portable::pipe(fds, f); }
+    static bool randomBytes(void* b, std::size_t n) { return remotewm::posix::portable::randomBytes(b, n); }
+    static bool openWake(remotewm::posix::WakeFd& w) { return remotewm::posix::portable::openWake(w); }
+    static void signalWake(const remotewm::posix::WakeFd& w) { remotewm::posix::portable::signalWake(w); }
+    static void drainWake(const remotewm::posix::WakeFd& w) { remotewm::posix::portable::drainWake(w); }
+};
+}  // namespace
+
+TEST(Posix, NativeHelpers) { exercise<Native>(); }
+TEST(Posix, PortableFallbacksUsedOnMacOS) {
+    ::signal(SIGPIPE, SIG_DFL);  // the portable path must not depend on SIGPIPE being ignored
+    exercise<Portable>();
+}
+#endif

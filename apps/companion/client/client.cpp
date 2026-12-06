@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "companion.pb.h"
+#include "remotewm/base/posix.h"
 #include "tls.h"
 
 namespace remotewm::companion_client {
@@ -517,7 +518,7 @@ struct Tunnel::Impl {
             if (Clock::now() >= deadline) { closed.reason = TunnelClosed::Reason::AcceptTimeout; break; }
             pollfd p{listenFd, POLLIN, 0};
             if (::poll(&p, 1, 100) <= 0) continue;
-            client = ::accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC);
+            client = remotewm::posix::accept(listenFd, nullptr, nullptr);
             if (client >= 0) break;
             if (errno != EINTR && errno != EAGAIN && errno != ECONNABORTED) { closed.reason = TunnelClosed::Reason::Error; break; }
         }
@@ -578,7 +579,7 @@ Result<std::unique_ptr<Tunnel>> Client::openTunnel(const TunnelTarget& target, T
     auto impl = std::make_unique<Tunnel::Impl>();
     impl->id = resp->open_tunnel().tunnel_id().substr(0, 64);
     impl->options = std::move(options);
-    impl->listenFd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    impl->listenFd = remotewm::posix::socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);

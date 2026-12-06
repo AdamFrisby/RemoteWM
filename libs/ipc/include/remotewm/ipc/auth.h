@@ -19,7 +19,7 @@ inline constexpr std::uint32_t kSchemaVersion = 1;     // == remotewm.v1.SCHEMA_
 inline constexpr std::uint32_t kMinSchemaVersion = 1;
 inline constexpr std::size_t kTokenBytes = 32;
 
-// Cryptographically random bytes from getrandom(2) (falls back to /dev/urandom).
+// Cryptographically random bytes (remotewm::posix::randomBytes; falls back to /dev/urandom).
 Result<std::string> generateToken(std::size_t bytes = kTokenBytes);
 
 // Constant-time w.r.t. content (length is not secret). Empty never equals anything.

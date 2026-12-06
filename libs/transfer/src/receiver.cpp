@@ -295,7 +295,7 @@ bool Receiver::requestLocked(File& f, std::uint64_t b, std::uint64_t e, Priority
                 f.asked.add(off, off + len);
                 if (p == Priority::Background) backgroundInFlight_ += len;
                 else { ++demandInFlight_; ++progress_.demandReads; }
-                if (out) out->push_back(r);
+                if (out) out->emplace_back(std::in_place_type<ReadRequest>, r);
                 else demandQueue_.push_back(r);
                 off += len;
                 any = true;

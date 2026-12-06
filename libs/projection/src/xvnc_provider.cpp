@@ -5,7 +5,6 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
-#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -19,22 +18,14 @@
 #include <thread>
 
 #include "remotewm/base/log.h"
+#include "remotewm/base/posix.h"
 
 namespace remotewm::projection {
 
 namespace {
 using SteadyClock = std::chrono::steady_clock;
 
-bool randomBytes(void* out, std::size_t n) {
-    auto* p = static_cast<unsigned char*>(out);
-    while (n > 0) {
-        const ssize_t r = ::getrandom(p, n, 0);
-        if (r < 0) { if (errno == EINTR) continue; return false; }
-        p += r;
-        n -= static_cast<std::size_t>(r);
-    }
-    return true;
-}
+bool randomBytes(void* out, std::size_t n) { return remotewm::posix::randomBytes(out, n); }
 
 // 8 characters is the VncAuth maximum; uniform over 64 symbols (48 bits). The service is
 // loopback-only and the password is single-use, rotated on every attach/detach.
@@ -113,8 +104,8 @@ Result<std::string> runHelper(std::vector<std::string> args, std::string_view in
                               const std::vector<std::pair<std::string, std::string>>& env,
                               std::chrono::milliseconds timeout) {
     int in[2], out[2];
-    if (::pipe2(in, O_CLOEXEC) != 0) return fail(ErrorCode::IoError, "pipe failed");
-    if (::pipe2(out, O_CLOEXEC) != 0) { ::close(in[0]); ::close(in[1]); return fail(ErrorCode::IoError, "pipe failed"); }
+    if (remotewm::posix::pipe(in) != 0) return fail(ErrorCode::IoError, "pipe failed");
+    if (remotewm::posix::pipe(out) != 0) { ::close(in[0]); ::close(in[1]); return fail(ErrorCode::IoError, "pipe failed"); }
     auto argv = toArgv(args);
     ChildEnv childEnv(env, {});
     const pid_t pid = ::fork();
@@ -162,7 +153,7 @@ Result<std::string> runHelper(std::vector<std::string> args, std::string_view in
 }
 
 Result<std::uint16_t> pickLoopbackPort() {
-    const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const int fd = remotewm::posix::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return fail(ErrorCode::IoError, "socket failed");
     sockaddr_in a{};
     a.sin_family = AF_INET;
@@ -179,7 +170,7 @@ Result<std::uint16_t> pickLoopbackPort() {
 
 // True when something speaking RFB answers on 127.0.0.1:port.
 bool rfbAnswers(std::uint16_t port) {
-    const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const int fd = remotewm::posix::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return false;
     sockaddr_in a{};
     a.sin_family = AF_INET;

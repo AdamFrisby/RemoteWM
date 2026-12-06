@@ -10,6 +10,8 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include "remotewm/base/posix.h"
 #endif
 
 namespace remotewm::host::net {
@@ -118,7 +120,7 @@ void shutdownWrite(SocketHandle s) { ::shutdown(static_cast<int>(s), SHUT_WR); }
 
 bool socketPair(SocketHandle out[2]) {
     int fds[2];
-    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) return false;
+    if (remotewm::posix::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) return false;
     out[0] = fds[0];
     out[1] = fds[1];
     return true;
@@ -126,7 +128,7 @@ bool socketPair(SocketHandle out[2]) {
 
 Io sendSome(SocketHandle s, const void* data, std::size_t size) {
     for (;;) {
-        const ssize_t n = ::send(static_cast<int>(s), data, size, MSG_NOSIGNAL);
+        const ssize_t n = ::send(static_cast<int>(s), data, size, remotewm::posix::kSendNoSignal);
         if (n >= 0) return {IoStatus::Ok, static_cast<std::size_t>(n)};
         if (errno == EINTR) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) return {IoStatus::WouldBlock, 0};

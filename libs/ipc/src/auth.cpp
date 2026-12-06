@@ -3,10 +3,10 @@
 #include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
-#include <sys/random.h>
 #include <unistd.h>
 
 #include "core_api.pb.h"
+#include "remotewm/base/posix.h"
 #include "worker_control.pb.h"
 
 namespace remotewm::ipc {
@@ -14,19 +14,9 @@ namespace remotewm::ipc {
 Result<std::string> generateToken(std::size_t bytes) {
     if (bytes == 0 || bytes > 4096) return fail(ErrorCode::InvalidArgument, "token size out of range");
     std::string out(bytes, '\0');
+    if (posix::randomBytes(out.data(), bytes)) return out;
     std::size_t done = 0;
-    bool useUrandom = false;
-    while (done < bytes && !useUrandom) {
-        const ssize_t n = ::getrandom(out.data() + done, bytes - done, 0);
-        if (n > 0) {
-            done += static_cast<std::size_t>(n);
-        } else if (n < 0 && errno == EINTR) {
-            continue;
-        } else {
-            useUrandom = true;
-        }
-    }
-    if (done < bytes) {
+    {
         const int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
         if (fd < 0) return fail(ErrorCode::IoError, "no entropy source available");
         while (done < bytes) {

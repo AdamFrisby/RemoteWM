@@ -17,6 +17,8 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include "remotewm/base/posix.h"
 #endif
 
 #include <google/protobuf/util/json_util.h>
@@ -180,7 +182,7 @@ Result<std::uint16_t> HostCompanionServer::start() {
     ::setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof exclusive);
     int len = sizeof addr;
 #else
-    int s = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int s = remotewm::posix::socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) return fail(ErrorCode::IoError, "socket failed");
     int one = 1;
     ::setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -222,7 +224,7 @@ void HostCompanionServer::acceptLoop() {
         if (fd == INVALID_SOCKET) continue;
 #else
         socklen_t len = sizeof peer;
-        int fd = ::accept4(static_cast<int>(listen_), reinterpret_cast<sockaddr*>(&peer), &len, SOCK_CLOEXEC);
+        int fd = remotewm::posix::accept(static_cast<int>(listen_), reinterpret_cast<sockaddr*>(&peer), &len);
         if (fd < 0) continue;
 #endif
         char buf[INET_ADDRSTRLEN] = {};
