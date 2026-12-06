@@ -126,9 +126,23 @@ Verified against a real Windows 11 Enterprise (evaluation) VM over RDP, account 
   formats to our client in this VM; xrdp audio remains verified); multi-monitor against Windows; minimise /
   restore of RAIL windows from the endpoint side; the language bar; the old seamless view with RAIL windows; two
   controllers on one RemoteApp session (impossible on client Windows: one session per user).
-- Tier 1 items from the `rws-host` stream are **not done here**: core does not yet open a companion's seamless
-  tunnel without a desktop session, and does not avoid opening an RDP session as the console user of an endpoint
-  that has a tier-1 host.
+- Tier 1 items from the `rws-host` stream are **not done here** (see "Tier 1 without a desktop session" below).
+
+## Tier 1 without a desktop session (fixes stream, 2026-12-06)
+
+- An endpoint whose enrolled companion / `rws-host` granted `seamless` is served by the companion's seamless tunnel
+  **alone**: no RDP/VNC worker (also for an endpoint with no connection profile). The tunnel is the session's
+  transport: it reaches CONNECTED when the agent's hello arrives and is lost / retried with the ordinary reconnect
+  policy. Freshness comes from the windows' frames; there is no desktop surface, so the shell hides a window until
+  its own surface exists (no crop fallback) and its frames count as live.
+- **Default policy** (profile option `desktop_session=auto`): with a tier-1 host present an RDP profile is not
+  opened (an RDP login as the console user takes over the console session rws-host captures on client Windows).
+  `desktop_session=on`, or `session.connect desktop=true` once, opens it anyway with a warning notification;
+  `desktop_session=off` also skips a VNC profile. VNC console viewers are opened as before by default.
+- Verified against the Windows 11 VM's rws-host (companion 127.0.0.1:13443, console user `rwshost`) with
+  `scripts/winhost-client.sh`: Notepad, Calculator, Terminal, File Explorer framed in Desktop mode with icons,
+  typing, maximise / restore, resize, close, launch from the start menu with the real catalogue and host stats, two
+  clients at once (`docs/testing/evidence/tier1-windows-*.png`). The console session stayed Active, no RDP session.
 
 ## Consequences
 

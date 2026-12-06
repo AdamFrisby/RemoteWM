@@ -203,7 +203,26 @@ agent; KDE via RDP fails in both for the H.264 reason):
 
 ## Findings
 
-Bugs for other streams (not fixed here). "Evidence" paths are under `/mnt/data/RemoteWM/vm/`.
+Bugs for other streams. "Evidence" paths are under `/mnt/data/RemoteWM/vm/` unless they start with `docs/`.
+
+**Status after the fixes stream (2026-12-06)** — each item has a regression test; screenshots are in
+`docs/testing/evidence/` and `/mnt/data/RemoteWM/fixes/shots/`:
+
+| # | Status | Fix / test / verification |
+|---|---|---|
+| 1 | **fixed** (H.264 build) + terminal error | `rws-rdp-worker` built against our FreeRDP 3.33.1 + OpenH264 (`scripts/freerdp-h264.sh`, Cisco's runtime binary) decodes KRdp's AVC420: KDE desktop live in rws-shell (`docs/testing/evidence/h264-krdp-shell.png`). With Ubuntu's FreeRDP the session now ends OFFLINE with "the server requires H.264 (AVC420) graphics, which this build cannot decode" instead of looping (`h264-item3-krdp-ubuntu-terminal.png`); `logic_test` CapabilityRefusal*, core `CapabilityRefusalEndsOfflineWithTheReasonAndIsNeverRetried`. KRdp asks for portal consent on every connect. See `workers/rdp/README.md`. |
+| 2 | **fixed**, verified on XFCE | `rws::desktop::placeTransient` (centred over the parent, then wholly inside the work area of the parent's display). Mousepad "Save As" (1096x850, parent at 20,100) now opens at 0,0 (`docs/testing/evidence/xfce-saveas-inside-work-area.png`); `TransientPlacement.CentredOverTheParentAndWhollyInsideTheWorkArea`. |
+| 3 | **fixed**, verified on XFCE | the agent no longer publishes override-redirect windows that are window-manager owned (same X client as `_NET_SUPPORTING_WM_CHECK`), entirely off-screen, smaller than 8x8, InputOnly, unmapped, or DESKTOP/DOCK typed (`tools/seamless-agent/window_filter.*`). `rws window list xfce-vnc` no longer lists `Xfwm4`; `WindowFilter.*`, `AgentFixture.WindowManagerInternalsAndParkedWindowsAreNotPublishedAsPopups`. |
+| 4 | **fixed** (integration test) | `clipboard.paste` into an endpoint whose channel is off / from-remote only is refused (`UNSUPPORTED`, reason in the message, counter `clipboard_paste_refused_channel_off`), never counted as delivered; `ClipboardBrokerEndToEnd`. Not re-run against a VM. |
+| 5 | **fixed**, verified | an `UNAVAILABLE` / `UNSUPPORTED` catalogue answer is no toast (the start menu's machine list shows the reason); other failures still are. Shell start against the six VM endpoints: no toast. `CoreBackendDesktop.AnUnavailableCatalogueIsNotAToastButOtherFailuresAre`. |
+| 6 | **fixed** (integration test) | `seamless_mode = pending` while the agent negotiated per-window frames and no window was streamed yet (settled by the first frame, or 4 s after the first window); `SeamlessModeIsPendingUntilAWindowWasStreamed`. |
+| 7 | **fixed**, verified on XFCE | `--script text` sends the US-layout key with Shift (`usChordForChar`): `It works! a>b ~tilde "q" 100%` arrived byte-exact in Mousepad (`docs/testing/evidence/xfce-script-text-shifted-punctuation.png`); `Input.ScriptTextChordsCarryShiftForShiftedPunctuation`. Against the Windows rws-host the same `text` verb still loses Shift on some characters (`key Shift+A`, `key Shift+1` are right): open, see `docs/testing/windows-vm.md`. |
+| 8 | not reproduced | (timing of a paste right after a focus switch) |
+| 9 | **fixed** (integration test) | cause: Krfb answered but refused during the handshake (portal consent pending) -> non-retryable -> the reconnect scheduler stopped for good. A refusal while reconnecting a session that had been stably connected (>= 30 s, `Options::stableConnectionMs`) is now retried at the slow cadence (>= 30 s) with the reason shown; a refusal right after a fresh connect still ends OFFLINE (item 1). `RefusalWhileReconnectingAfterAStableConnectionIsRetriedNotFinal`. Not re-run with a real KDE reboot. |
+| Krdp certificate | verified | an expired pinned certificate is accepted (pin = fingerprint, FreeRDP's external verification does not check validity); a changed one goes to identity review (`docs/testing/evidence/h264-krdp-expired-cert-review.png`). |
+
+The original findings follow.
+
 
 1. **workers/rdp (+ packaging): no H.264 → KDE's built-in RDP server (KRdp) cannot be used.** Symptom: `kde-krdp`
    loops "Reconnecting … ERRINFO_RPC_INITIATED_DISCONNECT" forever. Cause: KRdp 6.6 requires an RDPGFX cap set with
@@ -246,8 +265,8 @@ Not RWS bugs (desktop/upstream behaviour every RWS user meets; documented so nob
   per key (`vnc_keys.py`: "refslow abcdefghij 0123456789" arrived as "refslow abdefgij012349"); the portal consent is
   asked again after every login although "Allow restoring on future sessions" was approved; no server→client clipboard.
 - KRdp: the KCM's generated certificate is valid for 1 day and never renewed; `krdpserver` alone does not create one.
-  Whether RWS's pinned-certificate check accepts an expired pinned certificate is UNVERIFIED (would break KRdp users
-  on day 2 once H.264 works).
+  RWS accepts an expired pinned certificate (verified with an expired certificate installed in KRdp, see the table
+  above).
 - XWayland on Plasma 6.6 and GNOME 50 runs with `-enable-ei-portal`: the first XTEST use by any X client (the agent's
   injection, `xdotool`) raises a consent dialog (KDE "Control input devices"; GNOME "Allow Remote Interaction",
   without a remember option); queued events are delivered after approval. An unattended agent on XWayland is

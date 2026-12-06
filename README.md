@@ -49,6 +49,10 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
   thumbnail in the pager and overview); **RemoteApp** (`rws remoteapp add`, `seamless=rail`): Notepad, Calculator
   and Explorer launched from the pinned list appear as framed windows streamed per window, with move, shared
   resize / maximise, close, menus and typing. `rws-shell` now starts in Desktop mode unless told otherwise.
+- Windows with `rws-host` (ADR 0011 tier 1), verified against a Windows 11 VM: no RDP session at all (the console
+  rws-host shows is never taken over); Notepad, Calculator, Terminal and Explorer as framed windows streamed per
+  window, launched from the start menu with the host's catalogue and statistics, two controllers at once.
+- RDP with H.264 (AVC420) when built against our FreeRDP + OpenH264 route: KDE's KRdp verified.
 
 ![Desktop mode: windows of four hosts in one window manager](docs/architecture/e2e-desktop-mode.png)
 
@@ -65,7 +69,7 @@ the other one is typing in carry its colour and name.
 
 ### Known gaps (not exhaustive)
 
-- Linux controller only. Windows has been tested only as an agentless RDP endpoint in a Windows 11 VM (audio from
+- Linux controller only. Windows has been tested as an agentless RDP endpoint and with rws-host in one Windows 11 VM (audio from
   Windows did not negotiate there; multi-monitor not tried); macOS not at all.
 - The shell has been verified headlessly and under Xvfb/weston/headless KWin with synthetic and `xdotool` input,
   not by a person on a live desktop session. Wayland shortcut inhibition needs `--fullscreen` or
@@ -76,6 +80,11 @@ the other one is typing in carry its colour and name.
   projection of existing desktops, Windows and macOS providers are not implemented. Seamless agents exist for X11
   only (no Wayland or macOS agent). RDP RemoteApp works on client Windows only with the
   `TSAppAllowList\fDisabledAllowList=1` policy, with full program paths (no `||alias`), one session per user.
+- Tier 1 Windows (`rws-host`) without an RDP session is verified in one Windows 11 VM only, driven by scripts;
+  typing through the shell's `--script text` verb into rws-host windows loses Shift on some characters (open).
+- RDP H.264 needs a FreeRDP built with it (`scripts/freerdp-h264.sh`, Cisco's OpenH264 binary downloaded by the
+  user); Ubuntu's FreeRDP has none, and KRdp then refuses (reported, not retried). AVC444 and H.264 from GNOME /
+  Windows were not exercised (both chose other codecs).
 - Client-to-core secrets still travel inline on the per-user socket (wiped after use). The newer companion,
   seamless and RDP channel code has not had a security review; see
   [`docs/security/review-2026-12-05.md`](docs/security/review-2026-12-05.md).
@@ -86,7 +95,8 @@ the other one is typing in carry its colour and name.
   border move around; two clients resizing one window fight (last request wins). With another client attached
   and a different display arrangement, every window offers "apply my size" because history is scaled. The
   scaled presentation of a window maximised for another client's larger work area is tested with the demo
-  backend only. No Wayland / Windows / macOS agent, so desktop mode is X11 endpoints only.
+  backend only. No Wayland or macOS agent: desktop mode is X11 endpoints, Windows with rws-host (tier 1) and
+  RemoteApp windows.
 - No native GPU frame sharing, profile sync or controller handoff (design milestones 4–5).
 
 ### Try it

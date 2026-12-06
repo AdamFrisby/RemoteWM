@@ -147,6 +147,36 @@ scripts/winvm.sh start; ...; scripts/winvm.sh stop; rm -rf $C $T
 
 Check that the ports are free first (`ss -ltn`): the Linux test VMs use 13392-13395 and 12223-12225.
 
+### Console session of the rws-host account (`rwshost`)
+
+Per-window capture stops while the console is locked. Checked and set on the main VM (2026-12-06): `rwshost` is
+the auto-logon console user (session 1, Active, no `LogonUI.exe`), screen saver off (`ScreenSaveActive=0`,
+`ScreenSaverIsSecure=0`), display off after 0 (never), and now also: "require a password on wakeup" off
+(`powercfg CONSOLELOCK 0`, AC and DC), `DisableLockWorkstation=1` in `rwshost`'s
+`HKU\<sid>\Software\Microsoft\Windows\CurrentVersion\Policies\System` (no Win+L / Ctrl+Alt+Del lock for that
+account) and `DelayLockInterval=0xffffffff` ("never require sign-in after away"). No machine inactivity limit
+(`InactivityTimeoutSecs`) is set.
+
+### A tier-1 client without RDP (`scripts/winhost-client.sh`)
+
+```sh
+scripts/winhost-client.sh up                 # core "laptop": enrols with rws-host (code from `rws-host.exe --enrol`
+                                             # run as rwshost, passed on stdin), endpoint win11, connect
+RWS_WH_CLIENT=b scripts/winhost-client.sh up # a second, independent client ("desk")
+scripts/winhost-client.sh shell              # rws-shell --mode desktop
+scripts/winhost-client.sh shot NAME 'SCRIPT' # offscreen screenshot under /mnt/data/RemoteWM/fixes/shots
+scripts/winhost-client.sh down
+```
+
+The endpoint keeps its RDP profile but core does not open it (ADR 0011 tier 1, `desktop_session=auto`): the
+session's transport is the companion's seamless tunnel, so the console session rws-host captures is never taken
+over (`quser` still shows `rwshost` Active on the console). Verified 2026-12-06: Notepad, Calculator, Terminal and
+File Explorer as framed windows with icons (Calculator: none, packaged app), launched from the start menu with the
+real catalogue and host statistics, typing (Notepad, Terminal), maximise / restore, resize, close, two clients at
+once with presence and the other client's focus colour (`docs/testing/evidence/tier1-windows-*.png`).
+Open: the shell's `--script text` verb loses Shift on some characters typed into rws-host windows (`abc` for `AbC`,
+`.` for `>`), while `key Shift+A` / `key Shift+1` arrive right; the X11 agent gets the same script byte-exact.
+
 ## How other tests should use it
 
 1. Wait for `/mnt/data/RemoteWM/vm/READY`, then `scripts/winvm.sh status` (starts nothing; run `start` if stopped).
@@ -158,8 +188,14 @@ Check that the ports are free first (`ss -ltn`): the Linux test VMs use 13392-13
 
 ## Known limitations
 
-- **Evaluation licence**: the Enterprise evaluation runs for 90 days from install (`slmgr /dlv` shows the remainder);
-  rebuild with `create --force` when it expires. The clean snapshot ages with it.
+- **Evaluation licence**: the Enterprise evaluation runs for 90 days from its online activation; rebuild with
+  `create --force` when it expires. `scripts/winvm.sh licence` prints the state (`slmgr /dlv`, `/xpr`);
+  `licence --activate` runs `slmgr /ato` first. Checked 2026-12-06 on the main VM: `EnterpriseEval`,
+  TIMEBASED_EVAL channel, **Licensed**, expires 2027-03-06, 2 rearms left — nothing to do. The `clean` snapshot was
+  taken at 12:10 (guest clock), before Windows activated online at 12:13 (an earlier attempt at 12:12 failed with
+  0x800706BE). Clones of `clean` therefore start unactivated and show the "Windows License is expired" watermark
+  until they activate: run `scripts/winvm.sh licence --activate` in the clone (outbound internet works) — not
+  re-tested in a clone. The guest clock runs on the host's local time while Windows' zone is UTC (11 h ahead).
 - **No GPU**: std VGA, software rendering; RDP uses the guest's software encoder. No DirectX/WGC hardware paths.
 - **One RDP session per user, one interactive user at a time** on client Windows (no multi-client presence agentless).
 - **swtpm state lives under `~/.local/state/rws-winvm`** instead of `/mnt/data`: the distribution's AppArmor profile

@@ -181,6 +181,18 @@ and the received frame are wiped; clients should send them with `Client::sendSen
 - Agent reachability per session: profile option `seamless_agent=tcp:<port>` / `unix:<path>` (dev / test), else the
   endpoint's companion when it granted `seamless` (`openTunnel(seamlessAgent)`; re-opened with backoff when it
   drops); `seamless_agent=off` disables both. Projection sessions have no agent.
+- **Tier 1 without a desktop session** (ADR 0011): when the endpoint's companion granted `seamless` and no direct
+  `seamless_agent` locator is set, the session may have NO worker: its transport is the companion tunnel
+  (`SessionRt::agentOnly`; counters `agent_only_attempts`, `agent_only_connected`). Profile option
+  `desktop_session=auto|on|off` (auto: RDP profiles and profiles without a protocol are agent-only, VNC opens as
+  before; on: open the desktop session too, with a warning for RDP; off: always agent-only) and the one-shot
+  `session.connect` / `session.reconnect` argument `desktop=true`. An endpoint without any connection profile is
+  accepted when its companion grants `seamless`. Tunnel failures are transport failures (Unsupported /
+  PermissionDenied from the companion end the session OFFLINE); `Session.freshness` follows the window frames;
+  `seamless_detail` ends in `; no desktop session (tier-1 host)`; window input needs the agent instead of a worker;
+  a clipboard paste is refused (no clipboard channel).
+- `seamless_mode = pending` while the agent negotiated per-window frames but no window has been streamed yet (settled
+  by the first decoded frame, or 4 s after the first window: `region_carved` then).
 - Effective capability: `Session.seamless_mode` / `EndpointStatus.seamless_mode` (`unsupported`, `region_carved`,
   `per_window_capture`: only after a frame was decoded), `seamless_detail`, `Session.seamless_input`.
 - Protocol v3 agents (ADR 0010): core identifies itself (`client.id/name/color`) in the hello and every attached
@@ -311,7 +323,13 @@ and the received frame are wiped; clients should send them with `Client::sendSen
     when it is gone).
 - Reconnect: bounded backoff after a drop or worker crash; failed initial connects are retried up to 5 times for
   Unavailable/Timeout only. Stops on auth failure, identity mismatch, user disconnect, and for profiles whose
-  persistence policy does not auto-reconnect.
+  persistence policy does not auto-reconnect. A non-retryable refusal stops too, unless the session had been
+  connected for at least `Options::stableConnectionMs` (30 s) since the last explicit connect: then it is retried
+  at the slow cadence (`Options::slowRetryFloorMs`, 30 s; counter `reconnect_refusals_retried`) — a server that
+  refuses for a while after a reboot (Krfb waiting for portal consent) comes back by itself.
+- Clipboard paste into a session whose channel cannot carry it (profile direction off or from-remote only, no
+  worker) is refused with `UNSUPPORTED` and the reason, never counted as delivered
+  (`clipboard_paste_refused_channel_off`).
 - Clipboard (§16): remote copies become content-free `clipboard_offer` events (`offer_id` = broker entry).
   `clipboard.paste` targets the focused session. A cross-zone paste that needs approval returns
   `status=needs_confirmation, request=<id>` and raises `clipboard_confirmation{request_id, zones, size}`;
