@@ -46,6 +46,28 @@ available, with RDP/VNC kept as fallback:
 8. **Measured, not assumed**: every frame carries capture, encode-done, send, receive, decode-done and present
    timestamps; RemoteWM shows live end-to-end latency per session, and CI holds a latency budget.
 
+## Amendment (2026-12-06): QUIC as the session transport
+
+Evaluate QUIC (RFC 9000) with the unreliable DATAGRAM extension (RFC 9221) as the transport instead of a
+bespoke UDP protocol, and prefer it unless the prototype shows a latency cost on LAN:
+
+- **Video** in QUIC DATAGRAM frames (unreliable, no retransmission delay, app-level FEC unchanged) — or one
+  short-lived unidirectional stream per frame that is reset when the frame is stale; measure both.
+- **Input, cursor, control, clipboard and file transfer (ADR 0012) as separate reliable streams**: no
+  head-of-line blocking between them, so a large file transfer never delays a keystroke, and one connection
+  replaces the companion's TCP tunnels for tier 1 hosts.
+- **Security for free**: TLS 1.3 inside QUIC with mutual authentication using the companion's pinned
+  certificates — no custom key exchange or AEAD session layer to get wrong.
+- Connection migration (Wi-Fi/Ethernet changes, laptop dock/undock) without reconnecting; 0-RTT/1-RTT resume.
+- Watch-outs to measure: congestion control and pacing can delay large keyframe bursts on a fast LAN (tune the
+  controller and initial window, or use intra refresh so there are no keyframe bursts); userspace crypto CPU cost
+  at multi-hundred-Mbit rates (GSO/GRO); library maturity of DATAGRAM support.
+- Library candidates, all permissively licensed: msquic (MIT; Windows, Linux, macOS; DATAGRAM support; Schannel
+  on Windows), ngtcp2 + nghttp3-free use (MIT; with OpenSSL 3.5+ or another TLS backend), picoquic (MIT),
+  lsquic (MIT). OpenSSL's own QUIC stack is not suitable while it lacks DATAGRAM support.
+
+The bespoke UDP design above becomes the fallback the prototype is compared against.
+
 ## Licensing
 
 No GPL code is linked into shipping targets (repository rule). FFmpeg may only be used as an LGPL-only build;
