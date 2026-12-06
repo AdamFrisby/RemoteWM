@@ -31,6 +31,12 @@ struct SessionConfig {
     // A SetDesktopSize request the server has not answered after this long is settled as Timeout.
     std::chrono::milliseconds desktopSizeTimeout{5000};
     VisibilityTier initialTier = VisibilityTier::Focused;
+    // Apple schemes: once the credentials are on the wire, macOS may hold the login until the person at the Mac
+    // approves it (or its login window is ready). After `approvalNotice` of waiting the session reports
+    // ISessionEvents::waitingForServerApproval and keeps waiting up to `approvalTimeout` (instead of the
+    // handshake timeout) before failing with Timeout.
+    std::chrono::milliseconds approvalNotice{3000};
+    std::chrono::milliseconds approvalTimeout{120000};
 };
 
 std::vector<std::int32_t> defaultEncodings();
@@ -96,7 +102,8 @@ private:
     enum class Step { Progress, NeedMore, Fail };
     enum class Phase {
         Idle, Version, SecurityTypes, SecurityType33, FailReason, VncChallenge, VeNCryptVersion, VeNCryptAck,
-        VeNCryptSubtypes, VeNCryptSubAck, WaitTls, SecurityResult, ServerInit, Running, Dead
+        VeNCryptSubtypes, VeNCryptSubAck, WaitTls, AppleDhParams, AppleRsaKey, AppleRsaAck, SecurityResult, ServerInit,
+        Running, Dead
     };
     enum class Sub { Message, RectHeader, RectBody, ExtDesktopSize, CursorBody };
 
@@ -117,6 +124,11 @@ private:
     Step stepVeNCryptAck();
     Step stepVeNCryptSubtypes();
     Step stepVeNCryptSubAck();
+    Step stepAppleDhParams();
+    Step stepAppleRsaKey();
+    Step stepAppleRsaAck();
+    bool appleCredentials(Credentials& creds);  // false: failed (failure recorded)
+    void armApprovalWait();
     Step stepSecurityResult();
     Step stepServerInit(Clock::time_point now);
     Step stepMessage();
@@ -176,6 +188,9 @@ private:
     FailureKind pendingFailKind_ = FailureKind::ServerRefused;
     std::optional<TlsRequest> tlsRequest_;
     Clock::time_point startedAt_{};
+    // Apple login approval wait (see SessionConfig::approvalTimeout)
+    bool approvalArmed_ = false, approvalNotified_ = false;
+    Clock::time_point authSentAt_{};
 
     // Framebuffer
     FrameBufferView fb_;

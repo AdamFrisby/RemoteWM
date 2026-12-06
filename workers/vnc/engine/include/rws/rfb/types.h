@@ -71,7 +71,9 @@ struct Failure {
     Error error;
 };
 
-enum class SecurityScheme { None, VncAuth, TlsNone, TlsVnc, TlsPlain, X509None, X509Vnc, X509Plain, Plain };
+// AppleDh = security type 30 (rfbproto "Diffie-Hellman Authentication", macOS Screen Sharing with a macOS
+// account), AppleRsa = Apple type 33 (unpublished; see apple_auth.h). Both protect only the credentials.
+enum class SecurityScheme { None, VncAuth, TlsNone, TlsVnc, TlsPlain, X509None, X509Vnc, X509Plain, Plain, AppleDh, AppleRsa };
 const char* toString(SecurityScheme) noexcept;
 
 // Security policy (design §9.4, §15.6, §26.4, §32.3). Defaults are the shipping policy.
@@ -83,6 +85,10 @@ struct SecurityPolicy {
     bool allowAnonymousTls = false;    // TLS* subtypes: encrypted but server identity unverifiable
     bool allowNoAuthOverTls = false;   // TLSNone/X509None
     bool requireEncryption = false;    // refuse every plaintext scheme, even on loopback / trusted tunnel
+    // Apple schemes (macOS Screen Sharing). They encrypt the credentials but neither the session nor the server's
+    // identity is protected, so like VNC Authentication they are only used where plaintext is permitted.
+    bool allowAppleDh = true;          // type 30: preferred over VNC Authentication when offered
+    bool allowAppleRsa = false;        // type 33: preferred over type 30 when enabled; wire format unverified (opt-in)
 };
 
 // Hostile-input limits (design §26.10).
@@ -115,6 +121,8 @@ struct Capabilities {
     bool encrypted = false;                 // transport is TLS (VeNCrypt)
     bool serverIdentityVerified = false;    // certificate accepted by the pin callback
     bool legacyPasswordAuth = false;        // VNC Authentication was used (not encryption)
+    bool appleAuth = false;                 // Apple type 30/33 login with a macOS account (session itself unencrypted)
+    std::string serverKeySha256;            // Apple type 33: SHA-256 of the server's RSA public key (DER), hex
     bool resize = false;                    // server sent ExtendedDesktopSize: SetDesktopSize possible
     bool desktopSizeNotify = true;          // we follow server-initiated size changes
     bool remoteCursor = false;              // server sent a Cursor pseudo-rect
@@ -194,6 +202,10 @@ public:
     virtual void desktopResizeResult(bool /*ok*/, std::uint16_t /*status*/) {}
     // Exactly one per SetDesktopSize request, see DesktopSizeOutcome.
     virtual void desktopSizeRequestSettled(const DesktopSizeOutcome&) {}
+    // The credentials were sent but the server has not finished the login for SessionConfig::approvalNotice:
+    // typically macOS waiting for the person at the Mac to approve the request, or for its login window. The
+    // session keeps waiting until SessionConfig::approvalTimeout. Called at most once per session.
+    virtual void waitingForServerApproval(std::chrono::milliseconds /*timeout*/) {}
 };
 
 struct Stats {

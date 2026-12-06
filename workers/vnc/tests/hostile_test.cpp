@@ -184,7 +184,7 @@ TEST(Hostile, HandshakeTable) {
     cases.push_back({"version garbage digits", Bytes().str("RFB 0x3.008\n"), FailureKind::UnsupportedVersion, ErrorCode::ProtocolError});
     cases.push_back({"zero types with reason", Bytes().str("RFB 003.008\n").u8(0).u32(4).str("nope"), FailureKind::ServerRefused, ErrorCode::Unavailable});
     cases.push_back({"zero types huge reason", Bytes().str("RFB 003.008\n").u8(0).u32(0xFFFFFFFFu), FailureKind::ServerRefused, ErrorCode::Unavailable});
-    cases.push_back({"unknown security only", Bytes().str("RFB 003.008\n").u8(2).u8(99).u8(30), FailureKind::UnsupportedSecurity, ErrorCode::Unsupported});
+    cases.push_back({"unknown security only (Apple SRP 36 included)", Bytes().str("RFB 003.008\n").u8(2).u8(99).u8(36), FailureKind::UnsupportedSecurity, ErrorCode::Unsupported});
     cases.push_back({"3.3 unknown security", Bytes().str("RFB 003.003\n").u32(77), FailureKind::UnsupportedSecurity, ErrorCode::Unsupported});
     cases.push_back({"security result failed", Bytes().str("RFB 003.008\n").u8(1).u8(1).u32(1).u32(3).str("bad"), FailureKind::AuthenticationFailed, ErrorCode::Unauthenticated});
     cases.push_back({"huge dimensions", serverInit(65535, 65535, 0), FailureKind::LimitExceeded, ErrorCode::ResourceExhausted});

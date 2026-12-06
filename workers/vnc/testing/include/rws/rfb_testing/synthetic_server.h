@@ -28,6 +28,13 @@ enum class Misbehaviour {
     JpegTruncated,     // Tight JPEG cut off in the middle of its entropy data (implies tightJpeg)
 };
 
+struct AuthAttempt {
+    std::uint8_t securityType = 0;
+    std::string username;            // as decrypted (Apple schemes)
+    bool ok = false;
+    bool paddingRandom = false;      // Apple: bytes after each NUL were not all zero
+};
+
 struct InputEvent {
     enum class Kind { Key, Pointer, CutText, SetDesktopSize, UpdateRequest, SetEncodings, SetPixelFormat } kind;
     std::uint32_t keysym = 0;
@@ -43,7 +50,19 @@ struct SyntheticServerOptions {
     std::uint16_t width = 320, height = 240;
     std::string version = "RFB 003.008\n";
     bool vncAuth = false;
-    std::string password;
+    std::string password;            // VNC Authentication, or the macOS account password for Apple types 30/33
+    // Security types offered to RFB 3.7+ clients, in order. Empty: {2} with vncAuth, else {1}. Supported here:
+    // 1, 2, 30 (Apple Diffie-Hellman) and 33 (Apple RSA); anything else is offered but closes the connection
+    // when chosen (e.g. 35/36, which a client must never pick).
+    std::vector<std::uint8_t> securityTypes;
+    std::string appleUsername;       // account name the Apple schemes accept (with `password`)
+    std::uint16_t appleDhKeyBytes = 128;  // 128 = RFC 2409 group 2 (what macOS is reported to use), 256 = RFC 3526 group 14
+    unsigned appleRsaBits = 2048;
+    // Hold the (successful) SecurityResult, and so ServerInit, this long after the login (macOS waiting for the person at the Mac to approve).
+    unsigned serverInitDelayMs = 0;
+    // Before the first update, send messages a client never asked for but whose framing is known
+    // (EndOfContinuousUpdates, ServerFence, xvp): a robust client skips them.
+    bool sendExtensionMessages = false;
     std::int32_t forceEncoding = -1000;  // -1000 = first supported encoding in the client's list
     std::vector<std::int32_t> enabledEncodings = {0, 1, 2, 5, 7, 16};
     PixelFormat nativeFormat = PixelFormat::canonical();
@@ -83,6 +102,7 @@ public:
     void stop();
     std::uint16_t port() const noexcept { return port_; }
     std::vector<InputEvent> events() const;
+    std::vector<AuthAttempt> authAttempts() const;
     std::size_t connectionsServed() const noexcept { return connections_.load(); }
     std::size_t jpegRectsSent() const noexcept { return jpegRects_.load(); }
     std::uint16_t currentWidth() const noexcept { return curW_.load(); }
@@ -102,6 +122,7 @@ private:
     std::atomic<std::uint16_t> curW_{0}, curH_{0};
     mutable std::mutex mu_;
     std::vector<InputEvent> events_;
+    std::vector<AuthAttempt> auth_;
 };
 
 }  // namespace rws::rfb::testing

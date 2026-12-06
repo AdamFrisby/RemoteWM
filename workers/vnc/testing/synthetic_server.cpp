@@ -17,9 +17,16 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <random>
 #include <utility>
 
+#include <openssl/bn.h>
+#include <openssl/evp.h>
+#include <openssl/rsa.h>
+#include <openssl/x509.h>
+
+#include "rws/rfb/apple_auth.h"
 #include "rws/rfb/des.h"
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
@@ -72,6 +79,107 @@ struct Conn {
         return true;
     }
 };
+
+// ---- Apple authentication, server side (test only) ----
+
+struct AppleCreds {
+    std::string user, pass;
+    bool paddingRandom = false;
+};
+// Splits the decrypted 128-byte block into its NUL-terminated fields.
+bool unpackApple(const std::uint8_t* block, AppleCreds& out) {
+    for (int f = 0; f < 2; ++f) {
+        const std::uint8_t* field = block + f * 64;
+        const void* nul = std::memchr(field, 0, 64);
+        if (!nul) return false;
+        const auto len = static_cast<std::size_t>(static_cast<const std::uint8_t*>(nul) - field);
+        (f == 0 ? out.user : out.pass).assign(reinterpret_cast<const char*>(field), len);
+        for (std::size_t i = len + 1; i < 64; ++i) out.paddingRandom = out.paddingRandom || field[i] != 0;
+    }
+    return true;
+}
+
+// Type 30: sends the DH parameters, reads the client's answer and decrypts the credentials.
+bool appleDhServer(Conn& c, std::uint16_t keyBytes, AppleCreds& out) {
+    BIGNUM* p = nullptr;
+    if (keyBytes == 128) p = BN_get_rfc2409_prime_1024(nullptr);
+    else if (keyBytes == 256) p = BN_get_rfc3526_prime_2048(nullptr);
+    else {
+        p = BN_new();
+        if (p && !BN_generate_prime_ex(p, keyBytes * 8, 1, nullptr, nullptr, nullptr)) {
+            BN_free(p);
+            p = nullptr;
+        }
+    }
+    if (!p) return false;
+    Bytes prime(keyBytes), priv(keyBytes), pub(keyBytes);
+    BIGNUM *x = BN_new(), *y = BN_new(), *g = BN_new(), *range = BN_dup(p);
+    BN_CTX* ctx = BN_CTX_new();
+    bool ok = x && y && g && range && ctx && BN_set_word(g, 2) && BN_sub_word(range, 3) && BN_rand_range(x, range) &&
+              BN_add_word(x, 2) && BN_mod_exp(y, g, x, p, ctx) && BN_bn2binpad(p, prime.data(), keyBytes) == keyBytes &&
+              BN_bn2binpad(x, priv.data(), keyBytes) == keyBytes && BN_bn2binpad(y, pub.data(), keyBytes) == keyBytes;
+    BN_free(p); BN_clear_free(x); BN_free(y); BN_free(g); BN_free(range); BN_CTX_free(ctx);
+    if (!ok) return false;
+    Bytes b;
+    p16(b, 2);
+    p16(b, keyBytes);
+    b.insert(b.end(), prime.begin(), prime.end());
+    b.insert(b.end(), pub.begin(), pub.end());
+    if (!c.sendAll(b)) return false;
+    Bytes answer(128 + keyBytes);
+    if (!c.recvAll(answer.data(), answer.size())) return false;
+    auto key = apple::dhSharedKey(prime, priv, {answer.data() + 128, keyBytes});
+    if (!key) return false;
+    std::uint8_t plain[128];
+    if (!apple::aes128Ecb(*key, {answer.data(), 128}, plain, false)) return false;
+    return unpackApple(plain, out);
+}
+
+struct PkeyDel { void operator()(EVP_PKEY* k) const noexcept { EVP_PKEY_free(k); } };
+
+// Type 33: key request -> public key -> credential packet -> U32 0. Format: see rws/rfb/apple_auth.h.
+bool appleRsaServer(Conn& c, unsigned bits, AppleCreds& out) {
+    std::uint8_t req[14];
+    if (!c.recvAll(req, sizeof(req))) return false;
+    const std::uint8_t expect[14] = {0, 0, 0, 10, 1, 0, 'R', 'S', 'A', '1', 0, 0, 0, 0};
+    if (std::memcmp(req, expect, sizeof(req)) != 0) return false;
+    std::unique_ptr<EVP_PKEY, PkeyDel> key(EVP_RSA_gen(bits));
+    if (!key) return false;
+    unsigned char* der = nullptr;
+    const int derLen = i2d_PUBKEY(key.get(), &der);
+    if (derLen <= 0) return false;
+    Bytes b;
+    p32(b, static_cast<std::uint32_t>(2 + 4 + derLen + 1));
+    p16(b, 0x0100);
+    p32(b, static_cast<std::uint32_t>(derLen));
+    b.insert(b.end(), der, der + derLen);
+    p8(b, 0);
+    OPENSSL_free(der);
+    if (!c.sendAll(b)) return false;
+    std::uint8_t lenBytes[4];
+    if (!c.recvAll(lenBytes, 4)) return false;
+    const std::uint32_t len = (static_cast<std::uint32_t>(lenBytes[0]) << 24) | (lenBytes[1] << 16) | (lenBytes[2] << 8) | lenBytes[3];
+    const std::size_t rsaLen = bits / 8;
+    if (len != 2 + 4 + 2 + 128 + 2 + rsaLen) return false;
+    Bytes body(len);
+    if (!c.recvAll(body.data(), len)) return false;
+    if (body[0] != 1 || body[1] != 0 || std::memcmp(body.data() + 2, "RSA1", 4) != 0 || body[6] != 0 || body[7] != 1 ||
+        body[136] != 0 || body[137] != 1)
+        return false;
+    EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new(key.get(), nullptr);
+    std::uint8_t aesKey[512];
+    std::size_t keyLen = sizeof(aesKey);
+    const bool dec = ctx && EVP_PKEY_decrypt_init(ctx) == 1 && EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) == 1 &&
+                     EVP_PKEY_decrypt(ctx, aesKey, &keyLen, body.data() + 138, rsaLen) == 1;
+    EVP_PKEY_CTX_free(ctx);
+    if (!dec || keyLen != 16) return false;
+    std::uint8_t plain[128];
+    if (!apple::aes128Ecb(std::span<const std::uint8_t, 16>(aesKey, 16), {body.data() + 8, 128}, plain, false)) return false;
+    Bytes zero;
+    p32(zero, 0);
+    if (!c.sendAll(zero)) return false;
+    return unpackApple(plain, out);
+}
 
 struct Deflater {
     z_stream z{};
@@ -472,6 +580,11 @@ void SyntheticServer::stop() {
     listenFd_ = -1;
 }
 
+std::vector<AuthAttempt> SyntheticServer::authAttempts() const {
+    std::lock_guard lock(mu_);
+    return auth_;
+}
+
 std::vector<InputEvent> SyntheticServer::events() const {
     std::lock_guard lock(mu_);
     return events_;
@@ -522,19 +635,47 @@ void SyntheticServer::serve(int fd) {
     char clientVersion[12];
     if (!c.recvAll(clientVersion, 12)) return;
     const int minor = (clientVersion[8] - '0') * 100 + (clientVersion[9] - '0') * 10 + (clientVersion[10] - '0');
-    const std::uint8_t secType = mis == Misbehaviour::UnknownSecurity ? 99 : (opt_.vncAuth ? 2 : 1);
+    std::vector<std::uint8_t> offered = opt_.securityTypes;
+    if (offered.empty() || mis == Misbehaviour::UnknownSecurity) offered = {mis == Misbehaviour::UnknownSecurity ? std::uint8_t{99} : (opt_.vncAuth ? std::uint8_t{2} : std::uint8_t{1})};
+    std::uint8_t secType = offered.front();
     Bytes b;
     if (minor >= 7) {
-        p8(b, 1);
-        p8(b, secType);
+        p8(b, static_cast<unsigned>(offered.size()));
+        b.insert(b.end(), offered.begin(), offered.end());
         if (!c.sendAll(b)) return;
         std::uint8_t chosen = 0;
-        if (!c.recvAll(&chosen, 1) || chosen != secType) return;
+        if (!c.recvAll(&chosen, 1) || std::find(offered.begin(), offered.end(), chosen) == offered.end()) return;
+        secType = chosen;
     } else {
         p32(b, secType);
         if (!c.sendAll(b)) return;
     }
-    if (secType == 2) {
+    if (secType == 30 || secType == 33) {
+        AppleCreds creds;
+        const bool got = secType == 30 ? appleDhServer(c, opt_.appleDhKeyBytes, creds) : appleRsaServer(c, opt_.appleRsaBits, creds);
+        if (!got) return;
+        const bool ok = !opt_.appleUsername.empty() && creds.user == opt_.appleUsername && creds.pass == opt_.password;
+        {
+            std::lock_guard lock(mu_);
+            auth_.push_back(AuthAttempt{secType, creds.user, ok, creds.paddingRandom});
+        }
+        b.clear();
+        p32(b, ok ? 0 : 1);
+        if (!ok) {
+            const std::string reason = "Authentication failed";
+            p32(b, static_cast<std::uint32_t>(reason.size()));
+            b.insert(b.end(), reason.begin(), reason.end());
+        }
+        if (ok && opt_.serverInitDelayMs) {
+            // macOS-style approval wait: the result arrives only once "the person at the Mac" has agreed.
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(opt_.serverInitDelayMs);
+            while (std::chrono::steady_clock::now() < until)
+                if (c.waitReadable(20) < 0 || stop_) return;
+        }
+        if (!c.sendAll(b) || !ok) return;
+    } else if (secType != 1 && secType != 2) {
+        return;  // offered for negotiation tests only
+    } else if (secType == 2) {
         std::uint8_t challenge[16], expected[16], got[16];
         std::mt19937 rng(std::random_device{}());
         for (auto& ch : challenge) ch = static_cast<std::uint8_t>(rng());
@@ -579,6 +720,13 @@ void SyntheticServer::serve(int fd) {
     else p32(b, static_cast<std::uint32_t>(opt_.desktopName.size()));
     b.insert(b.end(), opt_.desktopName.begin(), opt_.desktopName.end());
     if (!c.sendAll(b)) return;
+    if (opt_.sendExtensionMessages) {
+        Bytes x;
+        p8(x, 150);                                                  // EndOfContinuousUpdates
+        p8(x, 248); p8(x, 0); p8(x, 0); p8(x, 0); p32(x, 0); p8(x, 4); p32(x, 0x12345678);  // ServerFence
+        p8(x, 250); p8(x, 0); p8(x, 1); p8(x, 0);                    // xvp fail
+        if (!c.sendAll(x)) return;
+    }
 
     std::vector<std::int32_t> clientEncodings = {0};
     auto clientHas = [&](std::int32_t e) { return std::find(clientEncodings.begin(), clientEncodings.end(), e) != clientEncodings.end(); };

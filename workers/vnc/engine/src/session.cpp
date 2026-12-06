@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "rws/base/log.h"
+#include "rws/rfb/apple_auth.h"
 #include "rws/rfb/des.h"
 
 namespace rws::rfb {
@@ -214,6 +215,8 @@ const char* toString(SecurityScheme s) noexcept {
         case SecurityScheme::X509Vnc: return "vencrypt-x509-vnc";
         case SecurityScheme::X509Plain: return "vencrypt-x509-plain";
         case SecurityScheme::Plain: return "vencrypt-plain";
+        case SecurityScheme::AppleDh: return "apple-dh";
+        case SecurityScheme::AppleRsa: return "apple-rsa";
     }
     return "?";
 }
@@ -405,6 +408,9 @@ Session::Step Session::step(Clock::time_point now) {
         case Phase::VeNCryptAck: return stepVeNCryptAck();
         case Phase::VeNCryptSubtypes: return stepVeNCryptSubtypes();
         case Phase::VeNCryptSubAck: return stepVeNCryptSubAck();
+        case Phase::AppleDhParams: return stepAppleDhParams();
+        case Phase::AppleRsaKey: return stepAppleRsaKey();
+        case Phase::AppleRsaAck: return stepAppleRsaAck();
         case Phase::WaitTls:
             if (in_.size() - rpos_ > 0)
                 return failWith(FailureKind::ProtocolViolation, ErrorCode::ProtocolError, "plaintext data before TLS handshake");
@@ -475,22 +481,32 @@ Session::Step Session::stepSecurityTypes() {
     RWS_NEED(n);
     const std::uint8_t* types = r.take(n);
     rpos_ += r.pos;
-    bool has19 = false, has2 = false, has1 = false;
+    bool has19 = false, has2 = false, has1 = false, has30 = false, has33 = false;
     for (std::size_t i = 0; i < n; ++i) {
         has19 = has19 || types[i] == 19;
         has2 = has2 || types[i] == 2;
         has1 = has1 || types[i] == 1;
+        has30 = has30 || types[i] == 30;
+        has33 = has33 || types[i] == 33;
     }
     const auto& pol = cfg_.policy;
+    // Strongest first: VeNCrypt (TLS); then the Apple schemes, which at least keep the password from a passive
+    // observer; then VNC Authentication; then None. Apple 35/36 (SRP) are unpublished and never chosen.
     std::uint8_t chosen = 0;
     if (has19 && pol.allowVeNCrypt) chosen = 19;
+    else if (has33 && pol.allowAppleRsa && plaintextAllowed()) chosen = 33;
+    else if (has30 && pol.allowAppleDh && plaintextAllowed()) chosen = 30;
     else if (has2 && pol.allowVncAuth && plaintextAllowed()) chosen = 2;
     else if (has1 && pol.allowNone && (encrypted_ || (loopback_ && !pol.requireEncryption))) chosen = 1;
     if (chosen == 0) {
+        if ((has30 && pol.allowAppleDh) || (has33 && pol.allowAppleRsa))
+            return failWith(FailureKind::InsecureTransportRefused, ErrorCode::PermissionDenied,
+                            "macOS Screen Sharing does not encrypt the session: it is only used over loopback, a trusted "
+                            "tunnel, or a network the profile marks as trusted (security level allow-unencrypted)");
         if (has2 && pol.allowVncAuth)
             return failWith(FailureKind::InsecureTransportRefused, ErrorCode::PermissionDenied,
                             "server offers only unencrypted VNC authentication and the path is not loopback or a trusted tunnel");
-        if (has1 || has2 || has19)
+        if (has1 || has2 || has19 || has30 || has33)
             return failWith(FailureKind::InsecureTransportRefused, ErrorCode::PermissionDenied,
                             "server security types are not permitted by the connection policy");
         return failWith(FailureKind::UnsupportedSecurity, ErrorCode::Unsupported, "server offers no supported security type");
@@ -527,6 +543,20 @@ Session::Step Session::stepSecurityType33() {
 Session::Step Session::beginSecurity(std::uint8_t type) {
     if (type == 19) {
         phase_ = Phase::VeNCryptVersion;
+        return Step::Progress;
+    }
+    if (type == 30 || type == 33) {
+        scheme_ = type == 30 ? SecurityScheme::AppleDh : SecurityScheme::AppleRsa;
+        caps_.security = scheme_;
+        setState(SessionState::Authenticating);
+        if (type == 33) {
+            // The key request must travel in the same write as the type byte (the server closes otherwise).
+            const auto req = apple::rsaKeyRequest();
+            putBytes(req.data(), req.size());
+            phase_ = Phase::AppleRsaKey;
+        } else {
+            phase_ = Phase::AppleDhParams;
+        }
         return Step::Progress;
     }
     scheme_ = type == 2 ? SecurityScheme::VncAuth : SecurityScheme::None;
@@ -573,8 +603,115 @@ Session::Step Session::afterSecurityChosenInner() {
             phase_ = Phase::SecurityResult;
             return Step::Progress;
         }
+        case SecurityScheme::AppleDh:
+        case SecurityScheme::AppleRsa: break;  // handled by beginSecurity
     }
     return Step::Fail;
+}
+
+// ---------------------------------------------------------------- Apple (macOS Screen Sharing)
+
+bool Session::appleCredentials(Credentials& creds) {
+    CredentialRequest req{scheme_, true, encrypted_};
+    const auto t0 = Clock::now();
+    const bool ok = events_.requestCredentials(req, creds);
+    startedAt_ += Clock::now() - t0;
+    if (!ok) {
+        failWith(FailureKind::AuthenticationCancelled, ErrorCode::Cancelled, "credentials not provided");
+        return false;
+    }
+    if (creds.username.empty()) {
+        creds.password.clear();
+        failWith(FailureKind::AuthenticationCancelled, ErrorCode::InvalidArgument,
+                 "macOS Screen Sharing needs the macOS account name: set the username on the profile or credential");
+        return false;
+    }
+    return true;
+}
+
+void Session::armApprovalWait() {
+    approvalArmed_ = true;
+    approvalNotified_ = false;
+    authSentAt_ = lastNow_;
+    caps_.appleAuth = true;
+}
+
+Session::Step Session::stepAppleDhParams() {
+    RWS_READER();
+    RWS_NEED(4);
+    apple::DhServerParams p;
+    p.generator = r.u16();
+    const std::size_t keyLen = r.u16();
+    if (keyLen == 0 || keyLen > apple::kMaxDhKeyBytes) return RWS_PROTO("Apple Diffie-Hellman key size out of range");
+    RWS_NEED(2 * keyLen);
+    const std::uint8_t* prime = r.take(keyLen);
+    const std::uint8_t* pub = r.take(keyLen);
+    p.prime.assign(prime, prime + keyLen);
+    p.serverPublic.assign(pub, pub + keyLen);
+    rpos_ += r.pos;
+    if (auto st = apple::validateDh(p); !st) {
+        if (st.error().code == ErrorCode::Unsupported)  // too weak: refuse before the password is involved
+            return failWith(FailureKind::UnsupportedSecurity, ErrorCode::Unsupported, st.error().message);
+        return failWith(FailureKind::ProtocolViolation, ErrorCode::ProtocolError, st.error().message);
+    }
+    Credentials creds;
+    if (!appleCredentials(creds)) return Step::Fail;
+    auto resp = apple::dhRespond(p, creds.username, {creds.password.data(), creds.password.size()});
+    creds.password.clear();
+    if (!resp) {
+        const bool input = resp.error().code == ErrorCode::InvalidArgument;
+        return failWith(input ? FailureKind::AuthenticationCancelled : FailureKind::ProtocolViolation, resp.error().code, resp.error().message);
+    }
+    putBytes(resp->encryptedCredentials.data(), resp->encryptedCredentials.size());
+    putBytes(resp->clientPublic.data(), resp->clientPublic.size());
+    armApprovalWait();
+    phase_ = Phase::SecurityResult;
+    return Step::Progress;
+}
+
+Session::Step Session::stepAppleRsaKey() {
+    RWS_READER();
+    RWS_NEED(4);
+    const std::uint32_t len = r.u32();
+    if (len < 2 + 4 + 1 || len > 2 + 4 + apple::kMaxRsaKeyDer + 64) return RWS_PROTO("Apple RSA key packet length out of range");
+    RWS_NEED(len);
+    const unsigned version = r.u16();
+    const std::uint32_t keyLen = r.u32();
+    if (keyLen == 0 || keyLen > len - 6) return RWS_PROTO("Apple RSA key length inconsistent with its packet");
+    const std::uint8_t* der = r.take(keyLen);
+    r.take(len - 6 - keyLen);  // trailing byte(s), observed as one 0
+    rpos_ += r.pos;
+    const std::span<const std::uint8_t> key{der, keyLen};
+    if (auto bits = apple::rsaKeyBits(key); !bits) {
+        if (bits.error().code == ErrorCode::Unsupported)
+            return failWith(FailureKind::UnsupportedSecurity, ErrorCode::Unsupported, bits.error().message);
+        return failWith(FailureKind::ProtocolViolation, ErrorCode::ProtocolError, bits.error().message);
+    }
+    caps_.serverKeySha256 = apple::sha256Hex(key);
+    log::info("rfb", "session.apple_rsa_key", {{"sha256", caps_.serverKeySha256}, {"version", version}});
+    Credentials creds;
+    if (!appleCredentials(creds)) return Step::Fail;
+    auto packet = apple::rsaCredentialPacket(key, creds.username, {creds.password.data(), creds.password.size()});
+    creds.password.clear();
+    if (!packet) {
+        const bool input = packet.error().code == ErrorCode::InvalidArgument;
+        return failWith(input ? FailureKind::AuthenticationCancelled : FailureKind::ProtocolViolation, packet.error().code,
+                        packet.error().message);
+    }
+    putBytes(packet->data(), packet->size());
+    armApprovalWait();
+    phase_ = Phase::AppleRsaAck;
+    return Step::Progress;
+}
+
+Session::Step Session::stepAppleRsaAck() {
+    RWS_READER();
+    RWS_NEED(4);
+    const std::uint32_t v = r.u32();
+    rpos_ += r.pos;
+    if (v != 0) return RWS_PROTO("unexpected Apple RSA acknowledgement " + std::to_string(v));
+    phase_ = Phase::SecurityResult;
+    return Step::Progress;
 }
 
 Session::Step Session::stepFailReason() {
@@ -893,6 +1030,21 @@ Status Session::tick(Clock::time_point now) {
     if (phase_ == Phase::Dead) return std::unexpected(failure_.error);
     if (phase_ == Phase::Idle) return {};
     if (phase_ != Phase::Running) {
+        if (approvalArmed_) {
+            if (!approvalNotified_ && now - authSentAt_ >= cfg_.approvalNotice) {
+                approvalNotified_ = true;
+                log::info("rfb", "session.waiting_for_approval", {{"timeout_ms", cfg_.approvalTimeout.count()}});
+                events_.waitingForServerApproval(cfg_.approvalTimeout);
+            }
+            if (now - authSentAt_ > cfg_.approvalTimeout && now - startedAt_ > cfg_.handshakeTimeout) {
+                failWith(FailureKind::Timeout, ErrorCode::Timeout,
+                         "the Mac did not finish the login within " + std::to_string(cfg_.approvalTimeout.count() / 1000) +
+                             " s of receiving the credentials (nobody approved the screen sharing request at the Mac, or "
+                             "its login window did not come up)");
+                return std::unexpected(failure_.error);
+            }
+            return {};
+        }
         if (now - startedAt_ > cfg_.handshakeTimeout) {
             failWith(FailureKind::Timeout, ErrorCode::Timeout, "RFB handshake timed out");
             return std::unexpected(failure_.error);
@@ -912,7 +1064,13 @@ Status Session::tick(Clock::time_point now) {
 
 std::optional<Session::Clock::time_point> Session::nextDeadline() const {
     if (phase_ == Phase::Dead || phase_ == Phase::Idle) return std::nullopt;
-    if (phase_ != Phase::Running) return startedAt_ + cfg_.handshakeTimeout + std::chrono::milliseconds(1);
+    if (phase_ != Phase::Running) {
+        const auto handshake = startedAt_ + cfg_.handshakeTimeout + std::chrono::milliseconds(1);
+        if (!approvalArmed_) return handshake;
+        const auto approval = std::max(handshake, authSentAt_ + cfg_.approvalTimeout + std::chrono::milliseconds(1));
+        if (!approvalNotified_) return std::min(approval, authSentAt_ + cfg_.approvalNotice);
+        return approval;
+    }
     std::optional<Clock::time_point> next;
     if (!requestOutstanding_) next = nextRequestAt_;
     if (resizePending_ && (!next || resizeDeadline_ < *next)) next = resizeDeadline_;
@@ -1129,6 +1287,31 @@ Session::Step Session::stepMessage() {
             const std::uint8_t* text = r.take(len);
             rpos_ += r.pos;
             sink_.serverCutText(latin1ToUtf8({text, len}));
+            return Step::Progress;
+        }
+        // Extension messages whose framing is known: tolerated (logged, skipped) even though we never ask for
+        // them, so a server that sends one anyway does not lose the session.
+        case 150:  // EndOfContinuousUpdates
+            rpos_ += r.pos;
+            log::info("rfb", "server_message.ignored", {{"type", type}});
+            return Step::Progress;
+        case 248: {  // ServerFence: 3 padding, U32 flags, U8 length, payload (<= 64)
+            RWS_NEED(8);
+            r.take(3);
+            r.u32();
+            const std::size_t len = r.u8();
+            if (len > 64) return RWS_PROTO("fence payload too long");
+            RWS_NEED(len);
+            r.take(len);
+            rpos_ += r.pos;
+            log::info("rfb", "server_message.ignored", {{"type", type}});
+            return Step::Progress;
+        }
+        case 250: {  // xvp: padding, version, code
+            RWS_NEED(3);
+            r.take(3);
+            rpos_ += r.pos;
+            log::info("rfb", "server_message.ignored", {{"type", type}});
             return Step::Progress;
         }
         default: return RWS_PROTO("unknown server message type " + std::to_string(type));

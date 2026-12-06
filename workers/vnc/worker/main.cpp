@@ -316,6 +316,16 @@ public:
         auto d = certWaiter_.wait(kCertificateTimeout);
         return d && d->first && d->second == info.sha256Fingerprint;
     }
+    void waitingForServerApproval(std::chrono::milliseconds timeout) override {
+        const std::uint64_t epoch = engineEpoch_.load();
+        toMain([this, epoch, timeout] {
+            if (epoch != engineEpoch_) return;
+            // macOS holds the login until the person at the Mac approves it (or its login window is up).
+            sendState(pb::WORKER_CONNECTION_STATE_AUTHENTICATING, std::nullopt, false,
+                      "waiting_for_remote_approval: the Mac is waiting for someone at it to allow screen sharing "
+                      "(gives up after " + std::to_string(timeout.count() / 1000) + " s)");
+        });
+    }
     void desktopSizeRequestSettled(const rfb::DesktopSizeOutcome& o) override {
         const std::uint64_t epoch = engineEpoch_.load();
         toMain([this, epoch, o] { if (epoch == engineEpoch_) onDesktopSizeSettled(o); });
@@ -420,6 +430,10 @@ private:
         }
     }
 
+    static std::string optionValue(const pb::Connect& c, const char* key) {
+        const auto it = c.protocol_options().find(key);
+        return it == c.protocol_options().end() ? std::string() : it->second;
+    }
     static bool optionTrue(const pb::Connect& c, const char* key) {
         const auto it = c.protocol_options().find(key);
         return it != c.protocol_options().end() && (it->second == "true" || it->second == "1");
@@ -442,6 +456,15 @@ private:
         pol.allowNone = optionTrue(c, "vnc.allow_none");
         pol.allowNoAuthOverTls = pol.allowNone;
         pol.allowAnonymousTls = optionTrue(c, "vnc.allow_anonymous_tls");
+        // macOS Screen Sharing (ADR 0011): "dh" (default) = security type 30, "rsa" = also type 33 (preferred;
+        // unverified wire format, opt-in), "off" = never use Apple authentication (VNC password only).
+        const std::string apple = optionValue(c, "vnc.apple_auth");
+        pol.allowAppleDh = apple != "off";
+        pol.allowAppleRsa = apple == "rsa";
+        if (const std::string t = optionValue(c, "vnc.approval_timeout_s"); !t.empty()) {
+            const long v = std::strtol(t.c_str(), nullptr, 10);
+            if (v >= 5 && v <= 600) cfg.session.approvalTimeout = std::chrono::seconds(v);
+        }
         cfg.session.shared = !optionTrue(c, "vnc.exclusive");
         cfg.session.initialTier = toTier(c.initial_visibility());
         pinned_ = sec.pinned_fingerprint_sha256();
