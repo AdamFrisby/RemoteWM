@@ -6,7 +6,7 @@
 #   REMOTEWM_DEB_JOBS=8                                 parallel build jobs (default 8)
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILD="${1:-$ROOT/build/deb}"
+BUILD="$(realpath -m "${1:-$ROOT/build/deb}")"  # absolute: it is also the container's working directory
 JOBS="${REMOTEWM_DEB_JOBS:-8}"
 # Compile in remotewm-dev; package and check in remotewm-deb (remotewm-dev + file, desktop-file-utils, appstream).
 if ! docker image inspect remotewm-deb >/dev/null 2>&1 || [ "${REMOTEWM_DEB_REBUILD_IMAGE:-0}" = 1 ]; then
