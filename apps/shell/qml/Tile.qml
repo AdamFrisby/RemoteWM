@@ -174,7 +174,8 @@ Item {
             }
             Chip {
                 visible: (!tile.compact || tile.thumbnail) && !tile.isProjection
-                text: (tile.ep.protocol || "") + " · " + (tile.ep.sessionModeLabel || "")
+                // ADR 0013: the native stream shows the desktop (the profile's protocol is its fallback)
+                text: (tile.ep.displayTransport === "rws_stream" ? "STREAM" : (tile.ep.protocol || "")) + " · " + (tile.ep.sessionModeLabel || "")
                 mono: true
                 fg: tile.ep.sessionMode === "console" ? Theme.warn : Theme.textDim
                 stroke: tile.ep.sessionMode === "console" ? Theme.alpha(Theme.warn, 0.5) : "transparent"

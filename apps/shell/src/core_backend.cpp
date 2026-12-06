@@ -1255,6 +1255,10 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
                     {S("tierUpgrade"), Q(e.status().tier_upgrade()).left(600)},
                     // agent | rail | "": where this endpoint's seamless windows come from ("" = shown as a desktop)
                     {S("seamlessSource"), Q(e.status().seamless_source()).left(16)},
+                    // ADR 0013: rws_stream | rdp | vnc | agent_only | ... and why (native stream or its fallback)
+                    {S("displayTransport"), Q(e.status().display_transport()).left(24)},
+                    {S("displayTransportDetail"), Q(e.status().display_transport_detail()).left(300)},
+                    {S("streamAvailable"), e.status().stream_available()},
                     {S("railState"), s ? Q(s->rail_state()).left(16) : QString()},
                     {S("railDetail"), s ? Q(s->rail_detail()).left(300) : QString()}};
     audioFields(s, &row);

@@ -2263,6 +2263,10 @@ QString DesktopController::defaultEndpointView(const QVariantMap& e) const {
         return S("off");
     // Configuration-derived first (no reshuffling while a session connects), then what is live.
     const QString tier = e.value(S("tier")).toString();
+    // ADR 0013: an rws-host that grants the native stream but not the seamless windows shows its desktop.
+    if (tier == S("rws_host") && e.value(S("streamAvailable")).toBool() &&
+        !e.value(S("companionScopes")).toStringList().contains(S("seamless")))
+        return S("desktop");
     if (tier == S("rws_host") || tier == S("agentless_rdp_remoteapp"))
         return S("off");
     if (!e.value(S("seamlessSource")).toString().isEmpty())
