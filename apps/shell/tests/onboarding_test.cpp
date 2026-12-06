@@ -208,6 +208,12 @@ TEST(Onboarding, ConnectionTestExplainsStatesInPlainLanguage) {
     const QVariantMap off = O::explainState(QStringLiteral("Offline"), QStringLiteral("connection refused"));
     EXPECT_EQ(off.value("title"), QStringLiteral("Cannot reach the machine"));
     EXPECT_EQ(O::explainState(QStringLiteral("Connecting"), {}).value("state"), QStringLiteral("testing"));
+    // A refused insecure VNC authentication arrives as "Authentication required" but is not a password problem.
+    const QVariantMap enc = O::explainState(QStringLiteral("Authentication required"),
+                                            QStringLiteral("server offers only unencrypted VNC authentication and "
+                                                           "the path is not loopback or a trusted tunnel"));
+    EXPECT_EQ(enc.value("action"), QStringLiteral("edit"));
+    EXPECT_TRUE(enc.value("title").toString().contains(QStringLiteral("encrypted")));
 }
 
 TEST(Onboarding, ProbeReportsClosedPortsAndSuggestsNothing) {

@@ -93,8 +93,15 @@ class Soak:
             for hp, cp in EXTRA_PORTS.get(name, []):
                 ports += ["-p", f"127.0.0.1:{hp}:{cp}"]
             vol = []
-            if os.path.exists(os.path.join(self.bin, "remotewm-seamless-agent")):
-                vol = ["-v", f"{self.bin}:/opt/remotewm-seamless:ro"]
+            agent = os.path.join(self.bin, "remotewm-seamless-agent")
+            if os.path.exists(agent):
+                # The agent under both names: remotewm-endpoints images built before the RemoteWM rename look for
+                # /opt/rws-seamless/rws-seamless-agent.
+                adir = os.path.join(self.state, "agent")
+                os.makedirs(adir, exist_ok=True)
+                for n in ("remotewm-seamless-agent", "rws-seamless-agent"):
+                    shutil.copy2(agent, os.path.join(adir, n))
+                vol = ["-v", f"{adir}:/opt/remotewm-seamless:ro", "-v", f"{adir}:/opt/rws-seamless:ro"]
             self.docker("run", "-d", "--name", cname, "--init", "--shm-size", "256m", "--hostname", name,
                         "--label", "remotewm-soak=1", *ports, *vol, "remotewm-endpoints", cmd)
         for name, _cmd, _proto, port, _n, _f in ENDPOINTS:
@@ -305,7 +312,7 @@ class Soak:
         return ""
 
     def agent_restart(self):
-        r = self.docker("exec", "remotewm-soak-vnc", "pkill", "-f", "remotewm-seamless-agent", check=False)
+        r = self.docker("exec", "remotewm-soak-vnc", "pkill", "-f", "seamless-agent --listen", check=False)
         return "agent killed" if r.returncode == 0 else "no agent running"
 
     def worker_crash(self):

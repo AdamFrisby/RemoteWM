@@ -145,8 +145,10 @@ void ProblemReporter::collect(bool includeNames, bool screenshot, const QString&
         add(S("versions.json"), QJsonDocument(m_src.versions()).toJson(QJsonDocument::Indented));
     if (screenshot && m_src.screenshot) {
         const QImage img = m_src.screenshot();
-        if (!img.isNull() && img.save(m_dir + S("/screenshot.png")))
+        if (!img.isNull() && img.save(m_dir + S("/screenshot.png"))) {
+            QFile::setPermissions(m_dir + S("/screenshot.png"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
             m_contents << S("screenshot.png");
+        }
     }
     add(S("manifest.json"), QJsonDocument(manifest).toJson(QJsonDocument::Indented));
 
@@ -168,6 +170,7 @@ void ProblemReporter::collect(bool includeNames, bool screenshot, const QString&
         m_cli->deleteLater();
         m_cli = nullptr;
         if (st == QProcess::NormalExit && code == 0 && QFileInfo::exists(m_dir + S("/core-diagnostics.zip"))) {
+            QFile::setPermissions(m_dir + S("/core-diagnostics.zip"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
             m_contents << S("core-diagnostics.zip");
         } else {
             // Core not running (or too old): say so in the bundle; the shell part is still useful.

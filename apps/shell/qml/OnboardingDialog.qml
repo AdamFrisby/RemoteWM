@@ -95,7 +95,8 @@ Item {
     function go(delta) {
         var next = page + delta
         if (pageId === "machine" && delta > 0) { submitMachine(); return }
-        if (pageId === "test" && delta > 0 && test.state === "testing") return
+        // The test page waits for a result (the Enter that added the machine must not also skip past it).
+        if (pageId === "test" && delta > 0 && test.state !== "ok" && test.state !== "failed") return
         if (next < 0 || next >= pages.length) return
         if (pageId === "leader" && delta > 0) applyLeader()
         if (pageId === "mode" && delta > 0) shell.setMode(modeChoice)
@@ -554,7 +555,7 @@ Item {
                 PillButton {
                     text: dlg.pageId === "done" ? "Finish" : dlg.pageId === "machine" ? (hostField.text.trim() === "" ? "Skip" : "Add and test") : "Next"
                     keyHint: "Enter"; tone: Theme.local
-                    enabledLook: !(dlg.pageId === "test" && dlg.test.state === "testing")
+                    enabledLook: !(dlg.pageId === "test" && dlg.test.state !== "ok" && dlg.test.state !== "failed")
                     onActivated: dlg.pageId === "done" ? dlg.finish() : dlg.go(1)
                 }
             }

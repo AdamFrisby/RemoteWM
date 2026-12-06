@@ -165,6 +165,13 @@ QVariantMap OnboardingController::explainState(const QString& state, const QStri
                    S("The server presented a certificate RemoteWM has not seen before. Compare its fingerprint with "
                      "the one shown on that machine, then trust it."),
                    "identity");
+    // Checked before "Authentication required": core reports a refused insecure VNC auth in that state too.
+    if (d.contains(S("unencrypted")) || d.contains(S("insecure")))
+        return out("failed", S("The connection would not be encrypted"),
+                   S("This VNC server only offers unencrypted authentication (typical for x11vnc and desktop "
+                     "sharing on a LAN). On a trusted network, edit the machine and allow unencrypted; otherwise use "
+                     "RDP, an SSH tunnel or the RemoteWM host."),
+                   "edit");
     if (state == S("Authentication required"))
         return out("failed", S("The password was not accepted"),
                    d.contains(S("rejected")) ? S("The server rejected the user name or password. Edit the machine "
@@ -181,10 +188,6 @@ QVariantMap OnboardingController::explainState(const QString& state, const QStri
                    S("No connection: ") + (detail.isEmpty() ? state : detail) +
                        S(". Check that the machine is on, the address and port are right, and remote access is "
                          "enabled there."));
-    if (d.contains(S("encrypt")) || d.contains(S("insecure")))
-        return out("failed", S("The connection is not encrypted"),
-                   S("This VNC server only offers unencrypted authentication. On a trusted network, edit the machine "
-                     "and allow unencrypted; otherwise use RDP or a tunnel."));
     if (state == S("Error"))
         return out("failed", S("Connection failed"), detail.isEmpty() ? S("The session ended with an error.") : detail);
     return out("testing", S("Connecting…"), detail.isEmpty() ? state : state + S(": ") + detail);
