@@ -10,6 +10,8 @@
 #   scripts/winvm.sh rdp-check [USER] [--app PROGRAM]   NLA login (and optionally a RemoteApp) via xfreerdp3
 #   scripts/winvm.sh autologon on|off [USER] [--no-reboot]
 #   scripts/winvm.sh keys KEY [N]          send a QEMU key code to the console (debugging)
+#   scripts/winvm.sh licence [--activate]  evaluation licence state (slmgr /dlv, /xpr); --activate runs slmgr /ato
+#                                          first (online activation; needed by clones of the "clean" snapshot)
 #
 # Everything (disk, TPM state, UEFI vars, unattend ISO, logs, secrets) lives in $WINVM_DIR
 # (default /mnt/data/RemoteWM/vm). Settings can be overridden by environment or by $WINVM_DIR/winvm.conf.
@@ -408,6 +410,10 @@ case "$verb" in
   rdp-check) cmd_rdp_check "$@" ;;
   autologon) cmd_autologon "$@" ;;
   keys) is_running || die "not running"; qmp sendkey "$1" "${2:-1}" ;;
+  licence|license)
+    is_running || die "not running"
+    if [ "${1:-}" = --activate ]; then ssh_run 'cscript //nologo C:\Windows\System32\slmgr.vbs /ato'; fi
+    ssh_run 'cscript //nologo C:\Windows\System32\slmgr.vbs /dlv | Select-String "Name:|License Status|expiration|rearm"; cscript //nologo C:\Windows\System32\slmgr.vbs /xpr' ;;
   -h|--help|help|"") usage 0 ;;
   *) usage 2 ;;
 esac

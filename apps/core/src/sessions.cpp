@@ -75,7 +75,8 @@ bool Core::hiddenByActiveWorkspace(const SessionRt& s) const {
 }
 
 bool Core::inputEligible(const SessionRt& s) const {
-    if (shieldActive() || focused_ != s.key || !s.sm.inputAllowed() || !s.worker || !s.helloOk) return false;
+    if (shieldActive() || focused_ != s.key || !s.sm.inputAllowed()) return false;
+    if (s.agentOnly ? !s.agent : (!s.worker || !s.helloOk)) return false;  // agent only: its connection is the transport
     if (!s.projectionKey.empty()) {  // §14.8: input only into a Live projection (not while the endpoint is locked)
         auto pit = projections_.find(s.projectionKey);
         if (pit == projections_.end() || pit->second->p.state() != v1::PROJECTION_STATE_LIVE || pit->second->p.view_only()) return false;
@@ -215,7 +216,14 @@ Result<SessionRt*> Core::ensureSession(const v1::Endpoint& e) {
     const v1::ConnectionProfile* profile = nullptr;
     for (const auto& p : e.profiles())
         if (p.is_default() || !profile) profile = (p.is_default() || !profile) ? &p : profile;
-    if (!profile) return fail(ErrorCode::InvalidArgument, "endpoint has no connection profile");
+    // Tier 1 (ADR 0011): an endpoint reached only through its companion's seamless tunnel needs no profile.
+    static const v1::ConnectionProfile kAgentOnlyProfile;
+    if (!profile) {
+        const auto comp = companionForEndpoint(e.id());
+        if (!comp || !comp->record.has(companion_client::Scope::SeamlessWindows))
+            return fail(ErrorCode::InvalidArgument, "endpoint has no connection profile");
+        profile = &kAgentOnlyProfile;
+    }
     if (auto* existing = sessionForEndpoint(e.id())) {
         if (existing->sm.state() == SessionState::Offline) existing->profile = *profile;
         return existing;
@@ -233,6 +241,11 @@ SessionRt* Core::createSession(const std::string& endpointKey, const v1::Connect
     s->endpointKey = endpointKey;
     s->profile = profile;
     s->sm = session::SessionStateMachine(SessionState::Offline, shieldActive());
+    {
+        session::ReconnectPolicy policy;
+        policy.slowRetryFloor = session::Millis{std::max(100, options_.slowRetryFloorMs)};
+        s->sched = session::ReconnectScheduler(policy);
+    }
     const std::string key = s->key;
     s->reconnectTimer = new QTimer(this);
     s->reconnectTimer->setSingleShot(true);
@@ -308,10 +321,19 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
     if (s.sm.state() != SessionState::Offline) return {};  // already active: idempotent
     s.userStopped = false;
     s.sched.reset();
+    s.hadStableConnection = false;
     s.reconnectAttempt = 0;
     s.lastError.Clear();
     s.pendingAuth.Clear();
     s.identityPending = false;
+    bool warnRdp = false;
+    s.agentOnly = s.projectionKey.empty() && agentOnlyFor(e, s.profile, s.desktopRequested, &warnRdp);
+    if (warnRdp)
+        notify("warning",
+               "Opening an RDP session to " + e.display_name().substr(0, 80) +
+                   " although rws-host is installed there: on client Windows an RDP login as the same user takes over the "
+                   "console session that rws-host shows (its windows go away until you sign in at the console again)",
+               e.id());
     applyEvent(s, SessionEvent::ConnectRequested);
     beginAttempt(s);
     publishSession(s);
@@ -320,6 +342,7 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
 
 void Core::beginAttempt(SessionRt& s) {
     s.attemptWatchdog->start(options_.attemptTimeoutMs);
+    if (s.agentOnly) return beginAgentOnlyAttempt(s);  // tier 1: the companion's seamless tunnel is the transport
     if (s.worker && s.helloOk && s.workerLive) {
         sendConnect(s);
         return;
@@ -874,7 +897,7 @@ void Core::onTransportConnected(SessionRt& s) {
         sendToWorker(s, refresh);
     }
     audioSessionUp(s);
-    startAgent(s);
+    if (!s.agentOnly) startAgent(s);  // agent only: the agent connection that just came up IS the transport
     applyRailSeamless(s);
     publishSession(s);
     publishEndpoint(s.endpointKey);
@@ -934,6 +957,16 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
         if (s.sm.state() != SessionState::IdentityBlocked) forceOffline(s);
         publishSession(s);
         return;
+    }
+    if (session::isConnected(st) && s.connectedSinceMs > 0 && persist::nowMs() - s.connectedSinceMs >= options_.stableConnectionMs)
+        s.hadStableConnection = true;
+    // Linux VM finding 9: after an endpoint reboot its server may answer but refuse for a while (Krfb until the
+    // portal consent is given again). A refusal is final only for a session that never worked stably with this
+    // profile; one that did is retried at the slow cadence with the reason shown.
+    if (cat == FailureCategory::ProtocolIncompatible && s.hadStableConnection && (session::isConnected(st) || st == SessionState::Reconnecting)) {
+        cat = FailureCategory::ServerBusy;
+        count("reconnect_refusals_retried");
+        log::info(kLog, "session.refusal_retried_slowly", {{"session", s.id.toString()}, {"reason", err.message().substr(0, 160)}});
     }
     if (session::isConnected(st)) {
         stopAgent(s);
@@ -1237,6 +1270,7 @@ Status Core::decideIdentity(const v1::CertificateDecisionRequest& req) {
 Status Core::disconnectSession(SessionRt& s, v1::DisconnectReason reason) {
     s.userStopped = true;
     if (reason == v1::DISCONNECT_REASON_USER) s.userDisconnected = true;
+    if (reason == v1::DISCONNECT_REASON_USER) s.desktopRequested = false;
     s.userRequested = false;
     audioSessionDown(s);
     s.acceptedFingerprint.clear();

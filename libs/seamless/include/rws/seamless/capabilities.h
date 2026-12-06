@@ -40,6 +40,9 @@ struct SeamlessCapabilities {
     bool popupTracking = false;         // override-redirect menus/popups are reported
     bool inputInjection = false;        // agent injects pointer/key input per window (protocol v2, acknowledged)
     bool cursorShape = false;           // agent sends the remote cursor image on the frame channel
+    // The frame channel was negotiated (the agent offered per-window pixels and acknowledged frames): `mode` is
+    // still RegionCarved until a first frame was decoded, but per-window capture is expected (AgentClient).
+    bool perWindowNegotiated = false;
     // Protocol v3 (ADR 0010). fromAgent() sets these from the caps the agent OFFERS; AgentClient reports them
     // only once the agent acknowledged version 3 for this connection (protocolVersion == 3).
     int protocolVersion = 0;            // negotiated: 0 unknown / not connected, 1, 2, 3 or 4

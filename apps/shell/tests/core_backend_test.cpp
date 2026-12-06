@@ -1485,6 +1485,7 @@ struct DesktopScript {
     std::vector<v1::EndpointPresence> presence;
     v1::ClientIdentity identity;
     bool launchFails = false;
+    v1::ErrorCode appsError = v1::ERROR_CODE_OK;  // answer ListApps with this error (agentless endpoints)
     int iconRequests = 0, appRequests = 0;
 
     explicit DesktopScript(FakeCore& c) : core(c) {
@@ -1537,6 +1538,10 @@ struct DesktopScript {
                 *r->mutable_list_presence()->add_endpoints() = p;
         } else if (m.has_get_client_identity()) {
             *r->mutable_client_identity()->mutable_identity() = identity;
+        } else if (m.has_list_apps() && appsError != v1::ERROR_CODE_OK) {
+            ++appRequests;
+            r->mutable_error()->set_code(appsError);
+            r->mutable_error()->set_message("the endpoint has no connected seamless agent");
         } else if (m.has_list_apps()) {
             ++appRequests;
             auto* la = r->mutable_list_apps();
@@ -1625,6 +1630,8 @@ TEST(CoreBackendDesktop, WindowRowsCarryV3MetadataFocusOwnerHostColourAndIcons) 
     QStringList iconSignals;
     QObject::connect(f.backend.get(), &ShellBackend::windowIconChanged, f.backend.get(),
                      [&](const QString& id) { iconSignals.push_back(id); });
+    auto desktopRing = ring(1280, 800);  // the windows are crops of the desktop surface
+    f.core.surface(f.surf, f.sess, desktopRing, 1);
     f.core.event(windowEvent(f.sess, 5, [](v1::RemoteWindow& w) { w.set_title("parent"); }, true));
     f.core.event(windowEvent(
         f.sess, 7,
@@ -2081,4 +2088,58 @@ TEST(CoreBackendDesktop, HostStatsPresenceAppsAndLaunch) {
     ASSERT_TRUE(waitFor([&] { return notes.size() == 1; }));
     EXPECT_TRUE(notes.front().contains("nope.desktop")) << notes.front().toStdString();
     EXPECT_TRUE(notes.front().contains("no application with that id")) << notes.front().toStdString();
+}
+
+// Linux VM finding 5: an endpoint that cannot list applications (agentless: no seamless agent) is shown as such in
+// the start menu (host reason); asking for its catalogue at start must not raise a toast per endpoint. Other
+// failures still do.
+TEST(CoreBackendDesktop, AnUnavailableCatalogueIsNotAToastButOtherFailuresAre) {
+    Fixture f;
+    DesktopScript desk(f.core);
+    f.start();
+    QStringList notes, appSignals;
+    QObject::connect(f.backend.get(), &ShellBackend::notification, f.backend.get(),
+                     [&](const QString&, const QString& title, const QString& body) { notes.push_back(title + "|" + body); });
+    QObject::connect(f.backend.get(), &ShellBackend::appsChanged, f.backend.get(), [&](const QString& e) { appSignals.push_back(e); });
+    for (const auto code : {v1::ERROR_CODE_UNAVAILABLE, v1::ERROR_CODE_UNSUPPORTED}) {
+        desk.appsError = code;
+        const int before = appSignals.size();
+        f.backend->requestApps(hex(f.ep));
+        ASSERT_TRUE(waitFor([&] { return appSignals.size() == before + 1; }));
+        spin(30);
+        EXPECT_TRUE(notes.isEmpty()) << notes.join(";").toStdString();
+        EXPECT_TRUE(f.backend->apps(hex(f.ep)).isEmpty());
+    }
+    desk.appsError = v1::ERROR_CODE_INTERNAL;
+    f.backend->requestApps(hex(f.ep));
+    ASSERT_TRUE(waitFor([&] { return notes.size() == 1; }));
+    EXPECT_TRUE(notes.front().startsWith("Applications|")) << notes.front().toStdString();
+}
+
+// ADR 0011 tier 1 without a desktop session: a window has nothing to be cropped from until its own surface exists.
+// It is not shown before (no black crop); a minimised one keeps its task bar row.
+TEST(CoreBackendSeamless, AWindowWithoutAnyPixelSourceAppearsWithItsOwnSurface) {
+    Fixture f;
+    f.core.snapshot.mutable_sessions(0)->clear_surfaces();  // agent-only session: no desktop surface
+    f.start();
+    f.core.event(f.sessionEvent([](v1::Session& s) {
+        s.clear_surfaces();
+        s.set_seamless_mode("pending");
+        s.set_seamless_source("agent");
+        s.set_freshness("live");
+    }));
+    f.core.event(windowEvent(f.sess, 7, [](v1::RemoteWindow&) {}, true));
+    f.core.event(windowEvent(f.sess, 8, [](v1::RemoteWindow& w) { w.set_state_flags(v1::WINDOW_STATE_FLAG_MINIMIZED); }, true));
+    const QString id = hex(f.sess) + ":7";
+    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->count() == 1; }));
+    spin(30);
+    EXPECT_TRUE(f.backend->remoteWindows()->byId(id).isEmpty()) << "no surface of its own and no desktop: hidden";
+    EXPECT_FALSE(f.backend->remoteWindows()->byId(hex(f.sess) + ":8").isEmpty()) << "minimised: still listed";
+    auto wring = ring(800, 600);
+    f.core.surface(uuidBytes("wsurf7"), f.sess, wring, 1, true, 7);
+    ASSERT_TRUE(waitFor([&] { return f.backend->remoteWindows()->byId(id).value("pixelSource").toString() == "surface"; }));
+    EXPECT_EQ(f.backend->remoteWindows()->count(), 2);
+    // No desktop ring: the tile has nothing to show ("none"), the windows' own surfaces are live.
+    EXPECT_EQ(f.row(f.ep).value("freshness").toString(), QString("none"));
+    EXPECT_EQ(f.row(f.ep).value("windowFreshness").toString(), QString("live"));
 }

@@ -269,4 +269,23 @@ PlacementDecision decidePlacement(const std::vector<Placement>& history, const W
     return out;
 }
 
+Point placeTransient(const Rect& parentFrame, Size outer, const std::vector<Display>& displays) noexcept {
+    Point pos{parentFrame.x + (parentFrame.w - outer.w) / 2, parentFrame.y + (parentFrame.h - outer.h) / 2};
+    if (displays.empty())
+        return pos;
+    const Display* best = &displays.front();
+    long long bestArea = -1;
+    for (const Display& d : displays) {  // the display showing most of the parent (else the primary)
+        const long long a = parentFrame.intersected(d.workArea()).area();
+        if (a > bestArea || (a == bestArea && d.primary && !best->primary)) {
+            best = &d;
+            bestArea = a;
+        }
+    }
+    const Rect wa = best->workArea();
+    pos.x = std::max(wa.x, std::min(pos.x, wa.right() - outer.w));
+    pos.y = std::max(wa.y, std::min(pos.y, wa.bottom() - outer.h));
+    return pos;
+}
+
 }  // namespace rws::desktop

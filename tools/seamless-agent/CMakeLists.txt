@@ -18,7 +18,7 @@ if(PkgConfig_FOUND)
   pkg_check_modules(RWS_AGENT_FUSE IMPORTED_TARGET fuse3>=3.12)
 endif()
 # Everything but main(): also compiled into the integration tests, which exercise the catalogue / image helpers directly.
-set(RWS_AGENT_PARTS capture.cpp input.cpp meta.cpp apps.cpp stats.cpp image.cpp dnd.cpp transfers.cpp lazy_fs.cpp)
+set(RWS_AGENT_PARTS capture.cpp input.cpp meta.cpp apps.cpp stats.cpp image.cpp dnd.cpp transfers.cpp lazy_fs.cpp window_filter.cpp)
 add_executable(rws-seamless-agent main.cpp ${RWS_AGENT_PARTS})
 target_link_libraries(rws-seamless-agent PRIVATE rws::seamless rws::transfer PkgConfig::RWS_AGENT_XCB ${ZLIB_LIBRARIES} rws::build_flags)
 target_include_directories(rws-seamless-agent PRIVATE ${ZLIB_INCLUDE_DIRS})
@@ -32,7 +32,7 @@ endif()
 rws_add_test(rws_seamless_agent_integration_tests
   SOURCES tests/agent_integration_test.cpp tests/per_window_integration_test.cpp
           tests/controllers_keys_integration_test.cpp tests/v3_integration_test.cpp tests/dnd_integration_test.cpp
-          tests/apps_test.cpp apps.cpp image.cpp
+          tests/apps_test.cpp tests/window_filter_test.cpp apps.cpp image.cpp window_filter.cpp
   DEPS rws::seamless PkgConfig::RWS_AGENT_XCB ${ZLIB_LIBRARIES} LABELS integration)
 # Protocol v4 test peers: real Qt (xcb) windows using Qt's own XDND source / target (test-only helpers, never shipped).
 find_package(Qt6 QUIET COMPONENTS Widgets)

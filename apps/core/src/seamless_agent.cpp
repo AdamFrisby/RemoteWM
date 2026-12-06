@@ -115,8 +115,12 @@ std::string printable(const std::string& in, std::size_t max = 200) {
         if (ch >= 0x20 && ch < 0x7f) out.push_back(static_cast<char>(ch));
     return out;
 }
+// The frame channel was negotiated and not switched off after an error: the client's RegionCarved means "not
+// verified yet" (AgentClient only reports PerWindowCapture after a decoded frame).
+bool offersPerWindow(const seamless::SeamlessCapabilities& caps) { return caps.perWindowNegotiated; }
 bool isBusy(const Error& e) { return e.code == ErrorCode::Unavailable && e.message.find("(busy)") != std::string::npos; }
 constexpr qint64 kObserverNoticeIntervalMs = 10000;
+constexpr int kPendingModeSettleMs = 4000;
 
 int tierRank(seamless::StreamTier t) {
     switch (t) {
@@ -335,6 +339,64 @@ private:
     std::uint64_t nameSeq_ = 0;
 };
 
+// ---------------------------------------------------------------- tier 1 without a desktop session (ADR 0011)
+//
+// An endpoint whose companion (rws-host on Windows / macOS, rws-companion + agent on Linux) granted `seamless`
+// does not need an RDP/VNC session for Desktop mode: windows, pixels, input, catalogue and statistics all come
+// through the companion's seamless tunnel. On client Windows an RDP login as the console user even takes over the
+// console session that rws-host captures, so with a tier-1 host core does not open the RDP session unless asked:
+//   profile option desktop_session = auto (default) | on | off
+//     auto: RDP (and profiles without a protocol) -> agent only; VNC (a console viewer, steals nothing) -> as before
+//     on:   always open the RDP/VNC session too (a warning is raised for RDP)
+//     off:  agent only, whatever the protocol
+//   session.connect desktop=true: this once, open the desktop session too (warning for RDP).
+// A direct dev / test agent (seamless_agent=tcp:|unix:) always runs next to the session, as before.
+bool Core::agentOnlyFor(const v1::Endpoint& e, const v1::ConnectionProfile& p, bool desktopRequested, bool* warn) const {
+    if (warn) *warn = false;
+    const auto opt = [&](const char* k) {
+        auto it = p.protocol_options().find(k);
+        return it == p.protocol_options().end() ? std::string() : it->second;
+    };
+    const std::string direct = opt("seamless_agent");
+    if (direct == "off" || !direct.empty()) return false;
+    const auto comp = companionForEndpoint(e.id());
+    if (!comp || !companions_ || !comp->record.has(cc::Scope::SeamlessWindows)) return false;
+    const bool rdp = p.protocol() == v1::PROTOCOL_RDP || (p.protocol() == v1::PROTOCOL_FAKE && opt("mock.caps_protocol") == "rdp");
+    const bool none = p.protocol() == v1::PROTOCOL_UNSPECIFIED;
+    const std::string mode = opt("desktop_session");
+    if (none || mode == "off") return true;
+    if (mode == "on" || desktopRequested) {
+        if (warn) *warn = rdp;
+        return false;
+    }
+    return rdp;
+}
+
+void Core::beginAgentOnlyAttempt(SessionRt& s) {
+    teardownWorker(s, false);
+    stopAgent(s);
+    s.seamlessMode = "pending";
+    s.seamlessDetail = "opening the companion tunnel to the agent (no desktop session: tier-1 host)";
+    s.seamlessInputState = "unavailable";
+    s.seamlessInputReason = "agent not connected";
+    s.agentViaCompanion = true;
+    count("agent_only_attempts");
+    log::info(kLog, "agent_only.attempt", {{"session", s.id.toString()}});
+    openAgentTunnel(s);
+}
+
+// The agent-only transport failed or was lost: the ordinary reconnect policy decides what happens next
+// (bounded backoff; a refusal that will not change ends OFFLINE with the reason).
+void Core::agentOnlyDown(SessionRt& s, v1::ErrorCode code, const std::string& why, bool retryable) {
+    stopAgent(s);
+    s.seamlessMode = "unsupported";
+    s.seamlessDetail = why;
+    v1::Error err;
+    err.set_code(code);
+    err.set_message(why.substr(0, 300));
+    onTransportDown(s, err, retryable, false);
+}
+
 // ---------------------------------------------------------------- start / stop
 
 void Core::startAgent(SessionRt& s) {
@@ -414,11 +476,21 @@ void Core::openAgentTunnel(SessionRt& s) {
         },
         [this, job, key, epoch] {
             auto* sp = sessionByKey(key);
-            if (!sp || sp->agentEpoch != epoch || !session::isConnected(sp->sm.state())) return;  // job (and its tunnel) just go away
+            if (!sp || sp->agentEpoch != epoch) return;  // job (and its tunnel) just go away
+            const auto st = sp->sm.state();
+            const bool attempting = sp->agentOnly && (st == session::SessionState::Probing || st == session::SessionState::Reconnecting ||
+                                                      st == session::SessionState::Authenticating || st == session::SessionState::Connecting);
+            if (!session::isConnected(st) && !attempting) return;
             if (!job->tunnel) {
                 count("seamless_tunnel_failures");
                 const auto& e = job->tunnel.error();
                 log::warn(kLog, "agent.tunnel_failed", {{"session", sp->id.toString()}, {"code", toString(e.code)}});
+                if (sp->agentOnly) {  // the tunnel IS the session's transport
+                    const bool final = e.code == ErrorCode::Unsupported || e.code == ErrorCode::PermissionDenied;
+                    agentOnlyDown(*sp, final ? v1::ERROR_CODE_UNSUPPORTED : v1::ERROR_CODE_UNAVAILABLE,
+                                  "companion: " + printable(e.message), !final);
+                    return;
+                }
                 // Unsupported (no agent configured on the companion) and PermissionDenied do not
                 // get better by retrying.
                 if (e.code == ErrorCode::Unsupported || e.code == ErrorCode::PermissionDenied) {
@@ -483,6 +555,13 @@ void Core::launchAgent(SessionRt& s, const seamless::AgentEndpoint& ep, bool rec
 // The agent connection ended while the session is still live. Direct agents reconnect by
 // themselves; the companion path opens a fresh tunnel after a bounded backoff.
 void Core::agentLost(SessionRt& s, const std::string& why) {
+    if (s.agentOnly) {  // no desktop session to fall back on: the session itself is down
+        if (session::isConnected(s.sm.state()) || s.sm.state() == session::SessionState::Probing ||
+            s.sm.state() == session::SessionState::Reconnecting || s.sm.state() == session::SessionState::Authenticating ||
+            s.sm.state() == session::SessionState::Connecting)
+            agentOnlyDown(s, v1::ERROR_CODE_UNAVAILABLE, why, true);
+        return;
+    }
     const bool viaCompanion = s.agentViaCompanion;
     const int attempt = s.agentRetry;
     stopAgent(s);
@@ -531,6 +610,8 @@ void Core::stopAgent(SessionRt& s) {
     s.agentObserverNotifiedMs = 0;
     s.seamlessMode.clear();
     s.seamlessDetail.clear();
+    s.agentOffersPerWindow = false;
+    s.perWindowSettled = false;
     if (s.caps.seamless_windows()) s.caps.set_seamless_windows(false);
     agentDesktopReset(s, "the seamless agent connection was closed");
 }
@@ -569,6 +650,10 @@ void Core::pollAgent(SessionRt& s) {
             const bool up = c->state == seamless::AgentConnectionState::Connected;
             log::info(kLog, "agent.state", {{"session", s.id.toString()}, {"state", seamless::toString(c->state)}});
             if (up) s.agentRetry = 0;
+            if (up && s.agentOnly && !session::isConnected(s.sm.state())) {
+                count("agent_only_connected");
+                onTransportConnected(s);  // the agent connection is this session's transport
+            }
             if (s.caps.seamless_windows() != up) {
                 s.caps.set_seamless_windows(up);
                 s.haveCaps = true;
@@ -617,9 +702,16 @@ void Core::pollAgent(SessionRt& s) {
                 }
                 continue;
             }
-            const std::string mode = seamless::toString(caps.mode);
+            // An agent that offers per-window capture is reported RegionCarved by the client until a first frame
+            // was decoded. While the session has no window yet (nothing could have been streamed) that is not
+            // known: "pending", settled by the first frame or, failing that, shortly after the first window.
+            s.agentOffersPerWindow = caps.mode == seamless::SeamlessMode::RegionCarved && offersPerWindow(caps);
+            std::string mode = seamless::toString(caps.mode);
+            if (caps.mode == seamless::SeamlessMode::PerWindowCapture) s.perWindowSettled = true;
+            if (s.agentOffersPerWindow && !s.perWindowSettled) mode = "pending";
             const std::string detail = (caps.agent.empty() ? std::string("agent") : printable(caps.agent, 64)) + " (" +
-                                       seamless::toString(caps.provenance) + (s.agentViaCompanion ? ", via companion)" : ", direct)");
+                                       seamless::toString(caps.provenance) + (s.agentViaCompanion ? ", via companion)" : ", direct)") +
+                                       (s.agentOnly ? "; no desktop session (tier-1 host)" : "");
             const bool input = caps.mode == seamless::SeamlessMode::PerWindowCapture && caps.inputInjection;
             // Core's role among the agent's controllers. The client states why input is off in
             // caps.limits ("Input injection ..."); an agent that never offered input says nothing.
@@ -688,6 +780,22 @@ void Core::pollAgent(SessionRt& s) {
             } else {
                 if (s.windows.size() >= 1024 && !s.windows.count(id)) continue;
                 const bool isNew = !s.windows.count(id);
+                if (isNew && s.windows.empty() && !s.perWindowSettled) {
+                    // First window: give its first frame a moment, then report what is true (region carving when
+                    // no frame came).
+                    const std::string key = s.key;
+                    const std::uint64_t epoch = s.agentEpoch;
+                    QTimer::singleShot(kPendingModeSettleMs, this, [this, key, epoch] {
+                        auto* sp = sessionByKey(key);
+                        if (!sp || sp->agentEpoch != epoch || sp->perWindowSettled) return;
+                        sp->perWindowSettled = true;
+                        if (sp->seamlessMode == "pending") {
+                            sp->seamlessMode = "region_carved";
+                            publishSession(*sp);
+                            publishEndpoint(sp->endpointKey);
+                        }
+                    });
+                }
                 auto pw = toProtoWindow(w->tracked, s.key);
                 pw.set_meta_v3(s.agentProtocol >= 3);
                 stampWindow(s, &pw);
@@ -749,6 +857,11 @@ void Core::pollAgent(SessionRt& s) {
                     if (it == s.windowSurfaces.end() || it->second.info.shm().generation() != e.generation) break;
                     it->second.info.set_last_frame_sequence(e.sequence);
                     count("seamless_window_frames");
+                    if (s.agentOnly) {  // no desktop surface: the windows' frames are the session's freshness (§10.3)
+                        const bool first = s.lastFrameMs < 0;
+                        noteFrame(s);
+                        if (first) publishSession(s);
+                    }
                     v1::CoreToClient out;
                     auto* ev = out.mutable_event();
                     ev->set_sequence(++eventSeq_);

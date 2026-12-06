@@ -588,6 +588,7 @@ void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t de
         caps.dragOut = caps.dragOut && v4;
         caps.lazyTree = caps.lazyTree && v4 && caps.transfer;
         caps.cursorShape = cursorNegotiated_ && framesNegotiated_;
+        caps.perWindowNegotiated = framesNegotiated_ && framesNote_.empty();
         caps_ = caps;
     }
     emit(AgentClientEvent{CapabilitiesChanged{std::move(caps), desktopWidth, desktopHeight}});

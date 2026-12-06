@@ -221,3 +221,35 @@ TEST(Placement, CascadeStepsDiagonallyInsideTheWorkArea) {
     EXPECT_FALSE(d.requestSize.has_value());
     EXPECT_FALSE(d.sizeWithheld);
 }
+
+// Linux VM finding 2: Mousepad's "Save As" (1096x850 content) centred on a parent near the left edge opened at
+// x = -108 / -116. A transient is centred over its parent and then kept wholly inside the work area.
+TEST(TransientPlacement, CentredOverTheParentAndWhollyInsideTheWorkArea) {
+    const FrameMetrics m;
+    const std::vector<Display> xfce{display(0, {0, 0, 1280, 1024}, true, 44)};  // task bar strut at the bottom
+    const Rect wa = xfce[0].workArea();
+    const Size dialog = m.outer({1096, 850});
+    // The finding's case: parent at 20,100, 640x480 content.
+    const Rect parent{20, 100, m.outer({640, 480}).w, m.outer({640, 480}).h};
+    const Point p = placeTransient(parent, dialog, xfce);
+    EXPECT_GE(p.x, wa.x);
+    EXPECT_GE(p.y, wa.y);
+    EXPECT_LE(p.x + dialog.w, wa.right());
+    EXPECT_LE(p.y + dialog.h, wa.bottom());
+    // Room around the parent: exactly centred, as before.
+    const Rect mid{400, 300, 480, 400};
+    const Size small = m.outer({300, 200});
+    EXPECT_EQ(placeTransient(mid, small, xfce), (Point{400 + (480 - small.w) / 2, 300 + (400 - small.h) / 2}));
+    // Near the right / bottom edges it is pushed back in.
+    const Point br = placeTransient({1200, 900, 200, 100}, small, xfce);
+    EXPECT_EQ(br, (Point{wa.right() - small.w, wa.bottom() - small.h}));
+    // Larger than the work area: pinned to its top-left (the title bar stays reachable).
+    EXPECT_EQ(placeTransient(parent, {3000, 2000}, xfce), (Point{wa.x, wa.y}));
+    // Two displays: the work area of the display showing the parent, not the primary.
+    const Point second = placeTransient({2600, 50, 300, 200}, m.outer({800, 600}), kDesk);
+    EXPECT_GE(second.x, kDesk[1].workArea().x);
+    EXPECT_LE(second.x + m.outer({800, 600}).w, kDesk[1].workArea().right());
+    EXPECT_GE(second.y, kDesk[1].workArea().y);
+    // No displays known: plain centring.
+    EXPECT_EQ(placeTransient({0, 0, 100, 100}, {50, 50}, {}), (Point{25, 25}));
+}

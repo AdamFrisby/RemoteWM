@@ -70,6 +70,12 @@ struct Options {
     int projectionReattachAttempts = 6;
     int projectionReattachBaseMs = 2000;
     int shutdownDetachTimeoutMs = 2500;           // stop(): how long core waits for companions to confirm the detach
+    // A connection that lasted this long proves the endpoint works with this profile: a later refusal while
+    // reconnecting (e.g. a VNC server that refuses until its owner answers a consent prompt after a reboot) is
+    // retried slowly instead of stopping. Shorter connections that end in a refusal stop (a server that refuses
+    // this client's capabilities right after connecting).
+    int stableConnectionMs = 30000;
+    int slowRetryFloorMs = 30000;                 // such refusals (and busy servers) are retried no faster than this
 };
 
 class WindowRingSink;  // seamless_agent.cpp: IWindowFrameSink on rws::frame rings
@@ -204,6 +210,16 @@ struct SessionRt {
     bool haveDisplayResult = false;
     std::optional<vault::SecureBuffer> oneTimeSecret;  // projection transport: the one-time RFB password of this attach
     bool agentViaCompanion = false;               // seamless agent reached through the companion tunnel
+    // ADR 0011 tier 1 without a desktop session: the session's only transport is the companion's seamless
+    // tunnel (no worker). Decided at each connect (agentOnlyFor); `desktopRequested` = the user explicitly
+    // asked for the RDP/VNC desktop next to a tier-1 host (session.connect desktop=true), latched until an
+    // explicit disconnect.
+    bool agentOnly = false;
+    bool desktopRequested = false;
+    bool hadStableConnection = false;  // connected >= Options::stableConnectionMs since the last explicit connect
+    // seamless_mode "pending": the agent offers per-window capture, no frame decoded yet and no window to judge by.
+    bool agentOffersPerWindow = false;
+    bool perWindowSettled = false;  // a frame arrived, or the first window had its chance: the mode is known
 
     std::shared_ptr<seamless::AgentClient> agent;  // optional seamless-window agent (seamless_agent.cpp)
     std::string seamlessMode;     // effective: unsupported | region_carved | per_window_capture ("" = not probed)
@@ -493,6 +509,11 @@ private:
     static std::pair<std::string, std::uint16_t> targetOf(const v1::Endpoint& e, const v1::ConnectionProfile& p);
     // seamless agent (seamless_agent.cpp)
     void startAgent(SessionRt& s);
+    // Tier 1 (ADR 0011): true when the endpoint's session should be the companion seamless tunnel alone.
+    // `warn` (optional) is set when an RDP desktop session is opened although a tier-1 host is present.
+    bool agentOnlyFor(const v1::Endpoint& e, const v1::ConnectionProfile& p, bool desktopRequested, bool* warn = nullptr) const;
+    void beginAgentOnlyAttempt(SessionRt& s);
+    void agentOnlyDown(SessionRt& s, v1::ErrorCode code, const std::string& why, bool retryable);
     void stopAgent(SessionRt& s);
     void pollAgent(SessionRt& s);
     Status agentWindowCommand(SessionRt& s, const v1::WindowCommand& cmd);

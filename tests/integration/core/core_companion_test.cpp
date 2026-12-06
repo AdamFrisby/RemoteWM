@@ -1370,4 +1370,124 @@ TEST_F(SeamlessTest, PerWindowStreamsAndInputThroughCompanionTunnel) {
     if (!inputRan_) GTEST_SKIP() << "the shared agent was full or another controller owns its input (streams verified where possible; input part not run)";
 }
 
+// ADR 0011 tier 1 without a desktop session: an endpoint whose companion granted `seamless` and whose profile is
+// RDP is served by the companion's seamless tunnel ALONE (no worker: on client Windows an RDP login would take over
+// the console rws-host captures). Windows, pixels and input arrive through the tunnel; losing the companion is a
+// transport loss with the usual reconnect; `session.connect desktop=true` opens the desktop session too, with a
+// warning.
+TEST_F(SeamlessTest, TierOneHostWithoutDesktopSessionUsesOnlyTheSeamlessTunnel) {
+    if (!QFile::exists(binDir() + "/rws-companion")) GTEST_SKIP() << "rws-companion not built";
+    if (!PrivateDesktop::available()) GTEST_SKIP() << "private Xvfb desktop / agent not available";
+    PrivateDesktop desk;
+    ASSERT_TRUE(desk.start()) << "private Xvfb desktop / agent did not start";
+    desk.xterm("rws@tier1-a", "60x12+20+40", "sleep 600");
+    desk.xterm("rws@tier1-b", "50x10+500+300", "sleep 600");
+    ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
+    auto legacy = std::make_unique<ApiClient>(core_->socketPath());
+    ASSERT_TRUE(legacy->connectAndHello());
+    ASSERT_EQ(legacy->request(subscribeRequest(true, false, false)).error().code(), v1::ERROR_CODE_OK);
+    startCompanion(R"("seamless":{"agent_tcp_port":)" + std::to_string(desk.port()) + "}");
+    if (HasFatalFailure()) return;
+    const std::string comp = enrol("health,seamless", {"seamless"});
+    // The mock worker stands in for RDP (mock.caps_protocol=rdp): by default it must NOT be launched.
+    auto ep = addEndpoint("win-host", {{"mock.caps_protocol", "rdp"}}, {}, [&](v1::Endpoint& e) { e.set_companion_id(comp); });
+    const auto workersBefore = client_->counter("workers_launched");
+    std::string sid = connect(ep);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 30000)) << seamlessDetail(ep) << "\n" << seamlessLog();
+    EXPECT_EQ(client_->counter("workers_launched"), workersBefore) << "no RDP/VNC worker for a tier-1 host by default";
+    EXPECT_GE(client_->counter("agent_only_connected"), 1);
+    {
+        v1::ClientToCore req;
+        req.mutable_get_endpoint()->set_id(ep.id());
+        const auto st = client_->request(req).get_endpoint().endpoint().status();
+        EXPECT_EQ(st.tier(), "rws_host");
+        EXPECT_EQ(st.seamless_source(), "agent");
+        EXPECT_NE(st.seamless_detail().find("no desktop session"), std::string::npos) << st.seamless_detail();
+    }
+    EXPECT_EQ(client_->session(sid)->surfaces_size(), 0) << "no desktop surface without a desktop session";
+    // Freshness follows the windows' frames (there is no desktop frame): live once a window was streamed.
+    EXPECT_TRUE(waitFor([&] { const auto f = client_->session(sid)->freshness(); return f == "live" || f == "quiet_live"; }, 20000))
+        << client_->session(sid)->freshness();
+    // Windows with their own surfaces, input injected through the agent; disconnect withdraws everything.
+    exercise(sid, ep, *legacy, true, true);
+    if (HasFatalFailure()) return;
+    EXPECT_EQ(client_->counter("workers_launched"), workersBefore);
+
+    // Losing the companion is a transport loss: Reconnecting, then back by itself when it returns.
+    sid = connect(ep);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 30000)) << seamlessLog();
+    ASSERT_TRUE(waitFor([&] { return client_->session(sid)->windows_size() >= 2; }, 20000));
+    stopCompanion();
+    ASSERT_TRUE(waitFor([&] {
+        auto s = client_->session(sid);
+        return s && (s->state() == v1::SESSION_STATE_RECONNECTING || s->state() == v1::SESSION_STATE_PROBING);
+    }, 15000)) << v1::SessionState_Name(client_->session(sid)->state());
+    startCompanion(R"("seamless":{"agent_tcp_port":)" + std::to_string(desk.port()) + "}");
+    if (HasFatalFailure()) return;
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 60000)) << seamlessLog();
+    EXPECT_TRUE(waitFor([&] { return client_->session(sid)->windows_size() >= 2; }, 20000));
+    EXPECT_EQ(client_->counter("workers_launched"), workersBefore);
+    ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
+
+    // Explicit request: the desktop session is opened too, with a warning about the console.
+    const std::size_t mark = client_->events().size();
+    auto r = client_->invoke("session.connect", {{"endpoint", uuid(ep.id())}, {"desktop", "true"}});
+    ASSERT_EQ(r.error().code(), v1::ERROR_CODE_OK) << r.error().message();
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 30000));
+    EXPECT_EQ(client_->counter("workers_launched"), workersBefore + 1);
+    EXPECT_TRUE(client_->waitEvent(
+        [](const v1::StateEvent& e) { return e.has_notification() && e.notification().text().find("takes over the") != std::string::npos; }, mark, 5000));
+    ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
+}
+
+// Linux VM finding 6: a connected agent offering per-window capture on a desktop with no window yet is "pending",
+// not region_carved (nothing could have been streamed); the first window's first frame makes it per_window_capture.
+TEST_F(SeamlessTest, SeamlessModeIsPendingUntilAWindowWasStreamed) {
+    if (!PrivateDesktop::available()) GTEST_SKIP() << "private Xvfb desktop / agent not available";
+    PrivateDesktop desk;
+    ASSERT_TRUE(desk.start());
+    ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
+    auto ep = addEndpoint("empty-desk", {{"seamless_agent", "tcp:" + std::to_string(desk.port())}});
+    const std::string sid = connect(ep);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    ASSERT_TRUE(waitFor([&] { return client_->session(sid)->seamless_protocol() >= 2; }, 15000)) << seamlessLog();
+    pump(500);
+    ASSERT_EQ(client_->session(sid)->windows_size(), 0) << "openbox alone maps no window";
+    {
+        EXPECT_EQ(client_->session(sid)->seamless_mode(), "pending");
+        v1::ClientToCore req;
+        req.mutable_get_endpoint()->set_id(ep.id());
+        EXPECT_EQ(client_->request(req).get_endpoint().endpoint().status().seamless_mode(), "pending");
+    }
+    desk.xterm("rws@first", "40x8+30+30", "sleep 600");
+    EXPECT_TRUE(waitFor([&] { return client_->session(sid)->seamless_mode() == "per_window_capture"; }, 20000))
+        << client_->session(sid)->seamless_mode();
+    ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
+}
+
+// An endpoint with no connection profile at all is usable through its tier-1 companion.
+TEST_F(SeamlessTest, TierOneHostWithoutAnyConnectionProfile) {
+    if (!QFile::exists(binDir() + "/rws-companion")) GTEST_SKIP() << "rws-companion not built";
+    if (!PrivateDesktop::available()) GTEST_SKIP() << "private Xvfb desktop / agent not available";
+    PrivateDesktop desk;
+    ASSERT_TRUE(desk.start());
+    desk.xterm("rws@noprofile", "60x12+20+40", "sleep 600");
+    ASSERT_EQ(client_->request(subscribeRequest(true, true, true)).error().code(), v1::ERROR_CODE_OK);
+    startCompanion(R"("seamless":{"agent_tcp_port":)" + std::to_string(desk.port()) + "}");
+    if (HasFatalFailure()) return;
+    const std::string comp = enrol("health,seamless", {"seamless"});
+    auto ep = addEndpoint("host-only", {}, {}, [&](v1::Endpoint& e) {
+        e.clear_profiles();
+        e.set_companion_id(comp);
+    });
+    const std::string sid = connect(ep);
+    ASSERT_FALSE(sid.empty());
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 30000)) << seamlessLog();
+    EXPECT_TRUE(waitFor([&] { return client_->session(sid)->windows_size() >= 1; }, 20000));
+    ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
+}
+
 }  // namespace

@@ -1172,6 +1172,9 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
                     {S("state"), state},
                     {S("stateDetail"), detail},
                     {S("freshness"), fresh},
+                    // What core says regardless of a mapped desktop ring: windows with surfaces of their own
+                    // (a tier-1 host without a desktop session has no desktop surface at all, ADR 0011).
+                    {S("windowFreshness"), s ? freshnessOf(*s, true) : fresh},
                     {S("stale"), s && s->stale()},
                     {S("acceptsInput"), connected && s && isLive(s->state()) && !shielded()},
                     {S("trustZone"), zoneName(e.trust_zone(), e.trust_zone_name())},
@@ -1586,6 +1589,10 @@ void CoreBackend::rebuild() {
                 if (surface.isEmpty() && su.source && su.sessionId == w.session_id() && su.windowId == 0 &&
                     su.projectionId.empty())
                     surface = surfaceKey(sid);
+        // Nothing to show it from: no surface of its own yet and no desktop to crop (a tier-1 host reached without
+        // an RDP/VNC session, ADR 0011). It appears with its first frame; a minimised one keeps its task bar entry.
+        if (surface.isEmpty() && !(w.state_flags() & v1::WINDOW_STATE_FLAG_MINIMIZED))
+            continue;
         // Parent: the one the agent names; else, for a popup, the top-level window of the session it overlaps most
         // (override-redirect menus carry no parent), preferring the remote-focused one.
         QString parent;
@@ -3288,7 +3295,10 @@ void CoreBackend::requestAppsPage(const std::string& endpointId, quint32 offset,
         if (r.error().code() != v1::ERROR_CODE_OK) {
             cat.pending = false;
             cat.loading.clear();
-            emit notification(S("warn"), S("Applications"), errorText(r.error()));
+            // An endpoint that cannot list applications (agentless, agent not connected) is shown as such in the
+            // start menu's machine list; asking for every endpoint's catalogue must not toast once per endpoint.
+            if (r.error().code() != v1::ERROR_CODE_UNAVAILABLE && r.error().code() != v1::ERROR_CODE_UNSUPPORTED)
+                emit notification(S("warn"), S("Applications"), errorText(r.error()));
             emit appsChanged(hexId(endpointId));  // the cached list (possibly empty) stands
             return;
         }

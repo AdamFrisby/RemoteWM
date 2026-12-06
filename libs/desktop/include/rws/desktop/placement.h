@@ -83,4 +83,10 @@ struct PlacementDecision {
 PlacementDecision decidePlacement(const std::vector<Placement>& history, const WindowKey& key,
                                   const PlacementContext& ctx);
 
+// Where a transient (a dialog of `parentFrame`'s window) opens: centred over its parent, then moved so that the
+// whole frame lies inside the work area of the display that shows most of the parent (Linux VM finding 2: Mousepad's
+// "Save As", larger than room was left of its parent, opened at x = -108). A frame larger than the work area is
+// pinned to the work area's top-left corner (its title bar stays reachable). Returns the frame's top-left.
+Point placeTransient(const Rect& parentFrame, Size outer, const std::vector<Display>& displays) noexcept;
+
 }  // namespace rws::desktop

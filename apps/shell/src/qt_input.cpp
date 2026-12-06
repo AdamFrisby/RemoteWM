@@ -121,6 +121,20 @@ int usageToQtKey(Usage u) {
     return Qt::Key_unknown;
 }
 
+QKeyCombination usChordForChar(char32_t c) {
+    for (const bool shift : {false, true})
+        for (std::uint16_t id = 0x04; id <= 0x38; ++id) {  // letters, digits, Enter..Slash (the US main block)
+            const Usage u = hidKey(id);
+            if (input::usLayoutChar(u, shift) != c)
+                continue;
+            const int key = usageToQtKey(u);
+            if (key == Qt::Key_unknown)
+                continue;
+            return QKeyCombination(shift ? Qt::ShiftModifier : Qt::NoModifier, static_cast<Qt::Key>(key));
+        }
+    return QKeyCombination(Qt::NoModifier, Qt::Key_unknown);
+}
+
 Usage usageForEvent(const QKeyEvent& ev) {
 #if defined(Q_OS_LINUX)
     if (ev.nativeScanCode() != 0)

@@ -803,6 +803,8 @@ void Core::registerCommands() {
     handlers_["session.connect"] = [=, this](const Args& a, ResultMap* r) -> Status {
         auto e = endpointArg(a);
         if (!e) return std::unexpected(e.error());
+        if (auto d = a.find("desktop"); d != a.end() && d->second == "true")  // tier 1: open the RDP/VNC desktop too
+            if (auto sr = ensureSession(**e); sr && (*sr)->sm.state() == session::SessionState::Offline) (*sr)->desktopRequested = true;
         auto st = connectEndpoint(**e, true);
         if (st)
             if (auto* s = sessionForEndpoint((*e)->id())) (*r)["session"] = s->id.toString();
@@ -813,6 +815,8 @@ void Core::registerCommands() {
         if (!e) return std::unexpected(e.error());
         const v1::Endpoint copy = **e;
         if (auto* s = sessionForEndpoint(copy.id())) disconnectSession(*s, v1::DISCONNECT_REASON_USER);
+        if (auto d = a.find("desktop"); d != a.end() && d->second == "true")
+            if (auto sr = ensureSession(copy)) (*sr)->desktopRequested = true;
         return connectEndpoint(copy, true);
     };
     handlers_["session.disconnect"] = [=, this](const Args& a, ResultMap*) -> Status {

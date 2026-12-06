@@ -568,13 +568,10 @@ void DesktopController::syncWindows() {
                 continue;
             }
             if (const D::Window* p = parent.isEmpty() ? nullptr : m_model.find(str(parent))) {
-                // A dialog opens centred over its parent and shares its desktop.
+                // A dialog opens centred over its parent, wholly inside the work area, and shares its desktop.
                 const D::Rect pf = m_model.frameRect(*p);
                 const D::Size outer = m_model.frameMetrics().outer(shared.size);
-                w.pos =
-                    D::clampToReachable({pf.x + (pf.w - outer.w) / 2, pf.y + (pf.h - outer.h) / 2, outer.w, outer.h},
-                                        m_model.displays(), m_model.frameMetrics().title)
-                        .topLeft();
+                w.pos = D::placeTransient(pf, outer, m_model.displays());
                 w.desktop = p->desktop;
                 w.sticky = p->sticky;
                 w.display = p->display;
@@ -708,8 +705,8 @@ QVariantMap DesktopController::windowRow(const D::Window& w, int z) const {
     const D::Rect f = m_model.frameRect(w), area = m_model.contentRect(w);
     const D::Presentation p = m_model.presentation(w);
     const QVariantMap ep = m_backend->endpoint(endpointId);
-    const QString fresh = ep.value(S("freshness")).toString();
     const bool own = src.value(S("pixelSource")).toString() == S("surface");
+    const QString fresh = ep.value(own && ep.contains(S("windowFreshness")) ? S("windowFreshness") : S("freshness")).toString();
     return QVariantMap{{S("id"), id},
                        {S("endpointId"), endpointId},
                        {S("endpointName"), endpointName(endpointId, src)},

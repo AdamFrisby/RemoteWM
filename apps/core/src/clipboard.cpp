@@ -253,6 +253,24 @@ std::uint64_t Core::askClipboardConfirmation(const clipboard::PasteOutcome& out,
 }
 
 Status Core::pasteToSession(SessionRt& s, clipboard::EntryId entry, bool confirmed, ResultMap* result) {
+    // The worker drops what its clipboard channel may not carry (direction off / from-remote only): refuse here,
+    // with the reason, instead of counting a delivery that never happens (Linux VM finding 4).
+    {
+        v1::ClipboardPolicy policy = s.profile.clipboard_policy();
+        applyZoneClipboardPolicy(s, &policy);
+        const bool toRemote = policy.direction() == v1::CLIPBOARD_DIRECTION_TO_REMOTE || policy.direction() == v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL;
+        if (s.agentOnly || !s.worker || !toRemote) {
+            count("clipboard_paste_refused_channel_off");
+            (*result)["status"] = "refused";
+            (*result)["accepted"] = "false";
+            return fail(ErrorCode::Unsupported,
+                        s.agentOnly || !s.worker ? "this endpoint has no clipboard channel (no RDP/VNC session)"
+                        : policy.direction() == v1::CLIPBOARD_DIRECTION_FROM_REMOTE
+                            ? "the clipboard of this endpoint only copies from it (setting from-remote): pastes into it are off"
+                            : "the clipboard of this endpoint is off: pastes into it are not delivered (the endpoint's clipboard "
+                              "setting must be to-remote or both)");
+        }
+    }
     clipboard::PasteTarget target{persist::idFromBytes<EndpointId>(s.endpointKey), s.id, zoneOf(s.endpointKey)};
     // Rich formats (HTML, images) of a remote offer travel only within one trust zone, and only
     // between zones that allow rich content at all; text follows the trust matrix as always.

@@ -233,10 +233,12 @@ public:
                 sendChord(window, kc, false, true);
         } else if (verb == QLatin1String("text")) {
             for (const QChar c : rest) {
-                const bool upper = c.isUpper();
-                const int key = c.isLetter() ? c.toUpper().unicode() : c.unicode();
-                sendChord(window,
-                          QKeyCombination(upper ? Qt::ShiftModifier : Qt::NoModifier, static_cast<Qt::Key>(key)));
+                // The US-layout key and Shift state that type it ('!' is Shift+1, not "1"); anything else as before.
+                QKeyCombination chord = rws::shell::usChordForChar(c.unicode());
+                if (chord.key() == Qt::Key_unknown)
+                    chord = QKeyCombination(c.isUpper() ? Qt::ShiftModifier : Qt::NoModifier,
+                                            static_cast<Qt::Key>(c.isLetter() ? c.toUpper().unicode() : c.unicode()));
+                sendChord(window, chord);
             }
         } else if (verb == QLatin1String("type") || verb == QLatin1String("typefile")) {
             // Text for the focused native text field, character by character (any characters, no key mapping).

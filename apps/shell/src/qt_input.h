@@ -20,6 +20,9 @@ namespace rws::shell {
 input::Usage usageForEvent(const QKeyEvent& ev);
 input::Usage qtKeyToUsage(int qtKey);
 int usageToQtKey(input::Usage usage);  // Qt::Key_unknown when there is no equivalent
+// The key that types `c` on a US layout, with Shift when needed ('!' -> Shift+1, '>' -> Shift+Period, 'A' -> Shift+A).
+// Key_unknown when no key of the main block types it. Used by the --script `text` verb.
+QKeyCombination usChordForChar(char32_t c);
 std::uint32_t toMods(Qt::KeyboardModifiers mods);
 Qt::KeyboardModifiers toQtMods(std::uint32_t mods);
 // Full conversion. Text without a physical key becomes committed text (usage 0 + unicode scalar).

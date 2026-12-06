@@ -622,6 +622,50 @@ TEST_F(CoreFeatureTest, RebootReconnectsToSameTileWithStaleStateAndRemoteLockPas
     ASSERT_TRUE(waitFor([&] { return !client_->session(sid)->remote_locked(); }));
 }
 
+// Linux VM finding 9: after the KDE VM rebooted, Krfb answered but refused (portal consent pending) and core left
+// the endpoint OFFLINE for good; a manual connect worked at once. A refusal while reconnecting a session that had
+// been stably connected is retried at the slow cadence; one right after a fresh connect that never worked stably
+// (a server refusing this client's capabilities, e.g. KRdp without H.264) still ends OFFLINE with the reason.
+TEST_F(CoreFeatureTest, RefusalWhileReconnectingAfterAStableConnectionIsRetriedNotFinal) {
+    tune_ = [](core::Options& o) {
+        o.stableConnectionMs = 600;
+        o.slowRetryFloorMs = 300;
+    };
+    stopCore();
+    startCore();
+    subscribe(false);
+    const std::string down = path("krfb-down"), refuse = path("krfb-refuse"), ctl = path("krfb.ctl");
+    auto ep = addEndpoint("krfb", {{"mock.unreachable_file", down}, {"mock.refuse_file", refuse}, {"mock.control_file", ctl},
+                                   {"mock.caps_protocol", "vnc"}});
+    const std::string sid = connect(ep);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    pump(900);  // a stable connection
+    // Reboot: unreachable, then the server answers but refuses (not retryable), then it shares again.
+    { std::ofstream(down) << "down"; }
+    control(ctl, "drop");
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_RECONNECTING));
+    { std::ofstream(refuse) << "consent pending"; }
+    std::remove(down.c_str());
+    ASSERT_TRUE(waitFor([&] { return client_->counter("reconnect_refusals_retried") >= 2; }, 15000))
+        << v1::SessionState_Name(client_->session(sid)->state()) << " " << client_->session(sid)->last_error().message();
+    EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_RECONNECTING) << "never OFFLINE while it may come back";
+    std::remove(refuse.c_str());
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_CONNECTED_BACKGROUND, 15000)) << "back without a manual connect";
+    ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", "krfb"}}).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_TRUE(client_->waitState(sid, v1::SESSION_STATE_OFFLINE));
+
+    // A server that refuses right after a fresh connect (never stable): terminal, explained, no retry loop.
+    auto krdp = addEndpoint("krdp", {{"mock.refuse_after_ms", "100"}, {"mock.caps_protocol", "rdp"}});
+    const std::string sk = connect(krdp);
+    ASSERT_TRUE(client_->waitState(sk, v1::SESSION_STATE_OFFLINE, 15000)) << v1::SessionState_Name(client_->session(sk)->state());
+    EXPECT_EQ(client_->session(sk)->last_error().code(), v1::ERROR_CODE_UNSUPPORTED);
+    EXPECT_FALSE(client_->session(sk)->last_error().message().empty());
+    const auto launched = client_->counter("workers_launched");
+    pump(1500);
+    EXPECT_EQ(client_->session(sk)->state(), v1::SESSION_STATE_OFFLINE);
+    EXPECT_EQ(client_->counter("workers_launched"), launched) << "no reconnect loop";
+}
+
 // ---------------------------------------------------------------- 4. audio
 
 TEST_F(CoreFeatureTest, AudioPolicyDirectivesFollowFocusPinMixMuteAndLock) {
@@ -723,7 +767,10 @@ TEST_F(CoreFeatureTest, ClipboardBrokerEndToEnd) {
     auto mk = [&](const char* name, v1::TrustZone zone) {
         return addEndpoint(name, {{"mock.control_file", path((std::string(name) + ".ctl").c_str())},
                                   {"mock.record_file", path((std::string(name) + ".rec").c_str())}},
-                           {}, [&](v1::Endpoint& e) { e.set_trust_zone(zone); });
+                           {}, [&](v1::Endpoint& e) {
+                               e.set_trust_zone(zone);
+                               e.mutable_profiles(0)->mutable_clipboard_policy()->set_direction(v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL);
+                           });
     };
     auto A = mk("A", v1::TRUST_ZONE_WORK), B = mk("B", v1::TRUST_ZONE_WORK), P = mk("P", v1::TRUST_ZONE_RESTRICTED),
          Q = mk("Q", v1::TRUST_ZONE_PERSONAL);
@@ -853,6 +900,27 @@ TEST_F(CoreFeatureTest, ClipboardBrokerEndToEnd) {
     // With the controller in the personal zone, Work -> controller is denied.
     ASSERT_EQ(client_->invoke("policy.set", {{"key", "controller_trust_zone"}, {"value", "personal"}}).error().code(), v1::ERROR_CODE_OK);
     EXPECT_EQ(client_->request(get).error().code(), v1::ERROR_CODE_PERMISSION_DENIED);
+
+    // Linux VM finding 4: an endpoint whose clipboard channel is off (the default) or from-remote only is refused
+    // with the reason, never counted as delivered (the worker would drop the data).
+    for (const auto dir : {v1::CLIPBOARD_DIRECTION_DISABLED, v1::CLIPBOARD_DIRECTION_FROM_REMOTE}) {
+        const std::string name = dir == v1::CLIPBOARD_DIRECTION_DISABLED ? "OFF" : "RO";
+        auto off = addEndpoint(name, {{"mock.record_file", path((name + ".rec").c_str())}}, {},
+                               [&](v1::Endpoint& e) { e.mutable_profiles(0)->mutable_clipboard_policy()->set_direction(dir); });
+        const std::string sOff = connect(off);
+        ASSERT_TRUE(client_->waitState(sOff, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+        focus(sOff);
+        const auto delivered = client_->counter("clipboard_paste_delivered");
+        auto refused = client_->invoke("clipboard.paste");
+        EXPECT_EQ(refused.error().code(), v1::ERROR_CODE_UNSUPPORTED) << name;
+        EXPECT_NE(refused.error().message().find(dir == v1::CLIPBOARD_DIRECTION_DISABLED ? "is off" : "from-remote"), std::string::npos)
+            << refused.error().message();
+        EXPECT_EQ(client_->counter("clipboard_paste_delivered"), delivered) << "a refused paste is not a delivery";
+        pump(200);
+        EXPECT_FALSE(received(name.c_str(), T2));
+    }
+    EXPECT_GE(client_->counter("clipboard_paste_refused_channel_off"), 2);
+    focus(sB);
 
     // Controller lock clears the history; nothing is pasteable afterwards.
     core_->handleControllerLock(true);

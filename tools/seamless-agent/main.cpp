@@ -57,6 +57,7 @@
 #include "rws/transfer/messages.h"
 #include "stats.h"
 #include "transfers.h"
+#include "window_filter.h"
 #include "x11.h"
 
 using namespace rws::seamless;
@@ -191,7 +192,14 @@ DesktopSnapshot collect(X& x, Icons& icons, AppCatalogue& catalogue) {
         s.windows.push_back(std::move(w));
     }
     // Unmanaged (override-redirect) viewable root children: menus, popups, tooltips. Root children are
-    // returned bottom-to-top; they are placed above all managed windows.
+    // returned bottom-to-top; they are placed above all managed windows. Window-manager internals, parked
+    // off-screen helpers and tiny windows are not popups (window_filter.h).
+    const std::uint32_t idMask = xcb_get_setup(x.c)->resource_id_mask;
+    std::uint32_t wmBase = 0;
+    if (auto check = x.prop32(x.root, x.atom("_NET_SUPPORTING_WM_CHECK"), 1); !check.empty() && check[0] != 0) {
+        const auto self = x.prop32(check[0], x.atom("_NET_SUPPORTING_WM_CHECK"), 1);
+        if (!self.empty() && self[0] == check[0]) wmBase = check[0] & ~idMask;  // a live check window, not a stale id
+    }
     if (auto tree = own(xcb_query_tree_reply(x.c, xcb_query_tree(x.c, x.root), nullptr))) {
         const xcb_window_t* kids = xcb_query_tree_children(tree.get());
         const int n = xcb_query_tree_children_length(tree.get());
@@ -199,9 +207,19 @@ DesktopSnapshot collect(X& x, Icons& icons, AppCatalogue& catalogue) {
         for (int i = 0; i < n && popups < 32 && s.windows.size() < lim.maxWindows; ++i) {
             if (seen.contains(kids[i]) || x.internal.contains(kids[i])) continue;
             auto attrs = own(xcb_get_window_attributes_reply(x.c, xcb_get_window_attributes(x.c, kids[i]), nullptr));
-            if (!attrs || !attrs->override_redirect || attrs->map_state != XCB_MAP_STATE_VIEWABLE) continue;
+            if (!attrs || !attrs->override_redirect || attrs->map_state != XCB_MAP_STATE_VIEWABLE ||
+                attrs->_class != XCB_WINDOW_CLASS_INPUT_OUTPUT)
+                continue;
             RemoteWindow w;
-            if (!describe(x, kids[i], false, w, icons, catalogue) || w.rect.w <= 1 || w.rect.h <= 1) continue;
+            if (!describe(x, kids[i], false, w, icons, catalogue)) continue;
+            rws::agent::UnmanagedFacts facts;
+            facts.rect = w.rect;
+            facts.rootWidth = s.desktopWidth;
+            facts.rootHeight = s.desktopHeight;
+            facts.type = w.type;
+            facts.clientBase = kids[i] & ~idMask;
+            facts.wmClientBase = wmBase;
+            if (rws::agent::ignoreUnmanaged(facts)) continue;
             w.stacking = stack++;
             s.windows.push_back(std::move(w));
             ++popups;
