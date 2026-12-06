@@ -1,6 +1,6 @@
 # ADR 0016: Windows controller
 
-Status: accepted (2026-12-07), implementation in progress (phases below). Builds on ADR 0001 (C++23 + Qt 6),
+Status: accepted (2026-12-07); phases 1 and 2 built and verified, phase 3 partly (installer, CI job) — see "As built". Builds on ADR 0001 (C++23 + Qt 6),
 0002 (process per session), 0005 (vault), 0007 (local-first), 0012 (file drag and drop), 0013 (native stream).
 
 ## Context
@@ -145,3 +145,57 @@ unsigned per-user installs.
 - Tests that exercise POSIX-only behaviour (fork, `SCM_RIGHTS` edge cases, memfd seals) are Linux-only; their
   Windows counterparts test the handle broker and section validation.
 - Shipping a Windows build makes code signing and SmartScreen reputation a product concern (decision 5).
+
+## As built (2026-12-07)
+
+### What runs on Windows
+
+| Piece | State |
+|---|---|
+| SDK | `scripts/winsdk.sh sdk`: llvm-mingw 20261104 (Clang 23), Qt 6.10.2 `win64_llvm_mingw` + `linux_gcc_64` host tools, 15 sha256-pinned libraries cross-built into `$REMOTEWM_WIN_SDK/prefix` (FreeRDP / FFmpeg as DLLs, the rest static). Tools image `docker/win.Dockerfile` (Ubuntu 26.04 + protoc 3.21.12 + Wine 10). |
+| Build | `scripts/winsdk.sh configure && build`: every library, `remotewm-core`, `remotewm`, `remotewm-shell`, `remotewm-{vnc,rdp,stream}-worker`, `remotewm-setup`, with `-Werror`. Linux builds are unchanged (Windows code is `*_win.cpp` / `#ifdef _WIN32`). |
+| Unit tests | 26 test binaries: all pass under Wine (`scripts/winsdk.sh test`) and natively on Windows 11 (`tests/windows/run-tests.ps1`, VM clone, 2026-12-07). Linux-only tests (fork, `SCM_RIGHTS`, memfd seals, XDG autostart, D-Bus Leader) are compiled out on Windows; Windows counterparts were added (`ipc_win_tests`, `credential_delivery_win_test`, `FrameRingSection.*`, `PassphraseTest.DpapiSealUnsealEraseAndTamper`, `AtomicTest.WindowsPrivateDacl`). |
+| Controller | Windows 11 (26300) clone of `clean`, user `rwsuser`, against the Linux VMs through QEMU's host gateway 10.0.2.2: tiles mode with the XFCE VM over VNC (x11vnc, VncAuth) — click into the tile, open a terminal, burst-typed `echo 'Hello from Windows: AbC >x !Y #1 {z}'` arrived byte-exact; RDP to xrdp (TLS identity review → trust, NLA, live frames); Desktop mode with the XFCE seamless agent (per-window capture, framed `xfce4-terminal`, typing exact); the Win key and Alt+Tab reach RemoteWM (its launcher / window switcher) instead of Windows' Start menu / task switcher; a file dragged from the Windows desktop (Explorer) onto the remote terminal crossed the trust-zone confirmation and arrived (content checked on the VM); the native stream (companion enrolled over mTLS from Windows, scope `stream`, UDP + tiles-zstd from a Linux `remotewm-stream-host` on an Xvfb display) live in a tile with exact typing. Evidence: `/mnt/data/RemoteWM/shots/wctl-*.png`. |
+| Security | Core-brokered handles over named pipes (pipe DACL = user, SID check both ways, remote clients refused); worker job object + Low integrity confirmed (`worker.sandbox integrity=low` in core's log); vault created with the DPAPI sealer on first `credential set`; credentials delivered through the anonymous one-shot pipe. |
+| Installer | `scripts/winsdk.sh installer` → `remotewm-setup.exe` (~70 MB: stub + zip + footer). Per user, no administrator: `%LOCALAPPDATA%\Programs\RemoteWM`, Start-menu shortcut, Apps entry, `HKCU\…\Run\RemoteWM Core`, starts core + shell; `--uninstall [--purge] [--quiet]` keeps `%LOCALAPPDATA%\RemoteWM` (database, DPAPI-sealed vault) unless `--purge`. Verified install → run → uninstall → reinstall in the VM. |
+| CI | `.github/workflows/windows-controller.yml`: cross-build on `ubuntu-latest` (SDK cached by the hash of `scripts/winsdk.sh`), unit tests under Wine, artifacts (`RemoteWM-win64.zip`, `remotewm-setup.exe`), then the same test binaries natively on `windows-latest`. |
+
+### Deviations and gaps (follow-ups)
+
+- **Qt's pipe buffers**: `QLocalSocket` keeps its own read / write buffers, which are not zeroised; RemoteWM wipes its
+  own copies (sensitive frames, decoded chunks). A custom overlapped-pipe transport would close this.
+- **Shell's section access**: core relays the section handle with the access the worker created it with
+  (`DUPLICATE_SAME_ACCESS`), not a reduced `MAP_READ | MAP_WRITE | QUERY` set. Size immutability (the property the
+  seals give) holds regardless; restricting rights is a small change in core's surface relay.
+- **Worker sandbox**: job object + Low IL + process-creation policies, not yet AppContainer. RDP drive redirection
+  writes into `%LOCALAPPDATA%\RemoteWM\transfer\…`, which a Low-IL worker cannot write: the folder needs a Low
+  mandatory label (or brokering) before drive redirection works on Windows. Untested.
+- **Stream worker**: UDP transport and the lossless tile codecs only. No QUIC (ngtcp2 built, not linked) and no
+  H.264 / HEVC / AV1 decode yet (FFmpeg LGPL-only with D3D11VA builds with `scripts/winsdk.sh deps ffmpeg`, not linked).
+  Measured from the Windows VM against the lab sender (1280x720, tiles-zstd): decode 0.12 ms / frame, shell → core →
+  worker input routing 0.41 ms average (2.0 ms max), worker input handling 0.30 ms.
+- **Drag and drop**: drop-in from Explorer works (Qt's `CF_HDROP` → file URLs → staged transfer; core now accepts
+  Windows absolute paths). Drag-out to Explorer (copy fallback / virtual files) not done.
+- **Key codes**: the shell's `platform_scancode` field is an XKB keycode on the wire; on Windows it is derived from the
+  HID usage (Windows set-1 codes are another numbering and garbled typing into the stream / agent).
+- **Linux desktop integration with no Windows equivalent yet**: start-shell-at-login toggle (installer starts core at
+  sign-in only), global Leader while unfocused (D-Bus portal on Linux; `RegisterHotKey` would do it), problem-report
+  bundle (`tar`), single-instance shell.
+- **Probes**: Windows retransmits a SYN answered by RST for ~2 s; reachability probes switch SYN retransmission off
+  (`SIO_TCP_INITIAL_RTO`) so a closed port reads "refused" as on Linux.
+- **Wine** (CI) differs from Windows in DPAPI (no MAC: the tamper assertion runs natively only), file ACLs (adds a
+  SYSTEM ACE: SYSTEM and Administrators ACEs are accepted on private files, like root on POSIX) and lacks
+  `GetNamedPipeClientComputerNameW` (resolved at run time).
+- **Bug found on the way (Linux too)**: core drained worker stderr with `canReadLine()` on the *stdout* read channel, so
+  worker log lines were never read and a chatty worker (FreeRDP) blocked once the pipe filled; fixed with
+  `setReadChannel(StandardError)`.
+
+### Needs a decision (user)
+
+- **Code signing**: unsigned `remotewm-setup.exe` gets SmartScreen's "Windows protected your PC" (More info → Run
+  anyway) until it builds reputation, and some managed machines block unsigned per-user installs. Options: an
+  OV/EV Authenticode certificate or Azure Trusted Signing (signing would be one more `scripts/winsdk.sh` step and a
+  CI secret). MSIX only makes sense once a certificate exists.
+- **OpenH264 on Windows**: FreeRDP uses Windows' Media Foundation H.264 decoder first (licensed with Windows);
+  Cisco's `openh264.dll` is only needed for streams MF refuses (e.g. KRdp's level-6.1 SPS, which our FreeRDP patch
+  clamps for OpenH264 only). Shipping a "download Cisco's binary" step like Linux is optional.

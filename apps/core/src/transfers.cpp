@@ -14,6 +14,7 @@
 #include "core.h"
 #include "persist.h"
 #include "remotewm/base/log.h"
+#include "remotewm/base/platform.h"
 #include "remotewm/transfer/messages.h"
 #include "remotewm/transfer/sanitize.h"
 
@@ -815,7 +816,12 @@ struct TransferOps {
             fillParty(c, t.t.mutable_source(), {}, {}, 0);
             std::vector<std::string> paths;
             for (const auto& p : req.local_paths()) {
-                if (p.empty() || p.front() != '/' || p.find('\0') != std::string::npos) {
+#ifdef _WIN32  // C:\... / C:/... / \\server\share\... (UTF-8: the executables use the UTF-8 code page)
+                const bool absolute = !p.empty() && platform::pathFromUtf8(p).is_absolute();
+#else
+                const bool absolute = !p.empty() && p.front() == '/';
+#endif
+                if (!absolute || p.find('\0') != std::string::npos) {
                     refuse(c, t, "bad_path", "Only local files can be dropped");
                     return &t;
                 }

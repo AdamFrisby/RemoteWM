@@ -833,10 +833,13 @@ int main(int argc, char** argv) {
     remotewm::shell::QtInputPlatformAdapter adapter(fullscreen);
     // Host shortcuts (Alt+Tab, Meta, Alt+F4) reach a focused remote: on Wayland the compositor decides per window
     // (keyboard-shortcuts-inhibit; KWin grants it, and its own escape shortcut stays), so it is requested in windowed
-    // mode too. On X11 only in full-screen mode: there it is a real keyboard grab.
+    // mode too. On X11 only in full-screen mode: there it is a real keyboard grab. Windows (ADR 0016): the low-level
+    // hook only acts while the shell's own window is the foreground window, so windowed mode too.
     const bool waylandSession = QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+    const bool windowsSession = QGuiApplication::platformName() == QLatin1String("windows");
     shell.setPlatformAdapter(
-        &adapter, (fullscreen || cli.isSet(grabOpt) || (waylandSession && !screenshotMode)) && !cli.isSet(noGrabOpt));
+        &adapter, (fullscreen || cli.isSet(grabOpt) || ((waylandSession || windowsSession) && !screenshotMode)) &&
+                      !cli.isSet(noGrabOpt));
     shell.setFollowWindowActivation(!screenshotMode);
     app.installEventFilter(&shell);
 

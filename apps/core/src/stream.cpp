@@ -23,6 +23,7 @@
 #include "core.h"
 #include "remotewm/base/log.h"
 #include "remotewm/frame/frame_ring.h"
+#include "worker_sandbox.h"
 
 namespace remotewm::core {
 
@@ -85,7 +86,7 @@ bool Core::streamWantedFor(const v1::Endpoint& e, const v1::ConnectionProfile& p
     if (!comp->record.has(cc::Scope::Stream))
         return no("the endpoint's companion did not grant scope stream (re-enrol with --scopes ...,stream)");
     const QString dir = options_.workerDir.isEmpty() ? QCoreApplication::applicationDirPath() : options_.workerDir;
-    if (!QFileInfo(dir + "/remotewm-stream-worker").isExecutable())
+    if (!QFileInfo(workerExecutablePath(dir, "remotewm-stream-worker")).isExecutable())
         return no("remotewm-stream-worker is not installed next to remotewm-core");
     if (why)
         why->clear();

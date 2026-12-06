@@ -1,0 +1,90 @@
+# Windows controller (ADR 0016): cross-build on Linux with llvm-mingw + Qt's llvm-mingw build, unit tests under Wine,
+# then the same test binaries natively on windows-latest. The SDK (toolchain, Qt, third-party prefix) is cached by the
+# hash of the script that pins it.
+name: windows-controller
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: windows-controller-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REMOTEWM_WIN_SDK: ${{ github.workspace }}/.win-sdk/v1
+  REMOTEWM_WIN_BUILD: ${{ github.workspace }}/.win-build
+  JOBS: 4
+  MODULES: "libs/base;libs/domain;libs/frame;schemas/proto;libs/ipc;libs/layout;libs/input;libs/desktop;libs/storage;libs/vault;libs/network;libs/wol;libs/clipboard;libs/audio;libs/projection;libs/transfer;libs/seamless;libs/session;libs/render;libs/stream;workers/vnc;workers/rdp;workers/stream;apps/core;apps/cli;apps/companion;apps/shell;packaging/windows"
+
+jobs:
+  cross-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+      - uses: docker/setup-buildx-action@v3
+      - name: Build remotewm-dev image (layer cache)
+        uses: docker/build-push-action@v6
+        with:
+          context: docker
+          file: docker/dev.Dockerfile
+          tags: remotewm-dev
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build remotewm-win tools image
+        run: scripts/winsdk.sh image
+      - name: SDK cache
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: .win-sdk
+          key: win-sdk-${{ hashFiles('scripts/winsdk.sh', 'docker/llvm-mingw.cmake', 'third_party/patches/**') }}
+      - name: SDK (toolchain, Qt, third-party libraries)
+        run: scripts/winsdk.sh sdk
+      - name: ccache
+        uses: actions/cache@v4
+        with:
+          path: .cache/ccache-win
+          key: ccache-win-${{ github.sha }}
+          restore-keys: ccache-win-
+      - name: Configure
+        run: scripts/winsdk.sh configure -DCMAKE_BUILD_TYPE=Release -DREMOTEWM_MODULES="$MODULES"
+      - name: Build
+        run: scripts/winsdk.sh build
+      - name: Unit tests under Wine
+        run: scripts/winsdk.sh test -j4
+      - name: Deploy tree, zip and test bundle
+        run: |
+          scripts/winsdk.sh deploy
+          scripts/winsdk.sh zip
+          scripts/winsdk.sh installer
+          scripts/winsdk.sh testbundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remotewm-win64
+          path: .win-build/dist/
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remotewm-win64-tests
+          path: .win-build/testbundle/
+          retention-days: 3
+
+  native-tests:
+    needs: cross-build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: remotewm-win64-tests
+          path: testbundle
+      - name: Unit tests natively
+        shell: pwsh
+        run: ./testbundle/run-tests.ps1

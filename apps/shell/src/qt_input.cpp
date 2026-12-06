@@ -195,7 +195,13 @@ Qt::KeyboardModifiers toQtMods(std::uint32_t mods) {
 KeyEvent toKeyEvent(const QKeyEvent& ev, std::uint64_t nowNs) {
     KeyEvent k;
     k.usage = usageForEvent(ev);
+#if defined(Q_OS_WIN)
+    // The wire field is the XKB keycode of the physical key (worker_control.proto); Windows' set-1 scan codes are a
+    // different numbering, so send the XKB code of the HID usage instead (ADR 0016).
+    k.platformScancode = input::usageToXkbKeycode(k.usage).value_or(0);
+#else
     k.platformScancode = ev.nativeScanCode();
+#endif
     k.pressed = ev.type() == QEvent::KeyPress;
     k.repeat = ev.isAutoRepeat();
     k.timeNs = nowNs;

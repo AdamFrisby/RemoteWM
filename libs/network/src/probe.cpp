@@ -1,5 +1,11 @@
 #include "remotewm/network/probe.h"
 
+#ifdef _WIN32
+#include <winsock2.h>
+// after winsock2.h
+#include <mstcpip.h>
+#endif
+
 #include <cerrno>
 #include <cstring>
 
@@ -36,6 +42,14 @@ int connectWithTimeout(const addrinfo* ai, std::chrono::milliseconds budget) {
     int fd = posix::socket(ai->ai_family, SOCK_STREAM, ai->ai_protocol, posix::kNonblock);
     if (fd < 0)
         return net::lastError();
+#ifdef _WIN32
+    // Windows retransmits a SYN that was answered by RST (~2 s before connect fails), so a closed port would look
+    // timed out instead of refused. The probe repeats on its own schedule: no SYN retransmissions here.
+    TCP_INITIAL_RTO_PARAMETERS rto{TCP_INITIAL_RTO_UNSPECIFIED_RTT, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS};
+    DWORD returned = 0;
+    (void)::WSAIoctl(static_cast<SOCKET>(fd), SIO_TCP_INITIAL_RTO, &rto, sizeof rto, nullptr, 0, &returned, nullptr,
+                     nullptr);
+#endif
     int result = 0;
     if (::connect(fd, ai->ai_addr, static_cast<net::SockLen>(ai->ai_addrlen)) != 0) {
         const int cerr = net::lastError();

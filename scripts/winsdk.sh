@@ -11,6 +11,9 @@
 #   scripts/winsdk.sh test [CTEST ARGS...]  run the unit tests under Wine
 #   scripts/winsdk.sh deploy                $BUILD/deploy/RemoteWM: executables + Qt / toolchain DLLs + QML + plugins
 #   scripts/winsdk.sh zip                   $BUILD/dist/RemoteWM-win64.zip (+ SHA256SUMS) of the deploy tree
+#   scripts/winsdk.sh testbundle            $BUILD/testbundle: unit test binaries + runtime + run-tests.ps1 (native run)
+#   scripts/winsdk.sh installer             $BUILD/dist/remotewm-setup.exe: per-user installer (stub + zip of the deploy
+#                                           tree + footer), needs `zip` first
 #   scripts/winsdk.sh sh CMD...             run CMD in the tools container with the SDK environment
 #
 # Environment: REMOTEWM_WIN_SDK (default /mnt/data/RemoteWM/win-sdk/v1), REMOTEWM_WIN_BUILD (default
@@ -45,12 +48,24 @@ SOURCES=(
   "freerdp|3.33.1|https://github.com/FreeRDP/FreeRDP/archive/refs/tags/3.33.1.tar.gz|6b6da1e7217f924b033da6896e70eb4c4a447c3900d03c0d10179062f0a7d495|FreeRDP-3.33.1.tar.gz"
   "ffmpeg|8.0.1|https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz|05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41"
 )
-DEP_ORDER=(zlib protobuf sqlite sodium openssl zstd lz4 jpeg png ngtcp2 json gtest freerdp ffmpeg)
+# ffmpeg is not in the default set: nothing links it yet (ADR 0016 as built), and its configure needs a host C compiler.
+DEP_ORDER=(zlib protobuf sqlite sodium openssl zstd lz4 jpeg png ngtcp2 json gtest openh264 freerdp)
 
 in_image() {  # in_image CMD... : run in the tools container, repo + SDK + build dir mounted at their real paths
   mkdir -p "$SDK" "$BUILD" "$ROOT/.cache/ccache-win"
   local tty=(); [ -t 0 ] && tty=(-t)
+  # The container runs as the caller's uid; Wine wants a passwd entry for it (CI runners use uid 1001).
+  local nss="$BUILD/.nss"
+  if [ ! -f "$nss/passwd" ]; then
+    mkdir -p "$nss"
+    docker run --rm --entrypoint cat "$IMAGE" /etc/passwd > "$nss/passwd"
+    docker run --rm --entrypoint cat "$IMAGE" /etc/group > "$nss/group"
+    awk -F: -v u="$(id -u)" '$3 == u { f = 1 } END { exit !f }' "$nss/passwd" ||
+      echo "remotewm:x:$(id -u):$(id -g):remotewm:$BUILD/.home:/bin/bash" >> "$nss/passwd"
+    awk -F: -v g="$(id -g)" '$3 == g { f = 1 } END { exit !f }' "$nss/group" || echo "remotewm:x:$(id -g):" >> "$nss/group"
+  fi
   docker run --rm "${tty[@]}" -u "$(id -u):$(id -g)" -e HOME="$BUILD/.home" -e CCACHE_DIR="$ROOT/.cache/ccache-win" \
+    -v "$nss/passwd:/etc/passwd:ro" -v "$nss/group:/etc/group:ro" \
     -e REMOTEWM_WIN_SDK="$SDK" -e WINEPREFIX="$BUILD/.wine" -e WINEDEBUG=-all -e JOBS="$JOBS" \
     -e WINEPATH="$(winepath_value)" -v "$ROOT:$ROOT" -v "$SDK:$SDK" -v "$BUILD:$BUILD" -w "$ROOT" "$IMAGE" "$@"
 }
@@ -92,8 +107,9 @@ cmd_qt() {
   if [ -f "$SDK/qt/windows/lib/cmake/Qt6/Qt6Config.cmake" ] && [ -x "$SDK/qt/host/libexec/moc" ]; then echo "qt: present"; return; fi
   [ -x "$SDK/aqt/bin/aqt" ] || { python3 -m venv "$SDK/aqt" && "$SDK/aqt/bin/pip" -q install "aqtinstall==${AQT_VERSION}"; }
   local mods=(qtshadertools qt5compat qtimageformats)
-  "$SDK/aqt/bin/aqt" install-qt windows desktop "$QT_VERSION" win64_llvm_mingw -O "$SDK/qt/aqt" -m "${mods[@]}"
-  "$SDK/aqt/bin/aqt" install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O "$SDK/qt/aqt" -m qtshadertools
+  (cd "$SDK" &&  # aqt writes aqtinstall.log into the working directory
+    "$SDK/aqt/bin/aqt" install-qt windows desktop "$QT_VERSION" win64_llvm_mingw -O "$SDK/qt/aqt" -m "${mods[@]}" &&
+    "$SDK/aqt/bin/aqt" install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O "$SDK/qt/aqt" -m qtshadertools)
   ln -sfn "aqt/$QT_VERSION/llvm-mingw_64" "$SDK/qt/windows"
   ln -sfn "aqt/$QT_VERSION/gcc_64" "$SDK/qt/host"
 }
@@ -212,7 +228,12 @@ cmd_configure() {
     -DZLIB_USE_STATIC_LIBS=ON -DREMOTEWM_WERROR=ON "$@"
 }
 cmd_build() { in_image cmake --build "$BUILD" -j"$JOBS" "$@"; }
-cmd_test() { in_image bash -c 'cd "$1" && shift && wineboot -i >/dev/null 2>&1 || true; ctest --output-on-failure -L unit -LE win-native "$@"' _ "$BUILD" "$@"; }
+# A fresh Wine prefix is created by the first wine process; let it finish (wineserver -w) before ctest starts parallel
+# test processes, which otherwise race the prefix initialisation and fail spuriously.
+cmd_test() {
+  in_image bash -c 'cd "$1" && shift && { wineboot -i >/dev/null 2>&1; wineserver -w; } || true
+    ctest --output-on-failure -L unit -LE win-native "$@"' _ "$BUILD" "$@"
+}
 
 cmd_deploy() {
   local out="$BUILD/deploy/RemoteWM" q="$SDK/qt/windows" t="$SDK/llvm-mingw/x86_64-w64-mingw32/bin"
@@ -222,7 +243,7 @@ cmd_deploy() {
     "$SDK/llvm-mingw/bin/llvm-strip" -o "$out/$exe.exe" "$BUILD/bin/$exe.exe"
   done
   cp "$t"/libc++.dll "$t"/libunwind.dll "$t"/libwinpthread-1.dll "$out/"  # newer than Qt's copies; they serve Qt too
-  cp "$SDK"/prefix/bin/*.dll "$out/"                       # FreeRDP / WinPR (Apache-2.0), FFmpeg (LGPL)
+  cp "$SDK"/prefix/bin/libfreerdp*.dll "$SDK"/prefix/bin/libwinpr*.dll "$out/"  # FreeRDP / WinPR (Apache-2.0)
   local f; for f in "$q"/bin/Qt6*.dll; do
     case "$(basename "$f")" in Qt6Designer*|Qt6Help*|Qt6Test*|Qt6UiTools*|Qt6QmlLS*|Qt6LanguageServer*|Qt6QmlDom*|Qt6QmlCompiler*|Qt6QuickTest*) continue ;; esac
     cp "$f" "$out/"
@@ -243,6 +264,30 @@ cmd_deploy() {
   [ -z "$missing" ] || { echo "deploy: missing DLLs: $missing" >&2; exit 1; }
   du -sh "$out"
 }
+cmd_installer() {
+  local stub="$BUILD/bin/remotewm-setup.exe" zip="$BUILD/dist/RemoteWM-win64.zip" out="$BUILD/dist/remotewm-setup.exe"
+  [ -f "$stub" ] || { echo "missing $stub (build the packaging/windows module)" >&2; exit 1; }
+  [ -f "$zip" ] || cmd_zip
+  local tmp="$BUILD/dist/remotewm-setup.stub"
+  "$SDK/llvm-mingw/bin/llvm-strip" -o "$tmp" "$stub"
+  local off; off=$(stat -c %s "$tmp")
+  # Footer: "RWMSETUP" + little-endian u64 offset of the archive (setup.cpp readPayload).
+  { cat "$tmp" "$zip"; printf 'RWMSETUP'; python3 -c "import struct,sys; sys.stdout.buffer.write(struct.pack('<Q', $off))"; } > "$out"
+  rm -f "$tmp"
+  (cd "$BUILD/dist" && sha256sum RemoteWM-win64.zip remotewm-setup.exe > SHA256SUMS && cat SHA256SUMS)
+}
+cmd_testbundle() {
+  local out="$BUILD/testbundle" q="$SDK/qt/windows"
+  [ -d "$BUILD/deploy/RemoteWM" ] || cmd_deploy
+  rm -rf "$out"; mkdir -p "$out"
+  cp "$BUILD"/bin/*_tests.exe "$out/"
+  local f; for f in "$out"/*_tests.exe; do "$SDK/llvm-mingw/bin/llvm-strip" "$f"; done
+  cp "$BUILD"/deploy/RemoteWM/*.dll "$BUILD/deploy/RemoteWM/qt.conf" "$out/"
+  cp "$q"/bin/Qt6Test.dll "$q"/bin/Qt6QuickTest.dll "$out/" 2>/dev/null || true
+  cp -r "$BUILD/deploy/RemoteWM/plugins" "$BUILD/deploy/RemoteWM/qml" "$out/"
+  cp "$ROOT/tests/windows/run-tests.ps1" "$out/"
+  du -sh "$out"
+}
 cmd_zip() {
   mkdir -p "$BUILD/dist"; rm -f "$BUILD/dist/RemoteWM-win64.zip"
   (cd "$BUILD/deploy" && zip -qr "$BUILD/dist/RemoteWM-win64.zip" RemoteWM)
@@ -261,6 +306,8 @@ case "$cmd" in
   test) cmd_test "$@" ;;
   deploy) cmd_deploy ;;
   zip) cmd_zip ;;
+  testbundle) cmd_testbundle ;;
+  installer) cmd_installer ;;
   sh) in_image "$@" ;;
   *) sed -n '2,19p' "$0"; exit 2 ;;
 esac

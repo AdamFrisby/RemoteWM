@@ -23,7 +23,7 @@ set(REMOTEWM_ALL_MODULES
     libs/clipboard libs/audio libs/projection libs/transfer libs/seamless libs/session libs/telemetry libs/platform libs/render libs/stream
     workers/vnc workers/rdp workers/stream
     apps/core apps/cli apps/companion hosts apps/shell
-    tools tests packaging/linux)
+    tools tests packaging/linux packaging/windows)
 set(REMOTEWM_MODULES "" CACHE STRING "Modules to configure (empty = all)")
 if(NOT REMOTEWM_MODULES)
   set(REMOTEWM_MODULES "${REMOTEWM_ALL_MODULES}")
