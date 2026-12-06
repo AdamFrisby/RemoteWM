@@ -174,6 +174,14 @@ public:
     Q_INVOKABLE QString panelUrl(const QString& name) const;
     Q_INVOKABLE void syncNow();  // read backend.remoteWindows now (it is otherwise read once it has settled)
     Q_INVOKABLE bool runCommand(const QString& id, const QVariantMap& args = {}) { return desktopCommand(id, args); }
+    // ---- agentless endpoints (ADR 0011) ----
+    // How an endpoint's whole remote desktop is shown: "desktop" (its own virtual desktop, filling the work area),
+    // "window" (a framed window on any desktop) or "off". Default: "desktop" for an endpoint without seamless
+    // windows (no agent, no RemoteApp), "off" for the others. Persisted per topology.
+    Q_INVOKABLE QString endpointView(const QString& endpointId) const;
+    Q_INVOKABLE void setEndpointView(const QString& endpointId, const QString& view);
+    // Switches to the endpoint's remote desktop (or activates its window). False when it has neither.
+    Q_INVOKABLE bool goToEndpoint(const QString& endpointId);
 
     // DesktopHooks
     bool desktopKey(const rws::input::KeyEvent& ev, int qtKey, int qtModifiers) override;
@@ -269,6 +277,13 @@ private:
     QString appIconUrl(const QString& endpointId, const QString& appId) const;
     QString windowIconUrl(const QString& id, const QString& endpointId, const QString& appId) const;
     void noteSharedTyping(const QString& windowId);
+    QString defaultEndpointView(const QVariantMap& endpoint) const;
+    QVariantList remoteDesktopRows() const;
+    void syncRemoteDesktops();  // desktops of agentless endpoints + their window rows (backend extra rows)
+    void applyEndpointView(rws::desktop::Window* w, const QVariantMap& row);
+    void fitRemoteDesktops();   // ask dynamic resolution for the work area of fill windows
+    QVariantList mergedHosts() const;
+    void refuse(const QString& title, const QString& body);
     QString activeId() const { return QString::fromStdString(m_model.active()); }
 
     ShellBackend* m_backend;
@@ -289,6 +304,8 @@ private:
     QHash<int, QSizeF> m_surfaceSizes;
     QSet<QString> m_dirtyPlacements, m_sharedNoticeShown, m_appsRequested, m_onlineHosts;
     QHash<QString, QString> m_pinnedIcons;  // "endpoint|appId" -> iconUrl
+    QHash<QString, QString> m_endpointViews;  // explicit choice per endpoint: desktop | window | off (this topology)
+    QHash<QString, QSize> m_rdResizeSent;     // last dynamic-resolution request per remote desktop window
     QVariantList m_taskbarRows, m_desktopRows, m_hosts, m_recentApps;
     QVariantMap m_settings, m_switcherState, m_snapPreview;
     std::vector<Binding> m_bindings;

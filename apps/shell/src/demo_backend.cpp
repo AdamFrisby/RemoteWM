@@ -338,7 +338,15 @@ QVariantMap DemoBackend::endpointRow(const Endpoint& e) const {
             {S("capabilities"), caps},
             {S("virtualDesktops"), e.desktops},
             {S("remoteWidth"), e.size.width()},
-            {S("remoteHeight"), e.size.height()}};
+            {S("remoteHeight"), e.size.height()},
+            // ADR 0011: the three demo hosts with seamless windows run rws-host; the rest are agentless.
+            {S("tier"), seamlessHost(e.alias) ? S("rws_host") : vnc ? S("agentless_vnc") : S("agentless_rdp")},
+            {S("tierLabel"), seamlessHost(e.alias) ? S("RWS Host") : vnc ? S("Agentless (VNC)") : S("Agentless (RDP)")},
+            {S("seamlessSource"), seamlessHost(e.alias) ? S("agent") : QString()}};
+}
+
+bool DemoBackend::seamlessHost(const QString& alias) {
+    return alias == S("forge") || alias == S("winbox") || alias == S("macmini");
 }
 
 void DemoBackend::publishEndpoints() {
@@ -382,7 +390,7 @@ void DemoBackend::publishWindows() {
                                    {S("hintW"), w.hint.width()},
                                    {S("hintH"), w.hint.height()}});
     }
-    m_remoteWindows.sync(rows);
+    syncRemoteWindows(rows);
 }
 
 void DemoBackend::publishAudio() {

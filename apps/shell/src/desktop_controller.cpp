@@ -217,7 +217,7 @@ DesktopController::DesktopController(ShellBackend* backend, WorkspaceController*
     connect(backend, &ShellBackend::hostStatsChanged, this, [this] {
         if (!m_active)
             return;
-        m_hosts = m_backend->hostStats();
+        m_hosts = mergedHosts();
         // A host whose agent (re)appeared: its catalogue may be asked for again (window icons fall back to it).
         QSet<QString> online;
         bool appeared = false;
@@ -297,6 +297,8 @@ void DesktopController::setActive(bool active) {
         m_tiers.clear();
         m_rows.sync({});
         m_taskbarRows.clear();
+        m_rdResizeSent.clear();
+        m_backend->setExtraWindowRows({});  // the remote-desktop windows only exist in desktop mode
         m_shell->setDesktopUiActive(false);
         emit taskbarEntriesChanged();
         emit activeChanged();
@@ -310,7 +312,7 @@ void DesktopController::setActive(bool active) {
     m_cascade = 0;
     m_topology.clear();
     syncDisplays();
-    m_hosts = m_backend->hostStats();
+    m_hosts = mergedHosts();
     emit hostsChanged();
     emit activeChanged();
     syncNow();
@@ -449,6 +451,7 @@ void DesktopController::syncNow() {
 void DesktopController::syncWindows() {
     if (!m_active || !m_storeReady || m_model.displays().empty())
         return;
+    syncRemoteDesktops();  // agentless endpoints: their desktops and window rows (merged into remoteWindows)
     const QVector<QVariantMap>& rows = m_backend->remoteWindows()->rows();
     QHash<QString, QVariantMap> byId;
     for (const QVariantMap& r : rows)
@@ -503,6 +506,8 @@ void DesktopController::syncWindows() {
             const D::SharedState shared = sharedOf(r);
             if (D::Window* existing = m_model.find(str(id))) {
                 m_model.updateShared(existing->id, shared);
+                if (r.value(S("remoteDesktop")).toBool())
+                    applyEndpointView(existing, r);
                 if (existing->popup && byId.contains(parent))
                     existing->popupOffset = {r.value(S("rx")).toInt() - byId[parent].value(S("rx")).toInt(),
                                              r.value(S("ry")).toInt() - byId[parent].value(S("ry")).toInt()};
@@ -514,6 +519,28 @@ void DesktopController::syncWindows() {
             }
             if (static_cast<int>(m_model.windows().size()) >= kMaxWindows)
                 continue;
+            if (r.value(S("remoteDesktop")).toBool()) {
+                // ADR 0011: an endpoint's whole remote desktop. No placement history: it fills its own desktop,
+                // or (shown as a window) cascades onto the current one.
+                D::Window w;
+                w.id = str(id);
+                w.endpointId = str(r.value(S("endpointId")).toString());
+                w.shared = shared;
+                w.appKey = "rws-remote-desktop";
+                w.display = m_model.primaryDisplay();
+                w.desktop = m_model.currentDesktop();
+                const D::Rect wa = m_model.workArea(w.display);
+                w.pos = {wa.x + 40 + 24 * (m_cascade % 8), wa.y + 40 + 24 * (m_cascade % 8)};
+                Meta meta;
+                meta.endpointId = r.value(S("endpointId")).toString();
+                meta.appKey = S("rws-remote-desktop");
+                meta.appName = r.value(S("endpointName")).toString().left(64);
+                meta.normalSize = QSize(shared.size.w, shared.size.h);
+                m_model.add(std::move(w));
+                m_meta.insert(id, meta);
+                applyEndpointView(m_model.find(str(id)), r);
+                continue;
+            }
             D::Window w;
             w.id = str(id);
             w.endpointId = str(r.value(S("endpointId")).toString());
@@ -663,6 +690,10 @@ void DesktopController::syncWindows() {
         }
     }
     emit layoutPendingChanged();
+    if (const QVariantList hosts = mergedHosts(); hosts != m_hosts) {  // machine list: agentless / RemoteApp rows
+        m_hosts = hosts;
+        emit hostsChanged();
+    }
     publish();
 }
 
@@ -731,7 +762,12 @@ QVariantMap DesktopController::windowRow(const D::Window& w, int z) const {
                        {S("sourceH"), own ? 0 : src.value(S("sh")).toInt()},
                        {S("live"), fresh.isEmpty() || fresh == S("live") || fresh == S("quiet")},
                        {S("minW"), w.shared.hints.min.w},
-                       {S("minH"), w.shared.hints.min.h}};
+                       {S("minH"), w.shared.hints.min.h},
+                       // ADR 0011: the whole remote desktop of an endpoint (fill = on its own virtual desktop)
+                       {S("remoteDesktop"), src.value(S("remoteDesktop")).toBool()},
+                       {S("fill"), w.fill},
+                       {S("online"), !src.value(S("sessionId")).toString().isEmpty()},
+                       {S("stateLabel"), src.value(S("stateLabel")).toString()}};
 }
 
 // A window's own icon (_NET_WM_ICON), else the icon of its desktop entry in the host's catalogue (xterm and many
@@ -814,10 +850,27 @@ void DesktopController::publish() {
     }
 
     QVariantList desktops;
-    for (std::size_t i = 0; i < m_model.desktops().size(); ++i)
-        desktops.push_back(QVariantMap{{S("index"), static_cast<int>(i)},
-                                       {S("name"), qs(m_model.desktops()[i].name)},
-                                       {S("windowCount"), m_model.windowCount(static_cast<int>(i))}});
+    for (std::size_t i = 0; i < m_model.desktops().size(); ++i) {
+        const D::VirtualDesktop& vd = m_model.desktops()[i];
+        QVariantMap d{{S("index"), static_cast<int>(i)},
+                      {S("name"), qs(vd.name)},
+                      {S("windowCount"), m_model.windowCount(static_cast<int>(i))},
+                      {S("remote"), !vd.endpointId.empty()}};
+        if (!vd.endpointId.empty()) {
+            // A remote desktop entry: live thumbnail of the endpoint's screen, host colour, state.
+            const QString ep = qs(vd.endpointId);
+            const QVariantMap e = m_backend->endpoint(ep);
+            d.insert(S("endpointId"), ep);
+            d.insert(S("endpointName"), e.value(S("name")).toString().left(80));
+            d.insert(S("hostColor"), hostColor(ep, {}));
+            d.insert(S("windowId"), S("rd:") + ep);  // thumbnailInfo / thumbnailSource of the remote screen
+            d.insert(S("online"), !e.value(S("sessionId")).toString().isEmpty() && !e.value(S("surfaceId")).toString().isEmpty());
+            d.insert(S("stateLabel"), e.isEmpty() ? S("Removed") : e.value(S("state")).toString().left(40));
+            d.insert(S("thumbRevision"), e.value(S("remoteWidth")).toInt() * 65536 + e.value(S("remoteHeight")).toInt() +
+                                             (d.value(S("online")).toBool() ? 1 << 30 : 0));
+        }
+        desktops.push_back(d);
+    }
     const bool showing = m_model.showingDesktop();
     if (desktops != m_desktopRows || showing != m_lastShowing) {
         m_desktopRows = desktops;
@@ -832,6 +885,7 @@ void DesktopController::publish() {
     }
     applyActivation();
     reportTiers();
+    fitRemoteDesktops();
 }
 
 void DesktopController::applyActivation() {
@@ -880,8 +934,15 @@ void DesktopController::reportTiers() {
 
 QVariantMap DesktopController::stateDocument() const {
     QVariantList desktops, pinned;
-    for (const D::VirtualDesktop& d : m_model.desktops())
-        desktops.push_back(QVariantMap{{S("name"), qs(d.name)}});
+    for (const D::VirtualDesktop& d : m_model.desktops()) {
+        QVariantMap m{{S("name"), qs(d.name)}};
+        if (!d.endpointId.empty())
+            m.insert(S("endpointId"), qs(d.endpointId));
+        desktops.push_back(m);
+    }
+    QVariantMap views;
+    for (auto it = m_endpointViews.constBegin(); it != m_endpointViews.constEnd(); ++it)
+        views.insert(it.key(), it.value());
     for (const D::PinnedApp& p : m_taskbar.pinned())
         pinned.push_back(
             QVariantMap{{S("endpointId"), qs(p.endpointId)},
@@ -897,7 +958,8 @@ QVariantMap DesktopController::stateDocument() const {
                     {S("pinned"), pinned},
                     {S("taskbarOrder"), order},
                     {S("settings"), m_settings},
-                    {S("recentApps"), m_recentApps}};
+                    {S("recentApps"), m_recentApps},
+                    {S("endpointViews"), views}};
     if (!m_keymapOverride.isEmpty())
         doc.insert(S("keymap"), m_keymapOverride);
     return doc;
@@ -908,8 +970,16 @@ void DesktopController::loadState() {
     std::vector<D::VirtualDesktop> desktops;
     for (const QVariant& v : doc.value(S("desktops")).toList()) {
         const QString name = v.toMap().value(S("name")).toString().left(64);
+        const QString ep = v.toMap().value(S("endpointId")).toString().left(64);
         if (!name.isEmpty() && desktops.size() < static_cast<std::size_t>(D::WindowModel::kMaxDesktops))
-            desktops.push_back({str(name)});
+            desktops.push_back({str(name), str(ep)});
+    }
+    m_endpointViews.clear();
+    const QVariantMap views = doc.value(S("endpointViews")).toMap();
+    for (auto it = views.constBegin(); it != views.constEnd() && m_endpointViews.size() < 512; ++it) {
+        const QString v = it.value().toString();
+        if (v == S("desktop") || v == S("window") || v == S("off"))
+            m_endpointViews.insert(it.key().left(64), v);
     }
     if (desktops.empty())
         desktops.push_back({"Desktop 1"});
@@ -1012,6 +1082,13 @@ void DesktopController::flushPersistence() {
 // ---------------- window actions ----------------
 
 void DesktopController::sendSize(const QString& id, const QString& action, const QSize& size) {
+    if (id.startsWith(S("rd:"))) {
+        // A remote desktop shown as a window: its "size" is the remote resolution (dynamic resolution).
+        const QString sid = m_backendRows.value(id).value(S("sessionId")).toString();
+        if (action == S("resize") && !sid.isEmpty() && size.width() >= 200 && size.height() >= 200)
+            m_backend->requestRemoteResize(rws::shell::idFrom<rws::SessionId>(sid), size);
+        return;
+    }
     m_backend->windowSizeCommand(id, action, size);
 }
 
@@ -1061,6 +1138,15 @@ void DesktopController::toggleMinimise(const QString& id) {
 }
 
 void DesktopController::close(const QString& id) {
+    if (const D::Window* w = m_model.find(str(id)); w && id.startsWith(S("rd:"))) {
+        // Closing a remote desktop only hides it here; the session stays connected.
+        const QString ep = qs(w->endpointId);
+        setEndpointView(ep, S("off"));
+        emit m_backend->notification(S("info"), S("Remote desktop hidden"),
+                                     S("%1 stays connected. Show it again from the start menu (its machine entry).")
+                                         .arg(m_backend->endpoint(ep).value(S("name")).toString().left(80)));
+        return;
+    }
     if (m_model.find(str(id)))
         m_backend->windowCommand(id, S("close"));  // shared: the window goes away for every client
 }
@@ -1366,8 +1452,17 @@ void DesktopController::moveDesktop(int from, int to) {
 }
 
 void DesktopController::moveWindowToDesktop(const QString& id, int index) {
-    if (!m_model.moveWindowToDesktop(str(id), index))
+    if (!m_model.moveWindowToDesktop(str(id), index)) {
+        const D::Window* w = m_model.find(str(id));
+        if (w && w->fill)
+            refuse(S("Cannot move a remote desktop"),
+                   S("It is its own virtual desktop. Use \"Show as window\" in its menu to place it on another desktop."));
+        else if (w && m_model.isRemoteDesktop(index))
+            refuse(S("Cannot move the window there"),
+                   S("\"%1\" is a remote desktop: it shows one machine's whole screen and holds no other windows.")
+                       .arg(qs(m_model.desktops()[static_cast<std::size_t>(index)].name)));
         return;
+    }
     schedulePlacementSave(id);
     publish();
 }
@@ -1563,6 +1658,26 @@ QVariantList DesktopController::windowMenu(const QString& id) const {
     };
     const QVariantMap sep{{S("separator"), true}, {S("action"), QString()}, {S("label"), QString()},
                           {S("checked"), false},  {S("enabled"), false},    {S("arg"), QVariant()}};
+    if (id.startsWith(S("rd:"))) {
+        // ADR 0011: an endpoint's whole remote desktop.
+        const QString ep = qs(w->endpointId);
+        const QString view = endpointView(ep);
+        QVariantList out{item("endpointView", S("Show as desktop  (its own virtual desktop)"), view == S("desktop"), true, S("desktop")),
+                         item("endpointView", S("Show as window"), view == S("window"), true, S("window"))};
+        if (!w->fill) {
+            out.push_back(sep);
+            out.push_back(item("minimise", S("Minimise")));
+            out.push_back(item("alwaysOnTop", S("Always on top"), w->alwaysOnTop));
+            out.push_back(item("sticky", S("On all desktops"), w->sticky));
+            for (std::size_t i = 0; i < m_model.desktops().size(); ++i)
+                if (!m_model.isRemoteDesktop(static_cast<int>(i)))
+                    out.push_back(item("toDesktop", S("Move to ") + qs(m_model.desktops()[i].name), false,
+                                       w->sticky || w->desktop != static_cast<int>(i), static_cast<int>(i)));
+        }
+        out.push_back(sep);
+        out.push_back(item("close", S("Hide this remote desktop  (stays connected)")));
+        return out;
+    }
     const bool max = w->shared.maximised;
     QVariantList out{item("maximise", max ? S("Restore  (shared)") : S("Maximise  (shared)")),
                      item("minimise", S("Minimise  (only here)")),
@@ -1575,8 +1690,16 @@ QVariantList DesktopController::windowMenu(const QString& id) const {
                      item("alwaysOnTop", S("Always on top"), w->alwaysOnTop),
                      item("sticky", S("On all desktops"), w->sticky)};
     for (std::size_t i = 0; i < m_model.desktops().size(); ++i)
-        out.push_back(item("toDesktop", S("Move to ") + qs(m_model.desktops()[i].name), false,
-                           w->sticky || w->desktop != static_cast<int>(i), static_cast<int>(i)));
+        if (!m_model.isRemoteDesktop(static_cast<int>(i)))
+            out.push_back(item("toDesktop", S("Move to ") + qs(m_model.desktops()[i].name), false,
+                               w->sticky || w->desktop != static_cast<int>(i), static_cast<int>(i)));
+    {
+        const QString ep = qs(w->endpointId);
+        const QString name = m_backend->endpoint(ep).value(S("name")).toString().left(60);
+        out.push_back(sep);
+        out.push_back(item("endpointDesktop", S("Show the full desktop of %1 as a virtual desktop").arg(name),
+                           endpointView(ep) == S("desktop"), !ep.isEmpty(), ep));
+    }
     if (m_withheld.contains(id) || m_withheldMaximise.contains(id)) {
         out.push_back(sep);
         out.push_back(item("applyLayout", S("Apply my layout  (resizes for everyone)")));
@@ -1606,6 +1729,10 @@ void DesktopController::windowAction(const QString& id, const QString& action, c
         snap(id, w->snap == D::snapSlotFromString(str(arg.toString())) ? S("none") : arg.toString());
     else if (action == S("applyLayout"))
         applyMyLayout();
+    else if (action == S("endpointView"))
+        setEndpointView(qs(w->endpointId), arg.toString());
+    else if (action == S("endpointDesktop"))
+        setEndpointView(arg.toString(), endpointView(arg.toString()) == S("desktop") ? S("off") : S("desktop"));
     else if (action == S("move") || action == S("resize")) {
         activate(id);
         setKeyboardMode(action);
@@ -2107,4 +2234,230 @@ void DesktopController::noteSharedTyping(const QString& windowId) {
                                  S("“%1” also has their focus. You are both typing into it; the last key wins.")
                                      .arg(row.value(S("title")).toString().left(80)));
     emit sharedTypingNoticed(windowId, name);
+}
+
+// ---------------- agentless endpoints as virtual desktops (ADR 0011) ----------------
+
+QString DesktopController::defaultEndpointView(const QVariantMap& e) const {
+    if (e.isEmpty() || e.value(S("kind")).toString() == S("projection"))
+        return S("off");
+    // Configuration-derived first (no reshuffling while a session connects), then what is live.
+    const QString tier = e.value(S("tier")).toString();
+    if (tier == S("rws_host") || tier == S("agentless_rdp_remoteapp"))
+        return S("off");
+    if (!e.value(S("seamlessSource")).toString().isEmpty())
+        return S("off");
+    const QString mode = e.value(S("seamlessMode")).toString();
+    if (tier.isEmpty() && (mode == S("region_carved") || mode == S("per_window_capture")))
+        return S("off");
+    return S("desktop");
+}
+
+QString DesktopController::endpointView(const QString& endpointId) const {
+    const auto it = m_endpointViews.constFind(endpointId);
+    if (it != m_endpointViews.constEnd())
+        return *it;
+    return defaultEndpointView(m_backend->endpoint(endpointId));
+}
+
+void DesktopController::setEndpointView(const QString& endpointId, const QString& view) {
+    if (endpointId.isEmpty() || (view != S("desktop") && view != S("window") && view != S("off")))
+        return;
+    if (endpointView(endpointId) == view && m_endpointViews.contains(endpointId))
+        return;
+    m_endpointViews.insert(endpointId, view);
+    m_rdResizeSent.remove(endpointId);
+    scheduleStateSave();
+    if (m_active) {
+        syncWindows();
+        if (view == S("desktop"))
+            goToEndpoint(endpointId);
+        else if (view == S("window"))
+            activate(S("rd:") + endpointId);
+    }
+}
+
+bool DesktopController::goToEndpoint(const QString& endpointId) {
+    if (!m_active)
+        return false;
+    if (endpointView(endpointId) == S("off")) {
+        setEndpointView(endpointId, S("desktop"));
+        return m_model.endpointDesktop(str(endpointId)) >= 0;
+    }
+    const int idx = m_model.endpointDesktop(str(endpointId));
+    if (idx >= 0)
+        m_model.setCurrentDesktop(idx);
+    if (m_model.find(str(S("rd:") + endpointId)))
+        activate(S("rd:") + endpointId);
+    else
+        publish();
+    return idx >= 0 || m_model.find(str(S("rd:") + endpointId));
+}
+
+QVariantList DesktopController::remoteDesktopRows() const {
+    QVariantList out;
+    const D::Rect wa = m_model.displays().empty() ? D::Rect{0, 0, 1280, 800} : m_model.workArea(m_model.primaryDisplay());
+    for (const QVariantMap& e : m_backend->endpoints()->rows()) {
+        const QString id = e.value(S("id")).toString();
+        if (id.isEmpty() || e.value(S("kind")).toString() == S("projection") || endpointView(id) == S("off"))
+            continue;
+        const QString sid = e.value(S("sessionId")).toString();
+        const QString surface = sid.isEmpty() ? QString() : e.value(S("surfaceId")).toString();
+        int rw = e.value(S("remoteWidth")).toInt(), rh = e.value(S("remoteHeight")).toInt();
+        if (rw < 64 || rh < 64 || surface.isEmpty()) {  // offline / connecting: a placeholder of the work area
+            rw = std::max(320, wa.w);
+            rh = std::max(200, wa.h);
+        }
+        const QString name = e.value(S("name")).toString().left(80);
+        out.push_back(QVariantMap{{S("id"), S("rd:") + id},
+                                  {S("endpointId"), id},
+                                  {S("endpointName"), name},
+                                  {S("hostColor"), hostColor(id, {})},
+                                  {S("sessionId"), surface.isEmpty() ? QString() : sid},
+                                  {S("windowId"), static_cast<qulonglong>(0)},
+                                  {S("title"), name},
+                                  {S("app"), S("Remote desktop")},
+                                  {S("wmClass"), S("rws-remote-desktop")},
+                                  {S("state"), S("normal")},
+                                  {S("pixelSource"), S("crop")},
+                                  {S("surfaceId"), surface},
+                                  {S("popup"), false},
+                                  {S("parentId"), QString()},
+                                  {S("z"), 0},
+                                  {S("sx"), 0},
+                                  {S("sy"), 0},
+                                  {S("sw"), rw},
+                                  {S("sh"), rh},
+                                  {S("rx"), 0},
+                                  {S("ry"), 0},
+                                  {S("rw"), rw},
+                                  {S("rh"), rh},
+                                  {S("remoteDesktop"), true},
+                                  {S("stateLabel"), e.value(S("state")).toString().left(40)},
+                                  {S("inputRole"), QString()},
+                                  {S("viewOnly"), false}});
+    }
+    return out;
+}
+
+void DesktopController::syncRemoteDesktops() {
+    const QVariantList rows = remoteDesktopRows();
+    bool changed = false;
+    const bool endpointsKnown = !m_backend->endpoints()->rows().isEmpty();
+    for (int i = static_cast<int>(m_model.desktops().size()) - 1; i >= 0; --i) {
+        const QString ep = qs(m_model.desktops()[static_cast<std::size_t>(i)].endpointId);
+        if (ep.isEmpty())
+            continue;
+        const QVariantMap e = m_backend->endpoint(ep);
+        // An endpoint that is offline keeps its slot (no reshuffling); one that was deleted, or whose desktop the
+        // user switched off / to a window, gives it up.
+        if ((endpointsKnown && e.isEmpty()) || (!e.isEmpty() && endpointView(ep) != S("desktop"))) {
+            if (m_model.desktops().size() <= 1)
+                m_model.addDesktop();
+            m_model.removeDesktop(i);
+            changed = true;
+        }
+    }
+    for (const QVariant& v : rows) {
+        const QVariantMap r = v.toMap();
+        const QString ep = r.value(S("endpointId")).toString();
+        if (endpointView(ep) == S("desktop") && m_model.endpointDesktop(str(ep)) < 0) {
+            if (m_model.addDesktop(str(r.value(S("endpointName")).toString().left(64)), str(ep)) >= 0)
+                changed = true;
+        }
+    }
+    if (changed) {
+        scheduleStateSave();
+        ++m_displayRevision;
+    }
+    m_backend->setExtraWindowRows(rows);
+}
+
+void DesktopController::applyEndpointView(D::Window* w, const QVariantMap& row) {
+    if (!w)
+        return;
+    const QString ep = row.value(S("endpointId")).toString();
+    const int idx = m_model.endpointDesktop(str(ep));
+    if (endpointView(ep) == S("desktop") && idx >= 0) {
+        w->fill = true;
+        w->desktop = idx;
+        w->sticky = false;
+        w->snap = D::SnapSlot::None;
+        if (!m_model.display(w->display))
+            w->display = m_model.primaryDisplay();
+    } else if (w->fill) {
+        w->fill = false;
+        w->desktop = m_model.isRemoteDesktop(m_model.currentDesktop()) ? 0 : m_model.currentDesktop();
+        const D::Rect wa = m_model.workArea(w->display);
+        w->pos = {wa.x + 40, wa.y + 40};
+    }
+}
+
+void DesktopController::fitRemoteDesktops() {
+    const auto& displays = m_workspace->topology().displays;
+    for (const D::Window& w : m_model.windows()) {
+        if (!w.fill)
+            continue;
+        const QString id = qs(w.id), ep = qs(w.endpointId);
+        const QVariantMap row = m_backendRows.value(id), e = m_backend->endpoint(ep);
+        const QString sid = row.value(S("sessionId")).toString();
+        if (sid.isEmpty() || !e.value(S("dynamicResolution")).toBool())
+            continue;
+        const double scale = w.display >= 0 && w.display < static_cast<int>(displays.size())
+                                 ? std::max(1.0, displays[static_cast<std::size_t>(w.display)].scale)
+                                 : 1.0;
+        const D::Rect wa = m_model.workArea(w.display);
+        const QSize want(static_cast<int>(std::lround(wa.w * scale)) & ~1, static_cast<int>(std::lround(wa.h * scale)));
+        if (want.width() < 200 || want.height() < 200)
+            continue;
+        if (want == QSize(e.value(S("remoteWidth")).toInt(), e.value(S("remoteHeight")).toInt()) ||
+            m_rdResizeSent.value(ep) == want) {
+            m_rdResizeSent.insert(ep, want);
+            continue;
+        }
+        m_rdResizeSent.insert(ep, want);
+        m_backend->requestRemoteResize(rws::shell::idFrom<rws::SessionId>(sid), want);
+    }
+}
+
+QVariantList DesktopController::mergedHosts() const {
+    QVariantList out = m_backend->hostStats();
+    QSet<QString> seen;
+    for (QVariant& v : out) {
+        QVariantMap h = v.toMap();
+        const QString ep = h.value(S("endpointId")).toString();
+        seen.insert(ep);
+        h.insert(S("desktopIndex"), m_model.endpointDesktop(str(ep)));
+        v = h;
+    }
+    for (const QVariantMap& e : m_backend->endpoints()->rows()) {
+        const QString ep = e.value(S("id")).toString();
+        if (ep.isEmpty() || seen.contains(ep) || e.value(S("kind")).toString() == S("projection"))
+            continue;
+        if (e.value(S("seamlessSource")).toString() != S("rail") && endpointView(ep) == S("off"))
+            continue;  // a seamless host without statistics: nothing to show or do here
+        const bool online = !e.value(S("sessionId")).toString().isEmpty();
+        QVariantMap h{{S("endpointId"), ep},
+                      {S("endpointName"), e.value(S("name")).toString().left(80)},
+                      {S("hostColor"), hostColor(ep, {})},
+                      {S("hostname"), e.value(S("name")).toString().left(80)},
+                      {S("online"), online},
+                      {S("tierLabel"), e.value(S("tierLabel")).toString()},
+                      {S("desktopIndex"), m_model.endpointDesktop(str(ep))}};
+        if (e.value(S("seamlessSource")).toString() == S("rail")) {
+            // RemoteApp: launches the pinned programs; no load figures (RDP has none).
+            h.insert(S("canLaunch"), true);
+            h.insert(S("remoteApp"), true);
+        } else {
+            h.insert(S("canLaunch"), false);
+            h.insert(S("remoteDesktop"), true);
+            h.insert(S("reason"), online ? S("Remote desktop · click to switch to it") : S("Remote desktop · offline"));
+        }
+        out.push_back(h);
+    }
+    return out;
+}
+
+void DesktopController::refuse(const QString& title, const QString& body) {
+    emit m_backend->notification(S("warn"), title, body);
 }

@@ -429,7 +429,16 @@ FocusScope {
                                 : ", unavailable: " + PanelLogic.hostReason(host)) : ""
                             Accessible.selected: current
                             Accessible.onPressAction: menu.selectHost(key)
-                            MouseArea { id: hostMouse; anchors.fill: parent; hoverEnabled: true; onClicked: menu.selectHost(hostRow.key) }
+                            // ADR 0011: a machine shown as a remote desktop is "launched" by switching to its desktop.
+                            MouseArea {
+                                id: hostMouse; anchors.fill: parent; hoverEnabled: true
+                                onClicked: {
+                                    if (!hostRow.usable && hostRow.host && hostRow.host.remoteDesktop && menu.desktop && typeof menu.desktop.goToEndpoint === "function") {
+                                        menu.desktop.goToEndpoint(hostRow.key)
+                                        menu.close()
+                                    } else menu.selectHost(hostRow.key)
+                                }
+                            }
                             Rectangle {
                                 x: 12; y: 12; width: 22; height: 22; radius: 6
                                 color: hostRow.host && hostRow.host.online ? hostRow.hostColor : "transparent"

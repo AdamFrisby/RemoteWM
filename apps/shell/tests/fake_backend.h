@@ -16,6 +16,8 @@ public:
         int slot = 0;
         bool live = true, hasSession = true, dynamicResolution = true, relativePointer = false;
         QSize remote{1920, 1080};
+        // ADR 0011: "agent" | "rail" | "" (agentless: shown as its own remote desktop in desktop mode)
+        QString seamlessSource = QStringLiteral("agent");
     };
     FakeBackend() { setCoreState(QStringLiteral("connected")); }
 
@@ -59,12 +61,13 @@ public:
                                        {"slot", e.slot},
                                        {"colour", "#4FC3F7"},
                                        {"sessionId", e.hasSession ? sessionIdFor(e.alias) : QString()},
-                                       {"surfaceId", QString()},
+                                       {"surfaceId", e.hasSession && e.seamlessSource.isEmpty() ? QStringLiteral("surface:") + e.alias : QString()},
                                        {"identityState", QString()},
                                        {"remoteWidth", e.remote.width()},
                                        {"remoteHeight", e.remote.height()},
                                        {"dynamicResolution", e.dynamicResolution},
-                                       {"relativePointer", e.relativePointer}});
+                                       {"relativePointer", e.relativePointer},
+                                       {"seamlessSource", e.seamlessSource}});
         syncEndpoints(rows);
     }
     void setShield(bool on) {
@@ -96,7 +99,7 @@ public:
             {"ry", remote.y()},
             {"rw", remote.width()},
             {"rh", remote.height()}});
-        m_remoteWindows.sync(windows);
+        syncRemoteWindows(windows);
     }
 
     // ---- desktop mode (ADR 0010) ----
@@ -131,7 +134,7 @@ public:
         for (auto it = extra.constBegin(); it != extra.constEnd(); ++it)
             row.insert(it.key(), it.value());
         windows.push_back(row);
-        m_remoteWindows.sync(windows);
+        syncRemoteWindows(windows);
     }
     QVariantMap windowRow(const QString& id) const {
         for (const QVariant& v : windows)
@@ -148,11 +151,11 @@ public:
                 row.insert(it.key(), it.value());
             v = row;
         }
-        m_remoteWindows.sync(windows);
+        syncRemoteWindows(windows);
     }
     void removeWindow(const QString& id) {
         windows.removeIf([&](const QVariant& v) { return v.toMap().value("id").toString() == id; });
-        m_remoteWindows.sync(windows);
+        syncRemoteWindows(windows);
     }
     // Another client attaches to / leaves an endpoint, and takes the remote focus of a window.
     void setOtherClient(const QString& alias, bool attached) {

@@ -218,6 +218,8 @@ Rect WindowModel::frameRect(const Window& w) const {
                 std::max(1, static_cast<int>(std::lround(w.shared.size.w * p.scale))),
                 std::max(1, static_cast<int>(std::lround(w.shared.size.h * p.scale)))};
     }
+    if (w.fill)
+        return workArea(w.display);
     if (w.shared.fullscreen) {
         const Display* d = display(w.display);
         return d ? d->geometry : workArea(w.display);
@@ -249,6 +251,8 @@ Presentation WindowModel::presentation(const Window& w) const {
         return p;
     }
     const Rect area = contentRect(w);
+    if (w.fill)
+        return fitContent(w.shared.size, area, true);
     if (!w.shared.maximised && !w.shared.fullscreen && w.snap == SnapSlot::None) {
         // A free window shows its pixels 1:1 from the top-left corner; while a local resize is pending the frame
         // already has the new size and the pixels catch up.
@@ -269,7 +273,7 @@ void WindowModel::updateDisplay(Window& w) {
 
 bool WindowModel::moveTo(const WindowId& id, Point pos) {
     Window* w = find(id);
-    if (!w || w->popup || w->shared.maximised || w->shared.fullscreen)
+    if (!w || w->popup || w->fill || w->shared.maximised || w->shared.fullscreen)
         return false;
     const Point from = w->snap != SnapSlot::None ? frameRect(*w).topLeft() : w->pos;
     if (w->snap != SnapSlot::None) {
@@ -291,7 +295,7 @@ bool WindowModel::moveTo(const WindowId& id, Point pos) {
 
 GeometryRequest WindowModel::resizeTo(const WindowId& id, const Rect& frame) {
     Window* w = find(id);
-    if (!w || w->popup || w->shared.maximised || w->shared.fullscreen)
+    if (!w || w->popup || w->fill || w->shared.maximised || w->shared.fullscreen)
         return {};
     const Size content = applySizeHints(m_metrics.content(frame.size()), w->shared.hints);
     w->snap = SnapSlot::None;
@@ -309,7 +313,7 @@ GeometryRequest WindowModel::snapTo(const WindowId& id, SnapSlot slot, std::opti
     if (slot == SnapSlot::None)
         return unsnap(id);
     Window* w = find(id);
-    if (!w || w->popup || slot == SnapSlot::Maximised || w->shared.fullscreen)
+    if (!w || w->popup || w->fill || slot == SnapSlot::Maximised || w->shared.fullscreen)
         return {};
     if (w->snap == SnapSlot::None && !w->restore) {
         const Size outer = m_metrics.outer(w->pendingSize ? *w->pendingSize : w->shared.size);
@@ -357,10 +361,10 @@ Rect WindowModel::clampFrame(const Rect& frame) const {
 
 void WindowModel::clampAll() {
     for (Window& w : m_windows) {
-        if (w.popup)
-            continue;
         if (!display(w.display))
             w.display = primaryDisplay();
+        if (w.popup || w.fill)
+            continue;
         const Size outer = m_metrics.outer(w.pendingSize ? *w.pendingSize : w.shared.size);
         const Rect r = clampFrame({w.pos.x, w.pos.y, outer.w, outer.h});
         w.pos = r.topLeft();
@@ -564,7 +568,7 @@ bool WindowModel::setAlwaysOnTop(const WindowId& id, bool on) {
 
 bool WindowModel::setSticky(const WindowId& id, bool on) {
     Window* w = find(id);
-    if (!w || w->popup || w->sticky == on)
+    if (!w || w->popup || w->fill || w->sticky == on)
         return false;
     w->sticky = on;
     for (Window* t : transientsOf(id))
@@ -582,7 +586,7 @@ bool WindowModel::toggleShowDesktop() {
     if (!m_showingDesktop) {
         std::vector<WindowId> hidden;
         for (Window& w : m_windows)
-            if (!w.popup && visible(w))
+            if (!w.popup && !w.fill && visible(w))
                 hidden.push_back(w.id);
         if (hidden.empty())
             return false;
@@ -633,13 +637,29 @@ bool WindowModel::setCurrentDesktop(int index) {
     return true;
 }
 
-int WindowModel::addDesktop(std::string name) {
+int WindowModel::addDesktop(std::string name, std::string endpointId) {
     if (m_desktops.size() >= static_cast<std::size_t>(kMaxDesktops))
+        return -1;
+    if (!endpointId.empty() && endpointDesktop(endpointId) >= 0)
         return -1;
     if (name.empty())
         name = "Desktop " + std::to_string(m_desktops.size() + 1);
-    m_desktops.push_back({std::move(name)});
+    m_desktops.push_back({std::move(name), std::move(endpointId)});
     return static_cast<int>(m_desktops.size()) - 1;
+}
+
+int WindowModel::endpointDesktop(const std::string& endpointId) const {
+    if (endpointId.empty())
+        return -1;
+    for (std::size_t i = 0; i < m_desktops.size(); ++i)
+        if (m_desktops[i].endpointId == endpointId)
+            return static_cast<int>(i);
+    return -1;
+}
+
+bool WindowModel::isRemoteDesktop(int index) const {
+    return index >= 0 && index < static_cast<int>(m_desktops.size()) &&
+           !m_desktops[static_cast<std::size_t>(index)].endpointId.empty();
 }
 
 bool WindowModel::removeDesktop(int index) {
@@ -648,8 +668,22 @@ bool WindowModel::removeDesktop(int index) {
         return false;
     m_desktops.erase(m_desktops.begin() + index);
     const auto remap = [index](int d) { return d > index ? d - 1 : d == index ? std::max(0, index - 1) : d; };
-    for (Window& w : m_windows)
+    // Windows of the removed desktop never land on an endpoint's remote desktop: the nearest local one takes them.
+    const auto local = [this](int d) {
+        for (int off = 0; off < static_cast<int>(m_desktops.size()); ++off) {
+            if (!isRemoteDesktop(d - off) && d - off >= 0)
+                return d - off;
+            if (!isRemoteDesktop(d + off) && d + off < static_cast<int>(m_desktops.size()))
+                return d + off;
+        }
+        return -1;
+    };
+    for (Window& w : m_windows) {
         w.desktop = remap(w.desktop);
+        if (!w.fill && isRemoteDesktop(w.desktop))
+            if (const int l = local(w.desktop); l >= 0)
+                w.desktop = l;
+    }
     m_current = remap(m_current);
     if (const Window* a = find(m_active); !a || !visible(*a)) {
         m_active.clear();
@@ -692,6 +726,8 @@ bool WindowModel::moveWindowToDesktop(const WindowId& id, int index) {
     Window* w = find(id);
     if (!w || w->popup || index < 0 || index >= static_cast<int>(m_desktops.size()))
         return false;
+    if (w->fill || isRemoteDesktop(index))
+        return false;
     if (w->desktop == index && !w->sticky)
         return false;
     w->desktop = index;
@@ -710,7 +746,7 @@ bool WindowModel::moveWindowToDesktop(const WindowId& id, int index) {
 int WindowModel::windowCount(int desktop) const {
     int n = 0;
     for (const Window& w : m_windows)
-        if (!w.popup && shownOn(w, desktop) && (w.parentId.empty() || !find(w.parentId)))
+        if (!w.popup && !w.fill && shownOn(w, desktop) && (w.parentId.empty() || !find(w.parentId)))
             ++n;
     return n;
 }

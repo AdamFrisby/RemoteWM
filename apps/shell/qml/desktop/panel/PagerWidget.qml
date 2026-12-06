@@ -1,6 +1,8 @@
 import QtQuick
 
-// Virtual desktop pager: one miniature per desktop with the window rectangles in their host colours.
+// Virtual desktop pager: one miniature per desktop with the window rectangles in their host colours. A remote
+// desktop (ADR 0011: an agentless endpoint's own virtual desktop) shows a live mini picture of that machine's
+// screen in its host colour instead, with its name while it is offline or connecting.
 // Click switches, the wheel steps, a task dragged over a miniature is highlighted (dropIndex) and dropped by
 // the task bar, "+" adds a desktop.
 Item {
@@ -63,13 +65,15 @@ Item {
                 readonly property int desktopIndex: modelData.index !== undefined ? modelData.index : index
                 readonly property bool isCurrent: desktopIndex === pager.current
                 readonly property bool isDrop: desktopIndex === pager.dropIndex
-                readonly property var wins: pager.windowRows.filter(function (w) { return !w.minimised && (w.sticky || w.desktop === cell.desktopIndex) })
+                readonly property bool remote: modelData.remote === true
+                readonly property color hostColor: modelData.hostColor || Theme.idle
+                readonly property var wins: remote ? [] : pager.windowRows.filter(function (w) { return !w.minimised && (w.sticky || w.desktop === cell.desktopIndex) })
                 objectName: "pagerCell-" + desktopIndex
                 width: pager.cellW; height: pager.cellH
                 activeFocusOnTab: true
                 Accessible.role: Accessible.PageTab
                 Accessible.focusable: true
-                Accessible.name: "Desktop " + (desktopIndex + 1) + (modelData.name ? ": " + modelData.name : "") + ", " + PanelFormat.count(modelData.windowCount || 0, "window") + (isCurrent ? ", current" : "")
+                Accessible.name: "Desktop " + (desktopIndex + 1) + (modelData.name ? ": " + modelData.name : "") + (remote ? ", remote desktop of " + (modelData.endpointName || "") + (modelData.online ? "" : ", " + (modelData.stateLabel || "offline")) : ", " + PanelFormat.count(modelData.windowCount || 0, "window")) + (isCurrent ? ", current" : "")
                 Accessible.selected: isCurrent
                 Accessible.onPressAction: pager.desktop.switchDesktop(desktopIndex)
                 Keys.onPressed: (e) => {
@@ -81,10 +85,33 @@ Item {
                     anchors.fill: parent
                     radius: 3
                     color: cell.isDrop ? Theme.alpha(Theme.local, 0.22) : cell.isCurrent ? Theme.surface3 : cellMouse.containsMouse ? Theme.surface2 : Theme.surface1
-                    border.width: 1
-                    border.color: cell.activeFocus ? Theme.focusMarker : cell.isDrop || cell.isCurrent ? Theme.local : Theme.lineStrong
+                    border.color: cell.activeFocus ? Theme.focusMarker : cell.isDrop || cell.isCurrent ? Theme.local : cell.remote ? cell.hostColor : Theme.lineStrong
+                    border.width: cell.remote && cell.isCurrent ? 2 : 1
                     clip: true
                     Behavior on color { ColorAnimation { duration: Theme.animFast } }
+                    // Remote desktop: the live screen of the machine (its own RemoteSurface), never window rectangles.
+                    Loader {
+                        anchors.fill: parent; anchors.margins: 1
+                        active: cell.remote
+                        objectName: "pagerRemote-" + cell.desktopIndex
+                        sourceComponent: Item {
+                            Rectangle { anchors.fill: parent; color: Qt.tint(Theme.surface0, Theme.alpha(cell.hostColor, 0.30)) }
+                            WindowThumbnail {
+                                anchors.fill: parent
+                                visible: cell.modelData.online === true
+                                windowId: cell.modelData.online === true ? (cell.modelData.windowId || "") : ""
+                                revision: cell.modelData.thumbRevision || 0
+                            }
+                            Rectangle { width: parent.width; height: 2; color: cell.hostColor }
+                            Text {
+                                visible: cell.modelData.online !== true
+                                anchors.centerIn: parent; width: parent.width - 4
+                                horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+                                text: (cell.modelData.endpointName || cell.modelData.name || "") + "\n" + (cell.modelData.stateLabel || "offline")
+                                color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Math.max(7, Theme.fXs - 2); maximumLineCount: 2
+                            }
+                        }
+                    }
                     Repeater {
                         model: cell.wins
                         Rectangle {
@@ -103,7 +130,7 @@ Item {
                         }
                     }
                     Text {
-                        visible: cell.wins.length === 0
+                        visible: cell.wins.length === 0 && !cell.remote
                         anchors.centerIn: parent
                         text: cell.desktopIndex + 1
                         color: cell.isCurrent ? Theme.local : Theme.textFaint
@@ -116,7 +143,7 @@ Item {
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     property int wheelAcc: 0
                     onClicked: (m) => { if (m.button === Qt.RightButton) pager.contextRequested(cell.desktopIndex, cell); else pager.desktop.switchDesktop(cell.desktopIndex) }
-                    onContainsMouseChanged: pager.tipRequested(cell, "Desktop " + (cell.desktopIndex + 1) + (cell.modelData.name ? " · " + cell.modelData.name : ""), containsMouse)
+                    onContainsMouseChanged: pager.tipRequested(cell, "Desktop " + (cell.desktopIndex + 1) + (cell.modelData.name ? " · " + cell.modelData.name : "") + (cell.remote ? " · remote desktop" + (cell.modelData.online ? "" : " · " + (cell.modelData.stateLabel || "offline")) : ""), containsMouse)
                     onWheel: (w) => {
                         wheelAcc += w.angleDelta.y
                         while (wheelAcc >= 120) { wheelAcc -= 120; pager.step(-1) }

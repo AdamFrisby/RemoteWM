@@ -1683,7 +1683,7 @@ void CoreBackend::rebuild() {
             {S("rw"), rw},
             {S("rh"), rh}});
     }
-    m_remoteWindows.sync(wins);
+    syncRemoteWindows(wins);
     applyWindowVisibilityDefaults();
     publishAudio();
 }

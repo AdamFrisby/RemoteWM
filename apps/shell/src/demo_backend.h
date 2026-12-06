@@ -82,6 +82,7 @@ public:
     QSize lastResizeRequest() const { return m_lastResize; }
 
 private:
+    static bool seamlessHost(const QString& alias);  // demo hosts with seamless windows (rws-host tier)
     struct Endpoint {
         QString id, name, alias, os, protocol, sessionMode, state, detail, freshness, trustZone, colour, address;
         int slot = 0, latencyMs = -1, frameAgeSec = 0;

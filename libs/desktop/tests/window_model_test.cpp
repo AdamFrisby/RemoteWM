@@ -465,3 +465,49 @@ TEST(ClampToReachable, PullsFramesBackButLeavesReachableOnesAlone) {
     EXPECT_EQ(r, (Rect{3200 - 64, 1024 - 32, 400, 300}));
     EXPECT_EQ(clampToReachable({5, 5, 10, 10}, {}, 32), (Rect{5, 5, 10, 10}));
 }
+
+// ADR 0011: an agentless endpoint is its own virtual desktop showing its remote screen.
+TEST(WindowModel, EndpointDesktopHoldsOnlyItsFillWindow) {
+    WindowModel m = singleDisplayModel();
+    m.setDesktops({{"Desktop 1"}}, 0);
+    const int rd = m.addDesktop("win11", "ep-win");
+    ASSERT_EQ(rd, 1);
+    EXPECT_EQ(m.endpointDesktop("ep-win"), 1);
+    EXPECT_EQ(m.addDesktop("again", "ep-win"), -1);  // one per endpoint
+    EXPECT_TRUE(m.isRemoteDesktop(1));
+    EXPECT_FALSE(m.isRemoteDesktop(0));
+    Window fill = window("rd:ep-win", {0, 0}, {2560, 1440}, "remote-desktop", "ep-win");
+    fill.fill = true;
+    fill.desktop = rd;
+    ASSERT_TRUE(m.add(fill));
+    ASSERT_TRUE(m.add(window("a")));
+    const Window* f = m.find("rd:ep-win");
+    EXPECT_FALSE(m.decorated(*f));
+    EXPECT_EQ(m.frameRect(*f), m.workArea(0));
+    // Scaled down to fit the work area, never up.
+    const Presentation p = m.presentation(*f);
+    EXPECT_LE(p.dest.w, 1920);
+    EXPECT_LE(p.dest.h, 1040);
+    EXPECT_LT(p.scale, 1.0);
+    // Local windows are refused on a remote desktop; the fill window never moves or snaps.
+    EXPECT_FALSE(m.moveWindowToDesktop("a", rd));
+    EXPECT_FALSE(m.moveWindowToDesktop("rd:ep-win", 0));
+    EXPECT_FALSE(m.moveTo("rd:ep-win", {50, 50}));
+    EXPECT_FALSE(m.snapTo("rd:ep-win", SnapSlot::Left).ok);
+    EXPECT_FALSE(m.setSticky("rd:ep-win", true));
+    EXPECT_EQ(m.windowCount(rd), 0);  // the pager shows the screen, not a window count
+    // Switching to the remote desktop shows (and can activate) its fill window only.
+    EXPECT_TRUE(m.setCurrentDesktop(rd));
+    EXPECT_TRUE(m.visible(*m.find("rd:ep-win")));
+    EXPECT_FALSE(m.visible(*m.find("a")));
+}
+
+TEST(WindowModel, RemovingADesktopNeverDropsWindowsOntoARemoteDesktop) {
+    WindowModel m = singleDisplayModel();
+    m.setDesktops({{"Desktop 1"}, {"win11", "ep-win"}, {"Desktop 3"}}, 0);
+    Window a = window("a");
+    a.desktop = 2;
+    ASSERT_TRUE(m.add(a));
+    EXPECT_TRUE(m.removeDesktop(2));  // its neighbour (index 1) is the remote desktop
+    EXPECT_EQ(m.find("a")->desktop, 0);
+}

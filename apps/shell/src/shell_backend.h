@@ -266,6 +266,12 @@ public:
         Q_UNUSED(pin);
     }
 
+    // ---- Agentless endpoints (ADR 0011) ----
+    // Window rows the desktop-mode window manager adds itself: an endpoint's whole remote desktop shown as a window
+    // (id "rd:<endpoint id>", windowId 0, pixelSource "crop" of the session surface, remoteDesktop true). They are
+    // merged into remoteWindows so input, focus and thumbnails take the one path every window takes.
+    void setExtraWindowRows(const QVariantList& rows);
+
 signals:
     void endpointsChanged();
     void workspacesChanged();  // workspaceInfos() or activeWorkspaceId() changed
@@ -300,6 +306,8 @@ protected:
     void setIdentityPrompt(const QVariantMap& p);
     void setCompanions(const QVariantList& c);
     void setEnrolState(const QVariantMap& s);
+    // Subclasses publish their remote windows through this (never m_remoteWindows.sync directly).
+    void syncRemoteWindows(const QVariantList& rows);
 
     VariantListModel m_endpoints, m_projections, m_remoteWindows;
     std::vector<WorkspaceInfo> m_workspaceInfos;
@@ -308,6 +316,7 @@ protected:
 
 private:
     std::vector<WorkspaceInfo> m_memoryVariants;  // default saveWorkspaceVariant() storage
+    QVariantList m_backendWindowRows, m_extraWindowRows;
     QVariantMap m_endpointsById, m_clipboardOffer, m_audio, m_identityPrompt, m_enrolState;
     QVariantList m_companions;
     QString m_coreState;

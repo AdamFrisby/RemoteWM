@@ -150,3 +150,15 @@ rws::layout::FitMode fitFromName(const QString& n) {
     return rws::layout::FitMode::Contain;
 }
 }  // namespace rws::shell
+
+void ShellBackend::syncRemoteWindows(const QVariantList& rows) {
+    m_backendWindowRows = rows;
+    m_remoteWindows.sync(m_extraWindowRows.isEmpty() ? rows : rows + m_extraWindowRows);
+}
+
+void ShellBackend::setExtraWindowRows(const QVariantList& rows) {
+    if (rows == m_extraWindowRows)
+        return;
+    m_extraWindowRows = rows;
+    m_remoteWindows.sync(m_extraWindowRows.isEmpty() ? m_backendWindowRows : m_backendWindowRows + m_extraWindowRows);
+}

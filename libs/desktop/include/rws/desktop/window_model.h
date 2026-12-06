@@ -42,10 +42,14 @@ struct Window {
     SnapSlot snap = SnapSlot::None;
     std::optional<Rect> restore;      // frame rectangle before it was snapped
     std::optional<Size> pendingSize;  // content size asked of the endpoint and not yet confirmed (local resize)
+    // ADR 0011: the whole remote desktop of an agentless endpoint, filling the work area of its display on that
+    // endpoint's own virtual desktop (undecorated, never moved / snapped / resized locally).
+    bool fill = false;
 };
 
 struct VirtualDesktop {
     std::string name;
+    std::string endpointId;  // ADR 0011: non-empty = this desktop IS that endpoint's remote desktop (no other windows)
     friend bool operator==(const VirtualDesktop&, const VirtualDesktop&) = default;
 };
 
@@ -92,7 +96,7 @@ public:
     Rect frameRect(const Window& w) const;             // outer rectangle (popup: where its pixels go)
     Rect contentRect(const Window& w) const;           // area inside the decoration
     Presentation presentation(const Window& w) const;  // where the remote pixels are drawn, and at which scale
-    bool decorated(const Window& w) const { return !w.popup && !w.shared.fullscreen; }
+    bool decorated(const Window& w) const { return !w.popup && !w.shared.fullscreen && !w.fill; }
     bool moveTo(const WindowId& id, Point pos);  // transients move with it; leaves any snap slot
     // Local resize: the frame takes `frame` at once (pending size) until the endpoint confirms.
     GeometryRequest resizeTo(const WindowId& id, const Rect& frame);
@@ -128,11 +132,15 @@ public:
     int currentDesktop() const { return m_current; }
     void setDesktops(std::vector<VirtualDesktop> desktops, int current);  // restore; at least one is kept
     bool setCurrentDesktop(int index);
-    int addDesktop(std::string name = {});
+    int addDesktop(std::string name = {}, std::string endpointId = {});
+    int endpointDesktop(const std::string& endpointId) const;  // -1 = none
+    bool isRemoteDesktop(int index) const;
     bool removeDesktop(int index);  // its windows move to the neighbour; the last desktop cannot be removed
     bool renameDesktop(int index, std::string name);
     bool moveDesktop(int from, int to);                       // reorder; windows stay on "their" desktop
-    bool moveWindowToDesktop(const WindowId& id, int index);  // transients follow
+    // Transients follow. Refused onto an endpoint's remote desktop (it shows one machine's screen), and for a fill
+    // window (it lives on its own endpoint desktop).
+    bool moveWindowToDesktop(const WindowId& id, int index);
     int windowCount(int desktop) const;                       // top-level windows shown there
 
     static constexpr int kMaxDesktops = 20;

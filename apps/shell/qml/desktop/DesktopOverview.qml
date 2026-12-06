@@ -56,14 +56,33 @@ Item {
                 id: dcell
                 required property var modelData
                 readonly property bool current: modelData.index === desktop.currentDesktop
+                readonly property bool remote: modelData.remote === true   // ADR 0011: an endpoint's remote desktop
+                readonly property color hostColor: modelData.hostColor || Theme.idle
+                objectName: "overviewDesktop-" + modelData.index
                 width: 150; height: 74; radius: Theme.radius + 2
                 color: current ? Theme.surface3 : Theme.surface1
-                border.width: current ? 2 : 1; border.color: current ? Theme.local : Theme.line
+                border.width: current ? 2 : 1; border.color: remote ? hostColor : current ? Theme.local : Theme.line
+                clip: true
                 Accessible.role: Accessible.Button
-                Accessible.name: modelData.name + ", " + modelData.windowCount + " windows" + (current ? ", current" : "")
-                Text { x: 12; y: 10; width: parent.width - 24; elide: Text.ElideRight; text: dcell.modelData.name; color: dcell.current ? Theme.text : Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true }
-                Text { x: 12; y: 32; text: dcell.modelData.windowCount === 1 ? "1 window" : dcell.modelData.windowCount + " windows"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fSm }
+                Accessible.name: modelData.name + (remote ? ", remote desktop" + (modelData.online ? "" : ", " + (modelData.stateLabel || "offline")) : ", " + modelData.windowCount + " windows") + (current ? ", current" : "")
+                // Remote desktop: the live screen of the machine behind its name.
+                Item {
+                    visible: dcell.remote
+                    anchors.fill: parent; anchors.margins: 2
+                    Rectangle { anchors.fill: parent; radius: Theme.radius; color: Qt.tint(Theme.surface0, Theme.alpha(dcell.hostColor, 0.30)) }
+                    WindowThumbnail {
+                        anchors.fill: parent
+                        visible: dcell.remote && dcell.modelData.online === true
+                        windowId: dcell.remote && dcell.modelData.online === true ? (dcell.modelData.windowId || "") : ""
+                        revision: dcell.modelData.thumbRevision || 0
+                    }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 22; color: Theme.alpha(Theme.surface0, 0.78) }
+                    Rectangle { width: parent.width; height: 3; color: dcell.hostColor }
+                }
+                Text { x: 12; y: dcell.remote ? 52 : 10; width: parent.width - 24 - (dcell.remote ? 0 : 20); elide: Text.ElideRight; text: dcell.modelData.name + (dcell.remote && !dcell.modelData.online ? " · " + (dcell.modelData.stateLabel || "offline") : ""); color: dcell.current || dcell.remote ? Theme.text : Theme.textDim; font.family: Theme.sans; font.pixelSize: dcell.remote ? Theme.fSm : Theme.fMd; font.bold: true }
+                Text { visible: !dcell.remote; x: 12; y: 32; text: dcell.modelData.windowCount === 1 ? "1 window" : dcell.modelData.windowCount + " windows"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fSm }
                 Row {
+                    visible: !dcell.remote
                     x: 12; y: 54; spacing: 4
                     Repeater { model: Math.min(8, dcell.modelData.windowCount); Rectangle { width: 12; height: 8; radius: 2; color: dcell.current ? Theme.local : Theme.lineStrong } }
                 }

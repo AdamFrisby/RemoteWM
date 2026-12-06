@@ -242,8 +242,8 @@ Rectangle {
             v: panel.ep.hasCompanion ? (panel.ep.companionName || "enrolled") + ((panel.ep.companionScopes || []).length ? " · " + panel.ep.companionScopes.join(", ") : " · no scopes granted") : "none — projection and tunnelled seamless windows need one"
             tone: panel.ep.hasCompanion ? Theme.text : Theme.textDim
         }
-        KV { visible: !panel.isProjection && (panel.ep.tierLabel || "") !== ""; k: "Tier"; v: panel.ep.tierLabel + (panel.ep.railState === "refused" || panel.ep.railState === "fallback" ? " · RemoteApp " + panel.ep.railState + (panel.ep.railDetail ? ": " + panel.ep.railDetail : "") : "") }
-        KV { visible: !panel.isProjection && (panel.ep.tierUpgrade || "") !== ""; k: "With rws-host"; v: panel.ep.tierUpgrade }
+        KV { visible: !panel.isProjection && (panel.ep.tierLabel || "") !== ""; k: "Tier"; v: (panel.ep.tierLabel || "") + (panel.ep.railState === "refused" || panel.ep.railState === "fallback" ? " · RemoteApp " + panel.ep.railState + (panel.ep.railDetail ? ": " + panel.ep.railDetail : "") : "") }
+        KV { visible: !panel.isProjection && (panel.ep.tierUpgrade || "") !== ""; k: "With rws-host"; v: panel.ep.tierUpgrade || "" }
         KV { visible: !panel.isProjection && (panel.ep.seamlessMode || "") !== ""; k: "Seamless windows"; v: (panel.ep.seamlessMode || "").replace(/_/g, " ") + (panel.ep.seamlessDetail ? " · " + panel.ep.seamlessDetail : "") + (panel.ep.seamlessInput === "observer" ? " · view only (another controller owns input)" : panel.ep.seamlessInput === "unavailable" ? " · input unavailable" + (panel.ep.seamlessInputReason ? ": " + panel.ep.seamlessInputReason : "") : "") }
 
         SectionTitle { visible: !panel.isProjection; text: "CAPABILITIES" }

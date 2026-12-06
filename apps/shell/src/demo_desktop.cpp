@@ -557,7 +557,7 @@ void DemoBackend::publishDeskWindows() {
                                                                           : S("#F5B83D")},
                         {S("focusedByOther"), other}});
     }
-    m_remoteWindows.sync(rows);
+    syncRemoteWindows(rows);
 }
 
 void DemoBackend::applySize(const QString& id, const QString& action, QSize size) {

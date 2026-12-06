@@ -1217,7 +1217,12 @@ TEST(DesktopUi, OneDesktopSurfacePerDisplayWithTheWindowsAndATaskbar) {
     EXPECT_TRUE(first->title().contains("desktop"));
     EXPECT_EQ(first->geometry(), QRect(0, 0, 1920, 1080));
     EXPECT_EQ(second->geometry(), QRect(1920, 0, 1280, 1024));
-    ASSERT_EQ(ui.desktop->windows()->count(), 6);  // the demo's application windows, from three hosts
+    // The demo's application windows, from three hosts (plus the agentless demo endpoints' remote desktops, each on
+    // a virtual desktop of its own: ADR 0011).
+    int appWindows = 0;
+    for (const QVariantMap& r : ui.desktop->windows()->rows())
+        appWindows += r.value("remoteDesktop").toBool() ? 0 : 1;
+    ASSERT_EQ(appWindows, 6);
     // Every window starts on the primary display: drawn there, not on the other surface.
     EXPECT_EQ(Ui::visibleCount(first->contentItem(), "WindowFrame_QMLTYPE"), 6);
     EXPECT_EQ(Ui::visibleCount(second->contentItem(), "WindowFrame_QMLTYPE"), 0);
@@ -1442,11 +1447,12 @@ TEST(DesktopUi, DesktopsOverviewAndRunTimeModeSwitch) {
     EXPECT_EQ(Ui::visibleCount(w->contentItem(), "WindowFrame_QMLTYPE"), 6);
     // Virtual desktops: windows of other desktops are not drawn.
     ui.desktop->addDesktop();
-    ui.desktop->moveWindowToDesktop("dw-mac-mail", 1);
-    ui.desktop->moveWindowToDesktop("dw-mac-browser", 1);
+    const int added = static_cast<int>(ui.desktop->desktops().size()) - 1;  // after the remote desktops
+    ui.desktop->moveWindowToDesktop("dw-mac-mail", added);
+    ui.desktop->moveWindowToDesktop("dw-mac-browser", added);
     spin(30);
     EXPECT_EQ(Ui::visibleCount(w->contentItem(), "WindowFrame_QMLTYPE"), 4);
-    ui.desktop->switchDesktop(1);
+    ui.desktop->switchDesktop(added);
     spin(30);
     EXPECT_EQ(Ui::visibleCount(w->contentItem(), "WindowFrame_QMLTYPE"), 2);
     EXPECT_EQ(ui.backend.windowTier("dw-forge-editor"), "hidden");
@@ -1470,4 +1476,129 @@ TEST(DesktopUi, DesktopsOverviewAndRunTimeModeSwitch) {
     QQuickWindow* again = ui.windows->windowForDisplay(0);
     EXPECT_GE(Ui::visibleCount(again->contentItem(), "Tile_QMLTYPE"), 1);
     EXPECT_EQ(Ui::visibleCount(again->contentItem(), "WindowFrame_QMLTYPE"), 0);
+}
+
+// ---------------- ADR 0011: agentless endpoints as RWS virtual desktops ----------------
+
+TEST(DesktopAgentless, AnAgentlessEndpointIsItsOwnVirtualDesktopFillingTheWorkArea) {
+    Rig r(topology({kFullHd}), false);
+    r.backend.add("win11", 3, "windows");
+    r.backend.eps.back().seamlessSource = "";
+    r.backend.eps.back().protocol = "RDP";
+    r.backend.eps.back().remote = QSize(2560, 1440);
+    r.backend.publish();
+    r.enter();
+    const QString ep = FakeBackend::endpointId("win11");
+    const QVariantList ds = r.desktop->desktops();
+    ASSERT_EQ(ds.size(), 2);  // "Desktop 1" + the endpoint's desktop
+    const QVariantMap rd = ds[1].toMap();
+    EXPECT_TRUE(rd.value("remote").toBool());
+    EXPECT_EQ(rd.value("name").toString(), "win11");
+    EXPECT_EQ(rd.value("endpointId").toString(), ep);
+    EXPECT_EQ(rd.value("windowId").toString(), "rd:" + ep);
+    EXPECT_TRUE(rd.value("online").toBool());
+    EXPECT_FALSE(ds[0].toMap().value("remote").toBool());
+    // Its window: the whole session surface, undecorated, filling the work area on that desktop.
+    const QVariantMap w = r.row("rd:" + ep);
+    ASSERT_FALSE(w.isEmpty());
+    EXPECT_TRUE(w.value("fill").toBool());
+    EXPECT_TRUE(w.value("remoteDesktop").toBool());
+    EXPECT_FALSE(w.value("decorated").toBool());
+    EXPECT_EQ(w.value("desktop").toInt(), 1);
+    EXPECT_EQ(r.frame("rd:" + ep), QRect(0, 0, 1920, 1080 - kBar));
+    EXPECT_EQ(w.value("sourceW").toInt(), 2560);
+    EXPECT_FALSE(w.value("ownSurface").toBool());
+    // The backend's model carries the row too (input and focus take the one window path), as desktop input.
+    const QVariantMap backendRow = r.backend.remoteWindows()->byId("rd:" + ep);
+    EXPECT_EQ(backendRow.value("windowId").toULongLong(), 0u);
+    EXPECT_EQ(backendRow.value("sessionId").toString(), FakeBackend::sessionIdFor("win11"));
+    // Going to the machine switches to its desktop and focuses its screen.
+    EXPECT_TRUE(r.desktop->goToEndpoint(ep));
+    EXPECT_EQ(r.desktop->currentDesktop(), 1);
+    EXPECT_EQ(r.desktop->activeWindowId(), "rd:" + ep);
+    // Dynamic resolution follows the work area (here: the task bar grows).
+    r.backend.log.clear();
+    r.desktop->setSetting("taskbarHeight", 60);
+    EXPECT_EQ(r.backend.only("resize:"), QStringList{"resize:win11:1920x1020"});
+    // The machine list knows it as a remote desktop.
+    bool listed = false;
+    for (const QVariant& h : r.desktop->hosts())
+        if (h.toMap().value("endpointId").toString() == ep) {
+            listed = true;
+            EXPECT_TRUE(h.toMap().value("remoteDesktop").toBool());
+            EXPECT_EQ(h.toMap().value("desktopIndex").toInt(), 1);
+        }
+    EXPECT_TRUE(listed);
+    // Seamless hosts (forge, mac) get no desktop by default.
+    EXPECT_TRUE(r.row("rd:" + FakeBackend::endpointId("forge")).isEmpty());
+}
+
+TEST(DesktopAgentless, OfflineKeepsTheSlotWindowsAreRefusedAndTheViewIsPersisted) {
+    Rig r(topology({kFullHd}), false);
+    r.backend.add("win11", 3, "windows");
+    r.backend.eps.back().seamlessSource = "";
+    r.backend.publish();
+    r.enter();
+    const QString ep = FakeBackend::endpointId("win11");
+    r.desktop->addDesktop();  // a local desktop after the remote one
+    ASSERT_EQ(r.desktop->desktops().size(), 3);
+    // Offline: same slot, shown offline.
+    r.backend.eps.back().hasSession = false;
+    r.backend.eps.back().live = false;
+    r.backend.publish();
+    r.sync();
+    ASSERT_EQ(r.desktop->desktops().size(), 3);
+    EXPECT_TRUE(r.desktop->desktops()[1].toMap().value("remote").toBool());
+    EXPECT_FALSE(r.desktop->desktops()[1].toMap().value("online").toBool());
+    EXPECT_FALSE(r.row("rd:" + ep).value("online").toBool());
+    // A local window cannot be moved onto it; the user is told why.
+    r.backend.addWindow("konsole", "forge", 11, QRect(0, 0, 640, 400));
+    r.sync();
+    const QString konsole = "konsole";
+    Spy toast(static_cast<ShellBackend*>(&r.backend), &ShellBackend::notification);
+    r.desktop->moveWindowToDesktop(konsole, 1);
+    EXPECT_NE(r.row(konsole).value("desktop").toInt(), 1);
+    ASSERT_EQ(toast.count(), 1);
+    // Show as window: the endpoint desktop goes away, the screen becomes a framed window on a local desktop.
+    r.desktop->windowAction("rd:" + ep, "endpointView", "window");
+    EXPECT_EQ(r.desktop->desktops().size(), 2);
+    EXPECT_FALSE(r.row("rd:" + ep).value("fill").toBool());
+    EXPECT_TRUE(r.row("rd:" + ep).value("decorated").toBool());
+    r.desktop->flushPersistence();
+    const QVariantMap doc = r.backend.desktopStates.value(r.desktop->topologyFingerprint());
+    EXPECT_EQ(doc.value("endpointViews").toMap().value(ep).toString(), "window");
+    // Back to a desktop (appended at the end), and the choice survives leaving / re-entering the mode.
+    r.desktop->windowAction("rd:" + ep, "endpointView", "desktop");
+    r.desktop->flushPersistence();
+    r.shell.setMode("tiles");
+    r.shell.setMode("desktop");
+    r.sync();
+    bool found = false;
+    for (const QVariant& d : r.desktop->desktops())
+        found = found || d.toMap().value("endpointId").toString() == ep;
+    EXPECT_TRUE(found);
+    EXPECT_TRUE(r.row("rd:" + ep).value("fill").toBool());
+}
+
+TEST(DesktopAgentless, ASeamlessHostsFullDesktopIsOptIn) {
+    Rig r;
+    const QString forge = FakeBackend::endpointId("forge");
+    r.backend.addWindow("konsole", "forge", 11, QRect(0, 0, 640, 400));
+    r.sync();
+    const QString konsole = "konsole";
+    EXPECT_EQ(r.desktop->desktops().size(), 1);
+    EXPECT_EQ(r.desktop->endpointView(forge), "off");
+    bool offered = false;
+    for (const QVariant& m : r.desktop->windowMenu(konsole))
+        offered = offered || m.toMap().value("action").toString() == "endpointDesktop";
+    EXPECT_TRUE(offered);
+    r.desktop->windowAction(konsole, "endpointDesktop", forge);
+    EXPECT_EQ(r.desktop->endpointView(forge), "desktop");
+    ASSERT_EQ(r.desktop->desktops().size(), 2);
+    EXPECT_EQ(r.desktop->desktops()[1].toMap().value("endpointId").toString(), forge);
+    // Closing the remote desktop hides it (the session stays).
+    r.desktop->close("rd:" + forge);
+    EXPECT_EQ(r.desktop->endpointView(forge), "off");
+    EXPECT_EQ(r.desktop->desktops().size(), 1);
+    EXPECT_TRUE(r.backend.only("window:rd:" + forge + ":close").isEmpty());  // never sent to the endpoint
 }
