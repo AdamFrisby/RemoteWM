@@ -331,6 +331,10 @@ Nothing built (decision 8): the existing VNC profile is the path; no Mac to veri
     (`LockedHint` stays `no`), shown on our own display and unlocked by typing (`xfce-unlock-10-screensaver-locked.png`,
     `xfce-unlock-11-screensaver-unlocked.png`).
   The VM was restored afterwards (autologin, packages, units, group, linger, forwards).
+- **Superseded for the KDE Plasma lock screen by ADR 0015 (2026-12-07):** KWin's privileged output screencast
+  (granted to `remotewm-stream-host` through its desktop file) shows kscreenlocker and `fake_input` reaches it; the
+  stream's console state follows logind's `LockedHint`; unlocking by typing the password through RemoteWM was verified.
+  The SDDM Wayland greeter remains out of reach (below).
 - **KDE VM** (Kubuntu 26.04, Plasma 6.6.7 Wayland, SDDM 0.21 with `DisplayServer=wayland`, greeter on
   `kwin_wayland --no-lockscreen`; no Xorg server installed): not supported. The Wayland greeter offers no capture or
   injection to another process (the helper refuses it: "only X11 greeters can be streamed"); kscreenlocker draws in

@@ -8,6 +8,7 @@
 //   remotewm-kwin-probe virtual W H SECONDS OUT.png         stream_virtual_output for SECONDS, last frame to PNG
 //   remotewm-kwin-probe keysyms TEXT                        fake_input keyboard_keysym per character (v6)
 //   remotewm-kwin-probe keysyms-stdin                      one line from stdin (a password), then Return
+//   remotewm-kwin-probe latency-output NAME N | latency-window UUID N   key -> captured frame latency
 //   remotewm-kwin-probe click X Y                           absolute pointer + left click (compositor coordinates)
 #include <linux/input-event-codes.h>
 #include <poll.h>
@@ -19,6 +20,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "remotewm/host/image.h"
 #include "remotewm/kwin/pipewire_capture.h"
@@ -160,6 +162,60 @@ int main(int argc, char** argv) {
             wl->keysym(sym == '\n' ? 0xff0d : sym, false);
             wl->roundtrip();
         }
+        return 0;
+    }
+    if ((cmd == "latency-output" || cmd == "latency-window") && argc >= 4) {
+        // Input-to-capture latency of KWin's screencast: a key typed (fake_input) into the focused text field, then the
+        // time until PipeWire delivers the first frame after it; the character is deleted again with BackSpace.
+        // latency-output NAME N | latency-window UUID N
+        const int n = std::atoi(argv[3]);
+        std::unique_ptr<kwin::ScreencastStream> sc;
+        if (cmd == "latency-output") {
+            const auto* o = wl->outputByName(argv[2]);
+            if (!o)
+                return 2;
+            sc = wl->streamOutput(*o, kwin::PointerMode::Hidden);
+        } else {
+            sc = wl->streamWindow(argv[2], kwin::PointerMode::Hidden);
+        }
+        if (!sc ||
+            !pumpUntil(*wl, nullptr, 5000, [&] { return sc->state() != kwin::ScreencastStream::State::Pending; }) ||
+            sc->state() != kwin::ScreencastStream::State::Ready)
+            return 3;
+        std::string why;
+        auto pw = kwin::PipeWireLoop::create(why);
+        auto st = pw ? kwin::PipeWireStream::connect(*pw, sc->node(), "remotewm-kwin-latency", why) : nullptr;
+        if (!st || !pumpUntil(*wl, pw.get(), 5000, [&] { return st->hasFrame(); }))
+            return 4;
+        wl->authenticate("RemoteWM probe", "latency");
+        std::vector<double> ms;
+        auto oneKey = [&](std::uint32_t sym) -> double {
+            pumpUntil(*wl, pw.get(), 150, [] { return false; });  // let the previous change settle
+            const std::uint64_t before = st->frameSerial();
+            timespec t0{};
+            ::clock_gettime(CLOCK_MONOTONIC, &t0);
+            wl->keysym(sym, true);
+            wl->keysym(sym, false);
+            wl->flush();
+            if (!pumpUntil(*wl, pw.get(), 1000, [&] { return st->frameSerial() > before; }))
+                return -1;
+            const double t1 = static_cast<double>(st->lastFrameNs());
+            return (t1 - (static_cast<double>(t0.tv_sec) * 1e9 + static_cast<double>(t0.tv_nsec))) / 1e6;
+        };
+        for (int k = 0; k < n; ++k) {
+            const double a = oneKey('x');
+            if (a >= 0)
+                ms.push_back(a);
+            oneKey(0xff08);  // BackSpace
+        }
+        std::sort(ms.begin(), ms.end());
+        if (ms.empty())
+            return 5;
+        auto pct = [&](double q) {
+            return ms[std::min(ms.size() - 1, static_cast<std::size_t>(q * static_cast<double>(ms.size())))];
+        };
+        std::printf("%s: %zu samples, key -> captured frame p50 %.2f ms, p95 %.2f ms, min %.2f, max %.2f\n",
+                    cmd.c_str(), ms.size(), pct(0.5), pct(0.95), ms.front(), ms.back());
         return 0;
     }
     if (cmd == "keysyms-stdin") {  // a secret: never on argv; typed followed by Return

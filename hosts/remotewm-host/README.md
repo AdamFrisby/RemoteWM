@@ -2,7 +2,8 @@
 
 One per-user program per OS that is **the companion server side** (design §31, `apps/companion`) **plus the
 seamless agent** (protocol v3, ADR 0009/0010; wire spec of record: `libs/seamless/include/remotewm/seamless/protocol.h`).
-On Linux the equivalent is the `remotewm-companion` + `remotewm-seamless-agent` pair.
+On Linux the equivalent is the `remotewm-companion` + `remotewm-seamless-agent` (X11) or `remotewm-wayland-agent` (KDE
+Plasma Wayland, ADR 0015) pair.
 
 | Path | What |
 |---|---|
@@ -13,6 +14,7 @@ On Linux the equivalent is the `remotewm-companion` + `remotewm-seamless-agent` 
 | `common/…/load.h`, `image.h`, `net.h` | synthetic load average, PNG / down-scaling, portable sockets |
 | `common/tests/` | `FakeBackend` + end-to-end tests (enrol → mTLS tunnel → `seamless::AgentClient` v3 → engine) |
 | `windows/` | Win32 backend + `remotewm-host.exe` (install, enrol, tray, logs) |
+| `linux/` | KDE Plasma 6 Wayland (KWin) backend: `remotewm-wayland-agent` behind `remotewm-companion`, and the KWin capture `remotewm-stream-host` uses (ADR 0015, `linux/README.md`) |
 | `macos/` | ScreenCaptureKit / CGEvent / AX / NSWorkspace backend implementing the same interface; implemented, never run on a Mac yet (`macos/README.md`, `macos/VERIFY.md`) |
 | `tools/probe.cpp` | `remotewm-host-probe`: scriptable Linux controller used to verify real hosts (PNG evidence) |
 

@@ -1,0 +1,11 @@
+# RemoteWM fleet configuration (ADR 0015 decision 7): with SDDM autologin the Plasma session starts unattended after
+# every boot; this autostart entry locks it right away, so the machine is reachable by RemoteWM (agent, companion,
+# stream with scope `unlock`) but nobody at the screen gets an unlocked desktop.
+# Install: cp remotewm-lock-at-login.desktop ~/.config/autostart/
+[Desktop Entry]
+Type=Application
+Name=Lock the session after an automatic login (RemoteWM)
+Exec=loginctl lock-session
+OnlyShowIn=KDE;
+X-KDE-autostart-phase=2
+NoDisplay=true

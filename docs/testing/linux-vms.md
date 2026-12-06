@@ -281,6 +281,24 @@ Fixed upstream during this run (verified on `840cfc7`): `--allow-unencrypted` no
 `insecure_transport_refused`); remote→controller copies of lazy RDP offers are fetched (before: counter
 `controller_clipboard_paste_content_not_fetched`, nothing arrived from xrdp or grd); CLI `--clipboard`.
 
+## KDE Plasma tier 1: `remotewm-wayland-agent` (ADR 0015)
+
+`tests/vm/linux/kde-tier1.sh` puts a KDE VM under test as a tier-1 endpoint and drives it from the host:
+
+    tests/vm/linux/kde-tier1.sh deploy        # binaries (build/kde-stream) -> ~/.local/lib/remotewm-kde in the VM, agent
+                                              # `install` (desktop files + user unit), companion config + user unit with
+                                              # linger, QMP forwards 127.0.0.1:13461 -> guest 47810, UDP 47812 <-> 47812
+    tests/vm/linux/kde-tier1.sh up            # isolated core (remotewm-stream image, host network) enrolled with scopes
+                                              # health,seamless,stream,unlock; endpoint "kde" (Krfb VNC only as fallback)
+    tests/vm/linux/kde-tier1.sh shot NAME 'dwin Kate activate; text …; state'   # offscreen desktop-mode screenshot
+    tests/vm/linux/kde-tier1.sh shot-stdin NAME --mode tiles < steps            # secrets typed from stdin
+    REMOTEWM_KT_INSTANCE=b … up | shot | down # a second, independent controller (own core and enrolment)
+
+The X11 test fixture (`remotewm-seamless-agent` on XWayland + relay) is stopped and disabled by `deploy`; the endpoint
+uses the companion's tunnel only. Results and screenshots: ADR 0015 "As built". The VM's single UDP forward means only
+one controller can stream at a time (a second one's stream replaces the first's); the second controller's windows work
+regardless.
+
 ## Lock screen and sign-in before login (ADR 0014)
 
 `tests/vm/linux/unlock-client.sh` runs an isolated remotewm-core (+ offscreen remotewm-shell) in the remotewm-stream
@@ -299,7 +317,7 @@ greeter by moving `/etc/lightdm/lightdm.conf.d/50-rws-autologin.conf` aside.
 | Desktop | Lock screen through RemoteWM | Sign-in after boot | Notes |
 |---|---|---|---|
 | XFCE (X11, LightDM) | ✔ `dm-tool lock` greeter via the helper; ✔ xfce4-screensaver in-session | ✔ LightDM greeter, signed in by typing, stream follows into the session | controller without `unlock`: placeholder, input dropped |
-| KDE Plasma 6.6 (Wayland, SDDM Wayland) | ✘ not reachable (KWin lock screen) | ✘ Wayland greeter refused | SDDM `DisplayServer=x11` would make the helper usable (not installed: no Xorg) |
+| KDE Plasma 6.6 (Wayland, SDDM Wayland) | ✔ since ADR 0015: `remotewm-stream-host --display wayland` streams kscreenlocker (KWin's privileged output screencast) and `fake_input` types the password (`docs/testing/evidence/kde-t1-22-locked-password-field.png`) | ✘ Wayland greeter refused | fleet configuration: SDDM autologin + lock at login (ADR 0015 decision 7) |
 | GNOME 50 (Wayland, GDM) | ✘ not reachable | GNOME Remote Login (13395): GDM shown; refuses while a local session of the user runs | the GNOME path for a machine nobody is logged in to |
 
 Details and screenshot names: ADR 0014 "Linux (as built)"; screenshots in `/mnt/data/RemoteWM/vm/shots/xfce-unlock-*`,
@@ -324,7 +342,11 @@ Sources: [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.
 [RemoteDesktop](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html),
 [libei](https://gitlab.freedesktop.org/libinput/libei).
 
-**KDE Plasma 6 (KWin):** everything needed exists, for unsandboxed clients, without per-session consent:
+**KDE Plasma 6 (KWin):** everything needed exists, without per-session consent — built as `remotewm-wayland-agent`
+(ADR 0015, section "KDE Plasma tier 1" below). Correction found while building it: KWin 6.6 hides
+`org_kde_plasma_window_management`, `org_kde_kwin_fake_input` and `zkde_screencast_unstable_v1` from EVERY client whose
+executable is not named in a desktop file with `X-KDE-Wayland-Interfaces=` (a per-user file in
+`~/.local/share/applications` is enough), not only from sandboxed ones:
 
 - window list + metadata + activation: `org_kde_plasma_window_management` (what the task manager uses; uuid, title,
   app-id, icon, geometry, states, activate/close/minimise) or a KWin script loaded over D-Bus

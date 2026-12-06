@@ -137,3 +137,62 @@ lock screen through the output stream, headless virtual output, typing through f
   compositors need their own backends behind the same `HostBackend` interface.
 - Not done: drag and drop (8), clipboard over tier 1, multi-monitor-specific work areas (the work area of the output
   a window is on is used), the SDDM Wayland greeter (7), resizing a virtual output without recreating it.
+
+## As built (2026-12-07)
+
+Code: `hosts/remotewm-host/linux/` (`remotewm-wayland-agent`, KWin library, `remotewm-kwin-probe`; README there),
+`tools/stream-host/kwin_capture.*` (`--display wayland`), `third_party/plasma-wayland-protocols/`. Test harness:
+`tests/vm/linux/kde-tier1.sh` (deploy to the KDE VM, isolated host-side core enrolled with the VM's companion,
+offscreen shell screenshots). Unit tests: `remotewm_kwin_tests` (XKB key planning on real `us` / `de` layouts, KWin
+state parsing and filtering, ids, scale), `remotewm_streamhost_kwin_tests`, `remotewm_streamhost_console_tests`
+(Wayland session match).
+
+Verified end to end on the KDE VM (Kubuntu 26.04, Plasma 6.6.7 Wayland) from remotewm-core + remotewm-shell (desktop
+mode, offscreen) through the companion's mTLS tunnel, endpoint tier "RemoteWM Host", display "RemoteWM stream
+(connected): udp, tiles-zstd, kwin-screencast, 1920x1080"; screenshots `docs/testing/evidence/kde-t1-*.png`, all of
+them in `/mnt/data/RemoteWM/vm/shots/kde-t1-*.png`:
+
+- Kate, Dolphin, Konsole, System Settings (Wayland) and xterm / xeyes (XWayland) as framed windows with their theme
+  icons (`kde-t1-04-desktop`);
+- typing through the shell's `text` verb: `Hello from RemoteWM on KDE Wayland: MiXeD CaSe 123 !@#$%^&*() <>?:"{}|~_+`
+  arrived byte-exact (Kate added its own closing quote), Ctrl+N opened a tab (`kde-t1-05-kate-typing`);
+- Kate's File menu opened by a click in the framed window is shown as a popup at the right place, the window behind
+  it intact (`kde-t1-09-kate-menu`); "Save As…" from it opened the Save File dialog (`kde-t1-10-saveas-dialog`), the
+  typed file name + Return saved `~/kde-tier1-Saved.txt` with the typed text (checked over SSH);
+- resize to 900×600 and maximise (remote 1920×998 = the work area under the panel) applied by KWin;
+- start menu with the real catalogue (56 entries, theme icons), the machine's load, free RAM, CPUs and window count
+  (`kde-t1-15-startmenu`); System Settings launched from it appeared framed;
+- the native stream as a tile (`kde-t1-17-stream-tile`, cursor drawn locally), with KDE's own notification
+  "RemoteWM: remote control active — host-kde is connected and can see and control this desktop";
+- two controllers: the second one ("desk-b", own core and enrolment) typed `echo typed-by-desk-b > …` into Konsole
+  (file checked), the first one shows that Konsole at its own position with the text (`kde-t1-19-client-a-sees-b`);
+- unattended reconnect: `systemctl --user restart remotewm-wayland-agent` (and a window closed while it was down):
+  the core reconnected through the companion by itself, no dialog anywhere, window ids unchanged, the closed window gone
+  (core fix: an agent connection's windows are dropped when it stops);
+- lock screen: `loginctl lock-session` → console `locked`; the controller's endpoint desktop shows kscreenlocker
+  through the stream (`kde-t1-22-locked-password-field`); the password typed there (from its secret file, on stdin)
+  unlocked the session (`LockedHint=no`, console `user`);
+- headless equivalent: the agent's virtual output (`--virtual-output always`, 1600×900) plus the physical output
+  disabled: KWin moved panel and windows to it, the stream ended with the old output and was re-armed on
+  `Virtual-RemoteWM 1600x900` (`kde-t1-24-headless-virtual-output-tile`); re-enabling the physical output brought both
+  back. KWin refuses to disable its last output, so a true zero-output boot was not reproduced in the VM.
+
+Latency (endpoint side, VM with software rendering, 75 Hz virtual monitor; `remotewm-kwin-probe latency-output`):
+a key injected through `fake_input` into Kate appears in a captured `stream_output` frame after **p50 24.0 ms, p95
+29.4 ms** (40 samples, min 17.7 ms); `stream_window` the same within noise (p50 24.3 ms, p95 29.2 ms, but only 10 of 40
+samples arrived within 1 s while another program in the VM kept taking the focus). The X11 path's damage→pixels step
+was ~0.1 ms (ADR 0013), so on KWin the compositor's render + PipeWire hand-off (one to two refreshes) dominates; the
+transport and shell figures of ADR 0013 apply unchanged. The latency lab (`scripts/latency.sh`) could not be used for
+this path: it runs client and server in one container sharing CLOCK_MONOTONIC, which a KDE VM cannot.
+
+Deviations / found on the way:
+
+- KWin's `stream_window` serves no popups (`Could not find window id`): popups use `stream_region`.
+- The window stream's buffer is the frame including the decoration and grows to the bounding box of the window's open
+  popups; the crop uses that union.
+- `pw_loop_enter` takes the loop's lock for the calling thread: the PipeWire loop is entered per iteration so the
+  stream host's capture thread can drive a loop created on its main thread.
+- A fixed `stream.udp_port` serves one stream session at a time; two controllers streaming the same endpoint replace
+  each other's session in a loop. With port forwards (the VM) only one controller streams; otherwise use port 0.
+- Not done: protocol v4 drag and drop (decision 8), the SDDM greeter (decision 7), a true zero-output boot test,
+  Caps Lock / second keyboard layout awareness in the key planner, per-output work areas.
