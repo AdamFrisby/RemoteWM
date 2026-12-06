@@ -234,6 +234,11 @@ Bugs for other streams (not fixed here). "Evidence" paths are under `/mnt/data/R
 7. **apps/shell `--script` harness: `text` drops Shift for shifted punctuation** (`>` arrives as `.`, `~` as `` ` ``):
    `ScriptRunner` sends `QKeyCombination(upper ? Shift : NoModifier, c.unicode())` for non-letters. Test tooling only.
 8. Minor: a local→remote paste sent 0.4 s after switching focus to the xrdp tile was lost once; with 1 s it works.
+9. apps/core (reconnect): after the KDE VM rebooted, the host core left `kde-krfb` (VNC) in reach `unknown` with no
+   further attempts (Krfb came back only after its portal consent was answered, ~1 min later); `rws endpoint connect
+   kde-krfb` brought it back at once. The XFCE/GNOME endpoints, whose servers came back without delay, reconnected by
+   themselves. Suspect the reconnect policy gives up after the auth/handshake failures seen while the server was up but
+   not yet sharing. Not reproduced in isolation.
 
 Not RWS bugs (desktop/upstream behaviour every RWS user meets; documented so nobody re-investigates):
 
