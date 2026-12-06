@@ -1,0 +1,59 @@
+RWS patch for FreeRDP 3.33.1 (Apache-2.0): clamp the H.264 SPS level for OpenH264 (KRdp sends level 6.1).
+Applied by scripts/freerdp-h264.sh build; see third_party/manifest.lock.
+
+--- a/libfreerdp/codec/h264_openh264.c	2026-11-10 19:23:35.000000000 +1100
++++ b/libfreerdp/codec/h264_openh264.c	2026-12-06 13:26:49.214765225 +1100
+@@ -80,6 +80,39 @@
+ 		WLog_Print(h264->log, WLOG_TRACE, "%d - %s", level, message);
+ }
+ 
++/*
++ * RWS patch: OpenH264's decoder rejects sequence parameter sets with level_idc above 5.2 (it has no level 6.x
++ * limits table: "ParseSps(): level_idx (61)", then every frame fails with dsNoParamSets / dsBitstreamError).
++ * x264 as used by KDE's KRdp signals level 6.1 for a 1080p desktop stream. The level only bounds buffer sizes;
++ * a desktop-sized baseline stream decodes fine within 5.2 limits, so the level of every SPS NAL unit
++ * (Annex B) is clamped to 5.2 before it reaches OpenH264. profile_idc is never 0, so the three bytes after the
++ * NAL header cannot contain an emulation prevention byte. Returns a heap copy when anything changed.
++ */
++static BYTE* openh264_clamp_sps_level(const BYTE* WINPR_RESTRICT data, UINT32 size)
++{
++	BYTE* copy = nullptr;
++	for (UINT32 i = 0; i + 7 < size; i++)
++	{
++		if ((data[i] != 0) || (data[i + 1] != 0) || (data[i + 2] != 1))
++			continue;
++		const UINT32 nal = i + 3;
++		if ((data[nal] & 0x1F) != 7) /* nal_unit_type 7: sequence parameter set */
++			continue;
++		const UINT32 level = nal + 3; /* header, profile_idc, constraint flags, level_idc */
++		if (data[level] <= 52)
++			continue;
++		if (!copy)
++		{
++			copy = malloc(size);
++			if (!copy)
++				return nullptr;
++			memcpy(copy, data, size);
++		}
++		copy[level] = 52;
++	}
++	return copy;
++}
++
+ static int openh264_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
+                                const BYTE* WINPR_RESTRICT pSrcData, UINT32 SrcSize)
+ {
+@@ -120,9 +153,11 @@
+ 	pYUVData[2] = nullptr;
+ 
+ 	WINPR_ASSERT(sys->pDecoder);
++	BYTE* clamped = openh264_clamp_sps_level(pSrcData, SrcSize);
+ 	state = (*sys->pDecoder)
+-	            ->DecodeFrame2(sys->pDecoder, pSrcData, WINPR_ASSERTING_INT_CAST(int, SrcSize),
+-	                           pYUVData, &sBufferInfo);
++	            ->DecodeFrame2(sys->pDecoder, clamped ? clamped : pSrcData,
++	                           WINPR_ASSERTING_INT_CAST(int, SrcSize), pYUVData, &sBufferInfo);
++	free(clamped);
+ 
+ 	if (sBufferInfo.iBufferStatus != 1)
+ 	{

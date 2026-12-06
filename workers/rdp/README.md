@@ -1,7 +1,7 @@
 # workers/rdp — FreeRDP engine (design §25, feeds ADR 0003)
 
 **Pinned/tested FreeRDP: 3.33.1** (`freerdp3`, `freerdp-client3`, `winpr3` via pkg-config, Ubuntu 26.04 packages in
-`rws-dev`). Linked as a library; `xfreerdp` is never executed. `RdpEngine::freerdpVersion()` (runtime) and
+`rws-dev`; or the same version built with H.264 by `scripts/freerdp-h264.sh`, see "H.264"). Linked as a library; `xfreerdp` is never executed. `RdpEngine::freerdpVersion()` (runtime) and
 `freerdpBuildVersion()` (headers) expose the version for diagnostics/SBOM.
 
 ## Layout
@@ -21,6 +21,74 @@
 
 Optional build dependencies (both compile out cleanly; the corresponding capability is then false):
 `libpulse-simple` (`-DRWS_RDP_AUDIO_PULSE=OFF` to disable) and `libpng` (`-DRWS_RDP_CLIPBOARD_PNG=OFF`).
+`-DRWS_FREERDP_PREFIX=<prefix>` builds against a private FreeRDP install instead of the distro one (pkg-config
+from `<prefix>/lib/pkgconfig`, `<prefix>/lib` in the RPATH of everything linking FreeRDP here).
+
+## H.264 (RDPGFX AVC420 / AVC444)
+
+Ubuntu 26.04's FreeRDP 3.33.1 has no H.264 decoder (`WITH_GFX_H264=OFF`). Some servers stream only H.264: **KDE's
+KRdp 6.x refuses any client without AVC420 + YUV420**. The engine advertises AVC420, AVC444 and AVC444v2
+(`FreeRDP_GfxH264/GfxAVC444/GfxAVC444v2`) exactly when the linked FreeRDP can decode them:
+
+- `RdpEngine::h264Support()` (probed once): `built` = `WITH_GFX_H264=ON` in `freerdp_get_build_config()`, `decoder` =
+  `h264_context_new(FALSE)` succeeds at runtime (for OpenH264 loaded at runtime: `libopenh264.so.8` was found).
+  Both are required: advertising AVC without a decoder would make the server send frames nobody can decode.
+- Protocol option **`rdp.gfx_h264=auto|off`** (default `auto`; anything else is logged and treated as `auto`).
+  `rws-rdp-dump --h264 auto|off` does the same.
+- Reported by `rws-rdp-worker --version` (`h264: available|unavailable (<detail>)`), the log lines
+  `worker.h264_support` (start-up) and `worker.gfx_h264` (per Connect, with the reason) and
+  `RdpCapabilities::gfxH264` (not in the proto capability object).
+
+**Build route (OpenH264 via Cisco's binary; licences in `third_party/manifest.lock`):**
+
+    scripts/freerdp-h264.sh all     # = image fetch build cisco
+    scripts/freerdp-h264.sh worker /mnt/data/RemoteWM/build/<dir>   # RWS_MODULES = the worker set
+
+- `image`: `rws-freerdp-h264` = `rws-dev` + a few `-dev` packages (`docker/freerdp-h264.Dockerfile`); `rws-dev` is
+  untouched and FreeRDP is not baked into an image layer.
+- `fetch` / `build`: FreeRDP 3.33.1 (sha256-pinned) + `third_party/patches/freerdp-3.33.1/*.patch`, client libraries
+  only, `WITH_OPENH264=ON WITH_OPENH264_LOADING=ON`, no FFmpeg, RPATH `$ORIGIN`, installed in
+  `/mnt/data/RemoteWM/freerdp-h264/prefix` (`RWS_FREERDP_H264_ROOT`). OpenH264 2.6.0 is compiled from source only to
+  give FreeRDP headers to compile against; that library is never installed (source builds have no patent licence).
+- `cisco`: the USER downloads Cisco's `libopenh264-2.6.0-linux64.8.so` (sha256/md5 pinned, checked against Cisco's
+  signed md5 list) into `prefix/lib`, where FreeRDP's `dlopen` finds it through `$ORIGIN`. Without it the worker
+  reports H.264 unavailable and keeps the non-H.264 path. `build` recreates the prefix: run `cisco` again after it.
+- The worker binary runs on the host (Ubuntu 26.04) unchanged: `ldd rws-rdp-worker` shows the prefix's
+  `libfreerdp3.so.3` / `libfreerdp-client3.so.3` / `libwinpr3.so.3`.
+- The RWS patch: OpenH264's decoder has no level 6.x limits and rejects KRdp's x264 stream (level 6.1:
+  `ParseSps(): level_idx (61)`, every frame `dsNoParamSets`/`dsBitstreamError`, a white desktop). The patch clamps
+  `level_idc` of each SPS to 5.2 before decoding (`openh264_clamp_sps_level` in `h264_openh264.c`).
+- Alternative not taken: FFmpeg built LGPL-only (`--disable-gpl`, h264 decoder only) would avoid the patch but is a
+  larger build and carries no patent licence; Ubuntu's own libavcodec is a GPL build and must not be linked.
+
+Verified 2026-12-06 with the H.264 build: **KRdp 6.6 (Kubuntu 26.04 VM)**: AVC420 stream decoded, KDE desktop live in
+rws-shell (`docs/testing/evidence/h264-krdp-shell.png`); each connection raises KRdp's portal consent dialog
+("Allow restoring" is not honoured), which must be approved on the KDE console. **gnome-remote-desktop** and
+**Windows 11 Enterprise 26100** (a throwaway clone): H.264 advertised, both confirm caps 10.7 and still choose
+progressive / ClearCodec (no AVC from either in these VMs), desktops decode as before. Known: KRdp's limited-range YUV
+is shown as full range (white = 235); a shell that attaches to a running KRdp session shows black until the remote
+screen changes (KRdp does not answer the refresh request with a new key frame).
+
+## Capability refusals are terminal
+
+A server that refuses this client's capabilities is not retried: `classifyCapabilityRefusal` (`error_map.cpp`)
+turns these disconnects into `RdpErrorKind::Capability` / `ErrorCode::Unsupported`, sent as
+`ConnectionStateChanged{FAILED, retryable=false, detail="capability"}` (never `PermissionDenied`, which core would
+treat as a credential problem, and never a `FatalProtocolError`):
+
+- `ERRINFO_GRAPHICS_MODE_NOT_SUPPORTED`, `ERRINFO_GRAPHICS_SUBSYSTEM_FAILED`;
+- `ERRINFO_RPC_INITIATED_DISCONNECT` within 10 s of the RDPGFX channel opening, with no `CapsConfirm` and no H.264
+  in our `CapsAdvertise` (KRdp sets `ERRINFO_GRAPHICS_SUBSYSTEM_FAILED` but the client receives
+  `ERRINFO_RPC_INITIATED_DISCONNECT` a few milliseconds after the channel opens).
+
+Everything else (`ERRINFO_GRAPHICS_SUBSYSTEM_RESET_FAILED`, an RPC disconnect after the caps were confirmed or later
+than 10 s, logoff, another connection taking over, licensing, network loss) keeps its previous, possibly retryable,
+mapping. The message explains the cause, e.g. `the server requires H.264 (AVC420) graphics, which this build cannot
+decode (FreeRDP without an H.264 decoder): it closed the connection right after the graphics capability exchange
+(ERRINFO_RPC_INITIATED_DISCONNECT)`, or names `rdp.gfx_h264=off` when the profile disabled an available decoder.
+Core ends the session OFFLINE with that `last_error` (verified against KRdp with the Ubuntu-FreeRDP worker:
+`docs/testing/evidence/h264-item3-krdp-ubuntu-terminal.png`; mock-worker test
+`FeatureRoutingTest.CapabilityRefusalEndsOfflineWithTheReasonAndIsNeverRetried`).
 
 ## Feature / verification matrix
 
@@ -61,6 +129,11 @@ Target: `rws_rdp_engine` / `rws::rdp_engine` (Qt-free; FreeRDP is a PRIVATE depe
   closed) in case external management is ever disabled. Nothing is persisted by the engine; pin storage is the host's
   job. Policy: pin matches -> accept; pin differs -> `ErrorCode::IdentityMismatch` (callback result ignored); no pin ->
   host decides (TOFU), default reject. `IgnoreCertificate`/`AutoAcceptCertificate` are always false.
+  Validity dates are not evaluated (pins/TOFU only, no chain): an **expired pinned certificate is accepted** (it is
+  the same identity), which is what KRdp needs — its KCM-generated certificate is valid for one day and never
+  renewed. A *replaced* certificate (new fingerprint) goes through core's identity review (`changed`). Verified
+  against KRdp with an expired certificate (notAfter 2026-12-02): review, `rws endpoint trust`, then live
+  (`docs/testing/evidence/h264-krdp-expired-cert-review.png`).
 - Paint: `gdi_init(PIXEL_FORMAT_BGRX32)` software GDI; `update->BeginPaint/EndPaint/DesktopResize`; invalid regions from
   `gdi->primary->hdc->hwnd->cinvalid`, each clamped and bounds-checked before copy into the `IFrameSink` buffer.
   RDPGFX goes through `freerdp_client_OnChannelConnectedEventHandler` (software `gdi_graphics_pipeline_init`).
@@ -117,7 +190,7 @@ Target: `rws_rdp_engine` / `rws::rdp_engine` (Qt-free; FreeRDP is a PRIVATE depe
 - RTT is not available (always `nullopt`); bytes in/out are sampled at disconnect.
 - `freerdp-shadow-cli` 3.33.1 on Xvfb negotiates neither rdpgfx, disp, cliprdr nor rdpsnd; those are covered by the
   xrdp stack instead. GFX decode and pointer shapes are exercised there but not asserted pixel-exactly. 4K untested.
-- H.264 GFX is off by default (`gfxH264=false`).
+- H.264 GFX needs the optional FreeRDP build (see "H.264"); with the distro FreeRDP it is never advertised.
 
 ## rws-rdp-worker (`worker/main.cpp`)
 

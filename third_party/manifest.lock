@@ -161,6 +161,30 @@
       "linkage": "process",
       "purpose": "Test RDP server, separate process, never linked",
       "scope": "test-only"
+    },
+    {
+      "name": "FreeRDP + WinPR (H.264 build, optional)",
+      "version": "3.33.1 (github.com/FreeRDP/FreeRDP tag 3.33.1, sha256 6b6da1e7217f924b033da6896e70eb4c4a447c3900d03c0d10179062f0a7d495) + third_party/patches/freerdp-3.33.1/0001-openh264-clamp-sps-level.patch",
+      "license": "Apache-2.0",
+      "linkage": "dynamic",
+      "purpose": "Alternative to the distro FreeRDP for rws-rdp-worker with RDPGFX H.264 (AVC420/AVC444) decode, needed by KDE KRdp. Built by scripts/freerdp-h264.sh (docker/freerdp-h264.Dockerfile) with WITH_OPENH264=ON WITH_OPENH264_LOADING=ON, no FFmpeg; worker built with -DRWS_FREERDP_PREFIX. Modified file: libfreerdp/codec/h264_openh264.c (SPS level clamp, see patch header)",
+      "scope": "shipping"
+    },
+    {
+      "name": "OpenH264 headers (compile time only)",
+      "version": "2.6.0 (github.com/cisco/openh264 tag v2.6.0, sha256 558544ad358283a7ab2930d69a9ceddf913f4a51ee9bf1bfb9e377322af81a69)",
+      "license": "BSD-2-Clause",
+      "linkage": "header-only",
+      "purpose": "FreeRDP compiles against codec_api.h; the library is dlopen()ed at runtime (WITH_OPENH264_LOADING). The library built from source during the FreeRDP build is never installed or shipped: source builds carry no H.264 patent licence",
+      "scope": "build-only"
+    },
+    {
+      "name": "OpenH264 binary from Cisco (libopenh264.so.8)",
+      "version": "2.6.0 (ciscobinary.openh264.org/libopenh264-2.6.0-linux64.8.so.bz2, sha256 27ab53323c110b76214c1c72222f459d17febbcd1e252136cadc292b0308d75b; .so md5 1859c0aaf825429cbf36f1f496c5e08c as in Cisco's signed md5 list)",
+      "license": "BSD-2-Clause binary licence (openh264.org/BINARY_LICENSE.txt); H.264/AVC patent licence paid by Cisco, valid only for Cisco's binary downloaded by the user",
+      "linkage": "runtime-loaded (dlopen), never redistributed by RWS",
+      "purpose": "The H.264 decoder. Downloaded by the user (scripts/freerdp-h264.sh cisco) next to libfreerdp3; without it the worker reports H.264 unavailable and keeps the non-H.264 path",
+      "scope": "user-installed"
     }
   ]
 }
