@@ -51,14 +51,14 @@ case "${1:-}" in
     ;;
   shell) # runs rws-shell in the VM's session; script steps can be fed later through a FIFO (see "script")
     shift
-    vm "$ENV"' pkill -f "rws/bin/rws-shell" || true; rm -f $HOME/rws/shell.fifo; mkfifo $HOME/rws/shell.fifo
+    vm "$ENV"' pkill -f "[r]ws/bin/rws-shell" || true; rm -f $HOME/rws/shell.fifo; mkfifo $HOME/rws/shell.fifo
       (setsid sh -c "tail -f $HOME/rws/shell.fifo | QT_QPA_PLATFORM=wayland $B/rws-shell --script - '"$*"' >$HOME/rws/shell.log 2>&1" </dev/null >/dev/null 2>&1 &)
-      sleep 4; pgrep -af "rws/bin/rws-shell" | head -2' </dev/null
+      sleep 4; pgrep -af "[r]ws/bin/rws-shell" | head -2' </dev/null
     ;;
   script) shift; printf '%s\n' "$*" | vm 'cat >> $HOME/rws/shell.fifo' ;;
   state) vm 'grep "^STATE" $HOME/rws/shell.log | tail -1' </dev/null ;;
   rws) shift; vm "$ENV"' $B/rws '"$*" </dev/null ;;
   status) vm "$ENV"' $B/rws status; $B/rws client show; $B/rws endpoint list' </dev/null ;;
-  down) vm 'pkill -f "rws/bin/rws-shell"; pkill -f "rws/bin/rws-core"; true' </dev/null ;;
+  down) vm 'pkill -f "[r]ws/bin/rws-shell"; pkill -f "[r]ws/bin/rws-core"; true' </dev/null ;;
   *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

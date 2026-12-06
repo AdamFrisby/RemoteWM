@@ -364,10 +364,17 @@ cmd_ready() {
   {
     echo "RWS Linux desktop test VMs (written $(date -Is)). Control: $ROOT/scripts/linuxvm.sh <vm> start|stop|status|ssh|info"
     echo "Docs: $ROOT/docs/testing/linux-vms.md   Test user: $USERNAME (passwordless sudo, SSH key only)"
+    echo "Host test client: $ROOT/tests/vm/linux/rws-vms.sh up|shell|status (state /mnt/data/RemoteWM/vm/rws-host-client)"
+    echo "Second client in the GNOME VM: $ROOT/tests/vm/linux/client-in-vm.sh gnome up|shell|status"
     for v in kde gnome xfce; do
       select_vm "$v"
       echo
       echo "[$v] $(is_running && echo running || echo stopped); $MEM RAM; dir $DIR"
+      case "$v" in
+        kde) echo "  serves: RDP=KRdp 6.6 (needs H.264: unusable with Ubuntu FreeRDP), VNC=Krfb (portal consent after each login), agent on XWayland" ;;
+        gnome) echo "  serves: RDP=gnome-remote-desktop desktop sharing, 13395=grd remote login (GDM), VNC unused, agent on XWayland; 2nd RWS client in ~/rws" ;;
+        xfce) echo "  serves: RDP=xrdp (new session), VNC=x11vnc (console :0), agent on Xorg :0" ;;
+      esac
       echo "  SSH   127.0.0.1:$SSH_PORT  key $SSH_KEY"
       echo "  RDP   127.0.0.1:$RDP_PORT  user $USERNAME  password file $PW_FILE"
       echo "  VNC   127.0.0.1:$VNC_PORT  password file $VNCPW_FILE"

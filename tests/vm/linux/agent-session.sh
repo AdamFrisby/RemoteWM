@@ -70,7 +70,7 @@ EOF
 [Desktop Entry]
 Type=Application
 Name=RWS seamless agent (test)
-Exec=sh -c '[ -n "\$XRDP_SESSION" ] && exit 0; sleep 3; $LIB/agent-session.sh restart'
+Exec=$LIB/agent-session.sh autostart
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF
@@ -82,9 +82,13 @@ EOF
     systemctl --user restart rws-seamless-agent.service rws-seamless-relay.service
     sleep 1; "$0" status
     ;;
+  autostart) # from the XDG autostart entry (Plasma/GNOME run it through systemd's xdg-autostart-generator, which
+             # mangles shell code in Exec=, so the guard lives here): not in xrdp sessions, after the session is up.
+    [ -n "${XRDP_SESSION:-}" ] && exit 0
+    sleep 3; exec "$0" restart ;;
   env) session_env ;;
   status) cat "$LIB/agent.env"; systemctl --user --no-pager status rws-seamless-agent.service rws-seamless-relay.service | grep -E 'Active|Main PID|seamless' || true ;;
   logs) journalctl --user -u rws-seamless-agent.service --no-pager -n "${2:-50}" ;;
   stop) systemctl --user stop rws-seamless-agent.service rws-seamless-relay.service ;;
-  *) echo "usage: $0 install|restart|env|status|logs|stop" >&2; exit 2 ;;
+  *) echo "usage: $0 install|restart|autostart|env|status|logs|stop" >&2; exit 2 ;;
 esac
