@@ -231,11 +231,15 @@ TEST_F(ControllersKeysFixture, StaticWindowsAreDeliveredInFullWhenTheirTierIsRai
         if (id == idle) {
             EXPECT_GT(share(shown).green, 0.9);
         }
-        // The window really is static: nothing but that keyframe arrives.
+        // The window really is static: nothing but full frames arrive. Usually that is the one keyframe; when the
+        // agent sends it before the refresh that AgentClient queues behind set_tier arrives, that refresh brings a
+        // second one (seen in CI: frames 3, all full). A partial frame would mean damage.
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
-        EXPECT_EQ(sink_.frames(id), hidden.frames + 1)
+        const auto settled = sink_.get(id);
+        EXPECT_EQ(settled.frames - settled.fullFrames, hidden.frames - hidden.fullFrames)
             << "the test window produced damage; the check above proved nothing\n"
             << dump();
+        EXPECT_LE(settled.fullFrames, hidden.fullFrames + 2) << dump();
     }
 
     // The agent does this on its own (no `refresh` request involved), per controller, and a controller that

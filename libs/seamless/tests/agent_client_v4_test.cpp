@@ -374,6 +374,11 @@ TEST(AgentClientV4, PulledDragOutContentArrivesAndCancelReachesTheAgent) {
     EXPECT_EQ(fin->direction, TransferDirection::FromAgent);
     EXPECT_EQ(readFile(fin->stagedPath + "/x.dat"), bytes(300000, 5));
     EXPECT_EQ(readFile(fin->stagedPath + "/y.txt"), bytes(10, 6));
+    // The receiver's final acknowledgement reaches the sender on the peer thread, after TransferFinished.
+    EXPECT_TRUE(pump(c, ev, [&] {
+        std::lock_guard lock(m);
+        return sender.state() == tr::Sender::State::Complete;
+    }));
     {
         std::lock_guard lock(m);
         EXPECT_TRUE(pulled);
