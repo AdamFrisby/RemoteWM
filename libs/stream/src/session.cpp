@@ -112,7 +112,7 @@ void SenderSession::onMessage(std::span<const std::uint8_t> msg) {
 
 void SenderSession::sendStatus(std::uint64_t now) {
     StatusMsg s;
-    s.flags = cursorVisible_ ? kStatusCursorVisible : 0;
+    s.flags = static_cast<std::uint8_t>((cursorVisible_ ? kStatusCursorVisible : 0) | consoleFlags_);
     s.cursorX = cursorX_;
     s.cursorY = cursorY_;
     s.cursorSerial = shape_.serial;
@@ -243,6 +243,10 @@ void ReceiverSession::onMessage(std::span<const std::uint8_t> msg) {
             if (s->cursorSerial && s->cursorSerial == cursorSerial_) {
             }  // shape already applied
             sink_.cursorPosition(s->cursorX, s->cursorY, s->flags & kStatusCursorVisible);
+            if (const int console = s->flags & kStatusConsoleMask; console != consoleSeen_) {
+                consoleSeen_ = console;
+                sink_.consoleState(static_cast<std::uint8_t>(console));
+            }
             break;
         }
         case MsgType::CursorShape: {

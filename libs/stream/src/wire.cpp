@@ -272,6 +272,18 @@ std::optional<std::vector<InputEvent>> parseInput(std::span<const std::uint8_t> 
     return v;
 }
 
+const char* consoleStateName(std::uint8_t f) noexcept {
+    if (f & kStatusWithheld)
+        return "withheld";
+    if (f & kStatusNoUser)
+        return "logon";
+    if (f & kStatusLocked)
+        return "locked";
+    if (f & kStatusSecureDesktop)
+        return "secure_desktop";
+    return "user";
+}
+
 // ---- Status -----------------------------------------------------------------------------------------------------
 void serialize(std::vector<std::uint8_t>& out, const StatusMsg& s) {
     Writer w(out);
@@ -311,7 +323,7 @@ std::optional<StatusMsg> parseStatus(std::span<const std::uint8_t> msg) noexcept
     s.serverNs = r.get<std::uint64_t>();
     s.echoClientNs = r.get<std::uint64_t>();
     s.echoHoldNs = r.get<std::uint64_t>();
-    if (!r.ok() || r.remaining() != 0 || pad != 0 || (s.flags & ~kStatusCursorVisible) != 0)
+    if (!r.ok() || r.remaining() != 0 || pad != 0 || (s.flags & ~(kStatusCursorVisible | kStatusConsoleMask)) != 0)
         return std::nullopt;
     if (s.width > kMaxDimension || s.height > kMaxDimension || s.fecPermille > 10'000)
         return std::nullopt;

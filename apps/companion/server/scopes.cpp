@@ -6,10 +6,22 @@
 namespace remotewm::companion {
 
 namespace {
-const char* const kScopeNames[] = {
-    "",         "health",      "relay.wake",    "notification.read",  "audio.capture",    "file.transfer",
-    "power",    "process.job", "session.state", "vdesktop.enumerate", "vdesktop.project", "voutput.manage",
-    "seamless", "stream"};
+const char* const kScopeNames[] = {"",
+                                   "health",
+                                   "relay.wake",
+                                   "notification.read",
+                                   "audio.capture",
+                                   "file.transfer",
+                                   "power",
+                                   "process.job",
+                                   "session.state",
+                                   "vdesktop.enumerate",
+                                   "vdesktop.project",
+                                   "voutput.manage",
+                                   "seamless",
+                                   "stream",
+                                   "unlock",
+                                   "logon"};
 }  // namespace
 
 const char* scopeName(int scope) noexcept {
@@ -47,6 +59,12 @@ Result<std::vector<int>> parseScopeList(std::string_view list) {
             return fail(ErrorCode::InvalidArgument, "unknown scope: " + std::string(item));
         }
     }
+    // ADR 0014: unlock is a stream of the secure desktop, logon builds on unlock.
+    auto has = [&](int s) { return std::ranges::find(out, s) != out.end(); };
+    if (has(14) && !has(13))
+        return fail(ErrorCode::InvalidArgument, "scope unlock needs scope stream");
+    if (has(15) && !has(14))
+        return fail(ErrorCode::InvalidArgument, "scope logon needs scope unlock");
     return out;
 }
 

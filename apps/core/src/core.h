@@ -180,6 +180,7 @@ struct SessionRt {
     v1::MetricsUpdated metrics;
     v1::Error lastError;
     bool remoteLocked = false;
+    std::string remoteConsole;  // ADR 0014: user | locked | logon | secure_desktop | withheld | "" (unknown)
     std::uint32_t reconnectAttempt = 0;
     std::int64_t connectedSinceMs = 0;
     bool everConnected = false;
@@ -606,6 +607,9 @@ private:
     void fillTier(const v1::Endpoint& e, v1::EndpointStatus* st) const;
     // ---- RemoteWM native stream, ADR 0013 (stream.cpp)
     bool streamWantedFor(const v1::Endpoint& e, const v1::ConnectionProfile& p, std::string* why = nullptr) const;
+    // ADR 0014 (stream.cpp): console state reported by the stream worker -> audit, notification, seamless re-open.
+    static std::string consoleStateOf(const v1::RemoteSessionLocked& m);
+    void remoteConsoleChanged(SessionRt& s, const std::string& before);
     void beginStreamAttempt(SessionRt& s);
     // The stream did not come up: switch this connection to the profile's transport and retry now. False when the
     // session was not attempting the stream (the caller handles the failure as usual).

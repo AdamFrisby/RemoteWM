@@ -42,6 +42,14 @@ public:
     void setCursorPosition(std::int32_t x, std::int32_t y, bool visible);
     void setCursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hotX, std::uint16_t hotY,
                         std::vector<std::uint8_t> bgra);
+    // ADR 0014 console state (kStatusConsoleMask bits); a change is sent at once.
+    void setConsoleFlags(std::uint8_t flags) {
+        flags &= kStatusConsoleMask;
+        if (flags != consoleFlags_) {
+            consoleFlags_ = flags;
+            statusDue_ = true;
+        }
+    }
     void setGeometry(std::uint32_t w, std::uint32_t h) {
         width_ = w;
         height_ = h;
@@ -66,6 +74,7 @@ private:
     std::uint64_t echoClientNs_ = 0, echoRecvNs_ = 0, lastStatusNs_ = 0, lastShapeNs_ = 0;
     std::int32_t cursorX_ = 0, cursorY_ = 0;
     bool cursorVisible_ = true, statusDue_ = false;
+    std::uint8_t consoleFlags_ = 0;
     std::uint32_t width_ = 0, height_ = 0;
     struct Shape {
         std::uint16_t w = 0, h = 0, hx = 0, hy = 0;
@@ -100,6 +109,8 @@ public:
     virtual void cursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hotX, std::uint16_t hotY,
                              std::span<const std::uint8_t> bgra) = 0;
     virtual void cursorPosition(std::int32_t x, std::int32_t y, bool visible) = 0;
+    // ADR 0014: the endpoint's console state changed (kStatusConsoleMask bits of Status.flags).
+    virtual void consoleState(std::uint8_t /*flags*/) {}
 };
 
 struct ReceiverConfig {
@@ -165,6 +176,7 @@ private:
     std::uint64_t lastConfigTxNs_ = 0;
     // cursor
     std::uint32_t cursorSerial_ = 0, cursorAssembling_ = 0, cursorAck_ = 0;
+    int consoleSeen_ = 0;  // console bits of the last Status (ADR 0014)
     std::vector<std::uint8_t> cursorBuf_;
     std::vector<bool> cursorChunks_;
     CursorChunk cursorHdr_;

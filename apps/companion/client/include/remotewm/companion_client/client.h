@@ -61,6 +61,8 @@ enum class Scope {  // design §31.3; numeric values match companion.proto
     VirtualOutputManage = 11,
     SeamlessWindows = 12,  // tunnel to the endpoint's remotewm-seamless-agent
     Stream = 13,           // RemoteWM native low-latency stream of the desktop (ADR 0013)
+    Unlock = 14,           // the secure desktop (lock / logon screen, UAC) through the stream (ADR 0014)
+    Logon = 15,            // one-shot sign-in with a saved credential (ADR 0014 phase 2)
 };
 const char* toString(Scope) noexcept;  // "health", "relay.wake", "vdesktop.project", "seamless", ...
 std::optional<Scope> scopeFromString(std::string_view) noexcept;

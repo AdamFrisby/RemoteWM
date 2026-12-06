@@ -24,6 +24,7 @@
 //                                  clip <hex text>   remote clipboard changed (announces an offer)
 //                                  clipl <hex text|-> [<hex html>]   lazy offer (sizes 0; text and/or HTML, fetched on
 //                                  request) remote_lock 0|1   drop   crash
+//                                  console user|locked|logon|secure_desktop|withheld   (ADR 0014 console state)
 //   mock.gateway_fingerprint     behave like a session behind an RDP Gateway: report this identity with gateway=true
 //                                first (honouring Connect.gateway_pinned_fingerprint_sha256), then ask for
 //   mock.expect_gateway_password_sha256   a CREDENTIAL_KIND_GATEWAY_PASSWORD credential, then continue with the target
@@ -864,6 +865,12 @@ private:
                 send(m);
             } else if (parts[0] == "remote_lock" && parts.size() == 2) {
                 remoteLock(parts[1] == "1");
+            } else if (parts[0] == "console" && parts.size() == 2) {
+                v1::WorkerToCore m;  // what remotewm-stream-worker reports from the sender's Status flags
+                auto* l = m.mutable_remote_session_locked();
+                l->set_locked(parts[1] == "locked" || parts[1] == "logon");
+                l->set_console_state(parts[1].toStdString());
+                send(m);
             } else if (parts[0] == "drop") {
                 teardown(true);
                 state(v1::WORKER_CONNECTION_STATE_DISCONNECTED, v1::ERROR_CODE_UNAVAILABLE, "simulated transport drop",

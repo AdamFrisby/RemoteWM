@@ -198,6 +198,15 @@ std::optional<std::vector<InputEvent>> parseInput(std::span<const std::uint8_t> 
 
 // ---- Status (S->C) ---------------------------------------------------------------------------------------------
 inline constexpr std::uint8_t kStatusCursorVisible = 1u << 0;
+// Console state of the endpoint (ADR 0014), sent by senders that know it (0 = user's desktop or unknown):
+inline constexpr std::uint8_t kStatusSecureDesktop = 1u << 1;  // the input desktop is the secure desktop (Winlogon)
+inline constexpr std::uint8_t kStatusNoUser = 1u << 2;         // nobody is signed in on the console: logon screen
+inline constexpr std::uint8_t kStatusLocked = 1u << 3;         // the console session is locked
+inline constexpr std::uint8_t kStatusWithheld = 1u << 4;       // secure desktop not shown (controller lacks `unlock`)
+inline constexpr std::uint8_t kStatusConsoleMask =
+    kStatusSecureDesktop | kStatusNoUser | kStatusLocked | kStatusWithheld;
+// "user" | "locked" | "logon" | "secure_desktop" | "withheld" (most specific first; "user" for 0).
+const char* consoleStateName(std::uint8_t statusFlags) noexcept;
 struct StatusMsg {
     std::uint8_t flags = 0;
     std::int32_t cursorX = 0, cursorY = 0;

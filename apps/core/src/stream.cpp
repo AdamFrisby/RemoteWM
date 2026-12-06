@@ -271,6 +271,51 @@ void Core::adjustConnectForStream(SessionRt& s, v1::Connect* c) {
     c->set_gateway_host({});
 }
 
+// ---------------------------------------------------------------- ADR 0014: lock / logon screen in the stream
+
+std::string Core::consoleStateOf(const v1::RemoteSessionLocked& m) {
+    const std::string& c = m.console_state();
+    if (c == "user" || c == "locked" || c == "logon" || c == "secure_desktop" || c == "withheld")
+        return c;
+    return {};  // unknown (old worker / RDP / VNC): only `locked` is known
+}
+
+// The endpoint's console changed. Audited (metadata only), announced once per change into a non-user state, and on
+// the way back to the user's desktop the seamless tunnel is re-opened at once: after a sign-in the user's remotewm-host
+// starts within seconds and its windows should not wait for the agent backoff.
+void Core::remoteConsoleChanged(SessionRt& s, const std::string& before) {
+    const std::string& now = s.remoteConsole;
+    count("remote_console_changes");
+    audit(storage::AuditEventType::RemoteConsole, "remote_console." + (now.empty() ? std::string("unknown") : now),
+          s.endpointKey, s.key, {{"from", before.empty() ? std::string("unknown") : before}});
+    log::info(kLog, "remote_console", {{"session", s.id.toString()}, {"from", before}, {"to", now}});
+    auto eit = endpoints_.find(s.endpointKey);
+    const std::string name =
+        eit != endpoints_.end() ? eit->second.display_name().substr(0, 80) : std::string("The endpoint");
+    if (now == "logon")
+        notify("info", name + " is at its sign-in screen: switch to its desktop to sign in", s.endpointKey);
+    else if (now == "locked" && before != "secure_desktop")
+        notify("info", name + " is locked: switch to its desktop to unlock it", s.endpointKey);
+    else if (now == "withheld")
+        notify("warning",
+               name +
+                   " shows its lock or sign-in screen, which this controller may not see (the host did not grant "
+                   "scope unlock)",
+               s.endpointKey);
+    if (now == "user" && !before.empty() && before != "user" && !s.agent && session::isConnected(s.sm.state()) &&
+        s.projectionKey.empty()) {
+        const auto comp = companionForEndpoint(s.endpointKey);
+        if (comp && companions_ && comp->record.has(cc::Scope::SeamlessWindows)) {
+            ++s.agentEpoch;  // cancels a pending backoff retry
+            s.agentRetry = 0;
+            s.agentViaCompanion = true;
+            s.seamlessDetail = "the endpoint was unlocked: opening the companion tunnel to the agent";
+            count("seamless_reopen_after_unlock");
+            openAgentTunnel(s);
+        }
+    }
+}
+
 void Core::fillStreamStatus(const v1::Endpoint& e, v1::EndpointStatus* st) const {
     const v1::ConnectionProfile* p = nullptr;
     for (const auto& cp : e.profiles())
@@ -278,6 +323,8 @@ void Core::fillStreamStatus(const v1::Endpoint& e, v1::EndpointStatus* st) const
             p = &cp;
     static const v1::ConnectionProfile kNone;
     st->set_stream_available(streamWantedFor(e, p ? *p : kNone));
+    if (const auto comp = companionForEndpoint(e.id()); comp && companions_)
+        st->set_unlock_available(comp->record.has(cc::Scope::Unlock) && comp->record.has(cc::Scope::Stream));
     const SessionRt* s = nullptr;
     for (const auto& [k, sp] : sessions_)
         if (sp->endpointKey == e.id() && sp->projectionKey.empty())
@@ -285,6 +332,8 @@ void Core::fillStreamStatus(const v1::Endpoint& e, v1::EndpointStatus* st) const
     if (!s)
         return;
     st->set_stream_state(s->streamState);
+    if (session::isConnected(s->sm.state()))
+        st->set_console_state(s->remoteConsole);
     const auto state = s->sm.state();
     if (state == SessionState::Offline && s->streamState.empty())
         return;

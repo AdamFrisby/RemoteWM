@@ -27,6 +27,8 @@ struct Sink : FrameSink {
     void cursorShape(std::uint16_t, std::uint16_t, std::uint16_t, std::uint16_t,
                      std::span<const std::uint8_t>) override {}
     void cursorPosition(std::int32_t, std::int32_t, bool) override {}
+    std::vector<std::uint8_t> console;  // ADR 0014 console states in arrival order
+    void consoleState(std::uint8_t flags) override { console.push_back(flags); }
 };
 }  // namespace
 
@@ -87,4 +89,13 @@ TEST(StreamSession, TileFramesAndInputEndToEndOverUdp) {
     EXPECT_EQ(sink.px, frame);
     EXPECT_EQ(injected.size(), 1u);
     EXPECT_EQ(injected[0].a, 0x61);
+
+    // ADR 0014: the sender's console state reaches the receiver's sink once per change.
+    EXPECT_TRUE(sink.console.empty());
+    sender.setConsoleFlags(kStatusSecureDesktop | kStatusLocked);
+    ASSERT_TRUE(test::pump({srv->get(), cli->get()}, [&] { return sink.console.size() == 1; }, 3000, tick));
+    EXPECT_EQ(sink.console[0], kStatusSecureDesktop | kStatusLocked);
+    sender.setConsoleFlags(0);
+    ASSERT_TRUE(test::pump({srv->get(), cli->get()}, [&] { return sink.console.size() == 2; }, 3000, tick));
+    EXPECT_EQ(sink.console[1], 0);
 }

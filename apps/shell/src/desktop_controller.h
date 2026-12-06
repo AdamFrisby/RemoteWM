@@ -179,6 +179,7 @@ public:
     // "window" (a framed window on any desktop) or "off". Default: "desktop" for an endpoint without seamless
     // windows (no agent, no RemoteApp), "off" for the others. Persisted per topology.
     Q_INVOKABLE QString endpointView(const QString& endpointId) const;
+    static bool consoleNeedsDesktop(const QVariantMap& endpoint);  // ADR 0014: lock / sign-in screen in the stream
     Q_INVOKABLE void setEndpointView(const QString& endpointId, const QString& view);
     // Switches to the endpoint's remote desktop (or activates its window). False when it has neither.
     Q_INVOKABLE bool goToEndpoint(const QString& endpointId);

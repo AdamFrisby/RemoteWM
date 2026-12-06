@@ -106,7 +106,8 @@ int pollReadable(SocketHandle s, int timeoutMs) {
 }  // namespace
 
 bool hostScopeImplemented(int scope) noexcept {
-    return scope == pb::SCOPE_HEALTH_READ || scope == pb::SCOPE_SEAMLESS_WINDOWS || scope == pb::SCOPE_STREAM;
+    return scope == pb::SCOPE_HEALTH_READ || scope == pb::SCOPE_SEAMLESS_WINDOWS || scope == pb::SCOPE_STREAM ||
+           scope == pb::SCOPE_UNLOCK;
 }
 
 Status HostServerConfig::validate() const {

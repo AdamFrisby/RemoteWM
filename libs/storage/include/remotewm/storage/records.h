@@ -230,7 +230,8 @@ enum class AuditEventType : std::int32_t {  // §32.6 — metadata only, never c
     ProjectionFailure = 95,
     ActiveOnlyDesktopActivation = 100,
     PolicyChange = 110,
-    AppLaunch = 120,  // desktop mode: launch by catalogue id on an endpoint (endpoint, app id)
+    AppLaunch = 120,      // desktop mode: launch by catalogue id on an endpoint (endpoint, app id)
+    RemoteConsole = 130,  // ADR 0014: the endpoint console changed (lock / logon screen / secure desktop / user)
 };
 
 struct AuditEventRecord {

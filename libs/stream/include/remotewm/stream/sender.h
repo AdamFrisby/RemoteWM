@@ -66,6 +66,8 @@ public:
     virtual std::string describe() const = 0;
     // The desktop geometry changed (resolution / display mode): the sender restarts the encoder.
     virtual bool geometryChanged() { return false; }
+    // ADR 0014: the endpoint's console state as kStatus* console bits (secure desktop, logon screen, locked, withheld).
+    virtual std::uint8_t consoleFlags() const { return 0; }
 };
 
 struct SenderOptions {

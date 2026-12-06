@@ -114,6 +114,7 @@ public:
                      std::span<const std::uint8_t> bgra) override;
     // The controller draws its own cursor (zero-latency pointer); only visibility changes are forwarded.
     void cursorPosition(std::int32_t, std::int32_t, bool visible) override;
+    void consoleState(std::uint8_t flags) override;
 
 private:
     void run();
@@ -251,6 +252,16 @@ public:
                 if (m.ParseFromString(lastCursor_))
                     send(m);
             }
+        });
+    }
+    // ADR 0014: the endpoint's console (lock screen, logon screen, secure desktop) as the sender reports it.
+    void postConsoleState(std::uint8_t flags) {
+        toMain([=, this] {
+            pb::WorkerToCore m;
+            auto* l = m.mutable_remote_session_locked();
+            l->set_locked((flags & (st::kStatusLocked | st::kStatusNoUser)) != 0);
+            l->set_console_state(st::consoleStateName(flags));
+            send(m);
         });
     }
     void postState(pb::WorkerConnectionState s, std::string detail) {
@@ -710,6 +721,10 @@ void Engine::cursorPosition(std::int32_t, std::int32_t, bool visible) {
     cursorVisible_ = v;
     if (!visible || wasKnown)
         worker_.postCursorHidden(!visible);
+}
+
+void Engine::consoleState(std::uint8_t flags) {
+    worker_.postConsoleState(flags);
 }
 
 void Engine::cursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hx, std::uint16_t hy,

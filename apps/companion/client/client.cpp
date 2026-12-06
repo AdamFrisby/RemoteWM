@@ -132,12 +132,16 @@ const char* toString(Scope s) noexcept {
             return "seamless";
         case Scope::Stream:
             return "stream";
+        case Scope::Unlock:
+            return "unlock";
+        case Scope::Logon:
+            return "logon";
     }
     return "unknown";
 }
 
 std::optional<Scope> scopeFromString(std::string_view name) noexcept {
-    for (int i = 1; i <= 13; ++i)
+    for (int i = 1; i <= 15; ++i)
         if (name == toString(static_cast<Scope>(i)))
             return static_cast<Scope>(i);
     return std::nullopt;

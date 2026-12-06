@@ -6,7 +6,8 @@ syntax = "proto3";
 package remotewm.companion.v1;
 
 // Independent permission scopes (design §31.3, VDESK-009). Implemented: HEALTH_READ, RELAY_WAKE,
-// VIRTUAL_DESKTOP_ENUMERATE, VIRTUAL_DESKTOP_PROJECT, VIRTUAL_OUTPUT_MANAGE, SEAMLESS_WINDOWS, STREAM.
+// VIRTUAL_DESKTOP_ENUMERATE, VIRTUAL_DESKTOP_PROJECT, VIRTUAL_OUTPUT_MANAGE, SEAMLESS_WINDOWS, STREAM, UNLOCK (remotewm-host
+// with the host service, ADR 0014).
 // Every other scope answers STATUS_UNSUPPORTED.
 enum Scope {
   SCOPE_UNSPECIFIED = 0;
@@ -23,6 +24,8 @@ enum Scope {
   SCOPE_VIRTUAL_OUTPUT_MANAGE = 11;
   SCOPE_SEAMLESS_WINDOWS = 12;  // tunnel to the local remotewm-seamless-agent (ADR 0009)
   SCOPE_STREAM = 13;            // RemoteWM native low-latency stream of the desktop (ADR 0013): view + input
+  SCOPE_UNLOCK = 14;            // ADR 0014: see and operate the secure desktop (lock / logon screen, UAC, Ctrl+Alt+Del); needs STREAM
+  SCOPE_LOGON = 15;             // ADR 0014 phase 2: one-shot sign-in with a credential the controller sends; needs UNLOCK
 }
 
 enum StatusCode {

@@ -1089,6 +1089,18 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
             detail = S("Attempt %1").arg(s->reconnect_attempt()) + (detail.isEmpty() ? QString() : S(" · ") + detail);
         if (s->remote_locked() && isLive(s->state()))
             detail = S("Remote session is locked");
+        // ADR 0014: the stream of a host service shows the lock / sign-in screen itself.
+        if (isLive(s->state())) {
+            const QString console = Q(s->remote_console());
+            if (console == S("logon"))
+                detail = S("At the sign-in screen: sign in on its desktop");
+            else if (console == S("locked"))
+                detail = S("Locked: unlock it on its desktop");
+            else if (console == S("secure_desktop"))
+                detail = S("Secure desktop (UAC prompt or Ctrl+Alt+Del screen)");
+            else if (console == S("withheld"))
+                detail = S("Locked: this controller may not see the sign-in screen (scope unlock)");
+        }
         // macOS Screen Sharing asks someone at the Mac to allow the connection (the worker waits for it).
         if (Q(s->connect_detail()).startsWith(S("waiting_for_remote_approval")) && !isLive(s->state())) {
             state = S("Waiting for approval");
@@ -1261,6 +1273,9 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("displayTransport"), Q(e.status().display_transport()).left(24)},
         {S("displayTransportDetail"), Q(e.status().display_transport_detail()).left(300)},
         {S("streamAvailable"), e.status().stream_available()},
+        // ADR 0014: user | locked | logon | secure_desktop | withheld | "" and whether the lock screen is shown
+        {S("consoleState"), Q(e.status().console_state()).left(24)},
+        {S("unlockAvailable"), e.status().unlock_available()},
         {S("railState"), s ? Q(s->rail_state()).left(16) : QString()},
         {S("railDetail"), s ? Q(s->rail_detail()).left(300) : QString()}};
     audioFields(s, &row);

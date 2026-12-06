@@ -60,6 +60,7 @@ struct Shared {
     std::atomic<std::uint64_t> inputSeq{0}, inputNs{0};
     std::atomic<std::int32_t> curX{0}, curY{0};
     std::atomic<bool> curVisible{true};
+    std::atomic<std::uint8_t> console{0};  // ADR 0014 console state bits
     std::atomic<std::uint32_t> width{0}, height{0};
     // Video packets still waiting in the transport (pacer / congestion window). The capture thread does not start a
     // new frame while a backlog exists: one frame in flight end to end, so the network never queues stale frames.
@@ -139,6 +140,7 @@ void captureLoop(const SenderOptions& o, CaptureSource& cap, Shared& sh, Mailbox
             sh.curY = y;
         }
         sh.curVisible = cap.cursorVisible();
+        sh.console = cap.consoleFlags();
         const bool key = sh.keyRequested.load();
         std::vector<std::uint32_t> lost;
         {
@@ -403,6 +405,7 @@ SenderExit runSender(Transport& t, CaptureSource& cap, std::function<void(const 
                                        sh.shape->bgra);
         }
         session.setCursorPosition(sh.curX, sh.curY, sh.curVisible);
+        session.setConsoleFlags(sh.console);
         session.tick(nowNs());
         t.flush();
         {

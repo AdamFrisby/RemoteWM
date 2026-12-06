@@ -119,6 +119,9 @@ message EndpointStatus {
   string display_transport_detail = 451;  // e.g. "RemoteWM stream: udp, tiles-zstd, x11-xdamage-xshm" / "fell back to VNC: ..."
   bool stream_available = 452;            // the endpoint's companion grants scope `stream` (and the profile allows it)
   string stream_state = 453;              // "" | starting | connecting | connected | fallback | off (profile stream=off)
+  // ADR 0014 (454-469): remote unlock and sign-in before login.
+  string console_state = 454;             // Session.remote_console of the endpoint's desktop session ("" = unknown)
+  bool unlock_available = 455;            // the endpoint's companion granted scope `unlock` (secure desktop in the stream)
 }
 
 message SurfaceInfo {             // lets the shell map frames directly
@@ -179,6 +182,9 @@ message Session {
   // AUTHENTICATING), e.g. "waiting_for_remote_approval: ..." while macOS asks someone at the Mac to allow screen
   // sharing. Cleared once connected or failed.
   string connect_detail = 403;
+  // ADR 0014: the endpoint console as the stream reports it: user | locked | logon | secure_desktop | withheld
+  // ("" = unknown: no stream, or a host that does not report it). remote_locked is true for locked and logon.
+  string remote_console = 404;
 }
 
 // Honest per-session audio state (design 17.1 UI distinctions).

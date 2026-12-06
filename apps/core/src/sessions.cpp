@@ -126,6 +126,7 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
         *out.mutable_peer_identity() = s.identity;
     *out.mutable_metrics() = s.metrics;
     out.set_remote_locked(s.remoteLocked);
+    out.set_remote_console(s.remoteConsole);
     out.set_input_enabled(inputEligible(s));
     out.set_reconnect_attempt(s.reconnectAttempt);
     out.set_connected_since_unix_ms(s.connectedSinceMs);
@@ -903,18 +904,28 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
             s.metrics = msg.metrics_updated();
             publishSession(s);
             break;
-        case W::kRemoteSessionLocked:
-            // §14.5: reported, never "solved": the remote OS lock is the endpoint's business.
-            if (s.remoteLocked != msg.remote_session_locked().locked()) {
-                s.remoteLocked = msg.remote_session_locked().locked();
+        case W::kRemoteSessionLocked: {
+            // §14.5: reported, never "solved" by core: the remote OS lock is the endpoint's business. ADR 0014: a
+            // stream from the host service shows the lock / logon screen itself; the user unlocks through it.
+            const auto& rl = msg.remote_session_locked();
+            const std::string console = consoleStateOf(rl);
+            const bool consoleChanged = console != s.remoteConsole;
+            const std::string before = s.remoteConsole;
+            s.remoteConsole = console;
+            if (s.remoteLocked != rl.locked()) {
+                s.remoteLocked = rl.locked();
                 count(s.remoteLocked ? "remote_lock_reports" : "remote_unlock_reports");
-                if (s.remoteLocked)
+                if (s.remoteLocked && console.empty())
                     notify("info", "Remote session is showing its lock screen", s.endpointKey);
                 if (!s.projectionKey.empty())
                     projectionRemoteLock(s);
             }
+            if (consoleChanged)
+                remoteConsoleChanged(s, before);
             publishSession(s);
+            publishEndpoint(s.endpointKey);
             break;
+        }
         case W::kFatalProtocolError:
             s.lastError = msg.fatal_protocol_error().error();
             s.lastError.set_message(clean(s.lastError.message()));
@@ -1025,6 +1036,7 @@ void Core::onTransportConnected(SessionRt& s) {
     if (wasReconnect)
         ++s.reconnectCount;
     s.remoteLocked = false;
+    s.remoteConsole.clear();
     applyVisibility(s, true);
     {
         v1::CoreToWorker refresh;  // make sure a first full frame follows every (re)connect

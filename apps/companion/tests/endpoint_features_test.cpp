@@ -1239,4 +1239,12 @@ TEST(CompanionConfigTest, ParsesProjectionAndSeamlessSectionsAndScopeLists) {
     ASSERT_TRUE(scopes);
     EXPECT_THAT(*scopes, testing::ElementsAre(kHealth, kEnumerate, kProject, kManage, kSeamless));
     EXPECT_FALSE(parseScopeList("health,everything"));
+    // ADR 0014: unlock is the secure desktop in the stream, logon builds on unlock.
+    auto unlock = parseScopeList("health,stream,unlock,logon");
+    ASSERT_TRUE(unlock);
+    EXPECT_THAT(*unlock, testing::ElementsAre(kHealth, 13, 14, 15));
+    EXPECT_STREQ(scopeName(14), "unlock");
+    EXPECT_STREQ(scopeName(15), "logon");
+    EXPECT_FALSE(parseScopeList("health,unlock"));
+    EXPECT_FALSE(parseScopeList("health,stream,logon"));
 }

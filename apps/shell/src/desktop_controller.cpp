@@ -2284,9 +2284,19 @@ QString DesktopController::defaultEndpointView(const QVariantMap& e) const {
 
 QString DesktopController::endpointView(const QString& endpointId) const {
     const auto it = m_endpointViews.constFind(endpointId);
-    if (it != m_endpointViews.constEnd())
-        return *it;
-    return defaultEndpointView(m_backend->endpoint(endpointId));
+    const QVariantMap e = m_backend->endpoint(endpointId);
+    const QString view = it != m_endpointViews.constEnd() ? *it : defaultEndpointView(e);
+    // ADR 0014: while the endpoint shows its lock / sign-in screen or a secure desktop (in the stream), its desktop is
+    // shown as its RemoteWM desktop even if the user hid it: that is where it is unlocked. Back at the user's desktop
+    // the user's choice applies again.
+    if (view == S("off") && consoleNeedsDesktop(e))
+        return S("desktop");
+    return view;
+}
+
+bool DesktopController::consoleNeedsDesktop(const QVariantMap& e) {
+    const QString c = e.value(S("consoleState")).toString();
+    return !c.isEmpty() && c != S("user") && e.value(S("displayTransport")).toString() == S("remotewm_stream");
 }
 
 void DesktopController::setEndpointView(const QString& endpointId, const QString& view) {

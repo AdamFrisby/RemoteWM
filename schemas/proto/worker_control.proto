@@ -373,7 +373,11 @@ message MetricsUpdated {
   reserved 11 to 31;
 }
 
-message RemoteSessionLocked { bool locked = 1; }
+message RemoteSessionLocked {
+  bool locked = 1;
+  // ADR 0014: user | locked | logon | secure_desktop | withheld ("" = the worker cannot tell; only `locked` known)
+  string console_state = 2;
+}
 
 message FatalProtocolError {
   Error error = 1;

@@ -176,6 +176,7 @@ QJsonObject toJson(const v1::Session& s) {
                        {"profile_id", jid(s.connection_profile_id())},
                        {"state", qs(str(s.state()))},
                        {"remote_locked", s.remote_locked()},
+                       {"remote_console", qs(s.remote_console())},
                        {"input_enabled", s.input_enabled()},
                        {"reconnect_attempt", static_cast<int>(s.reconnect_attempt())},
                        {"connected_since_unix_ms", static_cast<double>(s.connected_since_unix_ms())},
@@ -609,6 +610,10 @@ R<void> cmdEndpointShow(Ctx& c) {
     // ADR 0013: which transport shows the desktop (native stream or the RDP/VNC fallback) and why.
     h << "stream:      "
       << (e->status().stream_available() ? "available (companion grants scope stream)" : "not available") << '\n';
+    // ADR 0014: lock / sign-in screen through the stream (scope unlock) and what the console shows now.
+    if (e->status().unlock_available() || !e->status().console_state().empty())
+        h << "console:     " << (e->status().console_state().empty() ? "unknown" : e->status().console_state())
+          << (e->status().unlock_available() ? " (lock and sign-in screen shown: scope unlock)" : "") << '\n';
     if (!e->status().display_transport().empty())
         h << "display:     " << e->status().display_transport()
           << (e->status().display_transport_detail().empty() ? std::string()

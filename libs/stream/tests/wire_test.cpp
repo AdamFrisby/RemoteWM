@@ -65,6 +65,26 @@ TEST(StreamWire, FeedbackInputStatusRoundTrip) {
     EXPECT_EQ(s2->inputAckSeq, 12u);
 }
 
+// ADR 0014: the console state rides on Status.flags; other unknown bits are still refused.
+TEST(StreamWire, StatusConsoleFlags) {
+    StatusMsg s;
+    s.width = 1280;
+    s.height = 800;
+    s.flags = kStatusCursorVisible | kStatusSecureDesktop | kStatusNoUser;
+    std::vector<std::uint8_t> m;
+    serialize(m, s);
+    auto s2 = parseStatus(m);
+    ASSERT_TRUE(s2);
+    EXPECT_EQ(s2->flags & kStatusConsoleMask, kStatusSecureDesktop | kStatusNoUser);
+    EXPECT_STREQ(consoleStateName(s2->flags & kStatusConsoleMask), "logon");
+    EXPECT_STREQ(consoleStateName(kStatusSecureDesktop | kStatusLocked), "locked");
+    EXPECT_STREQ(consoleStateName(kStatusSecureDesktop), "secure_desktop");
+    EXPECT_STREQ(consoleStateName(kStatusSecureDesktop | kStatusLocked | kStatusWithheld), "withheld");
+    EXPECT_STREQ(consoleStateName(0), "user");
+    m[1] = 0x80;  // an undefined flag bit
+    EXPECT_FALSE(parseStatus(m));
+}
+
 TEST(StreamWire, EnvelopeRejectsBadDims) {
     FrameEnvelope e;
     e.codec = Codec::TilesLz4;

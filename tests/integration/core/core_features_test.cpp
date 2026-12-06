@@ -657,6 +657,27 @@ TEST_F(CoreFeatureTest, RebootReconnectsToSameTileWithStaleStateAndRemoteLockPas
     EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_CONNECTED_FOCUSED) << "the transport is unaffected";
     control(ctl, "remote_lock 0");
     ASSERT_TRUE(waitFor([&] { return !client_->session(sid)->remote_locked(); }));
+
+    // ADR 0014: a host service's stream reports the console (lock / sign-in screen, secure desktop) by name; each
+    // change is audited and the sign-in screen is announced once. The transport is never touched.
+    const std::size_t mark2 = client_->events().size();
+    control(ctl, "console logon");
+    ASSERT_TRUE(waitFor([&] { return client_->session(sid)->remote_console() == "logon"; }));
+    EXPECT_TRUE(client_->session(sid)->remote_locked());
+    EXPECT_TRUE(client_->waitEvent(
+        [&](const v1::StateEvent& e) {
+            return e.has_notification() && e.notification().text().find("sign-in screen") != std::string::npos;
+        },
+        mark2));
+    EXPECT_TRUE(hasAudit("remote_console.logon"));
+    control(ctl, "console secure_desktop");
+    ASSERT_TRUE(waitFor([&] { return client_->session(sid)->remote_console() == "secure_desktop"; }));
+    EXPECT_FALSE(client_->session(sid)->remote_locked()) << "UAC / Ctrl+Alt+Del screen: signed in, not locked";
+    control(ctl, "console user");
+    ASSERT_TRUE(waitFor([&] { return client_->session(sid)->remote_console() == "user"; }));
+    EXPECT_FALSE(client_->session(sid)->remote_locked());
+    EXPECT_TRUE(hasAudit("remote_console.user"));
+    EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_CONNECTED_FOCUSED);
 }
 
 // Linux VM finding 9: after the KDE VM rebooted, Krfb answered but refused (portal consent pending) and core left
