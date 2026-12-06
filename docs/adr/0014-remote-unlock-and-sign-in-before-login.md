@@ -96,8 +96,8 @@ which installs `RemoteWMHostService` (LocalSystem, auto start, restart on failur
   this re-acquire; as SYSTEM it may duplicate `Winlogon`). When the console session changes (fast user switching,
   RDP taking the console) the helper exits, the sender goes silent and core re-arms a stream (ADR 0013 behaviour),
   which lands in the new console session.
-- **Console state** travels with every stream `Status` message as flag bits (new, backwards compatible: old
-  receivers ignore unknown bits): `secure_desktop` (input desktop ≠ `Default`), `no_user` (no user signed in on the
+- **Console state** travels with every stream `Status` message as flag bits (new bits; a receiver older
+  than this change rejects a Status that carries them, so host and controller must be updated together): `secure_desktop` (input desktop ≠ `Default`), `no_user` (no user signed in on the
   console session: the logon screen), `locked` (`WTSSessionInfoEx` `WTS_SESSIONSTATE_LOCK`), `withheld` (placeholder
   sent, decision 1). The stream worker turns changes into `RemoteSessionLocked{locked, console_state}` for core.
 - **Ctrl+Alt+Del**: the helper recognises Ctrl+Alt+Del and Ctrl+Alt+End (RDP's convention, for clients whose own OS
@@ -258,7 +258,41 @@ verifiable here (no Mac).
 
 ## Status per OS (as built)
 
-Filled in by the implementation below; see the sections that follow.
+### Windows (as built, 2026-12-06)
+
+Verified on a throwaway clone of the Windows 11 VM's `clean` snapshot (accounts `rwsadmin`, `rwsuser`; the main VM and
+its `rwshost` console were not touched), controller = remotewm-core / remotewm-shell (offscreen) in the
+`remotewm-stream` container, companion 127.0.0.1:13543 → guest 7443, stream UDP 7545. Evidence:
+`docs/testing/evidence/unlock-windows-*.png`.
+
+| Case | Result |
+|---|---|
+| Service from boot, nobody signed in | `--install-service` (admin, over SSH), `--enrol --machine --scopes health,seamless,stream,unlock`; the endpoint answers at the sign-in screen, `console: logon`, the stream shows LogonUI as the endpoint's RemoteWM desktop (`01`); a click through the stream dismisses the curtain (`02`); the password typed through the stream signs `rwsuser` in |
+| Per-user host after sign-in | `rwsuser`'s Run-key `remotewm-host.exe` starts in **attached** mode (no socket, pipe server); the service verifies the pipe and relays the seamless tunnel; windows / catalogue / launch work (`03`) |
+| (a) Lock → unlock | `LockWorkStation` → `console: locked`; the endpoint's desktop appears by itself in the pager / taskbar although its view was "hidden" (`04`, `05`); typing the password unlocks; the desktop hides again and Notepad is back (`06`) |
+| (b) Reboot → sign-in | `Restart-Computer`; the stream retries through the reboot (no fallback) and shows the fresh sign-in screen (`10`); typed sign-in; the attached per-user host was connected 15 s after the password was entered (core re-opens the tunnel on `logon → user`) |
+| (c) UAC | an elevation by the standard user shows the credential prompt on the secure desktop (`console: secure_desktop`, `07`); typing `rwsadmin`'s password and clicking Yes opens an elevated cmd (`08`) |
+| (d) Ctrl+Alt+Del | Ctrl+Alt+End into the endpoint's desktop → helper → service `SendSAS(FALSE)` → the security options screen (`09`); audited `{"op":"sas","result":"sent"}` |
+| Awareness | the helper's banner "RemoteWM: <controller> can see and control this screen" on the sign-in screen and the user's desktop (excluded from capture: seen at the machine only, `unlock-windows-console-banner-signin-screen.png`) |
+| (e) Saved-credential sign-in | not implemented (decision 6, designed only) |
+
+Found and fixed while verifying: keys typed at the lock screen went to the seamless agent (they carried an agent
+window id) and the password arrived empty — core now routes all input of a session whose console is not `user` to
+the stream; a stream that had been up fell back to the profile's VNC/RDP on the first failed reconnect during a
+reboot (ADR 0013 rule) — it now keeps reconnecting through the stream once it was up in that session; the in-place
+retry left the old surface registered (stale image) — dropped; the first `user` state was never reported.
+
+Not verified on Windows: the `withheld` placeholder for a controller without `unlock` (implemented; verified on Linux),
+fast user switching / RDP taking the console (helper ends, controller re-arms), multi-monitor, a GPU (the VM has the
+Microsoft Basic Display Adapter), the firewall rule on a profile that prompts, Windows Hello PIN / smart card at the
+sign-in screen (typing a password only), the agentless `tscon` workaround (decision 4: documented, not run).
+Known rough edges: one typed sign-in right after boot was rejected (keys typed while LogonUI was still busy; retyping
+worked; a test string typed into the box arrived exact); a seamless popup of a window on another RemoteWM desktop can
+show above the endpoint's desktop.
+
+### macOS
+
+Nothing built (decision 8): the existing VNC profile is the path; no Mac to verify on.
 
 ### Linux (as built)
 

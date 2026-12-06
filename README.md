@@ -70,6 +70,16 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
   why. Verified end to end on Linux X11 (tiles and Desktop mode, latency lab on a LAN profile: key echo 6.6 ms vs 14.6 ms over VNC and 12.1 ms (p95 41.6) over RDP through the same shell, full-screen change 19 ms vs 45 / 76 ms — [details](docs/performance/latency.md)) and against the
   Windows 11 VM (DXGI Desktop Duplication in remotewm-host).
 
+- **Lock screen and sign-in before login** (ADR 0014): with the optional, admin-installed **RemoteWM Host Service**
+  (`remotewm-host.exe --install-service`), a Windows host answers from boot; its stream follows the secure desktop, so
+  the sign-in screen, the lock screen, UAC prompts and the Ctrl+Alt+Del screen (Ctrl+Alt+End) appear as the
+  endpoint's RemoteWM desktop — shown automatically while the console is not at the user's desktop — and are operated
+  by typing and clicking; after sign-in the user's own remotewm-host attaches to the service and the windows come back
+  by themselves. Needs the new scope `unlock` (never granted by default). Verified on a Windows 11 VM: sign-in after
+  boot and after a reboot, lock / unlock, UAC with admin credentials, Ctrl+Alt+Del
+  (`docs/testing/evidence/unlock-windows-*.png`). Linux: X11 lock screens and the LightDM greeter (root helper) on
+  the XFCE VM; GNOME Remote Login documented as the GNOME path; Wayland locks and greeters (KDE, GNOME) not reachable.
+
 ![Desktop mode: windows of four hosts in one window manager](docs/architecture/e2e-desktop-mode.png)
 
 Windows 11 without anything installed: RemoteApp windows in Desktop mode (the File menu is a window of its own),
@@ -132,8 +142,11 @@ through remotewm-host (DXGI capture) in a tile, with the last line typed through
   (hardware video is in the library but not selected automatically), no resize/multi-monitor/audio/clipboard over
   the stream (clipboard and files keep using the agent / RDP / VNC channels), Wayland capture not implemented, no
   fuzzing campaign or security review yet. A UDP port must be reachable on the endpoint (fixed `stream.udp_port`
-  for firewalls / NAT forwards). On Windows: primary monitor only, the secure desktop (UAC, lock) pauses capture,
+  for firewalls / NAT forwards). On Windows: primary monitor only; the secure desktop (UAC, lock, sign-in) needs the optional host service (ADR 0014),
   remotewm-host's banner and tray do not yet count stream viewers; latency to the VM was not measured.
+- Remote unlock (ADR 0014): typed sign-in only (saved-credential sign-in through a credential provider is designed,
+  not built); the host service is a SYSTEM component listening on the network and needs a security review; Wayland
+  lock screens / greeters and macOS are not covered (macOS: use the VNC profile); verified in VMs only.
 - No native GPU frame sharing, profile sync or controller handoff (design milestones 4–5).
 
 ### Try it

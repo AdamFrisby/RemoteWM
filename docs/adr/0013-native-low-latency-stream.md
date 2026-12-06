@@ -403,5 +403,8 @@ measured (QEMU user-mode UDP would dominate).
 * Zero-copy in the shell (the dmabuf design above); resize, multi-monitor, audio over the stream; Wayland capture
   (PipeWire); macOS (ScreenCaptureKit).
 * remotewm-host's awareness banner/tray count seamless controllers only, not stream viewers; secure desktop (UAC/lock)
-  stops DXGI capture until duplication can be re-created.
+  stops DXGI capture until duplication can be re-created — both solved by the optional host service (ADR 0014),
+  whose SYSTEM helper follows the secure desktop and shows its own banner.
+* Fallback rule refined by ADR 0014: a stream that was up in a session keeps reconnecting through the stream (a host
+  rebooting) instead of falling back to the profile's transport.
 * Security review and a real fuzzing campaign of the UDP parsers before the stream is relied on outside a LAN.

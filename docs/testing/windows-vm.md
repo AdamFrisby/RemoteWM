@@ -200,6 +200,30 @@ over QEMU's user-mode UDP forward (evidence `/mnt/data/RemoteWM/shots/stream/win
 `win11-vm-console.png`). With scope `seamless` granted as well, a tile's input that targets an agent window goes to
 the seamless agent, not the stream.
 
+### Host service: sign-in screen, lock screen, UAC (ADR 0014)
+
+Done in a throwaway clone of `clean` (see above; ports SSH 12291, RDP 13491, companion 13543 → 7443, UDP 7545 1:1,
+`WINVM_EXTRA_FWDS="13543:7443" WINVM_EXTRA_UDP_FWDS="7545:7545"`), so the main VM's `rwshost` console keeps its lock
+disabled. Clones of `clean` have no auto-logon and boot to the sign-in screen, which is what this needs.
+
+```sh
+scripts/winhost.sh package && REMOTEWM_WINVM_SSH_PORT=12291 REMOTEWM_WINVM_SSH_KEY=$C/secrets/rwsadmin_ed25519 scripts/winhost.sh deploy
+scripts/winvm.sh ssh 'Start-Process -Wait C:\Users\Public\remotewm-host\remotewm-host.exe -ArgumentList "--install-service","--port","7443","--no-start"'
+#   + C:\ProgramData\RemoteWM Host\config.json {"port": 7443, "stream": {"enabled": true, "udp_port": 7545}}, Start-Service
+scripts/winvm.sh ssh '... remotewm-host.exe --enrol --machine --scopes health,seamless,stream,unlock --out <file> ...'
+tests/vm/windows/unlock-client.sh container | core | enrol (code on stdin) | cli ... | shotin NAME (script on stdin)
+```
+
+The per-user host is installed for `rwsuser` after the first sign-in (`scripts/winhost.sh as rwsuser --install`); from
+then on its Run key starts it in attached mode at every sign-in. Lock: `REMOTEWM_AS_EXE=rundll32.exe scripts/winhost.sh
+as rwsuser user32.dll,LockWorkStation`. UAC: `powershell -Command Start-Process cmd.exe -Verb RunAs` as `rwsuser`.
+Passwords are typed by `remotewm-shell --script -` steps written to its stdin from the secrets file (never argv).
+Results: ADR 0014 "Windows (as built)"; evidence `docs/testing/evidence/unlock-windows-*.png`.
+
+Agentless alternative (ADR 0014 decision 4, documented, not run here): sign in over RDP, then, elevated inside that
+RDP session, `tscon <its session id> /dest:console` moves it to the console unlocked and ends the RDP connection;
+the Run-key `remotewm-host` keeps running in what is now the console session.
+
 ## How other tests should use it
 
 1. Wait for `/mnt/data/RemoteWM/vm/READY`, then `scripts/winvm.sh status` (starts nothing; run `start` if stopped).
