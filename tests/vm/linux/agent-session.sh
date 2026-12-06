@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Runs rws-seamless-agent inside the test user's graphical session of an RWS Linux test VM.
+#   agent-session.sh install   (over SSH, by scripts/linuxvm.sh <vm> agent) write + start the user units
+#   agent-session.sh env       print the X display/auth the agent will use
+#   agent-session.sh status | logs | stop
+#
+# The agent binds guest 127.0.0.1:5951 only (by design); a socat relay publishes it on guest port 5950, which
+# QEMU forwards to host 127.0.0.1:1345x. This is a TEST FIXTURE: the agent is unauthenticated, and only the host's
+# loopback can reach the forwarded port (user-mode networking). Real deployments use the companion's mTLS tunnel.
+#
+# The X display comes from the session: on XFCE the Xorg server (:0), on Plasma/GNOME Wayland XWayland
+# (KWin and Mutter export DISPLAY/XAUTHORITY into the systemd user environment).
+set -euo pipefail
+LIB="$HOME/.local/lib/rws"
+UNITS="$HOME/.config/systemd/user"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+
+session_env() { # DISPLAY / XAUTHORITY of the graphical session
+  local env; env="$(systemctl --user show-environment 2>/dev/null || true)"
+  local d a
+  d="$(sed -n 's/^DISPLAY=//p' <<<"$env")"; a="$(sed -n 's/^XAUTHORITY=//p' <<<"$env")"
+  if [ -z "$d" ]; then # fall back to the session leader's environment
+    local pid
+    for pid in $(pgrep -u "$(id -u)" -f 'xfce4-session|plasmashell|gnome-shell' || true); do
+      d="$(tr '\0' '\n' </proc/"$pid"/environ | sed -n 's/^DISPLAY=//p')"
+      a="$(tr '\0' '\n' </proc/"$pid"/environ | sed -n 's/^XAUTHORITY=//p')"
+      [ -n "$d" ] && break
+    done
+  fi
+  [ -z "$a" ] && [ -f "$HOME/.Xauthority" ] && a="$HOME/.Xauthority"
+  echo "DISPLAY=$d"; echo "XAUTHORITY=$a"
+}
+
+case "${1:-install}" in
+  install)
+    mkdir -p "$UNITS"
+    chmod 755 "$LIB/rws-seamless-agent"
+    session_env >"$LIB/agent.env"
+    cat >"$UNITS/rws-seamless-agent.service" <<EOF
+[Unit]
+Description=RWS seamless window agent (test fixture, loopback only)
+After=graphical-session.target
+
+[Service]
+EnvironmentFile=$LIB/agent.env
+ExecStart=$LIB/rws-seamless-agent --listen-tcp 5951
+Restart=always
+RestartSec=2
+EOF
+    cat >"$UNITS/rws-seamless-relay.service" <<'EOF'
+[Unit]
+Description=RWS test fixture: relay guest port 5950 to the loopback-bound seamless agent
+
+[Service]
+ExecStart=/usr/bin/socat TCP-LISTEN:5950,fork,reuseaddr TCP:127.0.0.1:5951
+Restart=always
+EOF
+    # Re-read the session environment and (re)start on every graphical login.
+    mkdir -p "$HOME/.config/autostart"
+    cat >"$HOME/.config/autostart/rws-seamless-agent.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=RWS seamless agent (test)
+Exec=sh -c 'sleep 3; $LIB/agent-session.sh restart'
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
+    "$0" restart
+    ;;
+  restart)
+    session_env >"$LIB/agent.env"
+    systemctl --user daemon-reload
+    systemctl --user restart rws-seamless-agent.service rws-seamless-relay.service
+    sleep 1; "$0" status
+    ;;
+  env) session_env ;;
+  status) cat "$LIB/agent.env"; systemctl --user --no-pager status rws-seamless-agent.service rws-seamless-relay.service | grep -E 'Active|Main PID|seamless' || true ;;
+  logs) journalctl --user -u rws-seamless-agent.service --no-pager -n "${2:-50}" ;;
+  stop) systemctl --user stop rws-seamless-agent.service rws-seamless-relay.service ;;
+  *) echo "usage: $0 install|restart|env|status|logs|stop" >&2; exit 2 ;;
+esac

@@ -1,0 +1,31 @@
+#cloud-config
+# Template for scripts/linuxvm.sh (NoCloud seed). @@...@@ are substituted by the script; the built seed ISO
+# holds only a SHA-512 crypt hash of the test user's password, is mode 0600 and is deleted after create.
+hostname: rws-@@VM@@
+fqdn: rws-@@VM@@.rws.test
+manage_etc_hosts: true
+users:
+  - name: @@USER@@
+    gecos: RWS Test User
+    groups: [adm, sudo, audio, video, input, plugdev]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: false
+    hashed_passwd: "@@HASH@@"
+    ssh_authorized_keys:
+      - "@@PUBKEY@@"
+ssh_pwauth: false
+disable_root: true
+growpart: {mode: auto, devices: ["/"]}
+write_files:
+  - path: /usr/local/sbin/rws-provision.sh
+    permissions: "0755"
+    encoding: b64
+    content: @@PROVISION_B64@@
+runcmd:
+  - [bash, /usr/local/sbin/rws-provision.sh, "@@VM@@", "@@USER@@"]
+power_state:
+  mode: poweroff
+  message: rws provisioning finished
+  timeout: 900
+  condition: true
