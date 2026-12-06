@@ -702,6 +702,17 @@ R<void> cmdEndpointAdd(Ctx& c) {
         (*p->mutable_protocol_options())["allow_unencrypted"] = "true";
     }
 
+    // Clipboard channel (§16): off unless asked; what crosses is still decided by the broker per transfer.
+    if (a.options.contains("clipboard")) {
+        const QString cb = a.opt("clipboard").toLower();
+        v1::ClipboardDirection d = v1::CLIPBOARD_DIRECTION_DISABLED;
+        if (cb == "both") d = v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL;
+        else if (cb == "to-remote") d = v1::CLIPBOARD_DIRECTION_TO_REMOTE;
+        else if (cb == "from-remote") d = v1::CLIPBOARD_DIRECTION_FROM_REMOTE;
+        else if (cb != "off") return usageError("endpoint add: --clipboard must be off|to-remote|from-remote|both");
+        p->mutable_clipboard_policy()->set_direction(d);
+    }
+
     // Non-secret protocol-specific options: --option key=value[,key=value...]
     // RDP Gateway (UC-110) and file transfer (design 16.6). Secrets are never options: the gateway
     // password is asked for when the gateway requests it (or stored with `rws credential set`).
@@ -2097,7 +2108,7 @@ const QSet<QString>& valueOptions() {
     static const QSet<QString> k{"socket", "timeout", "output", "name", "alias", "protocol", "host", "port",
                                  "username", "domain", "mode", "os", "trust-zone", "slot", "mac", "relay",
                                  "color", "kind", "count", "option", "scopes", "companion", "size", "gateway",
-                                 "gateway-username", "gateway-domain", "drive", "topology", "endpoint",
+                                 "gateway-username", "gateway-domain", "drive", "topology", "endpoint", "clipboard",
                                  "workdir", "id"};
     return k;
 }
@@ -2179,7 +2190,7 @@ const std::vector<CommandSpec>& commandTable() {
          "                 [--trust-zone z] [--slot 1-9] [--mac aa:bb:cc:dd:ee:ff] [--relay <relay-name>] [--color #rrggbb]\n"
          "                 [--companion <companion-name>]\n"
          "                 [--gateway host[:port] [--gateway-username u] [--gateway-domain d]] [--drive ro|rw]   (rdp)\n"
-         "                 [--allow-unencrypted] [--option key=value[,key=value]]\n"
+         "                 [--allow-unencrypted] [--clipboard off|to-remote|from-remote|both] [--option key=value[,key=value]]\n"
          "                 macOS Screen Sharing: --username is the macOS account name and the credential is that\n"
          "                 account's login password (not a VNC password); Apple auth does not encrypt the session,\n"
          "                 so off a tunnel it needs --allow-unencrypted"},

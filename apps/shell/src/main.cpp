@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QCommandLineParser>
 #include <QFile>
 #include <QGuiApplication>
@@ -465,6 +466,12 @@ public:
             o.insert(QStringLiteral("audioSource"), m_backend->audio().value("sourceName").toString());
             o.insert(QStringLiteral("localClipboardChars"),
                      static_cast<int>(QGuiApplication::clipboard()->text().size()));
+            // Scripted test runs only: a short hash of the local clipboard (never its text) to compare.
+            o.insert(QStringLiteral("localClipboardSha"),
+                     QString::fromLatin1(QCryptographicHash::hash(QGuiApplication::clipboard()->text().toUtf8(),
+                                                                  QCryptographicHash::Sha256)
+                                             .toHex()
+                                             .left(12)));
             std::fprintf(stderr, "STATE %s%s\n", rest.isEmpty() ? "" : qPrintable(rest + QLatin1Char(' ')),
                          QJsonDocument(o).toJson(QJsonDocument::Compact).constData());
         } else if (verb == QLatin1String("echo")) {

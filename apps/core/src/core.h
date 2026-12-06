@@ -647,6 +647,9 @@ private:
     };
     struct PendingPaste { std::string targetSession; bool confirmed = false; };  // waiting for a lazy text fetch
     std::map<clipboard::EntryId, PendingPaste> pendingPastes_;
+    // A controller paste (remote -> this computer) waiting for a lazy origin to deliver the text.
+    struct PendingControllerPaste { std::uint64_t clientSerial = 0, requestId = 0; v1::ClipboardRequest req; };
+    std::map<clipboard::EntryId, PendingControllerPaste> pendingControllerPastes_;
     struct RichFetch { std::string originSession, originOfferId; int format = 0; std::string targetSession, deliveryId; };
     std::vector<RichFetch> richFetches_;
     std::map<std::string, Delivery> deliveries_;              // offer id (bytes) -> pending text for target worker

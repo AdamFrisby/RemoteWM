@@ -144,7 +144,22 @@ void Core::onWorkerClipboardData(SessionRt& s, const v1::ClipboardData& data) {
         if (ref.sessionKey != s.key || ref.workerOfferId != data.offer_id()) continue;
         const clipboard::EntryId id = entry;
         auto pending = pendingPastes_.find(id);
+        // A controller paste waiting for this text (remote -> this computer).
+        std::optional<PendingControllerPaste> controllerPaste;
+        if (auto cp = pendingControllerPastes_.find(id); cp != pendingControllerPastes_.end()) {
+            controllerPaste = cp->second;
+            pendingControllerPastes_.erase(cp);
+        }
+        const auto answerController = [&] {
+            if (!controllerPaste) return;
+            auto* client = clientBySerial(controllerPaste->clientSerial);
+            if (!client) return;
+            if (data.error().code() != v1::ERROR_CODE_OK || !offers_.count(id))
+                return sendError(*client, controllerPaste->requestId, Error{ErrorCode::Unavailable, "the origin did not provide the clipboard content"});
+            controllerClipboardRequest(*client, controllerPaste->requestId, controllerPaste->req);
+        };
         if (data.error().code() != v1::ERROR_CODE_OK) {
+            answerController();
             if (pending != pendingPastes_.end()) {
                 pendingPastes_.erase(pending);
                 notify("warning", "Clipboard paste failed: the origin no longer provides the content", s.endpointKey);
@@ -157,6 +172,7 @@ void Core::onWorkerClipboardData(SessionRt& s, const v1::ClipboardData& data) {
         else count(r ? "clipboard_content_fetched" : "clipboard_content_rejected");
         const bool kept = r && *r == clipboard::OfferDisposition::Accepted;
         if (!kept) offers_.erase(id);
+        answerController();
         if (pending == pendingPastes_.end()) return;
         // The paste that triggered this lazy fetch continues now that the broker holds the text.
         const PendingPaste paste = pending->second;
@@ -394,6 +410,7 @@ void Core::clipboardClear() {
     deliveries_.clear();
     confirms_.clear();
     pendingPastes_.clear();
+    pendingControllerPastes_.clear();
     richFetches_.clear();
     count("clipboard_clears");
 }
@@ -521,8 +538,28 @@ void Core::controllerClipboardRequest(ClientState& c, std::uint64_t requestId, c
         case clipboard::PasteStatus::Denied:
             return sendError(c, requestId, Error{ErrorCode::PermissionDenied,
                                                  "clipboard transfer denied by trust-zone policy: " + out->decision.reason});
-        case clipboard::PasteStatus::ContentNotFetched:
-            return sendError(c, requestId, Error{ErrorCode::Unavailable, "clipboard content has not been fetched from its origin yet"});
+        case clipboard::PasteStatus::ContentNotFetched: {
+            // Lazy origin (RDP announces formats only): fetch the text now and answer this request when it arrives.
+            auto oit = offers_.find(entry);
+            auto* origin = oit == offers_.end() ? nullptr : sessionByKey(oit->second.sessionKey);
+            if (!origin || !oit->second.lazy || !session::isConnected(origin->sm.state()))
+                return sendError(c, requestId, Error{ErrorCode::Unavailable, "clipboard content has not been fetched from its origin yet"});
+            v1::CoreToWorker q;
+            q.mutable_clipboard_request()->set_offer_id(oit->second.workerOfferId);
+            q.mutable_clipboard_request()->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+            q.mutable_clipboard_request()->set_max_bytes(broker_.config().policy.maxTextBytes);
+            if (!sendToWorker(*origin, q))
+                return sendError(c, requestId, Error{ErrorCode::Unavailable, "the origin of this clipboard item is gone"});
+            if (auto old = pendingControllerPastes_.find(entry); old != pendingControllerPastes_.end())
+                if (auto* oc = clientBySerial(old->second.clientSerial))
+                    sendError(*oc, old->second.requestId, Error{ErrorCode::Cancelled, "superseded by a newer request"});
+            while (pendingControllerPastes_.size() >= 8) pendingControllerPastes_.erase(pendingControllerPastes_.begin());
+            v1::ClipboardRequest again = req;
+            again.set_offer_id(entryBytes(entry));
+            pendingControllerPastes_[entry] = PendingControllerPaste{c.serial, requestId, again};
+            count("clipboard_lazy_fetches_controller");
+            return;  // answered from onWorkerClipboardData
+        }
         default:
             return sendError(c, requestId, Error{ErrorCode::Unsupported, "clipboard format not supported"});
     }
