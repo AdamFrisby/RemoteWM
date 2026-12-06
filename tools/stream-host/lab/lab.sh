@@ -2,7 +2,7 @@
 # Stream-prototype latency lab: two containers on a private docker network (own names/ports; nothing shared).
 #   lab.sh up [WxH]          start rws-stream-sender (X + VNC + RDP shadow + probe) and rws-stream-client
 #   lab.sh host <args...>    (re)start rws-stream-host in the sender with these arguments
-#   lab.sh netem <profile>   loopback | lan | wifi | wifi-bad   (applied to both containers' egress)
+#   lab.sh netem <profile>   loopback | lan | wifi-good | wifi-bad   (applied to both containers' egress)
 #   lab.sh bench <args...>   run rws-stream-bench in the client container
 #   lab.sh down
 set -euo pipefail
@@ -39,9 +39,11 @@ case "${1:-}" in
       docker exec -u 0 "$c" tc qdisc del dev eth0 root >/dev/null 2>&1 || true
       case "$p" in
         loopback) ;;
-        lan) docker exec -u 0 "$c" tc qdisc add dev eth0 root netem delay 0.2ms 0.05ms ;;
-        wifi) docker exec -u 0 "$c" tc qdisc add dev eth0 root netem delay 3ms 2ms distribution normal loss 1% rate 300mbit ;;
-        wifi-bad) docker exec -u 0 "$c" tc qdisc add dev eth0 root netem delay 8ms 6ms distribution normal loss 3% rate 100mbit ;;
+        # Same parameters as tools/latency-lab (docs/performance/latency.md), applied to each container's egress, so
+        # the delay is one-way per direction exactly as on the latency lab's lo.
+        lan)       docker exec -u 0 "$c" tc qdisc add dev eth0 root netem delay 0.2ms 0.05ms distribution normal rate 1gbit limit 10000 ;;
+        wifi-good) docker exec -u 0 "$c" tc qdisc add dev eth0 root netem delay 1.5ms 1ms distribution normal loss 0.1% rate 300mbit limit 10000 ;;
+        wifi-bad)  docker exec -u 0 "$c" tc qdisc add dev eth0 root netem delay 5ms 4ms distribution normal loss 1% rate 50mbit limit 10000 ;;
         *) echo "unknown profile $p" >&2; exit 2 ;;
       esac
     done

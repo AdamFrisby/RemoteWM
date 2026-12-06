@@ -28,6 +28,7 @@ struct EncodedFrame {
     bool keyframe = false;
     std::uint64_t encodeStartNs = 0, encodeDoneNs = 0;
     std::uint32_t tiles = 0;            // tile codecs: tiles sent
+    std::uint64_t convertNs = 0, uploadNs = 0;  // video codecs: CPU colour conversion, upload to the GPU surface
 };
 
 struct EncoderConfig {
@@ -66,7 +67,8 @@ struct DecodeResult {
     bool full = true;            // whole target rewritten (video codecs); else `damage`
     std::vector<Rect> damage;    // tile codecs
     bool produced = true;        // false: decoder consumed input but has no picture yet
-    std::uint64_t convertNs = 0; // time spent in colour conversion / readback (part of decode)
+    std::uint64_t convertNs = 0; // time spent in readback + colour conversion (part of decode)
+    std::uint64_t readbackNs = 0;  // of which: GPU surface -> CPU memory
 };
 
 class Decoder {

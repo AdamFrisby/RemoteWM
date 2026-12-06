@@ -488,8 +488,9 @@ void Engine::run() {
         const std::uint64_t now = st::nowNs();
         std::uint64_t next = std::min({t.nextTimeoutNs(), up ? session.nextTimeoutNs() : UINT64_MAX, now + 5'000'000});
         pollfd p[2] = {{t.fd(), POLLIN, 0}, {efd_, POLLIN, 0}};
-        const int ms = next > now ? static_cast<int>((next - now + 999'999) / 1'000'000) : 0;
-        ::poll(p, 2, ms);
+        const std::uint64_t wait = next > now ? next - now : 0;  // ns resolution (QUIC pacing / NACK timers)
+        const timespec ts{static_cast<time_t>(wait / 1'000'000'000ull), static_cast<long>(wait % 1'000'000'000ull)};
+        ::ppoll(p, 2, &ts, nullptr);
         if (p[0].revents & POLLIN) t.onReadable();
         if (t.nextTimeoutNs() <= st::nowNs()) t.onTimeout();
         if (t.failed()) {

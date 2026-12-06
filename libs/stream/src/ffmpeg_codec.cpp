@@ -17,6 +17,7 @@ extern "C" {
 #include <libavutil/opt.h>
 }
 
+#include <cstdlib>
 #include <cstring>
 
 #include "rws/stream/codec.h"
@@ -80,6 +81,8 @@ public:
         else
             bgrxToI420(f.pixels, f.stride, f.width, f.height, sw_->data[0], static_cast<std::uint32_t>(sw_->linesize[0]), sw_->data[1],
                        static_cast<std::uint32_t>(sw_->linesize[1]), sw_->data[2], static_cast<std::uint32_t>(sw_->linesize[2]), &pool_);
+        const std::uint64_t t1 = nowNs();
+        out.convertNs = t1 - out.encodeStartNs;
         AVFrame* in = sw_;
         AVFrame* hw = nullptr;
         if (frames_) {
@@ -88,6 +91,7 @@ public:
             if (int r = av_hwframe_transfer_data(hw, sw_, 0); r < 0) { av_frame_free(&hw); return fail(ErrorCode::Internal, "upload: " + averr(r)); }
             in = hw;
         }
+        out.uploadNs = nowNs() - t1;
         in->pts = pts_++;
         in->pict_type = forceKey ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
         if (forceKey) in->flags |= AV_FRAME_FLAG_KEY;
@@ -160,7 +164,12 @@ private:
             av_opt_set_int(ctx_->priv_data, "loopfilter", 1, 0);
             ctx_->thread_count = static_cast<int>(cfg_.threads);
         }
-        if (int r = avcodec_open2(ctx_, codec, nullptr); r < 0) return fail(ErrorCode::Unavailable, std::string("open ") + name + ": " + averr(r));
+        // Experiments: RWS_STREAM_ENC_OPTS="quality=0:coder=cavlc" (FFmpeg private options of the chosen encoder).
+        AVDictionary* extra = nullptr;
+        if (const char* eo = std::getenv("RWS_STREAM_ENC_OPTS"); eo && *eo) av_dict_parse_string(&extra, eo, "=", ":", 0);
+        const int openRc = avcodec_open2(ctx_, codec, &extra);
+        av_dict_free(&extra);
+        if (openRc < 0) return fail(ErrorCode::Unavailable, std::string("open ") + name + ": " + averr(openRc));
         sw_ = av_frame_alloc();
         sw_->format = hwPath ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
         sw_->width = ctx_->width;
@@ -217,7 +226,9 @@ public:
             const int r = avcodec_receive_frame(ctx_, frame_);
             if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) break;
             if (r < 0) return fail(ErrorCode::ProtocolError, "receive_frame: " + averr(r));
-            if (frame_->width != static_cast<int>(w_) || frame_->height != static_cast<int>(h_)) {
+            // Some encoders (AV1 on VCN) code a padded size; anything smaller or far larger is refused.
+            if (frame_->width < static_cast<int>(w_) || frame_->height < static_cast<int>(h_) || frame_->width > static_cast<int>(w_) + 64 ||
+                frame_->height > static_cast<int>(h_) + 64) {
                 av_frame_unref(frame_);
                 return fail(ErrorCode::ProtocolError, "decoded size differs from the stream size");
             }
@@ -225,11 +236,19 @@ public:
             AVFrame* src = frame_;
             if (frame_->format == AV_PIX_FMT_VAAPI) {
                 av_frame_unref(sw_);
-                if (int e = av_hwframe_transfer_data(sw_, frame_, 0); e < 0) {
+                int e = -1;
+                if (mapReadback_) {  // vaDeriveImage + map: no copy, but the CPU reads GPU memory directly
+                    sw_->format = AV_PIX_FMT_NV12;
+                    e = av_hwframe_map(sw_, frame_, AV_HWFRAME_MAP_READ);
+                    if (e < 0) { av_frame_unref(sw_); mapReadback_ = false; }
+                }
+                if (e < 0) e = av_hwframe_transfer_data(sw_, frame_, 0);  // vaGetImage: GPU copy into a CPU buffer
+                if (e < 0) {
                     av_frame_unref(frame_);
                     return fail(ErrorCode::Internal, "readback: " + averr(e));
                 }
                 src = sw_;
+                res.readbackNs += nowNs() - c0;
             }
             if (src->format == AV_PIX_FMT_NV12)
                 nv12ToBgrx(src->data[0], static_cast<std::uint32_t>(src->linesize[0]), src->data[1], static_cast<std::uint32_t>(src->linesize[1]),
@@ -243,6 +262,7 @@ public:
             }
             res.convertNs += nowNs() - c0;
             res.produced = true;
+            av_frame_unref(sw_);
             av_frame_unref(frame_);
         }
         res.full = true;
@@ -250,7 +270,10 @@ public:
     }
 
 private:
-    explicit FfDecoder(std::uint32_t threads) : pool_(std::max<std::uint32_t>(1, threads)) {}
+    explicit FfDecoder(std::uint32_t threads) : pool_(std::max<std::uint32_t>(1, threads)) {
+        const char* rb = std::getenv("RWS_STREAM_READBACK");  // map | transfer (default)
+        mapReadback_ = rb && std::string(rb) == "map";
+    }
 
     static AVPixelFormat pickVaapi(AVCodecContext*, const AVPixelFormat* fmts) {
         for (const AVPixelFormat* p = fmts; *p != AV_PIX_FMT_NONE; ++p)
@@ -292,6 +315,7 @@ private:
     AVPacket* pkt_ = nullptr;
     std::vector<std::uint8_t> padded_;
     std::string desc_;
+    bool mapReadback_ = false;
 };
 
 }  // namespace

@@ -39,6 +39,7 @@ using rws::streamhost::X11Injector;
 namespace {
 
 std::atomic<bool> gStop{false};
+constexpr std::uint64_t kBacklogPackets = 16;  // ~18 KB: less than one large frame
 
 struct Options {
     std::string display = ":0";
@@ -67,6 +68,10 @@ struct Shared {
     Config cfg;
     std::atomic<std::uint64_t> inputSeq{0}, inputNs{0};
     std::atomic<std::int32_t> curX{0}, curY{0};
+    // Video packets still waiting in the transport (pacer / congestion window). The capture thread does not start a
+    // new frame while a backlog exists: one frame in flight end to end, so the network never queues stale frames;
+    // damage keeps accumulating and the next capture is the freshest picture.
+    std::atomic<std::uint64_t> netBacklog{0};
     std::mutex shapeMu;
     std::optional<streamhost::CursorImage> shape;
     std::atomic<bool> shapeDirty{false};
@@ -97,6 +102,10 @@ void captureLoop(const Options& o, X11Capture& cap, Shared& sh, Mailbox& mb) {
     std::uint32_t nextId = 1;  // mirrors SenderSession's frame ids (every encoded frame is submitted, in order)
     std::uint64_t lastCaptureNs = 0, frames = 0, bytes = 0, encNs = 0, statNs = nowNs();
     const std::uint64_t minIntervalNs = 1'000'000'000ull / std::max<std::uint32_t>(1, o.maxFps);
+    // Frame budget: a token bucket of 3 frames refilled at max-fps. Bursts of small frames (cursor sprite damage
+    // immediately followed by the application's own paint) go out back to back; sustained motion is capped.
+    double frameTokens = 3;
+    std::uint64_t tokenNs = nowNs();
     auto makeEnc = [&] {
         auto e = makeEncoder(ec);
         if (!e) {
@@ -142,13 +151,25 @@ void captureLoop(const Options& o, X11Capture& cap, Shared& sh, Mailbox& mb) {
         if (!lost.empty()) enc->resync(lost);
         if (key) cap.markAllDamaged();
         const std::uint64_t now = nowNs();
+        frameTokens = std::min(3.0, frameTokens + static_cast<double>(now - tokenNs) / static_cast<double>(minIntervalNs));
+        tokenNs = now;
         if (cap.damagePending() || !lost.empty()) {
-            if (lastCaptureNs && now - lastCaptureNs < minIntervalNs) {
-                // Frame-rate cap: sleep only until the next slot (damage keeps accumulating meanwhile).
-                pollfd p[2] = {{cap.fd(), POLLIN, 0}, {sh.captureWake, POLLIN, 0}};
-                ::poll(p, 2, static_cast<int>((minIntervalNs - (now - lastCaptureNs)) / 1'000'000) + 0);
-                if (nowNs() - lastCaptureNs < minIntervalNs) continue;
+            if (sh.netBacklog.load() > kBacklogPackets) {
+                pollfd p[1] = {{sh.captureWake, POLLIN, 0}};
+                const timespec ts{0, 200'000};
+                if (::ppoll(p, 1, &ts, nullptr) > 0) { std::uint64_t v; (void)!::read(sh.captureWake, &v, 8); }
+                continue;
             }
+            if (frameTokens < 1.0) {
+                // Frame-rate cap: sleep only until the next token (damage keeps accumulating meanwhile).
+                const auto wait = static_cast<std::uint64_t>((1.0 - frameTokens) * static_cast<double>(minIntervalNs));
+                pollfd p[2] = {{cap.fd(), POLLIN, 0}, {sh.captureWake, POLLIN, 0}};
+                const timespec ts{0, static_cast<long>(std::min<std::uint64_t>(wait, 999'999'999))};
+                ::ppoll(p, 2, &ts, nullptr);
+                if (p[1].revents & POLLIN) { std::uint64_t v; (void)!::read(sh.captureWake, &v, 8); }
+                continue;
+            }
+            frameTokens -= 1.0;
             FrameEnvelope env;
             env.damageNs = cap.firstDamageNs();
             env.inputSeq = sh.inputSeq.load();
@@ -288,8 +309,11 @@ int main(int argc, char** argv) {
         std::uint64_t next = std::min(t.nextTimeoutNs(), session.nextTimeoutNs());
         next = std::min(next, now + 10'000'000);
         pollfd p[2] = {{t.fd(), POLLIN, 0}, {mb.efd, POLLIN, 0}};
-        const int ms = next > now ? static_cast<int>((next - now + 999'999) / 1'000'000) : 0;
-        ::poll(p, 2, ms);
+        // ns-resolution wait: the pacer and QUIC's pacing timer need sub-millisecond wake-ups (a ms-granular poll
+        // caps a paced burst at one bucket per millisecond).
+        const std::uint64_t wait = next > now ? next - now : 0;
+        const timespec ts{static_cast<time_t>(wait / 1'000'000'000ull), static_cast<long>(wait % 1'000'000'000ull)};
+        ::ppoll(p, 2, &ts, nullptr);
         if (p[0].revents & POLLIN) t.onReadable();
         if (t.nextTimeoutNs() <= nowNs()) t.onTimeout();
         if (t.failed()) {
@@ -319,6 +343,10 @@ int main(int argc, char** argv) {
         session.setCursorPosition(sh.curX, sh.curY, true);
         session.tick(nowNs());
         t.flush();
+        {
+            const std::uint64_t backlog = t.stats().queuedVideo;
+            if (sh.netBacklog.exchange(backlog) > kBacklogPackets && backlog <= kBacklogPackets) sh.wakeCapture();
+        }
         if (o.verbose && nowNs() - statNs > 5'000'000'000ull) {
             const auto& s = session.stats();
             const auto ts = t.stats();
