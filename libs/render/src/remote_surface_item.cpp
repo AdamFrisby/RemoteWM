@@ -17,6 +17,7 @@
 #endif
 
 #include "rws/base/log.h"
+#include "rws/render/frame_latency.h"
 #include "rws/render/frame_source_registry.h"
 
 namespace rws::render {
@@ -312,11 +313,19 @@ void RemoteSurfaceItem::pullFrame() {
         return;
     if (!m_live && !m_image.isNull())
         return;
+    const CursorState before = m_cursor;
     m_cursor = m_source->cursor();
     applyLocalCursor();
+    // Redraw for a cursor change only when the overlay can show it (the 50 ms safety poll used to repaint every
+    // visible surface 20 times a second at idle).
+    const bool cursorMoved = before.known != m_cursor.known || before.visible != m_cursor.visible ||
+                             before.hidden != m_cursor.hidden || before.x != m_cursor.x || before.y != m_cursor.y ||
+                             before.shapeSequence != m_cursor.shapeSequence;
+    const bool cursorRedraw = cursorMoved && m_cursorOverlay && !m_localCursor;
     auto view = m_source->acquireLatest();
     if (!view) {
-        update();
+        if (cursorRedraw)
+            update();
         return;
     }
     std::string why;
@@ -328,9 +337,10 @@ void RemoteSurfaceItem::pullFrame() {
             rws::log::warn("render", "frame_rejected", {{"reason", why}, {"count", std::to_string(m_rejected)}});
         return;
     }
-    if (view->sequence == m_sequence && !m_image.isNull()) {  // cursor-only wake
+    if (view->sequence == m_sequence && !m_image.isNull()) {  // cursor-only wake (or the idle safety poll)
         m_source->release();
-        update();
+        if (cursorRedraw)
+            update();
         return;
     }
     const int w = static_cast<int>(view->width), h = static_cast<int>(view->height);
@@ -366,6 +376,8 @@ void RemoteSurfaceItem::pullFrame() {
         m_fullUpload = true;
     }
     m_sequence = view->sequence;
+    m_publishNs = view->timestampUs > 0 ? view->timestampUs * 1000 : 0;
+    m_pullNs = monotonicNs();
     m_source->release();
     m_textureDirty = true;
     if (sizeChanged) {
@@ -429,6 +441,10 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
         node->setOwnsTexture(true);
         m_textureDirty = true;
         m_cursorDirty = true;
+    }
+    if (m_textureDirty) {  // a new frame goes out with this sync: its sample completes at frameSwapped
+        m_syncedPublishNs.store(m_publishNs, std::memory_order_relaxed);
+        m_syncedPullNs.store(m_pullNs, std::memory_order_release);
     }
 #if RWS_RENDER_HAVE_RHI
     if (window()->rhi()) {
@@ -507,6 +523,25 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
     if (newCursorNode)
         node->appendChildNode(cursorNode);
     return node;
+}
+
+void RemoteSurfaceItem::itemChange(ItemChange change, const ItemChangeData& value) {
+    QQuickItem::itemChange(change, value);
+    if (change != ItemSceneChange)
+        return;
+    disconnect(m_swapConnection);
+    if (QQuickWindow* w = value.window) {
+        // Emitted on the render thread right after the swap (threaded loop) or on the GUI thread (basic loop).
+        m_swapConnection = connect(
+            w, &QQuickWindow::frameSwapped, this,
+            [this] {
+                const std::int64_t pulled = m_syncedPullNs.exchange(0, std::memory_order_acq_rel);
+                if (pulled > 0)
+                    FrameLatencyStats::instance().record(m_syncedPublishNs.load(std::memory_order_relaxed), pulled,
+                                                         monotonicNs());
+            },
+            Qt::DirectConnection);
+    }
 }
 
 void registerQmlTypes() {

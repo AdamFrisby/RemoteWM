@@ -550,6 +550,39 @@ TEST(SyntheticServer, ServerResizeMidStreamIsFollowed) {
     EXPECT_EQ(client.state(), SessionState::Running);
 }
 
+TEST(SyntheticServer, ContinuousUpdatesPushFramesWithoutRequestsWhileFocused) {
+    // docs/performance/latency.md: with ContinuousUpdates + Fence the server pushes updates; the focused tile sends
+    // no FramebufferUpdateRequest per frame. Other tiers go back to request pacing (frame-rate caps).
+    SyntheticServerOptions opt;
+    opt.animate = true;  // a new frame every 100 ms
+    opt.forceEncoding = 16;
+    opt.sendExtensionMessages = true;  // announces EndOfContinuousUpdates (+ a fence, xvp)
+    SyntheticServer server(opt);
+    ASSERT_TRUE(server.start());
+    MemoryFrameSink sink;
+    Events ev;
+    Client client(configFor(server), sink, ev);
+    ASSERT_TRUE(client.start().has_value());
+    ASSERT_TRUE(sink.waitFor([](const auto& s) { return s.frames >= 3; }, ms(5000)));
+    auto requests = [&] {
+        std::size_t n = 0;
+        for (const auto& e : server.events()) n += e.kind == InputEvent::Kind::UpdateRequest;
+        return n;
+    };
+    std::this_thread::sleep_for(ms(300));
+    auto before = requests();
+    auto framesBefore = sink.snapshot().frames;
+    std::this_thread::sleep_for(ms(2000));
+    EXPECT_LE(requests() - before, 1u) << "pushed updates need no per-frame request";
+    EXPECT_GE(sink.snapshot().frames - framesBefore, 12u) << "~20 frames pushed in 2 s";
+    client.setVisibilityTier(VisibilityTier::Visible);  // capped tier: back to requests
+    std::this_thread::sleep_for(ms(500));
+    before = requests();
+    std::this_thread::sleep_for(ms(2000));
+    EXPECT_GE(requests() - before, 3u) << "request pacing resumed after EndOfContinuousUpdates";
+    EXPECT_EQ(client.state(), SessionState::Running);
+}
+
 TEST(SyntheticServer, AnimatedPatternAtTiers) {
     SyntheticServerOptions opt;
     opt.animate = true;

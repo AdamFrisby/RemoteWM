@@ -72,6 +72,7 @@ private:
 
     mutable std::mutex mu_;
     std::vector<std::function<void(Session&)>> queue_;
+    std::atomic<bool> commandsPending_{false};  // input waiting: stop reading/decoding and send it first
     SessionState state_ = SessionState::Idle;
     Failure failure_;
     Capabilities caps_;

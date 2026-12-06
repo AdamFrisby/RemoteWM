@@ -191,7 +191,7 @@ client_up() { # client_up <client> <server>
     rws-tiles|rws-desktop)
       local st=$RUN/rws-$c; rm -rf "$st"; mkdir -p "$st/data" "$st/rt"; chmod 700 "$st/rt"
       export RWS_RUNTIME_DIR=$st/rt XDG_RUNTIME_DIR=$st/rt HOME=$st XDG_CONFIG_HOME=$st/config
-      start rws-core "$RWS_BIN/rws-core" --data-dir "$st/data" --vault-sealer insecure-dev-file
+      start rws-core env ${RWS_CORE_ENV:-} "$RWS_BIN/rws-core" --data-dir "$st/data" --vault-sealer insecure-dev-file
       for _ in $(seq 1 100); do "$RWS_BIN/rws" status >/dev/null 2>&1 && break; sleep 0.1; done
       local extra=()
       if [ "$(server_proto "$s")" = vnc ]; then

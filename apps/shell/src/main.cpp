@@ -31,6 +31,7 @@
 #include "transfer_controller.h"
 #include "qt_input.h"
 #include "rws/base/log.h"
+#include "rws/render/frame_latency.h"
 #include "rws/input/keymap.h"
 #include "rws/layout/json.h"
 #include "rws/render/frame_source_registry.h"
@@ -551,6 +552,14 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("rws-shell"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    // RWS_LATENCY_STATS=1: per-frame relay/render/total latency summary every 10 s (docs/performance/latency.md).
+    if (qgetenv("RWS_LATENCY_STATS") == "1") {
+        auto* t = new QTimer(&app);
+        QObject::connect(t, &QTimer::timeout, [] {
+            rws::log::info("render", "frame_latency", {{"summary", rws::render::FrameLatencyStats::instance().summary()}});
+        });
+        t->start(10000);
+    }
     rws::log::setProcessName("rws-shell");
 
     QCommandLineParser cli;

@@ -6,6 +6,8 @@
 #   scripts/latency.sh quick           LAN + loopback, VNC + xrdp, 200 samples (smoke run, ~20 min)
 #   scripts/latency.sh analyze <dir>   re-run the analysis (CSV, JSON, PNG charts) of a result directory
 #   scripts/latency.sh clock           only the host<->container CLOCK_MONOTONIC check
+#   scripts/latency.sh budget          CI latency budget: loopback+LAN, VNC/xrdp/agent, key/motion/anim, checked
+#                                      against tools/latency-lab/budget.json (exit 1 over budget, 2 inconclusive)
 # Matrix selection (environment, passed through): PROFILES SERVERS CLIENTS SCENARIOS SAMPLES ANIM_S REPEAT
 # CELLS_FILTER (regex on profile/server/client/scenario). RWS_LATENCY_BIN=<dir with rws-core, rws-shell, ...>
 # measures an existing build instead of building HEAD.
@@ -60,7 +62,7 @@ clock_check() { # $1 = output dir
 run_lab() { # $1 = output dir
   local out=$1
   local env=()
-  for v in PROFILES SERVERS CLIENTS SCENARIOS SAMPLES ANIM_S REPEAT CELLS_FILTER CLIENT_SETTLE_S RWS_SHELL_ARGS RWS_SHELL_ENV; do
+  for v in PROFILES SERVERS CLIENTS SCENARIOS SAMPLES ANIM_S REPEAT CELLS_FILTER CLIENT_SETTLE_S RWS_SHELL_ARGS RWS_SHELL_ENV RWS_CORE_ENV; do
     [ -n "${!v:-}" ] && env+=(-e "$v=${!v}")
   done
   docker run --rm --name "$NAME" --init --cap-add NET_ADMIN --cap-add SYS_PTRACE --shm-size 2g \
@@ -87,8 +89,19 @@ case "$CMD" in
     run_lab "$OUT"
     analyze "$OUT"
     echo "results: $OUT" ;;
+  budget)  # CI latency budget (tools/latency-lab/budget.json): exit 0 ok, 1 over budget, 2 inconclusive (load)
+    OUT="$DATA/latency/budget-$(date +%Y-%m-%d_%H%M)"; mkdir -p "$OUT"
+    export PROFILES="${PROFILES:-loopback lan}" SERVERS="${SERVERS:-vnc xrdp vnc-agent}" \
+           CLIENTS="${CLIENTS:-vncviewer xfreerdp rws-tiles rws-desktop}" SCENARIOS="${SCENARIOS:-key motion anim}" \
+           SAMPLES="${SAMPLES:-300}" ANIM_S="${ANIM_S:-10}"
+    build_all
+    run_lab "$OUT"
+    analyze "$OUT"
+    docker run --rm -u "$(id -u):$(id -g)" -v "$LABSRC:/lab:ro" -v "$OUT:/out" "$IMAGE" python3 /lab/budget.py /out /lab/budget.json \
+        | tee "$OUT/budget.txt"
+    exit "${PIPESTATUS[0]}" ;;
   analyze) analyze "${2:?result dir}" ;;
   clock) OUT="${2:-$DATA/latency/clock-$(date +%Y%m%d-%H%M%S)}"; mkdir -p "$OUT"; build_all; clock_check "$OUT" ;;
   lab) OUT="${2:?result dir}"; mkdir -p "$OUT"; run_lab "$OUT" ;;   # no build: reuse binaries
-  *) echo "usage: $0 [run|quick|analyze <dir>|clock [dir]|lab <dir>]" >&2; exit 2 ;;
+  *) echo "usage: $0 [run|quick|budget|analyze <dir>|clock [dir]|lab <dir>]" >&2; exit 2 ;;
 esac

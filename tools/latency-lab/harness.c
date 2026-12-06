@@ -370,12 +370,15 @@ int main(int argc, char** argv) {
                 wait_tick(end);
             }
             if (!motion) { XTestFakeKeyEvent(dpy, kc, False, CurrentTime); XFlush(dpy); }
-            if (motion && local_cursor_shape < 0) {
+            /* the cursor the client shows over the remote screen, once the remote has had time to send its shape */
+            if (motion && (i == samples - 1 || (i >= 20 && local_cursor_shape < 0) || i == 0)) {
                 XFixesCursorImage* ci = XFixesGetCursorImage(dpy);
                 if (ci) {
-                    unsigned long p = ci->pixels[(ci->height / 2) * ci->width + ci->width / 2];
+                    /* the probe's pointer is a solid green square with its hotspot in the middle: the pixel under
+                       the hotspot is green whatever padding or scaling the client applied */
+                    unsigned long p = ci->pixels[ci->yhot * ci->width + ci->xhot];
                     int g = (int)((p >> 8) & 255), r = (int)((p >> 16) & 255), b = (int)(p & 255);
-                    local_cursor_shape = ci->width >= 16 && ci->width <= 40 && g > 180 && r < 90 && b < 90;
+                    local_cursor_shape = ci->width >= 8 && ci->width <= 128 && g > 180 && r < 90 && b < 90;
                     cur_w = ci->width; cur_h = ci->height; cur_opaque = 0;
                     for (int k = 0; k < ci->width * ci->height; k++) if ((ci->pixels[k] >> 24) & 0xff) cur_opaque++;
                     XFree(ci);

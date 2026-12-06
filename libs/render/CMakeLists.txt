@@ -3,6 +3,7 @@ set(CMAKE_AUTOMOC ON)
 rws_add_library(render
   SOURCES
     src/fit.cpp
+    src/frame_latency.cpp
     src/frame_validation.cpp
     src/frame_source_registry.cpp
     src/remote_surface_item.cpp
@@ -11,7 +12,7 @@ rws_add_library(render
     include/rws/render/frame_source_registry.h
     include/rws/render/remote_surface_item.h
   DEPS rws::base rws::frame rws::layout Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
-rws_add_test(rws_render_tests SOURCES tests/fit_test.cpp DEPS rws::render)
+rws_add_test(rws_render_tests SOURCES tests/fit_test.cpp tests/frame_latency_test.cpp DEPS rws::render)
 # QRhi (semi-public since Qt 6.6, <rhi/qrhi.h> via GuiPrivate): persistent texture with dirty-rect uploads
 # (docs/performance/latency.md). Without it the item falls back to re-creating the texture per frame.
 if(TARGET rws_render)

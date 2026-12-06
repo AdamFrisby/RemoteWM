@@ -1,6 +1,6 @@
 # Input-to-photon latency: method, baseline and Phase B plan
 
-Status: Phase A (measurement only, no product code changed). Owner: latency stream.
+Status: Phase A (measurement) and Phase B (first optimisation pass) done. Owner: latency stream.
 Requirement (user, 2026-12-06): *"We need this to feel as responsive as a local desktop if possible. We need to
 contribute effectively no additional latency. LAN is the primary target."*
 
@@ -8,7 +8,76 @@ Reproduce everything with `scripts/latency.sh` (full matrix, about 2 h) or `scri
 are written to `/mnt/data/RemoteWM/latency/<date>/` (`results/summary.csv|json`, `added.csv|json`,
 `samples.csv`, PNG charts). The lab is in `tools/latency-lab/`.
 
-## Headline (LAN profile, 1080p, p50 / p95, ms)
+## Phase B results (2026-12-06)
+
+Same lab, same LAN profile, 500 samples per cell; "before" = run `2026-12-06_1208` (commit 80e3733), "after" =
+run `phaseb-after-lan` (working tree with the Phase B changes, build `/mnt/data/RemoteWM/build/latency-b`).
+Added = RWS minus the native client of the same server; negative = RWS faster than the native client.
+
+![Phase B before/after, LAN](latency-phaseb-lan.png)
+
+| server | scenario | RWS client | native p50 / p95 | RWS before p50 / p95 | RWS after p50 / p95 | added before (p50) | **added after (p50 / p95)** |
+|---|---|---|---|---|---|---:|---:|
+| vnc | key | rws-tiles | vncviewer 9.0 / 9.3 | 20.0 / 21.6 | 14.6 / 16.2 | +11.0 | **+5.6 / +6.9** |
+| vnc | motion | rws-tiles | vncviewer 9.9 / 10.3 | 19.5 / 21.1 | 14.7 / 15.5 | +9.7 | **+4.8 / +5.2** |
+| vnc | burst | rws-tiles | vncviewer 9.7 / 10.0 | 20.1 / 21.4 | 15.0 / 15.8 | +10.4 | **+5.3 / +5.8** |
+| vnc | anim | rws-tiles | vncviewer 5.7 / 9.1 | 18.7 / 26.9 | 9.9 / 13.9 | +12.7 | **+4.3 / +4.8** |
+| vnc | full | rws-tiles | vncviewer 37.5 / 40.3 | 48.9 / 54.7 | 44.3 / 51.3 | +11.7 | **+6.8 / +11.1** |
+| xrdp | key | rws-tiles | xfreerdp 5.9 / 34.8 | 16.8 / 46.6 | 11.9 / 41.9 | +10.4 | **+6.0 / +7.1** |
+| xrdp | motion | rws-tiles | xfreerdp 6.1 / 20.2 | 23.1 / 39.1 | 11.9 / 21.4 | +17.1 | **+5.8 / +1.1** |
+| xrdp | burst | rws-tiles | xfreerdp 19.1 / 37.2 | 29.3 / 48.2 | 25.4 / 43.9 | +10.2 | **+6.2 / +6.7** |
+| xrdp | anim | rws-tiles | xfreerdp 9.2 / 17.3 | 19.6 / 26.9 | 14.4 / 23.0 | +10.3 | **+5.2 / +5.7** |
+| xrdp | full | rws-tiles | xfreerdp 70.4 / 78.1 | 107.9 / 191.7 | 76.0 / 82.9 | +29.7 | **+5.6 / +4.8** |
+| vnc-agent | key | rws-desktop | vncviewer 9.0 / 9.3 | 52.5 / 56.6 | 5.8 / 6.5 | +43.5 | **-3.3 / -2.8** |
+| vnc-agent | motion | rws-desktop | vncviewer 9.3 / 9.6 | 11.0 / 12.2 | 6.1 / 7.0 | +1.7 | **-3.2 / -2.6** |
+| vnc-agent | burst | rws-desktop | vncviewer 9.7 / 10.0 | 18.3 / 41.1 | 5.5 / 6.4 | +8.4 | **-4.2 / -3.6** |
+| vnc-agent | anim | rws-desktop | vncviewer 5.5 / 8.7 | 10.4 / 11.7 | 5.2 / 6.0 | +4.9 | **-0.3 / -2.7** |
+| vnc-agent | full | rws-desktop | vncviewer 16.2 / 17.4 | 20.2 / 25.3 | 14.6 / 17.2 | +4.2 | **-1.6 / -0.2** |
+| vnc4k | key | rws-tiles | vncviewer 9.1 / 9.3 | 29.8 / 37.2 | 23.0 / 24.5 | +20.8 | **+14.0 / +15.2** |
+| vnc4k | full | rws-tiles | vncviewer 121.0 / 124.6 | 146.7 / 241.8 | 140.0 / 161.7 | +25.8 | **+19.0 / +37.1** |
+
+Headline (LAN, p50): **VNC key echo +11.0 → +5.6 ms, RDP key echo +10.4 → +6.0 ms, VNC animation +12.7 → +4.3 ms
+with 0 % dropped frames (was 4.1 %), RDP full-screen +29.7 → +5.6 ms, 4K key echo +20.8 → +14.0 ms; desktop mode
+key echo +43.5 → -3.3 ms** (5.8 ms end to end, faster than vncviewer on the same server because the agent pushes
+damage at once while Xvnc defers each update by 8.3 ms). **The pointer now shows the remote cursor shape drawn
+locally in tiles and desktop mode for VNC, RDP and the seamless agent** (zero pointer latency, like the native
+clients; before: no cursor at all in tiles mode, a local arrow in desktop mode):
+
+![Cursor over the remote surface: native vncviewer, RWS before and after](latency-cursor.png)
+
+(Each pair: the remote root window's arrow, then the probe window's solid green pointer, captured from the
+client display with the pointer composited in by `tools/latency-lab/cursorshot.c`; after Phase B both are the
+remote's shapes, scaled with the tile.)
+
+What changed, and the measured effect of each step (LAN, VNC tiles key echo p50 unless noted):
+
+| # | Change | Where | Effect |
+|---|---|---|---|
+| 1 | Local cursor: `RemoteSurface.localCursor` + `cursorTarget` set the remote shape (scaled with the image) as the pointer of the tile's / window's mouse area; hidden → blank, default → arrow, unknown (server-drawn) → blank; overlay only when not local. The agent's session-wide cursor is applied to every window surface of the session (and remembered for windows mapped later) | `libs/render/src/remote_surface_item.cpp` (`applyLocalCursor`), `libs/render/src/shm_frame_source.cpp` (`setCursorHidden`, `setCursorDefault`), `apps/shell/src/core_backend.cpp` (`kCursorChanged`), `Tile.qml`, `desktop/WindowFrame.qml`, `SeamlessWindow.qml` | pointer latency = local (0 ms); verified by screenshots and the harness's cursor check for vncviewer, xfreerdp, RWS tiles (VNC, RDP) and desktop mode |
+| 2 | `TCP_NODELAY` on both ends of the agent link | `libs/seamless/src/agent_client.cpp` (`connectOnce`), `tools/seamless-agent/main.cpp` (accept) | desktop key echo 52.5 → 5.7 ms |
+| 3 | No Qt update throttle (`QT_QPA_UPDATE_IDLE_TIME=0` unless set), `FrameReady` on the GUI thread pulls the frame immediately (no queued hop) | `apps/shell/src/main.cpp`, `libs/render/src/frame_source_registry.cpp` | with 4: 20.0 → 16.1 ms |
+| 4 | Persistent QRhi texture with dirty-rect uploads (BGRA8, RGBA8 fallback), no per-frame `createTextureFromImage`; software backend keeps the old path | `libs/render/src/remote_surface_item.cpp` (`DirtyUploadTexture`), `libs/render/CMakeLists.txt` | 4K key 29.8 → 23.0 ms; RDP full-screen 107.9 → 76.0 ms |
+| 5 | Opt-in `RWS_PRESENT=low-latency` (swap interval 0). Not default: Xvfb has no vsync, so it cannot be measured here; must be qualified on real displays | `apps/shell/src/main.cpp` | not measurable in the lab |
+| 6 | RDP worker hand-offs: investigated. The eventfd round trips are FreeRDP's codec thread pool; disabling it (`FreeRDP_ThreadingFlags`) did not change key echo (12.0 vs 12.3 ms) and made RDP full-screen updates 1.7x slower (130 vs 77 ms), so it was **not** changed. The RDP worker now needs ~1 ms from the last TLS byte to `FrameReady` | `workers/rdp/engine/src/settings_apply.cpp` (unchanged) | none (kept FreeRDP default) |
+| 7 | VNC ContinuousUpdates + Fence for the focused tier at full rate: the server pushes updates, no request round trip per frame; other tiers go back to request pacing (frame caps); fences answered in order | `workers/vnc/engine/src/session.cpp` (`updateContinuous`, `sendEnableContinuous`, messages 150/248), synthetic server support | animation 14.2 → 11.3 ms, drops 3.8 % → 0 %; key 16.1 → 14.0 ms |
+| 8 | VNC input never waits for the rest of a large update: the engine stops reading/decoding when a command is posted | `workers/vnc/engine/src/client.cpp` | protects keys typed during big updates; no change at idle |
+| 11 | No idle repaint: the 50 ms safety poll no longer calls `update()` unless the overlay cursor changed | `libs/render/src/remote_surface_item.cpp` (`pullFrame`) | CPU at idle (was a full-window redraw 20 times a second per visible surface) |
+| I | Instrumentation: per-frame `relay` (worker publish → shell pull), `render` (pull → frame swapped) and `total` histograms from the ring slot's publish timestamp; `RWS_LATENCY_STATS=1` logs a summary every 10 s | `libs/render/src/frame_latency.cpp`, `RemoteSurfaceItem::itemChange` (frameSwapped) | LAN VNC: relay 0.7 ms, render 4.7 ms, total 5.3 ms p50 |
+| B | CI latency budget: `scripts/latency.sh budget` runs loopback+LAN × VNC/xrdp/agent × key/motion/anim and checks `tools/latency-lab/budget.json` (added p50/p95, input-path p95, dropped frames, local cursor); exit 1 over budget, 2 inconclusive when the host was loaded | `tools/latency-lab/budget.py`, `budget.json` | the after-run is within every limit |
+
+Where the remaining ~5-6 ms of the tiles path go (in-product histogram plus wire trace): 0.4-0.5 ms input path,
+0.7 ms relay (worker → core → shell), ~4.7 ms render: the GUI → render-thread sync, the dirty upload, and
+llvmpipe redrawing and `ShmPutImage`-ing the whole 2560x1440 window, which a GPU and a compositor do in a fraction
+of that. Native X11 viewers draw only the damaged rectangle with `XPutImage`. The scaled 4K tile is the worst case
+(+14 ms: llvmpipe filters 8 Mpixel per frame).
+
+Remaining Phase B items (not done in this pass): 5 needs real-display measurement before it becomes the
+default; 9 (eventfd wake straight from worker to shell, dedicated input channel; relay is 0.7 ms now) touches the
+IPC contract that another stream is editing; 10 (decode straight into the ring, JPEG `FASTDCT`) is worth
+0.5-3 ms only at 4K. On real hardware the next step is Wayland presentation feedback in `frame_latency` to see
+the vsync wait.
+
+## Phase A headline (before Phase B; LAN profile, 1080p, p50 / p95, ms)
 
 Run `2026-12-06_1208`, RWS at commit `80e3733` (clean archive), 500 samples per input cell, 20 s (1200 frames)
 per animation cell. "Added" = RWS minus the native client of the same server, profile and scenario.

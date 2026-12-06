@@ -56,6 +56,7 @@ void Client::post(std::function<void(Session&)> fn) {
         std::lock_guard lock(mu_);
         queue_.push_back(std::move(fn));
     }
+    commandsPending_.store(true, std::memory_order_release);
     wake();
 }
 
@@ -154,6 +155,7 @@ void Client::run() {
             {
                 std::lock_guard lock(mu_);
                 cmds.swap(queue_);
+                commandsPending_.store(false, std::memory_order_relaxed);
             }
             for (auto& c : cmds) c(session);
         }
@@ -228,6 +230,9 @@ void Client::run() {
             }
             if (*n == 0) break;
             (void)session.feed(std::span<const std::uint8_t>(buf.data(), *n), Clock::now());
+            // Latency: a key or pointer event posted meanwhile goes out before the rest of a large update is
+            // read and decoded (docs/performance/latency.md); the socket stays readable, so poll returns at once.
+            if (commandsPending_.load(std::memory_order_acquire)) break;
         }
         publish(session);
         {

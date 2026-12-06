@@ -7,6 +7,7 @@
 #include <QQuickItem>
 #include <QRectF>
 #include <QSize>
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -100,6 +101,7 @@ signals:
 
 protected:
     QSGNode* updatePaintNode(QSGNode* old, UpdatePaintNodeData*) override;
+    void itemChange(ItemChange change, const ItemChangeData& value) override;
     void geometryChange(const QRectF& n, const QRectF& o) override;
 
 private:
@@ -133,6 +135,11 @@ private:
     // Texture upload bookkeeping: regions of m_image changed since the last scene-graph sync.
     std::vector<QRect> m_pendingDirty;
     bool m_fullUpload = true;
+    // Frame latency instrumentation (frame_latency.h): GUI-thread stamps of the newest pulled frame, copied at
+    // sync to render-thread state that frameSwapped turns into one sample.
+    std::int64_t m_publishNs = 0, m_pullNs = 0;
+    std::atomic<std::int64_t> m_syncedPublishNs{0}, m_syncedPullNs{0};
+    QMetaObject::Connection m_swapConnection;
 };
 
 void registerQmlTypes();  // registers RemoteSurfaceItem as Rws.Render 1.0 / RemoteSurface
