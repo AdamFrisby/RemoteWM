@@ -58,7 +58,7 @@ rws_add_library(stream
 set_property(TARGET rws_stream APPEND PROPERTY INTERFACE_LINK_OPTIONS "-Wl,-rpath,${RWS_STREAM_FFMPEG_PREFIX}/lib")
 
 rws_add_test(rws_stream_tests SOURCES tests/wire_test.cpp tests/fec_test.cpp tests/transport_test.cpp tests/codec_test.cpp
-             tests/session_test.cpp DEPS rws::stream)
+             tests/session_test.cpp tests/sender_test.cpp DEPS rws::stream)
 
 # Packet-parser fuzzing: deterministic smoke test always; libFuzzer target with -DRWS_BUILD_FUZZERS=ON and Clang.
 rws_add_test(rws_stream_fuzz_smoke_tests SOURCES fuzz/fuzz_smoke_test.cpp fuzz/stream_fuzz_entry.cpp DEPS rws::stream)
