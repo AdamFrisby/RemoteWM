@@ -72,11 +72,13 @@ Result<std::unique_ptr<TcpTransport>> TcpTransport::connect(const std::string& h
         int one = 1;
         ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
 #ifdef __linux__
-        // A path that silently stops delivering ends the connection within ~20-25 s (keepalive when idle,
+        // A path that silently stops delivering ends the connection within ~30-35 s (keepalive when idle,
         // TCP_USER_TIMEOUT for unacknowledged data) so core reconnects instead of showing a frozen "Live" session
-        // for as long as TCP retransmits (soak finding, docs/testing/soak.md).
-        const int idle = 10, interval = 5, count = 3;
-        const unsigned userTimeoutMs = 20000;
+        // for as long as TCP retransmits (soak finding, docs/testing/soak.md). Not shorter: TCP's retransmission
+        // backoff puts the next retry ~25 s after the start of an outage, and 20 s killed connections that a 15 s
+        // blip would otherwise have survived.
+        const int idle = 15, interval = 5, count = 4;
+        const unsigned userTimeoutMs = 30000;
         ::setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
         ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
         ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));

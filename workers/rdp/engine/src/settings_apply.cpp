@@ -61,14 +61,15 @@ bool applySettingsPlan(rdpSettings* s, const SettingsPlan& plan) {
     U(FreeRDP_ConnectionType, CONNECTION_TYPE_LAN);
     U(FreeRDP_TcpConnectTimeout, plan.connectTimeoutMs);
     // A path that silently stops delivering (Wi-Fi gone, VPN dropped, the host frozen) ends the transport within
-    // ~20-25 s, so core reconnects and the tile shows the outage, instead of a "Live" session with no frames for as
+    // ~30-35 s, so core reconnects and the tile shows the outage, instead of a "Live" session with no frames for as
     // long as TCP retransmits (soak finding, docs/testing/soak.md). Keepalive covers an idle link, TCP_USER_TIMEOUT
-    // (TcpAckTimeout) data that stays unacknowledged.
+    // (TcpAckTimeout) data that stays unacknowledged; 30 s rides out a 15-25 s blip (TCP's backed-off retry lands
+    // ~25 s after the start of an outage), which 20 s did not.
     B(FreeRDP_TcpKeepAlive, true);
-    U(FreeRDP_TcpKeepAliveDelay, 10);
+    U(FreeRDP_TcpKeepAliveDelay, 15);
     U(FreeRDP_TcpKeepAliveInterval, 5);
-    U(FreeRDP_TcpKeepAliveRetries, 3);
-    U(FreeRDP_TcpAckTimeout, 20000);
+    U(FreeRDP_TcpKeepAliveRetries, 4);
+    U(FreeRDP_TcpAckTimeout, 30000);
     if (plan.keyboardLayout)
         U(FreeRDP_KeyboardLayout, plan.keyboardLayout);
     // Keep channel callbacks on the engine thread (one-thread ownership of all engine state).
