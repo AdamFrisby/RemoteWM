@@ -127,12 +127,15 @@ The prototype reads a PSK file / certificate files (`tools/stream-host/lab/keys.
 
 `fuzz/stream_fuzz_entry.cpp` drives every post-authentication parser, the reassembler and the tile decoder.
 `rws_stream_fuzz_smoke_tests` runs 20 000 deterministic mutations in CI; `-DRWS_BUILD_FUZZERS=ON` with Clang builds
-the libFuzzer target `rws_stream_fuzzer`. Pre-authentication input on the bespoke transport is only the fixed-size
+the libFuzzer target `rws_stream_fuzzer` (needs clang's compiler-rt, e.g. `libclang-rt-21-dev`, which the dev image
+lacks — not yet run). The smoke test and the unit tests pass under ASan + UBSan (`-DRWS_SANITIZE=address,undefined`). Pre-authentication input on the bespoke transport is only the fixed-size
 hello (MAC checked before use) and the 16-byte data header; QUIC packet parsing is ngtcp2's.
 
 ## Remaining work (known gaps of the prototype)
 
-* Bespoke UDP has no congestion controller / bandwidth estimator (rate is configured); QUIC has CUBIC/BBR.
+* Bespoke UDP has no congestion controller / bandwidth estimator (rate is configured per profile). QUIC has
+  CUBIC/BBR, which collapse video under random loss (ADR 0013 results): an app-level delay-based rate controller
+  is needed for either transport before Wi-Fi use.
 * Intra refresh and sub-frame slice output are not reachable through FFmpeg's VAAPI wrapper: needs libva directly.
 * Hybrid codec choice per region (tiles for text/small damage, video for motion) is the obvious next step.
 * Zero-copy: client dmabuf export of decoded surfaces to the shell; sender capture into GPU memory (PipeWire

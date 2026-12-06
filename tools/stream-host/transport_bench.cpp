@@ -73,7 +73,8 @@ void run(const std::string& label, TransportSpec srv, TransportSpec cli, std::ui
     while (nowNs() < idleEnd) step(**s);
     const std::uint64_t base = rxBytes, want = burstKb * 1024;
     const std::uint64_t b0 = nowNs();
-    for (std::uint64_t b = 0; b < want; b += frag.size()) (void)(*s)->send(Channel::Video, frag, ++frame);
+    ++frame;  // one frame: QUIC drops datagrams of frames two behind the newest
+    for (std::uint64_t b = 0; b < want; b += frag.size()) (void)(*s)->send(Channel::Video, frag, frame);
     while (rxBytes - base < want * 99 / 100 && nowNs() - b0 < 2'000'000'000ull) step(**s);
     const double burstMs = static_cast<double>(nowNs() - b0) / 1e6;
     stop = true;

@@ -539,7 +539,8 @@ void QuicTransport::flush() {
     }
     // Video may only use the congestion window down to a reserve of a few packets, so input / control / feedback
     // never wait behind video for window (they bypass the queue, but not the congestion controller).
-    auto videoAllowed = [&] { return ngtcp2_conn_get_cwnd_left(im.conn) >= 4 * kMaxUdpPayload; };
+    // (One packet of reserve: CUBIC's minimum window is two packets, so a larger reserve would starve video.)
+    auto videoAllowed = [&] { return ngtcp2_conn_get_cwnd_left(im.conn) > kMaxUdpPayload; };
 
     std::array<std::uint8_t, kMaxUdpPayload> pkt{};
     for (int guard = 0; guard < 100000; ++guard) {
