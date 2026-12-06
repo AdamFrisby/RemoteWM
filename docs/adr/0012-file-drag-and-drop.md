@@ -57,9 +57,58 @@ A drag is split into **source**, **transfer** and **drop**:
 - Nothing in a drop is ever executed or opened by RWS. The agent only writes inside its staging directory.
 - Limits (defaults, configurable): 10 000 files, 20 GiB total, path depth 32, name 255 UTF-16 units.
 
+## Amendment (2026-12-06): latency first — drop now, stream on demand
+
+Copy-then-drop makes a 2 GB drop wait minutes before the target app sees anything. Instead:
+
+1. **Lazy share, scoped to one drop.** The receiving side exposes the dropped files immediately as a read-only,
+   per-transfer virtual tree whose content is fetched on demand; the drop is injected at once. Reads block only
+   until the requested range arrives; requested ranges jump the queue ahead of background prefetch.
+   - Windows `rws-host`: Cloud Files API placeholders (cfapi sync root under the per-user staging dir; per-user,
+     no administrator rights, Windows 10 1709+). `FETCH_DATA` callbacks are served from the controller.
+   - Linux agent: a FUSE mount of the transfer tree in the user's session (`fusermount3`), read-only.
+   - Windows tier 0 (RDP): clipboard file streams are already pull-on-demand (`FileContentsRequest` with
+     offsets), so drop-by-paste is lazy by construction; RDP drive redirection is the fallback for apps that
+     want a path.
+   - macOS and anything without a lazy mechanism: staged copy (the original model).
+   - Local receive (remote → local drag): staged copy into the cache; the local `QDrag` starts as soon as the
+     manifest arrives and small files are complete.
+2. **Always hydrate to completion in the background.** Apps such as Slack read files asynchronously (upload after
+   the drop); a share that disappears mid-read would corrupt that. Background prefetch runs until every file is
+   local on the receiving machine, after which the files are ordinary staged files and the controller may
+   disconnect. Until then, a controller disconnect makes pending reads fail with an I/O error (never wrong bytes).
+3. **Speculative start.** When a drag hovers over a remote window for more than ~300 ms (or crosses its frame
+   with files), the manifest and the first bytes of each small file are sent ahead; leaving or Esc cancels and
+   deletes them. Small files first, then large files in order; chunks in parallel; zstd for compressible data.
+4. **Securing the share.** No new listening sockets, no SMB/WebDAV: the share exists only inside the
+   authenticated channel already in use (companion mTLS tunnel or the RDP session). It is read-only, contains
+   exactly the manifest's files, is visible only to the receiving user (0700 / per-user sync root), has a random
+   per-transfer id, is torn down on cancel, on hydration-complete (replaced by the real files), on session end
+   and on expiry, and every remote read is accounted (bytes, count) in the transfer audit record. The controller
+   serves reads only from file descriptors it opened at drag time for the listed files: a read cannot reach any
+   other local file even if the remote side is compromised.
+
+## Amendment (2026-12-06): affordances
+
+- **Landing marker.** On drop, a floating marker appears at the drop point over the target window (tiles and
+  Desktop mode, rendered by the shell above the remote surface): file icon (or a stack with a count), name /
+  "N files", a thin progress bar, size and ETA, and a cancel button. Lazy drops show two states: "Available"
+  (the app already has the files) with a background-hydration bar; staged drops show "Copying — drops when
+  ready". It follows the window if the window moves, collapses to a small chip after a few seconds, and turns
+  into an error chip with a reason on failure.
+- **Transfers tray.** All active and recent transfers in the taskbar (Desktop mode) and the top rail (tiles),
+  with per-transfer progress, pause/cancel and "show in folder" for local receives.
+- **Drag feedback.** While dragging over a remote window the cursor badge says what will happen ("Drop on
+  Windows Workstation", "Paste into Slack (RemoteApp)", "Not supported: VNC") and shows the speculative-start
+  progress for small drops.
+- Remote → local drops onto non-RWS local apps (Dolphin) cannot be overlaid on Wayland; progress shows in the
+  tray and a desktop notification.
+
 ## Phasing
 
-1. Wire protocol (seamless agent v4 transfer extension) + `libs/transfer` (manifests, chunking, staging,
-   sanitisation, limits; pure, no Qt) + X11 agent source/target. Testable with Xvfb.
-2. Core orchestration, shell drop/drag UX, RDP clipboard files + drop-by-paste. Testable with the Windows VM.
-3. Windows and macOS `rws-host` drop injection and drag-out.
+1. Wire protocol (seamless agent v4 transfer extension, incl. on-demand range reads with priority) +
+   `libs/transfer` (manifests, chunking, range scheduler, staging, sanitisation, limits; pure, no Qt) + X11
+   agent source/target + Linux FUSE lazy tree. Testable with Xvfb.
+2. Core orchestration, shell drop/drag UX (landing marker, transfers tray, cursor badge, speculative start),
+   RDP clipboard files (on-demand FileContents) + drop-by-paste. Testable with the Windows VM.
+3. Windows `rws-host` (cfapi placeholders, OLE drop injection, drag-out) and macOS (staged).
