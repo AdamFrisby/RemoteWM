@@ -331,6 +331,9 @@ TEST_F(StreamTest, StreamThatWasUpRetriesThroughTheStreamWhileTheHostReboots) {
         60000))
         << endpointStatus(ep).stream_state() << " / " << endpointStatus(ep).display_transport_detail();
     EXPECT_EQ(client_->counter("stream_fallbacks"), 0);
+    // Exactly one surface: the new worker's (a stale one from before the reboot would be shown instead of it).
+    EXPECT_TRUE(waitFor([&] { return sessionOf(ep) && sessionOf(ep)->surfaces_size() == 1; }, 10000))
+        << (sessionOf(ep) ? sessionOf(ep)->surfaces_size() : -1);
     ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
 }
 

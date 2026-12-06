@@ -1083,6 +1083,7 @@ void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, b
             ++s.streamEpoch;
             s.streamSecret.reset();
             teardownWorker(s, false);
+            dropSurfaces(s);  // the next worker announces its own surface; a stale one would hide it
             s.streamState = "retrying";
             s.streamDetail = (err.message().empty() ? std::string("the stream failed") : err.message()).substr(0, 240);
             count("stream_retries");
