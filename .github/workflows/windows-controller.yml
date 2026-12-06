@@ -28,17 +28,15 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h /
       - uses: docker/setup-buildx-action@v3
-      - name: Build remotewm-dev image (layer cache)
+      - name: Build remotewm-win tools image (layer cache)
         uses: docker/build-push-action@v6
         with:
           context: docker
-          file: docker/dev.Dockerfile
-          tags: remotewm-dev
+          file: docker/win.Dockerfile
+          tags: remotewm-win
           load: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Build remotewm-win tools image
-        run: scripts/winsdk.sh image
+          cache-from: type=gha,scope=remotewm-win
+          cache-to: type=gha,scope=remotewm-win,mode=max
       - name: SDK cache
         id: sdk-cache
         uses: actions/cache@v4
