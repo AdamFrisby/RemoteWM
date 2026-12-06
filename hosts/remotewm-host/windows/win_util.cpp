@@ -2,7 +2,11 @@
 
 #include <shlobj.h>
 
+#include <fstream>
+#include <mutex>
 #include <vector>
+
+#include "remotewm/base/log.h"
 
 namespace remotewm::host::win {
 
@@ -36,6 +40,26 @@ std::filesystem::path dataDir() { return knownFolder(FOLDERID_LocalAppData) / L"
 std::filesystem::path installDir() { return knownFolder(FOLDERID_LocalAppData) / L"Programs" / L"RemoteWM Host"; }
 std::filesystem::path legacyDataDir() { return knownFolder(FOLDERID_LocalAppData) / L"RWS Host"; }
 std::filesystem::path legacyInstallDir() { return knownFolder(FOLDERID_LocalAppData) / L"Programs" / L"RWS Host"; }
+
+std::filesystem::path machineDataDir() { return knownFolder(FOLDERID_ProgramData) / L"RemoteWM Host"; }
+std::filesystem::path machineInstallDir() { return knownFolder(FOLDERID_ProgramFiles) / L"RemoteWM Host"; }
+
+void setupFileLog(const std::filesystem::path& dir, const std::wstring& file, const char* processName) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    static std::mutex m;
+    static std::filesystem::path path, rotated;
+    path = dir / file;
+    rotated = dir / (file + L".1");
+    log::setProcessName(processName);
+    log::setSink([](log::Level, std::string_view, std::string_view, const std::string& line) {
+        std::lock_guard lock(m);
+        std::error_code e;
+        if (std::filesystem::exists(path, e) && std::filesystem::file_size(path, e) > (5u << 20)) std::filesystem::rename(path, rotated, e);
+        std::ofstream f(path, std::ios::app | std::ios::binary);
+        f << line << '\n';
+    });
+}
 
 std::filesystem::path selfPath() {
     std::wstring buf(32768, L'\0');

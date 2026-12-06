@@ -24,15 +24,31 @@ struct DesktopCapture {
     int originX = 0, originY = 0;  // screen position of the captured output's top-left (physical pixels)
     std::string kind;              // "dxgi-desktop-duplication" | "gdi-bitblt"
 };
-Result<DesktopCapture> openDesktopCapture();
+// followInputDesktop (ADR 0014, SYSTEM stream helper only): the capture thread attaches itself to whatever the input
+// desktop is (Default, Winlogon = lock / logon screen / UAC, Screen-saver) and re-creates the duplication after every
+// desktop switch. A per-user process cannot open the secure desktop and never sets it.
+Result<DesktopCapture> openDesktopCapture(bool followInputDesktop = false);
+
+// Name of the current input desktop ("Default", "Winlogon", "Screen-saver"; "" when it cannot be opened, which for
+// a user process means: the secure desktop).
+std::wstring inputDesktopName();
+// Attaches the calling thread to the input desktop if it is not already on it (SetThreadDesktop; the thread must own
+// no windows or hooks). True when the thread is on the input desktop afterwards; `changed` = it switched.
+bool attachThreadToInputDesktop(bool* changed = nullptr);
 
 struct InjectorQueue;
+
+struct InjectorOptions {
+    bool followInputDesktop = false;       // attach the injecting thread to the input desktop (SYSTEM helper)
+    std::function<bool()> inputAllowed;    // false: drop the event (secure desktop withheld from this controller)
+    std::function<void()> secureAttention; // Ctrl+Alt+Del / Ctrl+Alt+End pressed: ask for a SAS instead of injecting
+};
 
 // Injects stream input events into the desktop, in order, on its own thread (key pacing never stalls the network
 // thread). `originX/Y`: screen position of the captured output's top-left.
 class DesktopInjector {
 public:
-    DesktopInjector(int originX, int originY);
+    DesktopInjector(int originX, int originY, InjectorOptions options = {});
     ~DesktopInjector();
     void inject(const stream::InputEvent& e);
     void releaseAll();

@@ -6,6 +6,9 @@
 //   remotewm-host.exe --uninstall [--purge]
 //   remotewm-host.exe --enrol [--scopes health,seamless,stream] [--ttl 600]
 //   remotewm-host.exe --list-controllers | --revoke FINGERPRINT | --fingerprint | --status | --version | --help
+//   remotewm-host.exe --install-service [--port N] [--import DIR] [--no-start] | --uninstall-service [--purge]
+//                                         (administrator; ADR 0014: the optional RemoteWM Host Service)
+//   --machine                             enrol / list / revoke / fingerprint on the service's state (administrator)
 //   Every command accepts --out FILE (write the output there instead of the console).
 //
 // Files: %LOCALAPPDATA%\Programs\RemoteWM Host\remotewm-host.exe (installed copy), %LOCALAPPDATA%\RemoteWM Host\config.json,
@@ -28,6 +31,8 @@
 #include "remotewm/host/companion_host.h"
 #include "remotewm/host/engine.h"
 #include "remotewm/host/net.h"
+#include "agent_pipe.h"
+#include "service_win.h"
 #include "state.h"
 #include "win_backend.h"
 #ifdef REMOTEWM_HOST_STREAM
@@ -88,25 +93,13 @@ std::int64_t unixMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-fs::path stateDir() { return dataDir() / L"state"; }
+bool gMachine = false;  // --machine: the RemoteWM Host Service's state in %ProgramData% (ADR 0014)
+fs::path stateDir() { return (gMachine ? machineDataDir() : dataDir()) / L"state"; }
 fs::path logDir() { return dataDir() / L"logs"; }
 fs::path configPath() { return dataDir() / L"config.json"; }
 
 // ---- logging: JSON lines to %LOCALAPPDATA%\RemoteWM Host\logs\remotewm-host.log, rotated at 5 MiB ----
-void setupFileLog() {
-    std::error_code ec;
-    fs::create_directories(logDir(), ec);
-    static std::mutex m;
-    static fs::path file = logDir() / L"remotewm-host.log";
-    log::setProcessName("remotewm-host");
-    log::setSink([](log::Level, std::string_view, std::string_view, const std::string& line) {
-        std::lock_guard lock(m);
-        std::error_code e;
-        if (fs::exists(file, e) && fs::file_size(file, e) > (5u << 20)) fs::rename(file, logDir() / L"remotewm-host.log.1", e);
-        std::ofstream f(file, std::ios::app | std::ios::binary);
-        f << line << '\n';
-    });
-}
+void setupFileLog() { win::setupFileLog(logDir(), L"remotewm-host.log", "remotewm-host"); }
 
 // ---- running instances ----
 std::vector<DWORD> otherInstances(const wchar_t* exeName = L"remotewm-host.exe") {
@@ -343,7 +336,14 @@ int cmdRun() {
         log::error("host", "backend.init_failed", {{"error", err}});
         return 1;
     }
-    backend.setEnrolHandler([&store] {
+    // ADR 0014: with the RemoteWM Host Service running, this per-user host is "attached": the service owns the
+    // network listener, identity and enrolments; this process serves only its seamless engine, on a named pipe that
+    // the service verifies (agent_pipe.h). Enrolment then needs an administrator (--enrol --machine).
+    const bool attached = hostServiceRunning();
+    backend.setEnrolHandler([&store, attached] {
+        if (attached)
+            return std::string("This computer's RemoteWM Host Service owns enrolment.\nAn administrator runs: remotewm-host.exe --enrol --machine "
+                               "[--scopes health,seamless,stream,unlock]");
         auto text = createCode(store, "health,seamless,stream", 600);
         return text ? *text + "\nOn the controller: remotewm companion enrol <this computer>:<port> --code-stdin" : "Error: " + text.error().message;
     });
@@ -352,25 +352,55 @@ int cmdRun() {
         engine.addController(s, name);
         return true;
     });
+    AgentPipeServer pipe([&engine](SocketHandle s, const std::string& name) {
+        engine.addController(s, name);
+        return true;
+    });
+    if (attached) {
+        std::string why;
+        if (!pipe.start(why)) {
+            log::error("host", "pipe.start_failed", {{"error", why}});
+            return 1;
+        }
+        log::info("host", "running_attached", {{"note", "the RemoteWM Host Service owns the listener"}});
+    } else {
 #ifdef REMOTEWM_HOST_STREAM
-    // RemoteWM native stream (ADR 0013): in-process DXGI sender; a controller that loses scope stream is cut off.
-    if (cfg.stream.enabled)
-        server.setStreamService(win::makeWinStreamService(cfg.stream, [&store](const std::string& fp) {
-            auto c = store.findController(fp);
-            return c && c->has(13);
-        }));
+        // RemoteWM native stream (ADR 0013): in-process DXGI sender; a controller that loses scope stream is cut off.
+        if (cfg.stream.enabled)
+            server.setStreamService(win::makeWinStreamService(cfg.stream, [&store](const std::string& fp) {
+                auto c = store.findController(fp);
+                return c && c->has(13);
+            }));
 #endif
-    auto port = server.start();
-    if (!port) {
-        log::error("host", "server.start_failed", {{"error", port.error().message}});
-        return 1;
+        auto port = server.start();
+        if (!port) {
+            log::error("host", "server.start_failed", {{"error", port.error().message}});
+            return 1;
+        }
+        log::info("host", "running", {{"port", *port}, {"fingerprint", store.fingerprint().substr(0, 16)}});
     }
-    log::info("host", "running", {{"port", *port}, {"fingerprint", store.fingerprint().substr(0, 16)}});
+    // The service can be installed or removed while this runs: switch modes by starting afresh.
+    std::atomic<bool> modeChanged{false}, quitWatch{false};
+    std::thread watch([&] {
+        for (int i = 0; !quitWatch; ++i) {
+            ::Sleep(250);
+            if (i % 20 == 19 && hostServiceRunning() != attached) {
+                log::info("host", "mode_change", {{"attached", !attached}});
+                modeChanged = true;
+                backend.requestQuit();
+                break;
+            }
+        }
+    });
     engine.run();
-    server.stop();
+    quitWatch = true;
+    watch.join();
+    if (attached) pipe.stop();
+    else server.stop();
     log::info("host", "stopped");
     ::CoUninitialize();
     if (single) ::CloseHandle(single);
+    if (modeChanged) startDetached(selfPath());
     return 0;
 }
 
@@ -383,6 +413,11 @@ int usage() {
         "  remotewm-host.exe --enrol [--scopes health,seamless,stream] [--ttl 600]\n"
         "                                        print a one-time enrolment code for a controller\n"
         "  remotewm-host.exe --list-controllers | --revoke FINGERPRINT | --fingerprint | --status\n"
+        "  remotewm-host.exe --install-service [--port N] [--import DIR] [--no-start]\n"
+        "                                        (administrator) the optional RemoteWM Host Service: reachable before\n"
+        "                                        sign-in, lock / sign-in screen and UAC through the stream (scope unlock)\n"
+        "  remotewm-host.exe --uninstall-service [--purge]\n"
+        "  --machine                             enrol / list / revoke / fingerprint on the service's state\n"
         "  --out FILE                            write command output to FILE\n");
     return 2;
 }
@@ -395,10 +430,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) args.push_back(toUtf8(wargv[i]));
     ::LocalFree(wargv);
-    std::string cmd, scopes = "health,seamless,stream", positional;
+    std::string cmd, scopes = "health,seamless,stream", positional, importDir;
     long ttl = 600;
     int port = 0;
     bool start = true, purge = false;
+    std::uintptr_t ctlIn = 0, ctlOut = 0;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         auto next = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
@@ -408,6 +444,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         else if (a == "--port") port = std::atoi(next().c_str());
         else if (a == "--no-start") start = false;
         else if (a == "--purge") purge = true;
+        else if (a == "--machine") gMachine = true;
+        else if (a == "--import") importDir = next();
+        else if (a == "--ctl-in") ctlIn = std::strtoull(next().c_str(), nullptr, 10);
+        else if (a == "--ctl-out") ctlOut = std::strtoull(next().c_str(), nullptr, 10);
         else if (a.starts_with("--") && cmd.empty()) cmd = a;
         else if (!a.starts_with("--") && positional.empty()) positional = a;
         else return usage();
@@ -417,6 +457,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         migrateLegacyData();
         return cmdRun();
     }
+    // ADR 0014: the service control manager's entry, and the service's helper in the console session.
+    if (cmd == "--service") return runServiceDispatcher();
+#ifdef REMOTEWM_HOST_STREAM
+    if (cmd == "--stream-helper") {
+        if (!ctlIn || !ctlOut) return usage();
+        return runStreamHelper(reinterpret_cast<HANDLE>(ctlIn), reinterpret_cast<HANDLE>(ctlOut));
+    }
+#endif
+    if (cmd == "--install-service") {
+        ServiceInstallOptions o;
+        o.port = port;
+        o.importDir = toWide(importDir);
+        o.start = start;
+        return installService(o, out);
+    }
+    if (cmd == "--uninstall-service") return uninstallService(purge, out);
     if (cmd == "--help" || cmd == "-h") { usage(); return 0; }
     if (cmd == "--version") { out(std::string("remotewm-host ") + kHostVersion + "\n"); return 0; }
     migrateLegacyData();

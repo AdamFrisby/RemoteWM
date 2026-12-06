@@ -28,6 +28,12 @@ std::filesystem::path installDir();
 std::filesystem::path legacyDataDir();     // %LOCALAPPDATA%\RWS Host (before the RemoteWM rename)
 std::filesystem::path legacyInstallDir();  // %LOCALAPPDATA%\Programs\RWS Host
 std::filesystem::path selfPath();
+// ADR 0014, the optional RemoteWM Host Service: %ProgramData%\RemoteWM Host (config.json, state\, logs\; SYSTEM +
+// Administrators only) and %ProgramFiles%\RemoteWM Host (the service's copy of remotewm-host.exe).
+std::filesystem::path machineDataDir();
+std::filesystem::path machineInstallDir();
+// JSON-lines log in dir\file, rotated at 5 MiB (metadata only, like every remotewm-host log).
+void setupFileLog(const std::filesystem::path& dir, const std::wstring& file, const char* processName);
 std::string computerName();
 
 // An HICON as non-premultiplied B,G,R,A pixels (handles alpha, mask-only and monochrome icons).

@@ -29,7 +29,7 @@ Shared with `remotewm-companion` (made portable for this): `apps/companion/commo
   Windows the pair is made through a loopback listener that exists only for that call and accepts only the
   connection whose address matches our own connecting socket (`net::socketPair`). Revoking the controller or its
   scope closes open streams within ~2 s.
-- **Scopes remotewm-host implements: `health`, `seamless`, `stream`.** `--enrol` defaults to `health,seamless,stream`
+- **Scopes remotewm-host implements: `health`, `seamless`, `stream`, and `unlock` with the host service (ADR 0014).** `--enrol` defaults to `health,seamless,stream`
   (granting `stream` lets the controller see the whole console desktop and type/click into it; granting `seamless`
   lets the controller read window titles and contents, type, click, launch catalogue entries and close windows
   politely). Everything else (`relay.wake`, `vdesktop.*`, …) answers `STATUS_UNSUPPORTED` and cannot be put into a
@@ -133,3 +133,43 @@ Platform notes:
   viewers (gap). Libraries: static libsodium, zstd, LZ4 (docker/mingw.Dockerfile).
 - **Not implemented**: fullscreen requests (`unsupported`), window `urgent` state, projection, wake relay,
   multi-monitor-specific work areas (the primary monitor's work area is used for maximise emulation).
+
+## Host service: before sign-in, lock screen, UAC (ADR 0014)
+
+Optional and per machine; the per-user install above keeps working without it. An administrator runs (elevated):
+
+    remotewm-host.exe --install-service [--port N] [--import DIR] [--no-start]
+      copies itself to %ProgramFiles%\RemoteWM Host\remotewm-host.exe and registers RemoteWMHostService (LocalSystem,
+      automatic start, restart on failure); state in %ProgramData%\RemoteWM Host (config.json, state\, logs\; ACL:
+      SYSTEM + Administrators only); --import DIR copies a per-user data directory's identity, enrolled controllers and
+      config.json (e.g. C:\Users\alice\AppData\Local\RemoteWM Host), so enrolled controllers keep their pin;
+      sets policy SoftwareSASGeneration |= 1 (Ctrl+Alt+Del from a service; the previous value is kept and restored);
+      adds the firewall rule "RemoteWM Host Service" for the program (TCP companion port + UDP stream port).
+    remotewm-host.exe --enrol --machine --scopes health,seamless,stream,unlock     one-time code from the service's state
+    remotewm-host.exe --list-controllers --machine | --revoke FP --machine | --fingerprint --machine
+    remotewm-host.exe --uninstall-service [--purge]   removes service, firewall rule, restores the policy
+
+What runs where:
+
+| Process | Account / session | Does |
+|---|---|---|
+| `remotewm-host.exe --service` | LocalSystem, session 0 | the companion listener from boot (same protocol, pins, scopes, audit), `start_stream`, SendSAS, relays `open_tunnel{seamless}` to the console user's remotewm-host |
+| `remotewm-host.exe --stream-helper` | SYSTEM, the active console session, started per stream session | DXGI duplication + SendInput on whatever the **input desktop** is (`Default`, `Winlogon` = lock / sign-in screen / UAC / Ctrl+Alt+Del screen), re-attaching (`SetThreadDesktop`) and re-duplicating after each desktop switch; console state in every stream Status; banner on the streamed desktop |
+| `remotewm-host.exe` (Run key) | the user, their session | **attached mode** while the service runs: no socket, the seamless engine on `\\.\pipe\RemoteWMHost.agent.<session>` (DACL SYSTEM + this user; the service checks the server's session and user SID before relaying); tray, banner, logs as before. It switches modes by itself (checked every 5 s) when the service is installed or removed |
+
+- The stream session secret goes service → helper through an inherited anonymous pipe (never argv / files); the helper
+  inherits only its two pipes and lives in a kill-on-close job object of the service.
+- **Scope `unlock`** (needs `stream`): the controller sees and operates the secure desktop. Without it, while the
+  console is locked / at the sign-in screen / on a UAC prompt, the helper sends a neutral placeholder frame instead and
+  drops input (`console_state = withheld`).
+- **Ctrl+Alt+Del**: Ctrl+Alt+Del or Ctrl+Alt+End typed into the stream (controller with `unlock`) is not injected;
+  the helper asks the service, which calls `SendSAS(FALSE)` and audits it (`"op":"sas"`).
+- **Console state** (`user | locked | logon | secure_desktop | withheld`) from the input desktop's name and
+  `WTSSessionInfoEx`; each change is audited by the service (`"op":"console"`) and reported to core (ADR 0014 decision 7).
+- **Sign-in**: type the password / PIN through the stream like at the console (phase 1). Saved-credential sign-in
+  (phase 2, credential provider) is designed in ADR 0014 and not implemented.
+- When the console session changes (fast user switching, an RDP login taking the console) the helper ends; the
+  controller re-arms the stream, which lands in the new console session.
+- Logs: `%ProgramData%\RemoteWM Host\logs\remotewm-host-service.log`, `remotewm-host-helper.log` (metadata only).
+- Security: the service is a SYSTEM component listening on the network: **needs a security review before use on a
+  machine that matters** (ADR 0014 "Security analysis").

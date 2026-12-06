@@ -69,6 +69,27 @@ INPUT unicodeInput(WCHAR unit, bool down) {
 
 struct DesktopInjector::Impl {
     int originX = 0, originY = 0;
+    InjectorOptions opts;
+    std::uint64_t dropped = 0, sas = 0;
+
+    // ADR 0014: Ctrl+Alt+Del cannot be injected (Windows takes a SAS only from SendSAS); Ctrl+Alt+End is RDP's way
+    // of asking for it from a client whose own OS keeps Ctrl+Alt+Del. Both become a request to the service.
+    bool held2(std::uint32_t a, std::uint32_t b) const { return held.count(a) || held.count(b); }
+    bool ctrlAltHeld() const {
+        const bool ctrl = held2(0x80000000u | 0x1D, 0x80000000u | 0x11D) || held2(0xffe3, 0xffe4);
+        const bool alt = held2(0x80000000u | 0x38, 0x80000000u | 0x138) || held2(0xffe9, 0xffea);
+        return ctrl && alt;
+    }
+    static bool sasKeyScan(std::uint32_t sc) { return sc == 0x153 || sc == 0x53 || sc == 0x14F || sc == 0x4F; }
+    static bool sasKeySym(std::uint32_t ks) { return ks == 0xffff || ks == 0xff9f || ks == 0xff57 || ks == 0xff9c; }
+    bool secureAttention(bool sasKey, bool pressed) {
+        if (!sasKey || !opts.secureAttention || !ctrlAltHeld()) return false;
+        if (pressed) {
+            ++sas;
+            opts.secureAttention();
+        }
+        return true;  // neither the press nor its release is injected
+    }
     // What each held keysym pressed, so its release undoes exactly that (also across layout changes).
     struct Held { std::vector<INPUT> up; };
     std::map<std::uint32_t, Held> held;
@@ -138,6 +159,7 @@ struct DesktopInjector::Impl {
     // Physical key (set-1 scancode from the controller's HID usage): injected as a scancode, so the host's layout
     // makes the character and modifiers are just keys (RDP semantics). Held under its scancode.
     void scancode(std::uint32_t sc, bool pressed) {
+        if (secureAttention(sasKeyScan(sc), pressed)) return;
         const std::uint32_t id = 0x80000000u | sc;
         if (!pressed) {
             if (auto it = held.find(id); it != held.end()) {
@@ -167,6 +189,7 @@ struct DesktopInjector::Impl {
     }
 
     void key(std::uint32_t ks, bool pressed) {
+        if (secureAttention(sasKeySym(ks), pressed)) return;
         if (!pressed) {
             auto it = held.find(ks);
             if (it == held.end()) {
@@ -300,9 +323,10 @@ struct InjectorQueue {
     std::thread t;
 };
 
-DesktopInjector::DesktopInjector(int originX, int originY) : impl_(std::make_unique<Impl>()) {
+DesktopInjector::DesktopInjector(int originX, int originY, InjectorOptions options) : impl_(std::make_unique<Impl>()) {
     impl_->originX = originX;
     impl_->originY = originY;
+    impl_->opts = std::move(options);
     queue_ = std::make_unique<InjectorQueue>();
     queue_->t = std::thread([this] {
         std::unique_lock lk(queue_->m);
@@ -340,6 +364,12 @@ void DesktopInjector::inject(const stream::InputEvent& e) {
 }
 
 void DesktopInjector::apply(const stream::InputEvent& e) {
+    // ADR 0014: input of a controller without `unlock` never reaches the secure desktop (dropped, counted).
+    if (e.kind != stream::InputKind::ReleaseAll && impl_->opts.inputAllowed && !impl_->opts.inputAllowed()) {
+        ++impl_->dropped;
+        return;
+    }
+    if (impl_->opts.followInputDesktop) attachThreadToInputDesktop();
     switch (e.kind) {
         case stream::InputKind::Key:
             if (e.c) impl_->scancode(e.c, e.pressed);
@@ -357,7 +387,8 @@ void DesktopInjector::releaseAll() {
 }
 std::string DesktopInjector::stats() const {
     return "keys=" + std::to_string(impl_->keys) + " pointer=" + std::to_string(impl_->pointers) + " blocked=" +
-           std::to_string(impl_->blocked) + " last_error=" + std::to_string(impl_->lastError);
+           std::to_string(impl_->blocked) + " dropped=" + std::to_string(impl_->dropped) + " sas=" + std::to_string(impl_->sas) +
+           " last_error=" + std::to_string(impl_->lastError);
 }
 
 }  // namespace remotewm::host::win

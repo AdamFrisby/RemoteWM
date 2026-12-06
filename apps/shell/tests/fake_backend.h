@@ -21,6 +21,8 @@ public:
         QString seamlessSource = QStringLiteral("agent");
         QString tier;  // EndpointStatus.tier (ADR 0011): "" unknown | remotewm_host | agentless_rdp[_remoteapp] |
                        // agentless_vnc
+        QString displayTransport;  // ADR 0013: remotewm_stream | rdp | vnc | agent_only | ""
+        QString consoleState;      // ADR 0014: user | locked | logon | secure_desktop | withheld | ""
     };
     FakeBackend() { setCoreState(QStringLiteral("connected")); }
 
@@ -73,7 +75,9 @@ public:
                 {"dynamicResolution", e.dynamicResolution},
                 {"relativePointer", e.relativePointer},
                 {"seamlessSource", e.seamlessSource},
-                {"tier", e.tier}});
+                {"tier", e.tier},
+                {"displayTransport", e.displayTransport},
+                {"consoleState", e.consoleState}});
         syncEndpoints(rows);
     }
     void setShield(bool on) {

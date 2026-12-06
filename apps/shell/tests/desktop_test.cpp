@@ -1580,6 +1580,38 @@ TEST(DesktopAgentless, OfflineKeepsTheSlotWindowsAreRefusedAndTheViewIsPersisted
     EXPECT_TRUE(r.row("rd:" + ep).value("fill").toBool());
 }
 
+// ADR 0014: a tier-1 host whose stream shows its lock / sign-in screen brings its desktop up even when the user hid it;
+// back at the user's desktop the hidden view applies again.
+TEST(DesktopAgentless, LockedHostShowsItsDesktopUntilUnlocked) {
+    Rig r;
+    const QString forge = FakeBackend::endpointId("forge");
+    r.backend.addWindow("konsole", "forge", 11, QRect(0, 0, 640, 400));
+    r.backend.ep("forge")->displayTransport = "remotewm_stream";
+    r.backend.ep("forge")->consoleState = "user";
+    r.backend.publish();
+    r.sync();
+    EXPECT_EQ(r.desktop->endpointView(forge), "off");
+    EXPECT_EQ(r.desktop->desktops().size(), 1);
+    for (const char* state : {"logon", "locked", "secure_desktop", "withheld"}) {
+        r.backend.ep("forge")->consoleState = state;
+        r.backend.publish();
+        r.sync();
+        EXPECT_EQ(r.desktop->endpointView(forge), "desktop") << state;
+        EXPECT_EQ(r.desktop->desktops().size(), 2) << state;
+    }
+    r.backend.ep("forge")->consoleState = "user";
+    r.backend.publish();
+    r.sync();
+    EXPECT_EQ(r.desktop->endpointView(forge), "off");
+    EXPECT_EQ(r.desktop->desktops().size(), 1);
+    // Not through the stream (RDP / VNC / agent only): the remote lock is that transport's business.
+    r.backend.ep("forge")->displayTransport = "agent_only";
+    r.backend.ep("forge")->consoleState = "locked";
+    r.backend.publish();
+    r.sync();
+    EXPECT_EQ(r.desktop->endpointView(forge), "off");
+}
+
 TEST(DesktopAgentless, ASeamlessHostsFullDesktopIsOptIn) {
     Rig r;
     const QString forge = FakeBackend::endpointId("forge");
