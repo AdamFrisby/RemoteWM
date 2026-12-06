@@ -310,15 +310,61 @@ Status Core::activateWorkspace(const std::string& workspaceKey, bool explicitByU
 void Core::restoreAtStart() {
     if (!options_.restoreOnStart || !restoreSetting_)
         return;
-    auto v = store_->settings.value("core.active_workspace");
-    if (!v || !*v)
+    if (auto v = store_->settings.value("core.active_workspace"); v && *v) {
+        auto id = WorkspaceId::parse(fromJsonString(**v));
+        if (id && workspaces_.count(id->value.toBytes())) {
+            log::info(kLog, "workspace.restored_at_start", {{"workspace", id->toString()}});
+            count("workspace_restores");
+            (void)activateWorkspace(id->value.toBytes(), false, nullptr);
+        }
+    }
+    // Sessions that were up when core last ran (a crash and restart, or a login after a logout without "end of
+    // day"): connect them again; the workspace above may already have.
+    if (auto v = store_->settings.value("core.wanted_endpoints"); v && *v) {
+        const auto doc = QJsonDocument::fromJson(QByteArray::fromStdString(**v));
+        int restored = 0;
+        for (const auto& item : doc.array()) {
+            auto id = EndpointId::parse(item.toString().toStdString());
+            if (!id)
+                continue;
+            const auto it = endpoints_.find(id->value.toBytes());
+            if (it == endpoints_.end())
+                continue;
+            if (auto* s = sessionForEndpoint(it->first); s && s->sm.state() != SessionState::Offline)
+                continue;
+            if (connectEndpoint(it->second, false))
+                ++restored;
+        }
+        if (restored) {
+            log::info(kLog, "sessions.restored_at_start", {{"count", restored}});
+            count("session_restores");
+        }
+    }
+}
+
+void Core::scheduleSaveWantedSessions() {
+    if (stopped_ || !store_)
         return;
-    auto id = WorkspaceId::parse(fromJsonString(**v));
-    if (!id || !workspaces_.count(id->value.toBytes()))
-        return;
-    log::info(kLog, "workspace.restored_at_start", {{"workspace", id->toString()}});
-    count("workspace_restores");
-    (void)activateWorkspace(id->value.toBytes(), false, nullptr);
+    if (!wantedSaveTimer_) {
+        wantedSaveTimer_ = new QTimer(this);
+        wantedSaveTimer_->setSingleShot(true);
+        wantedSaveTimer_->setInterval(2000);
+        connect(wantedSaveTimer_, &QTimer::timeout, this, [this] {
+            if (stopped_)
+                return;  // shutting down: every session goes offline, which is not what the user wants next time
+            QJsonArray ids;
+            for (const auto& [k, s] : sessions_)
+                if (s->projectionKey.empty() && !s->userStopped && s->sm.state() != SessionState::Offline)
+                    ids.append(QString::fromStdString(persist::idFromBytes<EndpointId>(s->endpointKey).toString()));
+            const std::string json = QJsonDocument(ids).toJson(QJsonDocument::Compact).toStdString();
+            if (json == wantedSaved_)
+                return;
+            wantedSaved_ = json;
+            (void)store_->settings.set("core.wanted_endpoints", json);
+        });
+    }
+    if (!wantedSaveTimer_->isActive())
+        wantedSaveTimer_->start();
 }
 
 // ---------------- end of day (§5.14) ----------------

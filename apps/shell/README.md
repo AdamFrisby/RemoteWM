@@ -54,8 +54,9 @@ freshness / audio; with remotewm-core also `openSurfaces` and `ringsFromFd`.
 
 ## Desktop integration (Linux; docs/testing/kde-controller.md)
 
-- **App id** `io.remotewm.Shell` (`QGuiApplication::desktopFileName`): Wayland `app_id`, icon, and the id the portals
-  attribute requests to (Qt registers it with the host portal registry).
+- **App id** `io.remotewm.Shell` (`QGuiApplication::desktopFileName`): Wayland `app_id` and icon; registered with the
+  host portal registry before the first portal request (Plasma's GlobalShortcuts portal refuses a connection without
+  an app id, and Qt registers only on its own first portal use).
 - **Single instance** (`platform/desktop_integration.*`): the first shell owns `io.remotewm.Shell` on the session bus;
   a second start (`remotewm-shell`, `--onboarding`, `--report-problem`, the launcher actions) raises it / hands the
   command over (`Activate()`, `Invoke(command)`; only `onboarding.open` and `support.report` are accepted).

@@ -243,6 +243,7 @@ struct SessionRt {
     std::unique_ptr<companion_client::Tunnel> agentTunnel;  // companion path
     std::uint64_t agentEpoch = 0;  // invalidates tunnel jobs / retries of an earlier agent attempt
     int agentRetry = 0;
+    int agentStateEvents = 0;  // agent connection changes since it was last connected (log noise control)
     std::map<std::uint64_t, std::string> windowSurfaceIds;    // remote window id -> its surface id
     std::map<std::uint64_t, v1::VisibilityTier> windowTiers;  // reported by the shell (ReportWindowVisibility)
     std::map<std::uint64_t, int> windowTiersApplied;          // seamless::StreamTier last sent to the agent
@@ -475,6 +476,11 @@ private:
     Status activateWorkspace(const std::string& workspaceKey, bool explicitByUser, ResultMap* result);
     Status endOfDay(const Args& args, ResultMap* result);
     void restoreAtStart();
+    // Endpoints with a session the user wants up (not stopped by the user), saved shortly after each change so a
+    // core that crashed and was restarted (systemd Restart=on-failure) reconnects them (soak finding).
+    void scheduleSaveWantedSessions();
+    QTimer* wantedSaveTimer_ = nullptr;
+    std::string wantedSaved_;
     void activeWorkspaceEdited();
     void applyLockPolicy();
     std::uint32_t targetFpsFor(const SessionRt& s, v1::VisibilityTier tier) const;

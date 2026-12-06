@@ -189,6 +189,7 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
 
 // session_changed is built per kind of viewer (legacy shell / window-surface client), once each.
 void Core::publishSession(SessionRt& s, bool removed) {
+    scheduleSaveWantedSessions();
     const std::uint64_t seq = ++eventSeq_;
     const auto now = static_cast<std::uint64_t>(uptime_.nsecsElapsed());
     std::optional<v1::CoreToClient> variants[4];

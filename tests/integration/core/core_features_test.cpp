@@ -595,6 +595,37 @@ TEST_F(CoreFeatureTest, MorningRestoreWakesSleepingEndpointAndRestoresWorkspace)
     EXPECT_EQ(status().connected_session_count(), 0u);
 }
 
+// Soak finding (docs/testing/soak.md): after core crashed and systemd restarted it, nothing reconnected when no
+// workspace had been activated (the shell's automatic layout). Sessions that were up come back; ones the user
+// disconnected stay down; the restore_on_start veto applies.
+TEST_F(CoreFeatureTest, SessionsThatWereUpComeBackAfterARestartWithoutAWorkspace) {
+    subscribe(false);
+    auto solo = addEndpoint("solo", {});
+    auto other = addEndpoint("other", {});
+    ASSERT_EQ(client_->invoke("session.connect", {{"endpoint", "solo"}}).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_EQ(client_->invoke("session.connect", {{"endpoint", "other"}}).error().code(), v1::ERROR_CODE_OK);
+    ASSERT_TRUE(waitEndpointState(solo, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    ASSERT_TRUE(waitEndpointState(other, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", "other"}}).error().code(), v1::ERROR_CODE_OK);
+    pump(2600);  // the wanted set is saved 2 s after the last change
+    stopCore();  // a crash would leave the same saved state; a clean stop must not erase it
+    startCore();
+    subscribe(false);
+    ASSERT_TRUE(waitEndpointState(solo, v1::SESSION_STATE_CONNECTED_BACKGROUND, 15000));
+    EXPECT_EQ(client_->counter("session_restores"), 1);
+    pump(500);
+    const auto o = sessionOf(other);
+    EXPECT_TRUE(!o || o->state() == v1::SESSION_STATE_OFFLINE) << "a session the user ended stays down";
+
+    ASSERT_EQ(client_->invoke("policy.set", {{"key", "restore_on_start"}, {"value", "false"}}).error().code(),
+              v1::ERROR_CODE_OK);
+    pump(2600);
+    stopCore();
+    startCore();
+    pump(1000);
+    EXPECT_EQ(status().connected_session_count(), 0u);
+}
+
 TEST_F(CoreFeatureTest, RebootReconnectsToSameTileWithStaleStateAndRemoteLockPassthrough) {
     subscribe(true);
     const std::string gate = path("rebooting"), ctl = path("r.ctl");

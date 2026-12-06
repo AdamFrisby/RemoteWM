@@ -731,7 +731,15 @@ void Core::pollAgent(SessionRt& s) {
     for (const auto& ev : s.agent->drainEvents()) {
         if (const auto* c = std::get_if<seamless::ConnectionChanged>(&ev)) {
             const bool up = c->state == seamless::AgentConnectionState::Connected;
-            log::info(kLog, "agent.state", {{"session", s.id.toString()}, {"state", seamless::toString(c->state)}});
+            // An agent port that accepts and closes (agent not started yet, wrong service) cycles connecting ->
+            // awaiting_hello -> backoff every few seconds for as long as it lasts: the first cycle and then every
+            // 100th event at info, the rest at debug (soak finding: ~50k identical lines a day otherwise).
+            s.agentStateEvents = up ? 0 : s.agentStateEvents + 1;
+            const bool quiet = !up && s.agentStateEvents > 3 && s.agentStateEvents % 100 != 0;
+            log::write(quiet ? log::Level::Debug : log::Level::Info, kLog, "agent.state",
+                       {{"session", s.id.toString()},
+                        {"state", seamless::toString(c->state)},
+                        {"events_since_connected", s.agentStateEvents}});
             if (up)
                 s.agentRetry = 0;
             if (up && s.agentOnly && !session::isConnected(s.sm.state())) {

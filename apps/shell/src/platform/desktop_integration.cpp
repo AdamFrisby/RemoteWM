@@ -97,6 +97,7 @@ DesktopIntegration::~DesktopIntegration() = default;
 bool DesktopIntegration::claimInstance(const QString&) {
     return true;
 }
+void DesktopIntegration::registerAppId() {}
 void DesktopIntegration::bindGlobalLeader(const QString&, const QString&) {}
 void DesktopIntegration::unbindGlobalLeader() {}
 void DesktopIntegration::notify(const QString&, const QString&, const QString&) {}
@@ -186,6 +187,7 @@ struct DesktopIntegration::Impl {
     QString session;  // portal session object path
     int generation = 0;
     bool activatedConnected = false;
+    bool registered = false;
 
     QString requestPath(const QString& token) const {
         QString sender = bus.baseService().mid(1);
@@ -233,9 +235,28 @@ bool DesktopIntegration::claimInstance(const QString& command) {
     return false;
 }
 
+void DesktopIntegration::registerAppId() {
+    if (!d->bus.isConnected() || d->registered)
+        return;
+    d->registered = true;
+    // org.freedesktop.host.portal.Registry (xdg-desktop-portal 1.19+) attributes this unsandboxed process's portal
+    // requests to io.remotewm.Shell. It must come before this connection's first portal request: verified on Plasma
+    // 6.6, where GlobalShortcuts refuses a connection without an app id ("An app id is required") and Qt registers
+    // only later, on its own first portal use (it then logs that the connection already has an id; harmless).
+    // Older portals answer UnknownInterface, which is fine (they derive the id from the systemd scope).
+    QDBusMessage call = QDBusMessage::createMethodCall(kPortalService, kPortalPath,
+                                                       S("org.freedesktop.host.portal.Registry"), S("Register"));
+    call << S(kAppId) << QVariantMap{};
+    const QDBusMessage reply = d->bus.call(call, QDBus::Block, 2000);
+    remotewm::log::info("shell.desktop", "portal_registry",
+                        {{"result", reply.type() == QDBusMessage::ErrorMessage ? reply.errorName().toStdString()
+                                                                               : std::string("registered")}});
+}
+
 void DesktopIntegration::bindGlobalLeader(const QString& trigger, const QString& description) {
     if (!d->bus.isConnected())
         return;
+    registerAppId();
     if (!d->session.isEmpty() && trigger == d->trigger && globalLeaderBound())
         return;
     unbindGlobalLeader();

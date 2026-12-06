@@ -1,8 +1,8 @@
 // Desktop integration of remotewm-shell on Linux (session D-Bus): one instance per user, the global Leader through
 // the XDG GlobalShortcuts portal, freedesktop notifications, and starting the remotewm-core user service.
 // Every piece reports what it could do as a plain state string; nothing here is required for the shell to work.
-// The portal app id comes from QGuiApplication::desktopFileName() ("io.remotewm.Shell"): Qt registers it with the
-// host portal registry (org.freedesktop.host.portal.Registry) itself.
+// Portal requests are attributed to io.remotewm.Shell (registered with org.freedesktop.host.portal.Registry before
+// the first one; the Wayland app id is the same, through QGuiApplication::desktopFileName()).
 // Built without Qt6DBus (or off Linux) all of it reports "unavailable".
 #pragma once
 #include <QObject>
@@ -59,6 +59,7 @@ public:
     struct Impl;
 
 private:
+    void registerAppId();
     void setGlobalState(const QString& s);
     QString m_globalState;
     std::unique_ptr<Impl> d;
