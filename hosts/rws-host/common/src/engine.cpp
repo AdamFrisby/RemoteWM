@@ -621,6 +621,12 @@ struct AgentEngine::Impl {
                     case Request::Kind::SubscribeStats:
                         err = executeV3(client, *req);
                         break;
+                    case Request::Kind::Drop:
+                    case Request::Kind::DragOut:
+                    case Request::Kind::DragOutEnd:
+                        // Protocol v4 (ADR 0012) is not offered by rws-host: no connection can have negotiated it.
+                        err = client.v2 ? "unsupported_version" : "hello_required";
+                        break;
                     default:
                         err = executeV1(*req);
                         if (err.empty() && req->kind == Request::Kind::Focus) noteFocusIntent(client, req->window);

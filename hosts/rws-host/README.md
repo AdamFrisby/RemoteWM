@@ -39,8 +39,11 @@ Shared with `rws-companion` (made portable for this): `apps/companion/common/tls
 - **UIPI**: windows of processes at a higher integrity level (elevated / admin apps) are refused with
   `elevated_window` for input, close, minimise/maximise/restore/resize (Windows would drop the input silently).
   rws-host itself never runs elevated (`asInvoker` manifest) and needs no administrator rights.
-- **User awareness**: a tray icon (orange while any controller is connected, tooltip lists them by their enrolled
-  name) and a notification each time a controller connects. Quitting from the tray ends all streams.
+- **User awareness**: an always-on-top, click-through banner at the top of the primary monitor while any controller
+  is connected ("RWS: laptop is connected and can see and control this desktop"), plus a tray icon (orange while
+  connected, tooltip lists the enrolled names) and a notification per new controller. Notifications alone are not
+  enough: Windows 11 hides new tray icons in the overflow and Do-not-disturb silences toasts. Quitting from the
+  tray ends all streams.
 - **Logs** (`%LOCALAPPDATA%\RWS Host\logs\rws-host.log`, rotated at 5 MiB) and the audit log (`state\audit.log`)
   are metadata only: no codes, keys, window titles, key symbols, text or pixels.
 - Identity key and pins are files in `%LOCALAPPDATA%\RWS Host\state` (user-only profile ACL), not DPAPI-sealed yet.
@@ -69,7 +72,10 @@ Install (as the user whose desktop should be shared; no administrator rights):
 
 Windows Firewall: inbound connections to a per-user program need a rule an administrator creates once
 (`New-NetFirewallRule -DisplayName "RWS Host" -Direction Inbound -Action Allow -Program "%LOCALAPPDATA%\Programs\RWS Host\rws-host.exe"`).
-`--install` prints the exact command.
+`--install` prints the exact command. When a standard user's program starts listening, Windows shows the "allow
+public and private networks" prompt, which a standard user cannot approve; dismissing it makes Windows add
+**Block** rules named `rws-host.exe`, which override any Allow rule — an administrator must delete them
+(`Get-NetFirewallRule -DisplayName rws-host.exe | Remove-NetFirewallRule`). A new build (new file hash) prompts again.
 
 On the controller: `rws companion enrol <host>:<port> --code-stdin --name <name>`, then
 `rws endpoint companion <endpoint> <name>` (core's existing companion flow), or for verification
@@ -94,9 +100,15 @@ Platform notes:
   it converges to the number of busy CPUs and never exceeds the CPU count. `swap` = commit limit beyond physical
   memory (page files).
 - **App catalogue**: per-user and all-users Start menu `Programs` shortcuts (`*.lnk`, uninstall/readme/help links
-  skipped). Ids look like `Command-Prompt-1a2b3c4d.desktop` (the protocol's id syntax; opaque). Packaged (UWP/MSIX)
-  apps without a shortcut, e.g. Windows 11 Notepad and Calculator, are not listed yet (AppsFolder enumeration is
-  the next step). Windows are matched to entries by the shortcut's target executable (`desktop_file`).
-- **Protocol**: v3. v4 (ADR 0012 file transfers) is not offered.
+  skipped) plus packaged (UWP/MSIX) apps from the shell's AppsFolder (Notepad, Calculator, Paint, Terminal, … on
+  Windows 11), launched as `shell:AppsFolder\<AUMID>`. Ids look like `Command-Prompt-1a2b3c4d.desktop` (the
+  protocol's id syntax; opaque). The scan (shell icons take seconds) runs on a background thread; only the first
+  `list_apps` after start-up may wait for it. Windows are matched to `.lnk` entries by the shortcut's target
+  executable (`desktop_file`); packaged apps are not matched to their windows yet. A launched app may open behind the
+  foreground window (Windows' focus-stealing prevention).
+- **Protocol**: v3. v4 (ADR 0012 file transfers, drop, drag-out) is not offered; v4 requests answer
+  `unsupported_version`.
+- **Console session hygiene**: the session must stay unlocked (no secure screen saver, no lock on idle) or capture
+  stops. On the test VM: `rwshost` console account (autologon), screen saver off, display/standby timeouts 0.
 - **Not implemented**: fullscreen requests (`unsupported`), window `urgent` state, projection, wake relay,
   multi-monitor-specific work areas (the primary monitor's work area is used for maximise emulation).

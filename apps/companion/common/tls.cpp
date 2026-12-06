@@ -249,7 +249,7 @@ Status randomBytes(std::span<std::uint8_t> out) {
 std::string normaliseEnrolCode(std::string_view code) {
     std::string out;
     for (char c : code) {
-        if (c == '-' || c == ' ' || c == '\n' || c == '\t') continue;
+        if (c == '-' || c == ' ' || c == '\n' || c == '\r' || c == '\t') continue;  // also CRLF from Windows tools
         out.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
     }
     return out;

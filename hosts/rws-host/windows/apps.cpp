@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cwctype>
+#include <chrono>
 #include <system_error>
 
 #include "rws/base/log.h"
@@ -86,6 +87,44 @@ std::optional<Image> shellIcon(const fs::path& file) {
     return std::nullopt;
 }
 
+// A packaged app's 48 px tile icon (IShellItemImageFactory gives a 32 bpp premultiplied bitmap).
+std::optional<Image> appxIcon(const std::wstring& aumid) {
+    const std::wstring path = L"shell:AppsFolder\\" + aumid;
+    IShellItemImageFactory* factory = nullptr;
+    if (FAILED(::SHCreateItemFromParsingName(path.c_str(), nullptr, IID_IShellItemImageFactory, reinterpret_cast<void**>(&factory))) || !factory)
+        return std::nullopt;
+    HBITMAP bmp = nullptr;
+    const HRESULT hr = factory->GetImage(SIZE{48, 48}, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &bmp);
+    factory->Release();
+    if (FAILED(hr) || !bmp) return std::nullopt;
+    BITMAP bm{};
+    ::GetObjectW(bmp, sizeof bm, &bm);
+    std::optional<Image> out;
+    if (bm.bmWidth > 0 && bm.bmHeight > 0 && bm.bmWidth <= 256 && bm.bmHeight <= 256) {
+        Image img;
+        img.width = bm.bmWidth;
+        img.height = bm.bmHeight;
+        img.bgra.resize(static_cast<std::size_t>(img.width) * static_cast<std::size_t>(img.height) * 4);
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+        bi.bmiHeader.biWidth = img.width;
+        bi.bmiHeader.biHeight = -img.height;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        HDC dc = ::GetDC(nullptr);
+        if (::GetDIBits(dc, bmp, 0, static_cast<UINT>(img.height), img.bgra.data(), &bi, DIB_RGB_COLORS) == img.height) {
+            for (std::size_t i = 0; i + 3 < img.bgra.size(); i += 4)  // un-premultiply
+                if (const unsigned a = img.bgra[i + 3]; a > 0 && a < 255)
+                    for (int c = 0; c < 3; ++c) img.bgra[i + static_cast<std::size_t>(c)] = static_cast<std::uint8_t>(std::min(255u, img.bgra[i + static_cast<std::size_t>(c)] * 255u / a));
+            out = std::move(img);
+        }
+        ::ReleaseDC(nullptr, dc);
+    }
+    ::DeleteObject(bmp);
+    return out;
+}
+
 // Crops fully transparent margins (the 48 px image list pads 32 px icons) and scales to <= 48 px.
 Image tidyIcon(const Image& in) {
     std::int32_t x0 = in.width, y0 = in.height, x1 = -1, y1 = -1;
@@ -128,18 +167,38 @@ std::string AppCatalogue::signature() const {
     return sig;
 }
 
-void AppCatalogue::refresh() {
-    const std::uint64_t now = nowMs();
-    if (scanned_ && now < lastCheck_ + 5000) return;
-    lastCheck_ = now;
-    std::string sig = signature();
-    if (scanned_ && sig == signature_) return;
-    signature_ = std::move(sig);
-    scan();
-    scanned_ = true;
+AppCatalogue::~AppCatalogue() {
+    if (worker_.joinable()) worker_.join();
 }
 
-void AppCatalogue::scan() {
+void AppCatalogue::refresh() {
+    const std::uint64_t now = nowMs();
+    if (busy_ || (lastCheck_ != 0 && now < lastCheck_ + 5000)) return;
+    lastCheck_ = now;
+    std::string sig = signature();
+    if (sig == signature_) return;
+    signature_ = std::move(sig);
+    if (worker_.joinable()) worker_.join();
+    busy_ = true;
+    worker_ = std::thread([this] {
+        ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        auto found = scan();
+        ::CoUninitialize();
+        std::map<std::wstring, std::string> byTarget;
+        for (const auto& app : found)
+            if (!app.targetLower.empty() && !byTarget.contains(app.targetLower)) byTarget[app.targetLower] = app.entry.id;
+        {
+            std::lock_guard lock(mutex_);
+            apps_ = std::move(found);
+            byTarget_ = std::move(byTarget);
+            scanned_ = true;
+        }
+        scannedCv_.notify_all();
+        busy_ = false;
+    });
+}
+
+std::vector<LnkApp> AppCatalogue::scan() {
     const std::uint64_t started = nowMs();
     std::vector<LnkApp> found;
     std::map<std::string, std::size_t> byName;  // the same app is often linked per-user AND for all users
@@ -185,11 +244,43 @@ void AppCatalogue::scan() {
     }
     if (file) file->Release();
     if (link) link->Release();
+    // Packaged apps from the AppsFolder (desktop apps there are the shortcuts above).
+    IShellItem* appsFolder = nullptr;
+    if (SUCCEEDED(::SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr, IID_IShellItem, reinterpret_cast<void**>(&appsFolder))) && appsFolder) {
+        IEnumShellItems* items = nullptr;
+        if (SUCCEEDED(appsFolder->BindToHandler(nullptr, BHID_EnumItems, IID_IEnumShellItems, reinterpret_cast<void**>(&items))) && items) {
+            IShellItem* item = nullptr;
+            while (found.size() < Limits{}.maxApps && items->Next(1, &item, nullptr) == S_OK && item) {
+                PWSTR parsing = nullptr, display = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &parsing)) && parsing && std::wcschr(parsing, L'!') &&
+                    !std::wcschr(parsing, L'\\') && std::wcslen(parsing) < 256 && SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &display)) && display) {
+                    LnkApp app;
+                    app.aumid = parsing;
+                    app.entry.name = toUtf8(display).substr(0, Limits{}.maxAppNameBytes);
+                    char hex[9];
+                    std::snprintf(hex, sizeof hex, "%08x", fnv1a("appx:" + toUtf8(lower(app.aumid))));
+                    app.entry.id = sanitiseId(app.entry.name) + "-" + hex + ".desktop";
+                    app.entry.categories.push_back("Apps");
+                    const std::string dedupe = app.entry.name + "|appx";
+                    if (validDesktopId(app.entry.id) && !skipName(lower(display)) && !byName.contains(dedupe)) {
+                        byName[dedupe] = found.size();
+                        found.push_back(std::move(app));
+                    }
+                }
+                if (parsing) ::CoTaskMemFree(parsing);
+                if (display) ::CoTaskMemFree(display);
+                item->Release();
+                item = nullptr;
+            }
+            items->Release();
+        }
+        appsFolder->Release();
+    }
     std::sort(found.begin(), found.end(), [](const LnkApp& a, const LnkApp& b) { return a.entry.name < b.entry.name; });
     // Icons (bounded total size so the catalogue stays a few pages).
     std::size_t budget = 4u << 20;
     for (auto& app : found) {
-        auto img = shellIcon(app.lnk);
+        auto img = app.aumid.empty() ? shellIcon(app.lnk) : appxIcon(app.aumid);
         if (!img) continue;
         const Image icon = tidyIcon(*img);
         auto png = encodePng(icon, true);
@@ -200,42 +291,51 @@ void AppCatalogue::scan() {
         app.entry.iconHeight = icon.height;
         app.entry.icon = std::move(png);
     }
-    byTarget_.clear();
-    for (const auto& app : found)
-        if (!app.targetLower.empty() && !byTarget_.contains(app.targetLower)) byTarget_[app.targetLower] = app.entry.id;
-    apps_ = std::move(found);
-    log::info("host.apps", "catalogue.scanned", {{"entries", apps_.size()}, {"ms", nowMs() - started}});
+    log::info("host.apps", "catalogue.scanned", {{"entries", found.size()}, {"ms", nowMs() - started}});
+    return found;
 }
 
-std::vector<AppEntry> AppCatalogue::entries() const {
+std::vector<AppEntry> AppCatalogue::entries(int waitMs) {
+    refresh();
+    std::unique_lock lock(mutex_);
+    if (!scanned_ && waitMs > 0) scannedCv_.wait_for(lock, std::chrono::milliseconds(waitMs), [this] { return scanned_; });
     std::vector<AppEntry> out;
     out.reserve(apps_.size());
     for (const auto& a : apps_) out.push_back(a.entry);
     return out;
 }
 
-const LnkApp* AppCatalogue::find(std::string_view id) const {
+bool AppCatalogue::findTarget(std::string_view id, fs::path& lnk, std::wstring& aumid) {
+    std::lock_guard lock(mutex_);
     for (const auto& a : apps_)
-        if (a.entry.id == id) return &a;
-    return nullptr;
+        if (a.entry.id == id) {
+            lnk = a.lnk;
+            aumid = a.aumid;
+            return true;
+        }
+    return false;
 }
 
 std::string AppCatalogue::idForExecutable(const std::wstring& exePath) const {
     if (exePath.empty()) return {};
+    std::lock_guard lock(mutex_);
     auto it = byTarget_.find(lower(exePath));
     return it == byTarget_.end() ? std::string() : it->second;
 }
 
 std::string AppCatalogue::launch(std::string_view id) {
     refresh();
-    const LnkApp* app = find(id);
-    if (!app) return "unknown_app";
+    fs::path lnk;
+    std::wstring aumid;
+    if (!findTarget(id, lnk, aumid)) return "unknown_app";
     ::AllowSetForegroundWindow(ASFW_ANY);  // let the new program come to the front
     SHELLEXECUTEINFOW sei{};
     sei.cbSize = sizeof sei;
     sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
     sei.lpVerb = L"open";
-    sei.lpFile = app->lnk.c_str();  // the shortcut this process enumerated; nothing from the request
+    // The shortcut / AppUserModelID this process enumerated itself; nothing from the request reaches the shell.
+    const std::wstring target = aumid.empty() ? lnk.wstring() : L"shell:AppsFolder\\" + aumid;
+    sei.lpFile = target.c_str();
     sei.nShow = SW_SHOWNORMAL;
     return ::ShellExecuteExW(&sei) ? "" : "exec_failed";
 }

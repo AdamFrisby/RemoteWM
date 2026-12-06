@@ -14,6 +14,7 @@ constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kIconId = 1;
 enum : UINT { kMenuEnrol = 100, kMenuLogs, kMenuQuit };
 const wchar_t* kClass = L"RWSHostTrayWindow";
+const wchar_t* kBannerClass = L"RWSHostIndicator";
 
 void copyTo(wchar_t* dst, std::size_t cap, const std::wstring& src) {
     const std::size_t n = std::min(cap - 1, src.size());
@@ -32,6 +33,7 @@ Tray::~Tray() {
         nid.uID = kIconId;
         ::Shell_NotifyIconW(NIM_DELETE, &nid);
     }
+    if (banner_) ::DestroyWindow(banner_);
     if (hwnd_) ::DestroyWindow(hwnd_);
     if (idle_) ::DestroyIcon(idle_);
     if (active_) ::DestroyIcon(active_);
@@ -105,6 +107,69 @@ void Tray::setControllers(const std::vector<std::string>& names) {
     const bool more = names.size() > names_.size();
     names_ = names;
     update(more, newcomer);
+    updateBanner();
+}
+
+// The banner: click-through (WS_EX_TRANSPARENT | WS_EX_LAYERED), never activated, above everything, not in the task
+// bar or Alt+Tab. rws-host never reports its own windows to controllers, and PrintWindow captures only the target
+// window, so the banner never shows up in streams.
+void Tray::updateBanner() {
+    if (names_.empty()) {
+        if (banner_) ::ShowWindow(banner_, SW_HIDE);
+        return;
+    }
+    std::string who;
+    for (std::size_t i = 0; i < names_.size(); ++i) who += (i ? ", " : "") + names_[i];
+    bannerText_ = toWide("RWS: " + who + (names_.size() == 1 ? " is" : " are") + " connected and can see and control this desktop");
+    if (!banner_) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = &Tray::bannerProc;
+        wc.hInstance = ::GetModuleHandleW(nullptr);
+        wc.lpszClassName = kBannerClass;
+        wc.hCursor = ::LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+        ::RegisterClassExW(&wc);
+        banner_ = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, kBannerClass, L"RWS Host",
+                                    WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, wc.hInstance, this);
+        if (!banner_) return;
+        ::SetLayeredWindowAttributes(banner_, 0, 225, LWA_ALPHA);
+    }
+    HDC dc = ::GetDC(banner_);
+    HFONT font = static_cast<HFONT>(::GetStockObject(DEFAULT_GUI_FONT));
+    HGDIOBJ old = ::SelectObject(dc, font);
+    SIZE ext{};
+    ::GetTextExtentPoint32W(dc, bannerText_.c_str(), static_cast<int>(bannerText_.size()), &ext);
+    ::SelectObject(dc, old);
+    ::ReleaseDC(banner_, dc);
+    RECT work{};
+    ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const int w = std::min<int>(ext.cx + 32, work.right - work.left), h = ext.cy + 12;
+    ::SetWindowPos(banner_, HWND_TOPMOST, work.left + (work.right - work.left - w) / 2, work.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    ::InvalidateRect(banner_, nullptr, TRUE);
+}
+
+LRESULT CALLBACK Tray::bannerProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) ::SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
+    auto* self = reinterpret_cast<Tray*>(::GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_PAINT && self) {
+        PAINTSTRUCT ps;
+        HDC dc = ::BeginPaint(h, &ps);
+        RECT rc;
+        ::GetClientRect(h, &rc);
+        HBRUSH bg = ::CreateSolidBrush(RGB(0xe8, 0x77, 0x2e));
+        ::FillRect(dc, &rc, bg);
+        ::DeleteObject(bg);
+        ::SetBkMode(dc, TRANSPARENT);
+        ::SetTextColor(dc, RGB(255, 255, 255));
+        HGDIOBJ old = ::SelectObject(dc, ::GetStockObject(DEFAULT_GUI_FONT));
+        ::DrawTextW(dc, self->bannerText_.c_str(), static_cast<int>(self->bannerText_.size()), &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        ::SelectObject(dc, old);
+        ::EndPaint(h, &ps);
+        return 0;
+    }
+    return ::DefWindowProcW(h, msg, wp, lp);
 }
 
 void Tray::update(bool notify, const std::string& newcomer) {

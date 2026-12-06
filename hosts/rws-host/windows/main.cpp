@@ -215,11 +215,14 @@ int cmdInstall(int port, bool start) {
 int cmdUninstall(bool purge) {
     stopInstances();
     HKEY run = nullptr;
-    if (::RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &run) == ERROR_SUCCESS) {
-        ::RegDeleteValueW(run, kRunValue);
+    LSTATUS rc = ::RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &run);
+    if (rc == ERROR_SUCCESS) {
+        rc = ::RegDeleteValueW(run, kRunValue);
         ::RegCloseKey(run);
     }
-    ::RegDeleteKeyW(HKEY_CURRENT_USER, kUninstallKey);
+    if (rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND) out("warning: cannot remove the autostart entry (error " + std::to_string(rc) + ")\n");
+    rc = ::RegDeleteTreeW(HKEY_CURRENT_USER, kUninstallKey);
+    if (rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND) out("warning: cannot remove the Apps entry (error " + std::to_string(rc) + ")\n");
     const fs::path dir = installDir();
     std::error_code ec;
     if (purge) fs::remove_all(dataDir(), ec);

@@ -52,7 +52,7 @@ bool shellWindow(const std::wstring& cls) {
                                       L"TopLevelWindowForOverflowXamlIsland", L"Windows.UI.Core.CoreWindow", L"Shell_InputSwitchTopLevelWindow",
                                       L"XamlExplorerHostIslandWindow", L"ForegroundStaging", L"MultitaskingViewFrame", L"EdgeUiInputTopWndClass",
                                       L"ApplicationManager_ImmersiveShellWindow", L"Internet Explorer_Hidden", L"RWSHostTrayWindow",
-                                      L"Windows.Internal.Shell.TabProxyWindow", L"PseudoConsoleWindow", L"IME", L"MSCTFIME UI"};
+                                      L"Windows.Internal.Shell.TabProxyWindow", L"PseudoConsoleWindow", L"IME", L"MSCTFIME UI", L"RWSHostIndicator"};
     for (const wchar_t* s : kShell)
         if (cls == s) return true;
     return false;
@@ -162,6 +162,7 @@ bool WinBackend::init(std::string& error) {
         }
         hooks_.push_back(h);
     }
+    catalogue_.refresh();  // first scan in the background right away
     tray_ = std::make_unique<Tray>([this] { requestQuit(); }, [this] { return enrolHandler_ ? enrolHandler_() : std::string(); });
     if (!tray_->create()) log::warn(kLog, "tray.unavailable");  // no shell (e.g. no explorer): awareness by log only
     origin_ = POINT{::GetSystemMetrics(SM_XVIRTUALSCREEN), ::GetSystemMetrics(SM_YVIRTUALSCREEN)};
@@ -549,8 +550,7 @@ std::optional<WindowIcon> WinBackend::windowIcon(const RemoteWindow& w) {
 }
 
 std::vector<AppEntry> WinBackend::appCatalogue() {
-    catalogue_.refresh();
-    return catalogue_.entries();
+    return catalogue_.entries(15000);  // only the very first list_apps after start-up can wait for the scan
 }
 
 std::string WinBackend::launch(std::string_view appId) {
