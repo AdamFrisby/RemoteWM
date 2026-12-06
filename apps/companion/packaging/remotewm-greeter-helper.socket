@@ -1,0 +1,18 @@
+# ADR 0014 (Linux): socket of remotewm-greeter-helper. Only members of group remotewm-greeter (the account whose
+# remotewm-companion may show the display manager's greeter to controllers granted scope `unlock`) can connect.
+# Install (root):  groupadd --system remotewm-greeter && usermod -aG remotewm-greeter <user>
+#                  cp remotewm-greeter-helper.{socket,service} /etc/systemd/system/
+#                  systemctl daemon-reload && systemctl enable --now remotewm-greeter-helper.socket
+# The companion finds it at /run/remotewm-greeter.sock (config stream.greeter_socket; "off" disables it).
+[Unit]
+Description=RemoteWM greeter helper socket (sign-in / lock screen through the RemoteWM stream)
+
+[Socket]
+ListenStream=/run/remotewm-greeter.sock
+SocketUser=root
+SocketGroup=remotewm-greeter
+SocketMode=0660
+Accept=no
+
+[Install]
+WantedBy=sockets.target

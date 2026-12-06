@@ -257,11 +257,8 @@ public:
     // ADR 0014: the endpoint's console (lock screen, logon screen, secure desktop) as the sender reports it.
     void postConsoleState(std::uint8_t flags) {
         toMain([=, this] {
-            pb::WorkerToCore m;
-            auto* l = m.mutable_remote_session_locked();
-            l->set_locked((flags & (st::kStatusLocked | st::kStatusNoUser)) != 0);
-            l->set_console_state(st::consoleStateName(flags));
-            send(m);
+            lastConsole_ = flags;
+            sendConsole();
         });
     }
     void postState(pb::WorkerConnectionState s, std::string detail) {
@@ -291,7 +288,22 @@ private:
         m.mutable_connection_state_changed()->set_state(s);
         m.mutable_connection_state_changed()->set_detail(detail);
         send(m);
+        // Core resets the console state when a session (re)connects; the first Status usually arrives during the
+        // handshake, before CONNECTED, so the last known state is repeated after it.
+        if (s == pb::WORKER_CONNECTION_STATE_CONNECTED)
+            sendConsole();
     }
+    void sendConsole() {
+        if (lastConsole_ < 0)
+            return;
+        const auto flags = static_cast<std::uint8_t>(lastConsole_);
+        pb::WorkerToCore m;
+        auto* l = m.mutable_remote_session_locked();
+        l->set_locked((flags & (st::kStatusLocked | st::kStatusNoUser)) != 0);
+        l->set_console_state(st::consoleStateName(flags));
+        send(m);
+    }
+    int lastConsole_ = -1;  // ADR 0014: console bits of the sender's last Status (-1: none yet)
 
     void onPayload(const QByteArray& payload) {
         ipc::ReceivedFds fds = client_.takeReceivedFds();

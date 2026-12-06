@@ -201,6 +201,20 @@ destruction). Neither side logs or audits it.
   "max_fps": 60}`. `udp_port` 0 = ephemeral; set a fixed port when a firewall / NAT forward is needed (then one
   session at a time). Without the section `start_stream` answers `STATUS_UNSUPPORTED` and `health` does not list
   the scope as implemented.
+- **Lock screen and greeter (ADR 0014, scope `unlock`, needs `stream`)**: the sender reports what seat0 shows
+  (logind + the session's screen saver) in the stream's console flags. A controller **without** `unlock` gets a
+  padlock placeholder and no input while the session is locked or a greeter / another session is on screen
+  (`--console-policy withhold`); with `unlock` an in-session locker is shown and operable. While seat0 shows the
+  display manager's X11 greeter (sign-in after boot / logout, LightDM's `dm-tool lock`), the session comes from
+  **`remotewm-greeter-helper`** (root, socket-activated, `packaging/remotewm-greeter-helper.{socket,service}`):
+  the companion hands it the secret / READY pipe ends as descriptors, it starts `remotewm-stream-host --greeter` on
+  the greeter's display with that X server's `-auth` file, dropping to `nobody` before the network. When the console
+  moves (lock, sign-in) the running sender ends and the controller re-arms onto what seat0 shows now. Setup (root):
+  `groupadd --system remotewm-greeter; usermod -aG remotewm-greeter <user>`, install both units (replace
+  `@REMOTEWM_BINDIR@`), `systemctl enable --now remotewm-greeter-helper.socket`; the user's companion needs
+  `loginctl enable-linger <user>` to run before anyone logs in. Config `stream.greeter_socket` (default
+  `/run/remotewm-greeter.sock` when present; `off`). X11 greeters only (LightDM, SDDM with `DisplayServer=x11`);
+  Wayland greeters and lock screens are not reachable (ADR 0014 "Linux (as built)").
 
 ## Controller library (`remotewm::companion_client`)
 

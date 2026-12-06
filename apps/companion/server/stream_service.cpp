@@ -14,6 +14,8 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -120,8 +122,9 @@ std::string selfDir() {
 
 class ProcessStreamService final : public IStreamService {
 public:
-    ProcessStreamService(StreamConfig c, std::function<bool(const std::string&)> authorised)
-        : cfg_(std::move(c)), authorised_(std::move(authorised)) {
+    ProcessStreamService(StreamConfig c, std::function<bool(const std::string&)> authorised,
+                         std::function<bool(const std::string&)> unlockAllowed)
+        : cfg_(std::move(c)), authorised_(std::move(authorised)), unlockAllowed_(std::move(unlockAllowed)) {
         if (cfg_.display.empty())
             if (const char* d = std::getenv("DISPLAY"))
                 cfg_.display = d;
@@ -164,12 +167,124 @@ public:
             tls::Bytes32& s;
             ~Wipe() { std::fill(s.begin(), s.end(), 0); }
         } wipe{a.secret};
+        if (cfg_.udpPort != 0)
+            stopAll();  // a fixed port serves one session at a time: a new request (a re-arm) replaces it
         {
             std::lock_guard lk(m_);
             reapLocked();
             if (static_cast<int>(sessions_.size()) >= cfg_.maxSessions)
                 return fail(ErrorCode::ResourceExhausted, "too many stream sessions on this endpoint");
         }
+        const std::string codec = a.codec.empty() ? cfg_.codec : a.codec;
+        const std::uint32_t fps = a.maxFps ? std::min(a.maxFps, cfg_.maxFps) : cfg_.maxFps;
+        // ADR 0014: the console policy follows the controller's `unlock` scope; the greeter is the helper's business.
+        const bool unlock = unlockAllowed_ && unlockAllowed_(a.owner);
+        const std::string helper = unlock ? greeterSocket() : std::string();
+        if (!helper.empty()) {
+            std::string why;
+            auto viaHelper = startViaGreeterHelper(helper, a, codec, fps, why);
+            if (viaHelper)
+                return viaHelper;
+            if (why.rfind("NOT_GREETER", 0) != 0)
+                log::warn(kLog, "stream.greeter_helper_failed", {{"reason", why.substr(0, 200)}});
+        }
+        const std::string policy = !unlock ? "withhold" : helper.empty() ? "show" : "handoff";
+        auto local = startLocal(a, codec, fps, policy, unlock);
+        if (!local && local.error().code == ErrorCode::Cancelled && !helper.empty()) {
+            // The sender found the greeter in front (the console switched between the two checks): once more.
+            std::string why;
+            if (auto again = startViaGreeterHelper(helper, a, codec, fps, why))
+                return again;
+            return fail(ErrorCode::Unavailable, "the console is switching between the greeter and a session; retry");
+        }
+        return local;
+    }
+
+    void revokeOwner(const std::string& owner) override {
+        std::lock_guard lk(m_);
+        for (auto& s : sessions_)
+            if (s.owner == owner)
+                terminateLocked(s);
+    }
+    void stopAll() override {
+        std::unique_lock lk(m_);
+        for (auto& s : sessions_)
+            terminateLocked(s);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!sessions_.empty() && std::chrono::steady_clock::now() < until) {
+            reapLocked();
+            lk.unlock();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            lk.lock();
+        }
+        for (auto& s : sessions_) {
+            if (s.pid > 0) {
+                ::kill(s.pid, SIGKILL);
+                ::waitpid(s.pid, nullptr, 0);
+            }
+            if (s.helperFd >= 0)
+                ::close(s.helperFd);
+        }
+        sessions_.clear();
+    }
+    int activeSessions() const override {
+        std::lock_guard lk(m_);
+        return static_cast<int>(sessions_.size());
+    }
+
+private:
+    struct Session {
+        pid_t pid = -1;     // a local remotewm-stream-host, or -1 for a greeter stream run by the helper
+        int helperFd = -1;  // the helper connection that lives as long as its sender (ADR 0014)
+        std::string owner;
+        bool unlock = false;
+        std::chrono::steady_clock::time_point termAt{};  // SIGTERM sent (epoch: not yet)
+    };
+
+    std::string greeterSocket() const {
+        if (cfg_.greeterSocket == "off")
+            return {};
+        const std::string path = cfg_.greeterSocket.empty() ? "/run/remotewm-greeter.sock" : cfg_.greeterSocket;
+        return ::access(path.c_str(), F_OK) == 0 ? path : std::string();
+    }
+
+    // Reads "READY ..." (or "INACTIVE ...") from the sender's ready pipe within 8 s.
+    static std::string readReady(int fd) {
+        std::string line;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        while (line.find('\n') == std::string::npos && line.size() < 256) {
+            const auto left =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now())
+                    .count();
+            if (left <= 0)
+                break;
+            pollfd p{fd, POLLIN, 0};
+            if (::poll(&p, 1, static_cast<int>(left)) <= 0)
+                break;
+            char buf[128];
+            const ssize_t n = ::read(fd, buf, sizeof buf);
+            if (n <= 0)
+                break;
+            line.append(buf, static_cast<std::size_t>(n));
+        }
+        return line;
+    }
+    static bool parseReady(const std::string& line, StreamSessionInfo& info) {
+        char cdc[33] = {}, cap[65] = {};
+        unsigned port = 0, w = 0, h = 0;
+        if (std::sscanf(line.c_str(), "READY %u %u %u %32s %64s", &port, &w, &h, cdc, cap) != 5 || port == 0 ||
+            port > 65535)
+            return false;
+        info.udpPort = static_cast<std::uint16_t>(port);
+        info.width = w;
+        info.height = h;
+        info.codec = cdc;
+        info.capture = cap;
+        return true;
+    }
+
+    Result<StreamSessionInfo> startLocal(StreamSessionArgs& a, const std::string& codec, std::uint32_t fps,
+                                         const std::string& policy, bool unlock) {
         int psk[2] = {-1, -1}, ready[2] = {-1, -1};
         if (remotewm::posix::pipe(psk) != 0 || remotewm::posix::pipe(ready) != 0) {
             for (int fd : {psk[0], psk[1], ready[0], ready[1]})
@@ -177,13 +292,24 @@ public:
                     ::close(fd);
             return fail(ErrorCode::IoError, "pipe failed");
         }
-        const std::string codec = a.codec.empty() ? cfg_.codec : a.codec;
-        const std::uint32_t fps = a.maxFps ? std::min(a.maxFps, cfg_.maxFps) : cfg_.maxFps;
-        std::vector<std::string> args = {
-            cfg_.hostPath,       "--display", cfg_.display, "--listen",   "0.0.0.0:" + std::to_string(cfg_.udpPort),
-            "--transport",       "udp",       "--codec",    codec,        "--max-fps",
-            std::to_string(fps), "--psk-fd",  "3",          "--ready-fd", "4",
-            "--session"};
+        std::vector<std::string> args = {cfg_.hostPath,
+                                         "--display",
+                                         cfg_.display,
+                                         "--listen",
+                                         "0.0.0.0:" + std::to_string(cfg_.udpPort),
+                                         "--transport",
+                                         "udp",
+                                         "--codec",
+                                         codec,
+                                         "--max-fps",
+                                         std::to_string(fps),
+                                         "--psk-fd",
+                                         "3",
+                                         "--ready-fd",
+                                         "4",
+                                         "--session",
+                                         "--console-policy",
+                                         policy};
         std::vector<char*> argv;
         for (auto& s : args)
             argv.push_back(s.data());
@@ -210,102 +336,141 @@ public:
         ::close(ready[1]);
         const bool wrote = ::write(psk[1], a.secret.data(), a.secret.size()) == static_cast<ssize_t>(a.secret.size());
         ::close(psk[1]);
-        std::string line;
-        bool ok = wrote;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
-        while (ok && line.find('\n') == std::string::npos && line.size() < 256) {
-            const auto left =
-                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now())
-                    .count();
-            if (left <= 0) {
-                ok = false;
-                break;
-            }
-            pollfd p{ready[0], POLLIN, 0};
-            if (::poll(&p, 1, static_cast<int>(left)) <= 0) {
-                ok = false;
-                break;
-            }
-            char buf[128];
-            const ssize_t n = ::read(ready[0], buf, sizeof buf);
-            if (n <= 0) {
-                ok = false;
-                break;
-            }
-            line.append(buf, static_cast<std::size_t>(n));
-        }
+        const std::string line = wrote ? readReady(ready[0]) : std::string();
         ::close(ready[0]);
         StreamSessionInfo info;
-        if (ok) {
-            char cdc[33] = {}, cap[65] = {};
-            unsigned port = 0, w = 0, h = 0;
-            ok = std::sscanf(line.c_str(), "READY %u %u %u %32s %64s", &port, &w, &h, cdc, cap) == 5 && port > 0 &&
-                 port <= 65535;
-            info.udpPort = static_cast<std::uint16_t>(port);
-            info.width = w;
-            info.height = h;
-            info.codec = cdc;
-            info.capture = cap;
-        }
-        if (!ok) {
+        if (!parseReady(line, info)) {
             ::kill(pid, SIGKILL);
             ::waitpid(pid, nullptr, 0);
+            if (line.rfind("INACTIVE", 0) == 0)
+                return fail(ErrorCode::Cancelled, "seat0 does not show " + cfg_.display);
             log::warn(kLog, "stream.start_failed", {{"display", cfg_.display}});
             return fail(ErrorCode::Unavailable,
                         "the stream sender did not start (capture of " + cfg_.display + " failed?)");
         }
         {
             std::lock_guard lk(m_);
-            sessions_.push_back({pid, a.owner, std::chrono::steady_clock::time_point{}});
+            Session s;
+            s.pid = pid;
+            s.owner = a.owner;
+            s.unlock = unlock;
+            sessions_.push_back(std::move(s));
         }
         log::info(kLog, "stream.started",
-                  {{"pid", static_cast<std::int64_t>(pid)}, {"port", info.udpPort}, {"codec", info.codec}});
+                  {{"pid", static_cast<std::int64_t>(pid)},
+                   {"port", info.udpPort},
+                   {"codec", info.codec},
+                   {"console_policy", policy}});
         return info;
     }
 
-    void revokeOwner(const std::string& owner) override {
-        std::lock_guard lk(m_);
-        for (auto& s : sessions_)
-            if (s.owner == owner)
-                terminateLocked(s);
-    }
-    void stopAll() override {
-        std::unique_lock lk(m_);
-        for (auto& s : sessions_)
-            terminateLocked(s);
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        while (!sessions_.empty() && std::chrono::steady_clock::now() < until) {
-            reapLocked();
-            lk.unlock();
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            lk.lock();
+    // ADR 0014: asks remotewm-greeter-helper (root) to start the sender on the greeter's display. The two pipe ends
+    // travel as descriptors; the secret is written here only after the helper said OK. `why` starts with
+    // "NOT_GREETER" when seat0 does not show a greeter (then the caller streams the user's display as usual).
+    Result<StreamSessionInfo> startViaGreeterHelper(const std::string& path, StreamSessionArgs& a,
+                                                    const std::string& codec, std::uint32_t fps, std::string& why) {
+        const int sock = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        if (sock < 0 || path.size() >= sizeof addr.sun_path) {
+            if (sock >= 0)
+                ::close(sock);
+            why = "greeter helper socket";
+            return fail(ErrorCode::Unavailable, why);
         }
-        for (auto& s : sessions_)
-            ::kill(s.pid, SIGKILL);
-        for (auto& s : sessions_)
-            ::waitpid(s.pid, nullptr, 0);
-        sessions_.clear();
-    }
-    int activeSessions() const override {
-        std::lock_guard lk(m_);
-        return static_cast<int>(sessions_.size());
+        std::memcpy(addr.sun_path, path.c_str(), path.size());
+        if (::connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) {
+            ::close(sock);
+            why = "cannot connect to " + path;
+            return fail(ErrorCode::Unavailable, why);
+        }
+        int psk[2] = {-1, -1}, ready[2] = {-1, -1};
+        if (remotewm::posix::pipe(psk) != 0 || remotewm::posix::pipe(ready) != 0) {
+            for (int fd : {psk[0], psk[1], ready[0], ready[1], sock})
+                if (fd >= 0)
+                    ::close(fd);
+            why = "pipe failed";
+            return fail(ErrorCode::IoError, why);
+        }
+        const std::string req = greeterStartRequest(codec, fps, cfg_.udpPort);
+        iovec iov{const_cast<char*>(req.data()), req.size()};
+        alignas(cmsghdr) char ctrl[CMSG_SPACE(sizeof(int) * 2)] = {};
+        msghdr msg{};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = ctrl;
+        msg.msg_controllen = sizeof ctrl;
+        cmsghdr* c = CMSG_FIRSTHDR(&msg);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(sizeof(int) * 2);
+        const int pass[2] = {psk[0], ready[1]};
+        std::memcpy(CMSG_DATA(c), pass, sizeof pass);
+        const bool sent = ::sendmsg(sock, &msg, MSG_NOSIGNAL) == static_cast<ssize_t>(req.size());
+        ::close(psk[0]);
+        ::close(ready[1]);
+        std::string answer;
+        while (sent && answer.find('\n') == std::string::npos && answer.size() < 256) {
+            pollfd p{sock, POLLIN, 0};
+            if (::poll(&p, 1, 5000) <= 0)
+                break;
+            char buf[128];
+            const ssize_t n = ::recv(sock, buf, sizeof buf, 0);
+            if (n <= 0)
+                break;
+            answer.append(buf, static_cast<std::size_t>(n));
+        }
+        if (answer.rfind("OK", 0) != 0) {
+            for (int fd : {psk[1], ready[0], sock})
+                ::close(fd);
+            why =
+                answer.empty() ? std::string("no answer from the greeter helper") : answer.substr(0, answer.find('\n'));
+            return fail(ErrorCode::Unavailable, why);
+        }
+        const bool wrote = ::write(psk[1], a.secret.data(), a.secret.size()) == static_cast<ssize_t>(a.secret.size());
+        ::close(psk[1]);
+        const std::string line = wrote ? readReady(ready[0]) : std::string();
+        ::close(ready[0]);
+        StreamSessionInfo info;
+        if (!parseReady(line, info)) {
+            ::close(sock);  // the helper stops its sender
+            why = line.rfind("INACTIVE", 0) == 0 ? "NOT_GREETER the greeter went away" : "greeter sender did not start";
+            return fail(ErrorCode::Unavailable, why);
+        }
+        {
+            std::lock_guard lk(m_);
+            Session s;
+            s.helperFd = sock;
+            s.owner = a.owner;
+            s.unlock = true;
+            sessions_.push_back(std::move(s));
+        }
+        log::info(kLog, "stream.started", {{"greeter", true}, {"port", info.udpPort}, {"codec", info.codec}});
+        return info;
     }
 
-private:
-    struct Session {
-        pid_t pid;
-        std::string owner;
-        std::chrono::steady_clock::time_point termAt;  // SIGTERM sent (epoch: not yet)
-    };
     void terminateLocked(Session& s) {
         if (s.termAt == std::chrono::steady_clock::time_point{}) {
-            ::kill(s.pid, SIGTERM);
+            if (s.pid > 0)
+                ::kill(s.pid, SIGTERM);
+            if (s.helperFd >= 0)
+                ::shutdown(s.helperFd, SHUT_RDWR);  // the helper stops the greeter's sender
             s.termAt = std::chrono::steady_clock::now();
         }
     }
     void reapLocked() {
         const auto now = std::chrono::steady_clock::now();
         std::erase_if(sessions_, [&](Session& s) {
+            if (s.helperFd >= 0) {
+                pollfd p{s.helperFd, POLLIN, 0};
+                char ch;
+                if (::poll(&p, 1, 0) > 0 && ::recv(s.helperFd, &ch, 1, MSG_DONTWAIT) <= 0) {
+                    ::close(s.helperFd);
+                    log::info(kLog, "stream.ended", {{"greeter", true}});
+                    return true;
+                }
+                return false;
+            }
             int status = 0;
             if (::waitpid(s.pid, &status, WNOHANG) == s.pid) {
                 log::info(kLog, "stream.ended",
@@ -325,13 +490,13 @@ private:
             reapLocked();
             if (++tick_ % 4 == 0 && authorised_)
                 for (auto& s : sessions_)
-                    if (!authorised_(s.owner))
+                    if (!authorised_(s.owner) || (s.unlock && unlockAllowed_ && !unlockAllowed_(s.owner)))
                         terminateLocked(s);
         }
     }
 
     StreamConfig cfg_;
-    std::function<bool(const std::string&)> authorised_;
+    std::function<bool(const std::string&)> authorised_, unlockAllowed_;
     mutable std::mutex m_;
     std::condition_variable cv_;
     std::vector<Session> sessions_;
@@ -343,8 +508,14 @@ private:
 }  // namespace
 
 std::unique_ptr<IStreamService> makeProcessStreamService(StreamConfig config,
-                                                         std::function<bool(const std::string&)> authorised) {
-    return std::make_unique<ProcessStreamService>(std::move(config), std::move(authorised));
+                                                         std::function<bool(const std::string&)> authorised,
+                                                         std::function<bool(const std::string&)> unlockAllowed) {
+    return std::make_unique<ProcessStreamService>(std::move(config), std::move(authorised), std::move(unlockAllowed));
+}
+
+std::string greeterStartRequest(const std::string& codec, std::uint32_t maxFps, std::uint16_t udpPort) {
+    return "START 1 " + (validStreamCodecName(codec) ? codec : std::string("tiles-zstd")) + " " +
+           std::to_string(std::clamp<std::uint32_t>(maxFps, 1, 240)) + " " + std::to_string(udpPort) + "\n";
 }
 #endif
 

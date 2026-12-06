@@ -156,10 +156,16 @@ Result<std::uint16_t> RelayServer::start() {
         setProjectionProvider(std::move(provider), std::move(name));
     }
     if (config_.stream.enabled && !stream_)
-        stream_ = makeProcessStreamService(config_.stream, [this](const std::string& fp) {
-            auto c = store_.findController(fp);
-            return c && c->has(pb::SCOPE_STREAM);
-        });
+        stream_ = makeProcessStreamService(
+            config_.stream,
+            [this](const std::string& fp) {
+                auto c = store_.findController(fp);
+                return c && c->has(pb::SCOPE_STREAM);
+            },
+            [this](const std::string& fp) {
+                auto c = store_.findController(fp);
+                return c && c->has(pb::SCOPE_STREAM) && c->has(pb::SCOPE_UNLOCK);
+            });
     auto ctx = tls::Context::create(store_.identity(), true);
     if (!ctx)
         return std::unexpected(ctx.error());
@@ -401,7 +407,8 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
         for (int s : controller->scopes)
             h->add_granted_scopes(static_cast<pb::Scope>(s));
         for (int sc = 1; sc <= kScopeCount; ++sc)
-            if (scopeImplemented(sc) && (sc != pb::SCOPE_STREAM || (stream_ && stream_->available(nullptr))))
+            if (scopeImplemented(sc) &&
+                ((sc != pb::SCOPE_STREAM && sc != pb::SCOPE_UNLOCK) || (stream_ && stream_->available(nullptr))))
                 h->add_implemented_scopes(static_cast<pb::Scope>(sc));
         return finish("health");
     }

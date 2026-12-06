@@ -5,12 +5,16 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 #include "relay.h"
 #include "remotewm/companion_client/client.h"
@@ -411,6 +415,122 @@ TEST_F(RelayTest, StartStreamKeysTheSenderFromTheTlsExporterAndEnforcesTheScope)
     EXPECT_THAT(audit, testing::Not(HasSubstr(tls::toHex(std::span<const std::uint8_t>(
                            reinterpret_cast<const std::uint8_t*>(started->sessionSecret.view().data()), 32)))));
     streamServer.stop();  // terminates both fake senders
+}
+
+// ADR 0014: the controller's `unlock` scope picks the sender's console policy (withhold / show / handoff), and while
+// seat0 shows the greeter the session comes from remotewm-greeter-helper, which receives the two pipe ends as
+// descriptors (the secret is written only after its OK and never crosses the helper socket).
+TEST_F(RelayTest, StartStreamConsolePolicyAndGreeterHelper) {
+    const auto script = dir_ / "fake-stream-host";
+    {
+        std::ofstream f(script);
+        f << "#!/bin/sh\np=none\nwhile [ $# -gt 0 ]; do [ \"$1\" = --console-policy ] && p=$2; shift; done\n"
+             "head -c 32 <&3 >/dev/null\necho \"READY 4243 640 480 tiles-zstd policy-$p\" >&4\n"
+             "exec 3<&- 4>&-\nexec sleep 30\n";
+    }
+    std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+    // A fake greeter helper: answers NOT_GREETER once, then OK and plays the greeter's sender on the passed fds.
+    const auto sockPath = dir_ / "greeter.sock";
+    const int ls = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un sa{};
+    sa.sun_family = AF_UNIX;
+    ::strncpy(sa.sun_path, sockPath.c_str(), sizeof sa.sun_path - 1);
+    ASSERT_EQ(::bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa), 0);
+    ASSERT_EQ(::listen(ls, 4), 0);
+    std::atomic<int> requests{0};
+    std::string lastRequest;
+    std::vector<int> held;
+    std::thread helper([&] {
+        for (int i = 0; i < 2; ++i) {
+            const int c = ::accept(ls, nullptr, nullptr);
+            if (c < 0)
+                return;
+            char buf[128] = {};
+            alignas(cmsghdr) char ctrl[CMSG_SPACE(sizeof(int) * 2)] = {};
+            iovec iov{buf, sizeof buf - 1};
+            msghdr msg{};
+            msg.msg_iov = &iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = ctrl;
+            msg.msg_controllen = sizeof ctrl;
+            const ssize_t n = ::recvmsg(c, &msg, 0);
+            int fds[2] = {-1, -1};
+            if (cmsghdr* cm = CMSG_FIRSTHDR(&msg); cm && cm->cmsg_type == SCM_RIGHTS)
+                ::memcpy(fds, CMSG_DATA(cm), sizeof fds);
+            lastRequest.assign(buf, n > 0 ? static_cast<std::size_t>(n) : 0);
+            ++requests;
+            if (i == 0) {
+                const char* no = "NOT_GREETER seat0 shows a user session\n";
+                (void)!::write(c, no, ::strlen(no));
+                for (int fd : {fds[0], fds[1], c})
+                    ::close(fd);
+                continue;
+            }
+            (void)!::write(c, "OK\n", 3);
+            std::uint8_t secret[32];
+            std::size_t got = 0;
+            while (got < 32) {
+                const ssize_t r = ::read(fds[0], secret + got, 32 - got);
+                if (r <= 0)
+                    break;
+                got += static_cast<std::size_t>(r);
+            }
+            const std::string line =
+                "READY 4244 800 600 tiles-zstd greeter-" +
+                tls::toHex(tls::sha256(std::string_view(reinterpret_cast<char*>(secret), 32))).substr(0, 16) + "\n";
+            (void)!::write(fds[1], line.data(), line.size());
+            ::close(fds[0]);
+            ::close(fds[1]);
+            held.push_back(c);  // the connection lives as long as the greeter's sender
+        }
+    });
+    RelayConfig cfg;
+    cfg.name = "console-relay";
+    cfg.listenAddress = "127.0.0.1";
+    cfg.port = 0;
+    cfg.ioTimeout = std::chrono::milliseconds(2000);
+    cfg.stream.enabled = true;
+    cfg.stream.display = ":99";
+    cfg.stream.hostPath = script.string();
+    cfg.stream.maxSessions = 8;
+    cfg.stream.greeterSocket = "off";
+    auto run = [&](RelayConfig c, const std::vector<int>& scopes, const char* name) {
+        RelayServer server(c, *store_, [this] { return clock_.load(); });
+        auto port = server.start();
+        EXPECT_TRUE(port);
+        const cc::CompanionAddress addr{"127.0.0.1", port.value_or(0), std::chrono::milliseconds(8000)};
+        auto id = cc::generateIdentity(name);
+        cc::Client client(addr, *id);
+        auto code = store_->createEnrolmentCode(scopes, std::chrono::seconds(60), clock_);
+        EXPECT_TRUE(client.enrol(code.value_or(""), name));
+        cc::StartStreamRequest req;
+        req.sessionId = SessionId::generate();
+        auto started = client.startStream(req);
+        EXPECT_TRUE(started) << (started ? "" : started.error().message);
+        std::string out = started ? started->capture : std::string("failed");
+        if (started && out.rfind("greeter-", 0) == 0) {
+            EXPECT_EQ(out, "greeter-" + tls::toHex(tls::sha256(started->sessionSecret.view())).substr(0, 16));
+        }
+        if (name == std::string("unlocker-greeter")) {
+            auto h = client.health();
+            EXPECT_TRUE(h && std::ranges::count(h->implementedScopes, cc::Scope::Unlock) == 1);
+        }
+        server.stop();
+        return out;
+    };
+    EXPECT_EQ(run(cfg, {1, 13}, "viewer"), "policy-withhold");
+    EXPECT_EQ(run(cfg, {1, 13, 14}, "unlocker"), "policy-show");
+    cfg.stream.greeterSocket = sockPath.string();
+    EXPECT_EQ(run(cfg, {1, 13, 14}, "unlocker-local"), "policy-handoff");  // helper: NOT_GREETER
+    EXPECT_EQ(requests.load(), 1);
+    EXPECT_EQ(run(cfg, {1, 13}, "viewer2"), "policy-withhold") << "no unlock: the helper is never asked";
+    EXPECT_EQ(requests.load(), 1);
+    EXPECT_THAT(run(cfg, {1, 13, 14}, "unlocker-greeter"), testing::StartsWith("greeter-"));
+    EXPECT_EQ(lastRequest, greeterStartRequest("tiles-zstd", 60, 0));
+    helper.join();
+    for (int fd : held)
+        ::close(fd);
+    ::close(ls);
 }
 
 // The relay without a stream section answers Unsupported (scope granted, nothing to stream).

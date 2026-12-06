@@ -140,18 +140,22 @@ manual workaround (`docs/testing/windows-vm.md`) and does not automate it.
 - **X11 lock screen inside the user's session** (xfce4-screensaver, kscreenlocker on X11, xscreensaver,
   gnome-screensaver on Xorg): the locker is an override-redirect window on the same X server, so the existing
   `remotewm-companion` + `remotewm-stream-host` (XDamage/XShm, XTest) already show and operate it; XTest events pass
-  the locker's grabs. The companion reports the console state from logind (`LockedHint`, active session of seat0)
-  in the stream `Status` flags like Windows. Lockers that switch VT to the greeter (light-locker) show the
+  the locker's grabs. The sender reports the console state from logind (seat0's active session, `LockedHint`) and
+  the session bus (`org.freedesktop.ScreenSaver` / `org.xfce.ScreenSaver` `GetActive`, for lockers that do not set
+  `LockedHint`) in the stream `Status` flags like Windows. Lockers that switch VT to the greeter (light-locker) show the
   greeter, i.e. the case below.
 - **Greeter (LightDM / SDDM / GDM on Xorg)**: a small root system service `remotewm-greeter-helper` (socket-activated
   unix socket, group `remotewm-greeter`) that, on request of the user's `remotewm-companion` (systemd user unit with
-  linger, so it runs from boot), starts `remotewm-stream-host` against the greeter's X display with the greeter's
-  Xauthority (LightDM: `/var/run/lightdm/root/:N`; SDDM: `/var/run/sddm/…`), the PSK passed through an inherited fd
-  as today. Same identity, same listener, same `unlock` scope check (in the companion). Only when logind says seat0's
-  active session is the greeter.
-- **GNOME**: GNOME Remote Login (gnome-remote-desktop's system daemon, RDP on its own port, handing the RDP client
-  over to the user's session after login) is already a tier-0 path; it is documented and preferred over our own on
-  GNOME (checked on the GNOME VM, see "Status per OS").
+  linger, so it runs from boot), starts `remotewm-stream-host` against the greeter's X display with the `-auth` file
+  of the root-owned X server serving it (LightDM `/var/run/lightdm/root/:N`, SDDM `/var/run/sddm/…`). The companion
+  passes the session-secret and READY pipe ends as descriptors (SCM_RIGHTS) and writes the secret only after the
+  helper said OK; the sender drops to `nobody` before it touches the network. Same identity, same listener, same
+  `unlock` scope check (in the companion). Only when logind says seat0's active session is an X11 greeter. A sender
+  whose display stops being what seat0 shows ends (exit 75), the controller re-arms, and the companion picks the
+  display seat0 shows now: lock and sign-in are transitions between two senders, not a switch inside one.
+- **GNOME**: GNOME Remote Login (gnome-remote-desktop's system daemon, RDP on its own port, GDM headless login
+  sessions) is already a tier-0 path for a machine nobody is logged in to; it is documented as the GNOME path
+  (checked on the GNOME VM, see "Status per OS": it refuses while a local session of the same user runs).
 - **Wayland lock screens and greeters** (KDE Plasma 6 kscreenlocker / SDDM on kwin_wayland, GNOME Shell): no public
   API lets another process capture or inject into the locker or the greeter compositor; the RemoteDesktop/ScreenCast
   portals refuse or blank while locked by design. Not implemented; the options (a KWin plugin, KRdp — which runs in the
@@ -255,3 +259,55 @@ verifiable here (no Mac).
 ## Status per OS (as built)
 
 Filled in by the implementation below; see the sections that follow.
+
+### Linux (as built)
+
+- **Sender** (`tools/stream-host`): `console_state.{h,cpp}` (sd-login + sd-bus, libsystemd LGPL, dynamic; pure
+  `decideConsole()` unit-tested in `tools/stream-host/tests/console_state_test.cpp`), polled every 250 ms on the
+  capture thread. `--console-policy withhold|show|handoff` picks what a locked console / a greeter / another
+  session gets: `withhold` (no `unlock`): a neutral padlock placeholder frame, all input dropped, flag `withheld`;
+  `show`: an in-session locker on our display is shown and operable, a greeter elsewhere gets the placeholder;
+  `handoff`: as `show`, but when seat0 switches to a greeter the sender ends (exit 75) so the controller re-arms
+  through the helper. `--greeter` (helper-started): ends once seat0 shows a user session. `--run-as USER` drops
+  privileges after the X connections are open.
+- **Companion** (`apps/companion/server/stream_service.cpp`): scope `unlock` implemented (`health` lists it when
+  the stream is available); policy from the controller's `unlock`; with `unlock` and the helper socket present
+  (`stream.greeter_socket`, default `/run/remotewm-greeter.sock`, `off` disables) it asks the helper first and falls
+  back to the user's display on `NOT_GREETER`. A fixed `udp_port` now serves one session at a time (a re-arm
+  replaces it, as on Windows). Revoking `unlock` ends that controller's sessions within ~2 s.
+- **Helper** (`tools/stream-host/greeter_helper.cpp`, units `apps/companion/packaging/remotewm-greeter-helper.{socket,service}`):
+  peer is root or in group `remotewm-greeter` (socket mode 0660 + `SO_PEERCRED`/`getgrouplist`), seat0's active
+  session must be an X11 greeter, the X authority must be a root-owned, not group/world-writable `-auth` file of a
+  root X server; tile codecs only; at most 2 greeter streams; the connection lives as long as the sender.
+- **Worker** (`workers/stream`): repeats the last console state after CONNECTED (core resets it on connect, and the
+  first Status usually arrives during the handshake).
+- **Verified on the XFCE VM** (Xubuntu 26.04, LightDM 1.32 + lightdm-gtk-greeter, X11; companion as a user unit with
+  linger, helper socket-activated; controller = remotewm-core + offscreen remotewm-shell in the remotewm-stream
+  image, `tests/vm/linux/unlock-client.sh`; screenshots in `/mnt/data/RemoteWM/vm/shots/`):
+  - user desktop through the stream, console `user` (`xfce-unlock-01-user.png`);
+  - `dm-tool lock` (what `xflock4` does without a locker): the user-display sender ends, ~6 s later the greeter's
+    lock screen is shown through the helper, console `locked` (`xfce-unlock-02-locked.png`); the password typed in
+    RemoteWM unlocks it and the stream returns to the user's display, console `user` (`xfce-unlock-04-unlocked.png`);
+  - a second controller without `unlock`: padlock placeholder, console `withheld`, its typed text never reached the
+    greeter (`xfce-unlock-05-withheld.png`, `xfce-unlock-06-greeter-after-viewer.png` shows the empty field);
+  - reboot with autologin off: the boot greeter ("Log In"), console `logon` (`xfce-unlock-07-boot-greeter.png`);
+    signing in through RemoteWM brings up the session and the stream follows it (`xfce-unlock-09-signed-in.png`);
+  - in-session locker (xfce4-screensaver, installed for the test): detected through `org.xfce.ScreenSaver`
+    (`LockedHint` stays `no`), shown on our own display and unlocked by typing (`xfce-unlock-10-screensaver-locked.png`,
+    `xfce-unlock-11-screensaver-unlocked.png`).
+  The VM was restored afterwards (autologin, packages, units, group, linger, forwards).
+- **KDE VM** (Kubuntu 26.04, Plasma 6.6.7 Wayland, SDDM 0.21 with `DisplayServer=wayland`, greeter on
+  `kwin_wayland --no-lockscreen`; no Xorg server installed): not supported. The Wayland greeter offers no capture or
+  injection to another process (the helper refuses it: "only X11 greeters can be streamed"); kscreenlocker draws in
+  KWin, and the portals do not serve another client while locked. KRdp could not be judged here: its frames were
+  black for xfreerdp3 both locked and unlocked (the H.264-only KRdp vs H.264-less FreeRDP finding of
+  `docs/testing/linux-vms.md`). Feasible routes, not built: SDDM `DisplayServer=x11` (+ xserver-xorg) makes the
+  greeter work with the helper; a Plasma X11 session's kscreenlocker answers `org.freedesktop.ScreenSaver` on
+  `/ScreenSaver` (handled, unverified); a KWin plugin/effect for the Wayland lock screen.
+- **GNOME VM**: GNOME Remote Login (port 13395) shows GDM through RDP (`gnome-remote-login-greeter.png`); signing in
+  as `rws` while the autologin session of `rws` runs ends at GDM's "Session Already Running … log out from the local
+  session or force stop it" (`gnome-remote-login-signed-in.png`): Remote Login is the GNOME path for a machine that
+  is up but nobody is logged in to; it does not unlock an existing local session. A GNOME lock screen on Wayland is
+  out of reach as above.
+- **Not done (Linux)**: phase 2 (`logon`) is not implemented; the greeter on Wayland; GDM on Xorg runs its X server
+  as `gdm` (rootless), which the helper's root-owned check refuses (untested); the awareness banner on the greeter.

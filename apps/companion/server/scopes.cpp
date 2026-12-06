@@ -33,9 +33,10 @@ int scopeFromName(std::string_view name) noexcept {
             return i;
     return 0;
 }
-// health, relay.wake, vdesktop.enumerate, vdesktop.project, voutput.manage, seamless, stream.
+// health, relay.wake, vdesktop.enumerate, vdesktop.project, voutput.manage, seamless, stream, unlock (ADR 0014: the
+// lock screen / greeter through the stream; logon is not implemented on Linux).
 bool scopeImplemented(int scope) noexcept {
-    return scope == 1 || scope == 2 || (scope >= 9 && scope <= 13);
+    return scope == 1 || scope == 2 || (scope >= 9 && scope <= 14);
 }
 
 Result<std::vector<int>> parseScopeList(std::string_view list) {

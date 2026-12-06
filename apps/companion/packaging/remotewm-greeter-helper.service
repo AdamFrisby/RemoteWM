@@ -1,0 +1,17 @@
+# ADR 0014 (Linux): starts remotewm-stream-host on the display manager's X11 greeter display (LightDM, SDDM, GDM on
+# Xorg) for the user's remotewm-companion, only while logind says seat0 shows that greeter. Runs as root only to read
+# the greeter's X authority; the sender drops to `nobody` before it touches the network. See
+# tools/stream-host/greeter_helper.cpp.
+[Unit]
+Description=RemoteWM greeter helper (sign-in / lock screen through the RemoteWM stream)
+Requires=remotewm-greeter-helper.socket
+
+[Service]
+Type=simple
+ExecStart=@REMOTEWM_BINDIR@/remotewm-greeter-helper --run-as nobody
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native

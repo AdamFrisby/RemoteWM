@@ -281,6 +281,30 @@ Fixed upstream during this run (verified on `840cfc7`): `--allow-unencrypted` no
 `insecure_transport_refused`); remote→controller copies of lazy RDP offers are fetched (before: counter
 `controller_clipboard_paste_content_not_fetched`, nothing arrived from xrdp or grd); CLI `--clipboard`.
 
+## Lock screen and sign-in before login (ADR 0014)
+
+`tests/vm/linux/unlock-client.sh` runs an isolated remotewm-core (+ offscreen remotewm-shell) in the remotewm-stream
+image, enrolled with a VM's `remotewm-companion` (code from `remotewm-companion enrol-code` over SSH, on stdin) and
+shows the VM's console through the RemoteWM stream. Passwords typed into the remote lock / sign-in screen go through
+`shot-stdin` (script steps on stdin; the password is `cat` from its secret file into a `text` step), never argv.
+
+Setup used on the XFCE VM (all of it removed again afterwards): binaries in `/usr/local/lib/remotewm` (root-owned;
+the build's FFmpeg / ngtcp2 / OpenH264 libraries in `lib/` + an `ld.so.conf.d` entry), the companion as a user unit
+with `loginctl enable-linger rws` and `"stream": {"enabled": true, "display": ":0", "udp_port": 47811}`, the greeter
+helper's socket + service, group `remotewm-greeter` (rws a member; takes effect after the user manager restarts, e.g.
+a reboot), QMP forwards `hostfwd_add tcp:127.0.0.1:13460-:47810` and `udp:127.0.0.1:47811-:47811`. Lock with
+`DISPLAY=:0 XDG_SEAT_PATH=/org/freedesktop/DisplayManager/Seat0 dm-tool lock` (xflock4 without a locker); boot to the
+greeter by moving `/etc/lightdm/lightdm.conf.d/50-rws-autologin.conf` aside.
+
+| Desktop | Lock screen through RemoteWM | Sign-in after boot | Notes |
+|---|---|---|---|
+| XFCE (X11, LightDM) | ✔ `dm-tool lock` greeter via the helper; ✔ xfce4-screensaver in-session | ✔ LightDM greeter, signed in by typing, stream follows into the session | controller without `unlock`: placeholder, input dropped |
+| KDE Plasma 6.6 (Wayland, SDDM Wayland) | ✘ not reachable (KWin lock screen) | ✘ Wayland greeter refused | SDDM `DisplayServer=x11` would make the helper usable (not installed: no Xorg) |
+| GNOME 50 (Wayland, GDM) | ✘ not reachable | GNOME Remote Login (13395): GDM shown; refuses while a local session of the user runs | the GNOME path for a machine nobody is logged in to |
+
+Details and screenshot names: ADR 0014 "Linux (as built)"; screenshots in `/mnt/data/RemoteWM/vm/shots/xfce-unlock-*`,
+`gnome-remote-login-*`, `kde-krdp-*`, `kde-console-locked.png`.
+
 ## Assessment: what a Wayland-native Linux `remotewm-host` needs, per desktop
 
 The X11 agent covers XWayland apps only (Desktop mode on Plasma/GNOME today = xterm-class apps; Kate, Konsole,

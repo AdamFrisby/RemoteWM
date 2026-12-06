@@ -9,26 +9,47 @@
 //                         [--pace-mbps N]               [--video-streams] [--input-datagrams]
 //                   [--ready-fd N]   write "READY <udp-port> <width> <height> <codec> <capture>\n" once listening
 //                   [--session]      serve one client, exit when it is gone (or never arrives)
+//                   [--console-policy show|withhold|handoff] [--greeter] [--run-as USER]   (ADR 0014, below)
+//
+// Console state (ADR 0014): the sender reports what seat0 shows (logind; console_state.h) in the stream's Status flags.
+//   withhold  the controller lacks scope `unlock`: while the session is locked or seat0 shows a greeter / another
+//             session, a neutral placeholder is sent instead of pixels and all input is dropped (flag Withheld);
+//   show      (`unlock`, no greeter helper) an in-session locker on our display is shown and operable; when seat0
+//             shows a greeter on another display, the placeholder is sent and input dropped;
+//   handoff   (`unlock`, remotewm-greeter-helper available) as show, but when seat0 switches to a greeter the session
+//             ends, so the controller re-arms and the companion asks the helper for the greeter's display. At start,
+//             "INACTIVE <view>" is written to the ready fd (exit 75) when seat0 does not show our display.
+//   --greeter the helper's sender on the greeter's display: ends (exit 75) once seat0 shows something else (signed in).
+//   --run-as  drop to this user after the X connections are open (the helper starts us as root to read the greeter's
+//             X authority; nothing network-facing runs as root).
 //
 // Secrets: the 32-byte session secret comes from a key file (0600, lab) or an inherited pipe (--psk-fd, the
 // companion), never from argv or the environment. Threads and policies: libs/stream/include/remotewm/stream/sender.h.
+#include <grp.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
 
+#include "console_state.h"
 #include "remotewm/stream/codec.h"
 #include "remotewm/stream/sender.h"
 #include "remotewm/stream/session.h"
 #include "remotewm/stream/transport_factory.h"
+#include "remotewm/stream/wire.h"
 #include "x11_capture.h"
 
 using namespace remotewm;
 using namespace remotewm::stream;
+using remotewm::streamhost::ConsoleDecision;
+using remotewm::streamhost::ConsoleProbe;
+using remotewm::streamhost::ConsoleView;
 using remotewm::streamhost::X11Capture;
 using remotewm::streamhost::X11Injector;
 
@@ -42,7 +63,12 @@ struct Options {
     SenderOptions send;
     std::string pskFile;
     int pskFd = -1, readyFd = -1;
+    std::string consolePolicy = "show";  // show | withhold | handoff (ADR 0014)
+    bool greeter = false;
+    std::string runAs;
 };
+constexpr int kExitConsoleMoved = 75;
+std::atomic<bool> gConsoleMoved{false};
 
 bool parseHostPort(const std::string& s, std::string& host, std::uint16_t& port) {
     const auto c = s.rfind(':');
@@ -107,6 +133,123 @@ private:
     X11Capture& c_;
 };
 
+// ADR 0014: console state + policy around the X11 capture (see the header). Runs on the capture thread; inputOk is
+// read by the network thread's injector.
+class ConsoleSource final : public CaptureSource {
+public:
+    ConsoleSource(CaptureSource& in, const Options& o, std::atomic<bool>& inputOk)
+        : in_(in), policy_(o.consolePolicy), greeter_(o.greeter), display_(o.display), inputOk_(inputOk) {
+        poll(true);
+    }
+    std::uint32_t width() const override { return in_.width(); }
+    std::uint32_t height() const override { return in_.height(); }
+    bool pump() override {
+        poll(false);
+        const bool inner = in_.pump();  // always drained: X events must not pile up while the placeholder shows
+        return placeholder_ ? phDirty_ : inner;
+    }
+    bool damagePending() const override { return placeholder_ ? phDirty_ : in_.damagePending(); }
+    std::uint64_t firstDamageNs() const override { return placeholder_ ? phNs_ : in_.firstDamageNs(); }
+    void markAllDamaged() override {
+        in_.markAllDamaged();
+        phDirty_ = true;
+        phNs_ = nowNs();
+    }
+    std::vector<Rect> capture(bool& full) override {
+        if (!placeholder_)
+            return in_.capture(full);
+        full = true;
+        phDirty_ = false;
+        phNs_ = 0;
+        paintPlaceholder();
+        return {};
+    }
+    const std::uint8_t* frame() const override { return placeholder_ ? ph_.data() : in_.frame(); }
+    std::uint32_t stride() const override { return placeholder_ ? width() * 4 : in_.stride(); }
+    std::optional<CursorImage> takeCursorShape() override {
+        return placeholder_ ? std::nullopt : in_.takeCursorShape();
+    }
+    bool pointer(std::int32_t& x, std::int32_t& y) override { return in_.pointer(x, y); }
+    bool cursorVisible() const override { return !placeholder_ && in_.cursorVisible(); }
+    void wait(std::uint64_t ns, const Waker& w) override { in_.wait(std::min<std::uint64_t>(ns, 250'000'000ull), w); }
+    std::string describe() const override { return in_.describe(); }
+    bool geometryChanged() override { return in_.geometryChanged(); }
+    std::uint8_t consoleFlags() const override { return flags_; }
+    ConsoleDecision decision() const { return last_; }
+
+private:
+    void poll(bool force) {
+        const std::uint64_t now = nowNs();
+        if (!force && now - lastPollNs_ < 250'000'000ull)
+            return;
+        lastPollNs_ = now;
+        last_ = streamhost::decideConsole(probe_.read(!greeter_), ::getuid(), display_, greeter_);
+        const bool notOurScreen = greeter_ ? last_.view != ConsoleView::Greeter
+                                           : (last_.view == ConsoleView::Greeter || last_.view == ConsoleView::Other);
+        bool placeholder = false;
+        std::uint8_t flags = last_.flags;
+        if (policy_ == "withhold" && (last_.flags & kStatusSecureDesktop)) {
+            placeholder = true;
+            flags |= kStatusWithheld;
+        } else if (notOurScreen && last_.view != ConsoleView::Unknown) {
+            placeholder = true;
+            // handoff / greeter: the controller re-arms and lands on the display seat0 shows now.
+            if (!force && (greeter_ || (policy_ == "handoff" && last_.view == ConsoleView::Greeter))) {
+                gConsoleMoved = true;
+                gStop = true;
+            }
+        }
+        if (placeholder != placeholder_) {
+            placeholder_ = placeholder;
+            markAllDamaged();
+        }
+        inputOk_ = !placeholder;
+        flags_ = flags;
+    }
+    // Neutral, content-free frame: dark background and a padlock drawn from rectangles (no fonts on the sender).
+    void paintPlaceholder() {
+        const std::uint32_t w = width(), h = height();
+        ph_.assign(std::size_t{w} * h * 4, 0);
+        for (std::size_t i = 0; i < ph_.size(); i += 4) {
+            ph_[i] = 0x2a;
+            ph_[i + 1] = 0x24;
+            ph_[i + 2] = 0x20;
+            ph_[i + 3] = 0xff;
+        }
+        auto rect = [&](std::int64_t x0, std::int64_t y0, std::int64_t x1, std::int64_t y1) {
+            for (std::int64_t y = std::max<std::int64_t>(0, y0); y < std::min<std::int64_t>(h, y1); ++y)
+                for (std::int64_t x = std::max<std::int64_t>(0, x0); x < std::min<std::int64_t>(w, x1); ++x) {
+                    auto* p = &ph_[(static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)) * 4];
+                    p[0] = p[1] = p[2] = 0x90;
+                }
+        };
+        const std::int64_t cx = w / 2, cy = h / 2, u = std::max<std::int64_t>(4, std::min(w, h) / 40);
+        rect(cx - 4 * u, cy - u, cx + 4 * u, cy + 5 * u);      // body
+        rect(cx - 3 * u, cy - 5 * u, cx - 2 * u, cy - u);      // shackle left
+        rect(cx + 2 * u, cy - 5 * u, cx + 3 * u, cy - u);      // shackle right
+        rect(cx - 3 * u, cy - 6 * u, cx + 3 * u, cy - 5 * u);  // shackle top
+    }
+
+    CaptureSource& in_;
+    std::string policy_;
+    bool greeter_;
+    std::string display_;
+    std::atomic<bool>& inputOk_;
+    ConsoleProbe probe_;
+    ConsoleDecision last_;
+    std::uint64_t lastPollNs_ = 0, phNs_ = 0;
+    bool placeholder_ = false, phDirty_ = true;
+    std::uint8_t flags_ = 0;
+    std::vector<std::uint8_t> ph_;
+};
+
+bool dropPrivileges(const std::string& user) {
+    const passwd* pw = ::getpwnam(user.c_str());
+    if (!pw)
+        return false;
+    return ::setgroups(0, nullptr) == 0 && ::setgid(pw->pw_gid) == 0 && ::setuid(pw->pw_uid) == 0 && ::setuid(0) != 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -166,6 +309,14 @@ int main(int argc, char** argv) {
             o.net.quic.inputDatagrams = true;
         else if (a == "--verbose")
             o.send.verbose = true;
+        else if (a == "--console-policy") {
+            o.consolePolicy = next();
+            if (o.consolePolicy != "show" && o.consolePolicy != "withhold" && o.consolePolicy != "handoff")
+                return usage();
+        } else if (a == "--greeter")
+            o.greeter = true;
+        else if (a == "--run-as")
+            o.runAs = next();
         else
             return usage();
     }
@@ -204,6 +355,27 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "remotewm-stream-host: %s\n", inj.error().message.c_str());
         return 3;
     }
+    if (!o.runAs.empty() && !dropPrivileges(o.runAs)) {
+        std::fprintf(stderr, "remotewm-stream-host: cannot drop privileges to %s\n", o.runAs.c_str());
+        return 3;
+    }
+    X11Source x11(**cap);
+    std::atomic<bool> inputOk{true};
+    ConsoleSource source(x11, o, inputOk);
+    {  // ADR 0014: started for a display seat0 does not show (handoff / greeter): say so instead of serving it.
+        const auto d = source.decision();
+        const bool wrong = o.greeter ? d.view != ConsoleView::Greeter
+                                     : (o.consolePolicy == "handoff" && d.view == ConsoleView::Greeter);
+        if (wrong) {
+            std::fprintf(stderr, "remotewm-stream-host: seat0 does not show %s; not serving it\n", o.display.c_str());
+            if (o.readyFd >= 0) {
+                const char* line = d.view == ConsoleView::Greeter ? "INACTIVE greeter\n" : "INACTIVE other\n";
+                (void)!::write(o.readyFd, line, std::strlen(line));
+                ::close(o.readyFd);
+            }
+            return kExitConsoleMoved;
+        }
+    }
     std::unique_ptr<Transport> tr;
     std::uint16_t boundPort = o.net.port;
     if (o.net.kind == "udp") {
@@ -228,17 +400,19 @@ int main(int argc, char** argv) {
                  o.net.host.c_str(), boundPort, t.describe().c_str());
     if (o.readyFd >= 0) {
         char line[160];
-        const int n = std::snprintf(line, sizeof line, "READY %u %u %u %s x11-xdamage-xshm\n", boundPort,
-                                    (*cap)->width(), (*cap)->height(), codecName(o.send.enc.codec));
+        const int n =
+            std::snprintf(line, sizeof line, "READY %u %u %u %s %s\n", boundPort, (*cap)->width(), (*cap)->height(),
+                          codecName(o.send.enc.codec), o.greeter ? "x11-xdamage-xshm-greeter" : "x11-xdamage-xshm");
         (void)!::write(o.readyFd, line, static_cast<std::size_t>(n));
         ::close(o.readyFd);
     }
 
-    X11Source source(**cap);
     X11Injector& injector = **inj;
     const auto exit = runSender(
         t, source,
         [&](const InputEvent& e) {
+            if (!inputOk && e.kind != InputKind::ReleaseAll)
+                return;  // ADR 0014: nothing reaches a screen this controller may not see (or that is not on seat0)
             switch (e.kind) {
                 case InputKind::Key:
                     injector.key(static_cast<std::uint32_t>(e.a), static_cast<std::uint32_t>(e.b), e.pressed);
@@ -256,6 +430,9 @@ int main(int argc, char** argv) {
             injector.flush();
         },
         o.send, gStop);
-    std::fprintf(stderr, "remotewm-stream-host: ended (%s)\n", toString(exit));
+    std::fprintf(stderr, "remotewm-stream-host: ended (%s%s)\n", toString(exit),
+                 gConsoleMoved ? ", the console moved to another display" : "");
+    if (gConsoleMoved)
+        return kExitConsoleMoved;
     return exit == SenderExit::Stopped || exit == SenderExit::PeerGone ? 0 : 1;
 }

@@ -57,6 +57,9 @@ message StreamSection {
   string codec = 5;            // default codec (default tiles-zstd)
   uint32 max_sessions = 6;     // concurrent stream sessions (default 2)
   uint32 max_fps = 7;          // default 60
+  // ADR 0014 (Linux): unix socket of remotewm-greeter-helper, used for controllers granted `unlock` while seat0 shows
+  // the display manager's greeter. "" = /run/remotewm-greeter.sock when it exists; "off" = never.
+  string greeter_socket = 8;
 }
 
 // $XDG_CONFIG_HOME/remotewm-companion/config.json

@@ -158,6 +158,7 @@ Result<RelayConfig> RelayConfig::fromJson(const std::string& text) {
         c.stream.enabled = sc.enabled();
         c.stream.display = sc.display();
         c.stream.hostPath = sc.host_path();
+        c.stream.greeterSocket = sc.greeter_socket();
         if (sc.udp_port() > 65535)
             return fail(ErrorCode::InvalidArgument, "config: stream.udp_port out of range");
         c.stream.udpPort = static_cast<std::uint16_t>(sc.udp_port());

@@ -27,6 +27,7 @@ struct StreamConfig {
     bool enabled = false;
     std::string display;        // Linux: X display (default $DISPLAY of the companion)
     std::string hostPath;       // Linux: remotewm-stream-host (default: next to the running executable)
+    std::string greeterSocket;  // Linux, ADR 0014: remotewm-greeter-helper ("" = default path if present, "off")
     std::uint16_t udpPort = 0;  // 0 = ephemeral
     std::string codec = "tiles-zstd";
     int maxSessions = 2;
@@ -74,8 +75,14 @@ bool validStreamCodecName(const std::string& name) noexcept;
 // Linux: spawns `remotewm-stream-host --display D --listen 0.0.0.0:PORT --session --psk-fd 3 --ready-fd 4 ...` per
 // session (secret through fd 3, "READY <port> <w> <h> <codec> <capture>" back on fd 4), reaps it, and kills the
 // sessions of a controller for which `authorised(owner)` turns false (checked every ~2 s).
-std::unique_ptr<IStreamService> makeProcessStreamService(StreamConfig config,
-                                                         std::function<bool(const std::string& owner)> authorised);
+// ADR 0014: `unlockAllowed(owner)` (scope unlock) picks the sender's console policy: without it a locked session /
+// a greeter is withheld (placeholder, no input); with it the lock screen is shown, and while seat0 shows the display
+// manager's greeter the session is started by remotewm-greeter-helper on the greeter's display (when installed).
+std::unique_ptr<IStreamService> makeProcessStreamService(
+    StreamConfig config, std::function<bool(const std::string& owner)> authorised,
+    std::function<bool(const std::string& owner)> unlockAllowed = {});
+// The greeter helper's request line (exposed for tests): "START 1 <codec> <max-fps> <udp-port>\n".
+std::string greeterStartRequest(const std::string& codec, std::uint32_t maxFps, std::uint16_t udpPort);
 #endif
 
 }  // namespace remotewm::companion
