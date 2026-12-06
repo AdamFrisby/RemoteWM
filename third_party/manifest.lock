@@ -241,6 +241,14 @@
       "linkage": "runtime-loaded: dynamic dependency of the LGPL libavcodec only (libopenh264 wrapper), never linked by RWS code; a shipping install must use Cisco's binary downloaded by the user (as for the FreeRDP route above)",
       "purpose": "Software H.264 encode/decode of the native stream when VAAPI is unavailable (codec h264 with --sw); the default tiles codec does not need it",
       "scope": "user-installed"
+    },
+    {
+      "name": "libsodium, zstd, LZ4 (rws-host.exe, mingw static)",
+      "version": "libsodium 1.0.20 (github jedisct1/libsodium 1.0.20-RELEASE), zstd 1.5.7 (github facebook/zstd v1.5.7, MT and legacy off), LZ4 1.10.0 (github lz4/lz4 v1.10.0); built in the last layer of docker/mingw.Dockerfile",
+      "license": "ISC; BSD-3-Clause (zstd's BSD option of its dual licence); BSD-2-Clause (LZ4 library)",
+      "linkage": "static (rws-host.exe)",
+      "purpose": "Native stream sender inside rws-host on Windows (ADR 0013): AEAD UDP transport (libsodium), lossless tile codec (zstd, LZ4)",
+      "scope": "shipping"
     }
   ]
 }

@@ -8,6 +8,34 @@ Reproduce everything with `scripts/latency.sh` (full matrix, about 2 h) or `scri
 are written to `/mnt/data/RemoteWM/latency/<date>/` (`results/summary.csv|json`, `added.csv|json`,
 `samples.csv`, PNG charts). The lab is in `tools/latency-lab/`.
 
+## Native stream (ADR 0013) through rws-shell vs VNC and RDP, LAN (2026-12-06)
+
+Run `2026-12-06_stream-integration-lan` (`/mnt/data/RemoteWM/latency/`), commit 28d5568 + the stream-int build
+(`RWS_LATENCY_BASE=rws-stream RWS_LATENCY_BIN=/mnt/data/RemoteWM/build/stream-int/bin PROFILES=lan
+SERVERS="vnc xrdp stream" CLIENTS="local vncviewer xfreerdp rws-tiles" SAMPLES=300 scripts/latency.sh run`).
+`stream` is the **same Xvnc desktop** as `vnc`, plus `rws-companion` with the native stream; rws-core enrolled it
+with scope `stream`, so the VNC endpoint's tile is shown through `rws-stream-worker` (lossless zstd tiles, bespoke
+UDP keyed from the companion's TLS exporter; VNC is the fallback and was not used). Every RWS number includes the
+shell's own receive/upload/present; the native viewers draw themselves. Host load 9–19 during the run (shared).
+
+![Native stream vs VNC vs RDP, LAN](latency-stream-lan.png)
+
+| scenario (p50 / p95 ms) | **stream, rws-shell** | VNC, rws-shell | VNC, vncviewer | RDP xrdp, rws-shell | RDP xrdp, xfreerdp3 | local desktop |
+|---|---|---|---|---|---|---|
+| key echo | **6.6 / 7.7** | 14.6 / 15.5 | 9.1 / 9.4 | 12.1 / 41.6 | 7.4 / 37.7 | 0.13 / 0.21 |
+| typing burst | **6.3 / 7.0** | 15.1 / 16.1 | 9.8 / 10.0 | 24.4 / 43.4 | 18.3 / 38.9 | 0.09 / 0.17 |
+| pointer (remote-drawn) | **6.8 / 7.7** | 14.8 / 15.7 | 9.9 / 10.3 | 11.9 / 20.7 | 6.1 / 20.9 | 0.17 / 0.30 |
+| full-screen change | **19.2 / 27.2** | 45.1 / 53.6 | 37.4 / 40.4 | 76.0 / 83.2 | 70.5 / 88.5 | 1.7 / 2.0 |
+| 60 fps animation, per frame (dropped) | **5.7 / 6.5 (0 %)** | 10.3 / 14.2 (0 %) | 5.7 / 9.4 (0 %) | 14.7 / 22.7 (55 %) | 9.5 / 17.3 (54 %) | — |
+
+Reading: through the same shell, the stream answers a keystroke in **6.6 ms vs 14.6 ms over VNC and 12.1 ms
+(p95 41.6) over RDP**, and beats the native `vncviewer` (9.1 ms) and, at p95, `xfreerdp3`; full-screen changes
+take 19 ms instead of 45 (VNC) / 76 (RDP), and the 60 fps animation is delivered complete at the native viewer's
+per-frame latency. Of the 6.6 ms, the input leg is 0.7 ms (harness → core → worker → UDP → XTest) and the display
+leg 5.8 ms; the prototype's damage → ring for such an update was ~0.6 ms (ADR 0013), so ~5 ms is the shell's
+upload + present under Xvfb (the same ~5 ms that VNC through rws-shell pays over vncviewer, Phase B table below).
+The shell's present path is now the dominant term for every protocol.
+
 ## Phase B results (2026-12-06)
 
 Same lab, same LAN profile, 500 samples per cell; "before" = run `2026-12-06_1208` (commit 80e3733), "after" =

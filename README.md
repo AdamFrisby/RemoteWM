@@ -62,6 +62,14 @@ status with evidence is in [`docs/testing/traceability.md`](docs/testing/traceab
   cross-zone confirmation; every transfer is checked and audited by core (never file names). Verified with real
   drags under Xvfb (`tests/dnd-e2e/harness.sh`), not yet by a person on a live desktop.
 
+- **RemoteWM native stream** (ADR 0013): an endpoint whose `rws-companion` (Linux) or `rws-host` (Windows)
+  grants scope `stream` shows its desktop through a low-latency UDP stream instead of RDP/VNC — lossless zstd
+  tiles, keyed from the companion's mTLS channel (TLS exporter; no secret on a wire, command line or file), input
+  back over the same session, the remote cursor drawn locally. Falls back to the profile's RDP/VNC automatically
+  when the stream cannot start; `rws endpoint show` and the shell's inspector say which transport is in use and
+  why. Verified end to end on Linux X11 (tiles and Desktop mode, latency lab on a LAN profile: key echo 6.6 ms vs 14.6 ms over VNC and 12.1 ms (p95 41.6) over RDP through the same shell, full-screen change 19 ms vs 45 / 76 ms — [details](docs/performance/latency.md)) and against the
+  Windows 11 VM (DXGI Desktop Duplication in rws-host).
+
 ![Desktop mode: windows of four hosts in one window manager](docs/architecture/e2e-desktop-mode.png)
 
 Windows 11 without anything installed: RemoteApp windows in Desktop mode (the File menu is a window of its own),
@@ -80,6 +88,12 @@ files; landing marker and transfers tray), and drop by paste into a Windows 11 R
 
 ![Dropping 1 GiB onto Thunar on a Linux host](docs/architecture/e2e-dnd-linux-1gib-lazy-drop.png)
 ![Drop by paste into a Windows RemoteApp](docs/architecture/e2e-dnd-windows-remoteapp-paste.png)
+
+The RemoteWM native stream (ADR 0013): a Linux desktop as its own virtual desktop in Desktop mode, and Windows 11
+through rws-host (DXGI capture) in a tile, with the last line typed through the stream.
+
+![A Linux desktop through the native stream in Desktop mode](docs/architecture/e2e-stream-desktop-mode.png)
+![Windows 11 through the native stream: typing into Notepad](docs/architecture/e2e-stream-windows-notepad.jpg)
 
 ### Known gaps (not exhaustive)
 
@@ -112,6 +126,13 @@ files; landing marker and transfers tray), and drop by paste into a Windows 11 R
   scaled presentation of a window maximised for another client's larger work area is tested with the demo
   backend only. No Wayland or macOS agent: desktop mode is X11 endpoints, Windows with rws-host (tier 1) and
   RemoteApp windows.
+- Native stream (ADR 0013): bespoke UDP only (no QUIC session yet, no TCP fallback when UDP is blocked), no
+  congestion/rate controller (fine on a LAN, not yet for Wi-Fi/WAN), lossless tiles only in the product path
+  (hardware video is in the library but not selected automatically), no resize/multi-monitor/audio/clipboard over
+  the stream (clipboard and files keep using the agent / RDP / VNC channels), Wayland capture not implemented, no
+  fuzzing campaign or security review yet. A UDP port must be reachable on the endpoint (fixed `stream.udp_port`
+  for firewalls / NAT forwards). On Windows: primary monitor only, the secure desktop (UAC, lock) pauses capture,
+  rws-host's banner and tray do not yet count stream viewers; latency to the VM was not measured.
 - No native GPU frame sharing, profile sync or controller handoff (design milestones 4–5).
 
 ### Try it

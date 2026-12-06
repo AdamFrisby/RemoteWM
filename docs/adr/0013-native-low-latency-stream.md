@@ -1,7 +1,7 @@
 # ADR 0013: RemoteWM native low-latency stream for hosts running `rws-host`
 
-Status: proposed (2026-12-06). Builds on ADR 0011 (tiers). Numbers to be confirmed by the latency lab
-(`docs/performance/latency.md`).
+Status: accepted, integrated (2026-12-06; see "As built (integration)" at the end). Builds on ADR 0011 (tiers).
+Measured by the latency lab (`docs/performance/latency.md`).
 
 ## Context
 
@@ -299,3 +299,109 @@ in the ring (measured above). Design for the shell:
   Ephemeral X25519 gives the bespoke transport forward secrecy; QUIC has TLS 1.3's.
 * Not done: security review, fuzzing campaigns beyond the smoke run, DoS limits on hello rate, key rotation for
   very long sessions (AEAD counter is 64-bit; no practical wrap), QUIC connection migration policy.
+
+## As built (integration, 2026-12-06)
+
+The prototype became a connection type of RemoteWM. What exists, how it is keyed, and where it departs from the
+decision above.
+
+### Shape
+
+```
+rws-core ──(1) start_stream, scope `stream`, on a fresh pinned mTLS connection──► companion (rws-companion / rws-host)
+   │            both ends: PSK = TLS-Exporter("EXPORTER-rws-stream-v1", ctx = session id, 32)        │ (2) sender with the PSK
+   │ (3) Connect{companion host, UDP port}, PSK over the one-shot descriptor                         ▼     (fd 3 / memory)
+rws-stream-worker ◄════ bespoke AEAD UDP (X25519 + PSK handshake, AES-GCM/ChaCha20) ════► rws-stream-host (X11) / DXGI (rws-host)
+   │ sealed-memfd ring, FrameReady, CursorChanged (local cursor)
+rws-shell (unchanged except the transport label)
+```
+
+* **Protocol**: `PROTOCOL_RWS_STREAM = 4`; core's launcher runs `rws-stream-worker` (same argv / token / hello /
+  one-shot-credential contract as the RDP/VNC workers). The worker publishes frames into the ordinary ring and
+  `CursorChanged` (shape, hidden) for the shell's local cursor (`RemoteSurface.localCursor`,
+  `ShmFrameSource::setCursorHidden/Default`): the shell needed no stream-specific code path, only a label.
+* **Selection (decision 1)**: an endpoint whose companion granted this controller scope `stream` shows its
+  desktop through the stream, unless its profile says `stream=off` (or `desktop_session=off`). For a tier-1
+  Windows host with an RDP profile this means a console desktop **and** the rws-host windows, instead of the
+  windows only (the stream mirrors the console; no RDP login takes it over).
+* **Fallback**: anything that fails before the stream is up (companion refusal or timeout, sender start,
+  handshake, worker exit, 12 s deadline) switches that connection to the profile's own transport at once (RDP /
+  VNC, or the tier-1 agent-only path for an RDP profile), with a notification; the stream is tried again at the
+  next explicit connect. A stream that drops after it was up reconnects through the stream first.
+* **Visibility**: `EndpointStatus.display_transport` (`rws_stream | rdp | vnc | agent_only | …`),
+  `display_transport_detail` ("RemoteWM stream (connected): udp, tiles-zstd, x11-xdamage-xshm, 1920x1080", or
+  "fell back from the RemoteWM stream to VNC: companion: …"), `stream_available`, `stream_state`; shown by
+  `rws endpoint show`, the shell's inspector ("Display") and the tile chip (STREAM).
+* **Endpoint side**: scope `stream` (13) and `start_stream` in the companion protocol; shared request handler
+  (`apps/companion/server/stream_service.*`). Linux `rws-companion`: one `rws-stream-host` per session (`--psk-fd
+  3 --ready-fd 4 --session`), X11 XDamage + XShm capture, XTest input. Windows `rws-host`: in-process sender with
+  DXGI Desktop Duplication capture (dirty + move rects, GDI fallback) and desktop-level `SendInput` of set-1
+  scancodes on their own injector thread, paced around modifier changes (Windows 11 Notepad loses a Shift that
+  arrives bunched with its key) (`hosts/rws-host/windows/stream_*`). Both serve one client per session and end it
+  after 6 s of silence; revoking the scope ends the session within ~2 s. The worker carries the physical key as a
+  scancode next to the keysym, and reports a retryable disconnect when the sender has been silent for 5 s (core
+  then re-arms a session).
+* **Ports**: `stream.udp_port` 0 = ephemeral (Linux default); a fixed port (needed behind a NAT forward or a
+  per-port firewall rule; the test VM uses 7445 forwarded 1:1) serves one session at a time. The UDP flow goes to
+  the companion's address.
+* **Sender loop** extracted from the prototype into `libs/stream/sender.h` (`runSender`, `CaptureSource`,
+  `Waker`), shared by the X11 and DXGI senders; libs/stream builds for Windows (mingw) with the tile codecs and
+  the UDP transport (no FFmpeg, no QUIC there).
+
+### Keying, and the deviation from the recommendation
+
+Recommendation 1–2 above was "QUIC session (ngtcp2) for control, video on the bespoke AEAD UDP flow keyed from the
+QUIC connection's exporter". **As built, the authenticated session that keys the stream is the existing companion
+mTLS channel (TLS 1.3 over TCP, mutually pinned certificates from enrolment), and everything — video, input,
+cursor, config — runs on the bespoke AEAD UDP transport keyed from that channel's exporter.** No QUIC connection
+is opened in the product path. Why:
+
+* It needs no new trust decision and no new listening TLS endpoint: the pins already exist, scope `stream` is
+  granted at enrolment like the others, and authorisation (enrolled → scope → session limit) and keying happen on
+  the same connection, so there is no bearer token to steal or replay. The exporter binds the PSK to that TLS
+  session; the UDP handshake adds forward secrecy (ephemeral X25519) and liveness.
+* The prototype measured the bespoke transport equal to QUIC on the LAN and clearly better on lossy links, where
+  ngtcp2's CUBIC/BBRv2 stalled video and starved the reliable input stream behind it. Input on UDP already has
+  redundancy-until-acked.
+* One transport on both platforms: the Windows build needs only libsodium + zstd + lz4 (cross-built statically
+  into the mingw image), not ngtcp2 with a QUIC-capable OpenSSL.
+* Secrets never touch argv, the environment or files: core → worker over the one-shot credential descriptor;
+  companion → `rws-stream-host` over an inherited pipe; in-process on Windows. The prototype's PSK files remain
+  for the lab only.
+
+What this gives up for now (still the target of the amendment): reliable independent streams for clipboard and
+file transfer on the stream session (they stay on RDP/VNC/agent channels), connection migration, and QUIC's
+congestion control (the UDP flow's rate is configured; an app-level delay-based rate controller is still to do
+before Wi-Fi use). Re-introducing QUIC for the control plane later does not change the worker/core contract.
+
+### Measured through the product (latency lab, LAN profile, 1920x1080, 300 samples per cell)
+
+Same Xvnc desktop served three ways and shown by the same rws-shell (`docs/performance/latency.md`, run
+`2026-12-06_stream-integration-lan`); p50 / p95 ms from input to pixels on the client display:
+
+| | stream (rws-shell) | VNC (rws-shell) | VNC (vncviewer) | RDP xrdp (rws-shell) | RDP (xfreerdp3) |
+|---|---|---|---|---|---|
+| key echo | **6.6 / 7.7** | 14.6 / 15.5 | 9.1 / 9.4 | 12.1 / 41.6 | 7.4 / 37.7 |
+| typing burst | **6.3 / 7.0** | 15.1 / 16.1 | 9.8 / 10.0 | 24.4 / 43.4 | 18.3 / 38.9 |
+| pointer feedback | **6.8 / 7.7** | 14.8 / 15.7 | 9.9 / 10.3 | 11.9 / 20.7 | 6.1 / 20.9 |
+| full-screen change | **19.2 / 27.2** | 45.1 / 53.6 | 37.4 / 40.4 | 76.0 / 83.2 | 70.5 / 88.5 |
+| 60 fps anim per frame (dropped) | **5.7 / 6.5 (0 %)** | 10.3 / 14.2 (0 %) | 5.7 / 9.4 (0 %) | 14.7 / 22.7 (55 %) | 9.5 / 17.3 (54 %) |
+
+The stream halves key echo against VNC through the same shell and is faster than the native VNC viewer; ~5 ms of
+its 6.6 ms is the shell's own upload/present under Xvfb (the prototype's damage → ring was ~0.6 ms), so the next
+milliseconds are in the shell (zero-copy, present timing), not the transport. Windows (DXGI in rws-host) works
+end to end on the test VM (frames, pointer, exact typing incl. Shift and punctuation); its latency was not
+measured (QEMU user-mode UDP would dominate).
+
+### Not done yet (integration)
+
+* QUIC control session (reliable clipboard / file streams, connection migration) — deferred, see above.
+* A rate / congestion controller for the UDP flow (needed before Wi-Fi/WAN); TCP/TLS fallback through the
+  companion when UDP is blocked.
+* Codec selection beyond lossless tiles in the product path (hardware video on Linux exists in the library;
+  Windows has tiles only: no Media Foundation / AMF / NVENC / QSV); hybrid tiles + video.
+* Zero-copy in the shell (the dmabuf design above); resize, multi-monitor, audio over the stream; Wayland capture
+  (PipeWire); macOS (ScreenCaptureKit).
+* rws-host's awareness banner/tray count seamless controllers only, not stream viewers; secure desktop (UAC/lock)
+  stops DXGI capture until duplication can be re-created.
+* Security review and a real fuzzing campaign of the UDP parsers before the stream is relied on outside a LAN.
