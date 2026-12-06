@@ -4,7 +4,12 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <optional>
 #include <vector>
 
@@ -68,11 +73,98 @@ struct DesktopInjector::Impl {
     struct Held { std::vector<INPUT> up; };
     std::map<std::uint32_t, Held> held;
     std::uint32_t buttons = 0;
+    std::uint64_t keys = 0, pointers = 0, blocked = 0;  // metadata for the session log (never which keys)
+    DWORD lastError = 0;
 
-    static void send(std::vector<INPUT>& v) {
-        if (!v.empty()) ::SendInput(static_cast<UINT>(v.size()), v.data(), sizeof(INPUT));
+    // Pacing (measured on Windows 11 Notepad, which reads modifier state behind its window thread): a burst
+    // "Shift down, R, Shift up" injected back to back types 'r'. A modifier change waits >= 25 ms after the last
+    // ordinary key event, an ordinary key down >= 8 ms after the last modifier change or key down. Human typing is
+    // slower than this and is never delayed; scripted / bunched input is spread out.
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point lastOrdinary{}, lastOrdinaryDown{}, lastModifier{};
+    bool ordinarySinceModifier = false;
+    static bool isModifierScan(std::uint32_t sc) {
+        const std::uint32_t c = sc & 0xff;
+        return c == 0x2A || c == 0x36 || c == 0x1D || c == 0x38 || ((sc & 0x100) && (c == 0x5B || c == 0x5C));
+    }
+    static bool isModifierVk(WORD vk) {
+        return vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_LMENU || vk == VK_RMENU ||
+               vk == VK_LWIN || vk == VK_RWIN || vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU;
+    }
+    void pace(bool modifier, bool down) {
+        const auto now = Clock::now();
+        Clock::time_point due = now;
+        if (modifier) {
+            if (ordinarySinceModifier) due = lastOrdinary + std::chrono::milliseconds(25);
+        } else if (down) {
+            due = std::max({due, lastOrdinaryDown + std::chrono::milliseconds(8), lastModifier + std::chrono::milliseconds(8)});
+        }
+        if (due > now) std::this_thread::sleep_until(due);
+        const auto at = Clock::now();
+        if (modifier) {
+            lastModifier = at;
+            ordinarySinceModifier = false;
+        } else {
+            lastOrdinary = at;
+            ordinarySinceModifier = true;
+            if (down) lastOrdinaryDown = at;
+        }
+    }
+    // Sends keyboard events one by one, paced; other events as one batch.
+    void sendKeys(std::vector<INPUT>& v) {
+        for (auto& in : v) {
+            if (in.type == INPUT_KEYBOARD) {
+                const bool down = !(in.ki.dwFlags & KEYEVENTF_KEYUP);
+                const bool mod = (in.ki.dwFlags & KEYEVENTF_SCANCODE)
+                                     ? isModifierScan(in.ki.wScan | ((in.ki.dwFlags & KEYEVENTF_EXTENDEDKEY) ? 0x100u : 0u))
+                                     : isModifierVk(in.ki.wVk);
+                pace(mod, down);
+            }
+            std::vector<INPUT> one{in};
+            send(one);
+        }
+    }
+
+    void send(std::vector<INPUT>& v) {
+        if (v.empty()) return;
+        // Fewer events inserted than given: UIPI (elevated foreground window) or the secure desktop.
+        if (::SendInput(static_cast<UINT>(v.size()), v.data(), sizeof(INPUT)) != v.size()) {
+            ++blocked;
+            lastError = ::GetLastError();
+        }
     }
     bool shiftHeld() const { return held.count(0xffe1) || held.count(0xffe2); }
+
+    // Physical key (set-1 scancode from the controller's HID usage): injected as a scancode, so the host's layout
+    // makes the character and modifiers are just keys (RDP semantics). Held under its scancode.
+    void scancode(std::uint32_t sc, bool pressed) {
+        const std::uint32_t id = 0x80000000u | sc;
+        if (!pressed) {
+            if (auto it = held.find(id); it != held.end()) {
+                sendKeys(it->second.up);
+                held.erase(it);
+            }
+            return;
+        }
+        auto make = [&](bool down) {
+            INPUT in{};
+            in.type = INPUT_KEYBOARD;
+            in.ki.wScan = static_cast<WORD>(sc & 0xff);
+            in.ki.dwFlags = KEYEVENTF_SCANCODE | ((sc & 0x100) ? KEYEVENTF_EXTENDEDKEY : 0) | (down ? 0 : KEYEVENTF_KEYUP);
+            return in;
+        };
+        std::vector<INPUT> down;
+        if (sc & 0x200) {  // E1 (Pause): E1 1D 45 as two scancode events
+            INPUT a = make(true), b = make(true);
+            a.ki.wScan = 0x1D;
+            down = {a, b};
+        } else {
+            down = {make(true)};
+        }
+        ++keys;
+        sendKeys(down);
+        held[id] = Held{{make(false)}};
+    }
 
     void key(std::uint32_t ks, bool pressed) {
         if (!pressed) {
@@ -80,11 +172,11 @@ struct DesktopInjector::Impl {
             if (it == held.end()) {
                 if (auto k = namedKey(ks)) {
                     std::vector<INPUT> v{keyInput(k->vk, false, k->extended)};
-                    send(v);
+                    sendKeys(v);
                 }
                 return;
             }
-            send(it->second.up);
+            sendKeys(it->second.up);
             held.erase(it);
             return;
         }
@@ -129,7 +221,8 @@ struct DesktopInjector::Impl {
         } else {
             return;
         }
-        send(down);
+        ++keys;
+        sendKeys(down);
         held[ks] = Held{std::move(up)};
     }
 
@@ -160,6 +253,7 @@ struct DesktopInjector::Impl {
                 v.push_back(c);
             }
         buttons = b;
+        ++pointers;
         send(v);
     }
 
@@ -197,20 +291,73 @@ struct DesktopInjector::Impl {
     }
 };
 
+// Events are applied on a thread of their own, in order: pacing (above) must never stall the network thread.
+struct InjectorQueue {
+    std::mutex m;
+    std::condition_variable cv;
+    std::deque<stream::InputEvent> q;
+    bool quit = false;
+    std::thread t;
+};
+
 DesktopInjector::DesktopInjector(int originX, int originY) : impl_(std::make_unique<Impl>()) {
     impl_->originX = originX;
     impl_->originY = originY;
+    queue_ = std::make_unique<InjectorQueue>();
+    queue_->t = std::thread([this] {
+        std::unique_lock lk(queue_->m);
+        for (;;) {
+            queue_->cv.wait(lk, [this] { return queue_->quit || !queue_->q.empty(); });
+            if (queue_->q.empty()) return;
+            const auto e = queue_->q.front();
+            queue_->q.pop_front();
+            lk.unlock();
+            apply(e);
+            lk.lock();
+        }
+    });
 }
-DesktopInjector::~DesktopInjector() { impl_->releaseAll(); }
+DesktopInjector::~DesktopInjector() { finish(); }
+
+void DesktopInjector::finish() {
+    if (!queue_->t.joinable()) return;
+    {
+        std::lock_guard lk(queue_->m);
+        queue_->quit = true;
+    }
+    queue_->cv.notify_all();
+    queue_->t.join();  // drains what is queued first
+    impl_->releaseAll();
+}
 
 void DesktopInjector::inject(const stream::InputEvent& e) {
+    {
+        std::lock_guard lk(queue_->m);
+        if (queue_->q.size() >= 4096) return;  // a stuck desktop must not grow memory without bound
+        queue_->q.push_back(e);
+    }
+    queue_->cv.notify_one();
+}
+
+void DesktopInjector::apply(const stream::InputEvent& e) {
     switch (e.kind) {
-        case stream::InputKind::Key: impl_->key(static_cast<std::uint32_t>(e.a), e.pressed); break;
+        case stream::InputKind::Key:
+            if (e.c) impl_->scancode(e.c, e.pressed);
+            else impl_->key(static_cast<std::uint32_t>(e.a), e.pressed);
+            break;
         case stream::InputKind::PointerAbs: impl_->pointer(e.a, e.b, e.c); break;
         case stream::InputKind::Wheel: impl_->wheel(e.a, e.b); break;
         case stream::InputKind::ReleaseAll: impl_->releaseAll(); break;
     }
 }
-void DesktopInjector::releaseAll() { impl_->releaseAll(); }
+void DesktopInjector::releaseAll() {
+    stream::InputEvent e;
+    e.kind = stream::InputKind::ReleaseAll;
+    inject(e);
+}
+std::string DesktopInjector::stats() const {
+    return "keys=" + std::to_string(impl_->keys) + " pointer=" + std::to_string(impl_->pointers) + " blocked=" +
+           std::to_string(impl_->blocked) + " last_error=" + std::to_string(impl_->lastError);
+}
 
 }  // namespace rws::host::win

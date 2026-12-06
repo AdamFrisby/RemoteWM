@@ -92,11 +92,16 @@ public:
         s.thread = std::thread([sp, ox, oy] {
             ::timeBeginPeriod(1);  // 1 ms waits in the capture / network loops
             DesktopInjector injector(ox, oy);
+            std::uint64_t events = 0;
             const auto exit = stream::runSender(*sp->transport, *sp->capture,
-                                                [&injector](const stream::InputEvent& e) { injector.inject(e); }, sp->opts, sp->stop);
-            injector.releaseAll();
+                                                [&injector, &events](const stream::InputEvent& e) {
+                                                    ++events;
+                                                    injector.inject(e);
+                                                },
+                                                sp->opts, sp->stop);
+            injector.finish();
             ::timeEndPeriod(1);
-            log::info(kLog, "stream.ended", {{"reason", stream::toString(exit)}});
+            log::info(kLog, "stream.ended", {{"reason", stream::toString(exit)}, {"events", events}, {"input", injector.stats()}});
             sp->done = true;
         });
         log::info(kLog, "stream.started", {{"port", info.udpPort}, {"codec", info.codec}, {"capture", info.capture},

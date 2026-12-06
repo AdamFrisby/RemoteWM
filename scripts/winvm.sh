@@ -35,6 +35,9 @@ RDP_PORT="${WINVM_RDP_PORT:-13391}"
 SSH_PORT="${WINVM_SSH_PORT:-12222}"
 # Extra host:guest TCP forwards (rws-host companion 7443 and agent 7444).
 EXTRA_FWDS="${WINVM_EXTRA_FWDS-13443:7443 13444:7444}"  # set empty to disable
+# Extra host:guest UDP forwards: rws-host's native stream (ADR 0013, config stream.udp_port 7445). Same port number on
+# both sides because rws-host announces its own port to the controller.
+EXTRA_UDP_FWDS="${WINVM_EXTRA_UDP_FWDS-7445:7445}"
 VNC_DISPLAY="${WINVM_VNC_DISPLAY:-59}"
 OVMF_CODE="${WINVM_OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.ms.fd}"
 OVMF_VARS_TEMPLATE="${WINVM_OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.ms.fd}"
@@ -99,6 +102,7 @@ hostfwds() {
   local f="hostfwd=tcp:127.0.0.1:$RDP_PORT-:3389,hostfwd=udp:127.0.0.1:$RDP_PORT-:3389,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22"
   local p
   for p in $EXTRA_FWDS; do f+=",hostfwd=tcp:127.0.0.1:${p%%:*}-:${p##*:}"; done
+  for p in $EXTRA_UDP_FWDS; do f+=",hostfwd=udp:127.0.0.1:${p%%:*}-:${p##*:}"; done
   echo "$f"
 }
 

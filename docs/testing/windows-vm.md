@@ -49,6 +49,7 @@ std VGA. Headless: QEMU's VNC console on 127.0.0.1 and a QMP socket. Only emulat
 | 12222 | 22 | OpenSSH (key-only, `rwsadmin`, PowerShell shell) |
 | 13443 | 7443 | reserved: `rws-host` companion (the rws-host stream opens the guest firewall) |
 | 13444 | 7444 | reserved: `rws-host` agent |
+| 7445 (UDP) | 7445 | `rws-host` native stream (ADR 0013; rws-host config `"stream": {"udp_port": 7445}`; same number on both sides because rws-host announces its own port). Added to a running VM with QMP `human-monitor-command` `hostfwd_add udp:127.0.0.1:7445-:7445`; `scripts/winvm.sh start` adds it (`WINVM_EXTRA_UDP_FWDS`) |
 | 5959 | — | QEMU VNC console (display :59, no password; it shows the physical console, not RDP sessions) |
 
 ## Accounts
@@ -185,6 +186,19 @@ typing speed is never delayed. Burst-typed mixed case, symbols and held-Shift ty
 (`docs/testing/evidence/tier1-windows-notepad-text-burst-paced.png`). Typing as `VK_PACKET` was tried and
 rejected: Notepad turned bursts of them into wrong characters. Note that Notepad's own autocorrect rewrites
 `MiXeD ` to `Mixed ` (also typed slowly): not an injection problem.
+
+### Native stream to the console (ADR 0013)
+
+rws-host (config `{"port": 7443, "stream": {"enabled": true, "udp_port": 7445}}` in `rwshost`'s
+`%LOCALAPPDATA%\RWS Host\config.json`) answers `start_stream`; a controller enrolled with scope `stream`
+(`rws-host.exe --enrol --scopes health,stream` run as `rwshost`, then `rws companion enrol 127.0.0.1:13443 --code-stdin
+--scopes health,stream`) shows the console desktop through `rws-stream-worker` (UDP to 127.0.0.1:7445). Verified
+2026-12-06 from a Linux rws-core / rws-shell in the `rws-stream` container (`--network host`): DXGI Desktop
+Duplication 1280x800, tiles-zstd, the tile labelled STREAM; a click on the taskbar restores Notepad, typed text with
+Shift / punctuation arrives exact in Notepad and Windows Terminal; worker input ack ~0.4 ms, decode ~0.1 ms per frame
+over QEMU's user-mode UDP forward (evidence `/mnt/data/RemoteWM/shots/stream/win11-stream-*.png`, console
+`win11-vm-console.png`). With scope `seamless` granted as well, a tile's input that targets an agent window goes to
+the seamless agent, not the stream.
 
 ## How other tests should use it
 

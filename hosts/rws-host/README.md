@@ -29,7 +29,8 @@ Shared with `rws-companion` (made portable for this): `apps/companion/common/tls
   Windows the pair is made through a loopback listener that exists only for that call and accepts only the
   connection whose address matches our own connecting socket (`net::socketPair`). Revoking the controller or its
   scope closes open streams within ~2 s.
-- **Scopes rws-host implements: `health`, `seamless`.** `--enrol` defaults to `health,seamless` (granting `seamless`
+- **Scopes rws-host implements: `health`, `seamless`, `stream`.** `--enrol` defaults to `health,seamless,stream`
+  (granting `stream` lets the controller see the whole console desktop and type/click into it; granting `seamless`
   lets the controller read window titles and contents, type, click, launch catalogue entries and close windows
   politely). Everything else (`relay.wake`, `vdesktop.*`, …) answers `STATUS_UNSUPPORTED` and cannot be put into a
   code. Projection capabilities answer honestly "Unsupported".
@@ -65,7 +66,7 @@ Install (as the user whose desktop should be shared; no administrator rights):
       HKCU\Software\Microsoft\Windows\CurrentVersion\Run "RWS Host" (starts at logon in the desktop session),
       HKCU\...\Uninstall\RWSHost (Settings > Apps entry, uninstall string),
       writes config.json when --port is given, starts it when run from an interactive desktop.
-    rws-host.exe --enrol [--scopes health,seamless] [--ttl 600]     one-time code (also: tray menu)
+    rws-host.exe --enrol [--scopes health,seamless,stream] [--ttl 600]   one-time code (also: tray menu)
     rws-host.exe --list-controllers | --revoke FP | --fingerprint | --status   [--out FILE]
     rws-host.exe --uninstall [--purge]   stops it, removes autostart + Apps entry + program folder (--purge: also
                                          identity, controllers, config and logs)
@@ -110,5 +111,22 @@ Platform notes:
   `unsupported_version`.
 - **Console session hygiene**: the session must stay unlocked (no secure screen saver, no lock on idle) or capture
   stops. On the test VM: `rwshost` console account (autologon), screen saver off, display/standby timeouts 0.
+- **RemoteWM native stream (ADR 0013, scope `stream`)**: `start_stream` runs an in-process sender
+  (`windows/stream_*`): DXGI Desktop Duplication of the primary output (damage = dirty + move rects, pointer shape and
+  visibility from the duplication, re-duplication after desktop switches / mode changes; GDI BitBlt + 64x64 tile
+  compare when duplication is unavailable) -> lossless tiles (zstd) -> the bespoke AEAD UDP transport of `libs/stream`.
+  The session secret is the TLS exporter of the mTLS connection that asked for it (`EXPORTER-rws-stream-v1`, context =
+  the controller's session id), handed to the sender in memory and wiped; nothing secret is written or logged. Input
+  goes to the console desktop with `SendInput`: absolute pointer over the virtual desktop, buttons, wheel; keys as the
+  controller's physical keys (set-1 scancodes from its HID usages, so the host's layout makes the characters, as with
+  RDP), or by keysym when no physical key is known (virtual key of the layout, else `KEYEVENTF_UNICODE`). Injected keys
+  are paced on their own thread (a modifier change >= 25 ms after the last key, a key >= 8 ms after a modifier or key)
+  because Windows 11 Notepad otherwise loses Shift in bunched input; human typing is never delayed. Everything held is
+  released when the session ends. The sender serves one client and ends 6 s after it went silent. Config:
+  `"stream": {"enabled": true, "udp_port": 0, "codec": "tiles-zstd", "max_sessions": 2, "max_fps": 60}` (enabled by
+  default; a fixed `udp_port` serves one session at a time, a new request replaces it — use it behind NAT / port
+  forwards; the firewall rule for the program covers UDP). Video codecs need FFmpeg, which this build does not have:
+  a request for H.264 gets tiles. The awareness banner and tray reflect seamless controllers only, not stream
+  viewers (gap). Libraries: static libsodium, zstd, LZ4 (docker/mingw.Dockerfile).
 - **Not implemented**: fullscreen requests (`unsupported`), window `urgent` state, projection, wake relay,
   multi-monitor-specific work areas (the primary monitor's work area is used for maximise emulation).

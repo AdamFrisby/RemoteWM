@@ -26,17 +26,24 @@ struct DesktopCapture {
 };
 Result<DesktopCapture> openDesktopCapture();
 
-// Injects stream input events into the desktop. `originX/Y`: screen position of the captured output's top-left.
+struct InjectorQueue;
+
+// Injects stream input events into the desktop, in order, on its own thread (key pacing never stalls the network
+// thread). `originX/Y`: screen position of the captured output's top-left.
 class DesktopInjector {
 public:
     DesktopInjector(int originX, int originY);
     ~DesktopInjector();
     void inject(const stream::InputEvent& e);
     void releaseAll();
+    void finish();  // applies what is queued, releases everything, stops the thread (idempotent)
+    std::string stats() const;  // counts only (never key identities); read after the session ended
 
 private:
+    void apply(const stream::InputEvent& e);
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    std::unique_ptr<InjectorQueue> queue_;
 };
 
 std::shared_ptr<companion::IStreamService> makeWinStreamService(companion::StreamConfig cfg,
