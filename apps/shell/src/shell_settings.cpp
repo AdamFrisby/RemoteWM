@@ -53,6 +53,8 @@ void ShellSettings::load() {
         m_modifierPresets.insert(it.key(), it.value().toString());
     m_followRemote = root.value(S("seamless")).toObject().value(S("follow_remote_geometry")).toBool(false);
     m_localClipboardOffers = root.value(S("clipboard")).toObject().value(S("offer_local_copies")).toBool(true);
+    const QString mode = root.value(S("display")).toObject().value(S("mode")).toString();
+    m_displayMode = mode == S("desktop") || mode == S("tiles") ? mode : QString();
     const QJsonObject variants = root.value(S("workspace_variants")).toObject();
     for (auto it = variants.begin(); it != variants.end() && m_variants.size() < 1024; ++it) {
         const QByteArray json = QJsonDocument(it.value().toObject()).toJson(QJsonDocument::Compact);
@@ -78,6 +80,8 @@ void ShellSettings::save() const {
         {S("input"), QJsonObject{{S("hover_focus"), m_hoverFocus}, {S("swap_command_ctrl"), m_swapCommandCtrl}, {S("modifier_presets"), presets}}},
         {S("seamless"), QJsonObject{{S("follow_remote_geometry"), m_followRemote}}},
         {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers}}}};
+    if (!m_displayMode.isEmpty())
+        root.insert(S("display"), QJsonObject{{S("mode"), m_displayMode}});
     if (!variants.isEmpty())  // legacy entries not imported into rws-core yet
         root.insert(S("workspace_variants"), variants);
     QDir().mkpath(QFileInfo(m_path).absolutePath());
@@ -95,6 +99,13 @@ void ShellSettings::save() const {
         emit changed();                \
     }
 RWS_SETTER(setHighContrast, m_highContrast, bool)
+void ShellSettings::setDisplayMode(const QString& mode) {
+    if ((mode != S("desktop") && mode != S("tiles")) || mode == m_displayMode)
+        return;
+    m_displayMode = mode;
+    save();
+    emit changed();
+}
 RWS_SETTER(setReducedMotion, m_reducedMotion, bool)
 RWS_SETTER(setLargeTargetOverlay, m_largeTarget, bool)
 RWS_SETTER(setHoverFocus, m_hoverFocus, bool)

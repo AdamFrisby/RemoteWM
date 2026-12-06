@@ -62,6 +62,11 @@ bool applySettingsPlan(rdpSettings* s, const SettingsPlan& plan) {
     B(FreeRDP_SynchronousStaticChannels, true);
     B(FreeRDP_SynchronousDynamicChannels, true);
 
+    // ---- RemoteApp (RAIL, ADR 0011): loads the rail static channel; the start sequence is ours (engine.cpp) ----
+    B(FreeRDP_RemoteApplicationMode, plan.remoteApp);
+    B(FreeRDP_RemoteAppLanguageBarSupported, plan.remoteApp);
+    S(FreeRDP_RemoteApplicationProgram, {});  // never executed by FreeRDP itself
+
     // ---- multi-monitor (§25.5) ----
     const bool multimon = plan.monitors.size() > 1;
     B(FreeRDP_UseMultimon, multimon);

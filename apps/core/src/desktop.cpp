@@ -328,6 +328,7 @@ bool Core::handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::Clie
             break;
         }
         case R::kListApps: {
+            if (listRemoteApps(msg.list_apps(), r.mutable_list_apps())) break;  // agentless launcher: the pinned list
             bool deferred = false;
             auto st = listApps(c, id, msg.list_apps(), &deferred);
             if (!st) return done(st);
@@ -337,6 +338,9 @@ bool Core::handleDesktopRequest(ClientState& c, std::uint64_t id, const v1::Clie
             break;
         }
         case R::kLaunchApp: {
+            bool remoteApp = false;
+            if (auto st = launchRemoteApp(c, id, msg.launch_app(), &remoteApp); !st) return done(st);
+            if (remoteApp) return true;  // answered by the worker's RemoteAppLaunchResult
             auto st = launchApp(c, id, msg.launch_app());
             if (!st) return done(st);
             return true;  // answered by the agent's result

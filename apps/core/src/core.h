@@ -43,6 +43,8 @@ struct AgentEndpoint;
 }
 
 namespace rws::core {
+// Quotes arguments into one Windows command line (CommandLineToArgvW rules; agentless.cpp).
+std::string windowsCommandLine(const std::vector<std::string>& args);
 
 inline constexpr const char* kCoreVersion = "0.1.0";
 
@@ -245,6 +247,12 @@ struct SessionRt {
         qint64 deadlineMs = 0;
     };
     std::map<std::uint64_t, AgentPending> agentPending;
+
+    // ---- agentless tier, ADR 0011 (agentless.cpp): RDP RemoteApp
+    std::string railState;   // "" (not RDP) | off | negotiating | active | refused | fallback
+    std::string railDetail;
+    struct RailLaunch { std::uint64_t clientSerial = 0, requestId = 0; };
+    std::map<std::uint64_t, RailLaunch> railLaunches;  // worker request id -> waiting client
 
     std::uint64_t inputForwarded = 0;
     std::uint64_t inputDropped = 0;
@@ -520,6 +528,21 @@ private:
     Status launchApp(ClientState& c, std::uint64_t id, const v1::LaunchAppRequest& req);
     Status listApps(ClientState& c, std::uint64_t id, const v1::ListAppsRequest& req, bool* deferred);
     Status getWindowIcon(ClientState& c, std::uint64_t id, const v1::GetWindowIconRequest& req, bool* deferred);
+    // ---- agentless tier, ADR 0011 (agentless.cpp)
+    Status normaliseRemoteApps(v1::ConnectionProfile& p) const;
+    std::string effectiveRailMode(const SessionRt& s) const;
+    void adjustConnectForRail(SessionRt& s, v1::Connect* c);
+    bool railActive(const SessionRt& s) const;
+    void applyRailSeamless(SessionRt& s);
+    void onRailStatus(SessionRt& s, const v1::RailStatus& st);
+    void onRemoteAppLaunchResult(SessionRt& s, const v1::RemoteAppLaunchResult& r);
+    void onWorkerWindowIcon(SessionRt& s, const v1::WindowIconData& ic);
+    Status railWindowCommand(SessionRt& s, const v1::WindowCommand& wc);
+    const v1::ConnectionProfile* remoteAppProfile(const std::string& endpointKey) const;
+    bool listRemoteApps(const v1::ListAppsRequest& req, v1::ListAppsResponse* out) const;  // false: not a RemoteApp endpoint
+    Status launchRemoteApp(ClientState& c, std::uint64_t id, const v1::LaunchAppRequest& req, bool* handled);
+    void railSessionReset(SessionRt& s, const std::string& why);
+    void fillTier(const v1::Endpoint& e, v1::EndpointStatus* st) const;
     // RDP feature wiring (rdp_features.cpp): gateway pins, drive redirection, displays
     std::string gatewayPin(const std::string& profileId) const;
     Status setGatewayPin(const std::string& profileId, const std::string& fingerprint);
@@ -633,7 +656,9 @@ private:
     // desktop mode (ADR 0010)
     v1::ClientIdentity client_;                 // this controller towards seamless agents (settings client.*)
     bool clientColorIsDefault_ = true;
-    std::map<std::string, std::vector<v1::AppInfo>> appsCache_;  // launcher catalogue by endpoint id bytes
+    std::map<std::string, std::vector<v1::AppInfo>> appsCache_;
+    std::map<std::string, std::string> railFallback_;  // endpoint id -> why RemoteApp was refused (auto: full desktop)
+    std::uint64_t railLaunchSeq_ = 0;  // launcher catalogue by endpoint id bytes
     qint64 statsLeaseUntilMs_ = 0;              // GetHostStats keeps the agents' stats subscriptions alive until then
     QTimer* desktopTimer_ = nullptr;            // pending agent replies / stats lease
 };

@@ -48,6 +48,7 @@ struct SettingsPlan {
     bool autoReconnect = false;              // always false: reconnect is the caller's policy
     bool externalCertificateManagement = true;  // always true: every certificate reaches our callback
     bool ignoreCertificate = false;          // always false (§32.5)
+    bool remoteApp = false;                  // RAIL (ADR 0011): RemoteApplicationMode + language bar support
     bool operator==(const SettingsPlan&) const = default;
 };
 Result<SettingsPlan> buildSettingsPlan(const RdpConnectParams& params);

@@ -13,6 +13,7 @@
 #include "rws/base/result.h"
 #include "rws/rdp/audio.h"
 #include "rws/rdp/frame_sink.h"
+#include "rws/rdp/rail.h"
 #include "rws/rdp/types.h"
 
 namespace rws::rdp {
@@ -47,6 +48,17 @@ struct RdpCallbacks {
     // The remote is pasting a format announced with setClipboardOffer(): answer with
     // provideClipboardData(requestId, ...) within kLocalClipboardAnswerTimeout or it fails.
     std::function<void(std::uint64_t requestId, ClipFormat)> onLocalClipboardRequest;
+    // ---- RemoteApp (RAIL, ADR 0011); only with RdpConnectParams::remoteApp ----
+    // Negotiating (connected, waiting for the RAIL handshake) -> Active, or Refused (no RemoteApp channel, no
+    // handshake in time, or the initial program was refused). serverBuild from the handshake.
+    std::function<void(RailState, const std::string& detail, std::uint32_t serverBuild)> onRailState;
+    std::function<void(const std::vector<RailChange>&)> onRailWindows;
+    // Server Execute Result for railExecute(requestId) (requestId 0 = the initial program of the connect params).
+    std::function<void(std::uint64_t requestId, std::uint16_t result, std::uint32_t rawResult)> onRailExecResult;
+    // A window icon (straight-alpha BGRA, rows top to bottom, <= 64x64); its serial is the view's iconSerial.
+    std::function<void(std::uint32_t windowId, std::uint32_t serial, std::uint32_t width, std::uint32_t height,
+                       const std::vector<std::uint8_t>& bgra)>
+        onRailIcon;
 };
 
 inline constexpr std::chrono::milliseconds kLocalClipboardAnswerTimeout{8000};
@@ -107,6 +119,13 @@ public:
     // Eager convenience: offers text only and answers requests from this copy.
     Status setClipboardText(std::string_view utf8);
     Status clearClipboard();
+
+    // ---- RemoteApp (RAIL, ADR 0011). Unavailable until the RAIL handshake completed. ----
+    Status railExecute(std::uint64_t requestId, const RailExec& exec);  // validated with validateRailExec
+    Status railActivate(std::uint32_t windowId);
+    Status railSysCommand(std::uint32_t windowId, std::uint16_t command);  // rail::SC_*
+    // Moves / resizes so that the window's VISIBLE part covers visibleRect (desktop pixels).
+    Status railMoveWindow(std::uint32_t windowId, const Rect& visibleRect);
 
     static std::string freerdpVersion();        // runtime library version
     static std::string freerdpBuildVersion();   // headers this engine was compiled against

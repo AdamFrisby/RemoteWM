@@ -44,7 +44,7 @@ SCRIPT="$SCRIPT; cmd palette.open; wait 300; state palette; key Escape; wait 400
 SCRIPT="$SCRIPT; cmd security.shield; wait 300; state shield; key Return; wait 400; state unshield"
 SCRIPT="$SCRIPT; cmd input.capture.toggle; wait 400; state capture; wait 3500; state unfocused; wait 200"
 WAYLAND_DISPLAY="$SOCKET" QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software WAYLAND_DEBUG=1 \
-  timeout 60 "$SHELL_BIN" --demo --fullscreen --script "$SCRIPT" >"$WORK/shell.out" 2>"$LOG" &
+  timeout 60 "$SHELL_BIN" --demo --mode tiles --fullscreen --script "$SCRIPT" >"$WORK/shell.out" 2>"$LOG" &
 SHELL_PID=$!
 PIDS+=("$SHELL_PID")
 
@@ -71,7 +71,7 @@ between() {
 # Another client takes the focus after the capture step.
 wait_state capture
 WAYLAND_DISPLAY="$SOCKET" QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software \
-  timeout 10 "$SHELL_BIN" --demo >/dev/null 2>&1 &
+  timeout 10 "$SHELL_BIN" --demo --mode tiles >/dev/null 2>&1 &
 PIDS+=($!)
 wait_state unfocused
 sleep 0.5

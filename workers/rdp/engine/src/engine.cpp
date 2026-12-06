@@ -25,6 +25,8 @@
 #include <freerdp/client/channels.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/client/disp.h>
+#include <freerdp/client/rail.h>
+#include <freerdp/window.h>
 #include <freerdp/codec/color.h>
 #include <freerdp/crypto/certificate.h>
 #include <freerdp/error.h>
@@ -152,6 +154,26 @@ struct RdpEngine::Impl {
     };
     std::optional<PendingDisplay> pendingDisplay;
     static constexpr std::chrono::milliseconds kDisplayRequestTimeout{5000};
+    // RemoteApp (RAIL, ADR 0011), engine thread
+    RailClientContext* rail = nullptr;
+    RailWindowTracker railTracker;
+    RailState railState = RailState::Off;
+    std::uint32_t railServerBuild = 0;
+    std::chrono::steady_clock::time_point connectedAt{};
+    struct RailPendingExec {
+        std::uint64_t id = 0;
+        std::string program;
+    };
+    std::deque<RailPendingExec> railExecs;
+    bool railInitialPending = false;  // the initial program decides Active / Refused
+    struct RailIcon {
+        std::uint32_t w = 0, h = 0;
+        std::vector<std::uint8_t> bgra;
+    };
+    std::map<std::uint32_t, RailIcon> railIconCache;  // (cacheId << 16 | cacheEntry) -> icon
+    std::map<std::uint32_t, bool> railBigIcon;         // window -> has a big icon (small ones are then ignored)
+    std::uint32_t railIconSerial = 0;
+    std::uint64_t railOrdersDropped = 0;
     std::mutex abortMu;
     rdpContext* abortCtx = nullptr;  // guarded by abortMu
     // Recursive: gdi_resize() re-enters EndPaint from inside DesktopResize (deadlocked with a plain mutex
@@ -289,6 +311,19 @@ struct RdpEngine::Impl {
         ctx->update->BeginPaint = cbBeginPaint;
         ctx->update->EndPaint = cbEndPaint;
         ctx->update->DesktopResize = cbDesktopResize;
+        if (plan.remoteApp && ctx->update->window) {
+            rdpWindowUpdate* wu = ctx->update->window;
+            wu->WindowCreate = cbWindowCreate;
+            wu->WindowUpdate = cbWindowUpdate;
+            wu->WindowDelete = cbWindowDelete;
+            wu->WindowIcon = cbWindowIcon;
+            wu->WindowCachedIcon = cbWindowCachedIcon;
+            wu->NotifyIconCreate = cbNotifyIcon;
+            wu->NotifyIconUpdate = cbNotifyIcon;
+            wu->NotifyIconDelete = cbNotifyIconDelete;
+            wu->MonitoredDesktop = cbMonitoredDesktop;
+            wu->NonMonitoredDesktop = cbNonMonitoredDesktop;
+        }
 
         wipePassword();
         refreshCaps();
@@ -807,6 +842,23 @@ struct RdpEngine::Impl {
                 clip->ServerFormatDataRequest = cbClipServerFormatDataRequest;
                 clip->ServerFormatDataResponse = cbClipServerFormatDataResponse;
                 self->clip = clip;
+            } else if (std::strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0) {
+                auto* rail = static_cast<RailClientContext*>(e->pInterface);
+                rail->custom = self;
+                rail->ServerHandshake = cbRailHandshake;
+                rail->ServerHandshakeEx = cbRailHandshakeEx;
+                rail->ServerExecuteResult = cbRailExecResult;
+                rail->ServerSystemParam = cbRailSysParam;
+                rail->ServerLocalMoveSize = cbRailLocalMoveSize;
+                rail->ServerMinMaxInfo = cbRailMinMax;
+                rail->ServerLanguageBarInfo = cbRailLangBar;
+                rail->ServerGetAppIdResponse = cbRailAppId;
+                rail->ServerGetAppidResponseExtended = cbRailAppIdEx;
+                rail->ServerZOrderSync = cbRailZOrderSync;
+                rail->ServerCloak = cbRailCloak;
+                rail->ServerPowerDisplayRequest = cbRailPower;
+                rail->ServerTaskBarInfo = cbRailTaskBar;
+                self->rail = rail;
             } else {
                 // rdpgfx (software GDI pipeline) and friends are handled by the common handler
                 freerdp_client_OnChannelConnectedEventHandler(context, e);
@@ -832,6 +884,9 @@ struct RdpEngine::Impl {
                 std::lock_guard lk(self->mu);
                 self->caps.dynamicResolution = false;
                 self->caps.dispMaxMonitors = 0;
+            } else if (std::strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0) {
+                self->rail = nullptr;
+                self->railLost("RemoteApp channel closed");
             } else if (std::strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0) {
                 self->clip = nullptr;
                 self->clipReady = false;
@@ -1136,6 +1191,344 @@ struct RdpEngine::Impl {
         return CHANNEL_RC_OK;
     }
 
+
+    // ---- RemoteApp (RAIL, MS-RDPERP; ADR 0011) ----
+    void setRailState(RailState st, const std::string& detail) {
+        if (st == railState && st != RailState::Refused) return;
+        railState = st;
+        {
+            std::lock_guard lk(mu);
+            caps.remoteApp = st == RailState::Active;
+        }
+        log::info(kLog, "rdp.rail_state", {{"state", toString(st)}, {"detail", detail}, {"server_build", railServerBuild}});
+        if (cb.onRailState) cb.onRailState(st, detail, railServerBuild);
+        publishCaps();
+    }
+    void emitRail(std::vector<RailChange> cs) {
+        if (cs.empty() || !cb.onRailWindows) return;
+        cb.onRailWindows(cs);
+    }
+    void railLost(const char* why) {
+        emitRail(railTracker.clear());
+        railExecs.clear();
+        railIconCache.clear();
+        railBigIcon.clear();
+        if (railState == RailState::Active || railState == RailState::Negotiating) setRailState(RailState::Refused, why);
+    }
+    // Engine loop: no handshake in time => the server does not serve RemoteApps to us.
+    void checkRailTimeout(std::chrono::steady_clock::time_point now) {
+        if (railState != RailState::Negotiating) return;
+        if (now - connectedAt < std::chrono::milliseconds(params.railHandshakeTimeoutMs)) return;
+        setRailState(RailState::Refused, rail ? "the server opened the RemoteApp channel but never sent its handshake"
+                                              : "the server did not open the RemoteApp channel");
+    }
+    static Impl* railSelf(RailClientContext* r) { return r ? static_cast<Impl*>(r->custom) : nullptr; }
+    static std::string fromWide(const WCHAR* w, std::size_t chars) {
+        if (!w || chars == 0) return {};
+        const auto* b = reinterpret_cast<const std::uint8_t*>(w);
+        auto r = clipboardUtf16ToUtf8(std::span<const std::uint8_t>(b, chars * 2), 4096);
+        return r ? *r : std::string();
+    }
+    static std::string fromRailString(const RAIL_UNICODE_STRING& s) { return fromWide(s.string, s.length / 2); }
+
+    // Handshake / HandshakeEx: answered with the client handshake (overriding the default means sending it
+    // ourselves), then our start sequence: client status, system parameters, the initial program.
+    UINT railStart(std::uint32_t build) {
+        railServerBuild = build;
+        if (!rail) return CHANNEL_RC_OK;
+        RAIL_HANDSHAKE_ORDER hs{};
+        hs.buildNumber = 0x00001DB0;
+        UINT rc = rail->ClientHandshake(rail, &hs);
+        if (rc != CHANNEL_RC_OK) return rc;
+        RAIL_CLIENT_STATUS_ORDER st{};
+        st.flags = TS_RAIL_CLIENTSTATUS_ZORDER_SYNC | TS_RAIL_CLIENTSTATUS_GET_APPID_RESPONSE_EX_SUPPORTED;
+        rc = rail->ClientInformation(rail, &st);
+        if (rc != CHANNEL_RC_OK) return rc;
+        RAIL_LANGBAR_INFO_ORDER lb{};
+        lb.languageBarStatus = TF_SFT_HIDDEN;
+        (void)rail->ClientLanguageBarInfo(rail, &lb);
+        RAIL_SYSPARAM_ORDER sp{};
+        sp.params = SPI_MASK_SET_HIGH_CONTRAST | SPI_MASK_SET_MOUSE_BUTTON_SWAP | SPI_MASK_SET_KEYBOARD_PREF |
+                    SPI_MASK_SET_DRAG_FULL_WINDOWS | SPI_MASK_SET_KEYBOARD_CUES | SPI_MASK_SET_WORK_AREA;
+        sp.highContrast.flags = 0x7E;
+        sp.mouseButtonSwap = FALSE;
+        sp.keyboardPref = FALSE;
+        sp.dragFullWindows = TRUE;  // the server moves windows itself (no local move/size): show the content
+        sp.keyboardCues = FALSE;
+        const UINT32 w = freerdp_settings_get_uint32(settings(), FreeRDP_DesktopWidth);
+        const UINT32 h = freerdp_settings_get_uint32(settings(), FreeRDP_DesktopHeight);
+        sp.workArea.left = 0;
+        sp.workArea.top = 0;
+        sp.workArea.right = static_cast<UINT16>(std::min<UINT32>(w, 0x7FFF));
+        sp.workArea.bottom = static_cast<UINT16>(std::min<UINT32>(h, 0x7FFF));
+        rc = rail->ClientSystemParam(rail, &sp);
+        if (rc != CHANNEL_RC_OK) return rc;
+        if (!params.railInitialProgram.empty()) {
+            railInitialPending = true;
+            if (auto e = doRailExec(0, {params.railInitialProgram, params.railInitialWorkingDir, params.railInitialArguments}); !e) {
+                railInitialPending = false;
+                setRailState(RailState::Refused, "initial RemoteApp could not be sent: " + e.error().message);
+                return CHANNEL_RC_OK;
+            }
+            // Active / Refused is decided by its Execute Result.
+            return CHANNEL_RC_OK;
+        }
+        setRailState(RailState::Active, "RemoteApp handshake done");
+        return CHANNEL_RC_OK;
+    }
+    static UINT cbRailHandshake(RailClientContext* r, const RAIL_HANDSHAKE_ORDER* h) {
+        Impl* self = railSelf(r);
+        if (!self || !h) return CHANNEL_RC_OK;
+        try {
+            return self->railStart(h->buildNumber);
+        } catch (...) {
+            return CHANNEL_RC_OK;
+        }
+    }
+    static UINT cbRailHandshakeEx(RailClientContext* r, const RAIL_HANDSHAKE_EX_ORDER* h) {
+        Impl* self = railSelf(r);
+        if (!self || !h) return CHANNEL_RC_OK;
+        try {
+            return self->railStart(h->buildNumber);
+        } catch (...) {
+            return CHANNEL_RC_OK;
+        }
+    }
+    Status doRailExec(std::uint64_t id, const RailExec& e) {
+        if (auto st = validateRailExec(e); !st) return st;
+        if (!rail) return fail(ErrorCode::Unavailable, "RemoteApp channel not open");
+        if (railExecs.size() >= 32) return fail(ErrorCode::ResourceExhausted, "too many RemoteApp launches pending");
+        RAIL_EXEC_ORDER ex{};
+        ex.flags = e.workingDir.find('%') != std::string::npos ? TS_RAIL_EXEC_FLAG_EXPAND_WORKINGDIRECTORY : 0;
+        ex.RemoteApplicationProgram = e.program.c_str();
+        ex.RemoteApplicationWorkingDir = e.workingDir.empty() ? nullptr : e.workingDir.c_str();
+        ex.RemoteApplicationArguments = e.arguments.empty() ? nullptr : e.arguments.c_str();
+        if (rail->ClientExecute(rail, &ex) != CHANNEL_RC_OK) return fail(ErrorCode::IoError, "RemoteApp request could not be sent");
+        railExecs.push_back({id, e.program});
+        log::info(kLog, "rdp.rail_exec", {{"request", id}, {"alias", e.program.starts_with("||")}});
+        return {};
+    }
+    static UINT cbRailExecResult(RailClientContext* r, const RAIL_EXEC_RESULT_ORDER* res) {
+        Impl* self = railSelf(r);
+        if (!self || !res) return CHANNEL_RC_OK;
+        try {
+            self->railExecResult(*res);
+        } catch (...) {
+        }
+        return CHANNEL_RC_OK;
+    }
+    void railExecResult(const RAIL_EXEC_RESULT_ORDER& res) {
+        const std::string exe = fromRailString(res.exeOrFile);
+        // Results come back in request order; the program name confirms the pairing when the server echoes it.
+        std::optional<RailPendingExec> match;
+        for (auto it = railExecs.begin(); it != railExecs.end(); ++it)
+            if (!exe.empty() && it->program == exe) {
+                match = *it;
+                railExecs.erase(it);
+                break;
+            }
+        if (!match && !railExecs.empty()) {
+            match = railExecs.front();
+            railExecs.pop_front();
+        }
+        log::info(kLog, "rdp.rail_exec_result", {{"result", res.execResult}, {"raw", res.rawResult}, {"matched", match.has_value()}});
+        if (!match) return;
+        if (match->id == 0 && railInitialPending) {
+            railInitialPending = false;
+            const auto code = res.execResult;
+            if (code == rail::kExecHookNotLoaded || code == rail::kExecNotInAllowList || code == rail::kExecDecodeFailed)
+                setRailState(RailState::Refused, railExecResultText(code, res.rawResult));
+            else setRailState(RailState::Active, "RemoteApp handshake done");
+        }
+        if (cb.onRailExecResult) cb.onRailExecResult(match->id, res.execResult, res.rawResult);
+    }
+    static UINT cbRailSysParam(RailClientContext*, const RAIL_SYSPARAM_ORDER*) { return CHANNEL_RC_OK; }
+    static UINT cbRailLocalMoveSize(RailClientContext*, const RAIL_LOCALMOVESIZE_ORDER*) { return CHANNEL_RC_OK; }
+    static UINT cbRailMinMax(RailClientContext* r, const RAIL_MINMAXINFO_ORDER* m) {
+        Impl* self = railSelf(r);
+        if (!self || !m) return CHANNEL_RC_OK;
+        try {
+            self->emitRail(self->railTracker.setMinMax(m->windowId, m->minTrackWidth, m->minTrackHeight,
+                                                       m->maxTrackWidth, m->maxTrackHeight));
+        } catch (...) {
+        }
+        return CHANNEL_RC_OK;
+    }
+    static UINT cbRailLangBar(RailClientContext*, const RAIL_LANGBAR_INFO_ORDER*) { return CHANNEL_RC_OK; }
+    static UINT cbRailAppId(RailClientContext* r, const RAIL_GET_APPID_RESP_ORDER* a) {
+        Impl* self = railSelf(r);
+        if (!self || !a) return CHANNEL_RC_OK;
+        try {
+            std::size_t n = 0;
+            while (n < 260 && a->applicationId[n]) ++n;
+            self->emitRail(self->railTracker.setAppId(a->windowId, fromWide(a->applicationId, n)));
+        } catch (...) {
+        }
+        return CHANNEL_RC_OK;
+    }
+    static UINT cbRailAppIdEx(RailClientContext* r, const RAIL_GET_APPID_RESP_EX* a) {
+        Impl* self = railSelf(r);
+        if (!self || !a) return CHANNEL_RC_OK;
+        try {
+            const std::size_t max = 520 / sizeof(WCHAR);
+            std::size_t n = 0, m = 0;
+            while (n < max && a->applicationID[n]) ++n;
+            while (m < max && a->processImageName[m]) ++m;
+            // Prefer the executable path (stable across Store packaging); fall back to the AppUserModelID.
+            std::string id = fromWide(a->processImageName, m);
+            const std::string aumid = fromWide(a->applicationID, n);
+            if (!aumid.empty() && aumid.find('!') != std::string::npos) id = aumid;
+            if (id.empty()) id = aumid;
+            self->emitRail(self->railTracker.setAppId(a->windowID, id));
+        } catch (...) {
+        }
+        return CHANNEL_RC_OK;
+    }
+    static UINT cbRailZOrderSync(RailClientContext*, const RAIL_ZORDER_SYNC*) { return CHANNEL_RC_OK; }
+    static UINT cbRailCloak(RailClientContext*, const RAIL_CLOAK*) { return CHANNEL_RC_OK; }
+    static UINT cbRailPower(RailClientContext*, const RAIL_POWER_DISPLAY_REQUEST*) { return CHANNEL_RC_OK; }
+    static UINT cbRailTaskBar(RailClientContext*, const RAIL_TASKBAR_INFO_ORDER*) { return CHANNEL_RC_OK; }
+
+    // ---- RAIL window orders (update->window), engine thread ----
+    static std::vector<Rect> railRects(const RECTANGLE_16* rs, UINT32 n) {
+        std::vector<Rect> out;
+        if (!rs) return out;
+        const UINT32 take = std::min<UINT32>(n, kMaxRailRects + 1);  // one more than allowed: the tracker rejects it
+        out.reserve(take);
+        for (UINT32 i = 0; i < take; ++i)
+            out.push_back(Rect{rs[i].left, rs[i].top, std::max(0, rs[i].right - rs[i].left), std::max(0, rs[i].bottom - rs[i].top)});
+        return out;
+    }
+    BOOL railWindowOrder(const WINDOW_ORDER_INFO* oi, const WINDOW_STATE_ORDER* ws, bool isNew) {
+        if (!oi || !ws) return TRUE;
+        RailWindowOrder o;
+        o.windowId = oi->windowId;
+        o.fieldFlags = oi->fieldFlags;
+        o.isNew = isNew || (oi->fieldFlags & WINDOW_ORDER_STATE_NEW);
+        o.ownerWindowId = ws->ownerWindowId;
+        o.style = ws->style;
+        o.extendedStyle = ws->extendedStyle;
+        o.showState = ws->showState;
+        if (oi->fieldFlags & WINDOW_ORDER_FIELD_TITLE) o.title = fromRailString(ws->titleInfo);
+        o.clientOffsetX = ws->clientOffsetX;
+        o.clientOffsetY = ws->clientOffsetY;
+        o.clientAreaWidth = ws->clientAreaWidth;
+        o.clientAreaHeight = ws->clientAreaHeight;
+        o.windowOffsetX = ws->windowOffsetX;
+        o.windowOffsetY = ws->windowOffsetY;
+        o.windowWidth = ws->windowWidth;
+        o.windowHeight = ws->windowHeight;
+        if (oi->fieldFlags & WINDOW_ORDER_FIELD_WND_RECTS) o.windowRects = railRects(ws->windowRects, ws->numWindowRects);
+        o.visibleOffsetX = ws->visibleOffsetX;
+        o.visibleOffsetY = ws->visibleOffsetY;
+        if (oi->fieldFlags & WINDOW_ORDER_FIELD_VISIBILITY)
+            o.visibilityRects = railRects(ws->visibilityRects, ws->numVisibilityRects);
+        o.taskbarButton = ws->TaskbarButton;
+        const std::size_t droppedBefore = railTracker.droppedOrders();
+        auto cs = railTracker.apply(o);
+        if (railTracker.droppedOrders() != droppedBefore && (++railOrdersDropped % 64) == 1)
+            log::warn(kLog, "rdp.rail_order_dropped", {{"window", o.windowId}, {"total", railOrdersDropped}});
+        // Ask for the application id of every window that becomes visible (taskbar grouping, placement history).
+        for (const RailChange& c : cs)
+            if (c.kind == RailChangeKind::Added && c.view.appId.empty() && rail) {
+                RAIL_GET_APPID_REQ_ORDER req{};
+                req.windowId = c.view.id;
+                (void)rail->ClientGetAppIdRequest(rail, &req);
+            }
+        emitRail(std::move(cs));
+        return TRUE;
+    }
+    static BOOL cbWindowCreate(rdpContext* c, const WINDOW_ORDER_INFO* oi, const WINDOW_STATE_ORDER* ws) {
+        Impl* self = of(c);
+        if (!self) return TRUE;
+        try {
+            return self->railWindowOrder(oi, ws, true);
+        } catch (...) {
+            return TRUE;
+        }
+    }
+    static BOOL cbWindowUpdate(rdpContext* c, const WINDOW_ORDER_INFO* oi, const WINDOW_STATE_ORDER* ws) {
+        Impl* self = of(c);
+        if (!self) return TRUE;
+        try {
+            return self->railWindowOrder(oi, ws, false);
+        } catch (...) {
+            return TRUE;
+        }
+    }
+    static BOOL cbWindowDelete(rdpContext* c, const WINDOW_ORDER_INFO* oi) {
+        Impl* self = of(c);
+        if (!self || !oi) return TRUE;
+        try {
+            self->railBigIcon.erase(oi->windowId);
+            self->emitRail(self->railTracker.remove(oi->windowId));
+        } catch (...) {
+        }
+        return TRUE;
+    }
+    void railIcon(std::uint32_t windowId, bool big, RailIcon icon) {
+        if (!railTracker.find(windowId)) return;
+        if (!big && railBigIcon[windowId]) return;  // keep the large one
+        if (big) railBigIcon[windowId] = true;
+        const std::uint32_t serial = ++railIconSerial;
+        auto cs = railTracker.setIconSerial(windowId, serial);
+        if (cb.onRailIcon) cb.onRailIcon(windowId, serial, icon.w, icon.h, icon.bgra);
+        emitRail(std::move(cs));
+    }
+    static BOOL cbWindowIcon(rdpContext* c, const WINDOW_ORDER_INFO* oi, const WINDOW_ICON_ORDER* wi) {
+        Impl* self = of(c);
+        if (!self || !oi || !wi || !wi->iconInfo) return TRUE;
+        try {
+            const ICON_INFO& ii = *wi->iconInfo;
+            RailIconBits bits;
+            bits.bpp = ii.bpp;
+            bits.width = ii.width;
+            bits.height = ii.height;
+            bits.colorTable = std::span<const std::uint8_t>(ii.colorTable, ii.colorTable ? ii.cbColorTable : 0);
+            bits.bitsMask = std::span<const std::uint8_t>(ii.bitsMask, ii.bitsMask ? ii.cbBitsMask : 0);
+            bits.bitsColor = std::span<const std::uint8_t>(ii.bitsColor, ii.bitsColor ? ii.cbBitsColor : 0);
+            auto bgra = railIconToBgra(bits);
+            if (!bgra) return TRUE;  // unusable icon: keep the window, report no icon
+            RailIcon icon{ii.width, ii.height, std::move(*bgra)};
+            if (ii.cacheEntry != 0xFFFF && ii.cacheId != 0xFF && self->railIconCache.size() < 256)
+                self->railIconCache[(ii.cacheId << 16) | (ii.cacheEntry & 0xFFFF)] = icon;
+            self->railIcon(oi->windowId, (oi->fieldFlags & WINDOW_ORDER_FIELD_ICON_BIG) != 0, std::move(icon));
+        } catch (...) {
+        }
+        return TRUE;
+    }
+    static BOOL cbWindowCachedIcon(rdpContext* c, const WINDOW_ORDER_INFO* oi, const WINDOW_CACHED_ICON_ORDER* ci) {
+        Impl* self = of(c);
+        if (!self || !oi || !ci) return TRUE;
+        try {
+            auto it = self->railIconCache.find((ci->cachedIcon.cacheId << 16) | (ci->cachedIcon.cacheEntry & 0xFFFF));
+            if (it != self->railIconCache.end())
+                self->railIcon(oi->windowId, (oi->fieldFlags & WINDOW_ORDER_FIELD_ICON_BIG) != 0, it->second);
+        } catch (...) {
+        }
+        return TRUE;
+    }
+    static BOOL cbNotifyIcon(rdpContext*, const WINDOW_ORDER_INFO*, const NOTIFY_ICON_STATE_ORDER*) { return TRUE; }
+    static BOOL cbNotifyIconDelete(rdpContext*, const WINDOW_ORDER_INFO*) { return TRUE; }
+    static BOOL cbMonitoredDesktop(rdpContext* c, const WINDOW_ORDER_INFO* oi, const MONITORED_DESKTOP_ORDER* md) {
+        Impl* self = of(c);
+        if (!self || !oi || !md) return TRUE;
+        try {
+            std::optional<std::uint32_t> active;
+            if (oi->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ACTIVE_WND) active = md->activeWindowId;
+            std::vector<std::uint32_t> z;
+            const bool hasZ = (oi->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ZORDER) && md->windowIds;
+            if (hasZ) z.assign(md->windowIds, md->windowIds + std::min<UINT32>(md->numWindowIds, kMaxRailWindows));
+            self->emitRail(self->railTracker.setDesktop(active, hasZ ? &z : nullptr));
+        } catch (...) {
+        }
+        return TRUE;
+    }
+    static BOOL cbNonMonitoredDesktop(rdpContext*, const WINDOW_ORDER_INFO*) {
+        log::info(kLog, "rdp.rail_desktop_not_monitored");
+        return TRUE;
+    }
+
     // ---- audio (§25.8): our rdpsnd device plugin ("sys:rws"); PCM goes to the IAudioSink ----
     static RwsSndDevice* snd(rdpsndDevicePlugin* d) { return reinterpret_cast<RwsSndDevice*>(d); }
     static BOOL sndFormatSupported(rdpsndDevicePlugin*, const AUDIO_FORMAT* f) {
@@ -1404,6 +1797,8 @@ struct RdpEngine::Impl {
         }
 
         if (connected) {
+            connectedAt = std::chrono::steady_clock::now();
+            if (plan.remoteApp) setRailState(RailState::Negotiating, "waiting for the RemoteApp handshake");
             setState(ConnectionState::Connected);
             publishCaps();
             while (!stopRequested.load() && !freerdp_shall_disconnect_context(ctx)) {
@@ -1424,6 +1819,7 @@ struct RdpEngine::Impl {
                 const auto nowT = std::chrono::steady_clock::now();
                 checkDisplayTimeout(nowT);
                 checkClipboardTimeouts(nowT);
+                checkRailTimeout(nowT);
                 if (nowT - lastStats >= std::chrono::milliseconds(500)) {
                     lastStats = nowT;
                     updateByteStats();
@@ -1463,6 +1859,11 @@ struct RdpEngine::Impl {
             }
             disp = nullptr;
             clip = nullptr;
+            rail = nullptr;
+            emitRail(railTracker.clear());
+            railExecs.clear();
+            railIconCache.clear();
+            railBigIcon.clear();
             freerdp_client_context_free(ctx);
             ctx = nullptr;
             instance = nullptr;
@@ -1493,6 +1894,7 @@ struct RdpEngine::Impl {
             localOffer = {};
             caps.audioPlayback = caps.clipboardText = caps.clipboardHtml = caps.clipboardImages = false;
             caps.driveRedirection = caps.dynamicResolution = caps.multiMonitor = false;
+            caps.remoteApp = false;
             lastError = err;
         }
         setState(ConnectionState::Disconnected, err);
@@ -1834,6 +2236,67 @@ Status RdpEngine::clearClipboard() {
         d->localOffer = {};
     }
     return d->postIfConnected([d] { (void)d->clipSendFormatList(); });
+}
+
+Status RdpEngine::railExecute(std::uint64_t requestId, const RailExec& exec) {
+    if (auto st = validateRailExec(exec); !st) return st;
+    Impl* d = impl_.get();
+    if (!d->params.remoteApp) return fail(ErrorCode::Unsupported, "not a RemoteApp session");
+    return d->postIfConnected([d, requestId, exec] {
+        if (d->railState != RailState::Active) {
+            if (d->cb.onRailExecResult) d->cb.onRailExecResult(requestId, rail::kExecHookNotLoaded, 0);
+            return;
+        }
+        if (auto st = d->doRailExec(requestId, exec); !st && d->cb.onRailExecResult)
+            d->cb.onRailExecResult(requestId, rail::kExecFail, 0);
+    });
+}
+
+Status RdpEngine::railActivate(std::uint32_t windowId) {
+    Impl* d = impl_.get();
+    if (!d->params.remoteApp) return fail(ErrorCode::Unsupported, "not a RemoteApp session");
+    return d->postIfConnected([d, windowId] {
+        if (!d->rail || !d->railTracker.find(windowId)) return;
+        RAIL_ACTIVATE_ORDER a{};
+        a.windowId = windowId;
+        a.enabled = TRUE;
+        (void)d->rail->ClientActivate(d->rail, &a);
+    });
+}
+
+Status RdpEngine::railSysCommand(std::uint32_t windowId, std::uint16_t command) {
+    using namespace rail;
+    if (command != SC_MINIMIZE_ && command != SC_MAXIMIZE_ && command != SC_RESTORE_ && command != SC_CLOSE_ &&
+        command != SC_DEFAULT_ && command != SC_KEYMENU_ && command != SC_MOVE_ && command != SC_SIZE_)
+        return fail(ErrorCode::InvalidArgument, "unknown system command");
+    Impl* d = impl_.get();
+    if (!d->params.remoteApp) return fail(ErrorCode::Unsupported, "not a RemoteApp session");
+    return d->postIfConnected([d, windowId, command] {
+        if (!d->rail || !d->railTracker.find(windowId)) return;
+        RAIL_SYSCOMMAND_ORDER sc{};
+        sc.windowId = windowId;
+        sc.command = command;
+        (void)d->rail->ClientSystemCommand(d->rail, &sc);
+    });
+}
+
+Status RdpEngine::railMoveWindow(std::uint32_t windowId, const Rect& visible) {
+    if (visible.w <= 0 || visible.h <= 0 || visible.w > kRailCoordLimit || visible.h > kRailCoordLimit)
+        return fail(ErrorCode::InvalidArgument, "window size out of range");
+    Impl* d = impl_.get();
+    if (!d->params.remoteApp) return fail(ErrorCode::Unsupported, "not a RemoteApp session");
+    return d->postIfConnected([d, windowId, visible] {
+        if (!d->rail) return;
+        const auto r = d->railTracker.windowRectForVisible(windowId, visible);
+        if (!r) return;
+        RAIL_WINDOW_MOVE_ORDER m{};
+        m.windowId = windowId;
+        m.left = static_cast<INT16>(std::clamp(r->x, -32768, 32767));
+        m.top = static_cast<INT16>(std::clamp(r->y, -32768, 32767));
+        m.right = static_cast<INT16>(std::clamp(r->x + r->w, -32768, 32767));
+        m.bottom = static_cast<INT16>(std::clamp(r->y + r->h, -32768, 32767));
+        (void)d->rail->ClientWindowMove(d->rail, &m);
+    });
 }
 
 std::string RdpEngine::freerdpVersion() { return cstr(freerdp_get_version_string()); }

@@ -5,7 +5,7 @@
 set -u
 BIN="${1:-build/shell/bin/rws-shell}"
 OUT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-shot() { local name=$1 script=$2; shift 2; "$BIN" --demo --screenshot "$OUT/$name.png" --after-ms 700 --script "$script" "$@" 2>&1 | grep -v '^{' | grep -vi 'locale\|UTF-8' ; }
+shot() { local name=$1 script=$2; shift 2; "$BIN" --demo --mode tiles --screenshot "$OUT/$name.png" --after-ms 700 --script "$script" "$@" 2>&1 | grep -v '^{' | grep -vi 'locale\|UTF-8' ; }
 # Single 2560x1080 display (default headless display).
 shot workspace ""
 shot incident "leader; key Shift+3"

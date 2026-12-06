@@ -1,4 +1,5 @@
 #include "rws/rdp/logic.h"
+#include "rws/rdp/rail.h"
 
 #include <algorithm>
 #include <cctype>
@@ -81,6 +82,10 @@ Result<SettingsPlan> buildSettingsPlan(const RdpConnectParams& p) {
         if (auto st = validateDriveRedirection(p.drive); !st) return std::unexpected(st.error());
     if (!p.pinnedCertSha256.empty() && normalizeFingerprint(p.pinnedCertSha256).size() != 64)
         return fail(ErrorCode::InvalidArgument, "pinned fingerprint must be SHA-256 hex");
+    if (p.remoteApp && !p.railInitialProgram.empty()) {
+        if (auto st = validateRailExec({p.railInitialProgram, p.railInitialWorkingDir, p.railInitialArguments}); !st)
+            return std::unexpected(st.error());
+    }
     if (p.connectTimeoutMs < 500 || p.connectTimeoutMs > 120000)
         return fail(ErrorCode::InvalidArgument, "connect timeout out of range");
 
@@ -115,8 +120,11 @@ Result<SettingsPlan> buildSettingsPlan(const RdpConnectParams& p) {
     s.rdpSecurity = false;
     s.negotiate = true;
     s.colorDepth = 32;
-    s.gfx = p.gfx;
-    s.gfxH264 = p.gfx && p.gfxH264;
+    s.remoteApp = p.remoteApp;
+    // RemoteApp over RDPGFX maps GFX surfaces to windows, which the software GDI does not draw into the primary
+    // surface: RemoteApp sessions use the classic update path unless explicitly asked.
+    s.gfx = p.gfx && (!p.remoteApp || p.remoteAppGfx);
+    s.gfxH264 = s.gfx && p.gfxH264;
     s.remoteFx = p.remoteFx;
     s.nsCodec = p.nsCodec;
     s.displayControl = p.dynamicResolution;

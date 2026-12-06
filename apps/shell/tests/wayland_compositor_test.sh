@@ -52,7 +52,7 @@ SCRIPT="wait 800; state ready; wait 2500; cmd input.capture.toggle; state reques
 SCRIPT="$SCRIPT; wait 3500; state released; wait 500; cmd input.capture.toggle; state again; wait 2500"
 SCRIPT="$SCRIPT; state relocked; wait 4000; state revoked; wait 300"
 WAYLAND_DISPLAY="$SOCKET" QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software WAYLAND_DEBUG=1 \
-  timeout 60 "$SHELL_BIN" --demo --fullscreen --script "$SCRIPT" >"$WORK/shell.out" 2>"$LOG" &
+  timeout 60 "$SHELL_BIN" --demo --mode tiles --fullscreen --script "$SCRIPT" >"$WORK/shell.out" 2>"$LOG" &
 SHELL_PID=$!
 PIDS+=("$SHELL_PID")
 

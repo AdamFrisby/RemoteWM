@@ -276,6 +276,8 @@ message CoreToWorker {
     Shutdown shutdown = 25;
     InputEnvelope input = 26;                // when input shares the control socket
     WindowCommand window_command = 27;
+    // agentless tier (ADR 0011), 400-449
+    LaunchRemoteApp launch_remote_app = 400;
   }
   reserved 28 to 63;
 }
@@ -458,6 +460,45 @@ message DisplayRequestResult {
   uint32 height = 4;
 }
 
+// ---------------- Agentless tier (ADR 0011), 400-449: RDP RemoteApp (RAIL) ----------------
+// Requested with Connect.protocol_options["seamless"] = "rail" | "auto" (try RAIL, fall back to the full desktop
+// when the server refuses) | "off" (default). RAIL windows are rendered into the session's single desktop surface,
+// so they are reported as WindowAdded / WindowChanged / WindowRemoved with an empty surface_id (crops of the
+// desktop surface); RemoteWindow.rect is the window's visible bounds in desktop pixels.
+
+// Core -> worker: start a RemoteApp (RAIL Client Execute PDU). Every field is passed to the server as is: the
+// worker builds no command line of its own.
+message LaunchRemoteApp {
+  uint64 request_id = 1;
+  string program = 2;      // "||alias" or a full path, <= 259 characters
+  string working_dir = 3;  // optional
+  string arguments = 4;    // optional: ONE Windows command-line string, already quoted by core
+}
+
+// Worker -> core: the server's Execute Result for a LaunchRemoteApp (or the reason it was never sent).
+message RemoteAppLaunchResult {
+  uint64 request_id = 1;
+  Error error = 2;        // unset = the server started it
+  uint32 rail_result = 3; // TS_RAIL_EXEC_RESULT (0 = RAIL_EXEC_S_OK, 3 = not in the allow list, 5 = not found, ...)
+  uint32 raw_result = 4;  // the server's raw result code (Win32 error)
+}
+
+// Worker -> core: where RemoteApp negotiation stands (sent on every change).
+message RailStatus {
+  string state = 1;        // off | negotiating | active | refused | fallback (auto: reconnected as a full desktop)
+  string detail = 2;       // non-secret human-readable reason
+  uint32 server_build = 3; // from the RAIL handshake (0 = unknown)
+}
+
+// Worker -> core: a RAIL window icon (bounded: <= 64x64), B,G,R,A per pixel, straight alpha, rows top to bottom.
+message WindowIconData {
+  uint64 window_id = 1;
+  uint32 serial = 2;      // equals RemoteWindow.icon_serial of the window it belongs to
+  uint32 width = 3;
+  uint32 height = 4;
+  bytes bgra = 5;
+}
+
 message WorkerToCore {
   uint32 schema_version = 1;
   bytes session_id = 2;
@@ -488,6 +529,10 @@ message WorkerToCore {
     WindowRemoved window_removed = 30;
     RemoteMonitorLayoutChanged remote_monitor_layout_changed = 200;
     DisplayRequestResult display_request_result = 201;
+    // agentless tier (ADR 0011), 400-449
+    RemoteAppLaunchResult remote_app_launch_result = 400;
+    RailStatus rail_status = 401;
+    WindowIconData window_icon = 402;
   }
   reserved 31 to 63;
 }

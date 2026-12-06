@@ -542,6 +542,26 @@ R<void> cmdEndpointShow(Ctx& c) {
       << "colour:      " << (e->colour().empty() ? "-" : e->colour()) << '\n'
       << "reachable:   " << str(e->status().reachability()) << '\n'
       << "sessions:    " << e->status().session_ids_size() << '\n';
+    // ADR 0011: what this endpoint can do without (or with) rws-host.
+    if (!e->status().tier_label().empty()) h << "tier:        " << e->status().tier_label() << '\n';
+    if (!e->status().seamless_source().empty())
+        h << "windows:     " << (e->status().seamless_source() == "rail" ? "RemoteApp (RAIL)" : "rws-host / seamless agent") << '\n';
+    else if (!e->status().seamless_mode().empty() && !e->status().seamless_detail().empty())
+        h << "seamless:    " << e->status().seamless_detail() << '\n';
+    if (!e->status().tier_upgrade().empty()) h << "with rws-host: " << e->status().tier_upgrade() << '\n';
+    {
+        v1::ClientToCore ls;
+        ls.mutable_list_sessions();
+        if (auto sr = c.core->call(ls, "list sessions"))
+            for (const auto& s : sr->list_sessions().sessions()) {
+                if (s.endpoint_id() != e->id() || !s.projection_id().empty()) continue;
+                if (!s.rail_state().empty() && s.rail_state() != "off")
+                    h << "remoteapp:   " << s.rail_state() << (s.rail_detail().empty() ? "" : " (" + s.rail_detail() + ")") << '\n';
+                if (s.pending_identity_request_id() && !s.peer_identity().fingerprint_sha256().empty())
+                    h << "identity awaiting review: " << s.peer_identity().fingerprint_sha256()
+                      << "   (rws endpoint trust " << e->display_name() << " <fingerprint>)\n";
+            }
+    }
     if (!e->wake_on_lan().mac_address().empty()) h << "wake-on-lan: " << e->wake_on_lan().mac_address() << '\n';
     if (e->status().last_error().code() != v1::ERROR_CODE_OK)
         h << "last error:  " << str(e->status().last_error().code()) << ": " << e->status().last_error().message()
@@ -552,6 +572,9 @@ R<void> cmdEndpointShow(Ctx& c) {
           << (p.username().empty() ? "" : "  user=" + p.username())
           << (p.security().require_encryption() ? "" : "  UNENCRYPTED-ALLOWED") << (p.is_default() ? "  (default)" : "")
           << '\n';
+    for (const auto& p : e->profiles())
+        for (const auto& ra : p.remote_apps())
+            h << "remoteapp:   " << ra.id() << "  " << ra.name() << "  " << ra.program() << (ra.args_size() ? "  (+args)" : "") << '\n';
     c.emitResult(toJson(*e), h.str());
     return {};
 }
@@ -1743,6 +1766,87 @@ R<void> cmdAppLaunch(Ctx& c) {
     return {};
 }
 
+// `rws endpoint trust <endpoint> <sha256>`: answer a pending identity review (trust on first use, or replacing a
+// changed pin) for headless use. The fingerprint must be spelled out: nothing is accepted blindly.
+R<void> cmdEndpointTrust(Ctx& c) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    std::string fp;
+    for (QChar ch : c.operand(3))
+        if (ch != ':') fp.push_back(static_cast<char>(ch.toLower().toLatin1()));
+    if (fp.size() != 64) return usageError("endpoint trust expects the SHA-256 fingerprint (64 hex digits)");
+    if (e->status().session_ids_size() == 0) return bad(kExitNotFound, "not-found", "the endpoint has no session awaiting review");
+    v1::ClientToCore req;
+    auto* d = req.mutable_certificate_decision();
+    d->set_session_id(e->status().session_ids(0));
+    d->mutable_decision()->set_accept(true);
+    d->mutable_decision()->set_pin(true);
+    d->mutable_decision()->set_fingerprint_sha256(fp);
+    RWS_TRY(resp, c.core->call(req, "endpoint trust"));
+    c.emitResult(QJsonObject{{"endpoint_id", jid(e->id())}, {"fingerprint_sha256", qs(fp)}, {"pinned", true}},
+                 "Pinned " + fp + " for " + e->display_name());
+    return {};
+}
+
+// ---- agentless RemoteApp list (ADR 0011): stored on the endpoint's default RDP profile ----
+R<void> cmdRemoteApp(Ctx& c, const QString& verb) {
+    RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+    v1::Endpoint edited = *e;
+    v1::ConnectionProfile* p = nullptr;
+    for (auto& cp : *edited.mutable_profiles())
+        if (!p || cp.is_default()) p = &cp;
+    if (!p || p->protocol() != v1::PROTOCOL_RDP)
+        return bad(kExitUsage, "usage", "RemoteApps need an endpoint with an RDP profile");
+    if (verb == "list") {
+        QJsonArray arr;
+        std::vector<std::vector<std::string>> rows;
+        for (const auto& a : p->remote_apps()) {
+            std::string args;
+            for (const auto& x : a.args()) args += (args.empty() ? "" : " ") + x;
+            arr.push_back(QJsonObject{{"id", qs(a.id())}, {"name", qs(a.name())}, {"program", qs(a.program())},
+                                      {"working_dir", qs(a.working_dir())},
+                                      {"args", jarr(a.args(), [](const std::string& x) { return QJsonValue(qs(x)); })}});
+            rows.push_back({a.id(), a.name(), a.program(), args});
+        }
+        auto mode = p->protocol_options().find("seamless");
+        const std::string m = mode == p->protocol_options().end() ? "off" : mode->second;
+        c.emitResult(arr, "seamless=" + m + "\n" +
+                              (rows.empty() ? std::string("No RemoteApps pinned. Add one with `rws remoteapp add <endpoint> <program>`.\n")
+                                            : table({"ID", "NAME", "PROGRAM", "ARGS"}, rows)));
+        return {};
+    }
+    std::string summary;
+    if (verb == "add") {
+        auto* a = p->add_remote_apps();
+        a->set_program(c.operand(3).toStdString());
+        for (int i = 4; i < c.a.positionals.size(); ++i) a->add_args(c.operand(i).toStdString());
+        if (c.a.options.contains("name")) a->set_name(c.a.opt("name").toStdString());
+        if (c.a.options.contains("workdir")) a->set_working_dir(c.a.opt("workdir").toStdString());
+        if (c.a.options.contains("id")) a->set_id(c.a.opt("id").toStdString());
+        summary = "Pinned RemoteApp " + c.operand(3).toStdString();
+    } else if (verb == "remove") {
+        const std::string id = c.operand(3).toStdString();
+        auto* list = p->mutable_remote_apps();
+        const int before = list->size();
+        for (int i = list->size() - 1; i >= 0; --i)
+            if (list->Get(i).id() == id) list->DeleteSubrange(i, 1);
+        if (list->size() == before) return bad(kExitNotFound, "not-found", "no RemoteApp with id '" + id + "'");
+        summary = "Removed RemoteApp " + id;
+    } else if (verb == "mode") {
+        const std::string m = c.operand(3).toStdString();
+        if (m != "rail" && m != "auto" && m != "off") return usageError("remoteapp mode expects rail, auto or off");
+        (*p->mutable_protocol_options())["seamless"] = m;
+        summary = "seamless=" + m + " (takes effect at the next connect)";
+    }
+    v1::ClientToCore req;
+    *req.mutable_upsert_endpoint()->mutable_endpoint() = edited;
+    RWS_TRY(resp, c.core->call(req, "remoteapp " + verb.toStdString()));
+    QJsonArray arr;
+    for (const auto& cp : resp->upsert_endpoint().endpoint().profiles())
+        for (const auto& a : cp.remote_apps()) arr.push_back(QJsonObject{{"id", qs(a.id())}, {"program", qs(a.program())}});
+    c.emitResult(arr, summary + " on " + e->display_name());
+    return {};
+}
+
 std::string bytesHuman(std::uint64_t b) {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%.1fG", static_cast<double>(b) / (1024.0 * 1024.0 * 1024.0));
@@ -1906,6 +2010,7 @@ R<void> dispatch(Ctx& c, const CommandSpec& spec) {
     if (g == "client") return cmdClient(c, v);
     if (g == "window") return v == "list" ? cmdWindowList(c) : cmdWindowAction(c, v);
     if (g == "app") return v == "list" ? cmdAppList(c) : cmdAppLaunch(c);
+    if (g == "remoteapp") return cmdRemoteApp(c, QString::fromStdString(v));
     if (g == "host") return cmdHostStats(c);
     if (g == "presence") return cmdPresence(c);
     if (g == "placement") return cmdPlacement(c, v);
@@ -1931,6 +2036,7 @@ R<void> dispatch(Ctx& c, const CommandSpec& spec) {
         if (v == "focus") return cmdEndpointFocus(c);
         if (v == "desktops") return cmdEndpointDesktops(c);
         if (v == "companion") return cmdEndpointCompanion(c);
+        if (v == "trust") return cmdEndpointTrust(c);
     }
     if (g == "projection") {
         if (v == "list") return cmdProjectionList(c);
@@ -1988,7 +2094,8 @@ const QSet<QString>& valueOptions() {
     static const QSet<QString> k{"socket", "timeout", "output", "name", "alias", "protocol", "host", "port",
                                  "username", "domain", "mode", "os", "trust-zone", "slot", "mac", "relay",
                                  "color", "kind", "count", "option", "scopes", "companion", "size", "gateway",
-                                 "gateway-username", "gateway-domain", "drive", "topology", "endpoint"};
+                                 "gateway-username", "gateway-domain", "drive", "topology", "endpoint",
+                                 "workdir", "id"};
     return k;
 }
 const QSet<QString>& flagOptions() {
@@ -2061,6 +2168,7 @@ const std::vector<CommandSpec>& commandTable() {
         {"status", "", 0, 0, "rws status"},
         {"watch", "", 0, 0, "rws watch [--audit] [--no-snapshot] [--count n] [--timeout s]"},
         {"endpoint", "list", 0, 0, "rws endpoint list"},
+        {"endpoint", "trust", 2, 2, "rws endpoint trust <alias-or-id> <sha256-fingerprint>   (pin the identity awaiting review)"},
         {"endpoint", "show", 1, 1, "rws endpoint show <alias-or-id>"},
         {"endpoint", "add", 0, 0,
          "rws endpoint add --protocol rdp|vnc --host <host> [--name n] [--alias a] [--port p] [--username u] [--domain d]\n"
@@ -2123,6 +2231,11 @@ const std::vector<CommandSpec>& commandTable() {
         {"window", "unfullscreen", 2, 2, "rws window unfullscreen <endpoint> <window-id>"},
         {"app", "list", 1, 1, "rws app list <endpoint> [--refresh] [--timeout s]"},
         {"app", "launch", 2, 2, "rws app launch <endpoint> <app-id>   (a catalogue id from `rws app list`, never a command line)"},
+        {"remoteapp", "list", 1, 1, "rws remoteapp list <endpoint>   (agentless launcher: pinned RemoteApp programs)"},
+        {"remoteapp", "add", 2, 66,
+         "rws remoteapp add <endpoint> <program|||alias> [--name n] [--workdir dir] [--id id] [-- arg ...]"},
+        {"remoteapp", "remove", 2, 2, "rws remoteapp remove <endpoint> <id>"},
+        {"remoteapp", "mode", 2, 2, "rws remoteapp mode <endpoint> rail|auto|off   (RemoteApp negotiation, next connect)"},
         {"host", "stats", 0, 0, "rws host stats [--timeout s]"},
         {"presence", "", 0, 1, "rws presence [<endpoint>]"},
         {"placement", "list", 0, 0, "rws placement list [--endpoint e] [--topology fingerprint]"},

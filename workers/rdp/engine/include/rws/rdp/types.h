@@ -114,6 +114,13 @@ struct RdpConnectParams {
     std::size_t clipboardCapBytes = kDefaultClipboardCapBytes;
     std::size_t clipboardImageCapBytes = kMaxClipboardImageBytes;  // encoded PNG, both directions
     bool quietFreeRdpLog = true;       // WLog root level WARN instead of INFO
+    // RemoteApp (RAIL, ADR 0011): the session is a RemoteApp session (no shell, windows reported through
+    // RdpCallbacks::onRailWindows). The optional initial program is executed right after the RAIL handshake; its
+    // result decides whether the server really serves RemoteApps (Refused otherwise).
+    bool remoteApp = false;
+    bool remoteAppGfx = false;         // keep RDPGFX in RemoteApp mode (window-mapped GFX surfaces are not drawn yet)
+    std::string railInitialProgram, railInitialWorkingDir, railInitialArguments;
+    std::uint32_t railHandshakeTimeoutMs = 30000;  // no RAIL handshake by then => Refused
 };
 
 enum class ConnectionState { Idle, Connecting, Connected, Disconnecting, Disconnected };
@@ -180,6 +187,7 @@ struct RdpCapabilities {
     bool relativeMouse = false;
     bool horizontalWheel = false;
     bool extendedMouseButtons = false;
+    bool remoteApp = false;          // RAIL handshake done: windows arrive as RAIL window orders
 };
 
 struct RdpMetrics {

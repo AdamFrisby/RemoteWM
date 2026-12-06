@@ -369,6 +369,7 @@ v1::Endpoint Core::decorated(const v1::Endpoint& e) const {
         if (s->lastError.code() != v1::ERROR_CODE_OK) *st->mutable_last_error() = s->lastError;
         if (s->connectedSinceMs) st->set_last_seen_unix_ms(s->connectedSinceMs);
     }
+    fillTier(e, st);
     return out;
 }
 
@@ -454,7 +455,9 @@ Result<v1::Endpoint> Core::upsertEndpoint(v1::Endpoint e) {
         if (persist::idFromBytes<ConnectionProfileId>(p.id()).isNil())
             p.set_id(ConnectionProfileId::generate().value.toBytes());
         p.set_endpoint_id(e.id());
+        if (auto st = normaliseRemoteApps(p); !st) return std::unexpected(st.error());
     }
+    railFallback_.erase(e.id());  // a changed profile may allow RemoteApp again
     const auto id = persist::idFromBytes<EndpointId>(e.id());
     if (auto rgb = seamless::Rgb::parseHex(e.colour())) {
         colors_.setOverride(id, *rgb);
@@ -1276,6 +1279,7 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             if (!localMinimise && (sharedState || wc.desktop_mode()))
                 if (auto gate = windowGate(*s); !gate) return done(gate);
             if (s->agent) return done(agentWindowCommand(*s, wc));
+            if (railActive(*s)) return done(railWindowCommand(*s, wc));
             if (wc.desktop_mode() || wc.action() >= v1::WINDOW_ACTION_FULLSCREEN)
                 return sendError(c, id, Error{ErrorCode::Unsupported, "this session has no seamless agent"});
             v1::CoreToWorker m;

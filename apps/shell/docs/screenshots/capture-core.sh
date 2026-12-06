@@ -22,7 +22,7 @@ export QT_QPA_PLATFORM=offscreen
 IDENTITY="${IDENTITY:-first}"
 shell() { # name script [args...]: final frame -> $OUT/name.png, STATE lines -> stdout
   local name=$1 script=$2; shift 2
-  "$BIN/rws-shell" --size 1920x1080 --screenshot "$OUT/$name.png" --after-ms 2500 --script "$script" "$@" 2>&1 | grep '^STATE' | cut -c1-400
+  "$BIN/rws-shell" --mode tiles --size 1920x1080 --screenshot "$OUT/$name.png" --after-ms 2500 --script "$script" "$@" 2>&1 | grep '^STATE' | cut -c1-400
 }
 
 # ---- server identity review (§15.7): nothing is shown or sent until the identity is accepted ----

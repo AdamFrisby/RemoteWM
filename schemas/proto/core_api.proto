@@ -52,6 +52,18 @@ message ConnectionProfile {
   bytes gateway_credential_id = 302;   // reference only; separate from credential_id (never "use the same credentials")
   DriveRedirectionMode drive_redirection = 303;  // RDP: redirect core's per-endpoint broker directory as a drive
   string drive_name = 304;             // drive label shown remotely; empty = "RWS"
+  // agentless tier (ADR 0011), 400-449. RDP only: the RemoteApp programs this user pinned for the endpoint (the
+  // agentless launcher). protocol_options["seamless"] = rail | auto | off selects RemoteApp for the session.
+  repeated RemoteApp remote_apps = 400;
+}
+
+// One RemoteApp program (ADR 0011): launched with the RAIL Execute PDU, never through a shell.
+message RemoteApp {
+  string id = 1;            // stable within the profile; core assigns one when empty
+  string name = 2;          // shown in the launcher; empty = derived from the program
+  string program = 3;       // "||alias" (published RemoteApp) or a full path, e.g. C:\Windows\notepad.exe
+  repeated string args = 4; // each argument as typed; core quotes them into one Windows command line
+  string working_dir = 5;   // optional
 }
 
 enum DriveRedirectionMode {
@@ -97,6 +109,11 @@ message EndpointStatus {
   string seamless_mode = 300;       // effective seamless capability: unsupported | region_carved | per_window_capture ("" = no session / not probed)
   string seamless_detail = 301;     // why (agent id, "via companion", or the reason it is unsupported)
   repeated string companion_scopes = 302;  // scopes granted by the endpoint's companion (Endpoint.companion_id); empty = none enrolled
+  // agentless tier (ADR 0011), 400-449: what this endpoint can do, decided by core from what answers.
+  string tier = 400;          // agentless_rdp | agentless_rdp_remoteapp | agentless_vnc | rws_host | "" (unknown)
+  string tier_label = 401;    // "Agentless (RDP)", "Agentless (RDP + RemoteApp)", "Agentless (VNC)", "RWS Host"
+  string tier_upgrade = 402;  // what installing rws-host would add ("" = nothing / already installed)
+  string seamless_source = 403;  // agent | rail | "" (no seamless windows: shown as a desktop)
 }
 
 message SurfaceInfo {             // lets the shell map frames directly
@@ -149,6 +166,10 @@ message Session {
   uint32 seamless_protocol = 350;   // negotiated seamless agent protocol version (0 = no agent connected)
   bool seamless_multi_input = 351;  // v3 agent: every input-capable controller injects (no single input owner)
   bool can_launch_apps = 352;       // the agent offers the app catalogue and launch-by-id
+  // agentless tier (ADR 0011), 400-449
+  string seamless_source = 400;     // agent | rail | "" : where this session's RemoteWindows come from
+  string rail_state = 401;          // RemoteApp: off | negotiating | active | refused | fallback ("" = not RDP)
+  string rail_detail = 402;
 }
 
 // Honest per-session audio state (design 17.1 UI distinctions).

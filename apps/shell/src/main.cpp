@@ -592,10 +592,11 @@ int main(int argc, char** argv) {
             "Ask the platform to inhibit host shortcuts while a remote owns input (default in --fullscreen).");
     QCommandLineOption noGrabOpt = opt("no-inhibit-shortcuts", "Never ask the platform to inhibit host shortcuts.");
     QCommandLineOption modeOpt = opt("mode",
-                                     "Display mode: tiles (default: the tile workspace) or desktop (a window manager "
-                                     "whose windows are remote application windows; ADR 0010). <Leader> Shift+D "
-                                     "switches at run time.",
-                                     "tiles|desktop", "tiles");
+                                     "Display mode: desktop (Window mode: a window manager whose windows are remote "
+                                     "application windows, agentless endpoints as virtual desktops; ADR 0010/0011) or "
+                                     "tiles (the tile workspace). Default: the mode used last, else desktop. <Leader> "
+                                     "Shift+D switches at run time.",
+                                     "desktop|tiles");
     cli.addOptions({modeOpt,     demoOpt,   shotOpt,      afterOpt,    scriptOpt,   sizeOpt,     leaderOpt,
                     socketOpt,   ringOpt,   fullOpt,      displaysOpt, topologyOpt, debounceOpt, configOpt,
                     contrastOpt, motionOpt, textScaleOpt, hoverOpt,    grabOpt,     noGrabOpt});
@@ -687,7 +688,11 @@ int main(int argc, char** argv) {
         }
         shell.setLeaderChord(chord);
     }
-    const QString mode = cli.value(modeOpt).toLower();
+    // --mode wins; otherwise the mode used last (shell settings), else desktop mode. Screenshots and the demo
+    // keep no settings file, so without --mode they start in desktop mode too.
+    const QString mode = cli.isSet(modeOpt)                    ? cli.value(modeOpt).toLower()
+                         : !settings.displayMode().isEmpty() ? settings.displayMode()
+                                                             : QStringLiteral("desktop");
     if (mode != QLatin1String("tiles") && mode != QLatin1String("desktop")) {
         std::fprintf(stderr, "rws-shell: --mode must be tiles or desktop\n");
         return 2;
@@ -702,6 +707,7 @@ int main(int argc, char** argv) {
     }
     DesktopController desktop(&backend, &workspace, &shell);
     shell.setMode(mode);
+    QObject::connect(&shell, &ShellController::modeChanged, &settings, [&settings, &shell] { settings.setDisplayMode(shell.mode()); });
     const bool fullscreen = cli.isSet(fullOpt);
     rws::shell::QtInputPlatformAdapter adapter(fullscreen);
     shell.setPlatformAdapter(&adapter, (fullscreen || cli.isSet(grabOpt)) && !cli.isSet(noGrabOpt));

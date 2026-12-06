@@ -94,7 +94,12 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
     out.set_seamless_input(s.seamlessInput);
     out.set_seamless_protocol(static_cast<std::uint32_t>(std::max(0, s.agentProtocol)));
     out.set_seamless_multi_input(s.agentMultiInput);
-    out.set_can_launch_apps(s.agentApps);
+    out.set_can_launch_apps(s.agentApps || (railActive(s) && remoteAppProfile(s.endpointKey) != nullptr));
+    out.set_seamless_source(s.agent && !s.seamlessMode.empty() && s.seamlessMode != "unsupported" ? "agent"
+                            : railActive(s)                                                      ? "rail"
+                                                                                                 : "");
+    out.set_rail_state(s.railState);
+    out.set_rail_detail(s.railDetail);
     out.set_state(static_cast<v1::SessionState>(static_cast<int>(s.sm.state()) + 1));
     out.set_visibility(session::isConnected(s.sm.state()) ? effectiveTier(s) : v1::VISIBILITY_TIER_DISCONNECTED);
     if (s.haveCaps) *out.mutable_capabilities() = s.caps;
@@ -501,6 +506,7 @@ void Core::sendConnect(SessionRt& s) {
     s.gatewayTrusted = false;
     s.gatewayCredentialReleased = false;
     c->set_seamless_windows(p.seamless_windows());
+    adjustConnectForRail(s, c);
     s.attemptFingerprint.clear();
     s.attemptIdentityTrusted = false;
     s.credentialReleased = false;
@@ -790,6 +796,9 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
         case W::kAudioFormatChanged: onAudioFormat(s, msg.audio_format_changed()); break;
         case W::kRemoteMonitorLayoutChanged: onMonitorLayout(s, msg.remote_monitor_layout_changed()); break;
         case W::kDisplayRequestResult: onDisplayResult(s, msg.display_request_result()); break;
+        case W::kRailStatus: onRailStatus(s, msg.rail_status()); break;
+        case W::kRemoteAppLaunchResult: onRemoteAppLaunchResult(s, msg.remote_app_launch_result()); break;
+        case W::kWindowIcon: onWorkerWindowIcon(s, msg.window_icon()); break;
         case W::kWindowAdded:
         case W::kWindowChanged: {
             v1::RemoteWindow w = msg.event_case() == W::kWindowAdded ? msg.window_added().window()
@@ -855,6 +864,7 @@ void Core::onTransportConnected(SessionRt& s) {
     }
     audioSessionUp(s);
     startAgent(s);
+    applyRailSeamless(s);
     publishSession(s);
     publishEndpoint(s.endpointKey);
     if (s.projectionKey.empty()) kickStaleProjections(s.endpointKey);  // the endpoint is back: so may be its companion
@@ -878,6 +888,7 @@ void Core::enterIdentityBlocked(SessionRt& s) {
 }
 
 void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, bool crashed) {
+    railSessionReset(s, "the session was disconnected");
     const SessionState st = s.sm.state();
     if (st == SessionState::Offline || st == SessionState::AuthRequired || st == SessionState::IdentityBlocked) {
         if (crashed && st != SessionState::Offline) publishSession(s);  // worker pid changed

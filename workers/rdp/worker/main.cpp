@@ -44,6 +44,7 @@
 #include "rws/ipc/client.h"
 #include "rws/rdp/engine.h"
 #include "rws/rdp/logic.h"
+#include "rws/rdp/rail.h"
 #include "rws/vault/credential_delivery.h"  // also brings vault::UniqueFd / SecureBuffer
 
 using namespace rws;
@@ -355,7 +356,8 @@ private:
                 break;
             case pb::CoreToWorker::kShutdown: shutdown(0, "shutdown requested", true); break;
             case pb::CoreToWorker::kInput: onInput(c.input()); break;
-            case pb::CoreToWorker::kWindowCommand: break;   // seamless windows not supported by this worker
+            case pb::CoreToWorker::kWindowCommand: onWindowCommand(c.window_command()); break;
+            case pb::CoreToWorker::kLaunchRemoteApp: onLaunchRemoteApp(c.launch_remote_app()); break;
             default: break;
         }
     }
@@ -430,7 +432,23 @@ private:
         suppressed_ = false;
         publishedAtConnect_ = sink_.published.load();
         usernameHint_ = c.username();
-        if (c.seamless_windows()) log::info(kLog, "worker.seamless_unsupported");
+        // RemoteApp (RAIL, ADR 0011): protocol option seamless=rail|auto. "auto" falls back to the full desktop, a
+        // decision core takes when this worker reports RailStatus{refused}: the worker only negotiates.
+        {
+            const auto opt = [&](const char* k) {
+                auto it = c.protocol_options().find(k);
+                return it == c.protocol_options().end() ? std::string() : it->second;
+            };
+            railMode_ = rdp::parseRailMode(opt("seamless")).value_or(rdp::RailMode::Off);
+            p.remoteApp = railMode_ != rdp::RailMode::Off;
+            p.remoteAppGfx = opt("rail.gfx") == "on";
+            p.railInitialProgram = opt("rail.initial");
+            p.railInitialWorkingDir = opt("rail.initial_dir");
+            p.railInitialArguments = opt("rail.initial_args");
+            railViews_.clear();
+            railState_.clear();
+            if (p.remoteApp) sendRailStatus("negotiating", "connecting in RemoteApp mode", 0);
+        }
 
         credWaiter_.cancel(false);
         certWaiter_.cancel(false);
@@ -550,6 +568,30 @@ private:
         cb.onDisplayRequestResult = [this, epoch](const rdp::DisplayRequestResult& r) {
             toMain([this, epoch, r] { if (epoch == engineEpoch_) sendDisplayResult(r.applied, r.status, r.width, r.height); });
         };
+        cb.onRailState = [this, epoch](rdp::RailState st, const std::string& detail, std::uint32_t build) {
+            toMain([this, epoch, st, detail, build] { if (epoch == engineEpoch_) sendRailStatus(rdp::toString(st), detail, build); });
+        };
+        cb.onRailWindows = [this, epoch](const std::vector<rdp::RailChange>& cs) {
+            toMain([this, epoch, cs] { if (epoch == engineEpoch_) onRailWindows(cs); });
+        };
+        cb.onRailExecResult = [this, epoch](std::uint64_t id, std::uint16_t result, std::uint32_t raw) {
+            toMain([this, epoch, id, result, raw] { if (epoch == engineEpoch_) sendLaunchResult(id, result, raw, {}); });
+        };
+        cb.onRailIcon = [this, epoch](std::uint32_t id, std::uint32_t serial, std::uint32_t w, std::uint32_t h,
+                                      const std::vector<std::uint8_t>& bgra) {
+            std::string data(bgra.begin(), bgra.end());
+            toMain([this, epoch, id, serial, w, h, data = std::move(data)]() mutable {
+                if (epoch != engineEpoch_) return;
+                pb::WorkerToCore m;
+                auto* ic = m.mutable_window_icon();
+                ic->set_window_id(id);
+                ic->set_serial(serial);
+                ic->set_width(w);
+                ic->set_height(h);
+                ic->set_bgra(std::move(data));
+                send(m);
+            });
+        };
         return cb;
     }
 
@@ -589,6 +631,7 @@ private:
             case rdp::ConnectionState::Disconnected: {
                 engine_.reset();  // joins the (finished) engine thread
                 if (audio_) audio_->reset();
+                railForgetWindows();
                 destroySurfaceAndAnnounce();
                 heldButtons_ = 0;
                 if (e) {
@@ -623,6 +666,7 @@ private:
         if (audio_) audio_->reset();
         credWaiter_.cancel(false);
         certWaiter_.cancel(false);
+        railForgetWindows();
         destroySurfaceAndAnnounce();
         heldButtons_ = 0;
         if (announce) sendState(pb::WORKER_CONNECTION_STATE_DISCONNECTED);
@@ -668,8 +712,135 @@ private:
         k->mutable_session()->set_suppress_output(c.suppressOutput);
         k->mutable_identity()->set_encrypted_transport(c.securityProtocol != "rdp");
         k->mutable_identity()->set_peer_verified(true);  // connected => pin matched or TOFU accepted by core
-        k->set_seamless_windows(false);
+        k->set_seamless_windows(c.remoteApp);  // RemoteApp windows (crops of the desktop surface)
         send(m);
+    }
+
+    // ---- RemoteApp (RAIL, ADR 0011) ----
+    void sendRailStatus(const std::string& state, const std::string& detail, std::uint32_t build) {
+        if (state == railState_ && detail == railDetail_) return;
+        railState_ = state;
+        railDetail_ = detail;
+        pb::WorkerToCore m;
+        auto* r = m.mutable_rail_status();
+        r->set_state(state);
+        r->set_detail(detail.substr(0, 512));
+        r->set_server_build(build);
+        send(m);
+    }
+    void sendLaunchResult(std::uint64_t id, std::uint16_t result, std::uint32_t raw, const std::optional<Error>& err) {
+        pb::WorkerToCore m;
+        auto* r = m.mutable_remote_app_launch_result();
+        r->set_request_id(id);
+        r->set_rail_result(result);
+        r->set_raw_result(raw);
+        if (err) {
+            r->mutable_error()->set_code(toPb(err->code));
+            r->mutable_error()->set_message(err->message);
+        } else if (result != rdp::rail::kExecOk) {
+            ErrorCode code = ErrorCode::Unavailable;
+            if (result == rdp::rail::kExecFileNotFound) code = ErrorCode::NotFound;
+            else if (result == rdp::rail::kExecNotInAllowList) code = ErrorCode::PermissionDenied;
+            else if (result == rdp::rail::kExecHookNotLoaded) code = ErrorCode::Unsupported;
+            else if (result == rdp::rail::kExecSessionLocked) code = ErrorCode::Locked;
+            r->mutable_error()->set_code(toPb(code));
+            r->mutable_error()->set_message(rdp::railExecResultText(result, raw));
+        }
+        send(m);
+    }
+    void onLaunchRemoteApp(const pb::LaunchRemoteApp& l) {
+        if (!engine_ || railMode_ == rdp::RailMode::Off) {
+            sendLaunchResult(l.request_id(), rdp::rail::kExecHookNotLoaded, 0,
+                             Error{ErrorCode::Unsupported, "this session is not a RemoteApp session"});
+            return;
+        }
+        if (auto st = engine_->railExecute(l.request_id(), {l.program(), l.working_dir(), l.arguments()}); !st)
+            sendLaunchResult(l.request_id(), rdp::rail::kExecFail, 0, st.error());
+    }
+    static std::uint32_t railFlags(const rdp::RailWindowView& v) {
+        std::uint32_t f = 0;
+        if (!v.minimized) f |= pb::WINDOW_STATE_FLAG_VISIBLE;
+        if (v.focused) f |= pb::WINDOW_STATE_FLAG_FOCUSED;
+        if (v.minimized) f |= pb::WINDOW_STATE_FLAG_MINIMIZED;
+        if (v.maximized) f |= pb::WINDOW_STATE_FLAG_MAXIMIZED;
+        if (v.modal) f |= pb::WINDOW_STATE_FLAG_MODAL;
+        if (v.role == rdp::RailRole::Popup) f |= pb::WINDOW_STATE_FLAG_POPUP;
+        else f |= pb::WINDOW_STATE_FLAG_DECORATED;
+        if (v.resizable) f |= pb::WINDOW_STATE_FLAG_RESIZABLE;
+        return f;
+    }
+    void onRailWindows(const std::vector<rdp::RailChange>& cs) {
+        for (const auto& c : cs) {
+            pb::WorkerToCore m;
+            if (c.kind == rdp::RailChangeKind::Removed) {
+                if (!railViews_.erase(c.view.id)) continue;
+                m.mutable_window_removed()->set_session_id(session_.value.toBytes());
+                m.mutable_window_removed()->set_window_id(c.view.id);
+                send(m);
+                continue;
+            }
+            const bool isNew = !railViews_.count(c.view.id);
+            railViews_[c.view.id] = c.view;
+            pb::RemoteWindow* w = isNew ? m.mutable_window_added()->mutable_window() : m.mutable_window_changed()->mutable_window();
+            const auto& v = c.view;
+            w->set_window_id(v.id);
+            w->set_session_id(session_.value.toBytes());
+            w->set_title(v.title);
+            w->set_app_id(v.appId.substr(0, 256));
+            const std::string key = rdp::railAppKey(v.appId);
+            w->set_wm_class(key);
+            w->set_wm_instance(key);
+            fillRect(*w->mutable_rect(), v.rect);
+            w->set_state_flags(railFlags(v));
+            w->set_z_order(v.z);
+            w->set_parent_window_id(v.parent);
+            w->set_transient_for(v.transientFor);
+            w->set_modal(v.modal);
+            w->set_maximised(v.maximized);
+            w->set_min_width(static_cast<std::uint32_t>(std::max(0, v.minW)));
+            w->set_min_height(static_cast<std::uint32_t>(std::max(0, v.minH)));
+            w->set_max_width(static_cast<std::uint32_t>(std::max(0, v.maxW)));
+            w->set_max_height(static_cast<std::uint32_t>(std::max(0, v.maxH)));
+            w->set_icon_serial(v.iconSerial);
+            send(m);
+        }
+    }
+    void railForgetWindows() {
+        for (const auto& [id, v] : railViews_) {
+            pb::WorkerToCore m;
+            m.mutable_window_removed()->set_session_id(session_.value.toBytes());
+            m.mutable_window_removed()->set_window_id(id);
+            send(m);
+        }
+        railViews_.clear();
+    }
+    void onWindowCommand(const pb::WindowCommand& wc) {
+        if (!engine_ || railMode_ == rdp::RailMode::Off || viewOnly_) return;
+        const auto it = railViews_.find(static_cast<std::uint32_t>(std::min<std::uint64_t>(wc.window_id(), 0xFFFFFFFFu)));
+        if (it == railViews_.end()) return;
+        const rdp::RailWindowView& v = it->second;
+        namespace R = rdp::rail;
+        const auto clampDim = [](std::uint32_t d) { return static_cast<std::int32_t>(std::min<std::uint32_t>(d, 16384)); };
+        Status st;
+        switch (wc.action()) {
+            case pb::WINDOW_ACTION_FOCUS: st = engine_->railActivate(v.id); break;
+            case pb::WINDOW_ACTION_CLOSE: st = engine_->railSysCommand(v.id, R::SC_CLOSE_); break;
+            case pb::WINDOW_ACTION_MINIMIZE: st = engine_->railSysCommand(v.id, R::SC_MINIMIZE_); break;
+            case pb::WINDOW_ACTION_MAXIMIZE: st = engine_->railSysCommand(v.id, R::SC_MAXIMIZE_); break;
+            case pb::WINDOW_ACTION_RESTORE: st = engine_->railSysCommand(v.id, R::SC_RESTORE_); break;
+            case pb::WINDOW_ACTION_MOVE:
+                st = engine_->railMoveWindow(v.id, rdp::Rect{wc.rect().x(), wc.rect().y(), v.rect.w, v.rect.h});
+                break;
+            case pb::WINDOW_ACTION_RESIZE:
+                st = engine_->railMoveWindow(v.id, rdp::Rect{v.rect.x, v.rect.y, clampDim(wc.rect().width()), clampDim(wc.rect().height())});
+                break;
+            case pb::WINDOW_ACTION_MOVE_RESIZE:
+                st = engine_->railMoveWindow(v.id, rdp::Rect{wc.rect().x(), wc.rect().y(), clampDim(wc.rect().width()),
+                                                             clampDim(wc.rect().height())});
+                break;
+            default: st = fail(ErrorCode::Unsupported, "window action not supported by RemoteApp"); break;
+        }
+        if (!st) log::info(kLog, "worker.rail_command_failed", {{"action", static_cast<int>(wc.action())}, {"reason", st.error().message}});
     }
 
     // ---- frames ----
@@ -1192,6 +1363,9 @@ private:
     };
     std::optional<PendingLocalClip> pendingLocalClip_;
     pb::AudioPolicy audioPolicy_;
+    rdp::RailMode railMode_ = rdp::RailMode::Off;
+    std::map<std::uint32_t, rdp::RailWindowView> railViews_;  // reported RAIL windows (Qt thread)
+    std::string railState_, railDetail_;
     std::optional<rdp::AudioStatus> audioSent_;
     pb::VisibilityTier tier_ = pb::VISIBILITY_TIER_UNSPECIFIED;
     rdp::MonitorLayout layout_;

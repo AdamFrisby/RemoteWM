@@ -1216,7 +1216,15 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
                     {S("companionName"), companionName},
                     {S("companionScopes"), scopes},
                     {S("remoteWidth"), size.width()},
-                    {S("remoteHeight"), size.height()}};
+                    {S("remoteHeight"), size.height()},
+                    // ADR 0011: agentless_rdp | agentless_rdp_remoteapp | agentless_vnc | rws_host | ""
+                    {S("tier"), Q(e.status().tier()).left(40)},
+                    {S("tierLabel"), Q(e.status().tier_label()).left(80)},
+                    {S("tierUpgrade"), Q(e.status().tier_upgrade()).left(600)},
+                    // agent | rail | "": where this endpoint's seamless windows come from ("" = shown as a desktop)
+                    {S("seamlessSource"), Q(e.status().seamless_source()).left(16)},
+                    {S("railState"), s ? Q(s->rail_state()).left(16) : QString()},
+                    {S("railDetail"), s ? Q(s->rail_detail()).left(300) : QString()}};
     audioFields(s, &row);
     return row;
 }
@@ -1563,8 +1571,11 @@ void CoreBackend::rebuild() {
         const std::string own = windowSurface(w.session_id(), w.window_id());
         QString surface = own.empty() ? QString() : surfaceKey(own);
         const bool dedicated = !surface.isEmpty();
-        if (popup && !dedicated)
-            continue;  // inside a crop the popup is already part of the desktop pixels
+        // Inside an agent's crop the popup is already part of the desktop pixels. A RemoteApp (RAIL) popup is a
+        // window of its own (menus, drop-downs): it is shown as a crop of its own rectangle beside its owner.
+        const bool railSession = sit->second.seamless_source() == "rail";
+        if (popup && !dedicated && !railSession)
+            continue;
         if (surface.isEmpty())
             for (const auto& [sid, su] : m_surfaces)
                 if (surface.isEmpty() && su.source && su.sessionId == w.session_id() && su.windowId == 0 &&

@@ -44,6 +44,10 @@ public:
     void setFollowRemoteGeometry(bool v);
     bool localClipboardOffers() const { return m_localClipboardOffers; }
     void setLocalClipboardOffers(bool v);
+    // The display mode last used ("desktop" | "tiles"; "" = never chosen). rws-shell starts in it when --mode is
+    // not given; with neither, desktop mode is the default (ADR 0011).
+    QString displayMode() const { return m_displayMode; }
+    void setDisplayMode(const QString& mode);
 
     // Modifier preset the user chose for an endpoint id ("physical" | "native" | "mac-from-pc" | "mac-ctrl-cmd" |
     // "pc-from-mac" | "pc-from-mac-cmd-ctrl"); "" = no choice: the default applies (see swapCommandCtrl).
@@ -72,6 +76,7 @@ private:
     bool m_highContrast = false, m_reducedMotion = false, m_largeTarget = false, m_hoverFocus = false, m_swapCommandCtrl = true,
          m_followRemote = false, m_localClipboardOffers = true;
     double m_textScale = 1.0;
+    QString m_displayMode;
     QHash<QString, QString> m_modifierPresets;
     QHash<QString, QByteArray> m_variants;  // legacy, read-only: "<workspace>|<profile>" -> layout JSON
 };
