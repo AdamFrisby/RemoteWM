@@ -303,12 +303,18 @@ TEST_F(V3Fixture, TwoClientsBothInjectFocusOwnerIsAttributedAndPresenceFollowsDi
         EXPECT_EQ(caps.protocolVersion, 3);
     }
 
+    // focusOwner() is updated just before its FocusOwnerChanged event is queued: wait for the events too.
+    auto eventSays = [](const Ctl& ctl, RemoteWindowId win, const std::string& who) {
+        const auto* e = ctl.last<FocusOwnerChanged>();
+        return e && e->window == win && e->client == who;
+    };
     auto ownerIs = [&](RemoteWindowId win, const std::string& who) {
         return wait(
             [&] {
                 return a_.c->focusOwner() == FocusOwner{win, who} && b_.c->focusOwner() == FocusOwner{win, who} &&
-                       a_.byId(win) && b_.byId(win) && a_.byId(win)->window.focusClient == who &&
-                       b_.byId(win)->window.focusClient == who && a_.byId(win)->window.state.focused;
+                       eventSays(a_, win, who) && eventSays(b_, win, who) && a_.byId(win) && b_.byId(win) &&
+                       a_.byId(win)->window.focusClient == who && b_.byId(win)->window.focusClient == who &&
+                       a_.byId(win)->window.state.focused;
             },
             6000);
     };
