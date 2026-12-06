@@ -198,8 +198,11 @@ Item {
             freshness: backend.shielded ? RemoteSurface.Shielded : item.live === true ? RemoteSurface.Live
                      : frame.ep.freshness === "blocked" ? RemoteSurface.Blocked : RemoteSurface.Stale
             live: item.live === true
+            localCursor: true          // the remote application's cursor shape, drawn locally (zero latency)
+            cursorTarget: remotePointer
             Accessible.ignored: true
             MouseArea {
+                id: remotePointer
                 anchors.fill: parent
                 hoverEnabled: true
                 acceptedButtons: Qt.AllButtons
