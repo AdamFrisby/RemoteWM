@@ -83,8 +83,9 @@ struct FrameTiming {
 class FrameSink {
 public:
     virtual ~FrameSink() = default;
-    // A BGRX buffer of exactly w x h holding the latest published pixels (tile codecs patch it).
-    virtual std::optional<DecodeTarget> beginFrame(std::uint32_t w, std::uint32_t h) = 0;
+    // A BGRX buffer of exactly w x h. `preserve`: it must hold the latest published pixels (tile codecs patch it);
+    // otherwise its content is undefined (video codecs rewrite every pixel; saves a frame-sized copy).
+    virtual std::optional<DecodeTarget> beginFrame(std::uint32_t w, std::uint32_t h, bool preserve) = 0;
     // Publishes the buffer from beginFrame(); fills timing.publishNs.
     virtual void publish(const DecodeResult& r, FrameTiming& timing) = 0;
     virtual void cursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hotX, std::uint16_t hotY, std::span<const std::uint8_t> bgra) = 0;

@@ -11,7 +11,7 @@ struct Sink : FrameSink {
     std::vector<std::uint8_t> px;
     std::uint32_t w = 0, h = 0;
     int published = 0;
-    std::optional<DecodeTarget> beginFrame(std::uint32_t ww, std::uint32_t hh) override {
+    std::optional<DecodeTarget> beginFrame(std::uint32_t ww, std::uint32_t hh, bool) override {
         if (ww != w || hh != h) { w = ww; h = hh; px.assign(std::size_t{w} * h * 4, 0); }
         return DecodeTarget{px.data(), w * 4, w, h};
     }

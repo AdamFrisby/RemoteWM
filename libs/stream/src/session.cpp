@@ -332,7 +332,7 @@ void ReceiverSession::decodeFrame(CompleteFrame& f, const FrameEnvelope& env, st
         height_ = env.height;
         if (isTileCodec(f.codec) && !t.keyframe) requestKeyframe();  // a fresh tile canvas needs every tile once
     }
-    auto target = sink_.beginFrame(width_, height_);
+    auto target = sink_.beginFrame(width_, height_, isTileCodec(f.codec));
     if (!target) return;
     t.decodeStartNs = nowNs();
     auto r = decoder_->decode(std::span<const std::uint8_t>(f.bytes).subspan(kEnvelopeBytes), t.keyframe, *target);

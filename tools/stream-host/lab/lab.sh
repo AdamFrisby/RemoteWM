@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Stream-prototype latency lab: two containers on a private docker network (own names/ports; nothing shared).
+#   lab.sh up [WxH]          start rws-stream-sender (X + VNC + RDP shadow + probe) and rws-stream-client
+#   lab.sh host <args...>    (re)start rws-stream-host in the sender with these arguments
+#   lab.sh netem <profile>   loopback | lan | wifi | wifi-bad   (applied to both containers' egress)
+#   lab.sh bench <args...>   run rws-stream-bench in the client container
+#   lab.sh down
+set -euo pipefail
+NET=rws-stream-lab
+SND=rws-stream-sender
+CLI=rws-stream-client
+IMG=rws-stream
+ROOT=/home/adam/Projects/RemoteWM
+DATA=/mnt/data/RemoteWM
+RENDER_GID=$(getent group render | cut -d: -f3)
+common=(-u "$(id -u):$(id -g)" --group-add "$RENDER_GID" --device /dev/dri --cap-add NET_ADMIN --shm-size 512m
+        -v "$ROOT:$ROOT:ro" -v "$DATA/build/stream:$DATA/build/stream:ro" -v "$DATA/stream:$DATA/stream" --network "$NET"
+        -e HOME="$DATA/stream/lab/home" --init)
+case "${1:-}" in
+  up)
+    GEOM="${2:-1920x1080}"
+    mkdir -p "$DATA/stream/lab/home" "$DATA/stream/results"
+    docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
+    docker rm -f "$SND" "$CLI" >/dev/null 2>&1 || true
+    docker run -d --name "$SND" --hostname sender "${common[@]}" "$IMG" "$ROOT/tools/stream-host/lab/sender.sh" "$GEOM" >/dev/null
+    docker run -d --name "$CLI" --hostname client --pid "container:$SND" "${common[@]}" "$IMG" sleep infinity >/dev/null
+    sleep 3
+    docker logs "$SND" 2>&1 | tail -2 ;;
+  host)
+    shift
+    docker exec "$SND" pkill -f rws-stream-host >/dev/null 2>&1 || true
+    sleep 0.3
+    docker exec -d "$SND" bash -c "exec $DATA/build/stream/bin/rws-stream-host --display :1 $* >$DATA/stream/lab/home/host.log 2>&1"
+    sleep 1
+    docker exec "$SND" tail -3 "$DATA/stream/lab/home/host.log" ;;
+  netem)
+    p="${2:-loopback}"
+    for c in "$SND" "$CLI"; do
+      docker exec -u 0 "$c" tc qdisc del dev eth0 root >/dev/null 2>&1 || true
+      case "$p" in
+        loopback) ;;
+        lan) docker exec -u 0 "$c" tc qdisc add dev eth0 root netem delay 0.2ms 0.05ms ;;
+        wifi) docker exec -u 0 "$c" tc qdisc add dev eth0 root netem delay 3ms 2ms distribution normal loss 1% rate 300mbit ;;
+        wifi-bad) docker exec -u 0 "$c" tc qdisc add dev eth0 root netem delay 8ms 6ms distribution normal loss 3% rate 100mbit ;;
+        *) echo "unknown profile $p" >&2; exit 2 ;;
+      esac
+    done
+    echo "netem: $p" ;;
+  bench)
+    shift
+    docker exec "$CLI" "$DATA/build/stream/bin/rws-stream-bench" "$@" ;;
+  pid)
+    docker exec "$SND" pgrep -o -f "$2" ;;
+  down)
+    docker rm -f "$SND" "$CLI" >/dev/null 2>&1 || true
+    docker network rm "$NET" >/dev/null 2>&1 || true ;;
+  *) sed -n 2,8p "$0"; exit 2 ;;
+esac
