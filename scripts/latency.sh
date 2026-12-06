@@ -21,12 +21,17 @@ LABSRC="$ROOT/tools/latency-lab"
 BUILD="$DATA/build/latency"                 # RWS build tree (real path, never via the build/ symlink)
 SRC="$DATA/build/latency-src"               # clean snapshot of HEAD that is measured
 LABBIN="$BUILD/lab"
-IMAGE=rws-latency-lab
+# RWS_LATENCY_BASE=rws-stream builds the lab image on the rws-stream image (ngtcp2, OpenH264, libva: needed by
+# rws-stream-worker for SERVERS=stream); then use an RWS_LATENCY_BIN build from that image, e.g.
+#   RWS_LATENCY_BASE=rws-stream RWS_LATENCY_BIN=/mnt/data/RemoteWM/build/stream-int/bin SERVERS="vnc xrdp stream" ...
+BASE_IMAGE="${RWS_LATENCY_BASE:-rws-dev}"
+IMAGE="${RWS_LATENCY_IMAGE:-rws-latency-lab$([ "$BASE_IMAGE" = rws-dev ] || echo "-$BASE_IMAGE")}"
+FFMPEG_PREFIX=/mnt/data/RemoteWM/stream/ffmpeg-lgpl   # the LGPL-only FFmpeg rws-stream-worker links (RUNPATH)
 NAME="rws-latency-lab-$$"
 CMD="${1:-run}"
 
 build_all() {
-  docker build -q -t "$IMAGE" -f "$LABSRC/Dockerfile" "$LABSRC" >/dev/null
+  docker build -q -t "$IMAGE" --build-arg BASE="$BASE_IMAGE" -f "$LABSRC/Dockerfile" "$LABSRC" >/dev/null
   mkdir -p "$LABBIN"
   "$ROOT/scripts/dev.sh" bash -c "cd '$LABSRC' && \
       gcc -O2 -Wall -Wextra -o '$LABBIN/rws-latency-probe' probe.c -lX11 -lXext && \
@@ -61,13 +66,14 @@ clock_check() { # $1 = output dir
 
 run_lab() { # $1 = output dir
   local out=$1
-  local env=()
-  for v in PROFILES SERVERS CLIENTS SCENARIOS SAMPLES ANIM_S REPEAT CELLS_FILTER CLIENT_SETTLE_S RWS_SHELL_ARGS RWS_SHELL_ENV RWS_CORE_ENV; do
+  local env=() mounts=()
+  [ -d "$FFMPEG_PREFIX" ] && mounts+=(-v "$FFMPEG_PREFIX:$FFMPEG_PREFIX:ro")
+  for v in STREAM_MAX_FPS PROFILES SERVERS CLIENTS SCENARIOS SAMPLES ANIM_S REPEAT CELLS_FILTER CLIENT_SETTLE_S RWS_SHELL_ARGS RWS_SHELL_ENV RWS_CORE_ENV; do
     [ -n "${!v:-}" ] && env+=(-e "$v=${!v}")
   done
   docker run --rm --name "$NAME" --init --cap-add NET_ADMIN --cap-add SYS_PTRACE --shm-size 2g \
       -v "$LABSRC:/lab:ro" -v "$LABBIN:$LABBIN:ro" -v "$(rws_bin):$(rws_bin):ro" -v "$out:/out" \
-      -e LAB_BIN="$LABBIN" -e RWS_BIN="$(rws_bin)" -e OUT=/out "${env[@]}" \
+      "${mounts[@]}" -e LAB_BIN="$LABBIN" -e RWS_BIN="$(rws_bin)" -e OUT=/out "${env[@]}" \
       "$IMAGE" bash /lab/lab.sh
   docker run --rm -v "$out:/out" "$IMAGE" chown -R "$(id -u):$(id -g)" /out
 }

@@ -7,7 +7,9 @@
 # Environment (all optional):
 #   OUT        result directory (default /out)
 #   LAB_BIN    probe/harness/clockcheck binaries   RWS_BIN  rws-core, rws-shell, workers, rws, agent
-#   PROFILES   "loopback lan wifi-good wifi-bad"   SERVERS "vnc xrdp vnc4k vnc-agent"
+#   PROFILES   "loopback lan wifi-good wifi-bad"   SERVERS "vnc xrdp vnc4k vnc-agent stream"
+#              (stream: the vnc desktop plus rws-companion with the RemoteWM native stream, ADR 0013; needs the
+#              rws-stream build and the lab image built FROM rws-stream, see scripts/latency.sh)
 #   CLIENTS    "local vncviewer xfreerdp rws-tiles rws-desktop"   SCENARIOS "key motion full anim burst"
 #   SAMPLES    per cell (default 500)   ANIM_S (default 20)   REPEAT (runs per cell, default 1)
 #   CELLS_FILTER  extended regex on "profile/server/client/scenario" to run a subset
@@ -105,7 +107,7 @@ set_probe() { # set_probe <display> <mode> [geometry]
 SERVER_DISP=   # display the probe runs on for the current server
 server_up() {
   case "$1" in
-    vnc|vnc4k|vnc-agent)
+    vnc|vnc4k|vnc-agent|stream)
       local geom=1920x1080; [ "$1" = vnc4k ] && geom=3840x2160
       rm -f /tmp/.X$VDISP-lock /tmp/.X11-unix/X$VDISP
       start xvnc runuser -u rws -- Xvnc :$VDISP -geometry $geom -depth 24 -rfbport 5901 -localhost=1 \
@@ -116,6 +118,14 @@ server_up() {
       if [ "$1" = vnc-agent ]; then
         start agent runuser -u rws -- env DISPLAY=:$VDISP "$RWS_BIN/rws-seamless-agent" --listen-tcp 5951
         wait_port 5951 || log "seamless agent not listening"
+      fi
+      if [ "$1" = stream ]; then
+        # The endpoint's companion with the native stream of this display (one rws-stream-host per session).
+        mkdir -p "$RUN/companion-state"; chown rws "$RUN/companion-state"
+        printf '{"name":"lab-host","listen_address":"127.0.0.1","port":47810,"stream":{"enabled":true,"display":":%s","max_fps":%s}}\n' \
+            "$VDISP" "${STREAM_MAX_FPS:-60}" > "$RUN/companion.json"; chmod 644 "$RUN/companion.json"
+        start companion runuser -u rws -- "$RWS_BIN/rws-companion" run --config "$RUN/companion.json" --state-dir "$RUN/companion-state"
+        wait_port 47810 || log "companion not listening"
       fi
       echo key > "$RUN/probe-$VDISP.mode"; echo "" > "$RUN/probe-$VDISP.geom"
       start probe-$VDISP runuser -u rws -- bash -c "probe_loop :$VDISP"
@@ -151,7 +161,8 @@ EOS
   esac
 }
 server_down() {
-  stop agent probe-$VDISP wm-$VDISP xvnc xrdp sesman
+  stop agent companion probe-$VDISP wm-$VDISP xvnc xrdp sesman
+  pkill -f rws-stream-host 2>/dev/null
   pkill -f rws-latency-probe 2>/dev/null; pkill -u rws 2>/dev/null; sleep 0.5
 }
 server_port() { case "$1" in xrdp) echo 3389 ;; *) echo 5901 ;; esac; }
@@ -200,9 +211,17 @@ client_up() { # client_up <client> <server>
       else
         extra=(--mode session --username rws --trust-zone lab)
       fi
+      if [ "$s" = stream ]; then  # enrol the endpoint's companion with scope stream; VNC stays the fallback
+        local code; code=$(runuser -u rws -- "$RWS_BIN/rws-companion" enrol-code --scopes health,stream --config "$RUN/companion.json" \
+            --state-dir "$RUN/companion-state" 2>/dev/null | sed -n -E 's/.*valid [0-9]+ s\): ([^ ]+).*/\1/p')
+        printf '%s\n' "$code" | "$RWS_BIN/rws" companion enrol 127.0.0.1:47810 --code-stdin --scopes health,stream --name lab-host \
+            >>"$OUT/proc-rws-cli.log" 2>&1 || log "companion enrol failed"
+        extra+=(--companion lab-host)
+      fi
       "$RWS_BIN/rws" endpoint add --name lab --protocol "$(server_proto "$s")" --host 127.0.0.1 --port "$port" --slot 1 --os linux "${extra[@]}" >>"$OUT/proc-rws-cli.log" 2>&1
       [ "$(server_proto "$s")" = rdp ] && "$RWS_BIN/rws" credential set lab --password-stdin < "$PWFILE" >>"$OUT/proc-rws-cli.log" 2>&1
       "$RWS_BIN/rws" endpoint connect lab >>"$OUT/proc-rws-cli.log" 2>&1 || log "rws endpoint connect returned $?"
+      [ "$s" = stream ] && { sleep 2; "$RWS_BIN/rws" endpoint show lab >>"$OUT/proc-rws-cli.log" 2>&1; }
       local mode=tiles; [ "$c" = rws-desktop ] && mode=desktop
       # identity review (RDP TLS, trust on first use) is answered through the shell's script interface
       start rws-shell env DISPLAY=$CDISP QT_QPA_PLATFORM=xcb LANG=C.UTF-8 ${RWS_SHELL_ENV:-} "$RWS_BIN/rws-shell" --mode $mode \
@@ -219,13 +238,13 @@ client_up() { # client_up <client> <server>
 }
 client_down() {
   stop vncviewer xfreerdp rws-shell rws-core probe-50 xvfb-client
-  pkill -f "rws-(vnc|rdp)-worker" 2>/dev/null; pkill -f probe-50.log 2>/dev/null; sleep 0.3
+  pkill -f "rws-(vnc|rdp|stream)-worker" 2>/dev/null; pkill -f probe-50.log 2>/dev/null; sleep 0.3
 }
 client_ok_for_server() { # which client/server pairs make sense
   case "$1/$2" in
     local/xrdp) return 1 ;; local/*) return 0 ;;
     xfreerdp/xrdp|rws-tiles/xrdp) return 0 ;;
-    vncviewer/vnc|vncviewer/vnc4k|vncviewer/vnc-agent|rws-tiles/vnc|rws-tiles/vnc4k) return 0 ;;
+    vncviewer/vnc|vncviewer/vnc4k|vncviewer/vnc-agent|rws-tiles/vnc|rws-tiles/vnc4k|rws-tiles/stream) return 0 ;;
     rws-desktop/vnc-agent) return 0 ;;
     *) return 1 ;;
   esac
