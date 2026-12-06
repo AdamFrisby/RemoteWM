@@ -1,4 +1,5 @@
-// Controller-side client for rws-seamless-agent (ADR 0009, protocol v3: ADR 0010). Qt-free; owns one worker thread.
+// Controller-side client for rws-seamless-agent (ADR 0009, protocol v3: ADR 0010, protocol v4 file transfers and
+// drag and drop: ADR 0012). Qt-free; owns one worker thread (plus one for the transfer connection while in use).
 // Connects over loopback TCP or a unix socket (the agent is unauthenticated, so non-loopback TCP is refused:
 // reach remote agents through the companion channel or an SSH tunnel that terminates on loopback).
 #pragma once
@@ -21,8 +22,12 @@
 #include "rws/seamless/protocol.h"
 #include "rws/seamless/tracker.h"
 #include "rws/seamless/window_frame_sink.h"
+#include "rws/transfer/receiver.h"
+#include "rws/transfer/sender.h"
 
 namespace rws::seamless {
+
+namespace detail { class TransferLink; }
 
 struct AgentEndpoint {
     enum class Kind { Tcp, Unix } kind = Kind::Tcp;
@@ -54,6 +59,8 @@ struct AgentClientOptions {
     // metadata, icons, maximise/resize, app catalogue, host statistics. With an empty id (the default) the
     // client behaves exactly as before (v2). An invalid identity makes start() fail with InvalidArgument.
     ClientIdentity client{};
+    // Protocol v4 (ADR 0012): limits applied to every manifest received from the agent, and to offers.
+    transfer::Limits transferLimits{};
 };
 
 // One live per-window pixel stream (thread-safe snapshot, see AgentClient::streams()).
@@ -84,9 +91,32 @@ struct WindowIconReceived { WindowIcon icon; };
 struct AppsListed { std::uint64_t req = 0; std::vector<AppEntry> apps; };
 // Periodic host statistics after subscribeStats().
 struct HostStatsUpdated { HostStats stats; };
+// --- Protocol v4 events (ADR 0012) ---
+// Answer to dragOut(): the remote drag carries these files (a RequestCompleted with the same req follows).
+struct DragSourceReady { DragSource source; };
+enum class TransferDirection { ToAgent, FromAgent };
+// A transfer exists: ToAgent right after offerFiles(); FromAgent when the agent's manifest arrived after
+// pullTransfer() (`receiver` is then the live Receiver: lazy reads, per-file status, topLevelPaths()).
+struct TransferStarted {
+    transfer::TransferId id;
+    TransferDirection direction = TransferDirection::ToAgent;
+    transfer::Manifest manifest;
+    std::shared_ptr<transfer::Receiver> receiver;
+};
+// Throttled (~10/s). ToAgent: bytesReceived = bytes served to the agent, filesComplete = files verified.
+struct TransferProgressed { transfer::TransferId id; TransferDirection direction = TransferDirection::ToAgent; transfer::Progress progress; };
+// Final state. ok = every file staged and verified on the receiving side. FromAgent: stagedPath = local files/.
+struct TransferFinished {
+    transfer::TransferId id;
+    TransferDirection direction = TransferDirection::ToAgent;
+    bool ok = false;
+    std::string error;  // reason token (rws::transfer::reason), "" when ok
+    std::string stagedPath;
+};
 // NOTE: alternatives are only ever appended; consumers should use std::get_if / a visitor with a catch-all.
 using AgentClientEvent = std::variant<ConnectionChanged, CapabilitiesChanged, WindowEvent, RequestCompleted, PresenceChanged,
-                                      FocusOwnerChanged, WindowIconReceived, AppsListed, HostStatsUpdated>;
+                                      FocusOwnerChanged, WindowIconReceived, AppsListed, HostStatsUpdated, DragSourceReady,
+                                      TransferStarted, TransferProgressed, TransferFinished>;
 
 class AgentClient {
 public:
@@ -182,6 +212,38 @@ public:
     // connected, or the connection is not v3 - see capabilities().stats).
     Result<std::uint64_t> subscribeStats(std::uint32_t intervalMs);
 
+    // --- Protocol v4 (ADR 0012): file transfers, drop injection, drag-out ------------------------------------
+    // Available when protocolVersion() >= 4 (client identity set, agent offers v4) and the agent lists the
+    // capability (capabilities().transfer / dropInject / dragOut / lazyTree); Unsupported otherwise.
+    // Transfer bytes travel on a SEPARATE connection to the agent ("role":"transfer", protocol.h), opened on
+    // demand and re-opened (with resume) while transfers are unfinished.
+    //
+    // Files INTO the remote: offer a manifest whose content `source` serves (FdFileSource: descriptors opened at
+    // drag time; nothing else is readable). Returns the new transfer id (TransferStarted / TransferProgressed /
+    // TransferFinished follow). speculative = hover before a drop: the agent prefetches small files only until
+    // a drop() commits the transfer; cancelTransfer() deletes it.
+    Result<transfer::TransferId> offerFiles(transfer::Manifest manifest, std::shared_ptr<transfer::FileSource> source,
+                                            bool speculative = false);
+    // Injects a native drop of the transfer's top-level items into window `id` at window-local `point`
+    // (RequestCompleted; errors listed in protocol.h). With capabilities().lazyTree the drop happens before the
+    // transfer is complete; otherwise the agent answers once it is staged.
+    Result<std::uint64_t> drop(RemoteWindowId id, Point point, const transfer::TransferId& transfer,
+                               std::uint8_t sourceActions = kDropCopy | kDropMove);
+    // Files OUT of the remote: the local pointer left window `id` at window-local `point` with `buttons` held
+    // (bit0 left, bit1 middle, bit2 right). DragSourceReady + RequestCompleted(ok), or RequestCompleted errors
+    // "no_drag" / "not_files" / "busy" / "too_large". Then pullTransfer() the DragSource::transfer, and when the
+    // local drop is decided endDragOut() (dropped = the remote source sees a successful copy).
+    Result<std::uint64_t> dragOut(RemoteWindowId id, Point point, std::uint32_t buttons);
+    Result<std::uint64_t> endDragOut(const transfer::TransferId& transfer, bool dropped);
+    // Receives an agent-side transfer (drag-out) into `root` (e.g. $XDG_CACHE_HOME/rws/drops). TransferStarted
+    // carries the Receiver as soon as the manifest arrived (start the local QDrag then); content hydrates in the
+    // background, Receiver::read() serves ranges on demand.
+    Status pullTransfer(const transfer::TransferId& transfer, std::shared_ptr<transfer::StagingRoot> root,
+                        transfer::ReceiverOptions options = {});
+    // Cancels either direction (the receiving side deletes the staged data). NotFound for an unknown id.
+    Status cancelTransfer(const transfer::TransferId& transfer);
+    std::shared_ptr<transfer::Receiver> transferReceiver(const transfer::TransferId& transfer) const;
+
 private:
     void run();
     bool session(int fd, Error& why);
@@ -193,6 +255,8 @@ private:
     Result<std::uint64_t> enqueue(Request::Kind kind, SeamlessAction action, RemoteWindowId id, const Rect& rect);
     Result<std::uint64_t> enqueueV2(Request request, bool needInput, bool acknowledged);
     Result<std::uint64_t> enqueueV3(Request request);
+    Result<std::uint64_t> enqueueV4(Request request, const char* cap);
+    detail::TransferLink* transferLink();
     bool handleFrame(const std::string& payload, Error& why);
     void closeStream(RemoteWindowId id);
     void closeAllStreams();
@@ -245,6 +309,8 @@ private:
     bool started_ = false;
     int wakeFd_ = -1;
     std::thread thread_;
+    std::unique_ptr<detail::TransferLink> transfers_;  // created on first use (under transferMutex_)
+    mutable std::mutex transferMutex_;
 };
 
 }  // namespace rws::seamless

@@ -1,0 +1,149 @@
+// Protocol v4 (ADR 0012): drop / drag-out requests, drag_source, hello extensions, transfer binary messages.
+#include <gtest/gtest.h>
+
+#include <random>
+
+#include "rws/seamless/protocol.h"
+#include "rws/transfer/messages.h"
+
+using namespace rws::seamless;
+using rws::ErrorCode;
+
+namespace {
+const std::string kId = "0123456789abcdef0123456789abcdef";
+}
+
+TEST(ProtocolV4, TransferIds) {
+    EXPECT_TRUE(validTransferId(kId));
+    EXPECT_FALSE(validTransferId(std::string(32, '0')));
+    EXPECT_FALSE(validTransferId("0123456789ABCDEF0123456789abcdef"));
+    EXPECT_FALSE(validTransferId("../../../../../../../etc/passwd00"));
+    EXPECT_FALSE(validTransferId(kId + "0"));
+}
+
+TEST(ProtocolV4, RequestsRoundTrip) {
+    Request drop;
+    drop.kind = Request::Kind::Drop;
+    drop.req = 5;
+    drop.window = 123;
+    drop.point = {10, -20};
+    drop.transfer = kId;
+    drop.dropActions = kDropCopy | kDropMove | kDropLink;
+    Request out;
+    out.kind = Request::Kind::DragOut;
+    out.req = 6;
+    out.window = 9;
+    out.point = {-3, 40};
+    out.buttons = 1;
+    Request end;
+    end.kind = Request::Kind::DragOutEnd;
+    end.req = 7;
+    end.transfer = kId;
+    end.dropped = true;
+    for (const Request& r : {drop, out, end}) {
+        const std::string line = encode(r);
+        auto back = parseRequest(line.substr(0, line.size() - 1));
+        ASSERT_TRUE(back) << line << ": " << back.error().message;
+        EXPECT_EQ(*back, r) << line;
+    }
+    EXPECT_NE(encode(drop).find("\"actions\":[\"copy\",\"move\",\"link\"]"), std::string::npos);
+}
+
+TEST(ProtocolV4, HelloExtensions) {
+    Request h;
+    h.kind = Request::Kind::Hello;
+    h.req = 1;
+    h.hello.version = 4;
+    h.hello.client = {"c1", "Laptop", "#112233"};
+    h.hello.transfer = h.hello.transferOnly = true;
+    const std::string line = encode(h);
+    EXPECT_NE(line.find("\"role\":\"transfer\""), std::string::npos);
+    auto back = parseRequest(line.substr(0, line.size() - 1));
+    ASSERT_TRUE(back);
+    EXPECT_EQ(*back, h);
+    // A v3 hello never carries the v4 keys, and a v3 parser ignores them.
+    h.hello.version = 3;
+    h.hello.transfer = h.hello.transferOnly = false;
+    EXPECT_EQ(encode(h).find("transfer"), std::string::npos);
+    EXPECT_FALSE(parseRequest(R"({"type":"hello","req":1,"version":4,"client":{"id":"a","name":"b","color":"#000000"},"role":"admin"})"));
+    HelloAck ack;
+    ack.req = 1;
+    ack.version = 4;
+    ack.transfer = ack.lazy = true;
+    const std::string al = encode(ack);
+    auto ab = parseAgentMessage(al.substr(0, al.size() - 1));
+    ASSERT_TRUE(ab);
+    EXPECT_TRUE(std::get<HelloAck>(*ab).transfer);
+    EXPECT_TRUE(std::get<HelloAck>(*ab).lazy);
+}
+
+TEST(ProtocolV4, DragSourceRoundTripAndLimits) {
+    DragSource d{6, kId, 3, 12345};
+    const std::string line = encode(d);
+    auto back = parseAgentMessage(line.substr(0, line.size() - 1));
+    ASSERT_TRUE(back);
+    EXPECT_EQ(std::get<DragSource>(*back), d);
+    EXPECT_FALSE(parseAgentMessage(R"({"type":"drag_source","req":6,"transfer":"zz","files":3,"bytes":1})"));
+    EXPECT_FALSE(parseAgentMessage(R"({"type":"drag_source","req":6,"transfer":")" + kId + R"(","files":99999999,"bytes":1})"));
+    EXPECT_FALSE(parseAgentMessage(R"({"type":"drag_source","req":6,"transfer":")" + kId + R"(","files":1,"bytes":-1})"));
+}
+
+TEST(ProtocolV4, HostileRequestsAreRejected) {
+    for (const char* bad : {
+             R"({"type":"drop","req":1,"id":1,"x":0,"y":0})",                                        // no transfer
+             R"({"type":"drop","req":1,"id":1,"x":0,"y":0,"transfer":"../etc"})",                     // bad id
+             R"({"type":"drop","req":1,"id":0,"x":0,"y":0,"transfer":"0123456789abcdef0123456789abcdef"})",  // window 0
+             R"({"type":"drop","req":1,"id":1,"x":99999999,"y":0,"transfer":"0123456789abcdef0123456789abcdef"})",
+             R"({"type":"drop","req":1,"id":1,"x":0,"y":0,"transfer":"0123456789abcdef0123456789abcdef","actions":"copy"})",
+             R"({"type":"drag_out","req":1,"id":1,"x":0,"y":0,"buttons":8})",
+             R"({"type":"drag_out_end","req":1,"transfer":"0123456789abcdef0123456789abcdef"})",      // no drop flag
+         })
+        EXPECT_FALSE(parseRequest(bad)) << bad;
+    auto unknownAction = parseRequest(R"({"type":"drop","req":1,"id":1,"x":0,"y":0,"transfer":"0123456789abcdef0123456789abcdef","actions":["ask"]})");
+    ASSERT_TRUE(unknownAction);
+    EXPECT_EQ(unknownAction->dropActions, 0);
+}
+
+TEST(ProtocolV4, TransferMessagesTravelAsBinaryType3) {
+    const auto id = rws::transfer::TransferId::random();
+    const auto payload = rws::transfer::encode(rws::transfer::ReadRequest{id, 1, 2, 3, 4, rws::transfer::Priority::Demand});
+    const std::string wire = std::string("{\"type\":\"result\",\"req\":1,\"ok\":true}\n") + encodeTransferMessage(payload) + encode(Sync{1});
+    StreamFramer f;
+    f.enableBinary();
+    ASSERT_TRUE(f.feed(wire));
+    auto a = f.next();
+    ASSERT_TRUE(a && std::holds_alternative<std::string>(*a));
+    auto b = f.next();
+    ASSERT_TRUE(b && std::holds_alternative<BinaryMessage>(*b));
+    const auto& bin = std::get<BinaryMessage>(*b);
+    EXPECT_EQ(bin.type, static_cast<std::uint8_t>(BinaryType::Transfer));
+    auto m = rws::transfer::decode(std::span(reinterpret_cast<const std::uint8_t*>(bin.payload.data()), bin.payload.size()));
+    ASSERT_TRUE(m);
+    EXPECT_EQ(std::get<rws::transfer::ReadRequest>(*m).offset, 3u);
+    auto c = f.next();
+    ASSERT_TRUE(c && std::holds_alternative<std::string>(*c));
+}
+
+TEST(ProtocolV4, FuzzedV4RequestsNeverCrash) {
+    std::mt19937 rng(42);
+    const std::vector<std::string> seeds = {
+        R"({"type":"drop","req":5,"id":123,"x":10,"y":20,"transfer":"0123456789abcdef0123456789abcdef","actions":["copy","move"]})",
+        R"({"type":"drag_out","req":6,"id":123,"x":-3,"y":40,"buttons":1})",
+        R"({"type":"drag_out_end","req":7,"transfer":"0123456789abcdef0123456789abcdef","drop":true})",
+        R"({"type":"drag_source","req":6,"transfer":"0123456789abcdef0123456789abcdef","files":3,"bytes":12345})",
+    };
+    for (int i = 0; i < 20000; ++i) {
+        std::string s = seeds[static_cast<std::size_t>(i) % seeds.size()];
+        for (int k = 0; k < 3; ++k) s[rng() % s.size()] = static_cast<char>(rng() % 128);
+        if (auto r = parseRequest(s)) {
+            if (r->kind == Request::Kind::Drop || r->kind == Request::Kind::DragOutEnd) {
+                EXPECT_TRUE(validTransferId(r->transfer));
+            }
+        }
+        if (auto m = parseAgentMessage(s)) {
+            if (auto* d = std::get_if<DragSource>(&*m)) {
+                EXPECT_TRUE(validTransferId(d->transfer));
+            }
+        }
+    }
+}

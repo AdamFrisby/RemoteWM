@@ -287,6 +287,9 @@ const char* toString(Request::Kind k) noexcept {
         case Request::Kind::ListApps: return "list_apps";
         case Request::Kind::Launch: return "launch";
         case Request::Kind::SubscribeStats: return "subscribe_stats";
+        case Request::Kind::Drop: return "drop";
+        case Request::Kind::DragOut: return "drag_out";
+        case Request::Kind::DragOutEnd: return "drag_out_end";
     }
     return "?";
 }
@@ -673,6 +676,10 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
         a.frames = frames;
         a.input = input;
         a.cursor = cursor;
+        RWS_TRY(transfer, getBool(j, "transfer", false));
+        RWS_TRY(lazy, getBool(j, "lazy", false));
+        a.transfer = transfer;
+        a.lazy = lazy;
         RWS_TRY(enc, getString(j, "encoding", 16, false));
         if (const auto e = pixelEncodingFromString(enc)) a.encoding = *e;
         else if (a.frames) return bad("hello_ack: unknown frame encoding");
@@ -709,6 +716,19 @@ Result<AgentMessage> parseAgentMessage(std::string_view line, const Limits& lim)
         RWS_TRY(seq, getInt(j, "seq", 0, static_cast<std::int64_t>(kMaxId), 0));
         RWS_TRY(id, getInt(j, "id", 1, static_cast<std::int64_t>(kMaxId)));
         return AgentMessage{WindowRemoved{static_cast<std::uint64_t>(seq), static_cast<RemoteWindowId>(id)}};
+    }
+    if (type == "drag_source") {
+        DragSource d;
+        RWS_TRY(req, getInt(j, "req", 1, static_cast<std::int64_t>(kMaxId)));
+        d.req = static_cast<std::uint64_t>(req);
+        RWS_TRY(transfer, getString(j, "transfer", 32, true));
+        if (!validTransferId(transfer)) return bad("drag_source: invalid transfer id");
+        d.transfer = transfer;
+        RWS_TRY(files, getInt(j, "files", 0, static_cast<std::int64_t>(std::min<std::uint64_t>(lim.maxDragFiles, kMaxId))));
+        RWS_TRY(bytes, getInt(j, "bytes", 0, static_cast<std::int64_t>(kMaxId)));
+        d.files = static_cast<std::uint64_t>(files);
+        d.bytes = static_cast<std::uint64_t>(bytes);
+        return AgentMessage{std::move(d)};
     }
     if (type == "result") {
         RequestResult r;
@@ -749,6 +769,9 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
     else if (type == "list_apps") r.kind = Request::Kind::ListApps;
     else if (type == "launch") r.kind = Request::Kind::Launch;
     else if (type == "subscribe_stats") r.kind = Request::Kind::SubscribeStats;
+    else if (type == "drop") r.kind = Request::Kind::Drop;
+    else if (type == "drag_out") r.kind = Request::Kind::DragOut;
+    else if (type == "drag_out_end") r.kind = Request::Kind::DragOutEnd;
     else return fail(ErrorCode::Unsupported, "unknown request type");
     RWS_TRY(req, getInt(j, "req", 0, static_cast<std::int64_t>(kMaxId), 0));
     r.req = static_cast<std::uint64_t>(req);
@@ -766,6 +789,15 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
     }
     if (r.kind == Request::Kind::SyncAck) {
         if (r.req == 0) return bad("sync_ack without seq");
+        return r;
+    }
+    if (r.kind == Request::Kind::DragOutEnd) {
+        RWS_TRY(transfer, getString(j, "transfer", 32, true));
+        if (!validTransferId(transfer)) return bad("drag_out_end: invalid transfer id");
+        r.transfer = transfer;
+        const json* drop = member(j, "drop");
+        if (!drop || !drop->is_boolean()) return bad("drag_out_end: missing drop");
+        r.dropped = drop->boolean();
         return r;
     }
     if (r.kind == Request::Kind::Hello) {
@@ -788,6 +820,13 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
             RWS_TRY(c, parseClient(*cj, lim));
             if (c.color.empty()) return bad("hello: client color missing");
             r.hello.client = ClientIdentity{c.id, c.name, c.color};
+        }
+        if (r.hello.version >= 4) {
+            RWS_TRY(transfer, getBool(j, "transfer", false));
+            RWS_TRY(role, getString(j, "role", 16, false));
+            if (!role.empty() && role != "transfer" && role != "controller") return bad("hello: unknown role");
+            r.hello.transferOnly = role == "transfer";
+            r.hello.transfer = transfer || r.hello.transferOnly;
         }
         return r;
     }
@@ -818,6 +857,27 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
             RWS_TRY(dy, getInt(j, "dy", -lim.maxWheelSteps, lim.maxWheelSteps, 0));
             r.pointer.wheelX = static_cast<std::int32_t>(dx);
             r.pointer.wheelY = static_cast<std::int32_t>(dy);
+        }
+    } else if (r.kind == Request::Kind::Drop || r.kind == Request::Kind::DragOut) {
+        RWS_TRY(x, getInt(j, "x", -lim.maxCoordinate, lim.maxCoordinate));
+        RWS_TRY(y, getInt(j, "y", -lim.maxCoordinate, lim.maxCoordinate));
+        r.point = Point{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y)};
+        if (r.kind == Request::Kind::DragOut) {
+            RWS_TRY(buttons, getInt(j, "buttons", 0, 7, 1));
+            r.buttons = static_cast<std::uint32_t>(buttons);
+        } else {
+            RWS_TRY(transfer, getString(j, "transfer", 32, true));
+            if (!validTransferId(transfer)) return bad("drop: invalid transfer id");
+            r.transfer = transfer;
+            if (const json* acts = member(j, "actions")) {
+                if (!acts->is_array() || acts->size() > 8) return bad("drop: actions must be a short array");
+                for (const json& a : acts->items()) {
+                    if (!a.is_string()) return bad("drop: action not a string");
+                    if (a.str() == "copy") r.dropActions |= kDropCopy;
+                    else if (a.str() == "move") r.dropActions |= kDropMove;
+                    else if (a.str() == "link") r.dropActions |= kDropLink;  // unknown actions: ignored
+                }
+            }
         }
     } else if (r.kind == Request::Kind::Key) {
         RWS_TRY(keysym, getInt(j, "keysym", 1, 0x1fffffff));
@@ -898,6 +958,8 @@ std::string encode(const HelloAck& a) {
     std::string out = "{\"type\":\"hello_ack\",\"req\":" + std::to_string(a.req) + ",\"version\":" + std::to_string(a.version) +
                       ",\"frames\":" + (a.frames ? "true" : "false") + ",\"encoding\":" + quote(toString(a.encoding)) +
                       ",\"input\":" + (a.input ? "true" : "false") + ",\"cursor\":" + (a.cursor ? "true" : "false");
+    if (a.transfer) out += ",\"transfer\":true";
+    if (a.lazy) out += ",\"lazy\":true";
     if (!a.reason.empty()) out += ",\"reason\":" + text(a.reason, 256);
     return out + "}\n";
 }
@@ -963,6 +1025,32 @@ std::string encode(const HostStats& s) {
            ",\"swap_free\":" + std::to_string(s.swapFree) + ",\"uptime_s\":" + std::to_string(s.uptimeSeconds) +
            ",\"hostname\":" + text(s.hostname, Limits{}.maxHostnameBytes) + ",\"windows\":" + std::to_string(s.windows) + "}\n";
 }
+bool validTransferId(std::string_view id) noexcept {
+    if (id.size() != 32) return false;
+    bool nonZero = false;
+    for (char c : id) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        nonZero = nonZero || c != '0';
+    }
+    return nonZero;
+}
+std::string encode(const DragSource& d) {
+    return "{\"type\":\"drag_source\",\"req\":" + std::to_string(d.req) + ",\"transfer\":" +
+           quote(validTransferId(d.transfer) ? d.transfer : std::string()) + ",\"files\":" + std::to_string(d.files) +
+           ",\"bytes\":" + std::to_string(d.bytes) + "}\n";
+}
+std::string encodeTransferMessage(std::span<const std::uint8_t> payload) {
+    std::string out;
+    out.reserve(kBinaryHeaderBytes + payload.size());
+    out += static_cast<char>(kBinaryMagic0);
+    out += static_cast<char>(kBinaryMagic1);
+    out += static_cast<char>(BinaryType::Transfer);
+    out += '\0';
+    const auto n = static_cast<std::uint32_t>(payload.size());
+    for (int i = 0; i < 4; ++i) out += static_cast<char>((n >> (8 * i)) & 0xff);
+    out.append(reinterpret_cast<const char*>(payload.data()), payload.size());
+    return out;
+}
 std::string encode(const Sync& m) { return "{\"type\":\"sync\",\"seq\":" + std::to_string(m.seq) + "}\n"; }
 std::string encode(const Request& r) {
     std::string out = std::string("{\"type\":") + quote(toString(r.kind)) + ",\"req\":" + std::to_string(r.req);
@@ -974,11 +1062,24 @@ std::string encode(const Request& r) {
                ",\"input\":" + (r.hello.input ? "true" : "false") + ",\"encodings\":[" + encs + "]" +
                (r.hello.version >= 3 ? ",\"client\":{" + clientJson(r.hello.client.id, r.hello.client.name, r.hello.client.color) + "}"
                                      : std::string()) +
-               "}\n";
+               (r.hello.version >= 4 && r.hello.transferOnly ? ",\"role\":\"transfer\"" : "") +
+               (r.hello.version >= 4 && (r.hello.transfer || r.hello.transferOnly) ? ",\"transfer\":true" : "") + "}\n";
     }
     if (r.kind == Request::Kind::ListApps) return out + "}\n";
     if (r.kind == Request::Kind::Launch) return out + ",\"app\":" + text(r.app, Limits{}.maxDesktopIdBytes) + "}\n";
     if (r.kind == Request::Kind::SubscribeStats) return out + ",\"interval_ms\":" + std::to_string(r.intervalMs) + "}\n";
+    if (r.kind == Request::Kind::DragOutEnd)
+        return out + ",\"transfer\":" + quote(validTransferId(r.transfer) ? r.transfer : std::string()) + ",\"drop\":" +
+               (r.dropped ? "true" : "false") + "}\n";
+    if (r.kind == Request::Kind::Drop || r.kind == Request::Kind::DragOut) {
+        out += ",\"id\":" + std::to_string(r.window) + ",\"x\":" + std::to_string(r.point.x) + ",\"y\":" + std::to_string(r.point.y);
+        if (r.kind == Request::Kind::DragOut) return out + ",\"buttons\":" + std::to_string(r.buttons & 7u) + "}\n";
+        std::string acts;
+        if (r.dropActions == 0 || (r.dropActions & kDropCopy)) acts += "\"copy\"";
+        if (r.dropActions & kDropMove) acts += std::string(acts.empty() ? "" : ",") + "\"move\"";
+        if (r.dropActions & kDropLink) acts += std::string(acts.empty() ? "" : ",") + "\"link\"";
+        return out + ",\"transfer\":" + quote(validTransferId(r.transfer) ? r.transfer : std::string()) + ",\"actions\":[" + acts + "]}\n";
+    }
     if (r.kind != Request::Kind::Snapshot) out += ",\"id\":" + std::to_string(r.window);
     if (r.kind == Request::Kind::Resize || (r.kind == Request::Kind::Maximise && r.rect.w > 0 && r.rect.h > 0))
         out += ",\"w\":" + std::to_string(r.rect.w) + ",\"h\":" + std::to_string(r.rect.h);

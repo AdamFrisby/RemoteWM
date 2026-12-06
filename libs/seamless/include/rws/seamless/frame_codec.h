@@ -57,7 +57,7 @@ struct FrameLimits {
     std::uint32_t maxCursorDimension = 256;
 };
 
-enum class BinaryType : std::uint8_t { WindowFrame = 1, Cursor = 2 };
+enum class BinaryType : std::uint8_t { WindowFrame = 1, Cursor = 2, Transfer = 3 /* protocol v4, protocol.h */ };
 enum class PixelEncoding : std::uint8_t { Raw = 0, Zlib = 1 };
 const char* toString(PixelEncoding) noexcept;
 std::optional<PixelEncoding> pixelEncodingFromString(std::string_view) noexcept;

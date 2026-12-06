@@ -132,6 +132,79 @@
 //       Periodic `stats` lines for this connection; one is sent right away. 0 = stop; otherwise clamped to
 //       [1000, 3600000].
 //
+// ---------------------------------------------------------------------------------------------------------
+// PROTOCOL v4 (ADR 0012, file drag and drop) - additive over v3. This comment is the wire spec of record.
+//
+// Negotiation. A v4 agent's hello still says "version":1 and carries "max_version":4 plus the caps
+//   "transfer"     transfers (binary sub-protocol below) on a connection that asks for them
+//   "drop_inject"  `drop`: inject a native drop of a transfer into a window
+//   "drag_out"     `drag_out` / `drag_out_end`: catch a drag that leaves a remote window
+//   "lazy_tree"    the agent can expose a NOT yet complete incoming transfer as a lazy read-only tree (Linux:
+//                  FUSE), so `drop` works before hydration finished. Absent: a drop waits until staged.
+// A controller asks for v4 with a v3 hello ("client" REQUIRED) whose "version" is 4, plus optionally
+//     "transfer":true           this connection will carry transfer messages
+//     "role":"transfer"         a DEDICATED TRANSFER CONNECTION (see below); implies "transfer":true
+//   The agent answers hello_ack "version":4 and, when granted, "transfer":true and "lazy":true (lazy tree
+//   available). Everything else of v3 is unchanged; v1-v3 controllers see exactly the v3 wire.
+//
+// TRANSPORT CHOICE (ADR 0012 "never starve frames or input"). Transfer bytes do NOT share the controller's
+//   window connection. The controller opens a second connection to the same agent endpoint and sends, as its
+//   FIRST line and without waiting for the agent's hello, a hello with "role":"transfer". That connection then
+//   carries only transfer traffic: the agent never sends it window diffs, frames, presence or stats, and it does
+//   not occupy one of the kMaxControllers controller slots (it is greeted even when they are all taken; at most
+//   kMaxTransferConnections exist). The two TCP/unix streams are flow-controlled independently by the kernel, and
+//   inside the transfer connection the receiver bounds the outstanding bytes (window) and serves on-demand reads
+//   before background prefetch. An agent reached over stdio (one stream only) also accepts "transfer":true on
+//   the main v4 connection; it then interleaves transfer messages with frames, sending a transfer message only
+//   while that connection's output buffer is empty (frames and control lines go first).
+//
+// Transfer messages are binary messages on the connection's byte stream (frame_codec.h header, both
+//   directions once hello_ack said "transfer":true):
+//     0xF5 'W' type=3 0x00 payloadLength:u32le payload
+//   payload = one rws::transfer message (rws/transfer/messages.h: Offer, Accept, ReadRequest, Data, ReadFailed,
+//   DigestRequest, DigestReply, Complete, Cancel, Pull), capped at rws::transfer::maxMessageBytes().
+//   The model is RECEIVER-DRIVEN: the side that has the files sends Offer (manifest); the receiver requests byte
+//   ranges (priority demand | background); demand reads (a lazy-tree read blocked in an application) jump the
+//   queue; background hydration always runs to completion; each complete file is verified by SHA-256 (Digest);
+//   Complete tells the sender it may close its file descriptors; Cancel ends a transfer from either side (the
+//   receiver deletes the staged data). Transfer ids are 128-bit random (32 hex digits) and global to the agent:
+//   a transfer outlives the connection it started on (reconnect: the controller re-sends its Offer and the
+//   receiver re-requests what was lost; while no transfer connection is up, blocked lazy reads fail with EIO,
+//   never wrong bytes).
+//   controller -> agent transfer (drop INTO a remote window): controller = sender, agent = receiver; the agent
+//     stages into ~/.cache/rws-host/drops/<id>/files (0700 root; names sanitised; exec bits cleared).
+//     An Offer with the speculative flag (hover before a drop) only prefetches small files up to a budget; a
+//     `drop` of that transfer commits it, a Cancel deletes it.
+//   agent -> controller transfer (drag OUT of a remote window): agent = sender (serving only the files the
+//     drag source listed, from descriptors opened when the drag was caught), controller = receiver; the
+//     controller starts it with Pull{id} after `drag_source` and receives the agent's Offer.
+//
+//   controller -> agent (main v4 connection)
+//     {"type":"drop","req":5,"id":123,"x":10,"y":20,"transfer":"<32 hex>","actions":["copy","move","link"]}
+//       Injects a native drop of the transfer's top-level items into window `id` at window-local x,y. "actions"
+//       are what the local drag source allows; the agent always performs (and asks the target for) a COPY.
+//       X11: the agent becomes an XDND source (XdndAware check on the deepest window under the point, XDND
+//       versions 3-5, synthetic pointer via XTEST, XdndSelection answering text/uri-list, x-special/gnome-copied-
+//       files, text/plain and UTF8_STRING with file:// URIs / paths). With lazy_tree the drop happens at once on
+//       the lazily hydrated tree; otherwise the result is sent when the transfer is staged and the drop done.
+//       Result errors: "unknown_transfer", "not_found" (window), "not_viewable", "no_drop_target" (nothing
+//       XdndAware there), "refused" (target declined), "timeout", "busy" (another drag/drop in progress),
+//       "transfer_failed", "unsupported".
+//     {"type":"drag_out","req":6,"id":123,"x":-3,"y":40,"buttons":1}
+//       The controller's pointer left window `id` at window-local x,y (may be outside the window) while
+//       `buttons` (bit0 = left, bit1 = middle, bit2 = right) were held - i.e. a remote drag may be in progress.
+//       The agent places an invisible XdndAware window under the remote pointer, accepts the drag (copy),
+//       reads text/uri-list, keeps only local file:// URIs (others are refused), builds a manifest (symlinks
+//       skipped) and answers with `drag_source` + result ok, or result "no_drag" (no drag arrived within
+//       ~1 s), "not_files" (the drag carries no local files), "busy", "too_large" (limits).
+//     {"type":"drag_out_end","req":7,"transfer":"<32 hex>","drop":true}
+//       Ends the remote drag: drop=true releases the button over the invisible window (the source sees a
+//       successful COPY: it must not delete anything), false makes the target decline first (the source sees a
+//       cancelled drag). The transfer itself goes on until the controller cancels or completes it.
+//   agent -> controller (main v4 connection)
+//     {"type":"drag_source","req":6,"transfer":"<32 hex>","files":3,"bytes":12345}
+//       Answer to drag_out (followed by the result). Pull the content on the transfer connection.
+//
 // There is deliberately NO kill/terminate request. Everything the agent sends is remote input: parsing is
 // strict and bounded (Limits); any violation is ErrorCode::ProtocolError / ResourceExhausted and the
 // caller should drop the agent connection.
@@ -153,7 +226,7 @@
 namespace rws::seamless {
 
 inline constexpr int kProtocolVersion = 1;     // version of the agent's hello line (always 1, see above)
-inline constexpr int kProtocolVersionMax = 3;  // highest version this library speaks (controller hello)
+inline constexpr int kProtocolVersionMax = 4;  // highest version this library speaks (controller hello)
 
 struct Limits {
     std::size_t maxMessageBytes = 1u << 20;
@@ -183,6 +256,8 @@ struct Limits {
     std::size_t maxAppCategories = 16;
     std::size_t maxAppCategoryBytes = 48;
     std::size_t maxHostnameBytes = 255;
+    // --- protocol v4 ---
+    std::uint64_t maxDragFiles = 10000;     // drag_source "files"
 };
 
 struct Hello {
@@ -197,6 +272,8 @@ struct Hello {
 };
 // The agent serves at most this many controllers at once (independent streams; one of them owns input).
 inline constexpr std::size_t kMaxControllers = 4;
+// Protocol v4: dedicated transfer connections ("role":"transfer") do not count against kMaxControllers.
+inline constexpr std::size_t kMaxTransferConnections = 4;
 // Unsolicited: this connection gained (or lost) the exclusive right to inject input.
 struct InputOwner { bool input = false; std::string reason{}; };
 // Agent's answer to the controller's v2 hello: what is actually switched on for this connection.
@@ -208,6 +285,9 @@ struct HelloAck {
     bool input = false;   // pointer / key requests are honoured
     bool cursor = false;  // cursor shape messages are sent on the frame channel
     std::string reason;   // human-readable, when something that was asked for is not available
+    // v4
+    bool transfer = false;  // transfer binary messages may be sent on this connection (both directions)
+    bool lazy = false;      // the agent can drop a not yet complete transfer (lazy tree)
 };
 struct Sync { std::uint64_t seq = 0; };
 inline constexpr std::uint64_t kMaxUnackedSyncs = 3;
@@ -278,8 +358,21 @@ struct HostStats {
 };
 inline constexpr std::uint32_t kMinStatsIntervalMs = 1000, kMaxStatsIntervalMs = 3600 * 1000;
 
+// ---- Protocol v4 (see the spec above) ----------------------------------------------------------------------
+// Source actions of a drop (bitmask); the agent always performs a copy.
+enum DropAction : std::uint8_t { kDropCopy = 1u << 0, kDropMove = 1u << 1, kDropLink = 1u << 2 };
+// Transfer ids on the JSON wire: exactly 32 lowercase hex digits, not all zero.
+bool validTransferId(std::string_view id) noexcept;
+// Answer to drag_out: the remote drag carries these files; pull them on the transfer connection.
+struct DragSource {
+    std::uint64_t req = 0;
+    std::string transfer;
+    std::uint64_t files = 0, bytes = 0;
+    bool operator==(const DragSource&) const = default;
+};
+
 using AgentMessage = std::variant<Hello, DesktopSnapshot, WindowAdded, WindowChanged, WindowRemoved, RequestResult, HelloAck, Sync,
-                                  InputOwner, Presence, FocusOwner, WindowIcon, AppList, HostStats>;
+                                  InputOwner, Presence, FocusOwner, WindowIcon, AppList, HostStats, DragSource>;
 
 // Per-window update-rate tier of the frame stream. The agent never exceeds the tier's rate and always sends
 // the latest contents (damage accumulates while a window waits; nothing is queued).
@@ -326,6 +419,8 @@ struct ControllerHello {
     bool input = false;
     std::vector<PixelEncoding> encodings;  // accepted, in order of preference
     ClientIdentity client{};               // version >= 3 only
+    bool transfer = false;                 // version >= 4: carry transfer messages on this connection
+    bool transferOnly = false;             // version >= 4: "role":"transfer" (dedicated transfer connection)
     bool operator==(const ControllerHello&) const = default;
 };
 
@@ -334,6 +429,8 @@ struct Request {
         Focus, Raise, Close, MoveResize, Minimise, Snapshot, Hello, SetTier, Pointer, Key, Refresh, SyncAck,
         // v3
         Maximise, Restore, Fullscreen, Unfullscreen, Resize, GetIcon, ListApps, Launch, SubscribeStats,
+        // v4
+        Drop, DragOut, DragOutEnd,
     } kind = Kind::Focus;
     std::uint64_t req = 0;  // SyncAck: the acknowledged sync seq
     RemoteWindowId window = 0;
@@ -346,6 +443,12 @@ struct Request {
     ControllerHello hello{};             // Hello
     std::string app{};                   // Launch: desktop entry id
     std::uint32_t intervalMs = 0;        // SubscribeStats (0 = stop)
+    // v4
+    Point point{};                       // Drop / DragOut: window-local position
+    std::string transfer{};              // Drop / DragOutEnd: transfer id (validTransferId)
+    std::uint8_t dropActions = 0;        // Drop: DropAction bits the source allows (0 = copy)
+    std::uint32_t buttons = 0;           // DragOut: held buttons, bit0 left, bit1 middle, bit2 right
+    bool dropped = false;                // DragOutEnd: true = drop, false = cancel
     bool operator==(const Request&) const = default;
 };
 const char* toString(Request::Kind) noexcept;
@@ -374,7 +477,10 @@ std::string encode(const WindowIcon&);
 // page (the agent) keep lines far smaller than that.
 std::string encode(const AppList&);
 std::string encode(const HostStats&);
+std::string encode(const DragSource&);
 std::string encode(const Request&);
+// v4: a transfer message (rws::transfer::encode output) as a complete binary message (header + payload).
+std::string encodeTransferMessage(std::span<const std::uint8_t> payload);
 
 // Standard base64 (RFC 4648, with padding). The decoder is strict: no whitespace, canonical padding, and
 // ResourceExhausted when the decoded size would exceed `maxBytes`.

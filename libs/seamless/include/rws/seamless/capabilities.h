@@ -42,7 +42,7 @@ struct SeamlessCapabilities {
     bool cursorShape = false;           // agent sends the remote cursor image on the frame channel
     // Protocol v3 (ADR 0010). fromAgent() sets these from the caps the agent OFFERS; AgentClient reports them
     // only once the agent acknowledged version 3 for this connection (protocolVersion == 3).
-    int protocolVersion = 0;            // negotiated: 0 unknown / not connected, 1, 2 or 3
+    int protocolVersion = 0;            // negotiated: 0 unknown / not connected, 1, 2, 3 or 4
     bool multiInput = false;            // every input-capable v3 controller injects (no exclusive owner)
     bool presence = false;              // presence + focus_owner broadcasts, per-window focusClient
     bool windowMeta = false;            // class/instance/role/transient/urgent/size hints/desktop file
@@ -50,6 +50,11 @@ struct SeamlessCapabilities {
     bool apps = false;                  // desktop-entry catalogue + launch by id
     bool stats = false;                 // host statistics subscription
     bool windowStates = false;          // maximise / restore / fullscreen / resize requests (implied by v3)
+    // Protocol v4 (ADR 0012), reported once the agent acknowledged version 4 for this connection.
+    bool transfer = false;              // file transfers on a dedicated transfer connection
+    bool dropInject = false;            // native drop injection into remote windows
+    bool dragOut = false;               // catching drags that leave a remote window
+    bool lazyTree = false;              // a drop may happen before the transfer is complete (lazy file tree)
     std::string agent;                  // agent identification string (remote-claimed)
     std::vector<std::string> limits;    // human-readable, shown in the capability panel
 

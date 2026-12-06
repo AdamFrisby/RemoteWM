@@ -1,5 +1,7 @@
 #include "rws/seamless/agent_client.h"
 
+#include "agent_transfer.h"
+
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -86,6 +88,10 @@ Status AgentClient::start() {
 }
 
 void AgentClient::stop() {
+    {
+        std::lock_guard lock(transferMutex_);
+        if (transfers_) transfers_->stop();
+    }
     {
         std::lock_guard lock(mutex_);
         if (!started_) return;
@@ -227,13 +233,98 @@ Result<std::uint64_t> AgentClient::enqueueV3(Request r) {
     {
         std::lock_guard lock(mutex_);
         if (state_ != AgentConnectionState::Connected) return fail(ErrorCode::Unavailable, "seamless agent not connected");
-        if (version_ != 3) return fail(ErrorCode::Unsupported, "seamless agent connection does not speak protocol v3");
+        if (version_ < 3) return fail(ErrorCode::Unsupported, "seamless agent connection does not speak protocol v3");
         if (outbox_.size() >= options_.maxPendingRequests) return fail(ErrorCode::ResourceExhausted, "too many pending requests");
         r.req = req = nextReq_++;
         outbox_.push_back(Outgoing{encode(r), 0});
     }
     wake();
     return req;
+}
+
+Result<std::uint64_t> AgentClient::enqueueV4(Request r, const char* cap) {
+    std::uint64_t req = 0;
+    {
+        std::lock_guard lock(mutex_);
+        if (state_ != AgentConnectionState::Connected) return fail(ErrorCode::Unavailable, "seamless agent not connected");
+        if (version_ < 4) return fail(ErrorCode::Unsupported, "seamless agent connection does not speak protocol v4");
+        const bool offered = std::string_view(cap) == "drop_inject" ? caps_.dropInject : caps_.dragOut;
+        if (!offered) return fail(ErrorCode::Unsupported, std::string("seamless agent does not offer ") + cap);
+        if (outbox_.size() >= options_.maxPendingRequests) return fail(ErrorCode::ResourceExhausted, "too many pending requests");
+        r.req = req = nextReq_++;
+        outbox_.push_back(Outgoing{encode(r), 0});
+    }
+    wake();
+    return req;
+}
+
+Result<std::uint64_t> AgentClient::drop(RemoteWindowId id, Point point, const transfer::TransferId& transfer, std::uint8_t sourceActions) {
+    if (id == 0 || transfer.isNull()) return fail(ErrorCode::InvalidArgument, "invalid window or transfer");
+    Request r;
+    r.kind = Request::Kind::Drop;
+    r.window = id;
+    r.point = point;
+    r.transfer = transfer.str();
+    r.dropActions = sourceActions;
+    return enqueueV4(std::move(r), "drop_inject");
+}
+
+Result<std::uint64_t> AgentClient::dragOut(RemoteWindowId id, Point point, std::uint32_t buttons) {
+    if (id == 0) return fail(ErrorCode::InvalidArgument, "invalid window");
+    Request r;
+    r.kind = Request::Kind::DragOut;
+    r.window = id;
+    r.point = point;
+    r.buttons = buttons & 7u;
+    return enqueueV4(std::move(r), "drag_out");
+}
+
+Result<std::uint64_t> AgentClient::endDragOut(const transfer::TransferId& transfer, bool dropped) {
+    if (transfer.isNull()) return fail(ErrorCode::InvalidArgument, "invalid transfer");
+    Request r;
+    r.kind = Request::Kind::DragOutEnd;
+    r.transfer = transfer.str();
+    r.dropped = dropped;
+    return enqueueV4(std::move(r), "drag_out");
+}
+
+detail::TransferLink* AgentClient::transferLink() {
+    {
+        std::lock_guard lock(mutex_);
+        if (!started_) return nullptr;
+        if (version_ < 4 || !caps_.transfer) return nullptr;
+    }
+    std::lock_guard lock(transferMutex_);
+    if (!transfers_)
+        transfers_ = std::make_unique<detail::TransferLink>(endpoint_, options_, [this](AgentClientEvent ev) { emit(std::move(ev)); });
+    return transfers_.get();
+}
+
+Result<transfer::TransferId> AgentClient::offerFiles(transfer::Manifest manifest, std::shared_ptr<transfer::FileSource> source, bool speculative) {
+    if (!source) return fail(ErrorCode::InvalidArgument, "no file source");
+    if (auto s = transfer::validateManifest(manifest, options_.transferLimits); !s) return std::unexpected(s.error());
+    auto* link = transferLink();
+    if (!link) return fail(ErrorCode::Unsupported, "seamless agent does not offer protocol v4 transfers");
+    return link->offer(std::move(manifest), std::move(source), speculative);
+}
+
+Status AgentClient::pullTransfer(const transfer::TransferId& id, std::shared_ptr<transfer::StagingRoot> root, transfer::ReceiverOptions options) {
+    if (id.isNull() || !root) return fail(ErrorCode::InvalidArgument, "invalid transfer or staging root");
+    auto* link = transferLink();
+    if (!link) return fail(ErrorCode::Unsupported, "seamless agent does not offer protocol v4 transfers");
+    options.limits = options_.transferLimits;
+    return link->pull(id, std::move(root), std::move(options));
+}
+
+Status AgentClient::cancelTransfer(const transfer::TransferId& id) {
+    std::lock_guard lock(transferMutex_);
+    if (!transfers_) return fail(ErrorCode::NotFound, "unknown transfer");
+    return transfers_->cancel(id, transfer::reason::kUser);
+}
+
+std::shared_ptr<transfer::Receiver> AgentClient::transferReceiver(const transfer::TransferId& id) const {
+    std::lock_guard lock(transferMutex_);
+    return transfers_ ? transfers_->receiver(id) : nullptr;
 }
 
 int AgentClient::protocolVersion() const { std::lock_guard lock(mutex_); return version_; }
@@ -300,7 +391,7 @@ Result<std::uint64_t> AgentClient::subscribeStats(std::uint32_t intervalMs) {
     {
         std::lock_guard lock(mutex_);
         statsIntervalMs_ = intervalMs;
-        if (state_ != AgentConnectionState::Connected || version_ != 3) return std::uint64_t{0};  // remembered
+        if (state_ != AgentConnectionState::Connected || version_ < 3) return std::uint64_t{0};  // remembered
         if (outbox_.size() >= options_.maxPendingRequests) return fail(ErrorCode::ResourceExhausted, "too many pending requests");
         Request r;
         r.kind = Request::Kind::SubscribeStats;
@@ -395,6 +486,17 @@ Result<std::uint64_t> AgentClient::send(const Request& r) {
         case Request::Kind::ListApps: return listApps();
         case Request::Kind::Launch: return launchApp(r.app);
         case Request::Kind::SubscribeStats: return subscribeStats(r.intervalMs);
+        case Request::Kind::Drop: {
+            auto id = transfer::TransferId::parse(r.transfer);
+            if (!id) return fail(ErrorCode::InvalidArgument, "invalid transfer id");
+            return drop(r.window, r.point, *id, r.dropActions);
+        }
+        case Request::Kind::DragOut: return dragOut(r.window, r.point, r.buttons);
+        case Request::Kind::DragOutEnd: {
+            auto id = transfer::TransferId::parse(r.transfer);
+            if (!id) return fail(ErrorCode::InvalidArgument, "invalid transfer id");
+            return endDragOut(*id, r.dropped);
+        }
         case Request::Kind::Snapshot:
         case Request::Kind::Hello:
         case Request::Kind::SyncAck: break;
@@ -472,7 +574,7 @@ void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t de
         caps.inputInjection = inputNegotiated_;
         // v3 features are reported once the agent acknowledged version 3, never on the offer alone.
         caps.protocolVersion = version_;
-        const bool v3 = version_ == 3;
+        const bool v3 = version_ >= 3;
         caps.multiInput = caps.multiInput && v3 && inputNegotiated_;
         caps.presence = caps.presence && v3;
         caps.windowMeta = caps.windowMeta && v3;
@@ -480,6 +582,11 @@ void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t de
         caps.apps = caps.apps && v3;
         caps.stats = caps.stats && v3;
         caps.windowStates = v3 && caps.mode != SeamlessMode::Unsupported;
+        const bool v4 = version_ >= 4;
+        caps.transfer = caps.transfer && v4;
+        caps.dropInject = caps.dropInject && v4;
+        caps.dragOut = caps.dragOut && v4;
+        caps.lazyTree = caps.lazyTree && v4 && caps.transfer;
         caps.cursorShape = cursorNegotiated_ && framesNegotiated_;
         caps_ = caps;
     }
@@ -666,7 +773,7 @@ bool AgentClient::session(int fd, Error& why) {
                 if (h->maxVersion >= 2 && (askedFrames || askedInput || askedV3)) {
                     Request r;
                     r.kind = Request::Kind::Hello;
-                    r.hello.version = askedV3 ? 3 : 2;
+                    r.hello.version = askedV3 ? std::min(h->maxVersion, kProtocolVersionMax) : 2;
                     if (askedV3) r.hello.client = options_.client;
                     r.hello.frames = askedFrames;
                     r.hello.input = askedInput;
@@ -695,8 +802,8 @@ bool AgentClient::session(int fd, Error& why) {
                     std::lock_guard lock(mutex_);
                     framesNegotiated_ = ack->frames;
                     inputNegotiated_ = ack->input && askedInput;
-                    version_ = askedV3 && ack->version >= 3 ? 3 : 2;
-                    if (version_ == 3 && statsIntervalMs_ != 0) {  // re-establish the remembered subscription
+                    version_ = askedV3 && ack->version >= 3 ? std::min({ack->version, hello_.maxVersion, kProtocolVersionMax}) : 2;
+                    if (version_ >= 3 && statsIntervalMs_ != 0) {  // re-establish the remembered subscription
                         Request sub;
                         sub.kind = Request::Kind::SubscribeStats;
                         sub.intervalMs = statsIntervalMs_;
@@ -727,22 +834,27 @@ bool AgentClient::session(int fd, Error& why) {
             }
             // v3 messages are only meaningful on a connection that negotiated v3; anything else is ignored.
             if (auto* p = std::get_if<Presence>(&*msg)) {
-                { std::lock_guard lock(mutex_); if (version_ != 3) continue; presence_ = p->clients; }
+                { std::lock_guard lock(mutex_); if (version_ < 3) continue; presence_ = p->clients; }
                 emit(AgentClientEvent{PresenceChanged{std::move(p->clients)}});
                 continue;
             }
             if (auto* f = std::get_if<FocusOwner>(&*msg)) {
-                { std::lock_guard lock(mutex_); if (version_ != 3) continue; focusOwner_ = *f; }
+                { std::lock_guard lock(mutex_); if (version_ < 3) continue; focusOwner_ = *f; }
                 emit(AgentClientEvent{FocusOwnerChanged{f->id, f->client, !f->client.empty() && f->client == options_.client.id}});
                 continue;
             }
             if (auto* icon = std::get_if<WindowIcon>(&*msg)) {
-                { std::lock_guard lock(mutex_); if (version_ != 3) continue; }
+                { std::lock_guard lock(mutex_); if (version_ < 3) continue; }
                 emit(AgentClientEvent{WindowIconReceived{std::move(*icon)}});
                 continue;
             }
+            if (auto* ds = std::get_if<DragSource>(&*msg)) {
+                { std::lock_guard lock(mutex_); if (version_ < 4) continue; }
+                emit(AgentClientEvent{DragSourceReady{*ds}});
+                continue;
+            }
             if (auto* apps = std::get_if<AppList>(&*msg)) {
-                { std::lock_guard lock(mutex_); if (version_ != 3) continue; }
+                { std::lock_guard lock(mutex_); if (version_ < 3) continue; }
                 if (apps->req != appsReq_) { appsReq_ = apps->req; appsPending_.clear(); }
                 if (appsPending_.size() + apps->apps.size() > options_.limits.maxApps) {
                     why = {ErrorCode::ResourceExhausted, "agent sent too many apps"};
@@ -757,7 +869,7 @@ bool AgentClient::session(int fd, Error& why) {
                 continue;
             }
             if (auto* stats = std::get_if<HostStats>(&*msg)) {
-                { std::lock_guard lock(mutex_); if (version_ != 3) continue; hostStats_ = *stats; }
+                { std::lock_guard lock(mutex_); if (version_ < 3) continue; hostStats_ = *stats; }
                 emit(AgentClientEvent{HostStatsUpdated{std::move(*stats)}});
                 continue;
             }
