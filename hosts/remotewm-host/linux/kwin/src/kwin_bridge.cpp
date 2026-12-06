@@ -155,8 +155,8 @@ std::string runtimeDir() {
 
 std::string kwinScriptSource(const std::string& busName) {
     std::string s = kScriptTemplate;
-    const std::string token = "@SERVICE@";
-    s.replace(s.find(token), token.size(), busName);
+    const std::string marker = "@SERVICE@";
+    s.replace(s.find(marker), marker.size(), busName);
     return s;
 }
 
