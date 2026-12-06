@@ -768,12 +768,12 @@ bool AgentClient::session(int fd, Error& why) {
                 if (!framesDisabled_) framesNote_.clear();
                 askedFrames = sink_ != nullptr && options_.perWindowCapture && !framesDisabled_ && hasCap("per_window_pixels");
                 askedInput = options_.inputInjection && hasCap("input");
-                askedV3 = h->maxVersion >= 3 && !options_.client.id.empty();
+                askedV3 = h->maxVersion >= 3 && options_.maxProtocolVersion >= 3 && !options_.client.id.empty();
                 { std::lock_guard lock(mutex_); version_ = 1; }
                 if (h->maxVersion >= 2 && (askedFrames || askedInput || askedV3)) {
                     Request r;
                     r.kind = Request::Kind::Hello;
-                    r.hello.version = askedV3 ? std::min(h->maxVersion, kProtocolVersionMax) : 2;
+                    r.hello.version = askedV3 ? std::max(3, std::min({h->maxVersion, kProtocolVersionMax, options_.maxProtocolVersion})) : 2;
                     if (askedV3) r.hello.client = options_.client;
                     r.hello.frames = askedFrames;
                     r.hello.input = askedInput;
@@ -802,7 +802,7 @@ bool AgentClient::session(int fd, Error& why) {
                     std::lock_guard lock(mutex_);
                     framesNegotiated_ = ack->frames;
                     inputNegotiated_ = ack->input && askedInput;
-                    version_ = askedV3 && ack->version >= 3 ? std::min({ack->version, hello_.maxVersion, kProtocolVersionMax}) : 2;
+                    version_ = askedV3 && ack->version >= 3 ? std::max(3, std::min({ack->version, hello_.maxVersion, kProtocolVersionMax, options_.maxProtocolVersion})) : 2;
                     if (version_ >= 3 && statsIntervalMs_ != 0) {  // re-establish the remembered subscription
                         Request sub;
                         sub.kind = Request::Kind::SubscribeStats;

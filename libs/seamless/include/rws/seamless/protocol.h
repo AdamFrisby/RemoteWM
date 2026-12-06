@@ -187,6 +187,8 @@
 //       versions 3-5, synthetic pointer via XTEST, XdndSelection answering text/uri-list, x-special/gnome-copied-
 //       files, text/plain and UTF8_STRING with file:// URIs / paths). With lazy_tree the drop happens at once on
 //       the lazily hydrated tree; otherwise the result is sent when the transfer is staged and the drop done.
+//       The transfer's Offer travels on the transfer connection and may arrive after this request: the agent
+//       waits up to 5 s for it before answering "unknown_transfer".
 //       Result errors: "unknown_transfer", "not_found" (window), "not_viewable", "no_drop_target" (nothing
 //       XdndAware there), "refused" (target declined), "timeout", "busy" (another drag/drop in progress),
 //       "transfer_failed", "unsupported".

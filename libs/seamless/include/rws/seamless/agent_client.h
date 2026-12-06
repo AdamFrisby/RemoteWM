@@ -61,6 +61,8 @@ struct AgentClientOptions {
     ClientIdentity client{};
     // Protocol v4 (ADR 0012): limits applied to every manifest received from the agent, and to offers.
     transfer::Limits transferLimits{};
+    // Highest protocol version to negotiate (e.g. 3 to behave exactly like a v3 controller).
+    int maxProtocolVersion = kProtocolVersionMax;
 };
 
 // One live per-window pixel stream (thread-safe snapshot, see AgentClient::streams()).

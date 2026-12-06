@@ -366,6 +366,7 @@ struct PendingDrop {
     Point point{};
     rws::transfer::TransferId transfer{};
     std::uint64_t startAt = 0;  // != 0: start the XDND drop at this time (after raising the window)
+    std::uint64_t offerDeadline = 0;  // != 0: the transfer's Offer has not arrived yet (it travels on another connection)
     std::vector<std::string> paths;
 };
 
@@ -935,7 +936,7 @@ int main(int argc, char** argv) {
     hub.onIncomingFinished([&](const rws::transfer::TransferId& id, bool ok) {
         std::vector<PendingDrop> ready;
         for (auto it = pendingDrops.begin(); it != pendingDrops.end();) {
-            if (it->transfer == id && it->paths.empty() && it->startAt == 0) { ready.push_back(std::move(*it)); it = pendingDrops.erase(it); }
+            if (it->transfer == id && it->paths.empty() && it->startAt == 0 && it->offerDeadline == 0) { ready.push_back(std::move(*it)); it = pendingDrops.erase(it); }
             else ++it;
         }
         for (auto& d : ready) {
@@ -968,9 +969,15 @@ int main(int argc, char** argv) {
             if (!id) return "unknown_transfer";
             if (r.point.x < 0 || r.point.y < 0 || r.point.x >= w.rect.w || r.point.y >= w.rect.h) return "out_of_bounds";
             if (dnd.busy()) return "busy";
-            PendingDrop d{client.id, r.req, r.window, r.point, *id, 0, {}};
+            PendingDrop d{client.id, r.req, r.window, r.point, *id, 0, 0, {}};
             std::string err;
             d.paths = hub.dropPaths(*id, err);
+            if (d.paths.empty() && err == "unknown_transfer") {
+                // The Offer travels on the transfer connection and may arrive after this request: wait for it.
+                d.offerDeadline = nowMs() + 5000;
+                pendingDrops.push_back(std::move(d));
+                return "-";
+            }
             if (d.paths.empty()) {
                 if (err != "not_staged") return err.empty() ? "unknown_transfer" : err;
                 // No lazy tree: the drop happens once the transfer is staged ("drops when ready").
@@ -1228,6 +1235,26 @@ int main(int argc, char** argv) {
         }
         dnd.tick(nowMs());
         for (auto it = pendingDrops.begin(); it != pendingDrops.end();) {
+            if (it->offerDeadline != 0) {
+                if (hub.incoming(it->transfer)) {
+                    PendingDrop d = std::move(*it);
+                    it = pendingDrops.erase(it);
+                    d.offerDeadline = 0;
+                    std::string err;
+                    d.paths = hub.dropPaths(d.transfer, err);
+                    if (!d.paths.empty()) prepareDrop(std::move(d));
+                    else if (err == "not_staged") pendingDrops.push_back(std::move(d));  // drops when staged
+                    else answer(d.client, d.req, err);
+                    break;  // the vector changed
+                }
+                if (nowMs() >= it->offerDeadline) {
+                    answer(it->client, it->req, "unknown_transfer");
+                    it = pendingDrops.erase(it);
+                    continue;
+                }
+                ++it;
+                continue;
+            }
             if (it->startAt != 0 && nowMs() >= it->startAt) {
                 PendingDrop d = std::move(*it);
                 it = pendingDrops.erase(it);
@@ -1265,6 +1292,8 @@ int main(int argc, char** argv) {
         }
         if (const int t = input.timeoutMs(now); t >= 0) timeout = std::min(timeout, t);
         if (const int t = dnd.timeoutMs(now); t >= 0) timeout = std::min(timeout, t);
+        for (const PendingDrop& d : pendingDrops)
+            if (d.offerDeadline) timeout = std::min(timeout, 20);
         for (const PendingDrop& d : pendingDrops)
             if (d.startAt) timeout = std::min(timeout, d.startAt > now ? static_cast<int>(std::min<std::uint64_t>(d.startAt - now, 1000)) : 0);
         for (const auto& c : clients)

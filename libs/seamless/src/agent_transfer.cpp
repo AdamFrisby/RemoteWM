@@ -38,6 +38,7 @@ struct WakeFd {
 std::string frame(const transfer::Message& m) { return encodeTransferMessage(transfer::encode(m)); }
 
 constexpr std::size_t kHighWater = 256 * 1024;  // bytes queued for the socket before we stop producing
+constexpr std::uint64_t kIdleCloseMs = 3000;      // an idle transfer connection is closed after this
 
 }  // namespace
 
@@ -221,13 +222,26 @@ bool TransferLink::session(int fd) {
     }
     std::size_t outOff = 0;
     StreamFramer framer(options_.limits.maxMessageBytes, transfer::maxMessageBytes(options_.transferLimits) + 16);
-    bool acked = false;
+    bool acked = false, halfClosed = false;
+    std::uint64_t idleSince = 0;
     const std::uint64_t ackDeadline = nowMs() + options_.helloTimeoutMs;
     for (;;) {
         {
             std::lock_guard lock(mutex_);
             if (stopping_) return acked;
-            if (acked && !hasWorkLocked() && outOff >= outbuf.size()) return acked;  // idle: close until needed again
+            // Idle: keep the connection a little (the next transfer reuses it), then close it GRACEFULLY - write side
+            // first, and only after the agent has read everything (a Cancel must not be lost to a reset).
+            if (acked && !hasWorkLocked() && outOff >= outbuf.size()) {
+                if (idleSince == 0) idleSince = nowMs();
+                if (!halfClosed && nowMs() >= idleSince + kIdleCloseMs) {
+                    ::shutdown(fd, SHUT_WR);
+                    halfClosed = true;
+                }
+                if (halfClosed && nowMs() >= idleSince + kIdleCloseMs + 2000) return acked;
+            } else {
+                if (halfClosed) return acked;  // new work while closing: start over on a fresh connection
+                idleSince = 0;
+            }
             if (acked && outbuf.size() - outOff < kHighWater) {
                 outbuf += control_;
                 control_.clear();

@@ -113,6 +113,7 @@ protected:
         o.backoffInitialMs = 50;
         o.backoffMaxMs = 200;
         o.client = {id, name, color};
+        o.maxProtocolVersion = 3;  // these tests pin the v3 behaviour (v4 is covered in dnd_integration_test)
         Ctl ctl;
         ctl.id = id;
         ctl.c = std::make_unique<AgentClient>(AgentEndpoint::unixSocket(sock_), rws::SessionId::generate(), rws::EndpointId::generate(), o);
@@ -670,7 +671,7 @@ TEST_F(V3Fixture, V1AndV2ConnectionsNextToV3ClientsSeeExactlyTheV2Wire) {
 
     for (const RawLines* raw : {&v1, &v2}) {
         ASSERT_GE(raw->lines.size(), 2u);
-        EXPECT_NE(raw->lines[0].find("\"max_version\":3"), std::string::npos) << raw->lines[0];
+        EXPECT_NE(raw->lines[0].find("\"max_version\":4"), std::string::npos) << raw->lines[0];
         for (const char* v3only : {"\"type\":\"presence\"", "\"type\":\"focus_owner\"", "\"type\":\"icon\"", "\"type\":\"stats\"",
                                    "\"type\":\"apps\"", "\"focus_client\":", "\"class\":", "\"instance\":", "\"icon\":", "\"desktop_file\":",
                                    "\"inc\":", "\"min\":", "\"base\":"})
