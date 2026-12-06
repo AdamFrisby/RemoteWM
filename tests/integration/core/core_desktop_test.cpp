@@ -511,8 +511,8 @@ TEST_F(DesktopTest, TwoCoresShareOneAgentPresenceFocusSizeLaunchAndStats) {
     ASSERT_TRUE(b.waitState(sidB, v1::SESSION_STATE_CONNECTED_BACKGROUND));
     ASSERT_TRUE(waitFor([&] { return windowTitled(a, sidA, "shared-term") && windowTitled(b, sidB, "shared-term"); }, 25000))
         << "both clients must see the endpoint's window";
-    ASSERT_TRUE(waitFor([&] { return a.session(sidA)->seamless_protocol() == 3 && b.session(sidB)->seamless_protocol() == 3; }, 10000))
-        << "the agent must speak protocol v3 to both (A: " << a.session(sidA)->seamless_protocol() << ", B: " << b.session(sidB)->seamless_protocol() << ")";
+    ASSERT_TRUE(waitFor([&] { return a.session(sidA)->seamless_protocol() >= 3 && b.session(sidB)->seamless_protocol() >= 3; }, 10000))
+        << "the agent must speak protocol v3 (or newer) to both (A: " << a.session(sidA)->seamless_protocol() << ", B: " << b.session(sidB)->seamless_protocol() << ")";
     const std::uint64_t win = windowTitled(a, sidA, "shared-term")->window_id();
     ASSERT_EQ(windowTitled(b, sidB, "shared-term")->window_id(), win);
 
@@ -812,7 +812,7 @@ TEST_F(DesktopTest, TwoCoresShareOneAgentPresenceFocusSizeLaunchAndStats) {
         const auto h = *hostStatsOf(a, epA.id());
         EXPECT_TRUE(h.online());
         EXPECT_TRUE(h.can_launch());
-        EXPECT_EQ(h.agent_protocol(), 3u);
+        EXPECT_GE(h.agent_protocol(), 3u);  // v3 or a newer agent (v4 adds transfers)
         EXPECT_FALSE(h.hostname().empty());
         EXPECT_GE(h.cpus(), 1u);
         EXPECT_GT(h.mem_total(), 0u);
