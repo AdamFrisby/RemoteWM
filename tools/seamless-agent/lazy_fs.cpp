@@ -192,6 +192,7 @@ std::unique_ptr<LazyMount> LazyMount::mount(std::shared_ptr<transfer::LazyTree> 
     const char* argv[] = {"rws-seamless-agent", "-o", "ro,nosuid,nodev,noexec,fsname=rws-drop,subtype=rws-drop,default_permissions"};
     fuse_args args = FUSE_ARGS_INIT(3, const_cast<char**>(argv));
     m->impl_->se = fuse_session_new(&args, &ops, sizeof ops, m->impl_.get());
+    fuse_opt_free_args(&args);
     if (!m->impl_->se) { error = "fuse_session_new failed"; return nullptr; }
     if (fuse_session_mount(m->impl_->se, mountpoint.c_str()) != 0) {
         fuse_session_destroy(m->impl_->se);

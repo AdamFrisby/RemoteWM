@@ -10,7 +10,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       freerdp3-x11 freerdp3-shadow-x11 winpr3-utils \
       openssl ca-certificates python3 imagemagick procps netcat-openbsd \
       libxcb1 libxcb-composite0 libxcb-damage0 libxcb-xfixes0 libxcb-shm0 libxcb-xtest0 zlib1g \
+      libfuse3-4 fuse3 \
     && rm -rf /var/lib/apt/lists/*
+# libfuse3 + fusermount3: the seamless agent's lazy drops (protocol v4, ADR 0012) mount a read-only FUSE view of an
+# incoming transfer. Inside an unprivileged container /dev/fuse is absent, so the agent reports no "lazy_tree" and
+# drops staged copies instead; the library must still be present for the agent binary to start.
 RUN useradd -m -s /bin/bash rws && echo 'rws:rwstest1' | chpasswd
 # Launcher entries for the seamless agent's app catalogue (protocol v3 list_apps / launch, ADR 0010): the X11
 # sample apps have no desktop entries of their own. xterm's entries (debian-xterm, debian-uxterm) come with the

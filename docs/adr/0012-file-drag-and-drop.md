@@ -123,3 +123,61 @@ Copy-then-drop makes a 2 GB drop wait minutes before the target app sees anythin
 2. Core orchestration, shell drop/drag UX (landing marker, transfers tray, cursor badge, speculative start),
    RDP clipboard files (on-demand FileContents) + drop-by-paste. Testable with the Windows VM.
 3. Windows `rws-host` (cfapi placeholders, OLE drop injection, drag-out) and macOS (staged).
+
+## As built: Phase 1 (2026-12-06)
+
+Code: `libs/transfer` (README there is the API for Phase 2), protocol v4 in `libs/seamless/include/rws/seamless/
+protocol.h` (wire spec of record) and `AgentClient` (`offerFiles`, `drop`, `dragOut`, `endDragOut`,
+`pullTransfer`, `cancelTransfer`, events `DragSourceReady`, `TransferStarted/Progressed/Finished`), the X11 agent
+(`tools/seamless-agent/transfers.*`, `dnd.*`, `lazy_fs.*`).
+
+Decisions and deviations from the text above:
+
+- **Transport.** A *dedicated transfer connection* to the same agent endpoint (`"role":"transfer"` in a v4
+  hello, sent as the connection's first line), not a sub-channel of the window connection. It never takes one of
+  the four controller slots (up to four transfer connections more), receives no window model, frames or input,
+  and is opened on demand and closed gracefully after 3 s idle. Over stdio (one stream) the agent also accepts
+  transfers on the main v4 connection, sending a transfer message only while that connection's output buffer is
+  empty. Transfer messages are binary messages of type 3 on the existing frame-codec framing.
+- **Pull model everywhere.** The receiver requests ranges (demand / background priority) and verifies each file
+  by SHA-256 (`DigestRequest` → `DigestReply`) after the last byte; drag-out reuses it: the agent becomes the
+  sender and the controller starts with `Pull`. There is no "push chunks + ack" mode: resume after a reconnect is
+  the receiver re-requesting what it lost (the in-process state survives; ranges are not persisted across an
+  agent restart — a restarted agent starts a transfer over).
+- **Staging layout** `<root>/<id>/files/` (what a drop hands over), `.partial/<entry>`, `.complete`.
+  Agent root: `~/.cache/rws-host/drops` (or `$XDG_CACHE_HOME/rws-host/drops`; `RWS_AGENT_STAGING_DIR` for
+  tests). Cleanup: every 10 min, transfer directories older than 24 h; unfinished transfers without a
+  transfer connection for 10 min are cancelled and deleted.
+- **Lazy tree (Linux).** A read-only FUSE file system (libfuse3 low-level API, multi-threaded, no
+  `allow_other`, `nosuid,nodev,noexec`) is mounted **over the transfer's `files/` directory** when a drop of an
+  incomplete transfer is requested, so the dropped paths stay valid: when hydration completes the mount is
+  detached (`fusermount3 -u -z`) and the same paths name the real staged files; files an application still has
+  open through the mount keep being served until closed. Reads block until their range arrives (demand reads first);
+  a lost transfer connection makes them fail with EIO. `lazy_tree` is offered only when `/dev/fuse` and
+  `fusermount3` are usable; otherwise a `drop` is answered when the transfer is staged ("drops when ready").
+- **Drop ordering.** `drop` may overtake its transfer's `Offer` (different connections): the agent waits up to
+  5 s for the Offer. A speculative Offer is committed by the `drop` (or deleted by `Cancel`).
+- **Drag-out** has an explicit end: `drag_out_end{transfer, drop}` releases the remote button over the agent's
+  catch window, so the remote source sees a completed **copy** (never a move) or a declined drop.
+- **Compression**: not implemented (no zstd headers in the dev image); `Data.flags` bit0 is reserved and rejected.
+- **Limits** add `maxPathBytes` 4096 and an 8 MiB encoded-manifest cap to the ADR's count/size/depth/name limits.
+- **Not done in Phase 1**: Zone.Identifier (Windows, Phase 3); INCR selection transfers (uri-lists larger than
+  the X server's maximum request are refused, `too_large`); Unicode normalisation / non-ASCII case-folding
+  collisions (they fail at staging instead of being renamed); per-transfer audit records (the agent logs id,
+  counts and bytes only — core owns the audit record in Phase 2).
+
+Verified: unit tests (`rws_transfer_tests`, `rws_seamless_tests` incl. protocol v4 round trips, limits, fuzz and
+AgentClient transfers both ways against an in-process agent), a real FUSE mount (`rws_seamless_agent_lazy_fs_tests`),
+and Xvfb + openbox integration with real Qt XDND peers (`DndFixture` in `rws_seamless_agent_integration_tests`):
+staged drop of 3 files + a nested directory into a Qt target, drag-out of a Qt `QDrag` source pulled byte-exact
+(copy and cancel), cancel mid-transfer, hostile names, and a lazy 512 MiB drop that reached the app within a few
+milliseconds of the offer with its first 4 KiB readable at once while hydration continued (needs
+`--device /dev/fuse --cap-add SYS_ADMIN` and `fusermount3` in the container; skipped otherwise).
+
+Phase 2 (core + shell + RDP) must: open the dragged files and pass descriptors (`FdFileSource::adopt`), drive
+`AgentClient::offerFiles` / `drop` (speculative offer on hover, `cancelTransfer` on leave / Esc), implement the
+policy checks (trust zones, confirmation, view-only refusal) and the audit record before anything is offered,
+run `dragOut` when the pointer leaves a remote window with a button held and start the local `QDrag` from
+`TransferStarted{receiver}` (`topLevelPaths()`, staging root `$XDG_CACHE_HOME/rws/drops`, cleanup), call
+`endDragOut` once the local drop is decided, carry `rws::transfer` messages as bytes over core IPC to the RDP
+worker, and serve cliprdr `FileContents` from descriptors (README).

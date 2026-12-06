@@ -68,7 +68,8 @@ xrdp, TigerVNC (Xvnc), x11vnc, Xvfb, openbox, xterm, xdotool, ImageMagick, clang
 | `apps/shell/src/core_backend.*`, `apps/core/src/desktop.cpp` | Desktop mode core surface: client identity, placement history, launcher, host statistics, presence (ADR 0010) |
 | `tools/*`, `tests/*` | Each subdirectory independently owned (auto-discovered by CMake) |
 | `docs`, `packaging`, `.github`, `third_party` | Docs, ADRs, CI, packaging |
-| `libs/seamless`, `tools/seamless-agent` | Seamless application windows: agent protocol v1–v3, per-window capture, input injection, `rws-seamless-agent` (ADR 0009, ADR 0010) |
+| `libs/seamless`, `tools/seamless-agent` | Seamless application windows: agent protocol v1–v4, per-window capture, input injection, drop injection / drag-out / lazy drops, `rws-seamless-agent` (ADR 0009, ADR 0010, ADR 0012) |
+| `libs/transfer` | File transfers for drag and drop, Qt-free: manifests, sanitisation, staging, range-read sender / receiver, lazy tree (ADR 0012) |
 | `scripts/demo.sh`, `scripts/endpoints.sh`, `tests/integration/endpoints` | Dockerised test endpoints and the end-to-end demo (integration stream) |
 
 ## Working rules for concurrent work streams (phase 2 onward)

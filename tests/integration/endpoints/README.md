@@ -25,7 +25,7 @@ handy for input tests) and a green-on-black shell xterm (keyboard tests).
 
 ### Seamless window agents (ADR 0009)
 
-`vnc-linux`, `vnc-tls`, `vnc-none` and `rdp-shadow` also run `rws-seamless-agent` (protocol v1, v2 and v3) against
+`vnc-linux`, `vnc-tls`, `vnc-none` and `rdp-shadow` also run `rws-seamless-agent` (protocol v1 to v4) against
 their desktop, so clients get a real window list (label xterm, shell xterm, `xclock`, `xeyes` under openbox)
 and, when they negotiate protocol v2, **per-window pixel streams** (`PerWindowCapture`: XComposite + XDamage +
 MIT-SHM + XFixes cursor) and **input injection** (XTEST). All four X servers (three Xvnc, one Xvfb) have
@@ -94,6 +94,21 @@ checks the v3 handshake, presence, window metadata, the catalogue and its icons,
 host statistics and a window icon. `scripts/endpoints.sh verify` runs it (without `--launch`) for every agent,
 after the v2 checks, which must stay green against a v3 agent; it needs one free controller slot. v2 controllers keep exclusive input among themselves,
 exactly as described above, while v3 clients inject alongside.
+
+#### Protocol v4 (ADR 0012, file drag and drop)
+
+An agent built from this tree also offers v4: file transfers on a dedicated transfer connection, drop injection
+(XDND source) and drag-out (XDND target). The image carries `libfuse3-4` and `fuse3` because the agent links
+libfuse3 for lazy drops; the endpoint containers have no `/dev/fuse`, so they report no `lazy_tree` and stage
+dropped files completely before dropping. The sample X11 apps are not XDND-aware, so a drop onto them is refused
+(`no_drop_target`) — real drop targets are exercised by the Xvfb integration tests with Qt peers.
+
+    python3 tests/integration/endpoints/verify/seamless_v4_check.py 127.0.0.1 15951 --exec rws-endpoints-vnc-linux-1
+
+checks the v4 handshake, a transfer connection, a two-file nested transfer pulled and verified by the agent (with
+`--exec`: byte-exact under `~rws/.cache/rws-host/drops/<id>/files`, files 0644 in a 0700 directory), the refused
+drop, `drag_out` without a drag (`no_drag`), and a cancelled transfer whose staging is removed. It needs one free
+controller slot (the transfer connection itself does not take one).
 
 From inside another container (e.g. `RWS_DOCKER_ARGS="--network rws-endpoints" scripts/dev.sh ...`) the
 endpoints are reachable by service name on their native ports: `vnc-linux:5901`, `vnc-tls:5901`,
