@@ -90,12 +90,14 @@ TEST(StreamSession, TileFramesAndInputEndToEndOverUdp) {
     EXPECT_EQ(injected.size(), 1u);
     EXPECT_EQ(injected[0].a, 0x61);
 
-    // ADR 0014: the sender's console state reaches the receiver's sink once per change.
-    EXPECT_TRUE(sink.console.empty());
+    // ADR 0014: the sender's console state reaches the receiver's sink: the first Status ("user"), then once per
+    // change.
+    ASSERT_EQ(sink.console.size(), 1u);
+    EXPECT_EQ(sink.console[0], 0);
     sender.setConsoleFlags(kStatusSecureDesktop | kStatusLocked);
-    ASSERT_TRUE(test::pump({srv->get(), cli->get()}, [&] { return sink.console.size() == 1; }, 3000, tick));
-    EXPECT_EQ(sink.console[0], kStatusSecureDesktop | kStatusLocked);
-    sender.setConsoleFlags(0);
     ASSERT_TRUE(test::pump({srv->get(), cli->get()}, [&] { return sink.console.size() == 2; }, 3000, tick));
-    EXPECT_EQ(sink.console[1], 0);
+    EXPECT_EQ(sink.console[1], kStatusSecureDesktop | kStatusLocked);
+    sender.setConsoleFlags(0);
+    ASSERT_TRUE(test::pump({srv->get(), cli->get()}, [&] { return sink.console.size() == 3; }, 3000, tick));
+    EXPECT_EQ(sink.console[2], 0);
 }

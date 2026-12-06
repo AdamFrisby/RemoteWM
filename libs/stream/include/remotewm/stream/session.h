@@ -176,7 +176,7 @@ private:
     std::uint64_t lastConfigTxNs_ = 0;
     // cursor
     std::uint32_t cursorSerial_ = 0, cursorAssembling_ = 0, cursorAck_ = 0;
-    int consoleSeen_ = 0;  // console bits of the last Status (ADR 0014)
+    int consoleSeen_ = -1;  // console bits of the last Status (ADR 0014); -1: report the first one too
     std::vector<std::uint8_t> cursorBuf_;
     std::vector<bool> cursorChunks_;
     CursorChunk cursorHdr_;
