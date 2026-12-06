@@ -1,5 +1,8 @@
 // rws-synthetic-rfb-server: serves an animated test pattern over RFB on 127.0.0.1.
-// The VNC-auth password comes from the RWS_SYNTHETIC_RFB_PASSWORD environment variable (never argv).
+// The VNC-auth / macOS account password comes from the RWS_SYNTHETIC_RFB_PASSWORD environment variable (never argv).
+// --mac imitates macOS Screen Sharing: "RFB 003.889", security types 30, 33, 36, 35 (Apple DH and RSA are verified
+// against --apple-user and the password; 35/36 are offered but never accepted), no Tight/ExtendedDesktopSize/
+// extended clipboard.
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -16,7 +19,8 @@ volatile std::sig_atomic_t g_stop = 0;
 void onSignal(int) { g_stop = 1; }
 int usage() {
     std::fprintf(stderr,
-                 "usage: rws-synthetic-rfb-server [--port N] [--size WxH] [--version 3.3|3.7|3.8] [--vnc-auth]\n"
+                 "usage: rws-synthetic-rfb-server [--port N] [--size WxH] [--version 3.3|3.7|3.8|3.889] [--vnc-auth]\n"
+                 "  [--mac] [--apple-user NAME] [--security 30,33,2,...] [--approval-delay MS] [--extension-messages]\n"
                  "  [--encoding raw|rre|hextile|zrle|tight] [--format bgrx|rgb565|rgb565be|bgr233] [--ignore-set-pixel-format]\n"
                  "  [--static] [--no-cursor] [--no-resize] [--no-ext-clipboard] [--jpeg] [--quiet]\n"
                  "  [--misbehave resize|oversized-rect|truncate|huge-cuttext|zlib-bomb|huge-dims|huge-name|unknown-security|garbage-version|stall]\n");
@@ -40,7 +44,36 @@ int main(int argc, char** argv) {
             opt.height = static_cast<std::uint16_t>(h);
         } else if (a == "--version") {
             const std::string v = next();
-            opt.version = v == "3.3" ? "RFB 003.003\n" : v == "3.7" ? "RFB 003.007\n" : "RFB 003.008\n";
+            opt.version = v == "3.3" ? "RFB 003.003\n" : v == "3.7" ? "RFB 003.007\n" : v == "3.889" ? "RFB 003.889\n" : "RFB 003.008\n";
+        } else if (a == "--mac") {
+            opt.version = "RFB 003.889\n";
+            opt.securityTypes = {30, 33, 36, 35};
+            opt.enabledEncodings = {0, 5, 16};
+            opt.extendedDesktopSize = false;
+            opt.extendedClipboard = false;
+            if (opt.appleUsername.empty()) opt.appleUsername = "rws";
+            const char* pw = std::getenv("RWS_SYNTHETIC_RFB_PASSWORD");
+            if (!pw) {
+                std::fprintf(stderr, "set RWS_SYNTHETIC_RFB_PASSWORD (the macOS account password to accept)\n");
+                return 2;
+            }
+            opt.password = pw;
+        } else if (a == "--apple-user") {
+            opt.appleUsername = next();
+        } else if (a == "--security") {
+            opt.securityTypes.clear();
+            const std::string list = next();
+            for (std::size_t pos = 0; pos < list.size();) {
+                const std::size_t comma = list.find(',', pos);
+                const int t = std::atoi(list.substr(pos, comma - pos).c_str());
+                if (t <= 0 || t > 255) return usage();
+                opt.securityTypes.push_back(static_cast<std::uint8_t>(t));
+                pos = comma == std::string::npos ? list.size() : comma + 1;
+            }
+        } else if (a == "--approval-delay") {
+            opt.serverInitDelayMs = static_cast<unsigned>(std::atoi(next().c_str()));
+        } else if (a == "--extension-messages") {
+            opt.sendExtensionMessages = true;
         } else if (a == "--vnc-auth") {
             opt.vncAuth = true;
             const char* pw = std::getenv("RWS_SYNTHETIC_RFB_PASSWORD");

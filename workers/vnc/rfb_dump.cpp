@@ -46,11 +46,18 @@ struct Events : ISessionEvents {
     std::string seenFingerprint;
     bool requestCredentials(const CredentialRequest& req, Credentials& out) override {
         if (!passwordStdin) return false;
-        std::string pw = readSecretFromStdin(req.transportEncrypted ? "Password: " : "Password (legacy VNC auth, not encrypted): ");
+        const bool apple = req.scheme == SecurityScheme::AppleDh || req.scheme == SecurityScheme::AppleRsa;
+        std::string pw = readSecretFromStdin(req.transportEncrypted ? "Password: "
+                                             : apple ? "macOS account password (session not encrypted): "
+                                                     : "Password (legacy VNC auth, not encrypted): ");
         out.password.assign(pw.data(), pw.size());
         secureZero(pw.data(), pw.size());
         out.username = username;
         return true;
+    }
+    void waitingForServerApproval(std::chrono::milliseconds timeout) override {
+        std::fprintf(stderr, "waiting for the Mac to accept the login (up to %lld s; raise --seconds to wait longer)\n",
+                     static_cast<long long>(timeout.count() / 1000));
     }
     bool verifyServerCertificate(const CertificateInfo& info) override {
         seenFingerprint = info.sha256Fingerprint;
@@ -64,7 +71,8 @@ int usage() {
     std::fprintf(stderr,
                  "usage: rws-rfb-dump <host> <port> [--seconds N] [--out file.ppm] [--password-stdin] [--user NAME]\n"
                  "       [--allow-none] [--trusted-tunnel] [--anon-tls] [--pin SHA256HEX | --insecure-accept-any-cert]\n"
-                 "       [--native-format] [--encodings 16,5,0] [--tier focused|visible|thumbnail|hidden]\n");
+                 "       [--native-format] [--encodings 16,5,0] [--tier focused|visible|thumbnail|hidden]\n"
+                 "       [--apple-auth dh|rsa|off]   (macOS Screen Sharing: --user is the macOS account name)\n");
     return 2;
 }
 
@@ -88,6 +96,12 @@ int main(int argc, char** argv) {
         else if (a == "--allow-none") { cfg.session.policy.allowNone = true; cfg.session.policy.allowNoAuthOverTls = true; }
         else if (a == "--trusted-tunnel") cfg.session.policy.trustedTunnel = true;
         else if (a == "--anon-tls") cfg.session.policy.allowAnonymousTls = true;
+        else if (a == "--apple-auth") {
+            const std::string m = next();
+            if (m != "dh" && m != "rsa" && m != "off") return usage();
+            cfg.session.policy.allowAppleDh = m != "off";
+            cfg.session.policy.allowAppleRsa = m == "rsa";
+        }
         else if (a == "--pin") events.pin = next();
         else if (a == "--insecure-accept-any-cert") events.trustAny = true;
         else if (a == "--native-format") cfg.session.requestCanonicalFormat = false;
@@ -128,6 +142,7 @@ int main(int argc, char** argv) {
         std::printf("failure=%s code=%s message=%s\n", toString(failure.kind), rws::toString(failure.error.code), failure.error.message.c_str());
     std::printf("desktop=\"%s\" size=%ux%u protocol=3.%d security=%s encrypted=%d identity_verified=%d\n", caps.desktopName.c_str(),
                 caps.width, caps.height, caps.protocolMinor, toString(caps.security), caps.encrypted, caps.serverIdentityVerified);
+    if (!caps.serverKeySha256.empty()) std::printf("apple_rsa_host_key_sha256=%s\n", caps.serverKeySha256.c_str());
     std::printf("capabilities: resize=%d cursor=%d clipboard_text=%d audio=%d files=%d\n", caps.resize, caps.remoteCursor,
                 caps.clipboardText, caps.audio, caps.files);
     std::printf("stats: frames=%llu rects=%llu raw=%llu copy=%llu rre=%llu hextile=%llu zrle=%llu tight=%llu bytes_in=%llu bytes_out=%llu requests=%llu\n",

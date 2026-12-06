@@ -73,6 +73,7 @@ struct FakeCore {
     QProcess proc;
     std::vector<pb::WorkerToCore> events;
     std::string password;
+    std::string username;                  // ProvideCredential.username ("" = the worker falls back to Connect.username)
     bool acceptCert = true, helloOk = false, seqMonotonic = true;
     std::string clipboardText = "to-remote \xE2\x9C\x93 za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87";  // UTF-8 beyond Latin-1
     std::uint64_t lastSeq = 0, coreSeq = 0;
@@ -125,6 +126,7 @@ struct FakeCore {
         auto* c = r.mutable_provide_credential();
         c->set_request_id(req.request_id());
         c->set_kind(req.kind());
+        c->set_username(username);
         ASSERT_NE(conn, nullptr);
         r.set_sequence(++coreSeq);
         auto secret = vault::SecureBuffer::copyFromText(password);
@@ -1132,4 +1134,146 @@ int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     log::setLevel(log::Level::Warn);
     return RUN_ALL_TESTS();
+}
+
+// ---------------------------------------------------------------- macOS Screen Sharing (agentless Mac, ADR 0011)
+namespace {
+rfb::testing::SyntheticServerOptions syntheticMac() {
+    rfb::testing::SyntheticServerOptions o;
+    o.version = "RFB 003.889\n";
+    o.securityTypes = {30, 33, 36, 35};
+    o.appleUsername = "alice";
+    o.password = "mac account pw";
+    o.enabledEncodings = {0, 5, 16};
+    o.extendedDesktopSize = false;
+    o.extendedClipboard = false;
+    return o;
+}
+}  // namespace
+
+TEST_F(VncWorker, MacScreenSharingLoginWithProfileUsername) {
+    auto opt = syntheticMac();
+    opt.sendExtensionMessages = true;
+    rfb::testing::SyntheticServer server(opt);
+    ASSERT_TRUE(server.start());
+    FakeCore core;
+    core.password = "mac account pw";
+    core.launch();
+    if (HasFatalFailure()) return;
+    auto connect = core.makeConnect(server.port());
+    connect.mutable_connect()->set_username("alice");  // the profile's account name (core: Connect.username)
+    core.send(connect);
+    ASSERT_TRUE(pump([&] { return core.settled(); }));
+    ASSERT_NE(core.state(pb::WORKER_CONNECTION_STATE_CONNECTED), nullptr) << core.events.back().ShortDebugString();
+    const auto* auth = core.find([](const auto& e) { return e.has_authentication_requested(); });
+    ASSERT_NE(auth, nullptr);
+    EXPECT_EQ(auth->authentication_requested().kind(), pb::CREDENTIAL_KIND_PASSWORD);  // account password, not a VNC password
+    EXPECT_EQ(auth->authentication_requested().username_hint(), "alice");
+    const auto attempts = server.authAttempts();
+    ASSERT_EQ(attempts.size(), 1u);
+    EXPECT_EQ(attempts[0].securityType, 30);
+    EXPECT_EQ(attempts[0].username, "alice");
+    EXPECT_TRUE(attempts[0].ok);
+    ASSERT_NE(core.caps(), nullptr);
+    EXPECT_FALSE(core.caps()->identity().encrypted_transport());  // the session itself is not encrypted
+    // The worker never logs the password.
+    EXPECT_EQ(core.workerLog.indexOf("mac account pw"), -1);
+    // Keys reach the Mac: Command (Super_L) + c.
+    core.key(0xE3, 0, true);
+    core.key(0x06, 'c', true);
+    core.key(0x06, 'c', false);
+    core.key(0xE3, 0, false);
+    ASSERT_TRUE(pump([&] {
+        int keys = 0;
+        for (const auto& e : server.events()) keys += e.kind == rfb::testing::InputEvent::Kind::Key;
+        return keys >= 4;
+    }));
+    std::vector<std::pair<std::uint32_t, bool>> keys;
+    for (const auto& e : server.events())
+        if (e.kind == rfb::testing::InputEvent::Kind::Key) keys.emplace_back(e.keysym, e.down);
+    EXPECT_EQ(keys, (std::vector<std::pair<std::uint32_t, bool>>{{0xFFEB, true}, {'c', true}, {'c', false}, {0xFFEB, false}}));
+    server.stop();
+}
+
+TEST_F(VncWorker, MacCredentialUsernameWinsAndWrongPasswordFails) {
+    rfb::testing::SyntheticServer server(syntheticMac());
+    ASSERT_TRUE(server.start());
+    FakeCore core;
+    core.username = "alice";      // the stored credential's username
+    core.password = "not it";
+    core.launch();
+    if (HasFatalFailure()) return;
+    auto connect = core.makeConnect(server.port());
+    connect.mutable_connect()->set_username("someone-else");
+    core.send(connect);
+    ASSERT_TRUE(pump([&] { return core.settled(); }));
+    const auto* failed = core.state(pb::WORKER_CONNECTION_STATE_FAILED);
+    ASSERT_NE(failed, nullptr);
+    EXPECT_EQ(failed->detail(), "authentication_failed");
+    ASSERT_EQ(server.authAttempts().size(), 1u);
+    EXPECT_EQ(server.authAttempts()[0].username, "alice");
+    server.stop();
+}
+
+TEST_F(VncWorker, MacWithoutUsernameFailsBeforeSendingAnything) {
+    rfb::testing::SyntheticServer server(syntheticMac());
+    ASSERT_TRUE(server.start());
+    FakeCore core;
+    core.password = "mac account pw";
+    core.launch();
+    if (HasFatalFailure()) return;
+    auto connect = core.makeConnect(server.port());  // no username anywhere
+    core.send(connect);
+    ASSERT_TRUE(pump([&] { return core.settled(); }));
+    const auto* failed = core.state(pb::WORKER_CONNECTION_STATE_FAILED);
+    ASSERT_NE(failed, nullptr);
+    EXPECT_EQ(failed->detail(), "authentication_cancelled");
+    EXPECT_NE(failed->error().message().find("account name"), std::string::npos);
+    EXPECT_TRUE(server.authAttempts().empty());
+    server.stop();
+}
+
+TEST_F(VncWorker, MacApprovalWaitIsReported) {
+    auto opt = syntheticMac();
+    opt.serverInitDelayMs = 4000;  // longer than the worker's 3 s notice
+    rfb::testing::SyntheticServer server(opt);
+    ASSERT_TRUE(server.start());
+    FakeCore core;
+    core.password = "mac account pw";
+    core.launch();
+    if (HasFatalFailure()) return;
+    auto connect = core.makeConnect(server.port());
+    connect.mutable_connect()->set_username("alice");
+    core.send(connect);
+    ASSERT_TRUE(pump([&] { return core.settled(); }, 15s));
+    ASSERT_NE(core.state(pb::WORKER_CONNECTION_STATE_CONNECTED), nullptr);
+    const auto* waiting = core.find([](const pb::WorkerToCore& m) {
+        return m.has_connection_state_changed() && m.connection_state_changed().detail().rfind("waiting_for_remote_approval", 0) == 0;
+    });
+    ASSERT_NE(waiting, nullptr);
+    EXPECT_EQ(waiting->connection_state_changed().state(), pb::WORKER_CONNECTION_STATE_AUTHENTICATING);
+    server.stop();
+}
+
+TEST_F(VncWorker, MacAppleAuthOffUsesVncPassword) {
+    auto opt = syntheticMac();
+    opt.securityTypes = {30, 2};  // "VNC viewers may control screen with password" also on
+    opt.vncAuth = true;
+    opt.password = "vncpw";
+    rfb::testing::SyntheticServer server(opt);
+    ASSERT_TRUE(server.start());
+    FakeCore core;
+    core.password = "vncpw";
+    core.launch();
+    if (HasFatalFailure()) return;
+    auto connect = core.makeConnect(server.port());
+    (*connect.mutable_connect()->mutable_protocol_options())["vnc.apple_auth"] = "off";
+    core.send(connect);
+    ASSERT_TRUE(pump([&] { return core.settled(); }));
+    ASSERT_NE(core.state(pb::WORKER_CONNECTION_STATE_CONNECTED), nullptr);
+    const auto* auth = core.find([](const auto& e) { return e.has_authentication_requested(); });
+    ASSERT_NE(auth, nullptr);
+    EXPECT_EQ(auth->authentication_requested().kind(), pb::CREDENTIAL_KIND_VNC_PASSWORD);
+    EXPECT_TRUE(server.authAttempts().empty());
+    server.stop();
 }
