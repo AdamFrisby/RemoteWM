@@ -286,6 +286,7 @@ cmd_testbundle() {
   cp "$q"/bin/Qt6Test.dll "$q"/bin/Qt6QuickTest.dll "$out/" 2>/dev/null || true
   cp -r "$BUILD/deploy/RemoteWM/plugins" "$BUILD/deploy/RemoteWM/qml" "$out/"
   cp "$ROOT/tests/windows/run-tests.ps1" "$out/"
+  mkdir -p "$out/panel" && cp "$ROOT"/apps/shell/tests/panel/*.qml "$out/panel/"  # QtQuickTest sources (-input)
   du -sh "$out"
 }
 cmd_zip() {

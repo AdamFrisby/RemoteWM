@@ -7,7 +7,9 @@ $shellFilter = '-Onboarding.GlobalLeaderActsLikeThePhysicalLeaderIncludingDouble
 $failed = @()
 foreach ($t in Get-ChildItem (Join-Path $PSScriptRoot '*_tests.exe')) {
   $env:GTEST_FILTER = if ($t.Name -eq 'remotewm_shell_tests.exe') { $shellFilter } else { '*' }
-  $out = & $t.FullName 2>&1 | Out-String
+  # Qt Quick Test binaries look for their QML at the build machine's source path: point them at the bundle's copy.
+  $extra = if ($t.Name -eq 'remotewm_panel_tests.exe') { @('-input', (Join-Path $PSScriptRoot 'panel')) } else { @() }
+  $out = & $t.FullName @extra 2>&1 | Out-String
   $code = $LASTEXITCODE
   $summary = ($out -split "`n" | Where-Object { $_ -match '^\[  (PASSED|FAILED)  \]' }) -join ' '
   "{0,-40} exit={1} {2}" -f $t.Name, $code, $summary
