@@ -1,0 +1,75 @@
+# rws-host for macOS (hosts/rws-host/macos): build the app bundle and run the rws-host tests on a macOS runner.
+#
+# MANUAL ONLY (workflow_dispatch). macOS runner minutes on a private repository are billed at 10x the Linux rate,
+# so this must never run on push, pull_request or a schedule: do not add triggers. Start it from the Actions tab
+# ("macos-host" > "Run workflow") or with:  gh workflow run macos-host.yml [-f build_type=Debug]
+#
+# What it can and cannot show: it compiles every Objective-C++ file against the real SDK, links the bundle, signs it
+# ad-hoc and runs the portable + end-to-end tests (fake backend). It cannot exercise Screen Recording,
+# Accessibility or input: runners have no TCC grants and no logged-in GUI user. That part is VERIFY.md on a real Mac.
+name: macos-host
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: CMake build type
+        type: choice
+        default: RelWithDebInfo
+        options: [RelWithDebInfo, Debug, Release]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-host
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain and dependencies (Homebrew)
+        run: |
+          sw_vers
+          xcodebuild -version
+          brew install ninja protobuf openssl@3 googletest
+          cmake --version
+
+      - name: Build (bundle, tests, probe)
+        run: hosts/rws-host/macos/build.sh "$RUNNER_TEMP/mac-host" "${{ inputs.build_type }}"
+
+      - name: Portable macOS helper tests
+        run: "$RUNNER_TEMP/mac-host/bin/rws_host_mac_tests"
+
+      - name: rws-host core tests (fake backend, enrol -> mTLS tunnel -> protocol v3, end to end)
+        run: "$RUNNER_TEMP/mac-host/bin/rws_host_tests"
+
+      - name: Bundle smoke test (no GUI session, no TCC)
+        run: |
+          app="$RUNNER_TEMP/mac-host/bin/rws-host.app"
+          plutil -lint "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :LSUIElement" "$app/Contents/Info.plist"
+          codesign --verify --strict --verbose=2 "$app"
+          codesign -d --entitlements - "$app"
+          otool -L "$app/Contents/MacOS/rws-host"
+          "$app/Contents/MacOS/rws-host" --version
+          "$app/Contents/MacOS/rws-host" --help || true
+          "$app/Contents/MacOS/rws-host" --enrol --ttl 60 | grep -q "Enrolment code"
+          "$app/Contents/MacOS/rws-host" --status
+
+      - name: Package
+        run: ditto -c -k --keepParent "$RUNNER_TEMP/mac-host/bin/rws-host.app" "$RUNNER_TEMP/rws-host-macos.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rws-host-macos-unsigned
+          path: ${{ runner.temp }}/rws-host-macos.zip
+          retention-days: 7

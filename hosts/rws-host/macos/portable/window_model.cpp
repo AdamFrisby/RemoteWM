@@ -143,6 +143,18 @@ bool fillsWorkArea(const Rect& r, const Rect& wa, std::int32_t tol) {
 
 // ---- ScreenCaptureKit frames ------------------------------------------------------------------------------------
 
+double frameInfoMultiplier(const RectD& c, double sf, std::int32_t sw, std::int32_t sh) {
+    if (!std::isfinite(sf) || sf <= 1.0 || sw <= 0 || sh <= 0 || c.empty()) return 1.0;
+    auto miss = [&](double k) {  // how far the content is from spanning the surface in its best axis (relative)
+        const double dw = std::fabs(c.w * k - sw) / sw, dh = std::fabs(c.h * k - sh) / sh;
+        const bool overflows = (c.x + c.w) * k > sw + 1.0 || (c.y + c.h) * k > sh + 1.0;
+        return overflows ? 1e9 : std::min(dw, dh);
+    };
+    return miss(sf) < miss(1.0) ? sf : 1.0;
+}
+
+RectD scaled(const RectD& r, double k) { return RectD{r.x * k, r.y * k, r.w * k, r.h * k}; }
+
 Rect contentPixels(const RectD& c, std::int32_t sw, std::int32_t sh) {
     if (sw <= 0 || sh <= 0 || !std::isfinite(c.x) || !std::isfinite(c.y) || !std::isfinite(c.w) || !std::isfinite(c.h)) return {};
     const std::int32_t x0 = std::clamp(roundI(c.x), 0, sw), y0 = std::clamp(roundI(c.y), 0, sh);

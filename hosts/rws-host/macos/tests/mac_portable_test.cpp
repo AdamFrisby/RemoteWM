@@ -338,6 +338,19 @@ TEST(MacWindowModel, DirtyRectsMapIntoTheContentRect) {
     EXPECT_EQ(acc, (std::vector<Rect>{{0, 0, 6, 6}}));
 }
 
+TEST(MacWindowModel, FrameInfoUnitsArePickedByFit) {
+    // Surface 1600x1200 px, content reported in points (800x600 at 2x): multiply.
+    EXPECT_EQ(frameInfoMultiplier({0, 0, 800, 600}, 2.0, 1600, 1200), 2.0);
+    // Content reported in pixels already: keep.
+    EXPECT_EQ(frameInfoMultiplier({0, 0, 1600, 1200}, 2.0, 1600, 1200), 1.0);
+    // Letterboxed (window narrower than the configured surface), in points: spans the height at 2x.
+    EXPECT_EQ(frameInfoMultiplier({100, 0, 600, 600}, 2.0, 1600, 1200), 2.0);
+    // Letterboxed, in pixels: spans the height at 1x; at 2x it would overflow.
+    EXPECT_EQ(frameInfoMultiplier({200, 0, 1200, 1200}, 2.0, 1600, 1200), 1.0);
+    EXPECT_EQ(frameInfoMultiplier({0, 0, 800, 600}, 1.0, 800, 600), 1.0);
+    EXPECT_EQ(scaled({1, 2, 3, 4}, 2), (RectD{2, 4, 6, 8}));
+}
+
 TEST(MacWindowModel, CopyBgraHonoursStrideAndBounds) {
     const std::int32_t w = 4, h = 3;
     const std::size_t stride = 32;  // padded rows (CVPixelBuffer bytesPerRow)

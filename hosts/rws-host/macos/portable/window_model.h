@@ -103,6 +103,12 @@ std::optional<CgWindow> hitTest(const std::vector<CgWindow>& frontToBack, PointD
 bool fillsWorkArea(const seamless::Rect& rect, const seamless::Rect& workArea, std::int32_t tolerance);
 
 // ---- ScreenCaptureKit frames -------------------------------------------------------------------------------
+// Unit of SCStreamFrameInfoContentRect / SCStreamFrameInfoDirtyRects. Apple's reference does not state it; the
+// WWDC22 "Take ScreenCaptureKit to the next level" sample treats the content rect as POINTS (pixels = rect *
+// SCStreamFrameInfoScaleFactor). The stream is configured with the window's aspect ratio, so the content always
+// spans the surface in at least one axis: the multiplier (1 or scaleFactor) under which it does is the right one.
+double frameInfoMultiplier(const RectD& contentRect, double scaleFactor, std::int32_t surfaceW, std::int32_t surfaceH);
+RectD scaled(const RectD& r, double k);
 // The part of a captured surface that holds the window (SCStreamFrameInfoContentRect, surface pixels) rounded to
 // whole pixels inside the surface; empty when nothing usable.
 seamless::Rect contentPixels(const RectD& contentRect, std::int32_t surfaceW, std::int32_t surfaceH);
