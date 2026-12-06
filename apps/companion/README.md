@@ -91,6 +91,7 @@ true — the controller-side `PermissionRequired` state. Nothing about the endpo
 | `vdesktop.project` | 10 | start / stop (transport only) / status of own projections; tunnel to own projection | implemented |
 | `voutput.manage` | 11 | **destroy** a virtual output (closes its applications) | implemented |
 | `seamless` | 12 | tunnel to the local `rws-seamless-agent` (window titles, focus/close/move requests) | implemented |
+| `stream` | 13 | RemoteWM native stream of the desktop (ADR 0013): sees the whole screen, injects keyboard and pointer | implemented (needs a `stream` config section) |
 
 `--scopes projection` is shorthand for `vdesktop.enumerate,vdesktop.project,voutput.manage`.
 The three stay independent on the wire and in the state file: enumerate does not imply
@@ -174,6 +175,32 @@ controller's enrolment/scope is revoked (re-checked every 2 s on open streams).
 The projection's one-time VNC password is returned in `StartProjectionResponse.rfb_password`
 inside the authenticated channel and exposed by the client as `SensitiveBytes` (wiped on
 destruction). Neither side logs or audits it.
+
+## Native stream (`start_stream`, scope `stream`, ADR 0013)
+
+`StartStreamRequest{session_id (16 random bytes), codec, max_fps}` arms ONE stream session and answers
+`StartStreamResponse{udp_port, transport = "udp", width, height, codec, capture}` once the sender listens.
+
+- **Keying.** The session secret is never sent: both sides derive it from the very TLS connection that carried
+  the request, `PSK = TLS-Exporter("EXPORTER-rws-stream-v1", context = session_id, 32 bytes)` (RFC 8446 §7.5).
+  It is bound to the mutually pinned mTLS session; a second request (new connection, new session id) gets a
+  different secret. The controller hands it to `rws-stream-worker` over the one-shot credential descriptor; the
+  companion hands it to the sender through an inherited pipe (Linux) or memory (rws-host). It never appears on a
+  command line, in the environment, a file, a log or the audit (which records `codec`, `udp_port`, `capture`).
+- **Transport.** The bespoke AEAD UDP transport of `libs/stream` (X25519 handshake authenticated by the PSK, then
+  AES-256-GCM / ChaCha20-Poly1305 per datagram; every datagram that fails authentication is dropped before
+  parsing). QUIC (ngtcp2) stays available in the library but is not used by the product yet (ADR 0013 "As built").
+- **Lifetime.** One sender per session; it serves exactly one client and ends when that client has been silent for
+  6 s (or never completes the handshake within 20 s). The companion terminates the sessions of a controller that
+  loses the scope (checked every 2 s), and all of them when it stops. `stream.max_sessions` (default 2) bounds
+  concurrent sessions (`STATUS_RATE_LIMITED` beyond).
+- **Linux** (`stream_service.cpp`): one `rws-stream-host` process per session on `stream.display`
+  (`--psk-fd 3 --ready-fd 4 --session`; X11 XDamage + XShm capture, XTest input, lossless zstd tiles by default).
+  **rws-host on Windows**: the same request handler with an in-process DXGI Desktop Duplication sender.
+- Config: `"stream": {"enabled": true, "display": ":0", "udp_port": 0, "codec": "tiles-zstd", "max_sessions": 2,
+  "max_fps": 60}`. `udp_port` 0 = ephemeral; set a fixed port when a firewall / NAT forward is needed (then one
+  session at a time). Without the section `start_stream` answers `STATUS_UNSUPPORTED` and `health` does not list
+  the scope as implemented.
 
 ## Controller library (`rws::companion_client`)
 

@@ -33,22 +33,18 @@ rws-stream-worker --session-id <uuid> --ipc <socket-path> --token-stdin
 * `RequestResolution` is answered `UNSUPPORTED` (the sender owns the desktop size in the prototype);
   `RequestFullRefresh` asks the sender for a keyframe / all tiles.
 
-## Core integration (patch core needs — not applied here; core/proto are owned elsewhere)
+## Core integration (as built, ADR 0013 "As built (integration)")
 
-1. `schemas/proto/common.proto`, `enum Protocol`: add `PROTOCOL_RWS_STREAM = 4;  // RemoteWM native stream (ADR 0013)`.
-   The worker already sends the numeric value 4 in `WorkerHello.protocol` / `WorkerReady.protocol`.
-2. `apps/core` worker launcher: map `PROTOCOL_RWS_STREAM` → executable `rws-stream-worker` (next to the core binary,
-   same argv/stdin-token contract as the other workers).
-3. Connection profile → `Connect`: for a tier-1 endpoint with `rws-host`, `host`/`port` = the endpoint's stream port
-   (announced by the companion), `security.pinned_fingerprint_sha256` = the endpoint's companion pin, options
-   `stream.transport=quic` (or `udp`), `stream.cert/key` = the controller's companion client identity (or, for UDP,
-   omit `stream.psk_file`).
-4. Credentials: when the worker sends `AuthenticationRequested{kind: PASSWORD, prompt: "RemoteWM stream session
-   secret"}`, core opens the companion mTLS channel, asks `rws-host` to arm a stream session and answers with
-   `sendCredentialOneShot(..., TLS-Exporter("EXPORTER-rws-stream-v1", session id ‖ endpoint id, 32))`.
-5. Transport choice and fallback (ADR 0013 decision 1): try the stream when the companion reports `rws-host` with
-   the stream capability; on `FAILED` within the connect timeout fall back to the RDP/VNC profile; show the
-   transport in the session UI.
+* `PROTOCOL_RWS_STREAM = 4` (`schemas/proto/common.proto`); rws-core launches `rws-stream-worker` for it.
+* rws-core uses the stream for an endpoint whose companion granted scope `stream` (profile option `stream=off`
+  disables it): each attempt calls `companion_client::Client::startStream()` over the pinned mTLS channel, then
+  sends `Connect{host = companion host, port = sender UDP port, stream.transport = udp}` and answers the worker's
+  `AuthenticationRequested(PASSWORD)` with the TLS-exporter session secret over the one-shot descriptor
+  (`apps/core/src/stream.cpp`). Any failure before the stream is up falls back to the profile's RDP/VNC (or the
+  tier-1 agent-only path) at once, without user action.
+* The worker stamps frames with its own receive time (`stream.shared_clock=true` keeps the sender's capture time
+  for the lab), coalesces tile damage to <= 64 rectangles per `FrameReady`, forwards cursor visibility and ends a
+  session whose sender has been silent for 5 s (retryable disconnect: core re-arms a session).
 
 ## rws-stream-bench
 

@@ -97,19 +97,19 @@ itself never waits for the network.
 * CC: CUBIC (default), BBRv2 or Reno; ngtcp2 pacing; `max_ack_delay` 1 ms; UDP payload 1400 from the start (LAN; a
   real deployment relies on PMTUD).
 
-## Keying in the real integration (companion mTLS)
+## Keying in the product (companion mTLS, as built)
 
-The prototype reads a PSK file / certificate files (`tools/stream-host/lab/keys.sh`, all 0600 under
-`/mnt/data/RemoteWM/stream/keys`). In the product:
-* **QUIC**: the endpoint presents the *companion's* pinned certificate (or a stream certificate signed by it), the
-  controller its enrolled client certificate; both pins already exist from companion enrolment (§31.2), so the
-  stream needs no new trust decision. Core passes the controller key to the worker over the one-shot credential
-  descriptor, never argv.
-* **Bespoke UDP**: core opens the companion mTLS channel, requests a stream session, and both sides derive
-  `PSK = TLS-Exporter("EXPORTER-rws-stream-v1", context = session id ‖ endpoint id, 32)`; core sends it to the
-  worker with `ProvideCredential` over the one-shot descriptor (the worker already supports this:
-  `AuthenticationRequested(PASSWORD)` when no `stream.psk_file` is given). The exporter binds the key to that
-  authenticated TLS session; the UDP handshake adds forward secrecy and liveness.
+* **Bespoke UDP (used by the product).** rws-core sends `start_stream` (scope `stream`) on a fresh pinned mTLS
+  connection to the endpoint's companion (`rws-companion` on Linux, `rws-host` on Windows); both ends derive
+  `PSK = TLS-Exporter("EXPORTER-rws-stream-v1", context = 16-byte session id, 32)` from that connection. Core
+  gives it to the worker with `ProvideCredential` over the one-shot descriptor (`AuthenticationRequested(PASSWORD)`
+  when no `stream.psk_file` is given); the companion gives it to the sender through an inherited pipe
+  (`rws-stream-host --psk-fd 3`) or memory. The UDP handshake then adds forward secrecy (ephemeral X25519) and
+  liveness. The PSK files of the prototype (`--psk-file`, `stream.psk_file`) remain for the lab only.
+* **QUIC** (not used by the product yet): the endpoint would present the companion's pinned certificate and the
+  controller its enrolled client certificate; see ADR 0013 "As built (integration)" for why it is deferred.
+* `sender.h` (`runSender`, `CaptureSource`, `Waker`) is the platform-independent sender loop; X11 capture lives
+  in `tools/stream-host`, DXGI in `hosts/rws-host/windows`.
 
 ## Dependencies and licences (nothing GPL is linked)
 

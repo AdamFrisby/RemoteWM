@@ -185,6 +185,62 @@
       "linkage": "runtime-loaded (dlopen), never redistributed by RWS",
       "purpose": "The H.264 decoder. Downloaded by the user (scripts/freerdp-h264.sh cisco) next to libfreerdp3; without it the worker reports H.264 unavailable and keeps the non-H.264 path",
       "scope": "user-installed"
+    },
+    {
+      "name": "ngtcp2 + ngtcp2_crypto_ossl",
+      "version": "1.16.0 (Ubuntu 26.04 libngtcp2-16 / libngtcp2-crypto-ossl0 1.16.0-1ubuntu0.1, rws-stream image)",
+      "license": "MIT",
+      "linkage": "dynamic",
+      "purpose": "QUIC transport of the native stream (libs/stream quic_transport.cpp, ADR 0013). Built into rws-stream-worker / rws-stream-host; the product path uses the bespoke UDP transport, QUIC is selectable (stream.transport=quic) and measured, not yet the default",
+      "scope": "shipping"
+    },
+    {
+      "name": "OpenSSL (TLS 1.3 + QUIC TLS API for the stream)",
+      "version": "3.5.5 (Ubuntu libssl3 3.5.5-1ubuntu3.8); Windows: the static OpenSSL 3.5 of docker/mingw.Dockerfile",
+      "license": "Apache-2.0",
+      "linkage": "dynamic (Linux) / static (rws-host.exe)",
+      "purpose": "Companion mTLS (incl. the RFC 8446 exporter that keys the native stream: EXPORTER-rws-stream-v1) and ngtcp2_crypto_ossl for QUIC",
+      "scope": "shipping"
+    },
+    {
+      "name": "FFmpeg (LGPL-only build)",
+      "version": "8.0.1, built by tools/stream-host/build-ffmpeg-lgpl.sh into /mnt/data/RemoteWM/stream/ffmpeg-lgpl (--disable-gpl --disable-nonfree --enable-shared; vaapi, libdrm, libopenh264)",
+      "license": "LGPL-2.1-or-later",
+      "linkage": "dynamic (RUNPATH to the build prefix)",
+      "purpose": "H.264/HEVC/AV1 VAAPI encode/decode and OpenH264 for the native stream's video codecs (not used by the default lossless tiles codec). libs/stream refuses at run time an FFmpeg whose avcodec_license() is not LGPL (Ubuntu's libavcodec is GPL). Not built into rws-host.exe",
+      "scope": "shipping"
+    },
+    {
+      "name": "zstd",
+      "version": "1.5.7 (Ubuntu libzstd 1.5.7+dfsg-3); Windows: see the mingw entry",
+      "license": "BSD-3-Clause",
+      "linkage": "dynamic (Linux) / static (rws-host.exe)",
+      "purpose": "Lossless 64x64 tile codec of the native stream (tiles-zstd, the default)",
+      "scope": "shipping"
+    },
+    {
+      "name": "LZ4",
+      "version": "1.10.0 (Ubuntu liblz4 1.10.0-8); Windows: see the mingw entry",
+      "license": "BSD-2-Clause",
+      "linkage": "dynamic (Linux) / static (rws-host.exe)",
+      "purpose": "Alternative tile codec of the native stream (tiles-lz4)",
+      "scope": "shipping"
+    },
+    {
+      "name": "libva + libdrm (stream)",
+      "version": "libva 2.23.0, libdrm 2.4.134 (Ubuntu 26.04)",
+      "license": "MIT",
+      "linkage": "dynamic",
+      "purpose": "VAAPI hardware encode/decode of the native stream's video codecs, through the LGPL FFmpeg",
+      "scope": "shipping"
+    },
+    {
+      "name": "OpenH264 (native stream, through FFmpeg)",
+      "version": "2.6.0 (libopenh264.so.8; dev image: Ubuntu libopenh264-8 2.6.0+dfsg-2build1)",
+      "license": "BSD-2-Clause; H.264 patent licence only for Cisco's binary",
+      "linkage": "runtime-loaded: dynamic dependency of the LGPL libavcodec only (libopenh264 wrapper), never linked by RWS code; a shipping install must use Cisco's binary downloaded by the user (as for the FreeRDP route above)",
+      "purpose": "Software H.264 encode/decode of the native stream when VAAPI is unavailable (codec h264 with --sw); the default tiles codec does not need it",
+      "scope": "user-installed"
     }
   ]
 }
