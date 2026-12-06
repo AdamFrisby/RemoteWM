@@ -1,0 +1,3 @@
+# Bulk formatting commits; use with: git config blame.ignoreRevsFile .git-blame-ignore-revs
+# style: reformat the tree with clang-format 21
+70cbcd21b7d603bfedf3e47f5bc8c04d34610ade
