@@ -36,6 +36,7 @@ void SenderSession::onMessage(std::span<const std::uint8_t> msg) {
     const auto type = peekType(msg);
     if (!type) return;
     const std::uint64_t now = nowNs();
+    lastPeerNs_ = now;  // any authenticated message proves the client is alive (Feedback arrives every 10 ms)
     switch (*type) {
         case MsgType::Input: {
             auto ev = parseInput(msg);

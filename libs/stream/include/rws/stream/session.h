@@ -46,6 +46,7 @@ public:
     std::uint64_t nextTimeoutNs() const;
     std::uint64_t lastInjectedSeq() const noexcept { return injectedSeq_; }
     std::uint64_t lastInjectNs() const noexcept { return injectNs_; }
+    std::uint64_t lastPeerMessageNs() const noexcept { return lastPeerNs_; }  // 0 = none yet
     const SenderStats& stats() const noexcept { return stats_; }
 
 private:
@@ -57,7 +58,7 @@ private:
     std::uint32_t nextFrameId_ = 1;
     std::uint32_t keySerialSeen_ = 0, configSerial_ = 0;
     std::uint32_t lossPpm_ = 0;
-    std::uint64_t injectedSeq_ = 0, injectNs_ = 0;
+    std::uint64_t injectedSeq_ = 0, injectNs_ = 0, lastPeerNs_ = 0;
     std::uint64_t echoClientNs_ = 0, echoRecvNs_ = 0, lastStatusNs_ = 0, lastShapeNs_ = 0;
     std::int32_t cursorX_ = 0, cursorY_ = 0;
     bool cursorVisible_ = true, statusDue_ = false;

@@ -44,6 +44,7 @@ public:
     std::string failure() const override { return failure_; }
     TransportStats stats() const override { return stats_; }
     std::string describe() const override;
+    std::uint16_t localPort() const;  // the bound UDP port (listen with port 0 = ephemeral)
 
     struct Keys;  // opaque, wiped on destruction
 

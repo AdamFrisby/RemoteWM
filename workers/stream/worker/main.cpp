@@ -11,6 +11,8 @@
 //   stream.cert / stream.key   quic: own certificate + 0600 key; the sender's pin is Connect.security.pinned_fingerprint_sha256
 //   stream.cc / stream.video_streams / stream.input_datagrams   quic tuning (see rws/stream/quic_transport.h)
 //   stream.timing_log     path: one JSON line per decoded frame with every pipeline timestamp
+//   stream.shared_clock   true (lab only): stamp frames with the SENDER's capture time (both ends share
+//                         CLOCK_MONOTONIC); default: the worker's own receive time, like the other workers
 // Threads: the Qt main thread owns IPC; the engine thread owns the socket, the session, the decoder and the frame ring.
 // The engine never blocks on core; input reaches it through a mutex-protected queue and an eventfd.
 #include <poll.h>
@@ -72,8 +74,8 @@ class Worker;
 // ---------------------------------------------------------------------------------------------------- engine ------
 class Engine final : public st::FrameSink {
 public:
-    Engine(Worker& w, st::TransportSpec spec, st::ReceiverConfig rc, std::string timingLog)
-        : worker_(w), spec_(std::move(spec)), rc_(std::move(rc)), timingPath_(std::move(timingLog)) {}
+    Engine(Worker& w, st::TransportSpec spec, st::ReceiverConfig rc, std::string timingLog, bool sharedClock)
+        : worker_(w), spec_(std::move(spec)), rc_(std::move(rc)), timingPath_(std::move(timingLog)), sharedClock_(sharedClock) {}
     ~Engine() override { stop(); }
 
     void start() { thread_ = std::thread([this] { run(); }); }
@@ -98,7 +100,8 @@ public:
     std::optional<st::DecodeTarget> beginFrame(std::uint32_t w, std::uint32_t h, bool preserve) override;
     void publish(const st::DecodeResult& r, st::FrameTiming& t) override;
     void cursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hx, std::uint16_t hy, std::span<const std::uint8_t> bgra) override;
-    void cursorPosition(std::int32_t, std::int32_t, bool) override {}  // the controller draws its own cursor
+    // The controller draws its own cursor (zero-latency pointer); only visibility changes are forwarded.
+    void cursorPosition(std::int32_t, std::int32_t, bool visible) override;
 
 private:
     void run();
@@ -109,6 +112,8 @@ private:
     st::TransportSpec spec_;
     st::ReceiverConfig rc_;
     std::string timingPath_;
+    bool sharedClock_ = false;
+    int cursorVisible_ = -1;  // -1 unknown
     std::ofstream timing_;
     std::thread thread_;
     std::atomic<bool> stop_{false}, keyReq_{false};
@@ -208,7 +213,22 @@ public:
             s->set_hotspot_x(hx);
             s->set_hotspot_y(hy);
             s->set_bgra(std::move(bgra));
+            m.SerializeToString(&lastCursor_);
             send(m);
+        });
+    }
+    void postCursorHidden(bool hidden) {
+        toMain([=, this] {
+            if (hidden) {
+                pb::WorkerToCore m;
+                auto* c = m.mutable_cursor_changed();
+                c->set_surface_id(surfaceId_.value.toBytes());
+                c->set_hidden(true);
+                send(m);
+            } else if (!lastCursor_.empty()) {  // visible again: the last shape
+                pb::WorkerToCore m;
+                if (m.ParseFromString(lastCursor_)) send(m);
+            }
         });
     }
     void postState(pb::WorkerConnectionState s, std::string detail) {
@@ -296,6 +316,7 @@ private:
         rc_.inputReliable = st::reliableControl(spec_);
         rc_.configReliable = spec_.kind == "quic";
         timingLog_ = opt(c, "stream.timing_log");
+        sharedClock_ = optTrue(c, "stream.shared_clock", false);
         sendState(pb::WORKER_CONNECTION_STATE_CONNECTING);
         if (spec_.kind == "udp") {
             if (const std::string f = opt(c, "stream.psk_file"); !f.empty()) {
@@ -342,7 +363,7 @@ private:
     }
 
     void startEngine() {
-        engine_ = std::make_unique<Engine>(*this, spec_, rc_, timingLog_);
+        engine_ = std::make_unique<Engine>(*this, spec_, rc_, timingLog_, sharedClock_);
         std::fill(spec_.psk.begin(), spec_.psk.end(), 0);
         engine_->start();
     }
@@ -461,6 +482,8 @@ private:
     st::TransportSpec spec_;
     st::ReceiverConfig rc_;
     std::string timingLog_;
+    bool sharedClock_ = false;
+    std::string lastCursor_;  // serialized last CursorChanged{shape}
     std::unique_ptr<Engine> engine_;
     std::mutex frameMu_;
     bool framePending_ = false;
@@ -552,11 +575,22 @@ void Engine::publish(const st::DecodeResult& r, st::FrameTiming& t) {
     std::vector<frame::Rect> rects;
     for (const auto& d : r.damage) rects.push_back(frame::Rect{d.x, d.y, d.w, d.h});
     frame::PublishInfo info;
-    info.timestampNs = t.captureNs;  // shared CLOCK_MONOTONIC in the lab; the shell shows now - timestamp as frame age
+    // The shell shows now - timestamp as frame age: the sender's capture time is only comparable on a shared clock
+    // (lab); otherwise the moment the frame's first datagram arrived here, as the VNC/RDP workers do.
+    const std::uint64_t stampNs = sharedClock_ ? t.captureNs : (t.firstRecvNs ? t.firstRecvNs : st::nowNs());
+    info.timestampNs = stampNs;
     if (!writer_->publish(rects, r.full, info)) return;
     t.publishNs = st::nowNs();
     published.fetch_add(1);
-    worker_.postFrame(generation_, writer_->publishedFrame(), std::move(rects), r.full, t.captureNs);
+    worker_.postFrame(generation_, writer_->publishedFrame(), std::move(rects), r.full, stampNs);
+}
+
+void Engine::cursorPosition(std::int32_t, std::int32_t, bool visible) {
+    const int v = visible ? 1 : 0;
+    if (v == cursorVisible_) return;
+    const bool wasKnown = cursorVisible_ >= 0;
+    cursorVisible_ = v;
+    if (!visible || wasKnown) worker_.postCursorHidden(!visible);
 }
 
 void Engine::cursorShape(std::uint16_t w, std::uint16_t h, std::uint16_t hx, std::uint16_t hy, std::span<const std::uint8_t> bgra) {

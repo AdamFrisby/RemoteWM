@@ -77,6 +77,13 @@ UdpTransport::~UdpTransport() {
     if (fd_ >= 0) ::close(fd_);
 }
 
+std::uint16_t UdpTransport::localPort() const {
+    sockaddr_in a{};
+    socklen_t len = sizeof a;
+    if (::getsockname(fd_, reinterpret_cast<sockaddr*>(&a), &len) != 0) return 0;
+    return ntohs(a.sin_port);
+}
+
 static void deriveHsKey(UdpTransport::Keys& k) {
     static constexpr char label[] = "rws-stream-v1 handshake";
     crypto_generichash(k.hsKey.data(), 32, reinterpret_cast<const unsigned char*>(label), sizeof label - 1, k.psk.data(), 32);

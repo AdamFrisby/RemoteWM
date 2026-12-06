@@ -26,6 +26,7 @@ find_package(Threads REQUIRED)
 rws_add_library(stream
   SOURCES src/wire.cpp src/fec.cpp src/packetizer.cpp src/udp_transport.cpp src/quic_transport.cpp src/parallel.cpp
           src/color.cpp src/tile_codec.cpp src/ffmpeg_codec.cpp src/session.cpp src/keyfile.cpp src/transport_factory.cpp
+          src/sender.cpp
   DEPS rws::base Threads::Threads
   PRIVATE_DEPS PkgConfig::RWS_STREAM_SODIUM PkgConfig::RWS_STREAM_LZ4 PkgConfig::RWS_STREAM_ZSTD PkgConfig::RWS_STREAM_FFMPEG
                PkgConfig::RWS_STREAM_NGTCP2 OpenSSL::SSL OpenSSL::Crypto)

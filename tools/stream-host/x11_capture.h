@@ -9,14 +9,11 @@
 
 #include "rws/base/result.h"
 #include "rws/stream/codec.h"
+#include "rws/stream/sender.h"
 
 namespace rws::streamhost {
 
-struct CursorImage {
-    std::uint16_t width = 0, height = 0, hotX = 0, hotY = 0;
-    std::vector<std::uint8_t> bgra;  // premultiplied
-    std::uint32_t serial = 0;
-};
+using CursorImage = stream::CursorImage;
 
 class X11Capture {
 public:
