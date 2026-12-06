@@ -216,7 +216,8 @@ protected:
                  (t.window.state.occluded ? " occluded" : "") +
                  (t.role == SurfaceRole::ChildSurface ? " child-of " + std::to_string(t.attachedTo) : "") +
                  " | stream " + std::to_string(sf.w) + "x" + std::to_string(sf.h) + " gen " +
-                 std::to_string(sf.generation) + " frames " + std::to_string(sf.frames) + " green " +
+                 std::to_string(sf.generation) + " frames " + std::to_string(sf.frames) + " (full " +
+                 std::to_string(sf.fullFrames) + ", damaged px " + std::to_string(sf.damagedPixels) + ") green " +
                  std::to_string(share(sf).green) + " red " + std::to_string(share(sf).red) + "\n";
         }
         return s;
