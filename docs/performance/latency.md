@@ -65,6 +65,8 @@ What changed, and the measured effect of each step (LAN, VNC tiles key echo p50 
 | I | Instrumentation: per-frame `relay` (worker publish → shell pull), `render` (pull → frame swapped) and `total` histograms from the ring slot's publish timestamp; `RWS_LATENCY_STATS=1` logs a summary every 10 s | `libs/render/src/frame_latency.cpp`, `RemoteSurfaceItem::itemChange` (frameSwapped) | LAN VNC: relay 0.7 ms, render 4.7 ms, total 5.3 ms p50 |
 | B | CI latency budget: `scripts/latency.sh budget` runs loopback+LAN × VNC/xrdp/agent × key/motion/anim and checks `tools/latency-lab/budget.json` (added p50/p95, input-path p95, dropped frames, local cursor); exit 1 over budget, 2 inconclusive when the host was loaded | `tools/latency-lab/budget.py`, `budget.json` | the after-run is within every limit |
 
+First run on committed HEAD (`/mnt/data/RemoteWM/latency/budget-2026-12-06_1518`, clean archive build): **WITHIN BUDGET** on loopback and LAN for every rule; loopback/LAN added p50: VNC key/motion/anim about +4-5 ms, xrdp key +3.1 / +5.0 ms, desktop mode -3.3 ms; local cursor confirmed for all RWS clients.
+
 Where the remaining ~5-6 ms of the tiles path go (in-product histogram plus wire trace): 0.4-0.5 ms input path,
 0.7 ms relay (worker → core → shell), ~4.7 ms render: the GUI → render-thread sync, the dirty upload, and
 llvmpipe redrawing and `ShmPutImage`-ing the whole 2560x1440 window, which a GPU and a compositor do in a fraction
