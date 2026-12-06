@@ -1,18 +1,15 @@
 #include "agent_transfer.h"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
+#ifndef _WIN32
 #include <sys/un.h>
-#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
 
+#include "remotewm/base/net.h"
 #include "remotewm/base/posix.h"
 
 namespace remotewm::seamless::detail {
@@ -180,27 +177,34 @@ int TransferLink::connectOnce(Error& why) {
         sa.sin_port = htons(endpoint_.port);
         if (::inet_pton(AF_INET, endpoint_.host.c_str(), &sa.sin_addr) != 1 ||
             (ntohl(sa.sin_addr.s_addr) >> 24) != 127) {
-            ::close(fd);
+            net::closeSocket(fd);
             why = {ErrorCode::InvalidArgument, "transfer endpoint must be loopback"};
             return -1;
         }
+#ifdef _WIN32
+        const DWORD tv = options_.connectTimeoutMs;  // milliseconds
+#else
         timeval tv{static_cast<time_t>(options_.connectTimeoutMs / 1000),
                    static_cast<suseconds_t>((options_.connectTimeoutMs % 1000) * 1000)};
-        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#endif
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof tv);
         rc = ::connect(fd, reinterpret_cast<sockaddr*>(&sa), sizeof sa);
     } else {
+#ifdef _WIN32
+        rc = -1;  // unix socket endpoints are refused on Windows (AgentClient::start)
+#else
         sockaddr_un sa{};
         sa.sun_family = AF_UNIX;
         std::memcpy(sa.sun_path, endpoint_.path.c_str(), std::min(endpoint_.path.size(), sizeof sa.sun_path - 1));
         rc = ::connect(fd, reinterpret_cast<sockaddr*>(&sa), sizeof sa);
+#endif
     }
     if (rc != 0) {
-        why = {ErrorCode::Unavailable, std::string("transfer connection failed: ") + std::strerror(errno)};
-        ::close(fd);
+        why = {ErrorCode::Unavailable, std::string("transfer connection failed: ") + net::errorText(net::lastError())};
+        net::closeSocket(fd);
         return -1;
     }
-    const int fl = ::fcntl(fd, F_GETFL, 0);
-    ::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    net::setNonBlocking(fd, true);
     return fd;
 }
 
@@ -218,7 +222,7 @@ void TransferLink::run() {
         bool acked = false;
         if (fd >= 0) {
             acked = session(fd);
-            ::close(fd);
+            net::closeSocket(fd);
         }
         {
             std::lock_guard lock(mutex_);
@@ -270,7 +274,11 @@ bool TransferLink::session(int fd) {
                 if (idleSince == 0)
                     idleSince = nowMs();
                 if (!halfClosed && nowMs() >= idleSince + kIdleCloseMs) {
+#ifdef _WIN32
+                    ::shutdown(static_cast<SOCKET>(fd), SD_SEND);
+#else
                     ::shutdown(fd, SHUT_WR);
+#endif
                     halfClosed = true;
                 }
                 if (halfClosed && nowMs() >= idleSince + kIdleCloseMs + 2000)
@@ -313,15 +321,16 @@ bool TransferLink::session(int fd) {
         flushEvents();
         if (!acked && nowMs() > ackDeadline)
             return false;
-        pollfd p[2] = {{fd, static_cast<short>(POLLIN | (outOff < outbuf.size() ? POLLOUT : 0)), 0},
-                       {wakeFd_, POLLIN, 0}};
-        if (::poll(p, 2, 100) < 0 && errno != EINTR)
+        net::PollFd p[2] = {net::pollFd(fd, static_cast<short>(POLLIN | (outOff < outbuf.size() ? POLLOUT : 0))),
+                            net::pollFd(wakeFd_, POLLIN)};
+        if (net::poll(p, 2, 100) < 0 && net::lastError() != EINTR)
             return acked;
         if (p[1].revents)
             posix::drainWake({wakeFd_, -1});
         if (p[0].revents & POLLOUT) {
-            const ssize_t n = ::send(fd, outbuf.data() + outOff, outbuf.size() - outOff, posix::kSendNoSignal);
-            if (n < 0 && errno != EAGAIN && errno != EINTR)
+            const long n = net::sendSome(fd, outbuf.data() + outOff, outbuf.size() - outOff);
+            const int sendErr = n < 0 ? net::lastError() : 0;
+            if (n < 0 && !net::wouldBlock(sendErr) && sendErr != EINTR)
                 return acked;
             if (n > 0)
                 outOff += static_cast<std::size_t>(n);
@@ -336,8 +345,9 @@ bool TransferLink::session(int fd) {
         if (!(p[0].revents & (POLLIN | POLLHUP | POLLERR)))
             continue;
         char buf[65536];
-        const ssize_t n = ::recv(fd, buf, sizeof buf, 0);
-        if (n < 0 && (errno == EAGAIN || errno == EINTR))
+        const long n = net::recvSome(fd, buf, sizeof buf);
+        const int recvErr = n < 0 ? net::lastError() : 0;
+        if (n < 0 && (net::wouldBlock(recvErr) || recvErr == EINTR))
             continue;
         if (n <= 0)
             return acked;

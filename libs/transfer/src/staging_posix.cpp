@@ -97,6 +97,20 @@ bool safeComponent(std::string_view n) noexcept {
            n.find('\0') == std::string_view::npos;
 }
 
+Result<UniqueFd> openSourceFile(const std::string& path, std::uint64_t expectedSize) {
+    UniqueFd fd(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY | O_NONBLOCK));
+    if (!fd)
+        return fail(errno == EMFILE || errno == ENFILE ? ErrorCode::ResourceExhausted : ErrorCode::IoError,
+                    "source_changed");
+    struct stat st{};
+    if (::fstat(fd.get(), &st) != 0 || !S_ISREG(st.st_mode) || static_cast<std::uint64_t>(st.st_size) != expectedSize)
+        return fail(ErrorCode::IoError, "source_changed");
+    const int fl = ::fcntl(fd.get(), F_GETFL);
+    if (fl >= 0)
+        ::fcntl(fd.get(), F_SETFL, fl & ~O_NONBLOCK);
+    return fd;
+}
+
 // ---- StagingRoot ----------------------------------------------------------------------------------------------
 Result<std::shared_ptr<StagingRoot>> StagingRoot::open(const std::string& path) {
     if (path.empty() || path[0] != '/')

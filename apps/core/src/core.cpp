@@ -15,7 +15,7 @@
 #include <thread>
 
 #include "dev_sealer.h"
-#ifdef REMOTEWM_CORE_HAVE_DBUS
+#ifdef REMOTEWM_CORE_HAVE_LOCK_WATCHER
 #include "lock_watcher.h"
 #endif
 #include "persist.h"
@@ -105,7 +105,7 @@ Status Core::start() {
     });
     if (auto s = server_->listen(socketPath_); !s)
         return s;
-#ifdef REMOTEWM_CORE_HAVE_DBUS
+#ifdef REMOTEWM_CORE_HAVE_LOCK_WATCHER
     if (options_.watchDesktopLock) {
         auto* watcher = new LockWatcher({[this](bool locked) { handleControllerLock(locked); },
                                          [this](bool sleeping) { handlePrepareForSleep(sleeping); }},
@@ -226,10 +226,11 @@ void Core::startVaultOpen(const char* why) {
     std::thread([self, file] {
         std::unique_ptr<vault::Vault> v;
         std::string error;
-        if (auto p = vault::SecretServiceSealer::probe(); !p) {
-            error = "Secret Service unavailable: " + p.error().message;
+        if (auto p = vault::probeOsKeySealer(); !p) {
+            error = std::string(vault::osKeySealerName()) + " unavailable: " + p.error().message;
         } else {
-            v = std::make_unique<vault::Vault>(file, std::make_unique<vault::SecretServiceSealer>("default"));
+            // Secret Service on Linux, DPAPI next to vault.bin on Windows (ADR 0016).
+            v = std::make_unique<vault::Vault>(file, vault::makeOsKeySealer(file.parent_path(), "default"));
             auto st = v->fileExists() ? v->unlock() : v->create();
             if (!st)
                 error = st.error().message;

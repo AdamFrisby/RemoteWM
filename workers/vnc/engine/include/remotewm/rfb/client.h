@@ -69,7 +69,8 @@ private:
     ISessionEvents& events_;
     std::thread thread_;
     std::atomic<bool> stop_{false}, threadRunning_{false};
-    int wakeFd_ = -1;
+    int wakeFd_ = -1;       // remotewm::posix::WakeFd (eventfd on Linux, a socket pair on Windows)
+    int wakeWriteFd_ = -1;  // == wakeFd_ for an eventfd
 
     mutable std::mutex mu_;
     std::vector<std::function<void(Session&)>> queue_;

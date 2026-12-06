@@ -1,12 +1,10 @@
-#include <arpa/inet.h>
 #include <gtest/gtest.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <atomic>
 #include <future>
 
+#include "remotewm/base/net.h"
+#include "remotewm/base/posix.h"
 #include "remotewm/network/address_selection.h"
 #include "remotewm/network/async_runner.h"
 #include "remotewm/network/probe.h"
@@ -23,19 +21,19 @@ struct TcpListener {
     int fd = -1;
     std::uint16_t port = 0;
     explicit TcpListener(bool doListen = true) {
-        fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        fd = remotewm::posix::socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         EXPECT_EQ(::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a), 0);
-        socklen_t len = sizeof a;
+        remotewm::net::SockLen len = sizeof a;
         ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
         port = ntohs(a.sin_port);
         if (doListen) {
             EXPECT_EQ(::listen(fd, 8), 0);
         }
     }
-    ~TcpListener() { ::close(fd); }
+    ~TcpListener() { remotewm::net::closeSocket(fd); }
 };
 
 struct FakeClock {

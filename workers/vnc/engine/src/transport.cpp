@@ -1,20 +1,15 @@
 #include "remotewm/rfb/transport.h"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <cerrno>
 #include <cstring>
+
+#include "remotewm/base/net.h"
+#include "remotewm/base/posix.h"
 
 namespace remotewm::rfb {
 
@@ -43,37 +38,39 @@ Result<std::unique_ptr<TcpTransport>> TcpTransport::connect(const std::string& h
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     addrinfo* res = nullptr;
+    net::startup();
     const std::string service = std::to_string(port);
     if (const int rc = getaddrinfo(host.c_str(), service.c_str(), &hints, &res); rc != 0 || res == nullptr)
         return fail(ErrorCode::Unavailable, std::string("address resolution failed: ") + gai_strerror(rc));
     std::string lastError = "no addresses";
     for (addrinfo* ai = res; ai != nullptr; ai = ai->ai_next) {
-        const int fd = ::socket(ai->ai_family, ai->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, ai->ai_protocol);
+        const int fd = posix::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol, posix::kNonblock);
         if (fd < 0)
             continue;
-        int rc = ::connect(fd, ai->ai_addr, ai->ai_addrlen);
-        if (rc < 0 && errno == EINPROGRESS) {
-            pollfd pfd{fd, POLLOUT, 0};
-            rc = ::poll(&pfd, 1, static_cast<int>(timeout.count()));
+        int rc = ::connect(fd, ai->ai_addr, static_cast<net::SockLen>(ai->ai_addrlen));
+        int cerr = rc < 0 ? net::lastError() : 0;
+        if (rc < 0 && (cerr == EINPROGRESS || net::wouldBlock(cerr))) {
+            net::PollFd pfd = net::pollFd(fd, POLLOUT);
+            rc = net::poll(&pfd, 1, static_cast<int>(timeout.count()));
             if (rc == 0) {
                 lastError = "connect timed out";
-                ::close(fd);
+                net::closeSocket(fd);
                 continue;
             }
             int err = 0;
-            socklen_t len = sizeof(err);
-            ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
+            net::SockLen len = sizeof(err);
+            ::getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len);
             rc = err == 0 && rc > 0 ? 0 : -1;
             if (rc < 0)
-                errno = err;
+                cerr = net::fromNativeError(err);
         }
         if (rc < 0) {
-            lastError = std::strerror(errno);
-            ::close(fd);
+            lastError = net::errorText(cerr);
+            net::closeSocket(fd);
             continue;
         }
         int one = 1;
-        ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
         const bool loopback = sockaddrIsLoopback(ai->ai_addr);
         freeaddrinfo(res);
         return std::unique_ptr<TcpTransport>(new TcpTransport(fd, loopback));
@@ -83,41 +80,42 @@ Result<std::unique_ptr<TcpTransport>> TcpTransport::connect(const std::string& h
 }
 
 std::unique_ptr<TcpTransport> TcpTransport::adopt(int fd, bool loopback) {
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    net::setNonBlocking(fd, true);
     return std::unique_ptr<TcpTransport>(new TcpTransport(fd, loopback));
 }
 
 TcpTransport::~TcpTransport() {
     if (fd_ >= 0)
-        ::close(fd_);
+        net::closeSocket(fd_);
 }
 
 Result<std::size_t> TcpTransport::read(std::span<std::uint8_t> buffer) {
     for (;;) {
-        const ssize_t n = ::recv(fd_, buffer.data(), buffer.size(), 0);
+        const long n = net::recvSome(fd_, buffer.data(), buffer.size());
         if (n > 0)
             return static_cast<std::size_t>(n);
         if (n == 0)
             return fail(ErrorCode::Unavailable, "connection closed by server");
-        if (errno == EINTR)
+        const int err = net::lastError();
+        if (err == EINTR)
             continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK)
+        if (net::wouldBlock(err))
             return std::size_t{0};
-        return fail(ErrorCode::IoError, std::string("recv: ") + std::strerror(errno));
+        return fail(ErrorCode::IoError, std::string("recv: ") + net::errorText(err));
     }
 }
 
 Result<std::size_t> TcpTransport::write(std::span<const std::uint8_t> data) {
     for (;;) {
-        const ssize_t n = ::send(fd_, data.data(), data.size(), MSG_NOSIGNAL);
+        const long n = net::sendSome(fd_, data.data(), data.size());
         if (n >= 0)
             return static_cast<std::size_t>(n);
-        if (errno == EINTR)
+        const int err = net::lastError();
+        if (err == EINTR)
             continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK)
+        if (net::wouldBlock(err))
             return std::size_t{0};
-        return fail(ErrorCode::IoError, std::string("send: ") + std::strerror(errno));
+        return fail(ErrorCode::IoError, std::string("send: ") + net::errorText(err));
     }
 }
 

@@ -8,10 +8,11 @@
 #include <vector>
 
 #include "remotewm/base/log.h"
+#include "remotewm/ipc/paths.h"
 
 namespace remotewm::ipc {
 
-Client::Client(QString path, QObject* parent) : QObject(parent), path_(std::move(path)) {
+Client::Client(QString path, QObject* parent) : QObject(parent), path_(localEndpointName(path)) {
     retryTimer_.setSingleShot(true);
     connect(&retryTimer_, &QTimer::timeout, this, &Client::attempt);
 }

@@ -1,12 +1,17 @@
 #include "remotewm/frame/frame_ring.h"
 
-#include <fcntl.h>
 #include <gtest/gtest.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <atomic>
 #include <cstring>
@@ -21,7 +26,11 @@ namespace {
 
 std::string testName() {
     static std::atomic<unsigned> n{0};
+#ifdef _WIN32
+    return "/remotewm-test-" + std::to_string(::GetCurrentProcessId()) + "-" + std::to_string(n++);
+#else
     return "/remotewm-test-" + std::to_string(::getpid()) + "-" + std::to_string(n++);
+#endif
 }
 
 std::uint32_t valueFor(std::uint64_t seq) {
@@ -59,6 +68,18 @@ bool allEqual(std::span<const std::byte> px, std::uint32_t v) {
 struct RawMap {
     void* p = nullptr;
     std::size_t size = 0;
+#ifdef _WIN32
+    RawMap(const std::string& name, std::size_t sz) : size(sz) {
+        std::wstring native = L"Local\\remotewm-ring-";
+        for (char c : name.substr(1))
+            native.push_back(static_cast<wchar_t>(c));
+        HANDLE h = ::OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, native.c_str());
+        EXPECT_NE(h, nullptr);
+        p = ::MapViewOfFile(h, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, size);
+        ::CloseHandle(h);
+    }
+    ~RawMap() { ::UnmapViewOfFile(p); }
+#else
     RawMap(const std::string& name, std::size_t sz) : size(sz) {
         int fd = ::shm_open(name.c_str(), O_RDWR, 0);
         EXPECT_GE(fd, 0);
@@ -66,6 +87,7 @@ struct RawMap {
         ::close(fd);
     }
     ~RawMap() { ::munmap(p, size); }
+#endif
     layout::RingHeader* header() { return static_cast<layout::RingHeader*>(p); }
     layout::RingControl* control() {
         return reinterpret_cast<layout::RingControl*>(static_cast<std::byte*>(p) + kControlOffset);
@@ -381,6 +403,7 @@ TEST(FrameRingHostile, HeaderTable) {
     }
 }
 
+#ifndef _WIN32  // shm objects can be resized; sections cannot (FrameRingSection.* covers Windows)
 TEST(FrameRingHostile, ObjectSizeMismatch) {
     // Too small to hold even the fixed regions.
     for (off_t size : {off_t{0}, off_t{10}, off_t{4096}, off_t{kPixelsOffset - 1}}) {
@@ -413,6 +436,7 @@ TEST(FrameRingHostile, ObjectSizeMismatch) {
     EXPECT_FALSE(FrameRingReader::open(zname));
     ::shm_unlink(zname.c_str());
 }
+#endif
 
 TEST(FrameRingHostile, PerFrameMetadataAndState) {
     const auto name = testName();
@@ -672,6 +696,85 @@ TEST(FrameRingStress, PartialDamageShadowMatches) {
     }
 }
 
+#ifdef _WIN32
+// ───────────────────────── Windows sections (ADR 0016): the memfd contract's analogue ─────────────────────────
+
+namespace {
+// A pagefile section of `size` bytes with a byte-exact copy of the valid ring `w` (or zeros), created with `flags`.
+int sectionCopy(const FrameRingWriter* w, std::uint64_t size, DWORD flags = SEC_COMMIT) {
+    HANDLE h = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | flags,
+                                    static_cast<DWORD>(size >> 32), static_cast<DWORD>(size & 0xffffffffu), nullptr);
+    EXPECT_NE(h, nullptr);
+    if (w && h) {
+        void* dst = ::MapViewOfFile(h, FILE_MAP_WRITE, 0, 0, static_cast<SIZE_T>(size));
+        const auto copy = std::min<std::uint64_t>(size, w->geometry().totalSize);
+        void* src = ::MapViewOfFile(LongToHandle(w->fd()), FILE_MAP_READ, 0, 0, static_cast<SIZE_T>(copy));
+        if (flags & SEC_RESERVE)
+            ::VirtualAlloc(dst, static_cast<SIZE_T>(size), MEM_COMMIT, PAGE_READWRITE);
+        EXPECT_TRUE(dst && src);
+        if (dst && src)
+            std::memcpy(dst, src, static_cast<std::size_t>(copy));
+        ::UnmapViewOfFile(src);
+        ::UnmapViewOfFile(dst);
+    }
+    return HandleToLong(h);
+}
+}  // namespace
+
+TEST(FrameRingSection, CreateRoundTripsAndRelayCheck) {
+    auto w = FrameRingWriter::createMemfd(320, 200, 3);
+    ASSERT_TRUE(w) << w.error().message;
+    EXPECT_TRUE(w->isMemfd());
+    EXPECT_TRUE(checkRingFd(w->fd(), w->geometry().totalSize));
+    EXPECT_EQ(checkRingFd(w->fd(), w->geometry().totalSize + 4096).error().code, ErrorCode::ProtocolError);
+    auto dup = w->dupFd();
+    ASSERT_TRUE(dup);
+    auto r = FrameRingReader::openFd(*dup);  // consumes the duplicate
+    ASSERT_TRUE(r) << r.error().message;
+    DWORD flags = 0;
+    EXPECT_FALSE(::GetHandleInformation(LongToHandle(*dup), &flags)) << "openFd must close the handle it was given";
+    auto px = w->beginFrame(BeginMode::Discard);
+    fill(px, 0x11223344u);
+    ASSERT_TRUE(w->publish({}, true));
+    auto v = r->acquireLatest();
+    ASSERT_TRUE(v);
+    EXPECT_EQ(pixelAt(*v, 5, 7), 0x11223344u);
+    EXPECT_TRUE(r->release());
+    // The reader's mapping outlives the writer (like a memfd after the worker exits).
+    w = std::unexpected(remotewm::Error{ErrorCode::Unknown, "gone"});
+    EXPECT_EQ(r->geometry().width, 320u);
+}
+
+TEST(FrameRingSection, ReaderRejectsReserveWrongSizeAndNonSections) {
+    auto w = FrameRingWriter::createMemfd(64, 64, 2);
+    ASSERT_TRUE(w);
+    const auto n = w->geometry().totalSize;
+    // An exact committed copy is accepted.
+    {
+        auto r = FrameRingReader::openFd(sectionCopy(&*w, n));
+        EXPECT_TRUE(r) << r.error().message;
+    }
+    // SEC_RESERVE: pages may be uncommitted (the reader would fault): refused.
+    EXPECT_EQ(FrameRingReader::openFd(sectionCopy(&*w, n, SEC_RESERVE)).error().code, ErrorCode::ProtocolError);
+    // Larger than the header says.
+    EXPECT_EQ(FrameRingReader::openFd(sectionCopy(&*w, n + 65536)).error().code, ErrorCode::ProtocolError);
+    // Too small for the fixed regions; all zeros.
+    EXPECT_FALSE(FrameRingReader::openFd(sectionCopy(nullptr, 4096)));
+    EXPECT_FALSE(FrameRingReader::openFd(sectionCopy(nullptr, 1 << 20)));
+    // Not a section at all: a pipe.
+    HANDLE pr = nullptr, pw = nullptr;
+    ASSERT_TRUE(::CreatePipe(&pr, &pw, nullptr, 0));
+    ::CloseHandle(pw);
+    EXPECT_EQ(FrameRingReader::openFd(HandleToLong(pr)).error().code, ErrorCode::ProtocolError);
+    EXPECT_EQ(checkRingFd(-1).error().code, ErrorCode::InvalidArgument);
+}
+
+TEST(FrameRingSection, StressNoTornFrames) {
+    auto res = solidStress(3, 3000, true, true);
+    EXPECT_EQ(res.errors, 0u);
+    EXPECT_GT(res.framesRead, 0u);
+}
+#else
 // ───────────────────────────── sealed memfd mode (security review finding 4) ─────────────────────────────
 
 namespace {
@@ -1029,3 +1132,4 @@ TEST(FrameRingNamed, OpenRequiresPrivateObjectOwnedByCaller) {
     // (A foreign-uid object cannot be created without privileges; the st_uid comparison sits next to
     // the mode check exercised above.)
 }
+#endif

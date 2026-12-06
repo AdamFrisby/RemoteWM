@@ -1,4 +1,5 @@
-// Staging directories on the receiving machine (ADR 0012). POSIX implementation (Linux / macOS).
+// Staging directories on the receiving machine (ADR 0012). POSIX implementation (Linux / macOS); Windows:
+// staging_win.cpp.
 //
 // Layout under a per-user staging root (e.g. ~/.cache/remotewm-host/drops, $XDG_CACHE_HOME/remotewm/drops):
 //   <root>/                      0700, owned by the effective user (refused otherwise)
@@ -52,6 +53,10 @@ private:
 
 // True for a component that may be used below a staging directory.
 bool safeComponent(std::string_view name) noexcept;
+
+// Opens a local source file read-only for a transfer: no symlink / reparse point as the last component, a regular
+// file, exactly `expectedSize` bytes. ResourceExhausted when out of descriptors, IoError "source_changed" otherwise.
+Result<UniqueFd> openSourceFile(const std::string& path, std::uint64_t expectedSize);
 
 class StagedTransfer;
 

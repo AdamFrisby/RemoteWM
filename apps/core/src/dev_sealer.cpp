@@ -1,10 +1,38 @@
 #include "dev_sealer.h"
 
+#include <vector>
+
+#ifdef _WIN32
+#include "remotewm/vault/atomic_file.h"
+
+namespace remotewm::core {
+
+// Windows (ADR 0016): the same unprotected key file through the vault's private-file helpers.
+Status InsecureDevFileSealer::seal(const vault::SecureBuffer& vaultKey) {
+    return vault::writeFileAtomic(file_, std::span<const std::uint8_t>(vaultKey.data(), vaultKey.size()));
+}
+
+Result<vault::SecureBuffer> InsecureDevFileSealer::unseal() {
+    auto buf = vault::readPrivateFile(file_, 4096);
+    if (!buf)
+        return fail(buf.error().code == ErrorCode::NotFound ? ErrorCode::NotFound : ErrorCode::IoError,
+                    "cannot read dev vault key file");
+    auto out = vault::SecureBuffer::copyFrom({buf->data(), buf->size()});
+    vault::secureZero(buf->data(), buf->size());
+    return out;
+}
+
+Status InsecureDevFileSealer::erase() {
+    std::error_code ec;
+    std::filesystem::remove(file_, ec);
+    return {};
+}
+
+}  // namespace remotewm::core
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-#include <vector>
 
 namespace remotewm::core {
 
@@ -39,3 +67,4 @@ Status InsecureDevFileSealer::erase() {
 }
 
 }  // namespace remotewm::core
+#endif

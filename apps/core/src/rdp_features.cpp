@@ -2,8 +2,6 @@
 // workers/rdp/README.md): RDP Gateway pins, drive redirection, display / monitor requests and
 // the audio output state. Everything here is protocol-neutral on the core side: a worker that
 // does not implement a feature simply never reports it.
-#include <sys/stat.h>
-
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <filesystem>
@@ -11,6 +9,7 @@
 #include "core.h"
 #include "persist.h"
 #include "remotewm/base/log.h"
+#include "remotewm/base/platform.h"
 
 namespace remotewm::core {
 namespace {
@@ -99,7 +98,7 @@ void Core::fillDriveRedirection(SessionRt& s, v1::Connect* c) {
         fs::path(dataDir_.toStdString()) / "transfer" / persist::idFromBytes<EndpointId>(s.endpointKey).toString();
     std::error_code ec;
     fs::create_directories(dir, ec);
-    if (ec || ::chmod(dir.parent_path().c_str(), 0700) != 0 || ::chmod(dir.c_str(), 0700) != 0) {
+    if (ec || !platform::restrictToCurrentUser(dir.parent_path()) || !platform::restrictToCurrentUser(dir)) {
         log::warn(kLog, "drive.directory_unavailable", {{"session", s.id.toString()}});
         notify("warning", "File transfer directory could not be prepared; drive redirection is off for this session",
                s.endpointKey);

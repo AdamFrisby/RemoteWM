@@ -1,14 +1,10 @@
 #include "remotewm/network/probe.h"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <cerrno>
 #include <cstring>
+
+#include "remotewm/base/net.h"
+#include "remotewm/base/posix.h"
 
 namespace remotewm::network {
 namespace {
@@ -29,20 +25,22 @@ ProbeOutcome classify(int err) noexcept {
 
 std::string numeric(const addrinfo* ai) {
     char host[NI_MAXHOST] = {};
-    if (::getnameinfo(ai->ai_addr, ai->ai_addrlen, host, sizeof host, nullptr, 0, NI_NUMERICHOST) != 0)
+    if (::getnameinfo(ai->ai_addr, static_cast<net::SockLen>(ai->ai_addrlen), host, sizeof host, nullptr, 0,
+                      NI_NUMERICHOST) != 0)
         return {};
     return host;
 }
 
 // Returns errno-style result of a bounded non-blocking connect.
 int connectWithTimeout(const addrinfo* ai, std::chrono::milliseconds budget) {
-    int fd = ::socket(ai->ai_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, ai->ai_protocol);
+    int fd = posix::socket(ai->ai_family, SOCK_STREAM, ai->ai_protocol, posix::kNonblock);
     if (fd < 0)
-        return errno;
+        return net::lastError();
     int result = 0;
-    if (::connect(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
-        if (errno != EINPROGRESS) {
-            result = errno;
+    if (::connect(fd, ai->ai_addr, static_cast<net::SockLen>(ai->ai_addrlen)) != 0) {
+        const int cerr = net::lastError();
+        if (cerr != EINPROGRESS && cerr != EWOULDBLOCK) {
+            result = cerr;
         } else {
             const auto deadline = SteadyClock::now() + budget;
             for (;;) {
@@ -52,12 +50,13 @@ int connectWithTimeout(const addrinfo* ai, std::chrono::milliseconds budget) {
                     result = ETIMEDOUT;
                     break;
                 }
-                pollfd p{fd, POLLOUT, 0};
-                int n = ::poll(&p, 1, static_cast<int>(left));
-                if (n < 0 && errno == EINTR)
+                net::PollFd p = net::pollFd(fd, POLLOUT);
+                int n = net::poll(&p, 1, static_cast<int>(left));
+                const int perr = n < 0 ? net::lastError() : 0;
+                if (n < 0 && perr == EINTR)
                     continue;
                 if (n < 0) {
-                    result = errno;
+                    result = perr;
                     break;
                 }
                 if (n == 0) {
@@ -65,15 +64,15 @@ int connectWithTimeout(const addrinfo* ai, std::chrono::milliseconds budget) {
                     break;
                 }
                 int soErr = 0;
-                socklen_t len = sizeof soErr;
-                if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) != 0)
-                    soErr = errno;
-                result = soErr;
+                net::SockLen len = sizeof soErr;
+                if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &len) != 0)
+                    soErr = net::lastError();
+                result = net::fromNativeError(soErr);
                 break;
             }
         }
     }
-    ::close(fd);
+    net::closeSocket(fd);
     return result;
 }
 }  // namespace
@@ -111,6 +110,7 @@ Result<ProbeResult> tcpProbe(const std::string& host, std::uint16_t port, const 
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_NUMERICSERV | (options.numericHostOnly ? AI_NUMERICHOST : 0);
     addrinfo* list = nullptr;
+    net::startup();
     const std::string service = std::to_string(port);
     if (int rc = ::getaddrinfo(host.c_str(), service.c_str(), &hints, &list); rc != 0 || !list) {
         out.outcome = ProbeOutcome::ResolveFailed;

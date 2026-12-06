@@ -18,10 +18,11 @@ if(REMOTEWM_TURBOJPEG_FOUND)
 endif()
 
 add_subdirectory(engine)
-add_subdirectory(testing)
-
-add_executable(remotewm-rfb-dump rfb_dump.cpp)
-target_link_libraries(remotewm-rfb-dump PRIVATE remotewm::rfb remotewm::build_flags)
+if(NOT WIN32)  # test / diagnostic tools (POSIX sockets); the Windows controller builds the engine + worker (ADR 0016)
+  add_subdirectory(testing)
+  add_executable(remotewm-rfb-dump rfb_dump.cpp)
+  target_link_libraries(remotewm-rfb-dump PRIVATE remotewm::rfb remotewm::build_flags)
+endif()
 
 if(REMOTEWM_BUILD_TESTS)
   add_subdirectory(tests)
@@ -34,7 +35,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/tests/fuzz/rfb/CMakeLists.txt)
 endif()
 
 add_subdirectory(worker)
-if(REMOTEWM_BUILD_TESTS AND TARGET remotewm-vnc-worker)
+if(REMOTEWM_BUILD_TESTS AND TARGET remotewm-vnc-worker AND TARGET remotewm::rfb_testserver)
   # Worker-level integration test: the test plays remotewm-core (remotewm::ipc::Server) for remotewm-vnc-worker
   # against the synthetic RFB server and a real Xvnc.
   find_package(Qt6 REQUIRED COMPONENTS Core Network)

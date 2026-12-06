@@ -1,9 +1,14 @@
 // CompanionStore: controller identity + enrolled companions on disk (design §31.2 steps 4-5).
-#include <fcntl.h>
 #include <google/protobuf/util/json_util.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -12,6 +17,7 @@
 #include <sstream>
 
 #include "companion_state.pb.h"
+#include "remotewm/base/platform.h"
 #include "remotewm/companion_client/client.h"
 
 namespace remotewm::companion_client {
@@ -25,6 +31,72 @@ constexpr const char* kCertFile = "controller_cert.pem";
 constexpr const char* kNameFile = "controller_name";
 constexpr const char* kCompanionsFile = "companions.json";
 
+#ifdef _WIN32
+// Windows (ADR 0016): the store directory gets a DACL for the current user only (platform::restrictToCurrentUser);
+// files inherit it. Reads refuse reparse points; writes go through a temp file and MoveFileEx.
+struct FileLock {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    explicit FileLock(const fs::path& dir) {
+        h = ::CreateFileW((dir / "lock").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            OVERLAPPED ov{};
+            ::LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov);
+        }
+    }
+    ~FileLock() {
+        if (h != INVALID_HANDLE_VALUE) {
+            OVERLAPPED ov{};
+            ::UnlockFileEx(h, 0, 1, 0, &ov);
+            ::CloseHandle(h);
+        }
+    }
+};
+
+Result<std::string> readPrivate(const fs::path& p) {
+    HANDLE h = ::CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD err = ::GetLastError();
+        return fail(
+            err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ? ErrorCode::NotFound : ErrorCode::IoError,
+            "cannot read " + p.filename().string());
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    std::string out;
+    bool ok = ::GetFileInformationByHandle(h, &info) && !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+              info.nFileSizeHigh == 0 && info.nFileSizeLow <= 4 * 1024 * 1024;
+    if (ok) {
+        out.resize(info.nFileSizeLow);
+        DWORD got = 0;
+        ok = out.empty() ||
+             (::ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &got, nullptr) && got == out.size());
+    }
+    ::CloseHandle(h);
+    if (!ok)
+        return fail(ErrorCode::IoError, "cannot read " + p.filename().string());
+    return out;
+}
+
+Status writePrivate(const fs::path& p, std::string_view data) {
+    fs::path tmp = p;
+    tmp += ".tmp";
+    ::DeleteFileW(tmp.c_str());
+    HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return fail(ErrorCode::IoError, "cannot write " + p.filename().string());
+    DWORD wrote = 0;
+    bool ok = data.empty() ||
+              (::WriteFile(h, data.data(), static_cast<DWORD>(data.size()), &wrote, nullptr) && wrote == data.size());
+    ok = ok && ::FlushFileBuffers(h);
+    ::CloseHandle(h);
+    if (!ok || !::MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        ::DeleteFileW(tmp.c_str());
+        return fail(ErrorCode::IoError, "cannot write " + p.filename().string());
+    }
+    return {};
+}
+#else
 struct FileLock {
     int fd = -1;
     explicit FileLock(const fs::path& dir) {
@@ -97,6 +169,7 @@ Status writePrivate(const fs::path& p, std::string_view data) {
     }
     return {};
 }
+#endif
 
 Result<st::EnrolledCompanionsFile> loadCompanions(const fs::path& dir) {
     st::EnrolledCompanionsFile file;
@@ -151,7 +224,7 @@ Status CompanionStore::open(std::string_view controllerName) {
     fs::create_directories(dir_, ec);
     if (ec)
         return fail(ErrorCode::IoError, "cannot create " + dir_.string());
-    if (::chmod(dir_.c_str(), 0700) != 0)
+    if (!platform::restrictToCurrentUser(dir_))
         return fail(ErrorCode::IoError, "cannot restrict " + dir_.string());
     FileLock lock(dir_);
     auto key = readPrivate(dir_ / kKeyFile);

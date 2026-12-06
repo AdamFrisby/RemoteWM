@@ -1,17 +1,11 @@
 #include "remotewm/wol/sender.h"
 
-#include <arpa/inet.h>
-#include <ifaddrs.h>
-#include <net/if.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <thread>
 
+#include "remotewm/base/net.h"
 #include "remotewm/base/posix.h"
 
 namespace remotewm::wol {
@@ -21,7 +15,7 @@ struct Fd {
     int fd = -1;
     ~Fd() {
         if (fd >= 0)
-            ::close(fd);
+            net::closeSocket(fd);
     }
 };
 
@@ -45,15 +39,17 @@ int sendDatagram(const UdpTarget& target, const std::vector<std::uint8_t>& packe
                  const std::vector<BroadcastInterface>& ifaces) {
     Fd s{remotewm::posix::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)};
     if (s.fd < 0)
-        return errno;
+        return net::lastError();
     int one = 1;
-    if (::setsockopt(s.fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof one) != 0)
-        return errno;
+    if (::setsockopt(s.fd, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&one), sizeof one) != 0)
+        return net::lastError();
     if (!target.interfaceName.empty()) {
+#ifdef SO_BINDTODEVICE
         // Best effort: SO_BINDTODEVICE may need privileges on old kernels; binding to the
         // interface's local address below still selects the right source/egress in practice.
         (void)::setsockopt(s.fd, SOL_SOCKET, SO_BINDTODEVICE, target.interfaceName.c_str(),
                            static_cast<socklen_t>(target.interfaceName.size()));
+#endif
         for (const auto& i : ifaces) {
             if (i.name != target.interfaceName)
                 continue;
@@ -69,13 +65,16 @@ int sendDatagram(const UdpTarget& target, const std::vector<std::uint8_t>& packe
     dst.sin_port = htons(target.port);
     if (!parseIpv4(target.address, dst.sin_addr))
         return EINVAL;
-    ssize_t n;
+    long n;
+    int err = 0;
     do {
-        n = ::sendto(s.fd, packet.data(), packet.size(), remotewm::posix::kSendNoSignal,
-                     reinterpret_cast<const sockaddr*>(&dst), sizeof dst);
-    } while (n < 0 && errno == EINTR);
+        n = static_cast<long>(::sendto(s.fd, reinterpret_cast<const char*>(packet.data()),
+                                       static_cast<int>(packet.size()), remotewm::posix::kSendNoSignal,
+                                       reinterpret_cast<const sockaddr*>(&dst), sizeof dst));
+        err = n < 0 ? net::lastError() : 0;
+    } while (n < 0 && err == EINTR);
     if (n < 0)
-        return errno;
+        return err;
     if (static_cast<std::size_t>(n) != packet.size())
         return EMSGSIZE;
     return 0;
@@ -151,28 +150,27 @@ Status BurstPolicy::validate() const {
 }
 
 Result<std::vector<BroadcastInterface>> enumerateBroadcastInterfaces(std::string_view onlyInterface) {
-    ifaddrs* list = nullptr;
-    if (::getifaddrs(&list) != 0)
-        return fail(ErrorCode::IoError, std::string("getifaddrs: ") + std::strerror(errno));
+    int err = 0;
+    const auto ifaces = net::ipv4Interfaces(&err);
+    if (err != 0)
+        return fail(ErrorCode::IoError, std::string("getifaddrs: ") + net::errorText(err));
     std::vector<BroadcastInterface> out;
-    for (auto* it = list; it; it = it->ifa_next) {
-        if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET || !it->ifa_name)
+    for (const auto& i : ifaces) {
+        if (!i.broadcastCapable || i.loopback)
             continue;
-        if (!(it->ifa_flags & IFF_UP) || !(it->ifa_flags & IFF_BROADCAST) || (it->ifa_flags & IFF_LOOPBACK))
+        if (!onlyInterface.empty() && onlyInterface != i.name)
             continue;
-        if (!it->ifa_broadaddr)
-            continue;
-        if (!onlyInterface.empty() && onlyInterface != it->ifa_name)
-            continue;
+        in_addr local{}, bcast{};
+        local.s_addr = htonl(i.address);
+        bcast.s_addr = htonl(i.broadcast);
         BroadcastInterface bi;
-        bi.name = it->ifa_name;
-        bi.localAddress = ipToString(reinterpret_cast<const sockaddr_in*>(it->ifa_addr)->sin_addr);
-        bi.broadcastAddress = ipToString(reinterpret_cast<const sockaddr_in*>(it->ifa_broadaddr)->sin_addr);
+        bi.name = i.name;
+        bi.localAddress = ipToString(local);
+        bi.broadcastAddress = ipToString(bcast);
         if (bi.broadcastAddress == "0.0.0.0")
             continue;
         out.push_back(std::move(bi));
     }
-    ::freeifaddrs(list);
     if (!onlyInterface.empty() && out.empty())
         return fail(ErrorCode::NotFound, "interface not found or not broadcast-capable: " + std::string(onlyInterface));
     return out;

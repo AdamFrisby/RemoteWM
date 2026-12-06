@@ -21,7 +21,7 @@ namespace {
 
 constexpr std::uint32_t kTile = 64;
 constexpr std::uint8_t kSolid = 0, kRaw = 1, kLz4 = 2, kZstd = 3;
-constexpr std::size_t kTileHeader = 9;
+[[maybe_unused]] constexpr std::size_t kTileHeader = 9;  // documents the wire layout
 
 struct TileGeo {
     std::uint32_t tilesX = 0, tilesY = 0;

@@ -1,7 +1,12 @@
 #include "cli.h"
 
+#ifdef _WIN32
+#include <io.h>
+#include <windows.h>
+#else
 #include <termios.h>
 #include <unistd.h>
+#endif
 
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -338,8 +343,10 @@ public:
             "remotewm-core is not running (no core answering on " + path.toStdString() +
             ").\nStart it with `remotewm-core` (or launch `remotewm-shell`, which starts it), or point "
             "--socket / REMOTEWM_CORE_SOCKET at the right socket.";
+#ifndef _WIN32  // a named pipe has no file to look for (ADR 0016)
         if (!QFileInfo::exists(path))
             return bad(kExitCoreNotRunning, "core-not-running", hint);
+#endif
         if (auto s = client_.connectBlocking(1500); !s) {
             if (s.error().code == ErrorCode::PermissionDenied)
                 return bad(kExitCoreNotRunning, "core-not-running",
@@ -3135,6 +3142,48 @@ Io defaultIo() {
     io.err = &std::cerr;
     io.in = &std::cin;
     io.envSocket = qEnvironmentVariable("REMOTEWM_CORE_SOCKET");
+#ifdef _WIN32
+    io.stdinIsTty = [] { return ::_isatty(_fileno(stdin)) != 0; };
+    // The console itself (CONIN$/CONOUT$), never redirected stdin: echo off, line input, UTF-16 read -> UTF-8.
+    io.promptSecret = [](const std::string& prompt) -> Result<std::string> {
+        HANDLE in =
+            ::CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        HANDLE out = ::CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                   0, nullptr);
+        DWORD mode = 0;
+        if (in == INVALID_HANDLE_VALUE || out == INVALID_HANDLE_VALUE || !::GetConsoleMode(in, &mode)) {
+            if (in != INVALID_HANDLE_VALUE)
+                ::CloseHandle(in);
+            if (out != INVALID_HANDLE_VALUE)
+                ::CloseHandle(out);
+            return fail(ErrorCode::Unavailable, "no console for the secure prompt");
+        }
+        ::SetConsoleMode(in, (mode & ~static_cast<DWORD>(ENABLE_ECHO_INPUT)) | ENABLE_LINE_INPUT);
+        const QString p = QString::fromStdString(prompt);
+        DWORD n = 0;
+        ::WriteConsoleW(out, reinterpret_cast<const wchar_t*>(p.utf16()), static_cast<DWORD>(p.size()), &n, nullptr);
+        std::wstring line;
+        wchar_t buf[256];
+        for (;;) {
+            DWORD got = 0;
+            if (!::ReadConsoleW(in, buf, 256, &got, nullptr) || got == 0)
+                break;
+            line.append(buf, got);
+            if (line.find(L'\n') != std::wstring::npos || line.find(L'\r') != std::wstring::npos)
+                break;
+        }
+        ::SecureZeroMemory(buf, sizeof buf);
+        ::SetConsoleMode(in, mode);
+        ::WriteConsoleW(out, L"\r\n", 2, &n, nullptr);
+        ::CloseHandle(in);
+        ::CloseHandle(out);
+        while (!line.empty() && (line.back() == L'\n' || line.back() == L'\r'))
+            line.pop_back();
+        std::string secret = QString::fromWCharArray(line.data(), static_cast<qsizetype>(line.size())).toStdString();
+        ::SecureZeroMemory(line.data(), line.size() * sizeof(wchar_t));
+        return secret;
+    };
+#else
     io.stdinIsTty = [] { return ::isatty(STDIN_FILENO) == 1; };
     io.promptSecret = [](const std::string& prompt) -> Result<std::string> {
         FILE* tty = std::fopen("/dev/tty", "r+");
@@ -3159,6 +3208,7 @@ Io defaultIo() {
         std::fclose(tty);
         return secret;
     };
+#endif
     return io;
 }
 

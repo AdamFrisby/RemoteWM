@@ -4,12 +4,14 @@
 #include <cstring>
 #include <random>
 
+#include "remotewm/base/platform.h"
+
 namespace remotewm::clipboard {
 
 void SecureText::wipe() noexcept {
     if (!data_.empty() || data_.capacity() > 0) {
         data_.resize(data_.capacity());
-        ::explicit_bzero(data_.data(), data_.size());
+        platform::secureZero(data_.data(), data_.size());
     }
     data_.clear();
 }
@@ -287,7 +289,7 @@ Result<PasteOutcome> ClipboardBroker::requestPaste(EntryId id, const PasteTarget
 
     std::string payload = out.decision.sanitise ? sanitisePlainText(e->text.view()) : std::string(e->text.view());
     out.text = SecureText(payload);
-    ::explicit_bzero(payload.data(), payload.size());
+    platform::secureZero(payload.data(), payload.size());
     // Remember what the target now holds so its echo is recognised.
     delivered_[target.endpoint] = Delivery{digestOf(out.text.view()), out.text.size(), now};
     return finish(PasteStatus::Delivered);

@@ -144,8 +144,9 @@ bool isUtf8(const std::uint8_t* p, std::size_t n) {
 }
 
 // Extended clipboard flags (community rfbproto, "Extended Clipboard Pseudo-Encoding").
-constexpr std::uint32_t kClipText = 1u << 0, kClipFormatMask = 0xFFFFu, kClipCaps = 1u << 24, kClipRequest = 1u << 25,
-                        kClipPeek = 1u << 26, kClipNotify = 1u << 27, kClipProvide = 1u << 28;
+[[maybe_unused]] constexpr std::uint32_t kClipText = 1u << 0, kClipFormatMask = 0xFFFFu, kClipCaps = 1u << 24,
+                                         kClipRequest = 1u << 25, kClipPeek = 1u << 26, kClipNotify = 1u << 27,
+                                         kClipProvide = 1u << 28;
 
 // One zlib stream per message, sync-flushed (what TigerVNC writes and expects).
 bool deflateOnce(const std::vector<std::uint8_t>& in, std::vector<std::uint8_t>& out) {

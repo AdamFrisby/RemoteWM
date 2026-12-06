@@ -26,6 +26,14 @@
 //     claims them (takeReceivedFds() / ReceivedFds::take()). Whatever is not claimed by the time the
 //     message handler returns is closed. Descriptors queued for sending are private duplicates,
 //     closed after transmission or when the connection goes away. Nothing leaks on any error path.
+//
+// ── Windows (ADR 0016 §3) ─────────────────────────────────────────────────────────────────────────
+// The QLocalSocket is a named pipe and stays in charge of all I/O (there is no SCM_RIGHTS to protect).
+// "Descriptors" are kernel HANDLEs carried as ints (HandleToLong). A frame declaring N handles carries
+// their N u32 values in-band at the start of its payload field. Only a *handle broker* connection
+// (remotewm-core: every connection accepted by ipc::Server) duplicates handles: it pushes the handles it
+// sends into the peer process and pulls the values it receives out of the peer process
+// (DUPLICATE_CLOSE_SOURCE). A non-broker peer sends its own handle values and receives ready-to-use ones.
 #include <QByteArray>
 #include <QLocalSocket>
 #include <QObject>
@@ -115,6 +123,11 @@ public:
     // Clamped to kMaxFrameBytes.
     void setMaxMessageBytes(std::uint32_t maxBytes);
     std::uint32_t maxMessageBytes() const { return decoder_.maxMessageBytes(); }
+
+    // Windows: this end duplicates handles in and out of the peer process (see above). Set before the
+    // first message; ipc::Server sets it on every accepted connection. No effect on POSIX.
+    void setHandleBroker(bool broker) { handleBroker_ = broker; }
+    bool handleBroker() const { return handleBroker_; }
 
     bool isOpen() const;
     int socketDescriptor() const;  // the connection's own fd, -1 if not connected / closed
@@ -255,6 +268,8 @@ private:
     bool writeFailed_ = false;
     bool rejected_ = false;
     bool disconnectEmitted_ = false;
+    bool handleBroker_ = false;
+    void* peerProcess_ = nullptr;  // Windows broker: PROCESS_DUP_HANDLE handle of the peer
 };
 
 }  // namespace remotewm::ipc

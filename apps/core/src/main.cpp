@@ -1,5 +1,9 @@
 // remotewm-core entry point. See `remotewm-core --help`.
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 #ifdef __linux__
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -22,11 +26,19 @@
 #include "remotewm/base/log.h"
 
 namespace {
+#ifdef _WIN32
+// Console Ctrl+C / close / logoff / shutdown (ADR 0016): quit the event loop like SIGINT / SIGTERM.
+BOOL WINAPI onConsoleCtrl(DWORD) {
+    QMetaObject::invokeMethod(QCoreApplication::instance(), &QCoreApplication::quit, Qt::QueuedConnection);
+    return TRUE;
+}
+#else
 int g_sigPipe[2] = {-1, -1};
 void onSignal(int) {
     const char b = 1;
     (void)!::write(g_sigPipe[1], &b, 1);
 }
+#endif
 
 #ifdef __linux__
 // systemd Type=notify (packaging/linux/systemd/remotewm-core.service): one datagram to $NOTIFY_SOCKET, no libsystemd.
@@ -115,12 +127,16 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+#ifdef _WIN32
+    ::SetConsoleCtrlHandler(onConsoleCtrl, TRUE);
+#else
     if (::pipe(g_sigPipe) == 0) {
         std::signal(SIGINT, onSignal);
         std::signal(SIGTERM, onSignal);
         auto* n = new QSocketNotifier(g_sigPipe[0], QSocketNotifier::Read, &app);
         QObject::connect(n, &QSocketNotifier::activated, &app, [&] { app.quit(); });
     }
+#endif
     sdNotify("READY=1");  // the API socket is listening
     const int rc = app.exec();
     sdNotify("STOPPING=1");

@@ -1,10 +1,8 @@
 #include "remotewm/transfer/receiver.h"
 
-#include <sys/stat.h>
-#include <unistd.h>
-
 #include <algorithm>
-#include <cerrno>
+
+#include "remotewm/base/platform.h"
 
 namespace remotewm::transfer {
 
@@ -284,10 +282,7 @@ Status Receiver::onData(const Data& d) {
     f.created = true;
     std::size_t done = 0;
     while (done < d.bytes.size()) {
-        const ssize_t n =
-            ::pwrite(fd->get(), d.bytes.data() + done, d.bytes.size() - done, static_cast<off_t>(d.offset + done));
-        if (n < 0 && errno == EINTR)
-            continue;
+        const long n = platform::writeAt(fd->get(), d.bytes.data() + done, d.bytes.size() - done, d.offset + done);
         if (n <= 0)
             return fail(ErrorCode::IoError, reason::kIo);
         done += static_cast<std::size_t>(n);
@@ -314,9 +309,7 @@ Status Receiver::hashForwardLocked(File& f) {
     std::vector<std::uint8_t> buf(static_cast<std::size_t>(std::min<std::uint64_t>(run, 1u << 20)));
     while (run > 0) {
         const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(run, buf.size()));
-        const ssize_t n = ::pread(fd->get(), buf.data(), want, static_cast<off_t>(f.hashed));
-        if (n < 0 && errno == EINTR)
-            continue;
+        const long n = platform::readAt(fd->get(), buf.data(), want, f.hashed);
         if (n <= 0)
             return fail(ErrorCode::IoError, reason::kIo);
         f.sha.update(buf.data(), static_cast<std::size_t>(n));
@@ -514,9 +507,7 @@ Result<std::size_t> Receiver::read(std::uint32_t entry, std::uint64_t offset, st
     }
     std::size_t done = 0;
     while (done < len) {
-        const ssize_t n = ::pread(fd.get(), out.data() + done, len - done, static_cast<off_t>(offset + done));
-        if (n < 0 && errno == EINTR)
-            continue;
+        const long n = platform::readAt(fd.get(), out.data() + done, len - done, offset + done);
         if (n <= 0)
             return fail(ErrorCode::IoError, reason::kIo);
         done += static_cast<std::size_t>(n);

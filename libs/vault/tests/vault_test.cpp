@@ -9,12 +9,19 @@
 //   AUTH-015 user-presence re-authorisation ......... ControllerLock.*
 #include "remotewm/vault/vault.h"
 
-#include <fcntl.h>
 #include <gtest/gtest.h>
+
+#ifdef _WIN32
+#include <windows.h>
+// after windows.h
+#include <aclapi.h>
+#else
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <filesystem>
@@ -60,9 +67,14 @@ bool contains(const std::vector<std::uint8_t>& hay, std::string_view needle) {
 class TempDir : public ::testing::Test {
 protected:
     void SetUp() override {
+#ifdef _WIN32
+        dir = fs::temp_directory_path() / ("remotewm-vault-" + Uuid::generate().toString());
+        ASSERT_TRUE(fs::create_directories(dir));
+#else
         std::string tmpl = (fs::temp_directory_path() / "remotewm-vault-XXXXXX").string();
         ASSERT_NE(::mkdtemp(tmpl.data()), nullptr);
         dir = tmpl;
+#endif
         file = dir / "vault.remotewmv";
     }
     void TearDown() override {
@@ -295,6 +307,7 @@ TEST_F(VaultTest, LockDropsKeysAndRefusesEverything) {  // AUTH-007
     EXPECT_TRUE(eq(*v->get(cred, SecretKind::Password, req(ep)), kSecret));
 }
 
+#ifndef _WIN32  // POSIX modes; the Windows DACL equivalent is AtomicFile.WindowsPrivateDacl
 TEST_F(VaultTest, FileIs0600AndLoosePermissionsRefused) {
     auto v = open();
     ASSERT_TRUE(v->create());
@@ -308,6 +321,7 @@ TEST_F(VaultTest, FileIs0600AndLoosePermissionsRefused) {
     ASSERT_EQ(::chmod(file.c_str(), 0600), 0);
     EXPECT_TRUE(v->unlock());
 }
+#endif
 
 TEST_F(VaultTest, FileTamperTruncationAndWrongKeyDetected) {
     auto v = open();
@@ -322,7 +336,9 @@ TEST_F(VaultTest, FileTamperTruncationAndWrongKeyDetected) {
         auto bad = good;
         bad[i] ^= static_cast<std::uint8_t>(1u << (i % 8));
         spit(file, bad);
+#ifndef _WIN32
         ::chmod(file.c_str(), 0600);
+#endif
         ASSERT_FALSE(v->unlock()) << "flip at byte " << i;
         ASSERT_FALSE(v->isUnlocked());
     }
@@ -489,8 +505,10 @@ TEST_F(AtomicTest, PartialWriteLeavesPreviousVaultIntact) {
     for (const auto& e : fs::directory_iterator(dir)) {
         if (e.path().filename().string().find(".tmp.") != std::string::npos) {
             ++temps;
+#ifndef _WIN32  // POSIX modes (Windows: a private DACL, see AtomicFile.WindowsPrivateDacl)
             EXPECT_EQ(fs::status(e.path()).permissions() & fs::perms::mask,
                       fs::perms::owner_read | fs::perms::owner_write);
+#endif
         }
     }
     EXPECT_EQ(temps, 1u);  // only the simulated-crash leftover; the clean failure removed its temp
@@ -525,9 +543,11 @@ TEST_F(PassphraseTest, RoundTripWrongPassphraseAndTamper) {
     EXPECT_EQ(sealer.unseal().error().code, ErrorCode::NotFound);
     auto key = SecureBuffer::random(kVaultKeyBytes);
     ASSERT_TRUE(sealer.seal(*key));
+#ifndef _WIN32
     struct stat st{};
     ASSERT_EQ(::stat(keyFile.c_str(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0600u);
+#endif
     auto back = sealer.unseal();
     ASSERT_TRUE(back) << back.error().message;
     EXPECT_TRUE(back->constantTimeEquals(*key));
@@ -591,11 +611,15 @@ TEST(Sealer, SelectNeverFallsBackSilently) {
     SealerOptions os;  // default: OS secure store
     os.passphraseKeyFile = "/nonexistent/should-not-be-used";
     os.passphraseProvider = [] { return SecureBuffer::copyFromText("x"); };
-    auto probe = SecretServiceSealer::probe();
+    auto probe = probeOsKeySealer();
     auto sel = selectSealer(os);
     if (probe) {
         ASSERT_TRUE(sel);
+#ifdef _WIN32
+        EXPECT_EQ((*sel)->name(), "dpapi");
+#else
         EXPECT_EQ((*sel)->name(), "secret-service");
+#endif
     } else {
         // No Secret Service: an honest error, NOT a passphrase/plaintext fallback.
         ASSERT_FALSE(sel);
@@ -604,6 +628,7 @@ TEST(Sealer, SelectNeverFallsBackSilently) {
     }
 }
 
+#ifndef _WIN32  // Secret Service (Linux); DPAPI: PassphraseTest.DpapiSealUnsealEraseAndTamper
 TEST(SecretService, SealUnsealEraseAgainstRealKeyring) {  // AUTH-002
     if (auto st = SecretServiceSealer::probe(); !st) {
         GTEST_SKIP() << "no Secret Service on the session bus: " << st.error().message;
@@ -644,15 +669,26 @@ TEST(SecretService, SealUnsealEraseAgainstRealKeyring) {  // AUTH-002
     ASSERT_TRUE(sealer.erase());
     EXPECT_EQ(sealer.unseal().error().code, ErrorCode::NotFound);
 }
+#endif
 
 // ---------- One-shot delivery (AUTH-005/006, §15.3) ----------
 
 TEST(OneShot, DeliversExactlyOnce) {
     auto ch = createOneShotChannel();
     ASSERT_TRUE(ch);
+#ifdef _WIN32
+    DWORD flags = 0;
+    ASSERT_TRUE(::GetHandleInformation(LongToHandle(ch->workerEnd.get()), &flags));
+    EXPECT_EQ(flags & HANDLE_FLAG_INHERIT, 0u);  // not inheritable until allowInherit()
+    HANDLE spyHandle = nullptr;
+    ASSERT_TRUE(::DuplicateHandle(::GetCurrentProcess(), LongToHandle(ch->workerEnd.get()), ::GetCurrentProcess(),
+                                  &spyHandle, 0, FALSE, DUPLICATE_SAME_ACCESS));
+    UniqueFd spy(HandleToLong(spyHandle));  // a second reader on the same pipe
+#else
     EXPECT_NE(::fcntl(ch->workerEnd.get(), F_GETFD) & FD_CLOEXEC, 0);
     EXPECT_NE(::fcntl(ch->brokerEnd.get(), F_GETFD) & FD_CLOEXEC, 0);
     UniqueFd spy(::dup(ch->workerEnd.get()));  // a second reader on the same socket
+#endif
     ASSERT_TRUE(deliverSecret(std::move(ch->brokerEnd), sb(kSecret)));
     EXPECT_FALSE(ch->brokerEnd.valid());  // NOLINT: consumed, cannot deliver twice
     EXPECT_EQ(deliverSecret(std::move(ch->brokerEnd), sb(kSecret)).error().code, ErrorCode::InvalidArgument);
@@ -665,6 +701,7 @@ TEST(OneShot, DeliversExactlyOnce) {
     EXPECT_EQ(again.error().code, ErrorCode::Unavailable);
 }
 
+#ifndef _WIN32  // fork(); the Windows worker path is covered by the broker tests in libs/ipc and vault_ipc
 TEST(OneShot, CrossProcessViaInheritedHandleOnly) {
     auto ch = createOneShotChannel();
     ASSERT_TRUE(ch);
@@ -690,8 +727,19 @@ TEST(OneShot, CrossProcessViaInheritedHandleOnly) {
     ::waitpid(pid, &status, 0);
     EXPECT_EQ(ok, 'Y');
 }
+#endif
 
 TEST(OneShot, RejectsMalformedOversizedTruncatedAndExtraData) {
+#ifdef _WIN32
+    auto raw = [](const std::vector<std::uint8_t>& bytes, std::size_t max = kMaxOneShotSecretBytes) {
+        HANDLE r = nullptr, w = nullptr;
+        EXPECT_TRUE(::CreatePipe(&r, &w, nullptr, 4096));
+        DWORD n = 0;
+        EXPECT_TRUE(::WriteFile(w, bytes.data(), static_cast<DWORD>(bytes.size()), &n, nullptr));
+        ::CloseHandle(w);
+        return receiveSecret(UniqueFd(HandleToLong(r)), max, std::chrono::seconds(2));
+    };
+#else
     auto raw = [](const std::vector<std::uint8_t>& bytes, std::size_t max = kMaxOneShotSecretBytes) {
         int sv[2];
         EXPECT_EQ(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
@@ -699,6 +747,7 @@ TEST(OneShot, RejectsMalformedOversizedTruncatedAndExtraData) {
         ::close(sv[0]);
         return receiveSecret(UniqueFd(sv[1]), max, std::chrono::seconds(2));
     };
+#endif
     EXPECT_EQ(raw({'X', 'W', 'S', '1', 1, 0, 0, 0, 'a'}).error().code, ErrorCode::ProtocolError);
     EXPECT_EQ(raw({'R', 'W', 'M', '1', 0xff, 0xff, 0xff, 0x7f}).error().code, ErrorCode::ResourceExhausted);
     EXPECT_EQ(raw({'R', 'W', 'M', '1', 4, 0, 0, 0, 'a', 'b', 'c', 'd'}, 3).error().code, ErrorCode::ResourceExhausted);
@@ -718,6 +767,61 @@ TEST(OneShot, ReceiverTimesOutAndSenderSeesDeadPeer) {
     auto big = SecureBuffer::random(kMaxOneShotSecretBytes);
     EXPECT_FALSE(deliverSecret(std::move(ch->brokerEnd), *big, std::chrono::milliseconds(500)));
 }
+
+#ifdef _WIN32
+// ---------- Windows (ADR 0016): DPAPI sealer and private files ----------
+
+TEST_F(PassphraseTest, DpapiSealUnsealEraseAndTamper) {
+    const fs::path blobFile = dir / "vault.key.dpapi";
+    DpapiSealer sealer(blobFile);
+    EXPECT_EQ(sealer.unseal().error().code, ErrorCode::NotFound);
+    auto key = SecureBuffer::random(kVaultKeyBytes);
+    ASSERT_TRUE(sealer.seal(*key));
+    auto back = sealer.unseal();
+    ASSERT_TRUE(back) << back.error().message;
+    EXPECT_TRUE(back->constantTimeEquals(*key));
+    auto blob = slurp(blobFile);
+    EXPECT_EQ(std::search(blob.begin(), blob.end(), key->span().begin(), key->span().end()), blob.end());
+    blob[blob.size() / 2] ^= 0x40;
+    spit(blobFile, blob);  // truncating the existing file keeps its private DACL
+    // Windows' DPAPI blobs carry a MAC. Wine's (the CI runner) do not, so only check this natively.
+    if (!::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "wine_get_version"))
+        EXPECT_EQ(sealer.unseal().error().code, ErrorCode::Unauthenticated);
+    ASSERT_TRUE(sealer.erase());
+    EXPECT_EQ(sealer.unseal().error().code, ErrorCode::NotFound);
+    EXPECT_EQ(makeOsKeySealer(dir)->name(), "dpapi");
+}
+
+TEST_F(AtomicTest, WindowsPrivateDacl) {
+    const fs::path p = dir / "private.bin";
+    const std::vector<std::uint8_t> bytes{1, 2, 3, 4};
+    ASSERT_TRUE(writeFileAtomic(p, bytes));
+    auto back = readPrivateFile(p, 64);
+    ASSERT_TRUE(back) << back.error().message;
+    EXPECT_EQ(*back, bytes);
+    // The same file readable by Everyone: refused.
+    PACL acl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    std::wstring native = p.wstring();
+    ASSERT_EQ(::GetNamedSecurityInfoW(native.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &acl,
+                                      nullptr, &sd),
+              ERROR_SUCCESS);
+    wchar_t everyone[] = L"EVERYONE";
+    EXPLICIT_ACCESSW ea{};
+    ea.grfAccessPermissions = GENERIC_READ;
+    ea.grfAccessMode = GRANT_ACCESS;
+    ea.Trustee.TrusteeForm = TRUSTEE_IS_NAME;
+    ea.Trustee.ptstrName = everyone;
+    PACL loose = nullptr;
+    ASSERT_EQ(::SetEntriesInAclW(1, &ea, acl, &loose), ERROR_SUCCESS);
+    ASSERT_EQ(::SetNamedSecurityInfoW(native.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, loose,
+                                      nullptr),
+              ERROR_SUCCESS);
+    ::LocalFree(loose);
+    ::LocalFree(sd);
+    EXPECT_EQ(readPrivateFile(p, 64).error().code, ErrorCode::PermissionDenied);
+}
+#endif
 
 // ---------- Scans (AUTH-003, AUTH-004; Epic 1.4 "no secret in log/database scans") ----------
 

@@ -3,6 +3,15 @@
 add_library(remotewm_build_flags INTERFACE)
 add_library(remotewm::build_flags ALIAS remotewm_build_flags)
 target_compile_options(remotewm_build_flags INTERFACE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion)
+if(WIN32)
+  # Windows controller / host builds (ADR 0016): Windows 10+ API surface, no min/max macros, lean windows.h, UTF-16 W APIs
+  # are always called explicitly (no UNICODE switch).
+  target_compile_definitions(remotewm_build_flags INTERFACE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # llvm-mingw: Clang-only diagnostics the Linux (GCC) build never sees; `[=, this]` lambdas are the house style.
+    target_compile_options(remotewm_build_flags INTERFACE -Wno-unused-lambda-capture)
+  endif()
+endif()
 if(REMOTEWM_WERROR)
   target_compile_options(remotewm_build_flags INTERFACE -Werror)
 endif()

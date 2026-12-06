@@ -67,6 +67,13 @@ AudioBackendFactory makePulseBackendFactory(std::string applicationName, std::st
         return std::make_unique<PulseBackend>(app, stream);
     };
 }
+#elif defined(_WIN32)
+bool pulseBackendBuilt() noexcept {
+    return true;  // WASAPI (audio_wasapi.cpp)
+}
+AudioBackendFactory makePulseBackendFactory(std::string, std::string) {
+    return makeWasapiBackendFactory();
+}
 #else
 bool pulseBackendBuilt() noexcept {
     return false;

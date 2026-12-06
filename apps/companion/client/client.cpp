@@ -1,12 +1,5 @@
 #include "remotewm/companion_client/client.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -16,6 +9,8 @@
 #include <thread>
 
 #include "companion.pb.h"
+#include "remotewm/base/net.h"
+#include "remotewm/base/platform.h"
 #include "remotewm/base/posix.h"
 #include "tls.h"
 
@@ -165,7 +160,7 @@ SensitiveBytes& SensitiveBytes::operator=(SensitiveBytes&& o) noexcept {
 }
 void SensitiveBytes::wipe() noexcept {
     if (!bytes_.empty())
-        ::explicit_bzero(bytes_.data(), bytes_.size());
+        remotewm::platform::secureZero(bytes_.data(), bytes_.size());
     bytes_.clear();
 }
 
@@ -387,7 +382,7 @@ Result<StartedStream> Client::startStream(const StartStreamRequest& request) {
     out.codec = ss.codec().substr(0, 32);
     out.capture = ss.capture().substr(0, 64);
     out.sessionSecret = SensitiveBytes(std::string(reinterpret_cast<const char*>(key->data()), key->size()));
-    ::explicit_bzero(key->data(), key->size());
+    remotewm::platform::secureZero(key->data(), key->size());
     return out;
 }
 
@@ -655,24 +650,25 @@ struct Tunnel::Impl {
                 closed.reason = TunnelClosed::Reason::AcceptTimeout;
                 break;
             }
-            pollfd p{listenFd, POLLIN, 0};
-            if (::poll(&p, 1, 100) <= 0)
+            net::PollFd p = net::pollFd(listenFd, POLLIN);
+            if (net::poll(&p, 1, 100) <= 0)
                 continue;
             client = remotewm::posix::accept(listenFd, nullptr, nullptr);
             if (client >= 0)
                 break;
-            if (errno != EINTR && errno != EAGAIN && errno != ECONNABORTED) {
+            const int err = net::lastError();
+            if (err != EINTR && !net::wouldBlock(err) && err != ECONNABORTED) {
                 closed.reason = TunnelClosed::Reason::Error;
                 break;
             }
         }
-        ::close(listenFd);  // single accept: nobody else can ever attach to this stream
+        net::closeSocket(listenFd);  // single accept: nobody else can ever attach to this stream
         listenFd = -1;
         if (client >= 0) {
             int one = 1;
-            ::setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+            ::setsockopt(client, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
             const auto r = conn->relay(client, [this] { return stop.load(); });
-            ::close(client);
+            net::closeSocket(client);
             closed.bytesToCompanion = r.plainToTls;
             closed.bytesFromCompanion = r.tlsToPlain;
             switch (r.end) {
@@ -750,12 +746,12 @@ Result<std::unique_ptr<Tunnel>> Client::openTunnel(const TunnelTarget& target, T
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t len = sizeof a;
+    net::SockLen len = sizeof a;
     if (impl->listenFd < 0 || ::bind(impl->listenFd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 ||
         ::listen(impl->listenFd, 1) != 0 || ::getsockname(impl->listenFd, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
-        const std::string why = std::strerror(errno);
+        const std::string why = net::errorText(net::lastError());
         if (impl->listenFd >= 0)
-            ::close(impl->listenFd);
+            net::closeSocket(impl->listenFd);
         return fail(ErrorCode::IoError, "cannot create the local tunnel listener: " + why);
     }
     impl->port = ntohs(a.sin_port);

@@ -1,7 +1,9 @@
 #include "remotewm/ipc/auth.h"
 
+#ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -18,6 +20,9 @@ Result<std::string> generateToken(std::size_t bytes) {
     std::string out(bytes, '\0');
     if (posix::randomBytes(out.data(), bytes))
         return out;
+#ifdef _WIN32
+    return fail(ErrorCode::IoError, "no entropy source available");
+#else
     std::size_t done = 0;
     {
         const int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
@@ -37,6 +42,7 @@ Result<std::string> generateToken(std::size_t bytes) {
         ::close(fd);
     }
     return out;
+#endif
 }
 
 bool constantTimeEqual(std::string_view a, std::string_view b) noexcept {

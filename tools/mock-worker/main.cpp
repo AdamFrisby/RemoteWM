@@ -60,8 +60,6 @@
 // Metrics: frames_published = frames; bytes_sent = input events received; bytes_received =
 // ReleaseAllInput count; input_latency_us_avg = now - event.monotonic_time_ns averaged since the
 // last report. SetVisibility.target_fps is honoured (0 = tier default). Input contents are never logged.
-#include <unistd.h>
-
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QFile>
@@ -79,6 +77,7 @@
 
 #include "remotewm/base/ids.h"
 #include "remotewm/base/log.h"
+#include "remotewm/base/platform.h"
 #include "remotewm/frame/frame_ring.h"  // must precede Qt headers (member named `slots`)
 #include "remotewm/ipc/auth.h"
 #include "remotewm/ipc/client.h"
@@ -978,7 +977,7 @@ private:
         std::int32_t x = 0, y = 0;
         ~FileOffer() {
             for (auto& [i, fd] : fds)
-                ::close(fd);
+                remotewm::platform::closeDescriptor(fd);
         }
     };
     std::unique_ptr<FileOffer> fileOffer_;
@@ -1056,8 +1055,9 @@ private:
         auto it = fileOffer_->fds.find(e.index());
         std::vector<char> buf(256 * 1024);
         while (it != fileOffer_->fds.end() && got < e.size()) {
-            const ssize_t n = ::pread(it->second, buf.data(), std::min<std::uint64_t>(buf.size(), e.size() - got),
-                                      static_cast<off_t>(got));
+            const long n = remotewm::platform::readAt(
+                it->second, buf.data(), static_cast<std::size_t>(std::min<std::uint64_t>(buf.size(), e.size() - got)),
+                got);
             if (n <= 0)
                 break;
             sha.addData(QByteArrayView(buf.data(), n));

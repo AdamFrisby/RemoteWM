@@ -43,6 +43,28 @@ private:
     std::string vaultName_;
 };
 
+#ifdef _WIN32
+// (1b) Windows DPAPI (ADR 0016): CryptProtectData in the user scope with application entropy; the blob is kept in
+// `blobFile` (private to the user). Bound to the user's logon secret: an administrator password reset loses it.
+class DpapiSealer final : public IKeySealer {
+public:
+    explicit DpapiSealer(std::filesystem::path blobFile);
+    std::string_view name() const noexcept override { return "dpapi"; }
+    Status seal(const SecureBuffer& vaultKey) override;
+    Result<SecureBuffer> unseal() override;
+    Status erase() override;
+
+private:
+    std::filesystem::path file_;
+};
+#endif
+
+// The platform's own secure store: Secret Service (Linux), DPAPI (Windows; blob at <dataDir>/vault.key.dpapi).
+// probeOsKeySealer(): Ok when it can be used now. osKeySealerName(): "Secret Service" / "DPAPI" for messages.
+Status probeOsKeySealer();
+std::unique_ptr<IKeySealer> makeOsKeySealer(const std::filesystem::path& dataDir, std::string vaultName = "default");
+const char* osKeySealerName() noexcept;
+
 // (2) Passphrase: Argon2id (libsodium pwhash) -> XChaCha20-Poly1305 key wrap,
 // stored in a 0600 file. For the optional independent vault lock and headless use.
 struct Argon2Params {
@@ -91,6 +113,7 @@ enum class SealerPreference {
 struct SealerOptions {
     SealerPreference preference = SealerPreference::OsSecureStore;
     std::string vaultName = "default";
+    std::filesystem::path dataDir;            // OsSecureStore on Windows: where the DPAPI blob lives
     std::filesystem::path passphraseKeyFile;  // required for Passphrase
     PassphraseProvider passphraseProvider;    // required for Passphrase
     Argon2Params argon2 = Argon2Params::moderate();

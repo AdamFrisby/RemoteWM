@@ -2,10 +2,6 @@
 // apps/core/README.md "File drag and drop" for the client contract.
 #include "transfers.h"
 
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
 #include <QCoreApplication>
 #include <QDir>
 #include <QPointer>
@@ -554,17 +550,10 @@ struct TransferOps {
             const auto& e = t.manifest.entries[i];
             if (e.kind != transfer::EntryKind::File)
                 continue;
-            transfer::UniqueFd fd(::open(paths[i].c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY | O_NONBLOCK));
+            auto fd = transfer::openSourceFile(paths[i], e.size);
             if (!fd)
-                return fail(errno == EMFILE || errno == ENFILE ? ErrorCode::ResourceExhausted : ErrorCode::IoError,
-                            "source_changed");
-            struct stat st{};
-            if (::fstat(fd.get(), &st) != 0 || !S_ISREG(st.st_mode) || static_cast<std::uint64_t>(st.st_size) != e.size)
-                return fail(ErrorCode::IoError, "source_changed");
-            const int fl = ::fcntl(fd.get(), F_GETFL);
-            if (fl >= 0)
-                ::fcntl(fd.get(), F_SETFL, fl & ~O_NONBLOCK);
-            t.rdpFds[e.id] = std::move(fd);
+                return std::unexpected(fd.error());
+            t.rdpFds[e.id] = std::move(*fd);
         }
         return {};
     }

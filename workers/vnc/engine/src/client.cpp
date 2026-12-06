@@ -1,25 +1,27 @@
 #include "remotewm/rfb/client.h"
 
-#include <poll.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
-
 #include <algorithm>
 
 #include "remotewm/base/log.h"
+#include "remotewm/base/net.h"
+#include "remotewm/base/posix.h"
 #include "remotewm/rfb/des.h"
 
 namespace remotewm::rfb {
 
 Client::Client(ClientConfig config, IFrameSink& sink, ISessionEvents& events)
     : cfg_(std::move(config)), sink_(sink), events_(events) {
-    wakeFd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    posix::WakeFd w;
+    if (posix::openWake(w)) {
+        wakeFd_ = w.readFd;
+        wakeWriteFd_ = w.writeFd;
+    }
 }
 
 Client::~Client() {
     stop();
-    if (wakeFd_ >= 0)
-        ::close(wakeFd_);
+    posix::WakeFd w{wakeFd_, wakeWriteFd_};
+    posix::closeWake(w);
 }
 
 Status Client::start() {
@@ -49,10 +51,8 @@ void Client::stop() {
 }
 
 void Client::wake() {
-    if (wakeFd_ >= 0) {
-        const std::uint64_t one = 1;
-        [[maybe_unused]] const auto n = ::write(wakeFd_, &one, sizeof(one));
-    }
+    if (wakeFd_ >= 0)
+        posix::signalWake({wakeFd_, wakeWriteFd_});
 }
 
 void Client::post(std::function<void(Session&)> fn) {
@@ -232,16 +232,14 @@ void Client::run() {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(*dl - Clock::now()).count();
             timeoutMs = static_cast<int>(std::clamp<long long>(ms + 1, 0, 1000));
         }
-        pollfd pfds[2];
-        pfds[0] = {transport->pollFd(), POLLIN, 0};
+        net::PollFd pfds[2];
+        pfds[0] = net::pollFd(transport->pollFd(), POLLIN);
         if (!out.empty() || transport->wantsWrite())
             pfds[0].events |= POLLOUT;
-        pfds[1] = {wakeFd_, POLLIN, 0};
-        ::poll(pfds, 2, timeoutMs);
-        if (pfds[1].revents & POLLIN) {
-            std::uint64_t v;
-            [[maybe_unused]] const auto n = ::read(wakeFd_, &v, sizeof(v));
-        }
+        pfds[1] = net::pollFd(wakeFd_, POLLIN);
+        net::poll(pfds, 2, timeoutMs);
+        if (pfds[1].revents & POLLIN)
+            posix::drainWake({wakeFd_, wakeWriteFd_});
 
         // read (bounded per iteration so commands stay responsive)
         for (int i = 0; i < 64 && !dead(); ++i) {

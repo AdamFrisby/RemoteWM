@@ -59,6 +59,12 @@ target_include_directories(remotewm_companion_client PUBLIC ${CMAKE_CURRENT_SOUR
 target_link_libraries(remotewm_companion_client PUBLIC remotewm::base remotewm::wol remotewm::projection
                       PRIVATE remotewm_companion_proto remotewm_companion_state_proto remotewm_companion_common Threads::Threads remotewm::build_flags)
 
+if(WIN32)
+  # Windows controller (ADR 0016): only the client side. remotewm-companion is an endpoint daemon (Linux); Windows
+  # endpoints run remotewm-host, which builds the portable parts above itself.
+  return()
+endif()
+
 # Relay implementation (library so tests can run it in-process) + executable.
 add_library(remotewm_companion_server STATIC server/config.cpp server/server.cpp server/projection_service.cpp)
 target_include_directories(remotewm_companion_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/server)

@@ -14,6 +14,11 @@ QString coreSocketPath();
 // <runtimeDir>/w-<session uuid>.sock
 QString workerSocketPath(const SessionId& sessionId);
 
+// The name QLocalServer / QLocalSocket get for an endpoint path. POSIX: the path itself. Windows (ADR 0016): a pipe
+// name; a path-like value (REMOTEWM_CORE_SOCKET, --socket, tests) is used as the name with '\\' turned into '/'
+// (backslash is the only character a pipe name cannot contain).
+QString localEndpointName(const QString& pathOrName);
+
 // Creates dir (and parents) if needed, forces mode 0700 and verifies it is a real
 // directory (not a symlink) owned by the calling user.
 Status ensurePrivateDir(const QString& dir);

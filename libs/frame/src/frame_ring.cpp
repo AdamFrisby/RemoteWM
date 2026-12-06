@@ -1,10 +1,14 @@
 #include "remotewm/frame/frame_ring.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -25,9 +29,11 @@ namespace {
 
 constexpr std::size_t kMaxDamageHistory = 8;
 
+#ifndef _WIN32
 std::string errnoText(const char* what, int err) {
     return std::string(what) + ": " + std::strerror(err);
 }
+#endif
 
 bool validFormat(std::uint16_t f) noexcept {
     return f == static_cast<std::uint16_t>(PixelFormat::Bgra8888) ||
@@ -48,9 +54,22 @@ void copyRect(std::byte* dst, const std::byte* src, const RingGeometry& g, Rect 
 }  // namespace
 
 std::uint64_t monotonicNowNs() noexcept {
+#ifdef _WIN32
+    // QueryPerformanceCounter is system-wide like CLOCK_MONOTONIC: worker and shell timestamps compare.
+    static const std::uint64_t freq = [] {
+        LARGE_INTEGER f;
+        ::QueryPerformanceFrequency(&f);
+        return static_cast<std::uint64_t>(f.QuadPart);
+    }();
+    LARGE_INTEGER c;
+    ::QueryPerformanceCounter(&c);
+    const auto ticks = static_cast<std::uint64_t>(c.QuadPart);
+    return ticks / freq * 1'000'000'000ull + ticks % freq * 1'000'000'000ull / freq;
+#else
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<std::uint64_t>(ts.tv_sec) * 1'000'000'000ull + static_cast<std::uint64_t>(ts.tv_nsec);
+#endif
 }
 
 Result<RingGeometry> computeGeometry(std::uint32_t width, std::uint32_t height, std::uint32_t bufferCount,
@@ -82,8 +101,13 @@ Result<RingGeometry> computeGeometry(std::uint32_t width, std::uint32_t height, 
     if (__builtin_mul_overflow(g.slotSpacing, std::uint64_t{bufferCount}, &pixels) ||
         __builtin_add_overflow(pixels, std::uint64_t{kPixelsOffset}, &g.totalSize))
         return fail(ErrorCode::ResourceExhausted, "frame ring: size overflow");
+#ifdef _WIN32
+    using FileOffset = std::int64_t;  // section sizes are 64-bit; mingw's off_t is 32-bit
+#else
+    using FileOffset = off_t;
+#endif
     if (g.totalSize > std::numeric_limits<std::size_t>::max() / 2 ||
-        g.totalSize > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()))
+        g.totalSize > static_cast<std::uint64_t>(std::numeric_limits<FileOffset>::max()))
         return fail(ErrorCode::ResourceExhausted, "frame ring: size not addressable");
     return g;
 }
@@ -110,6 +134,7 @@ bool isValidRingName(std::string_view name) noexcept {
     return name != "/." && name != "/..";
 }
 
+#ifndef _WIN32
 Status unlinkRing(const std::string& name) {
     if (!isValidRingName(name))
         return fail(ErrorCode::InvalidArgument, "frame ring: invalid name");
@@ -244,6 +269,9 @@ Result<FrameRingWriter> FrameRingWriter::create(std::string name, std::uint32_t 
     w->unlinkOnDestroy_ = true;
     return w;
 }
+#else
+#include "frame_ring_win_writer.inc"
+#endif
 
 FrameRingWriter::FrameRingWriter(FrameRingWriter&& o) noexcept {
     *this = std::move(o);
@@ -255,6 +283,9 @@ FrameRingWriter& FrameRingWriter::operator=(FrameRingWriter&& o) noexcept {
     destroy();
     name_ = std::move(o.name_);
     fd_ = std::exchange(o.fd_, -1);
+#ifdef _WIN32
+    nameHandle_ = std::exchange(o.nameHandle_, -1);
+#endif
     geo_ = o.geo_;
     map_ = std::exchange(o.map_, nullptr);
     mapSize_ = std::exchange(o.mapSize_, 0);
@@ -278,6 +309,7 @@ FrameRingWriter::~FrameRingWriter() {
     destroy();
 }
 
+#ifndef _WIN32
 void FrameRingWriter::destroy() noexcept {
     if (map_)
         ::munmap(map_, mapSize_);
@@ -291,6 +323,22 @@ void FrameRingWriter::destroy() noexcept {
         ::shm_unlink(name_.c_str());
     unlinkOnDestroy_ = false;
 }
+#else
+void FrameRingWriter::destroy() noexcept {
+    if (map_)
+        ::UnmapViewOfFile(map_);
+    map_ = nullptr;
+    header_ = nullptr;
+    control_ = nullptr;
+    if (fd_ != -1)
+        ::CloseHandle(LongToHandle(fd_));
+    fd_ = -1;
+    if (nameHandle_ != -1)
+        ::CloseHandle(LongToHandle(nameHandle_));
+    nameHandle_ = -1;
+    unlinkOnDestroy_ = false;  // named sections vanish with their last handle
+}
+#endif
 
 std::byte* FrameRingWriter::slotPixels(std::uint32_t slot) const noexcept {
     return static_cast<std::byte*>(map_) + kPixelsOffset + geo_.slotSpacing * slot;
@@ -430,6 +478,7 @@ Status FrameRingWriter::publish(std::span<const Rect> dirtyRects, bool full, con
 
 // ───────────────────────────────────────────── reader ─────────────────────────────────────────────
 
+#ifndef _WIN32
 Result<FrameRingReader> FrameRingReader::open(const std::string& name) {
     if (!isValidRingName(name))
         return fail(ErrorCode::InvalidArgument, "frame ring: invalid name");
@@ -598,6 +647,9 @@ Result<FrameRingReader> FrameRingReader::openValidated(int fd, bool sealedMemfd)
     r.control_ = static_cast<layout::RingControl*>(cmap);
     return r;
 }
+#else
+#include "frame_ring_win_reader.inc"
+#endif
 
 FrameRingReader::FrameRingReader(FrameRingReader&& o) noexcept {
     *this = std::move(o);
@@ -626,6 +678,7 @@ FrameRingReader::~FrameRingReader() {
     destroy();
 }
 
+#ifndef _WIN32
 void FrameRingReader::destroy() noexcept {
     if (control_ && held_ != kNoSlot)
         release();
@@ -639,6 +692,21 @@ void FrameRingReader::destroy() noexcept {
     control_ = nullptr;
     held_ = kNoSlot;
 }
+#else
+void FrameRingReader::destroy() noexcept {
+    if (control_ && held_ != kNoSlot)
+        release();
+    if (controlMap_)
+        ::UnmapViewOfFile(controlMap_);
+    if (map_)
+        ::UnmapViewOfFile(map_);
+    controlMap_ = nullptr;
+    map_ = nullptr;
+    header_ = nullptr;
+    control_ = nullptr;
+    held_ = kNoSlot;
+}
+#endif
 
 std::uint64_t FrameRingReader::publishedFrame() const noexcept {
     return header_ ? header_->publishedFrame.load(std::memory_order_acquire) : 0;

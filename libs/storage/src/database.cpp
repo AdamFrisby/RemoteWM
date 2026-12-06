@@ -1,10 +1,11 @@
 #include "remotewm/storage/database.h"
 
 #include <sqlite3.h>
-#include <sys/stat.h>
 
 #include <chrono>
 #include <cstring>
+
+#include "remotewm/base/platform.h"
 
 namespace remotewm::storage {
 
@@ -193,13 +194,13 @@ Result<std::unique_ptr<Database>> Database::open(const std::filesystem::path& pa
     flags |= SQLITE_OPEN_NOMUTEX;
     std::unique_ptr<Database> db(new Database());
     db->path_ = path;
-    int rc = sqlite3_open_v2(path.c_str(), &db->db_, flags, nullptr);
+    int rc = sqlite3_open_v2(platform::pathUtf8(path).c_str(), &db->db_, flags, nullptr);
     if (rc != SQLITE_OK)
         return std::unexpected(sqliteError(db->db_, rc, "open"));
     sqlite3_extended_result_codes(db->db_, 1);
     sqlite3_busy_timeout(db->db_, o.busyTimeoutMs);
     if (!existed)
-        ::chmod(path.c_str(), 0600);  // non-secret, but still private user state
+        platform::restrictToCurrentUser(path);  // non-secret, but still private user state
     // Touch the header so a non-database file is rejected here rather than later.
     if (auto s = db->exec("SELECT count(*) FROM sqlite_master"); !s)
         return std::unexpected(s.error());
@@ -345,11 +346,11 @@ Status Database::backupTo(const std::filesystem::path& destination) {
     auto st = prepare("VACUUM INTO ?1");
     if (!st)
         return std::unexpected(st.error());
-    if (auto s = st->bind(1, Value{destination.string()}); !s)
+    if (auto s = st->bind(1, Value{platform::pathUtf8(destination)}); !s)
         return s;
     if (auto s = st->run(); !s)
         return s;
-    ::chmod(destination.c_str(), 0600);
+    platform::restrictToCurrentUser(destination);
     return {};
 }
 

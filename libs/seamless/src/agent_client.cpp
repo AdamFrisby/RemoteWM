@@ -1,13 +1,8 @@
 #include "remotewm/seamless/agent_client.h"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/socket.h>
+#ifndef _WIN32
 #include <sys/un.h>
-#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -16,6 +11,7 @@
 #include <span>
 
 #include "agent_transfer.h"
+#include "remotewm/base/net.h"
 #include "remotewm/base/posix.h"
 
 namespace remotewm::seamless {
@@ -88,8 +84,14 @@ Status AgentClient::start() {
         if (endpoint_.port == 0 || !loopbackV4(endpoint_.host, a))
             return fail(ErrorCode::InvalidArgument,
                         "seamless agent TCP endpoint must be a loopback address (the agent is unauthenticated)");
-    } else if (endpoint_.path.empty() || endpoint_.path.size() >= sizeof(sockaddr_un{}.sun_path)) {
-        return fail(ErrorCode::InvalidArgument, "invalid unix socket path");
+    } else {
+#ifdef _WIN32
+        // The controller reaches agents through the companion tunnel (loopback TCP); no unix sockets here.
+        return fail(ErrorCode::Unsupported, "unix socket agent endpoints are not supported on Windows");
+#else
+        if (endpoint_.path.empty() || endpoint_.path.size() >= sizeof(sockaddr_un{}.sun_path))
+            return fail(ErrorCode::InvalidArgument, "invalid unix socket path");
+#endif
     }
     if (!options_.client.id.empty() &&
         (!validClientId(options_.client.id, options_.limits) || !validClientColor(options_.client.color) ||
@@ -632,7 +634,7 @@ Result<std::uint64_t> AgentClient::send(const Request& r) {
 }
 
 bool AgentClient::sleepInterruptible(std::uint32_t ms) {  // false when stopping
-    pollfd p{wakeFd_, POLLIN, 0};
+    net::PollFd p = net::pollFd(wakeFd_, POLLIN);
     const std::uint64_t until = nowMs() + ms;
     for (;;) {
         {
@@ -643,7 +645,7 @@ bool AgentClient::sleepInterruptible(std::uint32_t ms) {  // false when stopping
         const std::uint64_t now = nowMs();
         if (now >= until)
             return true;
-        if (poll(&p, 1, static_cast<int>(until - now)) > 0)
+        if (net::poll(&p, 1, static_cast<int>(until - now)) > 0)
             posix::drainWake({wakeFd_, wakeWriteFd_});
     }
 }
@@ -660,42 +662,47 @@ int AgentClient::connectOnce(Error& why) {
         // Latency: small input requests and sync acks must not wait for Nagle / delayed ACK (40 ms stalls,
         // docs/performance/latency.md).
         const int one = 1;
-        ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
         sockaddr_in sa{};
         sa.sin_family = AF_INET;
         sa.sin_port = htons(endpoint_.port);
         loopbackV4(endpoint_.host, sa.sin_addr);
         rc = ::connect(fd, reinterpret_cast<sockaddr*>(&sa), sizeof sa);
     } else {
+#ifdef _WIN32
+        rc = -1;  // refused in start()
+#else
         sockaddr_un sa{};
         sa.sun_family = AF_UNIX;
         std::memcpy(sa.sun_path, endpoint_.path.c_str(), endpoint_.path.size());
         rc = ::connect(fd, reinterpret_cast<sockaddr*>(&sa), sizeof sa);
+#endif
     }
-    if (rc != 0 && errno != EINPROGRESS && errno != EAGAIN) {
-        why = {ErrorCode::Unavailable, std::string("connect failed: ") + std::strerror(errno)};
-        ::close(fd);
+    const int connectErr = rc != 0 ? net::lastError() : 0;
+    if (rc != 0 && connectErr != EINPROGRESS && !net::wouldBlock(connectErr)) {
+        why = {ErrorCode::Unavailable, std::string("connect failed: ") + net::errorText(connectErr)};
+        net::closeSocket(fd);
         return -1;
     }
     if (rc != 0) {
-        pollfd p[2] = {{fd, POLLOUT, 0}, {wakeFd_, POLLIN, 0}};
+        net::PollFd p[2] = {net::pollFd(fd, POLLOUT), net::pollFd(wakeFd_, POLLIN)};
         const std::uint64_t until = nowMs() + options_.connectTimeoutMs;
         for (;;) {
             {
                 std::lock_guard lock(mutex_);
                 if (stopping_) {
-                    ::close(fd);
+                    net::closeSocket(fd);
                     why = {ErrorCode::Cancelled, "stopped"};
                     return -1;
                 }
             }
             const std::uint64_t now = nowMs();
             if (now >= until) {
-                ::close(fd);
+                net::closeSocket(fd);
                 why = {ErrorCode::Timeout, "connect timed out"};
                 return -1;
             }
-            if (poll(p, 2, static_cast<int>(until - now)) < 0 && errno != EINTR)
+            if (net::poll(p, 2, static_cast<int>(until - now)) < 0 && net::lastError() != EINTR)
                 break;
             if (p[1].revents)
                 posix::drainWake({wakeFd_, wakeWriteFd_});
@@ -703,10 +710,11 @@ int AgentClient::connectOnce(Error& why) {
                 break;
         }
         int err = 0;
-        socklen_t len = sizeof err;
-        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
-            why = {ErrorCode::Unavailable, std::string("connect failed: ") + std::strerror(err ? err : errno)};
-            ::close(fd);
+        net::SockLen len = sizeof err;
+        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len) != 0 || err != 0) {
+            why = {ErrorCode::Unavailable, std::string("connect failed: ") +
+                                               net::errorText(err ? net::fromNativeError(err) : net::lastError())};
+            net::closeSocket(fd);
             return -1;
         }
     }
@@ -902,7 +910,8 @@ bool AgentClient::session(int fd, Error& why) {
                 written = 0;
             }
         }
-        pollfd p[2] = {{fd, static_cast<short>(POLLIN | (writing.empty() ? 0 : POLLOUT)), 0}, {wakeFd_, POLLIN, 0}};
+        net::PollFd p[2] = {net::pollFd(fd, static_cast<short>(POLLIN | (writing.empty() ? 0 : POLLOUT))),
+                            net::pollFd(wakeFd_, POLLIN)};
         int timeout = -1;
         if (!gotHello) {
             const std::uint64_t now = nowMs();
@@ -912,15 +921,16 @@ bool AgentClient::session(int fd, Error& why) {
             }
             timeout = static_cast<int>(helloDeadline - now);
         }
-        if (poll(p, 2, timeout) < 0 && errno != EINTR) {
+        if (net::poll(p, 2, timeout) < 0 && net::lastError() != EINTR) {
             why = {ErrorCode::IoError, "poll failed"};
             return gotHello;
         }
         if (p[1].revents)
             posix::drainWake({wakeFd_, wakeWriteFd_});
         if (!writing.empty() && (p[0].revents & POLLOUT)) {
-            const ssize_t n = ::send(fd, writing.data() + written, writing.size() - written, posix::kSendNoSignal);
-            if (n < 0 && errno != EAGAIN && errno != EINTR) {
+            const long n = net::sendSome(fd, writing.data() + written, writing.size() - written);
+            const int sendErr = n < 0 ? net::lastError() : 0;
+            if (n < 0 && !net::wouldBlock(sendErr) && sendErr != EINTR) {
                 why = {ErrorCode::Unavailable, "agent connection lost"};
                 return gotHello;
             }
@@ -932,8 +942,9 @@ bool AgentClient::session(int fd, Error& why) {
         if (!(p[0].revents & (POLLIN | POLLHUP | POLLERR)))
             continue;
         char buf[65536];
-        const ssize_t n = ::recv(fd, buf, sizeof buf, 0);
-        if (n < 0 && (errno == EAGAIN || errno == EINTR))
+        const long n = net::recvSome(fd, buf, sizeof buf);
+        const int recvErr = n < 0 ? net::lastError() : 0;
+        if (n < 0 && (net::wouldBlock(recvErr) || recvErr == EINTR))
             continue;
         if (n <= 0) {
             why = {ErrorCode::Unavailable, "agent connection closed"};
@@ -1214,7 +1225,7 @@ void AgentClient::run() {
         if (fd >= 0) {
             setState(AgentConnectionState::AwaitingHello);
             hadHello = session(fd, why);
-            ::close(fd);
+            net::closeSocket(fd);
             dropWindows();
         }
         {

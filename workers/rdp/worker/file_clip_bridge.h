@@ -7,7 +7,6 @@
 // at the drop point and sends Ctrl+V. Remote -> controller: the server's file list is reported as RemoteFileList and
 // ranges are read on core's request (RemoteFileRead -> FileContentsRequest RANGE).
 #pragma once
-#include <unistd.h>
 
 #include <QTimer>
 #include <cstring>
@@ -20,6 +19,7 @@
 #include <vector>
 
 #include "remotewm/base/log.h"
+#include "remotewm/base/platform.h"
 #include "remotewm/ipc/auth.h"
 #include "remotewm/ipc/connection.h"
 #include "remotewm/rdp/engine.h"
@@ -34,12 +34,12 @@ class FdClipSource final : public rdp::ClipFileSource {
 public:
     ~FdClipSource() override {
         for (auto& [i, fd] : fds_)
-            ::close(fd);
+            platform::closeDescriptor(fd);
     }
     void adopt(std::uint32_t index, int fd) {
         std::lock_guard lk(mu_);
         if (auto it = fds_.find(index); it != fds_.end())
-            ::close(it->second);
+            platform::closeDescriptor(it->second);
         fds_[index] = fd;
     }
     std::size_t count() const {
@@ -57,9 +57,7 @@ public:
             return fail(ErrorCode::NotFound, "no descriptor");
         std::size_t done = 0;
         while (done < out.size()) {
-            const ssize_t n = ::pread(fd, out.data() + done, out.size() - done, static_cast<off_t>(offset + done));
-            if (n < 0 && errno == EINTR)
-                continue;
+            const long n = platform::readAt(fd, out.data() + done, out.size() - done, offset + done);
             if (n <= 0)
                 return fail(ErrorCode::IoError, "source_changed");  // shorter than declared, or an error
             done += static_cast<std::size_t>(n);

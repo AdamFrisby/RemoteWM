@@ -1,11 +1,8 @@
-#include <arpa/inet.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
+#include "remotewm/base/net.h"
+#include "remotewm/base/posix.h"
 #include "remotewm/wol/mac.h"
 #include "remotewm/wol/packet.h"
 #include "remotewm/wol/sender.h"
@@ -18,22 +15,22 @@ struct UdpListener {
     int fd = -1;
     std::uint16_t port = 0;
     UdpListener() {
-        fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        fd = remotewm::posix::socket(AF_INET, SOCK_DGRAM, 0);
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         EXPECT_EQ(::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a), 0);
-        socklen_t len = sizeof a;
+        remotewm::net::SockLen len = sizeof a;
         ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
         port = ntohs(a.sin_port);
     }
-    ~UdpListener() { ::close(fd); }
+    ~UdpListener() { remotewm::net::closeSocket(fd); }
     std::vector<std::uint8_t> recv(int timeoutMs = 2000) {
-        pollfd p{fd, POLLIN, 0};
-        if (::poll(&p, 1, timeoutMs) <= 0)
+        auto p = remotewm::net::pollFd(fd, POLLIN);
+        if (remotewm::net::poll(&p, 1, timeoutMs) <= 0)
             return {};
         std::vector<std::uint8_t> buf(512);
-        auto n = ::recv(fd, buf.data(), buf.size(), 0);
+        auto n = remotewm::net::recvSome(fd, buf.data(), buf.size());
         buf.resize(n > 0 ? static_cast<std::size_t>(n) : 0);
         return buf;
     }

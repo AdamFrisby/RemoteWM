@@ -1,5 +1,6 @@
 # Core integration tests (label: integration). Needs remotewm-core's lib and remotewm-mock-worker.
-if(TARGET remotewm_core_integration_tests OR NOT TARGET remotewm::core_lib OR NOT TARGET remotewm-mock-worker)
+# Not on Windows yet (ADR 0016 phase 2: they drive POSIX helpers and X11/Xvfb peers).
+if(TARGET remotewm_core_integration_tests OR NOT TARGET remotewm::core_lib OR NOT TARGET remotewm-mock-worker OR WIN32)
   return()
 endif()
 add_executable(remotewm_core_integration_tests core_test.cpp core_features_test.cpp core_transport_test.cpp core_companion_test.cpp core_rdp_features_test.cpp

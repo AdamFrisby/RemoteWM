@@ -3,8 +3,6 @@
 // store does not know: the user's own name for a companion (the "relay name" of the relay
 // commands) and the 16-byte id used by Endpoint.companion_id / WakeOnLanConfig.relay_id.
 // Blocking companion calls (enrolment) run on network::AsyncRunner.
-#include <sys/stat.h>
-
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -15,6 +13,7 @@
 #include "core.h"
 #include "persist.h"
 #include "remotewm/base/log.h"
+#include "remotewm/base/platform.h"
 #include "remotewm/vault/atomic_file.h"
 #include "remotewm/vault/secure_buffer.h"
 
@@ -64,7 +63,7 @@ std::map<std::string, std::string> migrateLegacyRelayDir(const fs::path& legacy,
     if (!key || !cert)
         return aliases;
     fs::create_directories(dir, ec);
-    if (ec || ::chmod(dir.c_str(), 0700) != 0)
+    if (ec || !platform::restrictToCurrentUser(dir))
         return aliases;
     QJsonArray companions;
     if (auto text = readPrivate(legacy / "relays.json", 1 << 20)) {

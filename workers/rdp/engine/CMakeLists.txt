@@ -11,6 +11,11 @@ remotewm_add_library(rdp_engine
   PRIVATE_DEPS PkgConfig::REMOTEWM_FREERDP)
 find_package(Threads REQUIRED)
 target_link_libraries(remotewm_rdp_engine PUBLIC Threads::Threads)
+if(WIN32)  # WASAPI playback (ADR 0016); the static libpng needs zlib spelled out
+  target_sources(remotewm_rdp_engine PRIVATE src/audio_wasapi.cpp)
+  find_package(ZLIB REQUIRED)
+  target_link_libraries(remotewm_rdp_engine PRIVATE ole32 ZLIB::ZLIB)
+endif()
 if(REMOTEWM_RDP_PULSE_FOUND AND REMOTEWM_RDP_AUDIO_PULSE)
   target_compile_definitions(remotewm_rdp_engine PRIVATE REMOTEWM_RDP_HAVE_PULSE=1)
   target_link_libraries(remotewm_rdp_engine PRIVATE PkgConfig::REMOTEWM_RDP_PULSE)

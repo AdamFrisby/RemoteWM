@@ -8,9 +8,6 @@
 // Threads: the Qt main thread owns IPC and all worker state; the engine thread only calls the
 // RingSink and EngineEvents below, which marshal to the Qt thread with queued invocations. The
 // engine thread blocks on core only inside Waiter::wait (bounded).
-#include <sys/random.h>
-#include <unistd.h>
-
 #include <QCoreApplication>
 #include <QTimer>
 #include <atomic>
@@ -32,6 +29,8 @@
 #include "frame_transport.pb.h"
 #include "remotewm/base/ids.h"
 #include "remotewm/base/log.h"
+#include "remotewm/base/platform.h"
+#include "remotewm/base/posix.h"
 #include "remotewm/frame/frame_ring.h"
 #include "remotewm/input/encoders.h"
 #include "remotewm/input/keymap.h"
@@ -205,7 +204,7 @@ public:
         h->set_token(token_);
         h->set_protocol(pb::PROTOCOL_VNC);
         h->set_worker_version(kWorkerVersion);
-        h->set_pid(static_cast<std::uint32_t>(getpid()));
+        h->set_pid(platform::processId());
         h->set_accepts_fd_credentials(true);
         h->set_publishes_fd_rings(options_.fdRings);
         m.set_schema_version(ipc::kSchemaVersion);
@@ -973,7 +972,7 @@ private:
         wipe(remoteClip_);
         remoteClip_ = std::move(text);
         char id[16] = {};
-        if (getrandom(id, sizeof id, 0) != sizeof id)
+        if (!posix::randomBytes(id, sizeof id))
             return;
         remoteOfferId_.assign(id, sizeof id);
         pb::WorkerToCore m;
@@ -1040,11 +1039,8 @@ private:
         x->set_current_fps_x10(
             static_cast<std::uint32_t>(std::min<std::uint64_t>((published - lastPublished_) * 10, 100000)));
         lastPublished_ = published;
-        if (std::ifstream f("/proc/self/statm"); f) {
-            std::uint64_t size = 0, rss = 0;
-            f >> size >> rss;
-            x->set_rss_bytes(rss * static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE)));
-        }
+        if (const std::uint64_t rss = platform::residentSetBytes())
+            x->set_rss_bytes(rss);
         send(m);
     }
 

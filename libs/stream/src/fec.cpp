@@ -1,5 +1,6 @@
 #include "remotewm/stream/fec.h"
 
+#include <algorithm>
 #include <array>
 
 namespace remotewm::stream::fec {

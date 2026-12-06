@@ -8,6 +8,7 @@
 #include <filesystem>
 
 #include "../src/settings_apply.h"
+#include "remotewm/base/platform.h"
 #include "remotewm/rdp/logic.h"
 
 using namespace remotewm;
@@ -284,7 +285,8 @@ TEST(SettingsMapping, AudioChannelsUseOurDevice) {
 }
 
 TEST(SettingsMapping, DriveRedirectionIsExactlyOneDirectory) {
-    const auto dir = std::filesystem::temp_directory_path() / ("remotewm-drive-test-" + std::to_string(::getpid()));
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("remotewm-drive-test-" + std::to_string(remotewm::platform::processId()));
     std::filesystem::create_directories(dir);
     auto p = good();
     p.drive.enabled = true;

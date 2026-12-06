@@ -262,6 +262,9 @@ private:
 
     std::string name_;
     int fd_ = -1;  // memfd mode only
+#ifdef _WIN32
+    int nameHandle_ = -1;  // named mode on Windows: a named section disappears with its last handle (ADR 0016)
+#endif
     RingGeometry geo_{};
     void* map_ = nullptr;
     std::size_t mapSize_ = 0;

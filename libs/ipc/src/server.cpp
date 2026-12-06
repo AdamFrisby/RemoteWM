@@ -1,8 +1,12 @@
 #include "remotewm/ipc/server.h"
 
+#ifdef _WIN32
+#include "win_peer.h"
+#else
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#endif
 
 #include <QFile>
 #include <QFileInfo>
@@ -13,6 +17,67 @@
 
 namespace remotewm::ipc {
 
+#ifdef _WIN32
+// Windows (ADR 0016): a named pipe. QLocalServer::UserAccessOption gives it a DACL for the current user only; peers
+// are checked by process token SID (PeerCredentials::uid is a hash of it) and remote (SMB) clients are refused.
+Server::Server(QObject* parent) : QObject(parent), allowedUid_(win::currentUserHash()) {
+    server_.setSocketOptions(QLocalServer::UserAccessOption);
+    connect(&server_, &QLocalServer::newConnection, this, &Server::onNewConnection);
+}
+
+Server::~Server() {
+    close();
+}
+
+Status Server::listen(const QString& path) {
+    if (server_.isListening())
+        return fail(ErrorCode::AlreadyExists, "ipc server already listening");
+    if (path.isEmpty())
+        return fail(ErrorCode::InvalidArgument, "empty ipc pipe name");
+    const QString name = localEndpointName(path);
+    QLocalSocket probe;  // a live server owns the name: not ours to take
+    probe.connectToServer(name);
+    if (probe.waitForConnected(250)) {
+        probe.abort();
+        return fail(ErrorCode::AlreadyExists, "another instance is listening on the ipc pipe");
+    }
+    if (!server_.listen(name))
+        return fail(ErrorCode::IoError, "cannot listen on ipc pipe");
+    path_ = path;
+    return {};
+}
+
+void Server::close() {
+    if (server_.isListening())
+        server_.close();
+}
+
+bool Server::isListening() const {
+    return server_.isListening();
+}
+
+void Server::onNewConnection() {
+    while (QLocalSocket* socket = server_.nextPendingConnection()) {
+        const auto peer = win::pipePeer(reinterpret_cast<HANDLE>(socket->socketDescriptor()));
+        const bool ok = peer && !peer->remote &&
+                        (allowedUid_ == win::currentUserHash() ? peer->sameUser : peer->userHash == allowedUid_);
+        if (!ok) {
+            const quint32 uid = peer ? peer->userHash : static_cast<quint32>(-1);
+            const qint32 pid = peer ? static_cast<qint32>(peer->pid) : -1;
+            log::warn("ipc", "peer_rejected", {{"uid", uid}, {"pid", pid}, {"remote", peer && peer->remote}});
+            socket->abort();
+            socket->deleteLater();
+            emit peerRejected(uid, pid);
+            continue;
+        }
+        auto* connection = new Connection(socket, this);
+        connection->setHandleBroker(true);
+        connection->setMaxMessageBytes(maxBytes_);
+        emit newConnection(connection);
+    }
+}
+
+#else
 Server::Server(QObject* parent) : QObject(parent), allowedUid_(static_cast<std::uint32_t>(::getuid())) {
     server_.setSocketOptions(QLocalServer::UserAccessOption);
     connect(&server_, &QLocalServer::newConnection, this, &Server::onNewConnection);
@@ -90,5 +155,7 @@ void Server::onNewConnection() {
         emit newConnection(connection);
     }
 }
+
+#endif
 
 }  // namespace remotewm::ipc

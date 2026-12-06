@@ -1,12 +1,16 @@
 #include "remotewm/rdp/logic.h"
 
+#ifndef _WIN32
 #include <sys/stat.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 
+#include "remotewm/base/platform.h"
 #include "remotewm/rdp/rail.h"
 
 namespace remotewm::rdp {
@@ -517,19 +521,36 @@ MonitorLayout effectiveMonitorLayout(const MonitorPlan* requested, std::uint32_t
 // ---------------- drive redirection (§16.6) ----------------
 
 Status validateDriveRedirection(const DriveRedirection& d) {
+#ifdef _WIN32
+    const std::filesystem::path native = platform::pathFromUtf8(d.path);
+    if (d.path.empty() || !native.is_absolute() || d.path.size() > 4096 || hasControl(d.path))
+        return fail(ErrorCode::InvalidArgument, "drive redirection needs an absolute directory path");
+    if (native == native.root_path())
+        return fail(ErrorCode::InvalidArgument, "refusing to redirect the filesystem root");
+#else
     if (d.path.empty() || d.path.front() != '/' || d.path.size() > 4096 || hasControl(d.path))
         return fail(ErrorCode::InvalidArgument, "drive redirection needs an absolute directory path");
     if (d.path == "/")
         return fail(ErrorCode::InvalidArgument, "refusing to redirect the filesystem root");
+#endif
     if (d.name.empty() || d.name.size() > 8 || !std::all_of(d.name.begin(), d.name.end(), [](unsigned char c) {
             return std::isalnum(c) || c == '_' || c == '-';
         }))
         return fail(ErrorCode::InvalidArgument, "drive name must be 1..8 characters of [A-Za-z0-9_-]");
+#ifdef _WIN32
+    std::error_code ec;
+    const auto status = std::filesystem::status(native, ec);
+    if (ec || !std::filesystem::exists(status))
+        return fail(ErrorCode::NotFound, "drive redirection directory does not exist");
+    if (!std::filesystem::is_directory(status))
+        return fail(ErrorCode::InvalidArgument, "drive redirection path is not a directory");
+#else
     struct stat st{};
     if (::stat(d.path.c_str(), &st) != 0)
         return fail(ErrorCode::NotFound, "drive redirection directory does not exist");
     if (!S_ISDIR(st.st_mode))
         return fail(ErrorCode::InvalidArgument, "drive redirection path is not a directory");
+#endif
     return {};
 }
 

@@ -8,8 +8,9 @@ if(NOT TARGET remotewm::transfer)
 endif()
 set(REMOTEWM_SEAMLESS_SOURCES src/types.cpp src/tracker.cpp src/host_color.cpp src/geometry.cpp src/policy.cpp src/protocol.cpp
     src/capabilities.cpp src/json_min.cpp src/frame_codec.cpp)
-if(NOT WIN32)
-  # AgentClient and its transfer connection (POSIX sockets). remotewm-host for Windows only needs the protocol codecs.
+if(NOT WIN32 OR NOT REMOTEWM_TRANSFER_PORTABLE_ONLY)
+  # AgentClient and its transfer connection (sockets via remotewm/base/net.h; the Windows controller, ADR 0016).
+  # remotewm-host for Windows (REMOTEWM_TRANSFER_PORTABLE_ONLY) only needs the protocol codecs.
   list(APPEND REMOTEWM_SEAMLESS_SOURCES src/agent_client.cpp src/agent_transfer.cpp)
 endif()
 remotewm_add_library(seamless
@@ -17,8 +18,9 @@ remotewm_add_library(seamless
   DEPS remotewm::base remotewm::transfer
   PRIVATE_DEPS ${ZLIB_LIBRARIES})
 target_include_directories(remotewm_seamless PRIVATE ${ZLIB_INCLUDE_DIRS})
-remotewm_add_test(remotewm_seamless_tests
-  SOURCES tests/tracker_test.cpp tests/host_color_test.cpp tests/geometry_test.cpp tests/policy_test.cpp
-          tests/protocol_test.cpp tests/agent_client_test.cpp tests/frame_codec_test.cpp
-          tests/protocol_v3_test.cpp tests/agent_client_v3_test.cpp tests/protocol_v4_test.cpp tests/agent_client_v4_test.cpp
-  DEPS remotewm::seamless)
+set(_seamless_tests tests/tracker_test.cpp tests/host_color_test.cpp tests/geometry_test.cpp tests/policy_test.cpp
+    tests/protocol_test.cpp tests/frame_codec_test.cpp tests/protocol_v3_test.cpp tests/protocol_v4_test.cpp)
+if(NOT WIN32)  # the agent-client tests drive fake agents over socketpair / unix sockets
+  list(APPEND _seamless_tests tests/agent_client_test.cpp tests/agent_client_v3_test.cpp tests/agent_client_v4_test.cpp)
+endif()
+remotewm_add_test(remotewm_seamless_tests SOURCES ${_seamless_tests} DEPS remotewm::seamless)

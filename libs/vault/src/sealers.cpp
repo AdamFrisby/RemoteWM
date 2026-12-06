@@ -1,5 +1,4 @@
 #include <sodium.h>
-#include <unistd.h>
 
 #include <cerrno>
 #include <cstring>
@@ -137,7 +136,9 @@ Result<SecureBuffer> PassphraseSealer::unseal() {
 }
 
 Status PassphraseSealer::erase() {
-    if (::unlink(file_.c_str()) != 0 && errno != ENOENT)
+    std::error_code ec;
+    std::filesystem::remove(file_, ec);
+    if (ec)
         return fail(ErrorCode::IoError, "unlink sealed key file");
     return {};
 }
@@ -165,17 +166,40 @@ Status MemoryKeySealer::erase() {
     return {};
 }
 
+#ifdef _WIN32
+Status probeOsKeySealer() {
+    return {};
+}
+std::unique_ptr<IKeySealer> makeOsKeySealer(const std::filesystem::path& dataDir, std::string /*vaultName*/) {
+    return std::make_unique<DpapiSealer>(dataDir / "vault.key.dpapi");
+}
+const char* osKeySealerName() noexcept {
+    return "DPAPI";
+}
+#else
+Status probeOsKeySealer() {
+    return SecretServiceSealer::probe();
+}
+std::unique_ptr<IKeySealer> makeOsKeySealer(const std::filesystem::path& /*dataDir*/, std::string vaultName) {
+    return std::make_unique<SecretServiceSealer>(std::move(vaultName));
+}
+const char* osKeySealerName() noexcept {
+    return "Secret Service";
+}
+#endif
+
 Result<std::unique_ptr<IKeySealer>> selectSealer(const SealerOptions& options) {
     switch (options.preference) {
         case SealerPreference::OsSecureStore: {
-            if (auto st = SecretServiceSealer::probe(); !st) {
+            if (auto st = probeOsKeySealer(); !st) {
                 log::warn("vault", "sealer.os_store_unavailable", {{"reason", st.error().message}});
                 return fail(st.error().code,
-                            "No OS secret store (Secret Service) is available: " + st.error().message +
+                            std::string("No OS secret store (") + osKeySealerName() +
+                                ") is available: " + st.error().message +
                                 ". Credentials will not be saved. Start a keyring service or explicitly "
                                 "enable the RemoteWM passphrase vault lock.");
             }
-            return std::make_unique<SecretServiceSealer>(options.vaultName);
+            return makeOsKeySealer(options.dataDir, options.vaultName);
         }
         case SealerPreference::Passphrase:
             if (options.passphraseKeyFile.empty() || !options.passphraseProvider) {

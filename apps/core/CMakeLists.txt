@@ -29,13 +29,19 @@ target_link_libraries(remotewm_core_lib
          remotewm::seamless remotewm::transfer remotewm::input remotewm::frame Qt6::Core Qt6::Network
   PRIVATE remotewm::build_flags)
 
-# Optional: desktop lock / sleep signals over D-Bus (compiled out when Qt6DBus is absent).
+# Desktop lock / sleep signals: WTS session + power notifications on Windows (ADR 0016); over D-Bus elsewhere
+# (compiled out when Qt6DBus is absent).
 find_package(Qt6 QUIET COMPONENTS DBus)
-if(Qt6DBus_FOUND)
+if(WIN32)
+  target_sources(remotewm_core_lib PRIVATE src/lock_watcher_win.cpp src/lock_watcher.h)
+  set_target_properties(remotewm_core_lib PROPERTIES AUTOMOC ON)
+  target_link_libraries(remotewm_core_lib PRIVATE wtsapi32 user32)
+  target_compile_definitions(remotewm_core_lib PRIVATE REMOTEWM_CORE_HAVE_LOCK_WATCHER=1)
+elseif(Qt6DBus_FOUND)
   target_sources(remotewm_core_lib PRIVATE src/lock_watcher.cpp src/lock_watcher.h)
   set_target_properties(remotewm_core_lib PROPERTIES AUTOMOC ON)
   target_link_libraries(remotewm_core_lib PRIVATE Qt6::DBus)
-  target_compile_definitions(remotewm_core_lib PRIVATE REMOTEWM_CORE_HAVE_DBUS=1)
+  target_compile_definitions(remotewm_core_lib PRIVATE REMOTEWM_CORE_HAVE_LOCK_WATCHER=1)
 else()
   message(STATUS "Qt6DBus not found: remotewm-core builds without logind/screensaver lock signals")
 endif()
@@ -53,6 +59,6 @@ if(REMOTEWM_BUILD_TESTS AND TARGET remotewm::frame AND NOT TARGET remotewm_core_
   add_subdirectory(${CMAKE_SOURCE_DIR}/tests/integration/core ${CMAKE_BINARY_DIR}/tests-integration-core)
 endif()
 # Performance / soak sanity harness (PERF-006/007), same ownership and the same guard.
-if(REMOTEWM_BUILD_TESTS AND TARGET remotewm::frame AND NOT TARGET remotewm_perf_tests)
+if(REMOTEWM_BUILD_TESTS AND TARGET remotewm::frame AND NOT TARGET remotewm_perf_tests AND NOT WIN32)
   add_subdirectory(${CMAKE_SOURCE_DIR}/tests/performance ${CMAKE_BINARY_DIR}/tests-performance)
 endif()

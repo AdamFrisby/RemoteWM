@@ -1,15 +1,12 @@
 #include "remotewm/network/address_selection.h"
 
-#include <arpa/inet.h>
-#include <ifaddrs.h>
-#include <net/if.h>
-#include <netinet/in.h>
-
 #include <algorithm>
 #include <bit>
 #include <cerrno>
 #include <charconv>
 #include <cstring>
+
+#include "remotewm/base/net.h"
 
 namespace remotewm::network {
 namespace {
@@ -44,20 +41,14 @@ std::optional<LocalSubnet> LocalSubnet::parse(const std::string& cidr) {
 }
 
 Result<std::vector<LocalSubnet>> localSubnets() {
-    ifaddrs* list = nullptr;
-    if (::getifaddrs(&list) != 0)
-        return fail(ErrorCode::IoError, std::string("getifaddrs: ") + std::strerror(errno));
+    int err = 0;
+    const auto ifaces = net::ipv4Interfaces(&err);
+    if (err != 0)
+        return fail(ErrorCode::IoError, std::string("getifaddrs: ") + net::errorText(err));
     std::vector<LocalSubnet> out;
-    for (auto* it = list; it; it = it->ifa_next) {
-        if (!it->ifa_addr || !it->ifa_netmask || it->ifa_addr->sa_family != AF_INET)
-            continue;
-        if (!(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK))
-            continue;
-        auto addr = ntohl(reinterpret_cast<const sockaddr_in*>(it->ifa_addr)->sin_addr.s_addr);
-        auto mask = ntohl(reinterpret_cast<const sockaddr_in*>(it->ifa_netmask)->sin_addr.s_addr);
-        out.push_back(LocalSubnet{addr, std::popcount(mask)});
-    }
-    ::freeifaddrs(list);
+    for (const auto& i : ifaces)
+        if (!i.loopback && i.netmask != 0)
+            out.push_back(LocalSubnet{i.address, std::popcount(i.netmask)});
     return out;
 }
 

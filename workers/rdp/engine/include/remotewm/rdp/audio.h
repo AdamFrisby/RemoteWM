@@ -102,7 +102,11 @@ void applyGainS16(std::span<std::uint8_t> pcm, float gain) noexcept;
 
 // PulseAudio / PipeWire-pulse backend (libpulse-simple). pulseBackendBuilt() is false when the
 // library was not available at build time; makePulseBackendFactory() then returns nullptr.
+// On Windows (ADR 0016) both name the WASAPI backend (makeWasapiBackendFactory), the platform's playback path.
 bool pulseBackendBuilt() noexcept;
 AudioBackendFactory makePulseBackendFactory(std::string applicationName, std::string streamName);
+#ifdef _WIN32
+AudioBackendFactory makeWasapiBackendFactory();
+#endif
 
 }  // namespace remotewm::rdp
