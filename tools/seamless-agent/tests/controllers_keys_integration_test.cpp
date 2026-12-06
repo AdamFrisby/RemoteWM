@@ -196,7 +196,9 @@ TEST_F(ControllersKeysFixture, StaticWindowsAreDeliveredInFullWhenTheirTierIsRai
         GTEST_SKIP() << "xeyes not installed";
     clients_.push_back(
         spawn({"xeyes", "-geometry", "200x130+60+60"}, display_));  // repaints only when the pointer moves
-    xtermRun("idle", "40x10+300+60", "#00ff00", "sleep 600");       // no output, no blinking cursor
+    // No output and no text cursor at all (DECTCEM off): xterm repaints its cursor cell when focus changes, which
+    // is damage this test must not see.
+    xtermRun("idle", "40x10+300+60", "#00ff00", "printf '\\033[?25l'; sleep 600");
     usleep(800 * 1000);
     connect();
     ASSERT_TRUE(until([&] {
@@ -232,7 +234,8 @@ TEST_F(ControllersKeysFixture, StaticWindowsAreDeliveredInFullWhenTheirTierIsRai
         // The window really is static: nothing but that keyframe arrives.
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
         EXPECT_EQ(sink_.frames(id), hidden.frames + 1)
-            << "the test window produced damage; the check above proved nothing";
+            << "the test window produced damage; the check above proved nothing\n"
+            << dump();
     }
 
     // The agent does this on its own (no `refresh` request involved), per controller, and a controller that
