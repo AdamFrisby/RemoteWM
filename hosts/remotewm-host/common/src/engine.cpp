@@ -213,7 +213,10 @@ struct AgentEngine::Impl {
     void updateAwareness() {
         std::vector<std::string> names;
         for (auto& c : clients)
-            if (!c->dead) names.push_back(c->label.empty() ? "controller #" + std::to_string(c->id) : c->label);
+            if (!c->dead)
+                names.push_back(!c->label.empty()         ? c->label
+                                : !c->ident.name.empty() ? c->ident.name  // v3 client name (validated by the parser)
+                                                         : "controller #" + std::to_string(c->id));
         self.controllerCount_ = names.size();
         if (names != lastAwareness) {
             lastAwareness = names;
@@ -367,7 +370,10 @@ struct AgentEngine::Impl {
             if (r.hello.version < 2) return "unsupported_version";
             client.v2 = true;
             client.version = std::min(r.hello.version, kEngineMaxVersion);
-            if (client.version >= 3) client.ident = r.hello.client;  // validated by the parser
+            if (client.version >= 3) {
+                client.ident = r.hello.client;  // validated by the parser
+                updateAwareness();              // the local user sees the client's own name, not "controller #N"
+            }
             HelloAck ack;
             ack.req = r.req;
             ack.version = client.version;

@@ -100,12 +100,12 @@ EOF
   shot) # NAME SCRIPT [extra shell args]
     name=$2; script=$3; shift 3
     in_core "$BIN/remotewm-shell" --mode desktop --size 1920x1080 --screenshot "$SHOTS/$name.png" \
-      --after-ms "${REMOTEWM_KT_AFTER_MS:-2500}" --script "$script" "$@" 2>&1 | grep "^STATE" | cut -c1-800 || true
+      --after-ms "${REMOTEWM_KT_AFTER_MS:-2500}" --script "$script" "$@" 2>&1 | grep "^STATE" | cut -c1-60000 || true
     echo "$SHOTS/$name.png" ;;
   shot-stdin) # NAME [extra shell args]
     name=$2; shift 2
     in_core "$BIN/remotewm-shell" --mode desktop --size 1920x1080 --screenshot "$SHOTS/$name.png" \
-      --after-ms "${REMOTEWM_KT_AFTER_MS:-2500}" --script - "$@" 2>&1 | grep "^STATE" | cut -c1-800 || true
+      --after-ms "${REMOTEWM_KT_AFTER_MS:-2500}" --script - "$@" 2>&1 | grep "^STATE" | cut -c1-60000 || true
     echo "$SHOTS/$name.png" ;;
   remotewm) remotewm "${@:2}" ;;
   down) docker stop "$CORE" >/dev/null 2>&1 || true ;;
