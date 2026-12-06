@@ -99,7 +99,7 @@ struct RdpConnectParams {
     SecurityPolicy security = SecurityPolicy::NlaRequired;
     std::uint32_t colorDepth = 32;     // only 32 is supported
     bool gfx = true;                   // RDPGFX pipeline (software decode)
-    bool gfxH264 = false;              // only honoured if the FreeRDP build can decode it
+    bool gfxH264 = false;              // AVC420 + AVC444(v2) caps; set it only when h264Support().available()
     bool remoteFx = true;
     bool nsCodec = true;
     bool dynamicResolution = true;     // Display Control channel
@@ -126,8 +126,10 @@ enum class ConnectionState { Idle, Connecting, Connected, Disconnecting, Disconn
 const char* toString(ConnectionState) noexcept;
 
 // Finer-grained failure class than ErrorCode, for diagnostics/UI.
+// Capability: the server refused this client's capabilities (e.g. it requires H.264 graphics). Retrying with the
+// same build/profile cannot succeed, so it is reported as non-retryable.
 enum class RdpErrorKind { None, Authentication, Network, Identity, Licence, Security, Timeout,
-                          ServerDisconnect, Cancelled, AccessDenied, Other };
+                          ServerDisconnect, Cancelled, AccessDenied, Capability, Other };
 const char* toString(RdpErrorKind) noexcept;
 
 struct RdpError {
@@ -165,6 +167,17 @@ struct PointerShape {
 };
 enum class PointerMode { Shape, Hidden, SystemDefault };
 
+// Can the linked FreeRDP decode RDPGFX H.264 (AVC420/AVC444)? `built`: FreeRDP was compiled with WITH_GFX_H264
+// (from freerdp_get_build_config()); `decoder`: an H.264 decoder context could be created at runtime (for
+// OpenH264 loaded at runtime this means libopenh264 was found). Advertising AVC without a decoder would make the
+// server send frames nobody can decode, so both are required.
+struct H264Support {
+    bool built = false;
+    bool decoder = false;
+    std::string detail;  // human readable, e.g. "WITH_GFX_H264=OFF" or "OpenH264 decoder available"
+    bool available() const noexcept { return built && decoder; }
+};
+
 struct RdpCapabilities {
     std::string freerdpVersion;
     std::string securityProtocol;  // "nla", "nla-ext", "tls", "rdp"
@@ -187,6 +200,7 @@ struct RdpCapabilities {
     bool horizontalWheel = false;
     bool extendedMouseButtons = false;
     bool remoteApp = false;          // RAIL handshake done: windows arrive as RAIL window orders
+    bool gfxH264 = false;            // AVC420/AVC444 were advertised in the RDPGFX capabilities
 };
 
 struct RdpMetrics {

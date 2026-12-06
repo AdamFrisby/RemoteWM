@@ -347,4 +347,61 @@ TEST_F(FeatureRoutingTest, ClipboardIsFetchedLazilyAndRichFormatsStayInsideOneTr
     EXPECT_EQ(g_logs.find("rich 7731"), std::string::npos) << "clipboard HTML in logs";
 }
 
+// A server that refuses this client's capabilities (KRdp 6.x against a worker whose FreeRDP cannot decode H.264:
+// the worker reports FAILED / UNSUPPORTED / retryable=false) must end OFFLINE with the explanation in last_error,
+// never in an endless "Reconnecting" loop -- whether it refuses the first attempt, right after connecting, or a
+// reconnect attempt.
+TEST_F(FeatureRoutingTest, CapabilityRefusalEndsOfflineWithTheReasonAndIsNeverRetried) {
+    subscribe();
+    auto connects = [](const std::string& rec) {
+        int n = 0;
+        for (const auto& l : recorded(rec))
+            if (l.rfind("connect ", 0) == 0) ++n;
+        return n;
+    };
+    auto refused = [&](const std::string& sid) {
+        auto s = client_->session(sid);
+        return s && s->state() == v1::SESSION_STATE_OFFLINE && s->last_error().code() == v1::ERROR_CODE_UNSUPPORTED;
+    };
+    auto expectExplained = [&](const std::string& sid) {
+        auto s = client_->session(sid);
+        ASSERT_TRUE(s.has_value());
+        EXPECT_NE(s->last_error().message().find("requires H.264 (AVC420)"), std::string::npos) << s->last_error().message();
+        EXPECT_EQ(s->reconnect_attempt(), 0u);
+    };
+
+    // 1. Refused on the very first attempt.
+    const std::string gate1 = path("refuse1"), r1 = path("r1.rec");
+    { std::ofstream(gate1) << "refuse"; }
+    auto first = addEndpoint("refuses-at-once", {{"mock.refuse_file", gate1}, {"mock.record_file", r1}});
+    const std::string s1 = connect(first);
+    ASSERT_TRUE(waitFor([&] { return refused(s1); })) << client_->session(s1)->DebugString();
+    expectExplained(s1);
+
+    // 2. Connected, then refused (KRdp closes the connection right after the graphics capability exchange).
+    const std::string r2 = path("r2.rec");
+    auto second = addEndpoint("refuses-after-connect", {{"mock.refuse_after_ms", "300"}, {"mock.record_file", r2}});
+    const std::string s2 = connect(second);
+    ASSERT_TRUE(waitFor([&] { return refused(s2); })) << client_->session(s2)->DebugString();
+    expectExplained(s2);
+
+    // 3. A dropped session whose reconnect attempt is refused stops there.
+    const std::string gate3 = path("refuse3"), r3 = path("r3.rec"), ctl3 = path("r3.ctl");
+    auto third = addEndpoint("refuses-on-reconnect", {{"mock.refuse_file", gate3}, {"mock.control_file", ctl3}, {"mock.record_file", r3}});
+    const std::string s3 = connect(third);
+    ASSERT_TRUE(client_->waitState(s3, v1::SESSION_STATE_CONNECTED_BACKGROUND));
+    { std::ofstream(gate3) << "refuse"; }
+    control(ctl3, "drop");
+    ASSERT_TRUE(waitFor([&] { return refused(s3); }, 15000)) << client_->session(s3)->DebugString();
+    EXPECT_NE(client_->session(s3)->last_error().message().find("requires H.264 (AVC420)"), std::string::npos);
+
+    // Nothing retries on its own afterwards.
+    EXPECT_FALSE(waitFor([&] { return connects(r1) > 1 || connects(r2) > 1 || connects(r3) > 2; }, 4000))
+        << connects(r1) << " " << connects(r2) << " " << connects(r3);
+    EXPECT_EQ(connects(r1), 1);
+    EXPECT_EQ(connects(r2), 1);
+    EXPECT_EQ(connects(r3), 2);
+    for (const auto& sid : {s1, s2, s3}) EXPECT_EQ(client_->session(sid)->state(), v1::SESSION_STATE_OFFLINE);
+}
+
 }  // namespace

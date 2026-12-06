@@ -33,6 +33,7 @@ const char* toString(RdpErrorKind k) noexcept {
         case RdpErrorKind::ServerDisconnect: return "server_disconnect";
         case RdpErrorKind::Cancelled: return "cancelled";
         case RdpErrorKind::AccessDenied: return "access_denied";
+        case RdpErrorKind::Capability: return "capability";
         case RdpErrorKind::Other: return "other";
     }
     return "other";
@@ -133,6 +134,20 @@ Result<SettingsPlan> buildSettingsPlan(const RdpConnectParams& p) {
     s.keyboardLayout = p.keyboardLayout;
     s.connectTimeoutMs = p.connectTimeoutMs;
     return s;
+}
+
+std::optional<GfxH264Option> parseGfxH264Option(std::string_view o) {
+    if (o.empty() || o == "auto") return GfxH264Option::Auto;
+    if (o == "off") return GfxH264Option::Off;
+    return std::nullopt;
+}
+
+GfxH264Decision decideGfxH264(GfxH264Option option, bool gfx, const H264Support& support) {
+    if (!gfx) return {false, "RDPGFX is disabled"};
+    if (option == GfxH264Option::Off) return {false, "disabled by profile option rdp.gfx_h264=off"};
+    if (!support.available())
+        return {false, support.detail.empty() ? std::string("no H.264 decoder in this FreeRDP build") : support.detail};
+    return {true, support.detail.empty() ? std::string("H.264 decoder available") : support.detail};
 }
 
 std::string normalizeFingerprint(std::string_view fp) {

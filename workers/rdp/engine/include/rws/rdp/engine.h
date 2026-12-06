@@ -135,6 +135,8 @@ public:
 
     static std::string freerdpVersion();        // runtime library version
     static std::string freerdpBuildVersion();   // headers this engine was compiled against
+    // Whether the linked FreeRDP can decode RDPGFX H.264 (probed once per process, thread-safe).
+    static H264Support h264Support();
 
     struct Impl;
 private:

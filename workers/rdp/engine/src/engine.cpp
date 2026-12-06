@@ -2,6 +2,7 @@
 // FreeRDP/WinPR objects. Pinned/tested against FreeRDP 3.33.1.
 #include "rws/rdp/engine.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -28,6 +29,7 @@
 #include <freerdp/client/rail.h>
 #include <freerdp/window.h>
 #include <freerdp/codec/color.h>
+#include <freerdp/codec/h264.h>
 #include <freerdp/crypto/certificate.h>
 #include <freerdp/error.h>
 #include <freerdp/event.h>
@@ -120,6 +122,10 @@ struct RdpEngine::Impl {
     rdpContext* ctx = nullptr;
     freerdp* instance = nullptr;
     std::optional<RdpError> overrideError;  // set by callbacks; wins over freerdp_get_last_error
+    // RDPGFX capability exchange (classifyCapabilityRefusal)
+    std::atomic<bool> gfxOpened{false}, gfxConfirmed{false};
+    std::chrono::steady_clock::time_point gfxOpenedAt{};
+    pcRdpgfxCapsConfirm gfxPrevCapsConfirm = nullptr;
     FrameBuffer dst{};
     bool gdiReady = false;
     std::uint64_t frameSeq = 0;
@@ -374,6 +380,7 @@ struct RdpEngine::Impl {
         caps.horizontalWheel = freerdp_settings_get_bool(s, FreeRDP_HasHorizontalWheel);
         caps.extendedMouseButtons = freerdp_settings_get_bool(s, FreeRDP_HasExtendedMouseEvent);
         caps.gateway = plan.gatewayEnabled;
+        caps.gfxH264 = plan.gfx && plan.gfxH264;
         caps.driveRedirection = plan.driveRedirection && driveActive.load();
         caps.driveReadOnly = caps.driveRedirection && plan.driveReadOnly;
     }
@@ -874,6 +881,13 @@ struct RdpEngine::Impl {
                 // rdpgfx (software GDI pipeline) and friends are handled by the common handler
                 freerdp_client_OnChannelConnectedEventHandler(context, e);
                 if (std::strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0) {
+                    auto* gfx = static_cast<RdpgfxClientContext*>(e->pInterface);
+                    self->gfxOpenedAt = std::chrono::steady_clock::now();
+                    self->gfxOpened.store(true);
+                    if (gfx && gfx->CapsConfirm != cbGfxCapsConfirm) {
+                        self->gfxPrevCapsConfirm = gfx->CapsConfirm;
+                        gfx->CapsConfirm = cbGfxCapsConfirm;
+                    }
                     // RemoteApp over RDPGFX: window-mapped surfaces are drawn into the desktop surface at their
                     // window's position (the classic path is not accepted by Windows 11 RemoteApp sessions).
                     if (self->plan.remoteApp)
@@ -1416,6 +1430,39 @@ struct RdpEngine::Impl {
     static UINT cbRailTaskBar(RailClientContext*, const RAIL_TASKBAR_INFO_ORDER*) { return CHANNEL_RC_OK; }
 
     // ---- RDPGFX window-mapped surfaces (RemoteApp) ----
+    static UINT cbGfxCapsConfirm(RdpgfxClientContext* gfx, const RDPGFX_CAPS_CONFIRM_PDU* pdu) {
+        rdpGdi* gdi = gfx ? static_cast<rdpGdi*>(gfx->custom) : nullptr;
+        Impl* self = gdi ? of(gdi->context) : nullptr;
+        if (!self) return CHANNEL_RC_OK;
+        self->gfxConfirmed.store(true);
+        if (pdu && pdu->capsSet)
+            log::info(kLog, "rdp.gfx_caps_confirm", {{"version", static_cast<std::uint64_t>(pdu->capsSet->version)},
+                                                     {"flags", static_cast<std::uint64_t>(pdu->capsSet->flags)},
+                                                     {"h264_offered", self->plan.gfxH264}});
+        return self->gfxPrevCapsConfirm ? self->gfxPrevCapsConfirm(gfx, pdu) : CHANNEL_RC_OK;
+    }
+
+    // FreeRDP last error -> RdpError, with capability refusals (non-retryable) recognised first.
+    RdpError mapDisconnect(UINT32 code) {
+        GfxNegotiation g;
+        g.channelOpened = gfxOpened.load();
+        g.capsConfirmed = gfxConfirmed.load();
+        g.offeredH264 = plan.gfx && plan.gfxH264;
+        g.h264Available = RdpEngine::h264Support().available();
+        if (g.channelOpened) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - gfxOpenedAt).count();
+            g.msSinceChannelOpen = static_cast<std::uint32_t>(std::clamp<long long>(ms, 0, 0x7fffffff));
+        }
+        if (auto r = classifyCapabilityRefusal(code, g)) {
+            log::warn(kLog, "rdp.capability_refused", {{"code", static_cast<std::uint64_t>(code)},
+                                                       {"gfx_confirmed", g.capsConfirmed},
+                                                       {"ms_after_gfx_open", static_cast<std::uint64_t>(g.msSinceChannelOpen)},
+                                                       {"h264_offered", g.offeredH264}});
+            return *r;
+        }
+        return mapFreeRdpError(code);
+    }
+
     static UINT cbGfxWindowUpdate(RdpgfxClientContext* gfx, gdiGfxSurface* surface) {
         rdpGdi* gdi = gfx ? static_cast<rdpGdi*>(gfx->custom) : nullptr;
         Impl* self = gdi ? of(gdi->context) : nullptr;
@@ -1909,7 +1956,7 @@ struct RdpEngine::Impl {
                     err = RdpError{{ErrorCode::Cancelled, "stopped"}, RdpErrorKind::Cancelled, code};
                 else if (code == FREERDP_ERROR_SUCCESS)
                     err = RdpError{{ErrorCode::Unavailable, "connect failed"}, RdpErrorKind::Network, 0};
-                else err = mapFreeRdpError(code);
+                else err = mapDisconnect(code);
             } else {
                 connected = true;
             }
@@ -1949,7 +1996,7 @@ struct RdpEngine::Impl {
                     if (overrideError) err = overrideError;
                     else if (code == FREERDP_ERROR_SUCCESS)
                         err = RdpError{{ErrorCode::Unavailable, "connection lost"}, RdpErrorKind::Network, 0};
-                    else err = mapFreeRdpError(code);
+                    else err = mapDisconnect(code);
                     break;
                 }
             }
@@ -1958,7 +2005,7 @@ struct RdpEngine::Impl {
                 err = code == FREERDP_ERROR_SUCCESS
                           ? RdpError{{ErrorCode::Unavailable, "session ended by server"},
                                      RdpErrorKind::ServerDisconnect, 0}
-                          : mapFreeRdpError(code);
+                          : mapDisconnect(code);
             }
             updateByteStats();
             state.store(ConnectionState::Disconnecting);
@@ -2421,5 +2468,34 @@ Status RdpEngine::railMoveWindow(std::uint32_t windowId, const Rect& visible) {
 
 std::string RdpEngine::freerdpVersion() { return cstr(freerdp_get_version_string()); }
 std::string RdpEngine::freerdpBuildVersion() { return FREERDP_VERSION_FULL; }
+
+H264Support RdpEngine::h264Support() {
+    static const H264Support probed = [] {
+        H264Support r;
+        // WITH_GFX_H264 gates the AVC caps in rdpgfx and the decode path in gdi/gfx.c; it is not in the installed
+        // headers, only in the library's build configuration string.
+        const std::string cfg = cstr(freerdp_get_build_config());
+        r.built = cfg.find("WITH_GFX_H264=ON") != std::string::npos;
+        if (!r.built) {
+            r.detail = "FreeRDP " + cstr(freerdp_get_version_string()) + " built without H.264 (WITH_GFX_H264=OFF)";
+            return r;
+        }
+        // Creating a decoder context runs the subsystem probe (for OpenH264 loaded at runtime: dlopen of
+        // libopenh264); it is cheap and has no side effects beyond that.
+        if (H264_CONTEXT* h = h264_context_new(FALSE)) {
+            r.decoder = true;
+            h264_context_free(h);
+            r.detail = "FreeRDP " + cstr(freerdp_get_version_string()) + " with an H.264 decoder";
+            if (cfg.find("WITH_OPENH264_LOADING=ON") != std::string::npos) r.detail += " (OpenH264, loaded at runtime)";
+            else if (cfg.find("WITH_OPENH264=") != std::string::npos && cfg.find("WITH_OPENH264=OFF") == std::string::npos)
+                r.detail += " (OpenH264)";
+        } else {
+            r.detail = "FreeRDP " + cstr(freerdp_get_version_string()) +
+                       " built with H.264 but no decoder could be created (libopenh264 not found?)";
+        }
+        return r;
+    }();
+    return probed;
+}
 
 }  // namespace rws::rdp

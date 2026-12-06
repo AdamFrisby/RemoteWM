@@ -1,9 +1,21 @@
 # workers/rdp: FreeRDP 3 engine (design §25). All FreeRDP API use is confined to engine/src.
 find_package(PkgConfig REQUIRED)
+# Optional FreeRDP from a private prefix instead of the distro packages, e.g. the H.264-capable build made by
+# scripts/freerdp-h264.sh (README "H.264"). Its lib/ is put into the RPATH of everything linking FreeRDP here,
+# so the worker runs against that prefix without LD_LIBRARY_PATH.
+set(RWS_FREERDP_PREFIX "" CACHE PATH "FreeRDP 3 install prefix to use instead of the system FreeRDP (empty = pkg-config default)")
+if(RWS_FREERDP_PREFIX)
+  if(NOT EXISTS "${RWS_FREERDP_PREFIX}/lib/pkgconfig/freerdp3.pc")
+    message(FATAL_ERROR "RWS_FREERDP_PREFIX=${RWS_FREERDP_PREFIX}: lib/pkgconfig/freerdp3.pc not found")
+  endif()
+  set(ENV{PKG_CONFIG_PATH} "${RWS_FREERDP_PREFIX}/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+  set(CMAKE_BUILD_RPATH "${RWS_FREERDP_PREFIX}/lib" ${CMAKE_BUILD_RPATH})
+  set(CMAKE_INSTALL_RPATH "${RWS_FREERDP_PREFIX}/lib" ${CMAKE_INSTALL_RPATH})
+endif()
 if(NOT TARGET PkgConfig::RWS_FREERDP)
   pkg_check_modules(RWS_FREERDP REQUIRED IMPORTED_TARGET GLOBAL freerdp3 freerdp-client3 winpr3)
 endif()
-message(STATUS "rws rdp: FreeRDP ${RWS_FREERDP_freerdp3_VERSION}")
+message(STATUS "rws rdp: FreeRDP ${RWS_FREERDP_freerdp3_VERSION} (${RWS_FREERDP_freerdp3_PREFIX})")
 add_subdirectory(engine)
 add_subdirectory(tools)
 add_subdirectory(worker)

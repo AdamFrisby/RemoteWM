@@ -1,7 +1,7 @@
 // rws-rdp-dump: diagnostic client for the RDP engine (design M0.1).
 //   rws-rdp-dump <host> <port> <user> [--domain D] [--seconds N] [--out file.ppm]
 //                [--security nla|any|tls] [--pin SHA256HEX | --tofu] [--size WxH]
-//                [--type TEXT] [--click X,Y] [--verbose]
+//                [--type TEXT] [--click X,Y] [--verbose] [--h264 auto|off]
 // The password is read from stdin (no echo on a TTY). It is never accepted on argv or env.
 #include <termios.h>
 #include <unistd.h>
@@ -18,6 +18,7 @@
 
 #include "rws/base/log.h"
 #include "rws/rdp/engine.h"
+#include "rws/rdp/logic.h"
 
 using namespace rws;
 using namespace rws::rdp;
@@ -92,6 +93,7 @@ int main(int argc, char** argv) {
     bool tofu = false, verbose = false;
     int clickX = -1, clickY = -1;
     unsigned resizeW = 0, resizeH = 0;
+    GfxH264Option h264 = GfxH264Option::Auto;
     for (int i = 4; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -102,6 +104,7 @@ int main(int argc, char** argv) {
         else if (a == "--tofu") tofu = true;
         else if (a == "--verbose") verbose = true;
         else if (a == "--type") typeText = next();
+        else if (a == "--h264") h264 = parseGfxH264Option(next()).value_or(GfxH264Option::Auto);
         else if (a == "--security") {
             const std::string v = next();
             p.security = v == "tls" ? SecurityPolicy::TlsOnly : v == "any" ? SecurityPolicy::NlaOrTls : SecurityPolicy::NlaRequired;
@@ -197,6 +200,11 @@ int main(int argc, char** argv) {
     player.setMuted(false);
 
     RdpEngine engine(sink, cb, p.audioPlayback ? &player : nullptr);
+    {
+        const auto d = decideGfxH264(h264, p.gfx, RdpEngine::h264Support());
+        p.gfxH264 = d.enable;
+        std::printf("h264 advertised=%d (%s)\n", d.enable ? 1 : 0, d.reason.c_str());
+    }
     if (auto s = engine.start(p); !s) {
         std::fprintf(stderr, "start failed: %s: %s\n", rws::toString(s.error().code), s.error().message.c_str());
         return 2;
@@ -207,9 +215,9 @@ int main(int argc, char** argv) {
     if (st == 1) {
         const auto c = engine.capabilities();
         std::printf("connected freerdp=%s security=%s desktop=%ux%u gfx=%d disp=%d clipboard=%d suppress=%d audio=%d "
-                    "relmouse=%d unicode=%d\n", c.freerdpVersion.c_str(), c.securityProtocol.c_str(), c.desktopWidth,
+                    "relmouse=%d unicode=%d h264=%d\n", c.freerdpVersion.c_str(), c.securityProtocol.c_str(), c.desktopWidth,
                     c.desktopHeight, c.gfxPipeline, c.dynamicResolution, c.clipboardText, c.suppressOutput, c.audioPlayback,
-                    c.relativeMouse, c.unicodeInput);
+                    c.relativeMouse, c.unicodeInput, c.gfxH264);
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         if (clickX >= 0) {
             const auto x = static_cast<std::uint16_t>(clickX), y = static_cast<std::uint16_t>(clickY);

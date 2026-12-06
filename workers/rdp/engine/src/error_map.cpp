@@ -79,4 +79,30 @@ RdpError mapFreeRdpError(std::uint32_t code) {
     return mk(ErrorCode::ProtocolError, RdpErrorKind::Other, "RDP protocol error");
 }
 
+std::optional<RdpError> classifyCapabilityRefusal(std::uint32_t code, const GfxNegotiation& gfx) {
+    if (GET_FREERDP_ERROR_CLASS(code) != FREERDP_ERROR_ERRINFO_CLASS) return std::nullopt;
+    const std::uint32_t info = GET_FREERDP_ERROR_TYPE(code);
+    const bool graphicsRefused = info == ERRINFO_GRAPHICS_MODE_NOT_SUPPORTED || info == ERRINFO_GRAPHICS_SUBSYSTEM_FAILED;
+    const bool refusedAfterCaps = info == ERRINFO_RPC_INITIATED_DISCONNECT && gfx.channelOpened && !gfx.capsConfirmed &&
+                                  !gfx.offeredH264 && gfx.msSinceChannelOpen <= kGfxRefusalWindowMs;
+    if (!graphicsRefused && !refusedAfterCaps) return std::nullopt;
+    std::string msg;
+    if (gfx.offeredH264) {
+        msg = "the server refused this client's graphics capabilities";
+    } else if (gfx.h264Available) {
+        msg = "the server requires H.264 (AVC420) graphics, which is disabled for this connection "
+              "(protocol option rdp.gfx_h264=off)";
+    } else {
+        msg = "the server requires H.264 (AVC420) graphics, which this build cannot decode "
+              "(FreeRDP without an H.264 decoder)";
+    }
+    if (refusedAfterCaps) msg += ": it closed the connection right after the graphics capability exchange";
+    if (const char* name = freerdp_get_last_error_name(code)) {
+        msg += " (";
+        msg += name;
+        msg += ")";
+    }
+    return RdpError{Error{ErrorCode::Unsupported, std::move(msg)}, RdpErrorKind::Capability, code};
+}
+
 }  // namespace rws::rdp

@@ -162,8 +162,38 @@ private:
     Clock::time_point lastSent_{};
 };
 
+// ---- H.264 (RDPGFX AVC420 / AVC444) ----
+// Protocol option `rdp.gfx_h264`: "auto" (default, also "") advertises H.264 when the linked FreeRDP can decode
+// it; "off" never does. Anything else is invalid (nullopt; the worker falls back to auto and logs it).
+enum class GfxH264Option { Off, Auto };
+std::optional<GfxH264Option> parseGfxH264Option(std::string_view option);
+struct GfxH264Decision {
+    bool enable = false;
+    std::string reason;  // for logs / diagnostics
+};
+GfxH264Decision decideGfxH264(GfxH264Option option, bool gfx, const H264Support& support);
+
 // ---- error mapping ----
 RdpError mapFreeRdpError(std::uint32_t freerdpLastError);
+
+// What the client knows about the RDPGFX capability exchange when the connection ends.
+struct GfxNegotiation {
+    bool channelOpened = false;      // the server opened the RDPGFX channel (our CapsAdvertise was sent)
+    bool capsConfirmed = false;      // the server answered with CapsConfirm
+    bool offeredH264 = false;        // our CapsAdvertise contained AVC420/AVC444
+    bool h264Available = false;      // this build could have offered H.264 (decoder present)
+    std::uint32_t msSinceChannelOpen = 0;  // time from the channel opening to the disconnect
+};
+inline constexpr std::uint32_t kGfxRefusalWindowMs = 10000;
+// Disconnects that are a capability refusal (retrying with the same client cannot succeed) become
+// RdpErrorKind::Capability / ErrorCode::Unsupported with an explanation; everything else -> nullopt (keep the
+// mapFreeRdpError result, which may be retryable). Deliberately narrow:
+//   * ERRINFO_GRAPHICS_MODE_NOT_SUPPORTED / ERRINFO_GRAPHICS_SUBSYSTEM_FAILED;
+//   * ERRINFO_RPC_INITIATED_DISCONNECT within kGfxRefusalWindowMs of the RDPGFX channel opening, with no
+//     CapsConfirm and no H.264 in our CapsAdvertise: a server that confirms none of the advertised versions
+//     8.0 .. 10.7 and drops the client is refusing them (KRdp 6.x: "Client does not support H.264 in YUV420
+//     mode!"). A server-side disconnect at any other time stays retryable.
+std::optional<RdpError> classifyCapabilityRefusal(std::uint32_t freerdpLastError, const GfxNegotiation& gfx);
 const char* securityProtocolName(std::uint32_t selectedProtocol) noexcept;
 
 }  // namespace rws::rdp

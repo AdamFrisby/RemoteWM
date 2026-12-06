@@ -414,6 +414,17 @@ private:
             auto it = c.protocol_options().find("rdp.audio");
             p.audioPlayback = audio_ != nullptr && !(it != c.protocol_options().end() && it->second == "off");
         }
+        // H.264 (RDPGFX AVC420/AVC444): protocol option rdp.gfx_h264=auto (default) | off. "auto" advertises it only
+        // when the linked FreeRDP has a decoder (Ubuntu's FreeRDP has none; see README "H.264").
+        {
+            auto it = c.protocol_options().find("rdp.gfx_h264");
+            const std::string v = it == c.protocol_options().end() ? std::string() : it->second;
+            auto opt = rdp::parseGfxH264Option(v);
+            if (!opt) log::warn(kLog, "worker.option_ignored", {{"option", "rdp.gfx_h264"}, {"reason", "expected auto|off"}});
+            const auto d = rdp::decideGfxH264(opt.value_or(rdp::GfxH264Option::Auto), p.gfx, RdpEngine::h264Support());
+            p.gfxH264 = d.enable;
+            log::info(kLog, "worker.gfx_h264", {{"enabled", d.enable}, {"reason", d.reason}});
+        }
         audioPolicy_ = c.audio_policy();
         tier_ = c.initial_visibility();
         if (audio_) audio_->reset();
@@ -639,6 +650,8 @@ private:
                 destroySurfaceAndAnnounce();
                 heldButtons_ = 0;
                 if (e) {
+                    // Capability refusals (e.g. a server that requires H.264) are never retryable: the next attempt
+                    // would advertise the same capabilities.
                     const bool retry = e->kind == rdp::RdpErrorKind::Network || e->kind == rdp::RdpErrorKind::Timeout ||
                                        e->kind == rdp::RdpErrorKind::ServerDisconnect;
                     if (e->error.code == ErrorCode::ProtocolError || e->error.code == ErrorCode::ResourceExhausted) {
@@ -1609,7 +1622,9 @@ int main(int argc, char** argv) {
         else if (a == "--allow-inline-credentials" || a == "--test-allow-inline-credential") options.allowInlineCredentials = true;
         else if (a == "--forbid-inline-credentials" || a == "--no-inline-credentials") options.allowInlineCredentials = false;
         else if (a == "--version") {
-            std::printf("rws-rdp-worker %s (FreeRDP %s)\n", kWorkerVersion, RdpEngine::freerdpVersion().c_str());
+            const auto h264 = RdpEngine::h264Support();
+            std::printf("rws-rdp-worker %s (FreeRDP %s)\nh264: %s (%s)\n", kWorkerVersion, RdpEngine::freerdpVersion().c_str(),
+                        h264.available() ? "available" : "unavailable", h264.detail.c_str());
             return 0;
         } else {
             std::fputs(usage, stderr);
@@ -1637,6 +1652,10 @@ int main(int argc, char** argv) {
     if (bad) {
         std::fprintf(stderr, "rws-rdp-worker: invalid token on stdin\n");
         return 2;
+    }
+    {
+        const auto h264 = RdpEngine::h264Support();
+        log::info(kLog, "worker.h264_support", {{"available", h264.available()}, {"detail", h264.detail}});
     }
     Worker worker(*session, ipcPath, std::move(token), options);
     return worker.run();

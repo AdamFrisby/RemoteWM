@@ -276,6 +276,125 @@ TEST(ErrorMap, Classes) {
     EXPECT_EQ(e.error.message.find("password"), std::string::npos);
 }
 
+// ---- H.264 (RDPGFX AVC420/AVC444) ----
+TEST(GfxH264, OptionParsing) {
+    EXPECT_EQ(parseGfxH264Option(""), GfxH264Option::Auto);
+    EXPECT_EQ(parseGfxH264Option("auto"), GfxH264Option::Auto);
+    EXPECT_EQ(parseGfxH264Option("off"), GfxH264Option::Off);
+    EXPECT_FALSE(parseGfxH264Option("on").has_value());
+    EXPECT_FALSE(parseGfxH264Option("OFF").has_value());
+    EXPECT_FALSE(parseGfxH264Option("yes").has_value());
+}
+
+TEST(GfxH264, Decision) {
+    const H264Support none{false, false, "FreeRDP 3.33.1 built without H.264 (WITH_GFX_H264=OFF)"};
+    const H264Support noLib{true, false, "no decoder"};
+    const H264Support ok{true, true, "OpenH264"};
+    EXPECT_FALSE(none.available());
+    EXPECT_FALSE(noLib.available());  // built with H.264 but libopenh264 missing: never advertise AVC
+    EXPECT_TRUE(ok.available());
+    auto d = decideGfxH264(GfxH264Option::Auto, true, ok);
+    EXPECT_TRUE(d.enable);
+    EXPECT_FALSE(decideGfxH264(GfxH264Option::Off, true, ok).enable);
+    EXPECT_NE(decideGfxH264(GfxH264Option::Off, true, ok).reason.find("rdp.gfx_h264=off"), std::string::npos);
+    EXPECT_FALSE(decideGfxH264(GfxH264Option::Auto, false, ok).enable);  // no RDPGFX, no AVC
+    d = decideGfxH264(GfxH264Option::Auto, true, none);
+    EXPECT_FALSE(d.enable);
+    EXPECT_EQ(d.reason, none.detail);
+    EXPECT_FALSE(decideGfxH264(GfxH264Option::Auto, true, noLib).enable);
+}
+
+TEST(GfxH264, PlanCarriesDecision) {
+    auto p = good();
+    p.gfxH264 = true;
+    EXPECT_TRUE(buildSettingsPlan(p)->gfxH264);
+    p.gfx = false;
+    EXPECT_FALSE(buildSettingsPlan(p)->gfxH264);
+}
+
+TEST(GfxH264, ProbeIsConsistentWithLinkedFreeRdp) {
+    // Whatever FreeRDP the tests link: the probe is stable and only "available" when both halves are true.
+    const auto a = RdpEngine::h264Support();
+    const auto b = RdpEngine::h264Support();
+    EXPECT_EQ(a.built, b.built);
+    EXPECT_EQ(a.decoder, b.decoder);
+    EXPECT_FALSE(a.detail.empty());
+    if (!a.built) EXPECT_FALSE(a.decoder);
+}
+
+// ---- capability refusals: terminal, explained, never retried ----
+static GfxNegotiation krdpRefusal() {  // what KRdp 6.6 does to a client without AVC420
+    GfxNegotiation g;
+    g.channelOpened = true;
+    g.capsConfirmed = false;
+    g.offeredH264 = false;
+    g.h264Available = false;
+    g.msSinceChannelOpen = 6;
+    return g;
+}
+
+TEST(CapabilityRefusal, KrdpWithoutH264IsTerminal) {
+    const auto code = MAKE_FREERDP_ERROR(ERRINFO, ERRINFO_RPC_INITIATED_DISCONNECT);
+    // Without the gfx context this is an ordinary (retryable) server disconnect.
+    EXPECT_EQ(mapFreeRdpError(code).kind, RdpErrorKind::ServerDisconnect);
+    auto r = classifyCapabilityRefusal(code, krdpRefusal());
+    ASSERT_TRUE(r.has_value());
+    EXPECT_EQ(r->kind, RdpErrorKind::Capability);
+    EXPECT_EQ(r->error.code, ErrorCode::Unsupported);  // not PermissionDenied (core would ask for credentials)
+    EXPECT_EQ(r->freerdpCode, code);
+    EXPECT_NE(r->error.message.find("requires H.264 (AVC420)"), std::string::npos);
+    EXPECT_NE(r->error.message.find("cannot decode"), std::string::npos);
+    EXPECT_NE(r->error.message.find("ERRINFO_RPC_INITIATED_DISCONNECT"), std::string::npos);
+    EXPECT_STREQ(toString(r->kind), "capability");
+    // H.264 could have been offered but the profile turned it off: the message says so.
+    auto g = krdpRefusal();
+    g.h264Available = true;
+    r = classifyCapabilityRefusal(code, g);
+    ASSERT_TRUE(r.has_value());
+    EXPECT_NE(r->error.message.find("rdp.gfx_h264=off"), std::string::npos);
+}
+
+TEST(CapabilityRefusal, ExplicitGraphicsErrorInfo) {
+    GfxNegotiation g;  // even without any gfx context
+    for (std::uint32_t info : {ERRINFO_GRAPHICS_SUBSYSTEM_FAILED, ERRINFO_GRAPHICS_MODE_NOT_SUPPORTED}) {
+        auto r = classifyCapabilityRefusal(MAKE_FREERDP_ERROR(ERRINFO, info), g);
+        ASSERT_TRUE(r.has_value()) << info;
+        EXPECT_EQ(r->kind, RdpErrorKind::Capability);
+        EXPECT_EQ(r->error.code, ErrorCode::Unsupported);
+    }
+    g.offeredH264 = true;
+    auto r = classifyCapabilityRefusal(MAKE_FREERDP_ERROR(ERRINFO, ERRINFO_GRAPHICS_SUBSYSTEM_FAILED), g);
+    ASSERT_TRUE(r.has_value());
+    EXPECT_NE(r->error.message.find("refused this client's graphics capabilities"), std::string::npos);
+    // A failed graphics reset may be transient: stays retryable.
+    EXPECT_FALSE(classifyCapabilityRefusal(MAKE_FREERDP_ERROR(ERRINFO, ERRINFO_GRAPHICS_SUBSYSTEM_RESET_FAILED), g));
+}
+
+TEST(CapabilityRefusal, OrdinaryDisconnectsStayRetryable) {
+    const auto rpc = MAKE_FREERDP_ERROR(ERRINFO, ERRINFO_RPC_INITIATED_DISCONNECT);
+    auto g = krdpRefusal();
+    g.capsConfirmed = true;  // the server accepted our caps: an admin/user disconnect later on
+    EXPECT_FALSE(classifyCapabilityRefusal(rpc, g));
+    g = krdpRefusal();
+    g.msSinceChannelOpen = kGfxRefusalWindowMs + 1;  // long after the exchange
+    EXPECT_FALSE(classifyCapabilityRefusal(rpc, g));
+    g = krdpRefusal();
+    g.channelOpened = false;  // no RDPGFX at all (e.g. classic path) -> nothing to blame on caps
+    EXPECT_FALSE(classifyCapabilityRefusal(rpc, g));
+    g = krdpRefusal();
+    g.offeredH264 = true;  // we did offer H.264: not this refusal
+    EXPECT_FALSE(classifyCapabilityRefusal(rpc, g));
+    // Other disconnect reasons are never capability refusals, whatever the gfx state.
+    for (std::uint32_t code : {static_cast<std::uint32_t>(FREERDP_ERROR_RPC_INITIATED_LOGOFF),
+                               static_cast<std::uint32_t>(FREERDP_ERROR_DISCONNECTED_BY_OTHER_CONNECTION),
+                               static_cast<std::uint32_t>(FREERDP_ERROR_RPC_INITIATED_DISCONNECT_BY_USER),
+                               static_cast<std::uint32_t>(FREERDP_ERROR_LOGOFF_BY_USER),
+                               static_cast<std::uint32_t>(FREERDP_ERROR_CONNECT_TRANSPORT_FAILED),
+                               static_cast<std::uint32_t>(FREERDP_ERROR_SUCCESS),
+                               static_cast<std::uint32_t>(MAKE_FREERDP_ERROR(ERRINFO, 0x102))})
+        EXPECT_FALSE(classifyCapabilityRefusal(code, krdpRefusal())) << code;
+}
+
 TEST(ErrorMap, SecurityNames) {
     EXPECT_STREQ(securityProtocolName(0), "rdp");
     EXPECT_STREQ(securityProtocolName(1), "tls");

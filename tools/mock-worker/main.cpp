@@ -9,6 +9,9 @@
 //   mock.crash_after_ms          abort() this long after connecting
 //   mock.drop_after_ms           drop the simulated transport (DISCONNECTED, retryable) after this long
 //   mock.unreachable_file        while this file exists every connect fails UNAVAILABLE/retryable (rebooting host)
+//   mock.refuse_file             while this file exists every connect fails UNSUPPORTED, NOT retryable (a server that
+//                                refuses this client's capabilities, e.g. RDP without H.264 against KRdp)
+//   mock.refuse_after_ms         connect, then fail UNSUPPORTED / not retryable this long after connecting
 //   mock.audio=1                 report audio playback capability
 //   mock.caps_protocol=vnc|rdp   protocol reported in the capability snapshot (default fake)
 //   mock.remote_lock_after_ms    report RemoteSessionLocked{true} this long after connecting
@@ -511,6 +514,11 @@ private:
             state(v1::WORKER_CONNECTION_STATE_FAILED, v1::ERROR_CODE_UNAVAILABLE, "host unreachable (simulated)", true);
             return;
         }
+        if (const std::string gate = opt("mock.refuse_file"); !gate.empty() && QFile::exists(QString::fromStdString(gate))) {
+            phase_ = Phase::Idle;
+            state(v1::WORKER_CONNECTION_STATE_FAILED, v1::ERROR_CODE_UNSUPPORTED, kRefusal, false);
+            return;
+        }
         if (fp.empty()) {
             beginAuth();
             return;
@@ -638,8 +646,16 @@ private:
                 state(v1::WORKER_CONNECTION_STATE_DISCONNECTED, v1::ERROR_CODE_UNAVAILABLE, "simulated transport drop", true);
             });
             scriptTimer_.start(std::atoi(d.c_str()));
+        } else if (const std::string r = opt("mock.refuse_after_ms"); !r.empty()) {
+            connect(&scriptTimer_, &QTimer::timeout, this, [this] {
+                teardown(true);
+                state(v1::WORKER_CONNECTION_STATE_FAILED, v1::ERROR_CODE_UNSUPPORTED, kRefusal, false);
+            });
+            scriptTimer_.start(std::atoi(r.c_str()));
         }
     }
+    static constexpr const char* kRefusal =
+        "the server requires H.264 (AVC420) graphics, which this build cannot decode (simulated)";
 
     void applyTier() {
         if (phase_ != Phase::Connected) return;
