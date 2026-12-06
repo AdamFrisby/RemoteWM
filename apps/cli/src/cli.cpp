@@ -2033,6 +2033,277 @@ R<void> cmdPlacement(Ctx& c, const std::string& verb) {
     return {};
 }
 
+// ---------------------------------------------------------------- file transfers (ADR 0012)
+
+std::string str(v1::TransferState v) { return enumStr(v1::TransferState_Name(v), "TRANSFER_STATE_"); }
+std::string str(v1::TransferDirection v) { return enumStr(v1::TransferDirection_Name(v), "TRANSFER_DIRECTION_"); }
+
+std::string sizeHuman(std::uint64_t b) {
+    const char* units[] = {"B", "KB", "MB", "GB", "TB"};
+    double v = static_cast<double>(b);
+    int u = 0;
+    while (v >= 1000.0 && u < 4) {
+        v /= 1000.0;
+        ++u;
+    }
+    char buf[32];
+    if (u == 0) std::snprintf(buf, sizeof buf, "%llu B", static_cast<unsigned long long>(b));
+    else std::snprintf(buf, sizeof buf, "%.1f %s", v, units[u]);
+    return buf;
+}
+
+bool transferFinished(v1::TransferState s) {
+    return s == v1::TRANSFER_STATE_COMPLETE || s == v1::TRANSFER_STATE_FAILED || s == v1::TRANSFER_STATE_CANCELLED ||
+           s == v1::TRANSFER_STATE_REFUSED;
+}
+
+QJsonObject transferJson(const v1::Transfer& t) {
+    auto party = [](const v1::TransferParty& p) {
+        return QJsonObject{{"endpoint_id", jid(p.endpoint_id())}, {"session_id", jid(p.session_id())}, {"name", qs(p.name())},
+                           {"window_id", static_cast<double>(p.window_id())}, {"window_title", qs(p.window_title())},
+                           {"zone", qs(p.zone())}, {"tier", qs(p.tier())}};
+    };
+    QJsonArray paths;
+    for (const auto& p : t.local_paths()) paths.push_back(qs(p));
+    return QJsonObject{{"id", qs(t.id_hex())},
+                       {"direction", qs(str(t.direction()))},
+                       {"source", party(t.source())},
+                       {"target", party(t.target())},
+                       {"mechanism", qs(t.mechanism())},
+                       {"files", static_cast<int>(t.file_count())},
+                       {"directories", static_cast<int>(t.directory_count())},
+                       {"total_bytes", static_cast<double>(t.total_bytes())},
+                       {"first_name", qs(t.first_name())},
+                       {"state", qs(str(t.state()))},
+                       {"state_detail", qs(t.state_detail())},
+                       {"bytes_done", static_cast<double>(t.bytes_done())},
+                       {"files_done", static_cast<int>(t.files_done())},
+                       {"rate_bytes_per_s", static_cast<double>(t.rate_bytes_per_s())},
+                       {"eta_ms", static_cast<double>(t.eta_ms())},
+                       {"error", qs(t.error())},
+                       {"error_text", qs(t.error_text())},
+                       {"local_paths", paths},
+                       {"staging_dir", qs(t.staging_dir())},
+                       {"drop", QJsonObject{{"x", t.drop_x()}, {"y", t.drop_y()}}},
+                       {"lazy", t.lazy()},
+                       {"auto_paste", t.auto_paste()},
+                       {"remote_reads", static_cast<double>(t.remote_reads())},
+                       {"confirmation_text", qs(t.confirmation_text())},
+                       {"source_transfer_id", t.source_transfer_id().size() == 16 ? qs(QByteArray::fromStdString(t.source_transfer_id()).toHex().toStdString()) : QString()}};
+}
+
+std::string transferLine(const v1::Transfer& t) {
+    std::string s = t.id_hex().substr(0, 8) + "  " + str(t.state());
+    if (t.total_bytes()) s += "  " + sizeHuman(t.bytes_done()) + "/" + sizeHuman(t.total_bytes());
+    if (t.rate_bytes_per_s()) s += "  " + sizeHuman(t.rate_bytes_per_s()) + "/s";
+    if (t.eta_ms() > 0) s += "  ETA " + std::to_string((t.eta_ms() + 999) / 1000) + " s";
+    if (!t.state_detail().empty()) s += "  (" + t.state_detail() + ")";
+    return s;
+}
+
+R<std::vector<v1::Transfer>> listTransfers(Ctx& c, bool all) {
+    RWS_CHECK(c.ensureCore());
+    v1::ClientToCore req;
+    req.mutable_list_transfers()->set_include_finished(all);
+    RWS_TRY(resp, c.core->call(req, "transfer list"));
+    return std::vector<v1::Transfer>(resp->list_transfers().transfers().begin(), resp->list_transfers().transfers().end());
+}
+
+// A transfer by (a prefix of) its 32-hex id.
+R<v1::Transfer> resolveTransfer(Ctx& c, const QString& ref) {
+    RWS_TRY(all, listTransfers(c, true));
+    const std::string r = ref.toLower().toStdString();
+    if (r.size() < 4) return bad(kExitUsage, "usage", "give at least 4 hex digits of the transfer id");
+    std::vector<v1::Transfer> hits;
+    for (const auto& t : *all)
+        if (t.id_hex().rfind(r, 0) == 0) hits.push_back(t);
+    if (hits.empty()) return bad(kExitNotFound, "not-found", "no transfer " + r);
+    if (hits.size() > 1) return bad(kExitAmbiguous, "ambiguous", "several transfers start with " + r);
+    return hits.front();
+}
+
+R<std::pair<int, int>> parsePoint(const QString& s) {
+    const auto parts = s.split(',');
+    bool okx = false, oky = false;
+    if (parts.size() != 2) return usageError("--at expects x,y");
+    const int x = parts[0].toInt(&okx), y = parts[1].toInt(&oky);
+    if (!okx || !oky) return usageError("--at expects x,y");
+    return std::pair<int, int>{x, y};
+}
+
+// Follows transfer_changed events until the transfer ends (or the timeout). Progress goes to stderr.
+R<void> followTransfer(Ctx& c, v1::Transfer t, int timeoutMs) {
+    QElapsedTimer timer;
+    timer.start();
+    std::string last;
+    auto show = [&](const v1::Transfer& x) {
+        const std::string line = transferLine(x);
+        if (!c.json && line != last) c.err() << line << '\n';
+        last = line;
+        if (x.state() == v1::TRANSFER_STATE_AWAITING_CONFIRMATION && !c.json)
+            c.err() << "  " << x.confirmation_text() << "\n  confirm in the shell or with `rws transfer confirm " << x.id_hex().substr(0, 8)
+                    << "` (`--deny` to refuse)\n";
+    };
+    show(t);
+    while (!transferFinished(t.state())) {
+        const int left = timeoutMs - static_cast<int>(timer.elapsed());
+        if (left <= 0) return bad(kExitTimeout, "timeout", "transfer " + t.id_hex().substr(0, 8) + " still " + str(t.state()));
+        RWS_TRY(ev, c.core->nextEvent(std::min(left, 1000)));
+        if (!ev->has_value()) continue;
+        const auto& e = **ev;
+        if (e.has_transfer_changed() && e.transfer_changed().transfer().transfer_id() == t.transfer_id()) {
+            t = e.transfer_changed().transfer();
+            show(t);
+        }
+    }
+    c.emitResult(transferJson(t), transferLine(t) + (t.error_text().empty() ? "" : "\n  " + t.error_text()));
+    if (t.state() == v1::TRANSFER_STATE_COMPLETE) return {};
+    if (t.state() == v1::TRANSFER_STATE_REFUSED) return bad(kExitRejected, t.error(), t.error_text());
+    if (t.state() == v1::TRANSFER_STATE_CANCELLED) return bad(kExitFailure, "cancelled", t.error_text());
+    return bad(kExitFailure, t.error().empty() ? "failed" : t.error(), t.error_text());
+}
+
+R<void> subscribeQuiet(Ctx& c) {
+    v1::ClientToCore sub;
+    sub.mutable_subscribe()->set_include_snapshot(false);
+    RWS_TRY(r, c.core->call(sub, "subscribe"));
+    return {};
+}
+
+R<void> cmdTransfer(Ctx& c, const std::string& verb) {
+    RWS_CHECK(c.ensureCore());
+    if (verb == "list") {
+        RWS_TRY(all, listTransfers(c, c.a.has("all")));
+        QJsonArray arr;
+        std::vector<std::vector<std::string>> rows;
+        for (const auto& t : *all) {
+            arr.push_back(transferJson(t));
+            const std::string pct = t.total_bytes() ? std::to_string(t.bytes_done() * 100 / std::max<std::uint64_t>(1, t.total_bytes())) + "%" : "-";
+            rows.push_back({t.id_hex().substr(0, 8), str(t.direction()), t.source().name(), t.target().name(), t.mechanism(),
+                            std::to_string(t.file_count()), sizeHuman(t.total_bytes()), str(t.state()), pct,
+                            t.rate_bytes_per_s() ? sizeHuman(t.rate_bytes_per_s()) + "/s" : ""});
+        }
+        c.emitResult(arr, rows.empty() ? "No transfers.\n"
+                                       : table({"ID", "DIRECTION", "FROM", "TO", "MECHANISM", "FILES", "SIZE", "STATE", "DONE", "RATE"}, rows));
+        return {};
+    }
+    if (verb == "show") {
+        RWS_TRY(t, resolveTransfer(c, c.operand(2)));
+        std::string human = transferLine(*t) + "\n  " + str(t->direction()) + " " + t->source().name() + " -> " + t->target().name() +
+                            " (" + t->mechanism() + ")\n  " + std::to_string(t->file_count()) + " file(s), " +
+                            std::to_string(t->directory_count()) + " folder(s), " + sizeHuman(t->total_bytes());
+        if (!t->error_text().empty()) human += "\n  error: " + t->error_text();
+        for (const auto& p : t->local_paths()) human += "\n  " + p;
+        c.emitResult(transferJson(*t), human);
+        return {};
+    }
+    if (verb == "cancel" || verb == "confirm") {
+        RWS_TRY(t, resolveTransfer(c, c.operand(2)));
+        v1::ClientToCore req;
+        if (verb == "cancel") req.mutable_cancel_transfer()->set_transfer_id(t->transfer_id());
+        else {
+            req.mutable_confirm_transfer()->set_transfer_id(t->transfer_id());
+            req.mutable_confirm_transfer()->set_allow(!c.a.has("deny"));
+        }
+        RWS_TRY(resp, c.core->call(req, "transfer " + verb));
+        c.emitResult(transferJson(resp->transfer().transfer()), transferLine(resp->transfer().transfer()));
+        return {};
+    }
+    RWS_TRY(timeout, c.waitTimeoutMs());
+    const int waitMs = c.a.options.contains("timeout") ? *timeout : 3600 * 1000;
+    if (verb == "accept") {
+        RWS_TRY(t, resolveTransfer(c, c.operand(2)));
+        RWS_CHECK(subscribeQuiet(c));
+        v1::ClientToCore req;
+        req.mutable_start_transfer()->set_transfer_id(t->transfer_id());
+        RWS_TRY(resp, c.core->call(req, "transfer accept"));
+        if (c.a.has("no-wait")) {
+            c.emitResult(transferJson(resp->transfer().transfer()), transferLine(resp->transfer().transfer()));
+            return {};
+        }
+        return followTransfer(c, resp->transfer().transfer(), waitMs);
+    }
+    if (verb == "send" || verb == "relay") {
+        RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+        v1::ClientToCore req;
+        auto* st = req.mutable_start_transfer();
+        st->set_target_endpoint_id(e->id());
+        if (verb == "send") {
+            for (int i = 3; i < c.a.positionals.size(); ++i) {
+                const QString p = c.a.positionals[i];
+                if (p.contains("://")) return usageError("only local files can be sent (got a URL)");
+                st->add_local_paths(QFileInfo(p).absoluteFilePath().toStdString());
+            }
+        } else {
+            RWS_TRY(src, resolveTransfer(c, c.operand(3)));
+            st->set_source_transfer_id(src->transfer_id());
+        }
+        if (c.a.options.contains("window")) {
+            bool ok = false;
+            const qulonglong w = c.a.opt("window").toULongLong(&ok, 0);
+            if (!ok) return usageError("--window expects a window id (see `rws window list`)");
+            st->set_target_window_id(w);
+        }
+        if (c.a.options.contains("at")) {
+            RWS_TRY(pt, parsePoint(c.a.opt("at")));
+            st->set_x(pt->first);
+            st->set_y(pt->second);
+        }
+        if (c.a.options.contains("auto-paste")) {
+            const QString ap = c.a.opt("auto-paste");
+            if (ap != "on" && ap != "off") return usageError("--auto-paste expects on|off");
+            st->set_auto_paste(ap.toStdString());
+        }
+        st->set_drop(true);
+        RWS_CHECK(subscribeQuiet(c));
+        RWS_TRY(resp, c.core->call(req, "transfer " + verb));
+        if (c.a.has("no-wait")) {
+            c.emitResult(transferJson(resp->transfer().transfer()), transferLine(resp->transfer().transfer()));
+            return {};
+        }
+        return followTransfer(c, resp->transfer().transfer(), waitMs);
+    }
+    if (verb == "drag-out") {
+        // Scripted drag-out: the remote drag must already be in progress (e.g. xdotool on the endpoint).
+        RWS_TRY(e, resolveEndpoint(c, c.operand(2)));
+        bool ok = false;
+        const qulonglong w = c.operand(3).toULongLong(&ok, 0);
+        if (!ok) return usageError("drag-out expects a window id");
+        RWS_TRY(sessions, [&]() -> R<v1::Response> {
+            v1::ClientToCore ls;
+            ls.mutable_list_sessions();
+            return c.core->call(ls, "list sessions");
+        }());
+        std::string sessionId;
+        for (const auto& s : sessions->list_sessions().sessions())
+            if (s.endpoint_id() == e->id() && s.projection_id().empty()) sessionId = s.id();
+        if (sessionId.empty()) return bad(kExitNotFound, "not-found", e->display_name() + " has no session");
+        v1::ClientToCore req;
+        auto* d = req.mutable_drag_out();
+        d->set_session_id(sessionId);
+        d->set_window_id(w);
+        if (c.a.options.contains("at")) {
+            RWS_TRY(pt, parsePoint(c.a.opt("at")));
+            d->set_x(pt->first);
+            d->set_y(pt->second);
+        }
+        d->set_buttons(1);
+        RWS_CHECK(subscribeQuiet(c));
+        RWS_TRY(resp, c.core->call(req, "transfer drag-out", 10000));
+        const v1::Transfer t = resp->transfer().transfer();
+        auto end = [&](bool dropped) {
+            v1::ClientToCore er;
+            er.mutable_end_drag_out()->set_transfer_id(t.transfer_id());
+            er.mutable_end_drag_out()->set_dropped(dropped);
+            (void)c.core->call(er, "transfer end-drag-out");
+        };
+        auto r = followTransfer(c, t, waitMs);
+        end(r.has_value());
+        return r;
+    }
+    return usageError("unknown transfer verb");
+}
+
 R<void> dispatch(Ctx& c, const CommandSpec& spec) {
     const std::string g = spec.group, v = spec.verb;
     if (g == "client") return cmdClient(c, v);
@@ -2041,6 +2312,7 @@ R<void> dispatch(Ctx& c, const CommandSpec& spec) {
     if (g == "remoteapp") return cmdRemoteApp(c, QString::fromStdString(v));
     if (g == "host") return cmdHostStats(c);
     if (g == "presence") return cmdPresence(c);
+    if (g == "transfer") return cmdTransfer(c, v);
     if (g == "placement") return cmdPlacement(c, v);
     if (g == "status") return cmdStatus(c);
     if (g == "watch") return cmdWatch(c);
@@ -2123,13 +2395,13 @@ const QSet<QString>& valueOptions() {
                                  "username", "domain", "mode", "os", "trust-zone", "slot", "mac", "relay",
                                  "color", "kind", "count", "option", "scopes", "companion", "size", "gateway",
                                  "gateway-username", "gateway-domain", "drive", "topology", "endpoint", "clipboard",
-                                 "workdir", "id"};
+                                 "workdir", "id", "window", "at", "auto-paste"};
     return k;
 }
 const QSet<QString>& flagOptions() {
     static const QSet<QString> k{"json", "wait", "allow-unencrypted", "password-stdin", "help", "version", "refresh",
                                  "include-endpoints", "audit", "no-audit", "no-snapshot", "code-stdin", "include-names", "confirm",
-                                 "destroy", "view-only"};
+                                 "destroy", "view-only", "all", "deny", "no-wait"};
     return k;
 }
 
@@ -2276,6 +2548,16 @@ const std::vector<CommandSpec>& commandTable() {
         {"presence", "", 0, 1, "rws presence [<endpoint>]"},
         {"placement", "list", 0, 0, "rws placement list [--endpoint e] [--topology fingerprint]"},
         {"placement", "clear", 0, 0, "rws placement clear [--endpoint e] [--topology fingerprint]"},
+        {"transfer", "list", 0, 0, "rws transfer list [--all]   (file drag and drop; --all includes finished ones)"},
+        {"transfer", "show", 1, 1, "rws transfer show <id-prefix>"},
+        {"transfer", "cancel", 1, 1, "rws transfer cancel <id-prefix>"},
+        {"transfer", "confirm", 1, 1, "rws transfer confirm <id-prefix> [--deny]   (a cross-zone transfer waiting for you)"},
+        {"transfer", "send", 2, -1,
+         "rws transfer send <endpoint> <path>... [--window <id> --at x,y] [--auto-paste on|off] [--no-wait] [--timeout s]\n"
+         "                 drop local files on a remote window (agent: native drop; RDP: clipboard + click + Ctrl+V)"},
+        {"transfer", "relay", 2, 2, "rws transfer relay <endpoint> <source-transfer-id> [--window <id> --at x,y] [--no-wait]"},
+        {"transfer", "accept", 1, 1, "rws transfer accept <id-prefix> [--no-wait]   (fetch files copied on an RDP endpoint)"},
+        {"transfer", "drag-out", 2, 2, "rws transfer drag-out <endpoint> <window-id> [--at x,y]   (a remote drag in progress -> this computer)"},
     };
     return k;
 }

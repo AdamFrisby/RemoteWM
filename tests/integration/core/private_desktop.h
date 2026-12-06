@@ -47,6 +47,12 @@ public:
     void xterm(const QString& title, const QString& geometry, const QString& command) {
         spawn("xterm", {"-T", title, "-geometry", geometry, "-e", "sh", "-c", command});
     }
+    // Any long-running X client on this desktop (stopped with it), e.g. rws-dnd-target / rws-dnd-source.
+    void app(const QString& program, const QStringList& args) { spawn(program, args); }
+    static QString helper(const char* name) {
+        const QString local = QCoreApplication::applicationDirPath() + "/" + QString::fromLatin1(name);
+        return QFile::exists(local) ? local : QString();
+    }
     quint16 port() const { return port_; }
     // Runs a short-lived X client on this desktop to completion; its exit code (-1: did not run).
     int run(const QString& program, const QStringList& args, int timeoutMs = 5000) {

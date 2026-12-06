@@ -77,6 +77,7 @@ Status Core::start() {
     openCompanionStore();
     registerCommands();
     loadPolicySettings();
+    initTransfers();
 
     socketPath_ = options_.socketPath.isEmpty() ? ipc::coreSocketPath() : options_.socketPath;
     server_ = new ipc::Server(this);
@@ -111,6 +112,7 @@ Status Core::start() {
 void Core::stop() {
     if (stopped_) return;
     stopped_ = true;
+    stopTransfers();
     detachProjectionsAtShutdown();  // transports only; the companions keep the outputs and their applications
     if (runner_) runner_->shutdown();
     closeProjectionTunnels();
@@ -1466,6 +1468,7 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             return controllerClipboardData(c, id, msg.clipboard_data());
         default:
             if (handleDesktopRequest(c, id, msg)) return;
+            if (handleTransferRequest(c, id, msg)) return;
             return sendError(c, id, Error{ErrorCode::Unsupported, "request not supported"});
     }
     if (id != 0) sendResponse(c, std::move(r));

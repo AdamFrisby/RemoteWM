@@ -820,6 +820,13 @@ message ClientToCore {
     DeleteWindowPlacementRequest delete_window_placement = 359;
     GetDesktopStateRequest get_desktop_state = 360;
     PutDesktopStateRequest put_desktop_state = 361;
+    // file drag and drop (ADR 0012 phase 2), 450-499
+    StartTransferRequest start_transfer = 450;
+    CancelTransferRequest cancel_transfer = 451;
+    ConfirmTransferRequest confirm_transfer = 452;
+    ListTransfersRequest list_transfers = 453;
+    DragOutRequest drag_out = 454;
+    EndDragOutRequest end_drag_out = 455;
   }
   reserved 78 to 127;
 }
@@ -862,6 +869,9 @@ message Response {
     PutWindowPlacementResponse put_window_placement = 358;
     DeleteWindowPlacementResponse delete_window_placement = 359;
     GetDesktopStateResponse get_desktop_state = 360;
+    // file drag and drop (ADR 0012 phase 2), 450-499
+    TransferResponse transfer = 450;
+    ListTransfersResponse list_transfers = 453;
   }
   reserved 78 to 127;
 }
@@ -938,6 +948,9 @@ message StateEvent {
     PresenceChanged presence_changed = 351;
     ClientIdentity client_identity_changed = 352;
     WindowPlacementsChanged window_placements_changed = 353;
+    // file drag and drop (ADR 0012 phase 2), 450-499
+    TransferChanged transfer_changed = 450;
+    TransferConfirmationRequested transfer_confirmation = 451;
   }
   reserved 31 to 63;
 }
@@ -948,3 +961,100 @@ message CoreToClient {
     StateEvent event = 2;
   }
 }
+
+// ---------------- File drag and drop (ADR 0012 phase 2), field range 450-499 ----------------
+// A transfer is a first-class core object: one drag of files from a source (this computer, or a remote window)
+// to a target (a remote window, or this computer). File names never appear in audit records or logs;
+// `first_name` is shown to the user only.
+
+enum TransferDirection {
+  TRANSFER_DIRECTION_UNSPECIFIED = 0;
+  TRANSFER_DIRECTION_TO_REMOTE = 1;    // this computer -> an endpoint (drop onto a remote window)
+  TRANSFER_DIRECTION_FROM_REMOTE = 2;  // an endpoint -> this computer (drag out, RDP file clipboard)
+  TRANSFER_DIRECTION_RELAY = 3;        // endpoint A -> endpoint B through this controller
+}
+
+enum TransferState {
+  TRANSFER_STATE_UNSPECIFIED = 0;
+  TRANSFER_STATE_AWAITING_CONFIRMATION = 1;  // cross-zone: answer with ConfirmTransferRequest
+  TRANSFER_STATE_SPECULATIVE = 2;            // hover: manifest + small files ahead of a drop
+  TRANSFER_STATE_PREPARING = 3;              // waiting for the source (drag-out manifest, RDP clipboard announce)
+  TRANSFER_STATE_TRANSFERRING = 4;           // bytes moving; the target does not have the files yet
+  TRANSFER_STATE_AVAILABLE = 5;              // the target application has the files (lazy / pasted); hydrating
+  TRANSFER_STATE_COMPLETE = 6;
+  TRANSFER_STATE_FAILED = 7;
+  TRANSFER_STATE_CANCELLED = 8;
+  TRANSFER_STATE_REFUSED = 9;                // policy (shield, lock, view-only, zones, VNC, limits)
+  TRANSFER_STATE_OFFERED = 10;               // remote files on offer (RDP clipboard): accept with StartTransferRequest{transfer_id}
+}
+
+message TransferParty {
+  bytes endpoint_id = 1;      // empty = this computer
+  bytes session_id = 2;
+  string name = 3;            // endpoint name / "This computer"
+  uint64 window_id = 4;       // 0 = none (remote desktop / clipboard)
+  string window_title = 5;
+  string zone = 6;            // clipboard trust zone (personal, work, production, lab, untrusted)
+  string tier = 7;            // rws_host | agentless_rdp | agentless_rdp_remoteapp | agentless_vnc | "" (local)
+}
+
+message Transfer {
+  bytes transfer_id = 1;          // 16 bytes
+  string id_hex = 2;              // 32 lowercase hex digits (staging directory name)
+  TransferDirection direction = 3;
+  TransferParty source = 4;
+  TransferParty target = 5;
+  // agent_drop | agent_lazy_drop | rdp_paste | rdp_clipboard | agent_drag_out | rdp_clipboard_in | relay
+  string mechanism = 6;
+  uint32 file_count = 7;
+  uint32 directory_count = 8;
+  uint64 total_bytes = 9;
+  string first_name = 10;         // display only (top-level name of the first entry); never audited
+  TransferState state = 11;
+  string state_detail = 12;       // human text ("Copying - drops when ready", "Pasted into Explorer", ...)
+  uint64 bytes_done = 13;
+  uint32 files_done = 14;
+  uint64 rate_bytes_per_s = 15;
+  int64 eta_ms = 16;              // -1 = unknown
+  string error = 17;              // reason token (rws::transfer::reason or core: refused_shield, refused_zone, ...)
+  string error_text = 18;         // human text for the error chip
+  repeated string local_paths = 19;  // FROM_REMOTE: staged top-level paths on this computer (QDrag / show in folder)
+  string staging_dir = 20;        // FROM_REMOTE: <cache>/rws/drops/<id>/files
+  int32 drop_x = 21;              // window-local drop point (TO_REMOTE / RELAY)
+  int32 drop_y = 22;
+  bool lazy = 23;                 // the target got the files before they were complete
+  bool auto_paste = 24;           // rdp_paste: click + Ctrl+V at the drop point
+  uint64 created_unix_ms = 25;
+  uint64 finished_unix_ms = 26;
+  string confirmation_text = 27;  // AWAITING_CONFIRMATION: what the dialog says (hosts, count, size; never names)
+  bytes source_transfer_id = 28;  // RELAY: the FROM_REMOTE transfer it reads from
+  uint64 remote_reads = 29;       // reads served to the receiving side (audit accounting)
+  uint32 top_level_count = 30;    // items the user dragged (top-level entries of the manifest)
+  bool was_speculative = 31;      // started as a hover offer (a cancelled one is a hover that ended, not a user cancel)
+}
+
+message StartTransferRequest {
+  repeated string local_paths = 1;    // absolute local paths (from a Qt drop's text/uri-list, local files only)
+  bytes source_transfer_id = 2;       // RELAY: a FROM_REMOTE transfer (drag out of endpoint A)
+  bytes target_session_id = 3;        // or target_endpoint_id (its live session)
+  bytes target_endpoint_id = 4;
+  uint64 target_window_id = 5;        // remote window (0: the remote desktop / RDP clipboard only)
+  int32 x = 6;                        // drop point, window-local pixels (desktop pixels when window_id == 0)
+  int32 y = 7;
+  bool speculative = 8;               // hover > 300 ms: offer ahead of the drop; cancel on leave / Esc
+  bytes transfer_id = 9;              // commit an earlier SPECULATIVE transfer, or accept an OFFERED one
+  bool drop = 10;                     // inject the drop / paste now (false: transfer, or RDP clipboard only)
+  string auto_paste = 11;             // RDP: "" (default from the profile option file_auto_paste) | "on" | "off"
+}
+message TransferResponse { Transfer transfer = 1; }
+message CancelTransferRequest { bytes transfer_id = 1; }
+message ConfirmTransferRequest { bytes transfer_id = 1; bool allow = 2; }
+message ListTransfersRequest { bool include_finished = 1; }
+message ListTransfersResponse { repeated Transfer transfers = 1; }
+// The local pointer left remote window `window_id` at window-local x,y with `buttons` held (bit0 left, bit1
+// middle, bit2 right). The answer is a FROM_REMOTE transfer in PREPARING; its transfer_changed carries
+// local_paths as soon as the manifest arrived (start the local QDrag then). End it with EndDragOutRequest.
+message DragOutRequest { bytes session_id = 1; uint64 window_id = 2; int32 x = 3; int32 y = 4; uint32 buttons = 5; }
+message EndDragOutRequest { bytes transfer_id = 1; bool dropped = 2; }
+message TransferChanged { Transfer transfer = 1; bool removed = 2; }
+message TransferConfirmationRequested { Transfer transfer = 1; uint32 expires_in_ms = 2; }

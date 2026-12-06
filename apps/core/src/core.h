@@ -76,9 +76,15 @@ struct Options {
     // this client's capabilities right after connecting).
     int stableConnectionMs = 30000;
     int slowRetryFloorMs = 30000;                 // such refusals (and busy servers) are retried no faster than this
+    // File drag and drop (ADR 0012): local staging of remote files (empty: $XDG_CACHE_HOME/rws/drops), how long
+    // staged transfers are kept, and how long a cross-zone transfer waits for the user's confirmation.
+    QString dropsDir;
+    int dropsMaxAgeS = 24 * 3600;
+    int transferConfirmTimeoutMs = 60000;
 };
 
 class WindowRingSink;  // seamless_agent.cpp: IWindowFrameSink on rws::frame rings
+struct TransferHub;    // transfers.h: file drag and drop (ADR 0012 phase 2)
 
 struct ClientState {
     ipc::Connection* conn = nullptr;
@@ -592,6 +598,16 @@ private:
                                            const std::string& targetSessionKey, const std::string& targetEndpointKey,
                                            clipboard::TrustZone targetZone);
 
+    // ---- file drag and drop, ADR 0012 phase 2 (transfers.cpp; helpers live in TransferOps there)
+    friend struct TransferOps;
+    void initTransfers();
+    void stopTransfers();
+    bool handleTransferRequest(ClientState& c, std::uint64_t id, const v1::ClientToCore& msg);  // false: not one of ours
+    bool agentTransferEvent(SessionRt& s, const void* agentClientEvent);  // true when the event was consumed
+    void onWorkerFileMessage(SessionRt& s, const v1::WorkerToCore& msg);
+    void transfersSessionGone(SessionRt& s, bool agentOnly, const std::string& why);  // agent / worker connection ended
+    void transfersShieldChanged();
+
     Options options_;
     QString socketPath_;
     QString dataDir_;
@@ -688,6 +704,7 @@ private:
     std::map<std::string, RailPendingLaunch> railPendingLaunch_;  // endpoint -> launch that is connecting it  // launcher catalogue by endpoint id bytes
     qint64 statsLeaseUntilMs_ = 0;              // GetHostStats keeps the agents' stats subscriptions alive until then
     QTimer* desktopTimer_ = nullptr;            // pending agent replies / stats lease
+    std::shared_ptr<TransferHub> transfers_;    // file drag and drop (transfers.cpp)
 };
 
 }  // namespace rws::core

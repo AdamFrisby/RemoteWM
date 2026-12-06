@@ -27,6 +27,15 @@
 //   mock.gateway_fingerprint     behave like a session behind an RDP Gateway: report this identity with gateway=true
 //                                first (honouring Connect.gateway_pinned_fingerprint_sha256), then ask for
 //   mock.expect_gateway_password_sha256   a CREDENTIAL_KIND_GATEWAY_PASSWORD credential, then continue with the target
+//   mock.files=1                 file drag and drop (ADR 0012): report clipboard.files and simulate the RDP cliprdr file
+//                                clipboard. FileClipboardOffer is recorded as `file_offer entries=<n> fds=<n> paste=<0|1>
+//                                window=<id> at=<x>,<y> names=<hex of the '|'-joined paths>`; once every descriptor arrived
+//                                the mock answers ANNOUNCED (+ `file_paste at=<x>,<y>` and PASTED when paste=1), then reads
+//                                every descriptor like a pasting application (`file_read index=<i> bytes=<n> sha=<hex>`,
+//                                SERVING progress) unless mock.files_read=0. `file_cancel` is recorded on cancel.
+//                                Control lines: `files <path>:<size>[:d] ...` announces a server file list (content of
+//                                entry i at offset o = (i * 31 + o) & 0xff), `files_clear`; reads are recorded as
+//                                `remote_read index=<i> offset=<o> length=<n>`; mock.files_read_delay_ms slows them down.
 //   mock.dynamic_resolution=1    report video.dynamic_resolution + multi_monitor; RequestResolution is answered with
 //                                DisplayRequestResult + RemoteMonitorLayoutChanged (mock.resize_refuse=1: refused)
 // Further record_file lines: `connect ...` (gateway / drive / clipboard policy / monitors of every Connect),
@@ -64,6 +73,10 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
+#include <vector>
+
+#include <unistd.h>
 
 #include "rws/base/ids.h"
 #include "rws/base/log.h"
@@ -441,6 +454,14 @@ private:
                 }
                 break;
             }
+            case C::kFileClipboardOffer: onFileOffer(m.file_clipboard_offer()); break;
+            case C::kFileClipboardFds: onFileFds(m.file_clipboard_fds(), fds); break;
+            case C::kFileClipboardCancel:
+                record("file_cancel");
+                fileOffer_.reset();
+                break;
+            case C::kRemoteFileRead: onRemoteRead(m.remote_file_read()); break;
+            case C::kRemoteFileCancel: record("remote_file_cancel"); break;
             default:
                 break;  // clipboard/audio commands: the mock has nothing to do
         }
@@ -586,6 +607,7 @@ private:
         c->set_mode(connect_.session_mode());
         c->mutable_audio()->set_playback(opt("mock.audio") == "1");
         c->mutable_clipboard()->set_text(true);
+        c->mutable_clipboard()->set_files(opt("mock.files") == "1");
         c->mutable_input()->set_unicode_text(true);
         c->mutable_input()->set_keysyms(true);
         c->mutable_session()->set_suppress_output(true);
@@ -727,6 +749,26 @@ private:
                 while (offers_.size() > 8) offers_.erase(offers_.begin());
                 while (htmlOffers_.size() > 8) htmlOffers_.erase(htmlOffers_.begin());
                 send(m);
+            } else if (parts[0] == "files" || parts[0] == "files_clear") {
+                v1::WorkerToCore m;
+                auto* l = m.mutable_remote_file_list();
+                auto id = ipc::generateToken(16);
+                if (!id) continue;
+                remoteList_ = *id;
+                remoteSizes_.clear();
+                l->set_list_id(*id);
+                l->set_cleared(parts[0] == "files_clear");
+                for (int i = 1; i < parts.size(); ++i) {
+                    const QList<QByteArray> f = parts[i].split(':');
+                    if (f.size() < 2) continue;
+                    auto* e = l->add_entries();
+                    e->set_index(static_cast<std::uint32_t>(i - 1));
+                    e->set_path(f[0].toStdString());
+                    e->set_directory(f.size() >= 3 && f[2] == "d");
+                    e->set_size(e->directory() ? 0 : f[1].toULongLong());
+                    remoteSizes_.push_back(e->size());
+                }
+                send(m);
             } else if (parts[0] == "remote_lock" && parts.size() == 2) {
                 remoteLock(parts[1] == "1");
             } else if (parts[0] == "drop") {
@@ -820,6 +862,110 @@ private:
     enum class Phase { Idle, AwaitGatewayIdentity, AwaitGatewayCredential, AwaitIdentity, AwaitCredential, Connected };
     bool gatewayDone_ = false;
     std::map<std::string, std::string> htmlOffers_;  // announced offer id -> HTML fragment
+    // ---- file drag and drop (mock.files=1)
+    struct FileOffer {
+        std::string transfer;
+        std::vector<v1::FileEntryInfo> entries;
+        std::uint32_t fdCount = 0;
+        std::map<std::uint32_t, int> fds;  // entry index -> descriptor (owned)
+        bool paste = false;
+        std::int32_t x = 0, y = 0;
+        ~FileOffer() { for (auto& [i, fd] : fds) ::close(fd); }
+    };
+    std::unique_ptr<FileOffer> fileOffer_;
+    std::string remoteList_;
+    std::vector<std::uint64_t> remoteSizes_;
+
+    void fileStatus(v1::FileClipboardState st, std::uint64_t served = 0, std::uint64_t reads = 0, std::uint32_t touched = 0) {
+        if (!fileOffer_) return;
+        v1::WorkerToCore m;
+        auto* s = m.mutable_file_clipboard_status();
+        s->set_transfer_id(fileOffer_->transfer);
+        s->set_state(st);
+        s->set_bytes_served(served);
+        s->set_reads(reads);
+        s->set_files_touched(touched);
+        send(m);
+    }
+    void onFileOffer(const v1::FileClipboardOffer& o) {
+        if (fileOffer_) fileStatus(v1::FILE_CLIPBOARD_STATE_REPLACED);
+        fileOffer_ = std::make_unique<FileOffer>();
+        fileOffer_->transfer = o.transfer_id();
+        fileOffer_->entries.assign(o.entries().begin(), o.entries().end());
+        fileOffer_->fdCount = o.fd_count();
+        fileOffer_->paste = o.paste();
+        fileOffer_->x = o.x();
+        fileOffer_->y = o.y();
+        std::string names;
+        for (const auto& e : o.entries()) names += (names.empty() ? "" : "|") + e.path() + (e.directory() ? "/" : "");
+        record("file_offer entries=" + std::to_string(o.entries_size()) + " fds=" + std::to_string(o.fd_count()) + " paste=" +
+               (o.paste() ? "1" : "0") + " window=" + std::to_string(o.window_id()) + " at=" + std::to_string(o.x()) + "," +
+               std::to_string(o.y()) + " names=" + QByteArray::fromStdString(names).toHex().toStdString());
+        if (o.fd_count() == 0) filesAnnounced();
+    }
+    void onFileFds(const v1::FileClipboardFds& f, ipc::ReceivedFds& fds) {
+        if (!fileOffer_ || f.transfer_id() != fileOffer_->transfer) return;
+        for (int i = 0; i < f.entry_index_size() && static_cast<std::size_t>(i) < fds.size(); ++i) {
+            const int fd = fds.take(static_cast<std::size_t>(i));
+            if (fd >= 0) fileOffer_->fds[f.entry_index(i)] = fd;
+        }
+        if (fileOffer_->fds.size() == fileOffer_->fdCount) filesAnnounced();
+    }
+    void filesAnnounced() {
+        fileStatus(v1::FILE_CLIPBOARD_STATE_ANNOUNCED);
+        if (fileOffer_->paste) {
+            record("file_paste at=" + std::to_string(fileOffer_->x) + "," + std::to_string(fileOffer_->y));
+            fileStatus(v1::FILE_CLIPBOARD_STATE_PASTED);
+        }
+        if (opt("mock.files_read") == "0") return;
+        // A pasting application reads every file (one per event-loop turn, like a slow reader).
+        QTimer::singleShot(20, qApp, [this, t = fileOffer_->transfer] { readNextFile(t, 0, 0, 0, 0); });
+    }
+    void readNextFile(const std::string& transfer, std::size_t at, std::uint64_t served, std::uint64_t reads, std::uint32_t touched) {
+        if (!fileOffer_ || fileOffer_->transfer != transfer) return;
+        while (at < fileOffer_->entries.size() && fileOffer_->entries[at].directory()) {
+            ++at;
+            ++touched;
+        }
+        if (at >= fileOffer_->entries.size()) return;
+        const auto& e = fileOffer_->entries[at];
+        QCryptographicHash sha(QCryptographicHash::Sha256);
+        std::uint64_t got = 0;
+        auto it = fileOffer_->fds.find(e.index());
+        std::vector<char> buf(256 * 1024);
+        while (it != fileOffer_->fds.end() && got < e.size()) {
+            const ssize_t n = ::pread(it->second, buf.data(), std::min<std::uint64_t>(buf.size(), e.size() - got), static_cast<off_t>(got));
+            if (n <= 0) break;
+            sha.addData(QByteArrayView(buf.data(), n));
+            got += static_cast<std::uint64_t>(n);
+            ++reads;
+        }
+        served += got;
+        record("file_read index=" + std::to_string(e.index()) + " bytes=" + std::to_string(got) + " sha=" + sha.result().toHex().toStdString());
+        fileStatus(v1::FILE_CLIPBOARD_STATE_SERVING, served, reads, touched + 1);
+        QTimer::singleShot(5, qApp, [this, transfer, at, served, reads, touched] { readNextFile(transfer, at + 1, served, reads, touched + 1); });
+    }
+    void onRemoteRead(const v1::RemoteFileRead& r) {
+        record("remote_read index=" + std::to_string(r.index()) + " offset=" + std::to_string(r.offset()) + " length=" + std::to_string(r.length()));
+        auto answer = [this, r] {
+            v1::WorkerToCore m;
+            auto* d = m.mutable_remote_file_data();
+            d->set_list_id(r.list_id());
+            d->set_request_id(r.request_id());
+            if (r.list_id() != remoteList_ || r.index() >= remoteSizes_.size() || r.offset() > remoteSizes_[r.index()]) {
+                d->mutable_error()->set_code(v1::ERROR_CODE_NOT_FOUND);
+            } else {
+                const std::uint64_t n = std::min<std::uint64_t>(r.length(), remoteSizes_[r.index()] - r.offset());
+                std::string bytes(n, '\0');
+                for (std::uint64_t k = 0; k < n; ++k) bytes[k] = static_cast<char>((r.index() * 31 + r.offset() + k) & 0xff);
+                d->set_data(bytes);
+            }
+            send(m);
+        };
+        const int delay = std::atoi(opt("mock.files_read_delay_ms").c_str());
+        if (delay > 0) QTimer::singleShot(delay, qApp, answer);
+        else answer();
+    }
     SessionId session_;
     ipc::Client client_;
     std::string token_;

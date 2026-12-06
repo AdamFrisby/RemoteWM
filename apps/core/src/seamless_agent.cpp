@@ -585,6 +585,7 @@ void Core::agentLost(SessionRt& s, const std::string& why) {
 
 void Core::stopAgent(SessionRt& s) {
     if (s.agentTimer) s.agentTimer->stop();
+    transfersSessionGone(s, true, {});  // agent transfers end with the agent connection
     ++s.agentEpoch;
     if (s.agent) {
         s.agent->stop();  // joins the worker thread: the sink is not called after this
@@ -804,6 +805,8 @@ void Core::pollAgent(SessionRt& s) {
                 broadcastWindow(s, pw, isNew);
             }
             count("seamless_window_events");
+        } else if (agentTransferEvent(s, &ev)) {
+            // file transfers, drops, drag-out (transfers.cpp)
         } else if (agentDesktopEvent(s, &ev)) {
             // presence / focus owner / icon / app catalogue / host statistics (desktop.cpp)
         } else if (const auto* done = std::get_if<seamless::RequestCompleted>(&ev)) {

@@ -414,6 +414,7 @@ Status Core::launchWorker(SessionRt& s) {
 }
 
 void Core::teardownWorker(SessionRt& s, bool graceful) {
+    transfersSessionGone(s, false, {});  // RDP file clipboard transfers end with the worker
     if (s.worker) {
         if (graceful) {
             v1::CoreToWorker m;
@@ -833,6 +834,9 @@ void Core::onWorkerMessage(SessionRt& s, const v1::WorkerToCore& msg, ipc::Recei
         case W::kRailStatus: onRailStatus(s, msg.rail_status()); break;
         case W::kRemoteAppLaunchResult: onRemoteAppLaunchResult(s, msg.remote_app_launch_result()); break;
         case W::kWindowIcon: onWorkerWindowIcon(s, msg.window_icon()); break;
+        case W::kFileClipboardStatus:
+        case W::kRemoteFileList:
+        case W::kRemoteFileData: onWorkerFileMessage(s, msg); break;  // file drag and drop (transfers.cpp)
         case W::kWindowAdded:
         case W::kWindowChanged: {
             v1::RemoteWindow w = msg.event_case() == W::kWindowAdded ? msg.window_added().window()
@@ -923,6 +927,7 @@ void Core::enterIdentityBlocked(SessionRt& s) {
 
 void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, bool crashed) {
     railSessionReset(s, "the session was disconnected");
+    transfersSessionGone(s, false, {});  // RDP file clipboard transfers do not survive the transport
     const SessionState st = s.sm.state();
     if (st == SessionState::Offline || st == SessionState::AuthRequired || st == SessionState::IdentityBlocked) {
         if (crashed && st != SessionState::Offline) publishSession(s);  // worker pid changed
@@ -1502,6 +1507,7 @@ void Core::setShieldState(bool manual, bool controllerLocked, bool sleepShield) 
         broker_.onControllerLocked(clipboard::Clock::now());
         deliveries_.clear();
         confirms_.clear();
+        transfersShieldChanged();
         count("shield_activations");
     }
     if (lockChanged) {

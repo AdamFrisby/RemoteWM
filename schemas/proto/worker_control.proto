@@ -278,6 +278,12 @@ message CoreToWorker {
     WindowCommand window_command = 27;
     // agentless tier (ADR 0011), 400-449
     LaunchRemoteApp launch_remote_app = 400;
+    // file drag and drop (ADR 0012 phase 2), 450-499
+    FileClipboardOffer file_clipboard_offer = 450;
+    FileClipboardFds file_clipboard_fds = 451;    // carries up to 4 descriptors
+    FileClipboardCancel file_clipboard_cancel = 452;
+    RemoteFileRead remote_file_read = 453;
+    RemoteFileCancel remote_file_cancel = 454;
   }
   reserved 28 to 63;
 }
@@ -533,6 +539,79 @@ message WorkerToCore {
     RemoteAppLaunchResult remote_app_launch_result = 400;
     RailStatus rail_status = 401;
     WindowIconData window_icon = 402;
+    // file drag and drop (ADR 0012 phase 2), 450-499
+    FileClipboardStatus file_clipboard_status = 450;
+    RemoteFileList remote_file_list = 451;
+    RemoteFileData remote_file_data = 452;
   }
   reserved 31 to 63;
+}
+
+// ---------------- File drag and drop (ADR 0012 phase 2), field range 450-499 ----------------
+// RDP cliprdr file clipboard. Controller -> remote: core opens every listed file at drag time and passes the
+// descriptors (FileClipboardFds, SCM_RIGHTS); the worker announces FileGroupDescriptorW and serves
+// FileContentsRequest SIZE / RANGE from those descriptors only, clamped to the declared sizes. It never opens a
+// path. Remote -> controller: the worker reports the server's file list (RemoteFileList) and reads ranges on
+// core's request (RemoteFileRead -> FileContentsRequest RANGE); core stages the bytes.
+
+message FileEntryInfo {
+  uint32 index = 1;          // position in the list (= cliprdr lindex)
+  string path = 2;           // relative, '/'-separated (the worker converts to '\\')
+  bool directory = 3;
+  uint64 size = 4;
+  int64 mtime_ns = 5;        // 0 = unknown
+}
+
+message FileClipboardOffer {
+  bytes transfer_id = 1;               // 16 bytes
+  repeated FileEntryInfo entries = 2;
+  uint32 fd_count = 3;                 // descriptors that follow in FileClipboardFds (one per file entry)
+  bool paste = 4;                      // drop by paste: click at (x, y) then Ctrl+V once the server took the list
+  uint64 window_id = 5;                // RemoteApp window to activate first (0 = desktop)
+  int32 x = 6;                         // desktop pixels
+  int32 y = 7;
+}
+message FileClipboardFds {
+  bytes transfer_id = 1;
+  repeated uint32 entry_index = 2;     // index-aligned with the attached descriptors (<= 4)
+}
+message FileClipboardCancel { bytes transfer_id = 1; }
+
+enum FileClipboardState {
+  FILE_CLIPBOARD_STATE_UNSPECIFIED = 0;
+  FILE_CLIPBOARD_STATE_ANNOUNCED = 1;   // format list sent and acknowledged by the server
+  FILE_CLIPBOARD_STATE_PASTED = 2;      // click + Ctrl+V injected
+  FILE_CLIPBOARD_STATE_SERVING = 3;     // the server is reading (progress)
+  FILE_CLIPBOARD_STATE_FAILED = 4;
+  FILE_CLIPBOARD_STATE_REPLACED = 5;    // the clipboard changed: the offer is gone
+}
+message FileClipboardStatus {
+  bytes transfer_id = 1;
+  FileClipboardState state = 2;
+  string error = 3;                    // reason token
+  uint64 bytes_served = 4;
+  uint64 reads = 5;
+  uint32 files_touched = 6;            // entries whose last byte was served
+}
+
+// The server's clipboard holds files (FileGroupDescriptorW). Empty `entries` + cleared = the list is gone.
+message RemoteFileList {
+  bytes list_id = 1;                   // 16 random bytes per announcement
+  repeated FileEntryInfo entries = 2;
+  bool cleared = 3;
+  string error = 4;                    // the list could not be parsed / exceeded limits (entries empty)
+}
+message RemoteFileRead {
+  bytes list_id = 1;
+  uint64 request_id = 2;
+  uint32 index = 3;
+  uint64 offset = 4;
+  uint32 length = 5;                   // <= 256 KiB
+}
+message RemoteFileCancel { bytes list_id = 1; }
+message RemoteFileData {
+  bytes list_id = 1;
+  uint64 request_id = 2;
+  bytes data = 3;
+  Error error = 4;
 }
