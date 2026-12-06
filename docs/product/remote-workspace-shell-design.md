@@ -2127,6 +2127,24 @@ Default behaviour:
 4. The product shows origin when crossing trust zones.
 5. Sensitive clipboard entries expire quickly and can be manually cleared.
 
+### 16.2.1 Clipboard channel of a new endpoint (as built)
+
+Each connection profile has a clipboard channel (`ClipboardPolicy.direction`: off, to-remote, from-remote, both).
+Until 2026-12 a new endpoint got none, so the clipboard silently did nothing until the user found the setting.
+Default now (first-run setup, `ShellSettings::newEndpointClipboard`, "clipboard default for new machines"):
+
+| Choice | Personal | Work | Production |
+|---|---|---|---|
+| **By trust zone** (default) | both | both | off |
+| Off | off | off | off |
+| On everywhere | both | both | both |
+
+Why this is safe enough: an open channel moves nothing by itself. Text goes to an endpoint only on an explicit paste
+(`<Leader> V`, or the remote's own paste of an offer the user made), comes back only through "Copy the remote
+clipboard to this computer", and every transfer still passes the trust-zone matrix of §16.3 (Work → Personal is
+refused, other crossings ask). Production stays off because a mis-paste there is the expensive mistake; it is turned
+on per endpoint. Existing endpoints and edits keep their setting; the CLI keeps `--clipboard` (default off).
+
 ## 16.3 Trust zones
 
 Built-in examples:

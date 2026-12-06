@@ -54,6 +54,37 @@ jobs:
         if: matrix.preset == 'dev'
         run: scripts/dev.sh scripts/check-licenses.sh
 
+  deb:
+    # Linux controller package (packaging/linux): build, check (contents, Depends without GPL, unit / desktop /
+    # metainfo validation) and keep the .deb as an artifact.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build remotewm-dev image (layer cache)
+        uses: docker/build-push-action@v6
+        with:
+          context: docker
+          file: docker/dev.Dockerfile
+          tags: remotewm-dev
+          load: true
+          cache-from: type=gha
+      - name: ccache
+        uses: actions/cache@v4
+        with:
+          path: .cache/ccache
+          key: ccache-deb-${{ github.sha }}
+          restore-keys: |
+            ccache-deb-
+            ccache-dev-
+      - name: Build and check the .deb
+        run: REMOTEWM_DEB_JOBS=4 scripts/package-deb.sh build/deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remotewm-deb
+          path: build/deb/remotewm_*.deb
+          if-no-files-found: error
+
   format:
     runs-on: ubuntu-latest
     steps:

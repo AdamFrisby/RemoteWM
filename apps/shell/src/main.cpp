@@ -927,7 +927,10 @@ int main(int argc, char** argv) {
     if (interactive) {
         // Global Leader: works while RemoteWM is in the background (KDE, GNOME 48+ and others with the portal).
         const auto bindGlobal = [&desktopIntegration, &shell, &settings, &adapter] {
-            if (settings.globalLeader())
+            // Not before the user chose a Leader (or finished the setup): the desktop asks to confirm the shortcut,
+            // which should not be the very first thing a new user sees.
+            const bool chosen = settings.onboardingDone() >= 1 || !settings.leader().isEmpty();
+            if (settings.globalLeader() && chosen)
                 desktopIntegration.bindGlobalLeader(shell.leaderSequence(),
                                                     QStringLiteral("RemoteWM Leader (command prefix; brings RemoteWM "
                                                                    "to the front when it is in the background)"));
@@ -935,7 +938,6 @@ int main(int argc, char** argv) {
                 desktopIntegration.unbindGlobalLeader();
             adapter.setGlobalShortcutState(desktopIntegration.globalLeaderState());
         };
-        desktopIntegration.registerAppId();
         bindGlobal();
         QObject::connect(&shell, &ShellController::leaderConfigChanged, &desktopIntegration, bindGlobal);
         QObject::connect(&settings, &ShellSettings::changed, &desktopIntegration, bindGlobal);

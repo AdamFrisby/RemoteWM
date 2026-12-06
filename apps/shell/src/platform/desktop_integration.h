@@ -1,6 +1,8 @@
 // Desktop integration of remotewm-shell on Linux (session D-Bus): one instance per user, the global Leader through
 // the XDG GlobalShortcuts portal, freedesktop notifications, and starting the remotewm-core user service.
 // Every piece reports what it could do as a plain state string; nothing here is required for the shell to work.
+// The portal app id comes from QGuiApplication::desktopFileName() ("io.remotewm.Shell"): Qt registers it with the
+// host portal registry (org.freedesktop.host.portal.Registry) itself.
 // Built without Qt6DBus (or off Linux) all of it reports "unavailable".
 #pragma once
 #include <QObject>
@@ -26,10 +28,6 @@ public:
     // another remotewm-shell already owns it: `command` ("" = just raise it) was handed to that one instead.
     // True also when there is no session bus (nothing to coordinate with).
     bool claimInstance(const QString& command);
-
-    // Registers the app id with the host portal registry (xdg-desktop-portal >= 1.19) so portal requests from this
-    // unsandboxed process are attributed to io.remotewm.Shell (KDE lists the shortcut under that application).
-    void registerAppId();
 
     // Binds the Leader as a global shortcut ("leader") through the GlobalShortcuts portal. `trigger` is a Qt portable
     // sequence ("Ctrl+Space"); the portal gets it as a preferred trigger in the shortcuts-spec form ("CTRL+space").

@@ -20,7 +20,10 @@ through `remotewm::input::InputRouter`, and everything else is reached only thro
 | *(none)* | Connects to `remotewm-core` (`--socket <path>`, else `$REMOTEWM_CORE_SOCKET`, else the runtime dir). Reconnects automatically; while core is away nothing is shown as live and no input is forwarded. |
 | `--demo` | Built-in demo backend: 7 fake endpoints, 3 workspaces saved for the displays present at start, animated test surfaces. Nothing is persisted. |
 | `--demo-ring /shm-name` | With `--demo`: the first tile shows a real shared-memory frame ring. |
-| `--fullscreen` | One frameless full-screen window per display; asks the platform to inhibit host shortcuts while a remote owns input. |
+| `--fullscreen` | One frameless full-screen window per display; asks the platform to inhibit host shortcuts while a remote owns input (on Wayland this is also done in windowed mode, see Desktop integration). |
+| `--onboarding` | Open the first-run setup (also opens by itself until it was finished once; palette: "Set up RemoteWM"). |
+| `--report-problem` | Open "Report a problem" (palette: same name). |
+| `--no-tray` / `--new-instance` | No tray icon / run even when another `remotewm-shell` of this user runs (tests; otherwise the second start hands its request to the first). |
 | `--displays all\|primary` | `primary`: only the primary display takes part; tiles saved for other displays collapse onto it. |
 | `--size WxH` | Size of the primary display's window (windowed mode) or of the headless display. |
 | `--topology <name\|file.json>` | Simulate a display arrangement (`laptop`, `dual-4k`, `ultrawide-only`, `ultrawide-portraits`, `laptop-external`, … or `remotewm::layout` topology JSON) instead of the real screens. |
@@ -48,6 +51,47 @@ freshness / audio; with remotewm-core also `openSurfaces` and `ringsFromFd`.
 
 `docs/screenshots/capture.sh` regenerates the demo-backend screenshots, `docs/screenshots/capture-core.sh` the
 `core-*.png` ones against `scripts/demo.sh up` (see Screenshots).
+
+## Desktop integration (Linux; docs/testing/kde-controller.md)
+
+- **App id** `io.remotewm.Shell` (`QGuiApplication::desktopFileName`): Wayland `app_id`, icon, and the id the portals
+  attribute requests to (Qt registers it with the host portal registry).
+- **Single instance** (`platform/desktop_integration.*`): the first shell owns `io.remotewm.Shell` on the session bus;
+  a second start (`remotewm-shell`, `--onboarding`, `--report-problem`, the launcher actions) raises it / hands the
+  command over (`Activate()`, `Invoke(command)`; only `onboarding.open` and `support.report` are accepted).
+- **Global Leader**: the Leader is bound as global shortcut `leader` through the XDG GlobalShortcuts portal (setting
+  `input.global_leader`, default on; bound after the setup, not at the very first start). The desktop may show its
+  own confirmation (Plasma: "Global Shortcuts Requested") and keeps the user's assignment from then on; a lone Caps
+  Lock / Hyper cannot be a desktop shortcut, the portal's trigger then stays Ctrl+Space (or what the user set in
+  System Settings › Shortcuts). An activation while RemoteWM is in the background raises its window with the
+  portal's xdg-activation token and enters the Leader. While a remote has the keyboard and the compositor honours
+  the shortcut inhibition, the compositor does not fire global shortcuts: the key reaches the shell as usual.
+  State: palette › "Show what the host lets the shell capture".
+- **Host shortcuts reach the remote** (Alt+Tab, Meta, Alt+F4): `zwp_keyboard_shortcuts_inhibit` is requested
+  whenever a remote owns input, in windowed mode too on Wayland (`--no-inhibit-shortcuts` turns it off). KWin grants
+  it without asking and keeps its own escape (Meta+Shift+Esc); the Leader always stays local.
+- **Tray** (`platform/tray_icon.*`, StatusNotifierItem through Qt): status ("2 of 3 machines live · 1 needs
+  attention"), Show, Connect ▸ per machine, Command palette, Set up, Report a problem, Quit. With a tray, closing the
+  window keeps RemoteWM running (setting `desktop.tray_icon`, `--no-tray`).
+- **Notifications**: errors and warnings that arrive while RemoteWM is not the active application also go to
+  `org.freedesktop.Notifications` (desktop-entry hint `io.remotewm.Shell`); received files too.
+- **remotewm-core service**: when no core answers 1.5 s after start, the shell asks the systemd user manager to
+  start `remotewm-core.service` (packaged installs).
+
+## First-run setup and "Report a problem"
+
+`OnboardingDialog.qml` + `onboarding.*`: Leader (Caps Lock as Hyper / a chord / a function key / a two-key
+prefix, or "press the key you want"; on KDE a button sets Caps Lock as Hyper through kxkbrc with KConfig's change
+notification), display mode, clipboard default for new machines (by trust zone (default) / off / on), first machine
+(protocol auto-detection: RDP 3389, VNC 5900 with its RFB greeting, RemoteWM host 47810; pairing code for a
+RemoteWM host; console vs session explained), a connection test with plain-language results and the action that
+fixes it (review the certificate, edit the machine), start at login. Keys: Enter next, Alt+← back, Tab, Esc.
+
+`ReportDialog.qml` + `problem_report.*`: `~/.local/share/remotewm/reports/report-<time>.tar.gz` (and the folder):
+`shell.log` (ring of the shell's log lines and Qt messages), `shell-state.json`, `versions.json`, optional
+`screenshot.png`, `core-diagnostics.zip` (`remotewm diagnostics collect`: core and worker logs, counters, sessions,
+audit, redacted by core), `manifest.json`. Machine names, host names, addresses and user names are replaced by
+aliases unless "Include machine names" is ticked (addresses and user names are replaced either way).
 
 ## What the shell reads from and sends to remotewm-core
 

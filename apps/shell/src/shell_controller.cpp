@@ -1326,16 +1326,36 @@ void ShellController::cancelChordCapture() {
 void ShellController::globalLeaderPressed() {
     if (m_backend->shielded() || m_captureChord)
         return;
+    // The compositor kept the chord's key events (it delivered the shortcut instead): replay the chord the way a
+    // keyboard presses it, modifiers down, key down / up, modifiers up, so the Leader state machine sees the
+    // modifiers released and the next key is read on its own.
     const in::KeyChord chord = m_router.leader().config().leader;
-    in::KeyEvent k;
-    k.usage = chord.key;
-    k.modifiers = chord.mods;
-    k.pressed = true;
-    k.timeNs = nowNs();
-    execute(m_router.onKey(k));
-    k.pressed = false;
-    execute(m_router.onKey(k));
-    updateLeaderState(nullptr);
+    static const std::pair<std::uint32_t, in::Usage> modKeys[] = {{in::ModCtrl, in::key::LeftCtrl},
+                                                                  {in::ModAlt, in::key::LeftAlt},
+                                                                  {in::ModShift, in::key::LeftShift},
+                                                                  {in::ModSuper, in::key::LeftGui}};
+    auto send = [this](in::Usage usage, bool pressed, std::uint32_t mods) {
+        in::KeyEvent k;
+        k.usage = usage;
+        k.modifiers = mods;
+        k.pressed = pressed;
+        k.timeNs = nowNs();
+        processKey(k, remotewm::shell::usageToQtKey(usage), static_cast<int>(remotewm::shell::toQtMods(mods).toInt()),
+                   QString());
+    };
+    std::uint32_t held = 0;
+    for (const auto& [bit, usage] : modKeys)
+        if (chord.mods & bit) {
+            held |= bit;
+            send(usage, true, held);
+        }
+    send(chord.key, true, held);
+    send(chord.key, false, held);
+    for (auto it = std::rbegin(modKeys); it != std::rend(modKeys); ++it)
+        if (chord.mods & it->first) {
+            held &= ~it->first;
+            send(it->second, false, held);
+        }
 }
 
 void ShellController::enterLeader() {

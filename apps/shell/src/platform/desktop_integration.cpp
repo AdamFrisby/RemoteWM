@@ -97,7 +97,6 @@ DesktopIntegration::~DesktopIntegration() = default;
 bool DesktopIntegration::claimInstance(const QString&) {
     return true;
 }
-void DesktopIntegration::registerAppId() {}
 void DesktopIntegration::bindGlobalLeader(const QString&, const QString&) {}
 void DesktopIntegration::unbindGlobalLeader() {}
 void DesktopIntegration::notify(const QString&, const QString&, const QString&) {}
@@ -232,20 +231,6 @@ bool DesktopIntegration::claimInstance(const QString& command) {
         return true;
     }
     return false;
-}
-
-void DesktopIntegration::registerAppId() {
-    if (!d->bus.isConnected())
-        return;
-    // org.freedesktop.host.portal.Registry (xdg-desktop-portal 1.19+). Must precede other portal calls; older
-    // portals answer UnknownInterface, which is fine (they derive the id from the systemd scope / desktop file).
-    QDBusMessage call = QDBusMessage::createMethodCall(kPortalService, kPortalPath,
-                                                       S("org.freedesktop.host.portal.Registry"), S("Register"));
-    call << S(kAppId) << QVariantMap{};
-    const QDBusMessage reply = d->bus.call(call, QDBus::Block, 2000);
-    remotewm::log::info("shell.desktop", "portal_registry",
-                        {{"result", reply.type() == QDBusMessage::ErrorMessage ? reply.errorName().toStdString()
-                                                                               : std::string("registered")}});
 }
 
 void DesktopIntegration::bindGlobalLeader(const QString& trigger, const QString& description) {
