@@ -37,21 +37,21 @@ case "${1:-}" in
     rws client set-name "$CLIENT_NAME" >/dev/null; rws client set-color "$CLIENT_COLOR" >/dev/null
     # KDE Plasma (Wayland): KRdp shares the logged-in session; agent on XWayland apps only.
     add kde-krdp   rdp 13392 1 "$SECRETS/kde-rws-password.txt"   --mode current-session-share --username rws \
-        --trust-zone lab --color '#1d99f3'
+        --clipboard both --trust-zone lab --color '#1d99f3'
     # KDE Plasma: Krfb (Plasma desktop sharing, VNC via the ScreenCast/RemoteDesktop portal) + agent on XWayland.
     add kde-krfb   vnc 15992 6 "$SECRETS/kde-vnc-password.txt"   --mode console-mirror --allow-unencrypted \
-        --trust-zone lab --color '#3daee9' --option seamless_agent=tcp:13452
+        --clipboard both --trust-zone lab --color '#3daee9' --option seamless_agent=tcp:13452
     # GNOME (Wayland): gnome-remote-desktop desktop sharing of the logged-in session.
     add gnome-grd  rdp 13393 2 "$SECRETS/gnome-rws-password.txt" --mode current-session-share --username rws \
-        --trust-zone lab --color '#e95420' --option seamless_agent=tcp:13453
+        --clipboard both --trust-zone lab --color '#e95420' --option seamless_agent=tcp:13453
     # GNOME remote login (system gnome-remote-desktop -> GDM headless login session); guest 3390.
     add gnome-login rdp 13395 5 "$SECRETS/gnome-rws-password.txt" --mode session --username rws \
-        --trust-zone lab --color '#77216f'
+        --clipboard both --trust-zone lab --color '#77216f'
     # XFCE (X11): x11vnc on the console display + the seamless agent; xrdp gives a separate session.
     add xfce-vnc   vnc 15994 3 "$SECRETS/xfce-vnc-password.txt"  --mode console-mirror --allow-unencrypted \
-        --trust-zone lab --color '#2284f2' --option seamless_agent=tcp:13454
+        --clipboard both --trust-zone lab --color '#2284f2' --option seamless_agent=tcp:13454
     add xfce-xrdp  rdp 13394 4 "$SECRETS/xfce-rws-password.txt"  --mode session --username rws \
-        --trust-zone lab --color '#7a3e9d'
+        --clipboard both --trust-zone lab --color '#7a3e9d'
     for e in kde-krdp kde-krfb gnome-grd gnome-login xfce-vnc xfce-xrdp; do rws endpoint connect "$e" >/dev/null 2>&1 || true; done
     sleep 3; rws endpoint list
     ;;
