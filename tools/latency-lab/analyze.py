@@ -62,7 +62,8 @@ def analyze_cell(d):
         o = {"scenario": r["scenario"], "sample": int(r["sample"]), "status": r["status"]}
         if r["scenario"] == "anim":
             v = int(r["observed"])
-            cands = [p for p in by_mod.get(v, []) if p[3] <= t1]
+            # the probe stamps t_paint after XSync returns; a fast reader can see the pixels a few us earlier
+            cands = [p for p in by_mod.get(v, []) if p[3] <= t1 + 2_000_000]
             if cands:
                 p = max(cands, key=lambda x: x[3])
                 o.update(seq=p[0], t_paint=p[3], t1=t1, latency_ms=(t1 - p[3]) / 1e6)
