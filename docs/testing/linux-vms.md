@@ -6,6 +6,7 @@ seamless agent against a real window manager and real applications (ADR 0009/001
 two RemoteWM clients on different desktops attached to the same endpoints (ADR 0010).
 
 Everything is driven by `scripts/linuxvm.sh`; guest-side scripts and test helpers live in `tests/vm/linux/`.
+The packaged controller running inside the KDE VM's Plasma session: [kde-controller.md](kde-controller.md).
 Results of the 2026-12-06 run are in [Results](#results-2026-12-06) and [Findings](#findings); the Wayland
 `remotewm-host` assessment is at the end.
 
