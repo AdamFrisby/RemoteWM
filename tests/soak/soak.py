@@ -106,7 +106,15 @@ class Soak:
                         "--label", "remotewm-soak=1", *ports, *vol, "remotewm-endpoints", cmd)
         for name, _cmd, _proto, port, _n, _f in ENDPOINTS:
             self.wait_port(port, 60)
-        self.log("endpoints up: " + ", ".join(e[0] for e in ENDPOINTS))
+        # The controller talks to the containers' own addresses on the docker bridge, not the published ports: those
+        # go through docker-proxy, whose host-side TCP connection stays healthy whatever happens in the container's
+        # network namespace, so a blip there would never reach the worker's socket.
+        self.addr = {}
+        for name, *_ in ENDPOINTS:
+            ip = self.docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                             f"remotewm-{name}").stdout.strip()
+            self.addr[name] = ip or "127.0.0.1"
+        self.log("endpoints up: " + ", ".join(f"{n} ({self.addr[n]})" for n in self.addr))
 
     def wait_port(self, port, limit):
         import socket
@@ -170,10 +178,13 @@ class Soak:
         self.shell_in = self.shell.stdin
 
     def add_endpoints(self):
-        for name, _cmd, proto, port, _n, flags in ENDPOINTS:
+        for name, _cmd, proto, port, native, flags in ENDPOINTS:
+            direct = self.addr.get(name, "127.0.0.1") != "127.0.0.1"
+            # (the seamless agent locator is a loopback port: it stays on the published port)
             if self.cli("endpoint", "show", name).returncode != 0:
-                self.cli("endpoint", "add", "--name", name, "--protocol", proto, "--host", "127.0.0.1", "--port",
-                         str(port), "--os", "linux", "--trust-zone", "lab", *flags, check=True)
+                self.cli("endpoint", "add", "--name", name, "--protocol", proto, "--host",
+                         self.addr.get(name, "127.0.0.1"), "--port", str(native if direct else port), "--os", "linux",
+                         "--trust-zone", "lab", *flags, check=True)
                 self.cli("credential", "set", name, "--password-stdin", stdin=PASSWORD + "\n", check=True)
             self.cli("endpoint", "connect", name)
         self.trust_pending(30)
