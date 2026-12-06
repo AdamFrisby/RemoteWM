@@ -180,12 +180,23 @@ void Core::beginStreamAttempt(SessionRt& s) {
         streamFallback(s, "core is busy");
 }
 
+bool Core::streamKeepsRetrying(const SessionRt& s) const {
+    return s.streamActive && s.streamEverUp && !s.userStopped && s.sm.state() == SessionState::Reconnecting;
+}
+
 bool Core::streamFallback(SessionRt& s, const std::string& why) {
     if (!s.streamActive || s.userStopped)
         return false;
     const SessionState st = s.sm.state();
     if (!attempting(st))
-        return false;  // connected: the reconnect policy decides; offline: nothing to do
+        return false;              // connected: the reconnect policy decides; offline: nothing to do
+    if (streamKeepsRetrying(s)) {  // ADR 0014: see onTransportDown; the reconnect policy retries the stream
+        v1::Error err;
+        err.set_code(v1::ERROR_CODE_UNAVAILABLE);
+        err.set_message("RemoteWM stream: " + printable(why, 200));
+        onTransportDown(s, err, true, false);
+        return true;
+    }
     ++s.streamEpoch;
     s.streamSecret.reset();
     teardownWorker(s, false);
@@ -252,6 +263,7 @@ void Core::streamConnected(SessionRt& s) {
     if (!s.streamActive)
         return;
     s.streamState = "connected";
+    s.streamEverUp = true;
     count("stream_connected");
     log::info(kLog, "stream.connected", {{"session", s.id.toString()}, {"detail", s.streamDetail}});
 }

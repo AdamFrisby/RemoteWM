@@ -370,6 +370,7 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
     s.streamSecret.reset();
     s.streamState.clear();
     s.streamDetail.clear();
+    s.streamEverUp = false;
     s.streamWanted = s.projectionKey.empty() && streamWantedFor(e, s.profile, &s.streamDetail);
     if (s.streamWanted) {
         s.agentOnly = false;
@@ -1075,9 +1076,20 @@ void Core::enterIdentityBlocked(SessionRt& s) {
 
 void Core::onTransportDown(SessionRt& s, const v1::Error& err, bool retryable, bool crashed) {
     // ADR 0013: a native-stream attempt that fails before it is up falls back to the profile's transport at once.
-    if (s.streamActive && !session::isConnected(s.sm.state()) &&
-        streamFallback(s, err.message().empty() ? std::string("the stream failed") : err.message()))
-        return;
+    // ADR 0014: unless the stream was up in this session and is reconnecting (the host is rebooting, waking or briefly
+    // away): then the ordinary reconnect policy retries the stream, which is what shows the sign-in screen afterwards.
+    if (s.streamActive && !session::isConnected(s.sm.state())) {
+        if (streamKeepsRetrying(s)) {
+            ++s.streamEpoch;
+            s.streamSecret.reset();
+            teardownWorker(s, false);
+            s.streamState = "retrying";
+            s.streamDetail = (err.message().empty() ? std::string("the stream failed") : err.message()).substr(0, 240);
+            count("stream_retries");
+        } else if (streamFallback(s, err.message().empty() ? std::string("the stream failed") : err.message())) {
+            return;
+        }
+    }
     railSessionReset(s, "the session was disconnected");
     transfersSessionGone(s, false, {});  // RDP file clipboard transfers do not survive the transport
     const SessionState st = s.sm.state();

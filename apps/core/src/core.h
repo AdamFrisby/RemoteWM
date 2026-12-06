@@ -303,6 +303,7 @@ struct SessionRt {
     std::uint16_t streamPort = 0;
     std::uint64_t streamEpoch = 0;  // invalidates companion calls / deadlines of earlier attempts
     std::uint32_t streamFallbacks = 0;
+    bool streamEverUp = false;  // ADR 0014: the stream was connected in this session (since the last explicit connect)
 
     std::uint64_t inputForwarded = 0;
     std::uint64_t inputDropped = 0;
@@ -611,6 +612,7 @@ private:
     static std::string consoleStateOf(const v1::RemoteSessionLocked& m);
     void remoteConsoleChanged(SessionRt& s, const std::string& before);
     void beginStreamAttempt(SessionRt& s);
+    bool streamKeepsRetrying(const SessionRt& s) const;
     // The stream did not come up: switch this connection to the profile's transport and retry now. False when the
     // session was not attempting the stream (the caller handles the failure as usual).
     bool streamFallback(SessionRt& s, const std::string& why);

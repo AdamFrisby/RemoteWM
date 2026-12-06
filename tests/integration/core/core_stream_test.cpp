@@ -293,6 +293,47 @@ TEST_F(StreamTest, DesktopThroughNativeStreamKeyedByCompanionThenFallbackToProfi
     ASSERT_TRUE(client_->waitState(sid2, v1::SESSION_STATE_OFFLINE, 10000));
 }
 
+// ADR 0014: a stream that was up and then lost its endpoint (a tier-1 host rebooting: companion and sender gone, then
+// back) keeps reconnecting through the stream with the ordinary policy instead of falling back to the profile's
+// transport, so that the host's sign-in screen shows up in the stream once it is back.
+TEST_F(StreamTest, StreamThatWasUpRetriesThroughTheStreamWhileTheHostReboots) {
+    std::string missing;
+    if (!prerequisites(&missing))
+        GTEST_SKIP() << missing;
+    ASSERT_TRUE(startDesktop());
+    ASSERT_EQ(client_->request(subscribeRequest(true, true)).error().code(), v1::ERROR_CODE_OK);
+    startCompanion(true);
+    if (HasFatalFailure())
+        return;
+    auto ep = streamEndpoint(enrol("health,stream"));
+    connect(ep);
+    ASSERT_TRUE(waitEndpointState(ep, v1::SESSION_STATE_CONNECTED_BACKGROUND, 20000))
+        << endpointStatus(ep).display_transport_detail();
+    ASSERT_EQ(endpointStatus(ep).stream_state(), "connected");
+
+    // "Reboot": the companion and its sender go away; the worker notices the silent sender and core reconnects.
+    stopCompanion();
+    [[maybe_unused]] const int killed = std::system("pkill -x remotewm-stream-host >/dev/null 2>&1");
+    ASSERT_TRUE(waitFor([&] { return client_->counter("stream_retries") >= 1; }, 30000))
+        << endpointStatus(ep).stream_state() << " / " << endpointStatus(ep).display_transport_detail();
+    EXPECT_EQ(client_->counter("stream_fallbacks"), 0) << "fell back to the profile's transport during the reboot";
+    EXPECT_EQ(sessionOf(ep)->state(), v1::SESSION_STATE_RECONNECTING);
+
+    // Back up: the next attempt goes through the stream again.
+    startCompanion(true);
+    if (HasFatalFailure())
+        return;
+    ASSERT_TRUE(waitFor(
+        [&] {
+            const auto st = endpointStatus(ep);
+            return st.display_transport() == "remotewm_stream" && st.stream_state() == "connected";
+        },
+        60000))
+        << endpointStatus(ep).stream_state() << " / " << endpointStatus(ep).display_transport_detail();
+    EXPECT_EQ(client_->counter("stream_fallbacks"), 0);
+    ASSERT_EQ(client_->invoke("session.disconnect", {{"endpoint", uuid(ep.id())}}).error().code(), v1::ERROR_CODE_OK);
+}
+
 TEST_F(StreamTest, StreamOffInTheProfileAndNoCompanionKeepTheProfileTransport) {
     std::string missing;
     if (!prerequisites(&missing))
