@@ -274,6 +274,7 @@ its `rwshost` console were not touched), controller = remotewm-core / remotewm-s
 | (c) UAC | an elevation by the standard user shows the credential prompt on the secure desktop (`console: secure_desktop`, `07`); typing `rwsadmin`'s password and clicking Yes opens an elevated cmd (`08`) |
 | (d) Ctrl+Alt+Del | Ctrl+Alt+End into the endpoint's desktop → helper → service `SendSAS(FALSE)` → the security options screen (`09`); audited `{"op":"sas","result":"sent"}` |
 | Awareness | the helper's banner "RemoteWM: <controller> can see and control this screen" on the sign-in screen and the user's desktop (excluded from capture: seen at the machine only, `unlock-windows-console-banner-signin-screen.png`) |
+| Without `unlock` | a second controller enrolled with `health,stream` only: `console: withheld`, the placeholder instead of the sign-in screen (`11`); its click did not dismiss the lock curtain (input dropped) |
 | (e) Saved-credential sign-in | not implemented (decision 6, designed only) |
 
 Found and fixed while verifying: keys typed at the lock screen went to the seamless agent (they carried an agent
@@ -282,13 +283,13 @@ the stream; a stream that had been up fell back to the profile's VNC/RDP on the 
 reboot (ADR 0013 rule) — it now keeps reconnecting through the stream once it was up in that session; the in-place
 retry left the old surface registered (stale image) — dropped; the first `user` state was never reported.
 
-Not verified on Windows: the `withheld` placeholder for a controller without `unlock` (implemented; verified on Linux),
-fast user switching / RDP taking the console (helper ends, controller re-arms), multi-monitor, a GPU (the VM has the
+Not verified on Windows: fast user switching / RDP taking the console (helper ends, controller re-arms), multi-monitor, a GPU (the VM has the
 Microsoft Basic Display Adapter), the firewall rule on a profile that prompts, Windows Hello PIN / smart card at the
 sign-in screen (typing a password only), the agentless `tscon` workaround (decision 4: documented, not run).
 Known rough edges: one typed sign-in right after boot was rejected (keys typed while LogonUI was still busy; retyping
 worked; a test string typed into the box arrived exact); a seamless popup of a window on another RemoteWM desktop can
-show above the endpoint's desktop.
+show above the endpoint's desktop; the helper's banner says "can see and control" also to a withheld controller; with a
+fixed `stream.udp_port` a second controller's stream replaces the first one's (as in ADR 0013).
 
 ### macOS
 
