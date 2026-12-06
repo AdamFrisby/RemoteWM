@@ -17,7 +17,7 @@
 | 0013 | Native low-latency stream for hosts running remotewm-host (UDP, low-delay hardware encode, local cursor) | accepted, integrated |
 | [0014](0014-remote-unlock-and-sign-in-before-login.md) | Remote unlock and sign-in before login (Windows host service, secure-desktop stream, scopes `unlock`/`logon`) | accepted |
 | [0015](0015-kde-plasma-wayland-endpoint.md) | KDE Plasma 6 on Wayland as a tier-1 endpoint (KWin script window model, zkde_screencast + PipeWire capture, fake_input, virtual output for headless, lock screen through the stream) | accepted |
-| [0016](0016-windows-controller.md) | Windows controller (llvm-mingw + Qt llvm-mingw cross-build, named-pipe IPC with core-brokered handles, sections for frame rings, job object + Low IL workers, DPAPI vault) | accepted, in progress |
+| [0016](0016-windows-controller.md) | Windows controller (llvm-mingw + Qt llvm-mingw cross-build, named-pipe IPC with core-brokered handles, sections for frame rings, job object + Low IL workers, DPAPI vault, per-user installer) | accepted; built and verified in the Windows VM (see As built) |
 
 Template: Context / Decision / Consequences / Status. Open decisions that still need ADRs are listed in design section 50.
 New ADRs take the next number; superseded ADRs are kept and marked.
