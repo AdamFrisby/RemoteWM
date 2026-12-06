@@ -39,6 +39,7 @@
 #include "rws/base/ids.h"
 #include "rws/base/log.h"
 #include "rws/frame/frame_ring.h"
+#include "rws/input/keymap.h"
 #include "rws/ipc/auth.h"
 #include "rws/ipc/client.h"
 #include "rws/stream/session.h"
@@ -391,6 +392,11 @@ private:
             e.pressed = k.pressed();
             e.a = static_cast<std::int32_t>(k.keysym());
             e.b = static_cast<std::int32_t>(k.platform_scancode());
+            // The physical key as a set-1 scancode (Windows senders inject scancodes; keysym 0 is common for
+            // synthetic / offscreen controllers, which only know the HID usage).
+            if (const auto sc = input::usageToRdpScancode(k.physical_usage()))
+                e.c = sc->code | (sc->extended ? 0x100u : 0u) | (sc->extended1 ? 0x200u : 0u);
+            if (e.a == 0) e.a = static_cast<std::int32_t>(input::usageToKeysym(k.physical_usage()));
             e.tNs = now;
             engine_->post(e);
         } else if (in.has_pointer()) {
@@ -500,7 +506,11 @@ void Engine::run() {
     }
     st::Transport& t = **tr;
     st::ReceiverSession session(t, rc_, *this);
-    t.setHandler([&](std::span<const std::uint8_t> m) { session.onMessage(m); });
+    std::uint64_t lastFromSender = st::nowNs();
+    t.setHandler([&](std::span<const std::uint8_t> m) {
+        lastFromSender = st::nowNs();
+        session.onMessage(m);
+    });
     if (!timingPath_.empty()) timing_.open(timingPath_, std::ios::out | std::ios::trunc);
     session.setTimingCallback([this](const st::FrameTiming& ft) { writeTiming(ft); });
     worker_.postState(pb::WORKER_CONNECTION_STATE_NEGOTIATING_SECURITY, t.describe());
@@ -523,6 +533,12 @@ void Engine::run() {
         if (!up && t.established()) {
             up = true;
             worker_.postState(pb::WORKER_CONNECTION_STATE_CONNECTED, t.describe());
+        }
+        // The sender sends a Status at least every 20 ms: 5 s of silence means it is gone (host restarted, network
+        // lost). Reported as a retryable disconnect so core reconnects (and re-arms a session on the companion).
+        if (up && st::nowNs() - lastFromSender > 5'000'000'000ull) {
+            worker_.postState(pb::WORKER_CONNECTION_STATE_DISCONNECTED, "the sender stopped answering (5 s)");
+            return;
         }
         if (!up && st::nowNs() > deadline) {
             worker_.postState(pb::WORKER_CONNECTION_STATE_FAILED, "no answer from the sender (handshake timeout)");

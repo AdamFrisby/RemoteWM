@@ -178,6 +178,9 @@ struct InputEvent {
     std::int32_t a = 0;      // Key: keysym          Pointer: x   Wheel: dx (120/notch)
     std::int32_t b = 0;      // Key: XKB keycode     Pointer: y   Wheel: dy
     std::uint32_t c = 0;     // Pointer: button mask (rws::v1::PointerButtonMask)
+                             // Key: PC/AT set-1 scancode of the physical key (bits 0-7 make code, bit 8 E0-extended,
+                             //      bit 9 E1), 0 = unknown. Windows senders inject it (RDP semantics: the host's layout
+                             //      decides the character); X11 senders use the keysym / XKB keycode.
 };
 inline constexpr std::size_t kInputEventBytes = 32;
 void serialize(std::vector<std::uint8_t>& out, std::span<const InputEvent> events);
