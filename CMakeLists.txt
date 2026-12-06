@@ -22,7 +22,7 @@ set(RWS_ALL_MODULES
     libs/layout libs/input libs/desktop libs/storage libs/vault libs/network libs/wol
     libs/clipboard libs/audio libs/projection libs/transfer libs/seamless libs/session libs/telemetry libs/platform libs/render libs/stream
     workers/vnc workers/rdp workers/stream
-    apps/core apps/cli apps/companion apps/shell
+    apps/core apps/cli apps/companion hosts apps/shell
     tools tests)
 set(RWS_MODULES "" CACHE STRING "Modules to configure (empty = all)")
 if(NOT RWS_MODULES)
