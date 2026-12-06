@@ -40,6 +40,11 @@ public:
     // freedesktop notification (org.freedesktop.Notifications). level: info | success | warn | error.
     void notify(const QString& level, const QString& title, const QString& body);
 
+    // Plasma: asks KWin (a one-shot KWin script over D-Bus) to activate RemoteWM's window. For a global Leader
+    // pressed while another application has the focus: Plasma's portal gives no xdg-activation token, and KWin's
+    // focus stealing prevention keeps the other window active otherwise. False when KWin's scripting is not there.
+    bool activateOwnWindowOnKWin();
+
     // systemd --user: start remotewm-core.service when it is installed (packaged layout). Asynchronous; false when
     // there is no user manager or no such unit.
     bool startCoreService();

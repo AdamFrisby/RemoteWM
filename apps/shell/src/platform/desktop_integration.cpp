@@ -1,6 +1,8 @@
 #include "platform/desktop_integration.h"
 
+#include <QFile>
 #include <QKeySequence>
+#include <QTimer>
 
 #include "remotewm/base/log.h"
 
@@ -102,6 +104,9 @@ void DesktopIntegration::bindGlobalLeader(const QString&, const QString&) {}
 void DesktopIntegration::unbindGlobalLeader() {}
 void DesktopIntegration::notify(const QString&, const QString&, const QString&) {}
 bool DesktopIntegration::startCoreService() {
+    return false;
+}
+bool DesktopIntegration::activateOwnWindowOnKWin() {
     return false;
 }
 void DesktopIntegration::setGlobalState(const QString& s) {
@@ -374,6 +379,47 @@ void DesktopIntegration::notify(const QString& level, const QString& title, cons
     call << S("RemoteWM") << uint(0) << S(kAppId) << title.left(200) << body.left(1000) << QStringList{} << hints
          << int(-1);
     d->bus.asyncCall(call);
+}
+
+bool DesktopIntegration::activateOwnWindowOnKWin() {
+    if (!d->bus.isConnected() || !d->bus.interface()->isServiceRegistered(S("org.kde.KWin")))
+        return false;
+    const QString dir = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (dir.isEmpty())
+        return false;
+    // Private file in the runtime dir (0700); removed once KWin read it.
+    const QString path = dir + S("/remotewm-activate.js");
+    {
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        f.write(
+            "for (const w of workspace.windowList()) {\n"
+            "    if (w.desktopFileName === \"io.remotewm.Shell\" && w.normalWindow) {\n"
+            "        if (w.minimized) w.minimized = false;\n"
+            "        workspace.activeWindow = w;\n"
+            "        break;\n"
+            "    }\n"
+            "}\n");
+    }
+    const QString plugin = S("remotewm-activate");
+    auto call = [this](const QString& method, const QVariantList& args) {
+        QDBusMessage m =
+            QDBusMessage::createMethodCall(S("org.kde.KWin"), S("/Scripting"), S("org.kde.kwin.Scripting"), method);
+        m.setArguments(args);
+        return d->bus.call(m, QDBus::Block, 2000);
+    };
+    call(S("unloadScript"), {plugin});
+    const QDBusMessage loaded = call(S("loadScript"), {path, plugin});
+    const bool ok = loaded.type() == QDBusMessage::ReplyMessage;
+    if (ok)
+        call(S("start"), {});
+    QTimer::singleShot(1500, this, [call, plugin, path] {
+        call(S("unloadScript"), {plugin});
+        QFile::remove(path);
+    });
+    return ok;
 }
 
 bool DesktopIntegration::startCoreService() {

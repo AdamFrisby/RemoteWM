@@ -990,9 +990,14 @@ int main(int argc, char** argv) {
             emit shell.inputOwnerChanged();  // the disclosure lines changed
         });
         QObject::connect(&desktopIntegration, &DesktopIntegration::globalLeaderActivated, &shell,
-                         [&raiseWindows, &shell](const QString& token) {
-                             if (QGuiApplication::applicationState() != Qt::ApplicationActive)
+                         [&raiseWindows, &shell, &desktopIntegration](const QString& token) {
+                             if (QGuiApplication::applicationState() != Qt::ApplicationActive) {
                                  raiseWindows(token);
+                                 // Plasma's portal sends no activation token: KWin would keep the other
+                                 // application focused (and the next key would go there), so ask KWin directly.
+                                 if (token.isEmpty())
+                                     desktopIntegration.activateOwnWindowOnKWin();
+                             }
                              shell.globalLeaderPressed();
                          });
         // Problems while RemoteWM is in the background reach the desktop's notifications too.

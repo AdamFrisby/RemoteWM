@@ -64,8 +64,10 @@ freshness / audio; with remotewm-core also `openSurfaces` and `ringsFromFd`.
   `input.global_leader`, default on; bound after the setup, not at the very first start). The desktop may show its
   own confirmation (Plasma: "Global Shortcuts Requested") and keeps the user's assignment from then on; a lone Caps
   Lock / Hyper cannot be a desktop shortcut, the portal's trigger then stays Ctrl+Space (or what the user set in
-  System Settings › Shortcuts). An activation while RemoteWM is in the background raises its window with the
-  portal's xdg-activation token and enters the Leader. While a remote has the keyboard and the compositor honours
+  System Settings › Shortcuts). An activation while RemoteWM is in the background raises its window and enters the Leader:
+  with the portal's xdg-activation token where it sends one; Plasma 6.6 sends none and KWin's focus stealing
+  prevention would keep the other application focused, so the shell asks KWin to activate its window through a
+  one-shot KWin script (`org.kde.KWin /Scripting`, allowed for unsandboxed applications). While a remote has the keyboard and the compositor honours
   the shortcut inhibition, the compositor does not fire global shortcuts: the key reaches the shell as usual.
   State: palette › "Show what the host lets the shell capture".
 - **Host shortcuts reach the remote** (Alt+Tab, Meta, Alt+F4): `zwp_keyboard_shortcuts_inhibit` is requested
