@@ -539,28 +539,31 @@ int runQuiet(const std::wstring& args) {
 }
 
 // %ProgramData%\RemoteWM Host: SYSTEM and Administrators only (the identity key lives there).
-bool restrictToSystemAndAdmins(const fs::path& dir) {
+DWORD restrictToSystemAndAdmins(const fs::path& dir) {
     PSECURITY_DESCRIPTOR sd = nullptr;
     if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", SDDL_REVISION_1, &sd, nullptr))
-        return false;
+        return ::GetLastError();
     BOOL present = FALSE, defaulted = FALSE;
     PACL dacl = nullptr;
-    bool ok = false;
-    const HANDLE handle = ::CreateFileW(dir.c_str(), FILE_READ_ATTRIBUTES | WRITE_DAC,
+    const HANDLE handle = ::CreateFileW(dir.c_str(), FILE_GENERIC_READ | WRITE_DAC,
                                        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    DWORD error = handle == INVALID_HANDLE_VALUE ? ::GetLastError() : ERROR_INVALID_DATA;
     if (handle != INVALID_HANDLE_VALUE) {
         BY_HANDLE_FILE_INFORMATION info{};
-        if (::GetFileInformationByHandle(handle, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
-            !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-            ::GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl) {
-            ok = ::SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                                   nullptr, nullptr, dacl, nullptr) == ERROR_SUCCESS;
+        if (!::GetFileInformationByHandle(handle, &info)) {
+            error = ::GetLastError();
+        } else if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                   !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                   ::GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl) {
+            error = ::SetSecurityInfo(handle, SE_FILE_OBJECT,
+                                      DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                      nullptr, nullptr, dacl, nullptr);
         }
         ::CloseHandle(handle);
     }
     ::LocalFree(sd);
-    return ok;
+    return error;
 }
 
 DWORD regGetDword(HKEY root, const wchar_t* key, const wchar_t* name, bool& present) {
@@ -617,16 +620,12 @@ int installService(const ServiceInstallOptions& o, const OutFn& out) {
         out("remotewm-host: cannot copy to " + toUtf8(exe.wstring()) + " (error " + std::to_string(::GetLastError()) + ")\n");
         return 1;
     }
-    fs::create_directories(data, ec);
-    if (ec || !restrictToSystemAndAdmins(data)) {
-        out("remotewm-host: cannot protect " + toUtf8(data.wstring()) + " for SYSTEM and Administrators\n");
-        return 1;
-    }
-    for (const auto* child : {L"state", L"logs"}) {
-        const auto path = data / child;
+    for (const auto& path : {data, data / L"state", data / L"logs"}) {
         fs::create_directories(path, ec);
-        if (ec || !restrictToSystemAndAdmins(path)) {
-            out("remotewm-host: cannot protect " + toUtf8(path.wstring()) + " for SYSTEM and Administrators\n");
+        const DWORD error = ec ? static_cast<DWORD>(ec.value()) : restrictToSystemAndAdmins(path);
+        if (error != ERROR_SUCCESS) {
+            out("remotewm-host: cannot protect " + toUtf8(path.wstring()) + " for SYSTEM and Administrators (error " +
+                std::to_string(error) + ")\n");
             return 1;
         }
     }
