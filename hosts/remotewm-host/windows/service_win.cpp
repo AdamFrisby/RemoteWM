@@ -70,7 +70,8 @@ struct Helper {
     HANDLE process = nullptr, inW = nullptr, outR = nullptr;
     std::thread reader;
     std::promise<std::string> ready;
-    std::atomic<bool> readySet{false}, done{false}, stop{false};
+    std::atomic<bool> readySet{false}, done{false};
+    std::mutex stopMutex;
 };
 
 bool writeAll(HANDLE h, const void* data, DWORD size) {
@@ -99,12 +100,15 @@ Result<LaunchResult> launchHelper(DWORD session, HANDLE job) {
         ::CloseHandle(inW);
         return fail(ErrorCode::IoError, "CreatePipe failed");
     }
-    ::SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0);
-    ::SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
     auto closeAll = [&] {
         for (HANDLE h : {inR, inW, outR, outW})
             if (h) ::CloseHandle(h);
     };
+    if (!::SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0) ||
+        !::SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0)) {
+        closeAll();
+        return fail(ErrorCode::PermissionDenied, "cannot restrict helper pipe inheritance");
+    }
     HANDLE self = nullptr, primary = nullptr;
     if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_ALL_ACCESS, &self) ||
         !::DuplicateTokenEx(self, TOKEN_ALL_ACCESS, nullptr, SecurityIdentification, TokenPrimary, &primary) ||
@@ -121,8 +125,18 @@ Result<LaunchResult> launchHelper(DWORD session, HANDLE job) {
     std::vector<char> attrBuf(size);
     auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
     HANDLE inherit[2] = {inR, outW};
-    ::InitializeProcThreadAttributeList(attrs, 1, 0, &size);
-    ::UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, sizeof inherit, nullptr, nullptr);
+    if (!::InitializeProcThreadAttributeList(attrs, 1, 0, &size)) {
+        ::CloseHandle(primary);
+        closeAll();
+        return fail(ErrorCode::IoError, "cannot initialise helper launch attributes");
+    }
+    if (!::UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, sizeof inherit, nullptr,
+                                     nullptr)) {
+        ::DeleteProcThreadAttributeList(attrs);
+        ::CloseHandle(primary);
+        closeAll();
+        return fail(ErrorCode::PermissionDenied, "cannot restrict helper handle inheritance");
+    }
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof si;
     si.lpAttributeList = attrs;
@@ -147,8 +161,13 @@ Result<LaunchResult> launchHelper(DWORD session, HANDLE job) {
         return fail(ErrorCode::Unavailable, "cannot start the stream helper in session " + std::to_string(session) + " (error " +
                                                 std::to_string(err) + ")");
     }
-    if (job) ::AssignProcessToJobObject(job, pi.hProcess);
-    ::ResumeThread(pi.hThread);
+    if (!::AssignProcessToJobObject(job, pi.hProcess) || ::ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
+        ::TerminateProcess(pi.hProcess, 1);
+        ::CloseHandle(pi.hThread);
+        ::CloseHandle(pi.hProcess);
+        closeAll();
+        return fail(ErrorCode::Unavailable, "cannot start the stream helper inside its containment job");
+    }
     ::CloseHandle(pi.hThread);
     return LaunchResult{pi.hProcess, inW, outR};
 }
@@ -159,7 +178,10 @@ public:
         job_ = ::CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
         li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (job_) ::SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &li, sizeof li);
+        if (job_ && !::SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &li, sizeof li)) {
+            ::CloseHandle(job_);
+            job_ = nullptr;
+        }
         monitor_ = std::thread([this] { monitorLoop(); });
     }
     ~HelperStreamService() override {
@@ -178,6 +200,10 @@ public:
             if (why) *why = "the RemoteWM stream is disabled on this endpoint (config: stream.enabled)";
             return false;
         }
+        if (!job_) {
+            if (why) *why = "the secure-desktop helper containment job is unavailable";
+            return false;
+        }
         return true;
     }
 
@@ -186,6 +212,13 @@ public:
             companion::tls::Bytes32& s;
             ~Wipe() { ::SecureZeroMemory(s.data(), s.size()); }
         } wipe{a.secret};
+        std::string why;
+        if (!available(&why)) return fail(ErrorCode::Unavailable, why);
+        const std::lock_guard startLock(startMutex_);
+        auto c = store_.findController(a.owner);
+        if (!c || !c->has(kScopeStream))
+            return fail(ErrorCode::PermissionDenied, "controller no longer has stream permission");
+        const bool unlock = c->has(kScopeUnlock);
         if (cfg_.udpPort != 0) stopAll();  // a fixed port serves one session at a time: the new request replaces it
         {
             std::lock_guard lk(m_);
@@ -195,8 +228,6 @@ public:
         }
         const DWORD session = ::WTSGetActiveConsoleSessionId();
         if (session == 0xFFFFFFFF) return fail(ErrorCode::Unavailable, "no console session");
-        auto c = store_.findController(a.owner);
-        const bool unlock = c && c->has(kScopeUnlock);
         auto launched = launchHelper(session, job_);
         if (!launched) return std::unexpected(launched.error());
         auto h = std::make_shared<Helper>();
@@ -245,9 +276,16 @@ public:
         info.height = hh;
         info.codec = codecBuf;
         info.capture = capBuf;
+        bool authorised = false;
         {
             std::lock_guard lk(m_);
-            helpers_.push_back(h);
+            const auto current = store_.findController(a.owner);
+            authorised = current && current->has(kScopeStream) && (!unlock || current->has(kScopeUnlock));
+            if (authorised) helpers_.push_back(h);
+        }
+        if (!authorised) {
+            stopHelper(*h);
+            return fail(ErrorCode::PermissionDenied, "controller permissions changed during stream startup");
         }
         audit("stream.helper_started", a.owner, {{"session", std::to_string(session)}, {"unlock", unlock ? "yes" : "no"}});
         log::info(kLog, "helper.started", {{"session", static_cast<std::int64_t>(session)}, {"unlock", unlock}, {"port", p}});
@@ -312,6 +350,7 @@ private:
         }
     }
     void stopHelper(Helper& h) {
+        const std::lock_guard stopLock(h.stopMutex);
         if (h.inW) {  // EOF on ctl-in: the helper stops its sender and exits
             ::CloseHandle(h.inW);
             h.inW = nullptr;
@@ -366,6 +405,7 @@ private:
     companion::StreamConfig cfg_;
     companion::StateStore& store_;
     HANDLE job_ = nullptr;
+    std::mutex startMutex_;
     mutable std::mutex m_;
     std::condition_variable cv_;
     std::list<std::shared_ptr<Helper>> helpers_;
@@ -505,12 +545,22 @@ bool restrictToSystemAndAdmins(const fs::path& dir) {
         return false;
     BOOL present = FALSE, defaulted = FALSE;
     PACL dacl = nullptr;
-    ::GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted);
-    std::wstring path = dir.wstring();
-    const DWORD rc = ::SetNamedSecurityInfoW(path.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                                             nullptr, nullptr, dacl, nullptr);
+    bool ok = false;
+    const HANDLE handle = ::CreateFileW(dir.c_str(), FILE_READ_ATTRIBUTES | WRITE_DAC,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (::GetFileInformationByHandle(handle, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+            !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+            ::GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl) {
+            ok = ::SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                   nullptr, nullptr, dacl, nullptr) == ERROR_SUCCESS;
+        }
+        ::CloseHandle(handle);
+    }
     ::LocalFree(sd);
-    return rc == ERROR_SUCCESS;
+    return ok;
 }
 
 DWORD regGetDword(HKEY root, const wchar_t* key, const wchar_t* name, bool& present) {
@@ -558,15 +608,28 @@ int installService(const ServiceInstallOptions& o, const OutFn& out) {
     const fs::path dir = machineInstallDir(), exe = dir / L"remotewm-host.exe", data = machineDataDir();
     std::error_code ec;
     ScHandle existing{::OpenServiceW(scm.h, kServiceName, SERVICE_ALL_ACCESS)};
-    if (existing.h && !stopService(existing.h)) out("warning: the running service did not stop within 30 s\n");
+    if (existing.h && !stopService(existing.h)) {
+        out("remotewm-host: the running service did not stop within 30 s; update cancelled\n");
+        return 1;
+    }
     fs::create_directories(dir, ec);
     if (fs::path(selfPath()).lexically_normal() != exe.lexically_normal() && !::CopyFileW(selfPath().c_str(), exe.c_str(), FALSE)) {
         out("remotewm-host: cannot copy to " + toUtf8(exe.wstring()) + " (error " + std::to_string(::GetLastError()) + ")\n");
         return 1;
     }
-    fs::create_directories(data / L"state", ec);
-    fs::create_directories(data / L"logs", ec);
-    if (!restrictToSystemAndAdmins(data)) out("warning: cannot restrict " + toUtf8(data.wstring()) + " to SYSTEM and Administrators\n");
+    fs::create_directories(data, ec);
+    if (ec || !restrictToSystemAndAdmins(data)) {
+        out("remotewm-host: cannot protect " + toUtf8(data.wstring()) + " for SYSTEM and Administrators\n");
+        return 1;
+    }
+    for (const auto* child : {L"state", L"logs"}) {
+        const auto path = data / child;
+        fs::create_directories(path, ec);
+        if (ec || !restrictToSystemAndAdmins(path)) {
+            out("remotewm-host: cannot protect " + toUtf8(path.wstring()) + " for SYSTEM and Administrators\n");
+            return 1;
+        }
+    }
     // Identity and enrolments of a per-user install move over: the controller keeps its pin and scopes.
     if (!o.importDir.empty()) {
         const fs::path from = o.importDir;

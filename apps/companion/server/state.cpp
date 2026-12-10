@@ -269,7 +269,16 @@ Result<std::string> StateStore::createEnrolmentCode(const std::vector<int>& scop
 Result<Controller> StateStore::completeEnrolment(const tls::Bytes32& exporter, std::string_view clientProof,
                                                  const std::string& controllerFingerprint,
                                                  const std::string& controllerName, std::int64_t nowMs,
-                                                 tls::Bytes32& serverProofOut) {
+                                                 std::string_view peerAddress, tls::Bytes32& serverProofOut) {
+    constexpr std::int64_t failureWindowMs = 30'000;
+    constexpr std::size_t maxTrackedPeers = 1024;
+    constexpr unsigned maxFailures = 5;
+    const std::lock_guard enrolLock(enrolMutex_);
+    std::erase_if(enrolFailures_, [nowMs](const auto& entry) { return entry.second.expiresAtMs <= nowMs; });
+    const std::string peer(peerAddress);
+    auto failures = enrolFailures_.find(peer);
+    if (failures != enrolFailures_.end() && failures->second.count >= maxFailures)
+        return fail(ErrorCode::ResourceExhausted, "too many failed enrolment attempts from this peer");
     FileLock lock(dir_);
     auto file = loadJson<st::PendingFile>(dir_ / "pending_enrolments.json");
     if (!file)
@@ -301,13 +310,16 @@ Result<Controller> StateStore::completeEnrolment(const tls::Bytes32& exporter, s
         *remaining.add_pending() = p;
     }
     if (!enrolled) {
-        st::PendingFile kept;
-        for (auto p : remaining.pending()) {
-            p.set_failed_attempts(p.failed_attempts() + 1);
-            if (p.failed_attempts() < 5)
-                *kept.add_pending() = p;
+        if (failures != enrolFailures_.end()) {
+            ++failures->second.count;
+        } else {
+            if (enrolFailures_.size() >= maxTrackedPeers) {
+                const auto oldest = std::min_element(enrolFailures_.begin(), enrolFailures_.end(),
+                    [](const auto& a, const auto& b) { return a.second.expiresAtMs < b.second.expiresAtMs; });
+                enrolFailures_.erase(oldest);
+            }
+            enrolFailures_.emplace(peer, EnrolFailures{nowMs + failureWindowMs, 1});
         }
-        (void)saveJson(dir_ / "pending_enrolments.json", kept);
         return fail(ErrorCode::Unauthenticated, "no pending enrolment matches");
     }
     if (auto s = saveJson(dir_ / "pending_enrolments.json", remaining); !s)

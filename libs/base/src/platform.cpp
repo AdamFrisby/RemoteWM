@@ -5,6 +5,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef __linux__
+#include <seccomp.h>
+#include <sys/prctl.h>
+#endif
+
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -60,8 +65,32 @@ std::string pathUtf8(const std::filesystem::path& p) {
 std::filesystem::path pathFromUtf8(const std::string& utf8) {
     return std::filesystem::path(utf8);
 }
-Status lowerProcessIntegrity() {
-    return fail(ErrorCode::Unsupported, "integrity levels are a Windows concept");
+Status restrictProtocolWorker() {
+#ifdef __linux__
+    if (::prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L) != 0)
+        return fail(ErrorCode::PermissionDenied, "cannot set no_new_privs: " + std::string(std::strerror(errno)));
+
+    scmp_filter_ctx filter = ::seccomp_init(SCMP_ACT_ALLOW);
+    if (!filter)
+        return fail(ErrorCode::ResourceExhausted, "cannot allocate worker syscall filter");
+    // Thread creation, networking, descriptor passing, and audio/config file access remain available.
+    int rc = ::seccomp_attr_set(filter, SCMP_FLTATR_CTL_TSYNC, 1);
+    for (const char* name : {"execve", "execveat", "ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd",
+                             "bpf", "perf_event_open", "userfaultfd", "io_uring_setup", "unshare", "setns", "mount",
+                             "umount2", "pivot_root"}) {
+        if (rc != 0)
+            break;
+        const int syscall = ::seccomp_syscall_resolve_name(name);
+        if (syscall >= 0)
+            rc = ::seccomp_rule_add(filter, SCMP_ACT_ERRNO(EPERM), syscall, 0);
+    }
+    if (rc == 0)
+        rc = ::seccomp_load(filter);
+    ::seccomp_release(filter);
+    if (rc != 0)
+        return fail(ErrorCode::PermissionDenied, "cannot install worker syscall filter: " + std::string(std::strerror(-rc)));
+#endif
+    return {};
 }
 std::string currentUserId() {
     return std::to_string(::getuid());

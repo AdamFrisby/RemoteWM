@@ -59,6 +59,14 @@
       "scope": "shipping"
     },
     {
+      "name": "libseccomp",
+      "version": "2.6.x",
+      "license": "LGPL-2.1-only",
+      "linkage": "dynamic",
+      "purpose": "Linux protocol worker syscall restrictions",
+      "scope": "shipping"
+    },
+    {
       "name": "zlib",
       "version": "1.3.x",
       "license": "Zlib",

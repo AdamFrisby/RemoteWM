@@ -81,7 +81,7 @@ the executable is started from Terminal, macOS attributes the permission request
 1. On the Mac: menu → *Show Enrolment Code…* (window with the code + Copy) or `$APP --enrol`.
 2. On CTL: `read -rs CODE; printf '%s\n' "$CODE" | remotewm-host-probe --store ~/probe-mac enrol MAC:47810 --name probe`
    → enrolled. On the Mac `$APP --list-controllers` shows `probe  health,seamless`.
-3. A wrong code fails; five wrong attempts invalidate the code (same as Windows).
+3. A wrong code fails. After five failures, the same address is throttled until the 30-second window ends. The original unexpired code still works afterwards.
 
 ## 7. Awareness
 

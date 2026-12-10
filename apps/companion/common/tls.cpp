@@ -1,8 +1,10 @@
 #include "tls.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -150,22 +152,29 @@ void platformInitOnce() {
     });
 }
 
-void setTimeouts(int fd, std::chrono::milliseconds t) {
+using Clock = std::chrono::steady_clock;
+
+bool waitForTls(int fd, int error, Clock::time_point deadline) {
+    const short events = error == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT;
 #ifdef _WIN32
-    const DWORD ms = static_cast<DWORD>(t.count());
-    ::setsockopt(sk(fd), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms);
-    ::setsockopt(sk(fd), SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms);
-    BOOL one = TRUE;
-    ::setsockopt(sk(fd), IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
+    pollfd p{sk(fd), events, 0};
 #else
-    timeval tv{};
-    tv.tv_sec = static_cast<time_t>(t.count() / 1000);
-    tv.tv_usec = static_cast<suseconds_t>((t.count() % 1000) * 1000);
-    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-    int one = 1;
-    ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    pollfd p{fd, events, 0};
 #endif
+    for (;;) {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (remaining <= 0)
+            return false;
+        const int ready = pollFds(&p, 1, static_cast<int>(std::min<std::int64_t>(remaining, std::numeric_limits<int>::max())));
+        if (ready >= 0)
+            return ready > 0 && Clock::now() < deadline;
+        if (!sockWouldBlock(lastSockError()))
+            return false;
+    }
+}
+
+bool wantsIo(int error) {
+    return error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE;
 }
 
 Result<int> tcpConnect(const std::string& host, std::uint16_t port, std::chrono::milliseconds timeout) {
@@ -416,17 +425,29 @@ Connection::~Connection() {
 }
 
 Status Connection::handshake(Context& ctx, bool server, std::chrono::milliseconds timeout) {
-    setTimeouts(fd_, timeout);
+    setIoTimeout(timeout);
+    if (!setBlocking(fd_, false))
+        return fail(ErrorCode::IoError, "cannot make TLS socket non-blocking");
+    const int one = 1;
+#ifdef _WIN32
+    ::setsockopt(sk(fd_), IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
+#else
+    ::setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+#endif
     ssl_ = SSL_new(ctx.native());
     if (!ssl_ || SSL_set_fd(ssl_, fd_) != 1)
         return fail(ErrorCode::Internal, "SSL setup failed");
-    ERR_clear_error();
-    int rc = server ? SSL_accept(ssl_) : SSL_connect(ssl_);
-    if (rc != 1) {
-        int e = SSL_get_error(ssl_, rc);
-        if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE)
+    const auto deadline = Clock::now() + ioTimeout_;
+    for (;;) {
+        ERR_clear_error();
+        const int rc = server ? SSL_accept(ssl_) : SSL_connect(ssl_);
+        if (rc == 1)
+            break;
+        const int error = SSL_get_error(ssl_, rc);
+        if (!wantsIo(error))
+            return fail(ErrorCode::Unauthenticated, "TLS handshake failed");
+        if (!waitForTls(fd_, error, deadline))
             return fail(ErrorCode::Timeout, "TLS handshake timed out");
-        return fail(ErrorCode::Unauthenticated, "TLS handshake failed");
     }
     X509Ptr peer(SSL_get1_peer_certificate(ssl_));
     if (!peer)
@@ -468,14 +489,20 @@ Result<Bytes32> Connection::exportKeyingMaterial(std::string_view label, std::st
 }
 
 Status Connection::writeAll(std::span<const std::uint8_t> data) {
+    const auto deadline = Clock::now() + ioTimeout_;
     std::size_t off = 0;
     while (off < data.size()) {
+        if (Clock::now() >= deadline)
+            return fail(ErrorCode::Timeout, "write timed out");
         ERR_clear_error();
         int n = SSL_write(ssl_, data.data() + off, static_cast<int>(data.size() - off));
         if (n <= 0) {
             int e = SSL_get_error(ssl_, n);
-            if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE)
+            if (wantsIo(e)) {
+                if (waitForTls(fd_, e, deadline))
+                    continue;
                 return fail(ErrorCode::Timeout, "write timed out");
+            }
             return fail(ErrorCode::IoError, "TLS write failed");
         }
         off += static_cast<std::size_t>(n);
@@ -483,15 +510,20 @@ Status Connection::writeAll(std::span<const std::uint8_t> data) {
     return {};
 }
 
-Status Connection::readExact(std::span<std::uint8_t> out) {
+Status Connection::readExact(std::span<std::uint8_t> out, Deadline deadline) {
     std::size_t off = 0;
     while (off < out.size()) {
+        if (Clock::now() >= deadline)
+            return fail(ErrorCode::Timeout, "read timed out");
         ERR_clear_error();
         int n = SSL_read(ssl_, out.data() + off, static_cast<int>(out.size() - off));
         if (n <= 0) {
             int e = SSL_get_error(ssl_, n);
-            if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE)
+            if (wantsIo(e)) {
+                if (waitForTls(fd_, e, deadline))
+                    continue;
                 return fail(ErrorCode::Timeout, "read timed out");
+            }
             if (off == 0 && (e == SSL_ERROR_ZERO_RETURN || e == SSL_ERROR_SYSCALL || e == SSL_ERROR_SSL))
                 return fail(ErrorCode::Unavailable, "eof");
             return fail(ErrorCode::IoError, "TLS read failed");
@@ -502,7 +534,7 @@ Status Connection::readExact(std::span<std::uint8_t> out) {
 }
 
 void Connection::setIoTimeout(std::chrono::milliseconds timeout) {
-    setTimeouts(fd_, timeout);
+    ioTimeout_ = std::max(timeout, std::chrono::milliseconds(1));
 }
 
 RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldStop) {
@@ -655,8 +687,9 @@ Status writeFrame(Connection& c, const std::string& payload) {
 }
 
 Result<std::string> readFrame(Connection& c) {
+    const auto deadline = Clock::now() + c.ioTimeout_;
     std::uint8_t hdr[4];
-    if (auto s = c.readExact(hdr); !s)
+    if (auto s = c.readExact(hdr, deadline); !s)
         return std::unexpected(s.error());
     const std::uint32_t n =
         (std::uint32_t{hdr[0]} << 24) | (std::uint32_t{hdr[1]} << 16) | (std::uint32_t{hdr[2]} << 8) | hdr[3];
@@ -664,7 +697,7 @@ Result<std::string> readFrame(Connection& c) {
         return fail(ErrorCode::ProtocolError, "oversized frame");
     std::string payload(n, '\0');
     if (n > 0) {
-        if (auto s = c.readExact({reinterpret_cast<std::uint8_t*>(payload.data()), n}); !s)
+        if (auto s = c.readExact({reinterpret_cast<std::uint8_t*>(payload.data()), n}, deadline); !s)
             return fail(s.error().code == ErrorCode::Unavailable ? ErrorCode::ProtocolError : s.error().code,
                         "truncated frame");
     }

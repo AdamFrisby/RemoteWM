@@ -174,14 +174,17 @@ public:
         h->set_accepts_fd_credentials(true);
         h->set_publishes_fd_rings(true);
         stamp(m);
-        (void)client_.sendSensitive(m);
-        std::fill(token_.begin(), token_.end(), '\0');
-#ifdef _WIN32
-        if (auto low = platform::lowerProcessIntegrity(); low)  // sandbox step 2 (ADR 0016)
-            log::info(kLog, "worker.sandbox", {{"integrity", "low"}});
-        else
-            log::warn(kLog, "worker.sandbox_unavailable", {{"reason", low.error().message}});
+#if defined(_WIN32) || defined(__linux__)
+        if (auto restricted = platform::restrictProtocolWorker(); !restricted) {
+            log::error(kLog, "worker.sandbox_failed", {{"reason", restricted.error().message}});
+            std::fill(token_.begin(), token_.end(), '\0');
+            std::fill(h->mutable_token()->begin(), h->mutable_token()->end(), '\0');
+            return 1;
+        }
 #endif
+        (void)client_.sendSensitive(m);
+        std::fill(h->mutable_token()->begin(), h->mutable_token()->end(), '\0');
+        std::fill(token_.begin(), token_.end(), '\0');
         metrics_.setInterval(1000);
         QObject::connect(&metrics_, &QTimer::timeout, qApp, [this] { sendMetrics(); });
         QTimer::singleShot(10000, qApp, [this] {

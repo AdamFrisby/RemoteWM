@@ -217,7 +217,7 @@ verifiable here (no Mac).
 - **New SYSTEM attack surface.** The network-facing parts are unchanged code (TLS 1.3 with pinned certificates,
   enrolment, scopes, the AEAD UDP stream) but now run as SYSTEM instead of as a user, so a pre-auth bug in TLS or
   protobuf parsing becomes a SYSTEM compromise instead of a user one. Mitigations: nothing is parsed before the TLS
-  handshake with a pinned client certificate except enrolment (one-time code, 5 attempts); the UDP parser runs only
+  handshake with a pinned client certificate except enrolment (one-time code with a per-address attempt limit); the UDP parser runs only
   after AEAD; the helper (SYSTEM, console session) parses only the decrypted stream input (fixed-size, fuzzed
   parsers) and two fixed lines from the service. A fuzzing campaign and a review of these paths are prerequisites
   for production use.

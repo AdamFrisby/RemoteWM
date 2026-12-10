@@ -58,9 +58,10 @@ The controller sends `proof("client")`; the relay answers `proof("server")`. A m
 middle terminates two different TLS sessions with two different exporter values (RFC 8446
 §7.5 / RFC 5705), so it can produce neither proof without the code, and the code has too much
 entropy to brute-force offline. Only after its proof verifies does each side pin the other's
-certificate. Codes are single-use, expire (default 10 min), and are invalidated after 5
-failed attempts. The scopes are chosen by the relay operator when the code is created
-(default: `health` only, per §31.3) and stored with the controller's pin.
+certificate. Codes are single-use and expire after 10 minutes by default. After five failed
+proofs, the requesting address is throttled until the 30-second window ends. Pending codes
+remain valid. The relay operator chooses scopes when creating the code. The default is
+`health` only (design §31.3).
 
 **Wake request (§18.3).** Over the pinned mTLS channel the controller sends
 `{mac, endpoint_id, nonce(16), issued_at, expires_at}`. The relay checks, in order:

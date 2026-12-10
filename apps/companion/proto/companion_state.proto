@@ -90,7 +90,7 @@ message PendingEnrolment {
   string key = 1;  // hex SHA-256 derived from the one-time code; the code itself is never stored
   int64 expires_at_unix_ms = 2;
   repeated string scopes = 3;
-  uint32 failed_attempts = 4;
+  uint32 failed_attempts = 4 [deprecated = true];  // Retained for state files written by older versions.
 }
 // $XDG_STATE_HOME/remotewm-companion/pending_enrolments.json
 message PendingFile {

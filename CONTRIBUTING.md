@@ -1,32 +1,30 @@
-# Contributing
+# Contributing to RemoteWM
 
-Read [docs/architecture/module-map.md](docs/architecture/module-map.md) first: it defines build commands, conventions
-and module ownership. The product contract is `docs/product/remote-workspace-shell-design.md`; cite sections by number.
+Use GitHub issues for bug reports and feature requests. For a bug, include your controller and endpoint
+operating systems, the display server if relevant, the connection type, and steps to reproduce it. Review
+diagnostics for private information before attaching them. Report vulnerabilities privately using the
+[security policy](SECURITY.md).
 
-## Conventions (summary)
+## Set up a development build
 
-- C++23; `remotewm::Result<T>` / `remotewm::Status` for errors; no exceptions across module, IPC or C-callback boundaries.
-- Log only through `remotewm/base/log.h`; never secrets, clipboard contents or keystrokes.
-- Domain and protocol libraries are Qt-free; Qt only where the module map allows.
-- Treat remote protocol and IPC input as hostile; bound and check everything.
-- Unsupported features report `ErrorCode::Unsupported`; never fake success.
-- No GPL code in shipping targets (MIT project). GPL tools only as separate test processes.
-- Formatting: `.clang-format` (4 spaces, 120 columns); `scripts/format.sh`.
-- All builds run through `scripts/dev.sh` (see README).
+Follow the [README build instructions](README.md#build-and-test) to build and test in Docker. The
+[module map](docs/architecture/module-map.md) describes module boundaries, build options and engineering
+conventions. The [product design](docs/product/remote-workspace-shell-design.md) defines requirements.
 
-## Quality gates (design 40.3)
+## Prepare a pull request
 
-Every merge must: configure and compile; pass unit and relevant integration tests; pass `scripts/format.sh --check`;
-add no new clang-tidy warnings; pass ASan/UBSan tests (`asan` preset); update `third_party/manifest.lock` for
-dependency changes; pass `scripts/check-secrets.sh` and `scripts/check-licenses.sh`; and update
-`docs/testing/traceability.md`.
+- Keep the change focused. Describe the behaviour it changes, link the relevant issue or requirement,
+  and include test results and any remaining verification gaps.
+- For code changes, build and run relevant unit and integration tests. Cover expected failure cases as
+  well as successful ones. Run the ASan/UBSan preset when preparing a change for merge.
+- Check formatting with `scripts/format.sh --check` and resolve any new clang-tidy warnings.
+- Run `scripts/check-secrets.sh` and `scripts/check-licenses.sh`. Update the
+  [dependency manifest](third_party/manifest.lock) when changing dependencies.
+- Update the [traceability matrix](docs/testing/traceability.md) when a requirement's implementation
+  or verification status changes.
+- Record significant architecture decisions in a numbered [ADR](docs/adr/README.md) with context,
+  decision, consequences and status.
 
-## ADR rule
-
-Significant or hard-to-reverse decisions (design section 50 lists open ones) need an ADR in `docs/adr/` using
-Context / Decision / Consequences / Status, numbered sequentially and indexed in `docs/adr/README.md`.
-
-## Commits
-
-Small, focused commits; reference requirement IDs. Code is not done because it compiles: acceptance and negative
-cases must pass.
+Use `remotewm::Result<T>` and `remotewm::Status` across module boundaries. Validate and bound remote and
+IPC input, keep sensitive data out of logs, and return `ErrorCode::Unsupported` for unavailable features.
+See the [module map](docs/architecture/module-map.md#conventions) for the full conventions.

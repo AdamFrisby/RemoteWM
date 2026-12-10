@@ -6,8 +6,10 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "remotewm/base/result.h"
@@ -54,15 +56,20 @@ public:
     // Returns the one-time code to show to the user (never stored: only its derived key is).
     Result<std::string> createEnrolmentCode(const std::vector<int>& scopes, std::chrono::seconds ttl,
                                             std::int64_t nowUnixMs);
-    // Consumes a pending enrolment whose proof matches. Unauthenticated otherwise (and the
-    // failure is counted against all pending codes; 5 failures invalidate a code).
+    // Consumes a matching one-time code. Failed proofs are rate-limited per peer address.
     Result<Controller> completeEnrolment(const tls::Bytes32& exporter, std::string_view clientProof,
                                          const std::string& controllerFingerprint, const std::string& controllerName,
-                                         std::int64_t nowUnixMs, tls::Bytes32& serverProofOut);
+                                         std::int64_t nowUnixMs, std::string_view peerAddress, tls::Bytes32& serverProofOut);
 
     void audit(const std::string& jsonLine) const;
 
 private:
+    struct EnrolFailures {
+        std::int64_t expiresAtMs;
+        unsigned count;
+    };
+    std::mutex enrolMutex_;
+    std::unordered_map<std::string, EnrolFailures> enrolFailures_;
     std::filesystem::path dir_;
     ScopePredicate implemented_;
     tls::Identity identity_;

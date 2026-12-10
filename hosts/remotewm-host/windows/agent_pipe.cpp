@@ -28,6 +28,34 @@ bool finish(HANDLE pipe, OVERLAPPED& ov, BOOL started, DWORD& n) {
     return ::GetOverlappedResult(pipe, &ov, &n, TRUE) != FALSE;
 }
 
+bool readControllerHeader(HANDLE pipe, HANDLE quit, std::string& line) {
+    Handle event{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    if (!event.h) return false;
+    OVERLAPPED ov{};
+    ov.hEvent = event.h;
+    const ULONGLONG deadline = ::GetTickCount64() + 2000;
+    while (line.size() < 128) {
+        const ULONGLONG now = ::GetTickCount64();
+        if (now >= deadline || ::WaitForSingleObject(quit, 0) != WAIT_TIMEOUT) return false;
+        char c = 0;
+        DWORD n = 0;
+        ::ResetEvent(event.h);
+        if (!::ReadFile(pipe, &c, 1, nullptr, &ov)) {
+            if (::GetLastError() != ERROR_IO_PENDING) return false;
+            HANDLE waits[] = {event.h, quit};
+            if (::WaitForMultipleObjects(2, waits, FALSE, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0) {
+                ::CancelIoEx(pipe, &ov);
+                ::GetOverlappedResult(pipe, &ov, &n, TRUE);
+                return false;
+            }
+        }
+        if (!::GetOverlappedResult(pipe, &ov, &n, FALSE) || n != 1) return false;
+        if (c == '\n') return line.rfind(kHeader, 0) == 0;
+        line.push_back(c);
+    }
+    return false;
+}
+
 bool pipeWriteAll(HANDLE pipe, const char* data, DWORD size) {
     OVERLAPPED ov{};
     ov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -178,8 +206,8 @@ bool AgentPipeServer::start(std::string& why) {
     ::ProcessIdToSessionId(::GetCurrentProcessId(), &session);
     name_ = agentPipeName(session);
     quit_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (currentUserSid().empty()) {
-        why = "cannot read this process's user";
+    if (!quit_ || currentUserSid().empty()) {
+        why = "cannot initialise the attached agent pipe";
         return false;
     }
     stopping_ = false;
@@ -236,40 +264,26 @@ void AgentPipeServer::loop() {
             ::CloseHandle(pipe);
             continue;
         }
-        // Header (bounded, one byte at a time so nothing of the agent stream is consumed), then the engine socket.
-        std::thread([this, pipe] {
-            std::string line;
-            OVERLAPPED rov{};
-            rov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            bool ok = true;
-            while (ok && line.size() < 128) {
-                char c = 0;
-                DWORD n = 0;
-                ::ResetEvent(rov.hEvent);
-                ok = finish(pipe, rov, ::ReadFile(pipe, &c, 1, nullptr, &rov), n) && n == 1;
-                if (!ok || c == '\n') break;
-                line.push_back(c);
-            }
-            ::CloseHandle(rov.hEvent);
-            if (!ok || line.rfind(kHeader, 0) != 0) {
-                ::CloseHandle(pipe);
-                return;
-            }
-            const std::string name = line.substr(std::char_traits<char>::length(kHeader));
-            SocketHandle pair[2];
-            if (!net::socketPair(pair)) {
-                ::CloseHandle(pipe);
-                return;
-            }
-            if (!onController_(pair[1], name)) {
-                net::closeSocket(pair[0]);
-                net::closeSocket(pair[1]);
-                ::CloseHandle(pipe);
-                return;
-            }
-            log::info(kLog, "pipe.controller_attached");
-            relaySocketAndPipe(pair[0], pipe);
-        }).detach();
+        // Keep the header and engine callback on this joinable thread. The relay owns its handles after handoff.
+        std::string line;
+        if (!readControllerHeader(pipe, quit_, line)) {
+            ::CloseHandle(pipe);
+            continue;
+        }
+        const std::string name = line.substr(std::char_traits<char>::length(kHeader));
+        SocketHandle pair[2];
+        if (!net::socketPair(pair)) {
+            ::CloseHandle(pipe);
+            continue;
+        }
+        if (!onController_(pair[1], name)) {
+            net::closeSocket(pair[0]);
+            net::closeSocket(pair[1]);
+            ::CloseHandle(pipe);
+            continue;
+        }
+        log::info(kLog, "pipe.controller_attached");
+        relaySocketAndPipe(pair[0], pipe);
     }
     ::LocalFree(sd);
 }

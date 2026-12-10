@@ -33,11 +33,9 @@ std::filesystem::path pathFromUtf8(const std::string& utf8);
 // objects and for comparisons; never a secret).
 std::string currentUserId();
 
-// Worker self-sandboxing step (ADR 0016): on Windows the calling process drops its token to Low integrity (it can no
-// longer write to the user's files, registry or medium-integrity processes; handles it already holds keep working).
-// Call after the IPC handshake, before touching network data. Unsupported elsewhere (Linux workers are sandboxed
-// differently, AUTH-014). Skipped when REMOTEWM_WORKER_SANDBOX=0 (diagnostics only).
-Status lowerProcessIntegrity();
+// Apply the protocol worker's OS restrictions after connecting to core, before it handles remote data.
+// Windows lowers token integrity. Linux enables no_new_privs and installs a process-wide syscall filter.
+Status restrictProtocolWorker();
 
 // Restricts `path` (a file or directory this process just created) to the calling user: chmod 0600 / 0700 on POSIX,
 // a protected DACL granting only the current user (and nobody else, not even Administrators inheritance) on Windows.

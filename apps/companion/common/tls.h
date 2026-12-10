@@ -66,9 +66,7 @@ public:
     // otherwise with that context value (stream session secrets: context = session id).
     Result<Bytes32> exportKeyingMaterial(std::string_view label, std::string_view context = {});
     Status writeAll(std::span<const std::uint8_t> data);
-    // Unavailable + "eof" if the peer closed before the first byte.
-    Status readExact(std::span<std::uint8_t> out);
-    // Replaces the send/receive timeout chosen at connect/accept (blocking frame I/O only).
+    // Replaces the total deadline for each subsequent framed read or write.
     void setIoTimeout(std::chrono::milliseconds timeout);
 
     // Turns this connection into an opaque byte pipe to `plainFd` (a connected stream socket,
@@ -79,7 +77,11 @@ public:
     RelayResult relay(int plainFd, const std::function<bool()>& shouldStop);
 
 private:
+    friend Result<std::string> readFrame(Connection& connection);
+    using Deadline = std::chrono::steady_clock::time_point;
     Connection() = default;
+    Status readExact(std::span<std::uint8_t> out, Deadline deadline);
+    std::chrono::milliseconds ioTimeout_{0};
     Status handshake(Context& ctx, bool server, std::chrono::milliseconds timeout);
     int fd_ = -1;
     ssl_st* ssl_ = nullptr;

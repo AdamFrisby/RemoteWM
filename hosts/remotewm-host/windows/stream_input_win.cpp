@@ -148,6 +148,10 @@ struct DesktopInjector::Impl {
 
     void send(std::vector<INPUT>& v) {
         if (v.empty()) return;
+        if (opts.desktopAccess == DesktopAccess::DefaultOnly && inputDesktopName() != L"Default") {
+            ++dropped;
+            return;
+        }
         // Fewer events inserted than given: UIPI (elevated foreground window) or the secure desktop.
         if (::SendInput(static_cast<UINT>(v.size()), v.data(), sizeof(INPUT)) != v.size()) {
             ++blocked;
@@ -332,7 +336,13 @@ DesktopInjector::DesktopInjector(int originX, int originY, InjectorOptions optio
         std::unique_lock lk(queue_->m);
         for (;;) {
             queue_->cv.wait(lk, [this] { return queue_->quit || !queue_->q.empty(); });
-            if (queue_->q.empty()) return;
+            if (queue_->q.empty()) {
+                lk.unlock();
+                stream::InputEvent release;
+                release.kind = stream::InputKind::ReleaseAll;
+                apply(release);
+                return;
+            }
             const auto e = queue_->q.front();
             queue_->q.pop_front();
             lk.unlock();
@@ -351,7 +361,6 @@ void DesktopInjector::finish() {
     }
     queue_->cv.notify_all();
     queue_->t.join();  // drains what is queued first
-    impl_->releaseAll();
 }
 
 void DesktopInjector::inject(const stream::InputEvent& e) {
@@ -364,12 +373,15 @@ void DesktopInjector::inject(const stream::InputEvent& e) {
 }
 
 void DesktopInjector::apply(const stream::InputEvent& e) {
-    // ADR 0014: input of a controller without `unlock` never reaches the secure desktop (dropped, counted).
-    if (e.kind != stream::InputKind::ReleaseAll && impl_->opts.inputAllowed && !impl_->opts.inputAllowed()) {
+    // Attach to the allowed desktop by name so a switch between checking and attaching cannot widen access.
+    const auto access = impl_->opts.desktopAccess;
+    if ((access == DesktopAccess::DefaultOnly &&
+         (!(e.kind == stream::InputKind::ReleaseAll || inputDesktopName() == L"Default") ||
+          !attachThreadToDefaultDesktop())) ||
+        (access == DesktopAccess::FollowInput && !attachThreadToInputDesktop())) {
         ++impl_->dropped;
         return;
     }
-    if (impl_->opts.followInputDesktop) attachThreadToInputDesktop();
     switch (e.kind) {
         case stream::InputKind::Key:
             if (e.c) impl_->scancode(e.c, e.pressed);

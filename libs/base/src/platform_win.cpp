@@ -4,9 +4,7 @@
 #include <psapi.h>
 #include <sddl.h>
 
-#include <cstdlib>
 #include <memory>
-#include <string_view>
 
 #include "remotewm/base/platform.h"
 
@@ -73,9 +71,7 @@ std::string pathUtf8(const std::filesystem::path& p) {
 std::filesystem::path pathFromUtf8(const std::string& utf8) {
     return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
 }
-Status lowerProcessIntegrity() {
-    if (const char* v = std::getenv("REMOTEWM_WORKER_SANDBOX"); v && std::string_view(v) == "0")
-        return fail(ErrorCode::Unsupported, "worker sandbox disabled by REMOTEWM_WORKER_SANDBOX=0");
+Status restrictProtocolWorker() {
     HANDLE token = nullptr;
     if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, &token))
         return fail(ErrorCode::PermissionDenied, "OpenProcessToken: " + std::to_string(::GetLastError()));

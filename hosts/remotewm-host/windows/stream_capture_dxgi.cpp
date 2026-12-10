@@ -77,13 +77,27 @@ std::optional<CursorImage> convertShape(const DXGI_OUTDUPL_POINTER_SHAPE_INFO& s
     return c;
 }
 
+bool prepareCaptureDesktop(DesktopAccess access) {
+    switch (access) {
+        case DesktopAccess::Current: return true;
+        case DesktopAccess::DefaultOnly: return attachThreadToDefaultDesktop();
+        case DesktopAccess::FollowInput: return attachThreadToInputDesktop();
+    }
+    return false;
+}
+
+bool captureAllowed(DesktopAccess access) {
+    return access != DesktopAccess::DefaultOnly ||
+           (attachThreadToDefaultDesktop() && inputDesktopName() == L"Default");
+}
+
 class DxgiCapture final : public stream::CaptureSource {
 public:
-    explicit DxgiCapture(bool follow) : follow_(follow) {}
+    explicit DxgiCapture(DesktopAccess access) : access_(access) {}
     ~DxgiCapture() override { teardown(); }
 
     Status init() {
-        if (follow_) attachThreadToInputDesktop();
+        if (!prepareCaptureDesktop(access_)) return fail(ErrorCode::PermissionDenied, "cannot attach to capture desktop");
         IDXGIFactory1* factory = nullptr;
         if (FAILED(::CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))))
             return fail(ErrorCode::Unavailable, "CreateDXGIFactory1 failed");
@@ -178,7 +192,12 @@ private:
     Status duplicate() {
         release(dup_);
         release(staging_);
+        if (!captureAllowed(access_)) return fail(ErrorCode::Unavailable, "the user desktop is inactive");
         if (FAILED(output1_->DuplicateOutput(dev_, &dup_))) return fail(ErrorCode::Unavailable, "DuplicateOutput failed");
+        if (!captureAllowed(access_)) {
+            release(dup_);
+            return fail(ErrorCode::Unavailable, "the user desktop changed during capture setup");
+        }
         DXGI_OUTDUPL_DESC d{};
         dup_->GetDesc(&d);
         const std::uint32_t w = d.ModeDesc.Width, h = d.ModeDesc.Height;
@@ -222,10 +241,15 @@ private:
 
     // Takes at most one frame from the duplication. True when it carried something (image or pointer change).
     bool next(UINT timeoutMs) {
+        if (!captureAllowed(access_)) {
+            release(dup_);
+            ::Sleep(timeoutMs);
+            return false;
+        }
         if (!dup_) {
             // Lost (desktop switch, mode change, secure desktop): retry at most every 250 ms.
             const std::uint64_t now = stream::nowNs();
-            if (now - lastRetryNs_ < (follow_ ? 50'000'000ull : 250'000'000ull)) {
+            if (now - lastRetryNs_ < (access_ == DesktopAccess::FollowInput ? 50'000'000ull : 250'000'000ull)) {
                 ::Sleep(timeoutMs);
                 return false;
             }
@@ -233,7 +257,7 @@ private:
             // SYSTEM helper (ADR 0014): move this thread to the new input desktop (lock / logon screen, UAC) and
             // build the duplication there from scratch.
             bool ok = false;
-            if (follow_) {
+            if (access_ == DesktopAccess::FollowInput) {
                 teardown();
                 ok = static_cast<bool>(init());
             } else {
@@ -251,6 +275,12 @@ private:
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) return false;
         if (FAILED(hr)) {
             log::info(kLog, "capture.duplication_lost", {{"hr", static_cast<std::int64_t>(static_cast<std::uint32_t>(hr))}});
+            release(dup_);
+            return false;
+        }
+        if (!captureAllowed(access_)) {
+            release(res);
+            dup_->ReleaseFrame();
             release(dup_);
             return false;
         }
@@ -321,7 +351,7 @@ private:
                                static_cast<std::uint32_t>(b - t)});
     }
 
-    bool follow_ = false;
+    DesktopAccess access_;
     ID3D11Device* dev_ = nullptr;
     ID3D11DeviceContext* ctx_ = nullptr;
     IDXGIOutput1* output1_ = nullptr;
@@ -340,19 +370,17 @@ private:
 // Fallback: BitBlt of the primary screen every ~16 ms, damage = changed 64x64 tiles. No pointer shape.
 class GdiCapture final : public stream::CaptureSource {
 public:
-    explicit GdiCapture(bool follow) : follow_(follow) {}
+    explicit GdiCapture(DesktopAccess access) : access_(access) {}
     ~GdiCapture() override {
         if (bmp_) ::DeleteObject(bmp_);
         if (mem_) ::DeleteDC(mem_);
-        if (screen_) ::ReleaseDC(nullptr, screen_);
     }
     Status init() {
-        if (follow_) attachThreadToInputDesktop();
+        if (!prepareCaptureDesktop(access_)) return fail(ErrorCode::PermissionDenied, "cannot attach to capture desktop");
         w_ = static_cast<std::uint32_t>(::GetSystemMetrics(SM_CXSCREEN));
         h_ = static_cast<std::uint32_t>(::GetSystemMetrics(SM_CYSCREEN));
         if (!w_ || !h_) return fail(ErrorCode::Unavailable, "no screen");
-        screen_ = ::GetDC(nullptr);
-        mem_ = ::CreateCompatibleDC(screen_);
+        mem_ = ::CreateCompatibleDC(nullptr);
         BITMAPINFO bi{};
         bi.bmiHeader.biSize = sizeof bi.bmiHeader;
         bi.bmiHeader.biWidth = static_cast<LONG>(w_);
@@ -363,20 +391,16 @@ public:
         if (!bmp_ || !bits_) return fail(ErrorCode::Unavailable, "CreateDIBSection failed");
         ::SelectObject(mem_, bmp_);
         frame_.assign(std::size_t{w_} * h_ * 4, 0);
-        grab(true);
         return {};
     }
     std::uint32_t width() const override { return w_; }
     std::uint32_t height() const override { return h_; }
     bool pump() override {
-        if (follow_ && stream::nowNs() - lastFollowNs_ >= 250'000'000) {
+        if (access_ == DesktopAccess::FollowInput && stream::nowNs() - lastFollowNs_ >= 250'000'000) {
             lastFollowNs_ = stream::nowNs();
             bool changed = false;
-            if (attachThreadToInputDesktop(&changed) && changed) {
-                if (screen_) ::ReleaseDC(nullptr, screen_);
-                screen_ = ::GetDC(nullptr);
+            if (attachThreadToInputDesktop(&changed) && changed)
                 grab(true);
-            }
         }
         if (stream::nowNs() - lastGrabNs_ >= 16'000'000) grab(false);
         return damagePending();
@@ -414,8 +438,14 @@ public:
 private:
     void grab(bool all) {
         lastGrabNs_ = stream::nowNs();
-        ::BitBlt(mem_, 0, 0, static_cast<int>(w_), static_cast<int>(h_), screen_, 0, 0, SRCCOPY | CAPTUREBLT);
+        if (!captureAllowed(access_)) return;
+        HDC screen = ::GetDC(nullptr);
+        if (!screen) return;
+        const bool copied =
+            ::BitBlt(mem_, 0, 0, static_cast<int>(w_), static_cast<int>(h_), screen, 0, 0, SRCCOPY | CAPTUREBLT) != FALSE;
         ::GdiFlush();
+        ::ReleaseDC(nullptr, screen);
+        if (!copied || !captureAllowed(access_)) return;
         for (std::uint32_t ty = 0; ty < h_; ty += kTile)
             for (std::uint32_t tx = 0; tx < w_; tx += kTile) {
                 const std::uint32_t tw = std::min<std::uint32_t>(kTile, w_ - tx), th = std::min<std::uint32_t>(kTile, h_ - ty);
@@ -430,9 +460,9 @@ private:
             }
         if (all) markAllDamaged();
     }
-    bool follow_ = false;
+    DesktopAccess access_;
     std::uint64_t lastFollowNs_ = 0;
-    HDC screen_ = nullptr, mem_ = nullptr;
+    HDC mem_ = nullptr;
     HBITMAP bmp_ = nullptr;
     std::uint8_t* bits_ = nullptr;
     std::uint32_t w_ = 0, h_ = 0;
@@ -464,11 +494,15 @@ std::wstring inputDesktopName() {
     return name;
 }
 
-bool attachThreadToInputDesktop(bool* changed) {
+static bool attachThreadToDesktop(HDESK in, bool* changed) {
     if (changed) *changed = false;
-    HDESK in = ::OpenInputDesktop(0, FALSE, GENERIC_ALL);
     if (!in) return false;
-    if (desktopName(in) == desktopName(::GetThreadDesktop(::GetCurrentThreadId()))) {
+    const auto name = desktopName(in);
+    if (name.empty()) {
+        ::CloseDesktop(in);
+        return false;
+    }
+    if (name == desktopName(::GetThreadDesktop(::GetCurrentThreadId()))) {
         ::CloseDesktop(in);
         return true;
     }
@@ -486,9 +520,18 @@ bool attachThreadToInputDesktop(bool* changed) {
     return true;
 }
 
-Result<DesktopCapture> openDesktopCapture(bool followInputDesktop) {
+bool attachThreadToInputDesktop(bool* changed) {
+    return attachThreadToDesktop(::OpenInputDesktop(0, FALSE, GENERIC_ALL), changed);
+}
+
+bool attachThreadToDefaultDesktop() {
+    if (desktopName(::GetThreadDesktop(::GetCurrentThreadId())) == L"Default") return true;
+    return attachThreadToDesktop(::OpenDesktopW(L"Default", 0, FALSE, GENERIC_ALL), nullptr);
+}
+
+Result<DesktopCapture> openDesktopCapture(DesktopAccess access) {
     DesktopCapture out;
-    auto dxgi = std::make_unique<DxgiCapture>(followInputDesktop);
+    auto dxgi = std::make_unique<DxgiCapture>(access);
     if (auto s = dxgi->init()) {
         out.originX = dxgi->originX();
         out.originY = dxgi->originY();
@@ -498,7 +541,7 @@ Result<DesktopCapture> openDesktopCapture(bool followInputDesktop) {
     } else {
         log::warn(kLog, "capture.dxgi_unavailable", {{"reason", s.error().message}});
     }
-    auto gdi = std::make_unique<GdiCapture>(followInputDesktop);
+    auto gdi = std::make_unique<GdiCapture>(access);
     if (auto s = gdi->init(); !s) return std::unexpected(s.error());
     out.kind = "gdi-bitblt";
     out.source = std::move(gdi);

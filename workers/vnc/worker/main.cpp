@@ -211,16 +211,16 @@ public:
         m.set_session_id(session_.value.toBytes());
         m.set_sequence(++sequence_);
         m.set_monotonic_time_ns(nowNs());
+#if defined(_WIN32) || defined(__linux__)
+        if (auto restricted = platform::restrictProtocolWorker(); !restricted) {
+            log::error(kLog, "worker.sandbox_failed", {{"reason", restricted.error().message}});
+            wipe(token_);
+            wipe(*h->mutable_token());
+            return 1;
+        }
+#endif
         (void)client_.sendSensitive(m);  // the serialised frame is zeroised once written
         wipe(*h->mutable_token());
-#ifdef _WIN32
-        // Sandbox step 2 (ADR 0016): from here on this process runs at Low integrity. Its pipe to core and anything
-        // core hands it keep working; the user's files, registry and medium-integrity processes do not.
-        if (auto low = platform::lowerProcessIntegrity(); low)
-            log::info(kLog, "worker.sandbox", {{"integrity", "low"}});
-        else
-            log::warn(kLog, "worker.sandbox_unavailable", {{"reason", low.error().message}});
-#endif
         wipe(token_);
         log::info(kLog, "worker.transport_mode",
                   {{"fd_rings", options_.fdRings}, {"inline_credentials", options_.allowInlineCredentials}});

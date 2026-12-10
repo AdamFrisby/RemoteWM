@@ -149,6 +149,7 @@ public:
         placeholderNs_ = stream::nowNs();
     }
     std::vector<stream::Rect> capture(bool& full) override {
+        if (!unlock_) poll(false);
         if (!withheld_) return inner_->capture(full);
         if (placeholder_.size() != std::size_t{width()} * height() * 4) renderPlaceholder(placeholder_, width(), height());
         full = true;
@@ -178,9 +179,17 @@ public:
 private:
     void poll(bool force) {
         const std::uint64_t now = stream::nowNs();
-        if (!force && now - lastPollNs_ < 200'000'000) return;
-        lastPollNs_ = now;
-        const std::uint8_t f = consoleFlagsNow(unlock_);
+        std::uint8_t f = flags_.load();
+        if (force || now - lastPollNs_ >= 200'000'000) {
+            lastPollNs_ = now;
+            f = consoleFlagsNow(unlock_);
+        } else if (!unlock_) {
+            // The input desktop can change between status polls. Use a fresh check when publishing restricted pixels.
+            f &= ~(stream::kStatusSecureDesktop | stream::kStatusWithheld);
+            if (inputDesktopName() != L"Default") f |= stream::kStatusSecureDesktop;
+            if (f & (stream::kStatusSecureDesktop | stream::kStatusNoUser | stream::kStatusLocked))
+                f |= stream::kStatusWithheld;
+        }
         if (!force && f == flags_.load()) return;
         flags_ = f;
         const bool withheld = (f & stream::kStatusWithheld) != 0;
@@ -312,9 +321,8 @@ int runStreamHelper(HANDLE in, HANDLE outHandle) {
         if (c < 0x20 || c >= 0x7f) c = '?';
     log::info(kLog, "starting", {{"session", static_cast<std::int64_t>(mySession())}, {"unlock", unlock}});
 
-    // ---- capture (follows the input desktop), transport
-    attachThreadToInputDesktop();
-    auto cap = openDesktopCapture(true);
+    const auto desktopAccess = unlock ? DesktopAccess::FollowInput : DesktopAccess::DefaultOnly;
+    auto cap = openDesktopCapture(desktopAccess);
     if (!cap) {
         ::SecureZeroMemory(secret.data(), secret.size());
         out.line("FAIL desktop capture unavailable: " + cap.error().message);
@@ -375,8 +383,7 @@ int runStreamHelper(HANDLE in, HANDLE outHandle) {
     opts.sessionMode = true;
     opts.log = [](const std::string& line) { log::info(kLog, "sender", {{"detail", line}}); };
     InjectorOptions io;
-    io.followInputDesktop = true;
-    if (!unlock) io.inputAllowed = [] { return inputDesktopName() == L"Default"; };
+    io.desktopAccess = desktopAccess;
     if (unlock) io.secureAttention = [&out] { out.line("SAS"); };
     ::timeBeginPeriod(1);
     DesktopInjector injector(cap->originX, cap->originY, io);

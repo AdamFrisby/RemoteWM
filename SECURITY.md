@@ -1,28 +1,29 @@
 # Security policy
 
-## Reporting a vulnerability
+## Report a vulnerability
 
-Please report privately via GitHub Security Advisories on `github.com/AdamFrisby/RemoteWM` ("Report a vulnerability"),
-or contact the maintainer directly. Do not open public issues for vulnerabilities. Expect an acknowledgement within a
-few days; this is an early-stage project with no formal SLA.
+Use **Report a vulnerability** on the repository's Security tab, or contact the maintainer privately.
+Please keep vulnerability reports out of public issues and pull requests.
+[GitHub private reporting](https://github.com/AdamFrisby/RemoteWM/security/advisories/new)
 
-## Threat model summary
+Include the affected commit or version, controller and endpoint platforms, connection type, and enough
+detail to investigate. Remove credentials and private session content from any diagnostic attachments.
 
-Full version: [docs/security/threat-model.md](docs/security/threat-model.md). Key assets are endpoint credentials, the
-vault key, remote session content and input authority. Main threats: endpoint impersonation, protocol memory
-corruption in workers, credential theft, wrong-target input, clipboard exfiltration, stale-frame deception, relay
-abuse, supply-chain compromise, and diagnostic leakage. A fully compromised controller is not completely preventable.
+## Deployment
 
-## Network policy
+- Run RemoteWM on a trusted LAN or a user-managed VPN. Keep RDP and VNC off the public internet.
+- Use RDP profiles that require NLA/TLS. Check changed endpoint identities before accepting them.
+- Use an encrypted tunnel for legacy VNC authentication. Reserve the unencrypted override for isolated
+  development environments.
+- Grant only the companion permissions you need. Remote desktop access allows the controller to see and
+  interact with the endpoint. Remote unlock requires its own permission.
 
-- Use a LAN or a user-managed VPN (WireGuard-class). Do not expose RDP or VNC to the public internet; do not port-forward.
-- RDP requires NLA/TLS per profile policy. Changed peer identity blocks the connection until the user acts; there is no
-  "ignore certificate" switch.
-- Legacy VNC authentication is only permitted through an encrypted tunnel (or an explicit unsafe development mode).
-- Wake-on-LAN across routed networks uses an authenticated relay with replay protection and rate limiting.
+See the [threat model](docs/security/threat-model.md) for trust boundaries and the
+[security review notes](docs/security/review-2026-12-05.md) for known gaps and review scope.
 
-## Secure development rules
+## Development
 
-All network and IPC input is hostile: bounded sizes, checked arithmetic, no secrets in logs, zeroised secret buffers,
-credentials only via the vault and one-shot IPC. Dependencies are listed in `third_party/manifest.lock` and an SBOM is
-generated with `scripts/gen-sbom.sh`.
+Validate and bound network and IPC inputs, use checked arithmetic, and keep credentials, clipboard
+contents and keystrokes out of logs. Use the vault and one-shot credential delivery for worker credentials.
+Dependencies are recorded in [the manifest](third_party/manifest.lock). Generate an SBOM with
+`scripts/gen-sbom.sh build/sbom.spdx.json`.

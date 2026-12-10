@@ -25,7 +25,7 @@ Shared with `remotewm-companion` (made portable for this): `apps/companion/commo
 
 - **Only one listening socket**: the mTLS companion port (default 47810, `config.json` `"port"`). Before a request is
   served the peer certificate must match an enrolled pin; enrolment needs the one-time code (128 bit, single use,
-  10 min, 5 attempts) proven over the TLS exporter of that very connection (see `apps/companion/README.md`).
+  10 min by default) proven over the TLS exporter of that very connection (see `apps/companion/README.md`).
 - **The agent is never on the network.** `open_tunnel{seamless_agent}` (scope `seamless`) is answered by creating
   an in-process connected socket pair; one end goes to the engine, the other is relayed to the TLS stream. On
   Windows the pair is made through a loopback listener that exists only for that call and accepts only the

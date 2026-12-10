@@ -348,9 +348,12 @@ std::string HostCompanionServer::handle(const std::string& bytes, tls::Connectio
             return finish("enrol");
         }
         tls::Bytes32 serverProof{};
-        auto c = store_.completeEnrolment(*exporter, e.proof(), fp, sanitise(e.controller_name()), now, serverProof);
+        auto c = store_.completeEnrolment(*exporter, e.proof(), fp, sanitise(e.controller_name()), now, peer, serverProof);
         if (!c) {
-            resp = reply(c.error().code == ErrorCode::Unauthenticated ? pb::STATUS_UNAUTHENTICATED : pb::STATUS_INTERNAL, "enrolment rejected");
+            resp = reply(c.error().code == ErrorCode::ResourceExhausted ? pb::STATUS_RATE_LIMITED
+                         : c.error().code == ErrorCode::Unauthenticated ? pb::STATUS_UNAUTHENTICATED
+                                                                        : pb::STATUS_INTERNAL,
+                         "enrolment rejected");
             return finish("enrol");
         }
         resp = reply(pb::STATUS_OK);

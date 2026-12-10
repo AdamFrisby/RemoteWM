@@ -203,14 +203,18 @@ TEST_F(RelayTest, UnenrolledClientRejected) {
     EXPECT_THAT(auditLog(), HasSubstr("STATUS_UNAUTHENTICATED"));
 }
 
-TEST_F(RelayTest, EnrolmentCodeLockedOutAfterRepeatedFailures) {
+TEST_F(RelayTest, EnrolmentRateLimitDoesNotInvalidateCode) {
     auto code = store_->createEnrolmentCode({1, 2}, std::chrono::seconds(60), clock_);
     ASSERT_TRUE(code);
     auto id = cc::generateIdentity("guesser");
     cc::Client guesser(address_, *id);
     for (int i = 0; i < 5; ++i)
         EXPECT_FALSE(guesser.enrol("1111-1111-1111-1111-1111-1111-1111-1111", "guesser"));
-    EXPECT_EQ(guesser.enrol(*code, "guesser").error().code, ErrorCode::Unauthenticated);  // real code is now dead
+    auto limited = guesser.enrol(*code, "guesser");
+    ASSERT_FALSE(limited);
+    EXPECT_EQ(limited.error().code, ErrorCode::ResourceExhausted);
+    clock_ += 31'000;
+    EXPECT_TRUE(guesser.enrol(*code, "guesser"));
 }
 
 TEST_F(RelayTest, ExpiredEnrolmentCodeRejected) {

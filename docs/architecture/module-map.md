@@ -1,24 +1,24 @@
 # Module map and engineering conventions
 
 The product contract is `docs/product/remote-workspace-shell-design.md` (referred to as "the design", cited by § number).
-This file fixes the conventions that let modules be built independently.
+These conventions help modules build independently.
 
 ## Build
 
-No toolchain is assumed on the host. Everything builds/tests inside the `remotewm-dev` container
-(`docker/dev.Dockerfile`, Ubuntu 26.04 = host distro, so binaries also run on the host):
+Use the Ubuntu 26.04 development container, defined in `docker/dev.Dockerfile`, for Linux builds and tests.
 
     scripts/dev.sh cmake -S . -B build/<name> -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DREMOTEWM_MODULES="libs/base;<module>;..."
     scripts/dev.sh cmake --build build/<name>
     scripts/dev.sh ctest --test-dir build/<name> --output-on-failure
 
-`REMOTEWM_MODULES` selects which module directories are configured (list a module's dependencies too);
-default (unset or empty) is all. Use a private build directory `build/<name>` per work stream. `-DREMOTEWM_SANITIZE=address,undefined` enables sanitizers.
-Container notes: runs as your uid, repo mounted at the same absolute path, `QT_QPA_PLATFORM=offscreen` by default,
-no network namespaces shared with the host unless `REMOTEWM_DOCKER_ARGS="--network host"`.
+`REMOTEWM_MODULES` selects the modules to configure. Include each selected module's dependencies. An
+unset or empty value configures all modules. Use a separate `build/<name>` directory per configuration.
+Set `-DREMOTEWM_SANITIZE=address,undefined` to enable sanitizers.
+The container runs as your user, mounts the repository at the same absolute path, and defaults to
+`QT_QPA_PLATFORM=offscreen`. Set `REMOTEWM_DOCKER_ARGS="--network host"` to share the host network.
 Available in the image: Qt 6 (base, declarative, private headers, shadertools), FreeRDP 3 + WinPR dev, SQLite3,
-protobuf + protoc, libsodium, libsecret, OpenSSL, zlib, libjpeg-turbo, xkbcommon, GTest/GMock, nlohmann-json,
+protobuf + protoc, libsodium, libsecret, libseccomp, OpenSSL, zlib, libjpeg-turbo, xkbcommon, GTest/GMock, nlohmann-json,
 xrdp, TigerVNC (Xvnc), x11vnc, Xvfb, openbox, xterm, xdotool, ImageMagick, clang/clang-tidy/clang-format, gdb, valgrind.
 
 ## Conventions
@@ -37,13 +37,8 @@ xrdp, TigerVNC (Xvnc), x11vnc, Xvfb, openbox, xterm, xdotool, ImageMagick, clang
   GPL programs (Xvnc, x11vnc, xrdp) may be run as separate processes in tests only.
 - Treat all remote protocol and IPC input as hostile: bounds-check, cap sizes, checked arithmetic (§26.10, §32.5).
 - Unsupported features are reported as `ErrorCode::Unsupported` / capability false. Never fake success (§40.1).
-- Only edit files inside directories you own. Do not edit the top-level `CMakeLists.txt`, `cmake/`, or other modules;
-  report needed cross-module changes instead (the integration stream owns the whole tree and makes them).
-- Each stream commits and pushes its own paths: `git add` only the files you own (never `git add -A`), small
-  commits with a module prefix in the subject, `git pull --rebase` when a push is rejected. Never rewrite published
-  history and never commit build output, secrets or screenshots other than the documented ones.
 
-## Ownership
+## Module responsibilities
 
 | Directory | Contents |
 |---|---|
@@ -66,17 +61,15 @@ xrdp, TigerVNC (Xvnc), x11vnc, Xvfb, openbox, xterm, xdotool, ImageMagick, clang
 | `apps/shell/src/desktop_controller.*`, `apps/shell/qml/desktop/*.qml` | Desktop mode window manager: binds `libs/desktop` to QML, window frames, switcher, overview (ADR 0010) |
 | `apps/shell/qml/desktop/panel/**`, `apps/shell/tests/panel` | Desktop mode panel: task bar, launcher, pager, host status (ADR 0010); talks only to the `desktop` object |
 | `apps/shell/src/core_backend.*`, `apps/core/src/desktop.cpp` | Desktop mode core surface: client identity, placement history, launcher, host statistics, presence (ADR 0010) |
-| `tools/*`, `tests/*` | Each subdirectory independently owned (auto-discovered by CMake) |
+| `tools/*`, `tests/*` | Tools and tests auto-discovered by CMake |
 | `docs`, `packaging`, `.github`, `third_party` | Docs, ADRs, CI, packaging |
 | `libs/seamless`, `tools/seamless-agent` | Seamless application windows: agent protocol v1–v4, per-window capture, input injection, drop injection / drag-out / lazy drops, `remotewm-seamless-agent` (ADR 0009, ADR 0010, ADR 0012) |
 | `libs/transfer` | File transfers for drag and drop, Qt-free: manifests, sanitisation, staging, range-read sender / receiver, lazy tree (ADR 0012) |
-| `scripts/demo.sh`, `scripts/endpoints.sh`, `tests/integration/endpoints` | Dockerised test endpoints and the end-to-end demo (integration stream) |
+| `scripts/demo.sh`, `scripts/endpoints.sh`, `tests/integration/endpoints` | Containerised test endpoints and the end-to-end demo |
 
-## Working rules for concurrent work streams (phase 2 onward)
+## Build paths and protocol changes
 
-- Build trees live on the data drive at their REAL path: `-B /mnt/data/RemoteWM/build/<stream>` (the `build/` symlink
-  breaks Qt automoc). Never write build trees or other large files under `/tmp` (it is RAM-backed).
-- Protobuf files are shared: make additive edits only (new messages with unique names; new fields inside existing
-  messages only from your assigned field-number range), never renumber or remove, and rebuild `remotewm_proto` after editing.
-- Other streams are editing their own directories at the same time; a transient build break in a module you do not own
-  is expected — retry after a minute rather than fixing someone else's file.
+- When `build/` is a symlink, configure with the resolved build directory path to keep Qt automoc
+  and the container mount in agreement.
+- Preserve compatibility when editing shared Protobuf contracts. Use new field numbers for new
+  fields, keep existing numbers stable, and rebuild `remotewm_proto` after editing.

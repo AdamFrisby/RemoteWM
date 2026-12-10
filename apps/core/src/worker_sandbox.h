@@ -11,9 +11,8 @@ QString workerExecutablePath(const QString& dir, const char* name);
 
 // Windows: the worker starts inside its own job object (killed with core or its handle, one active process, UI
 // limits: no clipboard / global atoms / desktop switching / foreign USER handles), with child-process creation
-// disabled, extension points and remote / low-label images refused, and only its stdio handles inherited. The
-// worker lowers itself to Low integrity after its IPC handshake (platform::lowerProcessIntegrity). POSIX: no-op
-// (OS sandboxing there is AUTH-014).
+// disabled, extension points and remote / low-label images refused, and only its stdio handles inherited.
+// Windows and Linux workers also apply platform::restrictProtocolWorker before sending their hello.
 void prepareWorkerProcess(QProcess* proc);
 
 }  // namespace remotewm::core

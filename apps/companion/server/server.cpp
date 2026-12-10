@@ -364,10 +364,12 @@ std::string RelayServer::handle(const std::string& bytes, tls::Connection& conn,
             return finish("enrol");
         }
         tls::Bytes32 serverProof{};
-        auto c = store_.completeEnrolment(*exporter, e.proof(), fp, sanitise(e.controller_name()), now, serverProof);
+        auto c = store_.completeEnrolment(*exporter, e.proof(), fp, sanitise(e.controller_name()), now,
+                                         peerAddress, serverProof);
         if (!c) {
             resp =
-                reply(c.error().code == ErrorCode::Unauthenticated ? pb::STATUS_UNAUTHENTICATED : pb::STATUS_INTERNAL,
+                reply(c.error().code == ErrorCode::ResourceExhausted ? pb::STATUS_RATE_LIMITED :
+                      c.error().code == ErrorCode::Unauthenticated ? pb::STATUS_UNAUTHENTICATED : pb::STATUS_INTERNAL,
                       "enrolment rejected");
             return finish("enrol");
         }
