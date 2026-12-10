@@ -547,7 +547,6 @@ RelayResult Connection::relay(int plainFd, const std::function<bool()>& shouldSt
     std::size_t toPlainLen = 0, toPlainOff = 0;  // decrypted bytes waiting for plainFd
     std::size_t toTlsLen = 0, toTlsOff = 0;      // plain bytes waiting for SSL_write
     bool tlsEof = false, plainEof = false, failed = false;
-    using Clock = std::chrono::steady_clock;
     std::optional<Clock::time_point> drainDeadline;  // set once one side is gone
 
     for (;;) {
