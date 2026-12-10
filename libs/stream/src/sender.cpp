@@ -333,6 +333,8 @@ SenderExit runSender(Transport& t, CaptureSource& cap, std::function<void(const 
     };
     SenderSession session(t, cb);
     session.setGeometry(cap.width(), cap.height());
+    sh.console = cap.consoleFlags();
+    session.setConsoleFlags(sh.console);
     t.setHandler([&](std::span<const std::uint8_t> m) { session.onMessage(m); });
 
     std::atomic<bool> done{false};
