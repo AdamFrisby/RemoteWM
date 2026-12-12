@@ -1,6 +1,7 @@
 // Optional desktop sharing for the interactive Windows Host. Permissions expire at disconnect.
 #include "win_backend.h"
 #include "tray.h"
+#include "remotewm/base/clipboard_html.h"
 
 #include <audioclient.h>
 #include <mmdeviceapi.h>
@@ -80,6 +81,10 @@ std::string WinBackend::readClipboard(std::uint32_t sequence, std::uint8_t forma
         const auto* text = reinterpret_cast<const wchar_t*>(bytes);
         const auto length = wcsnlen(text, size / sizeof(wchar_t));
         if (length < size / sizeof(wchar_t)) result = toUtf8(std::wstring(text, length));
+    } else if (format == Packet::Html) {
+        auto html = clipboard::clipboardHtmlFormatToHtml(
+            {reinterpret_cast<const std::uint8_t*>(bytes), size}, Packet::maxData);
+        if (html) result = std::move(*html);
     } else if (size <= Packet::maxData) {
         result.assign(bytes, size);
     }
@@ -97,9 +102,12 @@ bool WinBackend::writeClipboard(std::uint8_t format, const std::string& data) {
         auto text = toWide(data);
         if (text.empty() || toUtf8(text) != data) return false;
         bytes.assign(reinterpret_cast<const char*>(text.c_str()), (text.size() + 1) * sizeof(wchar_t));
+    } else if (format == Packet::Html) {
+        const auto native = clipboard::htmlToClipboardHtmlFormat(data, Packet::maxData);
+        if (!native) return false;
+        bytes.assign(reinterpret_cast<const char*>(native->data()), native->size());
     } else {
         bytes = data;
-        if (format == Packet::Html) bytes.push_back('\0');
     }
     ClipboardLock lock(tray_->clipboardOwner());
     if (!lock.open) return false;
