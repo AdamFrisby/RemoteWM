@@ -20,6 +20,7 @@
 #include <windows.h>
 // after windows.h
 #include <timeapi.h>
+#include "shared_video_win.h"
 #endif
 
 #include <QCoreApplication>
@@ -143,6 +144,9 @@ private:
     std::mutex m_;
     std::deque<st::InputEvent> input_;
     std::optional<frame::FrameRingWriter> writer_;
+#ifdef _WIN32
+    st::SharedVideo sharedVideo_;
+#endif
     std::uint64_t generation_ = 0;
 };
 
@@ -719,7 +723,11 @@ std::optional<st::DecodeTarget> Engine::beginFrame(std::uint32_t w, std::uint32_
     auto span = writer_->beginFrame(preserve ? frame::BeginMode::PreserveLatest : frame::BeginMode::Discard);
     if (span.empty())
         return std::nullopt;
-    return st::DecodeTarget{reinterpret_cast<std::uint8_t*>(span.data()), writer_->stride(), w, h};
+    st::DecodeTarget target{reinterpret_cast<std::uint8_t*>(span.data()), writer_->stride(), w, h};
+#ifdef _WIN32
+    sharedVideo_.prepare(target, *writer_, preserve);
+#endif
+    return target;
 }
 
 void Engine::publish(const st::DecodeResult& r, st::FrameTiming& t) {
@@ -733,6 +741,9 @@ void Engine::publish(const st::DecodeResult& r, st::FrameTiming& t) {
     std::vector<frame::Rect> rects = dmg.full ? std::vector<frame::Rect>{} : dmg.rects;
     const bool full = dmg.full;
     frame::PublishInfo info;
+#ifdef _WIN32
+    info.texture = sharedVideo_.texture();
+#endif
     // The shell shows now - timestamp as frame age: the sender's capture time is only comparable on a shared clock
     // (lab); otherwise the moment the frame's first datagram arrived here, as the VNC/RDP workers do.
     const std::uint64_t stampNs = sharedClock_ ? t.captureNs : (t.firstRecvNs ? t.firstRecvNs : st::nowNs());

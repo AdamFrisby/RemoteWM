@@ -8,7 +8,8 @@ find_package(Qt6 REQUIRED COMPONENTS Core Network)
 add_executable(remotewm-stream-worker worker/main.cpp)
 target_link_libraries(remotewm-stream-worker PRIVATE remotewm::stream remotewm::ipc remotewm::frame remotewm::vault_ipc remotewm::input Qt6::Core Qt6::Network remotewm::build_flags)
 if(WIN32)
-  target_link_libraries(remotewm-stream-worker PRIVATE winmm)  # timeBeginPeriod
+  target_sources(remotewm-stream-worker PRIVATE worker/shared_video_win.cpp)
+  target_link_libraries(remotewm-stream-worker PRIVATE d3d11 dxgi ole32 winmm)  # timeBeginPeriod
   remotewm_windows_executable(remotewm-stream-worker "RemoteWM stream session" GUI)
   return()  # the latency bench plays core with POSIX process tools; Linux only
 endif()
