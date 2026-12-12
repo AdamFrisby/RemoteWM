@@ -97,3 +97,20 @@ Results of the first run (2026-12-07): ADR 0016 "As built".
 5. On a shared IPv4 subnet, enable the two-minute announcement from the Host tray. Open
    **Find nearby Hosts** on the controller. Verify the address and port, close the Host dialog
    and start a fresh search. The closed Host should no longer appear.
+
+### Browser, file and audio sharing checks
+
+1. Register **Open With** under **Settings → General**. Verify that existing default applications
+   stay selected. Choose RemoteWM for a synthetic text file, cancel and verify no transfer starts.
+   Repeat with the file-drop fixture selected, confirm and compare the received bytes.
+2. Invoke `remotewm-shell --open https://example.org/`. Check that a Host without a web-link
+   grant is absent. Grant access from its tray, choose it and check that its default browser
+   opens once. Disconnect, reconnect and verify the grant is gone. Disable **Open With** and
+   check that RemoteWM's registrations disappear.
+3. Play distinct sounds in two unrelated guest processes. Switch from all desktop sound to one
+   process in **App volume**. Verify that only the selected sound is audible, close that process,
+   check for silence and switch back to **All desktop sound**.
+4. With a test recording source and supported virtual cable, check for silence before either
+   permission is granted. Start sharing and verify the microphone indicator and the signal at
+   the cable output. Test stop, shield, hiding the desktop, device removal, Host revocation and
+   disconnect separately. Check for silence and fresh consent after each interruption.
