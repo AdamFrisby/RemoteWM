@@ -88,6 +88,12 @@ if(REMOTEWM_SHELL_HAVE_WAYLAND)
 endif()
 
 # UI-independent shell logic (testable without a scene graph).
+if(NOT WIN32)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(REMOTEWM_SHELL_PULSE QUIET IMPORTED_TARGET libpulse)
+  endif()
+endif()
 add_library(remotewm_shell_logic STATIC
   src/variant_list_model.cpp src/variant_list_model.h
   src/fuzzy.cpp src/fuzzy.h
@@ -104,6 +110,7 @@ add_library(remotewm_shell_logic STATIC
   src/window_manager.cpp src/window_manager.h
   src/onboarding.cpp src/onboarding.h
   src/problem_report.cpp src/problem_report.h
+  src/platform/microphone.cpp src/platform/microphone.h
   src/platform/app_shortcut.cpp src/platform/app_shortcut.h
   src/platform/desktop_integration.cpp src/platform/desktop_integration.h
   src/platform/tray_icon.cpp src/platform/tray_icon.h)
@@ -112,7 +119,10 @@ target_link_libraries(remotewm_shell_logic PUBLIC remotewm::base remotewm::rende
 if(WIN32)
   # Windows capture backend (ADR 0016): low-level keyboard hook, ClipCursor, Raw Input.
   target_sources(remotewm_shell_logic PRIVATE src/platform/windows_capture.cpp)
-  target_link_libraries(remotewm_shell_logic PRIVATE user32 ole32 uuid)
+  target_link_libraries(remotewm_shell_logic PRIVATE user32 ole32 uuid winmm)
+elseif(TARGET PkgConfig::REMOTEWM_SHELL_PULSE)
+  target_link_libraries(remotewm_shell_logic PRIVATE PkgConfig::REMOTEWM_SHELL_PULSE)
+  target_compile_definitions(remotewm_shell_logic PRIVATE REMOTEWM_SHELL_HAVE_PULSE=1)
 endif()
 if(TARGET Qt6::DBus AND NOT WIN32)  # no session bus on Windows
   target_link_libraries(remotewm_shell_logic PRIVATE Qt6::DBus)
