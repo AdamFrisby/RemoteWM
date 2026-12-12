@@ -8,6 +8,18 @@
 
 using namespace remotewm::render;
 
+TEST(FrameValidation, PopupAlphaIsConfinedToEdgesEvenOnPartialUpdates) {
+    std::uint8_t pixels[] = {205, 25, 12, 80, 100, 20, 15, 0};
+    constrainPopupAlpha(pixels, 11, 2, 50, 100, 100);
+    EXPECT_EQ(pixels[0], 80);
+    EXPECT_EQ(pixels[1], 25);
+    EXPECT_EQ(pixels[3], 80);
+    EXPECT_EQ(pixels[4], 100);
+    EXPECT_EQ(pixels[7], 255);
+    constrainPopupAlpha(pixels, 0, 1, 0, 1, 1);
+    EXPECT_EQ(pixels[3], 255);
+}
+
 TEST(Fit, ContainLetterboxesWideItem) {
     auto f = computeFit({0, 0, 1920, 1080}, 3840, 1080, FitMode::Contain);
     ASSERT_TRUE(f.valid);

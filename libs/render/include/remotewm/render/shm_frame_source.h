@@ -24,6 +24,7 @@ public:
     ~ShmFrameSource() override;
 
     std::optional<FrameView> acquireLatest() override;
+    void acknowledgeTexture(std::uint64_t sequence) override;
     void release() override {}  // the newest frame stays pinned until a newer one is acquired
     CursorState cursor() const override { return m_cursor; }
     void setWakeCallback(std::function<void()> cb) override { m_wake = std::move(cb); }

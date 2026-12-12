@@ -12,6 +12,11 @@ struct ShmFrameSource::Impl {
 };
 
 ShmFrameSource::ShmFrameSource() : m(std::make_unique<Impl>()) {}
+void ShmFrameSource::acknowledgeTexture(std::uint64_t sequence) {
+    if (m->reader)
+        m->reader->acknowledgeTexture(sequence);
+}
+
 ShmFrameSource::~ShmFrameSource() {
     if (m->reader)
         m->reader->release();
@@ -81,12 +86,14 @@ std::optional<FrameView> ShmFrameSource::acquireLatest() {
     }
     const frame::FrameView& h = *m->held;
     FrameView v;
+    v.texture = h.texture;
     v.data = reinterpret_cast<const std::uint8_t*>(h.pixels.data());
     v.size = h.pixels.size();
     v.width = h.width;
     v.height = h.height;
     v.stride = h.stride;
-    v.format = PixelFormat::Bgrx8888;  // BGRA rings are presented opaque: remote alpha is never trusted
+    v.format = PixelFormat::Bgrx8888;
+    v.popupAlpha = h.format == frame::PixelFormat::Bgra8888;
     v.sequence = h.sequence;
     v.timestampUs = static_cast<std::int64_t>(h.timestampNs / 1000);
     if (m->previousSequence != 0 && !m->dirty.empty()) {

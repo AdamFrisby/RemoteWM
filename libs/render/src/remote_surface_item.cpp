@@ -9,6 +9,12 @@
 #include <QQuickWindow>
 #include <QSGImageNode>
 #include <QSGTexture>
+#ifdef _WIN32
+#include <QtQuick/qsgtexture_platform.h>
+#include <d3d11_1.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -23,6 +29,39 @@
 namespace remotewm::render {
 
 namespace {
+#ifdef _WIN32
+// Called during scene-graph synchronization. Hold the keyed mutex until Qt retires
+// the texture, even if the GUI thread has already pinned a different ring slot.
+QSGTexture* importTexture(QQuickWindow* window, const SharedTexture& descriptor, QSize size) {
+    using Microsoft::WRL::ComPtr;
+    auto* renderer = window->rendererInterface();
+    if (renderer->graphicsApi() != QSGRendererInterface::Direct3D11) return nullptr;
+    auto* device = static_cast<ID3D11Device*>(renderer->getResource(window, QSGRendererInterface::DeviceResource));
+    ComPtr<ID3D11Device1> device1;
+    ComPtr<ID3D11Texture2D> texture;
+    if (!device || FAILED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf()))) ||
+        FAILED(device1->OpenSharedResourceByName(descriptor.name().c_str(), DXGI_SHARED_RESOURCE_READ,
+                                                 IID_PPV_ARGS(texture.GetAddressOf())))) return nullptr;
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (desc.Width != static_cast<UINT>(size.width()) || desc.Height != static_cast<UINT>(size.height()) ||
+        desc.MipLevels != 1 || desc.ArraySize != 1 || desc.SampleDesc.Count != 1 ||
+        desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || !(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) ||
+        !(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) return nullptr;
+    ComPtr<IDXGIKeyedMutex> mutex;
+    if (FAILED(texture.As(&mutex)) || mutex->AcquireSync(descriptor.key, 0) != S_OK) return nullptr;
+    auto* native = QNativeInterface::QSGD3D11Texture::fromNative(texture.Get(), window, size);
+    if (native) {
+        QObject::connect(native, &QObject::destroyed, [mutex, texture, key = descriptor.key] {
+            mutex->ReleaseSync(key);
+        });
+    } else {
+        mutex->ReleaseSync(descriptor.key);
+    }
+    return native;
+}
+#endif
+
 QImage defaultCursorImage() {
     QImage img(24, 28, QImage::Format_ARGB32_Premultiplied);
     img.fill(Qt::transparent);
@@ -49,6 +88,7 @@ QImage defaultCursorImage() {
 // QImage is a shallow copy of the item's CPU mirror: the GUI thread detaches only if it writes before the upload.
 class DirtyUploadTexture final : public QSGTexture {
 public:
+    explicit DirtyUploadTexture(bool alpha) : m_alpha(alpha) {}
     ~DirtyUploadTexture() override {
         if (m_tex)
             m_tex->deleteLater();
@@ -56,7 +96,7 @@ public:
     qint64 comparisonKey() const override { return static_cast<qint64>(reinterpret_cast<quintptr>(this)); }
     QRhiTexture* rhiTexture() const override { return m_tex; }
     QSize textureSize() const override { return m_size; }
-    bool hasAlphaChannel() const override { return false; }
+    bool hasAlphaChannel() const override { return m_alpha; }
     bool hasMipmaps() const override { return false; }
 
     void stage(const QImage& image, const std::vector<QRect>& rects, bool full) {
@@ -91,7 +131,7 @@ public:
         if (m_image.isNull() || (!m_full && m_rects.empty()))
             return;
         QVarLengthArray<QRhiTextureUploadEntry, 16> entries;
-        const QImage::Format want = QImage::Format_RGBA8888;
+        const auto want = m_alpha ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888;
         if (m_full) {
             entries.append(QRhiTextureUploadEntry(
                 0, 0, QRhiTextureSubresourceUploadDescription(m_bgra ? m_image : m_image.convertToFormat(want))));
@@ -130,6 +170,7 @@ private:
     std::vector<QRect> m_rects;
     bool m_full = true;
     bool m_bgra = true;
+    const bool m_alpha;
 };
 #endif
 
@@ -163,6 +204,9 @@ void RemoteSurfaceItem::setFrameSource(std::shared_ptr<IFrameSource> source) {
     m_injected = true;
     m_source = std::move(source);
     m_sequence = 0;
+#ifdef _WIN32
+    m_sharedTexture = {};
+#endif
     pullFrame();
 }
 
@@ -171,6 +215,9 @@ void RemoteSurfaceItem::resolveSource() {
     const bool had = hasFrame();
     m_image = QImage();
     m_sequence = 0;
+#ifdef _WIN32
+    m_sharedTexture = {};
+#endif
     m_textureDirty = true;
     if (had) {
         emit hasFrameChanged();
@@ -204,6 +251,9 @@ void RemoteSurfaceItem::setFreshness(Freshness f) {
         // Identity-blocked / shielded: drop the cached pixels entirely rather than merely hiding them.
         m_image = QImage();
         m_sequence = 0;
+#ifdef _WIN32
+        m_sharedTexture = {};
+#endif
         m_textureDirty = true;
         emit hasFrameChanged();
         emit remoteSizeChanged();
@@ -344,10 +394,12 @@ void RemoteSurfaceItem::pullFrame() {
         return;
     }
     const int w = static_cast<int>(view->width), h = static_cast<int>(view->height);
-    const bool sizeChanged = m_image.width() != w || m_image.height() != h;
+    const bool popupAlpha = m_popupEdges && view->popupAlpha;
+    const auto format = popupAlpha ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32;
+    const bool sizeChanged = m_image.width() != w || m_image.height() != h || m_image.format() != format;
     const bool hadFrame = !m_image.isNull();
     if (sizeChanged)
-        m_image = QImage(w, h, QImage::Format_RGB32);
+        m_image = QImage(w, h, format);
     if (m_image.isNull()) {  // allocation failure
         m_source->release();
         return;
@@ -360,9 +412,21 @@ void RemoteSurfaceItem::pullFrame() {
         for (int y = r.y; y < r.y + r.h; ++y) {
             const std::uint8_t* src =
                 view->data + static_cast<std::size_t>(y) * view->stride + static_cast<std::size_t>(r.x) * 4u;
-            std::memcpy(m_image.scanLine(y) + static_cast<std::size_t>(r.x) * 4u, src, bytes);
+            auto* dest = m_image.scanLine(y) + static_cast<std::size_t>(r.x) * 4u;
+            std::memcpy(dest, src, bytes);
+            if (popupAlpha)
+                constrainPopupAlpha(dest, r.x, r.w, y, w, h);
         }
     };
+#ifdef _WIN32
+    m_sharedTexture = view->texture;
+    static const bool sharingEnabled = qEnvironmentVariable("REMOTEWM_D3D11_SHARE") == QStringLiteral("1");
+    if (!sharingEnabled || m_sharedTexture.key != view->sequence || popupAlpha)
+        m_sharedTexture = {};
+    if (m_sharedTexture.gpuOnly) {
+        if (sizeChanged) m_image.fill(Qt::black);
+    } else
+#endif
     if (incremental) {
         for (const DirtyRect& raw : view->dirty)
             if (auto r = clampDirtyRect(raw, view->width, view->height)) {
@@ -446,31 +510,52 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
         m_syncedPublishNs.store(m_publishNs, std::memory_order_relaxed);
         m_syncedPullNs.store(m_pullNs, std::memory_order_release);
     }
-#if REMOTEWM_RENDER_HAVE_RHI
-    if (window()->rhi()) {
-        // Persistent texture, only the changed regions are uploaded (§21.3 step 2).
-        auto* tex = dynamic_cast<DirtyUploadTexture*>(node->texture());
-        if (!tex) {
-            tex = new DirtyUploadTexture;
-            node->setTexture(tex);
-            m_fullUpload = true;
-            m_textureDirty = true;
-        }
-        if (m_textureDirty) {
-            tex->stage(m_image, m_pendingDirty, m_fullUpload);
-            m_pendingDirty.clear();
-            m_fullUpload = false;
-            m_textureDirty = false;
+#ifdef _WIN32
+    if (m_sharedTexture.key && m_source && m_textureDirty) {
+        auto* native = importTexture(window(), m_sharedTexture, m_image.size());
+        m_source->acknowledgeTexture(native ? m_sequence : 0);
+        if (native) {
+            node->setTexture(native);
             node->markDirty(QSGNode::DirtyMaterial);
+            m_textureDirty = false;
+            m_pendingDirty.clear();
+            m_fullUpload = true;
+        } else if (m_sharedTexture.gpuOnly && node->texture()) {
+            // Preserve the last presentation while the producer restores CPU frames.
+            m_textureDirty = false;
         }
-    } else
+    }
+    if (m_textureDirty || !node->texture())
+#endif
+    {
+#if REMOTEWM_RENDER_HAVE_RHI
+        if (window()->rhi()) {
+            // Persistent texture, only the changed regions are uploaded (§21.3 step 2).
+            auto* tex = dynamic_cast<DirtyUploadTexture*>(node->texture());
+            if (!tex || tex->hasAlphaChannel() != m_image.hasAlphaChannel()) {
+                tex = new DirtyUploadTexture(m_image.hasAlphaChannel());
+                node->setTexture(tex);
+                m_fullUpload = true;
+                m_textureDirty = true;
+            }
+            if (m_textureDirty) {
+                tex->stage(m_image, m_pendingDirty, m_fullUpload);
+                m_pendingDirty.clear();
+                m_fullUpload = false;
+                m_textureDirty = false;
+                node->markDirty(QSGNode::DirtyMaterial);
+            }
+        } else
 #endif
         if (m_textureDirty || !node->texture()) {
-        // Software scene graph: re-wrap the CPU image (the raster renderer repaints only dirty item regions).
-        node->setTexture(window()->createTextureFromImage(m_image, QQuickWindow::TextureIsOpaque));
-        m_textureDirty = false;
-        m_pendingDirty.clear();
-        m_fullUpload = false;
+            // Software scene graph: re-wrap the CPU image (the raster renderer repaints only dirty item regions).
+            const QQuickWindow::CreateTextureOptions options = m_image.hasAlphaChannel()
+                ? QQuickWindow::TextureHasAlphaChannel : QQuickWindow::TextureIsOpaque;
+            node->setTexture(window()->createTextureFromImage(m_image, options));
+            m_textureDirty = false;
+            m_pendingDirty.clear();
+            m_fullUpload = false;
+        }
     }
     node->setFiltering(m_smooth ? QSGTexture::Linear : QSGTexture::Nearest);
     node->setRect(QRectF(fit.dest.x, fit.dest.y, fit.dest.w, fit.dest.h));
@@ -523,6 +608,10 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
     if (newCursorNode)
         node->appendChildNode(cursorNode);
     return node;
+}
+
+double RemoteSurfaceItem::frameAgeMs() const {
+    return m_pullNs > 0 ? static_cast<double>(monotonicNs() - m_pullNs) / 1e6 : -1.0;
 }
 
 void RemoteSurfaceItem::itemChange(ItemChange change, const ItemChangeData& value) {

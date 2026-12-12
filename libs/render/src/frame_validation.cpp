@@ -46,4 +46,16 @@ std::optional<DirtyRect> clampDirtyRect(const DirtyRect& r, std::uint32_t width,
                      static_cast<std::int32_t>(y1 - y0)};
 }
 
+void constrainPopupAlpha(std::uint8_t* dest, int start, int count, int y, int width, int height) {
+    // Preserve translucent shadows while keeping the body of every input target opaque.
+    const int edge = std::min({12, width / 4, height / 4});
+    for (int x = start; x < start + count; ++x, dest += 4) {
+        if (x >= edge && x < width - edge && y >= edge && y < height - edge)
+            dest[3] = 255;
+        else
+            for (int channel = 0; channel < 3; ++channel)
+                dest[channel] = std::min(dest[channel], dest[3]);
+    }
+}
+
 }  // namespace remotewm::render

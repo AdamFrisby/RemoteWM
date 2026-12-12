@@ -20,6 +20,7 @@ class RemoteSurfaceItem : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(QString surfaceId READ surfaceId WRITE setSurfaceId NOTIFY surfaceIdChanged)
     Q_PROPERTY(Fit fitMode READ fitMode WRITE setFitMode NOTIFY fitModeChanged)
+    Q_PROPERTY(bool popupEdges MEMBER m_popupEdges FINAL)
     Q_PROPERTY(bool smoothSampling READ smoothSampling WRITE setSmoothSampling NOTIFY smoothSamplingChanged)
     Q_PROPERTY(Freshness freshness READ freshness WRITE setFreshness NOTIFY freshnessChanged)
     // Crop in remote framebuffer pixels (seamless windows). Empty => whole surface.
@@ -41,6 +42,7 @@ class RemoteSurfaceItem : public QQuickItem {
     Q_PROPERTY(int rejectedFrames READ rejectedFrames NOTIFY rejectedFramesChanged)
 
 public:
+    double frameAgeMs() const;
     enum Fit { Contain = 0, Cover = 1, OneToOne = 2, Stretch = 3 };
     Q_ENUM(Fit)
     // Freshness semantics of the displayed image (design §10.3). Blocked and Shielded never draw remote pixels.
@@ -116,11 +118,15 @@ private:
     bool m_injected = false;
     Fit m_fit = Contain;
     bool m_smooth = true;
+    bool m_popupEdges = false;
     Freshness m_freshness = Live;
     QRectF m_sourceRect;
     bool m_cursorOverlay = true;
     bool m_live = true;
-    QImage m_image;  // Format_RGB32 copy of the last accepted frame (GUI thread)
+#ifdef _WIN32
+    SharedTexture m_sharedTexture{};
+#endif
+    QImage m_image;  // RGB32 or premultiplied popup copy of the last accepted frame (GUI thread)
     QRectF m_contentRect;
     quint64 m_sequence = 0;
     bool m_textureDirty = false;

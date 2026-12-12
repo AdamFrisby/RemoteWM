@@ -1,6 +1,8 @@
 // Abstract frame source consumed by RemoteSurfaceItem (design §21.3, §24.3).
 // Plain C++ (no Qt) so the shared-memory ring reader in libs/frame can implement it directly.
 #pragma once
+#include "remotewm/base/shared_texture.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -30,6 +32,8 @@ struct FrameView {
     std::int64_t timestampUs = 0;         // producer capture time, steady clock microseconds
     std::span<const DirtyRect> dirty;     // regions changed since the base sequence; empty => whole frame
     std::uint64_t dirtyBaseSequence = 0;  // sequence `dirty` is relative to; 0 => sequence-1
+    bool popupAlpha = false;  // BGRA ring, used only at the perimeter of a popup
+    SharedTexture texture{};
 };
 
 struct CursorState {
@@ -50,6 +54,7 @@ public:
     // Called on the GUI thread. Everything in the returned view is untrusted and is validated by the consumer.
     virtual std::optional<FrameView> acquireLatest() = 0;
     virtual void release() = 0;
+    virtual void acknowledgeTexture(std::uint64_t) {}
     virtual CursorState cursor() const { return {}; }
     // Invoked (from any thread) whenever a new frame or cursor state is available. One callback per source;
     // FrameSourceRegistry fans it out to all consumers.
@@ -63,5 +68,8 @@ inline constexpr std::uint32_t kMaxFrameDimension = 16384;
 bool validateFrame(const FrameView& view, std::string* why = nullptr);
 // Clamps a dirty rect to the frame; nullopt when empty / fully outside / nonsensical.
 std::optional<DirtyRect> clampDirtyRect(const DirtyRect& r, std::uint32_t width, std::uint32_t height);
+
+// Apply to a validated, clipped run of BGRA pixels. dest points at the first pixel in the run.
+void constrainPopupAlpha(std::uint8_t* dest, int start, int count, int y, int width, int height);
 
 }  // namespace remotewm::render
