@@ -62,6 +62,7 @@ struct BackendCapabilities {
     bool desktopChannel = false;
     bool processPlayback = false;
     bool microphoneSink = false;
+    bool webLinks = false;
     // Window requests that exist on this platform (the hello caps are derived from these).
     bool focus = false, raise = false, close = false, minimise = false, moveResize = false;
     bool nativeMaximise = false;  // maximise() / restore() map to the platform's own maximised state
@@ -133,6 +134,7 @@ public:
     virtual std::uint8_t clipboardFormat() const { return 0; }
     virtual std::string readClipboard(std::uint32_t, std::uint8_t) { return {}; }
     virtual bool writeClipboard(std::uint8_t, const std::string&) { return false; }
+    virtual bool openWebLink(std::string_view) { return false; }
     virtual void receiveMicrophone(std::string_view) {}
     virtual std::string pollPlayback(bool) { return {}; }
     virtual std::string pollProcessPlayback(const seamless::RemoteWindow&, bool& failed) {

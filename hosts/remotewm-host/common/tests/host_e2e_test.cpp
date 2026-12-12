@@ -211,7 +211,7 @@ protected:
 
 class FileSession : public HostE2E {
 public:
-    FileSession() { withFiles = true; fake.caps.desktopChannel = fake.caps.processPlayback = fake.caps.microphoneSink = true; }
+    FileSession() { withFiles = true; fake.caps.desktopChannel = fake.caps.processPlayback = fake.caps.microphoneSink = fake.caps.webLinks = true; }
 };
 
 TEST_F(FileSession, DesktopChannelIsOptInAndClipboardReadsAreBoundToAnOffer) {
@@ -240,6 +240,22 @@ TEST_F(FileSession, DesktopChannelIsOptInAndClipboardReadsAreBoundToAnOffer) {
     const std::string id(16, 'x');
     ASSERT_TRUE(c.sendDesktop({P::Write, P::Text, id, "pasted"}));
     ASSERT_TRUE(wait(P::Refused));
+    ASSERT_TRUE(c.capabilities().webLinks);
+    const P link{P::OpenWebLink, 0, {}, "https://example.org/"};
+    ASSERT_TRUE(c.sendDesktop({P::Subscribe, 15, {}, {}}));
+    ASSERT_TRUE(wait(P::Permissions));
+    ASSERT_TRUE(c.sendDesktop(link));
+    auto linkDenied = wait(P::WebLinkResult);
+    ASSERT_TRUE(linkDenied);
+    EXPECT_FALSE(linkDenied->flags);
+    EXPECT_EQ(fake.linksOpened.load(), 0u);
+    fake.sharing = P::webLinks;
+    ASSERT_TRUE(wait(P::Permissions));
+    ASSERT_TRUE(c.sendDesktop(link));
+    auto opened = wait(P::WebLinkResult);
+    ASSERT_TRUE(opened);
+    EXPECT_TRUE(opened->flags);
+    EXPECT_EQ(fake.linksOpened.load(), 1u);
     ASSERT_TRUE(c.capabilities().microphoneSink);
     const P mic{P::Microphone, 0, {}, std::string(640, 'm')};
     ASSERT_TRUE(c.sendDesktop(mic));

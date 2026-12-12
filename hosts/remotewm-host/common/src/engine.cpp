@@ -340,6 +340,7 @@ struct AgentEngine::Impl {
         if (caps.focus) h.caps.emplace_back("focus");
         if (caps.close) h.caps.emplace_back("close");
         if (caps.appAudio) h.caps.emplace_back("app_audio");
+        if (caps.webLinks && fileRoot) h.caps.emplace_back("web_links");
         if (caps.microphoneSink && fileRoot) h.caps.emplace_back("microphone_sink");
         if (caps.processPlayback && fileRoot) h.caps.emplace_back("process_playback");
         if (caps.desktopChannel && fileRoot) h.caps.emplace_back("desktop_io");
@@ -487,6 +488,12 @@ struct AgentEngine::Impl {
             c.subscribed = true;
             c.permissionsDue = true;  // acknowledge a subscription even if denied
             return true;
+        }
+        if (p.kind == Packet::OpenWebLink) {
+            const bool opened = caps.webLinks && clients.size() == 1 && c.input &&
+                (c.allowed & c.requested & b.sharingPermissions() & Packet::webLinks) &&
+                b.openWebLink(p.data);
+            return c.send(Packet{Packet::WebLinkResult, static_cast<std::uint8_t>(opened), {}, {}}.encode());
         }
         if (p.kind == Packet::Microphone) {
             if (caps.microphoneSink && clients.size() == 1 && c.input &&

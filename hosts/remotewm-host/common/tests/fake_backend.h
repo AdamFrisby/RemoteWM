@@ -37,6 +37,12 @@ public:
     std::string pollPlayback(bool active) override {
         return active && playOnce.exchange(false) ? std::string(1920, 'a') : std::string{};
     }
+    std::atomic<unsigned> linksOpened{0};
+    bool openWebLink(std::string_view url) override {
+        if (url != "https://example.org/") return false;
+        ++linksOpened;
+        return true;
+    }
     std::atomic<unsigned> microphoneBytes{0};
     void receiveMicrophone(std::string_view bytes) override { microphoneBytes += static_cast<unsigned>(bytes.size()); }
     std::atomic<bool> appOnce{false};
