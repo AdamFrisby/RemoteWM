@@ -83,6 +83,21 @@ On Windows Hosts that advertise app audio control, this menu can also mute or un
 on the Host's default playback device. The change affects everyone listening there. Apps that play audio
 in a separate process may have no matching session.
 
+### Open a local file or link on another machine
+
+In **Settings → General**, turn on **Offer RemoteWM in Open With for files and web links**.
+This adds a per-user choice on Linux and Windows and leaves the current defaults alone.
+Turn it off in the same place. You can also run `remotewm-shell --open` followed by one
+absolute file path or HTTP(S) URL. The chooser asks for a destination each time.
+
+- **Send copy** drops one readable local file at the centre of a running Host window.
+  Pick an app that accepts drops. Edits stay on the remote machine. To bring the edited
+  copy back, drag it out using the transfer tray.
+- **Open link** asks the selected Windows Host to open its default browser. On that Host,
+  enable **Allow opening web links until disconnect** in the RemoteWM tray menu first.
+  Use a DNS name or IPv4 address. The chooser displays the full URL, including any query
+  string. Check it before sending. URLs containing embedded login details are refused.
+
 ### Clipboard and sound with the Windows Host
 
 1. Connect with **Application windows** or **Both**. For an older machine entry, check **Edit** and
@@ -101,6 +116,24 @@ in a separate process may have no matching session.
 5. **App volume → Playback on this computer** adjusts each session's local volume, pinning, mixing,
    focus and mute. Native playback includes the entire default output device, including notifications.
    **Playback on remote Hosts** adjusts remote process volumes for everyone using that machine.
+   Choose **Listen to this app only** to hear just the selected process and its children on
+   this controller. If the source becomes unavailable, playback goes silent. Choose **All
+   desktop sound** to return to the full mix.
+
+### Share your microphone with a Windows Host
+
+Microphone capture starts off. The controller needs a working Windows recording device or
+PulseAudio input. The Host needs a compatible virtual audio cable already installed. RemoteWM
+does not install drivers. Apps using the same cable can hear the shared audio.
+
+1. With one controller connected, use the Host tray to allow the controller microphone on
+   the cable input. Select the matching cable output as the recording device in the remote app.
+2. On the controller, go to **Settings → App volume → Controller microphone**. Check the machine
+   name, choose **Share microphone…** and confirm **Start sharing microphone**.
+3. Use the visible microphone control to stop. Hiding the desktop, raising the shield, losing
+   the session or revoking permission stops capture. Reconnecting requires fresh consent.
+
+Microphone and browser sharing are unavailable for production and untrusted machines.
 
 ### Windows controller
 

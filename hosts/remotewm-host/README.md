@@ -127,8 +127,17 @@ Platform notes:
   Unicode text, then registered PNG, then HTML. The limit is 1 MiB per item. Rich formats are available
   for eligible same-zone transfers. Files use the separate transfer path.
   WASAPI loopback sends all audio playing on the default multimedia output as 48 kHz stereo PCM16
-  (about 1.54 Mbit/s while active). Changing the default output reopens capture. There is no microphone
-  redirection or isolation of individual application streams.
+  (about 1.54 Mbit/s while active). Changing the default output reopens capture. A controller can
+  instead request process loopback for a live window. The Host resolves the window to its process
+  and captures its process tree. A failed selection leaves that stream silent.
+- **Controller microphone** requires a virtual audio cable. The tray offers compatible VB-Audio
+  Cable Input, VoiceMeeter Input and Virtual Audio Cable Line 1 devices. Select the matching
+  recording endpoint in the receiving application. Audio is 16 kHz mono PCM16. The controller must
+  separately start sharing. Revoke the grant with **Stop receiving controller microphone**.
+- **Web links** require a separate temporary tray grant. The controller asks the user to select a
+  machine for each HTTP(S) link. The Host uses its registered browser. Local file copies travel
+  through the regular drop path and require a running target application.
+  Both grants require one connected controller with input access and expire on disconnect.
 - **Console session hygiene**: the session must stay unlocked (no secure screen saver, no lock on idle) or capture
   stops. On the test VM: `rwshost` console account (autologon), screen saver off, display/standby timeouts 0.
 - **RemoteWM native stream (ADR 0013, scope `stream`)**: `start_stream` runs an in-process sender
