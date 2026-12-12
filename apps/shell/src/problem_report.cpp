@@ -218,7 +218,12 @@ void ProblemReporter::archive() {
         m_archive = m_dir;
         finish(true, m_detail == S("Collecting…") ? QString() : m_detail);
     });
-    tar->start(S("tar"), {S("-czf"), out, dir.fileName()});
+#ifdef _WIN32
+    const auto archiver = QDir(qEnvironmentVariable("SystemRoot")).filePath(S("System32/tar.exe"));
+#else
+    const auto archiver = S("tar");
+#endif
+    tar->start(archiver, {S("-czf"), out, dir.fileName()});
 }
 
 void ProblemReporter::finish(bool ok, const QString& detail) {

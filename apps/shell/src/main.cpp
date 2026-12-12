@@ -935,6 +935,9 @@ int main(int argc, char** argv) {
         return out;
     };
     reportSources.cliPath = QCoreApplication::applicationDirPath() + QStringLiteral("/remotewm");
+#ifdef _WIN32
+    reportSources.cliPath += QStringLiteral(".exe");
+#endif
     reportSources.coreSocket = cli.value(socketOpt);
     ProblemReporter reporter(reportSources);
     OnboardingController onboarding(&backend);
