@@ -262,6 +262,7 @@ struct SessionRt {
     int agentProtocol = 0;         // negotiated seamless protocol version (0 = not connected)
     bool agentMultiInput = false;  // every input-capable controller injects: there is no observer role
     bool agentAppAudio = false;
+    qint64 lastInputNotice = -3000;
     bool agentApps = false, agentStats = false, agentIcons = false, agentPresence = false, agentWindowStates = false;
     v1::HostStats hostStats;    // last sample (sampled_unix_ms == 0: none yet)
     int statsIntervalSent = 0;  // stats subscription currently asked of the agent (ms, 0 = none)

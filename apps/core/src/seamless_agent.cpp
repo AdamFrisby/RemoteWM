@@ -945,6 +945,15 @@ void Core::pollAgent(SessionRt& s) {
                 for (unsigned char ch : done->result.error.substr(0, 120))
                     if (ch >= 0x20 && ch != 0x7f)
                         why.push_back(static_cast<char>(ch));
+                const auto now = uptime_.elapsed();
+                if (now - s.lastInputNotice >= 3000 && !shieldActive()) {
+                    s.lastInputNotice = now;
+                    const char* help = why == "occluded" ? "A window on the Host is covering this point. Bring the app forward or check its dialogs."
+                        : why == "elevated_window" ? "Windows requires elevated input. Check the app on the Host."
+                        : why == "focus_failed" ? "The Host could not focus this window. Select it again before typing."
+                        : "The Host rejected input. Check the active window and sign-in state.";
+                    notify("warning", help, s.endpointKey);
+                }
                 log::warn(kLog, "agent.input_rejected", {{"session", s.id.toString()}, {"reason", why}});
             }
         }
