@@ -17,6 +17,7 @@ public:
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override { return {{ItemRole, "item"}, {IdRole, "itemId"}}; }
     int count() const { return static_cast<int>(m_rows.size()); }
+    void updateRow(int row, const QVariantMap& value);
     void sync(const QVariantList& rows);
     const QVector<QVariantMap>& rows() const { return m_rows; }
     Q_INVOKABLE QVariantMap get(int row) const { return row >= 0 && row < m_rows.size() ? m_rows[row] : QVariantMap{}; }

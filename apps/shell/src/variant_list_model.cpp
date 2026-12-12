@@ -33,6 +33,13 @@ QVariantList VariantListModel::toList() const {
     return l;
 }
 
+void VariantListModel::updateRow(int row, const QVariantMap& value) {
+    if (row < 0 || row >= count() || idOf(m_rows[row]) != idOf(value) || m_rows[row] == value)
+        return;
+    m_rows[row] = value;
+    emit dataChanged(index(row), index(row), {ItemRole});
+}
+
 void VariantListModel::sync(const QVariantList& rows) {
     const int before = count();
     QSet<QString> wanted;

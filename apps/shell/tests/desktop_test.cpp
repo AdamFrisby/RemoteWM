@@ -188,6 +188,19 @@ TEST(Desktop, RowsCarryTheContractAndNewWindowsCascade) {
     EXPECT_EQ(r.desktop->workArea(0), QRectF(0, 0, 1920, 1080 - kBar));
 }
 
+TEST(Desktop, FullyCoveredSurfaceResumesForOverview) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {400, 300});
+    r.backend.addDesktopWindow("b", "forge", 12, {800, 600});
+    r.sync();
+    r.desktop->toggleMaximise("b");
+    r.sync();
+    EXPECT_EQ(r.backend.tiers.value("a"), "hidden");
+    EXPECT_EQ(r.backend.tiers.value("b"), "focused");
+    r.desktop->showOverview();
+    EXPECT_EQ(r.backend.tiers.value("a"), "visible");
+}
+
 TEST(Desktop, NearbyHostsRequireOptInAndStopWhenShielded) {
     FakeBackend backend;
     EXPECT_FALSE(backend.listeningForHosts());

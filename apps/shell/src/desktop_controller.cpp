@@ -9,6 +9,7 @@
 #include <QQuickImageProvider>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QRegion>
 #include <algorithm>
 #include <cmath>
 
@@ -811,6 +812,25 @@ QString DesktopController::appIconUrl(const QString& endpointId, const QString& 
     return m_pinnedIcons.value(endpointId + QLatin1Char('|') + appId);
 }
 
+// Pointer motion changes only the frame and its transients. Stack, taskbar and visibility
+// tiers are reconciled by the normal publish on release.
+void DesktopController::publishGeometry(const QString& id) {
+    if (!m_active)
+        return;
+    const auto update = [this](const D::Window& window) {
+        const int row = m_rows.indexOfId(qs(window.id));
+        if (row >= 0)
+            m_rows.updateRow(row, windowRow(window, m_rows.get(row).value(S("z")).toInt()));
+    };
+    const auto* moving = m_model.find(str(id));
+    if (!moving)
+        return;
+    update(*moving);
+    for (const auto& window : m_model.windows())
+        if (!window.parentId.empty())
+            update(window);
+}
+
 void DesktopController::publish() {
     if (!m_active)
         return;
@@ -937,6 +957,23 @@ void DesktopController::applyActivation() {
 }
 
 void DesktopController::reportTiers() {
+    // Walk front to back. Only opaque content can obscure another window. Keep preview
+    // sources live during Overview and switching, and never pause a partly exposed frame.
+    QSet<QString> covered;
+    if (!m_overview && !m_switcher.active() && !m_panelActive) {
+        QRegion opaque;
+        const auto stack = m_model.stacking();
+        for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+            const auto* w = m_model.find(*it);
+            if (!w || !m_model.visible(*w) || w->popup)
+                continue;
+            const auto area = m_model.contentRect(*w);
+            const QRect rect(area.x, area.y, area.w, area.h);
+            if (!rect.isEmpty() && QRegion(rect).subtracted(opaque).isEmpty())
+                covered.insert(qs(*it));
+            opaque += rect;
+        }
+    }
     // Per-window stream tier: a window nobody can see (minimised, other desktop) is paused; minimise itself is
     // never sent to the endpoint.
     for (const D::Window& w : m_model.windows()) {
@@ -970,6 +1007,8 @@ void DesktopController::reportTiers() {
             tier = S("hidden");
         else if (w.id == m_model.active() || (w.popup && w.parentId == m_model.active()))
             tier = S("focused");
+        else if (covered.contains(id))
+            tier = S("hidden");
         if (m_tiers.value(id) != tier) {
             m_tiers.insert(id, tier);
             m_backend->reportWindowVisibility(id, tier);
@@ -1372,7 +1411,7 @@ void DesktopController::dragTo(const QString& id, qreal px, qreal py) {
                         {S("h"), edge->preview.h}});
     else
         setSnapPreview({});
-    publish();
+    publishGeometry(id);
 }
 
 void DesktopController::endDrag(const QString& id, qreal px, qreal py) {
@@ -1433,7 +1472,7 @@ void DesktopController::resizeBy(const QString& id, qreal dx, qreal dy) {
         sendSize(id, S("resize"), want);
         m_resizeTimer.start();
     }
-    publish();
+    publishGeometry(id);
 }
 
 void DesktopController::endResize(const QString& id) {
@@ -1824,6 +1863,8 @@ void DesktopController::applyMyLayout() {
 // ---------------- Alt+Tab, overview, keyboard move ----------------
 
 void DesktopController::updateDesktopUi() {
+    if (m_active)
+        reportTiers();
     m_shell->setDesktopUiActive(m_active &&
                                 (m_switcher.active() || m_overview || !m_keyboardMode.isEmpty() || m_panelActive));
 }

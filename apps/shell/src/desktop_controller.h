@@ -250,6 +250,7 @@ private:
     void syncWindows();
     void placeNew(remotewm::desktop::Window& w, Meta& meta, const QVariantMap& row, bool explicitApply);
     void publish();
+    void publishGeometry(const QString& id);
     QVariantMap windowRow(const remotewm::desktop::Window& w, int z) const;
     void applyActivation();
     void reportTiers();
