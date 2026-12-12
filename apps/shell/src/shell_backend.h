@@ -203,6 +203,7 @@ public:
     Q_INVOKABLE virtual void submitSecret(const QString& requestId, const QString& secret) = 0;
     // Seamless window commands. action: focus | close | minimise | maximise | restore | move | resize | moveResize
     // (rect in remote desktop pixels for the last three).
+    Q_INVOKABLE virtual void setAppVolume(const QString&, int) {}
     Q_INVOKABLE virtual void windowCommand(const QString& windowId, const QString& action, const QRect& rect = {}) = 0;
     // ---- Desktop mode (ADR 0010). Defaults are inert so backends adopt these independently. ----
     // This controller's identity as other clients see it: {id, name, color("#rrggbb")}.

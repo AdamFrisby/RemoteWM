@@ -105,6 +105,7 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
     out.set_seamless_input(s.seamlessInput);
     out.set_seamless_protocol(static_cast<std::uint32_t>(std::max(0, s.agentProtocol)));
     out.set_seamless_multi_input(s.agentMultiInput);
+    out.set_can_control_app_audio(s.agentProtocol >= 3 && s.agentAppAudio);
     out.set_can_launch_apps(s.agentApps || (railActive(s) && remoteAppProfile(s.endpointKey) != nullptr));
     out.set_seamless_source(s.agent && !s.seamlessMode.empty() && s.seamlessMode != "unsupported" ? "agent"
                             : railActive(s)                                                       ? "rail"

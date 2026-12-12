@@ -77,6 +77,10 @@ v1::RemoteWindow toProtoWindow(const seamless::TrackedWindow& t, const std::stri
     out.set_z_order(0xffffffffu - w.stacking);  // proto: smaller = closer to the top
     out.set_parent_window_id(w.parent ? w.parent : t.attachedTo);
     out.set_pid(w.pid);
+    if (w.volumePercent >= 0 && w.volumePercent <= 100) {
+        out.set_volume_percent(static_cast<unsigned>(w.volumePercent));
+        out.set_audio_muted(w.audioMuted);
+    }
     // Protocol v3 metadata (ADR 0010); empty / zero from older agents. Remote-claimed: bounded again here.
     const auto dim = [](std::int32_t v) { return static_cast<std::uint32_t>(std::clamp(v, 0, 32767)); };
     out.set_wm_class(w.wmClass.substr(0, 128));
@@ -825,7 +829,7 @@ void Core::pollAgent(SessionRt& s) {
             const bool v3Changed = s.agentProtocol != caps.protocolVersion || s.agentMultiInput != caps.multiInput ||
                                    s.agentApps != caps.apps || s.agentStats != caps.stats ||
                                    s.agentIcons != caps.icons || s.agentPresence != caps.presence ||
-                                   s.agentWindowStates != caps.windowStates;
+                                   s.agentWindowStates != caps.windowStates || s.agentAppAudio != caps.appAudio;
             s.agentProtocol = caps.protocolVersion;
             s.agentMultiInput = caps.multiInput;
             s.agentApps = caps.apps;
@@ -833,6 +837,7 @@ void Core::pollAgent(SessionRt& s) {
             s.agentIcons = caps.icons;
             s.agentPresence = caps.presence;
             s.agentWindowStates = caps.windowStates;
+            s.agentAppAudio = caps.appAudio;
             std::string state = caps.multiInput ? "shared" : "owner", reason;
             if (caps.multiInput && caps.inputInjection)
                 reason = "every attached controller may inject (protocol v3)";
@@ -1343,6 +1348,19 @@ Status Core::agentWindowCommand(SessionRt& s, const v1::WindowCommand& cmd) {
     switch (cmd.action()) {
         case v1::WINDOW_ACTION_FOCUS:
             r = s.agent->focus(id);
+            break;
+        case v1::WINDOW_ACTION_SET_APP_VOLUME:
+            if (s.agentProtocol < 3 || !s.agentAppAudio)
+                return fail(ErrorCode::Unsupported, "the Host does not control app audio");
+            if (!cmd.has_volume_percent() || cmd.volume_percent() > 100)
+                return fail(ErrorCode::InvalidArgument, "volume must be in the range 0 to 100");
+            r = s.agent->setAppVolume(id, static_cast<int>(cmd.volume_percent()));
+            break;
+        case v1::WINDOW_ACTION_MUTE_APP:
+        case v1::WINDOW_ACTION_UNMUTE_APP:
+            if (s.agentProtocol < 3 || !s.agentAppAudio)
+                return fail(ErrorCode::Unsupported, "the Host does not control app audio");
+            r = s.agent->muteApp(id, cmd.action() == v1::WINDOW_ACTION_MUTE_APP);
             break;
         case v1::WINDOW_ACTION_CLOSE:
             r = s.agent->close(id);

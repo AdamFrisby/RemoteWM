@@ -1268,6 +1268,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("tierLabel"), Q(e.status().tier_label()).left(80)},
         {S("tierUpgrade"), Q(e.status().tier_upgrade()).left(600)},
         // agent | rail | "": where this endpoint's seamless windows come from ("" = shown as a desktop)
+        {S("appAudio"), s && s->can_control_app_audio()},
         {S("seamlessSource"), Q(e.status().seamless_source()).left(16)},
         // ADR 0013: remotewm_stream | rdp | vnc | agent_only | ... and why (native stream or its fallback)
         {S("displayTransport"), Q(e.status().display_transport()).left(24)},
@@ -1691,6 +1692,9 @@ void CoreBackend::rebuild() {
         const QString focusColour =
             clientColourRe.match(Q(w.focus_client_color())).hasMatch() ? Q(w.focus_client_color()) : QString();
         wins.push_back(QVariantMap{
+            {S("volumePercent"), w.has_volume_percent() && w.volume_percent() <= 100 ? int(w.volume_percent()) : -1},
+            {S("audioMuted"), w.audio_muted()},
+            {S("audioProcess"), w.pid()},
             {S("wmClass"), Q(w.wm_class()).left(128)},
             {S("instance"), Q(w.wm_instance()).left(128)},
             {S("role"), Q(w.role()).left(128)},
@@ -3212,12 +3216,31 @@ void CoreBackend::finishEndpointCredential(const QString& requestId) {
 
 // ---------------- seamless windows ----------------
 
+void CoreBackend::setAppVolume(const QString& windowId, int percent) {
+    quint64 wid = 0;
+    const std::string sid = resolveWindow(windowId, &wid);
+    if (!m_ready || sid.empty() || percent < 0 || percent > 100)
+        return;
+    v1::ClientToCore msg;
+    auto* command = msg.mutable_window_command()->mutable_command();
+    command->set_session_id(sid);
+    command->set_window_id(wid);
+    command->set_action(v1::WINDOW_ACTION_SET_APP_VOLUME);
+    command->set_desktop_mode(m_desktopMode);
+    command->set_volume_percent(static_cast<unsigned>(percent));
+    request(msg, [this](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK)
+            emit notification(S("warn"), S("App volume"), errorText(r.error()));
+    });
+}
+
 void CoreBackend::windowCommand(const QString& windowId, const QString& action, const QRect& rect) {
     quint64 wid = 0;
     const std::string sid = resolveWindow(windowId, &wid);
     if (sid.empty() || !m_ready)
         return;
     static const QHash<QString, v1::WindowAction> actions{
+        {S("muteApp"), v1::WINDOW_ACTION_MUTE_APP}, {S("unmuteApp"), v1::WINDOW_ACTION_UNMUTE_APP},
         {S("focus"), v1::WINDOW_ACTION_FOCUS},       {S("close"), v1::WINDOW_ACTION_CLOSE},
         {S("minimise"), v1::WINDOW_ACTION_MINIMIZE}, {S("maximise"), v1::WINDOW_ACTION_MAXIMIZE},
         {S("restore"), v1::WINDOW_ACTION_RESTORE},   {S("move"), v1::WINDOW_ACTION_MOVE},

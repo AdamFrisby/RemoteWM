@@ -241,6 +241,9 @@ enum WindowAction {
   // RESIZE is size only on a v3 seamless agent.
   WINDOW_ACTION_FULLSCREEN = 350;
   WINDOW_ACTION_UNFULLSCREEN = 351;
+  WINDOW_ACTION_MUTE_APP = 352;
+  WINDOW_ACTION_UNMUTE_APP = 353;
+  WINDOW_ACTION_SET_APP_VOLUME = 354;
 }
 
 message WindowCommand {
@@ -253,6 +256,7 @@ message WindowCommand {
   // MOVE, treats MOVE_RESIZE as size only, and MINIMIZE never reaches the endpoint - it only pauses this
   // window's stream for this controller (as ReportWindowVisibility HIDDEN_PERSISTENT does).
   bool desktop_mode = 350;
+  optional uint32 volume_percent = 351;
 }
 
 message CoreToWorker {
@@ -444,6 +448,8 @@ message RemoteWindow {
   bool focused_by_other = 369;      // focus_client_id is set and is not this core's client.id
   bool meta_v3 = 370;               // the fields above come from a v3 agent (false: only what v2 reports)
   uint32 base_width = 371;          // WM_NORMAL_HINTS base size: accepted sizes are base + n * inc; 0 = unset
+  optional uint32 volume_percent = 373; // absent if the process has no local playback session
+  bool audio_muted = 374;
   uint32 base_height = 372;         //   (the minimum size then stands in, as ICCCM says)
 }
 

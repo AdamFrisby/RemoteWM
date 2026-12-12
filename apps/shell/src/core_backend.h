@@ -43,6 +43,7 @@ public:
     bool requestRemoteResize(const remotewm::SessionId& session, const QSize& pixels) override;
     QString addEndpoint(const QVariantMap& spec) override;
     void submitSecret(const QString& requestId, const QString& secret) override;
+    void setAppVolume(const QString& windowId, int percent) override;
     void windowCommand(const QString& windowId, const QString& action, const QRect& rect = {}) override;
     void decideIdentity(const QString& sessionId, bool accept, bool pin) override;
     void reviewIdentity(const QString& endpointId) override;

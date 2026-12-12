@@ -872,7 +872,7 @@ void Core::agentDesktopReset(SessionRt& s, const std::string& why) {
     const bool wasV3 = s.agentProtocol != 0;
     s.presence.clear();
     s.agentProtocol = 0;
-    s.agentMultiInput = s.agentApps = s.agentStats = s.agentIcons = s.agentPresence = s.agentWindowStates = false;
+    s.agentMultiInput = s.agentAppAudio = s.agentApps = s.agentStats = s.agentIcons = s.agentPresence = s.agentWindowStates = false;
     s.statsIntervalSent = 0;
     s.hostStats.Clear();
     if (stopped_)
