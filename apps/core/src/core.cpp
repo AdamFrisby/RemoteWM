@@ -1733,6 +1733,9 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
             break;
         }
         // ---- fire-and-forget reports and input ----
+        case R::kMicrophoneSamples:
+            if (c.subscribed && c.kind == v1::CLIENT_KIND_SHELL) routeMicrophone(msg.microphone_samples());
+            return;
         case R::kInput:
             routeInput(msg.input());
             return;

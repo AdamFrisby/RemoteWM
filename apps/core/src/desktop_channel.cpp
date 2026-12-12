@@ -1,4 +1,5 @@
 #include "core.h"
+#include "remotewm/frame/frame_ring.h"
 
 #include "remotewm/rdp/audio.h"
 #include "remotewm/seamless/agent_client.h"
@@ -16,6 +17,22 @@ bool allows(const v1::ClipboardPolicy& policy, int format) {
 }
 }  // namespace
 
+bool Core::microphoneAllowed(const SessionRt& s) const {
+    const auto zone = zoneOf(s.endpointKey);
+    return s.microphoneSink && zone != clipboard::TrustZone::Production && zone != clipboard::TrustZone::Untrusted &&
+           (s.remoteConsole.empty() || s.remoteConsole == "user");
+}
+
+void Core::routeMicrophone(const v1::MicrophoneSamples& samples) {
+    auto* s = sessionByKey(samples.session_id());
+    if (!s || !s->agent || !s->desktopChannel || !microphoneAllowed(*s) ||
+        !(s->desktopAllowed & Packet::microphone) || !windowGate(*s) || samples.pcm().size() > 1920) return;
+    const auto now = frame::monotonicNowNs();
+    if (samples.sampled_at_ns() > now || now - samples.sampled_at_ns() > 150000000) return;
+    if (!s->agent->sendDesktop({Packet::Microphone, 0, {}, samples.pcm()}))
+        count("host_microphone_dropped");
+}
+
 void Core::syncDesktopChannel(SessionRt& s) {
     if (!s.agent || !s.desktopChannel || shieldActive() || !session::isConnected(s.sm.state())) {
         if (s.agent && s.desktopSubscription > 0)
@@ -29,6 +46,8 @@ void Core::syncDesktopChannel(SessionRt& s) {
     }
     const auto& policy = s.profile.clipboard_policy();
     std::uint8_t flags = policy.direction() == v1::CLIPBOARD_DIRECTION_DISABLED ? 0 : Packet::clipboard;
+    // Query the sink grant only. Capture lives in the visible shell and never starts from an offer.
+    if (microphoneAllowed(s)) flags |= Packet::microphone;
     if (rdp::pulseBackendBuilt() && s.audio.action() == "play") flags |= Packet::sound;
     if (s.desktopSubscription != flags && s.agent->sendDesktop({Packet::Subscribe, flags, {}, {}})) {
         s.desktopSubscription = flags;

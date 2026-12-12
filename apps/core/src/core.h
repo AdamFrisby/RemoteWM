@@ -267,6 +267,7 @@ struct SessionRt {
     bool agentAppAudio = false;
     std::set<std::pair<std::string, std::uint8_t>> desktopReads;
     bool desktopChannel = false;
+    bool microphoneSink = false;
     bool processPlayback = false, playbackPending = false, playbackFailed = false;
     std::uint64_t playbackWindow = 0;
     int desktopSubscription = -1;
@@ -537,6 +538,8 @@ private:
     Status launchWorker(SessionRt& s);
     void teardownWorker(SessionRt& s, bool graceful);
     void sendConnect(SessionRt& s);
+    bool microphoneAllowed(const SessionRt& session) const;
+    void routeMicrophone(const v1::MicrophoneSamples& samples);
     void syncDesktopChannel(SessionRt& s);
     void onDesktopPacket(SessionRt& s, const seamless::DesktopPacket& packet);
     bool sendClipboard(SessionRt& s, v1::CoreToWorker& msg, bool sensitive = false);

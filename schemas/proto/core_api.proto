@@ -180,6 +180,8 @@ message Session {
   bool process_playback = 357;
   uint64 playback_window = 358;
   bool playback_source_failed = 359;
+  bool can_receive_microphone = 360;
+  bool microphone_ready = 361;
   bool can_launch_apps = 352;       // the agent offers the app catalogue and launch-by-id
   // agentless tier (ADR 0011), 400-449
   string seamless_source = 400;     // agent | rail | "" : where this session's RemoteWindows come from
@@ -778,6 +780,13 @@ message ClipboardConfirmationRequested {
   uint32 expires_in_ms = 9;
 }
 
+// Sent only by a shell with a visible microphone indicator and explicit user consent.
+message MicrophoneSamples {
+  bytes session_id = 1;
+  bytes pcm = 2;  // signed PCM16 LE, 16 kHz mono, at most 60 ms
+  uint64 sampled_at_ns = 3;
+}
+
 message ClientToCore {
   uint64 request_id = 1;          // 0 only for fire-and-forget (input, reports)
   oneof request {
@@ -840,6 +849,7 @@ message ClientToCore {
     DeleteWindowPlacementRequest delete_window_placement = 359;
     GetDesktopStateRequest get_desktop_state = 360;
     PutDesktopStateRequest put_desktop_state = 361;
+    MicrophoneSamples microphone_samples = 362;
     // file drag and drop (ADR 0012 phase 2), 450-499
     StartTransferRequest start_transfer = 450;
     CancelTransferRequest cancel_transfer = 451;
