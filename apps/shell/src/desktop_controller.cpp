@@ -219,8 +219,11 @@ DesktopController::DesktopController(ShellBackend* backend, WorkspaceController*
     m_restoreTimer.setInterval(500);
     connect(&m_restoreTimer, &QTimer::timeout, this, &DesktopController::advanceRestore);
     connect(backend, &ShellBackend::shieldedChanged, this, [this] {
-        if (m_backend->shielded()) cancelRestore();
-        else syncNow();
+        if (m_backend->shielded()) {
+            cancelRestore();
+            m_removals.clear();
+            emit settingsChanged();
+        } else syncNow();
     });
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(600);
@@ -1170,6 +1173,7 @@ void DesktopController::loadState() {
     for (const QVariant& v : doc.value(S("recentApps")).toList())
         if (m_recentApps.size() < 12 && !v.toMap().value(S("appId")).toString().isEmpty())
             m_recentApps.push_back(v);
+    m_removals.clear();
     m_sessions = doc.value(S("sessions")).toMap();
     m_startupSession = doc.value(S("startupSession")).toString();
     if (!m_sessions.contains(m_startupSession)) m_startupSession.clear();
@@ -1665,10 +1669,12 @@ QVariantMap DesktopController::performance() const {
             {S("tier"), m_tiers.value(activeId())}};
 }
 
-bool DesktopController::saveSession(const QString& name) {
-    const auto label = name.trimmed().left(48);
-    if (label.isEmpty() || m_sessions.size() >= 24 || m_sessions.contains(label))
-        return false;
+QString DesktopController::saveSessionWithFeedback(const QString& name) {
+    const auto label = name.trimmed();
+    if (label.isEmpty()) return S("Enter a session name.");
+    if (label.size() > 48) return S("Use a name with at most 48 characters.");
+    if (m_sessions.contains(label)) return S("That name is already in use. Choose another name.");
+    if (m_sessions.size() >= 24) return S("You have 24 sessions. Remove one before saving another.");
     QVariantList apps;
     for (const auto& window : m_model.windows()) {
         const auto meta = m_meta.value(qs(window.id));
@@ -1681,11 +1687,11 @@ bool DesktopController::saveSession(const QString& name) {
         schedulePlacementSave(qs(window.id));
         if (apps.size() >= 32) break;
     }
-    if (apps.isEmpty()) return false;
+    if (apps.isEmpty()) return S("Open an app from a connected machine’s catalogue first.");
     m_sessions.insert(label, apps);
     scheduleStateSave();
     emit settingsChanged();
-    return true;
+    return {};
 }
 
 void DesktopController::setStartupSession(const QString& name) {
@@ -1802,8 +1808,40 @@ void DesktopController::advanceRestore() {
     publish();
 }
 
+// Keep the last few removals in memory only. A later save always wins over Undo.
+void DesktopController::rememberRemoval(Removal removed) {
+    if (m_backend->shielded()) return;
+    if (m_removals.size() >= 10) m_removals.removeFirst();
+    m_removals.append(std::move(removed));
+}
+
+QString DesktopController::undoRemovalLabel() const {
+    if (m_removals.isEmpty()) return {};
+    return m_removals.last().session ? S("Undo session removal") : S("Undo rule removal");
+}
+
+QString DesktopController::undoRemoval() {
+    if (m_removals.isEmpty() || m_backend->shielded()) return {};
+    const auto item = m_removals.takeLast();
+    auto& target = item.session ? m_sessions : m_rules;
+    if (target.contains(item.key)) {
+        emit settingsChanged();
+        return S("Kept the newer version. Nothing was replaced.");
+    }
+    if (target.size() >= (item.session ? 24 : 128)) {
+        m_removals.append(item);
+        return S("No space left. Remove an unused item first.");
+    }
+    target.insert(item.key, item.value);
+    if (item.startup && m_startupSession.isEmpty()) m_startupSession = item.key;
+    scheduleStateSave();
+    emit settingsChanged();
+    return item.session ? S("Session restored to the list.") : S("Window rule restored.");
+}
+
 void DesktopController::removeSession(const QString& name) {
-    if (m_sessions.remove(name)) {
+    if (m_sessions.contains(name)) {
+        rememberRemoval({name, m_sessions.take(name), true, name == m_startupSession});
         if (name == m_startupSession) m_startupSession.clear();
         if (name == m_restoreName) cancelRestore();
         scheduleStateSave();
@@ -1812,7 +1850,8 @@ void DesktopController::removeSession(const QString& name) {
 }
 
 void DesktopController::removeRule(const QString& key) {
-    if (m_rules.remove(key)) {
+    if (m_rules.contains(key)) {
+        rememberRemoval({key, m_rules.take(key), false, false});
         scheduleStateSave();
         emit settingsChanged();
     }

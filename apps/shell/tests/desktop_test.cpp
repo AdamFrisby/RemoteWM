@@ -136,7 +136,9 @@ TEST(Desktop, SearchRulesAndSessionsFollowTheSelectedWindow) {
     EXPECT_FALSE(r.desktop->runCommand("desktop.app.launch", {{"appId", "unknown"}}));
     r.desktop->windowAction("a", "rule");
     ASSERT_EQ(r.desktop->rules().size(), 1);
+    EXPECT_TRUE(r.desktop->saveSessionWithFeedback("   ").contains("name"));
     EXPECT_TRUE(r.desktop->saveSession("Writing"));
+    EXPECT_TRUE(r.desktop->saveSessionWithFeedback("Writing").contains("already"));
     EXPECT_FALSE(r.desktop->saveSession(" Writing "));
     r.desktop->flushPersistence();
     r.shell.setMode("tiles");
@@ -144,6 +146,11 @@ TEST(Desktop, SearchRulesAndSessionsFollowTheSelectedWindow) {
     r.sync();
     EXPECT_EQ(r.desktop->sessions().value("Writing").toList().size(), 1);
     ASSERT_EQ(r.desktop->rules().size(), 1);
+    const auto savedRules = r.desktop->rules();
+    r.desktop->removeRule(r.desktop->rules().firstKey());
+    ASSERT_FALSE(r.desktop->undoRemovalLabel().isEmpty());
+    r.desktop->undoRemoval();
+    EXPECT_EQ(r.desktop->rules(), savedRules);
     r.desktop->removeRule(r.desktop->rules().firstKey());
     r.desktop->minimise("a");
     r.desktop->restoreSession("Writing");
@@ -227,6 +234,16 @@ TEST(Desktop, SessionPreservesTwoWindowsOfOneAppAndHostSearchScopesTitles) {
     EXPECT_TRUE(r.desktop->restoreStatus().isEmpty());
     r.desktop->removeSession("Editors");
     EXPECT_TRUE(r.desktop->startupSession().isEmpty());
+    r.desktop->undoRemoval();
+    EXPECT_EQ(r.desktop->startupSession(), "Editors");
+    EXPECT_EQ(r.desktop->sessions().value("Editors").toList().size(), 2);
+    r.desktop->removeSession("Editors");
+    ASSERT_TRUE(r.desktop->saveSession("Editors"));
+    EXPECT_TRUE(r.desktop->undoRemoval().contains("newer"));
+    EXPECT_TRUE(r.desktop->startupSession().isEmpty());
+    r.desktop->removeSession("Editors");
+    r.backend.setShield(true);
+    EXPECT_TRUE(r.desktop->undoRemovalLabel().isEmpty());
 }
 
 TEST(Desktop, ShortcutsRejectCollisionsAndNotificationsClearOnShield) {

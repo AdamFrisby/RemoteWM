@@ -54,6 +54,7 @@ class DesktopController : public QObject, public DesktopHooks {
     Q_PROPERTY(QVariantList notices READ notices NOTIFY noticesChanged)
     Q_PROPERTY(QString startupSession READ startupSession NOTIFY settingsChanged)
     Q_PROPERTY(QString restoreStatus READ restoreStatus NOTIFY restoreStatusChanged)
+    Q_PROPERTY(QString undoRemovalLabel READ undoRemovalLabel NOTIFY settingsChanged)
     Q_PROPERTY(QVariantMap sessions READ sessions NOTIFY settingsChanged)
     Q_PROPERTY(QVariantMap rules READ rules NOTIFY settingsChanged)
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
@@ -109,7 +110,10 @@ public:
     QVariantMap sessions() const { return m_sessions; }
     QVariantMap rules() const { return m_rules; }
     Q_INVOKABLE void clearNotices();
-    Q_INVOKABLE bool saveSession(const QString& name);
+    Q_INVOKABLE bool saveSession(const QString& name) { return saveSessionWithFeedback(name).isEmpty(); }
+    Q_INVOKABLE QString saveSessionWithFeedback(const QString& name);
+    QString undoRemovalLabel() const;
+    Q_INVOKABLE QString undoRemoval();
     Q_INVOKABLE void restoreSession(const QString& name);
     QString startupSession() const { return m_startupSession; }
     QString restoreStatus() const { return m_restoreStatus; }
@@ -357,6 +361,13 @@ private:
     std::uint32_t m_chordMods = 0;
     QVariantList m_keymapOverride, m_notices;
     QVariantMap m_sessions, m_rules;
+    struct Removal {
+        QString key;
+        QVariant value;
+        bool session, startup;
+    };
+    QList<Removal> m_removals;
+    void rememberRemoval(Removal removed);
     void advanceRestore();
     QTimer m_restoreTimer;
     QHash<QString, QElapsedTimer> m_reconnecting;
