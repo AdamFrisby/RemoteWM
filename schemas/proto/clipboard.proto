@@ -44,6 +44,9 @@ message ClipboardData {
   ClipboardFormat format = 2;
   bytes data = 3;           // bounded by policy and IPC max message size
   Error error = 4;          // set when the request was denied/failed
+  // Controller IPC only. An explicit local rich paste is bound to the current destination.
+  bytes paste_session_id = 280;
+  uint64 paste_window_id = 281;
 }
 
 message ClipboardCleared {

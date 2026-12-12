@@ -275,11 +275,16 @@ void Core::onWorkerClipboardRequest(SessionRt& s, const v1::ClipboardRequest& re
     if (it == deliveries_.end() || it->second.targetSession != s.key || shieldActive())
         return refuse(v1::ERROR_CODE_NOT_FOUND, "no clipboard delivery pending for this session");
     Delivery& del = it->second;
-    if (req.format() == v1::CLIPBOARD_FORMAT_TEXT_UTF8 && del.hasText) {
+    const bool localRich = !del.hasText && del.originSession.empty() && del.richFormats.contains(req.format());
+    if (localRich && (zoneOf(s.endpointKey) != controllerZone_ || !zoneAllowsRichClipboard(s.endpointKey) ||
+                      (req.max_bytes() && del.text.size() > req.max_bytes())))
+        return refuse(v1::ERROR_CODE_PERMISSION_DENIED, "clipboard destination or size limit changed");
+    if (localRich || (req.format() == v1::CLIPBOARD_FORMAT_TEXT_UTF8 && del.hasText)) {
         d->set_data(std::string(del.text.view()));
         sendClipboard(s, m, true);  // clipboard content: frame buffer wiped after the write
         vault::secureZero(d->mutable_data()->data(), d->data().size());
-        if (del.richFormats.empty() && !s.desktopChannel)
+        if (localRich) del.text.wipe();
+        if ((localRich || del.richFormats.empty()) && !s.desktopChannel)
             deliveries_.erase(it);  // rich formats of the same paste may still be asked for
         count("clipboard_deliveries");
         return;
@@ -336,7 +341,8 @@ std::uint64_t Core::askClipboardConfirmation(const clipboard::PasteOutcome& out,
     return id;
 }
 
-Status Core::pasteToSession(SessionRt& s, clipboard::EntryId entry, bool confirmed, ResultMap* result) {
+Status Core::pasteToSession(SessionRt& s, clipboard::EntryId entry, bool confirmed, ResultMap* result,
+                            const v1::ClipboardData* localRich) {
     // The worker drops what its clipboard channel may not carry (direction off / from-remote only): refuse here,
     // with the reason, instead of counting a delivery that never happens (Linux VM finding 4).
     {
@@ -410,6 +416,13 @@ Status Core::pasteToSession(SessionRt& s, clipboard::EntryId entry, bool confirm
         }
         return {};
     };
+    if (localRich) {
+        if (controllerZone_ != target.zone || !zoneAllowsRichClipboard(s.endpointKey) ||
+            !liveRichOffer(entry, target.zone))
+            return fail(ErrorCode::PermissionDenied, "Rich clipboard requires a current item in the same trust zone.");
+        rich.insert(localRich->format());
+        return offerTarget(clipboard::SecureText(localRich->data()), false);
+    }
     if (!originHasText) {  // e.g. an image copied remotely: nothing for the text broker to decide
         (*result)["status"] = "delivered";
         (*result)["target_zone"] = clipboard::toString(target.zone);
@@ -585,7 +598,13 @@ void Core::controllerClipboardOffer(ClientState& c, std::uint64_t requestId, con
         return sendError(c, requestId, Error{ErrorCode::ResourceExhausted, "clipboard item exceeds the size limit"});
     if (r.disposition == clipboard::OfferDisposition::Accepted ||
         r.disposition == clipboard::OfferDisposition::AcceptedNoText) {
-        offers_[r.entry] = OfferRef{r.entry, {}, offer.offer_id(), c.serial};
+        OfferRef ref{r.entry, {}, offer.offer_id(), c.serial};
+        if (offer.formats_size() == 1 && (offer.formats(0).format() == v1::CLIPBOARD_FORMAT_IMAGE_PNG ||
+                                          offer.formats(0).format() == v1::CLIPBOARD_FORMAT_HTML)) {
+            ref.hasText = false;
+            ref.richFormats.insert(offer.formats(0).format());
+        }
+        offers_[r.entry] = std::move(ref);
         while (offers_.size() > 64)
             offers_.erase(offers_.begin());
         if (r.needsContentFetch) {
@@ -623,6 +642,30 @@ void Core::controllerClipboardData(ClientState& c, std::uint64_t requestId, cons
     for (auto& [entry, ref] : offers_) {
         if (!ref.sessionKey.empty() || ref.clientSerial != c.serial || ref.workerOfferId != data.offer_id())
             continue;
+        if (!ref.richFormats.empty() || data.format() == v1::CLIPBOARD_FORMAT_HTML ||
+            data.format() == v1::CLIPBOARD_FORMAT_IMAGE_PNG) {
+            const auto cur = broker_.current();
+            auto* s = sessionByKey(focused_);
+            const auto window = data.paste_window_id();
+            if (!cur || cur->id != entry || !ref.richFormats.contains(data.format()) ||
+                !s || s->key != data.paste_session_id() || !inputEligible(*s) ||
+                (window && (!s->desktopChannel || !s->windows.contains(window))) ||
+                data.error().code() != v1::ERROR_CODE_OK || data.data().empty() || data.data().size() > (1u << 20)) {
+                wipe();
+                return sendError(c, requestId, Error{ErrorCode::Unavailable, "Clipboard or active window changed. Paste again."});
+            }
+            s->pasteToken.clear();
+            ResultMap result;
+            auto sent = pasteToSession(*s, entry, false, &result, &data);
+            wipe();
+            if (!sent) return sendError(c, requestId, sent.error());
+            if (window && deliveries_.size() == 1 && deliveries_.begin()->second.targetSession == s->key) {
+                s->pasteWindow = window;
+                s->pasteToken = deliveries_.begin()->first;
+                s->pasteDeadline = uptime_.elapsed() + 1200;
+            }
+            return sendOk(c, requestId);
+        }
         if (data.error().code() != v1::ERROR_CODE_OK) {
             offers_.erase(entry);
             return sendOk(c, requestId);

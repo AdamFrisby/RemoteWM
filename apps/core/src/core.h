@@ -675,7 +675,8 @@ private:
     void onWorkerClipboardRequest(SessionRt& s, const v1::ClipboardRequest& req);
     Status clipboardPaste(const Args& args, ResultMap* result);
     Status clipboardConfirm(const Args& args, ResultMap* result);
-    Status pasteToSession(SessionRt& s, clipboard::EntryId entry, bool confirmed, ResultMap* result);
+    Status pasteToSession(SessionRt& s, clipboard::EntryId entry, bool confirmed, ResultMap* result,
+                          const v1::ClipboardData* localRich = nullptr);
     void clipboardClear();
     clipboard::TrustZone zoneOf(const std::string& endpointKey) const;
     void controllerClipboardOffer(ClientState& c, std::uint64_t requestId, const v1::ClipboardOffer& offer);
@@ -776,7 +777,7 @@ private:
     };
     std::map<clipboard::EntryId, OfferRef> offers_;  // broker entry -> origin worker offer
     struct Delivery {
-        clipboard::SecureText text;
+        clipboard::SecureText text;  // wiped bytes for a single local format, or broker text
         std::string targetSession;
         bool hasText = true;
         std::string originSession, originOfferId;  // rich formats are fetched from the origin on demand

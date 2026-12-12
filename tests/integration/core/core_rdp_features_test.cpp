@@ -407,6 +407,25 @@ TEST_F(FeatureRoutingTest, ClipboardIsFetchedLazilyAndRichFormatsStayInsideOneTr
     ASSERT_EQ(same.error().code(), v1::ERROR_CODE_OK) << same.error().message();
     ASSERT_TRUE(waitFor([&] { return client_->counter("clipboard_rich_deliveries") == 2; }));
 
+    // A controller rich offer is metadata only, bound to its source client and current target.
+    v1::ClientToCore offer, item;
+    offer.mutable_clipboard_offer()->set_offer_id("local-rich");
+    offer.mutable_clipboard_offer()->add_formats()->set_format(v1::CLIPBOARD_FORMAT_HTML);
+    ASSERT_EQ(client_->request(offer).error().code(), v1::ERROR_CODE_OK);
+    auto* data = item.mutable_clipboard_data();
+    data->set_format(v1::CLIPBOARD_FORMAT_HTML);
+    data->set_offer_id("local-rich");
+    data->set_paste_session_id(sb);
+    data->set_data("<i>from controller</i>");
+    focus(sc);
+    EXPECT_NE(client_->request(item).error().code(), v1::ERROR_CODE_OK);
+    data->set_paste_session_id(sc);
+    EXPECT_EQ(client_->request(item).error().code(), v1::ERROR_CODE_PERMISSION_DENIED);
+    focus(sb);
+    data->set_paste_session_id(sb);
+    const auto sent = client_->request(item);
+    ASSERT_EQ(sent.error().code(), v1::ERROR_CODE_OK) << sent.error().message();
+    EXPECT_TRUE(waitFor([&] { return recordedLine(recB, "clipboard_received_html " + hex(data->data())); }));
     std::lock_guard lock(g_logMutex);
     EXPECT_EQ(g_logs.find(text), std::string::npos) << "clipboard text in logs";
     EXPECT_EQ(g_logs.find("rich 7731"), std::string::npos) << "clipboard HTML in logs";
