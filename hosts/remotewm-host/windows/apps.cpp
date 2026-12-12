@@ -185,8 +185,10 @@ void AppCatalogue::refresh() {
         auto found = scan();
         ::CoUninitialize();
         std::map<std::wstring, std::string> byTarget;
-        for (const auto& app : found)
-            if (!app.targetLower.empty() && !byTarget.contains(app.targetLower)) byTarget[app.targetLower] = app.entry.id;
+        for (const auto& app : found) {
+            if (!app.targetLower.empty()) byTarget.try_emplace(app.targetLower, app.entry.id);
+            if (!app.aumid.empty()) byTarget.try_emplace(lower(app.aumid), app.entry.id);
+        }
         {
             std::lock_guard lock(mutex_);
             apps_ = std::move(found);

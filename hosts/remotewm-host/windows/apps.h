@@ -48,7 +48,7 @@ public:
     void refresh();
     // The catalogue (waits up to `waitMs` for the very first scan to finish).
     std::vector<seamless::AppEntry> entries(int waitMs = 0);
-    // Catalogue id of the entry whose target is this executable (case-insensitive full path); "" when none.
+    // Catalogue id of the entry whose target is this executable path or packaged AppUserModelID; "" when none.
     std::string idForExecutable(const std::wstring& exePath) const;
     // "" or "unknown_app" / "exec_failed".
     std::string launch(std::string_view id);

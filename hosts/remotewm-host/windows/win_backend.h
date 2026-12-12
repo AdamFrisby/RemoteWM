@@ -93,6 +93,7 @@ public:
 private:
     struct ProcInfo {
         std::wstring exePath;
+        std::wstring appUserModelId;
         std::string exeName;   // "notepad"
         DWORD integrity = 0;   // SECURITY_MANDATORY_*_RID; 0xFFFFFFFF = unknown (assume higher)
         std::uint64_t seenAt = 0;

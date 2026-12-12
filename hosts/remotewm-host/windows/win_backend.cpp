@@ -1,5 +1,6 @@
 #include "win_backend.h"
 
+#include <bit>
 #include <dwmapi.h>
 #include <shellapi.h>
 
@@ -235,6 +236,13 @@ WinBackend::ProcInfo& WinBackend::procInfo(DWORD pid) {
         wchar_t buf[MAX_PATH * 2];
         DWORD n = static_cast<DWORD>(std::size(buf));
         if (::QueryFullProcessImageNameW(p, 0, buf, &n)) info.exePath.assign(buf, n);
+        // Match packaged windows by their process AppUserModelID, never by a caption or guessed filename.
+        using GetAppId = LONG (WINAPI*)(HANDLE, UINT32*, PWSTR);
+        static const auto queryAppId = std::bit_cast<GetAppId>(
+            ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "GetApplicationUserModelId"));
+        UINT32 capacity = static_cast<UINT32>(std::size(buf));
+        if (queryAppId && queryAppId(p, &capacity, buf) == ERROR_SUCCESS && capacity > 1)
+            info.appUserModelId = buf;
         info.integrity = integrityOfProcess(p);
         ::CloseHandle(p);
     } else {
@@ -406,7 +414,8 @@ DesktopSnapshot WinBackend::snapshot() {
                 wc.iconSerial = hi || !pi->exePath.empty() ? fnv1a(key) : 0;
             }
             w.iconSerial = wc.iconSerial;
-            w.desktopFile = catalogue_.idForExecutable(pi->exePath);
+            w.desktopFile = catalogue_.idForExecutable(pi->appUserModelId);
+            if (w.desktopFile.empty()) w.desktopFile = catalogue_.idForExecutable(pi->exePath);
         }
         topFirst.push_back(std::move(w));
     }
