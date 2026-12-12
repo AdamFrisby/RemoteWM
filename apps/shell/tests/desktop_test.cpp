@@ -116,6 +116,40 @@ struct Rig {
 
 // ---------------------------------------------------------------- controller ----
 
+TEST(Desktop, SearchRulesAndSessionsFollowTheSelectedWindow) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600},
+                               {{"wmClass", "kate"}, {"desktopFile", "org.kde.kate"}, {"title", "notes - Kate"}});
+    r.backend.addDesktopWindow("b", "mac", 12, {640, 480}, {{"wmClass", "firefox"}});
+    r.sync();
+    r.desktop->minimise("a");
+    QVariantMap hit;
+    for (const auto& item : r.desktop->desktopSearchItems())
+        if (item.toMap().value("title") == "notes - Kate")
+            hit = item.toMap();
+    ASSERT_EQ(hit.value("kind"), "window");
+    EXPECT_TRUE(r.desktop->runCommand(hit.value("id").toString(), hit.value("args").toMap()));
+    EXPECT_EQ(r.desktop->activeWindowId(), "a");
+    EXPECT_FALSE(r.desktop->runCommand("desktop.app.launch", {{"appId", "unknown"}}));
+    r.desktop->windowAction("a", "rule");
+    ASSERT_EQ(r.desktop->rules().size(), 1);
+    EXPECT_TRUE(r.desktop->saveSession("Writing"));
+    EXPECT_FALSE(r.desktop->saveSession(" Writing "));
+    r.desktop->flushPersistence();
+    r.shell.setMode("tiles");
+    r.shell.setMode("desktop");
+    r.sync();
+    EXPECT_EQ(r.desktop->sessions().value("Writing").toList().size(), 1);
+    ASSERT_EQ(r.desktop->rules().size(), 1);
+    r.desktop->removeRule(r.desktop->rules().firstKey());
+    r.desktop->minimise("a");
+    r.desktop->restoreSession("Writing");
+    EXPECT_EQ(r.desktop->activeWindowId(), "a");
+    r.desktop->removeSession("Writing");
+    EXPECT_TRUE(r.desktop->sessions().isEmpty());
+    EXPECT_TRUE(r.desktop->rules().isEmpty());
+}
+
 TEST(Desktop, LocalShortcutUsesOnlyACatalogueIdAndDoesNotOverwrite) {
     QTemporaryDir temp;
     ASSERT_TRUE(temp.isValid());
@@ -163,6 +197,33 @@ TEST(Desktop, ReconnectingKeepsPlacementWithoutOldPixelsOrInput) {
     r.backend.removeWindow("a");
     r.sync();
     EXPECT_TRUE(r.row("a").isEmpty());
+}
+
+TEST(Desktop, SessionPreservesTwoWindowsOfOneAppAndHostSearchScopesTitles) {
+    Rig r;
+    for (const QString& id : {QString("a"), QString("b")})
+        r.backend.addDesktopWindow(id, "forge", id == "a" ? 11 : 12, {800, 600},
+                                   {{"wmClass", "kate"}, {"desktopFile", "org.kde.kate"}, {"title", "notes - Kate"}});
+    r.backend.addDesktopWindow("c", "mac", 13, {640, 480}, {{"wmClass", "other"}, {"title", "notes - Other"}});
+    r.sync();
+    int found = 0;
+    for (const auto& item : r.shell.paletteSearch("notes @forge", 12)) {
+        auto row = item.toMap();
+        if (row.value("kind") != "window") continue;
+        EXPECT_TRUE(row.value("title").toString().contains("Kate"));
+        ++found;
+    }
+    EXPECT_EQ(found, 2);
+    ASSERT_TRUE(r.desktop->saveSession("Editors"));
+    EXPECT_EQ(r.desktop->sessions().value("Editors").toList().size(), 2);
+    r.desktop->setStartupSession("Editors");
+    EXPECT_EQ(r.desktop->startupSession(), "Editors");
+    r.desktop->minimise("a");
+    r.desktop->minimise("b");
+    r.desktop->restoreSession("Editors");
+    EXPECT_TRUE(r.desktop->restoreStatus().isEmpty());
+    r.desktop->removeSession("Editors");
+    EXPECT_TRUE(r.desktop->startupSession().isEmpty());
 }
 
 TEST(Desktop, RowsCarryTheContractAndNewWindowsCascade) {

@@ -51,6 +51,10 @@ class DesktopController : public QObject, public DesktopHooks {
         QVariantList recentApps READ recentApps NOTIFY recentAppsChanged)  // [{endpointId, appId, name, iconUrl}]
     // {taskbarPosition("bottom"|"top"), taskbarHeight(int), groupTaskbar(bool), showHostLabels(bool),
     //  switcherAllDesktops(bool)}
+    Q_PROPERTY(QString startupSession READ startupSession NOTIFY settingsChanged)
+    Q_PROPERTY(QString restoreStatus READ restoreStatus NOTIFY restoreStatusChanged)
+    Q_PROPERTY(QVariantMap sessions READ sessions NOTIFY settingsChanged)
+    Q_PROPERTY(QVariantMap rules READ rules NOTIFY settingsChanged)
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
     // ---- additions to the contract ----
     Q_PROPERTY(bool active READ active NOTIFY activeChanged)  // desktop mode is the current display mode
@@ -100,6 +104,16 @@ public:
     QString keyboardMode() const { return m_keyboardMode; }
     bool layoutPending() const { return !m_withheld.isEmpty(); }
     QVariantList keymap() const;
+    QVariantMap sessions() const { return m_sessions; }
+    QVariantMap rules() const { return m_rules; }
+    Q_INVOKABLE bool saveSession(const QString& name);
+    Q_INVOKABLE void restoreSession(const QString& name);
+    QString startupSession() const { return m_startupSession; }
+    QString restoreStatus() const { return m_restoreStatus; }
+    Q_INVOKABLE void setStartupSession(const QString& name);
+    Q_INVOKABLE void cancelRestore();
+    Q_INVOKABLE void removeSession(const QString& name);
+    Q_INVOKABLE void removeRule(const QString& key);
     QVariantMap frameMetrics() const;
     QVariantMap clientIdentity() const { return m_backend->clientIdentity(); }
     int switchDirection() const { return m_switchDirection; }
@@ -210,6 +224,7 @@ signals:
     void hostsChanged();
     void appsChanged(const QString& endpointId);
     void recentAppsChanged();
+    void restoreStatusChanged();
     void settingsChanged();
     void launcherRequested();  // Meta tapped on its own (or the launcher shortcut)
     void activeChanged();
@@ -332,6 +347,15 @@ private:
     double m_dragFraction = 0.5;
     QPoint m_keyboardDelta;
     std::uint32_t m_chordMods = 0;
+    QVariantMap m_sessions, m_rules;
+    void advanceRestore();
+    QTimer m_restoreTimer;
     QHash<QString, QElapsedTimer> m_reconnecting;
+    QElapsedTimer m_restoreAge;
+    QString m_startupSession, m_restoreName, m_restoreStatus, m_restoreFocus;
+    QVariantList m_restoreJobs;
+    QSet<QString> m_restoreConnected, m_restoreCatalogues, m_restoreClaimed;
+    QHash<QString, qint64> m_restoreReady;
+    bool m_startupChecked = false;
     mutable quint64 m_thumbRevision = 0;
 };
