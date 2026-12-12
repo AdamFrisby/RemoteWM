@@ -43,6 +43,13 @@ std::string bytesId(const QString& text) {
         return u->toBytes();
     return QByteArray::fromHex(text.toLatin1()).toStdString();
 }
+QString hostView(const v1::Endpoint& e) {
+    if (e.profiles_size() == 0)
+        for (const auto& tag : e.tags())
+            if (tag.starts_with("remotewm:view="))
+                return Q(tag.substr(14));
+    return {};
+}
 QString surfaceKey(const std::string& surfaceId) {
     return surfaceId.empty() ? QString() : S("surface:") + hexId(surfaceId);
 }
@@ -1126,7 +1133,8 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
     }
     const bool console = profile && profile->session_mode() != v1::SESSION_MODE_SESSION &&
                          profile->session_mode() != v1::SESSION_MODE_UNKNOWN;
-    const QString proto = !profile                                   ? S("?")
+    const QString proto = !profile && !e.companion_id().empty()      ? S("Host")
+                          : !profile                                   ? S("?")
                           : profile->protocol() == v1::PROTOCOL_RDP  ? S("RDP")
                           : profile->protocol() == v1::PROTOCOL_VNC  ? S("VNC")
                           : profile->protocol() == v1::PROTOCOL_FAKE ? S("FAKE")
@@ -1271,6 +1279,12 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("tierUpgrade"), Q(e.status().tier_upgrade()).left(600)},
         // agent | rail | "": where this endpoint's seamless windows come from ("" = shown as a desktop)
         {S("appAudio"), s && s->can_control_app_audio()},
+        {S("desktopChannel"), s && s->desktop_channel()},
+        {S("hostClipboardReady"), s && s->host_clipboard_ready()},
+        {S("hostSoundReady"), s && s->host_sound_ready()},
+        {S("windowsHost"), e.status().seamless_detail().starts_with("remotewm-host/") &&
+                               e.status().seamless_detail().find("(windows)") != std::string::npos},
+        {S("hostView"), hostView(e)},
         {S("seamlessSource"), Q(e.status().seamless_source()).left(16)},
         // ADR 0013: remotewm_stream | rdp | vnc | agent_only | ... and why (native stream or its fallback)
         {S("displayTransport"), Q(e.status().display_transport()).left(24)},
@@ -2944,7 +2958,11 @@ QVariantMap CoreBackend::endpointSpec(const QString& endpointId) const {
             p = &c;
     return {{S("id"), hexId(e.id())},
             {S("name"), Q(e.display_name())},
-            {S("protocol"), p && p->protocol() == v1::PROTOCOL_VNC ? S("VNC") : S("RDP")},
+            {S("hostView"), hostView(e)},
+            {S("clipboard"), std::find(e.tags().begin(), e.tags().end(), "remotewm:clipboard") != e.tags().end()
+                                    ? S("on") : S("off")},
+            {S("protocol"), !p && !e.companion_id().empty() ? S("Host")
+                                : p && p->protocol() == v1::PROTOCOL_VNC ? S("VNC") : S("RDP")},
             {S("host"), p && !p->host().empty() ? Q(p->host()) : (e.addresses_size() ? Q(e.addresses(0)) : QString())},
             {S("port"), p ? static_cast<int>(p->port()) : 0},
             {S("username"), p ? Q(p->username()) : QString()},
@@ -2981,6 +2999,13 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
     const QString editId = spec.value(S("id")).toString();
     const auto existing = editId.isEmpty() ? m_epMap.end() : m_epMap.find(bytesId(editId));
     const bool edit = existing != m_epMap.end();
+    const bool nativeHost = proto == S("Host");
+    const auto view = spec.value(S("hostView"), S("apps")).toString();
+    const auto relayId = bytesId(spec.value(S("companionId")).toString());
+    const auto relay = std::find_if(m_relays.begin(), m_relays.end(), [&](const auto& r) { return r.id() == relayId; });
+    const auto granted = [&](const char* scope) {
+        return relay != m_relays.end() && std::find(relay->scopes().begin(), relay->scopes().end(), scope) != relay->scopes().end();
+    };
     static const QRegularExpression hostRe(S("^[A-Za-z0-9_.:\\-\\[\\]]{1,253}$")),
         macRe(S("^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$"));
     QString problem;
@@ -2990,11 +3015,19 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
         problem = S("That endpoint no longer exists");
     else if (name.isEmpty())
         problem = S("Name is required");
-    else if (!hostRe.match(host).hasMatch())
+    else if (nativeHost && edit && existing->second.profiles_size())
+        problem = S("Add a separate Host to keep existing connection profiles");
+    else if (nativeHost && view != S("apps") && view != S("desktop") && view != S("both"))
+        problem = S("Select a Host view");
+    else if (nativeHost && view != S("desktop") && !granted("seamless"))
+        problem = S("Enrol a Host with the seamless scope for application windows");
+    else if (nativeHost && view != S("apps") && !granted("stream"))
+        problem = S("Enrol a Host with the stream scope for desktop sharing");
+    else if (!nativeHost && !hostRe.match(host).hasMatch())
         problem = S("Host must be a DNS name or IP address");
-    else if (proto != S("RDP") && proto != S("VNC"))
-        problem = S("Protocol must be RDP or VNC");
-    else if (port < 1 || port > 65535)
+    else if (!nativeHost && proto != S("RDP") && proto != S("VNC"))
+        problem = S("Choose RDP, VNC or RemoteWM Host");
+    else if (!nativeHost && (port < 1 || port > 65535))
         problem = S("Port must be 1–65535");
     else if (!mac.isEmpty() && !macRe.match(mac).hasMatch())
         problem = S("Wake-on-LAN MAC must look like 00:11:22:33:44:55");
@@ -3028,7 +3061,18 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
                      : zone == S("personal") ? v1::TRUST_ZONE_PERSONAL
                                              : v1::TRUST_ZONE_WORK);
     e.clear_addresses();
-    e.add_addresses(host.toStdString());
+    if (!nativeHost)
+        e.add_addresses(host.toStdString());
+    else {
+        e.add_addresses(relay->address());
+        for (int i = e.tags_size() - 1; i >= 0; --i)
+            if (e.tags(i).starts_with("remotewm:view=") || e.tags(i) == "remotewm:clipboard")
+                e.mutable_tags()->DeleteSubrange(i, 1);
+        e.add_tags("remotewm:view=" + view.toStdString());
+        if (view != S("desktop") && newEndpointClipboardDirection(
+                spec.value(S("clipboard"), m_newEndpointClipboard).toString(), zone) == v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL)
+            e.add_tags("remotewm:clipboard");
+    }
     if (!mac.isEmpty())
         e.mutable_wake_on_lan()->set_mac_address(
             mac.toLower().replace(QLatin1Char('-'), QLatin1Char(':')).toStdString());
@@ -3042,59 +3086,61 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
         if (known)
             e.set_companion_id(companion);
     }
-    v1::ConnectionProfile* p = nullptr;
-    for (auto& c : *e.mutable_profiles())
-        if (!p || c.is_default())
-            p = &c;
-    if (!p) {
-        p = e.add_profiles();
-        p->set_name("default");
-    }
-    p->set_protocol(pending.vnc ? v1::PROTOCOL_VNC : v1::PROTOCOL_RDP);
-    p->set_host(host.toStdString());
-    p->set_port(static_cast<quint32>(port));
-    const bool console = spec.value(S("sessionMode")).toString() == S("console");
-    // Keep a current-session-share profile as it is when the dialog still says "console".
-    if (!(edit && console && p->session_mode() == v1::SESSION_MODE_CURRENT_SESSION_SHARE))
-        p->set_session_mode(console ? v1::SESSION_MODE_CONSOLE_MIRROR : v1::SESSION_MODE_SESSION);
-    p->set_username(pending.username);
-    p->set_is_default(true);
-    // VNC without encryption (classic VNC auth, or Apple auth to a Mac, which protects only the password): an explicit
-    // opt-in. The VNC worker refuses non-encrypting auth off loopback unless the level says so.
-    if (pending.vnc) {
-        const bool allow = spec.value(S("allowUnencrypted")).toBool();
-        p->mutable_security()->set_require_encryption(!allow);
-        p->mutable_security()->set_allow_legacy_vnc_auth(allow);
-        p->mutable_security()->set_level(allow ? v1::SECURITY_LEVEL_ALLOW_UNENCRYPTED : v1::SECURITY_LEVEL_UNSPECIFIED);
-        if (allow)
-            (*p->mutable_protocol_options())["allow_unencrypted"] = "true";
-        else
-            p->mutable_protocol_options()->erase("allow_unencrypted");
-    }
-    // RDP Gateway (UC-110) and drive redirection (§16.6). The gateway has its own user and its own credential.
-    p->set_gateway_host(gwHost.toStdString());
-    p->set_gateway_port(gwHost.isEmpty() ? 0u : static_cast<quint32>(gwPort > 0 ? gwPort : 443));
-    p->set_gateway_username(gwHost.isEmpty() ? std::string() : pending.gatewayUsername);
-    p->set_gateway_domain(gwHost.isEmpty() ? std::string()
-                                           : spec.value(S("gatewayDomain")).toString().left(128).toStdString());
-    if (gwHost.isEmpty())
-        p->clear_gateway_credential_id();
-    p->set_drive_redirection(drive == S("rw")   ? v1::DRIVE_REDIRECTION_MODE_READ_WRITE
-                             : drive == S("ro") ? v1::DRIVE_REDIRECTION_MODE_READ_ONLY
-                                                : v1::DRIVE_REDIRECTION_MODE_OFF);
-    // Clipboard channel of a new endpoint (the setup's "clipboard default"); an edit keeps what the profile has. The
-    // trust-zone matrix still decides every transfer, and nothing crosses without an explicit paste / copy.
-    if (!edit) {
-        const QString policy = spec.value(S("clipboard"), m_newEndpointClipboard).toString();
-        p->mutable_clipboard_policy()->set_direction(
-            static_cast<v1::ClipboardDirection>(newEndpointClipboardDirection(policy, zone)));
-        p->mutable_clipboard_policy()->set_allow_text(true);
+    if (!nativeHost) {
+        v1::ConnectionProfile* p = nullptr;
+        for (auto& c : *e.mutable_profiles())
+            if (!p || c.is_default())
+                p = &c;
+        if (!p) {
+            p = e.add_profiles();
+            p->set_name("default");
+        }
+        p->set_protocol(pending.vnc ? v1::PROTOCOL_VNC : v1::PROTOCOL_RDP);
+        p->set_host(host.toStdString());
+        p->set_port(static_cast<quint32>(port));
+        const bool console = spec.value(S("sessionMode")).toString() == S("console");
+        // Keep a current-session-share profile as it is when the dialog still says "console".
+        if (!(edit && console && p->session_mode() == v1::SESSION_MODE_CURRENT_SESSION_SHARE))
+            p->set_session_mode(console ? v1::SESSION_MODE_CONSOLE_MIRROR : v1::SESSION_MODE_SESSION);
+        p->set_username(pending.username);
+        p->set_is_default(true);
+        // VNC without encryption (classic VNC auth, or Apple auth to a Mac, which protects only the password): an explicit
+        // opt-in. The VNC worker refuses non-encrypting auth off loopback unless the level says so.
+        if (pending.vnc) {
+            const bool allow = spec.value(S("allowUnencrypted")).toBool();
+            p->mutable_security()->set_require_encryption(!allow);
+            p->mutable_security()->set_allow_legacy_vnc_auth(allow);
+            p->mutable_security()->set_level(allow ? v1::SECURITY_LEVEL_ALLOW_UNENCRYPTED : v1::SECURITY_LEVEL_UNSPECIFIED);
+            if (allow)
+                (*p->mutable_protocol_options())["allow_unencrypted"] = "true";
+            else
+                p->mutable_protocol_options()->erase("allow_unencrypted");
+        }
+        // RDP Gateway (UC-110) and drive redirection (§16.6). The gateway has its own user and its own credential.
+        p->set_gateway_host(gwHost.toStdString());
+        p->set_gateway_port(gwHost.isEmpty() ? 0u : static_cast<quint32>(gwPort > 0 ? gwPort : 443));
+        p->set_gateway_username(gwHost.isEmpty() ? std::string() : pending.gatewayUsername);
+        p->set_gateway_domain(gwHost.isEmpty() ? std::string()
+                                               : spec.value(S("gatewayDomain")).toString().left(128).toStdString());
+        if (gwHost.isEmpty())
+            p->clear_gateway_credential_id();
+        p->set_drive_redirection(drive == S("rw")   ? v1::DRIVE_REDIRECTION_MODE_READ_WRITE
+                                 : drive == S("ro") ? v1::DRIVE_REDIRECTION_MODE_READ_ONLY
+                                                    : v1::DRIVE_REDIRECTION_MODE_OFF);
+        // Clipboard channel of a new endpoint (the setup's "clipboard default"); an edit keeps what the profile has. The
+        // trust-zone matrix still decides every transfer, and nothing crosses without an explicit paste / copy.
+        if (!edit) {
+            const QString policy = spec.value(S("clipboard"), m_newEndpointClipboard).toString();
+            p->mutable_clipboard_policy()->set_direction(
+                static_cast<v1::ClipboardDirection>(newEndpointClipboardDirection(policy, zone)));
+            p->mutable_clipboard_policy()->set_allow_text(true);
+        }
     }
     const QString requestId = S("add-%1").arg(m_nextRequest);
     m_pendingEndpoints.insert(requestId, std::move(pending));
     v1::ClientToCore msg;
     *msg.mutable_upsert_endpoint()->mutable_endpoint() = m_pendingEndpoints[requestId].endpoint;
-    request(msg, [this, requestId, name, edit](const v1::Response& r) {
+    request(msg, [this, requestId, name, edit, nativeHost](const v1::Response& r) {
         auto it = m_pendingEndpoints.find(requestId);
         if (it == m_pendingEndpoints.end())
             return;
@@ -3114,7 +3160,10 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
             it->endpoint.trust_zone() == v1::TRUST_ZONE_RESTRICTED)
             note += S(" · drive is read-only in the production zone");
         emit notification(S("success"), edit ? S("Endpoint saved") : S("Endpoint added"), note);
+        const auto endpointId = it->endpointId;
         finishEndpointCredential(requestId);
+        if (nativeHost && !edit)
+            coreCommand("session.connect", {{"endpoint", hexId(endpointId).toStdString()}}, S("Connect"));
     });
     return requestId;
 }

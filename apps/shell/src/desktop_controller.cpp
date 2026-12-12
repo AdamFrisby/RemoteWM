@@ -2280,6 +2280,11 @@ void DesktopController::noteSharedTyping(const QString& windowId) {
 QString DesktopController::defaultEndpointView(const QVariantMap& e) const {
     if (e.isEmpty() || e.value(S("kind")).toString() == S("projection"))
         return S("off");
+    const QString hostView = e.value(S("hostView")).toString();
+    if (hostView == S("both") || hostView == S("desktop"))
+        return S("desktop");
+    if (hostView == S("apps"))
+        return S("off");
     // Configuration-derived first (no reshuffling while a session connects), then what is live.
     const QString tier = e.value(S("tier")).toString();
     // ADR 0013: a remotewm-host that grants the native stream but not the seamless windows shows its desktop.

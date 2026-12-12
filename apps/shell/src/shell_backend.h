@@ -184,7 +184,7 @@ public:
         Q_UNUSED(endpointId);
         Q_UNUSED(refresh);
     }
-    // Enrol a companion / wake relay: spec {name, address, scopes[] (health|projection|seamless|relay.wake),
+    // Enrol a companion / wake relay: spec {name, address, scopes[] (health|projection|seamless|stream|relay.wake),
     // endpointId (optional: the endpoint this companion runs on)}. `code` is the one-time enrolment code: passed
     // through once, wiped, never stored or logged. Progress and outcome arrive in enrolState.
     Q_INVOKABLE virtual void enrolCompanion(const QVariantMap& spec, const QString& code) {

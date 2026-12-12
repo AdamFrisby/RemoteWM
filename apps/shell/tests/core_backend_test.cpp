@@ -115,7 +115,7 @@ public:
                     for (const auto& [k, v] : commandResult[msg->invoke_command().command_id()])
                         (*r->mutable_invoke_command()->mutable_result())[k] = v;
                 } else if (msg->has_list_relays()) {
-                    r->mutable_list_relays();
+                    *r->mutable_list_relays() = relays;
                 } else if (msg->has_clipboard_request()) {
                     r->mutable_clipboard_data()->set_data(clipboardForController);
                 } else {
@@ -179,6 +179,7 @@ public:
     v1::SubscribeRequest subscribe;
     bool subscribed = false;
     std::vector<v1::ClientToCore> received;
+    v1::ListRelaysResponse relays;
     std::map<std::string, std::map<std::string, std::string>> commandResult;
     std::string clipboardForController;
     // Optional behaviour on top of the canned answers: sees every request, may queue events sent after the reply.
@@ -933,6 +934,61 @@ TEST(CoreBackendSeamless, WindowWithItsOwnSurfaceGetsSurfaceLocalInputAndVisibil
     end.mutable_session_changed()->set_removed(true);
     f.core.event(end);
     ASSERT_TRUE(waitFor([&] { return f.backend->openSurfaceCount() == 0; }));
+}
+
+TEST(CoreBackendHost, SelectsOnlyGrantedViewsWithoutCreatingALoginProfile) {
+    Fixture f;
+    auto* relay = f.core.relays.add_relays();
+    relay->set_id(f.ep);
+    relay->set_name("Studio");
+    relay->set_address("studio.lan:47810");
+    relay->add_scopes("seamless");
+    f.start();
+    f.backend->refreshCompanions();
+    ASSERT_TRUE(waitFor([&] { return f.backend->companions().size() == 1; }));
+    QVariantMap spec{{"name", "Studio"}, {"protocol", "Host"}, {"companionId", hex(f.ep)}, {"hostView", "both"}};
+    EXPECT_TRUE(f.backend->addEndpoint(spec).isEmpty());
+    spec["hostView"] = "desktop";
+    EXPECT_TRUE(f.backend->addEndpoint(spec).isEmpty());
+    spec["hostView"] = "apps";
+    const auto req = f.backend->addEndpoint(spec);
+    ASSERT_FALSE(req.isEmpty());
+    f.backend->submitSecret(req, {});
+    ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kUpsertEndpoint) != nullptr; }));
+    const auto& endpoint = f.core.last(v1::ClientToCore::kUpsertEndpoint)->upsert_endpoint().endpoint();
+    EXPECT_EQ(endpoint.companion_id(), f.ep);
+    EXPECT_EQ(endpoint.profiles_size(), 0);
+    ASSERT_EQ(endpoint.tags_size(), 2);
+    EXPECT_EQ(endpoint.tags(0), "remotewm:view=apps");
+    EXPECT_EQ(endpoint.tags(1), "remotewm:clipboard");
+}
+
+TEST(CoreBackendClipboard, HistoryIsMetadataOnlyAndCopiesTheSelectedOffer) {
+    Fixture f;
+    f.start();
+    v1::StateEvent event;
+    auto* offer = event.mutable_clipboard_offer();
+    offer->set_origin_endpoint_id(f.ep);
+    offer->set_offer_id(std::string(16, 'a'));
+    offer->add_formats()->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+    offer->set_sensitive(true);
+    f.core.event(event);
+    offer->set_sensitive(false);
+    offer->set_offer_id(std::string(16, 'b'));
+    f.core.event(event);
+    offer->set_offer_id(std::string(16, 'c'));
+    f.core.event(event);
+    ASSERT_TRUE(waitFor([&] { return f.backend->clipboardHistory().size() >= 2; }));
+    const auto history = f.backend->clipboardHistory();
+    ASSERT_EQ(history.size(), 2);
+    EXPECT_EQ(f.core.last(v1::ClientToCore::kClipboardRequest), nullptr);
+    EXPECT_FALSE(f.backend->invokeCommand("clipboard.copy_to_local", {{"offer", "unknown"}}));
+    const auto id = history.last().toMap().value("id");
+    ASSERT_TRUE(f.backend->invokeCommand("clipboard.copy_to_local", {{"offer", id}}));
+    ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kClipboardRequest); }));
+    EXPECT_EQ(f.core.last(v1::ClientToCore::kClipboardRequest)->clipboard_request().offer_id(), std::string(16, 'b'));
+    EXPECT_TRUE(f.backend->invokeCommand("clipboard.clear"));
+    EXPECT_TRUE(waitFor([&] { return f.backend->clipboardHistory().isEmpty(); }));
 }
 
 TEST(CoreBackendClipboard, LocalTextLeavesOnlyOnExplicitPasteAndCrossZoneNeedsConfirmation) {
