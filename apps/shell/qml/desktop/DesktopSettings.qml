@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 
 Item {
     id: panel
@@ -241,6 +242,40 @@ Item {
                                     text: ep.inAudioMix ? "Remove from mix" : "Add to mix"
                                     onActivated: backend.invokeCommand("audio.mix.toggle", {endpointId: modelData})
                                 }
+                            }
+                        }
+                    }
+                    Rectangle { width: parent.width; height: 1; color: Theme.line }
+                    Label { text: "Controller microphone"; font.bold: true }
+                    Label {
+                        width: parent.width; wrapMode: Text.Wrap; color: Theme.textDim
+                        text: "On the Windows Host, allow a virtual cable in the tray menu. Choose the cable output as the microphone in the remote app. Sharing stops when this desktop is hidden or locked."
+                    }
+                    Repeater {
+                        model: mixer.visible && panel.machineIds ? panel.machineIds.split("|") : []
+                        Column {
+                            required property string modelData
+                            readonly property var machine: backend.endpointsById[modelData] || ({})
+                            property bool asking: false
+                            visible: !!machine.canReceiveMicrophone && machine.state === "Live"
+                            onVisibleChanged: asking = false
+                            width: mixer.width; spacing: 6
+                            Label {
+                                width: parent.width; wrapMode: Text.Wrap
+                                text: (machine.name || "") + (!machine.microphoneReady ? " · Host permission required" :
+                                    asking ? " · Send your default microphone to apps using this cable?" : "")
+                            }
+                            Row {
+                                visible: !!machine.microphoneReady && !backend.microphoneEndpoint
+                                spacing: 8
+                                PillButton {
+                                    text: asking ? "Start sharing microphone" : "Share microphone…"
+                                    onActivated: {
+                                        if (asking) backend.startMicrophone(modelData, panel.Window.window)
+                                        asking = !asking
+                                    }
+                                }
+                                PillButton { visible: asking; text: "Cancel"; onActivated: asking = false }
                             }
                         }
                     }

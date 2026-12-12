@@ -18,6 +18,24 @@ Window {
     visible: false   // shown by the window manager once placed on its display
     color: Theme.bg
     title: "RemoteWM — desktop" + (displayName !== "" ? " — " + displayName : "") + (backend.coreState === "demo" ? " — demo" : "")
+    Rectangle {
+        visible: !!backend.microphoneEndpoint && !backend.shielded
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: root.barOnTop ? root.barHeight + 6 : 6
+        width: Math.min(parent.width - 12, 420); height: 40; radius: 8; z: 8800
+        color: Theme.surface1; border.color: Theme.danger
+        Text {
+            x: 12; anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - stopMic.width - 32; elide: Text.ElideRight; textFormat: Text.PlainText
+            color: Theme.danger; font.bold: true; font.family: Theme.sans
+            text: "Microphone on · " + (backend.endpointsById[backend.microphoneEndpoint]?.name || "")
+        }
+        PillButton {
+            id: stopMic; text: "Stop microphone"; tone: Theme.danger
+            anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
+            onActivated: backend.stopMicrophone()
+        }
+    }
     InputComposition { anchors.horizontalCenter: parent.horizontalCenter; y: parent.height - 92; z: 6600 }
     flags: fullscreenMode ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 

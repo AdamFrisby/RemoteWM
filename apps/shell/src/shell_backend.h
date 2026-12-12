@@ -77,6 +77,7 @@ class ShellBackend : public QObject {
     //   popup(bool: menu / tooltip / attached child), parentId ("" = top level; else the remoteWindow row it is
     //   positioned relative to), z (0 = topmost)
     Q_PROPERTY(VariantListModel* remoteWindows READ remoteWindows CONSTANT)
+    Q_PROPERTY(QString microphoneEndpoint READ microphoneEndpoint NOTIFY microphoneChanged)
     Q_PROPERTY(bool shielded READ shielded NOTIFY shieldedChanged)
     // clipboardOffer (a cross-zone transfer waiting for the user's decision): active, id, originName, originZone,
     //   targetName, targetZone, kind, sizeLabel, reason, toController(bool) — never content
@@ -211,6 +212,9 @@ public:
     Q_INVOKABLE virtual void submitSecret(const QString& requestId, const QString& secret) = 0;
     // Seamless window commands. action: focus | close | minimise | maximise | restore | move | resize | moveResize
     // (rect in remote desktop pixels for the last three).
+    virtual QString microphoneEndpoint() const { return {}; }
+    Q_INVOKABLE virtual void startMicrophone(const QString&, QObject*) {}
+    Q_INVOKABLE virtual void stopMicrophone() {}
     virtual bool pasteLocalOffer(const QString&) { return false; }
     Q_INVOKABLE virtual void setAppVolume(const QString&, int) {}
     Q_INVOKABLE virtual void windowCommand(const QString& windowId, const QString& action, const QRect& rect = {}) = 0;
@@ -322,6 +326,7 @@ signals:
     void endpointsChanged();
     void workspacesChanged();  // workspaceInfos() or activeWorkspaceId() changed
     void topologyProfilesChanged();
+    void microphoneChanged();
     void shieldedChanged();
     void clipboardHistoryChanged();
     void clipboardOfferChanged();

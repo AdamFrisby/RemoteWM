@@ -312,6 +312,10 @@ CoreBackend::CoreBackend(const QString& socketPath, QObject* parent)
                 s.source->notifyFrameReady();
     });
     m_pollTimer.start();
+    m_microphoneTimer.setInterval(15);
+    m_microphoneTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_microphoneTimer, &QTimer::timeout, this, &CoreBackend::sendMicrophone);
+    connect(this, &ShellBackend::shieldedChanged, this, &CoreBackend::stopMicrophone);
     m_confirmationTimer.setSingleShot(true);
     connect(&m_confirmationTimer, &QTimer::timeout, this, [this] {
         if (m_confirmation.request_id() == 0)
@@ -408,6 +412,7 @@ void CoreBackend::onConnected() {
 
 void CoreBackend::onDisconnected() {
     const bool was = m_ready;
+    stopMicrophone();
     m_ready = false;
     m_replies.clear();
     for (auto it = m_pendingEndpoints.begin(); it != m_pendingEndpoints.end(); ++it) {
@@ -1299,6 +1304,8 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("appAudio"), s && s->can_control_app_audio()},
         {S("desktopChannel"), s && s->desktop_channel()},
         {S("hostClipboardReady"), s && s->host_clipboard_ready()},
+        {S("canReceiveMicrophone"), s && s->can_receive_microphone() && Microphone::supported()},
+        {S("microphoneReady"), s && s->microphone_ready() && s->can_receive_microphone() && Microphone::supported()},
         {S("processPlayback"), s && s->process_playback()},
         {S("playbackWindow"), s && s->playback_window() ? QString::number(s->playback_window()) : QString()},
         {S("playbackSourceFailed"), s && s->playback_source_failed()},
@@ -3354,6 +3361,63 @@ void CoreBackend::finishEndpointCredential(const QString& requestId) {
 }
 
 // ---------------- seamless windows ----------------
+
+// Capture belongs to the visible shell. No IPC command, saved setting or Host packet starts it.
+void CoreBackend::startMicrophone(const QString& endpointId, QObject* indicatorWindow) {
+    const auto row = endpoint(endpointId);
+    auto* window = qobject_cast<QWindow*>(indicatorWindow);
+    if (m_microphone || !m_ready || shielded() || !window || !window->isExposed() ||
+        !row.value(S("microphoneReady")).toBool() || row.value(S("state")) != S("Live")) return;
+    const auto id = bytesId(row.value(S("sessionId")).toString());
+    if (id.empty() || !m_sessions.contains(id)) return;
+    m_microphone = Microphone::open();
+    if (!m_microphone) {
+        emit notification(S("warn"), S("Microphone"), S("Could not open your default recording device."));
+        return;
+    }
+    m_microphoneWindow = window;
+    m_microphoneSession = id;
+    m_microphoneEndpoint = endpointId;
+    m_microphoneActivity.start();
+    m_microphoneTimer.start();
+    emit microphoneChanged();
+}
+
+void CoreBackend::stopMicrophone() {
+    if (!m_microphone) return;
+    m_microphoneTimer.stop();
+    m_microphone.reset();
+    m_microphoneWindow.clear();
+    m_microphoneSession.clear();
+    m_microphoneEndpoint.clear();
+    emit microphoneChanged();
+}
+
+void CoreBackend::sendMicrophone() {
+    const auto it = m_sessions.find(m_microphoneSession);
+    if (!m_ready || !m_microphone || shielded() || !m_microphoneWindow || !m_microphoneWindow->isExposed() ||
+        it == m_sessions.end() || !it->second.microphone_ready() || !it->second.can_receive_microphone() ||
+        it->second.endpoint_id() != bytesId(m_microphoneEndpoint) ||
+        (it->second.state() != v1::SESSION_STATE_CONNECTED_FOCUSED && it->second.state() != v1::SESSION_STATE_CONNECTED_BACKGROUND))
+        return stopMicrophone();
+    QByteArray samples;
+    if (!m_microphone->poll(samples) || m_microphoneActivity.elapsed() > 3000) {
+        stopMicrophone();
+        emit notification(S("warn"), S("Microphone"), S("Recording stopped. Check the input device and permissions."));
+        return;
+    }
+    if (samples.isEmpty()) return;
+    m_microphoneActivity.restart();
+    v1::ClientToCore msg;
+    auto* audio = msg.mutable_microphone_samples();
+    audio->set_session_id(m_microphoneSession);
+    audio->set_sampled_at_ns(remotewm::frame::monotonicNowNs());
+    audio->set_pcm(samples.constData(), static_cast<std::size_t>(samples.size()));
+    samples.fill(0);
+    const auto result = m_client.sendSensitive(msg);
+    wipe(*audio->mutable_pcm());
+    if (!result) stopMicrophone();
+}
 
 void CoreBackend::setAppVolume(const QString& windowId, int percent) {
     quint64 wid = 0;

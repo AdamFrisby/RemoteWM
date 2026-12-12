@@ -16,6 +16,10 @@
 #include "remotewm/ipc/client.h"
 #include "remotewm/render/shm_frame_source.h"
 #include "shell_backend.h"
+#include "platform/microphone.h"
+#include <QElapsedTimer>
+#include <QPointer>
+#include <QWindow>
 
 class CoreBackend : public ShellBackend {
     Q_OBJECT
@@ -43,6 +47,9 @@ public:
     bool requestRemoteResize(const remotewm::SessionId& session, const QSize& pixels) override;
     QString addEndpoint(const QVariantMap& spec) override;
     void submitSecret(const QString& requestId, const QString& secret) override;
+    QString microphoneEndpoint() const override { return m_microphoneEndpoint; }
+    void startMicrophone(const QString& endpointId, QObject* indicatorWindow) override;
+    void stopMicrophone() override;
     void setAppVolume(const QString& windowId, int percent) override;
     void windowCommand(const QString& windowId, const QString& action, const QRect& rect = {}) override;
     void decideIdentity(const QString& sessionId, bool accept, bool pin) override;
@@ -218,6 +225,13 @@ private:
     int m_focusReportsInFlight = 0;
     QHash<QString, PendingEndpoint> m_pendingEndpoints;
     remotewm::v1::ClipboardOffer m_lastOffer;  // newest broker item (content-free)
+    void sendMicrophone();
+    std::unique_ptr<Microphone> m_microphone;
+    QPointer<QWindow> m_microphoneWindow;
+    QString m_microphoneEndpoint;
+    std::string m_microphoneSession;
+    QElapsedTimer m_microphoneActivity;
+    QTimer m_microphoneTimer;
     QTimer m_rebuildTimer, m_pollTimer;
     std::string m_reviewEndpoint;       // endpoint whose identity the user asked to review
     bool m_reviewAwaitingCore = false;  // reconnect issued; waiting for core to present the identity
