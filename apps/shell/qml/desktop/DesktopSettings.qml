@@ -1,26 +1,52 @@
 import QtQuick
 import QtQuick.Window
 
-Item {
+FocusScope {
     id: panel
+    objectName: "desktopSettings"
     property string page: ""
     property string message: ""
     visible: page !== ""
-    function close() { page = ""; filter.text = "" }
+    function close() { page = ""; filter.text = ""; search.text = "" }
+    function containsItem(root, item) {
+        for (let p = item; p; p = p.parent) if (p === root) return true
+        return false
+    }
+    onVisibleChanged: if (visible) Qt.callLater(function() {
+        if (panel.visible) filter.input.forceActiveFocus()
+    })
+    Connections {
+        target: panel.Window.window
+        enabled: panel.visible
+        function onActiveFocusItemChanged() {
+            const item = panel.Window.window.activeFocusItem
+            if (!item || !panel.containsItem(body, item)) return
+            const y = item.mapToItem(body, 0, 0).y
+            if (y < list.contentY) list.contentY = Math.max(0, y - 8)
+            else if (y + item.height > list.contentY + list.height)
+                list.contentY = Math.min(list.contentHeight - list.height, y + item.height - list.height + 8)
+        }
+    }
     // Keep delegates alive while status and volume reports change under the pointer.
     readonly property string machineIds: page === "machines" || page === "audio"
         ? Object.keys(backend.endpointsById).sort().join("|") : ""
     readonly property var pages: [
-        ["settings", "General", "startup login leader focus performance scaling snap setup open with files links browser associations"],
+        ["settings", "General", "startup login leader focus performance scaling snap setup open with files links browser associations clipboard paste connection"],
         ["machines", "Machines", "connection troubleshoot retry sign in wake host identity add edit"],
-        ["appearance", "Appearance", "theme motion contrast labels native controls taskbar position auto-hide"],
+        ["appearance", "Appearance", "theme motion contrast labels native controls taskbar position auto-hide text size larger smaller font"],
         ["shortcuts", "Shortcuts", "keyboard bindings keys"],
         ["sessions", "Sessions and rules", "save restore windows startup launch layout"],
         ["notifications", "Notifications", "history notices"],
         ["clipboard", "Clipboard", "copy paste history sharing"],
-        ["audio", "App volume", "playback sound mute mix pin focus"]
+        ["audio", "App volume", "playback sound mute mix pin focus microphone recording voice cable speaker listen"]
     ]
-    readonly property var results: pages.filter(p => p.join(" ").toLowerCase().includes(filter.text.trim().toLowerCase()))
+    readonly property var results: {
+        const terms = filter.text.toLowerCase().trim().split(/\s+/)
+        return pages.filter(p => terms.every(term => p.join(" ").toLowerCase().includes(term)))
+    }
+    readonly property string pageTitle: (pages.find(p => p[0] === page) || ["", ""])[1]
+    onResultsChanged: if (visible && filter.text.trim() && results.length &&
+                          !results.some(p => p[0] === page)) page = results[0][0]
     onPageChanged: {
         message = ""
         list.contentY = 0
@@ -42,7 +68,8 @@ Item {
         signal toggled()
         width: body.width
         height: 40
-        Label { text: parent.label; width: parent.width - 90; anchors.verticalCenter: parent.verticalCenter }
+        Label { text: parent.label; width: parent.width - 90; anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.Wrap }
+        MouseArea { anchors.fill: parent; onClicked: parent.toggled() }
         PillButton {
             text: parent.checked ? "On" : "Off"
             tone: parent.checked ? Theme.local : Theme.textDim
@@ -62,14 +89,26 @@ Item {
         Accessible.role: Accessible.Dialog
         Accessible.name: "RemoteWM settings"
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: (event) => event.accepted = true }
-        Label { x: 24; y: 20; text: "RemoteWM"; font.pixelSize: Theme.fXl; font.bold: true }
-        PillButton { anchors.right: parent.right; anchors.margins: 20; y: 18; text: "Done"; keyHint: "Esc"; onActivated: panel.close() }
+        // The two ends of the tab chain wrap inside the dialog, including dynamic rows.
+        Item {
+            id: beforeControls
+            activeFocusOnTab: true
+            onActiveFocusChanged: if (activeFocus)
+                afterControls.nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
+        }
+        Label { x: 24; y: 20; width: parent.width - done.width - 60; text: "Settings  /  " + panel.pageTitle; font.pixelSize: Theme.fXl; font.bold: true }
+        PillButton { id: done; anchors.right: parent.right; anchors.margins: 20; y: 18; text: "Done"; keyHint: "Esc"; onActivated: panel.close() }
         Rectangle { x: 1; y: 62; width: parent.width - 2; height: 1; color: Theme.line }
         Column {
             x: 12; y: 78; spacing: card.height < 490 ? 1 : 4
             Field {
                 id: filter; width: 176; label: "Find settings"; placeholder: "Search…"
-                onAccepted: if (panel.results.length) panel.page = panel.results[0][0]
+                input.objectName: "settingsSearch"
+                onAccepted: if (panel.results.length) {
+                    panel.page = panel.results[0][0]
+                    const first = body.nextItemInFocusChain(true)
+                    if (panel.containsItem(body, first)) first.forceActiveFocus()
+                }
             }
             Label { visible: !panel.results.length; text: "No matches"; color: Theme.textDim }
             Repeater {
@@ -77,6 +116,12 @@ Item {
                 Rectangle {
                     required property var modelData
                     width: 176; height: Math.max(24, Math.min(38, (card.height - 155) / 8 - parent.spacing)); radius: Theme.radius
+                    activeFocusOnTab: true
+                    border.width: activeFocus ? 2 : 0
+                    border.color: Theme.local
+                    Keys.onReturnPressed: panel.page = modelData[0]
+                    Keys.onEnterPressed: panel.page = modelData[0]
+                    Keys.onSpacePressed: panel.page = modelData[0]
                     color: panel.page === modelData[0] ? Theme.surface3 : nav.containsMouse ? Theme.surface2 : "transparent"
                     Label { x: 12; anchors.verticalCenter: parent.verticalCenter; text: modelData[1]; color: panel.page === modelData[0] ? Theme.local : Theme.text }
                     Accessible.role: Accessible.Button
@@ -86,8 +131,22 @@ Item {
                 }
             }
         }
+        Label {
+            x: list.x; y: list.y; width: list.width
+            visible: panel.results.length === 0
+            text: "No matching settings. Try a shorter search or clear the search field."
+            wrapMode: Text.Wrap
+        }
+        Rectangle {
+            x: list.x + list.width + 8
+            y: list.y + list.visibleArea.yPosition * list.height
+            width: 4; height: Math.max(12, list.visibleArea.heightRatio * list.height); radius: 2
+            color: Theme.textDim
+            visible: list.visible && list.contentHeight > list.height
+        }
         Flickable {
             id: list
+            visible: panel.results.length > 0
             x: 210; y: 78; width: parent.width - x - 24; height: parent.height - y - 48
             clip: true; contentWidth: width; contentHeight: body.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
@@ -107,7 +166,7 @@ Item {
                     Toggle { label: "Global Leader shortcut"; checked: settings.globalLeader; onToggled: settings.globalLeader = !checked }
                     Toggle { label: "Focus tiles on hover"; checked: settings.hoverFocus; onToggled: settings.hoverFocus = !checked }
                     Toggle { label: "Switch windows across desktops"; checked: !!desktop.settings.switcherAllDesktops; onToggled: desktop.setSetting("switcherAllDesktops", !checked) }
-                    Toggle { label: "Offer local clipboard to the broker"; checked: settings.localClipboardOffers; onToggled: settings.localClipboardOffers = !checked }
+                    Toggle { label: "Allow pasting this computer’s clipboard into remote apps"; checked: settings.localClipboardOffers; onToggled: settings.localClipboardOffers = !checked }
                     Toggle { label: "Performance overlay"; checked: !!desktop.settings.performance; onToggled: desktop.setSetting("performance", !checked) }
                     Toggle { label: "Use nearest-neighbour scaling"; checked: !!desktop.settings.nearestSampling; onToggled: desktop.setSetting("nearestSampling", !checked) }
                     Toggle { label: "Suggest a second window after snapping"; checked: !!desktop.settings.snapAssist; onToggled: desktop.setSetting("snapAssist", !checked) }
@@ -444,7 +503,7 @@ Item {
                     Field { id: search; width: body.width; label: "Search remote copies by machine, zone or time" }
                     Label {
                         width: body.width; wrapMode: Text.Wrap; color: Theme.textDim
-                        text: "Only recent sources are listed. Text stays with the broker until you copy. Older items may expire."
+                        text: "Choose Copy here to put an item on this computer’s clipboard. Older items may expire."
                     }
                     PillButton { text: "Clear broker history"; onActivated: backend.invokeCommand("clipboard.clear", {}) }
                     Label { visible: !backend.clipboardHistory.length; text: "No recent remote clipboard offers"; color: Theme.textDim }
@@ -481,6 +540,11 @@ Item {
                     }
                 }
             }
+        }
+        Item {
+            id: afterControls
+            activeFocusOnTab: true
+            onActiveFocusChanged: if (activeFocus) done.forceActiveFocus(Qt.TabFocusReason)
         }
         Label { x: list.x; width: list.width; y: parent.height - 34; text: panel.message; color: Theme.local }
     }
