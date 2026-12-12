@@ -38,6 +38,7 @@ struct SeamlessCapabilities {
     bool appAudio = false;
     bool desktopChannel = false;
     bool processPlayback = false;
+    bool microphoneSink = false;
     bool perWindowPixels = false;  // pixels independent of remote stacking
     bool occlusionFlags = false;   // agent flags overlapped windows
     bool popupTracking = false;    // override-redirect menus/popups are reported

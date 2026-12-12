@@ -340,6 +340,7 @@ struct AgentEngine::Impl {
         if (caps.focus) h.caps.emplace_back("focus");
         if (caps.close) h.caps.emplace_back("close");
         if (caps.appAudio) h.caps.emplace_back("app_audio");
+        if (caps.microphoneSink && fileRoot) h.caps.emplace_back("microphone_sink");
         if (caps.processPlayback && fileRoot) h.caps.emplace_back("process_playback");
         if (caps.desktopChannel && fileRoot) h.caps.emplace_back("desktop_io");
         if (fileRoot && caps.input && capture.available()) {
@@ -486,6 +487,12 @@ struct AgentEngine::Impl {
             c.subscribed = true;
             c.permissionsDue = true;  // acknowledge a subscription even if denied
             return true;
+        }
+        if (p.kind == Packet::Microphone) {
+            if (caps.microphoneSink && clients.size() == 1 && c.input &&
+                (c.allowed & c.requested & b.sharingPermissions() & Packet::microphone))
+                b.receiveMicrophone(p.data);
+            return true;  // discard in-flight samples after permission is withdrawn
         }
         if (p.kind == Packet::SelectPlayback) {
             if (!caps.processPlayback) return false;

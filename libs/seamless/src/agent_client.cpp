@@ -232,6 +232,7 @@ bool AgentClient::sendDesktop(const DesktopPacket& packet) {
         if (!packet.valid(false) || state_ != AgentConnectionState::Connected || !caps_.desktopChannel ||
             outbox_.size() >= options_.maxPendingRequests)
             return false;
+        if (packet.kind == DesktopPacket::Microphone && outbox_.size() >= 3) return false;
         outbox_.push_back(Outgoing{packet.encode(), 0});
     }
     wake();
@@ -786,6 +787,8 @@ void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t de
         const bool inlineFiles = std::find(hello_.caps.begin(), hello_.caps.end(), "transfer_inline") != hello_.caps.end();
         caps.desktopChannel = v4 && inlineNegotiated_ && inputNegotiated_ &&
             std::find(hello_.caps.begin(), hello_.caps.end(), "desktop_io") != hello_.caps.end();
+        caps.microphoneSink = caps.desktopChannel &&
+            std::find(hello_.caps.begin(), hello_.caps.end(), "microphone_sink") != hello_.caps.end();
         caps.processPlayback = caps.desktopChannel &&
             std::find(hello_.caps.begin(), hello_.caps.end(), "process_playback") != hello_.caps.end();
         caps.transfer = caps.transfer && v4 && (!inlineFiles || inlineNegotiated_);

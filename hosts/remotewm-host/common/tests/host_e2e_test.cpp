@@ -211,7 +211,7 @@ protected:
 
 class FileSession : public HostE2E {
 public:
-    FileSession() { withFiles = true; fake.caps.desktopChannel = fake.caps.processPlayback = true; }
+    FileSession() { withFiles = true; fake.caps.desktopChannel = fake.caps.processPlayback = fake.caps.microphoneSink = true; }
 };
 
 TEST_F(FileSession, DesktopChannelIsOptInAndClipboardReadsAreBoundToAnOffer) {
@@ -240,6 +240,16 @@ TEST_F(FileSession, DesktopChannelIsOptInAndClipboardReadsAreBoundToAnOffer) {
     const std::string id(16, 'x');
     ASSERT_TRUE(c.sendDesktop({P::Write, P::Text, id, "pasted"}));
     ASSERT_TRUE(wait(P::Refused));
+    ASSERT_TRUE(c.capabilities().microphoneSink);
+    const P mic{P::Microphone, 0, {}, std::string(640, 'm')};
+    ASSERT_TRUE(c.sendDesktop(mic));
+    ASSERT_TRUE(c.sendDesktop({P::Subscribe, 7, {}, {}}));
+    ASSERT_TRUE(wait(P::Permissions));
+    EXPECT_EQ(fake.microphoneBytes.load(), 0u);
+    fake.sharing = P::microphone;
+    ASSERT_TRUE(wait(P::Permissions));
+    ASSERT_TRUE(c.sendDesktop(mic));
+    ASSERT_TRUE(eventually([&] { return fake.microphoneBytes.load() == 640; }));
     EXPECT_EQ(fake.revision.load(), 1u);
     fake.sharing = 3;
     auto granted = wait(P::Permissions);

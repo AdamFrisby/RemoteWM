@@ -11,10 +11,10 @@ namespace remotewm::seamless {
 // token. A read of that exact offer is required before any contents leave the Host.
 struct DesktopPacket {
     enum Kind : std::uint8_t {
-        Subscribe = 1, Permissions, Offer, Read, Data, Write, Written, Refused, Playback, SelectPlayback, PlaybackSelected
+        Subscribe = 1, Permissions, Offer, Read, Data, Write, Written, Refused, Playback, SelectPlayback, PlaybackSelected, Microphone
     };
     enum Format : std::uint8_t { Text = 1, Html, Png };
-    static constexpr std::uint8_t clipboard = 1, sound = 2;
+    static constexpr std::uint8_t clipboard = 1, sound = 2, microphone = 4;
     static constexpr std::size_t maxData = 1u << 20;
     Kind kind{};
     std::uint8_t flags = 0;
@@ -23,7 +23,10 @@ struct DesktopPacket {
 
     bool valid(bool fromHost) const {
         if (kind == Subscribe || kind == Permissions)
-            return fromHost == (kind == Permissions) && flags <= 3 && token.empty() && data.empty();
+            return fromHost == (kind == Permissions) && flags <= 7 && token.empty() && data.empty();
+        // Microphone is mono signed PCM16 at 16 kHz, 60 ms at most. Never accept it from a Host.
+        if (kind == Microphone)
+            return !fromHost && flags == 0 && token.empty() && !data.empty() && data.size() <= 1920 && data.size() % 2 == 0;
         // A catalogue window id, never a controller-supplied PID. Zero restores the desktop mix.
         if (kind == SelectPlayback || kind == PlaybackSelected)
             return fromHost == (kind == PlaybackSelected) && flags <= (fromHost ? 1 : 0) && token.empty() &&

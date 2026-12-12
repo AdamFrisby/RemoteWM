@@ -35,7 +35,14 @@ TEST(ProtocolV4, DesktopMessagesAreDirectionalAndBounded) {
     D subscribe{D::Subscribe, 3, {}, {}};
     EXPECT_TRUE(subscribe.valid(false));
     EXPECT_FALSE(subscribe.valid(true));
-    subscribe.flags = 4;
+    D mic{D::Microphone, 0, {}, std::string(640, 'm')};
+    EXPECT_TRUE(mic.valid(false));
+    EXPECT_FALSE(mic.valid(true));
+    mic.data.resize(641);
+    EXPECT_FALSE(mic.valid(false));
+    mic.data.resize(1922);
+    EXPECT_FALSE(mic.valid(false));
+    subscribe.flags = 8;
     EXPECT_FALSE(subscribe.valid(false));
 }
 
