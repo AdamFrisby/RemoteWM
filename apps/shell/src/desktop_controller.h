@@ -325,6 +325,6 @@ private:
     double m_dragFraction = 0.5;
     QPoint m_keyboardDelta;
     std::uint32_t m_chordMods = 0;
-    QVariantList m_keymapOverride;
+    QHash<QString, QElapsedTimer> m_reconnecting;
     mutable quint64 m_thumbRevision = 0;
 };

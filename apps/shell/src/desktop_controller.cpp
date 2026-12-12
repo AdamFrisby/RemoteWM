@@ -293,6 +293,7 @@ void DesktopController::setActive(bool active) {
             m_model.remove(w.id);
         m_meta.clear();
         m_backendRows.clear();
+        m_reconnecting.clear();
         m_withheld.clear();
         m_withheldMaximise.clear();
         m_tiers.clear();
@@ -648,8 +649,31 @@ void DesktopController::syncWindows() {
     // Windows that are gone (closed on the endpoint, by any client).
     for (const D::Window& w : std::vector<D::Window>(m_model.windows())) {
         const QString id = qs(w.id);
-        if (byId.contains(id))
+        if (byId.contains(id)) {
+            m_reconnecting.remove(id);
             continue;
+        }
+        // Keep local placement through a short transport interruption. Drop all links to the
+        // old pixels and input session immediately. Never retain a closed window on a live Host.
+        const auto ep = m_backend->endpoint(qs(w.endpointId));
+        if (m_meta.value(id).placed && !w.popup && !m_backend->shielded() &&
+            ep.value(S("state")).toString() == S("Reconnecting")) {
+            auto& gap = m_reconnecting[id];
+            if (!gap.isValid()) {
+                gap.start();
+                QTimer::singleShot(30050, this, [this, id] {
+                    if (m_reconnecting.contains(id)) syncNow();
+                });
+            }
+            if (gap.elapsed() < 30000) {
+                auto& saved = m_backendRows[id];
+                saved.remove(S("surfaceId"));
+                saved.remove(S("sessionId"));
+                m_tiers.remove(id);
+                continue;
+            }
+        }
+        m_reconnecting.remove(id);
         m_switcher.windowRemoved(w.id);
         m_model.remove(w.id);
         m_meta.remove(id);
@@ -759,7 +783,7 @@ QVariantMap DesktopController::windowRow(const D::Window& w, int z) const {
                        {S("sourceY"), own ? 0 : src.value(S("sy")).toInt()},
                        {S("sourceW"), own ? 0 : src.value(S("sw")).toInt()},
                        {S("sourceH"), own ? 0 : src.value(S("sh")).toInt()},
-                       {S("live"), fresh.isEmpty() || fresh == S("live") || fresh == S("quiet")},
+                       {S("live"), !m_reconnecting.contains(id) && (fresh.isEmpty() || fresh == S("live") || fresh == S("quiet"))},
                        {S("minW"), w.shared.hints.min.w},
                        {S("minH"), w.shared.hints.min.h},
                        // ADR 0011: the whole remote desktop of an endpoint (fill = on its own virtual desktop)
@@ -890,7 +914,7 @@ void DesktopController::publish() {
 }
 
 void DesktopController::applyActivation() {
-    const QString id = activeId();
+    const QString id = m_reconnecting.contains(activeId()) ? QString() : activeId();
     if (id != m_shell->targetWindowId()) {
         if (id.isEmpty())
             m_shell->windowDeactivated(m_shell->targetWindowId());
@@ -1161,6 +1185,13 @@ void DesktopController::toggleMinimise(const QString& id) {
 }
 
 void DesktopController::close(const QString& id) {
+    if (m_reconnecting.contains(id)) {
+        m_reconnecting[id].invalidate();
+        m_backendRows.remove(id);
+        m_meta[id].placed = false;
+        syncWindows();
+        return;
+    }
     if (const D::Window* w = m_model.find(str(id)); w && id.startsWith(S("rd:"))) {
         // Closing a remote desktop only hides it here; the session stays connected.
         const QString ep = qs(w->endpointId);

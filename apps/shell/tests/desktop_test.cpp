@@ -113,6 +113,30 @@ struct Rig {
 
 // ---------------------------------------------------------------- controller ----
 
+TEST(Desktop, ReconnectingKeepsPlacementWithoutOldPixelsOrInput) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600}, {{"wmClass", "kate"}});
+    r.sync();
+    const auto x = r.row("a").value("x");
+    r.backend.ep("forge")->reconnecting = true;
+    r.backend.publish();
+    r.backend.removeWindow("a");
+    r.sync();
+    ASSERT_FALSE(r.row("a").isEmpty());
+    EXPECT_FALSE(r.row("a").value("live").toBool());
+    EXPECT_TRUE(r.row("a").value("surfaceId").toString().isEmpty());
+    EXPECT_TRUE(r.shell.targetWindowId().isEmpty());
+    r.backend.ep("forge")->reconnecting = false;
+    r.backend.publish();
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600}, {{"wmClass", "kate"}});
+    r.sync();
+    EXPECT_EQ(r.row("a").value("x"), x);
+    EXPECT_TRUE(r.row("a").value("live").toBool());
+    r.backend.removeWindow("a");
+    r.sync();
+    EXPECT_TRUE(r.row("a").isEmpty());
+}
+
 TEST(Desktop, RowsCarryTheContractAndNewWindowsCascade) {
     Rig r;
     r.backend.addDesktopWindow("a", "forge", 11, {800, 600}, {{"wmClass", "kate"}, {"title", "notes.txt - Kate"}});

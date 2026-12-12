@@ -46,7 +46,7 @@ Item {
         Accessible.ignored: true   // remote pixels: no semantic access is claimed (§36)
     }
 
-    StateOverlay { anchors.fill: surface; ep: tile.ep }
+    StateOverlay { z: 1; anchors.fill: surface; ep: tile.ep }
 
     // File drag and drop (ADR 0012): files dropped on a tile go to that endpoint's desktop at the drop point.
     TransferDropZone {

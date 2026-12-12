@@ -87,12 +87,26 @@ Item {
                     }
                 }
             }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 8
+                visible: !overlay.compact && !!overlay.ep.id && overlay.ep.kind !== "projection" &&
+                         ["Offline", "Sleeping", "Reconnecting", "Identity changed", "Failed", "Locked"].includes(overlay.ep.state)
+                PillButton {
+                    readonly property bool review: !!overlay.ep.identityState || overlay.ep.state === "Identity changed"
+                    readonly property bool wake: overlay.ep.state === "Sleeping" && !!overlay.ep.canWake
+                    visible: overlay.ep.state !== "Locked"
+                    text: review ? "Review identity" : wake ? "Wake" : "Retry"
+                    onActivated: shell.invoke(review ? "identity.review" : wake ? "session.wake" : "session.reconnect", {endpointId: overlay.ep.id})
+                }
+                PillButton { text: "Details"; onActivated: shell.invoke("session.inspect", {endpointId: overlay.ep.id}) }
+            }
             // macOS Screen Sharing: the worker waits (vnc.approval_timeout_s) for someone at the Mac to allow it.
             PillButton {
                 visible: overlay.ep.state === "Waiting for approval"
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: "Cancel"
-                onActivated: backend.invokeCommand("session.disconnect", { endpoint: overlay.ep.id })
+                onActivated: backend.invokeCommand("session.disconnect", { endpointId: overlay.ep.id })
             }
             Row {
                 visible: !overlay.compact && hint.text !== ""
