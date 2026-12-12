@@ -72,7 +72,7 @@ void Tray::receiveMicrophone(std::string_view samples) {
 namespace {
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kIconId = 1;
-enum : UINT { kMenuEnrol = 100, kMenuLogs, kMenuQuit, kMenuAdvertise, kShareClipboard, kShareSound, kStopMic, kCable = 200 };
+enum : UINT { kMenuEnrol = 100, kMenuLogs, kMenuQuit, kMenuAdvertise, kShareClipboard, kShareSound, kStopMic, kWebLinks, kCable = 200 };
 constexpr UINT_PTR kAdvertiseTimer = 42;
 
 bool announce(std::uint16_t port) {
@@ -202,6 +202,7 @@ void Tray::updateBanner() {
     for (std::size_t i = 0; i < names_.size(); ++i) who += (i ? ", " : "") + names_[i];
     bannerText_ = toWide("RemoteWM: " + who + (names_.size() == 1 ? " is" : " are") + " connected and can see and control this desktop");
     if (sharing_ & 1) bannerText_ += L" | Clipboard shared";
+    if (sharing_ & 8) bannerText_ += L" | Web links enabled";
     if (sharing_ & 4) bannerText_ += L" | Controller microphone enabled";
     if (sharing_ & 2) bannerText_ += L" | Desktop sound shared";
     if (!banner_) {
@@ -304,6 +305,8 @@ void Tray::showMenu() {
                       L"Share new clipboard items until disconnect");
         ::AppendMenuW(menu, MF_STRING | ((sharing_ & 2) ? MF_CHECKED : 0), kShareSound,
                       L"Share all desktop playback until disconnect");
+        ::AppendMenuW(menu, MF_STRING | ((sharing_ & 8) ? MF_CHECKED : 0), kWebLinks,
+                      L"Allow opening web links until disconnect");
         if (microphone_) {
             ::AppendMenuW(menu, MF_STRING, kStopMic, L"Stop receiving controller microphone");
         } else {
@@ -339,8 +342,8 @@ void Tray::showMenu() {
             }
         }
         updateBanner();
-    } else if ((cmd == kShareClipboard || cmd == kShareSound) && names_.size() == 1) {
-        sharing_ ^= cmd == kShareClipboard ? 1 : 2;
+    } else if ((cmd == kShareClipboard || cmd == kShareSound || cmd == kWebLinks) && names_.size() == 1) {
+        sharing_ ^= cmd == kShareClipboard ? 1 : cmd == kShareSound ? 2 : 8;
         updateBanner();
     } else if (cmd == kMenuQuit && onQuit_) onQuit_();
     else if (cmd == kMenuLogs) ::ShellExecuteW(nullptr, L"open", (dataDir() / L"logs").c_str(), nullptr, nullptr, SW_SHOWNORMAL);

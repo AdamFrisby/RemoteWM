@@ -1,9 +1,10 @@
-// Optional desktop sharing for the interactive Windows Host. Both permissions expire at disconnect.
+// Optional desktop sharing for the interactive Windows Host. Permissions expire at disconnect.
 #include "win_backend.h"
 #include "tray.h"
 
 #include <audioclient.h>
 #include <mmdeviceapi.h>
+#include <shellapi.h>
 #include <wrl/client.h>
 
 #include <atomic>
@@ -42,6 +43,13 @@ struct ClipboardLock {
 
 std::uint8_t WinBackend::sharingPermissions() const {
     return tray_ ? tray_->sharing() : 0;
+}
+
+bool WinBackend::openWebLink(std::string_view url) {
+    if (!validWebLink(url) || !(sharingPermissions() & Packet::webLinks)) return false;
+    const std::wstring link(url.begin(), url.end());
+    return reinterpret_cast<INT_PTR>(::ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr,
+                                                    SW_SHOWNORMAL)) > 32;
 }
 
 void WinBackend::receiveMicrophone(std::string_view samples) {
