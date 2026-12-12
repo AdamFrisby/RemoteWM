@@ -22,7 +22,7 @@ public:
         QString tier;  // EndpointStatus.tier (ADR 0011): "" unknown | remotewm_host | agentless_rdp[_remoteapp] |
                        // agentless_vnc
         QString displayTransport;  // ADR 0013: remotewm_stream | rdp | vnc | agent_only | ""
-        bool hostClipboardReady = false, reconnecting = false;
+        bool hostClipboardReady = false, reconnecting = false, webLinksReady = false;
         QString consoleState;      // ADR 0014: user | locked | logon | secure_desktop | withheld | ""
     };
     FakeBackend() { setCoreState(QStringLiteral("connected")); }
@@ -78,6 +78,7 @@ public:
                 {"seamlessSource", e.seamlessSource},
                 {"tier", e.tier},
                 {"hostClipboardReady", e.hostClipboardReady},
+                {"webLinksReady", e.webLinksReady},
                 {"displayTransport", e.displayTransport},
                 {"consoleState", e.consoleState}});
         syncEndpoints(rows);
