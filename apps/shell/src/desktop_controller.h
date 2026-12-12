@@ -124,6 +124,7 @@ public:
     // ---- contract: task bar, launcher ----
     Q_INVOKABLE void pin(const QString& endpointId, const QString& appId);
     Q_INVOKABLE void unpin(const QString& endpointId, const QString& appId);
+    Q_INVOKABLE bool createShortcut(const QString& endpointId, const QString& appId);
     Q_INVOKABLE void launch(const QString& endpointId, const QString& appId);
     Q_INVOKABLE void reorderTaskbar(const QString& key, int toIndex);
     Q_INVOKABLE QVariantList apps(const QString& endpointId);

@@ -124,6 +124,14 @@ FocusScope {
         if (q !== "") {
             var hostRank = {}
             for (i = 0; i < rank.length; ++i) hostRank[rank[i]] = i
+            for (i = 0; i < recent.length; ++i) {
+                var ref = byRef[recent[i].endpointId + "\u0001" + recent[i].appId]
+                if (ref) ref.boost = 12 - i + Math.min(8, recent[i].uses || 1)
+            }
+            for (i = 0; i < perHost.length; ++i) {
+                if (isPinned(perHost[i].endpointId, perHost[i].appId))
+                    perHost[i].boost = (perHost[i].boost || 0) + 8
+            }
             out.push({ title: "Results", items: PanelLogic.searchApps(q, perHost, 60, hostRank) })
         } else {
             var present = {}
@@ -235,6 +243,9 @@ FocusScope {
         var pinned = isPinned(target, item.appId)
         items.push({ text: pinned ? "Unpin from task bar" : "Pin to task bar", glyph: pinned ? "−" : "⊙", detail: th ? th.endpointName : "", enabled: !!th,
                      run: function () { if (pinned) d.unpin(target, item.appId); else d.pin(target, item.appId) } })
+        if (typeof d.createShortcut === "function" && (Qt.platform.os === "windows" || Qt.platform.os === "linux"))
+            items.push({ text: "Create local desktop shortcut", detail: th ? th.endpointName : "", enabled: !!th,
+                         run: function () { d.createShortcut(target, item.appId); menu.close() } })
         var others = (appHosts[item.appId] || []).filter(function (id) { return id !== target })
         if (others.length) {
             items.push({ type: "separator" })
@@ -539,7 +550,7 @@ FocusScope {
                     Text {
                         visible: search.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: menu.allMachines ? "Search applications on all machines…" : "Search applications on " + (menu.hostInfo(menu.selectedHost) ? menu.hostInfo(menu.selectedHost).endpointName : "") + "…"
+                        text: menu.allMachines ? "Search apps or type @machine…" : "Search applications on " + (menu.hostInfo(menu.selectedHost) ? menu.hostInfo(menu.selectedHost).endpointName : "") + "…"
                         color: Theme.textFaint; font: search.font
                     }
                 }

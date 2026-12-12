@@ -1,4 +1,8 @@
 #include "desktop_controller.h"
+#include "platform/app_shortcut.h"
+
+#include <QDir>
+#include <QStandardPaths>
 
 #include <QDateTime>
 #include <QFile>
@@ -1615,6 +1619,25 @@ void DesktopController::unpin(const QString& endpointId, const QString& appId) {
     m_pinnedIcons.remove(endpointId + QLatin1Char('|') + appId);
     scheduleStateSave();
     publish();
+}
+
+bool DesktopController::createShortcut(const QString& endpointId, const QString& appId) {
+    if (!m_active || m_backend->shielded()) return false;
+    QString cli = QDir(QCoreApplication::applicationDirPath()).filePath(S("remotewm"));
+#ifdef Q_OS_WIN
+    cli += S(".exe");
+#endif
+    for (const auto& app : m_backend->apps(endpointId)) {
+        if (app.toMap().value(S("id")) != appId) continue;
+        const auto label = app.toMap().value(S("name")).toString() + S(" on ") + endpointName(endpointId, {});
+        const bool ok = remotewm::shell::saveAppShortcut(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),
+                                                         cli, label, endpointId, appId);
+        emit m_backend->notification(ok ? S("info") : S("warn"), S("Desktop shortcut"),
+            ok ? S("Created on this computer. Connect the machine before using the shortcut.")
+               : S("Check for an existing shortcut, a writable Desktop and the RemoteWM CLI beside the shell."));
+        return ok;
+    }
+    return false;
 }
 
 void DesktopController::launch(const QString& endpointId, const QString& appId) {

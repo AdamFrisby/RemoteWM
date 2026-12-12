@@ -104,6 +104,7 @@ add_library(remotewm_shell_logic STATIC
   src/window_manager.cpp src/window_manager.h
   src/onboarding.cpp src/onboarding.h
   src/problem_report.cpp src/problem_report.h
+  src/platform/app_shortcut.cpp src/platform/app_shortcut.h
   src/platform/desktop_integration.cpp src/platform/desktop_integration.h
   src/platform/tray_icon.cpp src/platform/tray_icon.h)
 target_include_directories(remotewm_shell_logic PUBLIC src)
@@ -111,7 +112,7 @@ target_link_libraries(remotewm_shell_logic PUBLIC remotewm::base remotewm::rende
 if(WIN32)
   # Windows capture backend (ADR 0016): low-level keyboard hook, ClipCursor, Raw Input.
   target_sources(remotewm_shell_logic PRIVATE src/platform/windows_capture.cpp)
-  target_link_libraries(remotewm_shell_logic PRIVATE user32)
+  target_link_libraries(remotewm_shell_logic PRIVATE user32 ole32 uuid)
 endif()
 if(TARGET Qt6::DBus AND NOT WIN32)  # no session bus on Windows
   target_link_libraries(remotewm_shell_logic PRIVATE Qt6::DBus)

@@ -3,6 +3,9 @@
 #include <gtest/gtest.h>
 
 #include <QInputMethodEvent>
+#include <QTemporaryDir>
+#include <QFile>
+#include "platform/app_shortcut.h"
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNetworkInterface>
@@ -112,6 +115,31 @@ struct Rig {
 }  // namespace
 
 // ---------------------------------------------------------------- controller ----
+
+TEST(Desktop, LocalShortcutUsesOnlyACatalogueIdAndDoesNotOverwrite) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const auto save = [&](const QString& id) {
+        return remotewm::shell::saveAppShortcut(temp.path(), QCoreApplication::applicationFilePath(),
+                                               "Editor\\name\nExec=bad", FakeBackend::endpointId("forge"), id);
+    };
+    EXPECT_FALSE(save("../path"));
+    EXPECT_FALSE(save("editor --arg"));
+    EXPECT_FALSE(save("-bad"));
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+    ASSERT_TRUE(save("editor.desktop"));
+    EXPECT_FALSE(save("editor.desktop"));
+    const auto files = QDir(temp.path()).entryList(QDir::Files);
+    ASSERT_EQ(files.size(), 1);
+#ifdef Q_OS_LINUX
+    QFile file(temp.filePath(files.first()));
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    const auto bytes = file.readAll();
+    EXPECT_EQ(bytes.count("\nExec="), 1);
+    EXPECT_TRUE(bytes.endsWith(" editor.desktop\n"));
+#endif
+#endif
+}
 
 TEST(Desktop, ReconnectingKeepsPlacementWithoutOldPixelsOrInput) {
     Rig r;
