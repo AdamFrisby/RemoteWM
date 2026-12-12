@@ -189,6 +189,7 @@ struct SessionRt {
     v1::VisibilityTier appliedTier = v1::VISIBILITY_TIER_UNSPECIFIED;
     bool outputSuppressedByUser = false;
     std::string audioSent;         // serialized AudioPolicy last sent to this worker ("" = none)
+    int playbackPercent = 100;
     bool audioRegistered = false;  // known to the audio policy coordinator
     v1::SessionAudioState audio;
     std::uint32_t targetFpsSent = 0;

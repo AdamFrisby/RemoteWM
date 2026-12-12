@@ -811,6 +811,16 @@ TEST_F(CoreFeatureTest, AudioPolicyDirectivesFollowFocusPinMixMuteAndLock) {
     ASSERT_TRUE(audioLine(r1, kPinned, m1));
     EXPECT_TRUE(client_->session(s1)->audio().pinned());
     EXPECT_EQ(client_->session(s2)->audio().action(), "play");
+    auto volume = client_->invoke("audio.volume", {{"endpoint", "a1"}, {"percent", "35"}});
+    ASSERT_EQ(volume.error().code(), v1::ERROR_CODE_OK) << volume.error().message();
+    EXPECT_FLOAT_EQ(client_->session(s1)->audio().volume(), 0.35f);
+    EXPECT_EQ(client_->session(s2)->audio().playback_percent(), 100u);
+    for (const auto* invalid : {"", "101", "-1", "25%"})
+        EXPECT_EQ(client_->invoke("audio.volume", {{"endpoint", "a1"}, {"percent", invalid}}).error().code(),
+                  v1::ERROR_CODE_INVALID_ARGUMENT);
+    EXPECT_EQ(client_->session(s1)->audio().playback_percent(), 35u);
+    ASSERT_EQ(client_->invoke("audio.volume", {{"endpoint", "a1"}, {"percent", "100"}}).error().code(),
+              v1::ERROR_CODE_OK);
     // Pinning a session that cannot play audio is refused honestly.
     auto pinVnc = client_->invoke("audio.pin.toggle", {{"endpoint", "vnc"}});
     EXPECT_EQ(pinVnc.error().code(), v1::ERROR_CODE_UNSUPPORTED);

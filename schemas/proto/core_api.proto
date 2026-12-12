@@ -203,6 +203,8 @@ message SessionAudioState {
   string output_detail = 303;  // non-secret diagnostic
   uint32 sample_rate = 304;
   uint32 channels = 305;
+  optional uint32 playback_percent = 306;  // controller gain, independent of focus and Host process volume
+  bool in_audio_mix = 307;
 }
 
 enum FitMode {

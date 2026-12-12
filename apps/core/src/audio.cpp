@@ -2,6 +2,7 @@
 // turns each directive into a SetAudioPolicy for the session's worker and publishes the
 // honest per-session state (play / mute / unavailable + why).
 #include "core.h"
+#include <charconv>
 #include "remotewm/base/log.h"
 
 namespace remotewm::core {
@@ -62,7 +63,7 @@ void Core::syncAudio() {
                 p.set_mode(d.reason == audio::AudioReason::Pinned ? v1::AUDIO_MODE_PINNED
                                                                   : v1::AUDIO_MODE_FOLLOW_FOCUS);
                 p.set_playback_enabled(true);
-                p.set_volume(d.volume);
+                p.set_volume(d.volume * static_cast<float>(s->playbackPercent) / 100.0f);
                 break;
             case audio::AudioAction::Mute:
                 p.set_mode(v1::AUDIO_MODE_MUTED);
@@ -79,7 +80,9 @@ void Core::syncAudio() {
         st.set_reason(audio::toString(d.reason));
         st.set_support(audio::toString(d.support));
         st.set_pinned(d.pinned);
-        st.set_volume(d.volume);
+        st.set_volume(p.volume());
+        st.set_playback_percent(s->playbackPercent);
+        st.set_in_audio_mix(audioMix_.contains(s->key));
         st.set_detail(d.detail);
         const bool stateChanged = st.SerializeAsString() != s->audio.SerializeAsString();
         s->audio = st;
@@ -176,6 +179,23 @@ void Core::registerAudioCommands() {
         log::info(kLog, "audio.pin", {{"session", (*s)->id.toString()}, {"pinned", pin}});
         return {};
     };
+    registerCommand("audio.volume", "Controller playback volume", CommandCategory::Audio, {"endpoint", "percent"},
+                    [this, target](const Args& a, ResultMap* r) -> Status {
+                        auto s = target(a);
+                        if (!s) return std::unexpected(s.error());
+                        const auto it = a.find("percent");
+                        if (it == a.end()) return fail(ErrorCode::InvalidArgument, "supply percent=0..100");
+                        const auto& value = it->second;
+                        int percent = 0;
+                        const auto end = value.data() + value.size();
+                        const auto parsed = std::from_chars(value.data(), end, percent);
+                        if (parsed.ec != std::errc{} || parsed.ptr != end || percent < 0 || percent > 100)
+                            return fail(ErrorCode::InvalidArgument, "volume must be an integer from 0 to 100");
+                        (*s)->playbackPercent = percent;
+                        syncAudio();
+                        (*r)["percent"] = std::to_string(percent);
+                        return {};
+                    });
     registerCommand("audio.mix.toggle", "Toggle endpoint in the audio mix", CommandCategory::Audio, {"endpoint"},
                     [this, target, report](const Args& a, ResultMap* r) -> Status {
                         auto s = target(a);

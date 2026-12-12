@@ -990,6 +990,8 @@ void audioFields(const v1::Session* s, QVariantMap* row) {
     row->insert(S("audioAction"), has ? Q(s->audio().action()) : QString());
     row->insert(S("audioReason"), has ? Q(s->audio().reason()) : QString());
     row->insert(S("audioSupport"), has ? Q(s->audio().support()) : QString());
+    row->insert(S("playbackPercent"), has && s->audio().has_playback_percent() ? int(s->audio().playback_percent()) : 100);
+    row->insert(S("inAudioMix"), has && s->audio().in_audio_mix());
     row->insert(S("audioPinned"), has && s->audio().pinned());
     row->insert(S("audioDetail"), has ? Q(s->audio().detail()).left(160) : QString());
     row->insert(S("audioOutput"), has ? Q(s->audio().output_state()) : QString());
@@ -2329,17 +2331,20 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
     }
 
     // ---- audio (§17): core owns the policy; an endpoint that cannot play audio answers UNSUPPORTED ----
-    if (id == S("audio.follow_focus") || id == S("audio.mute_all") || id == S("audio.pin.toggle")) {
+    if (id == S("audio.follow_focus") || id == S("audio.mute_all") || id == S("audio.pin.toggle") ||
+        id == S("audio.mix.toggle") || id == S("audio.volume")) {
         std::map<std::string, std::string> a;
         QString what = id == S("audio.follow_focus") ? S("Audio follows focus")
                        : id == S("audio.mute_all")   ? S("Mute all remote audio")
-                                                     : S("Pin audio");
-        if (id == S("audio.pin.toggle")) {
+                       : id == S("audio.mix.toggle") ? S("Mix audio")
+                       : id == S("audio.volume") ? S("Playback volume") : S("Pin audio");
+        if (id == S("audio.pin.toggle") || id == S("audio.mix.toggle") || id == S("audio.volume")) {
             if (isProjection) {
                 emit notification(S("warn"), what, S("Not supported: Audio unavailable in this connection mode."));
                 return false;
             }
             a = endpointArg();
+            if (id == S("audio.volume")) a["percent"] = args.value(S("percent")).toString().toStdString();
             const QVariantMap row = endpoint(rowId);
             if (!rowId.isEmpty() && row.value(S("audioSupport")).toString() == S("unsupported")) {
                 // Known before asking: say so in the endpoint's own words, do not pretend to pin.
