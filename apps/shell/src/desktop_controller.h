@@ -51,6 +51,7 @@ class DesktopController : public QObject, public DesktopHooks {
         QVariantList recentApps READ recentApps NOTIFY recentAppsChanged)  // [{endpointId, appId, name, iconUrl}]
     // {taskbarPosition("bottom"|"top"), taskbarHeight(int), groupTaskbar(bool), showHostLabels(bool),
     //  switcherAllDesktops(bool)}
+    Q_PROPERTY(QVariantList notices READ notices NOTIFY noticesChanged)
     Q_PROPERTY(QString startupSession READ startupSession NOTIFY settingsChanged)
     Q_PROPERTY(QString restoreStatus READ restoreStatus NOTIFY restoreStatusChanged)
     Q_PROPERTY(QVariantMap sessions READ sessions NOTIFY settingsChanged)
@@ -104,8 +105,10 @@ public:
     QString keyboardMode() const { return m_keyboardMode; }
     bool layoutPending() const { return !m_withheld.isEmpty(); }
     QVariantList keymap() const;
+    QVariantList notices() const { return m_notices; }
     QVariantMap sessions() const { return m_sessions; }
     QVariantMap rules() const { return m_rules; }
+    Q_INVOKABLE void clearNotices();
     Q_INVOKABLE bool saveSession(const QString& name);
     Q_INVOKABLE void restoreSession(const QString& name);
     QString startupSession() const { return m_startupSession; }
@@ -208,6 +211,8 @@ public:
     bool desktopCommand(const QString& id, const QVariantMap& args) override;
     QVariantList desktopCommands() const override;
     QVariantList desktopSearchItems() const override;
+    Q_INVOKABLE QString rebind(int index, const QString& sequence);
+    Q_INVOKABLE void resetBindings();
     bool desktopChordPrefix(std::uint32_t heldMods) const override;
     QString contextEndpointId() const override;
 
@@ -227,6 +232,7 @@ signals:
     void recentAppsChanged();
     void restoreStatusChanged();
     void settingsChanged();
+    void noticesChanged();
     void launcherRequested();  // Meta tapped on its own (or the launcher shortcut)
     void activeChanged();
     void activeWindowChanged();
@@ -348,6 +354,7 @@ private:
     double m_dragFraction = 0.5;
     QPoint m_keyboardDelta;
     std::uint32_t m_chordMods = 0;
+    QVariantList m_keymapOverride, m_notices;
     QVariantMap m_sessions, m_rules;
     void advanceRestore();
     QTimer m_restoreTimer;

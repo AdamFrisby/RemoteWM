@@ -184,6 +184,17 @@ void DesktopController::installImageProvider(QQmlEngine* engine) {
 DesktopController::DesktopController(ShellBackend* backend, WorkspaceController* workspace, ShellController* shell,
                                      QObject* parent)
     : QObject(parent), m_backend(backend), m_workspace(workspace), m_shell(shell) {
+    connect(backend, &ShellBackend::notification, this,
+            [this](const QString& level, const QString& title, const QString& body) {
+                if (m_backend->shielded())
+                    return;
+                m_notices.prepend(QVariantMap{{S("level"), level}, {S("title"), title.left(160)},
+                    {S("body"), body.left(512)}, {S("time"), QTime::currentTime().toString(S("HH:mm"))}});
+                while (m_notices.size() > 50)
+                    m_notices.removeLast();
+                emit noticesChanged();
+            });
+    connect(backend, &ShellBackend::shieldedChanged, this, &DesktopController::clearNotices);
     m_model.setFrameMetrics({30, 2});
     m_settings = {{S("taskbarPosition"), S("bottom")},
                   {S("taskbarHeight"), 44},
@@ -1629,6 +1640,11 @@ void DesktopController::moveWindowToDesktop(const QString& id, int index) {
 
 // ---------------- task bar, launcher, settings ----------------
 
+void DesktopController::clearNotices() {
+    m_notices.clear();
+    emit noticesChanged();
+}
+
 QVariantMap DesktopController::performance() const {
     const auto snapshot = remotewm::render::FrameLatencyStats::instance().snapshot();
     const auto* surface = qobject_cast<remotewm::render::RemoteSurfaceItem*>(m_contentItems.value(activeId()).data());
@@ -2345,6 +2361,34 @@ QVariantList DesktopController::keymap() const {
         out.push_back(
             QVariantMap{{S("keys"), b.keys}, {S("command"), b.command}, {S("args"), b.args}, {S("title"), b.title}});
     return out;
+}
+
+QString DesktopController::rebind(int index, const QString& sequence) {
+    const auto keys = QKeySequence::fromString(sequence.trimmed(), QKeySequence::PortableText);
+    if (index < 0 || index >= static_cast<int>(m_bindings.size()) || keys.count() != 1)
+        return S("Enter one shortcut.");
+    const auto chord = remotewm::shell::chordFromQt(keys[0].key(), keys[0].keyboardModifiers());
+    if (chord.key == in::kNoUsage || !chord.mods)
+        return S("Choose a key with a modifier.");
+    const auto leader = m_shell->leaderChord();
+    if (chord.key == leader.key && chord.mods == leader.mods)
+        return S("This shortcut is the Leader.");
+    for (const auto& existing : m_bindings)
+        if (&existing != &m_bindings[index] && existing.chord.key == chord.key && existing.chord.mods == chord.mods)
+            return S("Already assigned to ") + existing.title;
+    m_keymapOverride = keymap();
+    auto entry = m_keymapOverride[index].toMap();
+    entry.insert(S("keys"), keys.toString(QKeySequence::PortableText));
+    m_keymapOverride[index] = entry;
+    buildKeymap();
+    scheduleStateSave();
+    return {};
+}
+
+void DesktopController::resetBindings() {
+    m_keymapOverride.clear();
+    buildKeymap();
+    scheduleStateSave();
 }
 
 QVariantList DesktopController::desktopSearchItems() const {

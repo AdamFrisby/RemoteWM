@@ -226,6 +226,25 @@ TEST(Desktop, SessionPreservesTwoWindowsOfOneAppAndHostSearchScopesTitles) {
     EXPECT_TRUE(r.desktop->startupSession().isEmpty());
 }
 
+TEST(Desktop, ShortcutsRejectCollisionsAndNotificationsClearOnShield) {
+    Rig r;
+    const auto defaults = r.desktop->keymap();
+    ASSERT_GT(defaults.size(), 1);
+    EXPECT_FALSE(r.desktop->rebind(0, "A").isEmpty());
+    EXPECT_FALSE(r.desktop->rebind(0, defaults.at(1).toMap().value("keys").toString()).isEmpty());
+    EXPECT_TRUE(r.desktop->rebind(0, "Ctrl+Alt+Shift+F8").isEmpty());
+    EXPECT_NE(defaults, r.desktop->keymap());
+    r.desktop->resetBindings();
+    EXPECT_EQ(defaults, r.desktop->keymap());
+    for (int i = 0; i < 55; ++i)
+        emit r.backend.notification("warn", QString::number(i), "Body");
+    ASSERT_EQ(r.desktop->notices().size(), 50);
+    EXPECT_EQ(r.desktop->notices().first().toMap().value("title"), "54");
+    r.backend.setShield(true);
+    emit r.backend.notification("info", "hidden", {});
+    EXPECT_TRUE(r.desktop->notices().isEmpty());
+}
+
 TEST(Desktop, RowsCarryTheContractAndNewWindowsCascade) {
     Rig r;
     r.backend.addDesktopWindow("a", "forge", 11, {800, 600}, {{"wmClass", "kate"}, {"title", "notes.txt - Kate"}});
