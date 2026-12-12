@@ -111,6 +111,20 @@ itself never waits for the network.
 * `sender.h` (`runSender`, `CaptureSource`, `Waker`) is the platform-independent sender loop; X11 capture lives
   in `tools/stream-host`, DXGI in `hosts/remotewm-host/windows`.
 
+## Experimental Windows GPU presentation
+
+Set `REMOTEWM_D3D11_SHARE=1` before starting the Windows core and shell to try shared textures
+with a D3D11VA video stream and Qt Quick's D3D11 renderer on the same adapter. The worker uses
+the video processor to convert NV12 to RGBA in a keyed, shared texture for each ring slot.
+The renderer imports it directly. There is no CPU readback on acknowledged frames. The first
+frame includes CPU pixels, and missing acknowledgements, busy textures or unsupported devices
+restore CPU delivery. Tile streams and software decoding keep their normal paths.
+
+For hardware validation, compare the same H.264 scene with the variable unset and set. Check
+colours, resizing, hiding and restoring a window, and changing displays. Repeat with the software
+scene graph to verify fallback. GPU decoding and sharing require a compatible physical adapter
+for performance measurements.
+
 ## Dependencies and licences (nothing GPL is linked)
 
 | Component | Licence | Use |
@@ -118,7 +132,7 @@ itself never waits for the network.
 | libsodium | ISC | AEAD, X25519, BLAKE2b (bespoke transport) |
 | ngtcp2 + ngtcp2_crypto_ossl | MIT | QUIC |
 | OpenSSL 3.5 | Apache-2.0 | TLS 1.3 for QUIC |
-| FFmpeg 8.0.1, own build | LGPL-2.1-or-later, dynamic | H.264/HEVC/AV1 via VAAPI, decoders. Built by `tools/stream-host/build-ffmpeg-lgpl.sh` with `--disable-gpl --disable-nonfree`; the library refuses at run time an FFmpeg whose `avcodec_license()` is not LGPL (Ubuntu's libavcodec is GPL) |
+| FFmpeg 8.0.1, own build | LGPL-2.1-or-later, dynamic | Linux uses `tools/stream-host/build-ffmpeg-lgpl.sh` for VAAPI and software codecs. The Windows controller uses `scripts/winsdk.sh` for D3D11VA and software decoding. Both builds disable GPL and nonfree components. The library checks `avcodec_license()` at runtime. |
 | libva, libdrm | MIT | VAAPI |
 | OpenH264 | BSD-2-Clause | software H.264 encode (Cisco's binary is needed for the patent licence when shipping) |
 | zstd / LZ4 | BSD-3-Clause / BSD-2-Clause | tile codec |

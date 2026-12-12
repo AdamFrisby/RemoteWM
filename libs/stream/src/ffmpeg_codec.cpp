@@ -1,6 +1,6 @@
 // H.264 / HEVC / AV1 through an LGPL-only FFmpeg build (tools/stream-host/build-ffmpeg-lgpl.sh):
 //   encode: VAAPI (h264_vaapi, hevc_vaapi, av1_vaapi) or OpenH264 (BSD) for software H.264;
-//   decode: FFmpeg's native decoders with the VAAPI hwaccel (or in software).
+//   decode: FFmpeg's native decoders with VAAPI or D3D11VA acceleration (or in software).
 // Delay-oriented settings, each one justified:
 //   max_b_frames = 0          B-frames need future frames: +1 frame of delay per B-frame.
 //   async_depth = 1           one frame in flight in the VAAPI encoder: the packet is returned for the frame just sent.
@@ -12,7 +12,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
-#include <libavutil/hwcontext_vaapi.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 }
@@ -34,6 +34,15 @@ std::string averr(int e) {
     return b;
 }
 
+#ifdef _WIN32
+constexpr auto kHardwareFormat = AV_PIX_FMT_D3D11;
+constexpr auto kHardwareDevice = AV_HWDEVICE_TYPE_D3D11VA;
+constexpr auto kAcceleration = "D3D11VA";
+#else
+constexpr auto kHardwareFormat = AV_PIX_FMT_VAAPI;
+constexpr auto kHardwareDevice = AV_HWDEVICE_TYPE_VAAPI;
+constexpr auto kAcceleration = "VAAPI";
+
 const char* hwEncoderName(Codec c) {
     switch (c) {
         case Codec::H264:
@@ -46,6 +55,8 @@ const char* hwEncoderName(Codec c) {
             return nullptr;
     }
 }
+
+#endif
 
 AVCodecID codecId(Codec c) {
     switch (c) {
@@ -60,6 +71,7 @@ AVCodecID codecId(Codec c) {
     }
 }
 
+#ifndef _WIN32
 class FfEncoder final : public Encoder {
 public:
     ~FfEncoder() override {
@@ -228,6 +240,8 @@ private:
     std::string desc_;
 };
 
+#endif
+
 class FfDecoder final : public Decoder {
 public:
     ~FfDecoder() override {
@@ -276,7 +290,16 @@ public:
             }
             const std::uint64_t c0 = nowNs();
             AVFrame* src = frame_;
-            if (frame_->format == AV_PIX_FMT_VAAPI) {
+            if (frame_->format == kHardwareFormat) {
+#ifdef _WIN32
+                if (t.shareTexture && t.shareTexture(t.sink, frame_->data[0],
+                                                     reinterpret_cast<std::uintptr_t>(frame_->data[1]))) {
+                    res.convertNs += nowNs() - c0;
+                    res.produced = true;
+                    av_frame_unref(frame_);
+                    continue;
+                }
+#endif
                 av_frame_unref(sw_);
                 int e = -1;
                 if (mapReadback_) {  // vaDeriveImage + map: no copy, but the CPU reads GPU memory directly
@@ -320,14 +343,17 @@ public:
 private:
     explicit FfDecoder(std::uint32_t threads) : pool_(std::max<std::uint32_t>(1, threads)) {
         const char* rb = std::getenv("REMOTEWM_STREAM_READBACK");  // map | transfer (default)
-        mapReadback_ = rb && std::string(rb) == "map";
+        mapReadback_ = kHardwareFormat == AV_PIX_FMT_VAAPI && rb && std::string(rb) == "map";
     }
 
-    static AVPixelFormat pickVaapi(AVCodecContext*, const AVPixelFormat* fmts) {
+    static AVPixelFormat pickHardware(AVCodecContext*, const AVPixelFormat* fmts) {
         for (const AVPixelFormat* p = fmts; *p != AV_PIX_FMT_NONE; ++p)
-            if (*p == AV_PIX_FMT_VAAPI)
+            if (*p == kHardwareFormat)
                 return *p;
-        return fmts[0];  // software fallback offered by the decoder
+        for (const auto* p = fmts; *p != AV_PIX_FMT_NONE; ++p)
+            if (const auto* desc = av_pix_fmt_desc_get(*p); desc && !(desc->flags & AV_PIX_FMT_FLAG_HWACCEL))
+                return *p;
+        return AV_PIX_FMT_NONE;
     }
 
     remotewm::Status init(Codec c, std::uint32_t w, std::uint32_t h, bool hw, const std::string& device,
@@ -340,10 +366,12 @@ private:
         ctx_ = avcodec_alloc_context3(codec);
         ctx_->flags |= AV_CODEC_FLAG_LOW_DELAY;
         if (hw) {
-            if (int r = av_hwdevice_ctx_create(&dev_, AV_HWDEVICE_TYPE_VAAPI, device.c_str(), nullptr, 0); r < 0)
-                return fail(ErrorCode::Unavailable, "VAAPI device " + device + ": " + averr(r));
+            // The default Linux render node does not name a Windows adapter.
+            const char* adapter = kHardwareDevice == AV_HWDEVICE_TYPE_D3D11VA ? nullptr : device.c_str();
+            if (int r = av_hwdevice_ctx_create(&dev_, kHardwareDevice, adapter, nullptr, 0); r < 0)
+                return fail(ErrorCode::Unavailable, std::string(kAcceleration) + " device: " + averr(r));
             ctx_->hw_device_ctx = av_buffer_ref(dev_);
-            ctx_->get_format = &FfDecoder::pickVaapi;
+            ctx_->get_format = &FfDecoder::pickHardware;
             ctx_->thread_count = 1;
         } else {
             ctx_->thread_count = static_cast<int>(threads);
@@ -354,7 +382,7 @@ private:
         frame_ = av_frame_alloc();
         sw_ = av_frame_alloc();
         pkt_ = av_packet_alloc();
-        desc_ = std::string(codec->name) + (hw ? " + VAAPI hwaccel" : " software") + ", low-delay";
+        desc_ = std::string(codec->name) + (hw ? std::string(" + ") + kAcceleration : " software") + ", low-delay";
         return {};
     }
 
@@ -391,7 +419,11 @@ Result<std::unique_ptr<Encoder>> makeEncoder(const EncoderConfig& cfg) {
         return makeTileEncoder(cfg);
     if (auto s = lgplOnly(); !s)
         return std::unexpected(s.error());
+#ifdef _WIN32
+    return fail(ErrorCode::Unsupported, "Windows Host sends lossless tiles only");
+#else
     return FfEncoder::create(cfg);
+#endif
 }
 
 Result<std::unique_ptr<Decoder>> makeDecoder(Codec codec, std::uint32_t width, std::uint32_t height, bool hardware,
@@ -402,6 +434,14 @@ Result<std::unique_ptr<Decoder>> makeDecoder(Codec codec, std::uint32_t width, s
         return makeTileDecoder(codec, width, height, threads);
     if (auto s = lgplOnly(); !s)
         return std::unexpected(s.error());
+#ifdef _WIN32
+    if (hardware) {
+        auto accelerated = FfDecoder::create(codec, width, height, true, device, threads);
+        if (accelerated)
+            return accelerated;
+        hardware = false;  // remote sessions and headless VMs may have no D3D11 video device
+    }
+#endif
     return FfDecoder::create(codec, width, height, hardware, device, threads);
 }
 

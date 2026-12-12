@@ -3,7 +3,7 @@
 # OpenSSL 3.5, and an LGPL-only FFmpeg (tools/stream-host/build-ffmpeg-lgpl.sh) found via REMOTEWM_STREAM_FFMPEG_PREFIX.
 if(WIN32)
   # remotewm-host for Windows (mingw, docker/mingw.Dockerfile): the bespoke AEAD UDP transport, the lossless tile codecs and
-  # the sender loop only. Static libsodium / zstd / lz4 from /opt/mingw; no FFmpeg, no QUIC, no key files.
+  # the sender loop. Controller SDK builds can also decode video with the shared LGPL FFmpeg libraries.
   find_path(REMOTEWM_STREAM_SODIUM_INCLUDE sodium.h)
   find_library(REMOTEWM_STREAM_SODIUM_LIB NAMES libsodium.a sodium)
   find_path(REMOTEWM_STREAM_ZSTD_INCLUDE zstd.h)
@@ -15,11 +15,20 @@ if(WIN32)
     return()
   endif()
   find_package(Threads REQUIRED)
+  set(windows_codec src/codec_factory_tiles.cpp)
+  if(REMOTEWM_WIN_SDK AND EXISTS "${REMOTEWM_WIN_SDK}/prefix/lib/libavcodec.dll.a")
+    set(windows_codec src/ffmpeg_codec.cpp)
+  endif()
   remotewm_add_library(stream
     SOURCES src/wire.cpp src/fec.cpp src/packetizer.cpp src/udp_transport.cpp src/parallel.cpp src/color.cpp
-            src/tile_codec.cpp src/codec_factory_tiles.cpp src/session.cpp src/sender.cpp src/transport_factory.cpp
+            src/tile_codec.cpp ${windows_codec} src/session.cpp src/sender.cpp src/transport_factory.cpp
             src/keyfile.cpp
     DEPS remotewm::base Threads::Threads)
+  if(windows_codec STREQUAL "src/ffmpeg_codec.cpp")
+    target_include_directories(remotewm_stream SYSTEM PRIVATE "${REMOTEWM_WIN_SDK}/prefix/include")
+    target_link_libraries(remotewm_stream PRIVATE "${REMOTEWM_WIN_SDK}/prefix/lib/libavcodec.dll.a"
+                                                  "${REMOTEWM_WIN_SDK}/prefix/lib/libavutil.dll.a")
+  endif()
   target_compile_definitions(remotewm_stream PRIVATE REMOTEWM_STREAM_NO_QUIC=1)
   target_include_directories(remotewm_stream PRIVATE ${REMOTEWM_STREAM_SODIUM_INCLUDE} ${REMOTEWM_STREAM_ZSTD_INCLUDE} ${REMOTEWM_STREAM_LZ4_INCLUDE})
   target_compile_definitions(remotewm_stream PRIVATE SODIUM_STATIC=1 NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)

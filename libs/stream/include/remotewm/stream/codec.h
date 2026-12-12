@@ -61,6 +61,11 @@ public:
 struct DecodeTarget {
     std::uint8_t* pixels = nullptr;
     std::uint32_t stride = 0, width = 0, height = 0;
+#ifdef _WIN32
+    // The decoder owns the D3D11 surface. True means the sink can omit CPU readback.
+    void* sink = nullptr;
+    bool (*shareTexture)(void*, void*, std::uintptr_t) = nullptr;
+#endif
 };
 
 struct DecodeResult {
