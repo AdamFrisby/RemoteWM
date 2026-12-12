@@ -8,6 +8,7 @@
 
 #include <QBuffer>
 #include <QClipboard>
+#include <QMimeData>
 #include <QDir>
 #include <QGuiApplication>
 #include <QImage>
@@ -117,6 +118,7 @@ public:
                 } else if (msg->has_list_relays()) {
                     *r->mutable_list_relays() = relays;
                 } else if (msg->has_clipboard_request()) {
+                    r->mutable_clipboard_data()->set_format(msg->clipboard_request().format());
                     r->mutable_clipboard_data()->set_data(clipboardForController);
                 } else {
                     r->mutable_ok();
@@ -989,6 +991,31 @@ TEST(CoreBackendClipboard, HistoryIsMetadataOnlyAndCopiesTheSelectedOffer) {
     EXPECT_EQ(f.core.last(v1::ClientToCore::kClipboardRequest)->clipboard_request().offer_id(), std::string(16, 'b'));
     EXPECT_TRUE(f.backend->invokeCommand("clipboard.clear"));
     EXPECT_TRUE(waitFor([&] { return f.backend->clipboardHistory().isEmpty(); }));
+}
+
+TEST(CoreBackendClipboard, RichOffersStayLazyAndCopyOpaqueBytesOnlyOnRequest) {
+    Fixture f;
+    f.start();
+    auto* cb = QGuiApplication::clipboard();
+    for (const auto format : {v1::CLIPBOARD_FORMAT_IMAGE_PNG, v1::CLIPBOARD_FORMAT_HTML}) {
+        v1::StateEvent event;
+        auto* offer = event.mutable_clipboard_offer();
+        offer->set_origin_endpoint_id(f.ep);
+        offer->set_offer_id(std::string(16, static_cast<char>(format)));
+        offer->add_formats()->set_format(format);
+        const auto before = f.backend->clipboardHistory().size();
+        f.core.event(event);
+        ASSERT_TRUE(waitFor([&] { return f.backend->clipboardHistory().size() > before; }));
+        const auto id = f.backend->clipboardHistory().first().toMap().value("id");
+        const bool png = format == v1::CLIPBOARD_FORMAT_IMAGE_PNG;
+        f.core.clipboardForController = png ? std::string("raw\0bytes", 9) : "<b>Test</b>";
+        ASSERT_TRUE(f.backend->invokeCommand("clipboard.copy_to_local", {{"offer", id}}));
+        ASSERT_TRUE(waitFor([&] {
+            return cb->mimeData() && cb->mimeData()->data(png ? "image/png" : "text/html") ==
+                   QByteArray::fromStdString(f.core.clipboardForController);
+        }));
+        EXPECT_EQ(f.core.last(v1::ClientToCore::kClipboardRequest)->clipboard_request().format(), format);
+    }
 }
 
 TEST(CoreBackendClipboard, LocalTextLeavesOnlyOnExplicitPasteAndCrossZoneNeedsConfirmation) {

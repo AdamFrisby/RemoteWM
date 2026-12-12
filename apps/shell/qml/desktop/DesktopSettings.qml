@@ -447,12 +447,12 @@ Item {
                         text: "Only recent sources are listed. Text stays with the broker until you copy. Older items may expire."
                     }
                     PillButton { text: "Clear broker history"; onActivated: backend.invokeCommand("clipboard.clear", {}) }
-                    Label { visible: !backend.clipboardHistory.length; text: "No recent remote text offers"; color: Theme.textDim }
+                    Label { visible: !backend.clipboardHistory.length; text: "No recent remote clipboard offers"; color: Theme.textDim }
                     Repeater {
                         model: backend.clipboardHistory
                         Row {
                             required property var modelData
-                            readonly property string summary: [modelData.time, modelData.source, modelData.zone,
+                            readonly property string summary: [modelData.time, modelData.format, modelData.source, modelData.zone,
                                 modelData.bytes ? modelData.bytes + " B" : ""].filter(Boolean).join("  ·  ")
                             visible: summary.toLowerCase().includes(search.text.trim().toLowerCase())
                             Label { width: body.width - 110; anchors.verticalCenter: parent.verticalCenter; text: parent.summary }

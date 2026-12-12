@@ -828,13 +828,18 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
             const auto& o = ev.clipboard_offer();
             m_lastOffer = o;
             const auto ep = m_epMap.find(o.origin_endpoint_id());
-            if (shielded() || o.sensitive() || o.offer_id().size() != 16 || ep == m_epMap.end() ||
-                std::none_of(o.formats().begin(), o.formats().end(), [](const auto& f) {
-                    return f.format() == v1::CLIPBOARD_FORMAT_TEXT_UTF8;
-                }))
-                break;
+            if (shielded() || o.sensitive() || o.offer_id().size() != 16 || ep == m_epMap.end()) break;
+            const auto has = [&](v1::ClipboardFormat format) {
+                return std::any_of(o.formats().begin(), o.formats().end(),
+                                   [format](const auto& f) { return f.format() == format; });
+            };
+            const auto format = has(v1::CLIPBOARD_FORMAT_TEXT_UTF8) ? S("Text") :
+                                has(v1::CLIPBOARD_FORMAT_IMAGE_PNG) ? S("PNG") :
+                                has(v1::CLIPBOARD_FORMAT_HTML) ? S("HTML") : QString();
+            if (format.isEmpty()) break;
             m_clipboardHistory.prepend(QVariantMap{
                 {S("id"), QString::fromLatin1(QByteArray::fromStdString(o.offer_id()).toHex())},
+                {S("format"), format},
                 {S("source"), Q(ep->second.display_name()).left(64)},
                 {S("zone"), Q(o.trust_zone_name()).left(64)},
                 {S("time"), QDateTime::currentDateTime().toString(S("HH:mm:ss"))},
@@ -2715,8 +2720,17 @@ void CoreBackend::fetchToLocalClipboard(bool confirmed, const std::string& offer
     }
     v1::ClientToCore msg;
     auto* q = msg.mutable_clipboard_request();  // empty offer id = the broker's current item
-    q->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
-    q->set_max_bytes(8u << 20);
+    auto format = v1::CLIPBOARD_FORMAT_TEXT_UTF8;
+    const auto key = QString::fromLatin1(QByteArray::fromStdString(offerId.empty() ? m_lastOffer.offer_id() : offerId).toHex());
+    for (const auto& entry : m_clipboardHistory) {
+        const auto row = entry.toMap();
+        if (row.value(S("id")) != key) continue;
+        if (row.value(S("format")) == S("PNG")) format = v1::CLIPBOARD_FORMAT_IMAGE_PNG;
+        if (row.value(S("format")) == S("HTML")) format = v1::CLIPBOARD_FORMAT_HTML;
+        break;
+    }
+    q->set_format(format);
+    q->set_max_bytes(format == v1::CLIPBOARD_FORMAT_TEXT_UTF8 ? (8u << 20) : (1u << 20));
     q->set_offer_id(offerId);
     q->set_confirmed(confirmed);
     request(msg, [this](const v1::Response& r) {
@@ -2731,6 +2745,21 @@ void CoreBackend::fetchToLocalClipboard(bool confirmed, const std::string& offer
         auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance());
         if (!app || shielded() || !r.has_clipboard_data())
             return;
+        const auto& item = r.clipboard_data();
+        if (item.format() == v1::CLIPBOARD_FORMAT_IMAGE_PNG || item.format() == v1::CLIPBOARD_FORMAT_HTML) {
+            if (item.data().empty() || item.data().size() > (1u << 20)) return;
+            // Advertise the original bytes. Never render HTML or decode remote image data in this UI.
+            auto* mime = new QMimeData;
+            mime->setData(item.format() == v1::CLIPBOARD_FORMAT_IMAGE_PNG ? S("image/png") : S("text/html"),
+                          QByteArray::fromStdString(item.data()));
+            m_settingClipboard = true;
+            app->clipboard()->setMimeData(mime);
+            m_settingClipboard = false;
+            m_localOfferId.clear();
+            m_localContentWanted = false;
+            emit notification(S("success"), S("Copied to this computer's clipboard"), S("%1 bytes").arg(item.data().size()));
+            return;
+        }
         QString text = QString::fromUtf8(r.clipboard_data().data().data(),
                                          static_cast<qsizetype>(r.clipboard_data().data().size()));
         m_settingClipboard = true;
