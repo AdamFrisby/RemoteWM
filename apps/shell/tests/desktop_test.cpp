@@ -1476,6 +1476,29 @@ TEST(DesktopUi, SettingsFiltersAndKeepsKeyboardFocusInside) {
     EXPECT_FALSE(panel->isVisible());
 }
 
+TEST(DesktopUi, SettingsCanStopAReconnectWithoutChangingTheActiveMachine) {
+    const auto desk = topology({QRect(0, 0, 1200, 760)});
+    Ui ui(desk);
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    auto* window = ui.windows->windowForDisplay(ui.shell.uiDisplay());
+    ASSERT_TRUE(window);
+    ASSERT_TRUE(ui.shell.invoke("desktop.machines"));
+    spin(60);
+    auto* cancel = Ui::named(window->contentItem(), "disconnect-xps");
+    ASSERT_TRUE(cancel && cancel->isVisible());
+    EXPECT_EQ(cancel->property("text").toString(), "Cancel connection");
+    ASSERT_TRUE(QMetaObject::invokeMethod(cancel, "activated"));
+    spin(50);
+    bool offline = false, live = false;
+    for (const auto& ep : ui.backend.endpoints()->rows()) {
+        if (ep.value("alias") == "xps") offline = ep.value("state") == "Offline";
+        if (ep.value("alias") == "forge") live = ep.value("state") == "Live";
+    }
+    EXPECT_TRUE(offline);
+    EXPECT_TRUE(live);
+}
+
 TEST(DesktopUi, SettingsEscapeCancelsResetBeforeClosingDialog) {
     const auto desk = topology({QRect(0, 0, 960, 640)});
     Ui ui(desk);

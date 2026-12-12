@@ -1248,6 +1248,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("sessionMode"), console ? S("console") : S("session")},
         {S("sessionModeLabel"), console ? S("Console mirror") : S("Session")},
         {S("state"), state},
+        {S("disconnecting"), s && s->state() == v1::SESSION_STATE_DISCONNECTING},
         {S("stateDetail"), detail},
         {S("freshness"), fresh},
         // What core says regardless of a mapped desktop ring: windows with surfaces of their own

@@ -263,6 +263,10 @@ FocusScope {
                 Column {
                     visible: panel.page === "machines"
                     width: parent.width; spacing: 14
+                    Label {
+                        width: parent.width; wrapMode: Text.Wrap; visible: !panel.machineIds
+                        text: "No machines yet. Add a connection to see its status and controls here."
+                    }
                     PillButton { text: "Add machine"; onActivated: { panel.close(); shell.invoke("endpoint.add", {}) } }
                     Repeater {
                         model: panel.page === "machines" && panel.machineIds ? panel.machineIds.split("|") : []
@@ -270,6 +274,9 @@ FocusScope {
                             required property string modelData
                             readonly property var ep: backend.endpointsById[modelData] || ({})
                             readonly property bool review: !!ep.identityState || ep.state === "Identity changed"
+                            readonly property bool connecting: ["Waking", "Probing", "Connecting", "Authenticating",
+                                "Waiting for approval", "Reconnecting"].includes(ep.state)
+                            readonly property bool paused: ep.state === "Output paused"
                             readonly property bool wake: ep.state === "Sleeping" && !!ep.canWake
                             width: body.width; spacing: 6
                             function act(action, close) {
@@ -278,10 +285,10 @@ FocusScope {
                                 shell.invoke(action, {endpointId: id})
                             }
                             Rectangle { width: parent.width; height: 1; color: Theme.line }
-                            Label { width: parent.width; text: (ep.name || "") + "   ·   " + (ep.state || "Offline"); font.bold: true }
+                            Label { width: parent.width; text: (ep.name || "") + "   ·   " + (ep.disconnecting ? "Disconnecting…" : ep.state || "Offline"); font.bold: true }
                             Label {
                                 width: parent.width; wrapMode: Text.Wrap
-                                text: ep.stateDetail || (ep.state === "Offline" ? "Check that the machine is awake and reachable, then reconnect." : "")
+                                text: ep.disconnecting ? "" : ep.stateDetail || (ep.state === "Offline" ? "Check that the machine is awake and reachable, then reconnect." : "")
                                 visible: text.length > 0; color: Theme.textDim
                             }
                             Label {
@@ -296,7 +303,8 @@ FocusScope {
                             Flow {
                                 width: parent.width; spacing: 8
                                 PillButton {
-                                    visible: ep.kind !== "projection" && ep.state !== "Live"
+                                    visible: ep.kind !== "projection" && ep.state !== "Live" && !ep.disconnecting &&
+                                             !paused && (!connecting || review)
                                     text: review ? "Review identity" : wake ? "Wake" : ep.state === "Offline" ? "Connect" : "Retry"
                                     onActivated: act(review ? "identity.review" : wake ? "session.wake" : "session.reconnect", review)
                                 }
@@ -309,8 +317,16 @@ FocusScope {
                                 PillButton { text: "Details"; onActivated: act("session.inspect", true) }
                                 PillButton { visible: ep.kind !== "projection"; text: "Edit"; onActivated: act("endpoint.edit", true) }
                                 PillButton {
-                                    visible: ep.kind !== "projection" && (ep.state === "Live" || ep.state === "Reconnecting")
-                                    text: "Disconnect"; onActivated: act("session.disconnect", false)
+                                    visible: paused && ep.kind !== "projection"
+                                    objectName: "resume-" + (ep.alias || modelData)
+                                    text: "Resume display"; onActivated: act("session.output.toggle", false)
+                                }
+                                PillButton {
+                                    visible: ep.kind !== "projection" && !ep.disconnecting && (ep.state === "Live" || paused || connecting)
+                                    objectName: "disconnect-" + (ep.alias || modelData)
+                                    text: connecting ? "Cancel connection" : "Disconnect"
+                                    Accessible.name: text + " · " + (ep.name || "")
+                                    onActivated: act("session.disconnect", false)
                                 }
                             }
                         }
