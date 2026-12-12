@@ -1,7 +1,7 @@
 # remotewm-host.exe: Win32 backend + program (mingw-w64, static: no MinGW / MSVC runtime DLLs).
 enable_language(RC)
 # ADR 0014: the optional RemoteWM Host Service (service_win.cpp) and the attached per-user mode (agent_pipe.cpp).
-add_executable(remotewm-host WIN32 main.cpp win_backend.cpp file_drop.cpp window_capture.cpp apps.cpp tray.cpp win_util.cpp service_win.cpp agent_pipe.cpp remotewm-host.rc)
+add_executable(remotewm-host WIN32 main.cpp win_backend.cpp desktop_channel.cpp file_drop.cpp window_capture.cpp apps.cpp tray.cpp win_util.cpp service_win.cpp agent_pipe.cpp remotewm-host.rc)
 # RemoteWM native stream (ADR 0013): DXGI capture + desktop input + in-process sender (libs/stream, tiles + AEAD UDP).
 if(TARGET remotewm::stream)
   target_sources(remotewm-host PRIVATE stream_capture_dxgi.cpp stream_input_win.cpp stream_service_win.cpp session_helper_win.cpp)

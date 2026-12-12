@@ -41,6 +41,7 @@
 namespace remotewm::host::win {
 
 class Tray;
+class PlaybackCapture;
 class WindowCapture;
 
 class WinBackend : public HostBackend {
@@ -66,6 +67,12 @@ public:
 
     std::string focus(const seamless::RemoteWindow& w) override;
     std::string raise(const seamless::RemoteWindow& w) override;
+    std::uint8_t sharingPermissions() const override;
+    std::uint32_t clipboardSequence() const override;
+    std::uint8_t clipboardFormat() const override;
+    std::string readClipboard(std::uint32_t sequence, std::uint8_t format) override;
+    bool writeClipboard(std::uint8_t format, const std::string& data) override;
+    std::string pollPlayback(bool enabled) override;
     std::string fileDropDirectory() const override;
     std::string dropFiles(const seamless::RemoteWindow& w, seamless::Point point,
                           const std::vector<std::string>& paths) override;
@@ -141,6 +148,7 @@ private:
     std::atomic<bool> changed_{true}, quit_{false};
     HANDLE wakeEvent_ = nullptr, netEvent_ = nullptr;
     std::vector<HWINEVENTHOOK> hooks_;
+    std::shared_ptr<PlaybackCapture> playbackCapture_;
     std::unique_ptr<Tray> tray_;
     std::function<std::string()> enrolHandler_;
     POINT origin_{0, 0};  // virtual screen top-left in screen coordinates

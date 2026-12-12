@@ -217,6 +217,7 @@ BackendCapabilities WinBackend::capabilities() const {
     c.focus = c.raise = c.close = c.minimise = c.moveResize = c.nativeMaximise = true;
     c.fullscreen = false;
     c.appAudio = true;
+    c.desktopChannel = true;
     c.capture = true;
     c.cursor = true;
     c.input = true;
