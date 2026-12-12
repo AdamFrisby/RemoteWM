@@ -98,6 +98,14 @@ Results of the first run (2026-12-07): ADR 0016 "As built".
    **Find nearby Hosts** on the controller. Verify the address and port, close the Host dialog
    and start a fresh search. The closed Host should no longer appear.
 
+### Clipboard format checks
+
+Use a synthetic PNG-only item and a separate HTML-only fragment smaller than 1 MiB. Enable
+clipboard sharing on an enrolled Host in the controller's trust zone. Check each direction
+using **Copy here** and explicit paste. Verify the receiving app can consume the chosen format.
+Repeat with the controller in another zone and verify the rich item is refused. Copy a text
+item with an HTML alternative and check that the controller prefers text.
+
 ### Browser, file and audio sharing checks
 
 1. Register **Open With** under **Settings → General**. Verify that existing default applications

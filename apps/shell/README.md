@@ -63,7 +63,7 @@ Open **Settings** on the taskbar or search the command palette for the following
 | Settings | Search for a settings page by name or keyword. Adjust frame size, taskbar position and auto-hide, contrast, motion, sampling and the global Leader. Shortcut editing checks for conflicts with the Leader and other desktop shortcuts. |
 | Sessions and rules | Save up to 32 catalogue windows, including multiple instances of one app. Restore reconnects or wakes machines, matches existing windows and requests missing apps. You can cancel or choose a saved session for startup. Documents and command lines are omitted. Single-instance apps may reuse an existing window. Right-click a title bar to remember that app's position, display, desktop and snap slot on this display arrangement. |
 | Notifications | Review the last 50 shell notices. The shield clears this list. |
-| Clipboard history | Search up to 32 recent remote text offers by machine, zone or time. The list omits sensitive offers, retains no text and clears on shield or disconnect. **Copy here** asks the broker for that exact item. Expired offers can no longer be fetched. |
+| Clipboard history | Search up to 32 recent remote offers by machine, format, zone or time. The list omits sensitive offers, retains no text and clears on shield or disconnect. **Copy here** asks the broker for that exact item. Expired offers can no longer be fetched. |
 | Performance overlay | Show the focused window's age since the last local frame update and its stream tier. Render p95 and presentation counts cover all surfaces. Workers provide decode, drop, bandwidth and latency counters when available. Native stream also supplies the codec and latest frame intervals. |
 
 **Machines** shows connection details, identity review, wake and retry actions. A short reconnect keeps
@@ -109,7 +109,10 @@ absolute file path or HTTP(S) URL. The chooser asks for a destination each time.
    be pasted with Ctrl+V into a focused Host window when local offers are enabled. If a confirmation
    or a focus change interrupts automatic paste, follow the notification and paste in the target app.
    Use Leader then V to send a broker item to the focused machine. Clipboard items are limited to
-   1 MiB on this channel. Local text is the supported controller clipboard format.
+   1 MiB on this channel. The controller prefers plain text. For items without plain
+   text it can copy PNG or HTML in either direction within the same eligible trust zone.
+   The receiving app must accept the offered format. Images and HTML are capped at 1 MiB.
+   The shell lists the format without previewing the item.
 4. In desktop mode, pasting local files asks for confirmation before starting a file drop at the
    window centre. The usual file transfer and trust-zone checks apply. Drag directly onto the intended
    control for precise placement. A target must support file drops.
