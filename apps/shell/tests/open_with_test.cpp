@@ -6,6 +6,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QPushButton>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 
 #include "fake_backend.h"
@@ -67,6 +68,38 @@ protected:
         EXPECT_FALSE(send->isDefault());
     }
 };
+
+#ifdef Q_OS_LINUX
+TEST_F(OpenWithDialog, RegistersInUserApplicationsAndPreservesEditedEntries) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    struct Restore {
+        QByteArray prior = qgetenv("XDG_DATA_HOME");
+        ~Restore() {
+            if (prior.isNull()) qunsetenv("XDG_DATA_HOME");
+            else qputenv("XDG_DATA_HOME", prior);
+        }
+    } restore;
+    qputenv("XDG_DATA_HOME", dir.path().toUtf8());
+    ASSERT_TRUE(chooser.setRegistered(true));
+    QFile entry(dir.filePath("applications/io.remotewm.OpenWith.desktop"));
+    ASSERT_TRUE(entry.open(QIODevice::ReadOnly));
+    const auto data = entry.readAll();
+    EXPECT_TRUE(data.contains(" --open %u\n"));
+    EXPECT_TRUE(data.contains("x-scheme-handler/https;"));
+    entry.close();
+    ASSERT_TRUE(chooser.setRegistered(false));
+    EXPECT_FALSE(entry.exists());
+    ASSERT_TRUE(entry.open(QIODevice::NewOnly | QIODevice::WriteOnly));
+    entry.write("user entry");
+    entry.close();
+    EXPECT_FALSE(chooser.registered());
+    EXPECT_FALSE(chooser.setRegistered(true));
+    EXPECT_TRUE(chooser.setRegistered(false));
+    EXPECT_TRUE(entry.open(QIODevice::ReadOnly));
+    EXPECT_EQ(entry.readAll(), "user entry");
+}
+#endif
 
 TEST_F(OpenWithDialog, FileRequiresSelectionAndAnExplicitSend) {
     QTemporaryFile file;

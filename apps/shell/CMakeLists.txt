@@ -111,6 +111,7 @@ add_library(remotewm_shell_logic STATIC
   src/onboarding.cpp src/onboarding.h
   src/problem_report.cpp src/problem_report.h
   src/platform/microphone.cpp src/platform/microphone.h
+  src/platform/open_with_registration.cpp
   src/platform/open_with.cpp src/platform/open_with.h
   src/platform/app_shortcut.cpp src/platform/app_shortcut.h
   src/platform/desktop_integration.cpp src/platform/desktop_integration.h
@@ -120,7 +121,7 @@ target_link_libraries(remotewm_shell_logic PUBLIC remotewm::base remotewm::rende
 if(WIN32)
   # Windows capture backend (ADR 0016): low-level keyboard hook, ClipCursor, Raw Input.
   target_sources(remotewm_shell_logic PRIVATE src/platform/windows_capture.cpp)
-  target_link_libraries(remotewm_shell_logic PRIVATE user32 ole32 uuid winmm)
+  target_link_libraries(remotewm_shell_logic PRIVATE user32 ole32 uuid winmm shell32 advapi32)
 elseif(TARGET PkgConfig::REMOTEWM_SHELL_PULSE)
   target_link_libraries(remotewm_shell_logic PRIVATE PkgConfig::REMOTEWM_SHELL_PULSE)
   target_compile_definitions(remotewm_shell_logic PRIVATE REMOTEWM_SHELL_HAVE_PULSE=1)
