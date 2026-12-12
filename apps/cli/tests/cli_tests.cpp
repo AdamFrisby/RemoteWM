@@ -92,6 +92,11 @@ struct FakeCore : QObject {
         if (m.has_hello()) {
             r->mutable_hello()->set_schema_version(v1::SCHEMA_VERSION_CURRENT);
             r->mutable_hello()->set_core_version("fake-1");
+        } else if (m.has_get_diagnostics()) {
+            auto* metrics = r->mutable_get_diagnostics()->add_session_metrics()->mutable_metrics();
+            metrics->set_video_codec("tiles-zstd");
+            metrics->set_frames_published(42);
+            metrics->set_capture_to_encode_us(450);
         } else if (m.has_get_status()) {
             r->mutable_get_status()->set_core_version("fake-1");
             r->mutable_get_status()->set_endpoint_count(static_cast<unsigned>(endpoints.size()));
@@ -553,6 +558,17 @@ TEST_F(CliTest, UsageErrorsNeverContactCore) {
     EXPECT_EQ(runCli({"command", "invoke", "x.y", "password=abc"}).code, kExitUsage);
     EXPECT_TRUE(core.requests.empty());
     EXPECT_EQ(runCli({"--help"}).code, kExitOk);
+}
+
+TEST_F(CliTest, MetricsExposeFrameIntervalsWithoutCollectingAnArchive) {
+    FakeCore core(sock());
+    const auto result = runCli({"diagnostics", "metrics"});
+    ASSERT_EQ(result.code, kExitOk) << result.err;
+    const auto rows = result.json().array();
+    ASSERT_EQ(rows.size(), 1);
+    EXPECT_EQ(rows.first().toObject()["video_codec"].toString(), "tiles-zstd");
+    EXPECT_EQ(rows.first().toObject()["frames_published"].toInt(), 42);
+    EXPECT_EQ(rows.first().toObject()["capture_to_encode_us"].toInt(), 450);
 }
 
 TEST_F(CliTest, StatusHumanAndJson) {

@@ -1759,6 +1759,48 @@ R<void> cmdWatch(Ctx& c) {
     return {};
 }
 
+QJsonArray sessionMetrics(const auto& d) {
+    return jarr(d.session_metrics(), [](const v1::SessionMetrics& m) {
+        const auto& w = m.metrics();
+        return QJsonValue(QJsonObject{
+            {"session_id", jid(m.session_id())},
+            {"endpoint_id", jid(m.endpoint_id())},
+            {"state", qs(str(m.state()))},
+            {"visibility", qs(enumStr(v1::VisibilityTier_Name(m.visibility()), "VISIBILITY_TIER_"))},
+            {"state_duration_ms", static_cast<double>(m.state_duration_ms())},
+            {"reconnect_count", static_cast<double>(m.reconnect_count())},
+            {"worker_restarts", static_cast<double>(m.worker_restarts())},
+            {"frames_relayed", static_cast<double>(m.frames_relayed())},
+            {"relay_fps", m.relay_fps_x10() / 10.0},
+            {"worker_fps", w.current_fps_x10() / 10.0},
+            {"video_codec", qs(w.video_codec())},
+            {"damage_to_capture_us", static_cast<double>(w.damage_to_capture_us())},
+            {"capture_to_encode_us", static_cast<double>(w.capture_to_encode_us())},
+            {"receive_span_us", static_cast<double>(w.receive_span_us())},
+            {"bytes_received", static_cast<double>(w.bytes_received())},
+            {"frames_published", static_cast<double>(w.frames_published())},
+            {"frames_decoded", static_cast<double>(w.frames_decoded())},
+            {"frames_dropped", static_cast<double>(m.frames_dropped())},
+            {"decode_time_us_avg", static_cast<double>(w.decode_time_us_avg())},
+            {"round_trip_ms", static_cast<double>(w.round_trip_ms())},
+            {"worker_rss_bytes", static_cast<double>(w.rss_bytes())},
+            {"input_forwarded", static_cast<double>(m.input_forwarded())},
+            {"input_dropped", static_cast<double>(m.input_dropped())},
+            {"input_route_latency_us_avg", static_cast<double>(m.input_route_latency_us_avg())},
+            {"input_route_latency_us_max", static_cast<double>(m.input_route_latency_us_max())},
+            {"worker_input_latency_us_avg", static_cast<double>(w.input_latency_us_avg())}});
+    });
+}
+
+R<void> cmdMetrics(Ctx& c) {
+    REMOTEWM_CHECK(c.ensureCore());
+    v1::ClientToCore request;
+    request.mutable_get_diagnostics();
+    REMOTEWM_TRY(response, c.core->call(request, "metrics"));
+    c.out() << dump(sessionMetrics(response->get_diagnostics()), true) << std::endl;
+    return {};
+}
+
 R<void> cmdDiagnostics(Ctx& c) {
     const QString outPath = c.a.opt("output");
     if (outPath.isEmpty())
@@ -1786,30 +1828,7 @@ R<void> cmdDiagnostics(Ctx& c) {
     // Core's own document is already redacted by core (design 34.3).
     if (!d.json().empty())
         files.emplace_back("core-diagnostics.json", d.json());
-    files.emplace_back("session-metrics.json", doc(jarr(d.session_metrics(), [](const v1::SessionMetrics& m) {
-                           const auto& w = m.metrics();
-                           return QJsonValue(QJsonObject{
-                               {"session_id", jid(m.session_id())},
-                               {"endpoint_id", jid(m.endpoint_id())},
-                               {"state", qs(str(m.state()))},
-                               {"visibility", qs(enumStr(v1::VisibilityTier_Name(m.visibility()), "VISIBILITY_TIER_"))},
-                               {"state_duration_ms", static_cast<double>(m.state_duration_ms())},
-                               {"reconnect_count", static_cast<double>(m.reconnect_count())},
-                               {"worker_restarts", static_cast<double>(m.worker_restarts())},
-                               {"frames_relayed", static_cast<double>(m.frames_relayed())},
-                               {"relay_fps", m.relay_fps_x10() / 10.0},
-                               {"worker_fps", w.current_fps_x10() / 10.0},
-                               {"frames_decoded", static_cast<double>(w.frames_decoded())},
-                               {"frames_dropped", static_cast<double>(m.frames_dropped())},
-                               {"decode_time_us_avg", static_cast<double>(w.decode_time_us_avg())},
-                               {"round_trip_ms", static_cast<double>(w.round_trip_ms())},
-                               {"worker_rss_bytes", static_cast<double>(w.rss_bytes())},
-                               {"input_forwarded", static_cast<double>(m.input_forwarded())},
-                               {"input_dropped", static_cast<double>(m.input_dropped())},
-                               {"input_route_latency_us_avg", static_cast<double>(m.input_route_latency_us_avg())},
-                               {"input_route_latency_us_max", static_cast<double>(m.input_route_latency_us_max())},
-                               {"worker_input_latency_us_avg", static_cast<double>(w.input_latency_us_avg())}});
-                       })));
+    files.emplace_back("session-metrics.json", doc(sessionMetrics(d)));
     files.emplace_back("audit.json",
                        doc(jarr(d.audit(), [](const v1::AuditEvent& a) { return QJsonValue(toJson(a)); })));
 
@@ -2811,7 +2830,7 @@ R<void> dispatch(Ctx& c, const CommandSpec& spec) {
         return simpleInvoke(c, "security.unshield", {}, "Shield release requested");
     }
     if (g == "diagnostics")
-        return cmdDiagnostics(c);
+        return v == "metrics" ? cmdMetrics(c) : cmdDiagnostics(c);
     if (g == "command")
         return v == "list" ? cmdCommandList(c) : cmdCommandInvoke(c);
     if (g == "credential")
@@ -2978,6 +2997,7 @@ const std::vector<CommandSpec>& commandTable() {
          "remotewm policy set <lock_policy|sensitive_zones|end_of_day|restore_on_start|controller_trust_zone> <value>"},
         {"security", "shield", 0, 0, "remotewm security shield"},
         {"security", "unshield", 0, 0, "remotewm security unshield"},
+        {"diagnostics", "metrics", 0, 0, "remotewm diagnostics metrics"},
         {"diagnostics", "collect", 0, 0,
          "remotewm diagnostics collect --output <bundle.zip> [--no-audit] [--include-names]"},
         {"command", "list", 0, 0, "remotewm command list"},
