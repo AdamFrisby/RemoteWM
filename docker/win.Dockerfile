@@ -7,7 +7,7 @@
 FROM ubuntu:26.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl git cmake ninja-build ccache pkg-config make perl patch file python3 python3-venv \
+      ca-certificates curl git cmake ninja-build ccache pkg-config gcc libc6-dev make perl patch file python3 python3-venv \
       xz-utils zip unzip nasm protobuf-compiler \
       libgl1 libegl1 libopengl0 libfontconfig1 libfreetype6 libxkbcommon0 libglib2.0-0t64 libdbus-1-3 libx11-6 \
       libx11-xcb1 libxcb1 \

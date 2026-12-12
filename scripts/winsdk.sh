@@ -48,8 +48,7 @@ SOURCES=(
   "freerdp|3.33.1|https://github.com/FreeRDP/FreeRDP/archive/refs/tags/3.33.1.tar.gz|6b6da1e7217f924b033da6896e70eb4c4a447c3900d03c0d10179062f0a7d495|FreeRDP-3.33.1.tar.gz"
   "ffmpeg|8.0.1|https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz|05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41"
 )
-# ffmpeg is not in the default set: nothing links it yet (ADR 0016 as built), and its configure needs a host C compiler.
-DEP_ORDER=(zlib protobuf sqlite sodium openssl zstd lz4 jpeg png ngtcp2 json gtest openh264 freerdp)
+DEP_ORDER=(zlib protobuf sqlite sodium openssl zstd lz4 jpeg png ngtcp2 json gtest openh264 freerdp ffmpeg)
 
 in_image() {  # in_image CMD... : run in the tools container, repo + SDK + build dir mounted at their real paths
   mkdir -p "$SDK" "$BUILD" "$ROOT/.cache/ccache-win"
@@ -209,8 +208,9 @@ dep_recipe() {  # executed inside the image
         --disable-programs --disable-doc --disable-network --disable-everything --disable-autodetect \
         --enable-d3d11va --enable-dxva2 --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,av1_d3d11va,av1_d3d11va2 \
         --enable-decoder=h264,hevc,av1 --enable-parser=h264,hevc,av1 --disable-avdevice --disable-avformat --disable-avfilter \
-        --disable-swresample --disable-swscale
-      make -j"$JOBS" && make install ;;
+        --disable-swresample --disable-swscale --disable-x86asm
+      make -j"$JOBS" && make install
+      cp COPYING.LGPLv2.1 "$P/FFmpeg-LGPL-2.1.txt" ;;
     *) echo "no recipe for $name" >&2; return 1 ;;
   esac
 }
@@ -244,6 +244,10 @@ cmd_deploy() {
   done
   cp "$t"/libc++.dll "$t"/libunwind.dll "$t"/libwinpthread-1.dll "$out/"  # newer than Qt's copies; they serve Qt too
   cp "$SDK"/prefix/bin/libfreerdp*.dll "$SDK"/prefix/bin/libwinpr*.dll "$out/"  # FreeRDP / WinPR (Apache-2.0)
+  if [ -f "$SDK/prefix/lib/libavcodec.dll.a" ]; then
+    cp "$SDK"/prefix/bin/{avcodec,avutil}-*.dll "$SDK/prefix/FFmpeg-LGPL-2.1.txt" "$out/"
+    printf 'FFmpeg %s (LGPL 2.1 or later), unmodified source %s\n' "$(source_field ffmpeg 2)" "$(source_field ffmpeg 3)" > "$out/FFmpeg.txt"
+  fi
   local f; for f in "$q"/bin/Qt6*.dll; do
     case "$(basename "$f")" in Qt6Designer*|Qt6Help*|Qt6Test*|Qt6UiTools*|Qt6QmlLS*|Qt6LanguageServer*|Qt6QmlDom*|Qt6QmlCompiler*|Qt6QuickTest*) continue ;; esac
     cp "$f" "$out/"
