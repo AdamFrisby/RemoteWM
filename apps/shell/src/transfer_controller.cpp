@@ -22,6 +22,14 @@ QString S(const char* s) {
 }
 constexpr const char* kTransferMime = "application/x-remotewm-transfer";
 
+void setCopyUrls(QMimeData* mime, const QList<QUrl>& urls) {
+    mime->setUrls(urls);
+#ifdef _WIN32
+    // Qt exports local URLs as CF_HDROP. Ask Explorer to copy, including on the same volume.
+    mime->setData(S("application/x-qt-windows-mime;value=\"Preferred DropEffect\""), QByteArray::fromHex("01000000"));
+#endif
+}
+
 bool finishedState(const QString& s) {
     return s == S("complete") || s == S("failed") || s == S("cancelled") || s == S("refused");
 }
@@ -431,7 +439,11 @@ void TransferController::showInFolder(const QString& id) {
 }
 
 void TransferController::copyToClipboard(const QString& id) {
-    const QStringList paths = m_byId.value(id).value(S("localPaths")).toStringList();
+    const auto row = m_byId.value(id);
+    if (m_backend->shielded() || row.value(S("state")) != S("complete") ||
+        row.value(S("direction")) != S("from_remote"))
+        return;
+    const QStringList paths = row.value(S("localPaths")).toStringList();
     if (paths.isEmpty() || !qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
         return;
     auto* mime = new QMimeData;
@@ -441,7 +453,7 @@ void TransferController::copyToClipboard(const QString& id) {
         urls.push_back(QUrl::fromLocalFile(p));
         gnome += "\n" + QUrl::fromLocalFile(p).toEncoded();
     }
-    mime->setUrls(urls);
+    setCopyUrls(mime, urls);
     mime->setData(S("x-special/gnome-copied-files"), gnome);  // file managers paste these as files
     mime->setText(paths.join(QLatin1Char('\n')));
     QGuiApplication::clipboard()->setMimeData(mime);
@@ -506,13 +518,40 @@ void TransferController::startLocalDrag(const QVariantMap& row) {
         finishDragOut(false);
         return;
     }
+    if (m_backend->shielded()) {
+        finishDragOut(false);
+        return;
+    }
+#ifdef _WIN32
+    // A file manager can read a CF_HDROP path immediately. Never expose a partly staged file.
+    if (row.value(S("state")) != S("complete"))
+        return;
+#endif
     m_dragOut.started = true;
+    finishDragOut(executeLocalDrag(row, true) != Qt::IgnoreAction);
+}
+
+void TransferController::dragReceived(const QString& id) {
+    const auto row = m_byId.value(id);
+    if (dragOutActive() || m_backend->shielded() || row.value(S("state")) != S("complete") ||
+        row.value(S("direction")) != S("from_remote"))
+        return;
+    const auto paths = row.value(S("localPaths")).toStringList();
+    if (paths.isEmpty() || std::any_of(paths.begin(), paths.end(), [](const QString& p) {
+            return !QFileInfo(p).isAbsolute() || !QFileInfo::exists(p);
+        }))
+        return;
+    executeLocalDrag(row, false);
+}
+
+Qt::DropAction TransferController::executeLocalDrag(const QVariantMap& row, bool fromWindow) {
     auto* mime = new QMimeData;
     QList<QUrl> urls;
     for (const QString& p : row.value(S("localPaths")).toStringList())
         urls.push_back(QUrl::fromLocalFile(p));
-    mime->setUrls(urls);
-    mime->setData(QString::fromLatin1(kTransferMime), row.value(S("id")).toString().toLatin1());
+    setCopyUrls(mime, urls);
+    if (fromWindow)
+        mime->setData(QString::fromLatin1(kTransferMime), row.value(S("id")).toString().toLatin1());
     Qt::DropAction action = Qt::IgnoreAction;
     if (m_dragExec) {
         action = m_dragExec(mime);
@@ -549,11 +588,13 @@ void TransferController::startLocalDrag(const QVariantMap& row) {
         }
         drag->setPixmap(pm);
         drag->setHotSpot(QPoint(-14, 40));  // the card sits above-right of the pointer; the badge goes below it
-        m_dragOut.text = S("Dragging ") + text;
-        emit dragOutChanged();
+        if (fromWindow) {
+            m_dragOut.text = S("Dragging ") + text;
+            emit dragOutChanged();
+        }
         action = drag->exec(Qt::CopyAction, Qt::CopyAction);
     }
-    finishDragOut(action != Qt::IgnoreAction);
+    return action;
 }
 
 void TransferController::finishDragOut(bool dropped) {

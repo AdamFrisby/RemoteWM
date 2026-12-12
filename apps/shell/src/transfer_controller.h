@@ -85,6 +85,7 @@ public:
         const QString& id);  // files copied on an RDP endpoint: fetch them, then the clipboard has them
     Q_INVOKABLE void showInFolder(const QString& id);
     Q_INVOKABLE void copyToClipboard(const QString& id);
+    Q_INVOKABLE void dragReceived(const QString& id);
     Q_INVOKABLE void dismiss(const QString& id);
     Q_INVOKABLE void clearFinished();
     Q_INVOKABLE void expandMarker(const QString& id);
@@ -149,6 +150,7 @@ private:
     void startSpeculative();
     void cancelSpeculative();
     void startLocalDrag(const QVariantMap& row);
+    Qt::DropAction executeLocalDrag(const QVariantMap& row, bool fromWindow);
     void finishDragOut(bool dropped);
     void notifyReceived(const QVariantMap& row);
     QString nextTag(const char* kind);

@@ -240,6 +240,12 @@ TEST(Transfers, DragOutStartsALocalDragWithTheStagedFiles) {
     row["state"] = "transferring";
     row["localPaths"] = QStringList{"/cache/remotewm/drops/x/files/a.txt", "/cache/remotewm/drops/x/files/b"};
     r.backend.setTransfers({row});
+#ifdef _WIN32
+    pumpFor(20);
+    EXPECT_TRUE(seen.urls().isEmpty()) << "Explorer must not see files that are still being written";
+    row["state"] = "complete";
+    r.backend.setTransfers({row});
+#endif
     ASSERT_TRUE(until([&] { return r.backend.log.contains("end_drag_out:" + id + ":1"); }));
     EXPECT_EQ(seen.urls().size(), 2);
     EXPECT_EQ(seen.urls()[0].toLocalFile(), "/cache/remotewm/drops/x/files/a.txt");
@@ -289,6 +295,30 @@ TEST(Transfers, ReceivedFilesAreAnnouncedAndRdpCopiesLandOnTheClipboard) {
     // The tray offers show / copy for it.
     ASSERT_EQ(r.xfer.transfers().size(), 1);
     EXPECT_TRUE(r.xfer.transfers()[0].toMap().value("canShow").toBool());
+}
+
+TEST(Transfers, TrayExportsCompletedInboundFilesOnly) {
+    Rig r;
+    int drags = 0;
+    r.xfer.setDragExecutor([&](QMimeData* mime) {
+        ++drags;
+        EXPECT_EQ(mime->urls(), QList<QUrl>{QUrl::fromLocalFile(r.fileA)});
+        EXPECT_FALSE(mime->hasFormat("application/x-remotewm-transfer"));
+        return Qt::CopyAction;
+    });
+    const QString id(32, QLatin1Char('a'));
+    QVariantMap row{{"id", id}, {"state", "transferring"}, {"direction", "from_remote"},
+                    {"files", 1}, {"localPaths", QStringList{r.fileA}}};
+    r.backend.setTransfers({row});
+    r.xfer.dragReceived(id);
+    EXPECT_EQ(drags, 0);
+    row["state"] = "complete";
+    r.backend.setTransfers({row});
+    r.xfer.dragReceived(id);
+    EXPECT_EQ(drags, 1);
+    r.backend.setShield(true);
+    r.xfer.dragReceived(id);
+    EXPECT_EQ(drags, 1);
 }
 
 TEST(Transfers, QmlPiecesRenderWithRealRows) {

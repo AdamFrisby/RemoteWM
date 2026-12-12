@@ -18,13 +18,28 @@ Item {
     HoverHandler { id: hover }
 
     TransferGlyph { id: glyph; x: 10; y: 10; kind: r.row.icon || "file"; count: r.row.files || 0; ink: r.tone }
+    MouseArea {
+        id: exportArea
+        anchors.fill: glyph
+        enabled: r.row.canCopy === true && !!r.xfer
+        cursorShape: Qt.OpenHandCursor
+        property point origin
+        property bool started: false
+        onPressed: (mouse) => { origin = Qt.point(mouse.x, mouse.y); started = false }
+        onPositionChanged: (mouse) => {
+            if (pressed && !started && Math.hypot(mouse.x - origin.x, mouse.y - origin.y) >= Qt.styleHints.startDragDistance) {
+                started = true
+                r.xfer.dragReceived(r.row.id)
+            }
+        }
+    }
     Column {
         id: col
         x: glyph.x + glyph.width + 10; y: 8
         width: r.width - x - actions.width - 14
         spacing: 3
-        Text { width: parent.width; elide: Text.ElideMiddle; text: r.row.title || "Files"; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true }
-        Text { width: parent.width; elide: Text.ElideRight; text: r.row.route || ""; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fXs }
+        Text { width: parent.width; elide: Text.ElideMiddle; textFormat: Text.PlainText; text: r.row.title || "Files"; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true }
+        Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; text: r.row.route || ""; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fXs }
         Rectangle {
             visible: !r.row.finished && r.st !== "offered"
             width: parent.width; height: 3; radius: 1.5; color: Theme.alpha(r.tone, 0.18)

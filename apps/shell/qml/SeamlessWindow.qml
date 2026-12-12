@@ -195,7 +195,13 @@ Window {
             cursorTarget: seamlessPointer
             Accessible.ignored: true
         }
-        StateOverlay { anchors.fill: parent; ep: win.ep; visible: !win.popup && freshness !== "live" && freshness !== "quiet" }
+        TransferDropZone {
+            anchors.fill: parent
+            enabled: win.isLive && !win.popup
+            target: ({ windowId: win.item.id })
+            surface: surface
+        }
+        StateOverlay { z: 2; anchors.fill: parent; ep: win.ep; visible: !win.popup && freshness !== "live" && freshness !== "quiet" }
         MouseArea {
             id: seamlessPointer
             anchors.fill: parent
@@ -206,9 +212,25 @@ Window {
                 var p = surface.mapToRemote(mouse.x, mouse.y, pressedButtons !== 0 && kind !== 1)
                 shell.windowPointer(win.item.id, kind, p.x, p.y, mouse.buttons, mouse.button, 0, 0)
             }
-            onPositionChanged: (mouse) => send(0, mouse)
-            onPressed: (mouse) => send(1, mouse)
-            onReleased: (mouse) => send(2, mouse)
+            // Drag out (ADR 0012): the pointer leaves the window with a button held -> core catches the remote
+            // drag; while it does, pointer events are not forwarded (the agent ends the remote drag itself).
+            readonly property var xfer: typeof transfers !== "undefined" ? transfers : null
+            property bool outTried: false   // one drag-out attempt per press
+            onPositionChanged: (mouse) => {
+                if (xfer && xfer.dragOutActive) return
+                if (xfer && !outTried && (mouse.buttons & Qt.LeftButton) && !win.popup && (mouse.x < 0 || mouse.y < 0 || mouse.x >= width || mouse.y >= height)) {
+                    outTried = true
+                    var edge = surface.mapToRemote(Math.max(0, Math.min(width - 1, mouse.x)), Math.max(0, Math.min(height - 1, mouse.y)), true)
+                    xfer.beginDragOut(win.item.id, edge.x, edge.y, 1)
+                    if (xfer.dragOutActive) return
+                }
+                send(0, mouse)
+            }
+            onPressed: (mouse) => { outTried = false; send(1, mouse) }
+            onReleased: (mouse) => {
+                if (xfer && xfer.dragOutActive) { xfer.dragOutButtonReleased(); return }
+                send(2, mouse)
+            }
             onWheel: (wheel) => {
                 var p = surface.mapToRemote(wheel.x, wheel.y)
                 shell.windowPointer(win.item.id, 3, p.x, p.y, wheel.buttons, 0, wheel.angleDelta.x, wheel.angleDelta.y)
