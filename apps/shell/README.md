@@ -52,6 +52,72 @@ freshness / audio; with remotewm-core also `openSurfaces` and `ringsFromFd`.
 `docs/screenshots/capture.sh` regenerates the demo-backend screenshots, `docs/screenshots/capture-core.sh` the
 `core-*.png` ones against `scripts/demo.sh up` (see Screenshots).
 
+## Desktop controls
+
+Open **Settings** on the taskbar or search the command palette for the following actions.
+
+| Action | What it does |
+| --- | --- |
+| Search | Find commands, open windows and apps. Add a separate @machine term to search one machine, for example “notes @forge”. The launcher also accepts this filter and favours pinned and frequently used apps. |
+| Overview | Type part of a title, close a window, or drag a thumbnail to a local virtual desktop or another display. |
+| Settings | Search for a settings page by name or keyword. Adjust frame size, taskbar position and auto-hide, contrast, motion, sampling and the global Leader. Shortcut editing checks for conflicts with the Leader and other desktop shortcuts. |
+| Sessions and rules | Save up to 32 catalogue windows, including multiple instances of one app. Restore reconnects or wakes machines, matches existing windows and requests missing apps. You can cancel or choose a saved session for startup. Documents and command lines are omitted. Single-instance apps may reuse an existing window. Right-click a title bar to remember that app's position, display, desktop and snap slot on this display arrangement. |
+| Notifications | Review the last 50 shell notices. The shield clears this list. |
+| Clipboard history | Search up to 32 recent remote text offers by machine, zone or time. The list omits sensitive offers, retains no text and clears on shield or disconnect. **Copy here** asks the broker for that exact item. Expired offers can no longer be fetched. |
+| Performance overlay | Show the focused window's age since the last local frame update and its stream tier. Render p95 and presentation counts cover all surfaces. Workers provide decode, drop, bandwidth and latency counters when available. Native stream also supplies the codec and latest frame intervals. |
+
+**Machines** shows connection details, identity review, wake and retry actions. A short reconnect keeps
+window positions for up to 30 seconds when the same window IDs return. The old surfaces and input targets
+are detached while the connection is down. For a locked machine, the sign-in action needs a native
+desktop stream with the relevant Host grants.
+
+In desktop mode, Meta+R opens the launcher. Meta+E tries a known file manager in the active machine's
+catalogue and opens the launcher if none is found. Ctrl+Shift+Esc opens Machines. A local desktop
+environment may reserve these keys. To create a Windows or Linux desktop shortcut, right-click a launcher
+entry and choose **Create local desktop shortcut**. The shortcut calls the CLI beside the shell using the
+specific machine and catalogue IDs. Connect the machine first. Existing files are left untouched.
+
+Hover over maximise to choose a snap position. Turn on snap suggestions to choose a second window after
+snapping left or right. Compact controls keep local minimise and move the other actions to the title-bar menu.
+On Windows Hosts that advertise app audio control, this menu can also mute or unmute the window's process
+on the Host's default playback device. The change affects everyone listening there. Apps that play audio
+in a separate process may have no matching session.
+
+### Clipboard and sound with the Windows Host
+
+1. Connect with **Application windows** or **Both**. For an older machine entry, check **Edit** and
+   enable clipboard sharing if desired, then reconnect.
+2. With one controller connected, open the RemoteWM tray menu on the Windows Host. Choose **Share new
+   clipboard items until disconnect** or **Share all desktop playback until disconnect**. Each is
+   independent. Check **Settings → Machines** for the current sharing status.
+3. Copy new text on the Host, then use **Clipboard → Copy here** on the controller. A local copy can
+   be pasted with Ctrl+V into a focused Host window when local offers are enabled. If a confirmation
+   or a focus change interrupts automatic paste, follow the notification and paste in the target app.
+   Use Leader then V to send a broker item to the focused machine. Clipboard items are limited to
+   1 MiB on this channel. Local text is the supported controller clipboard format.
+4. In desktop mode, pasting local files asks for confirmation before starting a file drop at the
+   window centre. The usual file transfer and trust-zone checks apply. Drag directly onto the intended
+   control for precise placement. A target must support file drops.
+5. **App volume → Playback on this computer** adjusts each session's local volume, pinning, mixing,
+   focus and mute. Native playback includes the entire default output device, including notifications.
+   **Playback on remote Hosts** adjusts remote process volumes for everyone using that machine.
+
+### Windows controller
+
+The Windows controller can start at sign-in, hand a second launch to the running shell in the same Windows
+session and register the Leader globally. If Windows reserves a shortcut, choose a different combination.
+To export a completed incoming transfer, drag its icon from the transfer tray or use **Copy** and paste in
+Explorer. Windows Host v4 supports copy in both directions with ordinary files on local drives.
+Wait for confirmation and staging to finish. Virtual files and move operations are unsupported.
+
+**Settings → App volume** groups windows by Host and process. The slider changes the level at the
+Host when you release it. Mute applies to all playback sessions for that process on the default device.
+
+In the native Host setup, **Find nearby Hosts** listens for IPv4 announcements on your subnet for
+30 seconds. Choose the Host tray option **Show code and announce on LAN**. Selecting an announcement
+fills the address and port. Verify both on the Host before entering its one-time code. Discovery
+does not enrol a computer or establish trust.
+
 ## Desktop integration (Linux; docs/testing/kde-controller.md)
 
 - **App id** `io.remotewm.Shell` (`QGuiApplication::desktopFileName`): Wayland `app_id` and icon; registered with the
@@ -116,7 +182,7 @@ The contract is the "Shell contract" section of `apps/core/README.md`; `src/core
   keysym for the symbol the key produces, the same one on release, beside the physical HID usage). There is no desktop-coordinate fallback.
 - **Displays.** One-off resize = `session.resize`; its outcome is the `display_request_result` event (toast, and
   "Last resize" in the inspector). `monitor_layout_changed` fills "Remote monitors".
-- **Audio.** `audio.follow_focus`, `audio.pin.toggle`, `audio.mute_all`; each tile, the rail and the inspector show
+- **Audio.** `audio.follow_focus`, `audio.pin.toggle`, `audio.mute_all`; the desktop mixer also offers per-session gain and mixing. Each tile, the rail and the inspector show
   `Session.audio` (playing / muted and why / pinned / unsupported). Pinning an endpoint whose connection mode has
   no audio (VNC) is refused with core's reason and is not sent.
 - **Clipboard.** Nothing crosses a trust zone without an explicit action. A local copy is announced to the broker
@@ -209,7 +275,7 @@ Palette only: `workspace.layout.save`, `.revert`, `.export`, `endpoint.add`, `en
 `projection.stop`, `clipboard.copy_to_local`, `clipboard.local_offers.toggle`, `identity.review`,
 `input.hover_focus.toggle`, `input.modifiers.cycle`, `input.capabilities`, `view.high_contrast.toggle`,
 `view.reduced_motion.toggle`, `view.large_target.toggle`, `view.text.larger` / `.smaller`,
-`seamless.follow_remote.toggle`. `tile.move` is listed disabled (not implemented).
+`seamless.follow_remote.toggle`. `tile.move` opens a searchable destination picker. Save the layout to keep the exchange, or revert to undo it.
 Leader bindings, the palette, on-screen buttons and commands forwarded by remotewm-core all go through
 `ShellController::invoke`.
 
@@ -295,6 +361,20 @@ A session whose server identity is not trusted shows no remote pixels and receiv
 If core holds no pending decision the shell issues `session.reconnect` first and opens the review when core asks.
 
 ## Endpoints, gateways, companions
+
+Choose **Add endpoint → RemoteWM Host** and select an enrolled Host, or enter its address, port
+(default 47810) and one-time code. **Test and enrol** exchanges the code and pins the certificate.
+Review the granted scopes before choosing **Add and connect**.
+
+| View | Required scope | Result |
+| --- | --- | --- |
+| Application windows | `seamless` | Individual windows with no desktop connection |
+| Desktop | `stream` | The physical console through the native stream worker |
+| Both | `seamless` and `stream` | Application windows plus a virtual desktop for the console |
+
+The Host uses the signed-in console. Local users can see the actions. A Host entry has no RDP or VNC
+login profile. To keep an existing RDP or VNC connection, add the Host as a separate endpoint.
+If the console stream is unavailable, **Both** can still open application windows.
 
 `endpoint.add` / `endpoint.edit` (inspector `M`) open the same dialog. RDP endpoints have an optional **gateway**
 (host, port, its own user / domain and its own password: a second vault entry, never "the same credentials") and

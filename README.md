@@ -35,6 +35,13 @@ The `remotewm-win64` CI artifact contains the per-user x64 installer, `remotewm-
 installer may trigger a SmartScreen warning. See the [Windows packaging guide](packaging/windows/README.md) and
 [controller build instructions](docs/testing/windows-controller.md).
 
+### Connect a RemoteWM Host
+
+In **Add endpoint**, choose **RemoteWM Host**. Select an enrolled Host or enter its address and
+one-time code. Choose application windows, the desktop, or both according to the scopes the Host
+grants. In Desktop mode, open **Settings** on the taskbar for shortcuts, saved sessions, window
+rules and the performance overlay. See [Desktop controls](apps/shell/README.md#desktop-controls).
+
 ### Try the Linux demo
 
 Build the development image using the command above, then start the demo on a Linux desktop.
