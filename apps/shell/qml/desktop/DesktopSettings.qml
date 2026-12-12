@@ -67,8 +67,13 @@ FocusScope {
         required property bool checked
         signal toggled()
         width: body.width
-        height: 40
-        Label { text: parent.label; width: parent.width - 90; anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.Wrap }
+        objectName: "settingsToggle"
+        height: Math.max(40, caption.implicitHeight + 14)
+        Label {
+            id: caption
+            text: parent.label; width: parent.width - 90; anchors.verticalCenter: parent.verticalCenter
+            wrapMode: Text.Wrap
+        }
         MouseArea { anchors.fill: parent; onClicked: parent.toggled() }
         PillButton {
             text: parent.checked ? "On" : "Off"
@@ -83,7 +88,10 @@ FocusScope {
     Rectangle { anchors.fill: parent; color: Theme.scrim; MouseArea { anchors.fill: parent; onClicked: panel.close() } }
     Rectangle {
         id: card
-        width: Math.min(840, parent.width - 32); height: Math.min(610, parent.height - 40)
+        readonly property bool enlarged: settings.textScale > 1.3
+        readonly property real sideWidth: Math.min(width * 0.36, Math.max(176, Theme.fMd * 9))
+        width: Math.min(enlarged ? 1080 : 840, parent.width - 32)
+        height: Math.min(enlarged ? 800 : 610, parent.height - 40)
         anchors.centerIn: parent
         color: Theme.surface1; radius: Theme.radiusLg; border.color: Theme.lineStrong
         Accessible.role: Accessible.Dialog
@@ -96,40 +104,72 @@ FocusScope {
             onActiveFocusChanged: if (activeFocus)
                 afterControls.nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
         }
-        Label { x: 24; y: 20; width: parent.width - done.width - 60; text: "Settings  /  " + panel.pageTitle; font.pixelSize: Theme.fXl; font.bold: true }
+        Label {
+            x: 24; y: (62 - height) / 2; width: parent.width - done.width - 60
+            text: (card.enlarged ? "" : "Settings  /  ") + panel.pageTitle
+            font.pixelSize: Math.min(Theme.fXl, 32); font.bold: true
+        }
         PillButton { id: done; anchors.right: parent.right; anchors.margins: 20; y: 18; text: "Done"; keyHint: "Esc"; onActivated: panel.close() }
         Rectangle { x: 1; y: 62; width: parent.width - 2; height: 1; color: Theme.line }
-        Column {
-            x: 12; y: 78; spacing: card.height < 490 ? 1 : 4
-            Field {
-                id: filter; width: 176; label: "Find settings"; placeholder: "Search…"
-                input.objectName: "settingsSearch"
-                onAccepted: if (panel.results.length) {
-                    panel.page = panel.results[0][0]
-                    const first = body.nextItemInFocusChain(true)
-                    if (panel.containsItem(body, first)) first.forceActiveFocus()
+        Flickable {
+            id: sections
+            x: 12; y: 78; width: card.sideWidth; height: card.height - y - 12
+            contentWidth: width; contentHeight: sectionList.implicitHeight
+            clip: true; boundsBehavior: Flickable.StopAtBounds
+            Column {
+                id: sectionList
+                width: sections.width; spacing: card.height < 490 ? 1 : 4
+                Field {
+                    id: filter; width: sections.width; label: "Find settings"; placeholder: "Search…"
+                    input.onActiveFocusChanged: if (input.activeFocus) sections.contentY = 0
+                    input.objectName: "settingsSearch"
+                    onAccepted: if (panel.results.length) {
+                        panel.page = panel.results[0][0]
+                        const first = body.nextItemInFocusChain(true)
+                        if (panel.containsItem(body, first)) first.forceActiveFocus()
+                    }
+                }
+                Label { visible: !panel.results.length; text: "No matches"; color: Theme.textDim }
+                Repeater {
+                    model: panel.results
+                    Rectangle {
+                        required property var modelData
+                        width: sections.width
+                        height: Math.max(sectionName.implicitHeight + 8, Math.min(38, (card.height - 155) / 8 - parent.spacing))
+                        radius: Theme.radius
+                        onActiveFocusChanged: {
+                            if (!activeFocus) return
+                            if (y < sections.contentY) sections.contentY = y
+                            else if (y + height > sections.contentY + sections.height)
+                                sections.contentY = y + height - sections.height
+                        }
+                        activeFocusOnTab: true
+                        border.width: activeFocus ? 2 : 0
+                        border.color: Theme.local
+                        Keys.onReturnPressed: panel.page = modelData[0]
+                        Keys.onEnterPressed: panel.page = modelData[0]
+                        Keys.onSpacePressed: panel.page = modelData[0]
+                        color: panel.page === modelData[0] ? Theme.surface3 : nav.containsMouse ? Theme.surface2 : "transparent"
+                        Label {
+                            id: sectionName
+                            x: 12; width: parent.width - 24; anchors.verticalCenter: parent.verticalCenter
+                            text: modelData[1]; wrapMode: Text.Wrap
+                            color: panel.page === modelData[0] ? Theme.local : Theme.text
+                        }
+                        Accessible.role: Accessible.Button
+                        Accessible.name: modelData[1]
+                        Accessible.onPressAction: panel.page = modelData[0]
+                        MouseArea { id: nav; anchors.fill: parent; hoverEnabled: true; onClicked: panel.page = modelData[0] }
+                    }
                 }
             }
-            Label { visible: !panel.results.length; text: "No matches"; color: Theme.textDim }
-            Repeater {
-                model: panel.results
-                Rectangle {
-                    required property var modelData
-                    width: 176; height: Math.max(24, Math.min(38, (card.height - 155) / 8 - parent.spacing)); radius: Theme.radius
-                    activeFocusOnTab: true
-                    border.width: activeFocus ? 2 : 0
-                    border.color: Theme.local
-                    Keys.onReturnPressed: panel.page = modelData[0]
-                    Keys.onEnterPressed: panel.page = modelData[0]
-                    Keys.onSpacePressed: panel.page = modelData[0]
-                    color: panel.page === modelData[0] ? Theme.surface3 : nav.containsMouse ? Theme.surface2 : "transparent"
-                    Label { x: 12; anchors.verticalCenter: parent.verticalCenter; text: modelData[1]; color: panel.page === modelData[0] ? Theme.local : Theme.text }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: modelData[1]
-                    Accessible.onPressAction: panel.page = modelData[0]
-                    MouseArea { id: nav; anchors.fill: parent; hoverEnabled: true; onClicked: panel.page = modelData[0] }
-                }
-            }
+        }
+        Rectangle {
+            x: sections.x + sections.width + 4
+            y: sections.y + sections.visibleArea.yPosition * sections.height
+            width: 3; height: sections.visibleArea.heightRatio * sections.height; radius: 2
+            visible: sections.contentHeight > sections.height
+            color: Theme.textDim
         }
         Label {
             x: list.x; y: list.y; width: list.width
@@ -147,7 +187,8 @@ FocusScope {
         Flickable {
             id: list
             visible: panel.results.length > 0
-            x: 210; y: 78; width: parent.width - x - 24; height: parent.height - y - 48
+            x: sections.x + sections.width + 22; y: 78; width: parent.width - x - 24
+            height: parent.height - y - Math.max(48, feedback.height + 16, undo.visible ? undo.height + 20 : 0)
             clip: true; contentWidth: width; contentHeight: body.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
             Column {
@@ -170,7 +211,8 @@ FocusScope {
                     Toggle { label: "Performance overlay"; checked: !!desktop.settings.performance; onToggled: desktop.setSetting("performance", !checked) }
                     Toggle { label: "Use nearest-neighbour scaling"; checked: !!desktop.settings.nearestSampling; onToggled: desktop.setSetting("nearestSampling", !checked) }
                     Toggle { label: "Suggest a second window after snapping"; checked: !!desktop.settings.snapAssist; onToggled: desktop.setSetting("snapAssist", !checked) }
-                    Row {
+                    Flow {
+                        width: body.width
                         spacing: 8
                         PillButton { text: "Add connection"; onActivated: { panel.close(); shell.invoke("endpoint.add", {}) } }
                         PillButton { text: "First-run setup"; onActivated: { panel.close(); shell.invoke("onboarding.open", {}) } }
@@ -415,7 +457,8 @@ FocusScope {
                         onToggled: desktop.setSetting("preferNativeControls", !checked)
                     }
                     Toggle { label: "Compact window controls"; checked: !!desktop.settings.compactChrome; onToggled: desktop.setSetting("compactChrome", !checked) }
-                    Row {
+                    Flow {
+                        width: body.width
                         spacing: 8
                         PillButton { text: "Compact frames"; onActivated: { desktop.setSetting("titleHeight", 24); desktop.setSetting("borderWidth", 1) } }
                         PillButton { text: "Standard"; onActivated: { desktop.setSetting("titleHeight", 30); desktop.setSetting("borderWidth", 2) } }
@@ -426,23 +469,24 @@ FocusScope {
                     Toggle { label: "Show machine names on the taskbar"; checked: !!desktop.settings.showHostLabels; onToggled: desktop.setSetting("showHostLabels", !checked) }
                     Toggle { label: "Auto-hide the taskbar"; checked: !!desktop.settings.autoHideTaskbar; onToggled: desktop.setSetting("autoHideTaskbar", !checked) }
                     Toggle { label: "Taskbar at top"; checked: desktop.settings.taskbarPosition === "top"; onToggled: desktop.setSetting("taskbarPosition", checked ? "bottom" : "top") }
-                    Row {
+                    Flow {
+                        width: body.width
                         spacing: 8
                         PillButton { text: "Smaller text"; onActivated: settings.textScale -= 0.1 }
-                        Label { anchors.verticalCenter: parent.verticalCenter; text: Math.round(settings.textScale * 100) + "%" }
+                        Label { text: Math.round(settings.textScale * 100) + "%" }
                         PillButton { text: "Larger text"; onActivated: settings.textScale += 0.1 }
                     }
                 }
                 Column {
                     visible: panel.page === "shortcuts"; spacing: 10
-                    Label { text: "Enter a shortcut such as Meta+F, then press Enter."; color: Theme.textDim; width: body.width }
+                    Label { text: "Enter a shortcut such as Meta+F, then press Enter."; wrapMode: Text.Wrap; color: Theme.textDim; width: body.width }
                     PillButton { text: "Restore defaults"; onActivated: { desktop.resetBindings(); panel.message = "Default shortcuts restored." } }
                     Repeater {
                         model: panel.page === "shortcuts" ? desktop.keymap : []
                         Row {
                             required property var modelData
                             required property int index
-                            Label { width: body.width - 210; text: modelData.title; anchors.verticalCenter: parent.verticalCenter }
+                            Label { width: body.width - 210; text: modelData.title; wrapMode: Text.Wrap }
                             Field {
                                 width: 202; text: modelData.keys
                                 label: "Shortcut"
@@ -482,12 +526,13 @@ FocusScope {
                     }
                     Repeater {
                         model: Object.keys(desktop.sessions)
-                        Row {
+                        Flow {
                             required property string modelData
-                            spacing: 8
+                            width: body.width; spacing: 8
                             Label {
-                                width: body.width - startup.width - restoreButton.width - removeButton.width - 24
-                                text: modelData; anchors.verticalCenter: parent.verticalCenter
+                                readonly property real space: body.width - startup.width - restoreButton.width - removeButton.width - 24
+                                width: space < 150 ? body.width : space
+                                text: modelData
                                 wrapMode: Text.WrapAnywhere
                             }
                             PillButton {
@@ -521,8 +566,9 @@ FocusScope {
                         Row {
                             required property string modelData
                             readonly property var rule: desktop.rules[modelData] || ({})
-                            Label { width: body.width - 105; anchors.verticalCenter: parent.verticalCenter; text: rule.app + " · " + rule.host + " · Desktop " + (rule.desktop + 1) + " · Display " + (rule.display + 1) }
+                            Label { width: body.width - removeRuleButton.width - 12; wrapMode: Text.Wrap; text: rule.app + " · " + rule.host + " · Desktop " + (rule.desktop + 1) + " · Display " + (rule.display + 1) }
                             PillButton {
+                                id: removeRuleButton
                                 text: "Remove"; Accessible.name: "Remove rule for " + parent.rule.app
                                 onActivated: { panel.message = "Rule removed."; desktop.removeRule(modelData) }
                             }
@@ -531,7 +577,7 @@ FocusScope {
                 }
                 Column {
                     visible: panel.page === "clipboard"; spacing: 12
-                    Field { id: search; width: body.width; label: "Search remote copies by machine, zone or time" }
+                    Field { id: search; width: body.width; label: "Search clipboard"; placeholder: "Machine, format, zone or time" }
                     Label {
                         width: body.width; wrapMode: Text.Wrap; color: Theme.textDim
                         text: "Choose Copy here to put an item on this computer’s clipboard. Older items may expire."
@@ -545,8 +591,9 @@ FocusScope {
                             readonly property string summary: [modelData.time, modelData.format, modelData.source, modelData.zone,
                                 modelData.bytes ? modelData.bytes + " B" : ""].filter(Boolean).join("  ·  ")
                             visible: summary.toLowerCase().includes(search.text.trim().toLowerCase())
-                            Label { width: body.width - 110; anchors.verticalCenter: parent.verticalCenter; text: parent.summary }
+                            Label { width: body.width - copyButton.width - 10; wrapMode: Text.Wrap; text: parent.summary }
                             PillButton {
+                                id: copyButton
                                 text: "Copy here"
                                 onActivated: {
                                     if (backend.invokeCommand("clipboard.copy_to_local", {offer: modelData.id}))
@@ -585,9 +632,10 @@ FocusScope {
             onActiveFocusChanged: if (activeFocus) done.forceActiveFocus(Qt.TabFocusReason)
         }
         Label {
+            id: feedback
             objectName: "settingsFeedback"
             x: list.x; width: list.width - (undo.visible ? undo.width + 8 : 0)
-            y: parent.height - 24 - height / 2; text: panel.message; color: Theme.local
+            y: parent.height - Math.max(24 + height / 2, height + 8); text: panel.message; color: Theme.local
             wrapMode: Text.Wrap; maximumLineCount: 2
         }
     }

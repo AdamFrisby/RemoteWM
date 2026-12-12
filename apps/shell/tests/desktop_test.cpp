@@ -1476,6 +1476,38 @@ TEST(DesktopUi, SettingsFiltersAndKeepsKeyboardFocusInside) {
     EXPECT_FALSE(panel->isVisible());
 }
 
+TEST(DesktopUi, SettingsRowsFitLargeTextAtSmallWindowSizes) {
+    const auto desk = topology({QRect(0, 0, 720, 480)});
+    Ui ui(desk);
+    ui.settings.setTextScale(1.8);
+    auto* theme = ui.engine.singletonInstance<QObject*>("RemoteWM.Shell", "Theme");
+    ASSERT_TRUE(theme);
+    theme->setProperty("textScale", ui.settings.textScale());
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    auto* window = ui.windows->windowForDisplay(ui.shell.uiDisplay());
+    ASSERT_TRUE(window);
+    ASSERT_TRUE(ui.shell.invoke("desktop.settings"));
+    spin(60);
+    auto* panel = Ui::named(window->contentItem(), "desktopSettings");
+    ASSERT_TRUE(panel);
+    auto* toggle = Ui::named(panel, "settingsToggle");
+    ASSERT_TRUE(toggle);
+    int checked = 0;
+    bool wrapped = false;
+    for (auto* item : toggle->parentItem()->childItems()) {
+        if (item->objectName() != "settingsToggle" || !item->isVisible()) continue;
+        ++checked;
+        wrapped |= item->height() > 48;
+        for (auto* child : item->childItems()) {
+            EXPECT_GE(child->y(), -1);
+            EXPECT_LE(child->y() + child->height(), item->height() + 1);
+        }
+    }
+    EXPECT_GE(checked, 5);
+    EXPECT_TRUE(wrapped);
+}
+
 TEST(DesktopUi, OverviewDropMovesWindowToAnotherDisplay) {
     auto desk = topology({QRect(0, 0, 1600, 900), QRect(1600, 0, 1280, 800)});
     desk.displays[1].scale = 1.5;
