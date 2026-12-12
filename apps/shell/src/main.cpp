@@ -859,6 +859,7 @@ int main(int argc, char** argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("workspace"), &workspace);
     engine.rootContext()->setContextProperty(QStringLiteral("shell"), &shell);
     engine.rootContext()->setContextProperty(QStringLiteral("desktop"), &desktop);
+    engine.rootContext()->setContextProperty(QStringLiteral("openWith"), &openWith);
     engine.rootContext()->setContextProperty(QStringLiteral("transfers"), &transfers);
     DesktopController::installImageProvider(&engine);
     engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);

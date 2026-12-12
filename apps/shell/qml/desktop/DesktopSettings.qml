@@ -11,7 +11,7 @@ Item {
     readonly property string machineIds: page === "machines" || page === "audio"
         ? Object.keys(backend.endpointsById).sort().join("|") : ""
     readonly property var pages: [
-        ["settings", "General", "startup login leader focus performance scaling snap setup"],
+        ["settings", "General", "startup login leader focus performance scaling snap setup open with files links browser associations"],
         ["machines", "Machines", "connection troubleshoot retry sign in wake host identity add edit"],
         ["appearance", "Appearance", "theme motion contrast labels native controls taskbar position auto-hide"],
         ["shortcuts", "Shortcuts", "keyboard bindings keys"],
@@ -96,6 +96,13 @@ Item {
                 width: list.width; spacing: 8
                 Column {
                     visible: panel.page === "settings"
+                    Toggle {
+                        label: "Offer RemoteWM in Open With for files and web links"
+                        visible: typeof openWith !== "undefined"
+                        checked: visible && openWith.registered
+                        onToggled: panel.message = openWith.setRegistered(!checked)
+                            ? "Updated Open With. Your default apps are unchanged." : "Could not update Open With."
+                    }
                     Toggle { label: "Start shell at login"; visible: typeof onboarding !== "undefined"; checked: visible && onboarding.startAtLogin; onToggled: if (!onboarding.setStartAtLogin(!checked)) panel.message = "Could not update startup preferences." }
                     Toggle { label: "Global Leader shortcut"; checked: settings.globalLeader; onToggled: settings.globalLeader = !checked }
                     Toggle { label: "Focus tiles on hover"; checked: settings.hoverFocus; onToggled: settings.hoverFocus = !checked }
