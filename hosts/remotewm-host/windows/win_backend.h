@@ -41,6 +41,7 @@
 namespace remotewm::host::win {
 
 class Tray;
+class WindowCapture;
 
 class WinBackend : public HostBackend {
 public:
@@ -77,6 +78,7 @@ public:
     seamless::HostStats hostStats() override;
     CpuTimes cpuTimes() override;
 
+    void stopWindowCapture() override;
     std::optional<CapturedWindow> captureWindow(const seamless::RemoteWindow& w) override;
     std::optional<seamless::CursorImage> cursorImage(std::uint32_t knownSerial) override;
 
@@ -141,6 +143,7 @@ private:
     DWORD selfPid_ = 0;
     AppCatalogue catalogue_;
     SyntheticLoad load_;
+    std::unique_ptr<WindowCapture> accelerated_;
     // capture scratch
     HDC memDc_ = nullptr;
     HBITMAP dib_ = nullptr;

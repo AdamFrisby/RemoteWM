@@ -11,6 +11,7 @@
 
 #include "remotewm/base/log.h"
 #include "tray.h"
+#include "window_capture.h"
 
 using namespace remotewm::seamless;
 
@@ -134,6 +135,9 @@ WinBackend::WinBackend() {
     wakeEvent_ = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
     netEvent_ = ::WSACreateEvent();
     selfPid_ = ::GetCurrentProcessId();
+    wchar_t setting[8]{};
+    if (::GetEnvironmentVariableW(L"REMOTEWM_WINDOWS_CAPTURE", setting, 8) == 3 && !_wcsicmp(setting, L"wgc"))
+        accelerated_ = makeWindowCapture();
     selfIntegrity_ = integrityOfProcess(::GetCurrentProcess());
 }
 
@@ -192,6 +196,7 @@ void WinBackend::onWinEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild)
 }
 
 void WinBackend::wait(std::span<const WaitSocket> sockets, int timeoutMs) {
+    if (accelerated_) accelerated_->expire();
     for (const auto& s : sockets)
         ::WSAEventSelect(static_cast<SOCKET>(s.socket), netEvent_, FD_READ | FD_CLOSE | (s.write ? FD_WRITE : 0));
     // Window events arrive as messages (out-of-context WinEvent hooks) and are handled by the pump below.
@@ -602,6 +607,10 @@ HostStats WinBackend::hostStats() {
 
 // ---- capture --------------------------------------------------------------------------------------------
 
+void WinBackend::stopWindowCapture() {
+    if (accelerated_) accelerated_->stop();
+}
+
 std::optional<CapturedWindow> WinBackend::captureWindow(const RemoteWindow& w) {
     const HWND h = hwndOf(w);
     if (!liveTopLevel(h) || ::IsIconic(h) || !::IsWindowVisible(h)) return std::nullopt;
@@ -613,6 +622,9 @@ std::optional<CapturedWindow> WinBackend::captureWindow(const RemoteWindow& w) {
     const int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
     const int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
     if (ww <= 0 || wh <= 0 || cw <= 0 || ch <= 0 || ww > 8192 || wh > 8192) return std::nullopt;
+    if (accelerated_ && w.state.focused && !w.state.overrideRedirect && h == ::GetForegroundWindow()) {
+        if (auto frame = accelerated_->read(h, wr, tl, cw, ch)) return frame;
+    }
     if (!memDc_) memDc_ = ::CreateCompatibleDC(nullptr);
     if (ww > dibW_ || wh > dibH_) {
         if (dib_) ::DeleteObject(dib_);
@@ -629,6 +641,14 @@ std::optional<CapturedWindow> WinBackend::captureWindow(const RemoteWindow& w) {
         if (!dib_) { dibW_ = dibH_ = 0; return std::nullopt; }
         ::SelectObject(memDc_, dib_);
     }
+    const bool layeredPopup = w.state.overrideRedirect && (::GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED);
+    if (layeredPopup) {
+        // Layered windows can leave their transparent border untouched in a reused DIB.
+        ::GdiFlush();
+        for (int row = 0; row < wh; ++row)
+            std::memset(static_cast<std::uint8_t*>(dibBits_) + static_cast<std::size_t>(row) * dibW_ * 4, 0,
+                        static_cast<std::size_t>(ww) * 4);
+    }
     if (!::PrintWindow(h, memDc_, PW_RENDERFULLCONTENT)) return std::nullopt;
     ::GdiFlush();
     const int ox = tl.x - wr.left, oy = tl.y - wr.top;
@@ -642,6 +662,19 @@ std::optional<CapturedWindow> WinBackend::captureWindow(const RemoteWindow& w) {
     for (int y = 0; y < ch; ++y)
         std::memcpy(out.bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(cw) * 4,
                     base + static_cast<std::size_t>(oy + y) * stride + static_cast<std::size_t>(ox) * 4, static_cast<std::size_t>(cw) * 4);
+    if (layeredPopup) {
+        bool visible = false;
+        bool premultiplied = true;
+        for (std::size_t i = 0; i < out.bgra.size(); i += 4) {
+            const auto a = out.bgra[i + 3];
+            visible |= a != 0;
+            if (std::max({out.bgra[i], out.bgra[i + 1], out.bgra[i + 2]}) > a) {
+                premultiplied = false;
+                break;
+            }
+        }
+        out.premultipliedAlpha = visible && premultiplied;
+    }
     return out;
 }
 
