@@ -4,6 +4,8 @@
 
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QNetworkInterface>
+#include <QUdpSocket>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -13,6 +15,7 @@
 #include "demo_backend.h"
 #include "desktop_controller.h"
 #include "fake_backend.h"
+#include "remotewm/base/host_announcement.h"
 #include "remotewm/input/keymap.h"
 #include "shell_controller.h"
 #include "shell_settings.h"
@@ -158,6 +161,46 @@ TEST(Desktop, RowsCarryTheContractAndNewWindowsCascade) {
     EXPECT_EQ(r.backend.tiers.value("b"), "focused");
     EXPECT_EQ(r.backend.tiers.value("a"), "visible");
     EXPECT_EQ(r.desktop->workArea(0), QRectF(0, 0, 1920, 1080 - kBar));
+}
+
+TEST(Desktop, NearbyHostsRequireOptInAndStopWhenShielded) {
+    FakeBackend backend;
+    EXPECT_FALSE(backend.listeningForHosts());
+    ASSERT_TRUE(backend.nearbyHosts().isEmpty());
+    backend.setShield(true);
+    EXPECT_FALSE(backend.listenForHosts(true));
+    backend.setShield(false);
+    if (!backend.listenForHosts(true))
+        GTEST_SKIP() << "UDP unavailable";
+    EXPECT_TRUE(backend.listeningForHosts());
+    // Send only to this machine, never broadcast a test service.
+    for (const auto& iface : QNetworkInterface::allInterfaces()) {
+        if (!iface.flags().testFlag(QNetworkInterface::IsUp) || iface.flags().testFlag(QNetworkInterface::IsLoopBack))
+            continue;
+        for (const auto& entry : iface.addressEntries()) {
+            auto local = entry.ip();
+            if (local.protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() <= 0 ||
+                local == entry.broadcast() || local.isLoopback()) continue;
+            QUdpSocket sender;
+            if (!sender.bind(local)) continue;
+            const auto packet = QByteArray::fromStdString(remotewm::discovery::announcement(17777));
+            for (int i = 0; i < 2; ++i)
+                ASSERT_EQ(sender.writeDatagram(packet, local, remotewm::discovery::kPort), packet.size());
+            spin(100);
+            int matches = 0;
+            for (const auto& row : backend.nearbyHosts()) {
+                auto item = row.toMap();
+                if (item.value("address") == local.toString() && item.value("port").toInt() == 17777)
+                    ++matches;
+            }
+            EXPECT_EQ(matches, 1);
+            break;
+        }
+        if (!backend.nearbyHosts().isEmpty()) break;
+    }
+    backend.setShield(true);
+    EXPECT_FALSE(backend.listeningForHosts());
+    EXPECT_TRUE(backend.nearbyHosts().isEmpty());
 }
 
 TEST(Desktop, MovingAFrameIsLocalOnly) {

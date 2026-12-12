@@ -5,6 +5,7 @@
 // No call here may block on the network (design §20.2).
 #pragma once
 #include <QObject>
+#include <QUdpSocket>
 #include <QRect>
 #include <QSize>
 #include <QVariantList>
@@ -89,6 +90,8 @@ class ShellBackend : public QObject {
     // "demo" | "connecting" | "connected" | "lost"
     Q_PROPERTY(QString coreState READ coreState NOTIFY coreStateChanged)
     // companion / relay (enrolled with a one-time code): id, name, address, fingerprint, scopes[], companionName
+    Q_PROPERTY(QVariantList nearbyHosts READ nearbyHosts NOTIFY nearbyHostsChanged)
+    Q_PROPERTY(bool listeningForHosts READ listeningForHosts NOTIFY nearbyHostsChanged)
     Q_PROPERTY(QVariantList companions READ companions NOTIFY companionsChanged)
     // enrolState: state("" | busy | ok | failed), message, missingScopes[] — never the code
     Q_PROPERTY(QVariantMap enrolState READ enrolState NOTIFY enrolStateChanged)
@@ -105,6 +108,9 @@ public:
     QVariantMap audio() const { return m_audio; }
     QString coreState() const { return m_coreState; }
     QVariantMap identityPrompt() const { return m_identityPrompt; }
+    QVariantList nearbyHosts() const { return m_nearbyHosts; }
+    bool listeningForHosts() const { return m_discovery != nullptr; }
+    Q_INVOKABLE bool listenForHosts(bool enabled);
     QVariantList companions() const { return m_companions; }
     QVariantMap enrolState() const { return m_enrolState; }
     Q_INVOKABLE QVariantMap endpoint(const QString& id) const { return m_endpointsById.value(id).toMap(); }
@@ -318,6 +324,7 @@ signals:
     void audioChanged();
     void coreStateChanged();
     void identityPromptChanged();
+    void nearbyHostsChanged();
     void companionsChanged();
     void enrolStateChanged();
     void hostStatsChanged();
@@ -359,6 +366,8 @@ private:
     std::vector<WorkspaceInfo> m_memoryVariants;  // default saveWorkspaceVariant() storage
     QVariantList m_backendWindowRows, m_extraWindowRows;
     QVariantMap m_endpointsById, m_clipboardOffer, m_audio, m_identityPrompt, m_enrolState;
+    QUdpSocket* m_discovery = nullptr;
+    QVariantList m_nearbyHosts;
     QVariantList m_companions;
     QString m_coreState;
     bool m_shielded = false;

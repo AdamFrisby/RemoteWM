@@ -1,8 +1,72 @@
 #include "shell_backend.h"
 
+#include <QNetworkDatagram>
+#include <QNetworkInterface>
+#include <QTimer>
 #include <algorithm>
 
-ShellBackend::ShellBackend(QObject* parent) : QObject(parent) {}
+#include "remotewm/base/host_announcement.h"
+
+ShellBackend::ShellBackend(QObject* parent) : QObject(parent) {
+    connect(this, &ShellBackend::shieldedChanged, this, [this] { listenForHosts(false); });
+}
+
+bool ShellBackend::listenForHosts(bool enabled) {
+    if (m_discovery) {
+        m_discovery->close();
+        m_discovery->deleteLater();
+        m_discovery = nullptr;
+    }
+    m_nearbyHosts.clear();
+    if (!enabled || shielded()) {
+        emit nearbyHostsChanged();
+        return !enabled;
+    }
+    auto* socket = new QUdpSocket(this);
+    if (!socket->bind(QHostAddress::AnyIPv4, remotewm::discovery::kPort, QUdpSocket::ShareAddress)) {
+        socket->deleteLater();
+        emit nearbyHostsChanged();
+        return false;
+    }
+    m_discovery = socket;
+    QList<QNetworkAddressEntry> networks;
+    for (const auto& iface : QNetworkInterface::allInterfaces()) {
+        if (!iface.flags().testFlag(QNetworkInterface::IsUp) || iface.flags().testFlag(QNetworkInterface::IsLoopBack))
+            continue;
+        for (const auto& entry : iface.addressEntries())
+            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol && entry.prefixLength() > 0)
+                networks.push_back(entry);
+    }
+    // Passive, time-limited listening only. Never connect to, name or trust a machine from an announcement.
+    connect(socket, &QUdpSocket::readyRead, this, [this, socket, networks] {
+        if (socket != m_discovery)
+            return;
+        bool changed = false;
+        for (int budget = 32; budget && socket->hasPendingDatagrams(); --budget) {
+            const auto packet = socket->receiveDatagram(32);
+            const auto address = packet.senderAddress();
+            const auto port = remotewm::discovery::advertisedPort(packet.data().toStdString());
+            if (!port || m_nearbyHosts.size() >= 12 || address.isLoopback() || address.isMulticast() ||
+                !std::any_of(networks.cbegin(), networks.cend(), [&](const auto& net) {
+                    return address != net.broadcast() && address.isInSubnet(net.ip(), net.prefixLength());
+                }))
+                continue;
+            const QVariantMap row{{QStringLiteral("address"), address.toString()}, {QStringLiteral("port"), *port}};
+            if (!m_nearbyHosts.contains(row)) {
+                m_nearbyHosts.append(row);
+                changed = true;
+            }
+        }
+        if (changed)
+            emit nearbyHostsChanged();
+    });
+    QTimer::singleShot(30000, socket, [this, socket] {
+        if (m_discovery == socket)
+            listenForHosts(false);
+    });
+    emit nearbyHostsChanged();
+    return true;
+}
 
 void ShellBackend::syncEndpoints(const QVariantList& rows) {
     QVariantMap byId;
