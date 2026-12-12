@@ -109,6 +109,31 @@ TEST(CaptureManager, TiersPaceAndPausedWindowsAreNotCaptured) {
     EXPECT_EQ(fake.captures.load(), before);
 }
 
+TEST(CaptureManager, QuietVisibleWindowBacksOffAndInteractiveRecoversImmediately) {
+    test::FakeBackend fake;
+    fake.caps.cursor = false;
+    RemoteWindow w;
+    w.id = 8;
+    w.rect = {0, 0, 64, 64};
+    fake.putWindow(w);
+    CaptureManager cm(fake);
+    cm.addConsumer(1, PixelEncoding::Zlib);
+    cm.sync({{8, w}});
+    ASSERT_TRUE(cm.setTier(1, 8, StreamTier::Visible));
+    std::string out;
+    for (int i = 1; i <= 18; ++i) {
+        out.clear();
+        cm.pump(1, i * 500, out, 1u << 30);
+    }
+    EXPECT_EQ(cm.timeoutMs(1, 9000), 250);
+    ASSERT_TRUE(cm.setTier(1, 8, StreamTier::Interactive));
+    EXPECT_LE(cm.timeoutMs(1, 9000), 17);
+    fake.paint(8, Rect{0, 0, 12, 12}, 0xffffffff);
+    out.clear();
+    cm.pump(1, 9020, out, 1u << 30);
+    EXPECT_FALSE(out.empty());
+}
+
 TEST(Image, PngRoundTripHeaderAndFit) {
     Image img{3, 2, std::vector<std::uint8_t>(3 * 2 * 4, 0x7f)};
     const auto png = encodePng(img);

@@ -148,6 +148,7 @@ public:
     // ---- capture --------------------------------------------------------------------------------------------
     // The window's current client-area pixels, or nullopt when they cannot be read right now (minimised,
     // being destroyed, a protected window).
+    virtual void stopWindowCapture() {}
     virtual std::optional<CapturedWindow> captureWindow(const seamless::RemoteWindow& w) = 0;
     // The current pointer image when its serial differs from `knownSerial` (premultiplied B,G,R,A).
     virtual std::optional<seamless::CursorImage> cursorImage(std::uint32_t knownSerial) = 0;

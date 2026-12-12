@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <chrono>
 
 using namespace remotewm::seamless;
 
@@ -33,7 +34,10 @@ void CaptureManager::addConsumer(ConsumerId id, PixelEncoding encoding) {
 void CaptureManager::removeConsumer(ConsumerId id) {
     if (consumers_.erase(id) == 0) return;
     for (auto& [_, w] : wins_) w.views.erase(id);
-    if (consumers_.empty()) wins_.clear();  // nobody watches: forget every buffer
+    if (consumers_.empty()) {
+        backend_.stopWindowCapture();
+        wins_.clear();
+    }
 }
 
 void CaptureManager::stop() { while (!consumers_.empty()) removeConsumer(consumers_.begin()->first); }
@@ -81,6 +85,8 @@ bool CaptureManager::setTier(ConsumerId id, RemoteWindowId window, StreamTier ti
         v->second.full = true;     // raised from Paused: resend everything
         v->second.lastPoll = 0;
     }
+    if (v->second.tier != tier)
+        v->second.quietPolls = 0;
     v->second.tier = tier;
     return true;
 }
@@ -97,7 +103,12 @@ bool CaptureManager::refresh(ConsumerId id, RemoteWindowId window) {
 
 std::uint32_t CaptureManager::intervalMs(const Win& w, const View& v) const {
     const std::uint32_t fps = maxFramesPerSecond(v.tier, w.focusedOrPopup);
-    return fps == 0 ? 0 : std::max<std::uint32_t>(1, 1000 / fps);
+    if (fps == 0) return 0;
+    const auto base = std::max<std::uint32_t>(1, 1000 / fps);
+    // Back off only idle background windows. A focus change or refresh immediately restores normal pacing.
+    if (v.full || w.focusedOrPopup || v.tier == StreamTier::Interactive || v.quietPolls < 8)
+        return base;
+    return std::max(base, v.quietPolls >= 16 ? 250u : 125u);
 }
 
 bool CaptureManager::due(const Win& w, const View& v, std::uint64_t now, std::uint64_t* at) const {
@@ -272,7 +283,13 @@ void CaptureManager::pump(ConsumerId id, std::uint64_t now, std::string& out, st
     }
     // Longest-waiting first, so a byte budget never starves the same windows.
     std::sort(ready.begin(), ready.end(), [](const auto& a, const auto& b) { return a.second->lastPoll < b.second->lastPoll; });
+    // Return to the engine to drain pending input between expensive captures. Unserved
+    // windows keep their old deadline and remain first in line on the next iteration.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
+    bool attempted = false;
     for (auto& [w, v] : ready) {
+        if (attempted && std::chrono::steady_clock::now() >= deadline) break;
+        attempted = true;
         if (out.size() >= budget) break;
         v->lastPoll = now;
         // Another consumer's capture from the last few ms is as good as a new one.
@@ -282,6 +299,7 @@ void CaptureManager::pump(ConsumerId id, std::uint64_t now, std::string& out, st
             v->full = true;
         }
         const bool anything = v->full || std::find(v->dirty.begin(), v->dirty.end(), 1) != v->dirty.end();
+        v->quietPolls = anything ? 0u : std::min(v->quietPolls + 1, 16u);
         if (anything) send(*w, *v, consumer, out);
     }
 }

@@ -54,6 +54,7 @@ private:
         bool full = true;                 // next frame is a keyframe
         std::vector<std::uint8_t> dirty;  // per tile: changed since this consumer's last frame
         seamless::StreamTier tier = seamless::StreamTier::Auto;
+        unsigned quietPolls = 0;
         std::uint64_t lastPoll = 0;       // last time this consumer looked at the window
     };
     struct Win {
