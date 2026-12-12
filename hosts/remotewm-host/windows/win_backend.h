@@ -56,7 +56,7 @@ public:
     BackendCapabilities capabilities() const override;
     void wait(std::span<const WaitSocket> sockets, int timeoutMs) override;
     void wake() override;
-    bool takeWindowsChanged() override { return changed_.exchange(false); }
+    bool takeWindowsChanged() override;
     bool quitRequested() override { return quit_.load(); }
     void requestQuit() { quit_ = true; wake(); }
 
@@ -65,6 +65,8 @@ public:
 
     std::string focus(const seamless::RemoteWindow& w) override;
     std::string raise(const seamless::RemoteWindow& w) override;
+    std::string setAppVolume(const seamless::RemoteWindow& w, int percent) override;
+    std::string muteApp(const seamless::RemoteWindow& w, bool mute) override;
     std::string close(const seamless::RemoteWindow& w) override;
     std::string minimise(const seamless::RemoteWindow& w) override;
     std::string maximise(const seamless::RemoteWindow& w) override;
@@ -137,6 +139,10 @@ private:
     std::unique_ptr<Tray> tray_;
     std::function<std::string()> enrolHandler_;
     POINT origin_{0, 0};  // virtual screen top-left in screen coordinates
+    struct Playback { int level = 0; bool muted = true; };
+    std::map<DWORD, Playback> playback_;
+    std::uint64_t nextPlaybackPoll_ = 0;
+    std::string controlPlayback(const seamless::RemoteWindow& w, int level, bool mute);
     std::map<DWORD, ProcInfo> procs_;
     std::map<HWND, WinCache> cache_;
     DWORD selfIntegrity_ = 0;

@@ -57,6 +57,7 @@ struct WaitSocket {
 
 // Static facts about the backend; read once when the engine starts (and for every hello).
 struct BackendCapabilities {
+    bool appAudio = false;
     // Window requests that exist on this platform (the hello caps are derived from these).
     bool focus = false, raise = false, close = false, minimise = false, moveResize = false;
     bool nativeMaximise = false;  // maximise() / restore() map to the platform's own maximised state
@@ -123,6 +124,8 @@ public:
     // ---- window requests (window = an entry of the last snapshot) -----------------------------------------
     virtual std::string focus(const seamless::RemoteWindow& w) = 0;     // also un-minimises
     virtual std::string raise(const seamless::RemoteWindow& w) = 0;
+    virtual std::string setAppVolume(const seamless::RemoteWindow&, int) { return "unsupported"; }
+    virtual std::string muteApp(const seamless::RemoteWindow&, bool) { return "unsupported"; }
     virtual std::string close(const seamless::RemoteWindow& w) = 0;     // polite close only, never kill
     virtual std::string minimise(const seamless::RemoteWindow& w) = 0;
     virtual std::string maximise(const seamless::RemoteWindow& w) = 0;  // native maximise (nativeMaximise)

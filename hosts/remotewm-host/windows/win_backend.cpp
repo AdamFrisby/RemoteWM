@@ -1,6 +1,9 @@
 #include "win_backend.h"
 
+#include <audiopolicy.h>
 #include <bit>
+#include <mmdeviceapi.h>
+#include <wrl/client.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 
@@ -129,6 +132,33 @@ std::uint32_t keysymToCodepoint(std::uint32_t ks) {
     return 0;
 }
 
+template <class Visit>
+bool visitPlayback(Visit visit) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IMMDeviceEnumerator> devices;
+    ComPtr<IMMDevice> output;
+    ComPtr<IAudioSessionManager2> manager;
+    ComPtr<IAudioSessionEnumerator> sessions;
+    int count = 0;
+    if (FAILED(::CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(devices.GetAddressOf()))) ||
+        FAILED(devices->GetDefaultAudioEndpoint(eRender, eMultimedia, &output)) ||
+        FAILED(output->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+                                reinterpret_cast<void**>(manager.GetAddressOf()))) ||
+        FAILED(manager->GetSessionEnumerator(&sessions)) || FAILED(sessions->GetCount(&count)))
+        return false;
+    for (int i = 0; i < count; ++i) {
+        ComPtr<IAudioSessionControl> session;
+        ComPtr<IAudioSessionControl2> owner;
+        ComPtr<ISimpleAudioVolume> volume;
+        DWORD audioPid = 0;
+        if (FAILED(sessions->GetSession(i, &session)) || FAILED(session.As(&owner)) ||
+            owner->GetProcessId(&audioPid) != S_OK || !audioPid || FAILED(session.As(&volume))) continue;
+        visit(audioPid, volume.Get());
+    }
+    return true;
+}
+
 }  // namespace
 
 WinBackend::WinBackend() {
@@ -182,6 +212,7 @@ BackendCapabilities WinBackend::capabilities() const {
     BackendCapabilities c;
     c.focus = c.raise = c.close = c.minimise = c.moveResize = c.nativeMaximise = true;
     c.fullscreen = false;
+    c.appAudio = true;
     c.capture = true;
     c.cursor = true;
     c.input = true;
@@ -274,6 +305,10 @@ Rect WinBackend::workArea() {
     return Rect{r.left - origin_.x, r.top - origin_.y, r.right - r.left, r.bottom - r.top};
 }
 
+bool WinBackend::takeWindowsChanged() {
+    return changed_.exchange(false) || nowMs() >= nextPlaybackPoll_;
+}
+
 DesktopSnapshot WinBackend::snapshot() {
     origin_ = POINT{::GetSystemMetrics(SM_XVIRTUALSCREEN), ::GetSystemMetrics(SM_YVIRTUALSCREEN)};
     DesktopSnapshot s;
@@ -284,6 +319,20 @@ DesktopSnapshot WinBackend::snapshot() {
     const HWND fg = ::GetForegroundWindow();
     const std::uint64_t now = nowMs();
     catalogue_.refresh();
+    if (now >= nextPlaybackPoll_) {
+        nextPlaybackPoll_ = now + 1000;
+        playback_.clear();
+        visitPlayback([&](DWORD pid, ISimpleAudioVolume* volume) {
+            float gain = 0;
+            BOOL muted = FALSE;
+            if (FAILED(volume->GetMasterVolume(&gain)) || FAILED(volume->GetMute(&muted))) return;
+            if (!(gain >= 0 && gain <= 1)) return;
+            // A process may own multiple sessions. Show the highest level, and mute only if all are muted.
+            auto& item = playback_[pid];
+            item.level = std::max(item.level, static_cast<int>(gain * 100.f + .5f));
+            item.muted = item.muted && muted;
+        });
+    }
 
     struct Cand { HWND h; bool managed; std::wstring cls; DWORD pid; };
     std::vector<Cand> cands;
@@ -338,6 +387,10 @@ DesktopSnapshot WinBackend::snapshot() {
                 if (inner) { pid = inner; pi = &procInfo(inner); }
             }
         w.pid = pid;
+        if (auto session = playback_.find(pid); session != playback_.end()) {
+            w.volumePercent = session->second.level;
+            w.audioMuted = session->second.muted;
+        }
         w.appId = w.wmClass = pi->exeName;
         w.wmInstance = toUtf8(c.cls);
         const LONG_PTR style = ::GetWindowLongPtrW(h, GWL_STYLE), ex = ::GetWindowLongPtrW(h, GWL_EXSTYLE);
@@ -477,6 +530,36 @@ std::string WinBackend::raise(const RemoteWindow& w) {
     if (!liveTopLevel(h)) return "not_found";
     ::SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     return {};
+}
+
+// Change only render sessions owned by this live window's process. The controller never supplies a PID.
+std::string WinBackend::muteApp(const RemoteWindow& w, bool mute) {
+    return controlPlayback(w, -1, mute);
+}
+
+std::string WinBackend::setAppVolume(const RemoteWindow& w, int percent) {
+    if (percent < 0 || percent > 100) return "invalid_volume";
+    return controlPlayback(w, percent, false);
+}
+
+std::string WinBackend::controlPlayback(const RemoteWindow& w, int level, bool mute) {
+    const HWND h = hwndOf(w);
+    DWORD pid = 0;
+    if (!liveTopLevel(h) || !::GetWindowThreadProcessId(h, &pid) || !pid || pid == selfPid_) return "not_found";
+    if (pid != w.pid) {
+        const HWND child = ::FindWindowExW(h, nullptr, L"Windows.UI.Core.CoreWindow", nullptr);
+        if (!child || !::GetWindowThreadProcessId(child, &pid) || !pid || pid != w.pid) return "not_found";
+    }
+    bool found = false;
+    const bool available = visitPlayback([&](DWORD owner, ISimpleAudioVolume* volume) {
+        if (owner != pid) return;
+        const HRESULT result = level < 0 ? volume->SetMute(mute ? TRUE : FALSE, nullptr)
+                                         : volume->SetMasterVolume(static_cast<float>(level) / 100.f, nullptr);
+        if (SUCCEEDED(result)) found = true;
+    });
+    if (!available) return "audio_unavailable";
+    nextPlaybackPoll_ = 0;
+    return found ? "" : "no_app_audio_session";
 }
 
 std::string WinBackend::close(const RemoteWindow& w) {

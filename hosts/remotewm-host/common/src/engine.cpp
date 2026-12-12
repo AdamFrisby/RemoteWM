@@ -319,6 +319,7 @@ struct AgentEngine::Impl {
         if (caps.occlusion) h.caps.emplace_back("occlusion");
         if (caps.focus) h.caps.emplace_back("focus");
         if (caps.close) h.caps.emplace_back("close");
+        if (caps.appAudio) h.caps.emplace_back("app_audio");
         h.caps.emplace_back("multi_controller");
         if (capture.available()) {
             h.caps.emplace_back("per_window_pixels");
@@ -485,6 +486,16 @@ struct AgentEngine::Impl {
         if (!client.v2) return "hello_required";
         if (client.version < 3) return "unsupported_version";
         switch (r.kind) {
+            case Request::Kind::MuteApp:
+            case Request::Kind::SetAppVolume:
+            case Request::Kind::UnmuteApp: {
+                if (!caps.appAudio) return "unsupported";
+                auto it = known.find(r.window);
+                if (it == known.end() || it->second.state.overrideRedirect) return "not_found";
+                if (r.kind == Request::Kind::SetAppVolume)
+                    return b.setAppVolume(it->second, r.volumePercent);
+                return b.muteApp(it->second, r.kind == Request::Kind::MuteApp);
+            }
             case Request::Kind::ListApps: {
                 if (!caps.apps) return "unsupported";
                 for (AppList page : appPages()) {
@@ -622,6 +633,9 @@ struct AgentEngine::Impl {
                     case Request::Kind::Unfullscreen:
                     case Request::Kind::Resize:
                     case Request::Kind::GetIcon:
+                    case Request::Kind::MuteApp:
+                    case Request::Kind::SetAppVolume:
+                    case Request::Kind::UnmuteApp:
                     case Request::Kind::ListApps:
                     case Request::Kind::Launch:
                     case Request::Kind::SubscribeStats:
