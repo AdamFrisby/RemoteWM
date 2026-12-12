@@ -124,7 +124,7 @@ void Core::onWorkerClipboardOffer(SessionRt& s, const v1::ClipboardOffer& offer)
         q->set_offer_id(offer.offer_id());
         q->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
         q->set_max_bytes(broker_.config().policy.maxTextBytes);
-        sendToWorker(s, m);
+        sendClipboard(s, m);
     }
     v1::StateEvent ev;  // origin-tagged, content-free (CLIP-001)
     auto* o = ev.mutable_clipboard_offer();
@@ -162,12 +162,12 @@ void Core::onWorkerClipboardData(SessionRt& s, const v1::ClipboardData& data) {
         if (data.error().code() != v1::ERROR_CODE_OK || shieldActive() || tooLarge) {
             d->mutable_error()->set_code(tooLarge ? v1::ERROR_CODE_RESOURCE_EXHAUSTED : v1::ERROR_CODE_UNAVAILABLE);
             d->mutable_error()->set_message("rich clipboard content is not available");
-            sendToWorker(*target, m);
+            sendClipboard(*target, m);
             count("clipboard_rich_failures");
             return;
         }
         d->set_data(data.data());
-        sendToWorker(*target, m, true);  // clipboard content: frame buffer wiped after the write
+        sendClipboard(*target, m, true);  // clipboard content: frame buffer wiped after the write
         vault::secureZero(d->mutable_data()->data(), d->data().size());
         count("clipboard_rich_deliveries");
         return;
@@ -239,16 +239,16 @@ void Core::onWorkerClipboardRequest(SessionRt& s, const v1::ClipboardRequest& re
     auto refuse = [&](v1::ErrorCode code, const char* why) {
         d->mutable_error()->set_code(code);
         d->mutable_error()->set_message(why);
-        sendToWorker(s, m);
+        sendClipboard(s, m);
     };
     if (it == deliveries_.end() || it->second.targetSession != s.key || shieldActive())
         return refuse(v1::ERROR_CODE_NOT_FOUND, "no clipboard delivery pending for this session");
     Delivery& del = it->second;
     if (req.format() == v1::CLIPBOARD_FORMAT_TEXT_UTF8 && del.hasText) {
         d->set_data(std::string(del.text.view()));
-        sendToWorker(s, m, true);  // clipboard content: frame buffer wiped after the write
+        sendClipboard(s, m, true);  // clipboard content: frame buffer wiped after the write
         vault::secureZero(d->mutable_data()->data(), d->data().size());
-        if (del.richFormats.empty())
+        if (del.richFormats.empty() && !s.desktopChannel)
             deliveries_.erase(it);  // rich formats of the same paste may still be asked for
         count("clipboard_deliveries");
         return;
@@ -265,7 +265,7 @@ void Core::onWorkerClipboardRequest(SessionRt& s, const v1::ClipboardRequest& re
     q.mutable_clipboard_request()->set_format(req.format());
     q.mutable_clipboard_request()->set_max_bytes(
         req.max_bytes() != 0 ? std::min<std::uint64_t>(req.max_bytes(), 8u << 20) : (8u << 20));
-    if (!sendToWorker(*origin, q))
+    if (!sendClipboard(*origin, q))
         return refuse(v1::ERROR_CODE_UNAVAILABLE, "the origin of this clipboard item is gone");
     std::erase_if(richFetches_, [&](const RichFetch& f) {
         return f.targetSession == s.key && f.format == static_cast<int>(req.format());
@@ -313,13 +313,13 @@ Status Core::pasteToSession(SessionRt& s, clipboard::EntryId entry, bool confirm
         applyZoneClipboardPolicy(s, &policy);
         const bool toRemote = policy.direction() == v1::CLIPBOARD_DIRECTION_TO_REMOTE ||
                               policy.direction() == v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL;
-        if (s.agentOnly || !s.worker || !toRemote) {
+        if ((!s.desktopChannel && (s.agentOnly || !s.worker)) || !toRemote) {
             count("clipboard_paste_refused_channel_off");
             (*result)["status"] = "refused";
             (*result)["accepted"] = "false";
             return fail(
                 ErrorCode::Unsupported,
-                s.agentOnly || !s.worker ? "this endpoint has no clipboard channel (no RDP/VNC session)"
+                !s.desktopChannel && (s.agentOnly || !s.worker) ? "No clipboard channel. Connect a clipboard-capable Host."
                 : policy.direction() == v1::CLIPBOARD_DIRECTION_FROM_REMOTE
                     ? "the clipboard of this endpoint only copies from it (setting from-remote): pastes into it are off"
                     : "the clipboard of this endpoint is off: pastes into it are not delivered (the endpoint's "
@@ -327,6 +327,8 @@ Status Core::pasteToSession(SessionRt& s, clipboard::EntryId entry, bool confirm
                       "setting must be to-remote or both)");
         }
     }
+    if (s.desktopChannel && !(s.desktopAllowed & 1))
+        return fail(ErrorCode::PermissionDenied, "Enable Share new clipboard items in the Host tray while connected.");
     clipboard::PasteTarget target{persist::idFromBytes<EndpointId>(s.endpointKey), s.id, zoneOf(s.endpointKey)};
     // Rich formats (HTML, images) of a remote offer travel only within one trust zone, and only
     // between zones that allow rich content at all; text follows the trust matrix as always.
@@ -369,7 +371,7 @@ Status Core::pasteToSession(SessionRt& s, clipboard::EntryId entry, bool confirm
         deliveries_.clear();                                                      // one pending delivery at a time
         richFetches_.clear();
         deliveries_[*id] = Delivery{std::move(text), s.key, hasText, originSession, originOfferId, rich};
-        if (!sendToWorker(s, m))
+        if (!sendClipboard(s, m))
             return fail(ErrorCode::Unavailable, "worker not reachable");
         if (!rich.empty()) {
             count("clipboard_rich_offers");
@@ -432,7 +434,7 @@ Status Core::pasteToSession(SessionRt& s, clipboard::EntryId entry, bool confirm
             q.mutable_clipboard_request()->set_offer_id(oit->second.workerOfferId);
             q.mutable_clipboard_request()->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
             q.mutable_clipboard_request()->set_max_bytes(broker_.config().policy.maxTextBytes);
-            if (!sendToWorker(*origin, q))
+            if (!sendClipboard(*origin, q))
                 return fail(ErrorCode::Unavailable, "the origin of this clipboard item is gone");
             while (pendingPastes_.size() >= 8)
                 pendingPastes_.erase(pendingPastes_.begin());
@@ -459,7 +461,27 @@ Status Core::clipboardPaste(const Args& args, ResultMap* result) {
     if (auto eit = args.find("entry"); eit != args.end() && !eit->second.empty())
         entry = std::strtoull(eit->second.c_str(), nullptr, 10);
     auto cit = args.find("confirm");
-    return pasteToSession(*s, entry, cit != args.end() && cit->second == "true", result);
+    const auto shortcut = args.find("window");
+    std::uint64_t window = 0;
+    if (shortcut != args.end()) {
+        const auto origin = offers_.find(entry);
+        const auto expected = args.find("session");
+        window = std::strtoull(shortcut->second.c_str(), nullptr, 10);
+        if (!s->desktopChannel || !window || !s->windows.contains(window) || expected == args.end() ||
+            expected->second != s->id.toString() || !inputEligible(*s) || origin == offers_.end() ||
+            !origin->second.sessionKey.empty() || !args.contains("local_offer") ||
+            QByteArray::fromStdString(origin->second.workerOfferId).toHex().toStdString() != args.at("local_offer"))
+            return fail(ErrorCode::Unavailable, "The active window or clipboard changed. Paste again.");
+    }
+    s->pasteToken.clear();
+    auto st = pasteToSession(*s, entry, cit != args.end() && cit->second == "true", result);
+    if (st && window && result->contains("status") && result->at("status") == "delivered" &&
+        deliveries_.size() == 1 && deliveries_.begin()->second.targetSession == s->key) {
+        s->pasteWindow = window;
+        s->pasteToken = deliveries_.begin()->first;
+        s->pasteDeadline = uptime_.elapsed() + 1200;
+    }
+    return st;
 }
 
 // The shell's answer to a ClipboardConfirmationRequested event.
@@ -490,6 +512,7 @@ Status Core::clipboardConfirm(const Args& args, ResultMap* result) {
         // Controller-local target: the shell fetches with ClipboardRequest{confirmed=true}.
         (*result)["status"] = "confirmed";
         (*result)["target"] = "controller";
+        (*result)["offer_id"] = QByteArray::fromStdString(entryBytes(pending.entry)).toHex().toStdString();
         return {};
     }
     auto* s = sessionByKey(pending.targetSession);
@@ -661,7 +684,7 @@ void Core::controllerClipboardRequest(ClientState& c, std::uint64_t requestId, c
             q.mutable_clipboard_request()->set_offer_id(oit->second.workerOfferId);
             q.mutable_clipboard_request()->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
             q.mutable_clipboard_request()->set_max_bytes(broker_.config().policy.maxTextBytes);
-            if (!sendToWorker(*origin, q))
+            if (!sendClipboard(*origin, q))
                 return sendError(c, requestId,
                                  Error{ErrorCode::Unavailable, "the origin of this clipboard item is gone"});
             if (auto old = pendingControllerPastes_.find(entry); old != pendingControllerPastes_.end())

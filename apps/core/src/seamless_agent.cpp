@@ -671,6 +671,12 @@ void Core::stopAgent(SessionRt& s) {
     s.windowTiers.clear();
     s.windowTiersApplied.clear();
     s.agentInputReqs.clear();
+    s.desktopAudio.reset();
+    s.desktopAllowed = 0;
+    s.desktopReads.clear();
+    s.pasteToken.clear();
+    s.desktopSubscription = -1;
+    s.desktopChannel = false;
     s.agentKeysDown.clear();
     s.agentButtons = 0;
     s.agentPointerWindow = 0;
@@ -732,7 +738,12 @@ void Core::pollAgent(SessionRt& s) {
         return;
     bool lost = false;
     std::string lostWhy;
+    syncDesktopChannel(s);
     for (const auto& ev : s.agent->drainEvents()) {
+        if (const auto* packet = std::get_if<seamless::DesktopPacket>(&ev)) {
+            onDesktopPacket(s, *packet);
+            continue;
+        }
         if (const auto* c = std::get_if<seamless::ConnectionChanged>(&ev)) {
             const bool up = c->state == seamless::AgentConnectionState::Connected;
             // An agent port that accepts and closes (agent not started yet, wrong service) cycles connecting ->
@@ -838,6 +849,13 @@ void Core::pollAgent(SessionRt& s) {
             s.agentPresence = caps.presence;
             s.agentWindowStates = caps.windowStates;
             s.agentAppAudio = caps.appAudio;
+            const bool channel = caps.desktopChannel && (s.agentOnly || s.streamActive);
+            if (s.desktopChannel != channel) {
+                s.desktopChannel = channel;
+                s.audioSent.clear();
+                if (s.audioRegistered) audioSessionUp(s);
+            }
+            syncDesktopChannel(s);
             std::string state = caps.multiInput ? "shared" : "owner", reason;
             if (caps.multiInput && caps.inputInjection)
                 reason = "every attached controller may inject (protocol v3)";
@@ -1203,6 +1221,8 @@ bool Core::routeWindowInput(SessionRt& s, const v1::InputEnvelope& input) {
         count("input_dropped");
         return true;
     }
+    if (input.has_keyboard() && input.keyboard().pressed()) s.pasteToken.clear();
+    if (input.has_pointer() && input.pointer().buttons()) s.pasteToken.clear();
     bool sent = false;
     auto track = [&](const Result<std::uint64_t>& r) {
         if (!r) {

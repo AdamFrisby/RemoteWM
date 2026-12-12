@@ -30,6 +30,25 @@ target_link_libraries(remotewm_core_lib
          remotewm::seamless remotewm::transfer remotewm::input remotewm::frame Qt6::Core Qt6::Network
   PRIVATE remotewm::build_flags)
 
+# Native Hosts and RDP use the same bounded PCM sink. These files have no FreeRDP dependency.
+set(_pcm_engine "${CMAKE_CURRENT_SOURCE_DIR}/../../workers/rdp/engine")
+target_sources(remotewm_core_lib PRIVATE src/desktop_channel.cpp
+  ${_pcm_engine}/src/audio_player.cpp ${_pcm_engine}/src/audio_pulse.cpp)
+target_include_directories(remotewm_core_lib PRIVATE ${_pcm_engine}/include)
+if(WIN32)
+  target_sources(remotewm_core_lib PRIVATE ${_pcm_engine}/src/audio_wasapi.cpp)
+  target_link_libraries(remotewm_core_lib PRIVATE ole32)
+else()
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(REMOTEWM_CORE_PULSE QUIET IMPORTED_TARGET libpulse-simple)
+    if(REMOTEWM_CORE_PULSE_FOUND)
+      target_compile_definitions(remotewm_core_lib PRIVATE REMOTEWM_RDP_HAVE_PULSE=1)
+      target_link_libraries(remotewm_core_lib PRIVATE PkgConfig::REMOTEWM_CORE_PULSE)
+    endif()
+  endif()
+endif()
+
 # Desktop lock / sleep signals: WTS session + power notifications on Windows (ADR 0016); over D-Bus elsewhere
 # (compiled out when Qt6DBus is absent).
 find_package(Qt6 QUIET COMPONENTS DBus)

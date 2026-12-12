@@ -36,7 +36,9 @@
 #include "remotewm/vault/secure_buffer.h"
 #include "remotewm/vault/vault.h"
 
+namespace remotewm::rdp { class AudioPlayer; }
 namespace remotewm::seamless {
+struct DesktopPacket;
 class AgentClient;
 struct AgentEndpoint;
 }  // namespace remotewm::seamless
@@ -263,6 +265,14 @@ struct SessionRt {
     int agentProtocol = 0;         // negotiated seamless protocol version (0 = not connected)
     bool agentMultiInput = false;  // every input-capable controller injects: there is no observer role
     bool agentAppAudio = false;
+    std::set<std::pair<std::string, std::uint8_t>> desktopReads;
+    bool desktopChannel = false;
+    int desktopSubscription = -1;
+    std::string pasteToken;
+    std::uint64_t pasteWindow = 0;
+    qint64 pasteDeadline = 0;
+    std::uint8_t desktopAllowed = 0;
+    std::shared_ptr<rdp::AudioPlayer> desktopAudio;
     qint64 lastInputNotice = -3000;
     bool agentApps = false, agentStats = false, agentIcons = false, agentPresence = false, agentWindowStates = false;
     v1::HostStats hostStats;    // last sample (sampled_unix_ms == 0: none yet)
@@ -525,6 +535,9 @@ private:
     Status launchWorker(SessionRt& s);
     void teardownWorker(SessionRt& s, bool graceful);
     void sendConnect(SessionRt& s);
+    void syncDesktopChannel(SessionRt& s);
+    void onDesktopPacket(SessionRt& s, const seamless::DesktopPacket& packet);
+    bool sendClipboard(SessionRt& s, v1::CoreToWorker& msg, bool sensitive = false);
     bool sendToWorker(SessionRt& s, v1::CoreToWorker& msg,
                       bool sensitive = false);  // sensitive: frame wiped once written
     void onWorkerConnection(SessionRt& s, ipc::Connection* conn);

@@ -3,6 +3,7 @@
 // honest per-session state (play / mute / unavailable + why).
 #include "core.h"
 #include <charconv>
+#include "remotewm/rdp/audio.h"
 #include "remotewm/base/log.h"
 
 namespace remotewm::core {
@@ -12,6 +13,8 @@ const char* kLog = "core.audio";
 }
 
 audio::SessionAudioCapability Core::audioCapability(const SessionRt& s) const {
+    if (s.desktopChannel && rdp::pulseBackendBuilt())
+        return audio::SessionAudioCapability::rdp(false);
     if (s.haveCaps && s.caps.audio().playback())
         return audio::SessionAudioCapability::rdp(s.caps.audio().capture());
     const v1::Protocol proto =
@@ -91,7 +94,10 @@ void Core::syncAudio() {
         if (wire != s->audioSent && session::isConnected(s->sm.state())) {
             v1::CoreToWorker m;
             *m.mutable_set_audio_policy()->mutable_policy() = p;
-            if (sendToWorker(*s, m)) {
+            if (s->desktopChannel) {
+                syncDesktopChannel(*s);
+                s->audioSent = wire;
+            } else if (sendToWorker(*s, m)) {
                 s->audioSent = wire;
                 count("audio_directives_sent");
             }

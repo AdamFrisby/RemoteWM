@@ -105,6 +105,9 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
     out.set_seamless_input(s.seamlessInput);
     out.set_seamless_protocol(static_cast<std::uint32_t>(std::max(0, s.agentProtocol)));
     out.set_seamless_multi_input(s.agentMultiInput);
+    out.set_desktop_channel(s.desktopChannel);
+    out.set_host_clipboard_ready((s.desktopAllowed & 1) != 0);
+    out.set_host_sound_ready((s.desktopAllowed & 2) != 0);
     out.set_can_control_app_audio(s.agentProtocol >= 3 && s.agentAppAudio);
     out.set_can_launch_apps(s.agentApps || (railActive(s) && remoteAppProfile(s.endpointKey) != nullptr));
     out.set_seamless_source(s.agent && !s.seamlessMode.empty() && s.seamlessMode != "unsupported" ? "agent"
@@ -248,12 +251,28 @@ Result<SessionRt*> Core::ensureSession(const v1::Endpoint& e) {
         if (p.is_default() || !profile)
             profile = (p.is_default() || !profile) ? &p : profile;
     // Tier 1 (ADR 0011): an endpoint reached only through its companion's seamless tunnel needs no profile.
-    static const v1::ConnectionProfile kAgentOnlyProfile;
+    v1::ConnectionProfile hostProfile;
     if (!profile) {
         const auto comp = companionForEndpoint(e.id());
-        if (!comp || !comp->record.has(companion_client::Scope::SeamlessWindows))
-            return fail(ErrorCode::InvalidArgument, "endpoint has no connection profile");
-        profile = &kAgentOnlyProfile;
+        std::string view;
+        for (const auto& tag : e.tags())
+            if (tag.starts_with("remotewm:view="))
+                view = tag.substr(14);
+        for (const auto& tag : e.tags()) {
+            if (tag == "remotewm:clipboard") {
+                hostProfile.mutable_clipboard_policy()->set_direction(v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL);
+                hostProfile.mutable_clipboard_policy()->set_allow_text(true);
+            }
+        }
+        const bool windows = comp && comp->record.has(companion_client::Scope::SeamlessWindows);
+        const bool desktop = comp && comp->record.has(companion_client::Scope::Stream);
+        if ((!windows && view != "desktop") || (!desktop && (view == "desktop" || view == "both")))
+            return fail(ErrorCode::InvalidArgument, "endpoint needs a profile or an enrolled Host with the requested scopes");
+        if (view == "apps")
+            (*hostProfile.mutable_protocol_options())["desktop_session"] = "off";
+        if (view == "desktop")
+            (*hostProfile.mutable_protocol_options())["seamless_agent"] = "off";
+        profile = &hostProfile;
     }
     if (auto* existing = sessionForEndpoint(e.id())) {
         if (existing->sm.state() == SessionState::Offline)
@@ -375,6 +394,8 @@ Status Core::connectEndpoint(const v1::Endpoint& e, bool userRequested) {
     s.streamDetail.clear();
     s.streamEverUp = false;
     s.streamWanted = s.projectionKey.empty() && streamWantedFor(e, s.profile, &s.streamDetail);
+    if (!s.streamWanted && !s.agentOnly && s.profile.protocol() == v1::PROTOCOL_UNSPECIFIED)
+        return fail(ErrorCode::Unavailable, "RemoteWM Host desktop unavailable: " + s.streamDetail);
     if (s.streamWanted) {
         s.agentOnly = false;
         warnRdp = false;  // the stream mirrors the console session; no RDP login takes it over

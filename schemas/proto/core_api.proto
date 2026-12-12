@@ -174,6 +174,9 @@ message Session {
   uint32 seamless_protocol = 350;   // negotiated seamless agent protocol version (0 = no agent connected)
   bool seamless_multi_input = 351;  // v3 agent: every input-capable controller injects (no single input owner)
   bool can_control_app_audio = 353;
+  bool desktop_channel = 354;
+  bool host_clipboard_ready = 355;
+  bool host_sound_ready = 356;
   bool can_launch_apps = 352;       // the agent offers the app catalogue and launch-by-id
   // agentless tier (ADR 0011), 400-449
   string seamless_source = 400;     // agent | rail | "" : where this session's RemoteWindows come from
