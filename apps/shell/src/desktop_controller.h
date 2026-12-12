@@ -67,7 +67,7 @@ class DesktopController : public QObject, public DesktopHooks {
     // Stored sizes were not sent to the endpoints because another client is attached ("Apply my layout").
     Q_PROPERTY(bool layoutPending READ layoutPending NOTIFY layoutPendingChanged)
     Q_PROPERTY(QVariantList keymap READ keymap NOTIFY keymapChanged)  // [{keys, command, args, title}]
-    Q_PROPERTY(QVariantMap frameMetrics READ frameMetrics CONSTANT)   // {title, border}
+    Q_PROPERTY(QVariantMap frameMetrics READ frameMetrics NOTIFY settingsChanged)   // {title, border}
     Q_PROPERTY(QVariantMap clientIdentity READ clientIdentity NOTIFY hostsChanged)
     // -1 / +1: direction of the last desktop switch (for the transition), with a counter that changes every time
     Q_PROPERTY(int switchDirection READ switchDirection NOTIFY currentDesktopChanged)
@@ -310,7 +310,7 @@ private:
     QHash<QString, QString> m_endpointViews;  // explicit choice per endpoint: desktop | window | off (this topology)
     QHash<QString, QSize> m_rdResizeSent;     // last dynamic-resolution request per remote desktop window
     QVariantList m_taskbarRows, m_desktopRows, m_hosts, m_recentApps;
-    QVariantMap m_settings, m_switcherState, m_snapPreview;
+    QVariantMap m_defaults, m_settings, m_switcherState, m_snapPreview;
     std::vector<Binding> m_bindings;
     QString m_topology, m_overviewSelection, m_keyboardMode, m_reportedWindow;
     QTimer m_saveTimer, m_resizeTimer;

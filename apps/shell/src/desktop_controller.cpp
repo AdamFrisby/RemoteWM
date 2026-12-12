@@ -178,9 +178,14 @@ DesktopController::DesktopController(ShellBackend* backend, WorkspaceController*
     m_model.setFrameMetrics({30, 2});
     m_settings = {{S("taskbarPosition"), S("bottom")},
                   {S("taskbarHeight"), 44},
+                  {S("autoHideTaskbar"), false},
+                  {S("titleHeight"), 30},
+                  {S("borderWidth"), 2},
+                  {S("preferNativeControls"), true},
                   {S("groupTaskbar"), true},
                   {S("showHostLabels"), true},
                   {S("switcherAllDesktops"), false}};
+    m_defaults = m_settings;
     buildKeymap();
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(600);
@@ -324,7 +329,7 @@ void DesktopController::setActive(bool active) {
 void DesktopController::syncDisplays() {
     const remotewm::layout::Topology& topo = m_workspace->topology();
     std::vector<D::Display> displays, nominal;
-    const int strut = std::clamp(m_settings.value(S("taskbarHeight")).toInt(), 0, 200);
+    const int strut = m_settings.value(S("autoHideTaskbar")).toBool() ? 3 : std::clamp(m_settings.value(S("taskbarHeight")).toInt(), 0, 200);
     const bool top = m_settings.value(S("taskbarPosition")).toString() == S("top");
     for (std::size_t i = 0; i < topo.displays.size() && i < 16; ++i) {
         const auto& l = topo.displays[i].logical;
@@ -515,6 +520,13 @@ void DesktopController::syncWindows() {
                     existing->popupOffset = {r.value(S("rx")).toInt() - byId[parent].value(S("rx")).toInt(),
                                              r.value(S("ry")).toInt() - byId[parent].value(S("ry")).toInt()};
                 Meta& meta = m_meta[id];
+                existing->modal = r.value(S("modal")).toBool();
+                const auto appId = r.value(S("desktopFile")).toString().left(128);
+                if (!appId.isEmpty() && appId != meta.appId) {
+                    meta.appId = appId;
+                    existing->appKey = D::Taskbar::appKeyForAppId(str(appId));
+                    meta.appKey = qs(existing->appKey);
+                }
                 if (!shared.maximised && !shared.fullscreen && existing->snap == D::SnapSlot::None &&
                     !existing->pendingSize)
                     meta.normalSize = QSize(shared.size.w, shared.size.h);
@@ -740,6 +752,9 @@ QVariantMap DesktopController::windowRow(const D::Window& w, int z) const {
                        {S("title"), qs(w.shared.title)},
                        {S("appKey"), qs(w.appKey)},
                        {S("appName"), meta.appName},
+                       {S("volumePercent"), ep.value(S("appAudio")).toBool() ? src.value(S("volumePercent"), -1).toInt() : -1},
+                       {S("audioMuted"), src.value(S("audioMuted")).toBool()},
+                       {S("audioProcess"), src.value(S("audioProcess")).toUInt()},
                        {S("iconUrl"), windowIconUrl(id, endpointId, meta.appId)},
                        {S("desktop"), w.desktop},
                        {S("minimised"), w.minimised},
@@ -1087,6 +1102,8 @@ void DesktopController::loadState() {
             order.push_back(str(k.left(300)));
     m_taskbar.setOrder(order);
     m_taskbar.setPinned(pinned);
+    m_settings = m_defaults;
+    m_model.setFrameMetrics({30, 2});
     const QVariantMap stored = doc.value(S("settings")).toMap();
     for (auto it = stored.constBegin(); it != stored.constEnd(); ++it)
         applySetting(it.key(), it.value());
@@ -1637,9 +1654,17 @@ bool DesktopController::applySetting(const QString& key, const QVariant& value) 
         if (value.toString() != S("top") && value.toString() != S("bottom"))
             return false;
         v = value.toString();
+    } else if (key == S("titleHeight")) {
+        v = std::clamp(value.toInt(), 24, 44);
+    } else if (key == S("borderWidth")) {
+        v = std::clamp(value.toInt(), 1, 6);
     } else if (key == S("taskbarHeight")) {
         v = std::clamp(value.toInt(), 28, 72);
-    } else if (key == S("groupTaskbar") || key == S("showHostLabels") || key == S("switcherAllDesktops")) {
+    } else if (key == S("compactChrome") || key == S("preferNativeControls") ||
+               key == S("squareCorners") || key == S("performance") ||
+               key == S("snapAssist") || key == S("nearestSampling")) {
+        v = value.toBool();
+    } else if (key == S("autoHideTaskbar") || key == S("groupTaskbar") || key == S("showHostLabels") || key == S("switcherAllDesktops")) {
         v = value.toBool();
     } else {
         return false;
@@ -1647,6 +1672,8 @@ bool DesktopController::applySetting(const QString& key, const QVariant& value) 
     if (m_settings.value(key) == v)
         return false;
     m_settings.insert(key, v);
+    if (key == S("titleHeight") || key == S("borderWidth"))
+        m_model.setFrameMetrics({m_settings.value(S("titleHeight")).toInt(), m_settings.value(S("borderWidth")).toInt()});
     return true;
 }
 
@@ -1655,7 +1682,8 @@ void DesktopController::setSetting(const QString& key, const QVariant& value) {
         return;
     scheduleStateSave();
     emit settingsChanged();
-    if (m_active && (key == S("taskbarPosition") || key == S("taskbarHeight")))
+    if (m_active && (key == S("autoHideTaskbar") || key == S("taskbarPosition") || key == S("taskbarHeight") ||
+                     key == S("titleHeight") || key == S("borderWidth")))
         syncDisplays();  // the strut changed: work areas, maximised and snapped frames follow
     else
         publish();
@@ -1792,6 +1820,10 @@ QVariantList DesktopController::windowMenu(const QString& id) const {
         const QString ep = qs(w->endpointId);
         const QString name = m_backend->endpoint(ep).value(S("name")).toString().left(60);
         out.push_back(sep);
+        if (!w->fill && m_backend->endpoint(ep).value(S("appAudio")).toBool()) {
+            out.push_back(item("muteApp", S("Mute app on %1").arg(name)));
+            out.push_back(item("unmuteApp", S("Unmute app on %1").arg(name)));
+        }
         out.push_back(item("endpointDesktop", S("Show the full desktop of %1 as a virtual desktop").arg(name),
                            endpointView(ep) == S("desktop"), !ep.isEmpty(), ep));
     }
@@ -1814,6 +1846,10 @@ void DesktopController::windowAction(const QString& id, const QString& action, c
         minimise(id);
     else if (action == S("close"))
         close(id);
+    else if (action == S("muteApp") || action == S("unmuteApp")) {
+        if (!w->fill && m_backend->endpoint(qs(w->endpointId)).value(S("appAudio")).toBool())
+            m_backend->windowCommand(id, action);
+    }
     else if (action == S("alwaysOnTop"))
         setAlwaysOnTop(id, !w->alwaysOnTop);
     else if (action == S("sticky"))

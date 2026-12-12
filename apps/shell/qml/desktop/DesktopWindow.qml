@@ -216,7 +216,12 @@ Window {
         objectName: "taskbarSlot"
         z: 5000
         width: parent.width; height: root.barHeight
-        y: root.barOnTop ? 0 : parent.height - height
+        readonly property bool tucked: desktop.settings.autoHideTaskbar === true && !edge.hovered &&
+            !root.launcherOpen && !root.barPopupOpen && !activeFocus && !desktop.overviewOpen &&
+            !(panelBar.item && panelBar.item.hoverPopupOpen)
+        y: root.barOnTop ? (tucked ? 3 - height : 0) : parent.height - (tucked ? 3 : height)
+        Behavior on y { enabled: Theme.motion && !headless; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+        HoverHandler { id: edge }
         Loader {
             id: panelBar
             anchors.fill: parent

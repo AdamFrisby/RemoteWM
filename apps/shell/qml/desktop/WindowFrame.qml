@@ -16,6 +16,9 @@ Item {
     readonly property color host: item.hostColor || Theme.idle
     readonly property bool active: item.active === true
     readonly property bool popup: item.popup === true
+    readonly property bool compact: desktop.settings.compactChrome === true ||
+        (desktop.settings.preferNativeControls && (ep.os === "windows" || ep.windowsHost === true) &&
+         ep.seamlessSource === "agent" && /^(CalculatorApp|Calculator|Notepad|WindowsTerminal|msedge|chrome|firefox|Code|mspaint)(?:\.exe)?$/i.test(item.appName || ""))
     readonly property bool decorated: item.decorated === true && !popup
     readonly property bool maximised: item.maximised === true
     readonly property int tb: decorated ? desktop.frameMetrics.title : 0
@@ -30,7 +33,13 @@ Item {
     x: item.x - origin.x; y: item.y - origin.y
     width: item.w; height: item.h
     z: item.z
-    visible: item.visible === true && onThisDisplay
+    visible: onThisDisplay && (item.visible === true || opacity > 0)
+    opacity: item.visible === true ? 1 : 0
+    scale: item.minimised ? 0.8 : 1
+    transformOrigin: desktop.settings.taskbarPosition === "top" ? Item.Top : Item.Bottom
+    enabled: item.visible === true
+    Behavior on opacity { enabled: Theme.motion && !frame.popup && !headless && item.minimised; NumberAnimation { duration: 110 } }
+    Behavior on scale { enabled: Theme.motion && !frame.popup && !headless; NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
 
     Accessible.role: Accessible.Window
     Accessible.name: item.title + ", on " + item.endpointName + (active ? ", active" : "") + (item.focusedByOther ? ", also focused by " + item.focusClientName : "")
@@ -50,16 +59,21 @@ Item {
     }
 
     // ---- frame: rounded top, square bottom (remote pixels are never clipped to a curve) ----
-    Rectangle { visible: frame.decorated; width: parent.width; height: Math.min(parent.height, frame.tb + frame.bw + 8); radius: frame.maximised ? 0 : 8; color: frame.edge }
+    Rectangle { visible: frame.decorated; width: parent.width; height: Math.min(parent.height, frame.tb + frame.bw + 8); radius: frame.maximised || desktop.settings.squareCorners ? 0 : 8; color: frame.edge }
     Rectangle { visible: frame.decorated; y: frame.tb + frame.bw; width: parent.width; height: Math.max(0, parent.height - y); color: frame.edge }
-    Rectangle { visible: frame.popup; anchors.fill: parent; anchors.margins: -1; color: frame.host }
+    Rectangle {
+        visible: frame.popup
+        anchors.fill: parent; anchors.margins: -1
+        border.width: 1; border.color: frame.host
+        color: "transparent"
+    }
 
     // ---- title bar ----
     Item {
         id: titleBar
         visible: frame.decorated
         x: frame.bw; y: frame.bw; width: parent.width - frame.bw * 2; height: frame.tb
-        Rectangle { anchors.fill: parent; radius: frame.maximised ? 0 : 6; color: frame.titleBg }
+        Rectangle { anchors.fill: parent; radius: frame.maximised || desktop.settings.squareCorners ? 0 : 6; color: frame.titleBg }
         Rectangle { y: parent.height - 8; width: parent.width; height: 8; color: frame.titleBg }
         Accessible.role: Accessible.TitleBar
         Accessible.name: item.title
@@ -142,13 +156,14 @@ Item {
             }
             Item { width: 4; height: 1 }
             FrameButton { glyph: "minimise"; label: "Minimise " + item.title + " (only on this client)"; onActivated: desktop.minimise(item.id) }
-            FrameButton { glyph: frame.maximised ? "restore" : "maximise"; label: (frame.maximised ? "Restore " : "Maximise ") + item.title + " (for every client)"; onActivated: desktop.toggleMaximise(item.id) }
-            FrameButton { glyph: "close"; danger: true; label: "Close " + item.title + " on " + item.endpointName; onActivated: desktop.close(item.id) }
+            FrameButton { id: maximiseButton; visible: !frame.compact; glyph: frame.maximised ? "restore" : "maximise"; label: (frame.maximised ? "Restore " : "Maximise ") + item.title + " (for every client)"; onActivated: desktop.toggleMaximise(item.id) }
+            FrameButton { visible: !frame.compact; glyph: "close"; danger: true; label: "Close " + item.title + " on " + item.endpointName; onActivated: desktop.close(item.id) }
         }
     }
 
     component FrameButton: Rectangle {
         id: fb
+        readonly property bool hovered: fbArea.containsMouse
         property string glyph: ""
         property string label: ""
         property bool danger: false
@@ -182,19 +197,22 @@ Item {
         objectName: "contentArea"
         x: item.areaX - item.x; y: item.areaY - item.y
         width: item.areaW; height: item.areaH
-        color: frame.letterbox
+        color: frame.popup ? "transparent" : frame.letterbox
         clip: true
         Hatch { anchors.fill: parent; visible: item.letterboxed === true; stripe: frame.host; stripeOpacity: 0.10; spacing: 18; thickness: 6 }
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onPressed: desktop.activate(item.id) }   // letterbox: focus only
         RemoteSurface {
             id: surface
             objectName: "surface"
+            property int received: 0
+            onFrameAdvanced: received++
             x: item.contentX - item.areaX; y: item.contentY - item.areaY
             width: item.contentW; height: item.contentH
             surfaceId: item.surfaceId || ""
             sourceRect: item.ownSurface === true ? Qt.rect(0, 0, 0, 0) : Qt.rect(item.sourceX, item.sourceY, item.sourceW, item.sourceH)
             fitMode: RemoteSurface.Stretch
-            smoothSampling: item.scale < 0.999
+            popupEdges: frame.popup && item.ownSurface === true
+            smoothSampling: item.scale < 0.999 && !desktop.settings.nearestSampling
             freshness: backend.shielded ? RemoteSurface.Shielded : item.live === true ? RemoteSurface.Live
                      : frame.ep.freshness === "blocked" ? RemoteSurface.Blocked : RemoteSurface.Stale
             live: item.live === true
@@ -279,6 +297,43 @@ Item {
         }
     }
 
+    Timer {
+        interval: 420
+        running: maximiseButton.hovered && !frame.maximised
+        onTriggered: snapPanel.visible = true
+    }
+    Timer {
+        interval: 240
+        running: snapPanel.visible && !maximiseButton.hovered && !hover.hovered
+        onTriggered: snapPanel.visible = false
+    }
+    Rectangle {
+        id: snapPanel
+        z: 10; visible: false
+        anchors.right: parent.right; y: frame.tb
+        width: 212; height: 92; radius: Theme.radius
+        color: Theme.surface1; border.color: Theme.lineStrong
+        HoverHandler { id: hover }
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
+        Grid {
+            anchors.centerIn: parent; columns: 3; spacing: 4
+            Repeater {
+                model: [["left", "Left"], ["top-left", "Top left"], ["top-right", "Top right"],
+                        ["right", "Right"], ["bottom-left", "Lower left"], ["bottom-right", "Lower right"]]
+                Rectangle {
+                    required property var modelData
+                    width: 64; height: 36; radius: 4
+                    color: choice.containsMouse ? Theme.local : Theme.surface3
+                    Text { anchors.centerIn: parent; text: modelData[1]; color: choice.containsMouse ? Theme.textOnAccent : Theme.text; font.pixelSize: Theme.fXs }
+                    MouseArea {
+                        id: choice
+                        anchors.fill: parent; hoverEnabled: true
+                        onClicked: { snapPanel.visible = false; desktop.snap(frame.item.id, modelData[0]) }
+                    }
+                }
+            }
+        }
+    }
     // ---- edge / corner resize (shared: the endpoint is asked for the new size) ----
     component Grip: MouseArea {
         id: gripArea

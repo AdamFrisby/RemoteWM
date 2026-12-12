@@ -241,6 +241,20 @@ TEST(Desktop, NearbyHostsRequireOptInAndStopWhenShielded) {
     EXPECT_TRUE(backend.nearbyHosts().isEmpty());
 }
 
+TEST(Desktop, FrameSettingsPersistAcrossModeChanges) {
+    Rig r;
+    r.desktop->setSetting("titleHeight", 38);
+    r.desktop->setSetting("borderWidth", 4);
+    r.desktop->setSetting("preferNativeControls", false);
+    r.desktop->flushPersistence();
+    r.shell.setMode("tiles");
+    r.shell.setMode("desktop");
+    r.sync();
+    EXPECT_EQ(r.desktop->frameMetrics().value("title"), 38);
+    EXPECT_EQ(r.desktop->frameMetrics().value("border"), 4);
+    EXPECT_EQ(r.desktop->settings().value("preferNativeControls"), false);
+}
+
 TEST(Desktop, MovingAFrameIsLocalOnly) {
     Rig r;
     r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
