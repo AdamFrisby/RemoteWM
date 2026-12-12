@@ -218,8 +218,18 @@ Item {
                                 text: ep.name + "   ·   " + (ep.desktopChannel && ep.audioAction === "play" && !ep.hostSoundReady
                                     ? "Enable desktop playback in the Host tray" : ep.audioReason || ep.audioAction)
                             }
+                            Label {
+                                width: parent.width; visible: !!ep.playbackWindow || !!ep.playbackSourceFailed
+                                text: ep.playbackSourceFailed ? "Selected app unavailable · playback paused" : "Listening to a single app and its child processes"
+                                color: Theme.textDim
+                            }
                             Flow {
                                 width: parent.width; spacing: 8
+                                PillButton {
+                                    visible: !!ep.playbackWindow || !!ep.playbackSourceFailed
+                                    text: "All desktop sound"
+                                    onActivated: backend.invokeCommand("audio.source", {endpointId: modelData, window: "desktop"})
+                                }
                                 PillButton { text: "−"; Accessible.name: "Lower playback volume"; onActivated: adjust(-5) }
                                 Label { text: level + "%"; width: 52; height: 32; verticalAlignment: Text.AlignVCenter }
                                 PillButton { text: "+"; Accessible.name: "Raise playback volume"; onActivated: adjust(5) }
@@ -248,6 +258,7 @@ Item {
                             id: channel
                             required property var modelData
                             width: mixer.width
+                            readonly property var host: backend.endpointsById[modelData.endpointId] || ({})
                             Label { text: channel.modelData.appName + "  ·  " + channel.modelData.endpointName; width: parent.width; elide: Text.ElideRight }
                             Row {
                                 width: parent.width; spacing: 10
@@ -283,6 +294,12 @@ Item {
                                     anchors.verticalCenter: parent.verticalCenter
                                     onActivated: desktop.windowAction(channel.modelData.id, channel.modelData.audioMuted ? "unmuteApp" : "muteApp")
                                 }
+                            }
+                            PillButton {
+                                visible: !!channel.host.processPlayback && !!channel.host.hostSoundReady
+                                text: channel.host.playbackWindow === channel.modelData.id.split(":").pop() && !channel.host.playbackSourceFailed
+                                    ? "Listening to this app only" : "Listen to this app only"
+                                onActivated: backend.invokeCommand("audio.source", {endpointId: channel.modelData.endpointId, window: channel.modelData.id})
                             }
                         }
                     }

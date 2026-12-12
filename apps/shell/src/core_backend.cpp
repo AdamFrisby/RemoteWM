@@ -1299,6 +1299,9 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("appAudio"), s && s->can_control_app_audio()},
         {S("desktopChannel"), s && s->desktop_channel()},
         {S("hostClipboardReady"), s && s->host_clipboard_ready()},
+        {S("processPlayback"), s && s->process_playback()},
+        {S("playbackWindow"), s && s->playback_window() ? QString::number(s->playback_window()) : QString()},
+        {S("playbackSourceFailed"), s && s->playback_source_failed()},
         {S("hostSoundReady"), s && s->host_sound_ready()},
         {S("windowsHost"), e.status().seamless_detail().starts_with("remotewm-host/") &&
                                e.status().seamless_detail().find("(windows)") != std::string::npos},
@@ -2376,6 +2379,19 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
         return coreCommand(id.toStdString(), endpointArg(), what.value(id));
     }
 
+    if (id == S("audio.source") && !isProjection) {
+        auto a = endpointArg();
+        const auto window = args.value(S("window")).toString();
+        if (window == S("desktop")) {
+            a["window"] = "0";
+        } else {
+            quint64 number = 0;
+            const auto session = resolveWindow(window, &number);
+            if (!number || session.empty() || m_sessions.at(session).endpoint_id() != bytesId(rowId)) return false;
+            a["window"] = std::to_string(number);
+        }
+        return coreCommand("audio.source", a, S("Select playback source"));
+    }
     // ---- audio (§17): core owns the policy; an endpoint that cannot play audio answers UNSUPPORTED ----
     if (id == S("audio.follow_focus") || id == S("audio.mute_all") || id == S("audio.pin.toggle") ||
         id == S("audio.mix.toggle") || id == S("audio.volume")) {
