@@ -65,6 +65,10 @@ public:
 
     std::string focus(const seamless::RemoteWindow& w) override;
     std::string raise(const seamless::RemoteWindow& w) override;
+    std::string fileDropDirectory() const override;
+    std::string dropFiles(const seamless::RemoteWindow& w, seamless::Point point,
+                          const std::vector<std::string>& paths) override;
+    std::vector<std::string> catchFileDrag(const seamless::RemoteWindow& w) override;
     std::string setAppVolume(const seamless::RemoteWindow& w, int percent) override;
     std::string muteApp(const seamless::RemoteWindow& w, bool mute) override;
     std::string close(const seamless::RemoteWindow& w) override;

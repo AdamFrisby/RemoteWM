@@ -17,6 +17,7 @@
 #include "win_util.h"
 
 #include <objbase.h>
+#include <ole2.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 
@@ -312,7 +313,7 @@ int cmdRun() {
     using SetCtx = BOOL(WINAPI*)(HANDLE);
     if (auto fn = reinterpret_cast<SetCtx>(reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"))))
         fn(reinterpret_cast<HANDLE>(static_cast<LONG_PTR>(-4)));  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
-    ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(::OleInitialize(nullptr))) {
     net::init();
     log::info("host", "starting", {{"version", kHostVersion}, {"interactive", interactiveSession()}});
 
@@ -398,7 +399,7 @@ int cmdRun() {
     if (attached) pipe.stop();
     else server.stop();
     log::info("host", "stopped");
-    ::CoUninitialize();
+    ::OleUninitialize();
     if (single) ::CloseHandle(single);
     if (modeChanged) startDetached(selfPath());
     return 0;
