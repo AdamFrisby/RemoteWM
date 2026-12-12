@@ -118,6 +118,7 @@ public:
     bool toggleMaximise();
     bool togglePeek();
     bool togglePip();
+    bool moveTile(const QString& destination);
     bool swapDirection(const QString& direction);
     void clearTemporary();
     void setOverview(bool on);

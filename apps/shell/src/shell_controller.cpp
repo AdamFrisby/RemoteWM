@@ -440,8 +440,13 @@ QVariantList ShellController::commandList() const {
     QVariantList out;
     for (const CommandDef& d : commandDefs()) {
         QString reason = m_backend->commandUnavailableReason(d.id);
-        if (d.id == S("tile.move"))
-            reason = S("Not implemented: swap tiles (<Leader> Shift+H/J/K/L) and run Save layout instead");
+        if (d.id == S("tile.move")) {
+            reason.clear();
+            if (m_desktop || m_workspace->focusedTileId().isEmpty() || m_workspace->tiles()->count() < 2)
+                reason = S("Focus a tile in a workspace with at least two tiles");
+            else if (m_workspace->swapped())
+                reason = S("Save or revert the existing swap first");
+        }
         const QString keys = bindingFor(d.id);
         out.push_back(QVariantMap{{S("id"), d.id},
                                   {S("title"), d.title},
@@ -803,10 +808,15 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
     if (id == S("tile.remote_resize"))
         return m_workspace->requestRemoteResize();
     if (id == S("tile.move")) {
-        emit m_backend->notification(
-            S("warn"), S("Move tile mode"),
-            S("Not implemented: swap tiles (<Leader> Shift+H/J/K/L) and run Save layout instead"));
-        return false;
+        if (m_desktop || m_workspace->focusedTileId().isEmpty() || m_workspace->swapped())
+            return false;
+        if (args.contains(S("destination")))
+            return m_workspace->moveTile(args.value(S("destination")).toString());
+        closeAllExcept(&m_palette);
+        m_paletteMode = S("moveTile");
+        setFlag(m_palette, true);
+        emit uiChanged();
+        return true;
     }
     if (id == S("workspace.layout.save"))
         return m_workspace->saveLayout();
@@ -1003,6 +1013,23 @@ QVariantList ShellController::specialKeyRows(const QString& query) const {
 }
 
 QVariantList ShellController::paletteSearch(const QString& query, int limit) const {
+    if (m_paletteMode == S("moveTile")) {
+        QVariantList rows;
+        for (const auto& tile : m_workspace->tiles()->rows()) {
+            const auto id = tile.value(S("id")).toString();
+            if (id == m_workspace->focusedTileId()) continue;
+            const auto target = m_backend->endpoint(tile.value(S("endpointId")).toString());
+            const auto name = target.value(S("name")).toString();
+            const auto position = S("Display %1 · %2").arg(tile.value(S("displayIndex")).toInt() + 1)
+                                                        .arg(tile.value(S("zone")).toString());
+            if (remotewm::shell::fuzzyScore(query, name + QLatin1Char(' ') + position) < 0) continue;
+            rows.append(QVariantMap{{S("id"), S("tile.move")}, {S("title"), S("Exchange places with ") + name},
+                                    {S("subtitle"), position}, {S("kind"), S("tile")}, {S("enabled"), true},
+                                    {S("args"), QVariantMap{{S("destination"), id}}}});
+            if (rows.size() >= limit) break;
+        }
+        return rows;
+    }
     if (m_paletteMode == S("specialKeys")) {
         QVariantList rows = specialKeyRows(query);
         while (rows.size() > limit)

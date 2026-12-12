@@ -7,10 +7,22 @@ Item {
     property string query: ""
     property int selected: 0
     readonly property bool specialKeys: shell.paletteMode === "specialKeys"
-    property var results: visible ? (shell.paletteMode, shell.inputOwner, shell.paletteSearch(query, 11)) : []
+    property var results: visible ? (endpointsRev, shell.paletteMode, shell.inputOwner, shell.paletteSearch(query, 11)) : []
     property int endpointsRev: 0
     visible: shell.paletteOpen
-    onVisibleChanged: { query = ""; selected = 0 }
+    onVisibleChanged: {
+        query = ""
+        selected = 0
+        if (visible && !specialKeys && desktop.active)
+            for (const host of desktop.hosts)
+                if (host.canLaunch) desktop.apps(host.endpointId)
+    }
+    Connections {
+        target: desktop
+        enabled: palette.visible
+        function onAppsChanged(endpointId) { palette.endpointsRev++ }
+        function onTaskbarEntriesChanged() { palette.endpointsRev++ }
+    }
     onQueryChanged: selected = 0
 
     function run(row) {
@@ -46,7 +58,7 @@ Item {
             Text { text: "›"; color: Theme.local; font.family: Theme.mono; font.pixelSize: 24; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: palette.query !== "" ? palette.query : palette.specialKeys ? "Send special key to the focused endpoint…" : "Type a command, endpoint or workspace…"
+                text: palette.query !== "" ? palette.query : shell.paletteMode === "moveTile" ? "Choose a destination tile…" : palette.specialKeys ? "Send special key to the focused endpoint…" : "Search windows, apps and commands · use @host to filter…"
                 color: palette.query === "" ? Theme.textFaint : Theme.text
                 font.family: Theme.sans; font.pixelSize: Theme.fLg
                 Accessible.role: Accessible.EditableText
@@ -80,9 +92,9 @@ Item {
                         border.color: modelData.kind === "workspace" ? Theme.info : Theme.textFaint
                     }
                     Column {
-                        x: 40; anchors.verticalCenter: parent.verticalCenter; spacing: 1
-                        Text { text: modelData.title; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: index === palette.selected }
-                        Text { text: modelData.enabled ? modelData.subtitle : modelData.reason; color: modelData.enabled ? Theme.textFaint : Theme.warn; font.family: modelData.enabled && modelData.kind === "command" ? Theme.mono : Theme.sans; font.pixelSize: Theme.fXs }
+                        x: 40; width: parent.width - 200; anchors.verticalCenter: parent.verticalCenter; spacing: 1
+                        Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; text: modelData.title; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: index === palette.selected }
+                        Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; text: modelData.enabled ? modelData.subtitle : modelData.reason; color: modelData.enabled ? Theme.textFaint : Theme.warn; font.family: modelData.enabled && modelData.kind === "command" ? Theme.mono : Theme.sans; font.pixelSize: Theme.fXs }
                     }
                     Row {
                         anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter; spacing: 4
@@ -103,7 +115,7 @@ Item {
                 model: [["↑↓", "select"], ["Enter", "run"], ["Esc", "close"]]
                 Row { required property var modelData; spacing: 5; KeyCap { text: modelData[0]; implicitHeight: 18 } Text { text: modelData[1]; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter } }
             }
-            Text { text: "every entry has a stable command id usable from the remotewm CLI"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
+
         }
     }
 }

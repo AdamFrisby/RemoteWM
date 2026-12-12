@@ -1006,6 +1006,17 @@ bool WorkspaceController::togglePip() {
     return true;
 }
 
+bool WorkspaceController::moveTile(const QString& destination) {
+    if (destination.isEmpty() || m_focused.isEmpty() || m_focused == destination || m_swap ||
+        m_tiles.indexOfId(destination) < 0 || m_tiles.indexOfId(m_focused) < 0)
+        return false;
+    m_swap = std::make_pair(m_focused, destination);
+    emit temporaryChanged();
+    rebuild();
+    emit notification(S("info"), S("Tile moved"), S("Save layout to keep this position or revert to undo."));
+    return true;
+}
+
 bool WorkspaceController::swapDirection(const QString& direction) {
     const auto d = parseDirection(direction);
     if (!d || m_focused.isEmpty())
