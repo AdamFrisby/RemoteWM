@@ -1,6 +1,9 @@
 #include "tray.h"
 
 #include <shellapi.h>
+#include <mmsystem.h>
+#include <array>
+#include <cwctype>
 
 #include <algorithm>
 #include <cstring>
@@ -10,10 +13,66 @@
 
 namespace remotewm::host::win {
 
+// A virtual cable presents a render endpoint and a corresponding recording endpoint. Only
+// offer known cable inputs, never the default output, built-in speakers or arbitrary speakers.
+class MicrophoneSink {
+    struct Block { WAVEHDR header{}; std::array<char, 1920> bytes{}; };
+    std::array<Block, 4> blocks_{};
+    HWAVEOUT device_{};
+public:
+    static std::wstring cableName(UINT index) {
+        WAVEOUTCAPSW caps{};
+        if (::waveOutGetDevCapsW(index, &caps, sizeof(caps)) != MMSYSERR_NOERROR) return {};
+        std::wstring name(caps.szPname);
+        std::wstring lower = name;
+        for (auto& ch : lower) ch = static_cast<wchar_t>(std::towlower(ch));
+        if (lower.starts_with(L"cable input (vb-audio") || lower.starts_with(L"voicemeeter input (vb-audio") ||
+            lower.starts_with(L"line 1 (virtual audio cable")) return name;
+        return {};
+    }
+    bool open(UINT index, const std::wstring& expected) {
+        if (expected.empty() || cableName(index) != expected) return false;
+        WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 16000, 32000, 2, 16, 0};
+        if (::waveOutOpen(&device_, index, &format, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return false;
+        for (auto& block : blocks_) {
+            block.header.lpData = block.bytes.data();
+            block.header.dwBufferLength = static_cast<DWORD>(block.bytes.size());
+            if (::waveOutPrepareHeader(device_, &block.header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) return false;
+        }
+        return true;
+    }
+    ~MicrophoneSink() {
+        if (!device_) return;
+        ::waveOutReset(device_);
+        for (auto& block : blocks_)
+            if (block.header.dwFlags & WHDR_PREPARED)
+                ::waveOutUnprepareHeader(device_, &block.header, sizeof(WAVEHDR));
+        ::waveOutClose(device_);
+    }
+    bool play(std::string_view samples) {
+        for (auto& block : blocks_) {
+            if ((block.header.dwFlags & WHDR_INQUEUE) || samples.size() > block.bytes.size()) continue;
+            std::memcpy(block.bytes.data(), samples.data(), samples.size());
+            block.header.dwBufferLength = static_cast<DWORD>(samples.size());
+            return ::waveOutWrite(device_, &block.header, sizeof(WAVEHDR)) == MMSYSERR_NOERROR;
+        }
+        return true;  // late audio is discarded
+    }
+};
+
+void Tray::receiveMicrophone(std::string_view samples) {
+    if (!microphone_ || !(sharing_ & 4)) return;
+    if (!microphone_->play(samples)) {
+        sharing_ &= 0xfbu;
+        microphone_.reset();
+        updateBanner();
+    }
+}
+
 namespace {
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kIconId = 1;
-enum : UINT { kMenuEnrol = 100, kMenuLogs, kMenuQuit, kMenuAdvertise, kShareClipboard, kShareSound };
+enum : UINT { kMenuEnrol = 100, kMenuLogs, kMenuQuit, kMenuAdvertise, kShareClipboard, kShareSound, kStopMic, kCable = 200 };
 constexpr UINT_PTR kAdvertiseTimer = 42;
 
 bool announce(std::uint16_t port) {
@@ -125,6 +184,7 @@ void Tray::setControllers(const std::vector<std::string>& names) {
         if (std::count(names.begin(), names.end(), n) > std::count(names_.begin(), names_.end(), n)) newcomer = n;
     const bool more = names.size() > names_.size();
     if (names != names_ || names.size() != 1) sharing_ = 0;
+    if (!(sharing_ & 4)) microphone_.reset();
     names_ = names;
     update(more, newcomer);
     updateBanner();
@@ -142,6 +202,7 @@ void Tray::updateBanner() {
     for (std::size_t i = 0; i < names_.size(); ++i) who += (i ? ", " : "") + names_[i];
     bannerText_ = toWide("RemoteWM: " + who + (names_.size() == 1 ? " is" : " are") + " connected and can see and control this desktop");
     if (sharing_ & 1) bannerText_ += L" | Clipboard shared";
+    if (sharing_ & 4) bannerText_ += L" | Controller microphone enabled";
     if (sharing_ & 2) bannerText_ += L" | Desktop sound shared";
     if (!banner_) {
         WNDCLASSEXW wc{};
@@ -237,11 +298,24 @@ void Tray::showMenu() {
     ::AppendMenuW(menu, MF_STRING, kMenuEnrol, L"Show enrolment code...");
     if (discoveryPort_)
         ::AppendMenuW(menu, MF_STRING, kMenuAdvertise, L"Show code and announce on LAN for 2 minutes...");
+    std::vector<std::pair<UINT, std::wstring>> cables;
     if (names_.size() == 1) {
         ::AppendMenuW(menu, MF_STRING | ((sharing_ & 1) ? MF_CHECKED : 0), kShareClipboard,
                       L"Share new clipboard items until disconnect");
         ::AppendMenuW(menu, MF_STRING | ((sharing_ & 2) ? MF_CHECKED : 0), kShareSound,
                       L"Share all desktop playback until disconnect");
+        if (microphone_) {
+            ::AppendMenuW(menu, MF_STRING, kStopMic, L"Stop receiving controller microphone");
+        } else {
+            for (UINT i = 0; i < ::waveOutGetNumDevs(); ++i) {
+                auto name = MicrophoneSink::cableName(i);
+                if (name.empty()) continue;
+                auto title = L"Allow controller microphone on " + name;
+                ::AppendMenuW(menu, MF_STRING, kCable + cables.size(), title.c_str());
+                cables.emplace_back(i, name);
+            }
+            if (cables.empty()) ::AppendMenuW(menu, MF_GRAYED, 0, L"Controller microphone requires a virtual cable");
+        }
     }
     ::AppendMenuW(menu, MF_STRING, kMenuLogs, L"Open log folder");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -251,7 +325,21 @@ void Tray::showMenu() {
     ::SetForegroundWindow(hwnd_);
     const UINT cmd = static_cast<UINT>(::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr));
     ::DestroyMenu(menu);
-    if ((cmd == kShareClipboard || cmd == kShareSound) && names_.size() == 1) {
+    if (cmd == kStopMic || (cmd >= kCable && cmd - kCable < cables.size() && names_.size() == 1)) {
+        sharing_ &= 0xfbu;
+        microphone_.reset();
+        if (cmd != kStopMic) {
+            auto sink = std::make_unique<MicrophoneSink>();
+            const auto& [index, name] = cables[cmd - kCable];
+            if (sink->open(index, name)) {
+                microphone_ = std::move(sink);
+                sharing_ |= 4;
+            } else {
+                ::MessageBoxW(hwnd_, L"Could not open the selected virtual cable.", L"RemoteWM", MB_OK | MB_ICONWARNING);
+            }
+        }
+        updateBanner();
+    } else if ((cmd == kShareClipboard || cmd == kShareSound) && names_.size() == 1) {
         sharing_ ^= cmd == kShareClipboard ? 1 : 2;
         updateBanner();
     } else if (cmd == kMenuQuit && onQuit_) onQuit_();

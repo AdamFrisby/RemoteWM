@@ -44,6 +44,10 @@ std::uint8_t WinBackend::sharingPermissions() const {
     return tray_ ? tray_->sharing() : 0;
 }
 
+void WinBackend::receiveMicrophone(std::string_view samples) {
+    if (tray_) tray_->receiveMicrophone(samples);
+}
+
 std::uint32_t WinBackend::clipboardSequence() const { return ::GetClipboardSequenceNumber(); }
 
 std::uint8_t WinBackend::clipboardFormat() const {

@@ -72,6 +72,7 @@ public:
     std::uint8_t clipboardFormat() const override;
     std::string readClipboard(std::uint32_t sequence, std::uint8_t format) override;
     bool writeClipboard(std::uint8_t format, const std::string& data) override;
+    void receiveMicrophone(std::string_view samples) override;
     std::string pollPlayback(bool enabled) override;
     std::string pollProcessPlayback(const seamless::RemoteWindow& w, bool& failed) override;
     std::string fileDropDirectory() const override;

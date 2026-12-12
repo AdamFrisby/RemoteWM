@@ -12,6 +12,6 @@ else()
 endif()
 target_compile_definitions(remotewm-host PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_link_libraries(remotewm-host PRIVATE remotewm::host_core remotewm_companion_state remotewm_companion_common
-                      d3d11 dxgi runtimeobject mmdevapi user32 gdi32 shell32 ole32 uuid comctl32 dwmapi advapi32 wtsapi32 ws2_32 crypt32 bcrypt remotewm::build_flags)
+                      d3d11 dxgi runtimeobject mmdevapi winmm user32 gdi32 shell32 ole32 uuid comctl32 dwmapi advapi32 wtsapi32 ws2_32 crypt32 bcrypt remotewm::build_flags)
 target_link_options(remotewm-host PRIVATE -static -static-libgcc -static-libstdc++ -municode)
 set_target_properties(remotewm-host PROPERTIES OUTPUT_NAME remotewm-host)

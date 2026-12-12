@@ -11,10 +11,14 @@
 #include "win_util.h"
 
 #include <functional>
+#include <memory>
+#include <string_view>
 #include <string>
 #include <vector>
 
 namespace remotewm::host::win {
+
+class MicrophoneSink;
 
 class Tray {
 public:
@@ -23,6 +27,7 @@ public:
     bool create();
     HWND clipboardOwner() const { return hwnd_; }
     std::uint8_t sharing() const { return sharing_; }
+    void receiveMicrophone(std::string_view samples);
     void setDiscoveryPort(std::uint16_t port) { discoveryPort_ = port; }
     void setControllers(const std::vector<std::string>& names);
 
@@ -37,6 +42,7 @@ private:
 
     std::function<void()> onQuit_;
     std::function<std::string()> onEnrol_;
+    std::unique_ptr<MicrophoneSink> microphone_;
     std::uint16_t discoveryPort_ = 0;
     ULONGLONG advertiseUntil_ = 0;
     std::uint8_t sharing_ = 0;

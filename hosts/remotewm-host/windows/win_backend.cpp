@@ -219,6 +219,7 @@ BackendCapabilities WinBackend::capabilities() const {
     c.appAudio = true;
     c.desktopChannel = true;
     c.processPlayback = true;
+    c.microphoneSink = true;
     c.capture = true;
     c.cursor = true;
     c.input = true;
