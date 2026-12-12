@@ -395,6 +395,7 @@ void ReceiverSession::decodeFrame(CompleteFrame& f, const FrameEnvelope& env, st
         return;
     waitingForKey_ = false;
     t.convertNs = r->convertNs;
+    t.readbackNs = r->readbackNs;
     sink_.publish(*r, t);
     ++stats_.framesDecoded;
     if (onTiming_)

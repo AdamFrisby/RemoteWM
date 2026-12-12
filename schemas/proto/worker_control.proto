@@ -371,6 +371,11 @@ message MetricsUpdated {
   uint32 current_fps_x10 = 9;
   uint64 rss_bytes = 10;
   reserved 11 to 31;
+  // Native stream only. Latest complete frame, intervals measured on a single clock.
+  string video_codec = 32;
+  uint32 damage_to_capture_us = 33;
+  uint32 capture_to_encode_us = 34;
+  uint32 receive_span_us = 35;
 }
 
 message RemoteSessionLocked {

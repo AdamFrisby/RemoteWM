@@ -112,6 +112,8 @@ public:
     // stats (read from the Qt thread)
     std::atomic<std::uint64_t> published{0}, decoded{0}, dropped{0}, bytesIn{0}, bytesOut{0}, rttNs{0}, decodeUsAvg{0},
         inputLatUs{0};
+    std::atomic<st::Codec> videoCodec{st::Codec::None};
+    std::atomic<std::uint32_t> captureUs{0}, encodeUs{0}, receiveUs{0};
 
     // FrameSink (engine thread)
     std::optional<st::DecodeTarget> beginFrame(std::uint32_t w, std::uint32_t h, bool preserve) override;
@@ -580,6 +582,13 @@ private:
         x->set_decode_time_us_avg(static_cast<std::uint32_t>(engine_->decodeUsAvg.load()));
         x->set_input_latency_us_avg(static_cast<std::uint32_t>(engine_->inputLatUs.load()));
         x->set_current_fps_x10(static_cast<std::uint32_t>((pubd - lastPublished_) * 10));
+        const auto codec = engine_->videoCodec.load();
+        if (codec != st::Codec::None) {
+            x->set_video_codec(st::codecName(codec));
+            x->set_damage_to_capture_us(engine_->captureUs.load());
+            x->set_capture_to_encode_us(engine_->encodeUs.load());
+            x->set_receive_span_us(engine_->receiveUs.load());
+        }
         lastPublished_ = pubd;
         send(m);
     }
@@ -636,7 +645,18 @@ void Engine::run() {
     });
     if (!timingPath_.empty())
         timing_.open(timingPath_, std::ios::out | std::ios::trunc);
-    session.setTimingCallback([this](const st::FrameTiming& ft) { writeTiming(ft); });
+    session.setTimingCallback([this](const st::FrameTiming& ft) {
+        const auto elapsedUs = [](std::uint64_t begin, std::uint64_t end) -> std::uint32_t {
+            if (!begin || begin > end)
+                return 0;
+            return static_cast<std::uint32_t>(std::min<std::uint64_t>((end - begin) / 1000, UINT32_MAX));
+        };
+        captureUs = elapsedUs(ft.damageNs, ft.captureNs);
+        encodeUs = elapsedUs(ft.captureNs, ft.encodeDoneNs);
+        receiveUs = elapsedUs(ft.firstRecvNs, ft.completeNs);
+        videoCodec = ft.codec;
+        writeTiming(ft);
+    });
     worker_.postState(pb::WORKER_CONNECTION_STATE_NEGOTIATING_SECURITY, t.describe());
     bool up = false;
     const std::uint64_t deadline = st::nowNs() + 10'000'000'000ull;
@@ -784,6 +804,7 @@ void Engine::writeTiming(const st::FrameTiming& t) {
             << ",\"send_first\":" << t.firstSendNs << ",\"send_last\":" << t.lastSendNs
             << ",\"recv_first\":" << t.firstRecvNs << ",\"complete\":" << t.completeNs
             << ",\"decode_start\":" << t.decodeStartNs << ",\"decoded\":" << t.decodeDoneNs
+            << ",\"readback_ns\":" << t.readbackNs
             << ",\"convert_ns\":" << t.convertNs << ",\"published\":" << t.publishNs << ",\"input_seq\":" << t.inputSeq
             << ",\"input_inject\":" << t.inputInjectNs << "}\n";
     timing_.flush();

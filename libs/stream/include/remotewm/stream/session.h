@@ -96,6 +96,7 @@ struct FrameTiming {
     std::uint64_t inputSeq = 0, inputInjectNs = 0;
     // receiver clock
     std::uint64_t firstRecvNs = 0, completeNs = 0, decodeStartNs = 0, decodeDoneNs = 0, convertNs = 0, publishNs = 0;
+    std::uint64_t readbackNs = 0;  // GPU surface to CPU memory, part of conversion
 };
 
 class FrameSink {

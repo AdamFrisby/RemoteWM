@@ -345,8 +345,8 @@ remotewm-shell (unchanged except the transport label)
   per-port firewall rule; the test VM uses 7445 forwarded 1:1) serves one session at a time. The UDP flow goes to
   the companion's address.
 * **Sender loop** extracted from the prototype into `libs/stream/sender.h` (`runSender`, `CaptureSource`,
-  `Waker`), shared by the X11 and DXGI senders; libs/stream builds for Windows (mingw) with the tile codecs and
-  the UDP transport (no FFmpeg, no QUIC there).
+  `Waker`), shared by the X11 and DXGI senders. The Windows Host uses tiles and UDP. The Windows
+  controller SDK also includes the FFmpeg video decoders. QUIC remains unavailable on Windows.
 
 ### Keying, and the deviation from the recommendation
 
@@ -398,8 +398,7 @@ measured (QEMU user-mode UDP would dominate).
 * QUIC control session (reliable clipboard / file streams, connection migration) — deferred, see above.
 * A rate / congestion controller for the UDP flow (needed before Wi-Fi/WAN); TCP/TLS fallback through the
   companion when UDP is blocked.
-* Codec selection beyond lossless tiles in the product path (hardware video on Linux exists in the library;
-  Windows has tiles only: no Media Foundation / AMF / NVENC / QSV); hybrid tiles + video.
+* Hardware video encoding on the Windows Host and hybrid tiles plus video.
 * Zero-copy in the shell (the dmabuf design above); resize, multi-monitor, audio over the stream; Wayland capture
   (PipeWire); macOS (ScreenCaptureKit).
 * remotewm-host's awareness banner/tray count seamless controllers only, not stream viewers; secure desktop (UAC/lock)
