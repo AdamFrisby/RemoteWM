@@ -1534,6 +1534,22 @@ bool ShellController::handleKey(QKeyEvent* ev) {
                       ev->text());
 }
 
+void ShellController::commitInputMethod(const QString& text) {
+    if (localUiActive() || m_textEntry || m_backend->shielded() || m_router.leader().pending() ||
+        m_targetEndpoint.isEmpty() || text.size() > 4096)
+        return;
+    // Only the final commit crosses the wire. kNoUsage is a stateless Unicode tap in the input router.
+    for (const auto cp : text.toUcs4()) {
+        if (cp < 0x20 || cp == 0x7f)
+            continue;
+        in::KeyEvent key{};
+        key.usage = in::kNoUsage;
+        key.unicode = cp;
+        key.pressed = true;
+        execute(m_router.routeKey(key).actions);
+    }
+}
+
 bool ShellController::eventFilter(QObject* watched, QEvent* event) {
     auto* window = qobject_cast<QQuickWindow*>(watched);
     if (!window)

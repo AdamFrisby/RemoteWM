@@ -2,6 +2,7 @@
 // against the demo backend.
 #include <gtest/gtest.h>
 
+#include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNetworkInterface>
@@ -1248,6 +1249,30 @@ struct Ui {
     }
 };
 }  // namespace
+
+TEST(DesktopUi, CompositionSendsOnlyCommittedScalars) {
+    const auto desk = topology({kFullHd});
+    Ui ui(desk);
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    ui.desktop->activate("dw-forge-term");
+    auto* window = ui.windows->windowForDisplay(0);
+    window->requestActivate();
+    spin(50);
+    auto* input = Ui::named(window->contentItem(), "inputComposition");
+    ASSERT_TRUE(input && input->hasActiveFocus());
+    const auto before = ui.backend.forwardedKeyEvents();
+    QInputMethodEvent preedit(QStringLiteral("ni"), {});
+    QCoreApplication::sendEvent(input, &preedit);
+    EXPECT_EQ(ui.backend.forwardedKeyEvents(), before);
+    QInputMethodEvent commit;
+    commit.setCommitString(QStringLiteral("你🙂"));
+    QCoreApplication::sendEvent(input, &commit);
+    EXPECT_EQ(ui.backend.forwardedKeyEvents(), before + 2);
+    ui.desktop->showOverview();
+    ui.shell.commitInputMethod(QStringLiteral("local"));
+    EXPECT_EQ(ui.backend.forwardedKeyEvents(), before + 2);
+}
 
 TEST(DesktopUi, OneDesktopSurfacePerDisplayWithTheWindowsAndATaskbar) {
     const L::Topology desk = topology({QRect(0, 0, 1920, 1080), QRect(1920, 0, 1280, 1024)});

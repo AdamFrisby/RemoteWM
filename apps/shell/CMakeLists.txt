@@ -124,7 +124,7 @@ endif()
 set(REMOTEWM_SHELL_QML
   Theme.qml DisplayWindow.qml SeamlessHost.qml Tile.qml StateOverlay.qml Chip.qml Hatch.qml TopRail.qml OverviewView.qml CommandPalette.qml
   LeaderHud.qml ZoneEditor.qml InspectorPanel.qml ShieldCurtain.qml Toasts.qml AddEndpointDialog.qml
-  WorkspaceSwitcher.qml SeamlessWindow.qml SeamlessDock.qml PillButton.qml Field.qml KeyCap.qml
+  WorkspaceSwitcher.qml SeamlessWindow.qml SeamlessDock.qml PillButton.qml Field.qml InputComposition.qml KeyCap.qml
   IdentityDialog.qml EnrolDialog.qml OnboardingDialog.qml ReportDialog.qml
   TransferGlyph.qml TransferDropZone.qml LandingMarker.qml TransferBadge.qml TransferRow.qml TransfersTray.qml TransferConfirmDialog.qml)
 set(qml_paths)

@@ -180,6 +180,7 @@ public:
                                    double wheelDx, double wheelDy);
     Q_INVOKABLE void windowActivated(const QString& windowId);  // a seamless window became the active local window
     Q_INVOKABLE void windowDeactivated(const QString& windowId);
+    Q_INVOKABLE void commitInputMethod(const QString& text);
     Q_INVOKABLE void enterLeader();  // programmatic leader (on-screen affordance)
 
     // Returns true when the event was consumed (not to be delivered to QML).

@@ -14,6 +14,7 @@ Window {
     visible: false   // shown by the window manager once placed on its display
     color: Theme.bg
     title: "RemoteWM" + (displayName !== "" ? " — " + displayName : "") + (backend.coreState === "demo" ? " — demo" : "")
+    InputComposition { anchors.horizontalCenter: parent.horizontalCenter; y: parent.height - 92; z: 6600 }
     flags: fullscreenMode ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 
     // The stage (window minus rail/banner/inspector) is where this display's zones resolve.

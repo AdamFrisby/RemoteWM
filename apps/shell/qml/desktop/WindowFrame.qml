@@ -232,7 +232,8 @@ Item {
                 }
                 onWheel: (wheel) => {
                     var p = surface.mapToRemote(wheel.x, wheel.y)
-                    shell.windowPointer(item.id, 3, p.x, p.y, wheel.buttons, 0, wheel.angleDelta.x, wheel.angleDelta.y)
+                    shell.windowPointer(item.id, 3, p.x, p.y, wheel.buttons, 0, wheel.angleDelta.x || wheel.pixelDelta.x * 3,
+                                       wheel.angleDelta.y || wheel.pixelDelta.y * 3)
                 }
             }
         }

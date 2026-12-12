@@ -78,7 +78,8 @@ Item {
         onReleased: (mouse) => send(2, mouse)
         onWheel: (wheel) => {
             var p = surface.mapToRemote(wheel.x, wheel.y)
-            shell.tilePointer(tile.item.id, 3, p.x, p.y, wheel.buttons, 0, wheel.angleDelta.x, wheel.angleDelta.y)
+            shell.tilePointer(tile.item.id, 3, p.x, p.y, wheel.buttons, 0, wheel.angleDelta.x || wheel.pixelDelta.x * 3,
+                                       wheel.angleDelta.y || wheel.pixelDelta.y * 3)
         }
     }
 

@@ -18,6 +18,7 @@ Window {
     visible: false   // shown by the window manager once placed on its display
     color: Theme.bg
     title: "RemoteWM — desktop" + (displayName !== "" ? " — " + displayName : "") + (backend.coreState === "demo" ? " — demo" : "")
+    InputComposition { anchors.horizontalCenter: parent.horizontalCenter; y: parent.height - 92; z: 6600 }
     flags: fullscreenMode ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 
     readonly property rect displayRect: { desktop.displayRevision; return desktop.displayRect(displayIndex) }
