@@ -91,6 +91,7 @@ protected:
         std::filesystem::remove_all(dir);
         RemoteWindow editor;
         editor.id = 101;
+        editor.pid = 501;
         editor.title = "Editor";
         editor.appId = editor.wmClass = "notepad";
         editor.rect = {100, 100, 400, 300};
@@ -210,7 +211,7 @@ protected:
 
 class FileSession : public HostE2E {
 public:
-    FileSession() { withFiles = true; fake.caps.desktopChannel = true; }
+    FileSession() { withFiles = true; fake.caps.desktopChannel = fake.caps.processPlayback = true; }
 };
 
 TEST_F(FileSession, DesktopChannelIsOptInAndClipboardReadsAreBoundToAnOffer) {
@@ -248,6 +249,21 @@ TEST_F(FileSession, DesktopChannelIsOptInAndClipboardReadsAreBoundToAnOffer) {
     auto audio = wait(P::Playback);
     ASSERT_TRUE(audio);
     EXPECT_EQ(audio->data.size(), 1920u);
+    ASSERT_TRUE(c.capabilities().processPlayback);
+    ASSERT_TRUE(c.sendDesktop({P::SelectPlayback, 0, {}, "101"}));
+    auto selected = wait(P::PlaybackSelected);
+    ASSERT_TRUE(selected && selected->flags);
+    fake.playOnce = fake.appOnce = true;
+    auto isolated = wait(P::Playback);
+    ASSERT_TRUE(isolated);
+    EXPECT_EQ(isolated->data, std::string(480, 'p'));
+    EXPECT_TRUE(fake.playOnce.load());
+    ASSERT_TRUE(c.sendDesktop({P::SelectPlayback, 0, {}, "999999"}));
+    auto refused = wait(P::PlaybackSelected);
+    ASSERT_TRUE(refused && !refused->flags);
+    ASSERT_TRUE(c.sendDesktop({P::SelectPlayback, 0, {}, "0"}));
+    ASSERT_TRUE(wait(P::PlaybackSelected));
+    ASSERT_TRUE(wait(P::Playback));
     EXPECT_TRUE(packets.empty());  // clipboard present before sharing was never offered
     ++fake.revision;
     auto offer = wait(P::Offer);

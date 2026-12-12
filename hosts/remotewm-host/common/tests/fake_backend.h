@@ -37,6 +37,11 @@ public:
     std::string pollPlayback(bool active) override {
         return active && playOnce.exchange(false) ? std::string(1920, 'a') : std::string{};
     }
+    std::atomic<bool> appOnce{false};
+    std::string pollProcessPlayback(const seamless::RemoteWindow& w, bool& failed) override {
+        failed = w.pid != 501;
+        return appOnce.exchange(false) ? std::string(480, 'p') : std::string{};
+    }
     std::string fileRoot;
     std::string dropped;
     std::string fileDropDirectory() const override { return fileRoot; }

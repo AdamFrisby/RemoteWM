@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <charconv>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -51,6 +52,9 @@ struct Client {
     std::uint32_t clipboardSequence = 0;
     std::string clipboardToken;
     std::uint8_t clipboardFormat = 0;
+    RemoteWindowId playbackWindow = 0;
+    std::uint32_t playbackPid = 0;
+    bool playbackFailed = false;
     bool subscribed = false, permissionsDue = false;
     int badRequests = 0;
     bool v2 = false, frames = false, input = false;
@@ -336,6 +340,7 @@ struct AgentEngine::Impl {
         if (caps.focus) h.caps.emplace_back("focus");
         if (caps.close) h.caps.emplace_back("close");
         if (caps.appAudio) h.caps.emplace_back("app_audio");
+        if (caps.processPlayback && fileRoot) h.caps.emplace_back("process_playback");
         if (caps.desktopChannel && fileRoot) h.caps.emplace_back("desktop_io");
         if (fileRoot && caps.input && capture.available()) {
             for (const char* name : {"transfer", "transfer_inline", "drop_inject", "drag_out"})
@@ -482,6 +487,22 @@ struct AgentEngine::Impl {
             c.permissionsDue = true;  // acknowledge a subscription even if denied
             return true;
         }
+        if (p.kind == Packet::SelectPlayback) {
+            if (!caps.processPlayback) return false;
+            const auto end = p.data.data() + p.data.size();
+            RemoteWindowId id{};
+            const auto parsed = std::from_chars(p.data.data(), end, id);
+            if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
+            const auto it = known.find(id);
+            const bool ok = clients.size() == 1 && c.input && (c.allowed & Packet::sound) &&
+                (b.sharingPermissions() & Packet::sound) && (!id || (it != known.end() &&
+                    it->second.pid && !it->second.state.overrideRedirect));
+            c.playbackWindow = id;
+            c.playbackPid = ok && id ? it->second.pid : 0;
+            c.playbackFailed = !ok;
+            b.pollPlayback(false);  // discard samples from the old source before acknowledging the change
+            return c.send(Packet{Packet::PlaybackSelected, static_cast<std::uint8_t>(ok), {}, p.data}.encode());
+        }
         const bool permitted = clients.size() == 1 && c.input &&
             (c.requested & b.sharingPermissions() & Packet::clipboard);
         Packet response{Packet::Refused, p.flags, p.token, {}};
@@ -529,7 +550,23 @@ struct AgentEngine::Impl {
         }
         // Discard late samples instead of letting audio delay input or video on a slow link.
         if (!caps.desktopChannel) return;
-        auto pcm = b.pollPlayback(listener != nullptr);
+        std::string pcm;
+        if (!listener || listener->playbackFailed) {
+            b.pollPlayback(false);
+        } else if (!listener->playbackWindow) {
+            pcm = b.pollPlayback(true);
+        } else {
+            auto& c = *listener;
+            const auto it = known.find(c.playbackWindow);
+            c.playbackFailed = it == known.end() || it->second.pid != c.playbackPid;
+            if (!c.playbackFailed) pcm = b.pollProcessPlayback(it->second, c.playbackFailed);
+            if (c.playbackFailed) {
+                // Losing the isolated source must never silently switch back to all desktop sound.
+                b.pollPlayback(false);
+                if (!c.send(Packet{Packet::PlaybackSelected, 0, {}, std::to_string(c.playbackWindow)}.encode())) c.dead = true;
+                return;
+            }
+        }
         if (listener && listener->drained() && !pcm.empty()) {
             Packet packet{Packet::Playback, 0, {}, std::move(pcm)};
             if (packet.valid(true) && !listener->send(packet.encode())) listener->dead = true;

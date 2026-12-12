@@ -60,6 +60,7 @@ struct WaitSocket {
 struct BackendCapabilities {
     bool appAudio = false;
     bool desktopChannel = false;
+    bool processPlayback = false;
     // Window requests that exist on this platform (the hello caps are derived from these).
     bool focus = false, raise = false, close = false, minimise = false, moveResize = false;
     bool nativeMaximise = false;  // maximise() / restore() map to the platform's own maximised state
@@ -132,6 +133,10 @@ public:
     virtual std::string readClipboard(std::uint32_t, std::uint8_t) { return {}; }
     virtual bool writeClipboard(std::uint8_t, const std::string&) { return false; }
     virtual std::string pollPlayback(bool) { return {}; }
+    virtual std::string pollProcessPlayback(const seamless::RemoteWindow&, bool& failed) {
+        failed = true;
+        return {};
+    }
     virtual std::string fileDropDirectory() const { return {}; }
     virtual std::string dropFiles(const seamless::RemoteWindow&, seamless::Point, const std::vector<std::string>&) {
         return "unsupported";

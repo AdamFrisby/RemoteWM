@@ -11,7 +11,7 @@ namespace remotewm::seamless {
 // token. A read of that exact offer is required before any contents leave the Host.
 struct DesktopPacket {
     enum Kind : std::uint8_t {
-        Subscribe = 1, Permissions, Offer, Read, Data, Write, Written, Refused, Playback
+        Subscribe = 1, Permissions, Offer, Read, Data, Write, Written, Refused, Playback, SelectPlayback, PlaybackSelected
     };
     enum Format : std::uint8_t { Text = 1, Html, Png };
     static constexpr std::uint8_t clipboard = 1, sound = 2;
@@ -24,6 +24,10 @@ struct DesktopPacket {
     bool valid(bool fromHost) const {
         if (kind == Subscribe || kind == Permissions)
             return fromHost == (kind == Permissions) && flags <= 3 && token.empty() && data.empty();
+        // A catalogue window id, never a controller-supplied PID. Zero restores the desktop mix.
+        if (kind == SelectPlayback || kind == PlaybackSelected)
+            return fromHost == (kind == PlaybackSelected) && flags <= (fromHost ? 1 : 0) && token.empty() &&
+                   !data.empty() && data.size() <= 20 && data.find_first_not_of("0123456789") == std::string::npos;
         // Stereo signed PCM16, 48 kHz, up to 50 ms per packet.
         if (kind == Playback)
             return fromHost && flags == 0 && token.empty() && !data.empty() && data.size() <= 9600 && data.size() % 4 == 0;
