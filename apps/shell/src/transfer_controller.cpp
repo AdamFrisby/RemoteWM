@@ -15,6 +15,7 @@
 #include <QStandardPaths>
 #include <QUrl>
 #include <algorithm>
+#include <utility>
 
 namespace {
 QString S(const char* s) {
@@ -50,8 +51,11 @@ TransferController::TransferController(ShellBackend* backend, QObject* parent) :
     connect(m_backend, &ShellBackend::transferAnswer, this, &TransferController::onAnswer);
     connect(m_backend, &ShellBackend::transferConfirmationRequested, this, &TransferController::onConfirmation);
     connect(m_backend, &ShellBackend::shieldedChanged, this, [this] {
-        if (m_backend->shielded())
+        if (m_backend->shielded()) {
             dragLeave();
+            if (m_confirmation.value(S("filePaste")).toBool())
+                confirm(m_confirmation.value(S("id")).toString(), false);
+        }
     });
     rebuildRows();
 }
@@ -400,6 +404,7 @@ void TransferController::onAnswer(const QString& tag, const QVariantMap& row, co
 }
 
 void TransferController::onConfirmation(const QVariantMap& row) {
+    m_pasteUrls.clear();
     m_confirmation = row;
     emit confirmationChanged();
 }
@@ -410,7 +415,62 @@ void TransferController::cancel(const QString& id) {
     m_backend->cancelTransfer(id);
 }
 
+bool TransferController::offerFilePaste(const QString& window) {
+    if (m_backend->shielded() || !supported()) return false;
+    const auto* mime = QGuiApplication::clipboard()->mimeData();
+    if (!mime || !mime->hasUrls()) return false;
+    QVariantList urls;
+    for (const auto& u : mime->urls()) {
+        if (!u.isLocalFile()) return false;
+        if (!u.host().isEmpty() || u.toLocalFile().startsWith(S("//")) || urls.size() >= 256) {
+            emit m_backend->notification(S("warn"), S("File paste"), S("Select up to 256 local items."));
+            return true;
+        }
+        urls.append(u);
+    }
+    if (urls.isEmpty()) return false;
+    if (!m_confirmation.isEmpty()) return true;
+    const auto t = resolve({{S("windowId"), window}});
+    if (!t.valid()) return true;
+    const auto id = nextTag("file-paste");
+    m_pasteUrls = urls;
+    m_pasteWindow = window;
+    m_pasteSession = t.sessionId;
+    m_confirmation = {{S("id"), id}, {S("filePaste"), true}, {S("files"), urls.size()},
+                      {S("sourceName"), S("This computer")}, {S("sourceZone"), S("local")},
+                      {S("targetName"), t.hostName},
+                      {S("targetZone"), m_backend->endpoint(t.endpointId).value(S("trustZone"))}};
+    emit confirmationChanged();
+    QTimer::singleShot(60000, this, [this, id] {
+        if (m_confirmation.value(S("id")) == id) confirm(id, false);
+    });
+    return true;
+}
+
 void TransferController::confirm(const QString& id, bool allow) {
+    if (m_confirmation.value(S("filePaste")).toBool() && m_confirmation.value(S("id")) == id) {
+        const auto urls = std::exchange(m_pasteUrls, {});
+        const auto window = m_pasteWindow;
+        const auto session = m_pasteSession;
+        m_confirmation.clear();
+        emit confirmationChanged();
+        if (!allow || m_backend->shielded()) return;
+        const auto row = m_backend->remoteWindows()->byId(window);
+        const QVariantMap target{{S("windowId"), window}};
+        const auto t = resolve(target);
+        QVariantList current;
+        if (const auto* mime = QGuiApplication::clipboard()->mimeData())
+            for (const auto& url : mime->urls()) current.append(url);
+        if (!t.valid() || t.sessionId != session || urls.isEmpty() || current != urls ||
+            !m_backend->endpoint(t.endpointId).value(S("hostClipboardReady")).toBool()) {
+            emit m_backend->notification(S("warn"), S("File paste"), S("Clipboard or destination changed. Paste again."));
+            return;
+        }
+        // Use the regular drop path including its separate trust-zone checks and progress UI.
+        drop(target, urls, (t.crop ? t.rx : 0) + row.value(S("sw")).toDouble() / 2,
+             (t.crop ? t.ry : 0) + row.value(S("sh")).toDouble() / 2, 24, 24);
+        return;
+    }
     m_backend->confirmTransfer(id, allow);
     if (m_confirmation.value(S("id")).toString() == id) {
         m_confirmation.clear();

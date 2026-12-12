@@ -825,6 +825,7 @@ int main(int argc, char** argv) {
     }
     DesktopController desktop(&backend, &workspace, &shell);
     TransferController transfers(&backend);  // file drag and drop (ADR 0012)
+    shell.setFilePasteHandler([&transfers](const QString& window) { return transfers.offerFilePaste(window); });
     transfers.setDesktopNotifications(!screenshotMode);
     shell.setMode(mode);
     QObject::connect(&shell, &ShellController::modeChanged, &settings,

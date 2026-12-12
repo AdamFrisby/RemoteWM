@@ -1376,6 +1376,10 @@ void ShellController::enterLeader() {
 // ---------------- keys ----------------
 
 bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text) {
+    if (qtKey == Qt::Key_V && m_pasteShortcut && (!rawEv.pressed || rawEv.repeat)) {
+        if (!rawEv.pressed) m_pasteShortcut = false;
+        return true;
+    }
     if (m_backend->shielded()) {  // no Leader, no forwarding; only the curtain sees keys
         const in::KeyEvent& ev = rawEv;
         if (ev.pressed && !ev.repeat)
@@ -1493,6 +1497,14 @@ bool ShellController::routeKey(const in::KeyEvent& rawEv, int qtKey, int qtModif
         (ev.modifiers & m_staleMods) != 0) {
         ev.modifiers &= ~m_staleMods;
         ev.unicode = 0;  // the text Qt produced assumed the stale modifier; let the encoder derive it from the key
+    }
+    if (ev.pressed && !ev.repeat && qtKey == Qt::Key_V && qtModifiers == int(Qt::ControlModifier) &&
+        !leaderChord && !m_router.leader().pending() && !m_activeWindow.isEmpty() && !localUiActive() &&
+        !m_textEntry && m_backend->endpoint(m_targetEndpoint).value(S("hostClipboardReady")).toBool() &&
+        ((m_desktop && m_settings && m_settings->localClipboardOffers() && m_filePaste && m_filePaste(m_activeWindow)) ||
+         m_backend->pasteLocalOffer(m_activeWindow))) {
+        m_pasteShortcut = true;
+        return true;
     }
     // remotewm::input resolves a binding on the Leader's own key (<Leader> Space with a Ctrl+Space Leader) and says
     // explicitly whether the event was consumed locally.

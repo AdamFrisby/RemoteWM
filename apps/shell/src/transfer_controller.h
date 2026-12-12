@@ -77,6 +77,7 @@ public:
     // started in another remote window (relay). Returns false when the drop is refused (the badge said why).
     Q_INVOKABLE bool drop(const QVariantMap& target, const QVariantList& urls, qreal remoteX, qreal remoteY,
                           qreal markerX, qreal markerY, const QString& sourceTransfer = {});
+    bool offerFilePaste(const QString& window);
     // ---- tray / markers
     Q_INVOKABLE void cancel(const QString& id);
     Q_INVOKABLE void confirm(const QString& id, bool allow);
@@ -164,6 +165,8 @@ private:
     int m_activeCount = 0;
     double m_activeProgress = 0;
     QVariantMap m_hover, m_confirmation;
+    QVariantList m_pasteUrls;
+    QString m_pasteWindow, m_pasteSession;
     QHash<QString, Marker> m_markers;
     QElapsedTimer m_clock;
     QTimer m_specTimer, m_tickTimer;

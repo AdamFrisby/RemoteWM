@@ -191,6 +191,32 @@ TEST(Transfers, DropWithoutHoverAndOnACroppedRemoteAppWindow) {
     EXPECT_TRUE(noticed);
 }
 
+TEST(Transfers, FilePasteRequiresConfirmationForTheSameClipboardAndConnectedTarget) {
+    Rig r;
+    r.backend.ep("forge")->hostClipboardReady = true;
+    r.backend.publish();
+    auto put = [](const QString& path) {
+        auto* mime = new QMimeData;
+        mime->setUrls({QUrl::fromLocalFile(path)});
+        QGuiApplication::clipboard()->setMimeData(mime);
+    };
+    put(r.fileA);
+    ASSERT_TRUE(r.xfer.offerFilePaste("forge:5"));
+    EXPECT_TRUE(r.xfer.confirmation().value("filePaste").toBool());
+    EXPECT_TRUE(r.backend.transferRequests.isEmpty());
+    r.xfer.confirm(r.xfer.confirmation().value("id").toString(), false);
+    EXPECT_TRUE(r.backend.transferRequests.isEmpty());
+    ASSERT_TRUE(r.xfer.offerFilePaste("forge:5"));
+    put(r.fileB);
+    r.xfer.confirm(r.xfer.confirmation().value("id").toString(), true);
+    EXPECT_TRUE(r.backend.transferRequests.isEmpty());
+    ASSERT_TRUE(r.xfer.offerFilePaste("forge:5"));
+    r.xfer.confirm(r.xfer.confirmation().value("id").toString(), true);
+    ASSERT_EQ(r.backend.transferRequests.size(), 1);
+    EXPECT_EQ(r.backend.transferRequests.first().toMap().value("paths").toStringList(), QStringList{r.fileB});
+    QGuiApplication::clipboard()->clear();
+}
+
 TEST(Transfers, CrossZoneConfirmationIsAskedAndAnswered) {
     Rig r;
     const QString id(32, QLatin1Char('a'));

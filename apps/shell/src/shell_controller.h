@@ -3,6 +3,7 @@
 // UI state (overview, palette, dialogs) and the single command path shared by Leader bindings, the palette,
 // QML buttons and commands forwarded by remotewm-core.
 #pragma once
+#include <functional>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
@@ -123,6 +124,7 @@ public:
     // Switches the display mode ("tiles" | "desktop"). Input focus is dropped; the window manager rebuilds the
     // per-display windows on modeChanged().
     Q_INVOKABLE bool setMode(const QString& mode);
+    void setFilePasteHandler(std::function<bool(const QString&)> handler) { m_filePaste = std::move(handler); }
     void setDesktopHooks(DesktopHooks* hooks) { m_desktopHooks = hooks; }
     // Releases whatever the current target holds (a window-manager chord used modifiers the remote saw go down).
     void releaseHeldInput();
@@ -264,11 +266,13 @@ private:
     bool m_seamless = false, m_followActivation = true;
     bool m_desktopUi = false;
     bool m_desktop = false;  // desktop mode: remote windows are items of the per-display desktop surfaces
+    std::function<bool(const QString&)> m_filePaste;
     DesktopHooks* m_desktopHooks = nullptr;
     bool windowInput() const { return m_seamless || m_desktop; }  // remote windows can own input
     int m_uiDisplay = -1;
     QString m_inspectorEndpoint;
     QString m_inputOwner = QStringLiteral("NoTarget"), m_targetEndpoint;
+    bool m_pasteShortcut = false;
     QString m_activeWindow;            // seamless window that currently owns local keyboard focus
     QString m_pendingExternalSession;  // focus core reported before its tile existed
     QString m_pointerTile;             // tile the pointer event being routed came from

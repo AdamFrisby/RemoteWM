@@ -23,7 +23,7 @@ Item {
         Column {
             id: col
             x: 26; y: 24; width: parent.width - 52; spacing: 14
-            Text { text: "▲ FILES CROSS TRUST ZONES"; color: Theme.warn; font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true; font.letterSpacing: 1.6 }
+            Text { text: dialog.c.filePaste ? "PASTE LOCAL FILES" : "▲ FILES CROSS TRUST ZONES"; color: Theme.warn; font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true; font.letterSpacing: 1.6 }
             // from → to, each with its zone
             Row {
                 spacing: 14
@@ -31,11 +31,11 @@ Item {
                     model: [{ name: dialog.c.sourceName, zone: dialog.c.sourceZone }, { arrow: true }, { name: dialog.c.targetName, zone: dialog.c.targetZone }]
                     Item {
                         required property var modelData
-                        width: modelData.arrow ? 26 : Math.max(150, hostText.implicitWidth + 4); height: 54
+                        width: modelData.arrow ? 26 : 222; height: 54
                         Text { visible: !!parent.modelData.arrow; anchors.centerIn: parent; text: "→"; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fXl }
                         Column {
                             visible: !parent.modelData.arrow; spacing: 6
-                            Text { id: hostText; text: parent.parent.modelData.name || ""; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fLg; font.bold: true }
+                            Text { id: hostText; textFormat: Text.PlainText; width: 222; elide: Text.ElideRight; text: parent.parent.modelData.name || ""; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fLg; font.bold: true }
                             Rectangle {
                                 height: 20; width: zt.implicitWidth + 14; radius: 10
                                 color: Theme.alpha(dialog.zoneColor(parent.parent.modelData.zone), 0.16); border.width: 1; border.color: dialog.zoneColor(parent.parent.modelData.zone)
@@ -54,7 +54,7 @@ Item {
                     Column {
                         anchors.verticalCenter: parent.verticalCenter; spacing: 2
                         Text {
-                            text: (dialog.c.files || 0) + ((dialog.c.files || 0) === 1 ? " file" : " files") + ((dialog.c.directories || 0) > 0 ? " in " + dialog.c.directories + ((dialog.c.directories === 1) ? " folder" : " folders") : "")
+                            text: dialog.c.filePaste ? dialog.c.files + (dialog.c.files === 1 ? " selected item" : " selected items") : (dialog.c.files || 0) + ((dialog.c.files || 0) === 1 ? " file" : " files") + ((dialog.c.directories || 0) > 0 ? " in " + dialog.c.directories + ((dialog.c.directories === 1) ? " folder" : " folders") : "")
                                   + "  ·  " + (dialog.xfer ? dialog.xfer.sizeText(dialog.c.totalBytes || 0) : "")
                             color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true
                         }
@@ -64,7 +64,7 @@ Item {
             }
             Text {
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fSm
-                text: "Your clipboard trust-zone policy asks before data leaves its zone. Nothing has been copied yet."
+                text: dialog.c.filePaste ? "Send these items to the selected window as a file drop? Folder contents are included." : "Your clipboard trust-zone policy asks before data leaves its zone. Nothing has been copied yet."
             }
             Row {
                 spacing: 10
