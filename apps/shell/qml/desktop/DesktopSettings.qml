@@ -6,6 +6,13 @@ FocusScope {
     objectName: "desktopSettings"
     property string page: ""
     property string message: ""
+    property string pendingAction: ""
+    function dismiss() {
+        if (pendingAction) {
+            pendingAction = ""
+            filter.input.forceActiveFocus()
+        } else close()
+    }
     visible: page !== ""
     function close() { page = ""; filter.text = ""; search.text = "" }
     function containsItem(root, item) {
@@ -48,6 +55,7 @@ FocusScope {
     onResultsChanged: if (visible && filter.text.trim() && results.length &&
                           !results.some(p => p[0] === page)) page = results[0][0]
     onPageChanged: {
+        pendingAction = ""
         message = ""
         list.contentY = 0
         if (page === "sessions")
@@ -61,6 +69,40 @@ FocusScope {
         font.pixelSize: Theme.fMd
         textFormat: Text.PlainText
         elide: Text.ElideRight
+    }
+    component ConfirmAction: Column {
+        id: action
+        required property string label
+        required property string confirmLabel
+        required property string prompt
+        readonly property bool pending: panel.pendingAction === label
+        signal confirmed()
+        width: body.width; spacing: 8
+        Flow {
+            width: parent.width; spacing: 8
+            PillButton {
+                id: start
+                objectName: action.label
+                text: action.pending ? "Cancel" : action.label
+                onActivated: {
+                    panel.pendingAction = action.pending ? "" : action.label
+                    panel.message = ""
+                    forceActiveFocus()
+                }
+            }
+            PillButton {
+                objectName: action.confirmLabel
+                visible: action.pending
+                text: action.confirmLabel
+                tone: Theme.danger
+                onActivated: {
+                    panel.pendingAction = ""
+                    start.forceActiveFocus()
+                    action.confirmed()
+                }
+            }
+        }
+        Label { visible: action.pending; text: action.prompt; width: parent.width; wrapMode: Text.Wrap }
     }
     component Toggle: Item {
         required property string label
@@ -480,7 +522,12 @@ FocusScope {
                 Column {
                     visible: panel.page === "shortcuts"; spacing: 10
                     Label { text: "Enter a shortcut such as Meta+F, then press Enter."; wrapMode: Text.Wrap; color: Theme.textDim; width: body.width }
-                    PillButton { text: "Restore defaults"; onActivated: { desktop.resetBindings(); panel.message = "Default shortcuts restored." } }
+                    ConfirmAction {
+                        label: "Restore defaults"
+                        confirmLabel: "Reset shortcuts"
+                        prompt: "Replace all custom keyboard shortcuts with the defaults?"
+                        onConfirmed: { desktop.resetBindings(); panel.message = "Default shortcuts restored." }
+                    }
                     Repeater {
                         model: panel.page === "shortcuts" ? desktop.keymap : []
                         Row {
@@ -582,7 +629,13 @@ FocusScope {
                         width: body.width; wrapMode: Text.Wrap; color: Theme.textDim
                         text: "Choose Copy here to put an item on this computer’s clipboard. Older items may expire."
                     }
-                    PillButton { text: "Clear broker history"; onActivated: backend.invokeCommand("clipboard.clear", {}) }
+                    ConfirmAction {
+                        label: "Clear clipboard history"
+                        confirmLabel: "Clear history"
+                        prompt: "Remove all shared clipboard offers? This computer’s clipboard will stay unchanged."
+                        onConfirmed: if (!backend.invokeCommand("clipboard.clear", {}))
+                            panel.message = "Could not clear history. Check the connection to RemoteWM."
+                    }
                     Label { visible: !backend.clipboardHistory.length; text: "No recent remote clipboard offers"; color: Theme.textDim }
                     Repeater {
                         model: backend.clipboardHistory
@@ -605,7 +658,13 @@ FocusScope {
                 }
                 Column {
                     visible: panel.page === "notifications"; spacing: 12
-                    PillButton { text: "Clear notifications"; onActivated: desktop.clearNotices() }
+                    ConfirmAction {
+                        visible: desktop.notices.length > 0
+                        label: "Clear notifications"
+                        confirmLabel: "Clear all"
+                        prompt: "Remove all recent notifications?"
+                        onConfirmed: { desktop.clearNotices(); panel.message = "Notifications cleared." }
+                    }
                     Label { visible: desktop.notices.length === 0; text: "No recent notifications"; color: Theme.textDim }
                     Repeater {
                         model: desktop.notices

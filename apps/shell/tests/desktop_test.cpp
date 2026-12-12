@@ -1476,6 +1476,42 @@ TEST(DesktopUi, SettingsFiltersAndKeepsKeyboardFocusInside) {
     EXPECT_FALSE(panel->isVisible());
 }
 
+TEST(DesktopUi, SettingsEscapeCancelsResetBeforeClosingDialog) {
+    const auto desk = topology({QRect(0, 0, 960, 640)});
+    Ui ui(desk);
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    auto* window = ui.windows->windowForDisplay(ui.shell.uiDisplay());
+    ASSERT_TRUE(window);
+    ASSERT_TRUE(ui.shell.invoke("desktop.shortcuts"));
+    spin(60);
+    auto* panel = Ui::named(window->contentItem(), "desktopSettings");
+    ASSERT_TRUE(panel);
+    auto* reset = Ui::named(panel, "Restore defaults");
+    auto* confirm = Ui::named(panel, "Reset shortcuts");
+    ASSERT_TRUE(reset && confirm);
+    ASSERT_TRUE(reset->isVisible());
+    EXPECT_FALSE(confirm->isVisible());
+    const auto click = [&](QQuickItem* item) {
+        const auto pos = item->mapToScene(item->boundingRect().center());
+        Ui::mouse(window, QEvent::MouseButtonPress, pos);
+        Ui::mouse(window, QEvent::MouseButtonRelease, pos);
+        spin(10);
+    };
+    click(reset);
+    EXPECT_TRUE(confirm->isVisible());
+    EXPECT_EQ(reset->property("text").toString(), "Cancel");
+    Ui::key(window, true, Qt::Key_Escape, Qt::NoModifier);
+    Ui::key(window, false, Qt::Key_Escape, Qt::NoModifier);
+    spin(15);
+    EXPECT_TRUE(panel->isVisible());
+    EXPECT_FALSE(confirm->isVisible());
+    click(reset);
+    click(confirm);
+    EXPECT_EQ(panel->property("message").toString(), "Default shortcuts restored.");
+    EXPECT_FALSE(confirm->isVisible());
+}
+
 TEST(DesktopUi, SettingsRowsFitLargeTextAtSmallWindowSizes) {
     const auto desk = topology({QRect(0, 0, 720, 480)});
     Ui ui(desk);

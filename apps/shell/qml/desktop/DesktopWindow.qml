@@ -85,7 +85,7 @@ Window {
             else if (shell.paletteOpen) palette.handleKey(key, mods, text)
             else if (shell.addEndpointOpen || shell.enrolOpen || shell.onboardingOpen || shell.reportOpen) { if (key === Qt.Key_Escape) shell.closeTransient() }
             else if (shell.inspectorOpen) inspector.handleKey(key, mods, text)
-            else if (preferences.visible) { if (key === Qt.Key_Escape) preferences.close() }
+            else if (preferences.visible) { if (key === Qt.Key_Escape) preferences.dismiss() }
             else if (windowMenu.open) windowMenu.handleKey(key)
             else if (root.startItem && root.startItem.open) { if (!root.startItem.handleKey(key, mods, text) && key === Qt.Key_Escape) root.startItem.close() }
             else if (fallbackLauncher.open) { if (key === Qt.Key_Escape) fallbackLauncher.open = false }
