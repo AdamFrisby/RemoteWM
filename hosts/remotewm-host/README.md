@@ -1,14 +1,14 @@
 # remotewm-host — installed endpoint host (ADR 0011 tier 1)
 
 One per-user program per OS that is **the companion server side** (design §31, `apps/companion`) **plus the
-seamless agent** (protocol v3, ADR 0009/0010; wire spec of record: `libs/seamless/include/remotewm/seamless/protocol.h`).
+seamless agent** (protocol v3 with optional v4 transfers, ADR 0009/0010/0012. Wire format in `libs/seamless/include/remotewm/seamless/protocol.h`).
 On Linux the equivalent is the `remotewm-companion` + `remotewm-seamless-agent` (X11) or `remotewm-wayland-agent` (KDE
 Plasma Wayland, ADR 0015) pair.
 
 | Path | What |
 |---|---|
 | `common/include/remotewm/host/backend.h` | **the platform backend interface** (`HostBackend`): window model + events, actions, icons, app catalogue, launch by id, stats, per-window capture, cursor, input, event loop with sockets, awareness |
-| `common/…/engine.h` | `AgentEngine`: protocol v1–v3 exactly like the X11 reference agent — controllers (≤ 4, explicit `busy` refusal), v2 exclusive input owner, v3 multi-client input with arbitration (`InputArbiter`), presence, `focus_owner` / `focus_client` attribution, tiers + flow control, maximise (native, or emulated at a smaller client work area), resize with hints, icons, paged catalogue, launch, stats subscriptions |
+| `common/…/engine.h` | `AgentEngine`: protocol v1–v3 plus optional v4 file operations — controllers (≤ 4, explicit `busy` refusal), v2 exclusive input owner, v3 multi-client input with arbitration (`InputArbiter`), presence, `focus_owner` / `focus_client` attribution, tiers + flow control, maximise (native, or emulated at a smaller client work area), resize with hints, icons, paged catalogue, launch, stats subscriptions |
 | `common/…/capture_manager.h` | per-window streams from plain "read the pixels" captures: tier pacing, 64×64 tile change detection, per-consumer change accumulation, generations, keyframes, cursor |
 | `common/…/companion_host.h` | `HostCompanionServer`: the companion wire protocol (TLS 1.3, pinned Ed25519 certificates, one-time-code enrolment, scopes, audit) with the seamless tunnel ending in an **in-process socket pair** to the engine |
 | `common/…/load.h`, `image.h`, `net.h` | synthetic load average, PNG / down-scaling, portable sockets |
@@ -110,10 +110,25 @@ Platform notes:
   Windows 11), launched as `shell:AppsFolder\<AUMID>`. Ids look like `Command-Prompt-1a2b3c4d.desktop` (the
   protocol's id syntax; opaque). The scan (shell icons take seconds) runs on a background thread; only the first
   `list_apps` after start-up may wait for it. Windows are matched to `.lnk` entries by the shortcut's target
-  executable (`desktop_file`); packaged apps are not matched to their windows yet. A launched app may open behind the
+  executable (`desktop_file`); packaged apps are matched by their application user model ID when available. A launched app may open behind the
   foreground window (Windows' focus-stealing prevention).
-- **Protocol**: v3. v4 (ADR 0012 file transfers, drop, drag-out) is not offered; v4 requests answer
-  `unsupported_version`.
+- With a writable staging directory the Windows Host offers seamless v4. An enrolled controller with
+  input and window frames can negotiate `transfer_inline` to exchange file messages on the same tunnel.
+  Older controllers can still use v3. File copy uses the interactive user's OLE desktop. The Host checks
+  the target at drop time and rejects occluded or higher-integrity windows. Drag-out takes ordinary files
+  from a real drag on a fixed local drive. Virtual files, network sources and moves are unsupported.
+  Completed inbound files stay under the Host's per-user `drops` directory so the target can open them.
+  The Host cleans up staging directories older than 24 hours at startup.
+- **Clipboard and desktop playback** use the negotiated v4 in-band channel. A single controller with
+  input access can request either feature. Sharing starts only when enabled in the interactive user's
+  tray menu and ends on disconnect or a change in connected controllers. The banner shows active grants.
+  Clipboard sharing announces new items and reads them on demand while their Windows sequence number
+  still matches. Items marked private are skipped. The Host chooses one available format, preferring
+  Unicode text, then registered PNG, then HTML. The limit is 1 MiB per item. Rich formats are available
+  for eligible same-zone transfers. Files use the separate transfer path.
+  WASAPI loopback sends all audio playing on the default multimedia output as 48 kHz stereo PCM16
+  (about 1.54 Mbit/s while active). Changing the default output reopens capture. There is no microphone
+  redirection or isolation of individual application streams.
 - **Console session hygiene**: the session must stay unlocked (no secure screen saver, no lock on idle) or capture
   stops. On the test VM: `rwshost` console account (autologon), screen saver off, display/standby timeouts 0.
 - **RemoteWM native stream (ADR 0013, scope `stream`)**: `start_stream` runs an in-process sender
@@ -175,3 +190,24 @@ What runs where:
 - Logs: `%ProgramData%\RemoteWM Host\logs\remotewm-host-service.log`, `remotewm-host-helper.log` (metadata only).
 - Security: the service is a SYSTEM component listening on the network: **needs a security review before use on a
   machine that matters** (ADR 0014 "Security analysis").
+
+### Windows capture and audio controls
+
+Set `REMOTEWM_WINDOWS_CAPTURE=wgc` in the interactive Host process environment before launch to try
+Windows Graphics Capture. This experimental mode uses one foreground window capture session with a
+D3D11 staging texture. It crops to the client area, leaves the system capture indicator intact and
+uses PrintWindow when the device, session or frame is unavailable. The default remains PrintWindow.
+The controller still receives CPU-backed frames. Capture resources are released when the last
+consumer disconnects.
+
+### App volume and enrolment
+
+On Windows, the `app_audio` capability enables `set_app_volume` (0–100), `mute_app` and
+`unmute_app` on v3 and later. They address a listed, managed window. The Host resolves its process locally and changes
+matching audio sessions on the default multimedia render device. This changes playback on the Host
+for all listeners. There is no separate per-controller audio mix.
+
+The per-user Windows Host listening on all IPv4 interfaces offers **Show code and announce on LAN**
+in its tray menu. This sends the service port over UDP 47811 every two seconds until the dialog
+closes or two minutes elapse. The announcement omits the code, machine name and keys. The normal
+code dialog keeps announcements off. Enter the address manually if broadcasts are blocked.

@@ -16,9 +16,35 @@ scripts/winsdk.sh deploy && scripts/winsdk.sh zip && scripts/winsdk.sh installer
 scripts/winsdk.sh testbundle     # test binaries + runtime + tests/windows/run-tests.ps1 for a native run
 ```
 
-Build trees: `/mnt/data/RemoteWM/build/win` (`REMOTEWM_WIN_BUILD`); never under `/tmp`. FFmpeg (not linked yet) is
-built only on request: `scripts/winsdk.sh deps ffmpeg` (its configure needs a host C compiler: run it in an image
-that has one).
+The default build tree is `/mnt/data/RemoteWM/build/win` (`REMOTEWM_WIN_BUILD`).
+The SDK now builds the pinned LGPL FFmpeg decoder libraries. Rebuild the tools image and run
+`scripts/winsdk.sh sdk` before reconfiguring an older checkout. Check the deployment tree for
+`avcodec-*.dll`, `avutil-*.dll`, `FFmpeg.txt` and `FFmpeg-LGPL-2.1.txt`.
+
+## Native acceptance checks for the desktop shell
+
+Use two signed-in test machines. Record the revision of each binary, monitor scaling, GPU and
+driver, selected transport and codec. These checks need an interactive desktop.
+
+| Exercise | Expected result |
+| --- | --- |
+| Enrol a Windows Host with **Application windows** and launch Calculator and Notepad | Both windows appear individually without a desktop session. Local minimise and restore work. The title-bar menu still offers close and maximise with compact controls. |
+| Enable clipboard in the Host tray while connected. Copy fresh text including non-ASCII characters in each direction | A pre-existing item is not offered. Copy here fetches only the selected item. Local Ctrl+V pastes once into the intended window. A changed selection or delayed confirmation cannot type into another window. |
+| Copy two local files and paste into a remote drop target, cancel, then repeat and accept | Cancel transfers nothing. On acceptance, normal transfer policy applies. Check a cross-zone prompt and the destination files. |
+| Share desktop playback and play a test tone. Change local volume, then pin, mix, follow focus, mute and change the Host default output device | Local volume leaves the Host process level unchanged. Sound follows the chosen policy and resumes on the new device. A disconnect ends both sharing permissions. |
+| Save a session with two instances of a multi-instance application. Interrupt the connection, reconnect and restore | Stale windows take no input. Returning window IDs regain placement. Each existing instance is reused at most once. Check startup restore and cancellation. |
+| Search the launcher with @machine and create a local desktop shortcut. Invoke it with the corresponding machine connected | Only the selected machine launches the catalogue entry. Creating it again leaves the first shortcut intact. |
+| Repeat with **Desktop** and **Both** | Desktop opens the console. Both also lists individual windows. A missing grant prevents that selection. |
+| Move a window between 100% and 150% displays using Overview | Pointer clicks land on the intended controls after the move. Menus open next to their owner and dismiss cleanly. |
+| Compose text with an IME in Notepad, then switch to local search during a second composition | The first commit arrives once. Local search text stays local. Check both physical and on-screen keyboard input. |
+| Cover a moving window completely, open Overview, then expose part of the window | The covered window resumes updates for the preview and continues while partly visible. |
+| Enable start at sign-in, sign out and back in, then launch the shell twice | One shell owns the configured Leader. Disabling start at sign-in persists. |
+| Drag files in both directions with a file-capable agent | The transfer follows the clipboard policy. Completed files dragged out of the tray copy into Explorer. Check the contents. For Windows Host v4, follow the fixture test below. |
+| Play audio in two different processes and mute one from its title-bar menu | Only the selected process changes on the Host. Unmute before leaving the session. |
+| Request H.264 from a video-capable sender on a GPU machine, then repeat with `stream.hw_decode=false` | Set `stream.timing_log` to a fresh path for each run. Nonzero `readback_ns` indicates GPU readback. Compare frame progression and colour. The Windows Host sends tiles, so it cannot exercise video decoding. |
+
+For a longer run, follow the [connected-session sampling guide](../../tests/performance/README.md).
+Keep the shell active and record any manual reconnects separately.
 
 ## The VM test bed
 
@@ -55,3 +81,19 @@ scripts/winctl-vm.sh down
   `--code-stdin` (`SECRET_FILE`); they are deleted after the step.
 
 Results of the first run (2026-12-07): ADR 0016 "As built".
+
+### Windows Host v4 checks
+
+1. On an isolated Windows guest run `powershell -Sta -File tests/windows/file-drop-fixture.ps1`
+   in the same interactive session as the Host. Connect from the Windows shell with desktop
+   sessions and native desktop streaming off. Confirm the form appears as a separate window.
+2. Drop one small local file on the form. Confirm any transfer prompt. Compare the SHA-256 in
+   its title with `Get-FileHash` on the controller. Leave the mouse still during delivery.
+3. Drag from the form onto the controller. Approve the synthetic file if prompted. The staged
+   file should be named `return.txt` and contain exactly `RemoteWM copy from Windows` without
+   a newline. Drag the completed transfer from the tray into Explorer and compare again.
+4. Play sound in a guest app. In **Settings → App volume**, adjust its level, toggle mute and
+   compare with the Windows volume mixer. Verify a local change appears back in the shell.
+5. On a shared IPv4 subnet, enable the two-minute announcement from the Host tray. Open
+   **Find nearby Hosts** on the controller. Verify the address and port, close the Host dialog
+   and start a fresh search. The closed Host should no longer appear.

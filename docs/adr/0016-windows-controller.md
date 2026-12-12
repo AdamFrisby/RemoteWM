@@ -171,17 +171,21 @@ unsigned per-user installs.
 - **Worker sandbox**: job object + Low IL + process-creation policies, not yet AppContainer. RDP drive redirection
   writes into `%LOCALAPPDATA%\RemoteWM\transfer\…`, which a Low-IL worker cannot write: the folder needs a Low
   mandatory label (or brokering) before drive redirection works on Windows. Untested.
-- **Stream worker**: UDP transport and the lossless tile codecs only. No QUIC (ngtcp2 built, not linked) and no
-  H.264 / HEVC / AV1 decode yet (FFmpeg LGPL-only with D3D11VA builds with `scripts/winsdk.sh deps ffmpeg`, not linked).
+- The Windows stream worker uses UDP and supports lossless tiles. Controller SDK builds also link the pinned
+  LGPL FFmpeg DLLs for H.264, HEVC and AV1. The decoder attempts D3D11VA and can fall back to software if
+  device creation fails. The standalone Windows Host still sends tiles. QUIC remains unlinked.
   Measured from the Windows VM against the lab sender (1280x720, tiles-zstd): decode 0.12 ms / frame, shell → core →
   worker input routing 0.41 ms average (2.0 ms max), worker input handling 0.30 ms.
 - **Drag and drop**: drop-in from Explorer works (Qt's `CF_HDROP` → file URLs → staged transfer; core now accepts
-  Windows absolute paths). Drag-out to Explorer (copy fallback / virtual files) not done.
+  Windows absolute paths). Explorer can receive fully staged files from the transfer tray by drag or copy.
+  Windows Host v4 supports copy-only OLE drag-out from a fixed local drive. The agent multiplexes
+  transfer messages on the existing authenticated window tunnel when both peers support
+  `transfer_inline`. Streaming virtual files remain deferred.
 - **Key codes**: the shell's `platform_scancode` field is an XKB keycode on the wire; on Windows it is derived from the
   HID usage (Windows set-1 codes are another numbering and garbled typing into the stream / agent).
-- **Linux desktop integration with no Windows equivalent yet**: start-shell-at-login toggle (installer starts core at
-  sign-in only), global Leader while unfocused (D-Bus portal on Linux; `RegisterHotKey` would do it), problem-report
-  bundle (`tar`), single-instance shell.
+- Windows integration now uses a per-user Run entry for optional shell startup, RegisterHotKey for the global
+  Leader, the system tar executable for reports and a per-session local pipe for second launches. These paths
+  need testing with the newly built Windows shell.
 - **Probes**: Windows retransmits a SYN answered by RST for ~2 s; reachability probes switch SYN retransmission off
   (`SIO_TCP_INITIAL_RTO`) so a closed port reads "refused" as on Linux.
 - **Wine** (CI) differs from Windows in DPAPI (no MAC: the tamper assertion runs natively only), file ACLs (adds a
