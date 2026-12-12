@@ -7,6 +7,7 @@
 #include <deque>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -105,6 +106,8 @@ protected:
         term.hints.min = {100, 80};
         fake.putWindow(term, 0xff445566);
 
+        if (withFiles)
+            fake.fileRoot = (dir / "incoming").string();
         EngineOptions eo;
         eo.maxControllers = maxControllers;
         engine = std::make_unique<AgentEngine>(fake, eo);
@@ -162,7 +165,7 @@ protected:
         tunnels.push_back(std::move(*t));
         clients.push_back(std::move(ac));
         AgentClient& ref = *clients.back();
-        EXPECT_TRUE(eventually([&] { return ref.state() == AgentConnectionState::Connected && ref.protocolVersion() == 3; }));
+        EXPECT_TRUE(eventually([&] { return ref.state() == AgentConnectionState::Connected && ref.protocolVersion() == (withFiles ? 4 : 3); }));
         return ref;
     }
     std::optional<RemoteWindow> window(AgentClient& c, RemoteWindowId id) {
@@ -188,6 +191,7 @@ protected:
     static inline int counter = 0;
     std::size_t maxControllers = 4;
     std::filesystem::path dir;
+    bool withFiles = false;
     test::FakeBackend fake;
     std::unique_ptr<AgentEngine> engine;
     std::thread engineThread;
@@ -203,6 +207,116 @@ protected:
     std::vector<AppEntry> lastApps;
     std::optional<WindowIcon> lastIcon;
 };
+
+class FileSession : public HostE2E {
+public:
+    FileSession() { withFiles = true; fake.caps.desktopChannel = true; }
+};
+
+TEST_F(FileSession, DesktopChannelIsOptInAndClipboardReadsAreBoundToAnOffer) {
+    using P = DesktopPacket;
+    auto& sink = sinks.emplace_back();
+    auto& c = connect("laptop", "laptop-1", &sink);
+    ASSERT_TRUE(eventually([&] { return c.capabilities().desktopChannel; }));
+    std::deque<P> packets;
+    auto wait = [&](P::Kind kind) -> std::optional<P> {
+        std::optional<P> result;
+        eventually([&] {
+            for (const auto& e : c.drainEvents())
+                if (auto p = std::get_if<P>(&e)) packets.push_back(*p);
+            auto it = std::find_if(packets.begin(), packets.end(), [&](const auto& p) { return p.kind == kind; });
+            if (it == packets.end()) return false;
+            result = *it;
+            packets.erase(it);
+            return true;
+        });
+        return result;
+    };
+    ASSERT_TRUE(c.sendDesktop({P::Subscribe, 3, {}, {}}));
+    auto denied = wait(P::Permissions);
+    ASSERT_TRUE(denied);
+    EXPECT_EQ(denied->flags, 0);
+    const std::string id(16, 'x');
+    ASSERT_TRUE(c.sendDesktop({P::Write, P::Text, id, "pasted"}));
+    ASSERT_TRUE(wait(P::Refused));
+    EXPECT_EQ(fake.revision.load(), 1u);
+    fake.sharing = 3;
+    auto granted = wait(P::Permissions);
+    ASSERT_TRUE(granted);
+    EXPECT_EQ(granted->flags, 3);
+    fake.playOnce = true;
+    auto audio = wait(P::Playback);
+    ASSERT_TRUE(audio);
+    EXPECT_EQ(audio->data.size(), 1920u);
+    EXPECT_TRUE(packets.empty());  // clipboard present before sharing was never offered
+    ++fake.revision;
+    auto offer = wait(P::Offer);
+    ASSERT_TRUE(offer);
+    ASSERT_TRUE(c.sendDesktop({P::Subscribe, P::clipboard, {}, {}}));  // audio focus moved elsewhere
+    auto muted = wait(P::Permissions);
+    ASSERT_TRUE(muted);
+    EXPECT_EQ(muted->flags, P::clipboard);
+    ASSERT_TRUE(c.sendDesktop({P::Read, P::Text, offer->token, {}}));
+    auto data = wait(P::Data);
+    ASSERT_TRUE(data);
+    EXPECT_EQ(data->data, "copied");
+    ++fake.revision;
+    ASSERT_TRUE(c.sendDesktop({P::Read, P::Text, offer->token, {}}));
+    ASSERT_TRUE(wait(P::Refused));
+    ASSERT_TRUE(c.sendDesktop({P::Write, P::Text, id, "pasted"}));
+    ASSERT_TRUE(wait(P::Written));
+    fake.sharing = 0;
+    ASSERT_TRUE(wait(P::Permissions));
+}
+
+TEST_F(FileSession, TransfersBothWaysOnOneAuthenticatedTunnel) {
+    auto& sink = sinks.emplace_back();
+    auto& c = connect("laptop", "laptop-1", &sink);
+    ASSERT_TRUE(eventually([&] { return c.protocolVersion() == 4 && c.capabilities().transfer; }));
+    const std::string contents(675301, 'z');  // multiple chunks
+    const std::vector<std::string> paths{(dir / "original.txt").string()};
+    std::ofstream(paths.front()) << contents;
+    auto m = transfer::buildManifest(paths);
+    ASSERT_TRUE(m);
+    auto fd = transfer::FdFileSource::openAll(*m);
+    ASSERT_TRUE(fd);
+    auto id = c.offerFiles(m->manifest, *fd, true);
+    ASSERT_TRUE(id);
+    auto drop = c.drop(101, {12, 16}, *id);
+    ASSERT_TRUE(drop);
+    ASSERT_EQ(result(c, *drop), "");
+    // A controller cannot request a source without actually dragging from a managed window.
+    auto empty = c.dragOut(101, {2, 2}, 1);
+    ASSERT_TRUE(empty);
+    ASSERT_EQ(result(c, *empty), "no_drag");
+    ASSERT_TRUE(c.sendPointer(101, {PointerInput::Action::ButtonDown, 2, 2, 1}));
+    auto drag = c.dragOut(101, {2, 2}, 1);
+    ASSERT_TRUE(drag);
+    transfer::TransferId out;
+    ASSERT_TRUE(eventually([&] {
+        for (const auto& event : c.drainEvents())
+            if (auto* src = std::get_if<DragSourceReady>(&event))
+                out = *transfer::TransferId::parse(src->source.transfer);
+        return !out.isNull();
+    }));
+    auto root = transfer::StagingRoot::open((dir / "returned").string());
+    ASSERT_TRUE(root);
+    ASSERT_TRUE(c.pullTransfer(out, *root));
+    std::string staged;
+    ASSERT_TRUE(eventually([&] {
+        for (const auto& event : c.drainEvents())
+            if (auto* done = std::get_if<TransferFinished>(&event); done && done->id == out && done->ok)
+                staged = done->stagedPath;
+        return !staged.empty();
+    }));
+    std::ifstream copy(std::filesystem::path(staged) / "original.txt");
+    std::string data;
+    copy >> data;
+    EXPECT_EQ(data.size(), contents.size());
+    EXPECT_TRUE(data == contents);
+    EXPECT_TRUE(c.endDragOut(out, true));
+    EXPECT_TRUE(c.capabilities().perWindowNegotiated);
+}
 
 TEST_F(HostE2E, WindowListMetadataAndFramesThroughAnAuthenticatedTunnel) {
     Sink& sink = sinks.emplace_back();

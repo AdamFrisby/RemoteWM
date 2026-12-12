@@ -37,6 +37,19 @@ public:
     std::string pollPlayback(bool active) override {
         return active && playOnce.exchange(false) ? std::string(1920, 'a') : std::string{};
     }
+    std::string fileRoot;
+    std::string dropped;
+    std::string fileDropDirectory() const override { return fileRoot; }
+    std::string dropFiles(const seamless::RemoteWindow& w, seamless::Point pt,
+                          const std::vector<std::string>& paths) override {
+        if (w.id != 101 || pt.x != 12 || pt.y != 16 || paths.size() != 1)
+            return "wrong_target";
+        dropped = paths.front();
+        return {};
+    }
+    std::vector<std::string> catchFileDrag(const seamless::RemoteWindow&) override {
+        return dropped.empty() ? std::vector<std::string>{} : std::vector<std::string>{dropped};
+    }
     FakeBackend() {
         int fds[2];
         if (::pipe(fds) == 0) { wakeRead_ = fds[0]; wakeWrite_ = fds[1]; }
