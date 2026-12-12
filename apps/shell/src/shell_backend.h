@@ -80,6 +80,7 @@ class ShellBackend : public QObject {
     Q_PROPERTY(bool shielded READ shielded NOTIFY shieldedChanged)
     // clipboardOffer (a cross-zone transfer waiting for the user's decision): active, id, originName, originZone,
     //   targetName, targetZone, kind, sizeLabel, reason, toController(bool) — never content
+    Q_PROPERTY(QVariantList clipboardHistory READ clipboardHistory NOTIFY clipboardHistoryChanged)
     Q_PROPERTY(QVariantMap clipboardOffer READ clipboardOffer NOTIFY clipboardOfferChanged)
     // audio: mode(follow_focus|mix|mute_all), followFocus, pinnedEndpointId, mutedAll, sourceEndpointId, sourceName
     Q_PROPERTY(QVariantMap audio READ audio NOTIFY audioChanged)
@@ -104,6 +105,7 @@ public:
     VariantListModel* remoteWindows() { return &m_remoteWindows; }
     QVariantMap endpointsById() const { return m_endpointsById; }
     bool shielded() const { return m_shielded; }
+    QVariantList clipboardHistory() const { return m_clipboardHistory; }
     QVariantMap clipboardOffer() const { return m_clipboardOffer; }
     QVariantMap audio() const { return m_audio; }
     QString coreState() const { return m_coreState; }
@@ -209,6 +211,7 @@ public:
     Q_INVOKABLE virtual void submitSecret(const QString& requestId, const QString& secret) = 0;
     // Seamless window commands. action: focus | close | minimise | maximise | restore | move | resize | moveResize
     // (rect in remote desktop pixels for the last three).
+    virtual bool pasteLocalOffer(const QString&) { return false; }
     Q_INVOKABLE virtual void setAppVolume(const QString&, int) {}
     Q_INVOKABLE virtual void windowCommand(const QString& windowId, const QString& action, const QRect& rect = {}) = 0;
     // ---- Desktop mode (ADR 0010). Defaults are inert so backends adopt these independently. ----
@@ -320,6 +323,7 @@ signals:
     void workspacesChanged();  // workspaceInfos() or activeWorkspaceId() changed
     void topologyProfilesChanged();
     void shieldedChanged();
+    void clipboardHistoryChanged();
     void clipboardOfferChanged();
     void audioChanged();
     void coreStateChanged();
@@ -348,6 +352,8 @@ protected:
     void setWorkspaces(std::vector<WorkspaceInfo> infos, const QString& activeId);
     void setTopologyProfiles(std::vector<remotewm::layout::TopologyProfile> profiles);
     void setShielded(bool s);
+    void clearClipboardHistory();
+    QVariantList m_clipboardHistory;
     void setClipboardOffer(const QVariantMap& o);
     void setAudio(const QVariantMap& a);
     void setCoreState(const QString& s);

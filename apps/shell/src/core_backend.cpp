@@ -458,6 +458,7 @@ void CoreBackend::onDisconnected() {
     m_confirmation.Clear();
     m_confirmationTimer.stop();
     m_lastOffer.Clear();
+    clearClipboardHistory();
     setClipboardOffer({});
     if (enrolState().value(S("state")).toString() == S("busy"))
         setEnrolState({{S("state"), S("failed")}, {S("message"), S("Lost connection to remotewm-core")}});
@@ -818,9 +819,26 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
         case E::kWindowPlacementsChanged:
             loadPlacements();  // another client of this core (CLI) changed the history
             break;
-        case E::kClipboardOffer:
-            m_lastOffer = ev.clipboard_offer();
+        case E::kClipboardOffer: {
+            const auto& o = ev.clipboard_offer();
+            m_lastOffer = o;
+            const auto ep = m_epMap.find(o.origin_endpoint_id());
+            if (shielded() || o.sensitive() || o.offer_id().size() != 16 || ep == m_epMap.end() ||
+                std::none_of(o.formats().begin(), o.formats().end(), [](const auto& f) {
+                    return f.format() == v1::CLIPBOARD_FORMAT_TEXT_UTF8;
+                }))
+                break;
+            m_clipboardHistory.prepend(QVariantMap{
+                {S("id"), QString::fromLatin1(QByteArray::fromStdString(o.offer_id()).toHex())},
+                {S("source"), Q(ep->second.display_name()).left(64)},
+                {S("zone"), Q(o.trust_zone_name()).left(64)},
+                {S("time"), QDateTime::currentDateTime().toString(S("HH:mm:ss"))},
+                {S("bytes"), static_cast<qulonglong>(o.total_size_bytes())}});
+            if (m_clipboardHistory.size() > 32)
+                m_clipboardHistory.removeLast();
+            emit clipboardHistoryChanged();
             break;
+        }
         case E::kClipboardRequest:
             // Core wants the text behind our local offer. It is only handed over when the user explicitly pastes
             // (answerClipboardRequest); until then the request just stays noted.
@@ -2388,7 +2406,12 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
         });
     }
 
-    if (id == S("clipboard.history") || id == S("clipboard.clear") || id == S("projection.inspect"))
+    if (id == S("clipboard.clear"))
+        return coreCommand("clipboard.clear", {}, S("Clear clipboard"), [this](const v1::Response& r) {
+            if (r.error().code() == v1::ERROR_CODE_OK)
+                clearClipboardHistory();
+        });
+    if (id == S("clipboard.history") || id == S("projection.inspect"))
         return coreCommand(id.toStdString(), {}, id);
     if (id == S("security.shield"))
         return coreCommand("security.shield",
@@ -2401,7 +2424,11 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
         return m_ready;
     }
     if (id == S("clipboard.copy_to_local")) {
-        fetchToLocalClipboard(false);
+        const auto offer = args.value(S("offer")).toString();
+        if (!offer.isEmpty() && std::none_of(m_clipboardHistory.begin(), m_clipboardHistory.end(),
+                [&](const QVariant& row) { return row.toMap().value(S("id")).toString() == offer; }))
+            return false;
+        fetchToLocalClipboard(false, QByteArray::fromHex(offer.toLatin1()).toStdString());
         return m_ready;
     }
     if (id == S("clipboard.offer.accept") || id == S("clipboard.offer.reject")) {
@@ -2600,15 +2627,33 @@ void CoreBackend::answerClipboardRequest(std::function<void(bool)> then) {
     wipe(*d->mutable_data());
 }
 
-void CoreBackend::pasteToFocused() {
+bool CoreBackend::pasteLocalOffer(const QString& window) {
+    if (!m_ready || shielded() || !m_offerLocalCopies || m_localOfferId.empty() ||
+        !m_lastOffer.origin_session_id().empty() || !m_lastOffer.origin_endpoint_id().empty())
+        return false;
+    pasteToFocused(window);
+    return true;
+}
+
+void CoreBackend::pasteToFocused(const QString& window) {
     if (!m_ready) {
         emit notification(S("error"), S("remotewm-core is not connected"), S("Paste was not sent"));
         return;
     }
-    answerClipboardRequest([this](bool ok) {
-        if (!ok)
-            return;
-        coreCommand("clipboard.paste", {}, S("Paste"), [this](const v1::Response& r) {
+    answerClipboardRequest([this, window, offered = m_localOfferId](bool ok) {
+        if (!ok) return;
+        std::map<std::string, std::string> target;
+        if (!window.isEmpty()) {
+            quint64 wid = 0;
+            const auto session = resolveWindow(window, &wid);
+            if (session.empty() || !wid || offered != m_localOfferId) return;
+            const auto id = remotewm::Uuid::fromBytes(session);
+            if (!id) return;
+            target["session"] = id->toString();
+            target["window"] = std::to_string(wid);
+            target["local_offer"] = QByteArray::fromStdString(offered).toHex().toStdString();
+        }
+        coreCommand("clipboard.paste", target, S("Paste"), [this](const v1::Response& r) {
             if (r.error().code() != v1::ERROR_CODE_OK || !r.has_invoke_command())
                 return;
             const auto& res = r.invoke_command().result();
@@ -2625,7 +2670,7 @@ void CoreBackend::pasteToFocused() {
     });
 }
 
-void CoreBackend::fetchToLocalClipboard(bool confirmed) {
+void CoreBackend::fetchToLocalClipboard(bool confirmed, const std::string& offerId) {
     if (!m_ready) {
         emit notification(S("error"), S("remotewm-core is not connected"), S("Nothing was copied"));
         return;
@@ -2634,6 +2679,7 @@ void CoreBackend::fetchToLocalClipboard(bool confirmed) {
     auto* q = msg.mutable_clipboard_request();  // empty offer id = the broker's current item
     q->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
     q->set_max_bytes(8u << 20);
+    q->set_offer_id(offerId);
     q->set_confirmed(confirmed);
     request(msg, [this](const v1::Response& r) {
         if (r.error().code() != v1::ERROR_CODE_OK) {
@@ -2645,7 +2691,7 @@ void CoreBackend::fetchToLocalClipboard(bool confirmed) {
             return;
         }
         auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance());
-        if (!app || !r.has_clipboard_data())
+        if (!app || shielded() || !r.has_clipboard_data())
             return;
         QString text = QString::fromUtf8(r.clipboard_data().data().data(),
                                          static_cast<qsizetype>(r.clipboard_data().data().size()));
@@ -2672,9 +2718,18 @@ void CoreBackend::resolveClipboardConfirmation(bool allow) {
                         return;
                     if (!allow)
                         emit notification(S("info"), S("Clipboard transfer blocked"), {});
-                    else if (toController)
-                        fetchToLocalClipboard(true);  // approved: fetch for this computer's clipboard
-                    else
+                    else if (toController) {
+                        // A new offer can arrive while the prompt is open. Never substitute the latest item.
+                        const auto& result = r.invoke_command().result();
+                        auto it = result.find("offer_id");
+                        if (it == result.end() || it->second.size() != 32) {
+                            emit notification(S("warn"), S("Copy requires an updated core"), {});
+                            return;
+                        }
+                        const auto offer = QByteArray::fromHex(QByteArray::fromStdString(it->second));
+                        if (!shielded() && offer.size() == 16)
+                            fetchToLocalClipboard(true, offer.toStdString());
+                    } else
                         emit notification(S("success"), S("Clipboard transfer allowed once"), {});
                 });
 }
@@ -2768,7 +2823,7 @@ void CoreBackend::enrolCompanion(const QVariantMap& spec, const QString& code) {
     QStringList wanted;
     for (const QVariant& s : spec.value(S("scopes")).toList()) {
         const QString scope = s.toString();
-        static const QSet<QString> known{S("health"), S("projection"), S("seamless"), S("relay.wake")};
+        static const QSet<QString> known{S("health"), S("projection"), S("seamless"), S("stream"), S("relay.wake")};
         if (known.contains(scope)) {
             en->add_scopes(scope.toStdString());
             wanted << scope;

@@ -160,8 +160,9 @@ private:
     // clipboard bridge
     void onLocalClipboardChanged();
     void answerClipboardRequest(std::function<void(bool)> then);
-    void fetchToLocalClipboard(bool confirmed);
-    void pasteToFocused();
+    void fetchToLocalClipboard(bool confirmed, const std::string& offerId = {});
+    void pasteToFocused(const QString& window = {});
+    bool pasteLocalOffer(const QString& window) override;
     void resolveClipboardConfirmation(bool allow);
     void applyCoreFocus(const remotewm::v1::FocusState& f);
     void finishEndpointCredential(const QString& requestId);

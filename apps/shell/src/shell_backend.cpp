@@ -140,7 +140,15 @@ void ShellBackend::setTopologyProfiles(std::vector<remotewm::layout::TopologyPro
     emit topologyProfilesChanged();
 }
 
+void ShellBackend::clearClipboardHistory() {
+    if (m_clipboardHistory.isEmpty())
+        return;
+    m_clipboardHistory.clear();
+    emit clipboardHistoryChanged();
+}
 void ShellBackend::setShielded(bool s) {
+    if (s)
+        clearClipboardHistory();
     if (s == m_shielded)
         return;
     m_shielded = s;
