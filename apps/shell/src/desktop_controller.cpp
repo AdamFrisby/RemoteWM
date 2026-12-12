@@ -81,6 +81,8 @@ const DefaultBinding kDefaultKeymap[] = {
     {"Alt+Shift+Tab", "desktop.switcher.previous", "Switch window (backwards)"},
     {"Alt+`", "desktop.switcher.sameapp", "Switch between windows of this application"},
     {"Meta+Tab", "desktop.overview", "Overview"},
+    {"Meta+R", "desktop.launcher", "Run an application"},
+    {"Meta+E", "desktop.files", "File manager on the active machine"},
     {"Meta+W", "desktop.overview", "Overview"},
     {"Meta+D", "desktop.show", "Show desktop"},
     {"Alt+F1", "desktop.launcher", "Application launcher"},
@@ -129,6 +131,7 @@ struct PaletteCommand {
 const PaletteCommand kPaletteCommands[] = {
     {"desktop.overview", "Desktop: overview of all windows"},
     {"desktop.show", "Desktop: show desktop"},
+    {"desktop.files", "Open file manager on the active machine"},
     {"desktop.launcher", "Desktop: application launcher"},
     {"desktop.switcher.next", "Desktop: switch window"},
     {"desktop.window.maximise", "Window: maximise / restore (shared)"},
@@ -1628,8 +1631,10 @@ void DesktopController::launch(const QString& endpointId, const QString& appId) 
         }
     for (qsizetype i = m_recentApps.size() - 1; i >= 0; --i) {
         const QVariantMap r = m_recentApps[i].toMap();
-        if (r.value(S("endpointId")) == endpointId && r.value(S("appId")) == appId)
+        if (r.value(S("endpointId")) == endpointId && r.value(S("appId")) == appId) {
+            entry.insert(S("uses"), 1 + std::clamp(r.value(S("uses"), 1).toInt(), 1, 9999));
             m_recentApps.removeAt(i);
+        }
     }
     m_recentApps.prepend(entry);
     while (m_recentApps.size() > 12)
@@ -2101,6 +2106,43 @@ QVariantList DesktopController::keymap() const {
     return out;
 }
 
+QVariantList DesktopController::desktopSearchItems() const {
+    QVariantList items;
+    for (const auto& row : m_rows.rows()) {
+        if (row.value(S("popup")).toBool())
+            continue;
+        const auto name = row.value(S("endpointName")).toString();
+        const auto number = row.value(S("desktop")).toInt() + 1;
+        items.append(QVariantMap{{S("id"), S("desktop.window.activate")}, {S("enabled"), true},
+            {S("kind"), S("window")}, {S("title"), row.value(S("title"))},
+            {S("subtitle"), S("Switch to window · %1 · Desktop %2").arg(name).arg(number)},
+            {S("endpointId"), row.value(S("endpointId"))}, {S("searchName"), row.value(S("appName"))},
+            {S("args"), QVariantMap{{S("window"), row.value(S("id"))}}}});
+    }
+    for (const auto& host : m_hosts) {
+        const auto h = host.toMap();
+        if (!h.value(S("canLaunch")).toBool())
+            continue;
+        const auto ep = h.value(S("endpointId")).toString();
+        for (const auto& app : m_backend->apps(ep)) {
+            const auto a = app.toMap();
+            int recent = 0;
+            for (int i = 0; i < m_recentApps.size(); ++i) {
+                const auto entry = m_recentApps.at(i).toMap();
+                if (entry.value(S("endpointId")) == ep && entry.value(S("appId")) == a.value(S("id"))) {
+                    recent = 12 - i + std::clamp(entry.value(S("uses"), 1).toInt(), 1, 8);
+                    break;
+                }
+            }
+            items.append(QVariantMap{{S("recent"), recent}, {S("id"), S("desktop.app.launch")}, {S("enabled"), true},
+                {S("kind"), S("app")}, {S("title"), a.value(S("name"))},
+                {S("subtitle"), S("Launch on ") + h.value(S("endpointName")).toString()},
+                {S("args"), QVariantMap{{S("endpointId"), ep}, {S("appId"), a.value(S("id"))}}}});
+        }
+    }
+    return items;
+}
+
 QVariantList DesktopController::desktopCommands() const {
     QVariantList out;
     for (const PaletteCommand& c : kPaletteCommands) {
@@ -2309,10 +2351,36 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
         beginSwitcher(D::Switcher::Mode::SameApp, false, m_chordMods);
     } else if (id == S("desktop.switcher.apps")) {
         beginSwitcher(D::Switcher::Mode::Apps, false, m_chordMods);
+    } else if (id == S("desktop.window.activate")) {
+        if (!w) return false;
+        restore(win);
+    } else if (id == S("desktop.app.launch")) {
+        const auto endpoint = args.value(S("endpointId")).toString();
+        const auto app = args.value(S("appId")).toString();
+        const auto catalogue = m_backend->apps(endpoint);
+        if (app.isEmpty() || std::none_of(catalogue.begin(), catalogue.end(), [&](const QVariant& entry) {
+                return entry.toMap().value(S("id")).toString() == app;
+            }))
+            return false;
+        launch(endpoint, app);
     } else if (id == S("desktop.overview")) {
         showOverview();
     } else if (id == S("desktop.show")) {
         showDesktop();
+    } else if (id == S("desktop.files")) {
+        // Use only the active machine's published catalogue. Never select a different machine
+        // or send an executable path when the active machine has no known file manager.
+        const QString ep = m_backendRows.value(win).value(S("endpointId")).toString();
+        if (!ep.isEmpty()) {
+            const QStringList names{S("File Explorer"), S("Windows Explorer"), S("Dolphin"), S("Files"),
+                                    S("Thunar"), S("Nemo"), S("Finder"), S("File Manager")};
+            for (const auto& app : m_backend->apps(ep)) {
+                const auto entry = app.toMap();
+                if (names.contains(entry.value(S("name")).toString(), Qt::CaseInsensitive))
+                    return desktopCommand(S("desktop.app.launch"), {{S("endpointId"), ep}, {S("appId"), entry.value(S("id"))}});
+            }
+        }
+        emit launcherRequested();
     } else if (id == S("desktop.launcher")) {
         emit launcherRequested();
     } else if (id == S("desktop.layout.apply")) {

@@ -191,6 +191,7 @@ public:
     bool desktopKey(const remotewm::input::KeyEvent& ev, int qtKey, int qtModifiers) override;
     bool desktopCommand(const QString& id, const QVariantMap& args) override;
     QVariantList desktopCommands() const override;
+    QVariantList desktopSearchItems() const override;
     bool desktopChordPrefix(std::uint32_t heldMods) const override;
     QString contextEndpointId() const override;
 

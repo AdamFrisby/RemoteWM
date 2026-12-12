@@ -31,6 +31,7 @@ public:
     virtual bool desktopCommand(const QString& id, const QVariantMap& args) = 0;
     // Palette rows for the window manager: [{id, title, binding}].
     virtual QVariantList desktopCommands() const = 0;
+    virtual QVariantList desktopSearchItems() const { return {}; }
     // True when the held modifiers (remotewm::input Mod* bits of Shift / Ctrl / Alt) could still become one of the
     // window manager's shortcuts ("Alt" before "Alt+Tab"). ShellController then holds such a modifier back from
     // the remote until the next key decides, so a remote never sees a bare modifier tap around a shortcut.

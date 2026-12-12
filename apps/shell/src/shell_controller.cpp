@@ -1043,8 +1043,26 @@ QVariantList ShellController::paletteSearch(const QString& query, int limit) con
     };
     std::vector<Hit> hits;
     int order = 0;
+    // A separate @word narrows results to a Host. Preserve literal @ inside titles and addresses.
+    QString term = query.trimmed(), hostFilter;
+    const auto words = term.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    for (const auto& word : words) {
+        if (!word.startsWith(QLatin1Char('@')) || word.size() < 2) continue;
+        hostFilter = word.mid(1);
+        auto remainder = words;
+        remainder.removeOne(word);
+        term = remainder.join(QLatin1Char(' '));
+        break;
+    }
     auto consider = [&](const QString& haystack, QVariantMap row, int bias) {
-        const int s = remotewm::shell::fuzzyScore(query.trimmed(), haystack);
+        if (!hostFilter.isEmpty()) {
+            auto ep = row.value(S("endpointId"), row.value(S("args")).toMap().value(S("endpointId"))).toString();
+            if (ep.isEmpty()) return;
+            const auto host = m_backend->endpoint(ep);
+            if (!host.value(S("name")).toString().contains(hostFilter, Qt::CaseInsensitive) &&
+                !host.value(S("alias")).toString().contains(hostFilter, Qt::CaseInsensitive)) return;
+        }
+        const int s = remotewm::shell::fuzzyScore(term, haystack);
         if (s < 0)
             return;
         hits.push_back({s + (query.trimmed().isEmpty() ? 0 : bias), order++, std::move(row)});
@@ -1064,6 +1082,15 @@ QVariantList ShellController::paletteSearch(const QString& query, int limit) con
                   {S("kind"), S("endpoint")},
                   {S("colour"), e.value(S("colour"))}},
                  6);
+        if (!query.isEmpty() && e.value(S("state")) != S("Live")) {
+            const bool wake = e.value(S("state")) == S("Sleeping") && e.value(S("canWake")).toBool();
+            consider(S("Reconnect wake ") + name + QLatin1Char(' ') + alias,
+                     {{S("id"), wake ? S("session.wake") : S("session.reconnect")},
+                      {S("args"), QVariantMap{{S("endpointId"), e.value(S("id"))}}},
+                      {S("title"), (wake ? S("Wake ") : S("Reconnect ")) + name},
+                      {S("subtitle"), e.value(S("state"))}, {S("enabled"), true},
+                      {S("kind"), S("endpoint")}, {S("colour"), e.value(S("colour"))}}, 8);
+        }
         consider(S("Inspect ") + name + QLatin1Char(' ') + alias,
                  {{S("id"), S("session.inspect")},
                   {S("args"), QVariantMap{{S("endpointId"), e.value(S("id"))}}},
@@ -1088,6 +1115,14 @@ QVariantList ShellController::paletteSearch(const QString& query, int limit) con
                   {S("reason"), QString()},
                   {S("kind"), S("workspace")}},
                  4);
+    if (m_desktop && m_desktopHooks && !query.trimmed().isEmpty()) {
+        for (const auto& item : m_desktopHooks->desktopSearchItems()) {
+            const auto row = item.toMap();
+            consider(row.value(S("title")).toString() + QLatin1Char(' ') + row.value(S("searchName")).toString() +
+                         QLatin1Char(' ') + row.value(S("subtitle")).toString(),
+                     row, row.value(S("kind")) == S("window") ? 24 : 2 + row.value(S("recent")).toInt());
+        }
+    }
     for (const QVariant& v : commandList()) {
         const QVariantMap c = v.toMap();
         consider(c.value(S("title")).toString() + QLatin1Char(' ') + c.value(S("id")).toString(),

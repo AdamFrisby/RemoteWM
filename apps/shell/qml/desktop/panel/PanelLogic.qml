@@ -49,10 +49,15 @@ QtObject {
     // entries: [{name, generic, comment, endpointId, ...}]; hostRank: {endpointId: position} breaks ties so the
     // least loaded host's copy of an application comes first.
     function searchApps(query, entries, limit, hostRank) {
-        var scored = []
+        var scored = [], host = ""
+        query = query.replace(/(^|\s)@(\S+)/, function (_, space, name) {
+            host = name.toLowerCase()
+            return space
+        }).trim()
         for (var i = 0; i < entries.length; ++i) {
-            var s = appScore(query, entries[i])
-            if (s >= 0) scored.push({ s: s, e: entries[i], i: i })
+            if (host && String(entries[i].endpointName || "").toLowerCase().indexOf(host) < 0) continue
+            var s = query === "" ? 100 : appScore(query, entries[i])
+            if (s >= 0) scored.push({ s: s + (entries[i].boost || 0), e: entries[i], i: i })
         }
         hostRank = hostRank || ({})
         function rank(e) { var r = hostRank[e.endpointId]; return r === undefined ? 9999 : r }
