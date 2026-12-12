@@ -50,6 +50,7 @@ public:
     // Installs the hooks and the tray icon. Must run on the engine thread (COM initialised STA there).
     bool init(std::string& error);
     // Invoked from the tray menu ("Show enrolment code"): returns the text to show.
+    void setDiscoveryPort(std::uint16_t port);
     void setEnrolHandler(std::function<std::string()> handler) { enrolHandler_ = std::move(handler); }
 
     std::string agentName() const override;

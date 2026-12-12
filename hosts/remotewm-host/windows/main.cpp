@@ -314,6 +314,9 @@ int cmdRun() {
     if (auto fn = reinterpret_cast<SetCtx>(reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"))))
         fn(reinterpret_cast<HANDLE>(static_cast<LONG_PTR>(-4)));  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
     if (FAILED(::OleInitialize(nullptr))) {
+        log::error("host", "ole.init_failed");
+        return 1;
+    }
     net::init();
     log::info("host", "starting", {{"version", kHostVersion}, {"interactive", interactiveSession()}});
 
@@ -378,6 +381,7 @@ int cmdRun() {
             log::error("host", "server.start_failed", {{"error", port.error().message}});
             return 1;
         }
+        if (cfg.listenAddress == "0.0.0.0") backend.setDiscoveryPort(*port);
         log::info("host", "running", {{"port", *port}, {"fingerprint", store.fingerprint().substr(0, 16)}});
     }
     // The service can be installed or removed while this runs: switch modes by starting afresh.

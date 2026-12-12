@@ -206,6 +206,10 @@ bool WinBackend::init(std::string& error) {
     return true;
 }
 
+void WinBackend::setDiscoveryPort(std::uint16_t port) {
+    if (tray_) tray_->setDiscoveryPort(port);
+}
+
 std::string WinBackend::agentName() const { return "remotewm-host/0.1 (windows)"; }
 
 BackendCapabilities WinBackend::capabilities() const {

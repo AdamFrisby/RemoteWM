@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "remotewm/base/host_announcement.h"
 #include "remotewm/base/log.h"
 
 namespace remotewm::host::win {
@@ -12,7 +13,25 @@ namespace remotewm::host::win {
 namespace {
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kIconId = 1;
-enum : UINT { kMenuEnrol = 100, kMenuLogs, kMenuQuit };
+enum : UINT { kMenuEnrol = 100, kMenuLogs, kMenuQuit, kMenuAdvertise, kShareClipboard, kShareSound };
+constexpr UINT_PTR kAdvertiseTimer = 42;
+
+bool announce(std::uint16_t port) {
+    const SOCKET sock = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock == INVALID_SOCKET) return false;
+    const BOOL enabled = TRUE;
+    sockaddr_in dest{};
+    dest.sin_family = AF_INET;
+    dest.sin_addr.s_addr = INADDR_BROADCAST;
+    dest.sin_port = htons(discovery::kPort);
+    const auto data = discovery::announcement(port);
+    const bool sent = ::setsockopt(sock, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&enabled), sizeof enabled) == 0 &&
+        ::sendto(sock, data.data(), static_cast<int>(data.size()), 0,
+                 reinterpret_cast<const sockaddr*>(&dest), sizeof dest) == static_cast<int>(data.size());
+    ::closesocket(sock);
+    return sent;
+}
+
 const wchar_t* kClass = L"RemoteWMHostTrayWindow";
 const wchar_t* kBannerClass = L"RemoteWMHostIndicator";
 
@@ -105,6 +124,7 @@ void Tray::setControllers(const std::vector<std::string>& names) {
     for (const auto& n : names)
         if (std::count(names.begin(), names.end(), n) > std::count(names_.begin(), names_.end(), n)) newcomer = n;
     const bool more = names.size() > names_.size();
+    if (names != names_ || names.size() != 1) sharing_ = 0;
     names_ = names;
     update(more, newcomer);
     updateBanner();
@@ -121,6 +141,8 @@ void Tray::updateBanner() {
     std::string who;
     for (std::size_t i = 0; i < names_.size(); ++i) who += (i ? ", " : "") + names_[i];
     bannerText_ = toWide("RemoteWM: " + who + (names_.size() == 1 ? " is" : " are") + " connected and can see and control this desktop");
+    if (sharing_ & 1) bannerText_ += L" | Clipboard shared";
+    if (sharing_ & 2) bannerText_ += L" | Desktop sound shared";
     if (!banner_) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof wc;
@@ -213,6 +235,14 @@ void Tray::showMenu() {
     ::AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, status.c_str());
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(menu, MF_STRING, kMenuEnrol, L"Show enrolment code...");
+    if (discoveryPort_)
+        ::AppendMenuW(menu, MF_STRING, kMenuAdvertise, L"Show code and announce on LAN for 2 minutes...");
+    if (names_.size() == 1) {
+        ::AppendMenuW(menu, MF_STRING | ((sharing_ & 1) ? MF_CHECKED : 0), kShareClipboard,
+                      L"Share new clipboard items until disconnect");
+        ::AppendMenuW(menu, MF_STRING | ((sharing_ & 2) ? MF_CHECKED : 0), kShareSound,
+                      L"Share all desktop playback until disconnect");
+    }
     ::AppendMenuW(menu, MF_STRING, kMenuLogs, L"Open log folder");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(menu, MF_STRING, kMenuQuit, L"Quit RemoteWM Host");
@@ -221,15 +251,35 @@ void Tray::showMenu() {
     ::SetForegroundWindow(hwnd_);
     const UINT cmd = static_cast<UINT>(::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr));
     ::DestroyMenu(menu);
-    if (cmd == kMenuQuit && onQuit_) onQuit_();
+    if ((cmd == kShareClipboard || cmd == kShareSound) && names_.size() == 1) {
+        sharing_ ^= cmd == kShareClipboard ? 1 : 2;
+        updateBanner();
+    } else if (cmd == kMenuQuit && onQuit_) onQuit_();
     else if (cmd == kMenuLogs) ::ShellExecuteW(nullptr, L"open", (dataDir() / L"logs").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    else if (cmd == kMenuEnrol && onEnrol_) {
-        const std::string text = onEnrol_();
+    else if ((cmd == kMenuEnrol || cmd == kMenuAdvertise) && onEnrol_) {
+        std::string text = onEnrol_();
+        if (cmd == kMenuAdvertise && discoveryPort_ && !text.starts_with("Error:")) {
+            if (announce(discoveryPort_) && ::SetTimer(hwnd_, kAdvertiseTimer, 2000, nullptr)) {
+                advertiseUntil_ = ::GetTickCount64() + 120000;
+                text += "\n\nAnnouncing this Host on the local network for two minutes or until you close this dialog.";
+            } else {
+                text += "\n\nLAN announcement unavailable. Enter the address manually.";
+            }
+        }
         ::MessageBoxW(hwnd_, toWide(text).c_str(), L"RemoteWM Host - enrol a controller", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+        advertiseUntil_ = 0;
+        ::KillTimer(hwnd_, kAdvertiseTimer);
     }
 }
 
 LRESULT Tray::handle(UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TIMER && wp == kAdvertiseTimer) {
+        if (::GetTickCount64() < advertiseUntil_)
+            announce(discoveryPort_);
+        else
+            ::KillTimer(hwnd_, kAdvertiseTimer);
+        return 0;
+    }
     if (msg == taskbarCreated_ && taskbarCreated_) {  // Explorer restarted: add the icon again
         added_ = false;
         update(false, {});

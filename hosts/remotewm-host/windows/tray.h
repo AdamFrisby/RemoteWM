@@ -21,6 +21,9 @@ public:
     Tray(std::function<void()> onQuit, std::function<std::string()> onEnrol);
     ~Tray();
     bool create();
+    HWND clipboardOwner() const { return hwnd_; }
+    std::uint8_t sharing() const { return sharing_; }
+    void setDiscoveryPort(std::uint16_t port) { discoveryPort_ = port; }
     void setControllers(const std::vector<std::string>& names);
 
 private:
@@ -34,6 +37,9 @@ private:
 
     std::function<void()> onQuit_;
     std::function<std::string()> onEnrol_;
+    std::uint16_t discoveryPort_ = 0;
+    ULONGLONG advertiseUntil_ = 0;
+    std::uint8_t sharing_ = 0;
     HWND hwnd_ = nullptr;
     HWND banner_ = nullptr;
     std::wstring bannerText_;
