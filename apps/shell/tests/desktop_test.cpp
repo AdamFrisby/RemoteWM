@@ -18,6 +18,9 @@
 
 #include "demo_backend.h"
 #include "desktop_controller.h"
+#include "onboarding.h"
+#include "platform/desktop_integration.h"
+#include "problem_report.h"
 #include "fake_backend.h"
 #include "remotewm/base/host_announcement.h"
 #include "remotewm/input/keymap.h"
@@ -1330,6 +1333,9 @@ struct Ui {
     WorkspaceController workspace{&backend, &settings};
     ShellController shell{&backend, &workspace, &settings};
     std::unique_ptr<DesktopController> desktop;
+    DesktopIntegration integration;
+    OnboardingController onboarding{&backend};
+    ProblemReporter reporter{ProblemReporter::Sources{}};
     QQmlApplicationEngine engine;
     std::unique_ptr<WindowManager> windows;
 
@@ -1349,6 +1355,9 @@ struct Ui {
         engine.rootContext()->setContextProperty("desktop", desktop.get());
         engine.rootContext()->setContextProperty("settings", &settings);
         engine.rootContext()->setContextProperty("headless", true);
+        engine.rootContext()->setContextProperty("desktopIntegration", &integration);
+        engine.rootContext()->setContextProperty("onboarding", &onboarding);
+        engine.rootContext()->setContextProperty("reporter", &reporter);
         DesktopController::installImageProvider(&engine);
         windows = std::make_unique<WindowManager>(&engine, &workspace, &shell, WindowManager::Options{});
     }
@@ -1408,6 +1417,47 @@ struct Ui {
     }
 };
 }  // namespace
+
+TEST(DesktopUi, SettingsFiltersAndKeepsKeyboardFocusInside) {
+    const auto desk = topology({QRect(0, 0, 900, 600)});
+    Ui ui(desk);
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    auto* window = ui.windows->windowForDisplay(ui.shell.uiDisplay());
+    ASSERT_TRUE(window);
+    ASSERT_TRUE(ui.shell.invoke("desktop.settings"));
+    spin(60);
+    auto* panel = Ui::named(window->contentItem(), "desktopSettings");
+    ASSERT_TRUE(panel && panel->isVisible());
+    auto* search = Ui::named(panel, "settingsSearch");
+    ASSERT_TRUE(search && search->hasActiveFocus());
+    const auto press = [&](int key, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+        Ui::key(window, true, key, mods);
+        Ui::key(window, false, key, mods);
+        spin(5);
+    };
+    search->setProperty("text", "microphone");
+    spin(10);
+    EXPECT_EQ(panel->property("page"), "audio");
+    search->setProperty("text", "size text");
+    spin(10);
+    EXPECT_EQ(panel->property("page"), "appearance");
+    search->setProperty("text", "");
+    press(Qt::Key_Tab);
+    ASSERT_TRUE(window->activeFocusItem());
+    EXPECT_NE(window->activeFocusItem(), search);
+    press(Qt::Key_Return);
+    EXPECT_EQ(panel->property("page"), "settings");
+    for (int i = 0; i < 56; ++i) {
+        if (i < 28) press(Qt::Key_Backtab, Qt::ShiftModifier);
+        else press(Qt::Key_Tab);
+        auto* focused = window->activeFocusItem();
+        while (focused && focused != panel) focused = focused->parentItem();
+        ASSERT_EQ(focused, panel) << i;
+    }
+    press(Qt::Key_Escape);
+    EXPECT_FALSE(panel->isVisible());
+}
 
 TEST(DesktopUi, OverviewDropMovesWindowToAnotherDisplay) {
     auto desk = topology({QRect(0, 0, 1600, 900), QRect(1600, 0, 1280, 800)});
