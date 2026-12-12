@@ -170,6 +170,40 @@ TEST(FrameRing, ReaderMappingSurvivesWriterDestruction) {
     EXPECT_EQ(FrameRingReader::open(name).error().code, ErrorCode::NotFound);
 }
 
+TEST(FrameRing, TextureImportRequiresRecentFeedback) {
+    const auto name = testName();
+    auto w = FrameRingWriter::create(name, 8, 8, 3);
+    ASSERT_TRUE(w);
+    auto r = FrameRingReader::open(name);
+    ASSERT_TRUE(r);
+    EXPECT_FALSE(w->gpuReady());
+    PublishInfo info;
+    info.texture.nonce[0] = 0xab;
+    info.texture.key = 1;
+    fill(w->beginFrame(), 42);
+    ASSERT_TRUE(w->publish({}, true, info));
+    auto frame = r->acquireLatest();
+    ASSERT_TRUE(frame);
+    EXPECT_EQ(frame->texture.name(), L"Local\\RemoteWM-video-ab000000000000000000000000000000");
+    EXPECT_EQ(frame->texture.key, frame->sequence);
+    EXPECT_TRUE(allEqual(frame->pixels, 42));
+    r->acknowledgeTexture(1000);
+    EXPECT_FALSE(w->gpuReady());
+    r->acknowledgeTexture(frame->sequence);
+    EXPECT_TRUE(w->gpuReady());
+    for (int i = 0; i < 3; ++i) {
+        fill(w->beginFrame(), 43);
+        ASSERT_TRUE(w->publish({}, true));
+    }
+    EXPECT_FALSE(w->gpuReady());
+    frame = r->acquireLatest();
+    ASSERT_TRUE(frame);
+    EXPECT_EQ(frame->texture.key, 0u);
+    r->acknowledgeTexture(frame->sequence);
+    r->acknowledgeTexture(0);
+    EXPECT_FALSE(w->gpuReady());
+}
+
 TEST(FrameRing, PublishWithoutBeginFails) {
     auto w = FrameRingWriter::create(testName(), 8, 8, 2);
     ASSERT_TRUE(w);

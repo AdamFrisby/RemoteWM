@@ -170,6 +170,7 @@ Result<FrameRingWriter> FrameRingWriter::adopt(int fd, bool keepFd, std::string 
     w.control_ = new (static_cast<std::byte*>(map) + kControlOffset) layout::RingControl{};
     w.control_->state.store(layout::kInitialState, std::memory_order_relaxed);
     w.control_->acknowledgedFrame.store(0, std::memory_order_relaxed);
+    w.control_->gpuAck.store(0, std::memory_order_relaxed);
     w.control_->acquiredFrame.store(0, std::memory_order_relaxed);
     auto* h = new (map) layout::RingHeader{};
     h->version = kRingVersion;
@@ -447,6 +448,7 @@ Status FrameRingWriter::publish(std::span<const Rect> dirtyRects, bool full, con
     const std::uint64_t base = history_.front().sequence - 1;
 
     auto& meta = header_->slotMeta[slot];
+    header_->textures[slot] = info.texture;
     meta.sequence = seq;
     meta.timestampNs = info.timestampNs ? info.timestampNs : monotonicNowNs();
     meta.cursorSequence = info.cursorSequence;
@@ -772,6 +774,7 @@ std::optional<FrameView> FrameRingReader::acquireLatest(AcquireMode mode) {
     const layout::SlotMeta& meta = header_->slotMeta[latest];
     const std::uint64_t g1 = meta.generation.load(std::memory_order_acquire);
     FrameView view;
+    view.texture = header_->textures[latest];
     view.sequence = meta.sequence;
     view.timestampNs = meta.timestampNs;
     view.cursorSequence = meta.cursorSequence;

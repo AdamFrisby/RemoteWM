@@ -81,6 +81,7 @@
 #include <vector>
 
 #include "remotewm/base/ids.h"
+#include "remotewm/base/shared_texture.h"
 #include "remotewm/base/result.h"
 #include "remotewm/frame/dirty_rects.h"
 
@@ -140,12 +141,14 @@ struct RingHeader {
     std::atomic<std::uint64_t> publishedFrame;  // sequence of the newest published frame
     std::atomic<std::uint64_t> droppedFrames;   // frames overwritten before the reader consumed them
     SlotMeta slotMeta[kMaxBuffers];
+    SharedTexture textures[kMaxBuffers];  // guarded by the same slot generation as the pixels
 };
 
 struct RingControl {
     std::atomic<std::uint64_t> state;
     std::atomic<std::uint64_t> acknowledgedFrame;  // written by the reader at release (upload done / dropped)
     std::atomic<std::uint64_t> acquiredFrame;      // written by the reader at acquire; writer's damage base hint
+    std::atomic<std::uint64_t> gpuAck;             // last successful native texture import, zero for CPU
 };
 
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
@@ -188,6 +191,7 @@ enum class BeginMode {
 struct PublishInfo {
     std::uint64_t timestampNs = 0;  // 0 => monotonicNowNs()
     std::uint64_t cursorSequence = 0;
+    SharedTexture texture{};
 };
 
 /// Seals every frame-ring memfd must carry (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL).
@@ -247,6 +251,11 @@ public:
     std::uint32_t height() const noexcept { return geo_.height; }
     std::uint32_t stride() const noexcept { return geo_.stride; }
     std::uint64_t publishedFrame() const noexcept { return lastSequence_; }
+    std::uint8_t writingSlot() const noexcept { return current_; }
+    bool gpuReady() const noexcept {
+        const auto ack = control_->gpuAck.load(std::memory_order_acquire);
+        return ack && ack <= lastSequence_ && lastSequence_ - ack < geo_.bufferCount;
+    }
     std::uint64_t acknowledgedFrame() const noexcept;  // reader hint, clamped to publishedFrame()
     std::uint64_t droppedFrames() const noexcept { return dropped_; }
 
@@ -300,6 +309,7 @@ struct FrameView {
     std::uint64_t cursorSequence = 0;
     bool full = false;             // upload everything; dirtyRects is empty
     std::vector<Rect> dirtyRects;  // clamped to bounds; relative to the previously acquired frame
+    SharedTexture texture{};       // when gpuOnly is set, pixels are stale
 };
 
 enum class AcquireMode {
@@ -347,6 +357,9 @@ public:
     std::uint64_t publishedFrame() const noexcept;  // writer's counter (untrusted, informational)
     std::uint64_t droppedFrames() const noexcept;   // writer's counter (untrusted, informational)
     std::uint64_t tornFrames() const noexcept { return torn_; }
+    void acknowledgeTexture(std::uint64_t sequence) noexcept {
+        control_->gpuAck.store(sequence, std::memory_order_release);
+    }
     bool holdsFrame() const noexcept { return held_ != layout::kNoSlot; }
 
 private:
