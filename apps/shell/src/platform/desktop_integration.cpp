@@ -89,7 +89,139 @@ QString DesktopIntegration::portalTrigger(const QString& portableSequence) {
     return parts.join(QLatin1Char('+'));
 }
 
-#if !REMOTEWM_SHELL_HAVE_DBUS
+#if defined(_WIN32)
+#include <QAbstractNativeEventFilter>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QGuiApplication>
+#include <QLocalServer>
+#include <QLockFile>
+#include <QLocalSocket>
+#include <qt_windows.h>
+
+struct DesktopIntegration::Impl : QAbstractNativeEventFilter {
+    DesktopIntegration* owner = nullptr;
+    std::unique_ptr<QLockFile> lock;
+    QLocalServer server;
+    static constexpr int hotkeyId = 0x5257;
+    bool registered = false;
+    QString trigger;
+
+    bool nativeEventFilter(const QByteArray&, void* event, qintptr*) override {
+        const auto* message = static_cast<const MSG*>(event);
+        if (!registered || message->message != WM_HOTKEY || message->wParam != hotkeyId)
+            return false;
+        emit owner->globalLeaderActivated({});
+        return true;
+    }
+};
+
+DesktopIntegration::DesktopIntegration(QObject* parent) : QObject(parent), d(std::make_unique<Impl>()) {
+    d->owner = this;
+    m_globalState = S("off");
+    qApp->installNativeEventFilter(d.get());
+}
+
+DesktopIntegration::~DesktopIntegration() {
+    if (d->registered)
+        ::UnregisterHotKey(nullptr, Impl::hotkeyId);
+    if (qApp)
+        qApp->removeNativeEventFilter(d.get());
+}
+
+bool DesktopIntegration::claimInstance(const QString& command) {
+    const auto user = QCryptographicHash::hash(QDir::homePath().toUtf8(), QCryptographicHash::Sha256).toHex();
+    DWORD session = 0;
+    ::ProcessIdToSessionId(::GetCurrentProcessId(), &session);
+    const auto name = S("RemoteWM-Shell-") + QString::fromLatin1(user) + QLatin1Char('-') + QString::number(session);
+    d->server.setSocketOptions(QLocalServer::UserAccessOption);
+    // Windows permits several pipe servers with the same name. A lock elects exactly one listener.
+    d->lock = std::make_unique<QLockFile>(QDir::temp().filePath(name + S(".lock")));
+    d->lock->setStaleLockTime(0);
+    if (!d->lock->tryLock()) {
+        if (d->lock->error() != QLockFile::LockFailedError)
+            return true;
+        // The first process may still be starting its pipe listener.
+        QLocalSocket socket;
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            socket.connectToServer(name);
+            if (socket.waitForConnected(50))
+                break;
+            socket.abort();
+            ::Sleep(50);
+        }
+        if (socket.state() != QLocalSocket::ConnectedState)
+            return false;
+        socket.write(command.toUtf8() + '\n');
+        socket.flush();
+        if (socket.bytesToWrite()) socket.waitForBytesWritten(1000);
+        return false;
+    }
+    connect(&d->server, &QLocalServer::newConnection, this, [this] {
+        while (auto* peer = d->server.nextPendingConnection()) {
+            peer->setReadBufferSize(64);
+            connect(peer, &QLocalSocket::disconnected, peer, &QObject::deleteLater);
+            QTimer::singleShot(1500, peer, &QObject::deleteLater);
+            const auto read = [this, peer] {
+                if (!peer->canReadLine()) return;
+                const auto action = QString::fromUtf8(peer->readLine()).trimmed();
+                peer->disconnectFromServer();
+                if (action.isEmpty() || action == S("onboarding.open") || action == S("support.report"))
+                    emit commandRequested(action);
+            };
+            connect(peer, &QLocalSocket::readyRead, this, read);
+            read();
+        }
+    });
+    if (!d->server.listen(name)) d->lock.reset();
+    return true;
+}
+
+void DesktopIntegration::bindGlobalLeader(const QString& trigger, const QString&) {
+    if (d->registered && d->trigger == trigger) return;
+    unbindGlobalLeader();
+    const auto sequence = QKeySequence::fromString(trigger, QKeySequence::PortableText);
+    if (sequence.count() != 1) return setGlobalState(S("unavailable: choose one chord"));
+    const auto chord = sequence[0];
+    const int key = chord.key();
+    UINT vk = 0;
+    if (key >= Qt::Key_F1 && key <= Qt::Key_F24)
+        vk = VK_F1 + static_cast<UINT>(key - Qt::Key_F1);
+    else if ((key >= Qt::Key_A && key <= Qt::Key_Z) || (key >= Qt::Key_0 && key <= Qt::Key_9) || key == Qt::Key_Space)
+        vk = static_cast<UINT>(key);
+    else if (key == Qt::Key_CapsLock) vk = VK_CAPITAL;
+    else if (key == Qt::Key_ScrollLock) vk = VK_SCROLL;
+    else if (key == Qt::Key_Pause) vk = VK_PAUSE;
+    if (!vk) return setGlobalState(S("unavailable: unsupported global key"));
+    const auto modifiers = chord.keyboardModifiers();
+    UINT flags = MOD_NOREPEAT;
+    if (modifiers & Qt::ControlModifier) flags |= MOD_CONTROL;
+    if (modifiers & Qt::ShiftModifier) flags |= MOD_SHIFT;
+    if (modifiers & Qt::AltModifier) flags |= MOD_ALT;
+    if (modifiers & Qt::MetaModifier) flags |= MOD_WIN;
+    if (flags == MOD_NOREPEAT && vk <= 'Z') return setGlobalState(S("unavailable: add a modifier"));
+    d->registered = ::RegisterHotKey(nullptr, Impl::hotkeyId, flags, vk);
+    d->trigger = trigger;
+    setGlobalState(d->registered ? S("bound: ") + trigger : S("refused: shortcut already in use"));
+}
+
+void DesktopIntegration::unbindGlobalLeader() {
+    if (d->registered) ::UnregisterHotKey(nullptr, Impl::hotkeyId);
+    d->registered = false;
+    setGlobalState(S("off"));
+}
+
+void DesktopIntegration::setGlobalState(const QString& state) {
+    if (state == m_globalState) return;
+    m_globalState = state;
+    emit changed();
+}
+void DesktopIntegration::registerAppId() {}
+void DesktopIntegration::notify(const QString&, const QString&, const QString&) {}
+bool DesktopIntegration::startCoreService() { return false; }
+bool DesktopIntegration::activateOwnWindowOnKWin() { return false; }
+
+#elif !REMOTEWM_SHELL_HAVE_DBUS
 
 struct DesktopIntegration::Impl {};
 DesktopIntegration::DesktopIntegration(QObject* parent) : QObject(parent), d(std::make_unique<Impl>()) {

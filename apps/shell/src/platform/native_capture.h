@@ -2,6 +2,7 @@
 // pointer lock through the platform's own protocol where Qt offers no API for it. Implementations are optional
 // components; the factory returns nullptr when one is not compiled in or does not apply to the running platform.
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>

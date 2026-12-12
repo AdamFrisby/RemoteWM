@@ -24,12 +24,12 @@ public:
     explicit DesktopIntegration(QObject* parent = nullptr);
     ~DesktopIntegration() override;
 
-    // Single instance. Owns io.remotewm.Shell on the session bus and exports Activate() / Invoke(command). False when
+    // Windows uses a per-session lock and local pipe. On Linux the shell owns io.remotewm.Shell on the session bus and exports Activate() / Invoke(command). False when
     // another remotewm-shell already owns it: `command` ("" = just raise it) was handed to that one instead.
     // True also when there is no session bus (nothing to coordinate with).
     bool claimInstance(const QString& command);
 
-    // Binds the Leader as a global shortcut ("leader") through the GlobalShortcuts portal. `trigger` is a Qt portable
+    // Windows uses RegisterHotKey. On Linux, binds the Leader as a global shortcut ("leader") through the GlobalShortcuts portal. `trigger` is a Qt portable
     // sequence ("Ctrl+Space"); the portal gets it as a preferred trigger in the shortcuts-spec form ("CTRL+space").
     // Re-binding with another trigger re-creates the session. The compositor / user may pick another trigger or none.
     void bindGlobalLeader(const QString& trigger, const QString& description);
