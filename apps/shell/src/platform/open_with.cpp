@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QLabel>
 #include <QPushButton>
+#include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QVBoxLayout>
 
@@ -92,11 +93,10 @@ void OpenWith::present(const QString& command) {
     const bool file = url.isLocalFile();
     layout->addWidget(new QLabel(file ? u"Send a copy to a running application"_s
                                       : u"Open in a remote machine’s default browser"_s));
-    auto* item = new QLabel;
-    item->setTextFormat(Qt::PlainText);
-    item->setText(file ? url.toLocalFile() : QString::fromLatin1(url.toEncoded()));
-    item->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    item->setWordWrap(true);
+    auto* item = new QPlainTextEdit;
+    item->setReadOnly(true);
+    item->setPlainText(file ? url.toLocalFile() : QString::fromLatin1(url.toEncoded()));
+    item->setMaximumHeight(item->fontMetrics().lineSpacing() * 5 + 12);
     layout->addWidget(item);
     auto* targets = new QComboBox;
     targets->setMinimumWidth(400);
