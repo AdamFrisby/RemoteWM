@@ -142,6 +142,7 @@ const PaletteCommand kPaletteCommands[] = {
     {"desktop.shortcuts", "Keyboard shortcuts"},
     {"desktop.audio", "App volume and remote sound"},
     {"desktop.notifications", "Notification centre"},
+    {"desktop.help", "Help and troubleshooting"},
     {"desktop.sessions", "Saved application sessions and window rules"},
     {"desktop.performance", "Toggle performance overlay"},
     {"desktop.overview", "Desktop: overview of all windows"},
@@ -2686,7 +2687,7 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
         beginSwitcher(D::Switcher::Mode::Apps, false, m_chordMods);
     } else if (id == S("desktop.settings") || id == S("desktop.notifications") || id == S("desktop.sessions") ||
                id == S("desktop.clipboard") || id == S("desktop.audio") || id == S("desktop.appearance") ||
-               id == S("desktop.shortcuts") || id == S("desktop.machines")) {
+               id == S("desktop.shortcuts") || id == S("desktop.machines") || id == S("desktop.help")) {
         emit preferencesRequested(id.mid(8));
     } else if (id == S("desktop.performance")) {
         setSetting(S("performance"), !m_settings.value(S("performance")).toBool());

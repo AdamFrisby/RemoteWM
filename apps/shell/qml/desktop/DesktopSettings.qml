@@ -14,6 +14,7 @@ FocusScope {
         } else close()
     }
     visible: page !== ""
+    function goTo(section) { filter.text = ""; page = section }
     function close() { page = ""; filter.text = ""; search.text = "" }
     function containsItem(root, item) {
         for (let p = item; p; p = p.parent) if (p === root) return true
@@ -45,7 +46,8 @@ FocusScope {
         ["sessions", "Sessions and rules", "save restore windows startup launch layout"],
         ["notifications", "Notifications", "history notices"],
         ["clipboard", "Clipboard", "copy paste history sharing"],
-        ["audio", "App volume", "playback sound mute mix pin focus microphone recording voice cable speaker listen"]
+        ["audio", "App volume", "playback sound mute mix pin focus microphone recording voice cable speaker listen"],
+        ["help", "Help", "support report problem troubleshoot connection clipboard sound missing window"]
     ]
     readonly property var results: {
         const terms = filter.text.toLowerCase().trim().split(/\s+/)
@@ -177,7 +179,7 @@ FocusScope {
                     Rectangle {
                         required property var modelData
                         width: sections.width
-                        height: Math.max(sectionName.implicitHeight + 8, Math.min(38, (card.height - 155) / 8 - parent.spacing))
+                        height: Math.max(sectionName.implicitHeight + 8, Math.min(38, (card.height - 155) / panel.pages.length - parent.spacing))
                         radius: Theme.radius
                         onActiveFocusChanged: {
                             if (!activeFocus) return
@@ -683,6 +685,42 @@ FocusScope {
                                 }
                             }
                         }
+                    }
+                }
+                Column {
+                    visible: panel.page === "help"
+                    width: body.width; spacing: 10
+                    Label { text: "Machine offline or stuck connecting"; font.bold: true; width: parent.width; wrapMode: Text.Wrap }
+                    Label {
+                        width: parent.width; wrapMode: Text.Wrap; color: Theme.textDim
+                        text: "Check that the machine is awake and reachable. In Machines, open Details to see the last error. Cancel a connection in progress before trying again."
+                    }
+                    PillButton { text: "Open Machines"; onActivated: panel.goTo("machines") }
+                    Label { text: "Missing a window?"; font.bold: true }
+                    Label {
+                        width: parent.width; wrapMode: Text.Wrap; color: Theme.textDim
+                        text: "Open Overview and type part of the title. Check other desktops and displays before launching another copy."
+                    }
+                    PillButton { text: "Open Overview"; onActivated: { panel.close(); desktop.showOverview() } }
+                    Label { text: "Clipboard or sound unavailable"; font.bold: true; width: parent.width; wrapMode: Text.Wrap }
+                    Label {
+                        width: parent.width; wrapMode: Text.Wrap; color: Theme.textDim
+                        text: "On a Windows Host, allow sharing in its tray after connecting. Copy the item again after enabling sharing. For sound, check the selected app and the playback level."
+                    }
+                    Flow {
+                        width: parent.width; spacing: 8
+                        PillButton { text: "Clipboard"; onActivated: panel.goTo("clipboard") }
+                        PillButton { text: "App volume"; onActivated: panel.goTo("audio") }
+                    }
+                    Label { text: "Still stuck?"; font.bold: true }
+                    Label {
+                        width: parent.width; wrapMode: Text.Wrap; color: Theme.textDim
+                        text: "Review recent messages or prepare a local report. You choose what to include."
+                    }
+                    Flow {
+                        width: parent.width; spacing: 8
+                        PillButton { text: "Notifications"; onActivated: panel.goTo("notifications") }
+                        PillButton { text: "Report a problem…"; onActivated: { panel.close(); shell.invoke("support.report", {}) } }
                     }
                 }
                 Column {
