@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QSaveFile>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <algorithm>
@@ -247,11 +248,32 @@ void OnboardingController::followTest() {
 
 // ---------------------------------------------------------------- start at login
 
+#ifdef _WIN32
+static const auto runKey = QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+#endif
+
 bool OnboardingController::startAtLogin() const {
+#ifdef _WIN32
+    if (m_configDir.isEmpty())
+        return QSettings(runKey, QSettings::NativeFormat).contains(S("RemoteWM Shell"));
+#endif
     return QFileInfo::exists(configDir() + S("/autostart/io.remotewm.Shell.desktop"));
 }
 
 bool OnboardingController::setStartAtLogin(bool on) {
+#ifdef _WIN32
+    if (m_configDir.isEmpty()) {
+        QSettings startup(runKey, QSettings::NativeFormat);
+        if (on)
+            startup.setValue(S("RemoteWM Shell"), QLatin1Char('"') +
+                QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + QLatin1Char('"'));
+        else
+            startup.remove(S("RemoteWM Shell"));
+        startup.sync();
+        emit changed();
+        return startup.status() == QSettings::NoError;
+    }
+#endif
     const QString path = configDir() + S("/autostart/io.remotewm.Shell.desktop");
     bool ok = true;
     if (!on) {

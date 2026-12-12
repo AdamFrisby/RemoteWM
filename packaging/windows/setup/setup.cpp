@@ -414,6 +414,7 @@ int uninstall(bool purge) {
     HKEY run = nullptr;
     if (::RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &run) == ERROR_SUCCESS) {
         ::RegDeleteValueW(run, kRunValue);
+        ::RegDeleteValueW(run, L"RemoteWM Shell");
         ::RegCloseKey(run);
     }
     ::RegDeleteTreeW(HKEY_CURRENT_USER, kUninstallKey);
