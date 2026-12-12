@@ -168,6 +168,7 @@ private:
     // clipboard bridge
     void onLocalClipboardChanged();
     void answerClipboardRequest(std::function<void(bool)> then);
+    void pasteRichClipboard(const QString& window);
     void fetchToLocalClipboard(bool confirmed, const std::string& offerId = {});
     void pasteToFocused(const QString& window = {});
     bool pasteLocalOffer(const QString& window) override;
@@ -216,6 +217,7 @@ private:
     bool m_offerLocalCopies = true, m_settingClipboard = false;
     QString m_newEndpointClipboard = QStringLiteral("zone");
     std::string m_localOfferId;         // offer announced for the current local clipboard content ("" = none)
+    remotewm::v1::ClipboardFormat m_localFormat = remotewm::v1::CLIPBOARD_FORMAT_UNSPECIFIED;
     bool m_localContentWanted = false;  // core asked for that offer's text; answered only on an explicit paste
     remotewm::v1::ClipboardConfirmationRequested m_confirmation;  // request_id 0 = none pending
     QTimer m_confirmationTimer;

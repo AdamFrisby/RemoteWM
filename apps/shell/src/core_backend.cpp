@@ -2623,17 +2623,27 @@ void CoreBackend::onLocalClipboardChanged() {
     if (!m_ready || !m_offerLocalCopies || shielded())
         return;
     const QMimeData* mime = app->clipboard()->mimeData();
-    if (!mime || !mime->hasText())
-        return;
-    const qsizetype size = mime->text().toUtf8().size();  // size only; the text stays here
-    if (size <= 0)
-        return;
+    if (!mime) return;
+    if (mime->hasUrls()) {
+        const auto urls = mime->urls();
+        if (std::any_of(urls.begin(), urls.end(), [](const QUrl& u) { return u.isLocalFile(); })) return;
+    }
+    qsizetype size = 0;
+    if (mime->hasText()) {
+        m_localFormat = v1::CLIPBOARD_FORMAT_TEXT_UTF8;
+        size = mime->text().toUtf8().size();
+        if (size <= 0) return;
+    } else if (mime->hasFormat(S("image/png")) || mime->hasImage()) {
+        m_localFormat = v1::CLIPBOARD_FORMAT_IMAGE_PNG;
+    } else if (mime->hasHtml()) {
+        m_localFormat = v1::CLIPBOARD_FORMAT_HTML;
+    } else return;
     m_localOfferId = remotewm::Uuid::generate().toBytes();
     v1::ClientToCore msg;
     auto* o = msg.mutable_clipboard_offer();
     o->set_offer_id(m_localOfferId);
     auto* f = o->add_formats();
-    f->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+    f->set_format(m_localFormat);
     f->set_size_bytes(static_cast<quint64>(size));
     o->set_total_size_bytes(static_cast<quint64>(size));
     o->set_monotonic_time_ns(remotewm::frame::monotonicNowNs());
@@ -2678,11 +2688,53 @@ bool CoreBackend::pasteLocalOffer(const QString& window) {
     return true;
 }
 
+void CoreBackend::pasteRichClipboard(const QString& window) {
+    const auto offered = m_localOfferId;
+    const auto format = m_localFormat;
+    quint64 wid = 0;
+    const auto session = window.isEmpty() ? m_focusSession : resolveWindow(window, &wid);
+    if (shielded() || !m_offerLocalCopies || session.empty() || (!window.isEmpty() && !wid)) return;
+    const auto* mime = QGuiApplication::clipboard()->mimeData();
+    if (!mime) return;
+    QByteArray bytes;
+    if (format == v1::CLIPBOARD_FORMAT_HTML) {
+        bytes = mime->html().toUtf8();
+    } else if (mime->hasFormat(S("image/png"))) {
+        bytes = mime->data(S("image/png"));
+    } else if (mime->hasImage()) {
+        const auto image = qvariant_cast<QImage>(mime->imageData());
+        QBuffer out(&bytes);
+        if (image.sizeInBytes() <= (32 << 20) && out.open(QIODevice::WriteOnly) && !image.save(&out, "PNG"))
+            bytes.clear();
+    }
+    if (offered != m_localOfferId || shielded() || !m_offerLocalCopies || !m_ready) return;
+    if (bytes.isEmpty() || bytes.size() > (1 << 20)) {
+        emit notification(S("warn"), S("Paste"), S("Choose a PNG or HTML item up to 1 MiB."));
+        return;
+    }
+    v1::ClientToCore msg;
+    auto* data = msg.mutable_clipboard_data();
+    data->set_offer_id(offered);
+    data->set_format(format);
+    data->set_paste_session_id(session);
+    data->set_paste_window_id(wid);
+    data->set_data(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+    bytes.fill(0);
+    request(msg, [this](const v1::Response& r) {
+        if (r.error().code() != v1::ERROR_CODE_OK)
+            emit notification(S("warn"), S("Paste"), errorText(r.error()));
+    });
+    wipe(*data->mutable_data());
+}
+
 void CoreBackend::pasteToFocused(const QString& window) {
     if (!m_ready) {
         emit notification(S("error"), S("remotewm-core is not connected"), S("Paste was not sent"));
         return;
     }
+    if (!m_localOfferId.empty() && m_lastOffer.origin_session_id().empty() && m_lastOffer.origin_endpoint_id().empty() &&
+        (m_localFormat == v1::CLIPBOARD_FORMAT_IMAGE_PNG || m_localFormat == v1::CLIPBOARD_FORMAT_HTML))
+        return pasteRichClipboard(window);
     answerClipboardRequest([this, window, offered = m_localOfferId](bool ok) {
         if (!ok) return;
         std::map<std::string, std::string> target;

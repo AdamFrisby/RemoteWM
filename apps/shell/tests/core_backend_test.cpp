@@ -1018,6 +1018,27 @@ TEST(CoreBackendClipboard, RichOffersStayLazyAndCopyOpaqueBytesOnlyOnRequest) {
     }
 }
 
+TEST(CoreBackendClipboard, LocalPngIsSentOnlyByExplicitPasteToCurrentSession) {
+    Fixture f;
+    f.core.snapshot.mutable_status()->mutable_focus()->set_session_id(f.sess);
+    f.start();
+    auto* mime = new QMimeData;
+    const auto pixels = QByteArray("test\0PNG", 8);
+    mime->setData("image/png", pixels);
+    QGuiApplication::clipboard()->setMimeData(mime);
+    ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kClipboardOffer); }));
+    const auto offer = f.core.last(v1::ClientToCore::kClipboardOffer)->clipboard_offer();
+    ASSERT_EQ(offer.formats_size(), 1);
+    EXPECT_EQ(offer.formats(0).format(), v1::CLIPBOARD_FORMAT_IMAGE_PNG);
+    EXPECT_EQ(f.core.last(v1::ClientToCore::kClipboardData), nullptr);
+    ASSERT_TRUE(f.backend->invokeCommand("clipboard.paste"));
+    ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kClipboardData); }));
+    const auto& data = f.core.last(v1::ClientToCore::kClipboardData)->clipboard_data();
+    EXPECT_EQ(data.offer_id(), offer.offer_id());
+    EXPECT_EQ(data.paste_session_id(), f.sess);
+    EXPECT_EQ(data.data(), pixels.toStdString());
+}
+
 TEST(CoreBackendClipboard, LocalTextLeavesOnlyOnExplicitPasteAndCrossZoneNeedsConfirmation) {
     Fixture f;
     f.start();
