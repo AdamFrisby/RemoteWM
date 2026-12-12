@@ -6,11 +6,26 @@
 #include <iterator>
 #include <string>
 
+#include "remotewm/base/clipboard_html.h"
 #include "remotewm/base/host_announcement.h"
 #include "remotewm/base/ids.h"
 #include "remotewm/base/legacy_paths.h"
 #include "remotewm/base/log.h"
 #include "remotewm/base/result.h"
+
+TEST(ClipboardHtml, WindowsEnvelopeUsesByteOffsetsAndEnforcesLimits) {
+    constexpr auto limit = 1024u;
+    const std::string fragment = "<b>café</b>";
+    auto native = remotewm::clipboard::htmlToClipboardHtmlFormat(fragment, limit);
+    ASSERT_TRUE(native);
+    const auto plain = remotewm::clipboard::clipboardHtmlFormatToHtml(*native, limit);
+    ASSERT_TRUE(plain);
+    EXPECT_EQ(*plain, fragment);
+    EXPECT_FALSE(remotewm::clipboard::htmlToClipboardHtmlFormat(fragment, native->size() - 1));
+    EXPECT_FALSE(remotewm::clipboard::clipboardHtmlFormatToHtml(*native, native->size() - 1));
+    native->resize(50);
+    EXPECT_FALSE(remotewm::clipboard::clipboardHtmlFormatToHtml(*native, limit));
+}
 
 TEST(Uuid, RoundTrip) {
     const auto id = remotewm::EndpointId::generate();

@@ -1,4 +1,4 @@
-set(_base_sources src/log.cpp src/ids.cpp src/legacy_paths.cpp)
+set(_base_sources src/clipboard_html.cpp src/log.cpp src/ids.cpp src/legacy_paths.cpp)
 if(WIN32)
   list(APPEND _base_sources src/net_win.cpp src/platform_win.cpp)  # Winsock + Win32 halves (ADR 0016)
 else()
