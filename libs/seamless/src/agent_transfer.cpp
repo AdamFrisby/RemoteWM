@@ -43,8 +43,12 @@ constexpr std::uint64_t kIdleCloseMs = 3000;    // an idle transfer connection i
 }  // namespace
 
 TransferLink::TransferLink(AgentEndpoint endpoint, AgentClientOptions options,
-                           std::function<void(AgentClientEvent)> emit)
+                           std::function<void(AgentClientEvent)> emit, bool inBand)
     : endpoint_(std::move(endpoint)), options_(std::move(options)), emit_(std::move(emit)) {
+    if (inBand) {
+        connected_ = true;
+        return;
+    }
     auto holder = std::make_shared<WakeHolder>();
     wakeFd_ = holder->w.readFd;
     wake_ = [holder] { holder->poke(); };
@@ -247,6 +251,61 @@ void TransferLink::run() {
     }
 }
 
+void TransferLink::produceLocked(std::string& outbuf, std::size_t outOff) {
+    outbuf += control_;
+    control_.clear();
+    for (auto& [id, o] : out_)
+        if (!o.announced && !o.sender->finished()) {
+            outbuf += frame(o.sender->offer(o.speculative));
+            o.announced = true;
+        }
+    for (auto& [id, i] : in_) {
+        if (!i.receiver && !i.pullSent) {
+            outbuf += frame(transfer::Pull{id});
+            i.pullSent = true;
+        }
+        if (i.receiver)
+            for (auto& m : i.receiver->poll())
+                outbuf += frame(m);
+    }
+    // Senders round robin, demand reads first inside each sender, until the high-water mark.
+    for (bool any = true; any && outbuf.size() - outOff < kHighWater;) {
+        any = false;
+        for (auto& [id, o] : out_)
+            if (auto m = o.sender->next()) {
+                outbuf += frame(*m);
+                any = true;
+            }
+    }
+}
+
+bool TransferLink::pump(std::string& output) {
+    bool active = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (stopping_ || !hasWorkLocked())
+            return false;
+        if (output.empty())
+            produceLocked(output, 0);
+        emitProgressLocked(false);
+        reapLocked();
+        active = hasWorkLocked();
+    }
+    flushEvents();
+    return active;
+}
+
+bool TransferLink::receive(std::string_view payload) {
+    auto m = transfer::decode(std::span(reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size()),
+                              options_.transferLimits);
+    if (!m)
+        return false;
+    std::lock_guard lock(mutex_);
+    if (!stopping_)
+        dispatchLocked(*m);
+    return true;
+}
+
 bool TransferLink::session(int fd) {
     std::string outbuf;
     {
@@ -288,33 +347,8 @@ bool TransferLink::session(int fd) {
                     return acked;  // new work while closing: start over on a fresh connection
                 idleSince = 0;
             }
-            if (acked && outbuf.size() - outOff < kHighWater) {
-                outbuf += control_;
-                control_.clear();
-                for (auto& [id, o] : out_)
-                    if (!o.announced && !o.sender->finished()) {
-                        outbuf += frame(o.sender->offer(o.speculative));
-                        o.announced = true;
-                    }
-                for (auto& [id, i] : in_) {
-                    if (!i.receiver && !i.pullSent) {
-                        outbuf += frame(transfer::Pull{id});
-                        i.pullSent = true;
-                    }
-                    if (i.receiver)
-                        for (auto& m : i.receiver->poll())
-                            outbuf += frame(m);
-                }
-                // Senders round robin, demand reads first inside each sender, until the high-water mark.
-                for (bool any = true; any && outbuf.size() - outOff < kHighWater;) {
-                    any = false;
-                    for (auto& [id, o] : out_)
-                        if (auto m = o.sender->next()) {
-                            outbuf += frame(*m);
-                            any = true;
-                        }
-                }
-            }
+            if (acked && outbuf.size() - outOff < kHighWater)
+                produceLocked(outbuf, outOff);
             emitProgressLocked(false);
             reapLocked();
         }

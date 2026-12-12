@@ -226,6 +226,18 @@ std::vector<TrackedWindow> AgentClient::windows() const {
     return out;
 }
 
+bool AgentClient::sendDesktop(const DesktopPacket& packet) {
+    {
+        std::lock_guard lock(mutex_);
+        if (!packet.valid(false) || state_ != AgentConnectionState::Connected || !caps_.desktopChannel ||
+            outbox_.size() >= options_.maxPendingRequests)
+            return false;
+        outbox_.push_back(Outgoing{packet.encode(), 0});
+    }
+    wake();
+    return true;
+}
+
 Result<std::uint64_t> AgentClient::enqueue(Request::Kind kind, SeamlessAction action, RemoteWindowId id,
                                            const Rect& rect) {
     std::uint64_t req = 0;
@@ -372,7 +384,9 @@ Result<transfer::TransferId> AgentClient::offerFiles(transfer::Manifest manifest
     auto* link = transferLink();
     if (!link)
         return fail(ErrorCode::Unsupported, "seamless agent does not offer protocol v4 transfers");
-    return link->offer(std::move(manifest), std::move(source), speculative);
+    auto result = link->offer(std::move(manifest), std::move(source), speculative);
+    wake();
+    return result;
 }
 
 Status AgentClient::pullTransfer(const transfer::TransferId& id, std::shared_ptr<transfer::StagingRoot> root,
@@ -383,7 +397,9 @@ Status AgentClient::pullTransfer(const transfer::TransferId& id, std::shared_ptr
     if (!link)
         return fail(ErrorCode::Unsupported, "seamless agent does not offer protocol v4 transfers");
     options.limits = options_.transferLimits;
-    return link->pull(id, std::move(root), std::move(options));
+    auto result = link->pull(id, std::move(root), std::move(options));
+    wake();
+    return result;
 }
 
 Status AgentClient::cancelTransfer(const transfer::TransferId& id) {
@@ -767,9 +783,12 @@ void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t de
         caps.stats = caps.stats && v3;
         caps.windowStates = v3 && caps.mode != SeamlessMode::Unsupported;
         const bool v4 = version_ >= 4;
-        caps.transfer = caps.transfer && v4;
-        caps.dropInject = caps.dropInject && v4;
-        caps.dragOut = caps.dragOut && v4;
+        const bool inlineFiles = std::find(hello_.caps.begin(), hello_.caps.end(), "transfer_inline") != hello_.caps.end();
+        caps.desktopChannel = v4 && inlineNegotiated_ && inputNegotiated_ &&
+            std::find(hello_.caps.begin(), hello_.caps.end(), "desktop_io") != hello_.caps.end();
+        caps.transfer = caps.transfer && v4 && (!inlineFiles || inlineNegotiated_);
+        caps.dropInject = caps.dropInject && caps.transfer;
+        caps.dragOut = caps.dragOut && caps.transfer;
         caps.lazyTree = caps.lazyTree && v4 && caps.transfer;
         caps.cursorShape = cursorNegotiated_ && framesNegotiated_;
         caps.perWindowNegotiated = framesNegotiated_ && framesNote_.empty();
@@ -910,6 +929,8 @@ bool AgentClient::session(int fd, Error& why) {
     const std::uint64_t helloDeadline = nowMs() + options_.helloTimeoutMs;
     std::string writing;
     std::size_t written = 0;
+    detail::TransferLink* inBand = nullptr;
+    bool askedInBand = false;
     // The frame channel cannot be trusted: reconnect without it (automatic RegionCarved fallback).
     auto distrustFrames = [&] {
         framesDisabled_ = true;
@@ -932,9 +953,14 @@ bool AgentClient::session(int fd, Error& why) {
                 written = 0;
             }
         }
+        // Control messages have priority over another bounded batch of file data.
+        const bool idle = writing.empty();
+        const bool transferring = inBand && inBand->pump(writing);
+        if (idle && !writing.empty())
+            written = 0;
         net::PollFd p[2] = {net::pollFd(fd, static_cast<short>(POLLIN | (writing.empty() ? 0 : POLLOUT))),
                             net::pollFd(wakeFd_, POLLIN)};
-        int timeout = -1;
+        int timeout = transferring ? 25 : -1;
         if (!gotHello) {
             const std::uint64_t now = nowMs();
             if (now >= helloDeadline) {
@@ -980,7 +1006,19 @@ bool AgentClient::session(int fd, Error& why) {
             if (auto* bin = std::get_if<BinaryMessage>(&*item)) {
                 // Only reachable after a hello_ack with frames:true (the framer treats 0xF5 as text before that).
                 bool ok = true;
-                if (bin->type == static_cast<std::uint8_t>(BinaryType::WindowFrame)) {
+                if (bin->type == static_cast<std::uint8_t>(BinaryType::Transfer) && inBand) {
+                    if (!inBand->receive(bin->payload)) {
+                        why = {ErrorCode::ProtocolError, "invalid in-band transfer"};
+                        return gotHello;
+                    }
+                } else if (bin->type == static_cast<std::uint8_t>(BinaryType::Desktop) && inBand) {
+                    auto packet = DesktopPacket::parse(bin->payload, true);
+                    if (!packet || !capabilities().desktopChannel) {
+                        why = {ErrorCode::ProtocolError, "invalid desktop packet"};
+                        return gotHello;
+                    }
+                    emitEvent(std::move(*packet));
+                } else if (bin->type == static_cast<std::uint8_t>(BinaryType::WindowFrame)) {
                     ok = handleFrame(bin->payload, why);
                 } else if (bin->type == static_cast<std::uint8_t>(BinaryType::Cursor)) {
                     auto c = parseCursor(std::as_bytes(std::span(bin->payload.data(), bin->payload.size())),
@@ -1041,6 +1079,8 @@ bool AgentClient::session(int fd, Error& why) {
                             : 2;
                     if (askedV3)
                         r.hello.client = options_.client;
+                    askedInBand = r.hello.version >= 4 && askedFrames && askedInput && hasCap("transfer_inline");
+                    r.hello.transfer = askedInBand;
                     r.hello.frames = askedFrames;
                     r.hello.input = askedInput;
                     r.hello.encodings = options_.preferRawPixels ? std::vector{PixelEncoding::Raw, PixelEncoding::Zlib}
@@ -1069,6 +1109,13 @@ bool AgentClient::session(int fd, Error& why) {
                     return true;
                 }
                 gotAck = true;
+                if (askedInBand && ack->version >= 4 && ack->transfer && ack->frames && ack->input) {
+                    std::lock_guard lock(transferMutex_);
+                    if (!transfers_)
+                        transfers_ = std::make_unique<detail::TransferLink>(
+                            endpoint_, options_, [this](AgentClientEvent ev) { emitEvent(std::move(ev)); }, true);
+                    inBand = transfers_.get();
+                }
                 if (ack->frames)
                     framer.enableBinary();
                 else if (askedFrames)
@@ -1077,6 +1124,7 @@ bool AgentClient::session(int fd, Error& why) {
                                   "; using region carving.";
                 {
                     std::lock_guard lock(mutex_);
+                    inlineNegotiated_ = inBand != nullptr;
                     framesNegotiated_ = ack->frames;
                     inputNegotiated_ = ack->input && askedInput;
                     version_ = askedV3 && ack->version >= 3

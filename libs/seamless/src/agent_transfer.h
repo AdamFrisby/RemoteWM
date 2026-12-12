@@ -15,7 +15,8 @@ namespace remotewm::seamless::detail {
 
 class TransferLink {
 public:
-    TransferLink(AgentEndpoint endpoint, AgentClientOptions options, std::function<void(AgentClientEvent)> emit);
+    TransferLink(AgentEndpoint endpoint, AgentClientOptions options, std::function<void(AgentClientEvent)> emit,
+                 bool inBand = false);
     ~TransferLink();
 
     Result<transfer::TransferId> offer(transfer::Manifest manifest, std::shared_ptr<transfer::FileSource> source,
@@ -26,6 +27,9 @@ public:
     std::shared_ptr<transfer::Receiver> receiver(const transfer::TransferId& id) const;
     bool connected() const;
     void stop();
+    // The control socket is the only connection through a single-use Host tunnel.
+    bool pump(std::string& output);
+    bool receive(std::string_view payload);
 
 private:
     struct Outgoing {
@@ -41,6 +45,7 @@ private:
         bool pullSent = false;
         transfer::Progress last{};
     };
+    void produceLocked(std::string& outbuf, std::size_t outOff);
     void run();
     bool session(int fd);  // true when the agent acknowledged the transfer connection
     int connectOnce(Error& why);

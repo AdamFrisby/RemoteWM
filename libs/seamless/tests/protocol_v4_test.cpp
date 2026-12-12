@@ -3,6 +3,7 @@
 
 #include <random>
 
+#include "remotewm/seamless/desktop_channel.h"
 #include "remotewm/seamless/protocol.h"
 #include "remotewm/transfer/messages.h"
 
@@ -11,6 +12,31 @@ using remotewm::ErrorCode;
 
 namespace {
 const std::string kId = "0123456789abcdef0123456789abcdef";
+}
+
+TEST(ProtocolV4, DesktopMessagesAreDirectionalAndBounded) {
+    using D = DesktopPacket;
+    const std::string token(16, 'x');
+    const auto wire = D{D::Write, D::Text, token, "hello"}.encode().substr(8);
+    const auto packet = D::parse(wire, false);
+    ASSERT_TRUE(packet);
+    EXPECT_EQ(packet->token, token);
+    EXPECT_EQ(packet->data, "hello");
+    EXPECT_FALSE(D::parse(wire, true));
+    EXPECT_FALSE(D::parse(wire.substr(0, 17), false));
+    EXPECT_FALSE(D::parse(wire + std::string(D::maxData, 'x'), false));
+    D audio{D::Playback, 0, {}, std::string(9600, 'x')};
+    EXPECT_TRUE(audio.valid(true));
+    EXPECT_FALSE(audio.valid(false));
+    audio.data.pop_back();
+    EXPECT_FALSE(audio.valid(true));
+    audio.data.resize(9604);
+    EXPECT_FALSE(audio.valid(true));
+    D subscribe{D::Subscribe, 3, {}, {}};
+    EXPECT_TRUE(subscribe.valid(false));
+    EXPECT_FALSE(subscribe.valid(true));
+    subscribe.flags = 4;
+    EXPECT_FALSE(subscribe.valid(false));
 }
 
 TEST(ProtocolV4, TransferIds) {

@@ -19,6 +19,7 @@
 #include "remotewm/base/ids.h"
 #include "remotewm/base/result.h"
 #include "remotewm/seamless/capabilities.h"
+#include "remotewm/seamless/desktop_channel.h"
 #include "remotewm/seamless/protocol.h"
 #include "remotewm/seamless/tracker.h"
 #include "remotewm/seamless/window_frame_sink.h"
@@ -148,7 +149,7 @@ struct TransferFinished {
 using AgentClientEvent =
     std::variant<ConnectionChanged, CapabilitiesChanged, WindowEvent, RequestCompleted, PresenceChanged,
                  FocusOwnerChanged, WindowIconReceived, AppsListed, HostStatsUpdated, DragSourceReady, TransferStarted,
-                 TransferProgressed, TransferFinished>;
+                 TransferProgressed, TransferFinished, DesktopPacket>;
 
 class AgentClient {
 public:
@@ -164,6 +165,7 @@ public:
     // Without a sink the client never asks for the frame channel and reports RegionCarved.
     void setFrameSink(IWindowFrameSink* sink);
 
+    bool sendDesktop(const DesktopPacket& packet);
     Status start();  // InvalidArgument for a bad / non-loopback endpoint
     void stop();     // idempotent; all windows are reported Removed
 
@@ -326,6 +328,7 @@ private:
     std::map<RemoteWindowId, Stream> streams_;               // written by the worker under mutex_
     std::map<RemoteWindowId, std::uint64_t> keyframeAsked_;  // worker only: last keyframe request per window (ms)
     Hello hello_;                                            // worker only: last agent hello
+    bool inlineNegotiated_ = false;
     bool framesNegotiated_ = false;                          // under mutex_
     bool inputNegotiated_ = false;                           // under mutex_
     std::map<RemoteWindowId, StreamTier> tierAsked_;  // under mutex_: last tier requested per window on this connection
