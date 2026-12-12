@@ -7,12 +7,19 @@ Rectangle {
     property bool enabledLook: true
     property color tone: Theme.text
     signal activated()
+    activeFocusOnTab: enabledLook
+    Keys.onPressed: event => {
+        if (!enabledLook || (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Space))
+            return
+        event.accepted = true
+        if (!event.isAutoRepeat) activated()
+    }
     implicitHeight: 28
     implicitWidth: row.implicitWidth + 20
     radius: 14
     color: mouse.containsMouse && enabledLook ? Theme.surface3 : Theme.surface2
-    border.width: 1
-    border.color: enabledLook ? Theme.lineStrong : Theme.line
+    border.width: activeFocus ? 2 : 1
+    border.color: activeFocus ? Theme.local : enabledLook ? Theme.lineStrong : Theme.line
     opacity: enabledLook ? 1 : 0.5
     Accessible.role: Accessible.Button
     Accessible.name: btn.text + (btn.keyHint ? ", key " + btn.keyHint : "")
