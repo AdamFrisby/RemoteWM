@@ -6,6 +6,7 @@
 #include <mmdeviceapi.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -101,15 +102,73 @@ bool WinBackend::writeClipboard(std::uint8_t format, const std::string& data) {
     return false;
 }
 
-// Capture the default multimedia endpoint on its own COM thread. Device changes and
+namespace {
+// The Windows callback can outlive a cancelled activation. Keep the event owned by COM until the
+// last reference is released. Activation and completion use the multithreaded apartment.
+class LoopbackReady final : public IActivateAudioInterfaceCompletionHandler {
+    std::atomic<ULONG> refs_{1};
+    ~LoopbackReady() { if (event) ::CloseHandle(event); }
+public:
+    HANDLE event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != __uuidof(IActivateAudioInterfaceCompletionHandler) &&
+            iid != __uuidof(IAgileObject)) return E_NOINTERFACE;
+        *out = static_cast<IActivateAudioInterfaceCompletionHandler*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto n = --refs_;
+        if (!n) delete this;
+        return n;
+    }
+    HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation*) override {
+        ::SetEvent(event);
+        return S_OK;
+    }
+};
+
+bool activateProcess(DWORD pid, std::stop_token stop, ComPtr<IAudioClient>& client) {
+    // MinGW versions without audioclientactivationparams.h still expose the activation API.
+    // AUDIOCLIENT_ACTIVATION_PARAMS with PROCESS_LOOPBACK and INCLUDE_TARGET_PROCESS_TREE.
+    struct Params { DWORD type, target, mode; } params{1, pid, 0};
+    PROPVARIANT input{};
+    input.vt = VT_BLOB;
+    input.blob = {sizeof(params), reinterpret_cast<BYTE*>(&params)};
+    ComPtr<LoopbackReady> ready;
+    ready.Attach(new LoopbackReady);
+    ComPtr<IActivateAudioInterfaceAsyncOperation> operation;
+    if (!ready->event || FAILED(::ActivateAudioInterfaceAsync(L"VAD\\Process_Loopback",
+            __uuidof(IAudioClient), &input, ready.Get(), operation.GetAddressOf()))) return false;
+    const auto deadline = ::GetTickCount64() + 5000;
+    while (!stop.stop_requested() && ::GetTickCount64() < deadline) {
+        const auto signalled = ::WaitForSingleObject(ready->event, 10);
+        if (signalled == WAIT_TIMEOUT) continue;
+        ComPtr<IUnknown> object;
+        HRESULT result = E_FAIL;
+        return signalled == WAIT_OBJECT_0 &&
+               SUCCEEDED(operation->GetActivateResult(&result, object.GetAddressOf())) &&
+               SUCCEEDED(result) && object && SUCCEEDED(object.As(&client));
+    }
+    return false;
+}
+}  // namespace
+
+// Capture the default multimedia endpoint or one process tree on its own COM thread. Device changes and
 // invalidation reopen it. The engine only takes a bounded, recent batch without waiting on WASAPI.
 class PlaybackCapture {
+    const DWORD pid_;
+    std::atomic<bool> failed_{false};
     std::mutex mutex_;
     std::string pending_;
     std::jthread thread_{[this](std::stop_token stop) {
-        if (FAILED(::CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
+        if (FAILED(::CoInitializeEx(nullptr, COINIT_MULTITHREADED))) { failed_ = true; return; }
         while (!stop.stop_requested()) {
             run(stop);
+            if (pid_) { failed_ = true; break; }
             for (int i = 0; i < 100 && !stop.stop_requested(); ++i) ::Sleep(10);
         }
         ::CoUninitialize();
@@ -123,16 +182,18 @@ class PlaybackCapture {
         WAVEFORMATEX fmt{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
         constexpr DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
                                 AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        if (FAILED(::CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
-                                       IID_PPV_ARGS(devices.GetAddressOf()))) ||
-            FAILED(devices->GetDefaultAudioEndpoint(eRender, eMultimedia, &output)) ||
-            FAILED(output->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                    reinterpret_cast<void**>(audio.GetAddressOf()))) ||
-            FAILED(audio->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1000000, 0, &fmt, nullptr)) ||
+        if (pid_) {
+            if (!activateProcess(pid_, stop, audio)) return;
+        } else if (FAILED(::CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+                                             IID_PPV_ARGS(devices.GetAddressOf()))) ||
+                   FAILED(devices->GetDefaultAudioEndpoint(eRender, eMultimedia, &output)) ||
+                   FAILED(output->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                           reinterpret_cast<void**>(audio.GetAddressOf())))) return;
+        if (FAILED(audio->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1000000, 0, &fmt, nullptr)) ||
             FAILED(audio->GetService(IID_PPV_ARGS(capture.GetAddressOf()))) || FAILED(audio->Start())) return;
         auto check = ::GetTickCount64();
         while (!stop.stop_requested()) {
-            if (::GetTickCount64() - check >= 2000) {
+            if (!pid_ && ::GetTickCount64() - check >= 2000) {
                 check = ::GetTickCount64();
                 ComPtr<IMMDevice> current;
                 if (FAILED(devices->GetDefaultAudioEndpoint(eRender, eMultimedia, &current))) break;
@@ -163,11 +224,28 @@ class PlaybackCapture {
     }
 
 public:
+    explicit PlaybackCapture(DWORD pid = 0) : pid_(pid) {}
+    bool failed() const { return failed_.load(); }
     std::string take() {
         std::lock_guard lock(mutex_);
         return std::exchange(pending_, {});
     }
 };
+
+std::string WinBackend::pollProcessPlayback(const seamless::RemoteWindow& w, bool& failed) {
+    const auto hwnd = hwndOf(w);
+    DWORD owner = 0;
+    failed = true;
+    if (!(sharingPermissions() & Packet::sound) || !liveTopLevel(hwnd) ||
+        !::GetWindowThreadProcessId(hwnd, &owner) || !w.pid || w.pid == selfPid_) return {};
+    if (w.pid != owner) {
+        const auto child = ::FindWindowExW(hwnd, nullptr, L"Windows.UI.Core.CoreWindow", nullptr);
+        if (!child || !::GetWindowThreadProcessId(child, &owner) || owner != w.pid) return {};
+    }
+    if (!playbackCapture_) playbackCapture_ = std::make_shared<PlaybackCapture>(owner);
+    failed = playbackCapture_->failed();
+    return playbackCapture_->take();
+}
 
 std::string WinBackend::pollPlayback(bool enabled) {
     if (!enabled || !(sharingPermissions() & Packet::sound)) {

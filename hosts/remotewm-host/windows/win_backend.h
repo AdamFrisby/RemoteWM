@@ -73,6 +73,7 @@ public:
     std::string readClipboard(std::uint32_t sequence, std::uint8_t format) override;
     bool writeClipboard(std::uint8_t format, const std::string& data) override;
     std::string pollPlayback(bool enabled) override;
+    std::string pollProcessPlayback(const seamless::RemoteWindow& w, bool& failed) override;
     std::string fileDropDirectory() const override;
     std::string dropFiles(const seamless::RemoteWindow& w, seamless::Point point,
                           const std::vector<std::string>& paths) override;

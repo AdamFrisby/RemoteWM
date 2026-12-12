@@ -218,6 +218,7 @@ BackendCapabilities WinBackend::capabilities() const {
     c.fullscreen = false;
     c.appAudio = true;
     c.desktopChannel = true;
+    c.processPlayback = true;
     c.capture = true;
     c.cursor = true;
     c.input = true;
