@@ -653,13 +653,26 @@ FocusScope {
                             panel.message = "Could not clear history. Check the connection to RemoteWM."
                     }
                     Label { visible: !backend.clipboardHistory.length; text: "No recent remote clipboard offers"; color: Theme.textDim }
+                    Label {
+                        width: body.width; wrapMode: Text.Wrap
+                        visible: backend.clipboardHistory.length > 0 && clipboardResults.count === 0
+                        text: "No matching copies. Try a machine name or clear the search."
+                    }
                     Repeater {
-                        model: backend.clipboardHistory
+                        id: clipboardResults
+                        model: {
+                            const term = search.text.trim().toLowerCase()
+                            const rows = []
+                            for (const item of backend.clipboardHistory) {
+                                const summary = [item.time, item.format, item.source, item.zone,
+                                    item.bytes ? item.bytes + " B" : ""].filter(Boolean).join("  ·  ")
+                                if (summary.toLowerCase().includes(term)) rows.push({summary, id: item.id})
+                            }
+                            return rows
+                        }
                         Row {
                             required property var modelData
-                            readonly property string summary: [modelData.time, modelData.format, modelData.source, modelData.zone,
-                                modelData.bytes ? modelData.bytes + " B" : ""].filter(Boolean).join("  ·  ")
-                            visible: summary.toLowerCase().includes(search.text.trim().toLowerCase())
+                            readonly property string summary: modelData.summary
                             Label { width: body.width - copyButton.width - 10; wrapMode: Text.Wrap; text: parent.summary }
                             PillButton {
                                 id: copyButton
