@@ -677,6 +677,7 @@ void Core::stopAgent(SessionRt& s) {
     s.pasteToken.clear();
     s.desktopSubscription = -1;
     s.desktopChannel = false;
+    s.webLinks = false;
     s.microphoneSink = false;
     s.processPlayback = s.playbackPending = s.playbackFailed = false;
     s.playbackWindow = 0;
@@ -853,6 +854,7 @@ void Core::pollAgent(SessionRt& s) {
             s.agentWindowStates = caps.windowStates;
             s.agentAppAudio = caps.appAudio;
             const bool channel = caps.desktopChannel && (s.agentOnly || s.streamActive);
+            s.webLinks = channel && caps.webLinks;
             s.microphoneSink = channel && caps.microphoneSink;
             s.processPlayback = channel && caps.processPlayback;
             if (s.desktopChannel != channel) {

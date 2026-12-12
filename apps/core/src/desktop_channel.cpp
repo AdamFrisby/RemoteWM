@@ -17,6 +17,21 @@ bool allows(const v1::ClipboardPolicy& policy, int format) {
 }
 }  // namespace
 
+bool Core::webLinksAllowed(const SessionRt& s) const {
+    const auto zone = zoneOf(s.endpointKey);
+    return s.webLinks && zone != clipboard::TrustZone::Production && zone != clipboard::TrustZone::Untrusted &&
+           (s.remoteConsole.empty() || s.remoteConsole == "user");
+}
+
+void Core::openWebLink(const v1::OpenWebLinkRequest& request) {
+    if (shieldActive()) return;
+    auto* s = sessionByKey(request.session_id());
+    if (!s || !s->agent || !s->desktopChannel || !webLinksAllowed(*s) ||
+        !(s->desktopAllowed & Packet::webLinks) || !windowGate(*s) || !validWebLink(request.url()) ||
+        !s->agent->sendDesktop({Packet::OpenWebLink, 0, {}, request.url()}))
+        notify("warning", "Web link not sent. Check the connection and the Host sharing menu.", {});
+}
+
 bool Core::microphoneAllowed(const SessionRt& s) const {
     const auto zone = zoneOf(s.endpointKey);
     return s.microphoneSink && zone != clipboard::TrustZone::Production && zone != clipboard::TrustZone::Untrusted &&
@@ -47,6 +62,7 @@ void Core::syncDesktopChannel(SessionRt& s) {
     const auto& policy = s.profile.clipboard_policy();
     std::uint8_t flags = policy.direction() == v1::CLIPBOARD_DIRECTION_DISABLED ? 0 : Packet::clipboard;
     // Query the sink grant only. Capture lives in the visible shell and never starts from an offer.
+    if (webLinksAllowed(s)) flags |= Packet::webLinks;
     if (microphoneAllowed(s)) flags |= Packet::microphone;
     if (rdp::pulseBackendBuilt() && s.audio.action() == "play") flags |= Packet::sound;
     if (s.desktopSubscription != flags && s.agent->sendDesktop({Packet::Subscribe, flags, {}, {}})) {
@@ -64,6 +80,11 @@ void Core::onDesktopPacket(SessionRt& s, const Packet& packet) {
         if (!(s.desktopAllowed & Packet::clipboard)) s.desktopReads.clear();
         if (!(s.desktopAllowed & Packet::sound)) s.desktopAudio.reset();
         publishSession(s);
+        return;
+    }
+    if (packet.kind == Packet::WebLinkResult) {
+        if (s.webLinks && !packet.flags)
+            notify("warning", "The Host could not open the link. Check sharing and the default browser.", s.endpointKey);
         return;
     }
     if (packet.kind == Packet::PlaybackSelected) {

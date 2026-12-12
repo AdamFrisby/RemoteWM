@@ -268,6 +268,7 @@ struct SessionRt {
     std::set<std::pair<std::string, std::uint8_t>> desktopReads;
     bool desktopChannel = false;
     bool microphoneSink = false;
+    bool webLinks = false;
     bool processPlayback = false, playbackPending = false, playbackFailed = false;
     std::uint64_t playbackWindow = 0;
     int desktopSubscription = -1;
@@ -538,6 +539,8 @@ private:
     Status launchWorker(SessionRt& s);
     void teardownWorker(SessionRt& s, bool graceful);
     void sendConnect(SessionRt& s);
+    bool webLinksAllowed(const SessionRt& session) const;
+    void openWebLink(const v1::OpenWebLinkRequest& request);
     bool microphoneAllowed(const SessionRt& session) const;
     void routeMicrophone(const v1::MicrophoneSamples& samples);
     void syncDesktopChannel(SessionRt& s);
