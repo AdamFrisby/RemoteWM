@@ -1,5 +1,7 @@
 #pragma once
 
+#include "remotewm/base/web_link.h"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -11,10 +13,11 @@ namespace remotewm::seamless {
 // token. A read of that exact offer is required before any contents leave the Host.
 struct DesktopPacket {
     enum Kind : std::uint8_t {
-        Subscribe = 1, Permissions, Offer, Read, Data, Write, Written, Refused, Playback, SelectPlayback, PlaybackSelected, Microphone
+        Subscribe = 1, Permissions, Offer, Read, Data, Write, Written, Refused, Playback, SelectPlayback, PlaybackSelected,
+        Microphone, OpenWebLink, WebLinkResult
     };
     enum Format : std::uint8_t { Text = 1, Html, Png };
-    static constexpr std::uint8_t clipboard = 1, sound = 2, microphone = 4;
+    static constexpr std::uint8_t clipboard = 1, sound = 2, microphone = 4, webLinks = 8;
     static constexpr std::size_t maxData = 1u << 20;
     Kind kind{};
     std::uint8_t flags = 0;
@@ -23,7 +26,11 @@ struct DesktopPacket {
 
     bool valid(bool fromHost) const {
         if (kind == Subscribe || kind == Permissions)
-            return fromHost == (kind == Permissions) && flags <= 7 && token.empty() && data.empty();
+            return fromHost == (kind == Permissions) && flags <= 15 && token.empty() && data.empty();
+        if (kind == OpenWebLink)
+            return !fromHost && flags == 0 && token.empty() && validWebLink(data);
+        if (kind == WebLinkResult)
+            return fromHost && flags <= 1 && token.empty() && data.empty();
         // Microphone is mono signed PCM16 at 16 kHz, 60 ms at most. Never accept it from a Host.
         if (kind == Microphone)
             return !fromHost && flags == 0 && token.empty() && !data.empty() && data.size() <= 1920 && data.size() % 2 == 0;

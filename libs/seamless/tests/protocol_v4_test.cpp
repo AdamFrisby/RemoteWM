@@ -42,8 +42,25 @@ TEST(ProtocolV4, DesktopMessagesAreDirectionalAndBounded) {
     EXPECT_FALSE(mic.valid(false));
     mic.data.resize(1922);
     EXPECT_FALSE(mic.valid(false));
-    subscribe.flags = 8;
+    subscribe.flags = 15;
+    EXPECT_TRUE(subscribe.valid(false));
+    subscribe.flags = 16;
     EXPECT_FALSE(subscribe.valid(false));
+}
+
+TEST(ProtocolV4, OnlyWebLinks) {
+    using D = DesktopPacket;
+    D link{D::OpenWebLink, 0, {}, "https://app.example:8443/view?q=hello%20world#part"};
+    EXPECT_TRUE(link.valid(false));
+    EXPECT_FALSE(link.valid(true));
+    for (const auto* value : {"file:///C:/local", "https://", "https://user@site/", "https://server:99999",
+                              "http://host/\"arguments", "http://host\\path", "http://site/%00",
+                              "http://site/%0d%0A", "http://site/%zz", "http://host/a b"}) {
+        link.data = value;
+        EXPECT_FALSE(link.valid(false)) << value;
+    }
+    link.data = "http://site/" + std::string(4096, 'a');
+    EXPECT_FALSE(link.valid(false));
 }
 
 TEST(ProtocolV4, TransferIds) {

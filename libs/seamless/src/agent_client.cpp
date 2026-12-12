@@ -787,6 +787,8 @@ void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t de
         const bool inlineFiles = std::find(hello_.caps.begin(), hello_.caps.end(), "transfer_inline") != hello_.caps.end();
         caps.desktopChannel = v4 && inlineNegotiated_ && inputNegotiated_ &&
             std::find(hello_.caps.begin(), hello_.caps.end(), "desktop_io") != hello_.caps.end();
+        caps.webLinks = caps.desktopChannel &&
+            std::find(hello_.caps.begin(), hello_.caps.end(), "web_links") != hello_.caps.end();
         caps.microphoneSink = caps.desktopChannel &&
             std::find(hello_.caps.begin(), hello_.caps.end(), "microphone_sink") != hello_.caps.end();
         caps.processPlayback = caps.desktopChannel &&
