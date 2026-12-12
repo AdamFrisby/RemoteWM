@@ -47,6 +47,11 @@ struct Client {
     std::size_t maxOut = 96u << 20;
     StreamFramer framer{64 * 1024, transfer::maxMessageBytes(transfer::Limits{}) + 16};
     std::unique_ptr<FileChannel> files;
+    std::uint8_t requested = 0, allowed = 0;
+    std::uint32_t clipboardSequence = 0;
+    std::string clipboardToken;
+    std::uint8_t clipboardFormat = 0;
+    bool subscribed = false, permissionsDue = false;
     int badRequests = 0;
     bool v2 = false, frames = false, input = false;
     int version = 1;
@@ -331,6 +336,7 @@ struct AgentEngine::Impl {
         if (caps.focus) h.caps.emplace_back("focus");
         if (caps.close) h.caps.emplace_back("close");
         if (caps.appAudio) h.caps.emplace_back("app_audio");
+        if (caps.desktopChannel && fileRoot) h.caps.emplace_back("desktop_io");
         if (fileRoot && caps.input && capture.available()) {
             for (const char* name : {"transfer", "transfer_inline", "drop_inject", "drag_out"})
                 h.caps.emplace_back(name);
@@ -465,6 +471,69 @@ struct AgentEngine::Impl {
         if (err.empty() && (r.kind == Request::Kind::Key ? r.key.down : r.pointer.action == PointerInput::Action::ButtonDown))
             markDirty();  // focus / stacking may have changed
         return err;
+    }
+
+    using Packet = DesktopPacket;
+
+    bool desktopRequest(Client& c, const Packet& p) {
+        if (p.kind == Packet::Subscribe) {
+            c.requested = p.flags;
+            c.subscribed = true;
+            c.permissionsDue = true;  // acknowledge a subscription even if denied
+            return true;
+        }
+        const bool permitted = clients.size() == 1 && c.input &&
+            (c.requested & b.sharingPermissions() & Packet::clipboard);
+        Packet response{Packet::Refused, p.flags, p.token, {}};
+        if (permitted && p.kind == Packet::Read && c.clipboardToken == p.token &&
+            c.clipboardFormat == p.flags && c.clipboardSequence == b.clipboardSequence()) {
+            response.data = b.readClipboard(c.clipboardSequence, p.flags);
+            if (!response.data.empty() && response.data.size() <= Packet::maxData)
+                response.kind = Packet::Data;
+            else
+                response.data.clear();
+        } else if (permitted && p.kind == Packet::Write && b.writeClipboard(p.flags, p.data)) {
+            response.kind = Packet::Written;
+            c.clipboardSequence = b.clipboardSequence();  // suppress echo
+            c.clipboardToken.clear();
+        }
+        return c.send(response.encode());
+    }
+
+    void pumpDesktop() {
+        Client* listener = nullptr;
+        for (auto& ptr : clients) {
+            auto& c = *ptr;
+            if (!c.subscribed || c.dead) continue;
+            const std::uint8_t allowed = clients.size() == 1 && c.input ? c.requested & b.sharingPermissions() : 0;
+            if (allowed != c.allowed || c.permissionsDue) {
+                c.permissionsDue = false;
+                // A change of audio focus must not invalidate a clipboard item pending a lazy read.
+                if ((allowed ^ c.allowed) & Packet::clipboard) {
+                    c.clipboardSequence = b.clipboardSequence();  // never offer an existing clipboard on attach
+                    c.clipboardToken.clear();
+                }
+                c.allowed = allowed;
+                if (!c.send(Packet{Packet::Permissions, allowed, {}, {}}.encode())) c.dead = true;
+            }
+            if (allowed & Packet::sound) listener = &c;
+            if (!(allowed & Packet::clipboard) || !c.drained()) continue;
+            const auto revision = b.clipboardSequence();
+            if (!revision || revision == c.clipboardSequence) continue;
+            c.clipboardSequence = revision;
+            c.clipboardToken.clear();
+            c.clipboardFormat = b.clipboardFormat();
+            if (!c.clipboardFormat) continue;
+            c.clipboardToken = transfer::TransferId::random().str().substr(0, 16);
+            if (!c.send(Packet{Packet::Offer, c.clipboardFormat, c.clipboardToken, {}}.encode())) c.dead = true;
+        }
+        // Discard late samples instead of letting audio delay input or video on a slow link.
+        if (!caps.desktopChannel) return;
+        auto pcm = b.pollPlayback(listener != nullptr);
+        if (listener && listener->drained() && !pcm.empty()) {
+            Packet packet{Packet::Playback, 0, {}, std::move(pcm)};
+            if (packet.valid(true) && !listener->send(packet.encode())) listener->dead = true;
+        }
     }
 
     bool sendStats(Client& c) {
@@ -629,6 +698,12 @@ struct AgentEngine::Impl {
                 auto line = client.framer.next();
                 if (!line) { drop = client.framer.failed(); break; }
                 if (auto* bin = std::get_if<BinaryMessage>(&*line)) {
+                    if (client.files && client.input && caps.desktopChannel &&
+                        bin->type == static_cast<std::uint8_t>(BinaryType::Desktop)) {
+                        auto packet = DesktopPacket::parse(bin->payload, false);
+                        drop = !packet || !desktopRequest(client, *packet);
+                        continue;
+                    }
                     if (!client.files || bin->type != static_cast<std::uint8_t>(BinaryType::Transfer) ||
                         !client.files->receive(bin->payload))
                         drop = true;
@@ -801,6 +876,7 @@ struct AgentEngine::Impl {
             dirty = false;
             if (!clients.empty()) refreshModel();
         }
+        pumpDesktop();
         for (auto& c : clients) {
             if (c->dead || c->statsIntervalMs == 0 || nowMs() < c->statsDue) continue;
             c->statsDue = nowMs() + c->statsIntervalMs;
@@ -827,6 +903,7 @@ struct AgentEngine::Impl {
         int timeout = std::max(0, maxWaitMs);
         const std::uint64_t now = nowMs();
         for (auto& c : clients) {
+            if (c->subscribed && c->requested) timeout = std::min(timeout, (c->allowed & Packet::sound) ? 10 : 100);
             if (c->files && c->files->active()) timeout = std::min(timeout, 15);
             waits.push_back(WaitSocket{c->sock, true, !c->drained()});
             if (c->mayStream())

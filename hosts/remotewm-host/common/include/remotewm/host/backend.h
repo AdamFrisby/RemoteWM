@@ -31,6 +31,7 @@
 // command line, path or shell string from request data: launch() takes a catalogue id that the backend maps to
 // an entry it enumerated itself. Backends never log key contents, window titles or pixels.
 #pragma once
+#include "remotewm/seamless/desktop_channel.h"
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -58,6 +59,7 @@ struct WaitSocket {
 // Static facts about the backend; read once when the engine starts (and for every hello).
 struct BackendCapabilities {
     bool appAudio = false;
+    bool desktopChannel = false;
     // Window requests that exist on this platform (the hello caps are derived from these).
     bool focus = false, raise = false, close = false, minimise = false, moveResize = false;
     bool nativeMaximise = false;  // maximise() / restore() map to the platform's own maximised state
@@ -124,6 +126,12 @@ public:
     // ---- window requests (window = an entry of the last snapshot) -----------------------------------------
     virtual std::string focus(const seamless::RemoteWindow& w) = 0;     // also un-minimises
     virtual std::string raise(const seamless::RemoteWindow& w) = 0;
+    virtual std::uint8_t sharingPermissions() const { return 0; }
+    virtual std::uint32_t clipboardSequence() const { return 0; }
+    virtual std::uint8_t clipboardFormat() const { return 0; }
+    virtual std::string readClipboard(std::uint32_t, std::uint8_t) { return {}; }
+    virtual bool writeClipboard(std::uint8_t, const std::string&) { return false; }
+    virtual std::string pollPlayback(bool) { return {}; }
     virtual std::string fileDropDirectory() const { return {}; }
     virtual std::string dropFiles(const seamless::RemoteWindow&, seamless::Point, const std::vector<std::string>&) {
         return "unsupported";

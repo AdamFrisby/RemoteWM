@@ -22,6 +22,21 @@ namespace remotewm::host::test {
 
 class FakeBackend : public HostBackend {
 public:
+    std::atomic<std::uint8_t> sharing{0};
+    std::atomic<std::uint32_t> revision{1};
+    std::atomic<bool> playOnce{false};
+    std::uint8_t sharingPermissions() const override { return sharing; }
+    std::uint32_t clipboardSequence() const override { return revision; }
+    std::uint8_t clipboardFormat() const override { return seamless::DesktopPacket::Text; }
+    std::string readClipboard(std::uint32_t seq, std::uint8_t) override { return seq == revision ? "copied" : ""; }
+    bool writeClipboard(std::uint8_t, const std::string& data) override {
+        if (data != "pasted") return false;
+        ++revision;
+        return true;
+    }
+    std::string pollPlayback(bool active) override {
+        return active && playOnce.exchange(false) ? std::string(1920, 'a') : std::string{};
+    }
     FakeBackend() {
         int fds[2];
         if (::pipe(fds) == 0) { wakeRead_ = fds[0]; wakeWrite_ = fds[1]; }
