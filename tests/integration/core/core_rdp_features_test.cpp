@@ -389,6 +389,17 @@ TEST_F(FeatureRoutingTest, ClipboardIsFetchedLazilyAndRichFormatsStayInsideOneTr
     // An HTML-only item cannot cross zones at all.
     control(ctlA, "clipl - " + hex(html));
     ASSERT_TRUE(waitFor([&] { return client_->counter("clipboard_offers_lazy") == 2; }));
+    v1::ClientToCore get;
+    get.mutable_clipboard_request()->set_format(v1::CLIPBOARD_FORMAT_HTML);
+    EXPECT_EQ(client_->request(get).error().code(), v1::ERROR_CODE_PERMISSION_DENIED);
+    ASSERT_EQ(client_->invoke("policy.set", {{"key", "controller_trust_zone"}, {"value", "work"}}).error().code(),
+              v1::ERROR_CODE_OK);
+    const auto copy = client_->request(get);
+    ASSERT_TRUE(copy.has_clipboard_data()) << copy.error().message();
+    EXPECT_EQ(copy.clipboard_data().format(), v1::CLIPBOARD_FORMAT_HTML);
+    EXPECT_EQ(copy.clipboard_data().data(), html);
+    get.mutable_clipboard_request()->set_max_bytes(2);
+    EXPECT_EQ(client_->request(get).error().code(), v1::ERROR_CODE_UNAVAILABLE);
     auto denied = client_->invoke("clipboard.paste");  // still focused on clip-d (other zone)
     EXPECT_EQ(denied.error().code(), v1::ERROR_CODE_PERMISSION_DENIED) << denied.error().message();
     focus(sb);

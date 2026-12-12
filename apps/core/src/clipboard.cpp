@@ -143,6 +143,35 @@ void Core::onWorkerClipboardOffer(SessionRt& s, const v1::ClipboardOffer& offer)
 }
 
 void Core::onWorkerClipboardData(SessionRt& s, const v1::ClipboardData& data) {
+    // Rich contents go only to the requesting client. Keep the history metadata-only.
+    if (data.format() == v1::CLIPBOARD_FORMAT_HTML || data.format() == v1::CLIPBOARD_FORMAT_IMAGE_PNG) {
+        for (auto it = pendingControllerPastes_.begin(); it != pendingControllerPastes_.end(); ++it) {
+            const auto ref = offers_.find(it->first);
+            if (ref == offers_.end() || ref->second.sessionKey != s.key ||
+                ref->second.workerOfferId != data.offer_id() || it->second.req.format() != data.format()) continue;
+            const auto pending = it->second;
+            pendingControllerPastes_.erase(it);
+            auto* client = clientBySerial(pending.clientSerial);
+            if (!client) break;
+            if (shieldActive() || !liveRichOffer(ref->first, controllerZone_) ||
+                zoneOf(s.endpointKey) != controllerZone_ || !zoneAllowsRichClipboard(s.endpointKey) ||
+                data.error().code() != v1::ERROR_CODE_OK || data.data().empty() || data.data().size() > (1u << 20) ||
+                (pending.req.max_bytes() && data.data().size() > pending.req.max_bytes())) {
+                sendError(*client, pending.requestId, Error{ErrorCode::Unavailable, "rich clipboard item unavailable or too large"});
+                break;
+            }
+            v1::CoreToClient out;
+            auto* response = out.mutable_response();
+            response->set_request_id(pending.requestId);
+            auto* item = response->mutable_clipboard_data();
+            item->set_offer_id(pending.req.offer_id());
+            item->set_format(data.format());
+            item->set_data(data.data());
+            (void)client->conn->sendSensitive(out);
+            vault::secureZero(item->mutable_data()->data(), item->data().size());
+            break;
+        }
+    }
     // A rich format fetched from the origin on behalf of a target's request: relay it, never keep it.
     for (auto it = richFetches_.begin(); it != richFetches_.end(); ++it) {
         if (it->originSession != s.key || it->originOfferId != data.offer_id() ||
@@ -181,7 +210,9 @@ void Core::onWorkerClipboardData(SessionRt& s, const v1::ClipboardData& data) {
         auto pending = pendingPastes_.find(id);
         // A controller paste waiting for this text (remote -> this computer).
         std::optional<PendingControllerPaste> controllerPaste;
-        if (auto cp = pendingControllerPastes_.find(id); cp != pendingControllerPastes_.end()) {
+        if (auto cp = pendingControllerPastes_.find(id); cp != pendingControllerPastes_.end() &&
+            (cp->second.req.format() == v1::CLIPBOARD_FORMAT_TEXT_UTF8 ||
+             cp->second.req.format() == v1::CLIPBOARD_FORMAT_UNSPECIFIED)) {
             controllerPaste = cp->second;
             pendingControllerPastes_.erase(cp);
         }
@@ -614,17 +645,55 @@ void Core::controllerClipboardData(ClientState& c, std::uint64_t requestId, cons
 }
 
 // The shell wants a broker item for the controller's own clipboard (remote -> controller).
+bool Core::liveRichOffer(clipboard::EntryId entry, clipboard::TrustZone zone) const {
+    for (const auto& item : broker_.history())
+        if (item.id == entry)
+            return item.origin.zone == zone && !item.origin.sensitive && item.expiresAt > clipboard::Clock::now();
+    return false;
+}
+
+void Core::fetchForController(ClientState& c, std::uint64_t requestId, const v1::ClipboardRequest& req,
+                              clipboard::EntryId entry, SessionRt& origin, const std::string& offerId) {
+    v1::CoreToWorker q;
+    q.mutable_clipboard_request()->set_offer_id(offerId);
+    const bool rich = req.format() == v1::CLIPBOARD_FORMAT_HTML || req.format() == v1::CLIPBOARD_FORMAT_IMAGE_PNG;
+    q.mutable_clipboard_request()->set_format(rich ? req.format() : v1::CLIPBOARD_FORMAT_TEXT_UTF8);
+    q.mutable_clipboard_request()->set_max_bytes(rich ? (1u << 20) : broker_.config().policy.maxTextBytes);
+    if (!sendClipboard(origin, q))
+        return sendError(c, requestId,
+                         Error{ErrorCode::Unavailable, "the origin of this clipboard item is gone"});
+    if (auto old = pendingControllerPastes_.find(entry); old != pendingControllerPastes_.end())
+        if (auto* oc = clientBySerial(old->second.clientSerial))
+            sendError(*oc, old->second.requestId, Error{ErrorCode::Cancelled, "superseded by a newer request"});
+    while (pendingControllerPastes_.size() >= 8)
+        pendingControllerPastes_.erase(pendingControllerPastes_.begin());
+    v1::ClipboardRequest again = req;
+    again.set_offer_id(entryBytes(entry));
+    pendingControllerPastes_[entry] = PendingControllerPaste{c.serial, requestId, again};
+    count("clipboard_lazy_fetches_controller");
+}
+
 void Core::controllerClipboardRequest(ClientState& c, std::uint64_t requestId, const v1::ClipboardRequest& req) {
     if (shieldActive())
         return sendError(c, requestId, Error{ErrorCode::Locked, "shield is active"});
-    if (req.format() != v1::CLIPBOARD_FORMAT_UNSPECIFIED && req.format() != v1::CLIPBOARD_FORMAT_TEXT_UTF8)
-        return sendError(c, requestId, Error{ErrorCode::Unsupported, "only text can be transferred"});
+    const bool rich = req.format() == v1::CLIPBOARD_FORMAT_HTML || req.format() == v1::CLIPBOARD_FORMAT_IMAGE_PNG;
+    if (!rich && req.format() != v1::CLIPBOARD_FORMAT_UNSPECIFIED && req.format() != v1::CLIPBOARD_FORMAT_TEXT_UTF8)
+        return sendError(c, requestId, Error{ErrorCode::Unsupported, "unsupported clipboard format"});
     clipboard::EntryId entry = entryFromBytes(req.offer_id());
     if (entry == 0) {
         auto cur = broker_.current();
         if (!cur)
             return sendError(c, requestId, Error{ErrorCode::NotFound, "clipboard broker holds no item"});
         entry = cur->id;
+    }
+    if (rich) {
+        const auto it = offers_.find(entry);
+        auto* origin = it == offers_.end() ? nullptr : sessionByKey(it->second.sessionKey);
+        if (!origin || !session::isConnected(origin->sm.state()) || !it->second.richFormats.contains(req.format()))
+            return sendError(c, requestId, Error{ErrorCode::NotFound, "clipboard format is no longer available"});
+        if (!liveRichOffer(entry, controllerZone_) || zoneOf(origin->endpointKey) != controllerZone_ || !zoneAllowsRichClipboard(origin->endpointKey))
+            return sendError(c, requestId, Error{ErrorCode::PermissionDenied, "rich clipboard requires the same trust zone"});
+        return fetchForController(c, requestId, req, entry, *origin, it->second.workerOfferId);
     }
     clipboard::PasteTarget target;  // nil endpoint / session = controller
     target.zone = controllerZone_;
@@ -680,22 +749,7 @@ void Core::controllerClipboardRequest(ClientState& c, std::uint64_t requestId, c
                 return sendError(
                     c, requestId,
                     Error{ErrorCode::Unavailable, "clipboard content has not been fetched from its origin yet"});
-            v1::CoreToWorker q;
-            q.mutable_clipboard_request()->set_offer_id(oit->second.workerOfferId);
-            q.mutable_clipboard_request()->set_format(v1::CLIPBOARD_FORMAT_TEXT_UTF8);
-            q.mutable_clipboard_request()->set_max_bytes(broker_.config().policy.maxTextBytes);
-            if (!sendClipboard(*origin, q))
-                return sendError(c, requestId,
-                                 Error{ErrorCode::Unavailable, "the origin of this clipboard item is gone"});
-            if (auto old = pendingControllerPastes_.find(entry); old != pendingControllerPastes_.end())
-                if (auto* oc = clientBySerial(old->second.clientSerial))
-                    sendError(*oc, old->second.requestId, Error{ErrorCode::Cancelled, "superseded by a newer request"});
-            while (pendingControllerPastes_.size() >= 8)
-                pendingControllerPastes_.erase(pendingControllerPastes_.begin());
-            v1::ClipboardRequest again = req;
-            again.set_offer_id(entryBytes(entry));
-            pendingControllerPastes_[entry] = PendingControllerPaste{c.serial, requestId, again};
-            count("clipboard_lazy_fetches_controller");
+            fetchForController(c, requestId, req, entry, *origin, oit->second.workerOfferId);
             return;  // answered from onWorkerClipboardData
         }
         default:

@@ -680,6 +680,9 @@ private:
     clipboard::TrustZone zoneOf(const std::string& endpointKey) const;
     void controllerClipboardOffer(ClientState& c, std::uint64_t requestId, const v1::ClipboardOffer& offer);
     void controllerClipboardData(ClientState& c, std::uint64_t requestId, const v1::ClipboardData& data);
+    bool liveRichOffer(clipboard::EntryId entry, clipboard::TrustZone zone) const;
+    void fetchForController(ClientState& c, std::uint64_t requestId, const v1::ClipboardRequest& req,
+                            clipboard::EntryId entry, SessionRt& origin, const std::string& offerId);
     void controllerClipboardRequest(ClientState& c, std::uint64_t requestId, const v1::ClipboardRequest& req);
     std::uint64_t askClipboardConfirmation(const clipboard::PasteOutcome& out, clipboard::EntryId entry,
                                            const std::string& targetSessionKey, const std::string& targetEndpointKey,
