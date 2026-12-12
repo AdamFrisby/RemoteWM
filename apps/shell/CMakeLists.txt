@@ -136,7 +136,7 @@ endforeach()
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Desktop mode surface (stream "desktop-wm", ADR 0010): qml/desktop/*.qml, aliased flat like the rest of RemoteWM.Shell.
 set(REMOTEWM_SHELL_DESKTOP_QML
-  DesktopWindow.qml WindowFrame.qml WindowThumbnail.qml AppIcon.qml AltTabSwitcher.qml DesktopOverview.qml
+  DesktopWindow.qml DesktopSettings.qml PerformanceOverlay.qml WindowFrame.qml WindowThumbnail.qml AppIcon.qml AltTabSwitcher.qml DesktopOverview.qml
   FallbackTaskbar.qml WindowMenu.qml)
 foreach(f IN LISTS REMOTEWM_SHELL_DESKTOP_QML)
   set_source_files_properties(qml/desktop/${f} PROPERTIES QT_RESOURCE_ALIAS ${f})

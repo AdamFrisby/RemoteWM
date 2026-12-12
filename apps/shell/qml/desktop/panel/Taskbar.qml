@@ -155,6 +155,8 @@ FocusScope {
             { text: "Show host labels", checked: s.showHostLabels !== false, run: function () { d.setSetting("showHostLabels", !(s.showHostLabels !== false)) } },
             { text: position === "top" ? "Move to the bottom" : "Move to the top", glyph: position === "top" ? "↓" : "↑", run: function () { d.setSetting("taskbarPosition", s.taskbarPosition === "top" ? "bottom" : "top") } },
             { type: "separator" },
+            { text: "Settings", run: function () { d.runCommand("desktop.settings", {}) } },
+            { text: "Notifications", run: function () { d.runCommand("desktop.notifications", {}) } },
             { text: "Overview", glyph: "▦", run: function () { d.showOverview() } },
             { text: "Show desktop", glyph: "▁", run: function () { d.showDesktop() } }
         ], null)

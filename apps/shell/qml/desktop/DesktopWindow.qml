@@ -29,7 +29,7 @@ Window {
     readonly property Item startItem: startMenu.status === Loader.Ready ? startMenu.item : null
     readonly property bool launcherOpen: (startItem !== null && startItem.open === true) || fallbackLauncher.open
     readonly property bool barPopupOpen: barItem !== null && barItem.popupOpen === true
-    readonly property bool anyPopupOpen: launcherOpen || barPopupOpen || windowMenu.open
+    readonly property bool anyPopupOpen: transferPrompt.visible || preferences.visible || launcherOpen || barPopupOpen || windowMenu.open
 
     // The window manager calls this after placing the window; the surface tells the controller how large it is.
     function reportStage() {
@@ -43,6 +43,7 @@ Window {
     Component.onCompleted: reportStage()
 
     function closePopups() {
+        preferences.close()
         if (startItem && startItem.open) startItem.close()
         fallbackLauncher.open = false
         windowMenu.close()
@@ -53,7 +54,7 @@ Window {
     // While a popup of this surface holds the keyboard nothing is forwarded to a remote window.
     Binding { target: desktop; property: "panelActive"; value: root.anyPopupOpen; when: root.isUi; restoreMode: Binding.RestoreNone }
     // Popups of the task bar that own native text fields (rename a desktop, the calendar) get real key events.
-    Binding { target: shell; property: "textEntryActive"; value: true; when: root.isUi && root.barPopupOpen && !root.launcherOpen && !windowMenu.open }
+    Binding { target: shell; property: "textEntryActive"; value: true; when: root.isUi && (preferences.visible || root.barPopupOpen) && !root.launcherOpen && !windowMenu.open }
 
     // Keys for local UI arrive from the shell controller (never through QML focus), in strict priority order.
     Connections {
@@ -61,10 +62,12 @@ Window {
         enabled: root.isUi
         function onLocalKey(key, mods, text) {
             if (backend.shielded) curtain.handleKey(key, mods, text)
+            else if (transferPrompt.visible) { if (key === Qt.Key_Escape) transferPrompt.answer(false) }
             else if (shell.identityOpen) identityDialog.handleKey(key, mods, text)
             else if (shell.paletteOpen) palette.handleKey(key, mods, text)
             else if (shell.addEndpointOpen || shell.enrolOpen || shell.onboardingOpen || shell.reportOpen) { if (key === Qt.Key_Escape) shell.closeTransient() }
             else if (shell.inspectorOpen) inspector.handleKey(key, mods, text)
+            else if (preferences.visible) { if (key === Qt.Key_Escape) preferences.close() }
             else if (windowMenu.open) windowMenu.handleKey(key)
             else if (root.startItem && root.startItem.open) { if (!root.startItem.handleKey(key, mods, text) && key === Qt.Key_Escape) root.startItem.close() }
             else if (fallbackLauncher.open) { if (key === Qt.Key_Escape) fallbackLauncher.open = false }
@@ -74,6 +77,11 @@ Window {
     }
     Connections {
         target: desktop
+        function onPreferencesRequested(page) {
+            if (!root.isUi) return
+            root.closePopups()
+            preferences.page = page
+        }
         function onLauncherRequested() {
             if (!root.isUi) return
             // The panel's StartMenu listens to this signal itself; only the built-in fallback is driven from here.
@@ -132,14 +140,44 @@ Window {
                 onMenuRequested: (id, sx, sy) => windowMenu.openAt(id, sx, sy)
             }
         }
-        Text {
+        Column {
             visible: desktop.windows.count === 0 && !backend.shielded
             anchors.centerIn: parent
-            horizontalAlignment: Text.AlignHCenter
-            text: backend.coreState === "connecting" ? "Waiting for remotewm-core…"
-                : backend.coreState === "lost" ? "Connection to remotewm-core lost · reconnecting"
-                : "No remote windows yet\nPress Meta or use the launcher to start an application on a host"
-            color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fLg; lineHeight: 1.4
+            spacing: 16
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                horizontalAlignment: Text.AlignHCenter
+                text: backend.coreState === "connecting" ? "Waiting for remotewm-core…"
+                    : backend.coreState === "lost" ? "Connection to remotewm-core lost · reconnecting"
+                    : desktop.hosts.length ? "Start an application with Meta or open the launcher" : "Connect your first machine"
+                color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fLg
+            }
+            Row {
+                visible: root.isUi && backend.coreState !== "connecting" && backend.coreState !== "lost"
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 10
+                PillButton { text: "Add machine"; onActivated: shell.invoke("endpoint.add", {}) }
+                PillButton { text: "Machines"; onActivated: preferences.page = "machines" }
+                PillButton { visible: desktop.hosts.length > 0; text: "Launcher"; onActivated: desktop.runCommand("desktop.launcher", {}) }
+            }
+        }
+    }
+    Rectangle {
+        visible: root.isUi && !backend.shielded && desktop.restoreStatus.length > 0
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: root.barOnTop ? root.barHeight + 12 : 12
+        width: Math.min(parent.width - 30, 600); height: 46; radius: Theme.radius
+        color: Theme.surface2; border.color: Theme.lineStrong
+        Text {
+            x: 14; anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - stopRestore.width - 38
+            color: Theme.text; elide: Text.ElideRight; font.family: Theme.sans; font.pixelSize: Theme.fMd
+            text: desktop.restoreStatus; textFormat: Text.PlainText
+        }
+        PillButton {
+            id: stopRestore; text: "Stop"
+            anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+            onActivated: desktop.cancelRestore()
         }
     }
     ParallelAnimation {
@@ -316,6 +354,17 @@ Window {
         }
     }
 
+    Connections {
+        target: backend
+        function onShieldedChanged() { if (backend.shielded) root.closePopups() }
+    }
+    DesktopSettings { id: preferences; anchors.fill: parent; z: 7300 }
+    PerformanceOverlay {
+        anchors.right: parent.right; anchors.rightMargin: 12
+        y: root.barOnTop ? root.barHeight + 12 : 12
+        visible: desktop.settings.performance === true && !backend.shielded && root.isUi && !shell.localUiActive
+        z: 5800
+    }
     WindowMenu { id: windowMenu; anchors.fill: parent; z: 6500 }
     AltTabSwitcher { id: switcher; anchors.fill: parent; z: 7000; visible: desktop.switcher.open === true && root.isUi }
 
@@ -330,6 +379,6 @@ Window {
     ReportDialog { anchors.fill: parent; z: 8100; visible: shell.reportOpen && root.isUi }
     Toasts { id: toastHost; anchors.right: parent.right; anchors.rightMargin: Theme.s4 + (inspector.visible ? inspector.width : 0); y: (root.barOnTop ? root.barHeight : 0) + Theme.s4; z: 8100; visible: !backend.shielded && root.isUi }
     TransferBadge { anchors.fill: parent; z: 7600; visible: root.isUi }               // file drag and drop (ADR 0012)
-    TransferConfirmDialog { anchors.fill: parent; z: 8300; visible: !!(typeof transfers !== "undefined" && transfers.confirmation.id) && root.isUi }
+    TransferConfirmDialog { id: transferPrompt; anchors.fill: parent; z: 8300; visible: !!(typeof transfers !== "undefined" && transfers.confirmation.id) && root.isUi }
     ShieldCurtain { id: curtain; anchors.fill: parent; z: 9000 }
 }

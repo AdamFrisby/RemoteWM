@@ -1,0 +1,428 @@
+import QtQuick
+
+Item {
+    id: panel
+    property string page: ""
+    property string message: ""
+    visible: page !== ""
+    function close() { page = ""; filter.text = "" }
+    // Keep delegates alive while status and volume reports change under the pointer.
+    readonly property string machineIds: page === "machines" || page === "audio"
+        ? Object.keys(backend.endpointsById).sort().join("|") : ""
+    readonly property var pages: [
+        ["settings", "General", "startup login leader focus performance scaling snap setup"],
+        ["machines", "Machines", "connection troubleshoot retry sign in wake host identity add edit"],
+        ["appearance", "Appearance", "theme motion contrast labels native controls taskbar position auto-hide"],
+        ["shortcuts", "Shortcuts", "keyboard bindings keys"],
+        ["sessions", "Sessions and rules", "save restore windows startup launch layout"],
+        ["notifications", "Notifications", "history notices"],
+        ["clipboard", "Clipboard", "copy paste history sharing"],
+        ["audio", "App volume", "playback sound mute mix pin focus"]
+    ]
+    readonly property var results: pages.filter(p => p.join(" ").toLowerCase().includes(filter.text.trim().toLowerCase()))
+    onPageChanged: {
+        message = ""
+        list.contentY = 0
+        if (page === "sessions")
+            for (const host of desktop.hosts)
+                if (host.canLaunch) desktop.apps(host.endpointId)
+    }
+
+    component Label: Text {
+        color: Theme.text
+        font.family: Theme.sans
+        font.pixelSize: Theme.fMd
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+    }
+    component Toggle: Item {
+        required property string label
+        required property bool checked
+        signal toggled()
+        width: body.width
+        height: 40
+        Label { text: parent.label; width: parent.width - 90; anchors.verticalCenter: parent.verticalCenter }
+        PillButton {
+            text: parent.checked ? "On" : "Off"
+            tone: parent.checked ? Theme.local : Theme.textDim
+            anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+            Accessible.name: parent.label
+            Accessible.role: Accessible.CheckBox
+            Accessible.checked: parent.checked
+            onActivated: parent.toggled()
+        }
+    }
+    Rectangle { anchors.fill: parent; color: Theme.scrim; MouseArea { anchors.fill: parent; onClicked: panel.close() } }
+    Rectangle {
+        id: card
+        width: Math.min(840, parent.width - 32); height: Math.min(610, parent.height - 40)
+        anchors.centerIn: parent
+        color: Theme.surface1; radius: Theme.radiusLg; border.color: Theme.lineStrong
+        Accessible.role: Accessible.Dialog
+        Accessible.name: "RemoteWM settings"
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: (event) => event.accepted = true }
+        Label { x: 24; y: 20; text: "RemoteWM"; font.pixelSize: Theme.fXl; font.bold: true }
+        PillButton { anchors.right: parent.right; anchors.margins: 20; y: 18; text: "Done"; keyHint: "Esc"; onActivated: panel.close() }
+        Rectangle { x: 1; y: 62; width: parent.width - 2; height: 1; color: Theme.line }
+        Column {
+            x: 12; y: 78; spacing: card.height < 490 ? 1 : 4
+            Field {
+                id: filter; width: 176; label: "Find settings"; placeholder: "Search…"
+                onAccepted: if (panel.results.length) panel.page = panel.results[0][0]
+            }
+            Label { visible: !panel.results.length; text: "No matches"; color: Theme.textDim }
+            Repeater {
+                model: panel.results
+                Rectangle {
+                    required property var modelData
+                    width: 176; height: Math.max(24, Math.min(38, (card.height - 155) / 8 - parent.spacing)); radius: Theme.radius
+                    color: panel.page === modelData[0] ? Theme.surface3 : nav.containsMouse ? Theme.surface2 : "transparent"
+                    Label { x: 12; anchors.verticalCenter: parent.verticalCenter; text: modelData[1]; color: panel.page === modelData[0] ? Theme.local : Theme.text }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData[1]
+                    Accessible.onPressAction: panel.page = modelData[0]
+                    MouseArea { id: nav; anchors.fill: parent; hoverEnabled: true; onClicked: panel.page = modelData[0] }
+                }
+            }
+        }
+        Flickable {
+            id: list
+            x: 210; y: 78; width: parent.width - x - 24; height: parent.height - y - 48
+            clip: true; contentWidth: width; contentHeight: body.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            Column {
+                id: body
+                width: list.width; spacing: 8
+                Column {
+                    visible: panel.page === "settings"
+                    Toggle { label: "Start shell at login"; visible: typeof onboarding !== "undefined"; checked: visible && onboarding.startAtLogin; onToggled: if (!onboarding.setStartAtLogin(!checked)) panel.message = "Could not update startup preferences." }
+                    Toggle { label: "Global Leader shortcut"; checked: settings.globalLeader; onToggled: settings.globalLeader = !checked }
+                    Toggle { label: "Focus tiles on hover"; checked: settings.hoverFocus; onToggled: settings.hoverFocus = !checked }
+                    Toggle { label: "Switch windows across desktops"; checked: !!desktop.settings.switcherAllDesktops; onToggled: desktop.setSetting("switcherAllDesktops", !checked) }
+                    Toggle { label: "Offer local clipboard to the broker"; checked: settings.localClipboardOffers; onToggled: settings.localClipboardOffers = !checked }
+                    Toggle { label: "Performance overlay"; checked: !!desktop.settings.performance; onToggled: desktop.setSetting("performance", !checked) }
+                    Toggle { label: "Use nearest-neighbour scaling"; checked: !!desktop.settings.nearestSampling; onToggled: desktop.setSetting("nearestSampling", !checked) }
+                    Toggle { label: "Suggest a second window after snapping"; checked: !!desktop.settings.snapAssist; onToggled: desktop.setSetting("snapAssist", !checked) }
+                    Row {
+                        spacing: 8
+                        PillButton { text: "Add connection"; onActivated: { panel.close(); shell.invoke("endpoint.add", {}) } }
+                        PillButton { text: "First-run setup"; onActivated: { panel.close(); shell.invoke("onboarding.open", {}) } }
+                    }
+                }
+                Column {
+                    visible: panel.page === "machines"
+                    width: parent.width; spacing: 14
+                    PillButton { text: "Add machine"; onActivated: { panel.close(); shell.invoke("endpoint.add", {}) } }
+                    Repeater {
+                        model: panel.page === "machines" && panel.machineIds ? panel.machineIds.split("|") : []
+                        Column {
+                            required property string modelData
+                            readonly property var ep: backend.endpointsById[modelData] || ({})
+                            readonly property bool review: !!ep.identityState || ep.state === "Identity changed"
+                            readonly property bool wake: ep.state === "Sleeping" && !!ep.canWake
+                            width: body.width; spacing: 6
+                            function act(action, close) {
+                                const id = modelData
+                                if (close) panel.close()
+                                shell.invoke(action, {endpointId: id})
+                            }
+                            Rectangle { width: parent.width; height: 1; color: Theme.line }
+                            Label { width: parent.width; text: (ep.name || "") + "   ·   " + (ep.state || "Offline"); font.bold: true }
+                            Label {
+                                width: parent.width; wrapMode: Text.Wrap
+                                text: ep.stateDetail || (ep.state === "Offline" ? "Check that the machine is awake and reachable, then reconnect." : "")
+                                visible: text.length > 0; color: Theme.textDim
+                            }
+                            Label {
+                                visible: !!ep.desktopChannel && ep.state === "Live"
+                                width: parent.width; wrapMode: Text.Wrap
+                                text: "Clipboard " + (ep.hostClipboardReady ? "shared" : "off") + "   ·   Desktop sound " +
+                                      (ep.hostSoundReady ? "shared" : "off") +
+                                      (ep.hostClipboardReady && ep.hostSoundReady ? "" :
+                                      "\nCheck the Host tray menu on Windows. Sharing requires one controller. Clipboard policy and audio focus also apply.")
+                                color: Theme.textDim
+                            }
+                            Flow {
+                                width: parent.width; spacing: 8
+                                PillButton {
+                                    visible: ep.kind !== "projection" && ep.state !== "Live"
+                                    text: review ? "Review identity" : wake ? "Wake" : ep.state === "Offline" ? "Connect" : "Retry"
+                                    onActivated: act(review ? "identity.review" : wake ? "session.wake" : "session.reconnect", review)
+                                }
+                                PillButton {
+                                    visible: ep.displayTransport === "remotewm_stream" &&
+                                             ["locked", "logon", "secure_desktop"].includes(ep.consoleState)
+                                    text: "Open sign-in screen"
+                                    onActivated: { const id = modelData; panel.close(); desktop.goToEndpoint(id) }
+                                }
+                                PillButton { text: "Details"; onActivated: act("session.inspect", true) }
+                                PillButton { visible: ep.kind !== "projection"; text: "Edit"; onActivated: act("endpoint.edit", true) }
+                                PillButton {
+                                    visible: ep.kind !== "projection" && (ep.state === "Live" || ep.state === "Reconnecting")
+                                    text: "Disconnect"; onActivated: act("session.disconnect", false)
+                                }
+                            }
+                        }
+                    }
+                }
+                Column {
+                    id: mixer
+                    visible: panel.page === "audio"
+                    width: parent.width; spacing: 12
+                    property int revision: 0
+                    // Replacing a repeater's model during a drag destroys the grabbed delegate.
+                    property bool adjusting: false
+                    onAdjustingChanged: if (!adjusting) Qt.callLater(refresh)
+                    function refresh() { revision++ }
+                    Connections {
+                        target: desktop.windows
+                        enabled: mixer.visible && !mixer.adjusting
+                        function onDataChanged() { mixer.revision++ }
+                        function onRowsInserted() { mixer.revision++ }
+                        function onRowsRemoved() { mixer.revision++ }
+                        function onModelReset() { mixer.revision++ }
+                    }
+                    readonly property var channels: {
+                        if (!visible || backend.shielded) return []
+                        revision
+                        const rows = [], seen = new Set()
+                        for (let i = 0; i < desktop.windows.count; ++i) {
+                            const w = desktop.windows.get(i)
+                            if (w.popup || !w.audioProcess || !(w.volumePercent >= 0)) continue
+                            const key = w.endpointId + "/" + w.audioProcess
+                            if (seen.has(key)) continue
+                            seen.add(key)
+                            rows.push(w)
+                        }
+                        return rows
+                    }
+                    Label { text: "Playback on this computer"; font.bold: true }
+                    Flow {
+                        width: parent.width; spacing: 8
+                        PillButton { text: "Follow focus"; onActivated: shell.invoke("audio.follow_focus", {}) }
+                        PillButton { text: backend.audio.mutedAll ? "Unmute all" : "Mute all"; onActivated: shell.invoke("audio.mute_all", {}) }
+                    }
+                    Repeater {
+                        model: mixer.visible && panel.machineIds ? panel.machineIds.split("|") : []
+                        Column {
+                            required property string modelData
+                            readonly property var ep: backend.endpointsById[modelData] || ({})
+                            readonly property int level: ep.playbackPercent ?? 100
+                            width: mixer.width; spacing: 4
+                            visible: ep.state === "Live" && !!ep.audioAction && ep.audioAction !== "unavailable"
+                            function adjust(step) {
+                                backend.invokeCommand("audio.volume", {endpointId: modelData, percent: Math.max(0, Math.min(100, level + step))})
+                            }
+                            Label {
+                                width: parent.width
+                                text: ep.name + "   ·   " + (ep.desktopChannel && ep.audioAction === "play" && !ep.hostSoundReady
+                                    ? "Enable desktop playback in the Host tray" : ep.audioReason || ep.audioAction)
+                            }
+                            Flow {
+                                width: parent.width; spacing: 8
+                                PillButton { text: "−"; Accessible.name: "Lower playback volume"; onActivated: adjust(-5) }
+                                Label { text: level + "%"; width: 52; height: 32; verticalAlignment: Text.AlignVCenter }
+                                PillButton { text: "+"; Accessible.name: "Raise playback volume"; onActivated: adjust(5) }
+                                PillButton {
+                                    text: ep.audioPinned ? "Unpin" : "Pin audio"
+                                    onActivated: shell.invoke("audio.pin.toggle", {endpointId: modelData})
+                                }
+                                PillButton {
+                                    text: ep.inAudioMix ? "Remove from mix" : "Add to mix"
+                                    onActivated: backend.invokeCommand("audio.mix.toggle", {endpointId: modelData})
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { width: parent.width; height: 1; color: Theme.line }
+                    Label { text: "Playback on remote Hosts"; font.bold: true }
+                    Label {
+                        width: parent.width; wrapMode: Text.WordWrap; color: Theme.textDim
+                        text: mixer.channels.length
+                            ? "Changes affect everyone listening on the Host. Windows from the same process share a level."
+                            : "Start playback in an app on a connected Windows Host. Only apps with a playback session on the default device appear here."
+                    }
+                    Repeater {
+                        model: mixer.channels
+                        Column {
+                            id: channel
+                            required property var modelData
+                            width: mixer.width
+                            Label { text: channel.modelData.appName + "  ·  " + channel.modelData.endpointName; width: parent.width; elide: Text.ElideRight }
+                            Row {
+                                width: parent.width; spacing: 10
+                                Item {
+                                    id: slider
+                                    width: Math.max(40, parent.width - 155); height: 38
+                                    readonly property int level: mouse.pressed
+                                        ? Math.max(0, Math.min(100, Math.round(100 * mouse.mouseX / width)))
+                                        : channel.modelData.volumePercent
+                                    Accessible.role: Accessible.Slider
+                                    Accessible.name: channel.modelData.appName + " volume, " + level + "%"
+                                    Accessible.onIncreaseAction: backend.setAppVolume(channel.modelData.id, Math.min(100, level + 5))
+                                    Accessible.onDecreaseAction: backend.setAppVolume(channel.modelData.id, Math.max(0, level - 5))
+                                    Rectangle { width: parent.width; height: 5; anchors.verticalCenter: parent.verticalCenter; radius: 3; color: Theme.lineStrong }
+                                    Rectangle { width: parent.width * slider.level / 100; height: 5; anchors.verticalCenter: parent.verticalCenter; radius: 3; color: Theme.local }
+                                    Rectangle { x: (parent.width - width) * slider.level / 100; anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14; radius: 7; color: Theme.text }
+                                    MouseArea {
+                                        id: mouse
+                                        anchors.fill: parent
+                                        preventStealing: true
+                                        onPressed: mixer.adjusting = true
+                                        onCanceled: mixer.adjusting = false
+                                        onReleased: (event) => {
+                                            backend.setAppVolume(channel.modelData.id,
+                                                Math.max(0, Math.min(100, Math.round(100 * event.x / width))))
+                                            mixer.adjusting = false
+                                        }
+                                    }
+                                }
+                                Label { text: slider.level + "%"; width: 44; anchors.verticalCenter: parent.verticalCenter }
+                                PillButton {
+                                    text: channel.modelData.audioMuted ? "Unmute" : "Mute"
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    onActivated: desktop.windowAction(channel.modelData.id, channel.modelData.audioMuted ? "unmuteApp" : "muteApp")
+                                }
+                            }
+                        }
+                    }
+                }
+                Column {
+                    visible: panel.page === "appearance"
+                    Toggle { label: "High contrast"; checked: settings.highContrast; onToggled: settings.highContrast = !checked }
+                    Toggle { label: "Reduce motion"; checked: settings.reducedMotion; onToggled: settings.reducedMotion = !checked }
+                    Toggle {
+                        label: "Use native controls in supported Windows apps"
+                        checked: !!desktop.settings.preferNativeControls
+                        onToggled: desktop.setSetting("preferNativeControls", !checked)
+                    }
+                    Toggle { label: "Compact window controls"; checked: !!desktop.settings.compactChrome; onToggled: desktop.setSetting("compactChrome", !checked) }
+                    Row {
+                        spacing: 8
+                        PillButton { text: "Compact frames"; onActivated: { desktop.setSetting("titleHeight", 24); desktop.setSetting("borderWidth", 1) } }
+                        PillButton { text: "Standard"; onActivated: { desktop.setSetting("titleHeight", 30); desktop.setSetting("borderWidth", 2) } }
+                        PillButton { text: "Large"; onActivated: { desktop.setSetting("titleHeight", 38); desktop.setSetting("borderWidth", 4) } }
+                    }
+                    Toggle { label: "Square corners"; checked: !!desktop.settings.squareCorners; onToggled: desktop.setSetting("squareCorners", !checked) }
+                    Toggle { label: "Group taskbar buttons"; checked: !!desktop.settings.groupTaskbar; onToggled: desktop.setSetting("groupTaskbar", !checked) }
+                    Toggle { label: "Show machine names on the taskbar"; checked: !!desktop.settings.showHostLabels; onToggled: desktop.setSetting("showHostLabels", !checked) }
+                    Toggle { label: "Auto-hide the taskbar"; checked: !!desktop.settings.autoHideTaskbar; onToggled: desktop.setSetting("autoHideTaskbar", !checked) }
+                    Toggle { label: "Taskbar at top"; checked: desktop.settings.taskbarPosition === "top"; onToggled: desktop.setSetting("taskbarPosition", checked ? "bottom" : "top") }
+                    Row {
+                        spacing: 8
+                        PillButton { text: "Smaller text"; onActivated: settings.textScale -= 0.1 }
+                        Label { anchors.verticalCenter: parent.verticalCenter; text: Math.round(settings.textScale * 100) + "%" }
+                        PillButton { text: "Larger text"; onActivated: settings.textScale += 0.1 }
+                    }
+                }
+                Column {
+                    visible: panel.page === "shortcuts"; spacing: 10
+                    Label { text: "Enter a shortcut such as Meta+F, then press Enter."; color: Theme.textDim; width: body.width }
+                    PillButton { text: "Restore defaults"; onActivated: { desktop.resetBindings(); panel.message = "Default shortcuts restored." } }
+                    Repeater {
+                        model: panel.page === "shortcuts" ? desktop.keymap : []
+                        Row {
+                            required property var modelData
+                            required property int index
+                            Label { width: body.width - 210; text: modelData.title; anchors.verticalCenter: parent.verticalCenter }
+                            Field {
+                                width: 202; text: modelData.keys
+                                label: "Shortcut"
+                                onAccepted: {
+                                    const problem = desktop.rebind(index, text)
+                                    panel.message = problem || "Shortcut saved."
+                                }
+                            }
+                        }
+                    }
+                }
+                Column {
+                    visible: panel.page === "sessions"; spacing: 12
+                    Label { text: "Save up to 32 windows. Restore reconnects Hosts and launches missing apps. Documents are omitted."; color: Theme.textDim; width: body.width; wrapMode: Text.Wrap }
+                    Row {
+                        spacing: 8
+                        Field { id: nameField; width: body.width - 120; label: "Session name"; input.maximumLength: 48 }
+                        PillButton {
+                            text: "Save session"; anchors.bottom: parent.bottom
+                            onActivated: {
+                                if (!desktop.saveSession(nameField.text)) {
+                                    panel.message = "Use a new name and open at least one catalogue app."
+                                    return
+                                }
+                                nameField.text = ""
+                                panel.message = "Session saved."
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: Object.keys(desktop.sessions)
+                        Row {
+                            required property string modelData
+                            spacing: 8
+                            Label { width: body.width - 342; text: modelData; anchors.verticalCenter: parent.verticalCenter }
+                            PillButton {
+                                text: desktop.startupSession === modelData ? "At startup ✓" : "Use at startup"
+                                onActivated: desktop.setStartupSession(desktop.startupSession === modelData ? "" : modelData)
+                            }
+                            PillButton { text: "Restore"; onActivated: { desktop.restoreSession(modelData); panel.close() } }
+                            PillButton { text: "Remove"; onActivated: desktop.removeSession(modelData) }
+                        }
+                    }
+                    Label { text: "Window rules"; font.bold: true }
+                    Label { width: body.width; text: "Right-click a title bar and choose “Always open this app here”."; color: Theme.textDim; wrapMode: Text.Wrap }
+                    Repeater {
+                        model: Object.keys(desktop.rules)
+                        Row {
+                            required property string modelData
+                            readonly property var rule: desktop.rules[modelData] || ({})
+                            Label { width: body.width - 105; anchors.verticalCenter: parent.verticalCenter; text: rule.app + " · " + rule.host + " · Desktop " + (rule.desktop + 1) + " · Display " + (rule.display + 1) }
+                            PillButton { text: "Remove"; onActivated: desktop.removeRule(modelData) }
+                        }
+                    }
+                }
+                Column {
+                    visible: panel.page === "clipboard"; spacing: 12
+                    Field { id: search; width: body.width; label: "Search remote copies by machine, zone or time" }
+                    Label {
+                        width: body.width; wrapMode: Text.Wrap; color: Theme.textDim
+                        text: "Only recent sources are listed. Text stays with the broker until you copy. Older items may expire."
+                    }
+                    PillButton { text: "Clear broker history"; onActivated: backend.invokeCommand("clipboard.clear", {}) }
+                    Label { visible: !backend.clipboardHistory.length; text: "No recent remote text offers"; color: Theme.textDim }
+                    Repeater {
+                        model: backend.clipboardHistory
+                        Row {
+                            required property var modelData
+                            readonly property string summary: [modelData.time, modelData.source, modelData.zone,
+                                modelData.bytes ? modelData.bytes + " B" : ""].filter(Boolean).join("  ·  ")
+                            visible: summary.toLowerCase().includes(search.text.trim().toLowerCase())
+                            Label { width: body.width - 110; anchors.verticalCenter: parent.verticalCenter; text: parent.summary }
+                            PillButton {
+                                text: "Copy here"
+                                onActivated: {
+                                    if (backend.invokeCommand("clipboard.copy_to_local", {offer: modelData.id}))
+                                        panel.close()
+                                }
+                            }
+                        }
+                    }
+                }
+                Column {
+                    visible: panel.page === "notifications"; spacing: 12
+                    PillButton { text: "Clear notifications"; onActivated: desktop.clearNotices() }
+                    Label { visible: desktop.notices.length === 0; text: "No recent notifications"; color: Theme.textDim }
+                    Repeater {
+                        model: desktop.notices
+                        Column {
+                            required property var modelData
+                            spacing: 4
+                            Label { width: body.width; text: modelData.time + "   " + modelData.title; font.bold: true; color: modelData.level === "error" ? Theme.danger : Theme.text }
+                            Label { width: body.width; text: modelData.body; wrapMode: Text.Wrap; color: Theme.textDim }
+                        }
+                    }
+                }
+            }
+        }
+        Label { x: list.x; width: list.width; y: parent.height - 34; text: panel.message; color: Theme.local }
+    }
+}

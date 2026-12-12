@@ -89,6 +89,7 @@ const DefaultBinding kDefaultKeymap[] = {
     {"Meta+Tab", "desktop.overview", "Overview"},
     {"Meta+R", "desktop.launcher", "Run an application"},
     {"Meta+E", "desktop.files", "File manager on the active machine"},
+    {"Ctrl+Shift+Esc", "desktop.machines", "Machine status and controls"},
     {"Meta+W", "desktop.overview", "Overview"},
     {"Meta+D", "desktop.show", "Show desktop"},
     {"Alt+F1", "desktop.launcher", "Application launcher"},
@@ -135,6 +136,14 @@ struct PaletteCommand {
     const char* title;
 };
 const PaletteCommand kPaletteCommands[] = {
+    {"desktop.settings", "Settings and keyboard shortcuts"},
+    {"desktop.machines", "Machines, connection status and troubleshooting"},
+    {"desktop.appearance", "Appearance, window controls and taskbar"},
+    {"desktop.shortcuts", "Keyboard shortcuts"},
+    {"desktop.audio", "App volume and remote sound"},
+    {"desktop.notifications", "Notification centre"},
+    {"desktop.sessions", "Saved application sessions and window rules"},
+    {"desktop.performance", "Toggle performance overlay"},
     {"desktop.overview", "Desktop: overview of all windows"},
     {"desktop.show", "Desktop: show desktop"},
     {"desktop.files", "Open file manager on the active machine"},
@@ -2636,6 +2645,12 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
         beginSwitcher(D::Switcher::Mode::SameApp, false, m_chordMods);
     } else if (id == S("desktop.switcher.apps")) {
         beginSwitcher(D::Switcher::Mode::Apps, false, m_chordMods);
+    } else if (id == S("desktop.settings") || id == S("desktop.notifications") || id == S("desktop.sessions") ||
+               id == S("desktop.clipboard") || id == S("desktop.audio") || id == S("desktop.appearance") ||
+               id == S("desktop.shortcuts") || id == S("desktop.machines")) {
+        emit preferencesRequested(id.mid(8));
+    } else if (id == S("desktop.performance")) {
+        setSetting(S("performance"), !m_settings.value(S("performance")).toBool());
     } else if (id == S("desktop.window.activate")) {
         if (!w) return false;
         restore(win);

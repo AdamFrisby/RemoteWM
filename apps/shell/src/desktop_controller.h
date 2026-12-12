@@ -233,6 +233,7 @@ signals:
     void restoreStatusChanged();
     void settingsChanged();
     void noticesChanged();
+    void preferencesRequested(const QString& page);
     void launcherRequested();  // Meta tapped on its own (or the launcher shortcut)
     void activeChanged();
     void activeWindowChanged();

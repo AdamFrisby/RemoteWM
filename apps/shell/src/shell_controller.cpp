@@ -396,7 +396,7 @@ const std::vector<ShellController::CommandDef>& ShellController::commandDefs() c
         {S("audio.follow_focus"), S("Audio follows focus"), S("Media & data"), {}},
         {S("audio.pin.toggle"), S("Pin focused audio"), S("Media & data"), {}},
         {S("audio.mute_all"), S("Mute all remote audio"), S("Media & data"), {}},
-        {S("clipboard.history"), S("Clipboard provenance"), S("Media & data"), {}},
+        {S("clipboard.history"), S("Clipboard history and sources"), S("Media & data"), {}},
         {S("clipboard.paste"), S("Paste into focused endpoint"), S("Media & data"), {}},
         {S("clipboard.copy_to_local"), S("Copy the remote clipboard to this computer"), S("Media & data"), {}},
         {S("clipboard.local_offers.toggle"),
@@ -727,6 +727,8 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
         emit uiChanged();
         return true;
     }
+    if (id == S("clipboard.history") && m_desktop && m_desktopHooks)
+        return m_desktopHooks->desktopCommand(S("desktop.clipboard"), args);
     if (id == S("clipboard.local_offers.toggle") && m_settings) {
         m_settings->setLocalClipboardOffers(!m_settings->localClipboardOffers());
         emit m_backend->notification(
