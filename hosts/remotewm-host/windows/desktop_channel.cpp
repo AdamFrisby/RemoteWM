@@ -246,6 +246,7 @@ class PlaybackCapture {
 public:
     explicit PlaybackCapture(DWORD pid = 0) : pid_(pid) {}
     bool failed() const { return failed_.load(); }
+    DWORD sourcePid() const { return pid_; }
     std::string take() {
         std::lock_guard lock(mutex_);
         return std::exchange(pending_, {});
@@ -262,6 +263,7 @@ std::string WinBackend::pollProcessPlayback(const seamless::RemoteWindow& w, boo
         const auto child = ::FindWindowExW(hwnd, nullptr, L"Windows.UI.Core.CoreWindow", nullptr);
         if (!child || !::GetWindowThreadProcessId(child, &owner) || owner != w.pid) return {};
     }
+    if (playbackCapture_ && playbackCapture_->sourcePid() != owner) playbackCapture_.reset();
     if (!playbackCapture_) playbackCapture_ = std::make_shared<PlaybackCapture>(owner);
     failed = playbackCapture_->failed();
     return playbackCapture_->take();
@@ -272,6 +274,7 @@ std::string WinBackend::pollPlayback(bool enabled) {
         playbackCapture_.reset();
         return {};
     }
+    if (playbackCapture_ && playbackCapture_->sourcePid()) playbackCapture_.reset();
     if (!playbackCapture_) playbackCapture_ = std::make_shared<PlaybackCapture>();
     return playbackCapture_->take();
 }
