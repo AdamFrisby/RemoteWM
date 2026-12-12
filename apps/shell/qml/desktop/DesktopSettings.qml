@@ -459,12 +459,20 @@ FocusScope {
                     Label { text: "Save up to 32 windows. Restore reconnects Hosts and launches missing apps. Documents are omitted."; color: Theme.textDim; width: body.width; wrapMode: Text.Wrap }
                     Row {
                         spacing: 8
-                        Field { id: nameField; width: body.width - 120; label: "Session name"; input.maximumLength: 48 }
+                        Field {
+                            id: nameField; width: body.width - saveButton.width - 8
+                            label: "Session name"; input.maximumLength: 48
+                            input.objectName: "sessionName"
+                            onAccepted: saveButton.activated()
+                        }
                         PillButton {
+                            id: saveButton
                             text: "Save session"; anchors.bottom: parent.bottom
                             onActivated: {
-                                if (!desktop.saveSession(nameField.text)) {
-                                    panel.message = "Use a new name and open at least one catalogue app."
+                                const problem = desktop.saveSessionWithFeedback(nameField.text)
+                                if (problem) {
+                                    panel.message = problem
+                                    nameField.input.forceActiveFocus()
                                     return
                                 }
                                 nameField.text = ""
@@ -477,13 +485,33 @@ FocusScope {
                         Row {
                             required property string modelData
                             spacing: 8
-                            Label { width: body.width - 342; text: modelData; anchors.verticalCenter: parent.verticalCenter }
+                            Label {
+                                width: body.width - startup.width - restoreButton.width - removeButton.width - 24
+                                text: modelData; anchors.verticalCenter: parent.verticalCenter
+                                wrapMode: Text.WrapAnywhere
+                            }
                             PillButton {
+                                id: startup
                                 text: desktop.startupSession === modelData ? "At startup ✓" : "Use at startup"
                                 onActivated: desktop.setStartupSession(desktop.startupSession === modelData ? "" : modelData)
                             }
-                            PillButton { text: "Restore"; onActivated: { desktop.restoreSession(modelData); panel.close() } }
-                            PillButton { text: "Remove"; onActivated: desktop.removeSession(modelData) }
+                            PillButton {
+                                id: restoreButton
+                                text: "Restore"
+                                onActivated: {
+                                    if (desktop.restoreStatus) {
+                                        panel.message = "Finish or cancel the current restore first."
+                                        return
+                                    }
+                                    desktop.restoreSession(modelData)
+                                    panel.close()
+                                }
+                            }
+                            PillButton {
+                                id: removeButton
+                                text: "Remove"; Accessible.name: "Remove session " + modelData
+                                onActivated: { panel.message = "Session removed."; desktop.removeSession(modelData) }
+                            }
                         }
                     }
                     Label { text: "Window rules"; font.bold: true }
@@ -494,7 +522,10 @@ FocusScope {
                             required property string modelData
                             readonly property var rule: desktop.rules[modelData] || ({})
                             Label { width: body.width - 105; anchors.verticalCenter: parent.verticalCenter; text: rule.app + " · " + rule.host + " · Desktop " + (rule.desktop + 1) + " · Display " + (rule.display + 1) }
-                            PillButton { text: "Remove"; onActivated: desktop.removeRule(modelData) }
+                            PillButton {
+                                text: "Remove"; Accessible.name: "Remove rule for " + parent.rule.app
+                                onActivated: { panel.message = "Rule removed."; desktop.removeRule(modelData) }
+                            }
                         }
                     }
                 }
@@ -541,11 +572,23 @@ FocusScope {
                 }
             }
         }
+        PillButton {
+            id: undo
+            visible: panel.page === "sessions" && text.length > 0
+            text: desktop.undoRemovalLabel
+            anchors.right: list.right; y: parent.height - 38
+            onActivated: panel.message = desktop.undoRemoval()
+        }
         Item {
             id: afterControls
             activeFocusOnTab: true
             onActiveFocusChanged: if (activeFocus) done.forceActiveFocus(Qt.TabFocusReason)
         }
-        Label { x: list.x; width: list.width; y: parent.height - 34; text: panel.message; color: Theme.local }
+        Label {
+            objectName: "settingsFeedback"
+            x: list.x; width: list.width - (undo.visible ? undo.width + 8 : 0)
+            y: parent.height - 24 - height / 2; text: panel.message; color: Theme.local
+            wrapMode: Text.Wrap; maximumLineCount: 2
+        }
     }
 }
