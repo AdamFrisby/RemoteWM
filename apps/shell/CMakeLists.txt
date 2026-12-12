@@ -111,6 +111,7 @@ add_library(remotewm_shell_logic STATIC
   src/onboarding.cpp src/onboarding.h
   src/problem_report.cpp src/problem_report.h
   src/platform/microphone.cpp src/platform/microphone.h
+  src/platform/open_with.cpp src/platform/open_with.h
   src/platform/app_shortcut.cpp src/platform/app_shortcut.h
   src/platform/desktop_integration.cpp src/platform/desktop_integration.h
   src/platform/tray_icon.cpp src/platform/tray_icon.h)
