@@ -267,6 +267,8 @@ struct SessionRt {
     bool agentAppAudio = false;
     std::set<std::pair<std::string, std::uint8_t>> desktopReads;
     bool desktopChannel = false;
+    bool processPlayback = false, playbackPending = false, playbackFailed = false;
+    std::uint64_t playbackWindow = 0;
     int desktopSubscription = -1;
     std::string pasteToken;
     std::uint64_t pasteWindow = 0;

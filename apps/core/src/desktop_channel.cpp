@@ -47,7 +47,19 @@ void Core::onDesktopPacket(SessionRt& s, const Packet& packet) {
         publishSession(s);
         return;
     }
+    if (packet.kind == Packet::PlaybackSelected) {
+        if (!s.processPlayback || packet.data != std::to_string(s.playbackWindow)) return;
+        s.playbackPending = false;
+        s.playbackFailed = !packet.flags;
+        if (s.playbackFailed) {
+            s.desktopAudio.reset();
+            notify("warning", "The selected sound source is unavailable. Choose another app or desktop sound.", s.endpointKey);
+        }
+        publishSession(s);
+        return;
+    }
     if (packet.kind == Packet::Playback) {
+        if (s.playbackPending || s.playbackFailed) return;
         if (!(s.desktopAllowed & Packet::sound) || s.audio.action() != "play") return;
         if (!s.desktopAudio) {
             s.desktopAudio = std::make_shared<rdp::AudioPlayer>(

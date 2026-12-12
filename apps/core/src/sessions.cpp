@@ -106,6 +106,9 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
     out.set_seamless_protocol(static_cast<std::uint32_t>(std::max(0, s.agentProtocol)));
     out.set_seamless_multi_input(s.agentMultiInput);
     out.set_desktop_channel(s.desktopChannel);
+    out.set_process_playback(s.processPlayback);
+    out.set_playback_window(s.playbackWindow);
+    out.set_playback_source_failed(s.playbackFailed);
     out.set_host_clipboard_ready((s.desktopAllowed & 1) != 0);
     out.set_host_sound_ready((s.desktopAllowed & 2) != 0);
     out.set_can_control_app_audio(s.agentProtocol >= 3 && s.agentAppAudio);

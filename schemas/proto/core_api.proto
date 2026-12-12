@@ -177,6 +177,9 @@ message Session {
   bool desktop_channel = 354;
   bool host_clipboard_ready = 355;
   bool host_sound_ready = 356;
+  bool process_playback = 357;
+  uint64 playback_window = 358;
+  bool playback_source_failed = 359;
   bool can_launch_apps = 352;       // the agent offers the app catalogue and launch-by-id
   // agentless tier (ADR 0011), 400-449
   string seamless_source = 400;     // agent | rail | "" : where this session's RemoteWindows come from
