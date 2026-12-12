@@ -72,3 +72,33 @@ backoff escalates up to 60 s as designed and fewer sessions are up at any moment
 
 Real RDP/VNC decode load, the renderer, audio, an eight-hour duration (set `REMOTEWM_SOAK_SECONDS=28800`), and
 worker-side memory growth (workers are replaced by design in the soak).
+
+## Observe a live Windows or Linux controller
+
+Connect to the test machines and play the workload you want to measure. The following commands read
+metrics from the local core. The first prints a JSON snapshot. The second samples for eight hours
+by default, using Python 3 and the installed CLI.
+
+    remotewm diagnostics metrics
+    python tests/performance/session_soak.py --output session-samples.jsonl
+
+Use `--cli PATH` for a specific build, `--hours 0.01` for a short check or `--interval 30` for
+30-second samples. Use a new output path for each run. Samples contain run-local session numbers,
+connection states, codecs and numeric metrics. The summary reports missed samples, observed reconnects
+and peak worker RSS where supplied. Missing samples produce a nonzero exit status. Check that frames
+and input advance during the workload. A connected but idle session may have unchanged counters.
+
+For a controlled workload with continuous frame changes, run
+
+    python tests/performance/session_soak.py --output active.jsonl --require-connected --require-progress --max-reconnects 0
+
+The connection check flags disconnected states and missing initial sessions. The progress check requires
+at least one increase in a published, decoded or relayed frame counter for every observed session over
+the run. It can fail for a static desktop or a window-only transport without these counters. The reconnect
+limit counts increases observed after each session's first sample. These checks don't generate activity.
+Run the sampler tests locally with `python3 -B tests/performance/test_session_soak.py`.
+
+Native stream intervals use timestamps from one clock at a time. Damage to capture includes waiting
+for the frame deadline. Receive span measures first packet to complete frame. Input acknowledgement
+and render latency are separate measurements. Measuring physical input to display latency still
+requires a timed stimulus and observation of the resulting pixels.
