@@ -1305,6 +1305,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("desktopChannel"), s && s->desktop_channel()},
         {S("hostClipboardReady"), s && s->host_clipboard_ready()},
         {S("canReceiveMicrophone"), s && s->can_receive_microphone() && Microphone::supported()},
+        {S("webLinksReady"), s && s->web_links_ready()},
         {S("microphoneReady"), s && s->microphone_ready() && s->can_receive_microphone() && Microphone::supported()},
         {S("processPlayback"), s && s->process_playback()},
         {S("playbackWindow"), s && s->playback_window() ? QString::number(s->playback_window()) : QString()},
@@ -3361,6 +3362,18 @@ void CoreBackend::finishEndpointCredential(const QString& requestId) {
 }
 
 // ---------------- seamless windows ----------------
+
+bool CoreBackend::openWebLink(const QString& sessionId, const QByteArray& url) {
+    const auto id = bytesId(sessionId);
+    if (!m_ready || shielded() || !m_sessions.contains(id) || !m_sessions.at(id).web_links_ready()) return false;
+    v1::ClientToCore msg;
+    auto* request = msg.mutable_open_web_link();
+    request->set_session_id(id);
+    request->set_url(url.toStdString());
+    const auto sent = m_client.sendSensitive(msg);
+    wipe(*request->mutable_url());
+    return static_cast<bool>(sent);
+}
 
 // Capture belongs to the visible shell. No IPC command, saved setting or Host packet starts it.
 void CoreBackend::startMicrophone(const QString& endpointId, QObject* indicatorWindow) {

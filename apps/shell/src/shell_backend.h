@@ -212,6 +212,7 @@ public:
     Q_INVOKABLE virtual void submitSecret(const QString& requestId, const QString& secret) = 0;
     // Seamless window commands. action: focus | close | minimise | maximise | restore | move | resize | moveResize
     // (rect in remote desktop pixels for the last three).
+    virtual bool openWebLink(const QString&, const QByteArray&) { return false; }
     virtual QString microphoneEndpoint() const { return {}; }
     Q_INVOKABLE virtual void startMicrophone(const QString&, QObject*) {}
     Q_INVOKABLE virtual void stopMicrophone() {}

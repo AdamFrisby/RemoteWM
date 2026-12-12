@@ -47,6 +47,7 @@ public:
     bool requestRemoteResize(const remotewm::SessionId& session, const QSize& pixels) override;
     QString addEndpoint(const QVariantMap& spec) override;
     void submitSecret(const QString& requestId, const QString& secret) override;
+    bool openWebLink(const QString& sessionId, const QByteArray& url) override;
     QString microphoneEndpoint() const override { return m_microphoneEndpoint; }
     void startMicrophone(const QString& endpointId, QObject* indicatorWindow) override;
     void stopMicrophone() override;
