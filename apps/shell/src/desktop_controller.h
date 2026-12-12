@@ -57,6 +57,7 @@ class DesktopController : public QObject, public DesktopHooks {
     Q_PROPERTY(QString activeWindowId READ activeWindowId NOTIFY activeWindowChanged)
     // {open, index, mode("windows"|"sameapp"|"apps"), items:[window rows]}
     Q_PROPERTY(QVariantMap switcher READ switcher NOTIFY switcherChanged)
+    Q_PROPERTY(QString overviewFilter READ overviewFilter NOTIFY overviewChanged)
     Q_PROPERTY(bool overviewOpen READ overviewOpen NOTIFY overviewChanged)
     Q_PROPERTY(QString overviewSelection READ overviewSelection NOTIFY overviewChanged)
     Q_PROPERTY(bool showingDesktop READ showingDesktop NOTIFY desktopsChanged)
@@ -91,6 +92,8 @@ public:
     QString activeWindowId() const { return QString::fromStdString(m_model.active()); }
     QVariantMap switcher() const { return m_switcherState; }
     bool overviewOpen() const { return m_overview; }
+    QString overviewFilter() const { return m_overviewFilter; }
+    Q_INVOKABLE bool overviewMatches(const QVariantMap& row) const;
     QString overviewSelection() const { return m_overviewSelection; }
     bool showingDesktop() const { return m_model.showingDesktop(); }
     QVariantMap snapPreview() const { return m_snapPreview; }
@@ -312,6 +315,7 @@ private:
     QVariantList m_taskbarRows, m_desktopRows, m_hosts, m_recentApps;
     QVariantMap m_defaults, m_settings, m_switcherState, m_snapPreview;
     std::vector<Binding> m_bindings;
+    QString m_overviewFilter, m_assistSource;
     QString m_topology, m_overviewSelection, m_keyboardMode, m_reportedWindow;
     QTimer m_saveTimer, m_resizeTimer;
     Drag m_drag;

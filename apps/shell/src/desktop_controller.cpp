@@ -1209,6 +1209,7 @@ void DesktopController::activate(const QString& id) {
     if (!m_active || !m_model.activate(str(id)).ok)
         return;
     if (m_overview) {
+        m_assistSource.clear();
         m_overview = false;
         emit overviewChanged();
         updateDesktopUi();
@@ -1326,6 +1327,11 @@ void DesktopController::snap(const QString& id, const QString& slotName) {
     requestGeometry(id, slot == D::SnapSlot::None ? m_model.unsnap(str(id)) : m_model.snapTo(str(id), slot));
     schedulePlacementSave(id);
     publish();
+    if (m_settings.value(S("snapAssist")).toBool() && !m_overview &&
+        (slot == D::SnapSlot::Left || slot == D::SnapSlot::Right)) {
+        m_assistSource = id;
+        showOverview();
+    }
 }
 
 void DesktopController::snapKey(const QString& id, const QString& direction) {
@@ -1970,6 +1976,12 @@ void DesktopController::switcherCancel() {
     updateSwitcherState();
 }
 
+bool DesktopController::overviewMatches(const QVariantMap& row) const {
+    return m_overviewFilter.isEmpty() || row.value(S("title")).toString().contains(m_overviewFilter, Qt::CaseInsensitive)
+           || row.value(S("endpointName")).toString().contains(m_overviewFilter, Qt::CaseInsensitive)
+           || row.value(S("appName")).toString().contains(m_overviewFilter, Qt::CaseInsensitive);
+}
+
 void DesktopController::showOverview() {
     if (!m_active)
         return;
@@ -1979,6 +1991,7 @@ void DesktopController::showOverview() {
     }
     switcherCancel();
     setKeyboardMode({});
+    m_overviewFilter.clear();
     m_overview = true;
     m_overviewSelection = activeId();
     emit overviewChanged();
@@ -1989,11 +2002,23 @@ void DesktopController::closeOverview() {
     if (!m_overview)
         return;
     m_overview = false;
+    m_assistSource.clear();
     emit overviewChanged();
     updateDesktopUi();
 }
 
 void DesktopController::overviewActivate(const QString& id) {
+    const auto* source = m_model.find(str(m_assistSource));
+    const auto* target = m_model.find(str(id));
+    const bool pair = source && target && source != target && !target->fill &&
+                      source->desktop == target->desktop && (source->snap == D::SnapSlot::Left || source->snap == D::SnapSlot::Right);
+    if (pair) {
+        const auto opposite = source->snap == D::SnapSlot::Left ? D::SnapSlot::Right : D::SnapSlot::Left;
+        if (target->shared.maximised)
+            sendSize(id, S("restore"), {});
+        requestGeometry(id, m_model.snapTo(target->id, opposite, source->display));
+        schedulePlacementSave(id);
+    }
     closeOverview();
     activate(id);
 }
@@ -2194,11 +2219,27 @@ bool DesktopController::desktopKey(const in::KeyEvent& ev, int qtKey, int) {
 
     if (m_overview) {
         if (ev.pressed && !own) {
+            const QString previous = m_overviewFilter;
+            if (qtKey == Qt::Key_Backspace && !m_overviewFilter.isEmpty()) {
+                m_overviewFilter.chop(m_overviewFilter.back().isLowSurrogate() ? 2 : 1);
+            } else if (qtKey == Qt::Key_Escape && !m_overviewFilter.isEmpty()) {
+                m_overviewFilter.clear();
+            } else if (ev.unicode >= 32 && ev.unicode != 127 && m_overviewFilter.size() < 80 &&
+                       !(ev.modifiers & (in::ModCtrl | in::ModAlt | in::ModSuper)) &&
+                       !(m_overviewFilter.isEmpty() && (qtKey == Qt::Key_Space ||
+                         (qtKey >= Qt::Key_1 && qtKey <= Qt::Key_9)))) {
+                m_overviewFilter += QString::fromUcs4(&ev.unicode, 1);
+            }
             QStringList ids;  // the windows the overview shows, in its order
             for (const D::Window& w : m_model.windows())
                 if (!w.popup && m_model.shownOn(w, m_model.currentDesktop()) &&
-                    (w.parentId.empty() || !m_model.find(w.parentId)))
+                    overviewMatches(m_rows.byId(qs(w.id))) && (w.parentId.empty() || !m_model.find(w.parentId)))
                     ids << qs(w.id);
+            if (previous != m_overviewFilter) {
+                m_overviewSelection = ids.value(0);
+                emit overviewChanged();
+                return true;
+            }
             const int at = static_cast<int>(ids.indexOf(m_overviewSelection));
             const int n = static_cast<int>(ids.size());
             const auto select = [&](int i) {
@@ -2338,7 +2379,8 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
         moveWindowToDesktop(win, target);
         switchDesktop(target);  // follow the window
         activate(win);
-    } else if (id == S("desktop.window.to_display.next") || id == S("desktop.window.to_display.previous")) {
+    } else if (id == S("desktop.window.to_display.next") || id == S("desktop.window.to_display.previous") ||
+               id == S("desktop.window.to_display")) {
         const int n = static_cast<int>(m_model.displays().size());
         if (!needWindow() || n < 2)
             return false;
@@ -2346,8 +2388,11 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
         for (int i = 0; i < n; ++i)
             if (m_model.displays()[static_cast<std::size_t>(i)].id == w->display)
                 at = i;
-        const D::Display& to =
-            m_model.displays()[static_cast<std::size_t>((at + (id.endsWith(S("next")) ? 1 : n - 1)) % n)];
+        const int index = id == S("desktop.window.to_display") ? args.value(S("display"), -1).toInt()
+                                                               : (at + (id.endsWith(S("next")) ? 1 : n - 1)) % n;
+        if (index < 0 || index >= n || w->popup || w->fill)
+            return false;
+        const D::Display& to = m_model.displays()[static_cast<std::size_t>(index)];
         if (w->snap != D::SnapSlot::None) {
             requestGeometry(win, m_model.snapTo(w->id, w->snap, to.id));
         } else if (w->shared.maximised) {

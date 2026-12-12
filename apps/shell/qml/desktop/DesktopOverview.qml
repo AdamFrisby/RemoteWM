@@ -9,10 +9,11 @@ Item {
     // Top-level windows of the current desktop, in order of appearance (the order the arrow keys walk).
     readonly property var shown: {
         revision
+        desktop.overviewFilter
         var out = [], m = desktop.windows
         for (var i = 0; i < m.count; ++i) {
             var w = m.get(i)
-            if (w.popup || w.parentId !== "") continue
+            if (w.popup || w.parentId !== "" || !desktop.overviewMatches(w)) continue
             if (w.sticky || w.desktop === desktop.currentDesktop) out.push(w)
         }
         return out
@@ -27,7 +28,7 @@ Item {
 
     // Grid that keeps cells near 16:10 and fills the area.
     readonly property real gridW: width - 96
-    readonly property real gridH: height - pager.height - 120
+    readonly property real gridH: height - pager.height - 120 - monitorRow.height
     readonly property int cols: {
         var n = Math.max(1, shown.length), best = 1, bestSize = 0
         for (var c = 1; c <= n; ++c) {
@@ -58,6 +59,16 @@ Item {
                 readonly property bool current: modelData.index === desktop.currentDesktop
                 readonly property bool remote: modelData.remote === true   // ADR 0011: an endpoint's remote desktop
                 readonly property color hostColor: modelData.hostColor || Theme.idle
+                DropArea {
+                    anchors.fill: parent
+                    enabled: !dcell.remote
+                    keys: ["window"]
+                    onDropped: (drop) => {
+                        desktop.moveWindowToDesktop(drop.source.windowId, dcell.modelData.index)
+                        drop.acceptProposedAction()
+                    }
+                    Rectangle { anchors.fill: parent; visible: parent.containsDrag; color: Theme.alpha(Theme.local, 0.35) }
+                }
                 objectName: "overviewDesktop-" + modelData.index
                 width: 150; height: 74; radius: Theme.radius + 2
                 color: current ? Theme.surface3 : Theme.surface1
@@ -99,11 +110,56 @@ Item {
         }
     }
 
+    Text {
+        anchors.top: pager.bottom
+        anchors.topMargin: 10
+        anchors.horizontalCenter: parent.horizontalCenter
+        text: desktop.overviewFilter || "Type to filter windows · Drag a window to a desktop"
+        textFormat: Text.PlainText
+        color: desktop.overviewFilter ? Theme.local : Theme.textDim
+        font.family: Theme.sans
+        font.pixelSize: Theme.fMd
+    }
+    Row {
+        id: monitorRow
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: pager.y + pager.height + 38
+        visible: workspace.displays.count > 1
+        height: visible ? 40 : 0
+        spacing: 8
+        Repeater {
+            model: workspace.displays
+            Rectangle {
+                id: monitor
+                required property var item
+                objectName: "overviewDisplay" + item.index
+                width: Math.min(180, (ov.width - 64) / workspace.displays.count - 8)
+                height: 30; radius: Theme.radius
+                color: zone.containsDrag ? Theme.surface3 : Theme.surface1
+                border.color: zone.containsDrag ? Theme.local : Theme.lineStrong
+                Text {
+                    anchors.centerIn: parent; width: parent.width - 16
+                    horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+                    font.family: Theme.sans; font.pixelSize: Theme.fSm
+                    textFormat: Text.PlainText; color: Theme.text
+                    text: "Display " + (monitor.item.index + 1) + " · " + monitor.item.name
+                }
+                DropArea {
+                    id: zone
+                    anchors.fill: parent; keys: ["window"]
+                    onDropped: (drop) => {
+                        const args = {window: drop.source.windowId, display: monitor.item.index}
+                        if (desktop.runCommand("desktop.window.to_display", args)) drop.acceptProposedAction()
+                    }
+                }
+            }
+        }
+    }
     // ---- windows ----
     Item {
         id: grid
         x: (parent.width - ov.cols * ov.cellW) / 2
-        y: pager.y + pager.height + 44 + Math.max(0, (ov.gridH - ov.rowCount * ov.cellH) / 2)
+        y: pager.y + pager.height + 44 + monitorRow.height + Math.max(0, (ov.gridH - ov.rowCount * ov.cellH) / 2)
         width: ov.cols * ov.cellW; height: ov.rowCount * ov.cellH
         Repeater {
             model: ov.shown
@@ -156,7 +212,24 @@ Item {
                         }
                         Text { id: minTag; visible: wcell.modelData.minimised === true; text: "minimised"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
                     }
-                    MouseArea { id: cellArea; anchors.fill: parent; hoverEnabled: true; onClicked: desktop.overviewActivate(wcell.modelData.id) }
+                    MouseArea {
+                        id: cellArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        drag.target: ghost
+                        drag.smoothed: false
+                        drag.onActiveChanged: if (drag.active) ghost.Drag.start()
+                        onCanceled: ghost.Drag.cancel()
+                        onPressed: (mouse) => {
+                            const point = mapToItem(ov, mouse.x, mouse.y)
+                            ghost.x = point.x - 70
+                            ghost.y = point.y - 16
+                            ghost.windowId = wcell.modelData.id
+                            ghost.label = wcell.modelData.title
+                        }
+                        onReleased: if (ghost.Drag.active) ghost.Drag.drop()
+                        onClicked: desktop.overviewActivate(wcell.modelData.id)
+                    }
                     Rectangle {
                         visible: cellArea.containsMouse || closeArea.containsMouse
                         anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 6
@@ -170,10 +243,21 @@ Item {
             }
         }
     }
+    Rectangle {
+        id: ghost
+        property string windowId
+        property string label
+        width: 140; height: 32; radius: Theme.radius
+        color: Theme.surface3; border.color: Theme.local
+        visible: Drag.active
+        Drag.keys: ["window"]
+        Drag.hotSpot: Qt.point(70, 16)
+        Text { anchors.centerIn: parent; width: 124; text: ghost.label; textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.text }
+    }
     Text {
         visible: ov.shown.length === 0
         anchors.centerIn: parent
-        text: "No windows on " + ((desktop.desktops[desktop.currentDesktop] || {}).name || "this desktop")
+        text: desktop.overviewFilter ? "No matching windows" : "No windows on " + ((desktop.desktops[desktop.currentDesktop] || {}).name || "this desktop")
         color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fLg
     }
     Row {

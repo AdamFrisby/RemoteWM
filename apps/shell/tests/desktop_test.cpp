@@ -1301,6 +1301,29 @@ struct Ui {
 };
 }  // namespace
 
+TEST(DesktopUi, OverviewDropMovesWindowToAnotherDisplay) {
+    auto desk = topology({QRect(0, 0, 1600, 900), QRect(1600, 0, 1280, 800)});
+    desk.displays[1].scale = 1.5;
+    desk.displays[1].pixels = {1920, 1200};
+    Ui ui(desk);
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    ui.desktop->showOverview();
+    spin(50);
+    auto* window = ui.windows->windowForDisplay(ui.shell.uiDisplay());
+    auto* cell = Ui::named(window->contentItem(), "overviewCell");
+    auto* display = Ui::named(window->contentItem(), "overviewDisplay1");
+    ASSERT_TRUE(cell && cell->isVisible());
+    ASSERT_TRUE(display && display->isVisible());
+    Ui::drag(window, cell->mapToScene(cell->boundingRect().center()), display->mapToScene(display->boundingRect().center()));
+    spin(50);
+    int moved = 0;
+    for (const auto& row : ui.desktop->windows()->rows())
+        if (!row.value("popup").toBool() && row.value("x").toInt() >= 1600)
+            ++moved;
+    EXPECT_GT(moved, 0);
+}
+
 TEST(DesktopUi, CompositionSendsOnlyCommittedScalars) {
     const auto desk = topology({kFullHd});
     Ui ui(desk);
