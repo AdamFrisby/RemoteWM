@@ -41,6 +41,7 @@
 #include "desktop_controller.h"
 #include "onboarding.h"
 #include "platform/desktop_integration.h"
+#include "platform/open_with.h"
 #include "platform/tray_icon.h"
 #include "problem_report.h"
 #include "qt_input.h"
@@ -692,24 +693,32 @@ int main(int argc, char** argv) {
                                      "desktop|tiles");
     QCommandLineOption onboardingOpt = opt("onboarding", "Open the setup (Leader key, first machine, clipboard).");
     QCommandLineOption reportOpt = opt("report-problem", "Open \"Report a problem\" (bundle logs for a bug report).");
+    QCommandLineOption openOpt = opt("open", "Choose a Host destination for a local file or web link.", "file-or-url");
     QCommandLineOption noTrayOpt = opt("no-tray", "No system tray icon.");
     QCommandLineOption newInstanceOpt =
         opt("new-instance", "Run even when another remotewm-shell of this user is running (tests).");
     cli.addOptions({modeOpt,     demoOpt,   shotOpt,       afterOpt,  scriptOpt,    sizeOpt,
                     leaderOpt,   socketOpt, ringOpt,       fullOpt,   displaysOpt,  topologyOpt,
                     debounceOpt, configOpt, contrastOpt,   motionOpt, textScaleOpt, hoverOpt,
-                    grabOpt,     noGrabOpt, onboardingOpt, reportOpt, noTrayOpt,    newInstanceOpt});
+                    grabOpt,     noGrabOpt, onboardingOpt, reportOpt, noTrayOpt,    newInstanceOpt, openOpt});
     cli.process(app);
     // An ordinary interactive start (not the demo, a screenshot or a scripted test run) is the user's desktop app.
     const bool interactive = !cli.isSet(demoOpt) && !screenshotMode && !cli.isSet(scriptOpt);
+    const auto openCommand = OpenWith::commandFor(cli.value(openOpt));
+    if (cli.isSet(openOpt) && (!interactive || openCommand.isEmpty() || cli.values(openOpt).size() != 1 ||
+                               !cli.positionalArguments().isEmpty())) {
+        std::fprintf(stderr, "Expected a single absolute file path or HTTP(S) link for --open.\n");
+        return 2;
+    }
     DesktopIntegration desktopIntegration;
     if (interactive && !cli.isSet(newInstanceOpt)) {
-        const QString forward = cli.isSet(onboardingOpt) ? QStringLiteral("onboarding.open")
+        const QString forward = !openCommand.isEmpty() ? openCommand
+                                : cli.isSet(onboardingOpt) ? QStringLiteral("onboarding.open")
                                 : cli.isSet(reportOpt)   ? QStringLiteral("support.report")
                                                          : QString();
         if (!desktopIntegration.claimInstance(forward)) {
             std::fprintf(stderr, "remotewm-shell: already running; asked it to %s\n",
-                         forward.isEmpty() ? "come to the front" : qPrintable(forward));
+                         forward.isEmpty() ? "come to the front" : "handle the request");
             return 0;
         }
     }
@@ -825,6 +834,7 @@ int main(int argc, char** argv) {
     }
     DesktopController desktop(&backend, &workspace, &shell);
     TransferController transfers(&backend);  // file drag and drop (ADR 0012)
+    OpenWith openWith(backend, transfers);
     shell.setFilePasteHandler([&transfers](const QString& window) { return transfers.offerFilePaste(window); });
     transfers.setDesktopNotifications(!screenshotMode);
     shell.setMode(mode);
@@ -970,12 +980,18 @@ int main(int argc, char** argv) {
         }
     };
     QObject::connect(&desktopIntegration, &DesktopIntegration::commandRequested, &app,
-                     [&raiseWindows, &shell](const QString& command) {
+                     [&raiseWindows, &shell, &openWith](const QString& command) {
+                         if (command.startsWith(QStringLiteral("open:"))) {
+                             openWith.present(command);
+                             return;
+                         }
                          raiseWindows();
                          if (!command.isEmpty())
                              shell.invoke(command);
                      });
     if (interactive) {
+        if (!openCommand.isEmpty())
+            QTimer::singleShot(0, &openWith, [&openWith, openCommand] { openWith.present(openCommand); });
         // Global Leader: works while RemoteWM is in the background (KDE, GNOME 48+ and others with the portal).
         const auto bindGlobal = [&desktopIntegration, &shell, &settings, &adapter] {
             // Not before the user chose a Leader (or finished the setup): the desktop asks to confirm the shortcut,

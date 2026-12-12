@@ -159,14 +159,15 @@ bool DesktopIntegration::claimInstance(const QString& command) {
     }
     connect(&d->server, &QLocalServer::newConnection, this, [this] {
         while (auto* peer = d->server.nextPendingConnection()) {
-            peer->setReadBufferSize(64);
+            peer->setReadBufferSize(5501);
             connect(peer, &QLocalSocket::disconnected, peer, &QObject::deleteLater);
             QTimer::singleShot(1500, peer, &QObject::deleteLater);
             const auto read = [this, peer] {
                 if (!peer->canReadLine()) return;
                 const auto action = QString::fromUtf8(peer->readLine()).trimmed();
                 peer->disconnectFromServer();
-                if (action.isEmpty() || action == S("onboarding.open") || action == S("support.report"))
+                if (action.isEmpty() || action == S("onboarding.open") || action == S("support.report") ||
+                    action.startsWith(S("open:")))
                     emit commandRequested(action);
             };
             connect(peer, &QLocalSocket::readyRead, this, read);
@@ -284,7 +285,8 @@ public slots:
     Q_SCRIPTABLE void Activate() { emit m_owner->commandRequested(QString()); }
     Q_SCRIPTABLE void Invoke(const QString& command) {
         // Only the shell's own entry points; anything else from the bus is ignored.
-        if (command == S("onboarding.open") || command == S("support.report") || command.isEmpty())
+        if (command == S("onboarding.open") || command == S("support.report") || command.isEmpty() ||
+            (command.size() <= 5500 && command.startsWith(S("open:"))))
             emit m_owner->commandRequested(command);
     }
 
