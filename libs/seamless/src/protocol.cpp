@@ -153,6 +153,12 @@ Result<RemoteWindow> parseWindow(const json& o, const Limits& lim) {
     w.appId = sanitizeDisplayText(app);
     REMOTEWM_TRY(pid, getInt(o, "pid", 0, 0xffffffffll, 0));
     w.pid = static_cast<std::uint32_t>(pid);
+    if (member(o, "volume")) {
+        REMOTEWM_TRY(level, getInt(o, "volume", 0, 100));
+        REMOTEWM_TRY(muted, getBool(o, "muted", false));
+        w.volumePercent = static_cast<int>(level);
+        w.audioMuted = muted;
+    }
     REMOTEWM_TRY(x, getInt(o, "x", -lim.maxCoordinate, lim.maxCoordinate));
     REMOTEWM_TRY(y, getInt(o, "y", -lim.maxCoordinate, lim.maxCoordinate));
     REMOTEWM_TRY(ww, getInt(o, "w", 0, lim.maxDimension));
@@ -321,6 +327,11 @@ std::string windowJson(const RemoteWindow& w, int version) {
             v3 += ",\"inc\":" + sizeJson(dim(w.hints.inc));
         if (w.hints.base != Size{})
             v3 += ",\"base\":" + sizeJson(dim(w.hints.base));
+        if (w.volumePercent >= 0 && w.volumePercent <= 100) {
+            v3 += ",\"volume\":" + n(w.volumePercent);
+            if (w.audioMuted)
+                v3 += ",\"muted\":true";
+        }
         if (w.iconSerial != 0)
             v3 += ",\"icon\":" + n(w.iconSerial);
         if (!w.desktopFile.empty())
@@ -343,6 +354,12 @@ const char* toString(Request::Kind k) noexcept {
             return "focus";
         case Request::Kind::Raise:
             return "raise";
+        case Request::Kind::MuteApp:
+            return "mute_app";
+        case Request::Kind::UnmuteApp:
+            return "unmute_app";
+        case Request::Kind::SetAppVolume:
+            return "set_app_volume";
         case Request::Kind::Close:
             return "close";
         case Request::Kind::MoveResize:
@@ -950,6 +967,12 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
         r.kind = Request::Kind::Focus;
     else if (type == "raise")
         r.kind = Request::Kind::Raise;
+    else if (type == "mute_app")
+        r.kind = Request::Kind::MuteApp;
+    else if (type == "unmute_app")
+        r.kind = Request::Kind::UnmuteApp;
+    else if (type == "set_app_volume")
+        r.kind = Request::Kind::SetAppVolume;
     else if (type == "close")
         r.kind = Request::Kind::Close;
     else if (type == "move_resize")
@@ -1069,6 +1092,10 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
     }
     REMOTEWM_TRY(id, getInt(j, "id", 1, static_cast<std::int64_t>(kMaxId)));
     r.window = static_cast<RemoteWindowId>(id);
+    if (r.kind == Request::Kind::SetAppVolume) {
+        REMOTEWM_TRY(level, getInt(j, "volume", 0, 100));
+        r.volumePercent = static_cast<int>(level);
+    }
     if (r.kind == Request::Kind::SetTier) {
         REMOTEWM_TRY(tier, getString(j, "tier", 16, true));
         const auto t = streamTierFromString(tier);
@@ -1382,6 +1409,8 @@ std::string encode(const Request& r) {
     }
     if (r.kind != Request::Kind::Snapshot)
         out += ",\"id\":" + std::to_string(r.window);
+    if (r.kind == Request::Kind::SetAppVolume)
+        out += ",\"volume\":" + std::to_string(r.volumePercent);
     if (r.kind == Request::Kind::Resize || (r.kind == Request::Kind::Maximise && r.rect.w > 0 && r.rect.h > 0))
         out += ",\"w\":" + std::to_string(r.rect.w) + ",\"h\":" + std::to_string(r.rect.h);
     if (r.kind == Request::Kind::SetTier)

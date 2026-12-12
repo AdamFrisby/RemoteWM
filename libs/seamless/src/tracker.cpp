@@ -184,7 +184,7 @@ std::vector<WindowEvent> WindowTracker::rebuild() {
             bits |= kChangedRole;
         if (a.wmClass != b.wmClass || a.wmInstance != b.wmInstance || a.role != b.role ||
             a.transientFor != b.transientFor || a.hints != b.hints || a.iconSerial != b.iconSerial ||
-            a.desktopFile != b.desktopFile)
+            a.desktopFile != b.desktopFile || a.volumePercent != b.volumePercent || a.audioMuted != b.audioMuted)
             bits |= kChangedMeta;
         if (a.focusClient != b.focusClient)
             bits |= kChangedFocusClient;

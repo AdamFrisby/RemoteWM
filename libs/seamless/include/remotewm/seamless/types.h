@@ -108,6 +108,8 @@ struct RemoteWindow {
     // Id of the client (controller) that last gave this window the remote keyboard focus; "" = nobody / the
     // endpoint itself / a controller without an identity (v1, v2).
     std::string focusClient;
+    int volumePercent = -1;  // no playback session unless advertised
+    bool audioMuted = false;
     bool operator==(const RemoteWindow&) const = default;
 
     Rect frameRect() const noexcept;  // rect grown by frame extents

@@ -27,7 +27,7 @@ enum class Provenance {
 };
 const char* toString(Provenance) noexcept;
 
-enum class SeamlessAction { Focus, Raise, Close, MoveResize, Minimise };
+enum class SeamlessAction { Focus, Raise, Close, MoveResize, Minimise, AppAudio };
 const char* toString(SeamlessAction) noexcept;
 
 struct SeamlessCapabilities {
@@ -35,6 +35,7 @@ struct SeamlessCapabilities {
     Provenance provenance = Provenance::None;
     bool windowList = false;
     bool focus = false, raise = false, close = false, moveResize = false, minimise = false;
+    bool appAudio = false;
     bool perWindowPixels = false;  // pixels independent of remote stacking
     bool occlusionFlags = false;   // agent flags overlapped windows
     bool popupTracking = false;    // override-redirect menus/popups are reported

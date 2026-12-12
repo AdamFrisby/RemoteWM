@@ -50,6 +50,8 @@ const char* toString(SeamlessAction a) noexcept {
             return "focus";
         case SeamlessAction::Raise:
             return "raise";
+        case SeamlessAction::AppAudio:
+            return "app_audio";
         case SeamlessAction::Close:
             return "close";
         case SeamlessAction::MoveResize:
@@ -68,6 +70,8 @@ bool SeamlessCapabilities::supports(SeamlessAction a) const noexcept {
             return focus;
         case SeamlessAction::Raise:
             return raise;
+        case SeamlessAction::AppAudio:
+            return appAudio;
         case SeamlessAction::Close:
             return close;
         case SeamlessAction::MoveResize:
@@ -105,6 +109,7 @@ SeamlessCapabilities SeamlessCapabilities::fromAgent(SeamlessMode claimedMode, c
     c.focus = has("focus");
     c.raise = has("raise");
     c.close = has("close");
+    c.appAudio = has("app_audio");
     c.moveResize = has("move_resize");
     c.minimise = has("minimise");
     c.occlusionFlags = has("occlusion");

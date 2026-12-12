@@ -22,6 +22,22 @@ int count(const std::vector<WindowEvent>& ev, WindowEvent::Kind k) {
 }
 }  // namespace
 
+TEST(Tracker, PlaybackChangesReachTheShellWithoutWindowMovement) {
+    WindowTracker tracker(remotewm::SessionId::generate(), remotewm::EndpointId::generate());
+    auto window = win(10, 0, {0, 0, 100, 100});
+    ASSERT_EQ(tracker.upsert(window).size(), 1u);
+    for (auto [level, muted] : {std::pair{100, false}, {29, false}, {29, true}, {29, false}, {-1, false}}) {
+        window.volumePercent = level;
+        window.audioMuted = muted;
+        auto events = tracker.upsert(window);
+        ASSERT_EQ(events.size(), 1u);
+        EXPECT_EQ(events.front().kind, WindowEvent::Kind::Changed);
+        EXPECT_EQ(events.front().tracked.window.volumePercent, level);
+        EXPECT_EQ(events.front().tracked.window.audioMuted, muted);
+        EXPECT_TRUE(tracker.upsert(window).empty());
+    }
+}
+
 TEST(Tracker, SnapshotDiffAddedChangedRemoved) {
     const auto session = remotewm::SessionId::generate();
     const auto endpoint = remotewm::EndpointId::generate();

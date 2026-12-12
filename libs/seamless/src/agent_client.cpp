@@ -283,6 +283,8 @@ Result<std::uint64_t> AgentClient::enqueueV3(Request r) {
             return fail(ErrorCode::Unavailable, "seamless agent not connected");
         if (version_ < 3)
             return fail(ErrorCode::Unsupported, "seamless agent connection does not speak protocol v3");
+        if (r.kind == Request::Kind::SetAppVolume && !caps_.appAudio)
+            return fail(ErrorCode::Unsupported, "agent does not support application volume");
         if (outbox_.size() >= options_.maxPendingRequests)
             return fail(ErrorCode::ResourceExhausted, "too many pending requests");
         r.req = req = nextReq_++;
@@ -564,6 +566,20 @@ Result<std::uint64_t> AgentClient::focus(RemoteWindowId id) {
 Result<std::uint64_t> AgentClient::raise(RemoteWindowId id) {
     return enqueue(Request::Kind::Raise, SeamlessAction::Raise, id, {});
 }
+Result<std::uint64_t> AgentClient::setAppVolume(RemoteWindowId id, int percent) {
+    if (id == 0 || percent < 0 || percent > 100)
+        return fail(ErrorCode::InvalidArgument, "invalid volume request");
+    Request r;
+    r.kind = Request::Kind::SetAppVolume;
+    r.window = id;
+    r.volumePercent = percent;
+    return enqueueV3(r);
+}
+
+Result<std::uint64_t> AgentClient::muteApp(RemoteWindowId id, bool mute) {
+    return enqueue(mute ? Request::Kind::MuteApp : Request::Kind::UnmuteApp, SeamlessAction::AppAudio, id, {});
+}
+
 Result<std::uint64_t> AgentClient::close(RemoteWindowId id) {
     return enqueue(Request::Kind::Close, SeamlessAction::Close, id, {});
 }
@@ -581,6 +597,11 @@ Result<std::uint64_t> AgentClient::send(const Request& r) {
             return raise(r.window);
         case Request::Kind::Close:
             return close(r.window);
+        case Request::Kind::SetAppVolume:
+            return setAppVolume(r.window, r.volumePercent);
+        case Request::Kind::MuteApp:
+        case Request::Kind::UnmuteApp:
+            return muteApp(r.window, r.kind == Request::Kind::MuteApp);
         case Request::Kind::Minimise:
             return minimise(r.window);
         case Request::Kind::MoveResize:
@@ -742,6 +763,7 @@ void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t de
         caps.windowMeta = caps.windowMeta && v3;
         caps.icons = caps.icons && v3;
         caps.apps = caps.apps && v3;
+        caps.appAudio = caps.appAudio && v3;
         caps.stats = caps.stats && v3;
         caps.windowStates = v3 && caps.mode != SeamlessMode::Unsupported;
         const bool v4 = version_ >= 4;

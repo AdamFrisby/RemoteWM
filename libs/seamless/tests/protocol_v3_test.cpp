@@ -634,3 +634,39 @@ TEST(ProtocolV3, MutatedMessagesNeverEscapeTheLimits) {
     EXPECT_GT(accepted, 100)
         << "the mutations should leave some messages valid, or the bounds checks above prove nothing";
 }
+
+TEST(ProtocolV3, AppVolumeIsBoundedAndAbsentOnOlderConnections) {
+    auto w = v3Window();
+    w.volumePercent = 63;
+    w.audioMuted = true;
+    auto back = parseAgentMessage(strip(encode(WindowChanged{4, w})));
+    ASSERT_TRUE(back);
+    EXPECT_EQ(std::get<WindowChanged>(*back).window, w);
+    EXPECT_EQ(encode(WindowChanged{4, w}, 2).find("volume"), std::string::npos);
+    Request command;
+    command.kind = Request::Kind::SetAppVolume;
+    command.window = 42;
+    for (int level : {-1, 0, 37, 100, 101}) {
+        command.volumePercent = level;
+        auto parsed = parseRequest(strip(encode(command)));
+        ASSERT_EQ(bool(parsed), level >= 0 && level <= 100);
+        if (parsed) {
+            EXPECT_EQ(*parsed, command);
+        }
+    }
+    EXPECT_FALSE(parseRequest(R"({"type":"set_app_volume","id":42})"));
+}
+
+TEST(ProtocolV3, AudioActionsAddressOnlyTheWindow) {
+    for (const auto kind : {Request::Kind::MuteApp, Request::Kind::UnmuteApp}) {
+        Request command;
+        command.kind = kind;
+        command.window = 42;
+        command.req = 7;
+        auto parsed = parseRequest(strip(encode(command)));
+        ASSERT_TRUE(parsed);
+        EXPECT_EQ(parsed->kind, kind);
+        EXPECT_EQ(parsed->window, 42u);
+        EXPECT_EQ(parsed->req, 7u);
+    }
+}

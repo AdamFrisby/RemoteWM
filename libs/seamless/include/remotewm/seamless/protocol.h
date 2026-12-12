@@ -451,6 +451,9 @@ struct Request {
         Focus,
         Raise,
         Close,
+        MuteApp,
+        UnmuteApp,
+        SetAppVolume,
         MoveResize,
         Minimise,
         Snapshot,
@@ -492,6 +495,7 @@ struct Request {
     std::uint8_t dropActions = 0;  // Drop: DropAction bits the source allows (0 = copy)
     std::uint32_t buttons = 0;     // DragOut: held buttons, bit0 left, bit1 middle, bit2 right
     bool dropped = false;          // DragOutEnd: true = drop, false = cancel
+    int volumePercent = -1;
     bool operator==(const Request&) const = default;
 };
 const char* toString(Request::Kind) noexcept;

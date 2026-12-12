@@ -182,6 +182,8 @@ public:
     Result<std::uint64_t> focus(RemoteWindowId id);
     Result<std::uint64_t> raise(RemoteWindowId id);
     Result<std::uint64_t> close(RemoteWindowId id);
+    Result<std::uint64_t> setAppVolume(RemoteWindowId id, int percent);
+    Result<std::uint64_t> muteApp(RemoteWindowId id, bool mute);
     Result<std::uint64_t> minimise(RemoteWindowId id);
     Result<std::uint64_t> moveResize(RemoteWindowId id, const Rect& remoteClientRect);
     Result<std::uint64_t> send(const Request& policyRequest);  // e.g. from GesturePolicy; req id is reassigned
