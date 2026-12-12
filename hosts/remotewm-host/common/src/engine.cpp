@@ -8,6 +8,7 @@
 #include <optional>
 #include <utility>
 
+#include "file_channel.h"
 #include "remotewm/base/log.h"
 #include "remotewm/host/capture_manager.h"
 #include "remotewm/host/load.h"
@@ -21,10 +22,6 @@ namespace remotewm::host {
 namespace {
 
 constexpr const char* kLog = "host.agent";
-// remotewm-host speaks protocol v3 (ADR 0010). v4 (ADR 0012 file transfers) is not implemented by remotewm-host yet: it is
-// never offered, so v4 controllers negotiate v3 with it.
-constexpr int kEngineMaxVersion = 3;
-
 std::uint64_t nowMs() {
     using namespace std::chrono;
     return static_cast<std::uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
@@ -48,7 +45,8 @@ struct Client {
     std::string outbuf;
     std::size_t outOff = 0;
     std::size_t maxOut = 96u << 20;
-    LineFramer framer{64 * 1024};
+    StreamFramer framer{64 * 1024, transfer::maxMessageBytes(transfer::Limits{}) + 16};
+    std::unique_ptr<FileChannel> files;
     int badRequests = 0;
     bool v2 = false, frames = false, input = false;
     int version = 1;
@@ -90,6 +88,7 @@ public:
             if (buttons_ && buttonClient_ != client) releaseButtons();  // a button-down takes the pointer over
             if (keysHeld_ && keyClient_ != client) releaseKeys();
             buttonClient_ = client;
+            buttonWindow_ = w.id;
         } else if (in.action == A::ButtonUp) {
             if (!buttons_ || buttonClient_ != client) return {};  // released already when another client took over
         } else if (buttons_ && buttonClient_ != client) {
@@ -119,6 +118,8 @@ public:
         }
         return err;
     }
+    bool dragging(int client, RemoteWindowId id) const { return buttonClient_ == client && buttonWindow_ == id && (buttons_ & 2u); }
+    void finishDrag() { releaseButtons(); }
     void clientGone(int client) {
         if (keyClient_ == client) { if (keysHeld_) releaseKeys(); keyClient_ = 0; }
         if (buttonClient_ == client) { if (buttons_) releaseButtons(); buttonClient_ = 0; }
@@ -136,6 +137,7 @@ public:
 private:
     void releaseKeys() { b_.releaseKeys(); keysHeld_ = false; keyTarget_ = 0; }
     void releaseButtons() { b_.releaseButtons(); buttons_ = 0; buttonClient_ = 0; }
+    RemoteWindowId buttonWindow_ = 0;
     HostBackend& b_;
     int keyClient_ = 0, buttonClient_ = 0;
     bool keysHeld_ = false, keyTargetManaged_ = false;
@@ -147,7 +149,15 @@ private:
 
 struct AgentEngine::Impl {
     Impl(AgentEngine& owner, HostBackend& backend, EngineOptions options)
-        : self(owner), b(backend), opt(options), caps(backend.capabilities()), capture(backend), input(backend) {}
+        : self(owner), b(backend), opt(options), caps(backend.capabilities()), capture(backend), input(backend) {
+        const auto path = b.fileDropDirectory();
+        if (!path.empty()) {
+            if (auto root = transfer::StagingRoot::open(path)) {
+                fileRoot = *root;
+                fileRoot->cleanup(std::chrono::hours(24));
+            }
+        }
+    }
 
     AgentEngine& self;
     HostBackend& b;
@@ -155,6 +165,7 @@ struct AgentEngine::Impl {
     BackendCapabilities caps;
     CaptureManager capture;
     InputArbiter input;
+    std::shared_ptr<transfer::StagingRoot> fileRoot;
 
     std::mutex pendingMutex;
     std::vector<std::pair<SocketHandle, std::string>> pending;
@@ -308,7 +319,7 @@ struct AgentEngine::Impl {
     Hello makeHello() const {
         Hello h;
         h.agent = b.agentName();
-        h.maxVersion = kEngineMaxVersion;
+        h.maxVersion = fileRoot ? 4 : 3;
         h.desktopWidth = std::max(1, desktopW);
         h.desktopHeight = std::max(1, desktopH);
         h.mode = SeamlessMode::RegionCarved;
@@ -320,6 +331,10 @@ struct AgentEngine::Impl {
         if (caps.focus) h.caps.emplace_back("focus");
         if (caps.close) h.caps.emplace_back("close");
         if (caps.appAudio) h.caps.emplace_back("app_audio");
+        if (fileRoot && caps.input && capture.available()) {
+            for (const char* name : {"transfer", "transfer_inline", "drop_inject", "drag_out"})
+                h.caps.emplace_back(name);
+        }
         h.caps.emplace_back("multi_controller");
         if (capture.available()) {
             h.caps.emplace_back("per_window_pixels");
@@ -370,7 +385,7 @@ struct AgentEngine::Impl {
             if (client.v2) return "already_negotiated";
             if (r.hello.version < 2) return "unsupported_version";
             client.v2 = true;
-            client.version = std::min(r.hello.version, kEngineMaxVersion);
+            client.version = std::min(r.hello.version, fileRoot ? 4 : 3);
             if (client.version >= 3) {
                 client.ident = r.hello.client;  // validated by the parser
                 updateAwareness();              // the local user sees the client's own name, not "controller #N"
@@ -405,6 +420,11 @@ struct AgentEngine::Impl {
             log::info(kLog, "controller.hello", {{"controller", client.id}, {"version", client.version},
                                                  {"frames", ack.frames}, {"encoding", toString(ack.encoding)},
                                                  {"input", ack.input ? "on" : client.wantsInput ? "observer" : "off"}});
+            if (client.version >= 4 && r.hello.transfer && !r.hello.transferOnly && ack.input && ack.frames) {
+                client.files = std::make_unique<FileChannel>(fileRoot);
+                client.framer.enableBinary();
+                ack.transfer = true;
+            }
             if (!client.send(encode(ack))) return "io";
             if (ack.frames) {  // binary messages may follow from here on; every window starts with a keyframe
                 capture.addConsumer(client.id, ack.encoding);
@@ -608,7 +628,13 @@ struct AgentEngine::Impl {
             while (!drop) {
                 auto line = client.framer.next();
                 if (!line) { drop = client.framer.failed(); break; }
-                auto req = parseRequest(*line);
+                if (auto* bin = std::get_if<BinaryMessage>(&*line)) {
+                    if (!client.files || bin->type != static_cast<std::uint8_t>(BinaryType::Transfer) ||
+                        !client.files->receive(bin->payload))
+                        drop = true;
+                    continue;
+                }
+                auto req = parseRequest(std::get<std::string>(*line));
                 if (!req) {
                     if (++client.badRequests > 16 || !client.send(encode(RequestResult{0, false, "bad_request"}))) drop = true;
                     continue;
@@ -643,10 +669,21 @@ struct AgentEngine::Impl {
                         break;
                     case Request::Kind::Drop:
                     case Request::Kind::DragOut:
-                    case Request::Kind::DragOutEnd:
-                        // Protocol v4 (ADR 0012) is not offered by remotewm-host: no connection can have negotiated it.
-                        err = client.v2 ? "unsupported_version" : "hello_required";
+                    case Request::Kind::DragOutEnd: {
+                        if (!client.files || !client.input) {
+                            err = client.v2 ? "unsupported_version" : "hello_required";
+                            break;
+                        }
+                        const bool drag = req->kind == Request::Kind::DragOut;
+                        if (drag && !input.dragging(client.id, req->window)) {
+                            err = "no_drag";
+                            break;
+                        }
+                        auto it = known.find(req->window);
+                        err = client.files->request(*req, b, it == known.end() ? nullptr : &it->second);
+                        if (drag) input.finishDrag();
                         break;
+                    }
                     default:
                         err = executeV1(*req);
                         if (err.empty() && req->kind == Request::Kind::Focus) noteFocusIntent(client, req->window);
@@ -770,6 +807,10 @@ struct AgentEngine::Impl {
             if (!sendStats(*c)) c->dead = true;
         }
         for (auto& c : clients) {
+            if (!c->dead && c->files && c->drained() && c->files->active()) {
+                const auto data = c->files->produce(b, known);
+                if (!data.empty() && !c->send(data)) c->dead = true;
+            }
             if (c->dead || !c->mayStream()) continue;
             std::string frames;
             capture.pump(c->id, nowMs(), frames, opt.frameBudgetBytes);
@@ -786,6 +827,7 @@ struct AgentEngine::Impl {
         int timeout = std::max(0, maxWaitMs);
         const std::uint64_t now = nowMs();
         for (auto& c : clients) {
+            if (c->files && c->files->active()) timeout = std::min(timeout, 15);
             waits.push_back(WaitSocket{c->sock, true, !c->drained()});
             if (c->mayStream())
                 if (const int t = capture.timeoutMs(c->id, now); t >= 0) timeout = std::min(timeout, t);

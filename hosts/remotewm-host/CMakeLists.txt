@@ -13,7 +13,7 @@ endif()
 find_package(ZLIB REQUIRED)
 
 add_library(remotewm_host_core STATIC
-  common/src/net.cpp common/src/image.cpp common/src/capture_manager.cpp common/src/engine.cpp
+  common/src/net.cpp common/src/image.cpp common/src/capture_manager.cpp common/src/engine.cpp common/src/file_channel.cpp
   common/src/companion_host.cpp)
 add_library(remotewm::host_core ALIAS remotewm_host_core)
 target_include_directories(remotewm_host_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/common/include)

@@ -124,6 +124,11 @@ public:
     // ---- window requests (window = an entry of the last snapshot) -----------------------------------------
     virtual std::string focus(const seamless::RemoteWindow& w) = 0;     // also un-minimises
     virtual std::string raise(const seamless::RemoteWindow& w) = 0;
+    virtual std::string fileDropDirectory() const { return {}; }
+    virtual std::string dropFiles(const seamless::RemoteWindow&, seamless::Point, const std::vector<std::string>&) {
+        return "unsupported";
+    }
+    virtual std::vector<std::string> catchFileDrag(const seamless::RemoteWindow&) { return {}; }
     virtual std::string setAppVolume(const seamless::RemoteWindow&, int) { return "unsupported"; }
     virtual std::string muteApp(const seamless::RemoteWindow&, bool) { return "unsupported"; }
     virtual std::string close(const seamless::RemoteWindow& w) = 0;     // polite close only, never kill
