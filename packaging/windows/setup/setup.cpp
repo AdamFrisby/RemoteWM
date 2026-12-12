@@ -19,6 +19,8 @@
 #include <tlhelp32.h>
 #include <zlib.h>
 
+#include "../../../apps/shell/src/platform/open_with_win.h"
+
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -417,6 +419,7 @@ int uninstall(bool purge) {
         ::RegDeleteValueW(run, L"RemoteWM Shell");
         ::RegCloseKey(run);
     }
+    remotewm::associations::remove((dir / L"remotewm-shell.exe").wstring());
     ::RegDeleteTreeW(HKEY_CURRENT_USER, kUninstallKey);
     std::error_code ec;
     fs::remove(shortcutPath(), ec);
