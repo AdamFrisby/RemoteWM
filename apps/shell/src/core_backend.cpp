@@ -1313,6 +1313,20 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("unlockAvailable"), e.status().unlock_available()},
         {S("railState"), s ? Q(s->rail_state()).left(16) : QString()},
         {S("railDetail"), s ? Q(s->rail_detail()).left(300) : QString()}};
+    if (s && s->has_metrics()) {
+        const auto& metrics = s->metrics();
+        row.insert(S("metrics"), QVariantMap{
+            {S("decoded"), QVariant::fromValue<qulonglong>(metrics.frames_decoded())},
+            {S("published"), QVariant::fromValue<qulonglong>(metrics.frames_published())},
+            {S("dropped"), QVariant::fromValue<qulonglong>(metrics.frames_dropped())},
+            {S("receivedBytes"), QVariant::fromValue<qulonglong>(metrics.bytes_received())},
+            {S("codec"), Q(metrics.video_codec()).left(32)},
+            {S("captureUs"), metrics.damage_to_capture_us()},
+            {S("encodeUs"), metrics.capture_to_encode_us()},
+            {S("receiveUs"), metrics.receive_span_us()},
+            {S("inputUs"), metrics.input_latency_us_avg()},
+            {S("decodeUs"), metrics.decode_time_us_avg()}});
+    }
     audioFields(s, &row);
     return row;
 }

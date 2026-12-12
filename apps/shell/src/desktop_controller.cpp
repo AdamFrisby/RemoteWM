@@ -20,6 +20,8 @@
 #include "qt_input.h"
 #include "remotewm/base/log.h"
 #include "remotewm/render/frame_source_registry.h"
+#include "remotewm/render/frame_latency.h"
+#include "remotewm/render/remote_surface_item.h"
 
 namespace D = remotewm::desktop;
 namespace L = remotewm::layout;
@@ -1626,6 +1628,17 @@ void DesktopController::moveWindowToDesktop(const QString& id, int index) {
 }
 
 // ---------------- task bar, launcher, settings ----------------
+
+QVariantMap DesktopController::performance() const {
+    const auto snapshot = remotewm::render::FrameLatencyStats::instance().snapshot();
+    const auto* surface = qobject_cast<remotewm::render::RemoteSurfaceItem*>(m_contentItems.value(activeId()).data());
+    return {{S("ageMs"), surface ? surface->frameAgeMs() : -1.0},
+            {S("received"), surface ? surface->property("received").toInt() : 0},
+            {S("presented"), QVariant::fromValue<qulonglong>(snapshot.total.count())},
+            {S("renderMs"), snapshot.render.percentileMs(0.95)},
+            {S("totalMs"), snapshot.total.percentileMs(0.95)},
+            {S("tier"), m_tiers.value(activeId())}};
+}
 
 bool DesktopController::saveSession(const QString& name) {
     const auto label = name.trimmed().left(48);

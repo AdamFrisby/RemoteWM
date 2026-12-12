@@ -114,6 +114,7 @@ public:
     Q_INVOKABLE void cancelRestore();
     Q_INVOKABLE void removeSession(const QString& name);
     Q_INVOKABLE void removeRule(const QString& key);
+    Q_INVOKABLE QVariantMap performance() const;
     QVariantMap frameMetrics() const;
     QVariantMap clientIdentity() const { return m_backend->clientIdentity(); }
     int switchDirection() const { return m_switchDirection; }
