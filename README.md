@@ -1,19 +1,20 @@
 # RemoteWM
 
-RemoteWM brings windows from several computers onto one desktop. Keep an editor on one machine,
-run a terminal on another and switch between them from a single taskbar. The coloured label on
-each window tells you where the app is running.
+RemoteWM brings windows from several computers running Windows, Linux and Mac onto one desktop.
+Keep an editor on one machine, run a terminal on another and switch between them from a single
+taskbar. The coloured label on each window tells you where the app is running.
 
-[![RemoteWM Desktop mode with an editor on Studio and a terminal on Atlas](docs/gallery/desktop.png)](docs/gallery/desktop.png)
+[![GNOME Text Editor, Xfce Terminal, KDE Dolphin and Windows Calculator sharing a single RemoteWM desktop](docs/gallery/desktop.png)](docs/gallery/desktop.png)
 
-*Mousepad runs on Studio. The terminal and file manager run on Atlas. Both are Ubuntu 26.04 VMs running Xfce.*
+*Four computers, one taskbar. Three Ubuntu 26.04 VMs run GNOME Text Editor, Xfce Terminal and
+Dolphin on KDE Plasma. A Windows 11 VM runs Calculator.*
 
 - **Desktop mode** lets you launch apps by name, snap windows side by side and save a layout for next time.
   Restoring a session reopens available apps. Save your documents separately.
 - **Tiles mode** shows whole remote desktops over RDP or VNC. Use the Leader key followed by a
   machine's number to move keyboard and mouse input to its tile.
 
-RemoteWM is early-stage software. Desktop mode is experimental.
+RemoteWM is early-stage software. Desktop mode and [macOS endpoint support](hosts/remotewm-host/macos/VERIFY.md) are experimental.
 
 [Install on Linux](#install-on-ubuntu-or-kubuntu) · [Install on Windows](#install-on-windows) ·
 [Try the demo](#try-the-linux-demo) · [Supported connections](#what-you-can-connect-to) · [Build and test](#build-and-test)
@@ -26,7 +27,7 @@ The second uses the built-in demo with simulated machines.
 | Windows 11 to Windows 11 | Ubuntu desktops in Tiles mode |
 | --- | --- |
 | [![RemoteWM running on Windows with separate Notepad and Calculator windows from WinPeer](docs/gallery/windows.png)](docs/gallery/windows.png) | [![Two Ubuntu Xfce desktops side by side with the active input target highlighted](docs/gallery/tiles.png)](docs/gallery/tiles.png) |
-| Notepad and Calculator stream separately from WinPeer. Each has its own taskbar button. | The same two guests as above, now sharing their full desktops. The orange border shows that Atlas receives input. |
+| Notepad and Calculator stream separately from WinPeer. Each has its own taskbar button. | Studio and Atlas share their full Xfce desktops. The orange border shows that Atlas receives input. |
 | **Overview** | **App launcher** |
 | [![Overview showing open windows and the virtual desktops they can move to](docs/gallery/overview.png)](docs/gallery/overview.png) | [![Launcher search results for Firefox on four demo machines](docs/gallery/launcher.png)](docs/gallery/launcher.png) |
 | Find a window by title or drag its thumbnail to a different virtual desktop. | Press **Meta+R**, search for an app and pick the machine that should run it. |
