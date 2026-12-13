@@ -258,7 +258,8 @@ cmd_create() {
   while is_running; do
     [ $((SECONDS - t0)) -lt "$INSTALL_TIMEOUT" ] || die "provisioning timed out; see $LOGS/serial.log"
     qmp screendump "$LOGS/install-latest.png" 2>/dev/null || true
-    lines="$(grep -a '^RWS:' "$LOGS/serial.log" 2>/dev/null | wc -l)"
+    # An empty log is normal before cloud-init starts. grep exits 1 on no matches under pipefail.
+    lines="$(awk '/^RWS:/ { n++ } END { print n+0 }' "$LOGS/serial.log")"
     if [ "$lines" -gt "$seen" ]; then grep -a '^RWS:' "$LOGS/serial.log" | tail -n +$((seen + 1)) | tr -d '\r' >&2; seen=$lines; fi
     grep -aq 'RWS-PROVISION-FAILED' "$LOGS/serial.log" && die "provisioning failed; see $LOGS/serial.log"
     sleep 15
