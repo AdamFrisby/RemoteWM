@@ -1,22 +1,43 @@
 # RemoteWM
 
-RemoteWM is a remote desktop controller for working across several computers from one workspace. Tiles mode
-shows each remote desktop in a keyboard-addressable tile. Desktop mode combines remote application windows
-from multiple hosts into one desktop, with a taskbar, launcher, window switcher and snapping.
+RemoteWM brings windows from several computers onto one desktop. Keep an editor on one machine,
+run a terminal on another and switch between them from a single taskbar. The coloured label on
+each window tells you where the app is running.
 
-![RemoteWM Desktop mode showing application windows from four hosts](docs/architecture/e2e-desktop-mode.png)
+[![RemoteWM Desktop mode with an editor on Studio and a terminal on Atlas](docs/gallery/desktop.png)](docs/gallery/desktop.png)
 
-RemoteWM is early-stage software. Desktop mode is experimental. The Linux controller has been exercised on
-Kubuntu 26.04 with Plasma Wayland, and the native Windows controller has been tested in a Windows 11 VM.
-See the [Linux controller test report](docs/testing/kde-controller.md) and
-[Windows controller test guide](docs/testing/windows-controller.md) for the tested configurations.
+*Mousepad runs on Studio. The terminal and file manager run on Atlas. Both are Ubuntu 26.04 VMs running Xfce.*
+
+- **Desktop mode** lets you launch apps by name, snap windows side by side and save a layout for next time.
+  Restoring a session reopens available apps. Save your documents separately.
+- **Tiles mode** shows whole remote desktops over RDP or VNC. Use the Leader key followed by a
+  machine's number to move keyboard and mouse input to its tile.
+
+RemoteWM is early-stage software. Desktop mode is experimental.
+
+[Install on Linux](#install-on-ubuntu-or-kubuntu) · [Install on Windows](#install-on-windows) ·
+[Try the demo](#try-the-linux-demo) · [Supported connections](#what-you-can-connect-to) · [Build and test](#build-and-test)
+
+## Gallery
+
+Select a screenshot to open it at full size. The first row shows live VM sessions.
+The second uses the built-in demo with simulated machines.
+
+| Windows 11 to Windows 11 | Ubuntu desktops in Tiles mode |
+| --- | --- |
+| [![RemoteWM running on Windows with separate Notepad and Calculator windows from WinPeer](docs/gallery/windows.png)](docs/gallery/windows.png) | [![Two Ubuntu Xfce desktops side by side with the active input target highlighted](docs/gallery/tiles.png)](docs/gallery/tiles.png) |
+| Notepad and Calculator stream separately from WinPeer. Each has its own taskbar button. | The same two guests as above, now sharing their full desktops. The orange border shows that Atlas receives input. |
+| **Overview** | **App launcher** |
+| [![Overview showing open windows and the virtual desktops they can move to](docs/gallery/overview.png)](docs/gallery/overview.png) | [![Launcher search results for Firefox on four demo machines](docs/gallery/launcher.png)](docs/gallery/launcher.png) |
+| Find a window by title or drag its thumbnail to a different virtual desktop. | Press **Meta+R**, search for an app and pick the machine that should run it. |
 
 ## Get started
 
 ### Install on Ubuntu or Kubuntu
 
-The x86-64 controller package targets Ubuntu and Kubuntu 26.04. CI builds a `remotewm-deb` artifact, or you
-can build it from the repository root with Docker.
+The x86-64 controller package targets Ubuntu and Kubuntu 26.04. Download the `remotewm-deb` artifact
+from a successful [CI run](https://github.com/AdamFrisby/RemoteWM/actions/workflows/ci.yml)
+or build it from the repository root with Docker.
 
 ```sh
 docker build -t remotewm-dev -f docker/dev.Dockerfile docker
@@ -31,27 +52,40 @@ runtime requirements.
 
 ### Install on Windows
 
-The `remotewm-win64` CI artifact contains the per-user x64 installer, `remotewm-setup.exe`. The unsigned
+The `remotewm-win64` artifact from the [Windows controller workflow](https://github.com/AdamFrisby/RemoteWM/actions/workflows/windows-controller.yml)
+contains the per-user x64 installer, `remotewm-setup.exe`. The unsigned
 installer may trigger a SmartScreen warning. See the [Windows packaging guide](packaging/windows/README.md) and
 [controller build instructions](docs/testing/windows-controller.md).
 
-### Connect a RemoteWM Host
+### Connect your first machine
 
-In **Add endpoint**, choose **RemoteWM Host**. Select an enrolled Host or enter its address and
-one-time code. Choose application windows, the desktop, or both according to the scopes the Host
-grants. In Desktop mode, open **Settings** on the taskbar for shortcuts, saved sessions, window
-rules and the performance overlay. See [Desktop controls](apps/shell/README.md#desktop-controls).
+Open **Add endpoint** and choose how you want to work.
+
+- For a **whole desktop**, choose **RDP** or **VNC** and enter the address of a machine running that service.
+- For **individual apps**, set up [RemoteWM Host](hosts/remotewm-host/README.md) on the remote machine.
+  Choose **RemoteWM Host**, select an enrolled Host or enter its address and one-time code, then choose
+  application windows, the desktop or both according to the permissions it grants.
+
+Open **Settings** on the Desktop mode taskbar for shortcuts, saved sessions, window rules and the
+performance overlay. See [Desktop controls](apps/shell/README.md#desktop-controls).
 
 ### Try the Linux demo
 
-Build the development image using the command above, then start the demo on a Linux desktop.
+With the controller installed, try the gallery's simulated workspace without connecting to another computer.
+
+```sh
+remotewm-shell --demo --mode desktop
+```
+
+For a live RDP and VNC demo, build the Docker image from the Linux install instructions, then run
+these commands from the repository root on a Linux desktop.
 
 ```sh
 scripts/demo.sh up
 scripts/demo.sh shell --mode desktop
 ```
 
-The demo starts five containerised RDP and VNC endpoints. Use **Ctrl+Space** as the Leader key, then **1–5**
+The Docker demo starts five containerised RDP and VNC endpoints. Use **Ctrl+Space** as the Leader key, then **1–5**
 to focus an endpoint or **E** to review its identity. Pass `--mode tiles` to try the tiled workspace. On
 Wayland, use `--fullscreen` if you want system shortcuts such as **Alt+Tab** to reach the focused remote.
 
@@ -107,6 +141,24 @@ scripts/test.sh dev
 Pass `-LE integration` to the test script to skip tests labelled `integration`. Run
 `scripts/build.sh asan` followed by `scripts/test.sh asan` for ASan and UBSan builds. To run binaries
 directly from `build/dev/bin/`, use a compatible Ubuntu 26.04 host with the required runtime libraries.
+
+### Test with virtual machines
+
+The [Linux VM guide](docs/testing/linux-vms.md) covers Ubuntu 26.04 with Xfce, KDE Plasma and GNOME.
+With the KVM prerequisites in place, create an Xfce guest and a clean snapshot in the ignored
+local cache. Keep `LINUXVM_ROOT` set when you return to the VM.
+
+```sh
+export LINUXVM_ROOT="$PWD/.cache/linuxvm"
+scripts/linuxvm.sh xfce create
+scripts/linuxvm.sh xfce status
+scripts/linuxvm.sh xfce stop
+```
+
+See the [Kubuntu controller report](docs/testing/kde-controller.md) for testing on Plasma Wayland.
+The [Windows controller guide](docs/testing/windows-controller.md) covers the Windows 11 test setup.
+In an [eight-hour application-window test](docs/testing/soak.md#windows-11-application-windows-13-december-2026),
+the Windows Host relayed 80,821 frames to a second Windows 11 VM with no reconnects.
 
 ## Project documentation
 
