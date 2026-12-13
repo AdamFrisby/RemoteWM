@@ -126,6 +126,9 @@ sessions"), answered once with real input. Krfb has its own defects (keyboard ev
 
 ### GNOME 50 (Wayland)
 
+The [New Tab experiment](../../tests/vm/linux/header-actions/README.md) uses two real Text Editor
+windows under XWayland to test a controller-side Qt button and stale action handling.
+
 **Desktop sharing** (user `gnome-remote-desktop.service`, mirrors the logged-in session), `access-gnome.sh`:
 `grdctl rdp set-tls-key/-cert` (self-signed, generated with openssl like Settings does), `set-port 3389`,
 `disable-port-negotiation`, `disable-view-only`, `set-credentials rws` (password on stdin), `enable`, then
