@@ -347,6 +347,38 @@
       "scope": "test"
     },
     {
+      "name": "PySide6 and Shiboken6",
+      "version": "6.10.2 (Ubuntu 26.04)",
+      "license": "LGPL-3.0-only",
+      "linkage": "dynamic",
+      "purpose": "Offscreen Qt button in the Linux VM header action experiment",
+      "scope": "test-only"
+    },
+    {
+      "name": "PyGObject",
+      "version": "3.56.2 (Ubuntu 26.04)",
+      "license": "LGPL-2.1-or-later",
+      "linkage": "dynamic",
+      "purpose": "Python GI bindings in the GNOME VM header action experiment",
+      "scope": "test-only"
+    },
+    {
+      "name": "libatspi",
+      "version": "2.60.4 (Ubuntu 26.04)",
+      "license": "LGPL-2.1-or-later",
+      "linkage": "dynamic",
+      "purpose": "Expose GNOME Text Editor controls in the test VM",
+      "scope": "test-only"
+    },
+    {
+      "name": "xdotool",
+      "version": "3.20160805.1 (Ubuntu 26.04)",
+      "license": "BSD-3-Clause",
+      "linkage": "process",
+      "purpose": "Confirm the active XWayland window in the GNOME VM",
+      "scope": "test-only"
+    },
+    {
       "name": "Wine",
       "version": "10.0 (Ubuntu wine64 in docker/win.Dockerfile)",
       "license": "LGPL-2.1-or-later",
