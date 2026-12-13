@@ -3,6 +3,13 @@
 #include "apps.h"
 
 #include <gtest/gtest.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <thread>
 #include <zlib.h>
 
 #include "image.h"
@@ -39,6 +46,53 @@ TEST(AgentExec, QuotingFollowsTheDesktopEntrySpecAndNothingIsEverInterpreted) {
     for (int i = 0; i < 300; ++i)
         many += " a";
     EXPECT_TRUE(parseExec(many, "N", "/p").empty()) << "bounded argument count";
+}
+
+TEST(AgentExec, AppearanceAppliesOnlyToTheRequestedLaunch) {
+    using remotewm::seamless::LaunchAppearance;
+    char temp[] = "/tmp/remotewm-theme-XXXXXX";
+    ASSERT_NE(::mkdtemp(temp), nullptr);
+    const std::filesystem::path root(temp);
+    const auto apps = root / "applications";
+    std::filesystem::create_directory(apps);
+    const auto probe = root / "probe";
+    std::ofstream(probe) << "#!/bin/sh\nprintf '%s' \"$GTK_THEME\" > \"$1\"\n";
+    ASSERT_EQ(::chmod(probe.c_str(), 0700), 0);
+    std::ofstream(apps / "probe.desktop") << "[Desktop Entry]\nType=Application\nName=Appearance probe\nExec="
+                                         << probe.string() << " " << (root / "out").string() << "\n";
+    struct Environment {
+        const char* name;
+        bool present = std::getenv(name) != nullptr;
+        std::string previous = present ? std::getenv(name) : "";
+        ~Environment() {
+            if (present)
+                ::setenv(name, previous.c_str(), 1);
+            else
+                ::unsetenv(name);
+        }
+    } data{"XDG_DATA_HOME"}, dirs{"XDG_DATA_DIRS"}, gtk{"GTK_THEME"};
+    ::setenv(data.name, temp, 1);
+    ::setenv(dirs.name, temp, 1);
+    ::setenv(gtk.name, "Existing", 1);
+    AppCatalogue catalogue;
+    catalogue.refresh();
+    const auto launch = [&](LaunchAppearance mode, const std::string& expected) {
+        std::filesystem::remove(root / "out");
+        int fd = -1;
+        ASSERT_EQ(catalogue.launch("probe.desktop", &fd, mode), "");
+        ::close(fd);
+        std::string value;
+        for (int i = 0; i < 200 && value.empty(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            std::ifstream(root / "out") >> value;
+        }
+        EXPECT_EQ(value, expected);
+        EXPECT_STREQ(std::getenv(gtk.name), "Existing");
+    };
+    launch(LaunchAppearance::Dark, "Adwaita:dark");
+    launch(LaunchAppearance::Light, "Adwaita:light");
+    launch(LaunchAppearance::Default, "Existing");
+    std::filesystem::remove_all(root);
 }
 
 TEST(AgentExec, DesktopValueEscapes) {

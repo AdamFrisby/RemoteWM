@@ -1027,6 +1027,8 @@ Result<Request> parseRequest(std::string_view line, const Limits& lim) {
         REMOTEWM_TRY(app, getString(j, "app", lim.maxDesktopIdBytes, true));
         if (!validDesktopId(app, lim))
             return bad("invalid app id");
+        REMOTEWM_TRY(appearance, getInt(j, "appearance", 0, 2, 0));
+        r.appearance = static_cast<LaunchAppearance>(appearance);
         r.app = app;
         return r;
     }
@@ -1385,6 +1387,8 @@ std::string encode(const Request& r) {
     }
     if (r.kind == Request::Kind::ListApps)
         return out + "}\n";
+    if (r.kind == Request::Kind::Launch && r.appearance != LaunchAppearance::Default)
+        out += ",\"appearance\":" + std::to_string(static_cast<int>(r.appearance));
     if (r.kind == Request::Kind::Launch)
         return out + ",\"app\":" + text(r.app, Limits{}.maxDesktopIdBytes) + "}\n";
     if (r.kind == Request::Kind::SubscribeStats)

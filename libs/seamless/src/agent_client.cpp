@@ -485,12 +485,13 @@ Result<std::uint64_t> AgentClient::listApps() {
     r.kind = Request::Kind::ListApps;
     return enqueueV3(std::move(r));
 }
-Result<std::uint64_t> AgentClient::launchApp(std::string_view desktopId) {
+Result<std::uint64_t> AgentClient::launchApp(std::string_view desktopId, LaunchAppearance appearance) {
     if (!validDesktopId(desktopId, options_.limits))
         return fail(ErrorCode::InvalidArgument, "not a desktop entry id");
     Request r;
     r.kind = Request::Kind::Launch;
     r.app = std::string(desktopId);
+    r.appearance = appearance;
     return enqueueV3(std::move(r));
 }
 Result<std::uint64_t> AgentClient::subscribeStats(std::uint32_t intervalMs) {
@@ -646,7 +647,7 @@ Result<std::uint64_t> AgentClient::send(const Request& r) {
         case Request::Kind::ListApps:
             return listApps();
         case Request::Kind::Launch:
-            return launchApp(r.app);
+            return launchApp(r.app, r.appearance);
         case Request::Kind::SubscribeStats:
             return subscribeStats(r.intervalMs);
         case Request::Kind::Drop: {

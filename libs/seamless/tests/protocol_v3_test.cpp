@@ -201,6 +201,12 @@ TEST(ProtocolV3, RequestsRoundTrip) {
     launch.req = 10;
     launch.app = "org.mozilla.firefox.desktop";
     rt(launch);
+    launch.appearance = LaunchAppearance::Light;
+    rt(launch);
+    launch.appearance = LaunchAppearance::Dark;
+    rt(launch);
+    EXPECT_FALSE(parseRequest(R"({"type":"launch","app":"x.desktop","appearance":3})"));
+    EXPECT_FALSE(parseRequest(R"({"type":"launch","app":"x.desktop","appearance":"dark"})"));
     Request stats;
     stats.kind = Request::Kind::SubscribeStats;
     stats.req = 11;

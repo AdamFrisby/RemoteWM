@@ -446,6 +446,8 @@ struct ControllerHello {
     bool operator==(const ControllerHello&) const = default;
 };
 
+enum class LaunchAppearance { Default, Light, Dark };
+
 struct Request {
     enum class Kind {
         Focus,
@@ -488,6 +490,7 @@ struct Request {
     KeyInput key{};                      // Key
     ControllerHello hello{};             // Hello
     std::string app{};                   // Launch: desktop entry id
+    LaunchAppearance appearance = LaunchAppearance::Default;
     std::uint32_t intervalMs = 0;        // SubscribeStats (0 = stop)
     // v4
     Point point{};                 // Drop / DragOut: window-local position

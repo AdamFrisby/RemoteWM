@@ -567,7 +567,7 @@ std::string AppCatalogue::desktopFileFor(const std::string& wmClass, const std::
     return found;
 }
 
-std::string AppCatalogue::launch(std::string_view id, int* reportFd) {
+std::string AppCatalogue::launch(std::string_view id, int* reportFd, seamless::LaunchAppearance appearance) {
     if (!reportFd)
         return "exec_failed";
     *reportFd = -1;
@@ -591,6 +591,20 @@ std::string AppCatalogue::launch(std::string_view id, int* reportFd) {
         args.push_back(a.data());
     args.push_back(nullptr);
     const std::string cwd = !app->workDir.empty() && app->workDir.front() == '/' ? app->workDir : homeDir();
+
+    // Construct the child environment before fork. No changes to the agent or desktop session, and the
+    // controller can select only one of two fixed GTK theme variants. Other toolkits may ignore the hint.
+    std::vector<char*> childEnv;
+    char dark[] = "GTK_THEME=Adwaita:dark";
+    char light[] = "GTK_THEME=Adwaita:light";
+    if (appearance != seamless::LaunchAppearance::Default) {
+        for (char** entry = environ; *entry; ++entry)
+            if (!std::string_view(*entry).starts_with("GTK_THEME="))
+                childEnv.push_back(*entry);
+        childEnv.push_back(appearance == seamless::LaunchAppearance::Dark ? dark : light);
+        childEnv.push_back(nullptr);
+    }
+    char** env = childEnv.empty() ? environ : childEnv.data();
 
     // Double fork: the program becomes a child of init in its own session; we never have a zombie to reap and
     // it does not die with the agent. A close-on-exec pipe reports an exec failure back.
@@ -621,7 +635,7 @@ std::string AppCatalogue::launch(std::string_view id, int* reportFd) {
         if (cwd.empty() || ::chdir(cwd.c_str()) != 0)
             (void)!::chdir("/");
         ::signal(SIGPIPE, SIG_DFL);
-        ::execv(program.c_str(), args.data());
+        ::execve(program.c_str(), args.data(), env);
         const int err = errno;
         (void)!::write(report[1], &err, sizeof err);
         ::_exit(127);

@@ -659,7 +659,13 @@ message ListAppsResponse {
 }
 // Launch by catalogue id only (never a command line). Audited (endpoint, app id). Same gate as window
 // commands: refused under the shield / controller lock and for view-only profiles.
-message LaunchAppRequest { bytes endpoint_id = 1; string app_id = 2; }
+message LaunchAppRequest {
+  bytes endpoint_id = 1;
+  string app_id = 2;
+  // Optional hint for this launch only. Older agents ignore it.
+  enum Appearance { DEFAULT = 0; LIGHT = 1; DARK = 2; }
+  Appearance appearance = 3;
+}
 
 message HostStats {                 // one endpoint whose session has a seamless agent
   bytes endpoint_id = 1;

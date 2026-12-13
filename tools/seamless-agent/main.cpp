@@ -998,7 +998,7 @@ int main(int argc, char** argv) {
                 if (launches.size() >= 32)
                     return "exec_failed";  // far more starts in flight than anybody clicks
                 int fd = -1;
-                const std::string err = catalogue.launch(r.app, &fd);
+                const std::string err = catalogue.launch(r.app, &fd, r.appearance);
                 // The id only: it names an installed desktop entry; what that entry executes is never logged.
                 if (!err.empty()) {
                     std::fprintf(stderr, "remotewm-seamless-agent: controller #%d launch app=%s: %s\n", client.id,

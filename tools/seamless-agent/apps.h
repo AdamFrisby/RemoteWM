@@ -51,7 +51,8 @@ public:
     // Starts the entry without waiting for the program: returns an error token ("unknown_app", "exec_failed")
     // or "" with *reportFd set to a non-blocking descriptor the caller owns. That descriptor reaches end of file
     // once the program was exec'd and delivers an errno (an int) when the exec failed; see launchOutcome().
-    std::string launch(std::string_view id, int* reportFd);
+    std::string launch(std::string_view id, int* reportFd,
+                       seamless::LaunchAppearance appearance = seamless::LaunchAppearance::Default);
     // Outcome of a started launch: 1 = the program runs, 0 = the exec failed, -1 = not known yet.
     static int launchOutcome(int reportFd);
 

@@ -615,7 +615,11 @@ Status Core::launchApp(ClientState& c, std::uint64_t id, const v1::LaunchAppRequ
         return fail(ErrorCode::Unsupported, "the endpoint's seamless agent cannot launch applications (protocol v3)");
     if (s->agentPending.size() >= kMaxPendingPerSession)
         return fail(ErrorCode::ResourceExhausted, "too many requests waiting on the agent");
-    auto r = s->agent->launchApp(app);
+    using Appearance = seamless::LaunchAppearance;
+    const auto appearance = req.appearance() == v1::LaunchAppRequest::DARK    ? Appearance::Dark
+                            : req.appearance() == v1::LaunchAppRequest::LIGHT ? Appearance::Light
+                                                                             : Appearance::Default;
+    auto r = s->agent->launchApp(app, appearance);
     if (!r)
         return std::unexpected(r.error());
     // Metadata only: which endpoint, which catalogue id.
