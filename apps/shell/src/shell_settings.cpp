@@ -68,6 +68,7 @@ void ShellSettings::load() {
     const auto display = root.value(S("display")).toObject();
     m_fullscreen = display.value(S("fullscreen")).toBool();
     m_immersive = display.value(S("immersive")).toBool();
+    m_hostAltTab = in.value(S("host_alt_tab")).toBool();
     m_hostShortcuts = in.value(S("host_shortcuts")).toBool();
     const QString mode = display.value(S("mode")).toString();
     m_displayMode = mode == S("desktop") || mode == S("tiles") ? mode : QString();
@@ -98,6 +99,7 @@ void ShellSettings::save() const {
                                               {S("leader_style"), m_leaderStyle},
                                               {S("global_leader"), m_globalLeader},
                                               {S("host_shortcuts"), m_hostShortcuts},
+                                              {S("host_alt_tab"), m_hostAltTab},
                                               {S("modifier_presets"), presets}}},
                      {S("seamless"), QJsonObject{{S("follow_remote_geometry"), m_followRemote}}},
                      {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers},
@@ -124,6 +126,7 @@ void ShellSettings::save() const {
     }
 REMOTEWM_SETTER(setFullscreen, m_fullscreen, bool)
 REMOTEWM_SETTER(setImmersive, m_immersive, bool)
+REMOTEWM_SETTER(setHostAltTab, m_hostAltTab, bool)
 REMOTEWM_SETTER(setHostShortcuts, m_hostShortcuts, bool)
 REMOTEWM_SETTER(setHighContrast, m_highContrast, bool)
 void ShellSettings::setDisplayMode(const QString& mode) {

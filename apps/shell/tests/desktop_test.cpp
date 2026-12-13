@@ -546,6 +546,38 @@ TEST(Desktop, AltTabWalksMruOrderAndCommitsWhenAltIsReleased) {
     EXPECT_EQ(r.desktop->activeWindowId(), "c");
 }
 
+TEST(Desktop, GuestBindingsSendBalancedChordsAndResetToShell) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
+    r.sync();
+    Spy launcher(r.desktop.get(), &DesktopController::launcherRequested);
+    const auto defaults = r.desktop->keymap();
+    for (int i = 0; i < defaults.size(); ++i) {
+        const auto key = defaults[i].toMap().value("keys").toString();
+        if (key == "Meta+D" || key == "Alt+Tab")
+            r.desktop->setRemoteBinding(i, true);
+    }
+    r.chord({in::key::LeftAlt}, in::key::Tab);
+    EXPECT_EQ(r.keysSent().size(), 4);
+    EXPECT_TRUE(r.keysSent().join(" ").contains("down:Tab"));
+    r.backend.log.clear();
+    r.chord({in::key::LeftGui}, in::key::D);
+    EXPECT_EQ(r.keysSent().size(), 4);
+    EXPECT_TRUE(r.keysSent().join(" ").contains("up:D"));
+    EXPECT_EQ(launcher.count(), 0);
+    r.backend.log.clear();
+    r.desktop->setSetting("remoteMetaTap", true);
+    r.tap(in::key::LeftGui);
+    EXPECT_EQ(r.keysSent().size(), 2);
+    EXPECT_EQ(launcher.count(), 0);
+    r.desktop->resetBindings();
+    EXPECT_EQ(r.desktop->keymap(), defaults);
+    r.backend.log.clear();
+    r.tap(in::key::LeftGui);
+    EXPECT_TRUE(r.keysSent().isEmpty());
+    EXPECT_EQ(launcher.count(), 1);
+}
+
 TEST(Desktop, FullscreenDoesNotTapMetaOrStealF11) {
     Rig r;
     r.backend.addDesktopWindow("a", "forge", 11, {800, 600});

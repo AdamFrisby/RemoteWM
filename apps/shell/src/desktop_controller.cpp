@@ -214,6 +214,7 @@ DesktopController::DesktopController(ShellBackend* backend, WorkspaceController*
                   {S("preferNativeControls"), true},
                   {S("groupTaskbar"), true},
                   {S("showHostLabels"), true},
+                  {S("remoteMetaTap"), false},
                   {S("switcherAllDesktops"), false}};
     m_defaults = m_settings;
     buildKeymap();
@@ -309,6 +310,8 @@ DesktopController::DesktopController(ShellBackend* backend, WorkspaceController*
             if (s == Qt::ApplicationActive)
                 return;
             m_metaDown = m_metaUsed = false;  // the releases went to another application
+            m_remoteMeta = false;
+            m_remoteKeys.clear();
             m_consumedKeys.clear();
             switcherCancel();
         });
@@ -328,6 +331,9 @@ void DesktopController::setActive(bool active) {
         return;
     if (!active) {
         flushPersistence();
+        m_remoteMeta = m_metaDown = m_metaUsed = false;
+        m_remoteKeys.clear();
+        m_consumedKeys.clear();
         switcherCancel();
         m_overview = false;
         m_keyboardMode.clear();
@@ -1963,7 +1969,8 @@ bool DesktopController::applySetting(const QString& key, const QVariant& value) 
                key == S("squareCorners") || key == S("performance") ||
                key == S("snapAssist") || key == S("nearestSampling")) {
         v = value.toBool();
-    } else if (key == S("autoHideTaskbar") || key == S("groupTaskbar") || key == S("showHostLabels") || key == S("switcherAllDesktops")) {
+    } else if (key == S("autoHideTaskbar") || key == S("groupTaskbar") || key == S("showHostLabels") ||
+               key == S("switcherAllDesktops") || key == S("remoteMetaTap")) {
         v = value.toBool();
     } else {
         return false;
@@ -2382,20 +2389,20 @@ void DesktopController::keyboardNudge(int qtKey, bool fine) {
 void DesktopController::buildKeymap() {
     m_bindings.clear();
     const auto add = [this](const QString& keys, const QString& command, const QString& title,
-                            const QVariantMap& args) {
+                            const QVariantMap& args, bool remote = false) {
         const QKeySequence seq = QKeySequence::fromString(keys, QKeySequence::PortableText);
         if (seq.count() != 1 || seq[0].key() == Qt::Key_unknown || !command.startsWith(S("desktop.")))
             return;
         const in::KeyChord chord = remotewm::shell::chordFromQt(seq[0].key(), seq[0].keyboardModifiers());
-        if (chord.key == in::kNoUsage || m_bindings.size() >= 256)
+        if (chord.key == in::kNoUsage || ShellController::reservedChord(chord) || m_bindings.size() >= 256)
             return;
-        m_bindings.push_back({chord, keys, command, title, args});
+        m_bindings.push_back({chord, keys, command, title, args, remote});
     };
     if (!m_keymapOverride.isEmpty()) {
         for (const QVariant& v : m_keymapOverride) {
             const QVariantMap b = v.toMap();
             add(b.value(S("keys")).toString().left(64), b.value(S("command")).toString().left(64),
-                b.value(S("title")).toString().left(80), b.value(S("args")).toMap());
+                b.value(S("title")).toString().left(80), b.value(S("args")).toMap(), b.value(S("remote")).toBool());
         }
     }
     if (m_bindings.empty())
@@ -2408,8 +2415,18 @@ QVariantList DesktopController::keymap() const {
     QVariantList out;
     for (const Binding& b : m_bindings)
         out.push_back(
-            QVariantMap{{S("keys"), b.keys}, {S("command"), b.command}, {S("args"), b.args}, {S("title"), b.title}});
+            QVariantMap{{S("keys"), b.keys}, {S("command"), b.command}, {S("args"), b.args},
+                        {S("title"), b.title}, {S("remote"), b.remote}});
     return out;
+}
+
+void DesktopController::setRemoteBinding(int index, bool remote) {
+    if (index < 0 || index >= static_cast<int>(m_bindings.size()))
+        return;
+    m_bindings[index].remote = remote;
+    m_keymapOverride = keymap();
+    emit keymapChanged();
+    scheduleStateSave();
 }
 
 QString DesktopController::rebind(int index, const QString& sequence) {
@@ -2437,6 +2454,7 @@ QString DesktopController::rebind(int index, const QString& sequence) {
 }
 
 void DesktopController::resetBindings() {
+    setSetting(S("remoteMetaTap"), false);
     m_keymapOverride.clear();
     buildKeymap();
     scheduleStateSave();
@@ -2484,7 +2502,7 @@ QVariantList DesktopController::desktopCommands() const {
     for (const PaletteCommand& c : kPaletteCommands) {
         QString binding;
         for (const Binding& b : m_bindings)
-            if (b.command == S(c.id) && binding.isEmpty())
+            if (!b.remote && b.command == S(c.id) && binding.isEmpty())
                 binding = b.keys;
         out.push_back(QVariantMap{{S("id"), S(c.id)}, {S("title"), S(c.title)}, {S("binding"), binding}});
     }
@@ -2504,16 +2522,26 @@ bool DesktopController::desktopKey(const in::KeyEvent& ev, int qtKey, int) {
     if (!m_active)
         return false;
     const std::uint32_t own = in::modifierBitFor(ev.usage);
-    // Meta is the window manager's modifier: it is never forwarded. Tapped on its own it opens the launcher.
+    // Only a binding explicitly assigned to the guest can send the withheld Meta press.
+    if (!ev.pressed && m_remoteKeys.remove(ev.usage))
+        return false;
     if (own & in::ModSuper) {
         if (ev.pressed) {
             if (!ev.repeat) {
+                m_metaPress = ev;
+                m_remoteMeta = false;
                 m_metaDown = true;
                 m_metaUsed = false;
             }
         } else {
             const bool tap = m_metaDown && !m_metaUsed;
             m_metaDown = false;
+            if (m_remoteMeta || (tap && m_settings.value(S("remoteMetaTap")).toBool() && !m_shell->localUiActive())) {
+                if (!m_remoteMeta)
+                    m_shell->forwardMeta(m_metaPress);
+                m_remoteMeta = false;
+                return false;
+            }
             if (m_switcher.active() && (m_switcherMods & in::ModSuper))
                 switcherCommit();
             else if (tap && !m_switcher.active() && m_keyboardMode.isEmpty()) {
@@ -2580,6 +2608,16 @@ bool DesktopController::desktopKey(const in::KeyEvent& ev, int qtKey, int) {
         for (const Binding& b : m_bindings) {
             if (b.chord.key != ev.usage || b.chord.mods != mods)
                 continue;
+            if (b.remote) {
+                if (m_shell->localUiActive())
+                    return true;
+                if (m_metaDown && !m_remoteMeta) {
+                    m_shell->forwardMeta(m_metaPress);
+                    m_remoteMeta = true;
+                }
+                m_remoteKeys.insert(ev.usage);
+                return false;
+            }
             m_consumedKeys.insert(ev.usage);
             if (ev.repeat && !b.command.startsWith(S("desktop.switcher")))
                 return true;
@@ -2654,8 +2692,8 @@ bool DesktopController::desktopKey(const in::KeyEvent& ev, int qtKey, int) {
         }
         return true;
     }
-    // With Meta held nothing reaches a remote: it never saw Meta go down, so the key would arrive bare.
-    if (m_metaDown) {
+    // Unassigned Meta combinations stay local. Other modifiers can still form a guest chord.
+    if (m_metaDown && !own) {
         if (ev.pressed)
             m_consumedKeys.insert(ev.usage);
         return true;

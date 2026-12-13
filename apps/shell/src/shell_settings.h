@@ -13,6 +13,7 @@
 
 class ShellSettings : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool hostAltTab READ hostAltTab WRITE setHostAltTab NOTIFY changed)
     Q_PROPERTY(bool hostShortcuts READ hostShortcuts WRITE setHostShortcuts NOTIFY changed)
     Q_PROPERTY(bool immersive READ immersive WRITE setImmersive NOTIFY changed)
     Q_PROPERTY(bool highContrast READ highContrast WRITE setHighContrast NOTIFY changed)
@@ -58,6 +59,8 @@ public:
     void setFullscreen(bool v);
     bool immersive() const { return m_immersive; }
     void setImmersive(bool v);
+    bool hostAltTab() const { return m_hostAltTab; }
+    void setHostAltTab(bool v);
     bool hostShortcuts() const { return m_hostShortcuts; }
     void setHostShortcuts(bool v);
     QString displayMode() const { return m_displayMode; }
@@ -109,7 +112,7 @@ private:
     bool m_highContrast = false, m_reducedMotion = false, m_largeTarget = false, m_hoverFocus = false,
          m_swapCommandCtrl = true, m_followRemote = false, m_localClipboardOffers = true;
     double m_textScale = 1.0;
-    bool m_fullscreen = false, m_immersive = false, m_hostShortcuts = false;
+    bool m_fullscreen = false, m_immersive = false, m_hostShortcuts = false, m_hostAltTab = false;
     QString m_displayMode;
     QString m_leader, m_leaderStyle, m_newEndpointClipboard = QStringLiteral("zone");
     bool m_globalLeader = true, m_trayIcon = true;

@@ -132,6 +132,8 @@ public:
     void setDesktopHooks(DesktopHooks* hooks) { m_desktopHooks = hooks; }
     // Releases whatever the current target holds (a window-manager chord used modifiers the remote saw go down).
     void releaseHeldInput();
+    // Send the deferred Meta press through the usual router once a guest binding has been identified.
+    void forwardMeta(const remotewm::input::KeyEvent& press);
     int uiDisplay() const;
     // The shell's own transient UI (palette, dialogs, overview of the tile workspace).
     bool shellUiActive() const {

@@ -288,6 +288,7 @@ void ShellController::escapeToHost() {
 void ShellController::updateShortcutCapture() {
     if (!m_adapter)
         return;
+    m_adapter->setHostAltTab(m_settings && m_settings->hostAltTab());
     const bool remote = m_inputOwner == S("RemoteFocused") || m_inputOwner == S("RemoteExclusive");
     const bool capture = !m_hostActive && !m_disableCapture && (m_fullscreen || m_windowedCapture) &&
                          !(m_settings && m_settings->hostShortcuts()) && (m_desktop || remote);
@@ -1491,13 +1492,14 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
     if (m_reservedKeys.contains(rawEv.usage)) {
         if (!rawEv.pressed)
             m_physMods &= ~in::modifierBitFor(rawEv.usage);
-        if (!rawEv.repeat)
+        if (!rawEv.pressed && !rawEv.repeat)
             m_reservedKeys.remove(rawEv.usage);
-        if (!rawEv.pressed || rawEv.repeat)
-            return true;
+        return true;
     }
     const in::KeyChord shortcut{rawEv.usage, (rawEv.modifiers | (m_physMods & in::ModSuper)) & in::kChordModMask};
     if (rawEv.pressed && reservedChord(shortcut)) {
+        if (m_captureChord)
+            cancelChordCapture();
         if (!rawEv.repeat) {
             m_reservedKeys.insert(rawEv.usage);
             if (rawEv.usage == in::key::Home) {
@@ -1624,6 +1626,11 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
     if (m_desktopHooks->desktopKey(rawEv, qtKey, qtModifiers))
         return true;
     return routeKey(rawEv, qtKey, qtModifiers, text);
+}
+
+void ShellController::forwardMeta(const in::KeyEvent& press) {
+    if (!localUiActive() && !m_backend->shielded())
+        routeKey(press, Qt::Key_Meta, 0, {});
 }
 
 void ShellController::flushDeferredModifiers() {

@@ -215,6 +215,7 @@ public:
     bool desktopCommand(const QString& id, const QVariantMap& args) override;
     QVariantList desktopCommands() const override;
     QVariantList desktopSearchItems() const override;
+    Q_INVOKABLE void setRemoteBinding(int index, bool remote);
     Q_INVOKABLE QString rebind(int index, const QString& sequence);
     Q_INVOKABLE void resetBindings();
     bool desktopChordPrefix(std::uint32_t heldMods) const override;
@@ -264,6 +265,7 @@ private:
         remotewm::input::KeyChord chord;
         QString keys, command, title;
         QVariantMap args;
+        bool remote = false;
     };
     struct Drag {
         QString id;
@@ -349,6 +351,9 @@ private:
     QTimer m_saveTimer, m_resizeTimer;
     Drag m_drag;
     Resize m_resize;
+    QSet<quint32> m_remoteKeys;
+    remotewm::input::KeyEvent m_metaPress;
+    bool m_remoteMeta = false;
     QSet<quint32> m_consumedKeys;  // usages whose press the window manager consumed (their release is too)
     std::uint32_t m_switcherMods = 0;
     int m_switchDirection = 0, m_cascade = 0, m_displayRevision = 0;

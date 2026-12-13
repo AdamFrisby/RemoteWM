@@ -60,6 +60,8 @@ public:
         changed();
     }
 
+    void setHostAltTab(bool enabled) override { m_hostAltTab = enabled; }
+
     Status setShortcutsInhibited(bool inhibited) override {
         if (!inhibited) {
             unhook();
@@ -143,6 +145,8 @@ public:
     }
 
 private:
+    bool m_hostAltTab = false;
+
     static LRESULT CALLBACK hookProc(int code, WPARAM wp, LPARAM lp) {
         if (code == HC_ACTION && g_active && g_active->handle(wp, *reinterpret_cast<KBDLLHOOKSTRUCT*>(lp)))
             return 1;  // swallowed: delivered to the captured window instead
@@ -170,6 +174,8 @@ private:
                 system = true;
                 break;
             case VK_TAB:
+                system = m_winDown || (alt && !m_hostAltTab);
+                break;
             case VK_SPACE:
             case VK_F4:
                 system = alt || m_winDown;

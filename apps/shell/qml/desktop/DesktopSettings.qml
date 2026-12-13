@@ -42,7 +42,7 @@ FocusScope {
         ["settings", "General", "startup login fullscreen immersive host leader focus performance scaling snap setup open with files links browser associations clipboard paste connection"],
         ["machines", "Machines", "connection troubleshoot retry sign in wake host identity add edit"],
         ["appearance", "Appearance", "theme motion contrast labels native controls taskbar position auto-hide text size larger smaller font"],
-        ["shortcuts", "Shortcuts", "keyboard bindings keys"],
+        ["shortcuts", "Shortcuts", "keyboard bindings keys guest target host remote meta routing"],
         ["sessions", "Sessions and rules", "save restore windows startup launch layout"],
         ["notifications", "Notifications", "history notices"],
         ["clipboard", "Clipboard", "copy paste history sharing"],
@@ -550,7 +550,18 @@ FocusScope {
                 }
                 Column {
                     visible: panel.page === "shortcuts"; spacing: 10
-                    Label { text: "Enter a shortcut such as Meta+F, then press Enter."; wrapMode: Text.Wrap; color: Theme.textDim; width: body.width }
+                    Label {
+                        text: "Meta+F11 toggles fullscreen. Ctrl+Alt+Home returns to the host. Choose where Desktop shortcuts go or edit a binding and press Enter."
+                        wrapMode: Text.Wrap; color: Theme.textDim; width: body.width
+                    }
+                    Toggle { label: "Send a tap of Meta to the guest"; checked: !!desktop.settings.remoteMetaTap; onToggled: desktop.setSetting("remoteMetaTap", !checked) }
+                    Toggle {
+                        visible: Qt.platform.os === "windows" && !settings.hostShortcuts
+                        label: "Keep Alt+Tab and Alt+Shift+Tab on Windows"
+                        checked: settings.hostAltTab
+                        onToggled: settings.hostAltTab = !checked
+                    }
+                    Toggle { label: "Let the host handle system shortcuts first (all modes)"; checked: settings.hostShortcuts; onToggled: settings.hostShortcuts = !checked }
                     ConfirmAction {
                         label: "Restore defaults"
                         confirmLabel: "Reset shortcuts"
@@ -559,16 +570,29 @@ FocusScope {
                     }
                     Repeater {
                         model: panel.page === "shortcuts" ? desktop.keymap : []
-                        Row {
+                        Column {
+                            id: bindingRow
                             required property var modelData
                             required property int index
-                            Label { width: body.width - 210; text: modelData.title; wrapMode: Text.Wrap }
-                            Field {
-                                width: 202; text: modelData.keys
-                                label: "Shortcut"
-                                onAccepted: {
-                                    const problem = desktop.rebind(index, text)
-                                    panel.message = problem || "Shortcut saved."
+                            width: body.width
+                            Label { width: parent.width; text: modelData.title; wrapMode: Text.Wrap }
+                            Row {
+                                spacing: 8
+                                Field {
+                                    width: Math.max(96, body.width - destination.width - 8)
+                                    text: bindingRow.modelData.keys
+                                    label: "Shortcut"
+                                    onAccepted: {
+                                        const problem = desktop.rebind(bindingRow.index, text)
+                                        panel.message = problem || "Shortcut saved."
+                                    }
+                                }
+                                PillButton {
+                                    id: destination
+                                    text: bindingRow.modelData.remote ? "Guest" : "RemoteWM"
+                                    tone: bindingRow.modelData.remote ? Theme.info : Theme.local
+                                    Accessible.name: bindingRow.modelData.title + " goes to " + text + ". Change destination"
+                                    onActivated: desktop.setRemoteBinding(bindingRow.index, !bindingRow.modelData.remote)
                                 }
                             }
                         }

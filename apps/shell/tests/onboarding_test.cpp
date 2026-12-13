@@ -68,10 +68,12 @@ TEST(ShellSettings, DisplayAndHostPreferencesSurviveRestart) {
     settings.setFullscreen(true);
     settings.setImmersive(true);
     settings.setHostShortcuts(true);
+    settings.setHostAltTab(true);
     const ShellSettings restored(path);
     EXPECT_TRUE(restored.fullscreen());
     EXPECT_TRUE(restored.immersive());
     EXPECT_TRUE(restored.hostShortcuts());
+    EXPECT_TRUE(restored.hostAltTab());
 }
 
 TEST(Onboarding, SettingsKeepLeaderClipboardDefaultAndSetupState) {

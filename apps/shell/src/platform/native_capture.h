@@ -39,6 +39,8 @@ public:
     virtual void setWindow(QWindow* window) = 0;
     // Success means the request was made (or withdrawn). Whether the compositor honours it is reported through
     // state() and onStateChanged; it can be granted later, suspended and resumed at any time.
+    // Only Windows can exempt Alt+Tab independently of the other system shortcuts.
+    virtual void setHostAltTab(bool) {}
     virtual Status setShortcutsInhibited(bool inhibited) = 0;
     virtual Status setPointerLocked(bool locked, bool relative) = 0;
     virtual NativeCaptureState state() const = 0;
