@@ -21,16 +21,15 @@ RemoteWM is early-stage software. Desktop mode and [macOS endpoint support](host
 
 ## Gallery
 
-Select a screenshot to open it at full size. The first row shows live VM sessions.
-The second uses the built-in demo with simulated machines.
+All screenshots show live VM sessions. Select any image to open it at full size.
 
 | Windows 11 to Windows 11 | Ubuntu desktops in Tiles mode |
 | --- | --- |
 | [![RemoteWM running on Windows with separate Notepad and Calculator windows from WinPeer](docs/gallery/windows.png)](docs/gallery/windows.png) | [![Two Ubuntu Xfce desktops side by side with the active input target highlighted](docs/gallery/tiles.png)](docs/gallery/tiles.png) |
 | Notepad and Calculator stream separately from WinPeer. Each has its own taskbar button. | Studio and Atlas share their full Xfce desktops. The orange border shows that Atlas receives input. |
 | **Overview** | **App launcher** |
-| [![Overview showing open windows and the virtual desktops they can move to](docs/gallery/overview.png)](docs/gallery/overview.png) | [![Launcher search results for Firefox on four demo machines](docs/gallery/launcher.png)](docs/gallery/launcher.png) |
-| Find a window by title or drag its thumbnail to a different virtual desktop. | Press **Meta+R**, search for an app and pick the machine that should run it. |
+| [![Overview with one live window from each of the four machines](docs/gallery/overview.png)](docs/gallery/overview.png) | [![RemoteWM launcher showing installed apps from Xfce, GNOME, KDE Plasma and Windows](docs/gallery/launcher.png)](docs/gallery/launcher.png) |
+| Find a window by title or drag its thumbnail to a different virtual desktop. | Press **Meta+R** to browse installed apps and choose where to run them. Here, Calculator is available on both GNOME and Windows. |
 
 ## Get started
 
@@ -72,7 +71,8 @@ performance overlay. See [Desktop controls](apps/shell/README.md#desktop-control
 
 ### Try the Linux demo
 
-With the controller installed, try the gallery's simulated workspace without connecting to another computer.
+With the controller installed, try the controls offline using the built-in demo. It simulates
+machines and apps, so you can explore the interface without a second computer.
 
 ```sh
 remotewm-shell --demo --mode desktop
