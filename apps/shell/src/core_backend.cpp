@@ -3734,6 +3734,9 @@ void CoreBackend::launchApp(const QString& endpointId, const QString& appId) {
     }
     v1::ClientToCore msg;
     msg.mutable_launch_app()->set_endpoint_id(ep);
+    if (m_launchLightTheme && m_epMap.at(ep).os_family() == v1::OS_FAMILY_LINUX)
+        msg.mutable_launch_app()->set_appearance(*m_launchLightTheme ? v1::LaunchAppRequest::LIGHT
+                                                                    : v1::LaunchAppRequest::DARK);
     msg.mutable_launch_app()->set_app_id(appId.left(255).toStdString());
     request(msg, [this, appId](const v1::Response& r) {
         if (r.error().code() != v1::ERROR_CODE_OK)

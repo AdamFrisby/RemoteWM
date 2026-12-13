@@ -41,7 +41,7 @@ FocusScope {
     readonly property var pages: [
         ["settings", "General", "startup login fullscreen immersive host leader focus performance scaling snap setup open with files links browser associations clipboard paste connection"],
         ["machines", "Machines", "connection troubleshoot retry sign in wake host identity add edit"],
-        ["appearance", "Appearance", "theme motion contrast labels native controls taskbar position auto-hide text size larger smaller font"],
+        ["appearance", "Appearance", "theme light dark system accent colour color guest gtk motion contrast labels native controls taskbar position auto-hide text size larger smaller font"],
         ["shortcuts", "Shortcuts", "keyboard bindings keys guest target host remote meta routing"],
         ["sessions", "Sessions and rules", "save restore windows startup launch layout"],
         ["notifications", "Notifications", "history notices"],
@@ -520,6 +520,43 @@ FocusScope {
                 }
                 Column {
                     visible: panel.page === "appearance"
+                    Label { text: "Colour scheme"; font.bold: true }
+                    Flow {
+                        width: body.width; spacing: 6
+                        Repeater {
+                            model: ["Dark", "Light", "System"]
+                            PillButton {
+                                required property string modelData
+                                readonly property bool selected: settings.colourScheme === modelData.toLowerCase()
+                                text: (selected ? "✓  " : "") + modelData
+                                tone: selected ? Theme.local : Theme.text
+                                onActivated: settings.colourScheme = modelData.toLowerCase()
+                            }
+                        }
+                    }
+                    Label { text: "Accent"; font.bold: true; topPadding: 10 }
+                    Flow {
+                        width: body.width; spacing: 6
+                        Repeater {
+                            model: ["Amber", "Blue", "Teal", "Violet", "System"]
+                            PillButton {
+                                required property string modelData
+                                readonly property string name: modelData.toLowerCase()
+                                text: (settings.accent === name ? "✓  " : "") + modelData
+                                tone: Theme.accentColour(name)
+                                onActivated: settings.accent = name
+                            }
+                        }
+                    }
+                    Toggle {
+                        label: "Match new Linux apps to the shell’s light or dark mode"
+                        checked: settings.matchAppTheme
+                        onToggled: settings.matchAppTheme = !checked
+                    }
+                    Label {
+                        text: "Applies to compatible GTK apps launched through the seamless agent. Existing windows and the remote desktop keep their settings."
+                        color: Theme.textDim; width: body.width; wrapMode: Text.Wrap; bottomPadding: 8
+                    }
                     Toggle { label: "High contrast"; checked: settings.highContrast; onToggled: settings.highContrast = !checked }
                     Toggle { label: "Reduce motion"; checked: settings.reducedMotion; onToggled: settings.reducedMotion = !checked }
                     Toggle {
@@ -581,7 +618,8 @@ FocusScope {
                                 Field {
                                     width: Math.max(96, body.width - destination.width - 8)
                                     text: bindingRow.modelData.keys
-                                    label: "Shortcut"
+                                    label: bindingRow.modelData.title
+                                    showLabel: false
                                     onAccepted: {
                                         const problem = desktop.rebind(bindingRow.index, text)
                                         panel.message = problem || "Shortcut saved."
@@ -589,6 +627,7 @@ FocusScope {
                                 }
                                 PillButton {
                                     id: destination
+                                    anchors.verticalCenter: parent.verticalCenter
                                     text: bindingRow.modelData.remote ? "Guest" : "RemoteWM"
                                     tone: bindingRow.modelData.remote ? Theme.info : Theme.local
                                     Accessible.name: bindingRow.modelData.title + " goes to " + text + ". Change destination"

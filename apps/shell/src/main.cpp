@@ -15,6 +15,8 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QPalette>
+#include <QStyleHints>
 #include <QIcon>
 #include <QImage>
 #include <QJsonArray>
@@ -873,9 +875,23 @@ int main(int argc, char** argv) {
     DesktopController::installImageProvider(&engine);
     engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);
     engine.rootContext()->setContextProperty(QStringLiteral("headless"), screenshotMode);
-    // Accessibility options live in the Theme singleton so every component follows them.
+    // Resolve one scheme for shell chrome and optional per-launch hints.
     if (auto* theme = engine.singletonInstance<QObject*>("RemoteWM.Shell", "Theme")) {
-        const auto apply = [theme, &settings] {
+        const auto apply = [theme, &settings, core = qobject_cast<CoreBackend*>(&backend)] {
+            bool light = settings.colourScheme() == QLatin1String("light");
+            if (settings.colourScheme() == QLatin1String("system")) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+                const auto scheme = QGuiApplication::styleHints()->colorScheme();
+                light = scheme == Qt::ColorScheme::Light ||
+                        (scheme == Qt::ColorScheme::Unknown && QGuiApplication::palette().window().color().lightness() > 127);
+#else
+                light = QGuiApplication::palette().window().color().lightness() > 127;
+#endif
+            }
+            if (core)
+                core->setLaunchLightTheme(settings.matchAppTheme() ? std::optional<bool>(light) : std::nullopt);
+            theme->setProperty("light", light);
+            theme->setProperty("accent", settings.accent());
             theme->setProperty("highContrast", settings.highContrast());
             theme->setProperty("reducedMotion", settings.reducedMotion());
             theme->setProperty("textScale", settings.textScale());
@@ -883,6 +899,9 @@ int main(int argc, char** argv) {
         };
         apply();
         QObject::connect(&settings, &ShellSettings::changed, theme, apply);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+        QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, theme, apply);
+#endif
     }
 
     WindowManager::Options wopts;

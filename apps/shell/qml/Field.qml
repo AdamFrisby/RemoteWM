@@ -3,6 +3,7 @@ import QtQuick
 Column {
     id: field
     property string label: ""
+    property bool showLabel: true
     property alias text: input.text
     property alias input: input
     property alias validator: input.validator
@@ -10,7 +11,7 @@ Column {
     property bool secret: false
     signal accepted()
     spacing: 4
-    Text { text: field.label; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.letterSpacing: 0.6; font.capitalization: Font.AllUppercase }
+    Text { visible: field.showLabel; text: field.label; color: Theme.textDim; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.letterSpacing: 0.6; font.capitalization: Font.AllUppercase }
     Rectangle {
         width: field.width
         height: 32

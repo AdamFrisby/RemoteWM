@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "core_api.pb.h"
@@ -104,6 +105,7 @@ signals:
 public:
     // Controller-local clipboard bridge (§16): when on, a local copy is announced to core's broker as a
     // content-free offer. The text itself only leaves this process on an explicit paste.
+    void setLaunchLightTheme(std::optional<bool> light) { m_launchLightTheme = light; }
     void setLocalClipboardOffers(bool on) { m_offerLocalCopies = on; }
     // Clipboard channel of endpoints added from now on (ShellSettings::newEndpointClipboard): "zone" | "off" | "on".
     void setNewEndpointClipboard(const QString& policy) { m_newEndpointClipboard = policy; }
@@ -214,6 +216,7 @@ private:
         m_windowKeysyms;  // keysym sent per held key
     std::string m_audioMode = "follow_focus";
     // clipboard
+    std::optional<bool> m_launchLightTheme;
     bool m_offerLocalCopies = true, m_settingClipboard = false;
     QString m_newEndpointClipboard = QStringLiteral("zone");
     std::string m_localOfferId;         // offer announced for the current local clipboard content ("" = none)

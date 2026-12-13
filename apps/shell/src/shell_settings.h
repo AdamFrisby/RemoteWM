@@ -16,6 +16,9 @@ class ShellSettings : public QObject {
     Q_PROPERTY(bool hostAltTab READ hostAltTab WRITE setHostAltTab NOTIFY changed)
     Q_PROPERTY(bool hostShortcuts READ hostShortcuts WRITE setHostShortcuts NOTIFY changed)
     Q_PROPERTY(bool immersive READ immersive WRITE setImmersive NOTIFY changed)
+    Q_PROPERTY(QString colourScheme READ colourScheme WRITE setColourScheme NOTIFY changed)
+    Q_PROPERTY(QString accent READ accent WRITE setAccent NOTIFY changed)
+    Q_PROPERTY(bool matchAppTheme READ matchAppTheme WRITE setMatchAppTheme NOTIFY changed)
     Q_PROPERTY(bool highContrast READ highContrast WRITE setHighContrast NOTIFY changed)
     Q_PROPERTY(bool reducedMotion READ reducedMotion WRITE setReducedMotion NOTIFY changed)
     Q_PROPERTY(double textScale READ textScale WRITE setTextScale NOTIFY changed)
@@ -39,6 +42,12 @@ public:
     static QString defaultPath();  // $XDG_CONFIG_HOME/remotewm/shell.json
 
     QString path() const { return m_path; }
+    QString colourScheme() const { return m_colourScheme; }
+    void setColourScheme(const QString& scheme);
+    QString accent() const { return m_accent; }
+    void setAccent(const QString& accent);
+    bool matchAppTheme() const { return m_matchAppTheme; }
+    void setMatchAppTheme(bool enabled);
     bool highContrast() const { return m_highContrast; }
     bool reducedMotion() const { return m_reducedMotion; }
     double textScale() const { return m_textScale; }
@@ -111,6 +120,8 @@ private:
     QString m_path;
     bool m_highContrast = false, m_reducedMotion = false, m_largeTarget = false, m_hoverFocus = false,
          m_swapCommandCtrl = true, m_followRemote = false, m_localClipboardOffers = true;
+    QString m_colourScheme = QStringLiteral("dark"), m_accent = QStringLiteral("amber");
+    bool m_matchAppTheme = false;
     double m_textScale = 1.0;
     bool m_fullscreen = false, m_immersive = false, m_hostShortcuts = false, m_hostAltTab = false;
     QString m_displayMode;

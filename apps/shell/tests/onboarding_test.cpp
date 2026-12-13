@@ -61,6 +61,24 @@ struct Rig {
 };
 }  // namespace
 
+TEST(ShellSettings, ThemeSharingIsOptInAndPaletteNamesAreValidated) {
+    QTemporaryDir dir;
+    const auto path = dir.filePath("shell.json");
+    ShellSettings settings(path);
+    EXPECT_FALSE(settings.matchAppTheme());
+    EXPECT_EQ(settings.colourScheme(), "dark");
+    EXPECT_EQ(settings.accent(), "amber");
+    settings.setColourScheme("system");
+    settings.setAccent("teal");
+    settings.setMatchAppTheme(true);
+    settings.setColourScheme("unknown");
+    settings.setAccent("unknown");
+    const ShellSettings restored(path);
+    EXPECT_TRUE(restored.matchAppTheme());
+    EXPECT_EQ(restored.colourScheme(), "system");
+    EXPECT_EQ(restored.accent(), "teal");
+}
+
 TEST(ShellSettings, DisplayAndHostPreferencesSurviveRestart) {
     QTemporaryDir dir;
     const auto path = dir.filePath("shell.json");

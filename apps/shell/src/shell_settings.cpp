@@ -17,6 +17,13 @@ namespace {
 QString S(const char* s) {
     return QString::fromUtf8(s);
 }
+bool validScheme(const QString& scheme) {
+    return scheme == S("dark") || scheme == S("light") || scheme == S("system");
+}
+bool validAccent(const QString& accent) {
+    return accent == S("amber") || accent == S("blue") || accent == S("teal") || accent == S("violet") ||
+           accent == S("system");
+}
 constexpr qint64 kMaxFile = 4 * 1024 * 1024;
 }  // namespace
 
@@ -65,6 +72,14 @@ void ShellSettings::load() {
     m_newEndpointClipboard = clip == S("off") || clip == S("on") ? clip : S("zone");
     m_onboardingDone = root.value(S("onboarding")).toObject().value(S("done_version")).toInt(0);
     m_trayIcon = root.value(S("desktop")).toObject().value(S("tray_icon")).toBool(true);
+    const auto appearance = root.value(S("appearance")).toObject();
+    const auto scheme = appearance.value(S("scheme")).toString();
+    const auto accent = appearance.value(S("accent")).toString();
+    if (validScheme(scheme))
+        m_colourScheme = scheme;
+    if (validAccent(accent))
+        m_accent = accent;
+    m_matchAppTheme = appearance.value(S("match_app_theme")).toBool();
     const auto display = root.value(S("display")).toObject();
     m_fullscreen = display.value(S("fullscreen")).toBool();
     m_immersive = display.value(S("immersive")).toBool();
@@ -106,6 +121,8 @@ void ShellSettings::save() const {
                                                   {S("new_endpoints"), m_newEndpointClipboard}}},
                      {S("onboarding"), QJsonObject{{S("done_version"), m_onboardingDone}}},
                      {S("desktop"), QJsonObject{{S("tray_icon"), m_trayIcon}}}};
+    root.insert(S("appearance"), QJsonObject{{S("scheme"), m_colourScheme}, {S("accent"), m_accent},
+                                             {S("match_app_theme"), m_matchAppTheme}});
     root.insert(S("display"), QJsonObject{{S("mode"), m_displayMode}, {S("fullscreen"), m_fullscreen},
                                           {S("immersive"), m_immersive}});
     if (!variants.isEmpty())  // legacy entries not imported into remotewm-core yet
@@ -128,6 +145,7 @@ REMOTEWM_SETTER(setFullscreen, m_fullscreen, bool)
 REMOTEWM_SETTER(setImmersive, m_immersive, bool)
 REMOTEWM_SETTER(setHostAltTab, m_hostAltTab, bool)
 REMOTEWM_SETTER(setHostShortcuts, m_hostShortcuts, bool)
+REMOTEWM_SETTER(setMatchAppTheme, m_matchAppTheme, bool)
 REMOTEWM_SETTER(setHighContrast, m_highContrast, bool)
 void ShellSettings::setDisplayMode(const QString& mode) {
     if ((mode != S("desktop") && mode != S("tiles")) || mode == m_displayMode)
@@ -146,6 +164,22 @@ REMOTEWM_SETTER(setGlobalLeader, m_globalLeader, bool)
 REMOTEWM_SETTER(setTrayIcon, m_trayIcon, bool)
 REMOTEWM_SETTER(setOnboardingDone, m_onboardingDone, int)
 #undef REMOTEWM_SETTER
+
+void ShellSettings::setColourScheme(const QString& scheme) {
+    if (!validScheme(scheme) || scheme == m_colourScheme)
+        return;
+    m_colourScheme = scheme;
+    save();
+    emit changed();
+}
+
+void ShellSettings::setAccent(const QString& accent) {
+    if (!validAccent(accent) || accent == m_accent)
+        return;
+    m_accent = accent;
+    save();
+    emit changed();
+}
 
 void ShellSettings::setLeader(const QString& sequence, const QString& style) {
     if (sequence == m_leader && style == m_leaderStyle)

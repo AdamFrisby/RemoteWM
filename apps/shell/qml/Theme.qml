@@ -1,41 +1,63 @@
 pragma Singleton
 import QtQuick
 
-// Design tokens for the shell's local chrome. Local UI is deliberately cool graphite with a single amber
-// "local command" accent so it can never be confused with remote pixels or with a host colour.
+// Shared shell chrome. Host identity colours and remote pixels stay independent.
 QtObject {
+    property bool light: false
+    property string accent: "amber"
+    readonly property SystemPalette systemColours: SystemPalette {}
+    // Endpoint colours are chosen independently of this palette. Use the higher-contrast foreground.
+    function linear(channel) {
+        return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4)
+    }
+    function inkOn(background: color): color {
+        const luminance = 0.2126 * linear(background.r) + 0.7152 * linear(background.g) + 0.0722 * linear(background.b)
+        return luminance > 0.179 ? "#000000" : "#FFFFFF"
+    }
+    function accentColour(name) {
+        switch (name) {
+        case "blue": return light ? "#124E99" : "#84C3FF"
+        case "teal": return light ? "#006052" : "#62DBC4"
+        case "violet": return light ? "#613392" : "#CEACFF"
+        case "system": {
+            // Preserve the system hue but keep the accent legible on shell surfaces.
+            const highlight = systemColours.highlight
+            return Qt.hsla(Math.max(0, highlight.hslHue), highlight.hslSaturation, light ? 0.26 : 0.78, 1)
+        }
+        default: return light ? "#824600" : "#F5B83D"
+        }
+    }
     // Accessibility options (§36), written by the shell from its settings.
     property bool highContrast: false     // focus markers and text no longer depend on host colour or low contrast
     property bool reducedMotion: false    // no geometry animation, no flash; state changes are instant
     property real textScale: 1.0
     property bool largeTargetOverlay: false
     readonly property bool motion: !reducedMotion
-    // Marker colours that keep at least 7:1 against the dark chrome regardless of the host colour.
-    readonly property color focusMarker: highContrast ? "#FFFFFF" : local
-    readonly property color focusMarkerInk: "#000000"
+    readonly property color focusMarker: highContrast ? (light ? "#000000" : "#FFFFFF") : local
+    readonly property color focusMarkerInk: light ? "#FFFFFF" : "#000000"
 
     // Surfaces
-    readonly property color bg: "#07090D"
-    readonly property color surface0: "#0D1016"
-    readonly property color surface1: "#131722"
-    readonly property color surface2: "#1A2030"
-    readonly property color surface3: "#232B3D"
-    readonly property color line: highContrast ? "#8C98B3" : "#2A3245"
-    readonly property color lineStrong: highContrast ? "#C9D2E6" : "#3B4660"
-    readonly property color scrim: "#C8050709"
+    readonly property color bg: light ? "#E6EBF2" : "#07090D"
+    readonly property color surface0: light ? "#F5F7FA" : "#0D1016"
+    readonly property color surface1: light ? "#FFFFFF" : "#131722"
+    readonly property color surface2: light ? "#EBF0F6" : "#1A2030"
+    readonly property color surface3: light ? "#DCE4F0" : "#232B3D"
+    readonly property color line: light ? (highContrast ? "#536580" : "#C2CDDC") : (highContrast ? "#8C98B3" : "#2A3245")
+    readonly property color lineStrong: light ? (highContrast ? "#24324A" : "#99A9BE") : (highContrast ? "#C9D2E6" : "#3B4660")
+    readonly property color scrim: light ? "#800A1628" : "#C8050709"
     // Text
-    readonly property color text: "#E8ECF4"
-    readonly property color textDim: highContrast ? "#D5DBE8" : "#9AA5BA"
-    readonly property color textFaint: highContrast ? "#B4BDCF" : "#657089"
-    readonly property color textOnAccent: "#10131A"
-    // Semantic
-    readonly property color local: "#F5B83D"      // Leader / local command state
-    readonly property color live: "#42D9A0"
-    readonly property color warn: "#F5B83D"
-    readonly property color danger: "#FF6170"
-    readonly property color idle: "#7C89A6"
-    readonly property color info: "#6FB3FF"
-    readonly property color protectedZone: "#FF8A5C"
+    readonly property color text: light ? "#16243A" : "#E8ECF4"
+    readonly property color textDim: light ? (highContrast ? "#1C293F" : "#41516B") : (highContrast ? "#D5DBE8" : "#9AA5BA")
+    readonly property color textFaint: light ? (highContrast ? "#2D394A" : "#55657C") : (highContrast ? "#B4BDCF" : "#657089")
+    readonly property color textOnAccent: light ? "#FFFFFF" : "#10131A"
+    // Semantic colours stay independent of the accent selection.
+    readonly property color local: accentColour(accent)
+    readonly property color live: light ? "#006747" : "#42D9A0"
+    readonly property color warn: light ? "#844600" : "#F5B83D"
+    readonly property color danger: light ? "#AB1838" : "#FF6170"
+    readonly property color idle: light ? "#475770" : "#7C89A6"
+    readonly property color info: light ? "#124E99" : "#6FB3FF"
+    readonly property color protectedZone: light ? "#A93206" : "#FF8A5C"
 
     // Spacing (4px grid)
     readonly property int s1: 4

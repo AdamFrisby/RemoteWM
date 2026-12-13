@@ -2080,6 +2080,7 @@ TEST(CoreBackendDesktop, PlacementsAndDesktopStateAreCachedLoadedOnceAndFollowCo
 
 TEST(CoreBackendDesktop, HostStatsPresenceAppsAndLaunch) {
     Fixture f;
+    f.core.snapshot.mutable_endpoints(0)->set_os_family(v1::OS_FAMILY_LINUX);
     DesktopScript desk(f.core);
     v1::EndpointPresence initial;
     initial.set_endpoint_id(f.ep);
@@ -2233,6 +2234,15 @@ TEST(CoreBackendDesktop, HostStatsPresenceAppsAndLaunch) {
     ASSERT_TRUE(waitFor([&] { return f.core.last(v1::ClientToCore::kLaunchApp) != nullptr; }));
     EXPECT_EQ(f.core.last(v1::ClientToCore::kLaunchApp)->launch_app().app_id(), "firefox.desktop");
     EXPECT_EQ(f.core.last(v1::ClientToCore::kLaunchApp)->launch_app().endpoint_id(), f.ep);
+    EXPECT_EQ(f.core.last(v1::ClientToCore::kLaunchApp)->launch_app().appearance(), v1::LaunchAppRequest::DEFAULT);
+    for (bool light : {true, false}) {
+        f.backend->setLaunchLightTheme(light);
+        f.backend->launchApp(hex(f.ep), "firefox.desktop");
+        ASSERT_TRUE(waitFor([&] {
+            return f.core.last(v1::ClientToCore::kLaunchApp)->launch_app().appearance() ==
+                   (light ? v1::LaunchAppRequest::LIGHT : v1::LaunchAppRequest::DARK);
+        }));
+    }
     spin(60);
     EXPECT_TRUE(notes.isEmpty());
     desk.launchFails = true;

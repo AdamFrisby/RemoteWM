@@ -116,13 +116,13 @@ Window {
         }
     }
 
-    // ---- wallpaper: local, cool graphite; never remote pixels ----
+    // ---- wallpaper follows the local palette ----
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0.0; color: "#0B1220" }
-            GradientStop { position: 0.55; color: "#0C1626" }
-            GradientStop { position: 1.0; color: "#101B2E" }
+            GradientStop { position: 0.0; color: Theme.light ? "#EDF3FB" : "#0B1220" }
+            GradientStop { position: 0.55; color: Theme.light ? "#DBE6F6" : "#0C1626" }
+            GradientStop { position: 1.0; color: Theme.light ? "#C7D7EC" : "#101B2E" }
         }
         // Soft diagonal bands give the surface depth without competing with windows.
         Repeater {

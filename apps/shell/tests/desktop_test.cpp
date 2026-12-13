@@ -1,6 +1,7 @@
 // Desktop mode (ADR 0010): DesktopController against the fake backend, and the real QML surface (offscreen)
 // against the demo backend.
 #include <gtest/gtest.h>
+#include <cmath>
 
 #include <QInputMethodEvent>
 #include <QTemporaryDir>
@@ -1480,6 +1481,31 @@ struct Ui {
     }
 };
 }  // namespace
+
+TEST(DesktopUi, ColourSchemesKeepTextAndAccentLegible) {
+    Ui ui(topology({QRect(0, 0, 900, 600)}));
+    auto* theme = ui.engine.singletonInstance<QObject*>("RemoteWM.Shell", "Theme");
+    ASSERT_TRUE(theme);
+    const auto luminance = [theme](const char* name) {
+        const QColor colour = theme->property(name).value<QColor>();
+        EXPECT_TRUE(colour.isValid());
+        const auto linear = [](double x) { return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4); };
+        return 0.2126 * linear(colour.redF()) + 0.7152 * linear(colour.greenF()) + 0.0722 * linear(colour.blueF());
+    };
+    const auto contrast = [&](const char* fg, const char* bg) {
+        const double a = luminance(fg), b = luminance(bg);
+        return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+    };
+    for (const bool light : {false, true}) {
+        theme->setProperty("light", light);
+        EXPECT_GE(contrast("text", "surface1"), 7.0);
+        for (const auto* name : {"amber", "teal", "blue", "violet", "system"}) {
+            theme->setProperty("accent", QString::fromLatin1(name));
+            EXPECT_GE(contrast("local", "surface2"), 4.5) << name;
+            EXPECT_GE(contrast("textOnAccent", "local"), 4.5) << name;
+        }
+    }
+}
 
 TEST(DesktopUi, SettingsFiltersAndKeepsKeyboardFocusInside) {
     const auto desk = topology({QRect(0, 0, 900, 600)});
