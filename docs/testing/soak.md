@@ -84,3 +84,63 @@ of the first / last 10 % of samples after a 5 min warm-up). The shell's peaks fo
 
 Not covered: real endpoint machines and Wi-Fi (the network faults are netem in a container), a real logind suspend
 of the controller (fake logind on a private bus), the native stream worker, the RemoteWM host (companion) path.
+
+## Windows application-window soak
+
+Use two disposable Windows machines on an isolated network. Keep both console sessions
+active and unlocked. Connect a Windows controller to one enrolled Windows Host in
+**Application windows** mode. Turn off desktop sessions and native desktop streaming.
+This run repeatedly changes focus, so use a dedicated test desktop.
+
+On the Host, run the two fixtures in separate interactive PowerShell windows.
+
+```powershell
+powershell -Sta -File tests/windows/file-drop-fixture.ps1
+powershell -Sta -File tests/windows/window-motion.ps1
+```
+
+On the controller, open the desktop shell and check both windows appear. Run the
+sampler with the alias of the connected machine. The default duration is eight hours.
+For a quick check, add `-Seconds 60`. Use `-Cli` for a CLI outside PATH and
+`-OutputPath` for a new file outside the temporary directory.
+When more than one core or shell is running, pass the test process IDs with
+`-CoreProcessId` and `-ShellProcessId` and point the CLI at the same test session.
+
+```powershell
+powershell -File tests/windows/window-soak.ps1 -Endpoint WinPeer
+```
+
+The sampler alternates focus requests every five seconds and writes one JSON object
+per line. The focus index identifies the requested fixture. It does not confirm that
+the foreground window changed. Compare frame progress, reconnects, session state and
+the shell and core working sets in MiB over time. The clock supplies regular repaint
+activity even when the file-drop fixture is idle. Frame counts measure relaying through
+core. This check does not measure display latency or prove that every frame was drawn.
+
+### Windows 11 application windows, 13 December 2026
+
+Two isolated Windows 11 evaluation VMs ran build `8ef0350` for 28,800 seconds.
+The enrolled Host delivered individual windows with desktop sessions and native
+desktop streaming disabled. The RDP endpoint was deliberately unused. The controller
+sent 2,819 focus requests to each fixture. This run used the original test harness
+with explicit process handles and the same five-second sampling loop as the script above.
+
+| Measurement | Result |
+| --- | --- |
+| Samples | 5,638, all connected and focused at the session level |
+| Relayed frames | 80,821 at the end, increasing by 13–16 between consecutive samples |
+| Reconnects | 0 |
+| Core working set | 16–39 MiB, hourly medians of 19 MiB throughout |
+| Shell working set | 76–183 MiB, hourly medians of 84, 84, 85, 85, 85, 85, 85 and 84 MiB |
+
+The guest wall clock moved backwards by eleven hours during the sixth hour.
+Duration and hourly buckets use the monotonic stopwatch. Rounded elapsed times
+advanced by five or six seconds per sample throughout. Neither working set showed
+sustained growth in this run. The test covers core and shell with a seamless Host.
+The separate multi-protocol fault-injection run exercises different workers.
+
+A separate 66-second check used application build `0ff5b49` and the reusable
+sampler with explicit process IDs. All 13 samples were connected, the relay
+counter rose from 24 to 85 and no reconnects were recorded. This shorter run
+checks the sampler and the updated binaries. The eight-hour figures above
+apply only to `8ef0350`.
