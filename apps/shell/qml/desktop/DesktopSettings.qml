@@ -39,7 +39,7 @@ FocusScope {
     readonly property string machineIds: page === "machines" || page === "audio"
         ? Object.keys(backend.endpointsById).sort().join("|") : ""
     readonly property var pages: [
-        ["settings", "General", "startup login leader focus performance scaling snap setup open with files links browser associations clipboard paste connection"],
+        ["settings", "General", "startup login fullscreen immersive host leader focus performance scaling snap setup open with files links browser associations clipboard paste connection"],
         ["machines", "Machines", "connection troubleshoot retry sign in wake host identity add edit"],
         ["appearance", "Appearance", "theme motion contrast labels native controls taskbar position auto-hide text size larger smaller font"],
         ["shortcuts", "Shortcuts", "keyboard bindings keys"],
@@ -248,6 +248,17 @@ FocusScope {
                             ? "Updated Open With. Your default apps are unchanged." : "Could not update Open With."
                     }
                     Toggle { label: "Start shell at login"; visible: typeof onboarding !== "undefined"; checked: visible && onboarding.startAtLogin; onToggled: if (!onboarding.setStartAtLogin(!checked)) panel.message = "Could not update startup preferences." }
+                    Toggle { label: "Fullscreen on all participating displays  ·  Meta+F11"; checked: shell.fullscreen; onToggled: shell.fullscreen = !checked }
+                    Toggle {
+                        label: "Immersive startup  ·  always open in fullscreen Desktop"
+                        checked: settings.immersive
+                        onToggled: {
+                            settings.immersive = !checked
+                            if (settings.immersive) shell.fullscreen = true
+                        }
+                    }
+                    Toggle { label: "Give the host first choice of system shortcuts"; checked: settings.hostShortcuts; onToggled: settings.hostShortcuts = !checked }
+                    Label { text: "Ctrl+Alt+Home releases input and minimises RemoteWM. F11 goes to the focused app."; width: body.width; wrapMode: Text.Wrap; color: Theme.textDim }
                     Toggle { label: "Global Leader shortcut"; checked: settings.globalLeader; onToggled: settings.globalLeader = !checked }
                     Toggle { label: "Focus tiles on hover"; checked: settings.hoverFocus; onToggled: settings.hoverFocus = !checked }
                     Toggle { label: "Switch windows across desktops"; checked: !!desktop.settings.switcherAllDesktops; onToggled: desktop.setSetting("switcherAllDesktops", !checked) }

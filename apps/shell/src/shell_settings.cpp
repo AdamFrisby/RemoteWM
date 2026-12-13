@@ -65,7 +65,11 @@ void ShellSettings::load() {
     m_newEndpointClipboard = clip == S("off") || clip == S("on") ? clip : S("zone");
     m_onboardingDone = root.value(S("onboarding")).toObject().value(S("done_version")).toInt(0);
     m_trayIcon = root.value(S("desktop")).toObject().value(S("tray_icon")).toBool(true);
-    const QString mode = root.value(S("display")).toObject().value(S("mode")).toString();
+    const auto display = root.value(S("display")).toObject();
+    m_fullscreen = display.value(S("fullscreen")).toBool();
+    m_immersive = display.value(S("immersive")).toBool();
+    m_hostShortcuts = in.value(S("host_shortcuts")).toBool();
+    const QString mode = display.value(S("mode")).toString();
     m_displayMode = mode == S("desktop") || mode == S("tiles") ? mode : QString();
     const QJsonObject variants = root.value(S("workspace_variants")).toObject();
     for (auto it = variants.begin(); it != variants.end() && m_variants.size() < 1024; ++it) {
@@ -93,14 +97,15 @@ void ShellSettings::save() const {
                                               {S("leader"), m_leader},
                                               {S("leader_style"), m_leaderStyle},
                                               {S("global_leader"), m_globalLeader},
+                                              {S("host_shortcuts"), m_hostShortcuts},
                                               {S("modifier_presets"), presets}}},
                      {S("seamless"), QJsonObject{{S("follow_remote_geometry"), m_followRemote}}},
                      {S("clipboard"), QJsonObject{{S("offer_local_copies"), m_localClipboardOffers},
                                                   {S("new_endpoints"), m_newEndpointClipboard}}},
                      {S("onboarding"), QJsonObject{{S("done_version"), m_onboardingDone}}},
                      {S("desktop"), QJsonObject{{S("tray_icon"), m_trayIcon}}}};
-    if (!m_displayMode.isEmpty())
-        root.insert(S("display"), QJsonObject{{S("mode"), m_displayMode}});
+    root.insert(S("display"), QJsonObject{{S("mode"), m_displayMode}, {S("fullscreen"), m_fullscreen},
+                                          {S("immersive"), m_immersive}});
     if (!variants.isEmpty())  // legacy entries not imported into remotewm-core yet
         root.insert(S("workspace_variants"), variants);
     QDir().mkpath(QFileInfo(m_path).absolutePath());
@@ -117,6 +122,9 @@ void ShellSettings::save() const {
         save();                             \
         emit changed();                     \
     }
+REMOTEWM_SETTER(setFullscreen, m_fullscreen, bool)
+REMOTEWM_SETTER(setImmersive, m_immersive, bool)
+REMOTEWM_SETTER(setHostShortcuts, m_hostShortcuts, bool)
 REMOTEWM_SETTER(setHighContrast, m_highContrast, bool)
 void ShellSettings::setDisplayMode(const QString& mode) {
     if ((mode != S("desktop") && mode != S("tiles")) || mode == m_displayMode)

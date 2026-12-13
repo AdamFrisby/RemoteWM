@@ -546,6 +546,20 @@ TEST(Desktop, AltTabWalksMruOrderAndCommitsWhenAltIsReleased) {
     EXPECT_EQ(r.desktop->activeWindowId(), "c");
 }
 
+TEST(Desktop, FullscreenDoesNotTapMetaOrStealF11) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
+    r.sync();
+    Spy launcher(r.desktop.get(), &DesktopController::launcherRequested);
+    r.chord({in::key::LeftGui}, in::key::F11);
+    EXPECT_TRUE(r.shell.fullscreen());
+    EXPECT_EQ(launcher.count(), 0);
+    EXPECT_TRUE(r.keysSent().isEmpty());
+    r.tap(in::key::F11);
+    EXPECT_EQ(r.keysSent(), (QStringList{"key:forge:down:F11:win=11", "key:forge:up:F11:win=11"}));
+    EXPECT_FALSE(r.desktop->rebind(0, "Meta+F11").isEmpty());
+}
+
 TEST(Desktop, WindowManagerShortcutsNeverReachARemoteOtherKeysDo) {
     Rig r;
     r.backend.addDesktopWindow("a", "forge", 11, {800, 600});

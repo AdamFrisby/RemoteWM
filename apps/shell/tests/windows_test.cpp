@@ -47,6 +47,30 @@ struct Ui {
 };
 }  // namespace
 
+TEST(Windows, FullscreenRoundTripKeepsWindowsAndRestoresGeometry) {
+    Ui ui(WindowManager::topologyFromScreens(false));
+    ASSERT_TRUE(ui.windows->start());
+    spin(50);
+    const auto list = ui.windows->displayWindows();
+    ASSERT_FALSE(list.isEmpty());
+    // Use an interior rectangle so the platform need not clamp the restored frame to the screen edge.
+    list.first()->setGeometry(50, 60, 650, 500);
+    spin(50);
+    const auto before = list.first()->geometry();
+    ASSERT_TRUE(ui.shell.invoke("view.fullscreen.toggle"));
+    spin(50);
+    EXPECT_EQ(list, ui.windows->displayWindows());
+    for (auto* window : list)
+        EXPECT_EQ(window->visibility(), QWindow::FullScreen);
+    ASSERT_TRUE(ui.shell.invoke("view.fullscreen.toggle"));
+    spin(50);
+    EXPECT_EQ(list.first()->geometry(), before);
+    ASSERT_TRUE(ui.shell.invoke("view.host"));
+    spin(50);
+    for (auto* window : list)
+        EXPECT_EQ(window->visibility(), QWindow::Minimized);
+}
+
 TEST(Windows, OneWindowPerDisplaySharingTheModels) {
     const L::Topology desk = *L::standardTopology("ultrawide-portraits");
     Ui ui(desk);

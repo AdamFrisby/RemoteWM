@@ -225,6 +225,7 @@ ShellController::ShellController(ShellBackend* backend, WorkspaceController* wor
     });
     if (settings)
         connect(settings, &ShellSettings::changed, this, [this] {
+            updateShortcutCapture();
             applyHoverSetting();
             m_presets.clear();
             syncSessions();
@@ -234,9 +235,12 @@ ShellController::ShellController(ShellBackend* backend, WorkspaceController* wor
             if (s == Qt::ApplicationActive)
                 return;
             // Keys released while another application has focus would otherwise stay down on the remote (§28.3).
-            execute(m_router.appDeactivated(nowNs()));
+            m_hostActive = true;
+            updateShortcutCapture();
+            releaseHeldInput();
+            m_swallowedMods.clear();
+            m_reservedKeys.clear();
             m_physMods = m_staleMods = 0;
-            updateLeaderState(nullptr);
         });
     applyHoverSetting();
     if (m_backend->shielded())
@@ -263,9 +267,39 @@ void ShellController::setLeaderTiming(std::uint64_t timeoutMs, std::uint64_t hud
     m_router.leader().setConfig(c);
 }
 
-void ShellController::setPlatformAdapter(remotewm::shell::QtInputPlatformAdapter* adapter, bool inhibitHostShortcuts) {
+void ShellController::setFullscreen(bool enabled) {
+    if (enabled == m_fullscreen)
+        return;
+    m_fullscreen = enabled;
+    if (m_adapter)
+        m_adapter->setFullscreen(enabled);
+    emit fullscreenChanged();
+    updateShortcutCapture();
+    emit inputOwnerChanged();
+}
+
+void ShellController::escapeToHost() {
+    m_hostActive = true;
+    updateShortcutCapture();
+    releaseHeldInput();
+    emit returnToHost();
+}
+
+void ShellController::updateShortcutCapture() {
+    if (!m_adapter)
+        return;
+    const bool remote = m_inputOwner == S("RemoteFocused") || m_inputOwner == S("RemoteExclusive");
+    const bool capture = !m_hostActive && !m_disableCapture && (m_fullscreen || m_windowedCapture) &&
+                         !(m_settings && m_settings->hostShortcuts()) && (m_desktop || remote);
+    if (capture != m_adapter->shortcutsInhibited())
+        (void)m_adapter->setSystemShortcutsInhibited(capture);
+}
+
+void ShellController::setPlatformAdapter(remotewm::shell::QtInputPlatformAdapter* adapter, bool windowedCapture,
+                                         bool disableCapture) {
     m_adapter = adapter;
-    m_inhibitHostShortcuts = inhibitHostShortcuts;
+    m_windowedCapture = windowedCapture;
+    m_disableCapture = disableCapture;
     if (m_adapter) {
         // The compositor activates, suspends or ends what was requested on its own schedule (Wayland).
         m_adapter->onStateChanged = [this] { emit inputOwnerChanged(); };
@@ -273,6 +307,7 @@ void ShellController::setPlatformAdapter(remotewm::shell::QtInputPlatformAdapter
             if (m_captured)
                 execute(m_router.exitExclusive(nowNs()));  // the compositor's escape: never show a stale capture
         };
+        updateShortcutCapture();
         m_adapter->onRelativeMotion = [this](double dx, double dy) { nativeRelativeMotion(dx, dy); };
     }
     emit inputOwnerChanged();
@@ -392,6 +427,8 @@ const std::vector<ShellController::CommandDef>& ShellController::commandDefs() c
         {S("input.hover_focus.toggle"), S("Hover focus (dwell) on / off"), S("Input"), {}},
         {S("input.modifiers.cycle"), S("Cycle modifier profile for this endpoint"), S("Input"), {}},
         {S("input.swap_command_ctrl.toggle"), S("Swap Command and Ctrl with Mac endpoints on / off"), S("Input"), {}},
+        {S("view.fullscreen.toggle"), S("Toggle fullscreen (Meta+F11)"), S("View"), {}},
+        {S("view.host"), S("Return to host (Ctrl+Alt+Home)"), S("View"), {}},
         {S("input.capabilities"), S("Show what the host lets the shell capture"), S("Input"), {}},
         {S("audio.follow_focus"), S("Audio follows focus"), S("Media & data"), {}},
         {S("audio.pin.toggle"), S("Pin focused audio"), S("Media & data"), {}},
@@ -486,9 +523,7 @@ bool ShellController::setMode(const QString& mode) {
     m_uiDisplay = -1;
     m_backend->setSeamlessActive(desktop);  // per-window streams run while their windows are shown
     syncTarget();
-    if (m_adapter && m_inhibitHostShortcuts && desktop != m_adapter->shortcutsInhibited() &&
-        m_inputOwner != S("RemoteFocused") && m_inputOwner != S("RemoteExclusive"))
-        (void)m_adapter->setSystemShortcutsInhibited(desktop);  // the desktop's own shortcuts need the keys too
+    updateShortcutCapture();
     emit modeChanged();
     emit uiChanged();
     emit inputOwnerChanged();
@@ -504,6 +539,7 @@ void ShellController::setDesktopUiActive(bool active) {
 }
 
 void ShellController::releaseHeldInput() {
+    m_pendingMeta.reset();
     // Modifiers still held back were never sent: there is nothing to release for them on the remote.
     for (const DeferredKey& d : m_deferredMods)
         m_swallowedMods.insert(d.ev.usage);
@@ -658,6 +694,14 @@ bool ShellController::runShellCommand(const QString& id, const QVariantMap& args
         }
         return ok;
     };
+    if (id == S("view.fullscreen.toggle")) {
+        setFullscreen(!m_fullscreen);
+        return true;
+    }
+    if (id == S("view.host")) {
+        escapeToHost();
+        return true;
+    }
     if (id == S("workspace.overview")) {
         closeAllExcept(nullptr);
         setView(m_view == S("overview") ? S("workspace") : S("overview"));
@@ -1200,6 +1244,9 @@ void ShellController::execute(const in::Actions& actions) {
             }
             invoke(QString::fromStdString(c->command.id), args);
         } else if (const auto* t = std::get_if<in::TargetChanged>(&action)) {
+            if (m_pendingMeta)
+                m_reservedKeys.insert(m_pendingMeta->ev.usage);
+            m_pendingMeta.reset();
             const QString session = t->current ? idString(*t->current) : QString();
             m_targetEndpoint = endpointForSession(session);
             m_staleMods = m_physMods;  // the new target never saw these go down
@@ -1220,13 +1267,7 @@ void ShellController::execute(const in::Actions& actions) {
             const in::Ownership owner = m_router.ownership().state;
             m_inputOwner = S(in::toString(owner));
             ownerChanged = true;
-            if (m_adapter && m_inhibitHostShortcuts) {
-                // Desktop mode keeps host shortcuts inhibited throughout: Alt+Tab, Meta+… are its own.
-                const bool remote =
-                    m_desktop || owner == in::Ownership::RemoteFocused || owner == in::Ownership::RemoteExclusive;
-                if (remote != m_adapter->shortcutsInhibited())
-                    (void)m_adapter->setSystemShortcutsInhibited(remote);
-            }
+            updateShortcutCapture();
         } else if (const auto* pc = std::get_if<in::PointerCaptureChanged>(&action)) {
             bool captured = pc->captured, relative = pc->captured && pc->mode == in::PointerMode::Relative;
             if (m_adapter) {
@@ -1361,12 +1402,17 @@ QString ShellController::leaderSequence() const {
         .toString(QKeySequence::PortableText);
 }
 
+bool ShellController::reservedChord(in::KeyChord chord) {
+    return chord == in::KeyChord{in::key::F11, in::ModSuper} ||
+           chord == in::KeyChord{in::key::Home, in::ModCtrl | in::ModAlt};
+}
+
 bool ShellController::setLeaderSequence(const QString& sequence) {
     const QKeySequence seq = QKeySequence::fromString(sequence, QKeySequence::PortableText);
     if (seq.count() != 1)
         return false;
     const in::KeyChord chord = remotewm::shell::chordFromQt(seq[0].key(), seq[0].keyboardModifiers());
-    if (chord.key == in::kNoUsage)
+    if (chord.key == in::kNoUsage || reservedChord(chord))
         return false;
     setLeaderChord(chord);
     return true;
@@ -1440,6 +1486,33 @@ void ShellController::enterLeader() {
 // ---------------- keys ----------------
 
 bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text) {
+    // These two actions work even during pointer capture or while a local panel owns the keyboard.
+    // Consume the complete keystroke, including repeats and releases after the modifier has gone up.
+    if (m_reservedKeys.contains(rawEv.usage)) {
+        if (!rawEv.pressed)
+            m_physMods &= ~in::modifierBitFor(rawEv.usage);
+        if (!rawEv.repeat)
+            m_reservedKeys.remove(rawEv.usage);
+        if (!rawEv.pressed || rawEv.repeat)
+            return true;
+    }
+    const in::KeyChord shortcut{rawEv.usage, (rawEv.modifiers | (m_physMods & in::ModSuper)) & in::kChordModMask};
+    if (rawEv.pressed && reservedChord(shortcut)) {
+        if (!rawEv.repeat) {
+            m_reservedKeys.insert(rawEv.usage);
+            if (rawEv.usage == in::key::Home) {
+                escapeToHost();
+            } else if (!m_backend->shielded()) {
+                if (m_pendingMeta) {
+                    m_reservedKeys.insert(m_pendingMeta->ev.usage);
+                    m_pendingMeta.reset();
+                    m_physMods &= ~in::ModSuper;
+                }
+                setFullscreen(!m_fullscreen);
+            }
+        }
+        return true;
+    }
     if (qtKey == Qt::Key_V && m_pasteShortcut && (!rawEv.pressed || rawEv.repeat)) {
         if (!rawEv.pressed) m_pasteShortcut = false;
         return true;
@@ -1492,6 +1565,19 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
     // Desktop mode: the window manager sees keys first. Its shortcuts never reach a remote; the Leader, native text
     // entry, the shell's own dialogs and exclusive capture take precedence over it.
     const bool wm = m_desktop && m_desktopHooks && !m_router.leader().pending() && !shellUiActive() && !m_captured;
+    // Delay Meta until the next key distinguishes a shell toggle from a tap or a remote chord.
+    if (ownBit == in::ModSuper && rawEv.pressed && !rawEv.repeat) {
+        m_pendingMeta = DeferredKey{rawEv, qtKey, qtModifiers};
+        return true;
+    }
+    if (m_pendingMeta && ownBit == in::ModSuper && rawEv.repeat)
+        return true;
+    if (m_pendingMeta) {
+        const auto meta = *m_pendingMeta;
+        m_pendingMeta.reset();
+        if (!wm || !m_desktopHooks->desktopKey(meta.ev, meta.qtKey, meta.qtModifiers))
+            routeKey(meta.ev, meta.qtKey, meta.qtModifiers, {});
+    }
     if (!wm) {
         flushDeferredModifiers();
         m_swallowedMods.clear();
@@ -1541,6 +1627,11 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
 }
 
 void ShellController::flushDeferredModifiers() {
+    if (m_pendingMeta && (!m_desktop || m_captured)) {
+        const auto meta = *m_pendingMeta;
+        m_pendingMeta.reset();
+        routeKey(meta.ev, meta.qtKey, meta.qtModifiers, {});
+    }
     if (m_deferredMods.empty())
         return;
     const std::vector<DeferredKey> held = std::move(m_deferredMods);
@@ -1641,6 +1732,10 @@ bool ShellController::eventFilter(QObject* watched, QEvent* event) {
                     setUiDisplay(display.toInt());
             } else if (m_adapter && window->property("remotewmWindowId").isValid()) {
                 m_adapter->setWindow(window);
+            }
+            if (display.isValid() || window->property("remotewmWindowId").isValid()) {
+                m_hostActive = false;
+                updateShortcutCapture();
             }
             return false;
         }

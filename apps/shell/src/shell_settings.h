@@ -13,6 +13,8 @@
 
 class ShellSettings : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool hostShortcuts READ hostShortcuts WRITE setHostShortcuts NOTIFY changed)
+    Q_PROPERTY(bool immersive READ immersive WRITE setImmersive NOTIFY changed)
     Q_PROPERTY(bool highContrast READ highContrast WRITE setHighContrast NOTIFY changed)
     Q_PROPERTY(bool reducedMotion READ reducedMotion WRITE setReducedMotion NOTIFY changed)
     Q_PROPERTY(double textScale READ textScale WRITE setTextScale NOTIFY changed)
@@ -52,6 +54,12 @@ public:
     void setLocalClipboardOffers(bool v);
     // The display mode last used ("desktop" | "tiles"; "" = never chosen). remotewm-shell starts in it when --mode is
     // not given; with neither, desktop mode is the default (ADR 0011).
+    bool fullscreen() const { return m_fullscreen; }
+    void setFullscreen(bool v);
+    bool immersive() const { return m_immersive; }
+    void setImmersive(bool v);
+    bool hostShortcuts() const { return m_hostShortcuts; }
+    void setHostShortcuts(bool v);
     QString displayMode() const { return m_displayMode; }
     void setDisplayMode(const QString& mode);
 
@@ -101,6 +109,7 @@ private:
     bool m_highContrast = false, m_reducedMotion = false, m_largeTarget = false, m_hoverFocus = false,
          m_swapCommandCtrl = true, m_followRemote = false, m_localClipboardOffers = true;
     double m_textScale = 1.0;
+    bool m_fullscreen = false, m_immersive = false, m_hostShortcuts = false;
     QString m_displayMode;
     QString m_leader, m_leaderStyle, m_newEndpointClipboard = QStringLiteral("zone");
     bool m_globalLeader = true, m_trayIcon = true;

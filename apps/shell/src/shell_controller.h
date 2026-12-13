@@ -45,6 +45,7 @@ public:
 class ShellController : public QObject {
     Q_OBJECT
     // Display mode: "tiles" (the tile workspace) | "desktop" (window manager for remote windows, ADR 0010).
+    Q_PROPERTY(bool fullscreen READ fullscreen WRITE setFullscreen NOTIFY fullscreenChanged)
     Q_PROPERTY(QString mode READ mode NOTIFY modeChanged)
     Q_PROPERTY(bool desktopMode READ desktopMode NOTIFY modeChanged)
     Q_PROPERTY(QString view READ view NOTIFY uiChanged)  // "workspace" | "overview"
@@ -122,8 +123,10 @@ public:
     bool seamless() const { return m_seamless; }
     QString mode() const { return m_desktop ? QStringLiteral("desktop") : QStringLiteral("tiles"); }
     bool desktopMode() const { return m_desktop; }
-    // Switches the display mode ("tiles" | "desktop"). Input focus is dropped; the window manager rebuilds the
-    // per-display windows on modeChanged().
+    bool fullscreen() const { return m_fullscreen; }
+    void setFullscreen(bool enabled);
+    static bool reservedChord(remotewm::input::KeyChord chord);
+    // Switches the display mode and rebuilds the per-display windows.
     Q_INVOKABLE bool setMode(const QString& mode);
     void setFilePasteHandler(std::function<bool(const QString&)> handler) { m_filePaste = std::move(handler); }
     void setDesktopHooks(DesktopHooks* hooks) { m_desktopHooks = hooks; }
@@ -157,7 +160,7 @@ public:
     remotewm::input::KeyChord leaderChord() const { return m_router.leader().config().leader; }
     void setLeaderTiming(std::uint64_t timeoutMs, std::uint64_t hudDelayMs);
     // Platform adapter for grabs/capture (nullptr in tests: grabs are then logical only).
-    void setPlatformAdapter(remotewm::shell::QtInputPlatformAdapter* adapter, bool inhibitHostShortcuts);
+    void setPlatformAdapter(remotewm::shell::QtInputPlatformAdapter* adapter, bool windowedCapture, bool disableCapture);
     void nativeRelativeMotion(double dx, double dy);  // relative motion from the platform's pointer lock
     void setFollowWindowActivation(bool follow) { m_followActivation = follow; }
     Q_INVOKABLE void setUiDisplay(int displayIndex);
@@ -195,6 +198,8 @@ public:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 signals:
+    void fullscreenChanged();
+    void returnToHost();
     void modeChanged();
     // A key press was forwarded to this remote window (desktop mode: "shared with <name>" notice).
     void windowKeySent(const QString& windowId);
@@ -246,7 +251,9 @@ private:
     ShellSettings* m_settings;
     mutable remotewm::input::InputRouter m_router;  // leader()/hover() accessors are non-const in the library
     remotewm::shell::QtInputPlatformAdapter* m_adapter = nullptr;
-    bool m_inhibitHostShortcuts = false;
+    void updateShortcutCapture();
+    void escapeToHost();
+    bool m_fullscreen = false, m_windowedCapture = false, m_disableCapture = false, m_hostActive = false;
     QElapsedTimer m_clock;
     QTimer m_tick;
     bool m_hud = false, m_leaderPending = false;
@@ -254,6 +261,8 @@ private:
         remotewm::input::KeyEvent ev;
         int qtKey = 0, qtModifiers = 0;
     };
+    std::optional<DeferredKey> m_pendingMeta;
+    QSet<quint32> m_reservedKeys;
     bool routeKey(const remotewm::input::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text);
     std::vector<DeferredKey> m_deferredMods;  // modifier presses not yet sent: they may start a WM shortcut
     QSet<quint32> m_swallowedMods;            // modifier usages whose press a WM shortcut used up (release too)

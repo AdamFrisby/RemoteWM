@@ -61,6 +61,19 @@ struct Rig {
 };
 }  // namespace
 
+TEST(ShellSettings, DisplayAndHostPreferencesSurviveRestart) {
+    QTemporaryDir dir;
+    const auto path = dir.filePath("shell.json");
+    ShellSettings settings(path);
+    settings.setFullscreen(true);
+    settings.setImmersive(true);
+    settings.setHostShortcuts(true);
+    const ShellSettings restored(path);
+    EXPECT_TRUE(restored.fullscreen());
+    EXPECT_TRUE(restored.immersive());
+    EXPECT_TRUE(restored.hostShortcuts());
+}
+
 TEST(Onboarding, SettingsKeepLeaderClipboardDefaultAndSetupState) {
     QTemporaryDir dir;
     const QString path = dir.filePath(QStringLiteral("shell.json"));

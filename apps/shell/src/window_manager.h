@@ -24,7 +24,6 @@ class WindowManager : public QObject {
     Q_OBJECT
 public:
     struct Options {
-        bool fullscreen = false;  // frameless full-screen window per display (full-screen application mode)
         bool fill = false;  // cover each display without asking the platform for full-screen state (headless rendering)
         bool primaryOnly = false;  // only the primary display takes part (the layout collapses onto it)
         QSize size;                // windowed mode: size of the primary display's window
@@ -56,6 +55,12 @@ private:
         QPointer<QQuickWindow> window;
     };
     void syncWindows();
+    void applyFullscreen();
+    struct WindowedState {
+        QRect geometry;
+        bool maximised;
+    };
+    QHash<QString, WindowedState> m_windowed;
     void modeChanged();  // tiles <-> desktop: the per-display windows are rebuilt from the other component
     void screensChanged();
     void watchScreen(QScreen* s);

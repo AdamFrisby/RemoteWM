@@ -38,6 +38,13 @@ WindowManager::WindowManager(QQmlEngine* engine, WorkspaceController* workspace,
     m_component.loadFromModule("RemoteWM.Shell", "DisplayWindow");
     m_desktop = shell->desktopMode();
     connect(workspace, &WorkspaceController::topologyApplied, this, &WindowManager::syncWindows);
+    connect(shell, &ShellController::fullscreenChanged, this, &WindowManager::applyFullscreen);
+    connect(shell, &ShellController::returnToHost, this, [] {
+        for (QWindow* window : QGuiApplication::topLevelWindows())
+            if (window->isVisible() && (window->property("remotewmDisplayIndex").isValid() ||
+                                        window->property("remotewmWindowId").isValid()))
+                window->showMinimized();
+    });
     connect(shell, &ShellController::modeChanged, this, &WindowManager::modeChanged);
 }
 
@@ -190,7 +197,7 @@ QQuickWindow* WindowManager::createWindow(int displayIndex) {
         m_desktopComponent.loadFromModule("RemoteWM.Shell", "DesktopWindow");
     QObject* obj = component.createWithInitialProperties(
         {{S("displayIndex"), displayIndex},
-         {S("fullscreenMode"), m_options.fullscreen || m_options.fill || m_simulated}},
+         {S("fullscreenMode"), m_options.fill || m_simulated}},
         m_engine->rootContext());
     auto* w = qobject_cast<QQuickWindow*>(obj);
     if (!w) {
@@ -227,6 +234,30 @@ bool WindowManager::eventFilter(QObject* watched, QEvent* event) {
     return false;
 }
 
+void WindowManager::applyFullscreen() {
+    if (m_simulated || m_options.fill)
+        return;
+    for (const auto& entry : m_entries) {
+        auto* window = entry.window.data();
+        if (!window)
+            continue;
+        const int index = window->property("displayIndex").toInt();
+        if (m_shell->fullscreen()) {
+            m_windowed.insert(entry.key, {window->geometry(), window->visibility() == QWindow::Maximized});
+            // Qt removes decorations in fullscreen. Changing flags on a live window can recreate its surface.
+            placeWindow(window, index, false);
+        } else {
+            const auto saved = m_windowed.take(entry.key);
+            window->showNormal();
+            if (saved.geometry.isValid())
+                window->setGeometry(saved.geometry);
+            placeWindow(window, index, !saved.geometry.isValid());
+            if (saved.maximised)
+                window->showMaximized();
+        }
+    }
+}
+
 void WindowManager::placeWindow(QQuickWindow* w, int displayIndex, bool fresh) {
     const L::DisplayInfo& d = m_workspace->topology().displays[static_cast<std::size_t>(displayIndex)];
     w->setProperty("displayIndex", displayIndex);
@@ -258,8 +289,9 @@ void WindowManager::placeWindow(QQuickWindow* w, int displayIndex, bool fresh) {
         w->setGeometry(screen ? screen->geometry() : display);
         if (!w->isVisible())
             w->show();
-    } else if (m_options.fullscreen) {
-        w->setGeometry(screen ? screen->geometry() : display);
+    } else if (m_shell->fullscreen()) {
+        if (fresh || !screen)
+            w->setGeometry(screen ? screen->geometry() : display);
         if (w->visibility() != QWindow::FullScreen)
             w->showFullScreen();
     } else if (fresh) {

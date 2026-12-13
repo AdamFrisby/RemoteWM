@@ -2419,6 +2419,8 @@ QString DesktopController::rebind(int index, const QString& sequence) {
     const auto chord = remotewm::shell::chordFromQt(keys[0].key(), keys[0].keyboardModifiers());
     if (chord.key == in::kNoUsage || !chord.mods)
         return S("Choose a key with a modifier.");
+    if (ShellController::reservedChord(chord))
+        return S("Reserved for fullscreen or returning to the host.");
     const auto leader = m_shell->leaderChord();
     if (chord.key == leader.key && chord.mods == leader.mods)
         return S("This shortcut is the Leader.");

@@ -59,6 +59,7 @@ public:
     Status setSystemShortcutsInhibited(bool inhibited) override;
     Status setPointerCaptured(bool captured, bool relative) override;
 
+    void setFullscreen(bool enabled) { m_fullscreen = enabled; }
     bool shortcutsInhibited() const { return m_inhibited; }  // requested and accepted by the platform
     // In effect right now. X11: same as shortcutsInhibited(); Wayland: the compositor sent `active`.
     bool shortcutsInhibitActive() const;

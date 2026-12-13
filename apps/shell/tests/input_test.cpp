@@ -62,6 +62,31 @@ struct Rig {
 };
 }  // namespace
 
+TEST(Input, FullscreenLeavesF11ForTheTargetAndEscapeReleasesCapture) {
+    Rig r;
+    ASSERT_TRUE(r.shell->invoke("input.capture.toggle"));
+    r.key(in::key::LeftGui, true);
+    r.key(in::key::F11, true);
+    r.key(in::key::F11, true, true);
+    r.key(in::key::LeftGui, false);
+    r.key(in::key::F11, false);
+    EXPECT_TRUE(r.shell->fullscreen());
+    EXPECT_TRUE(r.keys("a").isEmpty());
+    r.tap(in::key::F11);
+    EXPECT_EQ(r.keys("a"), (QStringList{"key:a:down:F11", "key:a:up:F11"}));
+    r.tap(in::key::LeftGui);
+    EXPECT_EQ(r.keys("a").size(), 4);
+    Spy escaped(r.shell.get(), &ShellController::returnToHost);
+    r.key(in::key::LeftCtrl, true);
+    r.key(in::key::LeftAlt, true);
+    r.tap(in::key::Home);
+    EXPECT_EQ(escaped.count(), 1);
+    EXPECT_FALSE(r.shell->pointerCaptured());
+    EXPECT_FALSE(r.keys("a").join(" ").contains("Home"));
+    EXPECT_FALSE(r.shell->setLeaderSequence("Ctrl+Alt+Home"));
+    EXPECT_FALSE(r.shell->setLeaderSequence("Meta+F11"));
+}
+
 TEST(Input, KeysReachOnlyTheFocusedSessionAsRouterActions) {
     Rig r;
     ASSERT_EQ(r.shell->inputOwner(), "RemoteFocused");  // initial focus: first tile, session eligible

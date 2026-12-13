@@ -658,6 +658,8 @@ int main(int argc, char** argv) {
         opt("socket", "remotewm-core socket path (default: $REMOTEWM_CORE_SOCKET or the runtime dir).", "path");
     QCommandLineOption ringOpt = opt(
         "demo-ring", "With --demo: show this shared-memory frame ring in the first tile (renderer test).", "shm-name");
+    QCommandLineOption windowedOpt = opt("windowed", "Start windowed even if fullscreen was saved.");
+    QCommandLineOption immersiveOpt = opt("immersive", "Start in fullscreen Desktop mode.");
     QCommandLineOption fullOpt = opt("fullscreen",
                                      "Full-screen application mode: one frameless full-screen window per display; host "
                                      "shortcuts are inhibited while a remote owns input (if the platform allows).");
@@ -697,7 +699,7 @@ int main(int argc, char** argv) {
     QCommandLineOption noTrayOpt = opt("no-tray", "No system tray icon.");
     QCommandLineOption newInstanceOpt =
         opt("new-instance", "Run even when another remotewm-shell of this user is running (tests).");
-    cli.addOptions({modeOpt,     demoOpt,   shotOpt,       afterOpt,  scriptOpt,    sizeOpt,
+    cli.addOptions({windowedOpt, immersiveOpt, modeOpt,     demoOpt,   shotOpt,       afterOpt,  scriptOpt,    sizeOpt,
                     leaderOpt,   socketOpt, ringOpt,       fullOpt,   displaysOpt,  topologyOpt,
                     debounceOpt, configOpt, contrastOpt,   motionOpt, textScaleOpt, hoverOpt,
                     grabOpt,     noGrabOpt, onboardingOpt, reportOpt, noTrayOpt,    newInstanceOpt, openOpt});
@@ -802,11 +804,19 @@ int main(int argc, char** argv) {
         std::chrono::milliseconds(std::max(6000, 4 * qBound(0, cli.value(debounceOpt).toInt(), 10000)))});
     QObject::connect(&workspace, &WorkspaceController::notification, &backend, &ShellBackend::notification);
     ShellController shell(&backend, &workspace, &settings);
+    if (cli.isSet(windowedOpt) && (cli.isSet(fullOpt) || cli.isSet(immersiveOpt))) {
+        std::fprintf(stderr, "remotewm-shell: --windowed conflicts with --fullscreen and --immersive\n");
+        return 2;
+    }
+    const bool immersive = cli.isSet(immersiveOpt) || (!cli.isSet(windowedOpt) && settings.immersive());
+    shell.setFullscreen(!cli.isSet(windowedOpt) && (immersive || cli.isSet(fullOpt) || settings.fullscreen()));
+    QObject::connect(&shell, &ShellController::fullscreenChanged, &settings,
+                     [&settings, &shell] { settings.setFullscreen(shell.fullscreen()); });
     if (cli.isSet(leaderOpt)) {
         const QKeySequence seq = QKeySequence::fromString(cli.value(leaderOpt), QKeySequence::PortableText);
         const in::KeyChord chord =
             seq.count() == 1 ? remotewm::shell::chordFromQt(seq[0].key(), seq[0].keyboardModifiers()) : in::KeyChord{};
-        if (chord.key == in::kNoUsage) {
+        if (chord.key == in::kNoUsage || ShellController::reservedChord(chord)) {
             std::fprintf(stderr, "remotewm-shell: invalid --leader chord\n");
             return 2;
         }
@@ -818,6 +828,7 @@ int main(int argc, char** argv) {
     // --mode wins; otherwise the mode used last (shell settings), else desktop mode. Screenshots and the demo
     // keep no settings file, so without --mode they start in desktop mode too.
     const QString mode = cli.isSet(modeOpt)                  ? cli.value(modeOpt).toLower()
+                         : immersive                          ? QStringLiteral("desktop")
                          : !settings.displayMode().isEmpty() ? settings.displayMode()
                                                              : QStringLiteral("desktop");
     if (mode != QLatin1String("tiles") && mode != QLatin1String("desktop")) {
@@ -840,8 +851,7 @@ int main(int argc, char** argv) {
     shell.setMode(mode);
     QObject::connect(&shell, &ShellController::modeChanged, &settings,
                      [&settings, &shell] { settings.setDisplayMode(shell.mode()); });
-    const bool fullscreen = cli.isSet(fullOpt);
-    remotewm::shell::QtInputPlatformAdapter adapter(fullscreen);
+    remotewm::shell::QtInputPlatformAdapter adapter(shell.fullscreen());
     // Host shortcuts (Alt+Tab, Meta, Alt+F4) reach a focused remote: on Wayland the compositor decides per window
     // (keyboard-shortcuts-inhibit; KWin grants it, and its own escape shortcut stays), so it is requested in windowed
     // mode too. On X11 only in full-screen mode: there it is a real keyboard grab. Windows (ADR 0016): the low-level
@@ -849,8 +859,7 @@ int main(int argc, char** argv) {
     const bool waylandSession = QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
     const bool windowsSession = QGuiApplication::platformName() == QLatin1String("windows");
     shell.setPlatformAdapter(
-        &adapter, (fullscreen || cli.isSet(grabOpt) || ((waylandSession || windowsSession) && !screenshotMode)) &&
-                      !cli.isSet(noGrabOpt));
+        &adapter, cli.isSet(grabOpt) || ((waylandSession || windowsSession) && !screenshotMode), cli.isSet(noGrabOpt));
     shell.setFollowWindowActivation(!screenshotMode);
     app.installEventFilter(&shell);
 
@@ -877,7 +886,6 @@ int main(int argc, char** argv) {
     }
 
     WindowManager::Options wopts;
-    wopts.fullscreen = fullscreen;
     wopts.primaryOnly = cli.value(displaysOpt) == QLatin1String("primary");
     wopts.size = size;
     wopts.fill = screenshotMode;
