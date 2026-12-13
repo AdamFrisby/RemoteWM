@@ -87,8 +87,11 @@ scripts/demo.sh shell --mode desktop
 ```
 
 The Docker demo starts five containerised RDP and VNC endpoints. Use **Ctrl+Space** as the Leader key, then **1–5**
-to focus an endpoint or **E** to review its identity. Pass `--mode tiles` to try the tiled workspace. On
-Wayland, use `--fullscreen` if you want system shortcuts such as **Alt+Tab** to reach the focused remote.
+to focus an endpoint or **E** to review its identity. Pass `--mode tiles` to try the tiled workspace.
+
+Use **Meta+F11** for fullscreen and **Ctrl+Alt+Home** to return to the host. Plain **F11** goes to the focused
+app. [Shell preferences](apps/shell/README.md#fullscreen-and-login) cover immersive startup, shortcut routing,
+light and dark themes, accent colours and optional matching for newly launched Linux apps.
 
 After closing the shell, run `scripts/demo.sh down` to stop the demo and `scripts/endpoints.sh down` to
 stop its endpoint containers. The demo uses isolated state and an unprotected development vault. Use it

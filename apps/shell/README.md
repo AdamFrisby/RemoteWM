@@ -20,7 +20,8 @@ through `remotewm::input::InputRouter`, and everything else is reached only thro
 | *(none)* | Connects to `remotewm-core` (`--socket <path>`, else `$REMOTEWM_CORE_SOCKET`, else the runtime dir). Reconnects automatically; while core is away nothing is shown as live and no input is forwarded. |
 | `--demo` | Built-in demo backend: 7 fake endpoints, 3 workspaces saved for the displays present at start, animated test surfaces. Nothing is persisted. |
 | `--demo-ring /shm-name` | With `--demo`: the first tile shows a real shared-memory frame ring. |
-| `--fullscreen` | One frameless full-screen window per display; asks the platform to inhibit host shortcuts while a remote owns input (on Wayland this is also done in windowed mode, see Desktop integration). |
+| `--fullscreen` / `--windowed` | Override the saved window state for this launch. One window covers each participating display in fullscreen. |
+| `--immersive` | Start in fullscreen Desktop mode. An explicit `--mode` still takes priority. |
 | `--onboarding` | Open the first-run setup (also opens by itself until it was finished once; palette: "Set up RemoteWM"). |
 | `--report-problem` | Open "Report a problem" (palette: same name). |
 | `--no-tray` / `--new-instance` | No tray icon / run even when another `remotewm-shell` of this user runs (tests; otherwise the second start hands its request to the first). |
@@ -29,7 +30,7 @@ through `remotewm::input::InputRouter`, and everything else is reached only thro
 | `--topology <name\|file.json>` | Simulate a display arrangement (`laptop`, `dual-4k`, `ultrawide-only`, `ultrawide-portraits`, `laptop-external`, … or `remotewm::layout` topology JSON) instead of the real screens. |
 | `--debounce-ms N` | Display hot-plug settle time (default 1500). |
 | `--leader <chord>` | Leader chord, e.g. `Ctrl+Space` (default) or `F13`. |
-| `--inhibit-shortcuts` / `--no-inhibit-shortcuts` | Force host-shortcut inhibition on or off. |
+| `--inhibit-shortcuts` / `--no-inhibit-shortcuts` | Request capture in windowed mode too, or disable it entirely. The host-first preference also disables capture. |
 | `--hover-focus` | Hover focus with dwell (default is click to focus). |
 | `--high-contrast`, `--reduced-motion`, `--text-scale F` | Accessibility options; also in the palette. |
 | `--config <path>` | Settings file (default `$XDG_CONFIG_HOME/remotewm/shell.json`; not used with `--demo` / `--screenshot` unless given). |
@@ -83,6 +84,44 @@ snapping left or right. Compact controls keep local minimise and move the other 
 On Windows Hosts that advertise app audio control, this menu can also mute or unmute the window's process
 on the Host's default playback device. The change affects everyone listening there. Apps that play audio
 in a separate process may have no matching session.
+
+### Fullscreen and login
+
+Use **Meta+F11** to toggle fullscreen on all participating displays. **F11** still reaches the focused
+application. The shell remembers changes made from the keyboard, the command palette or **Settings → General**.
+The palette also has **Toggle fullscreen** for desktops that reserve the key combination.
+
+For a dedicated desktop, enable **Immersive startup** and **Start shell at login** in General. These are independent
+choices. Immersive startup always opens the shell in fullscreen Desktop mode, even if you switched to Tiles or
+left fullscreen before quitting. Use `remotewm-shell --windowed` to override this once. Use `--displays primary`
+to leave other monitors free.
+
+**Ctrl+Alt+Home** releases held input and pointer capture, gives system shortcuts back to the host and minimises
+the shell windows. Choose RemoteWM again from the host to resume. This also works during exclusive capture.
+The shortcut depends on the host delivering the keys to RemoteWM. **Leader then Esc** releases held input
+without minimising.
+
+### Choose where shortcuts go
+
+In **Settings → Shortcuts**, click the destination next to any Desktop binding to switch between **RemoteWM**
+and **Guest**. Sending a tap of Meta to the guest is a separate option. Tiles already sends system shortcuts to
+the focused remote when the host allows capture. The Leader stays local in either mode.
+
+Enable **Let the host handle system shortcuts first** to stop asking for shortcut capture in both modes.
+Wayland and X11 apply this choice to the whole window. Windows also offers a separate exception for
+**Alt+Tab** and **Alt+Shift+Tab**. The host can reserve some shortcuts regardless of these settings.
+
+### Personalise the shell
+
+In **Settings → Appearance**, select **Dark**, **Light** or **System** and an accent colour. The system
+accent uses the local highlight hue with an adjusted lightness for contrast. The default is dark with amber
+highlights. Machine badges keep their own colours.
+
+**Match new Linux apps** is off by default. When enabled, the shell sends its current light or dark mode
+with catalogue launches for Linux endpoints. An updated Linux seamless agent selects the corresponding
+GTK Adwaita variant for the new process only. Existing instances, applications that ignore GTK theme
+overrides, older agents and other operating systems may keep their usual appearance. The setting leaves
+the remote desktop preferences alone. Accent colours stay local.
 
 ### Open a local file or link on another machine
 
@@ -173,9 +212,9 @@ does not enrol a computer or establish trust.
   one-shot KWin script (`org.kde.KWin /Scripting`, allowed for unsandboxed applications). While a remote has the keyboard and the compositor honours
   the shortcut inhibition, the compositor does not fire global shortcuts: the key reaches the shell as usual.
   State: palette › "Show what the host lets the shell capture".
-- **Host shortcuts reach the remote** (Alt+Tab, Meta, Alt+F4): `zwp_keyboard_shortcuts_inhibit` is requested
-  whenever a remote owns input, in windowed mode too on Wayland (`--no-inhibit-shortcuts` turns it off). KWin grants
-  it without asking and keeps its own escape (Meta+Shift+Esc); the Leader always stays local.
+- **Host shortcuts** such as Alt+Tab, Meta and Alt+F4 can reach RemoteWM even in a window. Desktop mode uses
+  its shortcut preferences. Tiles forwards the keys while a remote owns input. KWin keeps Meta+Shift+Esc
+  available to restore the compositor shortcuts.
 - **Tray** (`platform/tray_icon.*`, StatusNotifierItem through Qt): status ("2 of 3 machines live · 1 needs
   attention"), Show, Connect ▸ per machine, Command palette, Set up, Report a problem, Quit. With a tray, closing the
   window keeps RemoteWM running (setting `desktop.tray_icon`, `--no-tray`).
@@ -341,6 +380,7 @@ Leader bindings, the palette, on-screen buttons and commands forwarded by remote
 
 | Platform | Host shortcuts while a remote owns input | Pointer capture | Global shortcuts |
 |---|---|---|---|
+| Windows | Foreground RemoteWM window only. Ctrl+Alt+Delete and Win+L stay with Windows. | Yes | See Windows controller |
 | X11 (xcb) | Inhibited with a keyboard grab when requested (`--fullscreen` or `--inhibit-shortcuts`) | Yes (pointer grab) | No |
 | Wayland | Inhibited with `keyboard-shortcuts-inhibit` when requested and **when the compositor advertises and grants it** | `pointer-constraints` lock + `relative-pointer` (confinement when the endpoint has no relative mode), when advertised | No |
 | offscreen | No | No | No |
@@ -354,10 +394,9 @@ Qt 6.10 has no API for these protocols, so the shell speaks them itself on Qt's 
 `input.capabilities` shows each protocol as *not available* (with the missing interface name), *available*,
 *requested, not in effect* or *active*.
 
-- **Shortcut inhibition** (`zwp_keyboard_shortcuts_inhibit_manager_v1`). Requested only while a remote endpoint owns
-  input *and* the shell window has focus. The inhibitor is destroyed in Leader mode, while local UI (palette,
-  overview, …) is open, under the shield and when the window loses focus, so compositor shortcuts work again in all
-  of those. The compositor decides whether the request takes effect and tells the shell (`active` / `inactive`);
+- **Shortcut inhibition** (`zwp_keyboard_shortcuts_inhibit_manager_v1`). Desktop requests it for the focused
+  shell window so its own bindings work even without an active guest. Tiles requests it while a remote owns input.
+  Leaving the application releases the request. The compositor decides whether the request takes effect and tells the shell (`active` / `inactive`);
   until then the state reads *requested, not in effect* and the capability is reported as absent.
   KWin grants it at once, without a prompt or indicator, to the focused window (verified with KWin 6.6.6). GNOME
   Shell is documented to ask the user the first time and to keep its own shortcut for restoring compositor
