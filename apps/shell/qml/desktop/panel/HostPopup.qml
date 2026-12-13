@@ -50,7 +50,7 @@ PanelPopup {
                 width: 30; height: 30; radius: 7; y: 2
                 color: pop.online ? pop.hostColor : "transparent"
                 border.width: pop.online ? 0 : 2; border.color: pop.hostColor
-                Text { anchors.centerIn: parent; text: PanelFormat.initial(pop.host ? pop.host.endpointName : ""); color: pop.online ? Theme.textOnAccent : pop.hostColor; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true }
+                Text { anchors.centerIn: parent; text: PanelFormat.initial(pop.host ? pop.host.endpointName : ""); color: pop.online ? Theme.inkOn(parent.color) : pop.hostColor; font.family: Theme.sans; font.pixelSize: Theme.fMd; font.bold: true }
             }
             Column {
                 anchors.left: badge.right; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter

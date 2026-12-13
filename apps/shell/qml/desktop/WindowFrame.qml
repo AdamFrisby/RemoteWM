@@ -119,8 +119,8 @@ Item {
                 objectName: "hostChip"
                 anchors.verticalCenter: parent.verticalCenter
                 height: 18; width: hostName.implicitWidth + 12; radius: 4
-                color: frame.active ? frame.host : Theme.alpha(frame.host, 0.78)
-                Text { id: hostName; anchors.centerIn: parent; text: item.endpointName || "remote"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
+                color: frame.host
+                Text { id: hostName; anchors.centerIn: parent; text: item.endpointName || "remote"; color: Theme.inkOn(parent.color); font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
             }
             AppIcon { anchors.verticalCenter: parent.verticalCenter; size: 16; source: item.iconUrl || ""; name: item.appName || item.title; tint: frame.host }
             Text {
@@ -276,11 +276,12 @@ Item {
                 anchors.top: parent.top; anchors.right: parent.right
                 height: 20; width: tagRow.implicitWidth + 14
                 color: item.focusClientColor || Theme.info
+                readonly property color tagInk: Theme.inkOn(color)
                 Row {
                     id: tagRow
                     anchors.centerIn: parent; spacing: 5
-                    Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 7; height: 7; radius: 4; color: Theme.textOnAccent }
-                    Text { text: item.focusClientName || "another client"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
+                    Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 7; height: 7; radius: 4; color: tagRow.parent.tagInk }
+                    Text { text: item.focusClientName || "another client"; color: tagRow.parent.tagInk; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
                 }
                 Accessible.role: Accessible.StaticText
                 Accessible.name: "Focused by " + (item.focusClientName || "another client")

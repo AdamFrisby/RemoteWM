@@ -104,7 +104,7 @@ Item {
         visible: tile.hoverCandidate && !tile.focused
         anchors.fill: parent; color: "transparent"; radius: 4
         border.width: 2; border.color: Theme.local
-        Chip { x: 8; anchors.bottom: parent.bottom; anchors.bottomMargin: 8; text: "HOVER · focus follows in a moment"; fg: Theme.textOnAccent; bg: Theme.local; bold: true }
+        Chip { x: 8; anchors.bottom: parent.bottom; anchors.bottomMargin: 8; text: "HOVER · focus follows in a moment"; fg: Theme.inkOn(parent.color); bg: Theme.local; bold: true }
     }
     Repeater {
         model: tile.inputTarget && !tile.thumbnail ? 4 : 0
@@ -202,7 +202,7 @@ Item {
                 visible: tile.inputTarget
                 text: shell.pointerCaptured ? "⌨ INPUT · POINTER CAPTURED" : "⌨ INPUT"
                 bold: true
-                fg: Theme.highContrast ? Theme.focusMarkerInk : Theme.textOnAccent
+                fg: Theme.highContrast ? Theme.focusMarkerInk : Theme.inkOn(tile.hostColour)
                 bg: Theme.highContrast ? Theme.focusMarker : tile.hostColour
                 anchors.verticalCenter: parent.verticalCenter
             }

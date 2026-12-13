@@ -458,7 +458,7 @@ FocusScope {
                                 Text {
                                     anchors.centerIn: parent
                                     text: PanelFormat.initial(hostRow.host ? hostRow.host.endpointName : "")
-                                    color: hostRow.host && hostRow.host.online ? Theme.textOnAccent : hostRow.hostColor
+                                    color: hostRow.host && hostRow.host.online ? Theme.inkOn(parent.color) : hostRow.hostColor
                                     font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true
                                 }
                             }

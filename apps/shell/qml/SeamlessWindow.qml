@@ -18,6 +18,7 @@ Window {
     readonly property bool popup: item.popup === true
     property bool remotewmPopup: popup            // composed above its parent in screenshots
     property var ep: backend.endpointsById[item.endpointId] || ({})
+    readonly property color hostInk: Theme.inkOn(hostColour)
     readonly property color hostColour: ep.colour || Theme.idle
     readonly property int frame: popup ? 1 : 3
     readonly property int strip: popup ? 0 : 26
@@ -46,11 +47,11 @@ Window {
         property string glyph: ""
         property string label: ""
         signal activated()
-        width: 20; height: 18; radius: 3; color: sbArea.containsMouse ? Theme.textOnAccent : "transparent"
+        width: 20; height: 18; radius: 3; color: sbArea.containsMouse ? win.hostInk : "transparent"
         Accessible.role: Accessible.Button
         Accessible.name: sb.label
         Accessible.onPressAction: sb.activated()
-        Text { anchors.centerIn: parent; text: sb.glyph; color: sbArea.containsMouse ? win.hostColour : Theme.textOnAccent; font.pixelSize: Theme.fSm; font.bold: true }
+        Text { anchors.centerIn: parent; text: sb.glyph; color: sbArea.containsMouse ? win.hostColour : win.hostInk; font.pixelSize: Theme.fSm; font.bold: true }
         MouseArea { id: sbArea; anchors.fill: parent; hoverEnabled: true; onClicked: sb.activated() }
     }
 
@@ -137,7 +138,7 @@ Window {
             x: win.frame + 3; anchors.verticalCenter: parent.verticalCenter; spacing: 6
             width: Math.max(0, stripButtons.x - x - 6); height: parent.height; clip: true
             Rectangle {
-                height: 18; width: hostRow.implicitWidth + 10; radius: 3; color: Theme.textOnAccent; anchors.verticalCenter: parent.verticalCenter
+                height: 18; width: hostRow.implicitWidth + 10; radius: 3; color: win.hostInk; anchors.verticalCenter: parent.verticalCenter
                 Row {
                     id: hostRow
                     anchors.centerIn: parent; spacing: 5
@@ -149,13 +150,13 @@ Window {
             // Trust-zone badge: text + shape, drawn locally.
             Rectangle {
                 height: 18; width: zoneBadge.implicitWidth + 10; radius: 3; anchors.verticalCenter: parent.verticalCenter
-                color: win.ep.protectedZone === true ? "#2A1208" : Theme.alpha(Theme.textOnAccent, 0.22)
-                border.width: 1; border.color: win.ep.protectedZone === true ? Theme.protectedZone : Theme.alpha(Theme.textOnAccent, 0.5)
-                Text { id: zoneBadge; anchors.centerIn: parent; text: (win.ep.protectedZone === true ? "▲ " : "◆ ") + Theme.zoneLabel(win.ep.trustZone || "work"); color: win.ep.protectedZone === true ? Theme.protectedZone : Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
+                color: win.ep.protectedZone === true ? (Theme.light ? "#FFF3E9" : "#2A1208") : Theme.alpha(win.hostInk, 0.22)
+                border.width: 1; border.color: win.ep.protectedZone === true ? Theme.protectedZone : Theme.alpha(win.hostInk, 0.5)
+                Text { id: zoneBadge; anchors.centerIn: parent; text: (win.ep.protectedZone === true ? "▲ " : "◆ ") + Theme.zoneLabel(win.ep.trustZone || "work"); color: win.ep.protectedZone === true ? Theme.protectedZone : win.hostInk; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
             }
             Text {
                 elide: Text.ElideRight
-                text: win.item.title; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true; anchors.verticalCenter: parent.verticalCenter
+                text: win.item.title; color: win.hostInk; font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true; anchors.verticalCenter: parent.verticalCenter
             }
         }
         Row {
@@ -163,14 +164,14 @@ Window {
             anchors.right: parent.right; anchors.rightMargin: win.frame + 2; anchors.verticalCenter: parent.verticalCenter; spacing: 5
             Rectangle {
                 visible: win.inputTarget && !win.viewOnly
-                height: 18; width: inputText.implicitWidth + 10; radius: 3; color: Theme.highContrast ? Theme.focusMarker : Theme.textOnAccent
+                height: 18; width: inputText.implicitWidth + 10; radius: 3; color: Theme.highContrast ? Theme.focusMarker : win.hostInk
                 Text { id: inputText; anchors.centerIn: parent; text: "⌨ INPUT"; color: Theme.highContrast ? Theme.focusMarkerInk : win.hostColour; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
             }
             // Observer: another controller owns the endpoint's seamless input; core drops what is sent to this window.
-            Text { objectName: "viewOnlyLabel"; visible: win.viewOnly; text: "◉ view only (another controller owns input)"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true; anchors.verticalCenter: parent.verticalCenter; Accessible.name: text }
-            Text { visible: !win.isLive; text: (win.ep.state || "").toUpperCase() + " · NOT LIVE"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
-            Text { visible: win.ownSurface && win.width >= 520; text: "▣ own surface"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
-            Text { visible: win.follow; text: "⇄ follows remote"; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
+            Text { objectName: "viewOnlyLabel"; visible: win.viewOnly; text: "◉ view only (another controller owns input)"; color: win.hostInk; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true; anchors.verticalCenter: parent.verticalCenter; Accessible.name: text }
+            Text { visible: !win.isLive; text: (win.ep.state || "").toUpperCase() + " · NOT LIVE"; color: win.hostInk; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+            Text { visible: win.ownSurface && win.width >= 520; text: "▣ own surface"; color: win.hostInk; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
+            Text { visible: win.follow; text: "⇄ follows remote"; color: win.hostInk; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
             StripButton { glyph: "⤢"; label: "Resize the remote window to this local size"; onActivated: win.matchRemoteToLocal() }
             StripButton { glyph: "–"; label: "Minimise " + win.item.title + " on " + (win.ep.name || ""); onActivated: backend.windowCommand(win.item.id, "minimise") }
             StripButton { glyph: "✕"; label: "Close " + win.item.title + " on " + (win.ep.name || ""); onActivated: backend.windowCommand(win.item.id, "close") }
@@ -249,6 +250,6 @@ Window {
         onPressed: win.startSystemResize(Qt.RightEdge | Qt.BottomEdge)
         Accessible.role: Accessible.Grip
         Accessible.name: "Resize window"
-        Rectangle { anchors.right: parent.right; anchors.bottom: parent.bottom; width: 10; height: 10; color: Theme.textOnAccent; opacity: 0.55 }
+        Rectangle { anchors.right: parent.right; anchors.bottom: parent.bottom; width: 10; height: 10; color: win.hostInk; opacity: 0.55 }
     }
 }

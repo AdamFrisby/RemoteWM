@@ -203,7 +203,7 @@ Item {
                         Rectangle {
                             id: ochip
                             height: 18; width: ochipText.implicitWidth + 12; radius: 4; color: wcell.host
-                            Text { id: ochipText; anchors.centerIn: parent; text: wcell.modelData.endpointName; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
+                            Text { id: ochipText; anchors.centerIn: parent; text: wcell.modelData.endpointName; color: Theme.inkOn(parent.color); font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
                         }
                         Text {
                             width: parent.width - ochip.width - 8 - (minTag.visible ? minTag.width + 8 : 0)

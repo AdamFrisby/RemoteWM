@@ -69,7 +69,7 @@ Item {
                         x: 8; y: parent.height - 42; width: parent.width - 16; spacing: 6
                         Rectangle {
                             height: 16; width: Math.min(chipText.implicitWidth + 10, cell.width * 0.55); radius: 4; color: cell.host
-                            Text { id: chipText; anchors.centerIn: parent; width: parent.width - 8; elide: Text.ElideRight; horizontalAlignment: Text.AlignHCenter; text: cell.modelData.endpointName; color: Theme.textOnAccent; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
+                            Text { id: chipText; anchors.centerIn: parent; width: parent.width - 8; elide: Text.ElideRight; horizontalAlignment: Text.AlignHCenter; text: cell.modelData.endpointName; color: Theme.inkOn(parent.color); font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true }
                         }
                         Text { visible: cell.modelData.minimised === true; text: "minimised"; color: Theme.textFaint; font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
                         Text { visible: cell.modelData.focusedByOther === true; text: "◉ " + cell.modelData.focusClientName; color: cell.modelData.focusClientColor || Theme.info; font.family: Theme.sans; font.pixelSize: Theme.fXs; font.bold: true; anchors.verticalCenter: parent.verticalCenter }

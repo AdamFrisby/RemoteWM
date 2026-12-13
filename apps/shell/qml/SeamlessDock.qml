@@ -42,7 +42,7 @@ Rectangle {
                     spacing: 5; anchors.verticalCenter: parent.verticalCenter
                     Row {
                         spacing: 6
-                        Rectangle { width: 16; height: 16; radius: 3; color: ep.colour || Theme.idle; Text { anchors.centerIn: parent; text: ep.slot || ""; color: Theme.textOnAccent; font.family: Theme.mono; font.pixelSize: Theme.fXs; font.bold: true } }
+                        Rectangle { width: 16; height: 16; radius: 3; color: ep.colour || Theme.idle; Text { anchors.centerIn: parent; text: ep.slot || ""; color: Theme.inkOn(parent.color); font.family: Theme.mono; font.pixelSize: Theme.fXs; font.bold: true } }
                         Text { text: ep.name || ""; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: true }
                         Text { text: ep.state || ""; color: Theme.stateColor(ep.state); font.family: Theme.sans; font.pixelSize: Theme.fXs; anchors.verticalCenter: parent.verticalCenter }
                     }

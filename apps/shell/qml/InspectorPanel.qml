@@ -162,7 +162,7 @@ Rectangle {
             spacing: 10
             Rectangle {
                 width: 34; height: 34; radius: 6; color: panel.ep.colour || Theme.idle
-                Text { anchors.centerIn: parent; text: panel.ep.slot > 0 ? panel.ep.slot : "·"; color: Theme.textOnAccent; font.family: Theme.mono; font.pixelSize: Theme.fLg; font.bold: true }
+                Text { anchors.centerIn: parent; text: panel.ep.slot > 0 ? panel.ep.slot : "·"; color: Theme.inkOn(parent.color); font.family: Theme.mono; font.pixelSize: Theme.fLg; font.bold: true }
             }
             Column {
                 Text { width: header.width - 50; elide: Text.ElideRight; text: panel.ep.name || ""; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fLg; font.bold: true }
