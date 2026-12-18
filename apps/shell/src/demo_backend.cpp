@@ -335,6 +335,8 @@ QVariantMap DemoBackend::endpointRow(const Endpoint& e) const {
         {S("address"), e.address},
         {S("surfaceId"), e.source ? S("surface:") + e.id : QString()},
         {S("sessionId"), sessionId(e)},
+        {S("inputEnabled"), !sessionId(e).isEmpty()},
+        {S("windowInput"), true},
         {S("relativePointer"), !vnc},
         {S("dynamicResolution"), !console},
         {S("identityState"), QString()},

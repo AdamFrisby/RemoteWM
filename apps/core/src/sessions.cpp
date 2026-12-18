@@ -13,6 +13,7 @@
 #include "remotewm/ipc/auth.h"
 #include "remotewm/ipc/paths.h"
 #include "remotewm/network/probe.h"
+#include "remotewm/seamless/agent_client.h"
 #include "remotewm/vault/credential_delivery.h"
 #include "remotewm/wol/sender.h"
 #include "worker_sandbox.h"
@@ -104,6 +105,7 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
     out.set_seamless_mode(s.seamlessMode);
     out.set_seamless_input(s.seamlessInput);
     out.set_seamless_protocol(static_cast<std::uint32_t>(std::max(0, s.agentProtocol)));
+    out.set_can_drag_out(s.agent && s.agent->protocolVersion() >= 4 && s.agent->capabilities().dragOut);
     out.set_seamless_multi_input(s.agentMultiInput);
     out.set_desktop_channel(s.desktopChannel);
     out.set_process_playback(s.processPlayback);

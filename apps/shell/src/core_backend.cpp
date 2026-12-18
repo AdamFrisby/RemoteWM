@@ -1251,6 +1251,11 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("disconnecting"), s && s->state() == v1::SESSION_STATE_DISCONNECTING},
         {S("stateDetail"), detail},
         {S("freshness"), fresh},
+        {S("inputEnabled"), s && s->input_enabled()},
+        {S("canDragOut"), s && s->can_drag_out()},
+        {S("windowInput"), s && s->seamless_input()},
+        {S("remoteLocked"),
+         s && (s->remote_locked() || (!s->remote_console().empty() && s->remote_console() != "user"))},
         // What core says regardless of a mapped desktop ring: windows with surfaces of their own
         // (a tier-1 host without a desktop session has no desktop surface at all, ADR 0011).
         {S("windowFreshness"), s ? freshnessOf(*s, true) : fresh},
