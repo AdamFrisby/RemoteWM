@@ -1252,6 +1252,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("stateDetail"), detail},
         {S("freshness"), fresh},
         {S("inputEnabled"), s && s->input_enabled()},
+        {S("fileDropRoute"), s ? Q(s->file_drop_route()) : QString()},
         {S("canDragOut"), s && s->can_drag_out()},
         {S("windowInput"), s && s->seamless_input()},
         {S("remoteLocked"),

@@ -183,6 +183,7 @@ message Session {
   bool can_receive_microphone = 360;
   bool microphone_ready = 361;
   bool web_links_ready = 362;
+  string file_drop_route = 364;     // agent | rdp_clipboard | none (policy is checked on each request)
   bool can_drag_out = 363;          // connected agent supports dragging files out of a window
   bool can_launch_apps = 352;       // the agent offers the app catalogue and launch-by-id
   // agentless tier (ADR 0011), 400-449

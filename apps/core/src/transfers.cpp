@@ -521,7 +521,7 @@ struct TransferOps {
     // ---- targets -----------------------------------------------------------------------------------------
 
     enum class Route { Agent, Rdp, Vnc, None };
-    static Route routeOf(SessionRt& s, std::string* why) {
+    static Route routeOf(const SessionRt& s, std::string* why) {
         if (s.agent && s.agent->protocolVersion() >= 4 && s.agent->capabilities().transfer)
             return Route::Agent;
         // What the worker says it speaks (the mock worker stands in for RDP / VNC in tests), else the profile.
@@ -1584,6 +1584,15 @@ struct TransferOps {
 };
 
 // ------------------------------------------------------------------------------------------- Core entry points
+
+void Core::describeTransferRoutes(const SessionRt& s, v1::Session& out) {
+    out.set_can_drag_out(s.agent && s.agent->protocolVersion() >= 4 && s.agent->capabilities().dragOut);
+    std::string reason;
+    const auto route = TransferOps::routeOf(s, &reason);
+    out.set_file_drop_route(route == TransferOps::Route::Agent ? "agent"
+                            : route == TransferOps::Route::Rdp ? "rdp_clipboard"
+                                                               : "none");
+}
 
 void Core::initTransfers() {
     transfers_ = std::make_shared<TransferHub>();

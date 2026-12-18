@@ -691,6 +691,7 @@ private:
 
     // ---- file drag and drop, ADR 0012 phase 2 (transfers.cpp; helpers live in TransferOps there)
     friend struct TransferOps;
+    static void describeTransferRoutes(const SessionRt& s, v1::Session& out);
     void initTransfers();
     void stopTransfers();
     bool handleTransferRequest(ClientState& c, std::uint64_t id,
