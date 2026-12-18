@@ -180,6 +180,16 @@ if(WIN32 AND TARGET remotewm_shell_tests)
     "GTEST_FILTER=-Onboarding.GlobalLeaderActsLikeThePhysicalLeaderIncludingDoubleLeader:Onboarding.StartAtLoginWritesAndRemovesTheAutostartEntry:ProblemReport.*")
 endif()
 
+if(REMOTEWM_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET remotewm-core
+   AND TARGET remotewm AND TARGET remotewm-mock-worker)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME remotewm_mcp_stdio
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/mcp_stdio.py" "$<TARGET_FILE_DIR:remotewm-shell>")
+    set_tests_properties(remotewm_mcp_stdio PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT 90)
+  endif()
+endif()
+
 if(REMOTEWM_BUILD_TESTS AND REMOTEWM_SHELL_HAVE_WAYLAND)
   # Protocol state transitions against an in-process mock compositor (libwayland-server): no display needed.
   if(REMOTEWM_WAYLAND_SERVER_FOUND)
