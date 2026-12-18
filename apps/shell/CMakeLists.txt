@@ -95,6 +95,7 @@ if(NOT WIN32)
   endif()
 endif()
 add_library(remotewm_shell_logic STATIC
+  src/agent_server.cpp src/agent_server.h
   src/variant_list_model.cpp src/variant_list_model.h
   src/fuzzy.cpp src/fuzzy.h
   src/qt_input.cpp src/qt_input.h
@@ -169,7 +170,7 @@ target_link_libraries(remotewm-shell PRIVATE remotewm_shell_logic remotewm_shell
 remotewm_windows_executable(remotewm-shell "RemoteWM" GUI)
 
 remotewm_add_test(remotewm_shell_tests
-  SOURCES tests/test_main.cpp tests/fake_backend.h tests/layout_test.cpp tests/input_test.cpp tests/windows_test.cpp
+  SOURCES tests/test_main.cpp tests/fake_backend.h tests/agent_test.cpp tests/layout_test.cpp tests/input_test.cpp tests/windows_test.cpp
           tests/core_backend_test.cpp tests/desktop_test.cpp tests/transfer_test.cpp tests/onboarding_test.cpp tests/open_with_test.cpp
   DEPS remotewm_shell_logic remotewm_shell_qmlplugin remotewm::frame)
 if(WIN32 AND TARGET remotewm_shell_tests)
