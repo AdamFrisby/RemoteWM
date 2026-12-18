@@ -1,8 +1,9 @@
 # remotewm-shell
 
 Qt Quick workspace UI for RemoteWM (design §10–§13, §20.2, §27, §28, §36).
-One window per local display; geometry comes from `remotewm::layout`, every key and pointer event goes
-through `remotewm::input::InputRouter`, and everything else is reached only through `ShellBackend`.
+The shell uses `remotewm::layout` to position one window per local display. Local keyboard and pointer
+events go through `remotewm::input::InputRouter`. The optional [MCP interface](../../docs/protocol/mcp.md) checks
+the current focus and input permissions before sending remote events through `ShellBackend`.
 
 ## Build
 
@@ -18,6 +19,10 @@ through `remotewm::input::InputRouter`, and everything else is reached only thro
 | Option | What it does |
 |---|---|
 | *(none)* | Connects to `remotewm-core` (`--socket <path>`, else `$REMOTEWM_CORE_SOCKET`, else the runtime dir). Reconnects automatically; while core is away nothing is shown as live and no input is forwarded. |
+| `--agent-endpoint <uuid>` | Allow [MCP observation](../../docs/protocol/mcp.md) of this endpoint for this launch. Repeat for additional endpoints. |
+| `--agent-control` | Allow the agent to connect, launch apps, manage windows and send input to granted endpoints. |
+| `--agent-transfers` | Allow retrieval, relay and cancellation of file transfers involving granted endpoints. |
+| `--agent-share <directory>` | Allow uploads from this controller directory. Requires `--agent-transfers`. |
 | `--demo` | Built-in demo backend: 7 fake endpoints, 3 workspaces saved for the displays present at start, animated test surfaces. Nothing is persisted. |
 | `--demo-ring /shm-name` | With `--demo`: the first tile shows a real shared-memory frame ring. |
 | `--fullscreen` / `--windowed` | Override the saved window state for this launch. One window covers each participating display in fullscreen. |

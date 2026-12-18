@@ -97,6 +97,13 @@ After closing the shell, run `scripts/demo.sh down` to stop the demo and `script
 stop its endpoint containers. The demo uses isolated state and an unprotected development vault. Use it
 with test credentials only.
 
+## Agent control
+
+[Connect an MCP client](docs/protocol/mcp.md) to inspect live windows, launch apps, send keyboard and
+pointer input, and relay files between compatible machines. Agent access is off by default. Choose the
+machines when you start the shell, grant control and transfers separately, and use **Stop** in the
+shell to disconnect all agent clients.
+
 ## What you can connect to
 
 | Endpoint | Connection options |
