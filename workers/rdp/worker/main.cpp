@@ -49,10 +49,10 @@
 #include "worker_control.pb.h"
 
 using namespace remotewm;
-namespace pb = remotewm::v1;
 using rdp::RdpEngine;
 
 namespace {
+namespace pb = remotewm::v1;
 constexpr const char* kLog = "rdp.worker";
 constexpr auto kCredentialTimeout = std::chrono::seconds(120);
 constexpr auto kCertificateTimeout = std::chrono::seconds(120);

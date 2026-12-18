@@ -34,6 +34,7 @@ target_link_libraries(remotewm_companion_common PUBLIC remotewm::base PRIVATE Op
 if(WIN32)
   target_link_libraries(remotewm_companion_common PUBLIC ws2_32 crypt32)
 endif()
+remotewm_add_test(remotewm_identity_tests SOURCES tests/identity_test.cpp DEPS remotewm_companion_common)
 
 # Persistent state (identity, enrolled controllers, one-time codes, audit) and scopes (internal).
 add_library(remotewm_companion_state STATIC server/state.cpp server/scopes.cpp)

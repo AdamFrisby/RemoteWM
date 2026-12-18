@@ -1,10 +1,36 @@
 # Windows controller: build, tests and the VM test bed
 
-The Windows controller (ADR 0016) is cross-built on Linux and tested three ways: unit tests under Wine (every build),
+## Native Windows developer build
+
+On x64 Windows, install [MSYS2](https://www.msys2.org/) and open **MSYS2 CLANG64**.
+Run `pacman -Syu`, reopening CLANG64 and repeating the update if prompted.
+From the repository root in that shell, run the following commands.
+
+```bash
+bash scripts/windows-native.sh deps
+bash scripts/windows-native.sh build
+bash scripts/windows-native.sh test
+bash scripts/windows-native.sh run
+```
+
+The script uses native Windows Clang, Ninja and Qt from the same CLANG64 prefix.
+Set `JOBS=8` before the build command to change the default of four parallel jobs.
+The test command runs the base, CLI, identity and Windows IPC suites. The run command starts
+the per-user core if needed, then opens the shell. Close any other installed core
+before testing a new build. Use the same shell to run
+`build/windows-native/bin/remotewm.exe status` so the runtime DLLs are on PATH.
+
+This developer build uses rolling MSYS2 packages and the Windows tile codec.
+It does not produce a redistributable installer or include the release SDK's
+LGPL video decoders. Use the release workflow for packaged builds.
+
+## Release build
+
+The Windows controller release (ADR 0016) is cross-built on Linux and tested three ways: unit tests under Wine (every build),
 the same test binaries natively on Windows (CI `windows-latest`, and the VM), and the installed controller driven with
 real keyboard / tablet input in a throwaway clone of the Windows 11 test VM (`docs/testing/windows-vm.md`).
 
-## Build
+### Cross-compile
 
 ```sh
 scripts/winsdk.sh image          # remotewm-win tools image (docker/win.Dockerfile)

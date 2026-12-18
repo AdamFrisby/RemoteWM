@@ -367,11 +367,13 @@ Result<Identity> generateIdentity(std::string_view commonName) {
     X509_gmtime_adj(X509_getm_notAfter(cert.get()),
                     60L * 60 * 24 * 365 * 20);  // trust is the pin, not the validity period
     X509_set_pubkey(cert.get(), key.get());
-    X509_NAME* name = X509_get_subject_name(cert.get());
+    // OpenSSL 4 exposes the certificate's existing subject as read-only.
+    std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(X509_NAME_new(), X509_NAME_free);
     const std::string cn(commonName);
-    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_UTF8, reinterpret_cast<const unsigned char*>(cn.c_str()), -1, -1,
-                               0);
-    X509_set_issuer_name(cert.get(), name);
+    if (!name || !X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_UTF8,
+                                             reinterpret_cast<const unsigned char*>(cn.c_str()), -1, -1, 0) ||
+        !X509_set_subject_name(cert.get(), name.get()) || !X509_set_issuer_name(cert.get(), name.get()))
+        return fail(ErrorCode::Internal, "certificate name setup failed");
     if (X509_sign(cert.get(), key.get(), nullptr) <= 0)
         return fail(ErrorCode::Internal, "certificate signing failed");
     BioPtr cb(BIO_new(BIO_s_mem())), kb(BIO_new(BIO_s_mem()));
