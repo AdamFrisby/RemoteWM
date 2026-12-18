@@ -3144,6 +3144,7 @@ std::string usageText() {
     std::string s = "Usage: remotewm [--socket path] [--json] <command> [options]\n\nCommands:\n";
     for (const auto& spec : commandTable())
         s += std::string("  ") + spec.usage + "\n";
+    s += "  remotewm mcp    (MCP stdio bridge to an agent-enabled shell)\n";
     s += "\nGlobal options:\n"
          "  --json           stable machine-readable output\n"
          "  --socket <path>  core socket (default: $REMOTEWM_CORE_SOCKET or the per-user runtime dir)\n"
@@ -3233,6 +3234,8 @@ Io defaultIo() {
 }
 
 int run(const QStringList& args, Io& io) {
+    if (args == QStringList{"mcp"})
+        return serveMcp(io);
     // Best effort: honour --json for error reporting even when parsing fails.
     const bool jsonHint = args.contains("--json");
     auto report = [&](const Failure& f, bool json) {

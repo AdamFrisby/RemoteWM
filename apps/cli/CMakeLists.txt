@@ -2,7 +2,7 @@
 # the database or the vault.
 find_package(Qt6 REQUIRED COMPONENTS Core Network)
 
-add_library(remotewm_cli_lib STATIC src/cli.cpp src/cli.h src/zip_writer.cpp src/zip_writer.h)
+add_library(remotewm_cli_lib STATIC src/mcp.cpp src/cli.cpp src/cli.h src/zip_writer.cpp src/zip_writer.h)
 target_include_directories(remotewm_cli_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(remotewm_cli_lib PUBLIC remotewm::base remotewm::proto remotewm::ipc Qt6::Core Qt6::Network PRIVATE remotewm::build_flags)
 

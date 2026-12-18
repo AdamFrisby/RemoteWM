@@ -73,6 +73,7 @@ struct Io {
     std::function<Result<std::string>(const std::string& prompt)> promptSecret;
 };
 Io defaultIo();
+int serveMcp(Io& io);
 
 std::string usageText();
 int run(const QStringList& args, Io& io);
