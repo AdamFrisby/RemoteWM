@@ -14,6 +14,7 @@ Window {
     visible: false   // shown by the window manager once placed on its display
     color: Theme.bg
     title: "RemoteWM" + (displayName !== "" ? " — " + displayName : "") + (backend.coreState === "demo" ? " — demo" : "")
+    AgentBadge { anchors.right: parent.right; anchors.rightMargin: 8; y: 44; z: 8900 }
     InputComposition { anchors.horizontalCenter: parent.horizontalCenter; y: parent.height - 92; z: 6600 }
     flags: fullscreenMode ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 

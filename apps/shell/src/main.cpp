@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <memory>
 
+#include "agent_server.h"
 #include "core_backend.h"
 #include "demo_backend.h"
 #include "desktop_controller.h"
@@ -656,6 +657,11 @@ int main(int argc, char** argv) {
                                      "display for screenshots (default 2560x1080).",
                                      "WxH");
     QCommandLineOption leaderOpt = opt("leader", "Leader chord, e.g. Ctrl+Space (default) or F13.", "chord");
+    const auto agentEndpoint =
+        opt("agent-endpoint", "Allow MCP observation of this endpoint UUID (repeatable).", "uuid");
+    const auto agentControl = opt("agent-control", "Permit agent input, connect, window actions and app launch.");
+    const auto agentTransfers = opt("agent-transfers", "Permit agent file retrieval, relay and cancellation.");
+    const auto agentShare = opt("agent-share", "Additionally permit uploads from this folder.", "directory");
     QCommandLineOption socketOpt =
         opt("socket", "remotewm-core socket path (default: $REMOTEWM_CORE_SOCKET or the runtime dir).", "path");
     QCommandLineOption ringOpt = opt(
@@ -701,6 +707,7 @@ int main(int argc, char** argv) {
     QCommandLineOption noTrayOpt = opt("no-tray", "No system tray icon.");
     QCommandLineOption newInstanceOpt =
         opt("new-instance", "Run even when another remotewm-shell of this user is running (tests).");
+    cli.addOptions({agentEndpoint, agentControl, agentTransfers, agentShare});
     cli.addOptions({windowedOpt, immersiveOpt, modeOpt,     demoOpt,   shotOpt,       afterOpt,  scriptOpt,    sizeOpt,
                     leaderOpt,   socketOpt, ringOpt,       fullOpt,   displaysOpt,  topologyOpt,
                     debounceOpt, configOpt, contrastOpt,   motionOpt, textScaleOpt, hoverOpt,
@@ -714,6 +721,30 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Expected a single absolute file path or HTTP(S) link for --open.\n");
         return 2;
     }
+    AgentServer::Grants grants;
+    for (const auto& value : cli.values(agentEndpoint)) {
+        const auto id = remotewm::shell::parseUuid(value);
+        if (!id || remotewm::shell::idString(*id) != value.toLower()) {
+            std::fprintf(stderr, "Use a full --agent-endpoint UUID from remotewm --json endpoint list.\n");
+            return 2;
+        }
+        grants.endpoints.insert(value.toLower());
+    }
+    grants.control = cli.isSet(agentControl);
+    grants.transfers = cli.isSet(agentTransfers);
+    if (cli.isSet(agentShare)) {
+        const QDir share(cli.value(agentShare));
+        grants.share = share.canonicalPath();
+        if (!grants.transfers || !share.isAbsolute() || !share.exists() || grants.share.isEmpty() ||
+            QDir(grants.share).isRoot()) {
+            std::fprintf(stderr, "--agent-share requires --agent-transfers and an absolute, non-root directory.\n");
+            return 2;
+        }
+    }
+    if (grants.endpoints.isEmpty() && (grants.control || grants.transfers)) {
+        std::fprintf(stderr, "Agent permissions require at least one --agent-endpoint.\n");
+        return 2;
+    }
     DesktopIntegration desktopIntegration;
     if (interactive && !cli.isSet(newInstanceOpt)) {
         const QString forward = !openCommand.isEmpty() ? openCommand
@@ -721,6 +752,10 @@ int main(int argc, char** argv) {
                                 : cli.isSet(reportOpt)   ? QStringLiteral("support.report")
                                                          : QString();
         if (!desktopIntegration.claimInstance(forward)) {
+            if (!grants.endpoints.isEmpty()) {
+                std::fprintf(stderr, "Quit the running shell before starting it with agent permissions.\n");
+                return 2;
+            }
             std::fprintf(stderr, "remotewm-shell: already running; asked it to %s\n",
                          forward.isEmpty() ? "come to the front" : "handle the request");
             return 0;
@@ -865,7 +900,13 @@ int main(int argc, char** argv) {
     shell.setFollowWindowActivation(!screenshotMode);
     app.installEventFilter(&shell);
 
+    AgentServer agents(shell, desktop, grants);
+    if (!grants.endpoints.isEmpty() && !agents.listen(cli.value(socketOpt))) {
+        std::fprintf(stderr, "Could not start the private agent interface. Check for another enabled shell.\n");
+        return 3;
+    }
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("agentServer"), &agents);
     engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
     engine.rootContext()->setContextProperty(QStringLiteral("workspace"), &workspace);
     engine.rootContext()->setContextProperty(QStringLiteral("shell"), &shell);

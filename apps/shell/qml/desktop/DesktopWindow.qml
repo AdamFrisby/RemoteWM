@@ -36,6 +36,7 @@ Window {
             onActivated: backend.stopMicrophone()
         }
     }
+    AgentBadge { anchors.right: parent.right; anchors.rightMargin: 8; y: 44; z: 8900 }
     InputComposition { anchors.horizontalCenter: parent.horizontalCenter; y: parent.height - 92; z: 6600 }
     flags: fullscreenMode ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 
