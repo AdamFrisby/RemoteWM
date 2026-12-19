@@ -30,14 +30,29 @@ Conventions: `MAC` = the Mac's host name or IP, `CTL` = a Linux machine with thi
 
 ## 2. Signing (do this before granting permissions)
 
-macOS ties Screen Recording and Accessibility grants to the code signature's designated requirement. An **ad-hoc**
-signature changes with every build, so each rebuild must be allowed again (System Settings shows a stale "RemoteWM Host"
-entry: remove it with "–" and add the new one). For a stable development identity:
+A local ad-hoc signature is specific to a build. Use the same Apple Development identity and bundle ID for
+updates. The first move to certificate signing can require new approvals. Matching designated requirements
+across builds reduces identity changes but does not guarantee that macOS will retain every grant.
 
-1. Keychain Access → Certificate Assistant → Create a Certificate… → Name `RemoteWM Host Dev`, Identity Type
-   *Self-Signed Root*, Certificate Type *Code Signing* → Create.
-2. `REMOTEWM_MAC_SIGN_IDENTITY="RemoteWM Host Dev" hosts/remotewm-host/macos/build.sh` → `codesign -dv` shows
-   `Authority=RemoteWM Host Dev`. Grants now survive rebuilds.
+After building, finish any dependency bundling and path relocation **before** signing. From the checkout root,
+run the following with Python 3.9 or later. The source must be a valid signed bundle (the default ad-hoc build
+is fine). Use a new destination under the workspace build directory for each stage.
+
+```sh
+tool=hosts/remotewm-host/macos/sign-development.py
+app=build/mac-host/bin/remotewm-host.app
+python3 "$tool" "$app" "build/dev-1/RemoteWM Host.app"
+python3 "$tool" "$app" "build/dev-1/RemoteWM Host.app" --sign
+# After the next build, verify against the previous stage as well as the installed copy.
+python3 "$tool" "$app" "build/dev-2/RemoteWM Host.app" --previous "build/dev-1/RemoteWM Host.app" --sign
+```
+
+Without `--sign` the tool only checks prerequisites. Signing requires exactly one valid Apple Development
+identity and uses Keychain locally. Respond to any Keychain prompt yourself. It verifies the bundle with
+`codesign --verify --deep --strict` and compares certificate-based designated requirements before publishing
+the local stage. It never installs the app. The Host's `--install` also checks compatibility with an existing
+certificate-signed copy before stopping it. Copying files manually bypasses that installer check.
+Keep a rollback copy and use the verified signed stage for installation. Do not run the unsigned build over it.
 
 ## 3. Install
 
