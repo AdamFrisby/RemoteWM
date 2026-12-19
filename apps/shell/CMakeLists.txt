@@ -175,6 +175,9 @@ remotewm_add_test(remotewm_shell_tests
           tests/window_cursor_test.cpp
   DEPS remotewm_shell_logic remotewm_shell_qmlplugin remotewm::frame)
 if(WIN32 AND TARGET remotewm_shell_tests)
+  add_executable(remotewm_local_fixture tests/local_fixture_win.cpp)
+  target_link_libraries(remotewm_local_fixture PRIVATE Qt6::Network user32 gdi32)
+  add_dependencies(remotewm_shell_tests remotewm_local_fixture)
   # Linux desktop integration (XDG autostart file, D-Bus global Leader, tar bundles) has no Windows equivalent yet
   # (ADR 0016 phase 3).
   set_tests_properties(remotewm_shell_tests PROPERTIES ENVIRONMENT

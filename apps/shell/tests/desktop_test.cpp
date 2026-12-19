@@ -1446,8 +1446,9 @@ TEST(Desktop, TilesModeIsUntouchedAndSwitchingBackDropsWindowInput) {
 // ---------------------------------------------------------------- QML surface ----
 
 namespace {
-struct Ui {
-    DemoBackend backend;
+template <class Backend>
+struct DesktopTestUi {
+    Backend backend;
     ShellSettings settings;
     WorkspaceController workspace{&backend, &settings};
     ShellController shell{&backend, &workspace, &settings};
@@ -1458,7 +1459,7 @@ struct Ui {
     QQmlApplicationEngine engine;
     std::unique_ptr<WindowManager> windows;
 
-    explicit Ui(const L::Topology& desk, const QString& mode = "desktop") : backend(desk) {
+    explicit DesktopTestUi(const L::Topology& desk, const QString& mode = "desktop") : backend(desk) {
         backend.setAutonomous(false);
         backend.setResponseDelayMs(0);
         QObject::connect(&shell, &ShellController::modeChanged, &backend,
@@ -1480,7 +1481,7 @@ struct Ui {
         DesktopController::installImageProvider(&engine);
         windows = std::make_unique<WindowManager>(&engine, &workspace, &shell, WindowManager::Options{});
     }
-    ~Ui() { QCoreApplication::instance()->removeEventFilter(&shell); }
+    ~DesktopTestUi() { QCoreApplication::instance()->removeEventFilter(&shell); }
 
     static bool isType(QQuickItem* item, const char* type) {
         return QString::fromLatin1(item->metaObject()->className()).startsWith(QLatin1String(type));
@@ -1536,6 +1537,12 @@ struct Ui {
     }
 };
 }  // namespace
+
+using Ui = DesktopTestUi<DemoBackend>;
+
+#ifdef _WIN32
+#include "local_loopback_test_win.h"
+#endif
 
 TEST(DesktopUi, ColourSchemesKeepTextAndAccentLegible) {
     Ui ui(topology({QRect(0, 0, 900, 600)}));
