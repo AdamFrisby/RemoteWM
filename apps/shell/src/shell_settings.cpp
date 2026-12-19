@@ -1,9 +1,9 @@
 #include "shell_settings.h"
 
+#include <QColorDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
-#include <QColorDialog>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QJsonDocument>
@@ -151,13 +151,15 @@ void ShellSettings::save() const {
                                                   {S("new_endpoints"), m_newEndpointClipboard}}},
                      {S("onboarding"), QJsonObject{{S("done_version"), m_onboardingDone}}},
                      {S("desktop"), QJsonObject{{S("tray_icon"), m_trayIcon}}}};
-    root.insert(S("appearance"), QJsonObject{{S("scheme"), m_colourScheme}, {S("accent"), m_accent},
+    root.insert(S("appearance"), QJsonObject{{S("scheme"), m_colourScheme},
+                                             {S("accent"), m_accent},
                                              {S("wallpaper"), m_wallpaper.toLocalFile()},
                                              {S("chrome_colours"), QJsonObject::fromVariantMap(m_chromeColours)},
                                              {S("wallpaper_fit"), m_wallpaperFit},
                                              {S("match_app_theme"), m_matchAppTheme}});
-    root.insert(S("display"), QJsonObject{{S("mode"), m_displayMode}, {S("fullscreen"), m_fullscreen},
-                                          {S("immersive"), m_immersive}});
+    root.insert(
+        S("display"),
+        QJsonObject{{S("mode"), m_displayMode}, {S("fullscreen"), m_fullscreen}, {S("immersive"), m_immersive}});
     if (!variants.isEmpty())  // legacy entries not imported into remotewm-core yet
         root.insert(S("workspace_variants"), variants);
     QDir().mkpath(QFileInfo(m_path).absolutePath());
@@ -210,8 +212,8 @@ void ShellSettings::setChromeColours(const QVariantMap& colours) {
 
 void ShellSettings::chooseChromeColour(const QString& area) {
     auto colours = m_chromeColours;
-    const auto chosen = QColorDialog::getColor(QColor(colours.value(area, S("#376bb0")).toString()),
-                                               nullptr, S("Choose a tint for RemoteWM"));
+    const auto chosen = QColorDialog::getColor(QColor(colours.value(area, S("#376bb0")).toString()), nullptr,
+                                               S("Choose a tint for RemoteWM"));
     if (chosen.isValid()) {
         colours.insert(area, chosen.name());
         setChromeColours(colours);

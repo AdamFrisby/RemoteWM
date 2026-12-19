@@ -20,6 +20,7 @@
 #include <windows.h>
 // after windows.h
 #include <timeapi.h>
+
 #include "shared_video_win.h"
 #endif
 
@@ -804,8 +805,8 @@ void Engine::writeTiming(const st::FrameTiming& t) {
             << ",\"send_first\":" << t.firstSendNs << ",\"send_last\":" << t.lastSendNs
             << ",\"recv_first\":" << t.firstRecvNs << ",\"complete\":" << t.completeNs
             << ",\"decode_start\":" << t.decodeStartNs << ",\"decoded\":" << t.decodeDoneNs
-            << ",\"readback_ns\":" << t.readbackNs
-            << ",\"convert_ns\":" << t.convertNs << ",\"published\":" << t.publishNs << ",\"input_seq\":" << t.inputSeq
+            << ",\"readback_ns\":" << t.readbackNs << ",\"convert_ns\":" << t.convertNs
+            << ",\"published\":" << t.publishNs << ",\"input_seq\":" << t.inputSeq
             << ",\"input_inject\":" << t.inputInjectNs << "}\n";
     timing_.flush();
 }

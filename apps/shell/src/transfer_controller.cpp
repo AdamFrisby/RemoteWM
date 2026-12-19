@@ -416,33 +416,43 @@ void TransferController::cancel(const QString& id) {
 }
 
 bool TransferController::offerFilePaste(const QString& window) {
-    if (m_backend->shielded() || !supported()) return false;
+    if (m_backend->shielded() || !supported())
+        return false;
     const auto* mime = QGuiApplication::clipboard()->mimeData();
-    if (!mime || !mime->hasUrls()) return false;
+    if (!mime || !mime->hasUrls())
+        return false;
     QVariantList urls;
     for (const auto& u : mime->urls()) {
-        if (!u.isLocalFile()) return false;
+        if (!u.isLocalFile())
+            return false;
         if (!u.host().isEmpty() || u.toLocalFile().startsWith(S("//")) || urls.size() >= 256) {
             emit m_backend->notification(S("warn"), S("File paste"), S("Select up to 256 local items."));
             return true;
         }
         urls.append(u);
     }
-    if (urls.isEmpty()) return false;
-    if (!m_confirmation.isEmpty()) return true;
+    if (urls.isEmpty())
+        return false;
+    if (!m_confirmation.isEmpty())
+        return true;
     const auto t = resolve({{S("windowId"), window}});
-    if (!t.valid()) return true;
+    if (!t.valid())
+        return true;
     const auto id = nextTag("file-paste");
     m_pasteUrls = urls;
     m_pasteWindow = window;
     m_pasteSession = t.sessionId;
-    m_confirmation = {{S("id"), id}, {S("filePaste"), true}, {S("files"), urls.size()},
-                      {S("sourceName"), S("This computer")}, {S("sourceZone"), S("local")},
+    m_confirmation = {{S("id"), id},
+                      {S("filePaste"), true},
+                      {S("files"), urls.size()},
+                      {S("sourceName"), S("This computer")},
+                      {S("sourceZone"), S("local")},
                       {S("targetName"), t.hostName},
                       {S("targetZone"), m_backend->endpoint(t.endpointId).value(S("trustZone"))}};
     emit confirmationChanged();
     QTimer::singleShot(60000, this, [this, id] {
-        if (m_confirmation.value(S("id")) == id) confirm(id, false);
+        if (m_confirmation.value(S("id")) == id)
+            confirm(id, false);
     });
     return true;
 }
@@ -454,16 +464,19 @@ void TransferController::confirm(const QString& id, bool allow) {
         const auto session = m_pasteSession;
         m_confirmation.clear();
         emit confirmationChanged();
-        if (!allow || m_backend->shielded()) return;
+        if (!allow || m_backend->shielded())
+            return;
         const auto row = m_backend->remoteWindows()->byId(window);
         const QVariantMap target{{S("windowId"), window}};
         const auto t = resolve(target);
         QVariantList current;
         if (const auto* mime = QGuiApplication::clipboard()->mimeData())
-            for (const auto& url : mime->urls()) current.append(url);
+            for (const auto& url : mime->urls())
+                current.append(url);
         if (!t.valid() || t.sessionId != session || urls.isEmpty() || current != urls ||
             !m_backend->endpoint(t.endpointId).value(S("hostClipboardReady")).toBool()) {
-            emit m_backend->notification(S("warn"), S("File paste"), S("Clipboard or destination changed. Paste again."));
+            emit m_backend->notification(S("warn"), S("File paste"),
+                                         S("Clipboard or destination changed. Paste again."));
             return;
         }
         // Use the regular drop path including its separate trust-zone checks and progress UI.

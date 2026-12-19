@@ -275,7 +275,8 @@ Result<SessionRt*> Core::ensureSession(const v1::Endpoint& e) {
         const bool windows = comp && comp->record.has(companion_client::Scope::SeamlessWindows);
         const bool desktop = comp && comp->record.has(companion_client::Scope::Stream);
         if ((!windows && view != "desktop") || (!desktop && (view == "desktop" || view == "both")))
-            return fail(ErrorCode::InvalidArgument, "endpoint needs a profile or an enrolled Host with the requested scopes");
+            return fail(ErrorCode::InvalidArgument,
+                        "endpoint needs a profile or an enrolled Host with the requested scopes");
         if (view == "apps")
             (*hostProfile.mutable_protocol_options())["desktop_session"] = "off";
         if (view == "desktop")

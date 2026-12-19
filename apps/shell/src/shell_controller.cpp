@@ -1067,16 +1067,23 @@ QVariantList ShellController::paletteSearch(const QString& query, int limit) con
         QVariantList rows;
         for (const auto& tile : m_workspace->tiles()->rows()) {
             const auto id = tile.value(S("id")).toString();
-            if (id == m_workspace->focusedTileId()) continue;
+            if (id == m_workspace->focusedTileId())
+                continue;
             const auto target = m_backend->endpoint(tile.value(S("endpointId")).toString());
             const auto name = target.value(S("name")).toString();
-            const auto position = S("Display %1 · %2").arg(tile.value(S("displayIndex")).toInt() + 1)
-                                                        .arg(tile.value(S("zone")).toString());
-            if (remotewm::shell::fuzzyScore(query, name + QLatin1Char(' ') + position) < 0) continue;
-            rows.append(QVariantMap{{S("id"), S("tile.move")}, {S("title"), S("Exchange places with ") + name},
-                                    {S("subtitle"), position}, {S("kind"), S("tile")}, {S("enabled"), true},
+            const auto position = S("Display %1 · %2")
+                                      .arg(tile.value(S("displayIndex")).toInt() + 1)
+                                      .arg(tile.value(S("zone")).toString());
+            if (remotewm::shell::fuzzyScore(query, name + QLatin1Char(' ') + position) < 0)
+                continue;
+            rows.append(QVariantMap{{S("id"), S("tile.move")},
+                                    {S("title"), S("Exchange places with ") + name},
+                                    {S("subtitle"), position},
+                                    {S("kind"), S("tile")},
+                                    {S("enabled"), true},
                                     {S("args"), QVariantMap{{S("destination"), id}}}});
-            if (rows.size() >= limit) break;
+            if (rows.size() >= limit)
+                break;
         }
         return rows;
     }
@@ -1097,7 +1104,8 @@ QVariantList ShellController::paletteSearch(const QString& query, int limit) con
     QString term = query.trimmed(), hostFilter;
     const auto words = term.split(QLatin1Char(' '), Qt::SkipEmptyParts);
     for (const auto& word : words) {
-        if (!word.startsWith(QLatin1Char('@')) || word.size() < 2) continue;
+        if (!word.startsWith(QLatin1Char('@')) || word.size() < 2)
+            continue;
         hostFilter = word.mid(1);
         auto remainder = words;
         remainder.removeOne(word);
@@ -1107,10 +1115,12 @@ QVariantList ShellController::paletteSearch(const QString& query, int limit) con
     auto consider = [&](const QString& haystack, QVariantMap row, int bias) {
         if (!hostFilter.isEmpty()) {
             auto ep = row.value(S("endpointId"), row.value(S("args")).toMap().value(S("endpointId"))).toString();
-            if (ep.isEmpty()) return;
+            if (ep.isEmpty())
+                return;
             const auto host = m_backend->endpoint(ep);
             if (!host.value(S("name")).toString().contains(hostFilter, Qt::CaseInsensitive) &&
-                !host.value(S("alias")).toString().contains(hostFilter, Qt::CaseInsensitive)) return;
+                !host.value(S("alias")).toString().contains(hostFilter, Qt::CaseInsensitive))
+                return;
         }
         const int s = remotewm::shell::fuzzyScore(term, haystack);
         if (s < 0)
@@ -1138,8 +1148,11 @@ QVariantList ShellController::paletteSearch(const QString& query, int limit) con
                      {{S("id"), wake ? S("session.wake") : S("session.reconnect")},
                       {S("args"), QVariantMap{{S("endpointId"), e.value(S("id"))}}},
                       {S("title"), (wake ? S("Wake ") : S("Reconnect ")) + name},
-                      {S("subtitle"), e.value(S("state"))}, {S("enabled"), true},
-                      {S("kind"), S("endpoint")}, {S("colour"), e.value(S("colour"))}}, 8);
+                      {S("subtitle"), e.value(S("state"))},
+                      {S("enabled"), true},
+                      {S("kind"), S("endpoint")},
+                      {S("colour"), e.value(S("colour"))}},
+                     8);
         }
         consider(S("Inspect ") + name + QLatin1Char(' ') + alias,
                  {{S("id"), S("session.inspect")},
@@ -1526,7 +1539,8 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
         return true;
     }
     if (qtKey == Qt::Key_V && m_pasteShortcut && (!rawEv.pressed || rawEv.repeat)) {
-        if (!rawEv.pressed) m_pasteShortcut = false;
+        if (!rawEv.pressed)
+            m_pasteShortcut = false;
         return true;
     }
     if (m_backend->shielded()) {  // no Leader, no forwarding; only the curtain sees keys
@@ -1551,10 +1565,10 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
             }
             return true;
         }
-        m_captureMeta = in::modifierBitFor(rawEv.usage) == in::ModSuper &&
-                                (rawEv.modifiers & in::kChordModMask) == in::ModSuper
-                            ? rawEv.usage
-                            : in::kNoUsage;
+        m_captureMeta =
+            in::modifierBitFor(rawEv.usage) == in::ModSuper && (rawEv.modifiers & in::kChordModMask) == in::ModSuper
+                ? rawEv.usage
+                : in::kNoUsage;
         if (modifierKeys.contains(qtKey) || in::modifierBitFor(rawEv.usage))
             return true;
         m_captureChord = false;
@@ -1692,10 +1706,11 @@ bool ShellController::routeKey(const in::KeyEvent& rawEv, int qtKey, int qtModif
         ev.modifiers &= ~m_staleMods;
         ev.unicode = 0;  // the text Qt produced assumed the stale modifier; let the encoder derive it from the key
     }
-    if (ev.pressed && !ev.repeat && qtKey == Qt::Key_V && qtModifiers == int(Qt::ControlModifier) &&
-        !leaderChord && !m_router.leader().pending() && !m_activeWindow.isEmpty() && !localUiActive() &&
-        !m_textEntry && m_backend->endpoint(m_targetEndpoint).value(S("hostClipboardReady")).toBool() &&
-        ((m_desktop && m_settings && m_settings->localClipboardOffers() && m_filePaste && m_filePaste(m_activeWindow)) ||
+    if (ev.pressed && !ev.repeat && qtKey == Qt::Key_V && qtModifiers == int(Qt::ControlModifier) && !leaderChord &&
+        !m_router.leader().pending() && !m_activeWindow.isEmpty() && !localUiActive() && !m_textEntry &&
+        m_backend->endpoint(m_targetEndpoint).value(S("hostClipboardReady")).toBool() &&
+        ((m_desktop && m_settings && m_settings->localClipboardOffers() && m_filePaste &&
+          m_filePaste(m_activeWindow)) ||
          m_backend->pasteLocalOffer(m_activeWindow))) {
         m_pasteShortcut = true;
         return true;

@@ -1,9 +1,10 @@
 // A disposable cooperating Win32 app. Only its own EDIT receives input. No desktop capture,
 // foreground changes, global input or access to any other window.
+#include <windows.h>
+
 #include <QCoreApplication>
 #include <QTcpSocket>
 #include <cstdio>
-#include <windows.h>
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -18,8 +19,8 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
 
     constexpr int w = 760, h = 480;
-    HWND edit = CreateWindowExW(WS_EX_NOACTIVATE, L"EDIT", L"sample", WS_POPUP | ES_MULTILINE,
-                                0, 0, w, h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    HWND edit = CreateWindowExW(WS_EX_NOACTIVATE, L"EDIT", L"sample", WS_POPUP | ES_MULTILINE, 0, 0, w, h, nullptr,
+                                nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!edit)
         return 3;
     const RECT bounds{0, 0, w, h};
@@ -64,7 +65,8 @@ int main(int argc, char** argv) {
         GetWindowTextW(edit, text, 128);
         link.write(QString::fromWCharArray(text).toLatin1() + '\n');
         link.write(static_cast<const char*>(bits), w * h * 4);
-        while (link.bytesToWrite() && link.waitForBytesWritten(3000)) {}
+        while (link.bytesToWrite() && link.waitForBytesWritten(3000)) {
+        }
     }
     SelectObject(dc, old);
     DeleteObject(bitmap);

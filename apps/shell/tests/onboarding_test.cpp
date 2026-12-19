@@ -84,8 +84,11 @@ TEST(ShellSettings, ChromeColoursValidateAndResetIndependently) {
     QTemporaryDir dir;
     const auto path = dir.filePath("shell.json");
     ShellSettings settings(path);
-    settings.setChromeColours({{"activeTitle", "#ABCDEF"}, {"taskbar", "#118855"}, {"launcher", "invalid"},
-                               {"unused", "#444444"}, {"inactiveTitle", "#00ffffff"}});
+    settings.setChromeColours({{"activeTitle", "#ABCDEF"},
+                               {"taskbar", "#118855"},
+                               {"launcher", "invalid"},
+                               {"unused", "#444444"},
+                               {"inactiveTitle", "#00ffffff"}});
     ShellSettings restored(path);
     EXPECT_EQ(restored.chromeColours().size(), 2);
     EXPECT_EQ(restored.chromeColours().value("activeTitle").toString(), "#abcdef");

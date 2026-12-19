@@ -36,7 +36,9 @@
 #include "remotewm/vault/secure_buffer.h"
 #include "remotewm/vault/vault.h"
 
-namespace remotewm::rdp { class AudioPlayer; }
+namespace remotewm::rdp {
+class AudioPlayer;
+}
 namespace remotewm::seamless {
 struct DesktopPacket;
 class AgentClient;
@@ -190,7 +192,7 @@ struct SessionRt {
     v1::VisibilityTier requestedTier = v1::VISIBILITY_TIER_VISIBLE;
     v1::VisibilityTier appliedTier = v1::VISIBILITY_TIER_UNSPECIFIED;
     bool outputSuppressedByUser = false;
-    std::string audioSent;         // serialized AudioPolicy last sent to this worker ("" = none)
+    std::string audioSent;  // serialized AudioPolicy last sent to this worker ("" = none)
     int playbackPercent = 100;
     bool audioRegistered = false;  // known to the audio policy coordinator
     v1::SessionAudioState audio;

@@ -59,7 +59,8 @@ public:
     // Consumes a matching one-time code. Failed proofs are rate-limited per peer address.
     Result<Controller> completeEnrolment(const tls::Bytes32& exporter, std::string_view clientProof,
                                          const std::string& controllerFingerprint, const std::string& controllerName,
-                                         std::int64_t nowUnixMs, std::string_view peerAddress, tls::Bytes32& serverProofOut);
+                                         std::int64_t nowUnixMs, std::string_view peerAddress,
+                                         tls::Bytes32& serverProofOut);
 
     void audit(const std::string& jsonLine) const;
 

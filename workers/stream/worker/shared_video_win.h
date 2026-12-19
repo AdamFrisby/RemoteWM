@@ -1,9 +1,9 @@
 #pragma once
 
+#include <memory>
+
 #include "remotewm/frame/frame_ring.h"
 #include "remotewm/stream/codec.h"
-
-#include <memory>
 
 namespace remotewm::stream {
 // Owned by the decoder thread. One shareable output per frame-ring slot.

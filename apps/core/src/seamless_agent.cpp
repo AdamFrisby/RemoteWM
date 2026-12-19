@@ -862,7 +862,8 @@ void Core::pollAgent(SessionRt& s) {
             if (s.desktopChannel != channel) {
                 s.desktopChannel = channel;
                 s.audioSent.clear();
-                if (s.audioRegistered) audioSessionUp(s);
+                if (s.audioRegistered)
+                    audioSessionUp(s);
             }
             syncDesktopChannel(s);
             std::string state = caps.multiInput ? "shared" : "owner", reason;
@@ -976,10 +977,12 @@ void Core::pollAgent(SessionRt& s) {
                 const auto now = uptime_.elapsed();
                 if (now - s.lastInputNotice >= 3000 && !shieldActive()) {
                     s.lastInputNotice = now;
-                    const char* help = why == "occluded" ? "A window on the Host is covering this point. Bring the app forward or check its dialogs."
+                    const char* help =
+                        why == "occluded"
+                            ? "A window on the Host is covering this point. Bring the app forward or check its dialogs."
                         : why == "elevated_window" ? "Windows requires elevated input. Check the app on the Host."
                         : why == "focus_failed" ? "The Host could not focus this window. Select it again before typing."
-                        : "The Host rejected input. Check the active window and sign-in state.";
+                                                : "The Host rejected input. Check the active window and sign-in state.";
                     notify("warning", help, s.endpointKey);
                 }
                 log::warn(kLog, "agent.input_rejected", {{"session", s.id.toString()}, {"reason", why}});
@@ -1231,8 +1234,10 @@ bool Core::routeWindowInput(SessionRt& s, const v1::InputEnvelope& input) {
         count("input_dropped");
         return true;
     }
-    if (input.has_keyboard() && input.keyboard().pressed()) s.pasteToken.clear();
-    if (input.has_pointer() && input.pointer().buttons()) s.pasteToken.clear();
+    if (input.has_keyboard() && input.keyboard().pressed())
+        s.pasteToken.clear();
+    if (input.has_pointer() && input.pointer().buttons())
+        s.pasteToken.clear();
     bool sent = false;
     auto track = [&](const Result<std::uint64_t>& r) {
         if (!r) {

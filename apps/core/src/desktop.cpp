@@ -618,7 +618,7 @@ Status Core::launchApp(ClientState& c, std::uint64_t id, const v1::LaunchAppRequ
     using Appearance = seamless::LaunchAppearance;
     const auto appearance = req.appearance() == v1::LaunchAppRequest::DARK    ? Appearance::Dark
                             : req.appearance() == v1::LaunchAppRequest::LIGHT ? Appearance::Light
-                                                                             : Appearance::Default;
+                                                                              : Appearance::Default;
     auto r = s->agent->launchApp(app, appearance);
     if (!r)
         return std::unexpected(r.error());
@@ -876,7 +876,8 @@ void Core::agentDesktopReset(SessionRt& s, const std::string& why) {
     const bool wasV3 = s.agentProtocol != 0;
     s.presence.clear();
     s.agentProtocol = 0;
-    s.agentMultiInput = s.agentAppAudio = s.agentApps = s.agentStats = s.agentIcons = s.agentPresence = s.agentWindowStates = false;
+    s.agentMultiInput = s.agentAppAudio = s.agentApps = s.agentStats = s.agentIcons = s.agentPresence =
+        s.agentWindowStates = false;
     s.statsIntervalSent = 0;
     s.hostStats.Clear();
     if (stopped_)

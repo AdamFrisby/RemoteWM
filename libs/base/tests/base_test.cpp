@@ -223,7 +223,7 @@ TEST(HostAnnouncement, PortOnlyAndStrictFraming) {
     using namespace remotewm::discovery;
     EXPECT_EQ(advertisedPort(announcement(47810)), 47810);
     EXPECT_EQ(advertisedPort(announcement(65535)), 65535);
-    for (auto bad : {"", "RemoteWM/1 0", "RemoteWM/1 65536", "RemoteWM/1 -1", "RemoteWM/1 22\n",
-                     "RemoteWM/2 47810", "RemoteWM/1 80 127.0.0.1", "RemoteWM/1 00001"})
+    for (auto bad : {"", "RemoteWM/1 0", "RemoteWM/1 65536", "RemoteWM/1 -1", "RemoteWM/1 22\n", "RemoteWM/2 47810",
+                     "RemoteWM/1 80 127.0.0.1", "RemoteWM/1 00001"})
         EXPECT_FALSE(advertisedPort(bad));
 }

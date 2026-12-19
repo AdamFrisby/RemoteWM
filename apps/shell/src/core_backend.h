@@ -5,8 +5,11 @@
 // is opened into); named rings are only a fallback for peers that still publish them. Secrets (credentials,
 // enrolment codes, clipboard text) pass through once with sendSensitive and are wiped.
 #pragma once
+#include <QElapsedTimer>
 #include <QHash>
+#include <QPointer>
 #include <QTimer>
+#include <QWindow>
 #include <functional>
 #include <map>
 #include <memory>
@@ -14,13 +17,10 @@
 #include <string>
 
 #include "core_api.pb.h"
+#include "platform/microphone.h"
 #include "remotewm/ipc/client.h"
 #include "remotewm/render/shm_frame_source.h"
 #include "shell_backend.h"
-#include "platform/microphone.h"
-#include <QElapsedTimer>
-#include <QPointer>
-#include <QWindow>
 
 class CoreBackend : public ShellBackend {
     Q_OBJECT
@@ -219,7 +219,7 @@ private:
     std::optional<bool> m_launchLightTheme;
     bool m_offerLocalCopies = true, m_settingClipboard = false;
     QString m_newEndpointClipboard = QStringLiteral("zone");
-    std::string m_localOfferId;         // offer announced for the current local clipboard content ("" = none)
+    std::string m_localOfferId;  // offer announced for the current local clipboard content ("" = none)
     remotewm::v1::ClipboardFormat m_localFormat = remotewm::v1::CLIPBOARD_FORMAT_UNSPECIFIED;
     bool m_localContentWanted = false;  // core asked for that offer's text; answered only on an explicit paste
     remotewm::v1::ClipboardConfirmationRequested m_confirmation;  // request_id 0 = none pending

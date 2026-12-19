@@ -15,8 +15,6 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
-#include <QPalette>
-#include <QStyleHints>
 #include <QIcon>
 #include <QImage>
 #include <QJsonArray>
@@ -25,12 +23,14 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QMouseEvent>
+#include <QPalette>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSocketNotifier>
+#include <QStyleHints>
 #include <QSurfaceFormat>
 #include <QSysInfo>
 #include <QTimer>
@@ -708,10 +708,10 @@ int main(int argc, char** argv) {
     QCommandLineOption newInstanceOpt =
         opt("new-instance", "Run even when another remotewm-shell of this user is running (tests).");
     cli.addOptions({agentEndpoint, agentControl, agentTransfers, agentShare});
-    cli.addOptions({windowedOpt, immersiveOpt, modeOpt,     demoOpt,   shotOpt,       afterOpt,  scriptOpt,    sizeOpt,
-                    leaderOpt,   socketOpt, ringOpt,       fullOpt,   displaysOpt,  topologyOpt,
-                    debounceOpt, configOpt, contrastOpt,   motionOpt, textScaleOpt, hoverOpt,
-                    grabOpt,     noGrabOpt, onboardingOpt, reportOpt, noTrayOpt,    newInstanceOpt, openOpt});
+    cli.addOptions({windowedOpt, immersiveOpt,  modeOpt,     demoOpt,   shotOpt,        afterOpt,    scriptOpt,
+                    sizeOpt,     leaderOpt,     socketOpt,   ringOpt,   fullOpt,        displaysOpt, topologyOpt,
+                    debounceOpt, configOpt,     contrastOpt, motionOpt, textScaleOpt,   hoverOpt,    grabOpt,
+                    noGrabOpt,   onboardingOpt, reportOpt,   noTrayOpt, newInstanceOpt, openOpt});
     cli.process(app);
     // An ordinary interactive start (not the demo, a screenshot or a scripted test run) is the user's desktop app.
     const bool interactive = !cli.isSet(demoOpt) && !screenshotMode && !cli.isSet(scriptOpt);
@@ -747,10 +747,10 @@ int main(int argc, char** argv) {
     }
     DesktopIntegration desktopIntegration;
     if (interactive && !cli.isSet(newInstanceOpt)) {
-        const QString forward = !openCommand.isEmpty() ? openCommand
+        const QString forward = !openCommand.isEmpty()     ? openCommand
                                 : cli.isSet(onboardingOpt) ? QStringLiteral("onboarding.open")
-                                : cli.isSet(reportOpt)   ? QStringLiteral("support.report")
-                                                         : QString();
+                                : cli.isSet(reportOpt)     ? QStringLiteral("support.report")
+                                                           : QString();
         if (!desktopIntegration.claimInstance(forward)) {
             if (!grants.endpoints.isEmpty()) {
                 std::fprintf(stderr, "Quit the running shell before starting it with agent permissions.\n");
@@ -861,7 +861,7 @@ int main(int argc, char** argv) {
     // --mode wins; otherwise the mode used last (shell settings), else desktop mode. Screenshots and the demo
     // keep no settings file, so without --mode they start in desktop mode too.
     const QString mode = cli.isSet(modeOpt)                  ? cli.value(modeOpt).toLower()
-                         : immersive                          ? QStringLiteral("desktop")
+                         : immersive                         ? QStringLiteral("desktop")
                          : !settings.displayMode().isEmpty() ? settings.displayMode()
                                                              : QStringLiteral("desktop");
     if (mode != QLatin1String("tiles") && mode != QLatin1String("desktop")) {
@@ -891,8 +891,8 @@ int main(int argc, char** argv) {
     // hook only acts while the shell's own window is the foreground window, so windowed mode too.
     const bool waylandSession = QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
     const bool windowsSession = QGuiApplication::platformName() == QLatin1String("windows");
-    shell.setPlatformAdapter(
-        &adapter, cli.isSet(grabOpt) || ((waylandSession || windowsSession) && !screenshotMode), cli.isSet(noGrabOpt));
+    shell.setPlatformAdapter(&adapter, cli.isSet(grabOpt) || ((waylandSession || windowsSession) && !screenshotMode),
+                             cli.isSet(noGrabOpt));
     shell.setFollowWindowActivation(!screenshotMode);
     app.installEventFilter(&shell);
 
@@ -919,8 +919,9 @@ int main(int argc, char** argv) {
             if (settings.colourScheme() == QLatin1String("system")) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
                 const auto scheme = QGuiApplication::styleHints()->colorScheme();
-                light = scheme == Qt::ColorScheme::Light ||
-                        (scheme == Qt::ColorScheme::Unknown && QGuiApplication::palette().window().color().lightness() > 127);
+                light =
+                    scheme == Qt::ColorScheme::Light || (scheme == Qt::ColorScheme::Unknown &&
+                                                         QGuiApplication::palette().window().color().lightness() > 127);
 #else
                 light = QGuiApplication::palette().window().color().lightness() > 127;
 #endif

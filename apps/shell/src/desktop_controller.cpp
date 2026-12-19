@@ -1,10 +1,7 @@
 #include "desktop_controller.h"
-#include "platform/app_shortcut.h"
-
-#include <QDir>
-#include <QStandardPaths>
 
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QGuiApplication>
 #include <QKeySequence>
@@ -12,15 +9,17 @@
 #include <QQmlEngine>
 #include <QQuickImageProvider>
 #include <QQuickWindow>
-#include <QRegularExpression>
 #include <QRegion>
+#include <QRegularExpression>
+#include <QStandardPaths>
 #include <algorithm>
 #include <cmath>
 
+#include "platform/app_shortcut.h"
 #include "qt_input.h"
 #include "remotewm/base/log.h"
-#include "remotewm/render/frame_source_registry.h"
 #include "remotewm/render/frame_latency.h"
+#include "remotewm/render/frame_source_registry.h"
 #include "remotewm/render/remote_surface_item.h"
 
 namespace D = remotewm::desktop;
@@ -198,8 +197,10 @@ DesktopController::DesktopController(ShellBackend* backend, WorkspaceController*
             [this](const QString& level, const QString& title, const QString& body) {
                 if (m_backend->shielded())
                     return;
-                m_notices.prepend(QVariantMap{{S("level"), level}, {S("title"), title.left(160)},
-                    {S("body"), body.left(512)}, {S("time"), QTime::currentTime().toString(S("HH:mm"))}});
+                m_notices.prepend(QVariantMap{{S("level"), level},
+                                              {S("title"), title.left(160)},
+                                              {S("body"), body.left(512)},
+                                              {S("time"), QTime::currentTime().toString(S("HH:mm"))}});
                 while (m_notices.size() > 50)
                     m_notices.removeLast();
                 emit noticesChanged();
@@ -225,7 +226,8 @@ DesktopController::DesktopController(ShellBackend* backend, WorkspaceController*
             cancelRestore();
             m_removals.clear();
             emit settingsChanged();
-        } else syncNow();
+        } else
+            syncNow();
     });
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(600);
@@ -383,7 +385,9 @@ void DesktopController::setActive(bool active) {
 void DesktopController::syncDisplays() {
     const remotewm::layout::Topology& topo = m_workspace->topology();
     std::vector<D::Display> displays, nominal;
-    const int strut = m_settings.value(S("autoHideTaskbar")).toBool() ? 3 : std::clamp(m_settings.value(S("taskbarHeight")).toInt(), 0, 200);
+    const int strut = m_settings.value(S("autoHideTaskbar")).toBool()
+                          ? 3
+                          : std::clamp(m_settings.value(S("taskbarHeight")).toInt(), 0, 200);
     const bool top = m_settings.value(S("taskbarPosition")).toString() == S("top");
     for (std::size_t i = 0; i < topo.displays.size() && i < 16; ++i) {
         const auto& l = topo.displays[i].logical;
@@ -498,10 +502,11 @@ QString DesktopController::hostColor(const QString& endpointId, const QVariantMa
 void DesktopController::syncNow() {
     m_syncQueued = false;
     syncWindows();
-    if (m_active && m_storeReady && !m_backend->shielded() && !m_startupChecked &&
-        !m_topology.isEmpty() && !m_backend->endpoints()->rows().empty()) {
+    if (m_active && m_storeReady && !m_backend->shielded() && !m_startupChecked && !m_topology.isEmpty() &&
+        !m_backend->endpoints()->rows().empty()) {
         m_startupChecked = true;
-        if (!m_startupSession.isEmpty()) restoreSession(m_startupSession);
+        if (!m_startupSession.isEmpty())
+            restoreSession(m_startupSession);
     }
 }
 
@@ -534,8 +539,8 @@ void DesktopController::syncWindows() {
             if (pid && r.value(S("modal")).toBool() && sameHost(activeBeforeSync) &&
                 (t.toString().isEmpty() || t.toString() == S("0"))) {
                 const auto owner = byId.value(activeBeforeSync);
-                if (owner.value(S("audioProcess")).toUInt() == pid &&
-                    !r.value(S("sessionId")).toString().isEmpty() && owner.value(S("sessionId")) == r.value(S("sessionId")))
+                if (owner.value(S("audioProcess")).toUInt() == pid && !r.value(S("sessionId")).toString().isEmpty() &&
+                    owner.value(S("sessionId")) == r.value(S("sessionId")))
                     return activeBeforeSync;
             }
             return {};
@@ -701,14 +706,15 @@ void DesktopController::syncWindows() {
             if (!rule.isEmpty()) {
                 const int display = rule.value(S("display")).toInt();
                 const int desk = rule.value(S("desktop")).toInt();
-                if (m_model.display(display) && desk >= 0 && desk < ctx.desktopCount && !m_model.isRemoteDesktop(desk)) {
+                if (m_model.display(display) && desk >= 0 && desk < ctx.desktopCount &&
+                    !m_model.isRemoteDesktop(desk)) {
                     d.display = display;
                     d.desktop = desk;
                     d.snap = D::snapSlotFromString(str(rule.value(S("snap")).toString()));
                     d.maximised = false;
                     d.minimised = false;
-                    const D::Rect frame{rule.value(S("x")).toInt(), rule.value(S("y")).toInt(),
-                                        shared.size.w, shared.size.h};
+                    const D::Rect frame{rule.value(S("x")).toInt(), rule.value(S("y")).toInt(), shared.size.w,
+                                        shared.size.h};
                     d.pos = D::clampToReachable(frame, ctx.displays, ctx.metrics.title).topLeft();
                 }
             }
@@ -774,7 +780,8 @@ void DesktopController::syncWindows() {
             if (!gap.isValid()) {
                 gap.start();
                 QTimer::singleShot(30050, this, [this, id] {
-                    if (m_reconnecting.contains(id)) syncNow();
+                    if (m_reconnecting.contains(id))
+                        syncNow();
                 });
             }
             if (gap.elapsed() < 30000) {
@@ -831,12 +838,11 @@ void DesktopController::syncWindows() {
             // a transient parent. Follow new foreground windows on the active
             // session only, never an existing window's later Host restack.
             const auto row = byId.value(id);
-            const bool foreground = !initial && !session.isEmpty() && !m_backend->shielded() &&
-                !m_panelActive && !m_overview && !m_switcher.active() &&
-                source.value(S("endpointId")) == row.value(S("endpointId")) &&
+            const bool foreground =
+                !initial && !session.isEmpty() && !m_backend->shielded() && !m_panelActive && !m_overview &&
+                !m_switcher.active() && source.value(S("endpointId")) == row.value(S("endpointId")) &&
                 row.value(S("sessionId")).toString() == session &&
-                (row.value(S("remoteFocused")).toBool() || w->modal) &&
-                onlyClient(qs(w->endpointId));
+                (row.value(S("remoteFocused")).toBool() || w->modal) && onlyClient(qs(w->endpointId));
             if ((requested || foreground) && !w->shared.focusedByOther)
                 m_model.activate(w->id);
             else if (!m_model.active().empty()) {
@@ -867,69 +873,70 @@ QVariantMap DesktopController::windowRow(const D::Window& w, int z) const {
     const bool own = src.value(S("pixelSource")).toString() == S("surface");
     const QString fresh =
         ep.value(own && ep.contains(S("windowFreshness")) ? S("windowFreshness") : S("freshness")).toString();
-    return QVariantMap{{S("id"), id},
-                       {S("endpointId"), endpointId},
-                       {S("endpointName"), endpointName(endpointId, src)},
-                       {S("hostColor"), hostColor(endpointId, src)},
-                       {S("title"), qs(w.shared.title)},
-                       {S("appKey"), qs(w.appKey)},
-                       {S("appName"), meta.appName},
-                       {S("volumePercent"), ep.value(S("appAudio")).toBool() ? src.value(S("volumePercent"), -1).toInt() : -1},
-                       {S("audioMuted"), src.value(S("audioMuted")).toBool()},
-                       {S("audioProcess"), src.value(S("audioProcess")).toUInt()},
-                       {S("iconUrl"), windowIconUrl(id, endpointId, meta.appId)},
-                       {S("desktop"), w.desktop},
-                       {S("tiled"), w.tile.has_value()},
-                       {S("minimised"), w.minimised},
-                       {S("maximised"), w.shared.maximised},
-                       {S("fullscreen"), w.shared.fullscreen},
-                       {S("active"), w.id == m_model.active()},
-                       {S("urgent"), w.shared.urgent},
-                       {S("focusedByOther"), w.shared.focusedByOther},
-                       {S("focusClientName"), src.value(S("focusClientName")).toString().left(64)},
-                       {S("focusClientColor"), src.value(S("focusClientColor")).toString().left(16)},
-                       {S("surfaceId"), src.value(S("surfaceId")).toString()},
-                       {S("x"), f.x},
-                       {S("y"), f.y},
-                       {S("w"), f.w},
-                       {S("h"), f.h},
-                       {S("z"), z},
-                       {S("sticky"), w.sticky},
-                       {S("alwaysOnTop"), w.alwaysOnTop},
-                       {S("displayId"), w.display},
-                       {S("visible"), m_model.visible(w)},
-                       {S("popup"), w.popup},
-                       {S("parentId"), qs(w.parentId)},
-                       {S("modal"), w.modal},
-                       {S("decorated"), m_model.decorated(w)},
-                       {S("snap"), w.snap == D::SnapSlot::None ? QString() : S(D::toString(w.snap))},
-                       {S("pending"), w.pendingSize.has_value()},
-                       {S("sizeWithheld"), m_withheld.contains(id) || m_withheldMaximise.contains(id)},
-                       {S("contentX"), p.dest.x},
-                       {S("contentY"), p.dest.y},
-                       {S("contentW"), p.dest.w},
-                       {S("contentH"), p.dest.h},
-                       {S("areaX"), area.x},
-                       {S("areaY"), area.y},
-                       {S("areaW"), area.w},
-                       {S("areaH"), area.h},
-                       {S("scale"), p.scale},
-                       {S("letterboxed"), p.letterboxed},
-                       {S("remoteW"), w.shared.size.w},
-                       {S("remoteH"), w.shared.size.h},
-                       {S("ownSurface"), own},
-                       {S("sourceX"), own ? 0 : src.value(S("sx")).toInt()},
-                       {S("sourceY"), own ? 0 : src.value(S("sy")).toInt()},
-                       {S("sourceW"), own ? 0 : src.value(S("sw")).toInt()},
-                       {S("sourceH"), own ? 0 : src.value(S("sh")).toInt()},
-                       {S("live"), !m_reconnecting.contains(id) && (fresh.isEmpty() || fresh == S("live") || fresh == S("quiet"))},
-                       {S("minW"), w.shared.hints.min.w},
-                       {S("minH"), w.shared.hints.min.h},
-                       // ADR 0011: the whole remote desktop of an endpoint (fill = on its own virtual desktop)
-                       {S("remoteDesktop"), src.value(S("remoteDesktop")).toBool()},
-                       {S("fill"), w.fill},
-                       {S("online"), !src.value(S("sessionId")).toString().isEmpty()},
-                       {S("stateLabel"), src.value(S("stateLabel")).toString()}};
+    return QVariantMap{
+        {S("id"), id},
+        {S("endpointId"), endpointId},
+        {S("endpointName"), endpointName(endpointId, src)},
+        {S("hostColor"), hostColor(endpointId, src)},
+        {S("title"), qs(w.shared.title)},
+        {S("appKey"), qs(w.appKey)},
+        {S("appName"), meta.appName},
+        {S("volumePercent"), ep.value(S("appAudio")).toBool() ? src.value(S("volumePercent"), -1).toInt() : -1},
+        {S("audioMuted"), src.value(S("audioMuted")).toBool()},
+        {S("audioProcess"), src.value(S("audioProcess")).toUInt()},
+        {S("iconUrl"), windowIconUrl(id, endpointId, meta.appId)},
+        {S("desktop"), w.desktop},
+        {S("tiled"), w.tile.has_value()},
+        {S("minimised"), w.minimised},
+        {S("maximised"), w.shared.maximised},
+        {S("fullscreen"), w.shared.fullscreen},
+        {S("active"), w.id == m_model.active()},
+        {S("urgent"), w.shared.urgent},
+        {S("focusedByOther"), w.shared.focusedByOther},
+        {S("focusClientName"), src.value(S("focusClientName")).toString().left(64)},
+        {S("focusClientColor"), src.value(S("focusClientColor")).toString().left(16)},
+        {S("surfaceId"), src.value(S("surfaceId")).toString()},
+        {S("x"), f.x},
+        {S("y"), f.y},
+        {S("w"), f.w},
+        {S("h"), f.h},
+        {S("z"), z},
+        {S("sticky"), w.sticky},
+        {S("alwaysOnTop"), w.alwaysOnTop},
+        {S("displayId"), w.display},
+        {S("visible"), m_model.visible(w)},
+        {S("popup"), w.popup},
+        {S("parentId"), qs(w.parentId)},
+        {S("modal"), w.modal},
+        {S("decorated"), m_model.decorated(w)},
+        {S("snap"), w.snap == D::SnapSlot::None ? QString() : S(D::toString(w.snap))},
+        {S("pending"), w.pendingSize.has_value()},
+        {S("sizeWithheld"), m_withheld.contains(id) || m_withheldMaximise.contains(id)},
+        {S("contentX"), p.dest.x},
+        {S("contentY"), p.dest.y},
+        {S("contentW"), p.dest.w},
+        {S("contentH"), p.dest.h},
+        {S("areaX"), area.x},
+        {S("areaY"), area.y},
+        {S("areaW"), area.w},
+        {S("areaH"), area.h},
+        {S("scale"), p.scale},
+        {S("letterboxed"), p.letterboxed},
+        {S("remoteW"), w.shared.size.w},
+        {S("remoteH"), w.shared.size.h},
+        {S("ownSurface"), own},
+        {S("sourceX"), own ? 0 : src.value(S("sx")).toInt()},
+        {S("sourceY"), own ? 0 : src.value(S("sy")).toInt()},
+        {S("sourceW"), own ? 0 : src.value(S("sw")).toInt()},
+        {S("sourceH"), own ? 0 : src.value(S("sh")).toInt()},
+        {S("live"), !m_reconnecting.contains(id) && (fresh.isEmpty() || fresh == S("live") || fresh == S("quiet"))},
+        {S("minW"), w.shared.hints.min.w},
+        {S("minH"), w.shared.hints.min.h},
+        // ADR 0011: the whole remote desktop of an endpoint (fill = on its own virtual desktop)
+        {S("remoteDesktop"), src.value(S("remoteDesktop")).toBool()},
+        {S("fill"), w.fill},
+        {S("online"), !src.value(S("sessionId")).toString().isEmpty()},
+        {S("stateLabel"), src.value(S("stateLabel")).toString()}};
 }
 
 // A window's own icon (_NET_WM_ICON), else the icon of its desktop entry in the host's catalogue (xterm and many
@@ -1009,7 +1016,8 @@ QString DesktopController::taskbarName(const QString& endpointId, const D::Taskb
 void DesktopController::publish(bool stackOnly) {
     if (!m_active)
         return;
-    if (!stackOnly) m_model.arrangeTiles();
+    if (!stackOnly)
+        m_model.arrangeTiles();
     if (!m_peekId.isEmpty() && !m_model.find(str(m_peekId)))
         setPeekId({});
     // A dialog has no task button of its own. Attribute its focus and attention to its root.
@@ -1036,7 +1044,8 @@ void DesktopController::publish(bool stackOnly) {
     std::vector<D::TaskbarWindow> running;
     for (const D::Window& w : m_model.windows()) {
         const QString id = qs(w.id);
-        if (!raised) rows.push_back(windowRow(w, z.value(id)));
+        if (!raised)
+            rows.push_back(windowRow(w, z.value(id)));
         if (w.popup || (!w.parentId.empty() && m_model.find(w.parentId)))
             continue;
         const Meta meta = m_meta.value(id);
@@ -1049,7 +1058,8 @@ void DesktopController::publish(bool stackOnly) {
         t.urgent = attention.contains(id);
         running.push_back(std::move(t));
     }
-    if (!raised) m_rows.sync(rows);
+    if (!raised)
+        m_rows.sync(rows);
 
     m_taskbar.setGrouped(m_settings.value(S("groupTaskbar")).toBool());
     QVariantList entries;
@@ -1309,7 +1319,8 @@ void DesktopController::loadState() {
     m_removals.clear();
     m_sessions = doc.value(S("sessions")).toMap();
     m_startupSession = doc.value(S("startupSession")).toString();
-    if (!m_sessions.contains(m_startupSession)) m_startupSession.clear();
+    if (!m_sessions.contains(m_startupSession))
+        m_startupSession.clear();
     m_rules = doc.value(S("rules")).toMap();
     m_keymapOverride = doc.value(S("keymap")).toList();
     buildKeymap();
@@ -1832,23 +1843,35 @@ QVariantMap DesktopController::performance() const {
 
 QString DesktopController::saveSessionWithFeedback(const QString& name) {
     const auto label = name.trimmed();
-    if (label.isEmpty()) return S("Enter a session name.");
-    if (label.size() > 48) return S("Use a name with at most 48 characters.");
-    if (m_sessions.contains(label)) return S("That name is already in use. Choose another name.");
-    if (m_sessions.size() >= 24) return S("You have 24 sessions. Remove one before saving another.");
+    if (label.isEmpty())
+        return S("Enter a session name.");
+    if (label.size() > 48)
+        return S("Use a name with at most 48 characters.");
+    if (m_sessions.contains(label))
+        return S("That name is already in use. Choose another name.");
+    if (m_sessions.size() >= 24)
+        return S("You have 24 sessions. Remove one before saving another.");
     QVariantList apps;
     for (const auto& window : m_model.windows()) {
         const auto meta = m_meta.value(qs(window.id));
-        if (!meta.placed || meta.appId.isEmpty()) continue;
-        apps.append(QVariantMap{{S("endpointId"), meta.endpointId}, {S("appId"), meta.appId},
-                                {S("name"), meta.appName}, {S("active"), window.id == m_model.active()},
-                                {S("desktop"), window.desktop}, {S("display"), window.display},
-                                {S("x"), window.pos.x}, {S("y"), window.pos.y},
-                                {S("snap"), S(D::toString(window.snap))}, {S("minimised"), window.minimised}});
+        if (!meta.placed || meta.appId.isEmpty())
+            continue;
+        apps.append(QVariantMap{{S("endpointId"), meta.endpointId},
+                                {S("appId"), meta.appId},
+                                {S("name"), meta.appName},
+                                {S("active"), window.id == m_model.active()},
+                                {S("desktop"), window.desktop},
+                                {S("display"), window.display},
+                                {S("x"), window.pos.x},
+                                {S("y"), window.pos.y},
+                                {S("snap"), S(D::toString(window.snap))},
+                                {S("minimised"), window.minimised}});
         schedulePlacementSave(qs(window.id));
-        if (apps.size() >= 32) break;
+        if (apps.size() >= 32)
+            break;
     }
-    if (apps.isEmpty()) return S("Open an app from a connected machine’s catalogue first.");
+    if (apps.isEmpty())
+        return S("Open an app from a connected machine’s catalogue first.");
     m_sessions.insert(label, apps);
     scheduleStateSave();
     emit settingsChanged();
@@ -1856,7 +1879,8 @@ QString DesktopController::saveSessionWithFeedback(const QString& name) {
 }
 
 void DesktopController::setStartupSession(const QString& name) {
-    if (!name.isEmpty() && !m_sessions.contains(name)) return;
+    if (!name.isEmpty() && !m_sessions.contains(name))
+        return;
     m_startupSession = name;
     scheduleStateSave();
     emit settingsChanged();
@@ -1876,10 +1900,12 @@ void DesktopController::cancelRestore() {
 }
 
 void DesktopController::restoreSession(const QString& name) {
-    if (!m_active || m_backend->shielded() || !m_sessions.contains(name) || m_restoreTimer.isActive()) return;
+    if (!m_active || m_backend->shielded() || !m_sessions.contains(name) || m_restoreTimer.isActive())
+        return;
     cancelRestore();
     m_restoreJobs = m_sessions.value(name).toList().mid(0, 32);
-    if (m_restoreJobs.isEmpty()) return;
+    if (m_restoreJobs.isEmpty())
+        return;
     m_restoreName = name;
     m_restoreAge.start();
     m_restoreTimer.start();
@@ -1887,16 +1913,19 @@ void DesktopController::restoreSession(const QString& name) {
 }
 
 void DesktopController::advanceRestore() {
-    if (!m_active || m_backend->shielded()) return cancelRestore();
+    if (!m_active || m_backend->shielded())
+        return cancelRestore();
     const auto elapsed = m_restoreAge.elapsed();
     QStringList waiting;
     for (auto& value : m_restoreJobs) {
         auto job = value.toMap();
-        if (job.contains(S("matched"))) continue;
+        if (job.contains(S("matched")))
+            continue;
         const auto ep = job.value(S("endpointId")).toString();
         const auto app = job.value(S("appId")).toString();
         const auto endpoint = m_backend->endpoint(ep);
-        if (endpoint.isEmpty() || app.isEmpty()) continue;
+        if (endpoint.isEmpty() || app.isEmpty())
+            continue;
         const auto name = endpoint.value(S("name")).toString();
         const auto state = endpoint.value(S("state")).toString();
         QString id;
@@ -1920,8 +1949,10 @@ void DesktopController::advanceRestore() {
                 const auto display = job.value(S("display")).toInt();
                 if (slot != D::SnapSlot::None && m_model.display(display))
                     if (auto req = m_model.snapTo(str(id), slot, display); req.ok && req.resize) {
-                        if (onlyClient(ep)) sendSize(id, S("resize"), QSize(req.size.w, req.size.h));
-                        else m_withheld.insert(id, QSize(req.size.w, req.size.h));
+                        if (onlyClient(ep))
+                            sendSize(id, S("resize"), QSize(req.size.w, req.size.h));
+                        else
+                            m_withheld.insert(id, QSize(req.size.w, req.size.h));
                     }
                 m_model.clampAll();
             }
@@ -1935,7 +1966,9 @@ void DesktopController::advanceRestore() {
             if (!m_restoreConnected.contains(ep) && (state == S("Offline") || state == S("Sleeping"))) {
                 m_restoreConnected.insert(ep);
                 m_backend->invokeCommand(state == S("Sleeping") && endpoint.value(S("canWake")).toBool()
-                    ? S("session.wake") : S("session.connect"), {{S("endpointId"), ep}});
+                                             ? S("session.wake")
+                                             : S("session.connect"),
+                                         {{S("endpointId"), ep}});
             }
             continue;
         }
@@ -1957,13 +1990,19 @@ void DesktopController::advanceRestore() {
     if (!missing || elapsed >= 90000) {
         const auto focus = m_restoreFocus;
         cancelRestore();
-        if (!focus.isEmpty()) restore(focus);
-        if (missing) emit m_backend->notification(S("warn"), S("Session restore"),
-            S("%1 windows unavailable. %2").arg(missing).arg(waiting.mid(0, 3).join(S(", "))));
+        if (!focus.isEmpty())
+            restore(focus);
+        if (missing)
+            emit m_backend->notification(
+                S("warn"), S("Session restore"),
+                S("%1 windows unavailable. %2").arg(missing).arg(waiting.mid(0, 3).join(S(", "))));
     } else {
         waiting.removeDuplicates();
-        m_restoreStatus = S("Restoring %1 · %2/%3 · %4").arg(m_restoreName).arg(m_restoreClaimed.size())
-            .arg(m_restoreJobs.size()).arg(waiting.mid(0, 3).join(S(", ")));
+        m_restoreStatus = S("Restoring %1 · %2/%3 · %4")
+                              .arg(m_restoreName)
+                              .arg(m_restoreClaimed.size())
+                              .arg(m_restoreJobs.size())
+                              .arg(waiting.mid(0, 3).join(S(", ")));
         emit restoreStatusChanged();
     }
     publish();
@@ -1971,18 +2010,22 @@ void DesktopController::advanceRestore() {
 
 // Keep the last few removals in memory only. A later save always wins over Undo.
 void DesktopController::rememberRemoval(Removal removed) {
-    if (m_backend->shielded()) return;
-    if (m_removals.size() >= 10) m_removals.removeFirst();
+    if (m_backend->shielded())
+        return;
+    if (m_removals.size() >= 10)
+        m_removals.removeFirst();
     m_removals.append(std::move(removed));
 }
 
 QString DesktopController::undoRemovalLabel() const {
-    if (m_removals.isEmpty()) return {};
+    if (m_removals.isEmpty())
+        return {};
     return m_removals.last().session ? S("Undo session removal") : S("Undo rule removal");
 }
 
 QString DesktopController::undoRemoval() {
-    if (m_removals.isEmpty() || m_backend->shielded()) return {};
+    if (m_removals.isEmpty() || m_backend->shielded())
+        return {};
     const auto item = m_removals.takeLast();
     auto& target = item.session ? m_sessions : m_rules;
     if (target.contains(item.key)) {
@@ -1994,7 +2037,8 @@ QString DesktopController::undoRemoval() {
         return S("No space left. Remove an unused item first.");
     }
     target.insert(item.key, item.value);
-    if (item.startup && m_startupSession.isEmpty()) m_startupSession = item.key;
+    if (item.startup && m_startupSession.isEmpty())
+        m_startupSession = item.key;
     scheduleStateSave();
     emit settingsChanged();
     return item.session ? S("Session restored to the list.") : S("Window rule restored.");
@@ -2003,8 +2047,10 @@ QString DesktopController::undoRemoval() {
 void DesktopController::removeSession(const QString& name) {
     if (m_sessions.contains(name)) {
         rememberRemoval({name, m_sessions.take(name), true, name == m_startupSession});
-        if (name == m_startupSession) m_startupSession.clear();
-        if (name == m_restoreName) cancelRestore();
+        if (name == m_startupSession)
+            m_startupSession.clear();
+        if (name == m_restoreName)
+            cancelRestore();
         scheduleStateSave();
         emit settingsChanged();
     }
@@ -2047,17 +2093,20 @@ void DesktopController::unpin(const QString& endpointId, const QString& appId) {
 }
 
 bool DesktopController::createShortcut(const QString& endpointId, const QString& appId) {
-    if (!m_active || m_backend->shielded()) return false;
+    if (!m_active || m_backend->shielded())
+        return false;
     QString cli = QDir(QCoreApplication::applicationDirPath()).filePath(S("remotewm"));
 #ifdef Q_OS_WIN
     cli += S(".exe");
 #endif
     for (const auto& app : m_backend->apps(endpointId)) {
-        if (app.toMap().value(S("id")) != appId) continue;
+        if (app.toMap().value(S("id")) != appId)
+            continue;
         const auto label = app.toMap().value(S("name")).toString() + S(" on ") + endpointName(endpointId, {});
-        const bool ok = remotewm::shell::saveAppShortcut(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),
-                                                         cli, label, endpointId, appId);
-        emit m_backend->notification(ok ? S("info") : S("warn"), S("Desktop shortcut"),
+        const bool ok = remotewm::shell::saveAppShortcut(
+            QStandardPaths::writableLocation(QStandardPaths::DesktopLocation), cli, label, endpointId, appId);
+        emit m_backend->notification(
+            ok ? S("info") : S("warn"), S("Desktop shortcut"),
             ok ? S("Created on this computer. Connect the machine before using the shortcut.")
                : S("Check for an existing shortcut, a writable Desktop and the RemoteWM CLI beside the shell."));
         return ok;
@@ -2121,9 +2170,8 @@ bool DesktopController::applySetting(const QString& key, const QVariant& value) 
         v = std::clamp(value.toInt(), 1, 6);
     } else if (key == S("taskbarHeight")) {
         v = std::clamp(value.toInt(), 28, 72);
-    } else if (key == S("compactChrome") || key == S("preferNativeControls") ||
-               key == S("squareCorners") || key == S("performance") ||
-               key == S("snapAssist") || key == S("nearestSampling")) {
+    } else if (key == S("compactChrome") || key == S("preferNativeControls") || key == S("squareCorners") ||
+               key == S("performance") || key == S("snapAssist") || key == S("nearestSampling")) {
         v = value.toBool();
     } else if (key == S("autoHideTaskbar") || key == S("groupTaskbar") || key == S("showHostLabels") ||
                key == S("switcherAllDesktops") || key == S("remoteMetaTap")) {
@@ -2135,7 +2183,8 @@ bool DesktopController::applySetting(const QString& key, const QVariant& value) 
         return false;
     m_settings.insert(key, v);
     if (key == S("titleHeight") || key == S("borderWidth"))
-        m_model.setFrameMetrics({m_settings.value(S("titleHeight")).toInt(), m_settings.value(S("borderWidth")).toInt()});
+        m_model.setFrameMetrics(
+            {m_settings.value(S("titleHeight")).toInt(), m_settings.value(S("borderWidth")).toInt()});
     return true;
 }
 
@@ -2308,16 +2357,22 @@ void DesktopController::windowAction(const QString& id, const QString& action, c
         return;
     if (action == S("rule")) {
         const auto meta = m_meta.value(id);
-        if (!meta.placed || meta.appKey.isEmpty()) return;
+        if (!meta.placed || meta.appKey.isEmpty())
+            return;
         const auto key = meta.endpointId + QLatin1Char('|') + meta.appKey;
         if (m_rules.contains(key)) {
             removeRule(key);
             return;
         }
-        if (m_rules.size() >= 128) return;
-        m_rules.insert(key, QVariantMap{{S("app"), meta.appName}, {S("host"), endpointName(meta.endpointId, m_backendRows.value(id))},
-            {S("desktop"), w->desktop}, {S("display"), w->display}, {S("snap"), S(D::toString(w->snap))},
-            {S("x"), w->pos.x}, {S("y"), w->pos.y}});
+        if (m_rules.size() >= 128)
+            return;
+        m_rules.insert(key, QVariantMap{{S("app"), meta.appName},
+                                        {S("host"), endpointName(meta.endpointId, m_backendRows.value(id))},
+                                        {S("desktop"), w->desktop},
+                                        {S("display"), w->display},
+                                        {S("snap"), S(D::toString(w->snap))},
+                                        {S("x"), w->pos.x},
+                                        {S("y"), w->pos.y}});
         scheduleStateSave();
         emit settingsChanged();
     } else if (action == S("maximise") || action == S("restore"))
@@ -2329,8 +2384,7 @@ void DesktopController::windowAction(const QString& id, const QString& action, c
     else if (action == S("muteApp") || action == S("unmuteApp")) {
         if (!w->fill && m_backend->endpoint(qs(w->endpointId)).value(S("appAudio")).toBool())
             m_backend->windowCommand(id, action);
-    }
-    else if (action == S("alwaysOnTop"))
+    } else if (action == S("alwaysOnTop"))
         setAlwaysOnTop(id, !w->alwaysOnTop);
     else if (action == S("sticky"))
         setSticky(id, !w->sticky);
@@ -2451,9 +2505,10 @@ void DesktopController::switcherCancel() {
 }
 
 bool DesktopController::overviewMatches(const QVariantMap& row) const {
-    return m_overviewFilter.isEmpty() || row.value(S("title")).toString().contains(m_overviewFilter, Qt::CaseInsensitive)
-           || row.value(S("endpointName")).toString().contains(m_overviewFilter, Qt::CaseInsensitive)
-           || row.value(S("appName")).toString().contains(m_overviewFilter, Qt::CaseInsensitive);
+    return m_overviewFilter.isEmpty() ||
+           row.value(S("title")).toString().contains(m_overviewFilter, Qt::CaseInsensitive) ||
+           row.value(S("endpointName")).toString().contains(m_overviewFilter, Qt::CaseInsensitive) ||
+           row.value(S("appName")).toString().contains(m_overviewFilter, Qt::CaseInsensitive);
 }
 
 void DesktopController::showOverview() {
@@ -2484,8 +2539,8 @@ void DesktopController::closeOverview() {
 void DesktopController::overviewActivate(const QString& id) {
     const auto* source = m_model.find(str(m_assistSource));
     const auto* target = m_model.find(str(id));
-    const bool pair = source && target && source != target && !target->fill &&
-                      source->desktop == target->desktop && (source->snap == D::SnapSlot::Left || source->snap == D::SnapSlot::Right);
+    const bool pair = source && target && source != target && !target->fill && source->desktop == target->desktop &&
+                      (source->snap == D::SnapSlot::Left || source->snap == D::SnapSlot::Right);
     if (pair) {
         const auto opposite = source->snap == D::SnapSlot::Left ? D::SnapSlot::Right : D::SnapSlot::Left;
         if (target->shared.maximised)
@@ -2544,8 +2599,8 @@ void DesktopController::keyboardNudge(int qtKey, bool fine) {
 
 void DesktopController::buildKeymap() {
     m_bindings.clear();
-    const auto add = [this](const QString& keys, const QString& command, const QString& title,
-                            const QVariantMap& args, bool remote = false) {
+    const auto add = [this](const QString& keys, const QString& command, const QString& title, const QVariantMap& args,
+                            bool remote = false) {
         const QKeySequence seq = QKeySequence::fromString(keys, QKeySequence::PortableText);
         if (seq.count() != 1 || seq[0].key() == Qt::Key_unknown || !command.startsWith(S("desktop.")))
             return;
@@ -2570,9 +2625,11 @@ void DesktopController::buildKeymap() {
 QVariantList DesktopController::keymap() const {
     QVariantList out;
     for (const Binding& b : m_bindings)
-        out.push_back(
-            QVariantMap{{S("keys"), b.keys}, {S("command"), b.command}, {S("args"), b.args},
-                        {S("title"), b.title}, {S("remote"), b.remote}});
+        out.push_back(QVariantMap{{S("keys"), b.keys},
+                                  {S("command"), b.command},
+                                  {S("args"), b.args},
+                                  {S("title"), b.title},
+                                  {S("remote"), b.remote}});
     return out;
 }
 
@@ -2623,11 +2680,14 @@ QVariantList DesktopController::desktopSearchItems() const {
             continue;
         const auto name = row.value(S("endpointName")).toString();
         const auto number = row.value(S("desktop")).toInt() + 1;
-        items.append(QVariantMap{{S("id"), S("desktop.window.activate")}, {S("enabled"), true},
-            {S("kind"), S("window")}, {S("title"), row.value(S("title"))},
-            {S("subtitle"), S("Switch to window · %1 · Desktop %2").arg(name).arg(number)},
-            {S("endpointId"), row.value(S("endpointId"))}, {S("searchName"), row.value(S("appName"))},
-            {S("args"), QVariantMap{{S("window"), row.value(S("id"))}}}});
+        items.append(QVariantMap{{S("id"), S("desktop.window.activate")},
+                                 {S("enabled"), true},
+                                 {S("kind"), S("window")},
+                                 {S("title"), row.value(S("title"))},
+                                 {S("subtitle"), S("Switch to window · %1 · Desktop %2").arg(name).arg(number)},
+                                 {S("endpointId"), row.value(S("endpointId"))},
+                                 {S("searchName"), row.value(S("appName"))},
+                                 {S("args"), QVariantMap{{S("window"), row.value(S("id"))}}}});
     }
     for (const auto& host : m_hosts) {
         const auto h = host.toMap();
@@ -2644,10 +2704,13 @@ QVariantList DesktopController::desktopSearchItems() const {
                     break;
                 }
             }
-            items.append(QVariantMap{{S("recent"), recent}, {S("id"), S("desktop.app.launch")}, {S("enabled"), true},
-                {S("kind"), S("app")}, {S("title"), a.value(S("name"))},
-                {S("subtitle"), S("Launch on ") + h.value(S("endpointName")).toString()},
-                {S("args"), QVariantMap{{S("endpointId"), ep}, {S("appId"), a.value(S("id"))}}}});
+            items.append(QVariantMap{{S("recent"), recent},
+                                     {S("id"), S("desktop.app.launch")},
+                                     {S("enabled"), true},
+                                     {S("kind"), S("app")},
+                                     {S("title"), a.value(S("name"))},
+                                     {S("subtitle"), S("Launch on ") + h.value(S("endpointName")).toString()},
+                                     {S("args"), QVariantMap{{S("endpointId"), ep}, {S("appId"), a.value(S("id"))}}}});
         }
     }
     return items;
@@ -2798,8 +2861,8 @@ bool DesktopController::desktopKey(const in::KeyEvent& ev, int qtKey, int) {
                 m_overviewFilter.clear();
             } else if (ev.unicode >= 32 && ev.unicode != 127 && m_overviewFilter.size() < 80 &&
                        !(ev.modifiers & (in::ModCtrl | in::ModAlt | in::ModSuper)) &&
-                       !(m_overviewFilter.isEmpty() && (qtKey == Qt::Key_Space ||
-                         (qtKey >= Qt::Key_1 && qtKey <= Qt::Key_9)))) {
+                       !(m_overviewFilter.isEmpty() &&
+                         (qtKey == Qt::Key_Space || (qtKey >= Qt::Key_1 && qtKey <= Qt::Key_9)))) {
                 m_overviewFilter += QString::fromUcs4(&ev.unicode, 1);
             }
             QStringList ids;  // the windows the overview shows, in its order
@@ -2888,7 +2951,8 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
     } else if (id == S("desktop.performance")) {
         setSetting(S("performance"), !m_settings.value(S("performance")).toBool());
     } else if (id == S("desktop.window.activate")) {
-        if (!w) return false;
+        if (!w)
+            return false;
         restore(win);
     } else if (id == S("desktop.app.launch")) {
         const auto endpoint = args.value(S("endpointId")).toString();
@@ -2908,12 +2972,14 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
         // or send an executable path when the active machine has no known file manager.
         const QString ep = m_backendRows.value(win).value(S("endpointId")).toString();
         if (!ep.isEmpty()) {
-            const QStringList names{S("File Explorer"), S("Windows Explorer"), S("Dolphin"), S("Files"),
-                                    S("Thunar"), S("Nemo"), S("Finder"), S("File Manager")};
+            const QStringList names{S("File Explorer"), S("Windows Explorer"), S("Dolphin"),
+                                    S("Files"),         S("Thunar"),           S("Nemo"),
+                                    S("Finder"),        S("File Manager")};
             for (const auto& app : m_backend->apps(ep)) {
                 const auto entry = app.toMap();
                 if (names.contains(entry.value(S("name")).toString(), Qt::CaseInsensitive))
-                    return desktopCommand(S("desktop.app.launch"), {{S("endpointId"), ep}, {S("appId"), entry.value(S("id"))}});
+                    return desktopCommand(S("desktop.app.launch"),
+                                          {{S("endpointId"), ep}, {S("appId"), entry.value(S("id"))}});
             }
         }
         emit launcherRequested();

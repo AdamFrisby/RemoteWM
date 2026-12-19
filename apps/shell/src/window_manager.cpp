@@ -41,8 +41,8 @@ WindowManager::WindowManager(QQmlEngine* engine, WorkspaceController* workspace,
     connect(shell, &ShellController::fullscreenChanged, this, &WindowManager::applyFullscreen);
     connect(shell, &ShellController::returnToHost, this, [] {
         for (QWindow* window : QGuiApplication::topLevelWindows())
-            if (window->isVisible() && (window->property("remotewmDisplayIndex").isValid() ||
-                                        window->property("remotewmWindowId").isValid()))
+            if (window->isVisible() &&
+                (window->property("remotewmDisplayIndex").isValid() || window->property("remotewmWindowId").isValid()))
                 window->showMinimized();
     });
     connect(shell, &ShellController::modeChanged, this, &WindowManager::modeChanged);
@@ -196,8 +196,7 @@ QQuickWindow* WindowManager::createWindow(int displayIndex) {
     if (m_desktop && m_desktopComponent.status() == QQmlComponent::Null)
         m_desktopComponent.loadFromModule("RemoteWM.Shell", "DesktopWindow");
     QObject* obj = component.createWithInitialProperties(
-        {{S("displayIndex"), displayIndex},
-         {S("fullscreenMode"), m_options.fill || m_simulated}},
+        {{S("displayIndex"), displayIndex}, {S("fullscreenMode"), m_options.fill || m_simulated}},
         m_engine->rootContext());
     auto* w = qobject_cast<QQuickWindow*>(obj);
     if (!w) {

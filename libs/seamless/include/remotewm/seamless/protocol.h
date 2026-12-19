@@ -491,7 +491,7 @@ struct Request {
     ControllerHello hello{};             // Hello
     std::string app{};                   // Launch: desktop entry id
     LaunchAppearance appearance = LaunchAppearance::Default;
-    std::uint32_t intervalMs = 0;        // SubscribeStats (0 = stop)
+    std::uint32_t intervalMs = 0;  // SubscribeStats (0 = stop)
     // v4
     Point point{};                 // Drop / DragOut: window-local position
     std::string transfer{};        // Drop / DragOutEnd: transfer id (validTransferId)

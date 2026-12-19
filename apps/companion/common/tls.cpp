@@ -165,7 +165,8 @@ bool waitForTls(int fd, int error, Clock::time_point deadline) {
         const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
         if (remaining <= 0)
             return false;
-        const int ready = pollFds(&p, 1, static_cast<int>(std::min<std::int64_t>(remaining, std::numeric_limits<int>::max())));
+        const int ready =
+            pollFds(&p, 1, static_cast<int>(std::min<std::int64_t>(remaining, std::numeric_limits<int>::max())));
         if (ready >= 0)
             return ready > 0 && Clock::now() < deadline;
         if (!sockWouldBlock(lastSockError()))

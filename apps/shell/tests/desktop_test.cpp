@@ -1,28 +1,28 @@
 // Desktop mode (ADR 0010): DesktopController against the fake backend, and the real QML surface (offscreen)
 // against the demo backend.
 #include <gtest/gtest.h>
-#include <cmath>
 
-#include <QInputMethodEvent>
-#include <QTemporaryDir>
 #include <QFile>
-#include "platform/app_shortcut.h"
+#include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNetworkInterface>
-#include <QUdpSocket>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QTemporaryDir>
+#include <QUdpSocket>
+#include <cmath>
 
 #include "demo_backend.h"
 #include "desktop_controller.h"
+#include "fake_backend.h"
 #include "onboarding.h"
+#include "platform/app_shortcut.h"
 #include "platform/desktop_integration.h"
 #include "problem_report.h"
-#include "fake_backend.h"
 #include "remotewm/base/host_announcement.h"
 #include "remotewm/input/keymap.h"
 #include "shell_controller.h"
@@ -166,7 +166,7 @@ TEST(Desktop, LocalShortcutUsesOnlyACatalogueIdAndDoesNotOverwrite) {
     ASSERT_TRUE(temp.isValid());
     const auto save = [&](const QString& id) {
         return remotewm::shell::saveAppShortcut(temp.path(), QCoreApplication::applicationFilePath(),
-                                               "Editor\\name\nExec=bad", FakeBackend::endpointId("forge"), id);
+                                                "Editor\\name\nExec=bad", FakeBackend::endpointId("forge"), id);
     };
     EXPECT_FALSE(save("../path"));
     EXPECT_FALSE(save("editor --arg"));
@@ -220,7 +220,8 @@ TEST(Desktop, SessionPreservesTwoWindowsOfOneAppAndHostSearchScopesTitles) {
     int found = 0;
     for (const auto& item : r.shell.paletteSearch("notes @forge", 12)) {
         auto row = item.toMap();
-        if (row.value("kind") != "window") continue;
+        if (row.value("kind") != "window")
+            continue;
         EXPECT_TRUE(row.value("title").toString().contains("Kate"));
         ++found;
     }
@@ -370,9 +371,11 @@ TEST(Desktop, NearbyHostsRequireOptInAndStopWhenShielded) {
         for (const auto& entry : iface.addressEntries()) {
             auto local = entry.ip();
             if (local.protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() <= 0 ||
-                local == entry.broadcast() || local.isLoopback()) continue;
+                local == entry.broadcast() || local.isLoopback())
+                continue;
             QUdpSocket sender;
-            if (!sender.bind(local)) continue;
+            if (!sender.bind(local))
+                continue;
             const auto packet = QByteArray::fromStdString(remotewm::discovery::announcement(17777));
             for (int i = 0; i < 2; ++i)
                 ASSERT_EQ(sender.writeDatagram(packet, local, remotewm::discovery::kPort), packet.size());
@@ -386,7 +389,8 @@ TEST(Desktop, NearbyHostsRequireOptInAndStopWhenShielded) {
             EXPECT_EQ(matches, 1);
             break;
         }
-        if (!backend.nearbyHosts().isEmpty()) break;
+        if (!backend.nearbyHosts().isEmpty())
+            break;
     }
     backend.setShield(true);
     EXPECT_FALSE(backend.listeningForHosts());
@@ -1235,7 +1239,8 @@ TEST(Desktop, NewForegroundAppsFollowOnlyTheActiveHost) {
     EXPECT_EQ(r.shell.targetWindowId(), "viewer");
     r.backend.addDesktopWindow("foreign", "mac", 14, {400, 300}, {{"remoteFocused", true}, {"modal", true}});
     r.backend.addDesktopWindow("snapshot", "forge", 15, {400, 300}, {{"remoteFocused", true}, {"fromSnapshot", true}});
-    r.backend.addDesktopWindow("elsewhere", "forge", 16, {400, 300}, {{"remoteFocused", true}, {"focusedByOther", true}});
+    r.backend.addDesktopWindow("elsewhere", "forge", 16, {400, 300},
+                               {{"remoteFocused", true}, {"focusedByOther", true}});
     r.backend.updateWindow("files", {{"remoteFocused", true}});
     r.sync();
     EXPECT_EQ(r.shell.targetWindowId(), "viewer");
@@ -1325,8 +1330,10 @@ TEST(Desktop, TaskbarLabelsFollowHostCatalogueWithoutChangingIdentity) {
     Rig r;
     const auto forge = FakeBackend::endpointId("forge");
     const auto mac = FakeBackend::endpointId("mac");
-    const QVariantMap fields{{"app", "org.kde.konsole"}, {"wmClass", "org.kde.konsole"},
-                             {"desktopFile", "org.kde.konsole.desktop"}, {"title", "Document title"}};
+    const QVariantMap fields{{"app", "org.kde.konsole"},
+                             {"wmClass", "org.kde.konsole"},
+                             {"desktopFile", "org.kde.konsole.desktop"},
+                             {"title", "Document title"}};
     r.backend.addDesktopWindow("a", "forge", 11, {800, 600}, fields);
     r.backend.addDesktopWindow("b", "mac", 12, {800, 600}, fields);
     r.sync();
@@ -1835,7 +1842,8 @@ TEST(DesktopUi, AppOnlyAudioCanBeSelectedWithoutHostMixerControls) {
         using DemoBackend::syncEndpoints;
         QVariantMap selected;
         bool invokeCommand(const QString& id, const QVariantMap& args) override {
-            if (id != "audio.source") return DemoBackend::invokeCommand(id, args);
+            if (id != "audio.source")
+                return DemoBackend::invokeCommand(id, args);
             selected = args;
             return true;
         }
@@ -1851,7 +1859,8 @@ TEST(DesktopUi, AppOnlyAudioCanBeSelectedWithoutHostMixerControls) {
     auto rows = ui.backend.endpoints()->toList();
     for (auto& row : rows) {
         auto ep = row.toMap();
-        if (ep.value("id") != host) continue;
+        if (ep.value("id") != host)
+            continue;
         ep.insert("state", "Live");
         ep.insert("audioAction", "play");
         ep.insert("processPlaybackOnly", true);
@@ -1869,7 +1878,8 @@ TEST(DesktopUi, AppOnlyAudioCanBeSelectedWithoutHostMixerControls) {
     Ui::collect(panel, "PillButton", buttons);
     ASSERT_TRUE(ui.backend.selected.isEmpty());
     for (auto* button : buttons) {
-        if (!button->isVisible() || button->property("text").toString() != "Listen") continue;
+        if (!button->isVisible() || button->property("text").toString() != "Listen")
+            continue;
         ASSERT_TRUE(QMetaObject::invokeMethod(button, "activated"));
         EXPECT_EQ(ui.backend.selected.value("endpointId").toString(), host);
         EXPECT_EQ(ui.row(ui.backend.selected.value("window").toString()).value("endpointId").toString(), host);
@@ -1909,10 +1919,13 @@ TEST(DesktopUi, SettingsFiltersAndKeepsKeyboardFocusInside) {
     press(Qt::Key_Return);
     EXPECT_EQ(panel->property("page"), "settings");
     for (int i = 0; i < 56; ++i) {
-        if (i < 28) press(Qt::Key_Backtab, Qt::ShiftModifier);
-        else press(Qt::Key_Tab);
+        if (i < 28)
+            press(Qt::Key_Backtab, Qt::ShiftModifier);
+        else
+            press(Qt::Key_Tab);
         auto* focused = window->activeFocusItem();
-        while (focused && focused != panel) focused = focused->parentItem();
+        while (focused && focused != panel)
+            focused = focused->parentItem();
         ASSERT_EQ(focused, panel) << i;
     }
     press(Qt::Key_Escape);
@@ -1935,8 +1948,10 @@ TEST(DesktopUi, SettingsCanStopAReconnectWithoutChangingTheActiveMachine) {
     spin(50);
     bool offline = false, live = false;
     for (const auto& ep : ui.backend.endpoints()->rows()) {
-        if (ep.value("alias") == "xps") offline = ep.value("state") == "Offline";
-        if (ep.value("alias") == "forge") live = ep.value("state") == "Live";
+        if (ep.value("alias") == "xps")
+            offline = ep.value("state") == "Offline";
+        if (ep.value("alias") == "forge")
+            live = ep.value("state") == "Live";
     }
     EXPECT_TRUE(offline);
     EXPECT_TRUE(live);
@@ -1998,7 +2013,8 @@ TEST(DesktopUi, SettingsRowsFitLargeTextAtSmallWindowSizes) {
     int checked = 0;
     bool wrapped = false;
     for (auto* item : toggle->parentItem()->childItems()) {
-        if (item->objectName() != "settingsToggle" || !item->isVisible()) continue;
+        if (item->objectName() != "settingsToggle" || !item->isVisible())
+            continue;
         ++checked;
         wrapped |= item->height() > 48;
         for (auto* child : item->childItems()) {
@@ -2024,7 +2040,8 @@ TEST(DesktopUi, OverviewDropMovesWindowToAnotherDisplay) {
     auto* display = Ui::named(window->contentItem(), "overviewDisplay1");
     ASSERT_TRUE(cell && cell->isVisible());
     ASSERT_TRUE(display && display->isVisible());
-    Ui::drag(window, cell->mapToScene(cell->boundingRect().center()), display->mapToScene(display->boundingRect().center()));
+    Ui::drag(window, cell->mapToScene(cell->boundingRect().center()),
+             display->mapToScene(display->boundingRect().center()));
     spin(50);
     int moved = 0;
     for (const auto& row : ui.desktop->windows()->rows())

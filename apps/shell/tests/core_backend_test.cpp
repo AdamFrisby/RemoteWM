@@ -8,13 +8,13 @@
 
 #include <QBuffer>
 #include <QClipboard>
-#include <QMimeData>
 #include <QDir>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -1016,7 +1016,7 @@ TEST(CoreBackendClipboard, RichOffersStayLazyAndCopyOpaqueBytesOnlyOnRequest) {
         ASSERT_TRUE(f.backend->invokeCommand("clipboard.copy_to_local", {{"offer", id}}));
         ASSERT_TRUE(waitFor([&] {
             return cb->mimeData() && cb->mimeData()->data(png ? "image/png" : "text/html") ==
-                   QByteArray::fromStdString(f.core.clipboardForController);
+                                         QByteArray::fromStdString(f.core.clipboardForController);
         }));
         EXPECT_EQ(f.core.last(v1::ClientToCore::kClipboardRequest)->clipboard_request().format(), format);
     }

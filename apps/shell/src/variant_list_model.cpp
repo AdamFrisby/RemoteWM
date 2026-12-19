@@ -17,8 +17,8 @@ QVariant VariantListModel::data(const QModelIndex& index, int role) const {
         return idOf(m_rows[index.row()]);
     if (role == FramePositionRole) {
         const auto& row = m_rows[index.row()];
-        return m_preview.value(idOf(row), QPoint(row.value(QStringLiteral("x")).toInt(),
-                                                 row.value(QStringLiteral("y")).toInt()));
+        return m_preview.value(idOf(row),
+                               QPoint(row.value(QStringLiteral("x")).toInt(), row.value(QStringLiteral("y")).toInt()));
     }
     return {};
 }
@@ -54,22 +54,23 @@ bool VariantListModel::syncStack(const QHash<QString, int>& layers, const QStrin
     if (layers.size() != m_rows.size() || !m_preview.isEmpty())
         return false;
     for (const auto& row : std::as_const(m_rows))
-        if (!layers.contains(idOf(row))) return false;
+        if (!layers.contains(idOf(row)))
+            return false;
     int first = count(), last = -1;
     for (int i = 0; i < count(); ++i) {
         auto& row = m_rows[i];
         const auto id = idOf(row);
         const int layer = layers.value(id);
         const bool selected = id == active;
-        if (row.value(QStringLiteral("z")).toInt() == layer &&
-            row.value(QStringLiteral("active")).toBool() == selected)
+        if (row.value(QStringLiteral("z")).toInt() == layer && row.value(QStringLiteral("active")).toBool() == selected)
             continue;
         row.insert(QStringLiteral("z"), layer);
         row.insert(QStringLiteral("active"), selected);
         first = std::min(first, i);
         last = i;
     }
-    if (last >= first) emit dataChanged(index(first), index(last), {ItemRole});
+    if (last >= first)
+        emit dataChanged(index(first), index(last), {ItemRole});
     return true;
 }
 

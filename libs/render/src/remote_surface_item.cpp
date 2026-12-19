@@ -35,26 +35,29 @@ namespace {
 QSGTexture* importTexture(QQuickWindow* window, const SharedTexture& descriptor, QSize size) {
     using Microsoft::WRL::ComPtr;
     auto* renderer = window->rendererInterface();
-    if (renderer->graphicsApi() != QSGRendererInterface::Direct3D11) return nullptr;
+    if (renderer->graphicsApi() != QSGRendererInterface::Direct3D11)
+        return nullptr;
     auto* device = static_cast<ID3D11Device*>(renderer->getResource(window, QSGRendererInterface::DeviceResource));
     ComPtr<ID3D11Device1> device1;
     ComPtr<ID3D11Texture2D> texture;
     if (!device || FAILED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf()))) ||
         FAILED(device1->OpenSharedResourceByName(descriptor.name().c_str(), DXGI_SHARED_RESOURCE_READ,
-                                                 IID_PPV_ARGS(texture.GetAddressOf())))) return nullptr;
+                                                 IID_PPV_ARGS(texture.GetAddressOf()))))
+        return nullptr;
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
     if (desc.Width != static_cast<UINT>(size.width()) || desc.Height != static_cast<UINT>(size.height()) ||
         desc.MipLevels != 1 || desc.ArraySize != 1 || desc.SampleDesc.Count != 1 ||
         desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || !(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) ||
-        !(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) return nullptr;
+        !(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX))
+        return nullptr;
     ComPtr<IDXGIKeyedMutex> mutex;
-    if (FAILED(texture.As(&mutex)) || mutex->AcquireSync(descriptor.key, 0) != S_OK) return nullptr;
+    if (FAILED(texture.As(&mutex)) || mutex->AcquireSync(descriptor.key, 0) != S_OK)
+        return nullptr;
     auto* native = QNativeInterface::QSGD3D11Texture::fromNative(texture.Get(), window, size);
     if (native) {
-        QObject::connect(native, &QObject::destroyed, [mutex, texture, key = descriptor.key] {
-            mutex->ReleaseSync(key);
-        });
+        QObject::connect(native, &QObject::destroyed,
+                         [mutex, texture, key = descriptor.key] { mutex->ReleaseSync(key); });
     } else {
         mutex->ReleaseSync(descriptor.key);
     }
@@ -336,7 +339,10 @@ void RemoteSurfaceItem::applyLocalCursor() {
     else if (!shapeOk)
         key = QStringLiteral("arrow");
     else
-        key = QStringLiteral("shape:%1:%2:%3").arg(m_cursor.shapeSequence).arg(std::lround(scale * 100)).arg(m_windowCursorFallback);
+        key = QStringLiteral("shape:%1:%2:%3")
+                  .arg(m_cursor.shapeSequence)
+                  .arg(std::lround(scale * 100))
+                  .arg(m_windowCursorFallback);
     if (key == m_appliedCursorKey)
         return;
     m_appliedCursorKey = key;
@@ -449,10 +455,11 @@ void RemoteSurfaceItem::pullFrame() {
     if (!sharingEnabled || m_sharedTexture.key != view->sequence || popupAlpha)
         m_sharedTexture = {};
     if (m_sharedTexture.gpuOnly) {
-        if (sizeChanged) m_image.fill(Qt::black);
+        if (sizeChanged)
+            m_image.fill(Qt::black);
     } else
 #endif
-    if (incremental) {
+        if (incremental) {
         for (const DirtyRect& raw : view->dirty)
             if (auto r = clampDirtyRect(raw, view->width, view->height)) {
                 copyRect(*r);
@@ -572,10 +579,10 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
             }
         } else
 #endif
-        if (m_textureDirty || !node->texture()) {
+            if (m_textureDirty || !node->texture()) {
             // Software scene graph: re-wrap the CPU image (the raster renderer repaints only dirty item regions).
-            const QQuickWindow::CreateTextureOptions options = m_image.hasAlphaChannel()
-                ? QQuickWindow::TextureHasAlphaChannel : QQuickWindow::TextureIsOpaque;
+            const QQuickWindow::CreateTextureOptions options =
+                m_image.hasAlphaChannel() ? QQuickWindow::TextureHasAlphaChannel : QQuickWindow::TextureIsOpaque;
             node->setTexture(window()->createTextureFromImage(m_image, options));
             m_textureDirty = false;
             m_pendingDirty.clear();

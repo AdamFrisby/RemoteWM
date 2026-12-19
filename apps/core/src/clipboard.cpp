@@ -148,16 +148,19 @@ void Core::onWorkerClipboardData(SessionRt& s, const v1::ClipboardData& data) {
         for (auto it = pendingControllerPastes_.begin(); it != pendingControllerPastes_.end(); ++it) {
             const auto ref = offers_.find(it->first);
             if (ref == offers_.end() || ref->second.sessionKey != s.key ||
-                ref->second.workerOfferId != data.offer_id() || it->second.req.format() != data.format()) continue;
+                ref->second.workerOfferId != data.offer_id() || it->second.req.format() != data.format())
+                continue;
             const auto pending = it->second;
             pendingControllerPastes_.erase(it);
             auto* client = clientBySerial(pending.clientSerial);
-            if (!client) break;
+            if (!client)
+                break;
             if (shieldActive() || !liveRichOffer(ref->first, controllerZone_) ||
                 zoneOf(s.endpointKey) != controllerZone_ || !zoneAllowsRichClipboard(s.endpointKey) ||
                 data.error().code() != v1::ERROR_CODE_OK || data.data().empty() || data.data().size() > (1u << 20) ||
                 (pending.req.max_bytes() && data.data().size() > pending.req.max_bytes())) {
-                sendError(*client, pending.requestId, Error{ErrorCode::Unavailable, "rich clipboard item unavailable or too large"});
+                sendError(*client, pending.requestId,
+                          Error{ErrorCode::Unavailable, "rich clipboard item unavailable or too large"});
                 break;
             }
             v1::CoreToClient out;
@@ -210,9 +213,9 @@ void Core::onWorkerClipboardData(SessionRt& s, const v1::ClipboardData& data) {
         auto pending = pendingPastes_.find(id);
         // A controller paste waiting for this text (remote -> this computer).
         std::optional<PendingControllerPaste> controllerPaste;
-        if (auto cp = pendingControllerPastes_.find(id); cp != pendingControllerPastes_.end() &&
-            (cp->second.req.format() == v1::CLIPBOARD_FORMAT_TEXT_UTF8 ||
-             cp->second.req.format() == v1::CLIPBOARD_FORMAT_UNSPECIFIED)) {
+        if (auto cp = pendingControllerPastes_.find(id);
+            cp != pendingControllerPastes_.end() && (cp->second.req.format() == v1::CLIPBOARD_FORMAT_TEXT_UTF8 ||
+                                                     cp->second.req.format() == v1::CLIPBOARD_FORMAT_UNSPECIFIED)) {
             controllerPaste = cp->second;
             pendingControllerPastes_.erase(cp);
         }
@@ -283,7 +286,8 @@ void Core::onWorkerClipboardRequest(SessionRt& s, const v1::ClipboardRequest& re
         d->set_data(std::string(del.text.view()));
         sendClipboard(s, m, true);  // clipboard content: frame buffer wiped after the write
         vault::secureZero(d->mutable_data()->data(), d->data().size());
-        if (localRich) del.text.wipe();
+        if (localRich)
+            del.text.wipe();
         if ((localRich || del.richFormats.empty()) && !s.desktopChannel)
             deliveries_.erase(it);  // rich formats of the same paste may still be asked for
         count("clipboard_deliveries");
@@ -356,7 +360,8 @@ Status Core::pasteToSession(SessionRt& s, clipboard::EntryId entry, bool confirm
             (*result)["accepted"] = "false";
             return fail(
                 ErrorCode::Unsupported,
-                !s.desktopChannel && (s.agentOnly || !s.worker) ? "No clipboard channel. Connect a clipboard-capable Host."
+                !s.desktopChannel && (s.agentOnly || !s.worker)
+                    ? "No clipboard channel. Connect a clipboard-capable Host."
                 : policy.direction() == v1::CLIPBOARD_DIRECTION_FROM_REMOTE
                     ? "the clipboard of this endpoint only copies from it (setting from-remote): pastes into it are off"
                     : "the clipboard of this endpoint is off: pastes into it are not delivered (the endpoint's "
@@ -519,8 +524,8 @@ Status Core::clipboardPaste(const Args& args, ResultMap* result) {
     }
     s->pasteToken.clear();
     auto st = pasteToSession(*s, entry, cit != args.end() && cit->second == "true", result);
-    if (st && window && result->contains("status") && result->at("status") == "delivered" &&
-        deliveries_.size() == 1 && deliveries_.begin()->second.targetSession == s->key) {
+    if (st && window && result->contains("status") && result->at("status") == "delivered" && deliveries_.size() == 1 &&
+        deliveries_.begin()->second.targetSession == s->key) {
         s->pasteWindow = window;
         s->pasteToken = deliveries_.begin()->first;
         s->pasteDeadline = uptime_.elapsed() + 1200;
@@ -647,18 +652,20 @@ void Core::controllerClipboardData(ClientState& c, std::uint64_t requestId, cons
             const auto cur = broker_.current();
             auto* s = sessionByKey(focused_);
             const auto window = data.paste_window_id();
-            if (!cur || cur->id != entry || !ref.richFormats.contains(data.format()) ||
-                !s || s->key != data.paste_session_id() || !inputEligible(*s) ||
+            if (!cur || cur->id != entry || !ref.richFormats.contains(data.format()) || !s ||
+                s->key != data.paste_session_id() || !inputEligible(*s) ||
                 (window && (!s->desktopChannel || !s->windows.contains(window))) ||
                 data.error().code() != v1::ERROR_CODE_OK || data.data().empty() || data.data().size() > (1u << 20)) {
                 wipe();
-                return sendError(c, requestId, Error{ErrorCode::Unavailable, "Clipboard or active window changed. Paste again."});
+                return sendError(c, requestId,
+                                 Error{ErrorCode::Unavailable, "Clipboard or active window changed. Paste again."});
             }
             s->pasteToken.clear();
             ResultMap result;
             auto sent = pasteToSession(*s, entry, false, &result, &data);
             wipe();
-            if (!sent) return sendError(c, requestId, sent.error());
+            if (!sent)
+                return sendError(c, requestId, sent.error());
             if (window && deliveries_.size() == 1 && deliveries_.begin()->second.targetSession == s->key) {
                 s->pasteWindow = window;
                 s->pasteToken = deliveries_.begin()->first;
@@ -703,8 +710,7 @@ void Core::fetchForController(ClientState& c, std::uint64_t requestId, const v1:
     q.mutable_clipboard_request()->set_format(rich ? req.format() : v1::CLIPBOARD_FORMAT_TEXT_UTF8);
     q.mutable_clipboard_request()->set_max_bytes(rich ? (1u << 20) : broker_.config().policy.maxTextBytes);
     if (!sendClipboard(origin, q))
-        return sendError(c, requestId,
-                         Error{ErrorCode::Unavailable, "the origin of this clipboard item is gone"});
+        return sendError(c, requestId, Error{ErrorCode::Unavailable, "the origin of this clipboard item is gone"});
     if (auto old = pendingControllerPastes_.find(entry); old != pendingControllerPastes_.end())
         if (auto* oc = clientBySerial(old->second.clientSerial))
             sendError(*oc, old->second.requestId, Error{ErrorCode::Cancelled, "superseded by a newer request"});
@@ -734,8 +740,10 @@ void Core::controllerClipboardRequest(ClientState& c, std::uint64_t requestId, c
         auto* origin = it == offers_.end() ? nullptr : sessionByKey(it->second.sessionKey);
         if (!origin || !session::isConnected(origin->sm.state()) || !it->second.richFormats.contains(req.format()))
             return sendError(c, requestId, Error{ErrorCode::NotFound, "clipboard format is no longer available"});
-        if (!liveRichOffer(entry, controllerZone_) || zoneOf(origin->endpointKey) != controllerZone_ || !zoneAllowsRichClipboard(origin->endpointKey))
-            return sendError(c, requestId, Error{ErrorCode::PermissionDenied, "rich clipboard requires the same trust zone"});
+        if (!liveRichOffer(entry, controllerZone_) || zoneOf(origin->endpointKey) != controllerZone_ ||
+            !zoneAllowsRichClipboard(origin->endpointKey))
+            return sendError(c, requestId,
+                             Error{ErrorCode::PermissionDenied, "rich clipboard requires the same trust zone"});
         return fetchForController(c, requestId, req, entry, *origin, it->second.workerOfferId);
     }
     clipboard::PasteTarget target;  // nil endpoint / session = controller

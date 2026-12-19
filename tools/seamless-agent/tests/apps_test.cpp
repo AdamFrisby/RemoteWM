@@ -5,12 +5,12 @@
 #include <gtest/gtest.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <thread>
-#include <zlib.h>
 
 #include "image.h"
 
@@ -58,8 +58,9 @@ TEST(AgentExec, AppearanceAppliesOnlyToTheRequestedLaunch) {
     const auto probe = root / "probe";
     std::ofstream(probe) << "#!/bin/sh\nprintf '%s' \"$GTK_THEME\" > \"$1\"\n";
     ASSERT_EQ(::chmod(probe.c_str(), 0700), 0);
-    std::ofstream(apps / "probe.desktop") << "[Desktop Entry]\nType=Application\nName=Appearance probe\nExec="
-                                         << probe.string() << " " << (root / "out").string() << "\n";
+    std::ofstream(apps / "probe.desktop")
+        << "[Desktop Entry]\nType=Application\nName=Appearance probe\nExec=" << probe.string() << " "
+        << (root / "out").string() << "\n";
     struct Environment {
         const char* name;
         bool present = std::getenv(name) != nullptr;

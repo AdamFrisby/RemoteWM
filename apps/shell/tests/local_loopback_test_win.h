@@ -4,6 +4,7 @@
 #include <QProcess>
 #include <QTcpServer>
 #include <QTcpSocket>
+
 #include "remotewm/render/frame_source_registry.h"
 
 namespace {
@@ -79,8 +80,8 @@ public:
             frames->wake();
         return true;
     }
-    void sendPointer(const remotewm::SessionId& session, const in::PointerEvent& ev, quint32 buttons,
-                     quint64 id, const QString& surface) override {
+    void sendPointer(const remotewm::SessionId& session, const in::PointerEvent& ev, quint32 buttons, quint64 id,
+                     const QString& surface) override {
         if (!localId || id != localId)
             return DemoBackend::sendPointer(session, ev, buttons, id, surface);
         if (ev.pressed && ev.button == in::PointerButton::Left)

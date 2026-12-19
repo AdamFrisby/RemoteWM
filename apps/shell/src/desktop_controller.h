@@ -74,8 +74,8 @@ class DesktopController : public QObject, public DesktopHooks {
     Q_PROPERTY(QString keyboardMode READ keyboardMode NOTIFY keyboardModeChanged)
     // Stored sizes were not sent to the endpoints because another client is attached ("Apply my layout").
     Q_PROPERTY(bool layoutPending READ layoutPending NOTIFY layoutPendingChanged)
-    Q_PROPERTY(QVariantList keymap READ keymap NOTIFY keymapChanged)  // [{keys, command, args, title}]
-    Q_PROPERTY(QVariantMap frameMetrics READ frameMetrics NOTIFY settingsChanged)   // {title, border}
+    Q_PROPERTY(QVariantList keymap READ keymap NOTIFY keymapChanged)               // [{keys, command, args, title}]
+    Q_PROPERTY(QVariantMap frameMetrics READ frameMetrics NOTIFY settingsChanged)  // {title, border}
     Q_PROPERTY(QVariantMap clientIdentity READ clientIdentity NOTIFY hostsChanged)
     // -1 / +1: direction of the last desktop switch (for the transition), with a counter that changes every time
     Q_PROPERTY(int switchDirection READ switchDirection NOTIFY currentDesktopChanged)
@@ -356,7 +356,7 @@ private:
     QHash<int, QSizeF> m_surfaceSizes;
     QSet<QString> m_dirtyPlacements, m_sharedNoticeShown, m_appsRequested, m_onlineHosts;
     QHash<QString, QHash<QString, QString>> m_taskNames;  // endpoint -> normalized catalogue id -> display name
-    QHash<QString, QString> m_pinnedIcons;    // "endpoint|appId" -> iconUrl
+    QHash<QString, QString> m_pinnedIcons;                // "endpoint|appId" -> iconUrl
     QHash<QString, QString> m_endpointViews;  // explicit choice per endpoint: desktop | window | off (this topology)
     QHash<QString, QSize> m_rdResizeSent;     // last dynamic-resolution request per remote desktop window
     QVariantList m_taskbarRows, m_desktopRows, m_hosts, m_recentApps;

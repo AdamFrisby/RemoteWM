@@ -1,11 +1,13 @@
 // Audio policy (design §17, AUD-001..004): libs/audio's AudioPolicyCoordinator decides, core
 // turns each directive into a SetAudioPolicy for the session's worker and publishes the
 // honest per-session state (play / mute / unavailable + why).
-#include "core.h"
-#include <charconv>
-#include "remotewm/seamless/agent_client.h"
 #include "remotewm/rdp/audio.h"
+
+#include <charconv>
+
+#include "core.h"
 #include "remotewm/base/log.h"
+#include "remotewm/seamless/agent_client.h"
 
 namespace remotewm::core {
 
@@ -188,35 +190,41 @@ void Core::registerAudioCommands() {
     };
     registerCommand("audio.source", "Listen to one application or the desktop", CommandCategory::Audio,
                     {"endpoint", "window"}, [this, target](const Args& args, ResultMap*) -> Status {
-        auto session = target(args);
-        if (!session) return std::unexpected(session.error());
-        auto& s = **session;
-        if (auto gate = windowGate(s); !gate) return gate;
-        using P = seamless::DesktopPacket;
-        if (!s.agent || !s.processPlayback || !(s.desktopAllowed & P::sound))
-            return fail(ErrorCode::Unavailable, "Enable Host sound and pin this machine or give it focus first.");
-        auto it = args.find("window");
-        if (it == args.end()) return fail(ErrorCode::InvalidArgument, "select a window or use 0 for desktop audio");
-        std::uint64_t id{};
-        const auto& value = it->second;
-        const auto end = value.data() + value.size();
-        const auto parsed = std::from_chars(value.data(), end, id);
-        if (parsed.ec != std::errc{} || parsed.ptr != end || (id && !s.windows.contains(id)))
-            return fail(ErrorCode::InvalidArgument, "select a current window on this machine");
-        if (!s.agent->sendDesktop({P::SelectPlayback, 0, {}, std::to_string(id)}))
-            return fail(ErrorCode::Unavailable, "could not select playback source");
-        s.desktopAudio.reset();
-        s.playbackWindow = id;
-        s.playbackPending = true;
-        publishSession(s);
-        return {};
-    });
+                        auto session = target(args);
+                        if (!session)
+                            return std::unexpected(session.error());
+                        auto& s = **session;
+                        if (auto gate = windowGate(s); !gate)
+                            return gate;
+                        using P = seamless::DesktopPacket;
+                        if (!s.agent || !s.processPlayback || !(s.desktopAllowed & P::sound))
+                            return fail(ErrorCode::Unavailable,
+                                        "Enable Host sound and pin this machine or give it focus first.");
+                        auto it = args.find("window");
+                        if (it == args.end())
+                            return fail(ErrorCode::InvalidArgument, "select a window or use 0 for desktop audio");
+                        std::uint64_t id{};
+                        const auto& value = it->second;
+                        const auto end = value.data() + value.size();
+                        const auto parsed = std::from_chars(value.data(), end, id);
+                        if (parsed.ec != std::errc{} || parsed.ptr != end || (id && !s.windows.contains(id)))
+                            return fail(ErrorCode::InvalidArgument, "select a current window on this machine");
+                        if (!s.agent->sendDesktop({P::SelectPlayback, 0, {}, std::to_string(id)}))
+                            return fail(ErrorCode::Unavailable, "could not select playback source");
+                        s.desktopAudio.reset();
+                        s.playbackWindow = id;
+                        s.playbackPending = true;
+                        publishSession(s);
+                        return {};
+                    });
     registerCommand("audio.volume", "Controller playback volume", CommandCategory::Audio, {"endpoint", "percent"},
                     [this, target](const Args& a, ResultMap* r) -> Status {
                         auto s = target(a);
-                        if (!s) return std::unexpected(s.error());
+                        if (!s)
+                            return std::unexpected(s.error());
                         const auto it = a.find("percent");
-                        if (it == a.end()) return fail(ErrorCode::InvalidArgument, "supply percent=0..100");
+                        if (it == a.end())
+                            return fail(ErrorCode::InvalidArgument, "supply percent=0..100");
                         const auto& value = it->second;
                         int percent = 0;
                         const auto end = value.data() + value.size();

@@ -32,7 +32,8 @@ class RemoteSurfaceItem : public QQuickItem {
     // system default => arrow. While false the target's cursor is left unset (normal arrow).
     Q_PROPERTY(bool localCursor READ localCursor WRITE setLocalCursor NOTIFY localCursorChanged)
     // Individual window captures exclude the pointer. Keep an arrow until a usable shape or explicit hide arrives.
-    Q_PROPERTY(bool windowCursorFallback READ windowCursorFallback WRITE setWindowCursorFallback NOTIFY windowCursorFallbackChanged)
+    Q_PROPERTY(bool windowCursorFallback READ windowCursorFallback WRITE setWindowCursorFallback NOTIFY
+                   windowCursorFallbackChanged)
     Q_PROPERTY(QQuickItem* cursorTarget READ cursorTarget WRITE setCursorTarget NOTIFY cursorTargetChanged)
     // When false the item holds its last image and ignores new frames (background / suppressed tiles).
     Q_PROPERTY(bool live READ live WRITE setLive NOTIFY liveChanged)
