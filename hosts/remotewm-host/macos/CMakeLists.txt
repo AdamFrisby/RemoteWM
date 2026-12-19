@@ -10,7 +10,7 @@ add_library(remotewm_host_mac_portable STATIC
   portable/host_model.cpp)
 target_include_directories(remotewm_host_mac_portable PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/portable)
 target_link_libraries(remotewm_host_mac_portable PUBLIC remotewm::seamless PRIVATE remotewm::build_flags)
-remotewm_add_test(remotewm_host_mac_tests SOURCES tests/mac_portable_test.cpp DEPS remotewm_host_mac_portable)
+remotewm_add_test(remotewm_host_mac_tests SOURCES tests/mac_portable_test.cpp tests/playback_test.cpp DEPS remotewm_host_mac_portable)
 
 if(NOT APPLE)
   return()
@@ -21,13 +21,18 @@ if(CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS 13.0
   message(FATAL_ERROR "remotewm-host for macOS needs CMAKE_OSX_DEPLOYMENT_TARGET >= 13.0 (SMAppService)")
 endif()
 enable_language(OBJCXX)
+if(TARGET remotewm_host_mac_tests)
+  target_sources(remotewm_host_mac_tests PRIVATE tests/audio_samples_test.mm)
+  target_include_directories(remotewm_host_mac_tests PRIVATE src)
+  target_link_libraries(remotewm_host_mac_tests PRIVATE "-framework CoreMedia" "-framework CoreFoundation" "-framework Foundation")
+endif()
 set(REMOTEWM_MAC_BUNDLE_ID "org.remotewm.remotewm-host" CACHE STRING "CFBundleIdentifier of RemoteWM Host.app")
 set(REMOTEWM_MAC_SIGN_IDENTITY "-" CACHE STRING
     "codesign identity for RemoteWM Host.app ('-' = ad-hoc; 'Developer ID Application: ...' for distribution)")
 
 set(_mac_sources
-  src/main.mm src/mac_backend.mm src/sck_capture.mm src/keyboard_layout.mm src/app_catalogue.mm src/status_ui.mm
-  src/mac_util.mm)
+  src/main.mm src/mac_backend.mm src/click_target.mm src/sck_capture.mm src/keyboard_layout.mm src/app_catalogue.mm src/status_ui.mm
+  src/mac_util.mm src/sck_audio.mm)
 set_source_files_properties(${_mac_sources} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_executable(remotewm-host MACOSX_BUNDLE ${_mac_sources})
 target_include_directories(remotewm-host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

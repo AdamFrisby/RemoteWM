@@ -121,9 +121,9 @@ void requestAccessibility() {
 }
 
 void openPrivacyPane(bool screenRecording) {
-    // System Settings (13+) still honours the System Preferences pane anchors.
-    NSString* url = screenRecording ? @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-                                    : @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+    // Use the Privacy & Security extension. Pane names are also shown in the UI.
+    NSString* url = screenRecording ? @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture"
+                                    : @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility";
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]];
 }
 

@@ -29,7 +29,7 @@
 //   TCC       Screen Recording (CGPreflightScreenCaptureAccess) gates capture and window titles; Accessibility
 //             (AXIsProcessTrusted) gates actions and input. Missing permissions are reported to controllers in
 //             hello_ack "reason" / error "accessibility_required", and shown locally (status_ui.h). The engine reads
-//             capabilities once, so a permission change restarts remotewm-host (restartRequested()).
+//             capabilities once. Newly granted access takes effect after a user-requested restart.
 #pragma once
 #include <atomic>
 #include <functional>
@@ -99,6 +99,10 @@ public:
     void releaseButtons() override;
 
     void controllersChanged(const std::vector<std::string>& names) override;
+
+    std::uint8_t sharingPermissions() const override;
+    std::string pollPlayback(bool enabled) override;
+    std::string pollProcessPlayback(const seamless::RemoteWindow& w, bool& failed) override;
 
     // Run-loop callbacks (static trampolines).
     void onPlatformEvent();

@@ -1,6 +1,6 @@
 # remotewm-host for macOS — first-run verification checklist
 
-Nothing in `hosts/remotewm-host/macos/src` has been compiled or run (no Mac on the development host). Work through this
+Work through this
 list on a real Mac, in order, and record each result (✓ / ✗ + log excerpt) in the commit that fixes what fails. It
 mirrors what was verified for Windows 11 (`git show f9dbabf`): enrolment over the mTLS tunnel, window list, capture
 (PNG evidence), input, window actions, catalogue + launch, stats, awareness UI, install / uninstall.
@@ -30,14 +30,29 @@ Conventions: `MAC` = the Mac's host name or IP, `CTL` = a Linux machine with thi
 
 ## 2. Signing (do this before granting permissions)
 
-macOS ties Screen Recording and Accessibility grants to the code signature's designated requirement. An **ad-hoc**
-signature changes with every build, so each rebuild must be allowed again (System Settings shows a stale "RemoteWM Host"
-entry: remove it with "–" and add the new one). For a stable development identity:
+A local ad-hoc signature is specific to a build. Use the same Apple Development identity and bundle ID for
+updates. The first move to certificate signing can require new approvals. Matching designated requirements
+across builds reduces identity changes but does not guarantee that macOS will retain every grant.
 
-1. Keychain Access → Certificate Assistant → Create a Certificate… → Name `RemoteWM Host Dev`, Identity Type
-   *Self-Signed Root*, Certificate Type *Code Signing* → Create.
-2. `REMOTEWM_MAC_SIGN_IDENTITY="RemoteWM Host Dev" hosts/remotewm-host/macos/build.sh` → `codesign -dv` shows
-   `Authority=RemoteWM Host Dev`. Grants now survive rebuilds.
+After building, finish any dependency bundling and path relocation **before** signing. From the checkout root,
+run the following with Python 3.9 or later. The source must be a valid signed bundle (the default ad-hoc build
+is fine). Use a new destination under the workspace build directory for each stage.
+
+```sh
+tool=hosts/remotewm-host/macos/sign-development.py
+app=build/mac-host/bin/remotewm-host.app
+python3 "$tool" "$app" "build/dev-1/RemoteWM Host.app"
+python3 "$tool" "$app" "build/dev-1/RemoteWM Host.app" --sign
+# After the next build, verify against the previous stage as well as the installed copy.
+python3 "$tool" "$app" "build/dev-2/RemoteWM Host.app" --previous "build/dev-1/RemoteWM Host.app" --sign
+```
+
+Without `--sign` the tool only checks prerequisites. Signing requires exactly one valid Apple Development
+identity and uses Keychain locally. Respond to any Keychain prompt yourself. It verifies the bundle with
+`codesign --verify --deep --strict` and compares certificate-based designated requirements before publishing
+the local stage. It never installs the app. The Host's `--install` also checks compatibility with an existing
+certificate-signed copy before stopping it. Copying files manually bypasses that installer check.
+Keep a rollback copy and use the verified signed stage for installation. Do not run the unsigned build over it.
 
 ## 3. Install
 
@@ -55,14 +70,20 @@ entry: remove it with "–" and add the new one). For a stable development ident
 Always start the app through Launch Services (`open ~/Applications/RemoteWM\ Host.app`, the login item, or Finder): when
 the executable is started from Terminal, macOS attributes the permission requests to **Terminal**.
 
-1. The menu bar shows **RemoteWM**. The *RemoteWM Host – permissions* window opens with both permissions "✗ Not granted".
-   Menu: "Permissions… (action needed)".
-2. Click *Request Access* under Accessibility → the system prompt; *Open System Settings* → enable RemoteWM Host.
-   Within ~4 s the log shows `permissions.changed` and `restart.requested`; the app restarts by itself (status item
-   blinks out and back).
-3. Click *Request Access* under Screen Recording → the system prompt (macOS 15: "…would like to record this
-   computer's screen and audio"); enable RemoteWM Host in Settings; macOS offers "Quit & Reopen" — either that or the
-   window's *Restart RemoteWM Host*. After the restart both show "✓ Granted"; the menu says "Permissions…".
+1. Open **RemoteWM → Permissions**. Confirm the displayed location and use **Reveal in Finder** to check the copy.
+2. Click **Request Access** for Accessibility and Screen Recording. Approve each in **Privacy & Security**.
+   On macOS 27 the panes are **Device Control and Data Access** and **Screen & System Audio Recording**.
+   If macOS has already asked, use **Open System Settings** on that row. Verify each change on return or
+   within two seconds. The Host should stay running between grants.
+3. Choose **Restart RemoteWM Host** once when both are approved, even if a cached denial persists. If macOS
+   already performed **Quit & Reopen**, skip a second restart when both permissions are active. Verify the
+   setup window is gone and that **RemoteWM → Permissions** still opens for inspection.
+
+   **If access is still denied after switching from ad-hoc to Apple Development signing**, an enabled
+   switch may belong to the old copy. Use **Reveal in Finder** to identify the running app. In the affected
+   privacy pane only, remove the stale RemoteWM Host entry with **–**, add that exact app with **+**, and
+   enable it. Restart the Host once after both grants are enabled. **Quit & Reopen** counts as that restart.
+
 4. Negative check (before granting, or after revoking with `tccutil reset ScreenCapture <bundle id>`): a controller's
    hello_ack reason contains `screen_recording_permission_required` and frames are not offered; window requests
    answer `accessibility_required` when Accessibility is missing. Log line `permissions` shows the state at start.
@@ -285,3 +306,16 @@ receiver/sender, range scheduler) already builds on POSIX and needs no macOS-spe
 | Date | macOS / hardware | Build | Sections passed | Notes |
 |---|---|---|---|---|
 | | | | | |
+
+## Application audio verification
+
+1. Run the native Mac tests and the host loopback suite. With no stored preference,
+   **Allow Application Audio** should be checked. Verify that subscribing alone starts no stream.
+2. In a test profile, uncheck the menu item. Confirm requests are denied after reconnecting and
+   restarting. Re-enable availability and verify that the controller still needs to select **Listen**.
+3. For an explicitly authorized listening test only, use two test apps playing different synthetic tones.
+   Select **Listen** for a window and check that only its application's tone arrives. Switch between
+   windows of that app and then to the second app. Check for duplicate or stale sound across displays.
+4. Test deselection, source closure, permission revocation, disconnection, a second controller and
+   view-only mode. Confirm that no desktop mix or microphone is transmitted. Stop listening and
+   preserve the original preference.

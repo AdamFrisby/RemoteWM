@@ -1,4 +1,5 @@
 #import "mac_backend.h"
+#import "click_target.h"
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -17,6 +18,9 @@
 #include <cstring>
 
 #include "mac_util.h"
+#include "sck_audio.h"
+#include "audio_preference.h"
+#include "remotewm/seamless/desktop_channel.h"
 #include "remotewm/base/log.h"
 #include "status_ui.h"
 
@@ -107,10 +111,12 @@ pid_t frontmostPid() { return NSWorkspace.sharedWorkspace.frontmostApplication.p
 struct MacBackend::Impl {
     MacBackend* self = nullptr;
     pid_t ownPid = ::getpid();
-    Permissions perm;
+    Permissions perm, lastObserved;
     std::unique_ptr<StatusUi> ui;
     MacAppCatalogue catalogue;
     SckCapture capture;
+    SckAudio audio;
+    bool audioAllowed = false;  // saved preference, independent of any live stream
     KeyboardLayout layout;
     KeyPlanner planner;
     ClickTracker clicks;
@@ -131,7 +137,7 @@ struct MacBackend::Impl {
     std::uint64_t wakePostedAt = 0;
     std::map<int, bool> registered;  // fd -> write filter registered
     std::vector<id> workspaceTokens;
-    std::uint64_t lastWindowPoll = 0, lastPermPoll = 0, permChangedAt = 0;
+    std::uint64_t lastWindowPoll = 0, lastPermPoll = 0;
     std::uint32_t windowSignature = 0;
 
     // per process
@@ -152,6 +158,7 @@ struct MacBackend::Impl {
         CfPtr focused;
         std::uint64_t refreshedAt = 0, seenAt = 0;
         std::uint32_t cgSignature = 0;
+        bool framesComplete = false;
         bool dirty = true;
         bool observerFailed = false;
         std::uint64_t observerRetryAt = 0;
@@ -291,6 +298,7 @@ struct MacBackend::Impl {
     }
 
     void refreshAx(pid_t pid, AppAx& a, std::uint64_t now) {
+        a.framesComplete = false;
         a.windows.clear();
         a.focused.reset();
         a.refreshedAt = now;
@@ -306,6 +314,7 @@ struct MacBackend::Impl {
                             (__bridge NSString*)kAXTitleAttribute, (__bridge NSString*)kAXMinimizedAttribute,
                             (__bridge NSString*)kAXSubroleAttribute, (__bridge NSString*)kAXModalAttribute,
                             (__bridge NSString*)kAxFullScreen ];
+        bool validFrames = true;
         const CFIndex n = std::min<CFIndex>(CFArrayGetCount(arr), 256);
         for (CFIndex i = 0; i < n; ++i) {
             auto el = static_cast<AXUIElementRef>(const_cast<void*>(CFArrayGetValueAtIndex(arr, i)));
@@ -318,20 +327,25 @@ struct MacBackend::Impl {
             CGPoint p{};
             CGSize s{};
             if (!axPoint(CFArrayGetValueAtIndex(values, 0), p) || !axSize(CFArrayGetValueAtIndex(values, 1), s)) continue;
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(s.width) || !std::isfinite(s.height) ||
+                s.width <= 0 || s.height <= 0) validFrames = false;
             w.info.frame = RectD{p.x, p.y, s.width, s.height};
             w.info.title = cfString(CFArrayGetValueAtIndex(values, 2));
             w.info.minimised = cfBool(CFArrayGetValueAtIndex(values, 3));
             w.subrole = cfString(CFArrayGetValueAtIndex(values, 4));
             w.modal = cfBool(CFArrayGetValueAtIndex(values, 5));
             w.fullscreen = cfBool(CFArrayGetValueAtIndex(values, 6));
+            w.info.standard = !w.modal && w.subrole == toStd((__bridge NSString*)kAXStandardWindowSubrole);
             a.windows.push_back(std::move(w));
         }
+        // Failed reads and the 256-window cap must both disable auxiliary filtering.
+        a.framesComplete = validFrames && a.windows.size() == static_cast<std::size_t>(CFArrayGetCount(arr));
         (void)pid;
     }
 
     // ---- window requests ----
     WinRec* rec(const RemoteWindow& w, std::string& err, bool needAx = true) {
-        if (needAx && !perm.accessibility) {
+        if (needAx && (!perm.accessibility || !AXIsProcessTrusted())) {
             err = kAccessibilityRequired;
             return nullptr;
         }
@@ -414,6 +428,7 @@ MacBackend::MacBackend() : d_(std::make_unique<Impl>()) { d_->self = this; }
 
 MacBackend::~MacBackend() {
     Impl& d = *d_;
+    d.audio.stop();
     d.capture.stopAll();
     CGDisplayRemoveReconfigurationCallback(displayCallback, this);
     for (id t : d.workspaceTokens) [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:t];
@@ -433,7 +448,7 @@ MacBackend::~MacBackend() {
 
 bool MacBackend::init(std::string& error) {
     Impl& d = *d_;
-    d.perm = permAtStart_ = currentPermissions();
+    d.lastObserved = d.perm = permAtStart_ = currentPermissions();
     log::info(kLog, "permissions", {{"screen_recording", d.perm.screenRecording}, {"accessibility", d.perm.accessibility}});
     // A private event source: our synthetic events do not merge with the local user's modifier state, and local
     // hardware events are not suppressed after each injected event (the default is 0.25 s).
@@ -492,11 +507,20 @@ bool MacBackend::init(std::string& error) {
 
     StatusUi::Callbacks cb;
     cb.quit = [this] { requestQuit(); };
+    d.audioAllowed = allowsApplicationAudio([NSUserDefaults.standardUserDefaults objectForKey:kAppAudioPreference]);
+    log::info(kLog, "application_audio", {{"allowed", d.audioAllowed}, {"available", sharingPermissions() != 0}});
+    cb.audioAllowed = [this] { return d_->audioAllowed; };
+    cb.setAudioAllowed = [this](bool allowed) {
+        if (!allowed) d_->audio.stop();
+        d_->audioAllowed = allowed;
+        [NSUserDefaults.standardUserDefaults setBool:allowed forKey:kAppAudioPreference];
+    };
+    cb.refresh = [this] { d_->lastPermPoll = 0; };
     cb.restart = [this] { requestRestart(); };
     cb.enrolText = [this] { return enrolHandler_ ? enrolHandler_() : std::string(); };
     cb.logFolder = [] { return logDir().string(); };
     d.ui = std::make_unique<StatusUi>(std::move(cb));
-    d.ui->create();
+    d.ui->create(permAtStart_);
     if (!d.perm.screenRecording || !d.perm.accessibility) d.ui->showPermissions();
     return true;
 }
@@ -533,7 +557,28 @@ BackendCapabilities MacBackend::capabilities() const {
     c.input = p.accessibility;
     c.inputUnavailable = inputUnavailableReason(p);
     c.icons = c.apps = c.stats = true;
+    // Advertise protocol support separately from the local preference.
+    c.desktopChannel = c.processPlayback = c.processPlaybackOnly = p.screenRecording && p.accessibility;
     return c;
+}
+
+std::uint8_t MacBackend::sharingPermissions() const {
+    return d_->audioAllowed && ready(d_->perm, permAtStart_) && !d_->capture.permissionDenied()
+               ? DesktopPacket::sound : 0;
+}
+
+std::string MacBackend::pollPlayback(bool) {
+    d_->audio.stop();  // never share the desktop mix
+    return {};
+}
+
+std::string MacBackend::pollProcessPlayback(const RemoteWindow& w, bool& failed) {
+    const auto id = static_cast<std::uint32_t>(w.id);
+    const auto it = d_->wins.find(id);
+    failed = !sharingPermissions() || !w.pid || id != w.id || it == d_->wins.end() ||
+             it->second.pid == d_->ownPid || it->second.pid != static_cast<pid_t>(w.pid) || it->second.popup;
+    if (failed) { d_->audio.stop(); return {}; }
+    return d_->audio.poll(id, w.pid, failed);
 }
 
 // ---- event loop ---------------------------------------------------------------------------------------------------
@@ -620,19 +665,22 @@ void MacBackend::wait(std::span<const WaitSocket> sockets, int timeoutMs) {
     if (now >= d.lastPermPoll + kPermissionPollMs) {
         d.lastPermPoll = now;
         Permissions p = currentPermissions();
-        if (d.ui) d.ui->permissionsChanged(p, permAtStart_);
-        d.perm.accessibility = p.accessibility;  // AX works (or stops) right away; capture needs a restart
-        if (!(p == permAtStart_)) {
-            if (d.permChangedAt == 0) d.permChangedAt = now;
-            else if (now >= d.permChangedAt + 1500) {
-                log::info(kLog, "permissions.changed", {{"screen_recording", p.screenRecording}, {"accessibility", p.accessibility}});
-                requestRestart();
-            }
-        } else {
-            d.permChangedAt = 0;
+        const bool denied = d.capture.permissionDenied();
+        if (denied) p.screenRecording = false;
+        const Permissions usable = usablePermissions(p, permAtStart_, denied);
+        if (!usable.screenRecording || !usable.accessibility) d.audio.stop();
+        if (d.perm.screenRecording && !usable.screenRecording) d.capture.stopAll();
+        if (d.perm.accessibility && !usable.accessibility) {
+            releaseKeys();
+            releaseButtons();
         }
-        if (d.capture.permissionDenied() && permAtStart_.screenRecording)
-            log::warn(kLog, "capture.declined", {{"hint", "Screen Recording permission was revoked or needs re-approval"}});
+        if (d.perm != usable) changed_ = true;
+        d.perm = usable;
+        if (p != d.lastObserved) {
+            log::info(kLog, "permissions.changed", {{"screen_recording", p.screenRecording}, {"accessibility", p.accessibility}});
+            d.lastObserved = p;
+        }
+        if (d.ui) d.ui->permissionsChanged(p, permAtStart_);
         d.catalogue.refresh();
     }
 }
@@ -665,6 +713,7 @@ DesktopSnapshot MacBackend::snapshot() {
         }
         // AX per process: refreshed when its observer said so, its CG windows changed, or every 2 s.
         std::map<std::size_t, std::pair<pid_t, std::size_t>> axOf;  // CG index -> (pid, AX window index)
+        std::vector<bool> auxiliary(all.size());
         if (axOk) {
             for (auto& [pid, idx] : byPid) {
                 auto& a = d.apps[pid];
@@ -686,6 +735,7 @@ DesktopSnapshot MacBackend::snapshot() {
                 std::vector<AxWindowInfo> infos;
                 for (const auto& w : a.windows) infos.push_back(w.info);
                 const auto match = matchAxToCg(infos, cgs);
+                for (auto k : auxiliaryWindows(cgs, infos, match, a.framesComplete)) auxiliary[idx[k]] = true;
                 for (std::size_t k = 0; k < match.size(); ++k)
                     if (match[k]) axOf[idx[*match[k]]] = {pid, k};
             }
@@ -708,7 +758,7 @@ DesktopSnapshot MacBackend::snapshot() {
         for (int pass = 0; pass < 2; ++pass) {
             for (std::size_t i = 0; i < all.size(); ++i) {
                 const CgWindow& cg = all[i];
-                if (!byPid.contains(cg.pid)) continue;
+                if (auxiliary[i] || !byPid.contains(cg.pid)) continue;
                 auto am = axOf.find(i);
                 const Impl::AxWin* axw = am != axOf.end() ? &d.apps[am->second.first].windows[am->second.second] : nullptr;
                 std::optional<bool> matched;
@@ -977,13 +1027,14 @@ HostStats MacBackend::hostStats() {
 // ---- capture ------------------------------------------------------------------------------------------------------
 
 std::optional<CapturedWindow> MacBackend::captureWindow(const RemoteWindow& w) {
-    if (!permAtStart_.screenRecording) return std::nullopt;
+    if (!d_->perm.screenRecording || d_->capture.permissionDenied()) return std::nullopt;
     auto it = d_->wins.find(static_cast<std::uint32_t>(w.id));
     if (it == d_->wins.end() || it->second.minimised) return std::nullopt;
     return d_->capture.capture(static_cast<std::uint32_t>(w.id), Size{w.rect.w, w.rect.h}, monotonicMs());
 }
 
 std::optional<CursorImage> MacBackend::cursorImage(std::uint32_t knownSerial) {
+    if (!d_->perm.screenRecording || d_->capture.permissionDenied()) return std::nullopt;
     @autoreleasepool {
         // https://developer.apple.com/documentation/appkit/nscursor/1527062-currentsystemcursor
         NSCursor* c = NSCursor.currentSystemCursor;
@@ -1020,7 +1071,7 @@ std::string MacBackend::pointer(const RemoteWindow& w, const PointerInput& in) {
     std::string err;
     Impl::WinRec* r = d.rec(w, err, false);
     if (!r) return err;
-    if (!permAtStart_.accessibility || !d.perm.accessibility) return kAccessibilityRequired;  // CGEventPost needs it
+    if (!d.perm.accessibility || !AXIsProcessTrusted()) return kAccessibilityRequired;  // CGEventPost needs it
     using A = PointerInput::Action;
     const std::int32_t x = std::clamp(in.x, 0, std::max(0, w.rect.w - 1)), y = std::clamp(in.y, 0, std::max(0, w.rect.h - 1));
     const PointD g = d.mapper.toGlobal(w.rect.x + x, w.rect.y + y);
@@ -1031,9 +1082,13 @@ std::string MacBackend::pointer(const RemoteWindow& w, const PointerInput& in) {
             if (r->el) AXUIElementPerformAction(ax(r->el), kAXRaiseAction);
             d.pumpBriefly(30);
         }
-        // The click lands on whatever is at that point: refuse instead of clicking into another program's window.
-        const auto hit = hitTest(listWindows(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements), g, d.ownPid);
-        if (!hit || hit->pid != r->pid) return "occluded";
+        // Activation can move a window or expose a sheet. Verify the live target before
+        // updating click counts. Never gate drag moves or releases on the new hit.
+        if (!r->popup && frontmostPid() != r->pid) return "focus_failed";
+        const auto hit = r->popup && !r->el ? AxHit::DirectPopup : clickHit(ax(r->el), r->pid, r->bounds, g);
+        if (hit == AxHit::Unverified) return "occluded";
+        const auto stack = listWindows(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements);
+        if (!clickTargetsWindow(stack, g, w.id, r->pid, r->bounds, hit, isShellOverlay)) return "occluded";
     }
     switch (in.action) {
         case A::Move: {
@@ -1077,7 +1132,7 @@ std::string MacBackend::key(const RemoteWindow& w, const KeyInput& in) {
     std::string err;
     Impl::WinRec* r = d.rec(w, err, false);
     if (!r) return err;
-    if (!permAtStart_.accessibility || !d.perm.accessibility) return kAccessibilityRequired;
+    if (!d.perm.accessibility || !AXIsProcessTrusted()) return kAccessibilityRequired;
     if (!in.down) {
         for (const KeyEvent& e : d.planner.release(in).events) d.postKey(e);
         return {};
@@ -1112,6 +1167,8 @@ void MacBackend::releaseButtons() {
 // ---- awareness ----------------------------------------------------------------------------------------------------
 
 void MacBackend::controllersChanged(const std::vector<std::string>& names) {
+    // Discard the old source without changing the local preference.
+    d_->audio.stop();
     if (d_->ui) d_->ui->setControllers(names);
     std::string joined;
     for (const auto& n : names) joined += (joined.empty() ? "" : ", ") + n;

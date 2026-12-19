@@ -27,12 +27,15 @@ public:
     struct Callbacks {
         std::function<void()> quit;
         std::function<void()> restart;
+        std::function<void()> refresh;
+        std::function<bool()> audioAllowed;
+        std::function<void(bool)> setAudioAllowed;
         std::function<std::string()> enrolText;  // a fresh one-time code, formatted for display
         std::function<std::string()> logFolder;
     };
     explicit StatusUi(Callbacks cb);
     ~StatusUi();
-    void create();
+    void create(Permissions startup);
     void setControllers(const std::vector<std::string>& names);
     void showPermissions();
     // Called periodically with the current TCC state (updates the permissions window and the menu).

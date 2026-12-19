@@ -284,6 +284,68 @@ TEST(MacWindowModel, Classification) {
     EXPECT_EQ(classify(tiny, 7, true).cls, WindowClass::Skip);
 }
 
+struct MacAuxiliaryTest : testing::Test {
+    std::vector<CgWindow> cg{2};
+    std::vector<AxWindowInfo> ax;
+
+    void SetUp() override {
+        cg[0].pid = cg[1].pid = 42;
+        cg[0].onscreen = cg[1].onscreen = true;
+        cg[0].bounds = {5, 10, 66, 20};
+        cg[1].bounds = {0, 0, 700, 500};
+        ax.push_back({cg[1].bounds, "Document", false, true});
+    }
+
+    auto hidden(bool complete = true) const { return auxiliaryWindows(cg, ax, matchAxToCg(ax, cg), complete); }
+};
+
+TEST_F(MacAuxiliaryTest, RequiresCompleteEnumerationAndExactPointSize) {
+    EXPECT_EQ(hidden(), std::vector<std::size_t>{0});
+    EXPECT_TRUE(hidden(false).empty());
+    cg[0].bounds.w = 65;
+    EXPECT_TRUE(hidden().empty());
+    cg[0].bounds = {5, 10, 66, 21};
+    EXPECT_TRUE(hidden().empty());
+    cg[0].bounds = {5, 10, 66, 20};
+    cg[0].layer = kLevelModalPanel;
+    EXPECT_TRUE(hidden().empty());
+    cg[0].layer = kLevelFloating;
+    EXPECT_TRUE(hidden().empty());
+}
+
+TEST_F(MacAuxiliaryTest, PreservesSmallPanelsAndAmbiguousMatches) {
+    ax.push_back({cg[0].bounds, "Panel", false, false});
+    cg.push_back(cg[0]);  // only one can match, but either could be the genuine panel
+    EXPECT_TRUE(hidden().empty());
+    cg.pop_back();
+    ax.back().frame.x += 10;
+    cg[0].name = "Panel";
+    EXPECT_TRUE(hidden().empty());  // even a title-only match protects the panel
+}
+
+TEST_F(MacAuxiliaryTest, RequiresVisibleStandardPeerWithMatchingFrameAndOwner) {
+    cg[1].pid++;
+    EXPECT_TRUE(hidden().empty());
+    cg[1].pid--;
+    cg[1].onscreen = false;
+    EXPECT_TRUE(hidden().empty());
+    cg[1].onscreen = true;
+    cg[1].alpha = 0;
+    EXPECT_TRUE(hidden().empty());
+    cg[1].alpha = 1;
+    ax[0].minimised = true;
+    EXPECT_TRUE(hidden().empty());
+    ax[0].minimised = false;
+    ax[0].standard = false;
+    EXPECT_TRUE(hidden().empty());
+    ax[0].standard = true;
+    cg[1].name = ax[0].title;
+    ax[0].frame.x += 10;
+    EXPECT_TRUE(hidden().empty());
+    ax.clear();
+    EXPECT_TRUE(hidden().empty());
+}
+
 TEST(MacWindowModel, MatchesAxWindowsByFrameAndTitle) {
     std::vector<CgWindow> cg(3);
     cg[0].bounds = {0, 0, 500, 400};
@@ -306,15 +368,53 @@ TEST(MacWindowModel, MatchesAxWindowsByFrameAndTitle) {
     EXPECT_FALSE(m[3]);
 }
 
-TEST(MacWindowModel, HitTestSkipsOwnAndInvisibleWindows) {
-    std::vector<CgWindow> list(3);
-    list[0] = CgWindow{1, 7, 25, {0, 0, 2000, 2000}, 1.0, true, "remotewm-host", "indicator"};
-    list[1] = CgWindow{2, 9, 0, {100, 100, 100, 100}, 0.0, true, "Ghost", ""};
-    list[2] = CgWindow{3, 11, 0, {50, 50, 400, 400}, 1.0, true, "TextEdit", "Doc"};
-    auto hit = hitTest(list, {120, 120}, 7);
-    ASSERT_TRUE(hit);
-    EXPECT_EQ(hit->number, 3u);
-    EXPECT_FALSE(hitTest(list, {10, 10}, 7));
+struct MacClickTest : testing::Test {
+    RectD bounds{50, 50, 400, 400};
+    CgWindow target{3, 11, 0, bounds, 1.0, true, "TextEdit", "Doc"};
+    CgWindow dock{1, 7, kLevelDock, {0, 0, 2000, 2000}, 1.0, true, "Dock", ""};
+    CgWindow notification{2, 8, 23, dock.bounds, 1.0, true, "Notification Center", ""};
+
+    bool allowed(std::vector<CgWindow> stack, AxHit hit = AxHit::Exact, PointD point = {120, 120}) const {
+        return clickTargetsWindow(stack, point, target.number, target.pid, bounds, hit,
+                                  [&](const CgWindow& w) { return w.number == dock.number || w.number == notification.number; });
+    }
+};
+
+TEST_F(MacClickTest, RequiresExactWindowBelowEveryOverlay) {
+    EXPECT_TRUE(allowed({notification, dock, target}));
+    EXPECT_FALSE(allowed({notification, dock, target}, AxHit::Unverified));
+    EXPECT_FALSE(allowed({dock, target}, AxHit::DirectPopup));
+    EXPECT_FALSE(allowed({notification, dock}));
+    EXPECT_FALSE(allowed({target}, AxHit::Unverified));
+    EXPECT_FALSE(allowed({target}, AxHit::Exact, {450, 120}));
+    EXPECT_TRUE(allowed({target}, AxHit::DirectPopup));
+    auto moved = target;
+    moved.bounds.x++;
+    EXPECT_FALSE(allowed({dock, moved}));
+    auto reused = target;
+    reused.pid++;
+    EXPECT_FALSE(allowed({reused}));
+}
+
+TEST_F(MacClickTest, RejectsDialogsSiblingsAndOtherAppsEvenWithAnExactAxHit) {
+    auto covering = target;
+    covering.number = 4;
+    EXPECT_FALSE(allowed({notification, covering, target}));
+    covering.layer = kLevelModalPanel;
+    EXPECT_FALSE(allowed({dock, covering, target}));
+    covering.pid++;
+    EXPECT_FALSE(allowed({covering, notification, target}));
+    covering.alpha = 0.005;
+    EXPECT_FALSE(allowed({covering, target}));
+    covering.alpha = 0;
+    EXPECT_TRUE(allowed({covering, target}));
+    covering.alpha = 1;
+    covering.onscreen = false;
+    EXPECT_TRUE(allowed({covering, target}));
+    EXPECT_TRUE(allowed({target, notification}));
+}
+
+TEST(MacWindowModel, WorkAreaTolerance) {
     EXPECT_TRUE(fillsWorkArea({0, 50, 2880, 1750}, {0, 48, 2880, 1752}, 4));
     EXPECT_FALSE(fillsWorkArea({0, 50, 2000, 1750}, {0, 48, 2880, 1752}, 4));
 }
@@ -446,6 +546,26 @@ TEST(MacCatalogue, IdsCategoriesAndDeduplication) {
 }
 
 // ---- host model -------------------------------------------------------------------------------------------------
+
+TEST(MacHostModel, SetupDistinguishesPendingFromRestart) {
+    EXPECT_EQ(grantState(false, false, false), GrantState::Missing);
+    EXPECT_EQ(grantState(false, false, true), GrantState::Pending);
+    EXPECT_EQ(grantState(true, false, true), GrantState::Restart);
+    EXPECT_EQ(grantState(true, true, false), GrantState::Granted);
+    EXPECT_EQ(grantState(false, true, false), GrantState::Missing);
+    EXPECT_FALSE(ready({true, true}, {true, false}));
+    EXPECT_TRUE(ready({true, true}, {true, true}));
+}
+
+TEST(MacHostModel, RevocationAndCaptureDenialStopWorkImmediately) {
+    const Permissions both{true, true};
+    EXPECT_EQ(usablePermissions(both, {}, false), Permissions{});
+    EXPECT_EQ(usablePermissions(both, both, false), both);
+    EXPECT_EQ(usablePermissions({false, true}, both, false), (Permissions{false, true}));
+    EXPECT_EQ(usablePermissions({true, false}, both, false), (Permissions{true, false}));
+    EXPECT_EQ(usablePermissions(both, both, true), (Permissions{false, true}));
+    EXPECT_FALSE(ready({false, true}, both));
+}
 
 TEST(MacHostModel, StatisticsArithmetic) {
     VmPages vm;
