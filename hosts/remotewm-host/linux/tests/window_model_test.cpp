@@ -122,3 +122,13 @@ TEST(KWinWindowModel, ScriptCarriesTheBridgeBusName) {
     EXPECT_EQ(src.find("@SERVICE@"), std::string::npos);
     EXPECT_NE(src.find("workspace.stackingOrder"), std::string::npos);
 }
+
+TEST(KWinWindowModel, PreservesHighPidsAndRejectsInvalidPlaybackOwners) {
+    auto s = parseKWinState(R"({"screens":[],"windows":[{"id":"a","pid":3000001},{"id":"b","pid":4194304},
+                              {"id":"c","pid":-2},{"id":"d","pid":12.5}]})");
+    ASSERT_TRUE(s);
+    ASSERT_EQ(s->windows.size(), 4u);
+    EXPECT_EQ(s->windows[0].pid, 3000001u);
+    for (std::size_t i = 1; i < 4; ++i)
+        EXPECT_EQ(s->windows[i].pid, 0u);
+}
