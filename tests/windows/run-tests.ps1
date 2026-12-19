@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Continue'
 $env:QT_QPA_PLATFORM = 'offscreen'
 # Linux desktop integration tests of the shell (XDG autostart, D-Bus global Leader, tar bundles): no Windows equivalent yet.
-$shellFilter = '-Onboarding.GlobalLeaderActsLikeThePhysicalLeaderIncludingDoubleLeader:Onboarding.StartAtLoginWritesAndRemovesTheAutostartEntry:ProblemReport.*'
+$shellFilter = '-Onboarding.StartAtLoginWritesAndRemovesTheAutostartEntry:ProblemReport.*'
 $failed = @()
 foreach ($t in Get-ChildItem (Join-Path $PSScriptRoot '*_tests.exe')) {
   $env:GTEST_FILTER = if ($t.Name -eq 'remotewm_shell_tests.exe') { $shellFilter } else { '*' }
