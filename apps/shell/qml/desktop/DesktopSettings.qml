@@ -39,9 +39,9 @@ FocusScope {
     readonly property string machineIds: page === "machines" || page === "audio"
         ? Object.keys(backend.endpointsById).sort().join("|") : ""
     readonly property var pages: [
-        ["settings", "General", "startup login fullscreen immersive host leader focus performance scaling snap setup open with files links browser associations clipboard paste connection"],
+        ["settings", "General", "startup login fullscreen immersive host leader focus performance scaling snap tile tiling virtual desktop setup open with files links browser associations clipboard paste connection"],
         ["machines", "Machines", "connection troubleshoot retry sign in wake host identity add edit"],
-        ["appearance", "Appearance", "theme light dark system accent colour color guest gtk motion contrast labels native controls taskbar position auto-hide text size larger smaller font"],
+        ["appearance", "Appearance", "theme wallpaper background picture image fit fill light dark system accent colour color guest gtk motion contrast labels native controls taskbar position auto-hide text size larger smaller font"],
         ["shortcuts", "Shortcuts", "keyboard bindings keys guest target host remote meta routing"],
         ["sessions", "Sessions and rules", "save restore windows startup launch layout"],
         ["notifications", "Notifications", "history notices"],
@@ -262,6 +262,13 @@ FocusScope {
                     Toggle { label: "Global Leader shortcut"; checked: settings.globalLeader; onToggled: settings.globalLeader = !checked }
                     Toggle { label: "Focus tiles on hover"; checked: settings.hoverFocus; onToggled: settings.hoverFocus = !checked }
                     Toggle { label: "Switch windows across desktops"; checked: !!desktop.settings.switcherAllDesktops; onToggled: desktop.setSetting("switcherAllDesktops", !checked) }
+                    Toggle {
+                        readonly property var current: desktop.desktops[desktop.currentDesktop] || ({})
+                        label: "Automatically tile windows on this desktop"
+                        enabled: !current.remote
+                        checked: !!current.tiled
+                        onToggled: desktop.setDesktopTiled(desktop.currentDesktop, !checked)
+                    }
                     Toggle { label: "Allow pasting this computer’s clipboard into remote apps"; checked: settings.localClipboardOffers; onToggled: settings.localClipboardOffers = !checked }
                     Toggle { label: "Performance overlay"; checked: !!desktop.settings.performance; onToggled: desktop.setSetting("performance", !checked) }
                     Toggle { label: "Use nearest-neighbour scaling"; checked: !!desktop.settings.nearestSampling; onToggled: desktop.setSetting("nearestSampling", !checked) }
@@ -396,18 +403,18 @@ FocusScope {
                             Label {
                                 width: parent.width
                                 text: ep.name + "   ·   " + (ep.desktopChannel && ep.audioAction === "play" && !ep.hostSoundReady
-                                    ? "Enable desktop playback in the Host tray" : ep.audioReason || ep.audioAction)
+                                    ? "Allow audio sharing on the Host" : ep.audioReason || ep.audioAction)
                             }
                             Label {
                                 width: parent.width; visible: !!ep.playbackWindow || !!ep.playbackSourceFailed
-                                text: ep.playbackSourceFailed ? "Selected app unavailable · playback paused" : "Listening to a single app and its child processes"
+                                text: ep.playbackSourceFailed ? "Selected app unavailable · playback paused" : "Single app selected"
                                 color: Theme.textDim
                             }
                             Flow {
                                 width: parent.width; spacing: 8
                                 PillButton {
                                     visible: !!ep.playbackWindow || !!ep.playbackSourceFailed
-                                    text: "All desktop sound"
+                                    text: ep.processPlaybackOnly ? "Clear selection" : "All desktop sound"
                                     onActivated: backend.invokeCommand("audio.source", {endpointId: modelData, window: "desktop"})
                                 }
                                 PillButton { text: "−"; Accessible.name: "Lower playback volume"; onActivated: adjust(-5) }
@@ -420,6 +427,38 @@ FocusScope {
                                 PillButton {
                                     text: ep.inAudioMix ? "Remove from mix" : "Add to mix"
                                     onActivated: backend.invokeCommand("audio.mix.toggle", {endpointId: modelData})
+                                }
+                            }
+                            Column {
+                                width: parent.width; spacing: 4
+                                visible: !!ep.processPlaybackOnly && !!ep.hostSoundReady
+                                Label { text: "Choose an app to hear"; font.bold: true }
+                                Repeater {
+                                    model: {
+                                        if (!parent.visible || backend.shielded) return []
+                                        mixer.revision
+                                        const rows = []
+                                        for (let i = 0; i < desktop.windows.count; ++i) {
+                                            const w = desktop.windows.get(i)
+                                            if (w.endpointId === modelData && !w.popup) rows.push(w)
+                                        }
+                                        return rows
+                                    }
+                                    Row {
+                                        required property var modelData
+                                        width: parent.width; spacing: 8
+                                        Label {
+                                            width: parent.width - choose.width - 8
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: modelData.title || modelData.appName
+                                            elide: Text.ElideRight
+                                        }
+                                        PillButton {
+                                            id: choose
+                                            text: ep.playbackWindow === modelData.id.split(":").pop() && !ep.playbackSourceFailed ? "Selected" : "Listen"
+                                            onActivated: backend.invokeCommand("audio.source", {endpointId: modelData.endpointId, window: modelData.id})
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -548,6 +587,64 @@ FocusScope {
                             }
                         }
                     }
+                    Label { text: "Window and panel colours"; font.bold: true; topPadding: 10 }
+                    Label {
+                        text: settings.highContrast ? "High contrast temporarily overrides custom tints."
+                            : "Pick a palette or change individual tints. Brightness adjusts to your light or dark scheme."
+                        color: Theme.textDim; width: body.width; wrapMode: Text.Wrap
+                    }
+                    Flow {
+                        width: body.width; spacing: 6
+                        Repeater {
+                            model: [
+                                ["Ocean", "#2270bc", "#61748e", "#14547c", "#168783"],
+                                ["Forest", "#439463", "#5f776a", "#25553d", "#648244"],
+                                ["Dusk", "#a257da", "#776289", "#563482", "#c65572"],
+                                ["Graphite", "#929292", "#444444", "#222222", "#555555"]
+                            ]
+                            PillButton {
+                                required property var modelData
+                                text: modelData[0]
+                                onActivated: settings.chromeColours = ({ activeTitle: modelData[1], inactiveTitle: modelData[2],
+                                                                        taskbar: modelData[3], launcher: modelData[4] })
+                            }
+                        }
+                        PillButton { text: "Reset tints"; onActivated: settings.chromeColours = ({}) }
+                    }
+                    Repeater {
+                        model: [["activeTitle", "Active title bar"], ["inactiveTitle", "Inactive title bar"],
+                                ["taskbar", "Taskbar"], ["launcher", "Start menu"]]
+                        Flow {
+                            id: part
+                            required property var modelData
+                            readonly property string area: modelData[0]
+                            readonly property string tint: settings.chromeColours[area] || ""
+                            width: body.width; spacing: 8
+                            Rectangle {
+                                width: 28; height: 28; radius: 5
+                                color: part.tint || Theme.surface1
+                                border.width: 1; border.color: Theme.lineStrong
+                            }
+                            PillButton { text: part.modelData[1] + "…"; onActivated: settings.chooseChromeColour(part.area) }
+                            PillButton { visible: part.tint !== ""; text: "Reset"; onActivated: settings.resetChromeColour(part.area) }
+                        }
+                    }
+                    Label { text: "Desktop wallpaper"; font.bold: true; topPadding: 10 }
+                    Flow {
+                        width: body.width; spacing: 6
+                        readonly property bool custom: settings.wallpaper.toString() !== ""
+                        PillButton {
+                            text: "Choose image…"
+                            onActivated: panel.message = settings.chooseWallpaper() ? "" : "Choose a local PNG, JPEG or BMP image up to 64 megapixels."
+                        }
+                        PillButton { visible: parent.custom; text: (settings.wallpaperFit ? "" : "✓  ") + "Fill"; onActivated: settings.wallpaperFit = false }
+                        PillButton { visible: parent.custom; text: (settings.wallpaperFit ? "✓  " : "") + "Fit"; onActivated: settings.wallpaperFit = true }
+                        PillButton { visible: parent.custom; text: "Restore default"; onActivated: { settings.clearWallpaper(); panel.message = "" } }
+                    }
+                    Label {
+                        text: "Applies to all RemoteWM desktops on this computer. Fill crops the edges. Fit shows the whole image."
+                        color: Theme.textDim; width: body.width; wrapMode: Text.Wrap; bottomPadding: 8
+                    }
                     Toggle {
                         label: "Match new Linux apps to the shell’s light or dark mode"
                         checked: settings.matchAppTheme
@@ -591,7 +688,8 @@ FocusScope {
                         text: "Meta+F11 toggles fullscreen. Ctrl+Alt+Home returns to the host. Choose where Desktop shortcuts go or edit a binding and press Enter."
                         wrapMode: Text.Wrap; color: Theme.textDim; width: body.width
                     }
-                    Toggle { label: "Send a tap of Meta to the guest"; checked: !!desktop.settings.remoteMetaTap; onToggled: desktop.setSetting("remoteMetaTap", !checked) }
+                    Label { visible: shell.leaderSequence === "Meta"; text: "A Meta tap is the Leader. Choose another Leader to restore launcher or guest taps." }
+                    Toggle { visible: shell.leaderSequence !== "Meta"; label: "Send a tap of Meta to the guest"; checked: !!desktop.settings.remoteMetaTap; onToggled: desktop.setSetting("remoteMetaTap", !checked) }
                     Toggle {
                         visible: Qt.platform.os === "windows" && !settings.hostShortcuts
                         label: "Keep Alt+Tab and Alt+Shift+Tab on Windows"

@@ -158,12 +158,16 @@ Item {
     Connections {
         target: shell
         function onChordCaptured(sequence, label) {
-            if (sequence !== "") { dlg.leaderSeq = sequence; dlg.leaderStyle = sequence === "CapsLock" ? "hyper" : sequence.indexOf("+") < 0 ? "fkey" : "chord" }
+            if (sequence !== "") {
+                dlg.leaderSeq = sequence
+                dlg.leaderStyle = sequence === "Meta" ? "meta" : sequence === "CapsLock" ? "hyper" : sequence.indexOf("+") < 0 ? "fkey" : "chord"
+            }
             keyScope.forceActiveFocus()
         }
     }
 
     function keyLabel(seq) {
+        if (seq === "Meta") return Qt.platform.os === "windows" ? "Tap Win" : "Tap Meta"
         if (seq === "CapsLock") return "⇪ Caps Lock"
         return seq.split("+").join(" ")
     }
@@ -350,6 +354,12 @@ Item {
                             spacing: 10
                             PillButton { text: shell.capturingChord ? "Press the key you want… (Esc cancels)" : "Use another key…"; keyHint: "C"; tone: shell.capturingChord ? Theme.local : Theme.text; onActivated: shell.beginChordCapture() }
                             PillButton {
+                                visible: Qt.platform.os === "windows"
+                                text: "Tap Windows key"
+                                tone: dlg.leaderSeq === "Meta" ? Theme.local : Theme.text
+                                onActivated: { shell.cancelChordCapture(); dlg.leaderSeq = "Meta"; dlg.leaderStyle = "meta" }
+                            }
+                            PillButton {
                                 visible: dlg.leaderStyle === "hyper" && onboarding.desktop === "kde"
                                 text: "Make Caps Lock a Hyper key (KDE keyboard settings)"
                                 onActivated: { var r = onboarding.applyCapsAsHyper(); dlg.capsResult = r === "" ? "ok" : r }
@@ -368,14 +378,19 @@ Item {
                             width: parent.width; height: glCol.implicitHeight + 16; radius: Theme.radius; color: Theme.surface0; border.width: 1; border.color: Theme.line
                             Column {
                                 id: glCol; x: 10; y: 8; width: parent.width - 20; spacing: 4
+                                Para {
+                                    visible: dlg.leaderSeq === "Meta"
+                                    text: "With RemoteWM focused, tap and release Meta (Windows) for Leader. This replaces the launcher or guest tap. Shortcuts still use Meta as a modifier. System keys must reach RemoteWM."
+                                }
                                 Row {
+                                    visible: dlg.leaderSeq !== "Meta"
                                     spacing: 8
                                     Text { text: settings.globalLeader ? "☑" : "☐"; color: settings.globalLeader ? Theme.live : Theme.textDim; font.pixelSize: Theme.fMd
                                         MouseArea { anchors.fill: parent; onClicked: settings.globalLeader = !settings.globalLeader } }
                                     Text { text: "Leader also works while RemoteWM is in the background"; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.fSm
                                         MouseArea { anchors.fill: parent; onClicked: settings.globalLeader = !settings.globalLeader } }
                                 }
-                                Para { text: "Registered with the desktop as a global shortcut (" + desktopIntegration.globalLeaderState + "). Your desktop may ask you to confirm it." }
+                                Para { visible: dlg.leaderSeq !== "Meta"; text: "Registered with the desktop as a global shortcut (" + desktopIntegration.globalLeaderState + "). Your desktop may ask you to confirm it." }
                             }
                         }
                     }

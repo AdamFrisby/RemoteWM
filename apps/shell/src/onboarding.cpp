@@ -265,8 +265,9 @@ bool OnboardingController::setStartAtLogin(bool on) {
     if (m_configDir.isEmpty()) {
         QSettings startup(runKey, QSettings::NativeFormat);
         if (on)
-            startup.setValue(S("RemoteWM Shell"), QLatin1Char('"') +
-                QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + QLatin1Char('"'));
+            startup.setValue(S("RemoteWM Shell"),
+                             QLatin1Char('"') + QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) +
+                                 QLatin1Char('"'));
         else
             startup.remove(S("RemoteWM Shell"));
         startup.sync();

@@ -38,6 +38,7 @@ struct SeamlessCapabilities {
     bool appAudio = false;
     bool desktopChannel = false;
     bool processPlayback = false;
+    bool processPlaybackOnly = false;
     bool microphoneSink = false;
     bool webLinks = false;
     bool perWindowPixels = false;  // pixels independent of remote stacking

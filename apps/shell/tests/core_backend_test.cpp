@@ -8,13 +8,13 @@
 
 #include <QBuffer>
 #include <QClipboard>
-#include <QMimeData>
 #include <QDir>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -739,6 +739,7 @@ TEST(CoreBackendSeamless, WindowWithItsOwnSurfaceGetsSurfaceLocalInputAndVisibil
     w->set_window_id(7);
     w->set_session_id(f.sess);
     w->set_title("xterm");
+    w->set_from_snapshot(true);
     w->mutable_rect()->set_x(100);
     w->mutable_rect()->set_y(50);
     w->mutable_rect()->set_width(300);
@@ -750,6 +751,7 @@ TEST(CoreBackendSeamless, WindowWithItsOwnSurfaceGetsSurfaceLocalInputAndVisibil
     // No surface yet: a crop of the desktop surface.
     EXPECT_EQ(f.backend->remoteWindows()->byId(id).value("pixelSource").toString(), QString("crop"));
     EXPECT_EQ(f.backend->remoteWindows()->byId(id).value("sx").toInt(), 100);
+    EXPECT_TRUE(f.backend->remoteWindows()->byId(id).value("fromSnapshot").toBool());
 
     // The surface announcement alone binds it (a late subscriber gets no window_changed for it).
     auto wring = ring(300, 200);
@@ -759,10 +761,12 @@ TEST(CoreBackendSeamless, WindowWithItsOwnSurfaceGetsSurfaceLocalInputAndVisibil
     w->set_surface_id(wsurf);
     v1::StateEvent wc;
     *wc.mutable_window_changed()->mutable_window() = *w;
+    wc.mutable_window_changed()->mutable_window()->clear_from_snapshot();
     f.core.event(wc);
     spin(30);
     QVariantMap row = f.backend->remoteWindows()->byId(id);
     EXPECT_EQ(row.value("surfaceId").toString(), "surface:" + hex(wsurf));
+    EXPECT_TRUE(row.value("fromSnapshot").toBool());
     EXPECT_EQ(row.value("sx").toInt(), 0);
     // The window surface never becomes the endpoint's tile surface.
     EXPECT_EQ(f.row(f.ep).value("surfaceId").toString(), "surface:" + hex(f.surf));
@@ -1012,7 +1016,7 @@ TEST(CoreBackendClipboard, RichOffersStayLazyAndCopyOpaqueBytesOnlyOnRequest) {
         ASSERT_TRUE(f.backend->invokeCommand("clipboard.copy_to_local", {{"offer", id}}));
         ASSERT_TRUE(waitFor([&] {
             return cb->mimeData() && cb->mimeData()->data(png ? "image/png" : "text/html") ==
-                   QByteArray::fromStdString(f.core.clipboardForController);
+                                         QByteArray::fromStdString(f.core.clipboardForController);
         }));
         EXPECT_EQ(f.core.last(v1::ClientToCore::kClipboardRequest)->clipboard_request().format(), format);
     }

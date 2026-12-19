@@ -1,28 +1,28 @@
 // Desktop mode (ADR 0010): DesktopController against the fake backend, and the real QML surface (offscreen)
 // against the demo backend.
 #include <gtest/gtest.h>
-#include <cmath>
 
-#include <QInputMethodEvent>
-#include <QTemporaryDir>
 #include <QFile>
-#include "platform/app_shortcut.h"
+#include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNetworkInterface>
-#include <QUdpSocket>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QTemporaryDir>
+#include <QUdpSocket>
+#include <cmath>
 
 #include "demo_backend.h"
 #include "desktop_controller.h"
+#include "fake_backend.h"
 #include "onboarding.h"
+#include "platform/app_shortcut.h"
 #include "platform/desktop_integration.h"
 #include "problem_report.h"
-#include "fake_backend.h"
 #include "remotewm/base/host_announcement.h"
 #include "remotewm/input/keymap.h"
 #include "shell_controller.h"
@@ -166,7 +166,7 @@ TEST(Desktop, LocalShortcutUsesOnlyACatalogueIdAndDoesNotOverwrite) {
     ASSERT_TRUE(temp.isValid());
     const auto save = [&](const QString& id) {
         return remotewm::shell::saveAppShortcut(temp.path(), QCoreApplication::applicationFilePath(),
-                                               "Editor\\name\nExec=bad", FakeBackend::endpointId("forge"), id);
+                                                "Editor\\name\nExec=bad", FakeBackend::endpointId("forge"), id);
     };
     EXPECT_FALSE(save("../path"));
     EXPECT_FALSE(save("editor --arg"));
@@ -220,7 +220,8 @@ TEST(Desktop, SessionPreservesTwoWindowsOfOneAppAndHostSearchScopesTitles) {
     int found = 0;
     for (const auto& item : r.shell.paletteSearch("notes @forge", 12)) {
         auto row = item.toMap();
-        if (row.value("kind") != "window") continue;
+        if (row.value("kind") != "window")
+            continue;
         EXPECT_TRUE(row.value("title").toString().contains("Kate"));
         ++found;
     }
@@ -317,6 +318,29 @@ TEST(Desktop, RowsCarryTheContractAndNewWindowsCascade) {
     EXPECT_EQ(r.desktop->workArea(0), QRectF(0, 0, 1920, 1080 - kBar));
 }
 
+TEST(Desktop, LocalRaisePublishesOneStackBeforeTheNextKey) {
+    Rig r;
+    for (int i = 0; i < 12; ++i)
+        r.backend.addDesktopWindow(QString::number(i), "forge", 11 + i, {400, 300});
+    r.sync();
+    r.desktop->activate("11");
+    r.backend.log.clear();
+    int changes = 0;
+    auto* rows = r.desktop->windows();
+    const auto connection = QObject::connect(rows, &QAbstractItemModel::dataChanged, rows, [&] {
+        ++changes;
+        EXPECT_TRUE(r.row("0").value("active").toBool());
+        EXPECT_FALSE(r.row("11").value("active").toBool());
+        EXPECT_GT(r.row("0").value("z").toInt(), r.row("11").value("z").toInt());
+    });
+    r.desktop->activate("0");
+    QObject::disconnect(connection);
+    EXPECT_EQ(changes, 1);
+    EXPECT_EQ(r.shell.targetWindowId(), "0");
+    r.tap(in::key::H);
+    EXPECT_EQ(r.keysSent(), (QStringList{"key:forge:down:H:win=11", "key:forge:up:H:win=11"}));
+}
+
 TEST(Desktop, FullyCoveredSurfaceResumesForOverview) {
     Rig r;
     r.backend.addDesktopWindow("a", "forge", 11, {400, 300});
@@ -347,9 +371,11 @@ TEST(Desktop, NearbyHostsRequireOptInAndStopWhenShielded) {
         for (const auto& entry : iface.addressEntries()) {
             auto local = entry.ip();
             if (local.protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() <= 0 ||
-                local == entry.broadcast() || local.isLoopback()) continue;
+                local == entry.broadcast() || local.isLoopback())
+                continue;
             QUdpSocket sender;
-            if (!sender.bind(local)) continue;
+            if (!sender.bind(local))
+                continue;
             const auto packet = QByteArray::fromStdString(remotewm::discovery::announcement(17777));
             for (int i = 0; i < 2; ++i)
                 ASSERT_EQ(sender.writeDatagram(packet, local, remotewm::discovery::kPort), packet.size());
@@ -363,7 +389,8 @@ TEST(Desktop, NearbyHostsRequireOptInAndStopWhenShielded) {
             EXPECT_EQ(matches, 1);
             break;
         }
-        if (!backend.nearbyHosts().isEmpty()) break;
+        if (!backend.nearbyHosts().isEmpty())
+            break;
     }
     backend.setShield(true);
     EXPECT_FALSE(backend.listeningForHosts());
@@ -382,6 +409,64 @@ TEST(Desktop, FrameSettingsPersistAcrossModeChanges) {
     EXPECT_EQ(r.desktop->frameMetrics().value("title"), 38);
     EXPECT_EQ(r.desktop->frameMetrics().value("border"), 4);
     EXPECT_EQ(r.desktop->settings().value("preferNativeControls"), false);
+}
+
+TEST(Desktop, TilingReflowsLocallyAndRestoresFloatingFrames) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {1300, 600});
+    r.backend.addDesktopWindow("b", "mac", 12, {700, 600});
+    r.sync();
+    const QRect a = r.frame("a"), b = r.frame("b");
+    ASSERT_FALSE(r.row("a").value("tiled").toBool());
+    r.backend.log.clear();
+    r.desktop->setDesktopTiled(0, true);
+    const int h = 1080 - kBar;
+    EXPECT_EQ(r.frame("a"), QRect(0, 0, 960, h));
+    EXPECT_EQ(r.frame("b"), QRect(960, 0, 960, h));
+    EXPECT_LT(r.row("a").value("scale").toDouble(), 1);
+    r.desktop->activate("a");
+    EXPECT_EQ(r.frame("a"), QRect(0, 0, 960, h));
+    r.backend.addDesktopWindow("c", "forge", 13, {600, 400});
+    r.sync();
+    EXPECT_EQ(r.frame("c"), QRect(0, h / 2, 1920, h / 2));
+    r.desktop->minimise("c");
+    EXPECT_EQ(r.frame("a"), QRect(0, 0, 960, h));
+    r.backend.addDesktopWindow("dlg", "forge", 14, {300, 200}, {{"parentId", "a"}, {"modal", true}});
+    r.sync();
+    EXPECT_FALSE(r.row("dlg").value("tiled").toBool());
+    EXPECT_EQ(r.frame("dlg").center().x(), r.frame("a").center().x());
+    r.desktop->addDesktop();
+    r.desktop->moveWindowToDesktop("b", 1);
+    EXPECT_EQ(r.frame("a"), QRect(0, 0, 1920, h));
+    EXPECT_EQ(r.frame("b"), b);
+    r.desktop->setDesktopTiled(0, false);
+    EXPECT_EQ(r.frame("a"), a);
+    EXPECT_TRUE(r.sizes().isEmpty());
+}
+
+TEST(Desktop, TilingIsPerDisplayAndFollowsTheSavedDesktop) {
+    Rig r(topology({kFullHd, QRect(1920, 0, 900, 1600)}));
+    r.backend.addDesktopWindow("a", "forge", 11, {600, 400});
+    r.backend.addDesktopWindow("b", "forge", 12, {500, 300});
+    r.backend.addDesktopWindow("c", "mac", 13, {500, 300});
+    r.sync();
+    r.desktop->moveWindow("b", 1950, 100);
+    r.desktop->moveWindow("c", 1950, 800);
+    r.desktop->addDesktop();
+    r.desktop->setDesktopTiled(0, true);
+    EXPECT_EQ(r.frame("a"), r.desktop->workArea(0).toRect());
+    EXPECT_EQ(r.frame("b"), QRect(1920, 0, 900, (1600 - kBar) / 2));
+    EXPECT_EQ(r.frame("c").top(), r.frame("b").bottom() + 1);
+    r.desktop->renameDesktop(0, "Build");
+    r.desktop->moveDesktop(0, 1);
+    r.desktop->flushPersistence();
+    r.shell.setMode("tiles");
+    r.shell.setMode("desktop");
+    r.sync();
+    ASSERT_EQ(r.desktop->desktops().size(), 2);
+    EXPECT_FALSE(r.desktop->desktops()[0].toMap().value("tiled").toBool());
+    EXPECT_EQ(r.desktop->desktops()[1].toMap().value("name"), "Build");
+    EXPECT_TRUE(r.desktop->desktops()[1].toMap().value("tiled").toBool());
 }
 
 TEST(Desktop, MovingAFrameIsLocalOnly) {
@@ -507,6 +592,7 @@ TEST(Desktop, AltTabWalksMruOrderAndCommitsWhenAltIsReleased) {
     for (const char* id : {"a", "b", "c"}) {
         r.backend.addDesktopWindow(id, "forge", 10 + static_cast<quint64>(*id), {640, 480});
         r.sync();
+        r.desktop->activate(id);  // establish the local MRU order
     }
     ASSERT_EQ(r.desktop->activeWindowId(), "c");
     r.backend.log.clear();
@@ -545,6 +631,61 @@ TEST(Desktop, AltTabWalksMruOrderAndCommitsWhenAltIsReleased) {
     EXPECT_FALSE(r.desktop->switcher().value("open").toBool());
     r.key(in::key::LeftAlt, false);
     EXPECT_EQ(r.desktop->activeWindowId(), "c");
+}
+
+TEST(Desktop, MetaLeaderOnlyConsumesAnIsolatedTap) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
+    r.sync();
+    Spy launcher(r.desktop.get(), &DesktopController::launcherRequested);
+    r.desktop->setSetting("remoteMetaTap", true);
+    ASSERT_TRUE(r.shell.setLeaderSequence("Meta"));
+    EXPECT_EQ(r.shell.leaderSequence(), "Meta");
+    r.shell.globalLeaderPressed();
+    EXPECT_FALSE(r.shell.leaderPending());
+    r.key(in::key::LeftGui, true);
+    r.key(in::key::LeftGui, true, true);
+    EXPECT_FALSE(r.shell.leaderPending());
+    r.key(in::key::LeftGui, false);
+    EXPECT_TRUE(r.shell.leaderPending());
+    EXPECT_TRUE(r.keysSent().isEmpty());
+    EXPECT_EQ(launcher.count(), 0);
+    r.tap(in::key::Escape);
+    r.chord({in::key::LeftGui}, in::key::F11);
+    EXPECT_TRUE(r.shell.fullscreen());
+    EXPECT_FALSE(r.shell.leaderPending());
+    r.tap(in::key::RightGui);
+    EXPECT_TRUE(r.shell.leaderPending());
+    QKeyEvent pressP(QEvent::KeyPress, Qt::Key_P, Qt::NoModifier);
+    QKeyEvent releaseP(QEvent::KeyRelease, Qt::Key_P, Qt::NoModifier);
+    r.shell.handleKey(&pressP);
+    r.shell.handleKey(&releaseP);
+    EXPECT_TRUE(r.shell.paletteOpen());
+    EXPECT_EQ(launcher.count(), 0);
+}
+
+TEST(Desktop, MetaLeaderKeepsGuestCombinationsAndGuestPreference) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
+    r.sync();
+    const auto bindings = r.desktop->keymap();
+    for (int i = 0; i < bindings.size(); ++i)
+        if (bindings[i].toMap().value("keys").toString() == "Meta+D")
+            r.desktop->setRemoteBinding(i, true);
+    r.desktop->setSetting("remoteMetaTap", true);
+    ASSERT_TRUE(r.shell.setLeaderSequence("Meta"));
+    r.chord({in::key::LeftGui}, in::key::D);
+    EXPECT_EQ(r.keysSent().size(), 4);
+    EXPECT_FALSE(r.shell.leaderPending());
+    r.backend.log.clear();
+    r.tap(in::key::LeftGui);
+    r.tap(in::key::LeftGui);
+    EXPECT_FALSE(r.shell.leaderPending());
+    EXPECT_EQ(r.keysSent().size(), 2);
+    r.backend.log.clear();
+    ASSERT_TRUE(r.shell.setLeaderSequence("Ctrl+Space"));
+    r.tap(in::key::LeftGui);
+    EXPECT_EQ(r.keysSent().size(), 2);
 }
 
 TEST(Desktop, GuestBindingsSendBalancedChordsAndResetToShell) {
@@ -831,6 +972,29 @@ TEST(Desktop, VirtualDesktops) {
     EXPECT_EQ(doc.value("current").toInt(), 1);
 }
 
+TEST(Desktop, OngoingChangesAreSavedBeforeIdle) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {640, 480});
+    r.sync();
+    r.desktop->flushPersistence();
+    r.desktop->setSaveDeadlineMs(60);
+    r.backend.desktopStates.clear();
+    r.backend.placements.clear();
+    for (int i = 0; i < 12; ++i) {
+        r.desktop->renameDesktop(0, QString::number(i));
+        r.desktop->moveWindow("a", 100 + i, 200);
+        spin(10);
+    }
+    EXPECT_FALSE(r.backend.desktopStates.isEmpty());
+    EXPECT_FALSE(r.backend.placements.isEmpty());
+    spin(100);
+    const auto doc = r.backend.desktopStates.value(r.desktop->topologyFingerprint());
+    ASSERT_FALSE(doc.value("desktops").toList().isEmpty());
+    EXPECT_EQ(doc.value("desktops").toList().first().toMap().value("name"), "11");
+    ASSERT_FALSE(r.backend.placements.isEmpty());
+    EXPECT_EQ(r.backend.placements.last().toMap().value("x").toInt(), 111);
+}
+
 TEST(Desktop, PlacementIsRestoredFromHistoryAndSavedOnChange) {
     Rig r(topology({kFullHd}), false);
     const QString ep = FakeBackend::endpointId("forge");
@@ -1060,15 +1224,39 @@ TEST(Desktop, AnotherClientsFocusIsShownAndTypingIntoItIsAnnouncedOnce) {
     EXPECT_TRUE(s.backend.only("window:y:focus").isEmpty());
 }
 
-// Two clients on one endpoint: a window that appears is focused by the client that asked for it (launched it,
-// or is typing there), not by every client at once - they would take the remote focus from each other.
-TEST(Desktop, ANewWindowTakesTheFocusOnlyOnTheClientThatAskedForIt) {
+// Physical Host users don't appear in the connected-client count.
+TEST(Desktop, NewForegroundAppsFollowOnlyTheActiveHost) {
+    Rig r;
+    r.backend.addDesktopWindow("files", "forge", 11, {800, 600}, {{"audioProcess", 11}});
+    r.sync();
+    r.backend.addDesktopWindow("picker", "forge", 12, {400, 300}, {{"modal", true}, {"audioProcess", 22}});
+    r.sync();
+    EXPECT_EQ(r.shell.targetWindowId(), "picker");
+    EXPECT_GT(r.row("picker").value("z").toInt(), r.row("files").value("z").toInt());
+    r.desktop->activate("files");
+    r.backend.addDesktopWindow("viewer", "forge", 13, {800, 600}, {{"remoteFocused", true}, {"audioProcess", 33}});
+    r.sync();
+    EXPECT_EQ(r.shell.targetWindowId(), "viewer");
+    r.backend.addDesktopWindow("foreign", "mac", 14, {400, 300}, {{"remoteFocused", true}, {"modal", true}});
+    r.backend.addDesktopWindow("snapshot", "forge", 15, {400, 300}, {{"remoteFocused", true}, {"fromSnapshot", true}});
+    r.backend.addDesktopWindow("elsewhere", "forge", 16, {400, 300},
+                               {{"remoteFocused", true}, {"focusedByOther", true}});
+    r.backend.updateWindow("files", {{"remoteFocused", true}});
+    r.sync();
+    EXPECT_EQ(r.shell.targetWindowId(), "viewer");
+    for (const char* id : {"files", "foreign", "snapshot", "elsewhere"})
+        EXPECT_GT(r.row("viewer").value("z").toInt(), r.row(id).value("z").toInt());
+}
+
+TEST(Desktop, BackgroundWindowsStayBehindUnlessExplicitlyRequested) {
     Rig r;
     r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
     r.sync();
     r.backend.addDesktopWindow("b", "forge", 12, {800, 600});
     r.sync();
-    EXPECT_EQ(r.desktop->activeWindowId(), "b");  // the only client: every new window is its own
+    EXPECT_EQ(r.desktop->activeWindowId(), "a");
+    EXPECT_GT(r.row("a").value("z").toInt(), r.row("b").value("z").toInt());
+    r.desktop->activate("b");
     r.backend.setOtherClient("forge", true);
     r.sync();
     r.backend.addDesktopWindow("c", "forge", 13, {800, 600});
@@ -1076,9 +1264,116 @@ TEST(Desktop, ANewWindowTakesTheFocusOnlyOnTheClientThatAskedForIt) {
     EXPECT_EQ(r.desktop->activeWindowId(), "b");  // somebody else's window: shown, not focused
     EXPECT_TRUE(r.row("c").value("visible").toBool());
     r.desktop->launch(FakeBackend::endpointId("forge"), "editor.desktop");
-    r.backend.addDesktopWindow("d", "forge", 14, {800, 600});
+    r.backend.addDesktopWindow("d", "forge", 14, {800, 600}, {{"desktopFile", "editor.desktop"}});
     r.sync();
     EXPECT_EQ(r.desktop->activeWindowId(), "d");  // launched from here
+}
+
+TEST(Desktop, LateAndReconnectedHostSnapshotsAreQuietButNewDialogsAlert) {
+    Rig r;
+    r.backend.addDesktopWindow("work", "forge", 11, {800, 600});
+    r.sync();
+    const auto urgent = [&] {
+        for (const auto& v : r.desktop->taskbarEntries())
+            if (v.toMap().value("urgent").toBool())
+                return true;
+        return false;
+    };
+    r.backend.addDesktopWindow("doc", "mac", 12, {800, 600}, {{"fromSnapshot", true}, {"urgent", true}});
+    r.sync();
+    r.backend.addDesktopWindow("old", "mac", 13, {300, 200},
+                               {{"parentId", "doc"}, {"modal", true}, {"fromSnapshot", true}});
+    r.sync();
+    EXPECT_FALSE(urgent());
+    EXPECT_EQ(r.shell.targetWindowId(), "work");
+    r.backend.updateWindow("doc", {{"urgent", false}});
+    r.sync();
+    r.backend.updateWindow("doc", {{"urgent", true}});
+    r.sync();
+    EXPECT_TRUE(urgent());
+    r.backend.ep("mac")->reconnecting = true;
+    r.backend.publish();
+    r.backend.removeWindow("old");
+    r.backend.removeWindow("doc");
+    r.sync();
+    r.backend.ep("mac")->reconnecting = false;
+    r.backend.publish();
+    r.backend.addDesktopWindow("doc", "mac", 12, {800, 600}, {{"fromSnapshot", true}, {"urgent", true}});
+    r.backend.addDesktopWindow("new-id", "mac", 14, {800, 600}, {{"fromSnapshot", true}});
+    r.sync();
+    EXPECT_FALSE(urgent());
+    r.backend.addDesktopWindow("confirm", "mac", 15, {300, 200}, {{"parentId", "doc"}, {"modal", true}});
+    r.sync();
+    EXPECT_TRUE(urgent());
+    EXPECT_EQ(r.shell.targetWindowId(), "work");
+}
+
+TEST(Desktop, HostRestackAndNewWindowsCannotRedirectTyping) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
+    r.backend.addDesktopWindow("b", "mac", 12, {800, 600});
+    r.sync();
+    r.desktop->activate("a");
+    r.desktop->launch(FakeBackend::endpointId("mac"), "editor.desktop");
+    r.tap(in::key::A);
+    r.backend.updateWindow("b", {{"z", 999}, {"active", true}, {"focusedByOther", true}});
+    r.backend.addDesktopWindow("c", "mac", 13, {800, 600}, {{"desktopFile", "editor.desktop"}});
+    r.backend.addDesktopWindow("d", "forge", 14, {800, 600});
+    r.sync();
+    EXPECT_EQ(r.desktop->activeWindowId(), "a");
+    EXPECT_EQ(r.shell.targetWindowId(), "a");
+    for (const char* id : {"b", "c", "d"})
+        EXPECT_GT(r.row("a").value("z").toInt(), r.row(id).value("z").toInt());
+}
+
+TEST(Desktop, TaskbarLabelsFollowHostCatalogueWithoutChangingIdentity) {
+    Rig r;
+    const auto forge = FakeBackend::endpointId("forge");
+    const auto mac = FakeBackend::endpointId("mac");
+    const QVariantMap fields{{"app", "org.kde.konsole"},
+                             {"wmClass", "org.kde.konsole"},
+                             {"desktopFile", "org.kde.konsole.desktop"},
+                             {"title", "Document title"}};
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600}, fields);
+    r.backend.addDesktopWindow("b", "mac", 12, {800, 600}, fields);
+    r.sync();
+    auto entries = r.desktop->taskbarEntries();
+    ASSERT_EQ(entries.size(), 2);
+    const auto original = entries.first().toMap();
+    EXPECT_EQ(original.value("name").toString(), "Konsole");
+    EXPECT_EQ(r.backend.only("request_apps:").size(), 2);
+    r.desktop->pin(forge, "org.kde.konsole.desktop");
+    r.backend.catalogue[forge] = {QVariantMap{{"id", "org.kde.konsole.desktop"}, {"name", "Terminal Emulator"}}};
+    emit r.backend.appsChanged(forge);
+    entries = r.desktop->taskbarEntries();
+    ASSERT_EQ(entries.size(), 2);
+    const auto updated = entries.first().toMap();
+    EXPECT_EQ(updated.value("name").toString(), "Terminal Emulator");
+    EXPECT_EQ(updated.value("key"), original.value("key"));
+    EXPECT_EQ(updated.value("appId"), original.value("appId"));
+    EXPECT_EQ(updated.value("windowIds"), original.value("windowIds"));
+    EXPECT_EQ(r.row("a").value("title").toString(), "Document title");
+    EXPECT_EQ(entries.last().toMap().value("endpointId").toString(), mac);
+    EXPECT_EQ(entries.last().toMap().value("name").toString(), "Konsole");
+    r.backend.removeWindow("a");
+    r.sync();
+    EXPECT_EQ(r.desktop->taskbarEntries().first().toMap().value("name").toString(), "Terminal Emulator");
+}
+
+TEST(Desktop, TaskbarUsesLateDisplayNameAndClassWithoutInventingLaunchId) {
+    Rig r;
+    const auto forge = FakeBackend::endpointId("forge");
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600}, {{"app", "Editor"}, {"wmClass", "org.test.editor"}});
+    r.sync();
+    const auto entry = [&] { return r.desktop->taskbarEntries().first().toMap(); };
+    EXPECT_EQ(entry().value("name").toString(), "Editor");
+    r.backend.updateWindow("a", {{"app", "Code Editor"}});
+    r.sync();
+    EXPECT_EQ(entry().value("name").toString(), "Code Editor");
+    r.backend.catalogue[forge] = {QVariantMap{{"id", "org.test.editor.desktop"}, {"name", "Test Studio"}}};
+    emit r.backend.appsChanged(forge);
+    EXPECT_EQ(entry().value("name").toString(), "Test Studio");
+    EXPECT_TRUE(entry().value("appId").toString().isEmpty());
 }
 
 TEST(Desktop, TaskbarEntriesPinsLaunchAndTheirPersistence) {
@@ -1175,6 +1470,33 @@ TEST(Desktop, TaskbarStrutFollowsTheSettings) {
     // A windowed desktop surface is smaller than its display: windows live inside what is really there.
     r.desktop->setSurfaceSize(0, 1280, 800);
     EXPECT_EQ(r.desktop->workArea(0), QRectF(0, 60, 1280, 740));
+}
+
+TEST(Desktop, BackgroundConfirmationSignalsItsTaskAndActiveProcessModalTakesFocus) {
+    Rig r;
+    r.backend.addDesktopWindow("work", "forge", 11, {800, 600}, {{"audioProcess", 42}});
+    r.backend.addDesktopWindow("other", "mac", 12, {800, 600}, {{"audioProcess", 42}});
+    r.sync();
+    r.desktop->activate("work");
+    r.backend.addDesktopWindow("confirm", "mac", 13, {300, 200},
+                               {{"parentId", "other"}, {"modal", true}, {"audioProcess", 42}});
+    r.sync();
+    auto task = [&] {
+        for (const auto& entry : r.desktop->taskbarEntries())
+            if (entry.toMap().value("windowIds").toStringList().contains("other"))
+                return entry.toMap();
+        return QVariantMap{};
+    };
+    EXPECT_TRUE(task().value("urgent").toBool());
+    EXPECT_EQ(r.shell.targetWindowId(), "work");
+    EXPECT_LT(r.row("confirm").value("z").toInt(), r.row("work").value("z").toInt());
+    r.backend.addDesktopWindow("local-modal", "forge", 14, {300, 200}, {{"modal", true}, {"audioProcess", 42}});
+    r.sync();
+    EXPECT_EQ(r.shell.targetWindowId(), "local-modal");
+    r.desktop->activate("other");
+    EXPECT_EQ(r.shell.targetWindowId(), "confirm");
+    EXPECT_TRUE(task().value("active").toBool());
+    EXPECT_FALSE(task().value("urgent").toBool());
 }
 
 TEST(Desktop, DialogsFollowTheirParentAndPopupsArePlacedRelativeToIt) {
@@ -1391,8 +1713,9 @@ TEST(Desktop, TilesModeIsUntouchedAndSwitchingBackDropsWindowInput) {
 // ---------------------------------------------------------------- QML surface ----
 
 namespace {
-struct Ui {
-    DemoBackend backend;
+template <class Backend>
+struct DesktopTestUi {
+    Backend backend;
     ShellSettings settings;
     WorkspaceController workspace{&backend, &settings};
     ShellController shell{&backend, &workspace, &settings};
@@ -1403,7 +1726,7 @@ struct Ui {
     QQmlApplicationEngine engine;
     std::unique_ptr<WindowManager> windows;
 
-    explicit Ui(const L::Topology& desk, const QString& mode = "desktop") : backend(desk) {
+    explicit DesktopTestUi(const L::Topology& desk, const QString& mode = "desktop") : backend(desk) {
         backend.setAutonomous(false);
         backend.setResponseDelayMs(0);
         QObject::connect(&shell, &ShellController::modeChanged, &backend,
@@ -1425,7 +1748,7 @@ struct Ui {
         DesktopController::installImageProvider(&engine);
         windows = std::make_unique<WindowManager>(&engine, &workspace, &shell, WindowManager::Options{});
     }
-    ~Ui() { QCoreApplication::instance()->removeEventFilter(&shell); }
+    ~DesktopTestUi() { QCoreApplication::instance()->removeEventFilter(&shell); }
 
     static bool isType(QQuickItem* item, const char* type) {
         return QString::fromLatin1(item->metaObject()->className()).startsWith(QLatin1String(type));
@@ -1482,6 +1805,12 @@ struct Ui {
 };
 }  // namespace
 
+using Ui = DesktopTestUi<DemoBackend>;
+
+#ifdef _WIN32
+#include "local_loopback_test_win.h"
+#endif
+
 TEST(DesktopUi, ColourSchemesKeepTextAndAccentLegible) {
     Ui ui(topology({QRect(0, 0, 900, 600)}));
     auto* theme = ui.engine.singletonInstance<QObject*>("RemoteWM.Shell", "Theme");
@@ -1505,6 +1834,58 @@ TEST(DesktopUi, ColourSchemesKeepTextAndAccentLegible) {
             EXPECT_GE(contrast("textOnAccent", "local"), 4.5) << name;
         }
     }
+}
+
+TEST(DesktopUi, AppOnlyAudioCanBeSelectedWithoutHostMixerControls) {
+    struct AudioDemo : DemoBackend {
+        using DemoBackend::DemoBackend;
+        using DemoBackend::syncEndpoints;
+        QVariantMap selected;
+        bool invokeCommand(const QString& id, const QVariantMap& args) override {
+            if (id != "audio.source")
+                return DemoBackend::invokeCommand(id, args);
+            selected = args;
+            return true;
+        }
+    };
+    const auto desk = topology({kFullHd});
+    DesktopTestUi<AudioDemo> ui(desk);
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    auto* window = ui.windows->windowForDisplay(ui.shell.uiDisplay());
+    ASSERT_TRUE(window);
+    const auto host = ui.row("dw-forge-term").value("endpointId").toString();
+    ASSERT_FALSE(host.isEmpty());
+    auto rows = ui.backend.endpoints()->toList();
+    for (auto& row : rows) {
+        auto ep = row.toMap();
+        if (ep.value("id") != host)
+            continue;
+        ep.insert("state", "Live");
+        ep.insert("audioAction", "play");
+        ep.insert("processPlaybackOnly", true);
+        ep.insert("hostSoundReady", true);
+        row = ep;
+    }
+    ui.backend.syncEndpoints(rows);
+    ASSERT_TRUE(ui.shell.invoke("desktop.settings"));
+    spin(50);
+    auto* panel = Ui::named(window->contentItem(), "desktopSettings");
+    ASSERT_TRUE(panel);
+    panel->setProperty("page", "audio");
+    spin(40);
+    QList<QQuickItem*> buttons;
+    Ui::collect(panel, "PillButton", buttons);
+    ASSERT_TRUE(ui.backend.selected.isEmpty());
+    for (auto* button : buttons) {
+        if (!button->isVisible() || button->property("text").toString() != "Listen")
+            continue;
+        ASSERT_TRUE(QMetaObject::invokeMethod(button, "activated"));
+        EXPECT_EQ(ui.backend.selected.value("endpointId").toString(), host);
+        EXPECT_EQ(ui.row(ui.backend.selected.value("window").toString()).value("endpointId").toString(), host);
+        return;
+    }
+    FAIL() << "Missing app-only source picker";
 }
 
 TEST(DesktopUi, SettingsFiltersAndKeepsKeyboardFocusInside) {
@@ -1538,10 +1919,13 @@ TEST(DesktopUi, SettingsFiltersAndKeepsKeyboardFocusInside) {
     press(Qt::Key_Return);
     EXPECT_EQ(panel->property("page"), "settings");
     for (int i = 0; i < 56; ++i) {
-        if (i < 28) press(Qt::Key_Backtab, Qt::ShiftModifier);
-        else press(Qt::Key_Tab);
+        if (i < 28)
+            press(Qt::Key_Backtab, Qt::ShiftModifier);
+        else
+            press(Qt::Key_Tab);
         auto* focused = window->activeFocusItem();
-        while (focused && focused != panel) focused = focused->parentItem();
+        while (focused && focused != panel)
+            focused = focused->parentItem();
         ASSERT_EQ(focused, panel) << i;
     }
     press(Qt::Key_Escape);
@@ -1564,8 +1948,10 @@ TEST(DesktopUi, SettingsCanStopAReconnectWithoutChangingTheActiveMachine) {
     spin(50);
     bool offline = false, live = false;
     for (const auto& ep : ui.backend.endpoints()->rows()) {
-        if (ep.value("alias") == "xps") offline = ep.value("state") == "Offline";
-        if (ep.value("alias") == "forge") live = ep.value("state") == "Live";
+        if (ep.value("alias") == "xps")
+            offline = ep.value("state") == "Offline";
+        if (ep.value("alias") == "forge")
+            live = ep.value("state") == "Live";
     }
     EXPECT_TRUE(offline);
     EXPECT_TRUE(live);
@@ -1627,7 +2013,8 @@ TEST(DesktopUi, SettingsRowsFitLargeTextAtSmallWindowSizes) {
     int checked = 0;
     bool wrapped = false;
     for (auto* item : toggle->parentItem()->childItems()) {
-        if (item->objectName() != "settingsToggle" || !item->isVisible()) continue;
+        if (item->objectName() != "settingsToggle" || !item->isVisible())
+            continue;
         ++checked;
         wrapped |= item->height() > 48;
         for (auto* child : item->childItems()) {
@@ -1653,7 +2040,8 @@ TEST(DesktopUi, OverviewDropMovesWindowToAnotherDisplay) {
     auto* display = Ui::named(window->contentItem(), "overviewDisplay1");
     ASSERT_TRUE(cell && cell->isVisible());
     ASSERT_TRUE(display && display->isVisible());
-    Ui::drag(window, cell->mapToScene(cell->boundingRect().center()), display->mapToScene(display->boundingRect().center()));
+    Ui::drag(window, cell->mapToScene(cell->boundingRect().center()),
+             display->mapToScene(display->boundingRect().center()));
     spin(50);
     int moved = 0;
     for (const auto& row : ui.desktop->windows()->rows())
@@ -1739,6 +2127,84 @@ TEST(DesktopUi, OneDesktopSurfacePerDisplayWithTheWindowsAndATaskbar) {
     EXPECT_EQ(shot.size(), QSize(1920 + 1280, 1080));
 }
 
+TEST(DesktopUi, TitleTintPreservesHostIdentityAndHighContrast) {
+    const auto desk = topology({kFullHd});
+    Ui ui(desk);
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    ui.desktop->activate("dw-forge-editor");
+    auto* frame = ui.frame(ui.windows->windowForDisplay(0), "dw-forge-editor");
+    auto* theme = ui.engine.singletonInstance<QObject*>("RemoteWM.Shell", "Theme");
+    ASSERT_TRUE(frame && theme);
+    const auto original = frame->property("titleBg").value<QColor>();
+    const auto host = frame->property("host");
+    theme->setProperty("chromeColours", QVariantMap{{"activeTitle", "#ff0000"}});
+    const auto tint = frame->property("titleBg").value<QColor>();
+    EXPECT_NE(tint, original);
+    EXPECT_GT(tint.red(), tint.blue());
+    EXPECT_EQ(frame->property("host"), host);
+    theme->setProperty("highContrast", true);
+    EXPECT_EQ(frame->property("titleBg").value<QColor>(), original);
+}
+
+TEST(DesktopUi, WallpaperClearsUnderShieldAndTiledInputMapsToSourcePixels) {
+    QTemporaryDir dir;
+    QImage image(16, 16, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    const QString path = dir.filePath("test.png");
+    ASSERT_TRUE(image.save(path));
+    const auto desk = topology({kFullHd});
+    Ui ui(desk);
+    ASSERT_TRUE(ui.settings.setWallpaper(path));
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    auto* w = ui.windows->windowForDisplay(0);
+    auto* wallpaper = Ui::named(w->contentItem(), "desktopWallpaper");
+    ASSERT_TRUE(wallpaper);
+    EXPECT_EQ(wallpaper->property("source").toUrl(), QUrl::fromLocalFile(path));
+    ui.desktop->setDesktopTiled(0, true);
+    spin(80);
+    const auto row = ui.row("dw-forge-editor");
+    ASSERT_LT(row.value("scale").toDouble(), 1);
+    const QPointF mid(row.value("contentX").toInt() + row.value("contentW").toInt() * 0.5,
+                      row.value("contentY").toInt() + row.value("contentH").toInt() * 0.5);
+    Ui::mouse(w, QEvent::MouseButtonPress, mid);
+    Ui::mouse(w, QEvent::MouseButtonRelease, mid);
+    EXPECT_EQ(ui.shell.targetWindowId(), "dw-forge-editor");
+    EXPECT_NEAR(ui.backend.lastPointer().x(), 520, 2);
+    EXPECT_NEAR(ui.backend.lastPointer().y(), 330, 2);
+    ASSERT_TRUE(ui.backend.invokeCommand("security.shield", {{"enabled", true}}));
+    spin(20);
+    EXPECT_TRUE(wallpaper->property("source").toUrl().isEmpty());
+}
+
+TEST(DesktopUi, PeekTemporarilyShowsMinimisedWindowWithoutActivation) {
+    const auto desk = topology({kFullHd});
+    Ui ui(desk);
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    auto* w = ui.windows->windowForDisplay(0);
+    const QString id = "dw-win-files";
+    ui.desktop->minimise(id);
+    ui.desktop->activate("dw-forge-term");
+    auto* target = ui.frame(w, id);
+    auto* active = ui.frame(w, "dw-forge-term");
+    ASSERT_TRUE(target && active);
+    const auto z = target->z();
+    EXPECT_FALSE(target->isVisible());
+    ui.desktop->setPeekId(id);
+    EXPECT_TRUE(target->isVisible());
+    EXPECT_GT(target->z(), active->z());
+    EXPECT_EQ(target->scale(), 1);
+    EXPECT_EQ(ui.backend.windowTier(id), "visible");
+    EXPECT_EQ(ui.shell.targetWindowId(), "dw-forge-term");
+    ui.desktop->setPeekId({});
+    EXPECT_FALSE(target->isVisible());
+    EXPECT_EQ(target->z(), z);
+    EXPECT_EQ(ui.backend.windowTier(id), "hidden");
+    EXPECT_EQ(ui.shell.targetWindowId(), "dw-forge-term");
+}
+
 TEST(DesktopUi, FallbackTaskbarWorksWithoutThePanel) {
     const L::Topology desk = topology({kFullHd});
     Ui ui(desk);
@@ -1786,7 +2252,17 @@ TEST(DesktopUi, TitleBarDragMovesLocallyAndTheResizeGripSendsASharedCommand) {
     spin(30);
     const QVariantMap before = ui.row("dw-win-files");
     // Drag by the title bar (right of the host chip, left of the buttons).
-    Ui::drag(w, QPointF(1000 + 400, 200 + 16), QPointF(1000 + 400 - 250, 200 + 16 + 120));
+    Ui::mouse(w, QEvent::MouseButtonPress, {1400, 216});
+    Ui::mouse(w, QEvent::MouseMove, {1300, 256});
+    auto* frame = ui.frame(w, "dw-win-files");
+    ASSERT_TRUE(frame);
+    EXPECT_EQ(frame->position(), QPointF(900, 240));  // synchronous, before pumping events
+    EXPECT_EQ(frame->property("item").toMap().value("x").toInt(), 1000);
+    ui.desktop->syncNow();  // a backend refresh must not pull the window back
+    EXPECT_EQ(frame->position(), QPointF(900, 240));
+    Ui::mouse(w, QEvent::MouseMove, {1200, 316});
+    EXPECT_EQ(frame->position(), QPointF(800, 300));
+    Ui::mouse(w, QEvent::MouseButtonRelease, {1150, 336});  // last move was coalesced
     spin(30);
     EXPECT_EQ(ui.row("dw-win-files").value("x").toInt(), 750);
     EXPECT_EQ(ui.row("dw-win-files").value("y").toInt(), 320);

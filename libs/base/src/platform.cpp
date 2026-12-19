@@ -75,11 +75,16 @@ Status restrictProtocolWorker() {
         return fail(ErrorCode::ResourceExhausted, "cannot allocate worker syscall filter");
     // Thread creation, networking, descriptor passing, and audio/config file access remain available.
     int rc = ::seccomp_attr_set(filter, SCMP_FLTATR_CTL_TSYNC, 1);
-    for (const char* name : {"execve", "execveat", "ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd",
-                             "bpf", "perf_event_open", "userfaultfd", "io_uring_setup", "unshare", "setns", "mount",
-                             "umount2", "pivot_root"}) {
+    for (const char* name :
+         {"execve", "execveat", "ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd", "bpf",
+          "perf_event_open", "userfaultfd", "io_uring_setup", "unshare", "setns", "mount", "umount2", "pivot_root"}) {
         if (rc != 0)
             break;
+#ifdef REMOTEWM_LSAN_TEST_WORKER
+        // The test-only LSan runtime traces its own threads during the exit leak check.
+        if (std::strcmp(name, "ptrace") == 0)
+            continue;
+#endif
         const int syscall = ::seccomp_syscall_resolve_name(name);
         if (syscall >= 0)
             rc = ::seccomp_rule_add(filter, SCMP_ACT_ERRNO(EPERM), syscall, 0);
@@ -88,7 +93,8 @@ Status restrictProtocolWorker() {
         rc = ::seccomp_load(filter);
     ::seccomp_release(filter);
     if (rc != 0)
-        return fail(ErrorCode::PermissionDenied, "cannot install worker syscall filter: " + std::string(std::strerror(-rc)));
+        return fail(ErrorCode::PermissionDenied,
+                    "cannot install worker syscall filter: " + std::string(std::strerror(-rc)));
 #endif
     return {};
 }

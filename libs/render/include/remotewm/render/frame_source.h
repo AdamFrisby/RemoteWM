@@ -1,14 +1,14 @@
 // Abstract frame source consumed by RemoteSurfaceItem (design §21.3, §24.3).
 // Plain C++ (no Qt) so the shared-memory ring reader in libs/frame can implement it directly.
 #pragma once
-#include "remotewm/base/shared_texture.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <span>
 #include <string>
+
+#include "remotewm/base/shared_texture.h"
 
 namespace remotewm::render {
 
@@ -32,7 +32,7 @@ struct FrameView {
     std::int64_t timestampUs = 0;         // producer capture time, steady clock microseconds
     std::span<const DirtyRect> dirty;     // regions changed since the base sequence; empty => whole frame
     std::uint64_t dirtyBaseSequence = 0;  // sequence `dirty` is relative to; 0 => sequence-1
-    bool popupAlpha = false;  // BGRA ring, used only at the perimeter of a popup
+    bool popupAlpha = false;              // BGRA ring, used only at the perimeter of a popup
     SharedTexture texture{};
 };
 

@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -79,6 +80,51 @@ TEST(ShellSettings, ThemeSharingIsOptInAndPaletteNamesAreValidated) {
     EXPECT_EQ(restored.accent(), "teal");
 }
 
+TEST(ShellSettings, ChromeColoursValidateAndResetIndependently) {
+    QTemporaryDir dir;
+    const auto path = dir.filePath("shell.json");
+    ShellSettings settings(path);
+    settings.setChromeColours({{"activeTitle", "#ABCDEF"},
+                               {"taskbar", "#118855"},
+                               {"launcher", "invalid"},
+                               {"unused", "#444444"},
+                               {"inactiveTitle", "#00ffffff"}});
+    ShellSettings restored(path);
+    EXPECT_EQ(restored.chromeColours().size(), 2);
+    EXPECT_EQ(restored.chromeColours().value("activeTitle").toString(), "#abcdef");
+    restored.resetChromeColour("activeTitle");
+    EXPECT_EQ(ShellSettings(path).chromeColours().value("taskbar").toString(), "#118855");
+    restored.setChromeColours({});
+    EXPECT_TRUE(ShellSettings(path).chromeColours().isEmpty());
+}
+
+TEST(ShellSettings, WallpaperIsLocalValidatedAndResettable) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto path = dir.filePath("shell.json");
+    const auto imagePath = dir.filePath("blue #1.png");
+    QImage image(16, 9, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    ASSERT_TRUE(image.save(imagePath));
+    ShellSettings settings(path);
+    EXPECT_TRUE(settings.wallpaper().isEmpty());
+    EXPECT_FALSE(settings.wallpaperFit());
+    ASSERT_TRUE(settings.setWallpaper(imagePath));
+    settings.setWallpaperFit(true);
+    EXPECT_FALSE(settings.setWallpaper("https://example.invalid/wallpaper.png"));
+    EXPECT_FALSE(settings.setWallpaper("//example.invalid/share/image.png"));
+    EXPECT_FALSE(settings.setWallpaper(path));
+    EXPECT_EQ(settings.wallpaper().toLocalFile(), imagePath);
+    ShellSettings restored(path);
+    EXPECT_EQ(restored.wallpaper().toLocalFile(), imagePath);
+    EXPECT_TRUE(restored.wallpaperFit());
+    restored.clearWallpaper();
+    EXPECT_TRUE(ShellSettings(path).wallpaper().isEmpty());
+    ASSERT_TRUE(restored.setWallpaper(imagePath));
+    ASSERT_TRUE(QFile::remove(imagePath));
+    EXPECT_TRUE(ShellSettings(path).wallpaper().isEmpty());
+}
+
 TEST(ShellSettings, DisplayAndHostPreferencesSurviveRestart) {
     QTemporaryDir dir;
     const auto path = dir.filePath("shell.json");
@@ -128,6 +174,78 @@ TEST(Onboarding, NewEndpointClipboardFollowsTrustZoneByDefault) {
     EXPECT_EQ(dir("off", "personal"), 0);
     EXPECT_EQ(dir("on", "production"), 3);
 }
+
+TEST(Onboarding, MetaCaptureWaitsForReleaseAndPreservesChords) {
+    Rig r;
+    QString captured;
+    QObject::connect(r.shell.get(), &ShellController::chordCaptured,
+                     [&](const QString& seq, const QString&) { captured = seq; });
+    r.shell->beginChordCapture();
+    r.key(in::key::RightGui, true);
+    EXPECT_TRUE(r.shell->capturingChord());
+    r.key(in::key::RightGui, false);
+    EXPECT_EQ(captured, "Meta");
+    r.shell->beginChordCapture();
+    r.key(in::key::LeftGui, true);
+    r.key(in::key::K, true);
+    r.key(in::key::K, false);
+    r.key(in::key::LeftGui, false);
+    EXPECT_EQ(captured, "Meta+K");
+    EXPECT_EQ(r.shell->leaderSequence(), "Ctrl+Space");
+}
+
+TEST(Onboarding, ExtendedFunctionKeysCaptureAndActivate) {
+    for (int i = 0; i < 12; ++i) {
+        Rig r;
+        const QString name = QStringLiteral("F%1").arg(13 + i);
+        SCOPED_TRACE(name.toStdString());
+        QString captured;
+        QObject::connect(r.shell.get(), &ShellController::chordCaptured,
+                         [&](const QString& seq, const QString&) { captured = seq; });
+        r.shell->beginChordCapture();
+        QKeyEvent down(QEvent::KeyPress, Qt::Key_F13 + i, Qt::NoModifier);
+        QKeyEvent up(QEvent::KeyRelease, Qt::Key_F13 + i, Qt::NoModifier);
+        r.shell->handleKey(&down);
+        r.shell->handleKey(&up);
+        ASSERT_EQ(captured, name);
+        ASSERT_TRUE(r.shell->setLeaderSequence(captured));
+        EXPECT_EQ(r.shell->leaderSequence(), name);
+        r.shell->handleKey(&down);
+        r.shell->handleKey(&up);
+        EXPECT_TRUE(r.shell->leaderPending());
+        QKeyEvent pressP(QEvent::KeyPress, Qt::Key_P, Qt::NoModifier);
+        QKeyEvent releaseP(QEvent::KeyRelease, Qt::Key_P, Qt::NoModifier);
+        r.shell->handleKey(&pressP);
+        r.shell->handleKey(&releaseP);
+        EXPECT_TRUE(r.shell->paletteOpen());
+    }
+    Rig r;
+    EXPECT_FALSE(r.shell->setLeaderSequence("F25"));
+}
+
+#ifdef Q_OS_WIN
+TEST(Onboarding, WindowsFunctionVirtualKeysOverrideMissingOrConflictingScans) {
+    for (unsigned i = 0; i < 12; ++i) {
+        for (const unsigned scan : {0u, 0x1eu}) {
+            Rig r;
+            const QString name = QStringLiteral("F%1").arg(13 + i);
+            QString captured;
+            QObject::connect(r.shell.get(), &ShellController::chordCaptured,
+                             [&](const QString& seq, const QString&) { captured = seq; });
+            QKeyEvent down(QEvent::KeyPress, Qt::Key_unknown, Qt::NoModifier, scan, 0x7cu + i, 0);
+            QKeyEvent up(QEvent::KeyRelease, Qt::Key_unknown, Qt::NoModifier, scan, 0x7cu + i, 0);
+            r.shell->beginChordCapture();
+            r.shell->handleKey(&down);
+            r.shell->handleKey(&up);
+            ASSERT_EQ(captured, name);
+            ASSERT_TRUE(r.shell->setLeaderSequence(captured));
+            r.shell->handleKey(&down);
+            r.shell->handleKey(&up);
+            EXPECT_TRUE(r.shell->leaderPending());
+        }
+    }
+}
+#endif
 
 TEST(Onboarding, LeaderSequenceRoundTripsAndRejectsNonKeys) {
     Rig r;
@@ -191,7 +309,7 @@ TEST(Onboarding, GlobalLeaderActsLikeThePhysicalLeaderIncludingDoubleLeader) {
     auto qtKey = [&](int key, bool press) {
         const in::Usage u = remotewm::shell::qtKeyToUsage(key);
         QKeyEvent ev(press ? QEvent::KeyPress : QEvent::KeyRelease, key, Qt::NoModifier,
-                     in::usageToQtNativeScancodeLinux(u).value_or(0), 0, 0, press ? QStringLiteral("p") : QString());
+                     remotewm::shell::nativeScancodeForUsage(u), 0, 0, press ? QStringLiteral("p") : QString());
         r.shell->handleKey(&ev);
     };
     r.shell->globalLeaderPressed();

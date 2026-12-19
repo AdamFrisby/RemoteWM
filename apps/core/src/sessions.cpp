@@ -108,6 +108,7 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
     out.set_seamless_multi_input(s.agentMultiInput);
     out.set_desktop_channel(s.desktopChannel);
     out.set_process_playback(s.processPlayback);
+    out.set_process_playback_only(s.processPlaybackOnly);
     out.set_can_receive_microphone(microphoneAllowed(s));
     out.set_web_links_ready(webLinksAllowed(s) && (s.desktopAllowed & 8));
     out.set_microphone_ready((s.desktopAllowed & 4) != 0);
@@ -274,7 +275,8 @@ Result<SessionRt*> Core::ensureSession(const v1::Endpoint& e) {
         const bool windows = comp && comp->record.has(companion_client::Scope::SeamlessWindows);
         const bool desktop = comp && comp->record.has(companion_client::Scope::Stream);
         if ((!windows && view != "desktop") || (!desktop && (view == "desktop" || view == "both")))
-            return fail(ErrorCode::InvalidArgument, "endpoint needs a profile or an enrolled Host with the requested scopes");
+            return fail(ErrorCode::InvalidArgument,
+                        "endpoint needs a profile or an enrolled Host with the requested scopes");
         if (view == "apps")
             (*hostProfile.mutable_protocol_options())["desktop_session"] = "off";
         if (view == "desktop")

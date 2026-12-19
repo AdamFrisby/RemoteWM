@@ -1,7 +1,8 @@
 # remotewm::seamless — seamless application windows (ADR 0009). Qt-free; zlib (frame channel compression) is the only
 # third-party dependency. Linked by path, not by the ZLIB::ZLIB imported target, so consumers in other
 # directories do not need their own find_package(ZLIB).
-find_package(ZLIB REQUIRED)
+# The upstream zlib config only exports targets. FindZLIB also supplies the paths used below.
+find_package(ZLIB MODULE REQUIRED)
 # Protocol v4 (ADR 0012) uses remotewm::transfer; pulled in here when REMOTEWM_MODULES does not list libs/transfer.
 if(NOT TARGET remotewm::transfer)
   add_subdirectory(${CMAKE_SOURCE_DIR}/libs/transfer ${CMAKE_BINARY_DIR}/libs/transfer)

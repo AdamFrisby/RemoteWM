@@ -62,8 +62,15 @@ struct StatusUi::Impl {
     NSPanel* indicator = nil;
     NSTextField* indicatorText = nil;
     NSWindow* permWindow = nil;
-    NSTextField* srState = nil;
-    NSTextField* axState = nil;
+    struct PermissionRow {
+        NSTextField* state = nil;
+        NSButton* button = nil;
+        bool requested = false;
+    };
+    PermissionRow screenRow, accessRow;
+    NSTextField* hint = nil;
+    id activationObserver = nil;
+    bool setup = false;
     NSButton* restartButton = nil;
     RemoteWMNotificationDelegate* notifyDelegate = nil;
     bool notificationsUsable = false;
@@ -97,7 +104,17 @@ struct StatusUi::Impl {
         [menu addItem:menuItem(@"Show Enrolment Code…", ^{
                   me->showText(@"RemoteWM Host enrolment code", toNs(me->cb.enrolText ? me->cb.enrolText() : std::string()));
               })];
-        const bool missing = !perm.screenRecording || !perm.accessibility;
+        const bool allowed = cb.audioAllowed && cb.audioAllowed();
+        NSMenuItem* sound = menuItem(@"Allow Application Audio", ^{
+            if (me->cb.setAudioAllowed) me->cb.setAudioAllowed(!allowed);
+            me->updateItem();
+        });
+        sound.state = allowed ? NSControlStateValueOn : NSControlStateValueOff;
+        sound.enabled = static_cast<bool>(cb.setAudioAllowed);
+        [menu addItem:sound];
+        [menu addItem:menuItem(@"Listen shares sound from all windows of the selected app.", nil)];
+        [menu addItem:NSMenuItem.separatorItem];
+        const bool missing = !ready(perm, permAtStart);
         [menu addItem:menuItem(missing ? @"Permissions… (action needed)" : @"Permissions…", ^{ me->showPermissions(); })];
         [menu addItem:menuItem(@"Open Log Folder", ^{
                   if (me->cb.logFolder)
@@ -210,90 +227,123 @@ struct StatusUi::Impl {
         [w makeKeyAndOrderFront:nil];
     }
 
-    NSStackView* permissionRow(NSString* name, NSString* why, NSTextField* __strong* state, bool screen) {
+    NSStackView* permissionRow(NSString* name, NSString* why, PermissionRow& row, bool screen) {
         Impl* me = this;
-        *state = label(@"", 12, true);
-        NSButton* request = [NSButton buttonWithTitle:@"Request Access"
-                                               target:action(^{
-                                                 if (screen) requestScreenRecording();
-                                                 else requestAccessibility();
-                                                 me->refreshPermWindow();
-                                               })
-                                               action:@selector(fire:)];
-        NSButton* open = [NSButton buttonWithTitle:@"Open System Settings"
-                                            target:action(^{ openPrivacyPane(screen); })
-                                            action:@selector(fire:)];
-        NSStackView* buttons = [NSStackView stackViewWithViews:@[ *state, request, open ]];
-        NSStackView* row = [NSStackView stackViewWithViews:@[ label(name, 13, true), label(why, 12, false), buttons ]];
-        row.orientation = NSUserInterfaceLayoutOrientationVertical;
-        row.alignment = NSLayoutAttributeLeading;
-        return row;
+        row.state = label(@"", 12, true);
+        row.button = [NSButton buttonWithTitle:@"Request Access…" target:action(^{
+            auto& control = screen ? me->screenRow : me->accessRow;
+            if (control.requested) {
+                openPrivacyPane(screen);
+            } else {
+                control.requested = true;
+                me->refreshPermWindow();
+                if (screen) requestScreenRecording();
+                else requestAccessibility();
+            }
+            if (me->cb.refresh) me->cb.refresh();
+        }) action:@selector(fire:)];
+        NSStackView* buttons = [NSStackView stackViewWithViews:@[ row.state, row.button ]];
+        NSStackView* group = [NSStackView stackViewWithViews:@[ label(name, 14, true), label(why, 12, false), buttons ]];
+        group.orientation = NSUserInterfaceLayoutOrientationVertical;
+        group.alignment = NSLayoutAttributeLeading;
+        group.spacing = 5;
+        return group;
+    }
+
+    void refreshRow(PermissionRow& row, bool current, bool initial) {
+        const auto state = grantState(current, initial, row.requested);
+        row.button.hidden = current;
+        row.button.title = row.requested ? @"Open System Settings…" : @"Request Access…";
+        row.state.textColor = current ? NSColor.systemGreenColor : NSColor.labelColor;
+        switch (state) {
+            case GrantState::Missing: row.state.stringValue = @"Access needed"; break;
+            case GrantState::Pending: row.state.stringValue = @"Waiting for macOS approval"; break;
+            case GrantState::Restart: row.state.stringValue = @"Granted · Restart required"; break;
+            case GrantState::Granted: row.state.stringValue = @"Granted"; break;
+        }
     }
 
     void refreshPermWindow() {
-        perm = currentPermissions();
         if (!permWindow) return;
-        srState.stringValue = perm.screenRecording ? @"✓ Granted" : @"✗ Not granted";
-        srState.textColor = perm.screenRecording ? NSColor.systemGreenColor : NSColor.systemRedColor;
-        axState.stringValue = perm.accessibility ? @"✓ Granted" : @"✗ Not granted";
-        axState.textColor = perm.accessibility ? NSColor.systemGreenColor : NSColor.systemRedColor;
-        restartButton.enabled = !(perm == permAtStart);
+        refreshRow(screenRow, perm.screenRecording, permAtStart.screenRecording);
+        refreshRow(accessRow, perm.accessibility, permAtStart.accessibility);
+        const bool done = ready(perm, permAtStart);
+        restartButton.hidden = done;
+        if (done) {
+            hint.stringValue = @"Both permissions are active. You can close this window.";
+            if (setup) [permWindow orderOut:nil];
+        } else if (perm.screenRecording && perm.accessibility) {
+            hint.stringValue = @"Restart the Host once to use both permissions. Connected controllers will briefly disconnect.";
+        } else {
+            hint.stringValue = @"In Privacy & Security, enable the copy shown below. If both switches are already on, restart the Host to check again. This briefly disconnects controllers.";
+        }
+        setup = !done;
     }
 
     void showPermissions() {
         if (!permWindow) {
-            permWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 420)
+            permWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 460)
                                                      styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
-                                                       backing:NSBackingStoreBuffered
-                                                         defer:NO];
+                                                       backing:NSBackingStoreBuffered defer:NO];
             permWindow.releasedWhenClosed = NO;
-            permWindow.title = @"RemoteWM Host – permissions";
+            permWindow.title = @"RemoteWM Host – Permissions";
             Impl* me = this;
-            NSTextField* intro = label(@"RemoteWM Host lets the RemoteWM controllers you enrolled see and use windows on this Mac. macOS "
-                                       @"requires two permissions for that. Without them RemoteWM Host keeps running and tells "
-                                       @"controllers what is missing.",
-                                       12, false);
-            NSStackView* sr = permissionRow(@"Screen Recording",
-                                            @"To stream window contents and read window titles. Takes effect after RemoteWM Host restarts.",
-                                            &srState, true);
-            NSStackView* ax = permissionRow(@"Accessibility",
-                                            @"To type, click, move, resize, minimise and close windows on behalf of a controller.",
-                                            &axState, false);
-            restartButton = [NSButton buttonWithTitle:@"Restart RemoteWM Host"
-                                               target:action(^{
-                                                 if (me->cb.restart) me->cb.restart();
-                                               })
-                                               action:@selector(fire:)];
+            NSString* accessName = @"Accessibility";
+            if (@available(macOS 27.0, *)) accessName = @"Device Control and Data Access (Accessibility)";
+            NSStackView* ax = permissionRow(accessName, @"Allow paired controllers to type, click and manage windows.", accessRow, false);
+            NSStackView* sr = permissionRow(@"Screen & System Audio Recording", @"Share windows. App sound starts only when the controller selects Listen.", screenRow, true);
+            hint = label(@"", 12, false);
+            [hint.widthAnchor constraintEqualToConstant:552].active = YES;
+            NSURL* url = NSBundle.mainBundle.bundleURL;
+            NSTextField* path = label(url.path, 12, false);
+            path.selectable = YES;
+            path.toolTip = url.path;
+            path.lineBreakMode = NSLineBreakByTruncatingMiddle;
+            path.maximumNumberOfLines = 1;
+            [path.widthAnchor constraintLessThanOrEqualToConstant:552].active = YES;
+            NSButton* reveal = [NSButton buttonWithTitle:@"Reveal in Finder" target:action(^{
+                [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[url]];
+            }) action:@selector(fire:)];
+            restartButton = [NSButton buttonWithTitle:@"Restart RemoteWM Host" target:action(^{
+                if (me->cb.restart) me->cb.restart();
+            }) action:@selector(fire:)];
             NSButton* close = [NSButton buttonWithTitle:@"Close" target:action(^{ [me->permWindow orderOut:nil]; }) action:@selector(fire:)];
-            NSStackView* buttons = [NSStackView stackViewWithViews:@[ restartButton, close ]];
-            NSTextField* note = label(@"Grants are tied to this copy's code signature: a rebuilt unsigned (ad-hoc) copy must be "
-                                      @"allowed again (see VERIFY.md, \"Signing\").",
-                                      11, false);
-            note.textColor = NSColor.secondaryLabelColor;
-            NSStackView* stack = [NSStackView stackViewWithViews:@[ intro, sr, ax, note, buttons ]];
+            NSStackView* buttons = [NSStackView stackViewWithViews:@[ reveal, restartButton, close ]];
+            NSString* copy = selfBundle() == installedApp() ? @"Installed app" : @"Running copy · outside the install location";
+            NSStackView* stack = [NSStackView stackViewWithViews:@[ax, sr, hint, label(copy, 13, true), path, buttons]];
             stack.orientation = NSUserInterfaceLayoutOrientationVertical;
             stack.alignment = NSLayoutAttributeLeading;
-            stack.spacing = 14;
-            stack.edgeInsets = NSEdgeInsetsMake(20, 20, 20, 20);
+            stack.spacing = 16;
+            stack.edgeInsets = NSEdgeInsetsMake(24, 24, 24, 24);
             permWindow.contentView = stack;
             [permWindow center];
         }
+        setup = !ready(perm, permAtStart);
         refreshPermWindow();
+        if (cb.refresh) cb.refresh();
         activateApp();
         [permWindow makeKeyAndOrderFront:nil];
     }
+
 };
 
 StatusUi::StatusUi(Callbacks cb) : impl_(std::make_unique<Impl>()) { impl_->cb = std::move(cb); }
 
 StatusUi::~StatusUi() {
+    if (impl_->activationObserver) [NSNotificationCenter.defaultCenter removeObserver:impl_->activationObserver];
+    [impl_->permWindow orderOut:nil];
     if (impl_->item) [NSStatusBar.systemStatusBar removeStatusItem:impl_->item];
     [impl_->indicator orderOut:nil];
 }
 
-void StatusUi::create() {
+void StatusUi::create(Permissions startup) {
     Impl& d = *impl_;
-    d.perm = d.permAtStart = currentPermissions();
+    d.perm = d.permAtStart = startup;
+    Impl* me = &d;
+    d.activationObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification
+        object:NSApp queue:nil usingBlock:^(NSNotification*) {
+            if (me->cb.refresh) me->cb.refresh();
+        }];
     d.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     d.updateItem();
     // UNUserNotificationCenter raises an exception in a process without a bundle identifier (a bare executable).
@@ -328,6 +378,8 @@ void StatusUi::permissionsChanged(const Permissions& now, const Permissions& atS
     Impl& d = *impl_;
     d.permAtStart = atStart;
     const bool changed = !(now == d.perm);
+    if (d.perm.screenRecording && !now.screenRecording) d.screenRow.requested = false;
+    if (d.perm.accessibility && !now.accessibility) d.accessRow.requested = false;
     d.perm = now;
     if (d.permWindow) d.refreshPermWindow();
     if (changed) d.updateItem();

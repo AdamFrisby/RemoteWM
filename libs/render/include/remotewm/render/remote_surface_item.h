@@ -31,6 +31,9 @@ class RemoteSurfaceItem : public QQuickItem {
     // overlay is then not drawn. Hidden remote cursor => blank; unknown (drawn into the framebuffer) => blank;
     // system default => arrow. While false the target's cursor is left unset (normal arrow).
     Q_PROPERTY(bool localCursor READ localCursor WRITE setLocalCursor NOTIFY localCursorChanged)
+    // Individual window captures exclude the pointer. Keep an arrow until a usable shape or explicit hide arrives.
+    Q_PROPERTY(bool windowCursorFallback READ windowCursorFallback WRITE setWindowCursorFallback NOTIFY
+                   windowCursorFallbackChanged)
     Q_PROPERTY(QQuickItem* cursorTarget READ cursorTarget WRITE setCursorTarget NOTIFY cursorTargetChanged)
     // When false the item holds its last image and ignores new frames (background / suppressed tiles).
     Q_PROPERTY(bool live READ live WRITE setLive NOTIFY liveChanged)
@@ -66,6 +69,8 @@ public:
     void setCursorOverlay(bool c);
     bool localCursor() const { return m_localCursor; }
     void setLocalCursor(bool on);
+    bool windowCursorFallback() const { return m_windowCursorFallback; }
+    void setWindowCursorFallback(bool on);
     QQuickItem* cursorTarget() const { return m_cursorTarget; }
     void setCursorTarget(QQuickItem* target);
     bool live() const { return m_live; }
@@ -93,6 +98,7 @@ signals:
     void sourceRectChanged();
     void cursorOverlayChanged();
     void localCursorChanged();
+    void windowCursorFallbackChanged();
     void cursorTargetChanged();
     void liveChanged();
     void remoteSizeChanged();
@@ -136,6 +142,7 @@ private:
     quint64 m_cursorShapeSeq = ~0ull;
     bool m_cursorDirty = true;
     bool m_localCursor = false;
+    bool m_windowCursorFallback = false;
     QPointer<QQuickItem> m_cursorTarget;
     QString m_appliedCursorKey;  // what was last set on the target (avoids re-creating identical QCursors)
     // Texture upload bookkeeping: regions of m_image changed since the last scene-graph sync.

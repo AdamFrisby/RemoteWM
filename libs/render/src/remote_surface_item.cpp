@@ -35,26 +35,29 @@ namespace {
 QSGTexture* importTexture(QQuickWindow* window, const SharedTexture& descriptor, QSize size) {
     using Microsoft::WRL::ComPtr;
     auto* renderer = window->rendererInterface();
-    if (renderer->graphicsApi() != QSGRendererInterface::Direct3D11) return nullptr;
+    if (renderer->graphicsApi() != QSGRendererInterface::Direct3D11)
+        return nullptr;
     auto* device = static_cast<ID3D11Device*>(renderer->getResource(window, QSGRendererInterface::DeviceResource));
     ComPtr<ID3D11Device1> device1;
     ComPtr<ID3D11Texture2D> texture;
     if (!device || FAILED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf()))) ||
         FAILED(device1->OpenSharedResourceByName(descriptor.name().c_str(), DXGI_SHARED_RESOURCE_READ,
-                                                 IID_PPV_ARGS(texture.GetAddressOf())))) return nullptr;
+                                                 IID_PPV_ARGS(texture.GetAddressOf()))))
+        return nullptr;
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
     if (desc.Width != static_cast<UINT>(size.width()) || desc.Height != static_cast<UINT>(size.height()) ||
         desc.MipLevels != 1 || desc.ArraySize != 1 || desc.SampleDesc.Count != 1 ||
         desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || !(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) ||
-        !(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) return nullptr;
+        !(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX))
+        return nullptr;
     ComPtr<IDXGIKeyedMutex> mutex;
-    if (FAILED(texture.As(&mutex)) || mutex->AcquireSync(descriptor.key, 0) != S_OK) return nullptr;
+    if (FAILED(texture.As(&mutex)) || mutex->AcquireSync(descriptor.key, 0) != S_OK)
+        return nullptr;
     auto* native = QNativeInterface::QSGD3D11Texture::fromNative(texture.Get(), window, size);
     if (native) {
-        QObject::connect(native, &QObject::destroyed, [mutex, texture, key = descriptor.key] {
-            mutex->ReleaseSync(key);
-        });
+        QObject::connect(native, &QObject::destroyed,
+                         [mutex, texture, key = descriptor.key] { mutex->ReleaseSync(key); });
     } else {
         mutex->ReleaseSync(descriptor.key);
     }
@@ -202,15 +205,21 @@ void RemoteSurfaceItem::setSurfaceId(const QString& id) {
 
 void RemoteSurfaceItem::setFrameSource(std::shared_ptr<IFrameSource> source) {
     m_injected = true;
+    m_cursor = {};
+    m_appliedCursorKey.clear();
     m_source = std::move(source);
     m_sequence = 0;
 #ifdef _WIN32
     m_sharedTexture = {};
 #endif
     pullFrame();
+    applyLocalCursor();
 }
 
 void RemoteSurfaceItem::resolveSource() {
+    // Shape sequence numbers are scoped to a source. A replacement may start at the same sequence.
+    m_cursor = {};
+    m_appliedCursorKey.clear();
     m_source = FrameSourceRegistry::instance()->find(m_surfaceId);
     const bool had = hasFrame();
     m_image = QImage();
@@ -224,6 +233,7 @@ void RemoteSurfaceItem::resolveSource() {
         emit remoteSizeChanged();
     }
     pullFrame();
+    applyLocalCursor();
     refreshGeometry();
     update();
 }
@@ -288,6 +298,13 @@ void RemoteSurfaceItem::setLocalCursor(bool on) {
     applyLocalCursor();
     update();
 }
+void RemoteSurfaceItem::setWindowCursorFallback(bool on) {
+    if (on == m_windowCursorFallback)
+        return;
+    m_windowCursorFallback = on;
+    emit windowCursorFallbackChanged();
+    applyLocalCursor();
+}
 void RemoteSurfaceItem::setCursorTarget(QQuickItem* target) {
     if (target == m_cursorTarget)
         return;
@@ -317,12 +334,15 @@ void RemoteSurfaceItem::applyLocalCursor() {
     const bool shapeOk = m_cursor.known && !m_cursor.hidden && m_cursor.bgra && m_cursor.width > 0 &&
                          m_cursor.height > 0 && m_cursor.width <= 256 && m_cursor.height <= 256;
     QString key;
-    if (!m_cursor.known || m_cursor.hidden)
-        key = QStringLiteral("blank");  // unknown = drawn into the framebuffer by the server; or hidden remotely
+    if (m_cursor.hidden || (!m_cursor.known && !m_windowCursorFallback))
+        key = QStringLiteral("blank");  // desktop streams can already contain the pointer
     else if (!shapeOk)
         key = QStringLiteral("arrow");
     else
-        key = QStringLiteral("shape:%1:%2").arg(m_cursor.shapeSequence).arg(std::lround(scale * 100));
+        key = QStringLiteral("shape:%1:%2:%3")
+                  .arg(m_cursor.shapeSequence)
+                  .arg(std::lround(scale * 100))
+                  .arg(m_windowCursorFallback);
     if (key == m_appliedCursorKey)
         return;
     m_appliedCursorKey = key;
@@ -331,6 +351,17 @@ void RemoteSurfaceItem::applyLocalCursor() {
     } else if (key == QLatin1String("arrow")) {
         target->setCursor(Qt::ArrowCursor);
     } else {
+        // Check alpha only on a new shape/scale, never on every frame. Transparent pixels are not a hide request.
+        if (m_windowCursorFallback) {
+            const auto bytes = m_cursor.width * m_cursor.height * 4;
+            unsigned i = 3;
+            while (i < bytes && m_cursor.bgra[i] == 0)
+                i += 4;
+            if (i >= bytes) {
+                target->setCursor(Qt::ArrowCursor);
+                return;
+            }
+        }
         QImage img(m_cursor.bgra, static_cast<int>(m_cursor.width), static_cast<int>(m_cursor.height),
                    static_cast<qsizetype>(m_cursor.width) * 4, QImage::Format_ARGB32_Premultiplied);
         int hx = std::clamp<int>(m_cursor.hotspotX, 0, static_cast<int>(m_cursor.width) - 1);
@@ -424,10 +455,11 @@ void RemoteSurfaceItem::pullFrame() {
     if (!sharingEnabled || m_sharedTexture.key != view->sequence || popupAlpha)
         m_sharedTexture = {};
     if (m_sharedTexture.gpuOnly) {
-        if (sizeChanged) m_image.fill(Qt::black);
+        if (sizeChanged)
+            m_image.fill(Qt::black);
     } else
 #endif
-    if (incremental) {
+        if (incremental) {
         for (const DirtyRect& raw : view->dirty)
             if (auto r = clampDirtyRect(raw, view->width, view->height)) {
                 copyRect(*r);
@@ -547,10 +579,10 @@ QSGNode* RemoteSurfaceItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) 
             }
         } else
 #endif
-        if (m_textureDirty || !node->texture()) {
+            if (m_textureDirty || !node->texture()) {
             // Software scene graph: re-wrap the CPU image (the raster renderer repaints only dirty item regions).
-            const QQuickWindow::CreateTextureOptions options = m_image.hasAlphaChannel()
-                ? QQuickWindow::TextureHasAlphaChannel : QQuickWindow::TextureIsOpaque;
+            const QQuickWindow::CreateTextureOptions options =
+                m_image.hasAlphaChannel() ? QQuickWindow::TextureHasAlphaChannel : QQuickWindow::TextureIsOpaque;
             node->setTexture(window()->createTextureFromImage(m_image, options));
             m_textureDirty = false;
             m_pendingDirty.clear();

@@ -330,8 +330,8 @@ private:
     std::map<RemoteWindowId, std::uint64_t> keyframeAsked_;  // worker only: last keyframe request per window (ms)
     Hello hello_;                                            // worker only: last agent hello
     bool inlineNegotiated_ = false;
-    bool framesNegotiated_ = false;                          // under mutex_
-    bool inputNegotiated_ = false;                           // under mutex_
+    bool framesNegotiated_ = false;                   // under mutex_
+    bool inputNegotiated_ = false;                    // under mutex_
     std::map<RemoteWindowId, StreamTier> tierAsked_;  // under mutex_: last tier requested per window on this connection
     std::string inputNote_;                           // worker only: why input injection is not available
     bool cursorNegotiated_ = false;                   // worker only

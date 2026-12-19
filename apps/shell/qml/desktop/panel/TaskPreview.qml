@@ -16,6 +16,19 @@ PanelPopup {
     readonly property color hostColor: entry && entry.hostColor ? entry.hostColor : Theme.idle
     signal activated(string windowId)
     signal closeRequested(string windowId)
+    property string hoveredWindow: ""
+    function peek(id, hovering) {
+        if (!desktop) return
+        if (hovering && open) {
+            hoveredWindow = id
+            desktop.peekId = id
+        } else if (hoveredWindow === id) {
+            if (desktop.peekId === id) desktop.peekId = ""
+            hoveredWindow = ""
+        }
+    }
+    onOpenChanged: if (!open) peek(hoveredWindow, false)
+    Component.onDestruction: peek(hoveredWindow, false)
 
     cardWidth: listMode ? 340 : Math.max(tileW, windows.length * tileW + Math.max(0, windows.length - 1) * 6) + pad * 2
     cardHeight: headerH + pad + (listMode ? Math.min(windows.length, 12) * 32 : tileH) + pad
@@ -51,6 +64,7 @@ PanelPopup {
             Rectangle {
                 id: tile
                 required property var modelData
+                HoverHandler { onHoveredChanged: preview.peek(tile.modelData.id, hovered) }
                 objectName: "previewTile-" + modelData.id
                 width: preview.tileW; height: preview.tileH
                 radius: Theme.radius
@@ -115,6 +129,7 @@ PanelPopup {
             Rectangle {
                 id: line
                 required property var modelData
+                HoverHandler { onHoveredChanged: preview.peek(line.modelData.id, hovered) }
                 objectName: "previewTile-" + modelData.id
                 width: parent.width; height: 32; radius: 5
                 color: lineMouse.containsMouse ? Theme.surface3 : "transparent"

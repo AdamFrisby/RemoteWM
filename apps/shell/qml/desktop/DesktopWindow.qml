@@ -135,7 +135,19 @@ Window {
                 rotation: 24; color: "#FFFFFF"; opacity: 0.012 + (index % 2) * 0.008
             }
         }
+        Image {
+            id: wallpaper
+            objectName: "desktopWallpaper"
+            anchors.fill: parent
+            source: backend.shielded ? "" : settings.wallpaper
+            asynchronous: true
+            autoTransform: true
+            cache: false
+            clip: true
+            fillMode: settings.wallpaperFit ? Image.PreserveAspectFit : Image.PreserveAspectCrop
+        }
         Text {
+            visible: wallpaper.status !== Image.Ready
             anchors.right: parent.right; anchors.rightMargin: 22
             y: root.barOnTop ? parent.height - height - 18 : parent.height - root.barHeight - height - 18
             horizontalAlignment: Text.AlignRight
@@ -324,7 +336,7 @@ Window {
         Rectangle {
             x: 10; y: root.barOnTop ? root.barHeight + 8 : parent.height - root.barHeight - height - 8
             width: 420; height: Math.min(parent.height - root.barHeight - 40, launcherCol.implicitHeight + 28)
-            radius: Theme.radiusLg; color: Theme.surface1; border.width: 1; border.color: Theme.lineStrong
+            radius: Theme.radiusLg; color: Theme.chrome("launcher", Theme.surface1); border.width: 1; border.color: Theme.lineStrong
             clip: true
             MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
             Flickable {

@@ -9,12 +9,14 @@ import RemoteWM.Render
 Item {
     id: frame
     required property var item
+    required property point framePosition
     property point origin: Qt.point(0, 0)
     property size surfaceSize: Qt.size(0, 0)
     signal menuRequested(string windowId, real sx, real sy)   // surface coordinates
 
     readonly property color host: item.hostColor || Theme.idle
     readonly property bool active: item.active === true
+    readonly property bool peeking: desktop.peekId === item.id
     readonly property bool popup: item.popup === true
     readonly property bool compact: desktop.settings.compactChrome === true ||
         (desktop.settings.preferNativeControls && (ep.os === "windows" || ep.windowsHost === true) &&
@@ -27,17 +29,18 @@ Item {
     readonly property bool onThisDisplay: x < surfaceSize.width && y < surfaceSize.height && x + width > 0 && y + height > 0
     // Chrome colours: the host colour carries focus; an inactive frame keeps a muted version of it.
     readonly property color edge: Theme.highContrast && active ? Theme.focusMarker : active ? host : Qt.tint(Theme.surface3, Theme.alpha(host, 0.42))
-    readonly property color titleBg: active ? Qt.tint(Theme.surface2, Theme.alpha(host, 0.30)) : Qt.tint(Theme.surface1, Theme.alpha(host, 0.10))
+    readonly property color titleBg: active ? Theme.chrome("activeTitle", Qt.tint(Theme.surface2, Theme.alpha(host, 0.30)))
+                                            : Theme.chrome("inactiveTitle", Qt.tint(Theme.surface1, Theme.alpha(host, 0.10)))
     readonly property color letterbox: Qt.tint(Theme.surface0, Theme.alpha(host, 0.22))
 
-    x: item.x - origin.x; y: item.y - origin.y
+    x: framePosition.x - origin.x; y: framePosition.y - origin.y
     width: item.w; height: item.h
-    z: item.z
-    visible: onThisDisplay && (item.visible === true || opacity > 0)
-    opacity: item.visible === true ? 1 : 0
-    scale: item.minimised ? 0.8 : 1
+    z: peeking ? 1000000 : item.z
+    visible: onThisDisplay && (peeking || item.visible === true || opacity > 0)
+    opacity: peeking || item.visible === true ? 1 : 0
+    scale: item.minimised && !peeking ? 0.8 : 1
     transformOrigin: desktop.settings.taskbarPosition === "top" ? Item.Top : Item.Bottom
-    enabled: item.visible === true
+    enabled: item.visible === true && !peeking
     Behavior on opacity { enabled: Theme.motion && !frame.popup && !headless && item.minimised; NumberAnimation { duration: 110 } }
     Behavior on scale { enabled: Theme.motion && !frame.popup && !headless; NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
 
@@ -48,7 +51,7 @@ Item {
 
     // ---- shadow (a few translucent layers: no effects needed, works with the software renderer) ----
     Repeater {
-        model: frame.decorated && !frame.maximised && item.snap === "" ? 4 : 0
+        model: frame.decorated && !frame.maximised && !item.tiled && item.snap === "" ? 4 : 0
         Rectangle {
             required property int index
             x: -2 - index * 3; y: 1 - index * 2
@@ -83,6 +86,7 @@ Item {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
             property point pressAt
+            property point lastAt
             property bool dragging: false
             onPressed: (mouse) => {
                 if (mouse.button === Qt.RightButton) { desktop.activate(item.id); var s = mapToItem(null, mouse.x, mouse.y); frame.menuRequested(item.id, s.x, s.y); return }
@@ -91,13 +95,14 @@ Item {
                 pressAt = frame.toDesktop(titleArea, mouse.x, mouse.y); dragging = false
             }
             onPositionChanged: (mouse) => {
-                if (!(mouse.buttons & Qt.LeftButton)) return
+                if (item.tiled || !(mouse.buttons & Qt.LeftButton)) return
                 var p = frame.toDesktop(titleArea, mouse.x, mouse.y)
                 if (!dragging) {
                     if (Math.abs(p.x - pressAt.x) < 4 && Math.abs(p.y - pressAt.y) < 4) return
                     dragging = true
                     desktop.beginDrag(item.id, pressAt.x, pressAt.y)
                 }
+                lastAt = p
                 desktop.dragTo(item.id, p.x, p.y)
             }
             onReleased: (mouse) => {
@@ -106,7 +111,7 @@ Item {
                 var p = frame.toDesktop(titleArea, mouse.x, mouse.y)
                 desktop.endDrag(item.id, p.x, p.y)
             }
-            onCanceled: if (dragging) { dragging = false; desktop.endDrag(item.id, pressAt.x, pressAt.y) }
+            onCanceled: if (dragging) { dragging = false; desktop.endDrag(item.id, lastAt.x, lastAt.y) }
             onDoubleClicked: (mouse) => { if (mouse.button === Qt.LeftButton) desktop.toggleMaximise(item.id) }
         }
 
@@ -217,6 +222,7 @@ Item {
                      : frame.ep.freshness === "blocked" ? RemoteSurface.Blocked : RemoteSurface.Stale
             live: item.live === true
             localCursor: true          // the remote application's cursor shape, drawn locally (zero latency)
+            windowCursorFallback: item.ownSurface === true
             cursorTarget: remotePointer
             Accessible.ignored: true
             MouseArea {
@@ -300,7 +306,7 @@ Item {
 
     Timer {
         interval: 420
-        running: maximiseButton.hovered && !frame.maximised
+        running: maximiseButton.hovered && !frame.maximised && !item.tiled
         onTriggered: snapPanel.visible = true
     }
     Timer {
@@ -340,7 +346,7 @@ Item {
         id: gripArea
         property int edges: 0
         property point start
-        visible: frame.decorated && !frame.maximised
+        visible: frame.decorated && !frame.maximised && !item.tiled
         hoverEnabled: true
         cursorShape: edges === 1 || edges === 2 ? Qt.SizeHorCursor : edges === 4 || edges === 8 ? Qt.SizeVerCursor
                    : edges === 5 || edges === 10 ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor

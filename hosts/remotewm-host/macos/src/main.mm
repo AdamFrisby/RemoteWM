@@ -15,6 +15,7 @@
 // ~/Library/Logs/RemoteWM Host/remotewm-host.log. Logs and audit are metadata only.
 #import <AppKit/AppKit.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import "update_signature.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -239,6 +240,9 @@ int cmdInstall(int port, bool start) {
     const fs::path src = selfBundle(), dst = installedApp();
     if (src.empty()) return fail("--install must run from inside the app bundle: remotewm-host.app/Contents/MacOS/remotewm-host --install");
     std::error_code ec;
+    NSURL* previous = fs::exists(dst, ec) ? [NSURL fileURLWithPath:toNs(dst.string()) isDirectory:YES] : nil;
+    if (ec || !compatibleUpdate(previous, [NSURL fileURLWithPath:toNs(src.string()) isDirectory:YES]))
+        return fail("Cannot verify this update against the installed signature. Rebuild with the original signing identity.");
     fs::create_directories(dst.parent_path(), ec);
     stopInstances();
     NSFileManager* fm = NSFileManager.defaultManager;

@@ -232,7 +232,7 @@ bool parsePolicy(const std::string& v, wayland_agent::VirtualOutputPolicy& p) {
 void usage() {
     std::fprintf(stderr,
                  "usage: remotewm-wayland-agent [run] [--listen-unix PATH | --listen-tcp PORT] "
-                 "[--virtual-output auto|always|off|WxH]...\n"
+                 "[--virtual-output auto|always|off|WxH] [--share-app-audio] [--check-options]\n"
                  "       remotewm-wayland-agent install [--no-start] | uninstall\n");
 }
 }  // namespace
@@ -278,6 +278,8 @@ int main(int argc, char** argv) {
     std::string unixPath = runtimeDir() + "/remotewm-seamless.sock";
     int tcpPort = 0;
     wayland_agent::VirtualOutputPolicy policy;
+    bool shareAppAudio = false;
+    bool checkOptions = false;
     for (int i = first; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--listen-unix" && i + 1 < argc)
@@ -285,6 +287,10 @@ int main(int argc, char** argv) {
         else if (a == "--listen-tcp" && i + 1 < argc) {
             tcpPort = std::atoi(argv[++i]);
             unixPath.clear();
+        } else if (a == "--check-options") {
+            checkOptions = true;
+        } else if (a == "--share-app-audio") {
+            shareAppAudio = true;
         } else if (a == "--virtual-output" && i + 1 < argc) {
             if (!parsePolicy(argv[++i], policy)) {
                 usage();
@@ -294,6 +300,12 @@ int main(int argc, char** argv) {
             usage();
             return 2;
         }
+    }
+
+    // Check the service arguments without opening a display, a listener or PipeWire.
+    if (checkOptions) {
+        std::printf("application playback request: %s\n", shareAppAudio ? "selected process only" : "off");
+        return 0;
     }
 
     // Qt only renders icons here: the offscreen platform keeps it from becoming a Wayland client (and from passing
@@ -313,7 +325,7 @@ int main(int argc, char** argv) {
 
     wayland_agent::KWinBackend backend;
     std::string error;
-    if (!backend.init(policy, error)) {
+    if (!backend.init(policy, error, shareAppAudio)) {
         log::error(kLog, "init_failed", {{"error", error}});
         std::fprintf(stderr, "remotewm-wayland-agent: %s\n", error.c_str());
         return 1;

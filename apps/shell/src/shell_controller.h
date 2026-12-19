@@ -3,13 +3,13 @@
 // UI state (overview, palette, dialogs) and the single command path shared by Leader bindings, the palette,
 // QML buttons and commands forwarded by remotewm-core.
 #pragma once
-#include <functional>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QSet>
 #include <QTimer>
 #include <QVariantList>
+#include <functional>
 
 #include "qt_input.h"
 #include "remotewm/input/router.h"
@@ -162,7 +162,8 @@ public:
     remotewm::input::KeyChord leaderChord() const { return m_router.leader().config().leader; }
     void setLeaderTiming(std::uint64_t timeoutMs, std::uint64_t hudDelayMs);
     // Platform adapter for grabs/capture (nullptr in tests: grabs are then logical only).
-    void setPlatformAdapter(remotewm::shell::QtInputPlatformAdapter* adapter, bool windowedCapture, bool disableCapture);
+    void setPlatformAdapter(remotewm::shell::QtInputPlatformAdapter* adapter, bool windowedCapture,
+                            bool disableCapture);
     void nativeRelativeMotion(double dx, double dy);  // relative motion from the platform's pointer lock
     void setFollowWindowActivation(bool follow) { m_followActivation = follow; }
     Q_INVOKABLE void setUiDisplay(int displayIndex);
@@ -264,6 +265,8 @@ private:
         int qtKey = 0, qtModifiers = 0;
     };
     std::optional<DeferredKey> m_pendingMeta;
+    remotewm::input::Usage m_captureMeta = remotewm::input::kNoUsage;
+    bool m_metaTapCandidate = false;
     QSet<quint32> m_reservedKeys;
     bool routeKey(const remotewm::input::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text);
     std::vector<DeferredKey> m_deferredMods;  // modifier presses not yet sent: they may start a WM shortcut

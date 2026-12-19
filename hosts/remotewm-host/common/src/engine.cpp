@@ -328,7 +328,7 @@ struct AgentEngine::Impl {
     Hello makeHello() const {
         Hello h;
         h.agent = b.agentName();
-        h.maxVersion = fileRoot ? 4 : 3;
+        h.maxVersion = (fileRoot || caps.desktopChannel) ? 4 : 3;
         h.desktopWidth = std::max(1, desktopW);
         h.desktopHeight = std::max(1, desktopH);
         h.mode = SeamlessMode::RegionCarved;
@@ -342,8 +342,12 @@ struct AgentEngine::Impl {
         if (caps.appAudio) h.caps.emplace_back("app_audio");
         if (caps.webLinks && fileRoot) h.caps.emplace_back("web_links");
         if (caps.microphoneSink && fileRoot) h.caps.emplace_back("microphone_sink");
-        if (caps.processPlayback && fileRoot) h.caps.emplace_back("process_playback");
-        if (caps.desktopChannel && fileRoot) h.caps.emplace_back("desktop_io");
+        if (caps.desktopChannel) {
+            h.caps.emplace_back("desktop_io");
+            h.caps.emplace_back("desktop_independent");
+            if (caps.processPlayback) h.caps.emplace_back("process_playback");
+            if (caps.processPlaybackOnly) h.caps.emplace_back("process_playback_only");
+        }
         if (fileRoot && caps.input && capture.available()) {
             for (const char* name : {"transfer", "transfer_inline", "drop_inject", "drag_out"})
                 h.caps.emplace_back(name);
@@ -398,7 +402,7 @@ struct AgentEngine::Impl {
             if (client.v2) return "already_negotiated";
             if (r.hello.version < 2) return "unsupported_version";
             client.v2 = true;
-            client.version = std::min(r.hello.version, fileRoot ? 4 : 3);
+            client.version = std::min(r.hello.version, (fileRoot || caps.desktopChannel) ? 4 : 3);
             if (client.version >= 3) {
                 client.ident = r.hello.client;  // validated by the parser
                 updateAwareness();              // the local user sees the client's own name, not "controller #N"
@@ -433,10 +437,12 @@ struct AgentEngine::Impl {
             log::info(kLog, "controller.hello", {{"controller", client.id}, {"version", client.version},
                                                  {"frames", ack.frames}, {"encoding", toString(ack.encoding)},
                                                  {"input", ack.input ? "on" : client.wantsInput ? "observer" : "off"}});
-            if (client.version >= 4 && r.hello.transfer && !r.hello.transferOnly && ack.input && ack.frames) {
-                client.files = std::make_unique<FileChannel>(fileRoot);
-                client.framer.enableBinary();
-                ack.transfer = true;
+            if (client.version >= 4 && !r.hello.transferOnly && ack.input && ack.frames) {
+                if (fileRoot && r.hello.transfer) {
+                    client.files = std::make_unique<FileChannel>(fileRoot);
+                    ack.transfer = true;
+                }
+                if (client.files || caps.desktopChannel) client.framer.enableBinary();
             }
             if (!client.send(encode(ack))) return "io";
             if (ack.frames) {  // binary messages may follow from here on; every window starts with a keyframe
@@ -568,7 +574,8 @@ struct AgentEngine::Impl {
         if (!listener || listener->playbackFailed) {
             b.pollPlayback(false);
         } else if (!listener->playbackWindow) {
-            pcm = b.pollPlayback(true);
+            if (caps.processPlaybackOnly) b.pollPlayback(false);
+            else pcm = b.pollPlayback(true);
         } else {
             auto& c = *listener;
             const auto it = known.find(c.playbackWindow);
@@ -749,7 +756,7 @@ struct AgentEngine::Impl {
                 auto line = client.framer.next();
                 if (!line) { drop = client.framer.failed(); break; }
                 if (auto* bin = std::get_if<BinaryMessage>(&*line)) {
-                    if (client.files && client.input && caps.desktopChannel &&
+                    if (client.version >= 4 && client.frames && client.input && caps.desktopChannel &&
                         bin->type == static_cast<std::uint8_t>(BinaryType::Desktop)) {
                         auto packet = DesktopPacket::parse(bin->payload, false);
                         drop = !packet || !desktopRequest(client, *packet);

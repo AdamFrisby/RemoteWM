@@ -1,9 +1,9 @@
 // Rich clipboard converters (design §16.5): every input is treated as hostile — offsets and
 // sizes are bounds-checked with 64-bit arithmetic and outputs are capped.
 #include <algorithm>
-#include "remotewm/base/clipboard_html.h"
 #include <cstring>
 
+#include "remotewm/base/clipboard_html.h"
 #include "remotewm/rdp/logic.h"
 
 namespace remotewm::rdp {

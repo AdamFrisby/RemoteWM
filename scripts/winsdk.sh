@@ -285,6 +285,9 @@ cmd_testbundle() {
   [ -d "$BUILD/deploy/RemoteWM" ] || cmd_deploy
   rm -rf "$out"; mkdir -p "$out"
   cp "$BUILD"/bin/*_tests.exe "$out/"
+  if [ -f "$out/remotewm_shell_tests.exe" ]; then
+    cp "$BUILD/bin/remotewm_local_fixture.exe" "$out/"
+  fi
   local f; for f in "$out"/*_tests.exe; do "$SDK/llvm-mingw/bin/llvm-strip" "$f"; done
   cp "$BUILD"/deploy/RemoteWM/*.dll "$BUILD/deploy/RemoteWM/qt.conf" "$out/"
   cp "$q"/bin/Qt6Test.dll "$q"/bin/Qt6QuickTest.dll "$out/" 2>/dev/null || true

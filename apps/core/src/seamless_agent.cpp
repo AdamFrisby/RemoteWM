@@ -680,6 +680,7 @@ void Core::stopAgent(SessionRt& s) {
     s.webLinks = false;
     s.microphoneSink = false;
     s.processPlayback = s.playbackPending = s.playbackFailed = false;
+    s.processPlaybackOnly = false;
     s.playbackWindow = 0;
     s.agentKeysDown.clear();
     s.agentButtons = 0;
@@ -857,10 +858,12 @@ void Core::pollAgent(SessionRt& s) {
             s.webLinks = channel && caps.webLinks;
             s.microphoneSink = channel && caps.microphoneSink;
             s.processPlayback = channel && caps.processPlayback;
+            s.processPlaybackOnly = s.processPlayback && caps.processPlaybackOnly;
             if (s.desktopChannel != channel) {
                 s.desktopChannel = channel;
                 s.audioSent.clear();
-                if (s.audioRegistered) audioSessionUp(s);
+                if (s.audioRegistered)
+                    audioSessionUp(s);
             }
             syncDesktopChannel(s);
             std::string state = caps.multiInput ? "shared" : "owner", reason;
@@ -945,6 +948,7 @@ void Core::pollAgent(SessionRt& s) {
                     });
                 }
                 auto pw = toProtoWindow(w->tracked, s.key);
+                pw.set_from_snapshot(isNew ? w->fromSnapshot : s.windows.at(id).from_snapshot());
                 pw.set_meta_v3(s.agentProtocol >= 3);
                 stampWindow(s, &pw);
                 s.windows[id] = pw;
@@ -973,10 +977,12 @@ void Core::pollAgent(SessionRt& s) {
                 const auto now = uptime_.elapsed();
                 if (now - s.lastInputNotice >= 3000 && !shieldActive()) {
                     s.lastInputNotice = now;
-                    const char* help = why == "occluded" ? "A window on the Host is covering this point. Bring the app forward or check its dialogs."
+                    const char* help =
+                        why == "occluded"
+                            ? "A window on the Host is covering this point. Bring the app forward or check its dialogs."
                         : why == "elevated_window" ? "Windows requires elevated input. Check the app on the Host."
                         : why == "focus_failed" ? "The Host could not focus this window. Select it again before typing."
-                        : "The Host rejected input. Check the active window and sign-in state.";
+                                                : "The Host rejected input. Check the active window and sign-in state.";
                     notify("warning", help, s.endpointKey);
                 }
                 log::warn(kLog, "agent.input_rejected", {{"session", s.id.toString()}, {"reason", why}});
@@ -1228,8 +1234,10 @@ bool Core::routeWindowInput(SessionRt& s, const v1::InputEnvelope& input) {
         count("input_dropped");
         return true;
     }
-    if (input.has_keyboard() && input.keyboard().pressed()) s.pasteToken.clear();
-    if (input.has_pointer() && input.pointer().buttons()) s.pasteToken.clear();
+    if (input.has_keyboard() && input.keyboard().pressed())
+        s.pasteToken.clear();
+    if (input.has_pointer() && input.pointer().buttons())
+        s.pasteToken.clear();
     bool sent = false;
     auto track = [&](const Result<std::uint64_t>& r) {
         if (!r) {

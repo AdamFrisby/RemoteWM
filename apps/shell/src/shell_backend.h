@@ -5,9 +5,9 @@
 // No call here may block on the network (design §20.2).
 #pragma once
 #include <QObject>
-#include <QUdpSocket>
 #include <QRect>
 #include <QSize>
+#include <QUdpSocket>
 #include <QVariantList>
 #include <QVariantMap>
 #include <functional>

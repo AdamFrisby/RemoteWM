@@ -314,7 +314,8 @@ Result<Controller> StateStore::completeEnrolment(const tls::Bytes32& exporter, s
             ++failures->second.count;
         } else {
             if (enrolFailures_.size() >= maxTrackedPeers) {
-                const auto oldest = std::min_element(enrolFailures_.begin(), enrolFailures_.end(),
+                const auto oldest = std::min_element(
+                    enrolFailures_.begin(), enrolFailures_.end(),
                     [](const auto& a, const auto& b) { return a.second.expiresAtMs < b.second.expiresAtMs; });
                 enrolFailures_.erase(oldest);
             }

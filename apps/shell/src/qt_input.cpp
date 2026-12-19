@@ -2,6 +2,9 @@
 
 #include <QGuiApplication>
 #include <QHash>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 #include "remotewm/input/keymap.h"
 
@@ -150,6 +153,13 @@ Usage usageForEvent(const QKeyEvent& ev) {
         if (const Usage u = qtNativeScancodeLinuxToUsage(ev.nativeScanCode()); u != kNoUsage)
             return u;
 #elif defined(Q_OS_WIN)
+    // Programmable buttons can retain the original key's scan code, or supply none at all.
+    // Prefer the reported extended function key over that unrelated physical position.
+    const auto vk = ev.nativeVirtualKey();
+    if (vk >= VK_F13 && vk <= VK_F24)
+        return qtKeyToUsage(Qt::Key_F13 + static_cast<int>(vk - VK_F13));
+    if (ev.key() >= Qt::Key_F13 && ev.key() <= Qt::Key_F24)
+        return qtKeyToUsage(ev.key());
     // Qt on Windows: the set-1 make code in bits 0-7, 0x100 for the E0 (extended) prefix (ADR 0016).
     if (const quint32 sc = ev.nativeScanCode(); sc != 0)
         if (const Usage u = input::rdpScancodeToUsage(static_cast<std::uint8_t>(sc & 0xFF), (sc & 0x100) != 0);

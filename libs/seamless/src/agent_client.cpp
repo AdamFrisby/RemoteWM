@@ -232,7 +232,8 @@ bool AgentClient::sendDesktop(const DesktopPacket& packet) {
         if (!packet.valid(false) || state_ != AgentConnectionState::Connected || !caps_.desktopChannel ||
             outbox_.size() >= options_.maxPendingRequests)
             return false;
-        if (packet.kind == DesktopPacket::Microphone && outbox_.size() >= 3) return false;
+        if (packet.kind == DesktopPacket::Microphone && outbox_.size() >= 3)
+            return false;
         outbox_.push_back(Outgoing{packet.encode(), 0});
     }
     wake();
@@ -785,15 +786,20 @@ void AgentClient::publishCapabilities(std::int32_t desktopWidth, std::int32_t de
         caps.stats = caps.stats && v3;
         caps.windowStates = v3 && caps.mode != SeamlessMode::Unsupported;
         const bool v4 = version_ >= 4;
-        const bool inlineFiles = std::find(hello_.caps.begin(), hello_.caps.end(), "transfer_inline") != hello_.caps.end();
-        caps.desktopChannel = v4 && inlineNegotiated_ && inputNegotiated_ &&
-            std::find(hello_.caps.begin(), hello_.caps.end(), "desktop_io") != hello_.caps.end();
-        caps.webLinks = caps.desktopChannel &&
-            std::find(hello_.caps.begin(), hello_.caps.end(), "web_links") != hello_.caps.end();
+        const bool inlineFiles =
+            std::find(hello_.caps.begin(), hello_.caps.end(), "transfer_inline") != hello_.caps.end();
+        const bool standalone =
+            std::find(hello_.caps.begin(), hello_.caps.end(), "desktop_independent") != hello_.caps.end();
+        caps.desktopChannel = v4 && (inlineNegotiated_ || standalone) && framesNegotiated_ && inputNegotiated_ &&
+                              std::find(hello_.caps.begin(), hello_.caps.end(), "desktop_io") != hello_.caps.end();
+        caps.webLinks =
+            caps.desktopChannel && std::find(hello_.caps.begin(), hello_.caps.end(), "web_links") != hello_.caps.end();
         caps.microphoneSink = caps.desktopChannel &&
-            std::find(hello_.caps.begin(), hello_.caps.end(), "microphone_sink") != hello_.caps.end();
-        caps.processPlayback = caps.desktopChannel &&
-            std::find(hello_.caps.begin(), hello_.caps.end(), "process_playback") != hello_.caps.end();
+                              std::find(hello_.caps.begin(), hello_.caps.end(), "microphone_sink") != hello_.caps.end();
+        caps.processPlayback = caps.desktopChannel && std::find(hello_.caps.begin(), hello_.caps.end(),
+                                                                "process_playback") != hello_.caps.end();
+        caps.processPlaybackOnly = caps.processPlayback && std::find(hello_.caps.begin(), hello_.caps.end(),
+                                                                     "process_playback_only") != hello_.caps.end();
         caps.transfer = caps.transfer && v4 && (!inlineFiles || inlineNegotiated_);
         caps.dropInject = caps.dropInject && caps.transfer;
         caps.dragOut = caps.dragOut && caps.transfer;
@@ -1019,9 +1025,10 @@ bool AgentClient::session(int fd, Error& why) {
                         why = {ErrorCode::ProtocolError, "invalid in-band transfer"};
                         return gotHello;
                     }
-                } else if (bin->type == static_cast<std::uint8_t>(BinaryType::Desktop) && inBand) {
+                } else if (bin->type == static_cast<std::uint8_t>(BinaryType::Desktop) &&
+                           capabilities().desktopChannel) {
                     auto packet = DesktopPacket::parse(bin->payload, true);
-                    if (!packet || !capabilities().desktopChannel) {
+                    if (!packet) {
                         why = {ErrorCode::ProtocolError, "invalid desktop packet"};
                         return gotHello;
                     }

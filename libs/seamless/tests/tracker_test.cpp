@@ -46,6 +46,8 @@ TEST(Tracker, SnapshotDiffAddedChangedRemoved) {
     s.windows = {win(10, 0, {0, 0, 100, 100}), win(11, 1, {200, 0, 100, 100})};
     auto ev = t.applySnapshot(s);
     ASSERT_EQ(ev.size(), 2u);
+    EXPECT_TRUE(ev[0].fromSnapshot);
+    EXPECT_TRUE(ev[1].fromSnapshot);
     EXPECT_EQ(ev[0].kind, WindowEvent::Kind::Added);
     EXPECT_EQ(ev[0].tracked.window.id, 10u);  // bottom-most first
     EXPECT_EQ(ev[0].tracked.window.session, session);
@@ -72,6 +74,7 @@ TEST(Tracker, ReusedRemoteIdGetsNewLocalId) {
     WindowTracker t;
     auto ev = t.upsert(win(10, 0, {0, 0, 10, 10}));
     ASSERT_EQ(ev.size(), 1u);
+    EXPECT_FALSE(ev[0].fromSnapshot);
     const auto first = ev[0].tracked.localId;
     EXPECT_EQ(count(t.remove(10), WindowEvent::Kind::Removed), 1);
     EXPECT_TRUE(t.remove(10).empty());

@@ -28,8 +28,9 @@ Item {
     }
     readonly property string title: {
         if (!entry) return ""
+        if (entry.name && entry.name !== "Unknown") return entry.name
         if (windowCount === 1 && windows.length === 1 && windows[0].title) return windows[0].title
-        return entry.name || entry.appKey || ""
+        return entry.appKey || ""
     }
     readonly property int iconSize: Math.max(16, Math.min(32, Math.round(height * 0.5 / 2) * 2))
     signal primary()
@@ -161,7 +162,7 @@ Item {
         Text {
             id: titleText
             width: parent.width
-            text: task.title; elide: Text.ElideRight
+            text: task.title; textFormat: Text.PlainText; elide: Text.ElideRight
             color: task.active ? Theme.text : task.allMinimised ? Theme.textDim : Theme.text
             font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: task.active
         }

@@ -333,8 +333,11 @@ TEST(Transfers, TrayExportsCompletedInboundFilesOnly) {
         return Qt::CopyAction;
     });
     const QString id(32, QLatin1Char('a'));
-    QVariantMap row{{"id", id}, {"state", "transferring"}, {"direction", "from_remote"},
-                    {"files", 1}, {"localPaths", QStringList{r.fileA}}};
+    QVariantMap row{{"id", id},
+                    {"state", "transferring"},
+                    {"direction", "from_remote"},
+                    {"files", 1},
+                    {"localPaths", QStringList{r.fileA}}};
     r.backend.setTransfers({row});
     r.xfer.dragReceived(id);
     EXPECT_EQ(drags, 0);

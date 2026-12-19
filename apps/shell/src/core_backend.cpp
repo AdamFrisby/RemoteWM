@@ -433,6 +433,7 @@ void CoreBackend::onDisconnected() {
     // Every ring belongs to the connection that delivered it: a restarted core hands out fresh descriptors (and
     // may reuse generations), so nothing mapped now may be mistaken for a duplicate later.
     dropAllSurfaces();
+    m_agentCursor.clear();
     m_windowTiers.clear();
     // Desktop mode: nothing of the lost connection is shown as current.
     const bool hadStats = !m_hostStats.empty();
@@ -518,6 +519,7 @@ void CoreBackend::applySnapshot(const v1::Snapshot& snap) {
         for (const auto& w : s.windows()) {
             const std::string key = s.id() + ':' + std::to_string(w.window_id());
             m_windows[key] = w;
+            m_windows[key].set_from_snapshot(true);  // initial subscription, including a shell restart
             syncWindowIcon(key, w);
         }
     }
@@ -555,6 +557,7 @@ void CoreBackend::dropAllSurfaces() {
 }
 
 void CoreBackend::dropSessionSurfaces(const std::string& sessionId) {
+    m_agentCursor.erase(sessionId);
     std::vector<std::string> gone;
     for (const auto& [id, s] : m_surfaces)
         if (s.sessionId == sessionId)
@@ -609,11 +612,18 @@ void CoreBackend::syncSurface(const v1::SurfaceInfo& info, bool removed, remotew
     s.width = source->width();  // the validated ring header, not the announcement, is the source of truth
     s.height = source->height();
     s.source = source;
-    if (s.windowId != 0)  // per-window surface: it uses the agent's session-wide cursor shape (if one was seen)
-        if (auto c = m_agentCursor.find(s.sessionId); c != m_agentCursor.end() && c->second.has_shape())
-            source->setCursorShape(c->second.shape().width(), c->second.shape().height(),
-                                   static_cast<int>(c->second.shape().hotspot_x()),
-                                   static_cast<int>(c->second.shape().hotspot_y()), c->second.shape().bgra());
+    if (s.windowId != 0) {
+        // A window can appear or replace its ring while the session cursor is explicitly hidden.
+        if (auto c = m_agentCursor.find(s.sessionId); c != m_agentCursor.end()) {
+            const auto& cursor = c->second;
+            if (cursor.has_shape())
+                source->setCursorShape(cursor.shape().width(), cursor.shape().height(),
+                                       static_cast<int>(cursor.shape().hotspot_x()),
+                                       static_cast<int>(cursor.shape().hotspot_y()), cursor.shape().bgra());
+            else if (cursor.has_hidden())
+                source->setCursorHidden(cursor.hidden());
+        }
+    }
     // Replaces the previous generation in one step: items re-resolve on sourceChanged and the old mapping goes
     // away with its last reference.
     FrameSourceRegistry::instance()->add(surfaceKey(id), std::move(source));
@@ -756,7 +766,8 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
             // surface of that session, which draw it as their local pointer (docs/performance/latency.md).
             std::vector<remotewm::render::ShmFrameSource*> targets;
             if (c.surface_id().empty()) {
-                m_agentCursor[ev.cursor_changed().session_id()] = c;
+                if (c.has_shape() || c.has_hidden() || c.has_system_default())
+                    m_agentCursor[ev.cursor_changed().session_id()] = c;
                 for (auto& [sid, surf] : m_surfaces)
                     if (surf.source && surf.windowId != 0 && surf.sessionId == ev.cursor_changed().session_id())
                         targets.push_back(surf.source.get());
@@ -768,8 +779,8 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
                 if (c.has_shape())
                     src.setCursorShape(c.shape().width(), c.shape().height(), static_cast<int>(c.shape().hotspot_x()),
                                        static_cast<int>(c.shape().hotspot_y()), c.shape().bgra());
-                if (c.has_hidden() && c.hidden()) {
-                    src.setCursorHidden(true);
+                if (c.has_hidden() && (c.hidden() || c.surface_id().empty())) {
+                    src.setCursorHidden(c.hidden());
                 } else if (c.has_system_default() && c.system_default()) {
                     src.setCursorDefault();
                     if (c.has_position())
@@ -785,7 +796,11 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
             const v1::RemoteWindow& w =
                 ev.has_window_added() ? ev.window_added().window() : ev.window_changed().window();
             const std::string key = w.session_id() + ':' + std::to_string(w.window_id());
+            const bool initial =
+                ev.has_window_changed() && m_windows.contains(key) && m_windows.at(key).from_snapshot();
             m_windows[key] = w;
+            if (initial)
+                m_windows[key].set_from_snapshot(true);  // surface updates may precede the first QML rebuild
             syncWindowIcon(key, w);
             scheduleRebuild();
             break;
@@ -828,22 +843,25 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
             const auto& o = ev.clipboard_offer();
             m_lastOffer = o;
             const auto ep = m_epMap.find(o.origin_endpoint_id());
-            if (shielded() || o.sensitive() || o.offer_id().size() != 16 || ep == m_epMap.end()) break;
+            if (shielded() || o.sensitive() || o.offer_id().size() != 16 || ep == m_epMap.end())
+                break;
             const auto has = [&](v1::ClipboardFormat format) {
                 return std::any_of(o.formats().begin(), o.formats().end(),
                                    [format](const auto& f) { return f.format() == format; });
             };
-            const auto format = has(v1::CLIPBOARD_FORMAT_TEXT_UTF8) ? S("Text") :
-                                has(v1::CLIPBOARD_FORMAT_IMAGE_PNG) ? S("PNG") :
-                                has(v1::CLIPBOARD_FORMAT_HTML) ? S("HTML") : QString();
-            if (format.isEmpty()) break;
-            m_clipboardHistory.prepend(QVariantMap{
-                {S("id"), QString::fromLatin1(QByteArray::fromStdString(o.offer_id()).toHex())},
-                {S("format"), format},
-                {S("source"), Q(ep->second.display_name()).left(64)},
-                {S("zone"), Q(o.trust_zone_name()).left(64)},
-                {S("time"), QDateTime::currentDateTime().toString(S("HH:mm:ss"))},
-                {S("bytes"), static_cast<qulonglong>(o.total_size_bytes())}});
+            const auto format = has(v1::CLIPBOARD_FORMAT_TEXT_UTF8)   ? S("Text")
+                                : has(v1::CLIPBOARD_FORMAT_IMAGE_PNG) ? S("PNG")
+                                : has(v1::CLIPBOARD_FORMAT_HTML)      ? S("HTML")
+                                                                      : QString();
+            if (format.isEmpty())
+                break;
+            m_clipboardHistory.prepend(
+                QVariantMap{{S("id"), QString::fromLatin1(QByteArray::fromStdString(o.offer_id()).toHex())},
+                            {S("format"), format},
+                            {S("source"), Q(ep->second.display_name()).left(64)},
+                            {S("zone"), Q(o.trust_zone_name()).left(64)},
+                            {S("time"), QDateTime::currentDateTime().toString(S("HH:mm:ss"))},
+                            {S("bytes"), static_cast<qulonglong>(o.total_size_bytes())}});
             if (m_clipboardHistory.size() > 32)
                 m_clipboardHistory.removeLast();
             emit clipboardHistoryChanged();
@@ -1025,7 +1043,8 @@ void audioFields(const v1::Session* s, QVariantMap* row) {
     row->insert(S("audioAction"), has ? Q(s->audio().action()) : QString());
     row->insert(S("audioReason"), has ? Q(s->audio().reason()) : QString());
     row->insert(S("audioSupport"), has ? Q(s->audio().support()) : QString());
-    row->insert(S("playbackPercent"), has && s->audio().has_playback_percent() ? int(s->audio().playback_percent()) : 100);
+    row->insert(S("playbackPercent"),
+                has && s->audio().has_playback_percent() ? int(s->audio().playback_percent()) : 100);
     row->insert(S("inAudioMix"), has && s->audio().in_audio_mix());
     row->insert(S("audioPinned"), has && s->audio().pinned());
     row->insert(S("audioDetail"), has ? Q(s->audio().detail()).left(160) : QString());
@@ -1162,7 +1181,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
     const bool console = profile && profile->session_mode() != v1::SESSION_MODE_SESSION &&
                          profile->session_mode() != v1::SESSION_MODE_UNKNOWN;
     const QString proto = !profile && !e.companion_id().empty()      ? S("Host")
-                          : !profile                                   ? S("?")
+                          : !profile                                 ? S("?")
                           : profile->protocol() == v1::PROTOCOL_RDP  ? S("RDP")
                           : profile->protocol() == v1::PROTOCOL_VNC  ? S("VNC")
                           : profile->protocol() == v1::PROTOCOL_FAKE ? S("FAKE")
@@ -1320,6 +1339,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("webLinksReady"), s && s->web_links_ready()},
         {S("microphoneReady"), s && s->microphone_ready() && s->can_receive_microphone() && Microphone::supported()},
         {S("processPlayback"), s && s->process_playback()},
+        {S("processPlaybackOnly"), s && s->process_playback_only()},
         {S("playbackWindow"), s && s->playback_window() ? QString::number(s->playback_window()) : QString()},
         {S("playbackSourceFailed"), s && s->playback_source_failed()},
         {S("hostSoundReady"), s && s->host_sound_ready()},
@@ -1338,17 +1358,17 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("railDetail"), s ? Q(s->rail_detail()).left(300) : QString()}};
     if (s && s->has_metrics()) {
         const auto& metrics = s->metrics();
-        row.insert(S("metrics"), QVariantMap{
-            {S("decoded"), QVariant::fromValue<qulonglong>(metrics.frames_decoded())},
-            {S("published"), QVariant::fromValue<qulonglong>(metrics.frames_published())},
-            {S("dropped"), QVariant::fromValue<qulonglong>(metrics.frames_dropped())},
-            {S("receivedBytes"), QVariant::fromValue<qulonglong>(metrics.bytes_received())},
-            {S("codec"), Q(metrics.video_codec()).left(32)},
-            {S("captureUs"), metrics.damage_to_capture_us()},
-            {S("encodeUs"), metrics.capture_to_encode_us()},
-            {S("receiveUs"), metrics.receive_span_us()},
-            {S("inputUs"), metrics.input_latency_us_avg()},
-            {S("decodeUs"), metrics.decode_time_us_avg()}});
+        row.insert(S("metrics"),
+                   QVariantMap{{S("decoded"), QVariant::fromValue<qulonglong>(metrics.frames_decoded())},
+                               {S("published"), QVariant::fromValue<qulonglong>(metrics.frames_published())},
+                               {S("dropped"), QVariant::fromValue<qulonglong>(metrics.frames_dropped())},
+                               {S("receivedBytes"), QVariant::fromValue<qulonglong>(metrics.bytes_received())},
+                               {S("codec"), Q(metrics.video_codec()).left(32)},
+                               {S("captureUs"), metrics.damage_to_capture_us()},
+                               {S("encodeUs"), metrics.capture_to_encode_us()},
+                               {S("receiveUs"), metrics.receive_span_us()},
+                               {S("inputUs"), metrics.input_latency_us_avg()},
+                               {S("decodeUs"), metrics.decode_time_us_avg()}});
     }
     audioFields(s, &row);
     return row;
@@ -1766,6 +1786,7 @@ void CoreBackend::rebuild() {
             {S("volumePercent"), w.has_volume_percent() && w.volume_percent() <= 100 ? int(w.volume_percent()) : -1},
             {S("audioMuted"), w.audio_muted()},
             {S("audioProcess"), w.pid()},
+            {S("fromSnapshot"), w.from_snapshot()},
             {S("wmClass"), Q(w.wm_class()).left(128)},
             {S("instance"), Q(w.wm_instance()).left(128)},
             {S("role"), Q(w.role()).left(128)},
@@ -2407,7 +2428,8 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
         } else {
             quint64 number = 0;
             const auto session = resolveWindow(window, &number);
-            if (!number || session.empty() || m_sessions.at(session).endpoint_id() != bytesId(rowId)) return false;
+            if (!number || session.empty() || m_sessions.at(session).endpoint_id() != bytesId(rowId))
+                return false;
             a["window"] = std::to_string(number);
         }
         return coreCommand("audio.source", a, S("Select playback source"));
@@ -2419,14 +2441,16 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
         QString what = id == S("audio.follow_focus") ? S("Audio follows focus")
                        : id == S("audio.mute_all")   ? S("Mute all remote audio")
                        : id == S("audio.mix.toggle") ? S("Mix audio")
-                       : id == S("audio.volume") ? S("Playback volume") : S("Pin audio");
+                       : id == S("audio.volume")     ? S("Playback volume")
+                                                     : S("Pin audio");
         if (id == S("audio.pin.toggle") || id == S("audio.mix.toggle") || id == S("audio.volume")) {
             if (isProjection) {
                 emit notification(S("warn"), what, S("Not supported: Audio unavailable in this connection mode."));
                 return false;
             }
             a = endpointArg();
-            if (id == S("audio.volume")) a["percent"] = args.value(S("percent")).toString().toStdString();
+            if (id == S("audio.volume"))
+                a["percent"] = args.value(S("percent")).toString().toStdString();
             const QVariantMap row = endpoint(rowId);
             if (!rowId.isEmpty() && row.value(S("audioSupport")).toString() == S("unsupported")) {
                 // Known before asking: say so in the endpoint's own words, do not pretend to pin.
@@ -2475,8 +2499,9 @@ bool CoreBackend::invokeCommand(const QString& id, const QVariantMap& args) {
     }
     if (id == S("clipboard.copy_to_local")) {
         const auto offer = args.value(S("offer")).toString();
-        if (!offer.isEmpty() && std::none_of(m_clipboardHistory.begin(), m_clipboardHistory.end(),
-                [&](const QVariant& row) { return row.toMap().value(S("id")).toString() == offer; }))
+        if (!offer.isEmpty() &&
+            std::none_of(m_clipboardHistory.begin(), m_clipboardHistory.end(),
+                         [&](const QVariant& row) { return row.toMap().value(S("id")).toString() == offer; }))
             return false;
         fetchToLocalClipboard(false, QByteArray::fromHex(offer.toLatin1()).toStdString());
         return m_ready;
@@ -2630,21 +2655,25 @@ void CoreBackend::onLocalClipboardChanged() {
     if (!m_ready || !m_offerLocalCopies || shielded())
         return;
     const QMimeData* mime = app->clipboard()->mimeData();
-    if (!mime) return;
+    if (!mime)
+        return;
     if (mime->hasUrls()) {
         const auto urls = mime->urls();
-        if (std::any_of(urls.begin(), urls.end(), [](const QUrl& u) { return u.isLocalFile(); })) return;
+        if (std::any_of(urls.begin(), urls.end(), [](const QUrl& u) { return u.isLocalFile(); }))
+            return;
     }
     qsizetype size = 0;
     if (mime->hasText()) {
         m_localFormat = v1::CLIPBOARD_FORMAT_TEXT_UTF8;
         size = mime->text().toUtf8().size();
-        if (size <= 0) return;
+        if (size <= 0)
+            return;
     } else if (mime->hasFormat(S("image/png")) || mime->hasImage()) {
         m_localFormat = v1::CLIPBOARD_FORMAT_IMAGE_PNG;
     } else if (mime->hasHtml()) {
         m_localFormat = v1::CLIPBOARD_FORMAT_HTML;
-    } else return;
+    } else
+        return;
     m_localOfferId = remotewm::Uuid::generate().toBytes();
     v1::ClientToCore msg;
     auto* o = msg.mutable_clipboard_offer();
@@ -2700,9 +2729,11 @@ void CoreBackend::pasteRichClipboard(const QString& window) {
     const auto format = m_localFormat;
     quint64 wid = 0;
     const auto session = window.isEmpty() ? m_focusSession : resolveWindow(window, &wid);
-    if (shielded() || !m_offerLocalCopies || session.empty() || (!window.isEmpty() && !wid)) return;
+    if (shielded() || !m_offerLocalCopies || session.empty() || (!window.isEmpty() && !wid))
+        return;
     const auto* mime = QGuiApplication::clipboard()->mimeData();
-    if (!mime) return;
+    if (!mime)
+        return;
     QByteArray bytes;
     if (format == v1::CLIPBOARD_FORMAT_HTML) {
         bytes = mime->html().toUtf8();
@@ -2714,7 +2745,8 @@ void CoreBackend::pasteRichClipboard(const QString& window) {
         if (image.sizeInBytes() <= (32 << 20) && out.open(QIODevice::WriteOnly) && !image.save(&out, "PNG"))
             bytes.clear();
     }
-    if (offered != m_localOfferId || shielded() || !m_offerLocalCopies || !m_ready) return;
+    if (offered != m_localOfferId || shielded() || !m_offerLocalCopies || !m_ready)
+        return;
     if (bytes.isEmpty() || bytes.size() > (1 << 20)) {
         emit notification(S("warn"), S("Paste"), S("Choose a PNG or HTML item up to 1 MiB."));
         return;
@@ -2739,18 +2771,22 @@ void CoreBackend::pasteToFocused(const QString& window) {
         emit notification(S("error"), S("remotewm-core is not connected"), S("Paste was not sent"));
         return;
     }
-    if (!m_localOfferId.empty() && m_lastOffer.origin_session_id().empty() && m_lastOffer.origin_endpoint_id().empty() &&
+    if (!m_localOfferId.empty() && m_lastOffer.origin_session_id().empty() &&
+        m_lastOffer.origin_endpoint_id().empty() &&
         (m_localFormat == v1::CLIPBOARD_FORMAT_IMAGE_PNG || m_localFormat == v1::CLIPBOARD_FORMAT_HTML))
         return pasteRichClipboard(window);
     answerClipboardRequest([this, window, offered = m_localOfferId](bool ok) {
-        if (!ok) return;
+        if (!ok)
+            return;
         std::map<std::string, std::string> target;
         if (!window.isEmpty()) {
             quint64 wid = 0;
             const auto session = resolveWindow(window, &wid);
-            if (session.empty() || !wid || offered != m_localOfferId) return;
+            if (session.empty() || !wid || offered != m_localOfferId)
+                return;
             const auto id = remotewm::Uuid::fromBytes(session);
-            if (!id) return;
+            if (!id)
+                return;
             target["session"] = id->toString();
             target["window"] = std::to_string(wid);
             target["local_offer"] = QByteArray::fromStdString(offered).toHex().toStdString();
@@ -2780,12 +2816,16 @@ void CoreBackend::fetchToLocalClipboard(bool confirmed, const std::string& offer
     v1::ClientToCore msg;
     auto* q = msg.mutable_clipboard_request();  // empty offer id = the broker's current item
     auto format = v1::CLIPBOARD_FORMAT_TEXT_UTF8;
-    const auto key = QString::fromLatin1(QByteArray::fromStdString(offerId.empty() ? m_lastOffer.offer_id() : offerId).toHex());
+    const auto key =
+        QString::fromLatin1(QByteArray::fromStdString(offerId.empty() ? m_lastOffer.offer_id() : offerId).toHex());
     for (const auto& entry : m_clipboardHistory) {
         const auto row = entry.toMap();
-        if (row.value(S("id")) != key) continue;
-        if (row.value(S("format")) == S("PNG")) format = v1::CLIPBOARD_FORMAT_IMAGE_PNG;
-        if (row.value(S("format")) == S("HTML")) format = v1::CLIPBOARD_FORMAT_HTML;
+        if (row.value(S("id")) != key)
+            continue;
+        if (row.value(S("format")) == S("PNG"))
+            format = v1::CLIPBOARD_FORMAT_IMAGE_PNG;
+        if (row.value(S("format")) == S("HTML"))
+            format = v1::CLIPBOARD_FORMAT_HTML;
         break;
     }
     q->set_format(format);
@@ -2806,7 +2846,8 @@ void CoreBackend::fetchToLocalClipboard(bool confirmed, const std::string& offer
             return;
         const auto& item = r.clipboard_data();
         if (item.format() == v1::CLIPBOARD_FORMAT_IMAGE_PNG || item.format() == v1::CLIPBOARD_FORMAT_HTML) {
-            if (item.data().empty() || item.data().size() > (1u << 20)) return;
+            if (item.data().empty() || item.data().size() > (1u << 20))
+                return;
             // Advertise the original bytes. Never render HTML or decode remote image data in this UI.
             auto* mime = new QMimeData;
             mime->setData(item.format() == v1::CLIPBOARD_FORMAT_IMAGE_PNG ? S("image/png") : S("text/html"),
@@ -2816,7 +2857,8 @@ void CoreBackend::fetchToLocalClipboard(bool confirmed, const std::string& offer
             m_settingClipboard = false;
             m_localOfferId.clear();
             m_localContentWanted = false;
-            emit notification(S("success"), S("Copied to this computer's clipboard"), S("%1 bytes").arg(item.data().size()));
+            emit notification(S("success"), S("Copied to this computer's clipboard"),
+                              S("%1 bytes").arg(item.data().size()));
             return;
         }
         QString text = QString::fromUtf8(r.clipboard_data().data().data(),
@@ -3140,10 +3182,11 @@ QVariantMap CoreBackend::endpointSpec(const QString& endpointId) const {
     return {{S("id"), hexId(e.id())},
             {S("name"), Q(e.display_name())},
             {S("hostView"), hostView(e)},
-            {S("clipboard"), std::find(e.tags().begin(), e.tags().end(), "remotewm:clipboard") != e.tags().end()
-                                    ? S("on") : S("off")},
-            {S("protocol"), !p && !e.companion_id().empty() ? S("Host")
-                                : p && p->protocol() == v1::PROTOCOL_VNC ? S("VNC") : S("RDP")},
+            {S("clipboard"),
+             std::find(e.tags().begin(), e.tags().end(), "remotewm:clipboard") != e.tags().end() ? S("on") : S("off")},
+            {S("protocol"), !p && !e.companion_id().empty()          ? S("Host")
+                            : p && p->protocol() == v1::PROTOCOL_VNC ? S("VNC")
+                                                                     : S("RDP")},
             {S("host"), p && !p->host().empty() ? Q(p->host()) : (e.addresses_size() ? Q(e.addresses(0)) : QString())},
             {S("port"), p ? static_cast<int>(p->port()) : 0},
             {S("username"), p ? Q(p->username()) : QString()},
@@ -3185,7 +3228,8 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
     const auto relayId = bytesId(spec.value(S("companionId")).toString());
     const auto relay = std::find_if(m_relays.begin(), m_relays.end(), [&](const auto& r) { return r.id() == relayId; });
     const auto granted = [&](const char* scope) {
-        return relay != m_relays.end() && std::find(relay->scopes().begin(), relay->scopes().end(), scope) != relay->scopes().end();
+        return relay != m_relays.end() &&
+               std::find(relay->scopes().begin(), relay->scopes().end(), scope) != relay->scopes().end();
     };
     static const QRegularExpression hostRe(S("^[A-Za-z0-9_.:\\-\\[\\]]{1,253}$")),
         macRe(S("^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$"));
@@ -3250,8 +3294,9 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
             if (e.tags(i).starts_with("remotewm:view=") || e.tags(i) == "remotewm:clipboard")
                 e.mutable_tags()->DeleteSubrange(i, 1);
         e.add_tags("remotewm:view=" + view.toStdString());
-        if (view != S("desktop") && newEndpointClipboardDirection(
-                spec.value(S("clipboard"), m_newEndpointClipboard).toString(), zone) == v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL)
+        if (view != S("desktop") &&
+            newEndpointClipboardDirection(spec.value(S("clipboard"), m_newEndpointClipboard).toString(), zone) ==
+                v1::CLIPBOARD_DIRECTION_BIDIRECTIONAL)
             e.add_tags("remotewm:clipboard");
     }
     if (!mac.isEmpty())
@@ -3285,13 +3330,14 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
             p->set_session_mode(console ? v1::SESSION_MODE_CONSOLE_MIRROR : v1::SESSION_MODE_SESSION);
         p->set_username(pending.username);
         p->set_is_default(true);
-        // VNC without encryption (classic VNC auth, or Apple auth to a Mac, which protects only the password): an explicit
-        // opt-in. The VNC worker refuses non-encrypting auth off loopback unless the level says so.
+        // VNC without encryption (classic VNC auth, or Apple auth to a Mac, which protects only the password): an
+        // explicit opt-in. The VNC worker refuses non-encrypting auth off loopback unless the level says so.
         if (pending.vnc) {
             const bool allow = spec.value(S("allowUnencrypted")).toBool();
             p->mutable_security()->set_require_encryption(!allow);
             p->mutable_security()->set_allow_legacy_vnc_auth(allow);
-            p->mutable_security()->set_level(allow ? v1::SECURITY_LEVEL_ALLOW_UNENCRYPTED : v1::SECURITY_LEVEL_UNSPECIFIED);
+            p->mutable_security()->set_level(allow ? v1::SECURITY_LEVEL_ALLOW_UNENCRYPTED
+                                                   : v1::SECURITY_LEVEL_UNSPECIFIED);
             if (allow)
                 (*p->mutable_protocol_options())["allow_unencrypted"] = "true";
             else
@@ -3308,8 +3354,8 @@ QString CoreBackend::addEndpoint(const QVariantMap& spec) {
         p->set_drive_redirection(drive == S("rw")   ? v1::DRIVE_REDIRECTION_MODE_READ_WRITE
                                  : drive == S("ro") ? v1::DRIVE_REDIRECTION_MODE_READ_ONLY
                                                     : v1::DRIVE_REDIRECTION_MODE_OFF);
-        // Clipboard channel of a new endpoint (the setup's "clipboard default"); an edit keeps what the profile has. The
-        // trust-zone matrix still decides every transfer, and nothing crosses without an explicit paste / copy.
+        // Clipboard channel of a new endpoint (the setup's "clipboard default"); an edit keeps what the profile has.
+        // The trust-zone matrix still decides every transfer, and nothing crosses without an explicit paste / copy.
         if (!edit) {
             const QString policy = spec.value(S("clipboard"), m_newEndpointClipboard).toString();
             p->mutable_clipboard_policy()->set_direction(
@@ -3453,7 +3499,8 @@ void CoreBackend::finishEndpointCredential(const QString& requestId) {
 
 bool CoreBackend::openWebLink(const QString& sessionId, const QByteArray& url) {
     const auto id = bytesId(sessionId);
-    if (!m_ready || shielded() || !m_sessions.contains(id) || !m_sessions.at(id).web_links_ready()) return false;
+    if (!m_ready || shielded() || !m_sessions.contains(id) || !m_sessions.at(id).web_links_ready())
+        return false;
     v1::ClientToCore msg;
     auto* request = msg.mutable_open_web_link();
     request->set_session_id(id);
@@ -3468,9 +3515,11 @@ void CoreBackend::startMicrophone(const QString& endpointId, QObject* indicatorW
     const auto row = endpoint(endpointId);
     auto* window = qobject_cast<QWindow*>(indicatorWindow);
     if (m_microphone || !m_ready || shielded() || !window || !window->isExposed() ||
-        !row.value(S("microphoneReady")).toBool() || row.value(S("state")) != S("Live")) return;
+        !row.value(S("microphoneReady")).toBool() || row.value(S("state")) != S("Live"))
+        return;
     const auto id = bytesId(row.value(S("sessionId")).toString());
-    if (id.empty() || !m_sessions.contains(id)) return;
+    if (id.empty() || !m_sessions.contains(id))
+        return;
     m_microphone = Microphone::open();
     if (!m_microphone) {
         emit notification(S("warn"), S("Microphone"), S("Could not open your default recording device."));
@@ -3485,7 +3534,8 @@ void CoreBackend::startMicrophone(const QString& endpointId, QObject* indicatorW
 }
 
 void CoreBackend::stopMicrophone() {
-    if (!m_microphone) return;
+    if (!m_microphone)
+        return;
     m_microphoneTimer.stop();
     m_microphone.reset();
     m_microphoneWindow.clear();
@@ -3499,7 +3549,8 @@ void CoreBackend::sendMicrophone() {
     if (!m_ready || !m_microphone || shielded() || !m_microphoneWindow || !m_microphoneWindow->isExposed() ||
         it == m_sessions.end() || !it->second.microphone_ready() || !it->second.can_receive_microphone() ||
         it->second.endpoint_id() != bytesId(m_microphoneEndpoint) ||
-        (it->second.state() != v1::SESSION_STATE_CONNECTED_FOCUSED && it->second.state() != v1::SESSION_STATE_CONNECTED_BACKGROUND))
+        (it->second.state() != v1::SESSION_STATE_CONNECTED_FOCUSED &&
+         it->second.state() != v1::SESSION_STATE_CONNECTED_BACKGROUND))
         return stopMicrophone();
     QByteArray samples;
     if (!m_microphone->poll(samples) || m_microphoneActivity.elapsed() > 3000) {
@@ -3507,7 +3558,8 @@ void CoreBackend::sendMicrophone() {
         emit notification(S("warn"), S("Microphone"), S("Recording stopped. Check the input device and permissions."));
         return;
     }
-    if (samples.isEmpty()) return;
+    if (samples.isEmpty())
+        return;
     m_microphoneActivity.restart();
     v1::ClientToCore msg;
     auto* audio = msg.mutable_microphone_samples();
@@ -3517,7 +3569,8 @@ void CoreBackend::sendMicrophone() {
     samples.fill(0);
     const auto result = m_client.sendSensitive(msg);
     wipe(*audio->mutable_pcm());
-    if (!result) stopMicrophone();
+    if (!result)
+        stopMicrophone();
 }
 
 void CoreBackend::setAppVolume(const QString& windowId, int percent) {
@@ -3544,7 +3597,7 @@ void CoreBackend::windowCommand(const QString& windowId, const QString& action, 
     if (sid.empty() || !m_ready)
         return;
     static const QHash<QString, v1::WindowAction> actions{
-        {S("muteApp"), v1::WINDOW_ACTION_MUTE_APP}, {S("unmuteApp"), v1::WINDOW_ACTION_UNMUTE_APP},
+        {S("muteApp"), v1::WINDOW_ACTION_MUTE_APP},  {S("unmuteApp"), v1::WINDOW_ACTION_UNMUTE_APP},
         {S("focus"), v1::WINDOW_ACTION_FOCUS},       {S("close"), v1::WINDOW_ACTION_CLOSE},
         {S("minimise"), v1::WINDOW_ACTION_MINIMIZE}, {S("maximise"), v1::WINDOW_ACTION_MAXIMIZE},
         {S("restore"), v1::WINDOW_ACTION_RESTORE},   {S("move"), v1::WINDOW_ACTION_MOVE},
@@ -3742,7 +3795,7 @@ void CoreBackend::launchApp(const QString& endpointId, const QString& appId) {
     msg.mutable_launch_app()->set_endpoint_id(ep);
     if (m_launchLightTheme && m_epMap.at(ep).os_family() == v1::OS_FAMILY_LINUX)
         msg.mutable_launch_app()->set_appearance(*m_launchLightTheme ? v1::LaunchAppRequest::LIGHT
-                                                                    : v1::LaunchAppRequest::DARK);
+                                                                     : v1::LaunchAppRequest::DARK);
     msg.mutable_launch_app()->set_app_id(appId.left(255).toStdString());
     request(msg, [this, appId](const v1::Response& r) {
         if (r.error().code() != v1::ERROR_CODE_OK)

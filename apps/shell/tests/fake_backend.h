@@ -23,7 +23,7 @@ public:
                        // agentless_vnc
         QString displayTransport;  // ADR 0013: remotewm_stream | rdp | vnc | agent_only | ""
         bool hostClipboardReady = false, reconnecting = false, webLinksReady = false;
-        QString consoleState;      // ADR 0014: user | locked | logon | secure_desktop | withheld | ""
+        QString consoleState;  // ADR 0014: user | locked | logon | secure_desktop | withheld | ""
     };
     FakeBackend() { setCoreState(QStringLiteral("connected")); }
 
@@ -62,7 +62,9 @@ public:
                 {"alias", e.alias},
                 {"os", e.os},
                 {"protocol", e.protocol},
-                {"state", e.reconnecting ? "Reconnecting" : e.live ? "Live" : "Offline"},
+                {"state", e.reconnecting ? "Reconnecting"
+                          : e.live       ? "Live"
+                                         : "Offline"},
                 {"freshness", e.live ? "live" : "cached"},
                 {"inputEnabled", e.live && e.hasSession && !shielded()},
                 {"canDragOut", e.seamlessSource == "agent"},

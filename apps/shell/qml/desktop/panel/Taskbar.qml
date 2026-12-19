@@ -168,6 +168,7 @@ FocusScope {
         barMenu.popup(item, [
             { type: "header", text: "Desktop " + (index + 1) + (row && row.name ? " · " + row.name : "") },
             { text: "Switch to this desktop", glyph: "→", enabled: index !== d.currentDesktop, run: function () { d.switchDesktop(index) } },
+            { text: "Automatically tile windows", checked: !!row.tiled, enabled: !row.remote, run: function () { d.setDesktopTiled(index, !row.tiled) } },
             { text: "Rename…", glyph: "✎", run: function () { renamePopup.openFor(item, index, row ? row.name || "" : "") } },
             { text: "Add desktop", glyph: "+", run: function () { d.addDesktop() } },
             { type: "separator" },
@@ -225,7 +226,7 @@ FocusScope {
     }
 
     // ---- Visuals ----
-    Rectangle { anchors.fill: parent; color: Theme.alpha(Theme.surface0, 0.97) }
+    Rectangle { anchors.fill: parent; color: Theme.alpha(Theme.chrome("taskbar", Theme.surface0), 0.97) }
     Rectangle { width: parent.width; height: 1; y: bar.position === "top" ? parent.height - 1 : 0; color: Theme.line }
     Item { id: menuAnchor; width: 1; height: bar.height }
     MouseArea {

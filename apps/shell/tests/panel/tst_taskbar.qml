@@ -178,6 +178,9 @@ Item {
         }
         function test_pager_menu_rename_and_remove() {
             var menu = need(root, "barMenu")
+            click(need(root, "pagerCell-1"), Qt.RightButton)
+            runMenu(menu, "Automatically tile windows")
+            compare(args(mock, "setDesktopTiled"), [[1, true]])
             click(need(root, "pagerCell-2"), Qt.RightButton)
             verify(menu.open)
             runMenu(menu, "Remove desktop")
@@ -335,6 +338,14 @@ Item {
             verify(bar.hoverPopupOpen)
             compare(preview.entry.key, "forge|code")
             compare(preview.windows.map(function (w) { return w.id }), ["w4", "w5", "w6"])
+            var first = need(root, "previewTile-w4"), next = need(root, "previewTile-w5")
+            mouseMove(first, 50, 60)
+            tryCompare(mock, "peekId", "w4")
+            mouseMove(next, 50, 60)
+            tryCompare(mock, "peekId", "w5")
+            compare(args(mock, "activate"), [])
+            mouseMove(t, t.width / 2, t.height / 2)
+            tryCompare(mock, "peekId", "")
             click(need(root, "previewClose-w5"))
             compare(args(mock, "close"), [["w5"]])
             verify(preview.open)                                  // stays open for the other windows
@@ -343,6 +354,7 @@ Item {
             click(need(root, "previewTile-w5"))
             compare(args(mock, "activate"), [["w5"]])
             verify(!preview.open)
+            compare(mock.peekId, "")
         }
         function test_no_preview_for_idle_launcher() {
             var preview = need(root, "taskPreview"), tip = need(root, "tooltip"), t = task("pixel|gimp")
@@ -388,7 +400,13 @@ Item {
             verify(konsole.active)
             verify(!ff.active)
             mock.patchWindow("w3", { title: "vim panel.qml" })
-            compare(konsole.title, "vim panel.qml")
+            compare(konsole.title, "Konsole")
+            compare(konsole.windows[0].title, "vim panel.qml")
+            mock.taskbarEntries = mock.taskbarEntries.map(function (entry) {
+                return entry.key === "atlas|konsole" ? Object.assign({}, entry, { name: "Terminal Emulator" }) : entry
+            })
+            compare(task("atlas|konsole"), konsole)
+            compare(konsole.title, "Terminal Emulator")
             // A new entry appears, an old one goes.
             var list = mock.taskbarEntries.filter(function (e) { return e.key !== "forge|dolphin" })
             list.push(mock.entry("pixel", mock.cPixel, "krita", "krita.desktop", "Krita", false, []))

@@ -20,6 +20,25 @@ if(REMOTEWM_SANITIZE)
   target_link_options(remotewm_build_flags INTERFACE -fsanitize=${REMOTEWM_SANITIZE})
 endif()
 
+# LeakSanitizer uses a helper process to suspend threads at exit. Only the
+# integration-test executable gets this variant of the platform object.
+# Keep the regular worker, including in sanitizer builds, fully restricted.
+function(remotewm_worker_test_binary worker result)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND REMOTEWM_BUILD_TESTS AND
+     REMOTEWM_SANITIZE MATCHES "(^|,)(address|leak)(,|$)")
+    get_target_property(worker_dir ${worker} SOURCE_DIR)
+    get_target_property(worker_libs ${worker} LINK_LIBRARIES)
+    set(fixture ${worker}-lsan-test)
+    add_executable(${fixture} "${worker_dir}/main.cpp" "${PROJECT_SOURCE_DIR}/libs/base/src/platform.cpp")
+    target_link_libraries(${fixture} PRIVATE ${worker_libs})
+    target_compile_definitions(${fixture} PRIVATE REMOTEWM_LSAN_TEST_WORKER=1)
+    set_target_properties(${fixture} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
+    set(${result} ${fixture} PARENT_SCOPE)
+  else()
+    set(${result} ${worker} PARENT_SCOPE)
+  endif()
+endfunction()
+
 # remotewm_add_library(<module> SOURCES a.cpp ... [DEPS remotewm::base ...] [PRIVATE_DEPS ...])
 # Creates static lib remotewm_<module>, alias remotewm::<module>, public include dir ./include.
 function(remotewm_add_library module)

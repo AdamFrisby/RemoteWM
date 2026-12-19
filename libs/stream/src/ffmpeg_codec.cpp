@@ -12,9 +12,9 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
-#include <libavutil/pixdesc.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
 }
 
 #include <cstdlib>
@@ -292,8 +292,8 @@ public:
             AVFrame* src = frame_;
             if (frame_->format == kHardwareFormat) {
 #ifdef _WIN32
-                if (t.shareTexture && t.shareTexture(t.sink, frame_->data[0],
-                                                     reinterpret_cast<std::uintptr_t>(frame_->data[1]))) {
+                if (t.shareTexture &&
+                    t.shareTexture(t.sink, frame_->data[0], reinterpret_cast<std::uintptr_t>(frame_->data[1]))) {
                     res.convertNs += nowNs() - c0;
                     res.produced = true;
                     av_frame_unref(frame_);

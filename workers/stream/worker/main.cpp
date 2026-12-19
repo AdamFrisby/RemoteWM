@@ -20,6 +20,7 @@
 #include <windows.h>
 // after windows.h
 #include <timeapi.h>
+
 #include "shared_video_win.h"
 #endif
 
@@ -52,10 +53,10 @@
 #include "worker_control.pb.h"
 
 using namespace remotewm;
-namespace pb = remotewm::v1;
 namespace st = remotewm::stream;
 
 namespace {
+namespace pb = remotewm::v1;
 constexpr const char* kLog = "stream.worker";
 constexpr const char* kWorkerVersion = "0.1.0";
 // Not yet in common.proto (owned by core): the exact patch is in workers/stream/README.md ("Core integration").
@@ -804,8 +805,8 @@ void Engine::writeTiming(const st::FrameTiming& t) {
             << ",\"send_first\":" << t.firstSendNs << ",\"send_last\":" << t.lastSendNs
             << ",\"recv_first\":" << t.firstRecvNs << ",\"complete\":" << t.completeNs
             << ",\"decode_start\":" << t.decodeStartNs << ",\"decoded\":" << t.decodeDoneNs
-            << ",\"readback_ns\":" << t.readbackNs
-            << ",\"convert_ns\":" << t.convertNs << ",\"published\":" << t.publishNs << ",\"input_seq\":" << t.inputSeq
+            << ",\"readback_ns\":" << t.readbackNs << ",\"convert_ns\":" << t.convertNs
+            << ",\"published\":" << t.publishNs << ",\"input_seq\":" << t.inputSeq
             << ",\"input_inject\":" << t.inputInjectNs << "}\n";
     timing_.flush();
 }

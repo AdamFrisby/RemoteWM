@@ -178,6 +178,7 @@ message Session {
   bool host_clipboard_ready = 355;
   bool host_sound_ready = 356;
   bool process_playback = 357;
+  bool process_playback_only = 365;
   uint64 playback_window = 358;
   bool playback_source_failed = 359;
   bool can_receive_microphone = 360;

@@ -61,6 +61,7 @@ struct BackendCapabilities {
     bool appAudio = false;
     bool desktopChannel = false;
     bool processPlayback = false;
+    bool processPlaybackOnly = false;  // require an explicit window, never capture the desktop
     bool microphoneSink = false;
     bool webLinks = false;
     // Window requests that exist on this platform (the hello caps are derived from these).

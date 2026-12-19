@@ -271,25 +271,24 @@ TEST_F(DndFixture, DragOutOfARealQtSourcePullsTheFilesByteExact) {
     ASSERT_NE(source, 0u);
     const auto w = find("DragSource");
     ASSERT_TRUE(w);
-    // The user presses in the remote window and drags towards its right edge (through the agent, as the shell
-    // would), and the local pointer leaves the window frame with the button held. Now and then Qt's drag starts but
-    // never enters the agent's catch window (drag_out answers no_drag; seen ~1 in 4 gestures in CI and locally):
-    // release and redo the gesture, as a user would (the source reports an ignored drop, which is discarded).
-    // Any other answer fails.
+    // Move towards the right edge with the button held. Stop outside the 64px catch window centred at
+    // x=280 so mapping it and moving to x=280 causes a real crossing, even if Qt coalesces one-pixel nudges.
+    // Only retry no_drag after the source confirms that the previous gesture was ignored.
     const auto dragOutAt = [&](int y) -> std::string {
         std::string error;
         for (int attempt = 0; attempt < 4; ++attempt) {
             if (attempt > 0) {
-                (void)client_->sendPointer(source, {PointerInput::Action::ButtonUp, 280, y, 1});
-                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                if (resultOf(client_->sendPointer(source, {PointerInput::Action::ButtonUp, 280, y, 1})) != "ok")
+                    return "failed to release previous drag";
+                if (!until([&] { return slurp(report) == "result ignore\n"; }, 5000))
+                    return "previous drag did not finish as ignored: " + slurp(report);
                 fs::remove(report);
             }
             EXPECT_EQ(resultOf(client_->sendPointer(source, {PointerInput::Action::ButtonDown, 100, y, 1})), "ok");
-            for (int x = 110; x <= 280; x += 10) {
-                (void)client_->sendPointer(source, {PointerInput::Action::Move, x, y});
-                std::this_thread::sleep_for(std::chrono::milliseconds(15));
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            if (!client_->sendPointer(source, {PointerInput::Action::Move, 240, y}))
+                return "drag motion failed";
+            if (!until([&] { return fs::exists(report + ".active"); }, 5000))
+                return "Qt source did not enter the drag loop: " + slurp(report);
             auto out = client_->dragOut(source, {280, y}, 1);
             if (!out)
                 return "drag_out request failed";

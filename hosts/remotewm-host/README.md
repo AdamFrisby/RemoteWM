@@ -15,7 +15,7 @@ Plasma Wayland, ADR 0015) pair.
 | `common/tests/` | `FakeBackend` + end-to-end tests (enrol → mTLS tunnel → `seamless::AgentClient` v3 → engine) |
 | `windows/` | Win32 backend + `remotewm-host.exe` (install, enrol, tray, logs) |
 | `linux/` | KDE Plasma 6 Wayland (KWin) backend: `remotewm-wayland-agent` behind `remotewm-companion`, and the KWin capture `remotewm-stream-host` uses (ADR 0015, `linux/README.md`) |
-| `macos/` | ScreenCaptureKit / CGEvent / AX / NSWorkspace backend implementing the same interface; implemented, never run on a Mac yet (`macos/README.md`, `macos/VERIFY.md`) |
+| `macos/` | ScreenCaptureKit, CGEvent, Accessibility and NSWorkspace. [Native Host](macos/README.md) tested on macOS with a Windows controller for pairing, per-window capture and input. See the [verification checklist](macos/VERIFY.md). |
 | `tools/probe.cpp` | `remotewm-host-probe`: scriptable Linux controller used to verify real hosts (PNG evidence) |
 
 Shared with `remotewm-companion` (made portable for this): `apps/companion/common/tls.*` (Winsock), `apps/companion/server/state.*`

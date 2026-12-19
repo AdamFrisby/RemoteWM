@@ -193,6 +193,7 @@ Window {
                      : win.ep.freshness === "blocked" ? RemoteSurface.Blocked : RemoteSurface.Stale
             live: win.isLive
             localCursor: true          // remote cursor shape as the local pointer (zero latency)
+            windowCursorFallback: win.ownSurface
             cursorTarget: seamlessPointer
             Accessible.ignored: true
         }

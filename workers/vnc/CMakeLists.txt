@@ -43,6 +43,8 @@ if(REMOTEWM_BUILD_TESTS AND TARGET remotewm-vnc-worker AND TARGET remotewm::rfb_
   target_link_libraries(remotewm_vnc_worker_integration_tests PRIVATE remotewm::rfb remotewm::rfb_testserver remotewm::ipc remotewm::frame remotewm::vault_ipc
                         Qt6::Core Qt6::Network GTest::gtest remotewm::build_flags)
   add_test(NAME remotewm_vnc_worker_integration COMMAND remotewm_vnc_worker_integration_tests)
+  remotewm_worker_test_binary(remotewm-vnc-worker vnc_test_worker)
+  add_dependencies(remotewm_vnc_worker_integration_tests ${vnc_test_worker})
   set_tests_properties(remotewm_vnc_worker_integration PROPERTIES
-    ENVIRONMENT "REMOTEWM_VNC_WORKER_BIN=$<TARGET_FILE:remotewm-vnc-worker>" LABELS "integration" TIMEOUT 180)
+    ENVIRONMENT "REMOTEWM_VNC_WORKER_BIN=$<TARGET_FILE:${vnc_test_worker}>" LABELS "integration" TIMEOUT 180)
 endif()

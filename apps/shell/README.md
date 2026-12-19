@@ -73,6 +73,12 @@ Open **Settings** on the taskbar or search the command palette for the following
 | Clipboard history | Search up to 32 recent remote offers by machine, format, zone or time. The list omits sensitive offers, retains no text and clears on shield or disconnect. **Copy here** asks the broker for that exact item. Expired offers can no longer be fetched. |
 | Performance overlay | Show the focused window's age since the last local frame update and its stream tier. Render p95 and presentation counts cover all surfaces. Workers provide decode, drop, bandwidth and latency counters when available. Native stream also supplies the codec and latest frame intervals. |
 
+In **Settings → Appearance → Desktop wallpaper**, choose a local PNG, JPEG or BMP (up to 64 megapixels).
+**Fill** crops to each display and **Fit** shows the entire picture. **Restore default** brings back
+the theme background. The controller remembers the file location in its own preferences, so keep the
+image in place. This applies to all RemoteWM desktops on this computer and leaves each operating
+system's wallpaper alone.
+
 **Machines** shows connection details, identity review, wake and retry actions. A short reconnect keeps
 window positions for up to 30 seconds when the same window IDs return. The old surfaces and input targets
 are detached while the connection is down. For a locked machine, the sign-in action needs a native
@@ -83,6 +89,25 @@ catalogue and opens the launcher if none is found. Ctrl+Shift+Esc opens Machines
 environment may reserve these keys. To create a Windows or Linux desktop shortcut, right-click a launcher
 entry and choose **Create local desktop shortcut**. The shortcut calls the CLI beside the shell using the
 specific machine and catalogue IDs. Connect the machine first. Existing files are left untouched.
+
+Hover over a taskbar button, then move over a thumbnail or list entry to peek at the window at its
+desktop size. Moving away restores the previous view, including minimised windows. The keyboard stays
+with the active app until you click a preview. Taskbar labels use the machine's application catalogue
+when available. Individual previews keep their window titles.
+
+When you are the only controller, a newly opened foreground app or unowned modal dialog on the active
+machine can come forward, including a file manager's image viewer or a portal folder picker. Existing
+windows brought forward on the Host do not redirect your typing. Reconnects import windows quietly.
+When an unrelated window opens on another Host, its taskbar button pulses (or shows a steady highlight with
+reduced motion). A confirmation dialog belonging to the active window can take focus. A background
+dialog signals its parent application instead. A launch from this controller can focus one matching
+application window for 15 seconds, unless you resume typing or select another window first.
+
+Right-click a virtual desktop in the taskbar and select **Automatically tile windows**. You can also
+toggle this for the current desktop under **Settings → General**. Each monitor fills its own work area
+in opening order. The controller fits the app image into its tile without resizing the Host window.
+Dialogs, sticky and always-on-top windows float. Turn off tiling to restore floating placements and
+manual dragging, resizing and snapping. Dedicated whole-machine desktops keep their own layout.
 
 Hover over maximise to choose a snap position. Turn on snap suggestions to choose a second window after
 snapping left or right. Compact controls keep local minimise and move the other actions to the title-bar menu.
@@ -107,6 +132,19 @@ The shortcut depends on the host delivering the keys to RemoteWM. **Leader then 
 without minimising.
 
 ### Choose where shortcuts go
+
+The default Leader is **Ctrl+Space**. In **First-run setup → Choose your Leader key**, select
+**Tap Windows key** on Windows, or choose **Use another key** and tap Meta. Click **Next** to apply.
+Tap and release either Windows key, then press a command key such as P for the palette.
+Holding Meta with another key keeps the existing shortcut routing. The tap takes precedence over
+the launcher and the guest tap preference until you choose another Leader. A double tap passes
+Meta to the guest. This option works only while RemoteWM has focus and receives system keys.
+The global shortcut preference is retained for other Leaders.
+
+For a programmable keyboard, **Use another key** accepts standard F13 through F24 events.
+Extra buttons labelled G1 through G18 may send macros, ordinary shortcuts or vendor-specific
+events. Check the key shown during setup before choosing **Next**. Windows has no standard
+F25 through F30 virtual keys.
 
 In **Settings → Shortcuts**, click the destination next to any Desktop binding to switch between **RemoteWM**
 and **Guest**. Sending a tap of Meta to the guest is a separate option. Tiles already sends system shortcuts to

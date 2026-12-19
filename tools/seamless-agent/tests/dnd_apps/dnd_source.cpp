@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QTimer>
 #include <QUrl>
 #include <QWidget>
 
@@ -30,7 +31,18 @@ protected:
         auto* mime = new QMimeData;
         mime->setUrls(gUrls);
         drag->setMimeData(mime);
+        // The test needs to know when QDrag's nested event loop can process XDND motion.
+        // A stack timer cannot leak a delayed readiness signal into the next gesture.
+        QTimer ready;
+        ready.setSingleShot(true);
+        connect(&ready, &QTimer::timeout, this, [] {
+            QFile marker(gReport + QStringLiteral(".active"));
+            marker.open(QIODevice::WriteOnly);
+        });
+        ready.start(0);
         const Qt::DropAction a = drag->exec(Qt::CopyAction | Qt::MoveAction, Qt::CopyAction);
+        ready.stop();
+        QFile::remove(gReport + QStringLiteral(".active"));
         const char* name = a == Qt::CopyAction   ? "copy"
                            : a == Qt::MoveAction ? "move"
                            : a == Qt::LinkAction ? "link"

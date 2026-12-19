@@ -1,16 +1,17 @@
+#include "platform/open_with.h"
+
 #include <gtest/gtest.h>
 
 #include <QApplication>
 #include <QComboBox>
-#include <QDir>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 
 #include "fake_backend.h"
-#include "platform/open_with.h"
 #include "transfer_controller.h"
 
 namespace {
@@ -55,14 +56,16 @@ protected:
     void present(const QString& item) {
         chooser.present(OpenWith::commandFor(item));
         for (auto* w : QApplication::topLevelWidgets())
-            if (w->isVisible() && w->windowTitle() == "Open with RemoteWM") dialog = qobject_cast<QDialog*>(w);
+            if (w->isVisible() && w->windowTitle() == "Open with RemoteWM")
+                dialog = qobject_cast<QDialog*>(w);
         ASSERT_TRUE(dialog);
         targets = dialog->findChild<QComboBox*>();
         ASSERT_TRUE(targets);
         auto* buttons = dialog->findChild<QDialogButtonBox*>();
         ASSERT_TRUE(buttons);
         for (auto* b : buttons->buttons())
-            if (buttons->buttonRole(b) == QDialogButtonBox::ActionRole) send = qobject_cast<QPushButton*>(b);
+            if (buttons->buttonRole(b) == QDialogButtonBox::ActionRole)
+                send = qobject_cast<QPushButton*>(b);
         ASSERT_TRUE(send);
         EXPECT_FALSE(send->isEnabled());
         EXPECT_FALSE(send->isDefault());
@@ -76,8 +79,10 @@ TEST_F(OpenWithDialog, RegistersInUserApplicationsAndPreservesEditedEntries) {
     struct Restore {
         QByteArray prior = qgetenv("XDG_DATA_HOME");
         ~Restore() {
-            if (prior.isNull()) qunsetenv("XDG_DATA_HOME");
-            else qputenv("XDG_DATA_HOME", prior);
+            if (prior.isNull())
+                qunsetenv("XDG_DATA_HOME");
+            else
+                qputenv("XDG_DATA_HOME", prior);
         }
     } restore;
     qputenv("XDG_DATA_HOME", dir.path().toUtf8());

@@ -1734,10 +1734,12 @@ void Core::handleRequest(ClientState& c, const v1::ClientToCore& msg) {
         }
         // ---- fire-and-forget reports and input ----
         case R::kOpenWebLink:
-            if (c.subscribed && c.kind == v1::CLIENT_KIND_SHELL) openWebLink(msg.open_web_link());
+            if (c.subscribed && c.kind == v1::CLIENT_KIND_SHELL)
+                openWebLink(msg.open_web_link());
             return;
         case R::kMicrophoneSamples:
-            if (c.subscribed && c.kind == v1::CLIENT_KIND_SHELL) routeMicrophone(msg.microphone_samples());
+            if (c.subscribed && c.kind == v1::CLIENT_KIND_SHELL)
+                routeMicrophone(msg.microphone_samples());
             return;
         case R::kInput:
             routeInput(msg.input());

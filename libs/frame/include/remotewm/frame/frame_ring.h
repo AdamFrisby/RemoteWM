@@ -81,8 +81,8 @@
 #include <vector>
 
 #include "remotewm/base/ids.h"
-#include "remotewm/base/shared_texture.h"
 #include "remotewm/base/result.h"
+#include "remotewm/base/shared_texture.h"
 #include "remotewm/frame/dirty_rects.h"
 
 namespace remotewm::frame {
