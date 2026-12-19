@@ -9,6 +9,7 @@ import RemoteWM.Render
 Item {
     id: frame
     required property var item
+    required property point framePosition
     property point origin: Qt.point(0, 0)
     property size surfaceSize: Qt.size(0, 0)
     signal menuRequested(string windowId, real sx, real sy)   // surface coordinates
@@ -31,7 +32,7 @@ Item {
                                             : Theme.chrome("inactiveTitle", Qt.tint(Theme.surface1, Theme.alpha(host, 0.10)))
     readonly property color letterbox: Qt.tint(Theme.surface0, Theme.alpha(host, 0.22))
 
-    x: item.x - origin.x; y: item.y - origin.y
+    x: framePosition.x - origin.x; y: framePosition.y - origin.y
     width: item.w; height: item.h
     z: item.z
     visible: onThisDisplay && (item.visible === true || opacity > 0)
@@ -84,6 +85,7 @@ Item {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
             property point pressAt
+            property point lastAt
             property bool dragging: false
             onPressed: (mouse) => {
                 if (mouse.button === Qt.RightButton) { desktop.activate(item.id); var s = mapToItem(null, mouse.x, mouse.y); frame.menuRequested(item.id, s.x, s.y); return }
@@ -92,13 +94,14 @@ Item {
                 pressAt = frame.toDesktop(titleArea, mouse.x, mouse.y); dragging = false
             }
             onPositionChanged: (mouse) => {
-                if (!(mouse.buttons & Qt.LeftButton)) return
+                if (item.tiled || !(mouse.buttons & Qt.LeftButton)) return
                 var p = frame.toDesktop(titleArea, mouse.x, mouse.y)
                 if (!dragging) {
                     if (Math.abs(p.x - pressAt.x) < 4 && Math.abs(p.y - pressAt.y) < 4) return
                     dragging = true
                     desktop.beginDrag(item.id, pressAt.x, pressAt.y)
                 }
+                lastAt = p
                 desktop.dragTo(item.id, p.x, p.y)
             }
             onReleased: (mouse) => {
@@ -107,7 +110,7 @@ Item {
                 var p = frame.toDesktop(titleArea, mouse.x, mouse.y)
                 desktop.endDrag(item.id, p.x, p.y)
             }
-            onCanceled: if (dragging) { dragging = false; desktop.endDrag(item.id, pressAt.x, pressAt.y) }
+            onCanceled: if (dragging) { dragging = false; desktop.endDrag(item.id, lastAt.x, lastAt.y) }
             onDoubleClicked: (mouse) => { if (mouse.button === Qt.LeftButton) desktop.toggleMaximise(item.id) }
         }
 

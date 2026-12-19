@@ -1479,7 +1479,8 @@ void DesktopController::dragTo(const QString& id, qreal px, qreal py) {
     D::Window* w = m_model.find(str(id));
     if (!w)
         return;
-    if (m_dragReleases) {
+    const bool restoring = m_dragReleases;
+    if (restoring) {
         // Pulling a maximised or snapped window off its slot: it returns to its free size under the pointer.
         m_dragReleases = false;
         const Meta meta = m_meta.value(id);
@@ -1519,13 +1520,27 @@ void DesktopController::dragTo(const QString& id, qreal px, qreal py) {
                         {S("h"), edge->preview.h}});
     else
         setSnapPreview({});
-    publishGeometry(id);
+    if (restoring) {
+        publishGeometry(id);  // size, decorations and content mapping can change on restore
+    } else if (m_active) {
+        // Translate existing delegates without recomputing icons, endpoints or surface bindings.
+        const auto preview = [this](const D::Window& window) {
+            const auto f = m_model.frameRect(window);
+            m_rows.previewPosition(m_rows.indexOfId(qs(window.id)), QPoint(f.x, f.y));
+        };
+        preview(*w);
+        for (const auto& window : m_model.windows())
+            if (!window.parentId.empty())
+                preview(window);
+    }
 }
 
 void DesktopController::endDrag(const QString& id, qreal px, qreal py) {
     if (m_drag.id != id)
         return;
     const bool moved = m_drag.moved;
+    if (moved)
+        dragTo(id, px, py);  // release can be ahead of the last coalesced mouse move
     m_drag = {};
     const D::Window* w = m_model.find(str(id));
     if (!w) {

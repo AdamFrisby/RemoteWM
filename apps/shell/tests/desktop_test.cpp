@@ -1929,7 +1929,17 @@ TEST(DesktopUi, TitleBarDragMovesLocallyAndTheResizeGripSendsASharedCommand) {
     spin(30);
     const QVariantMap before = ui.row("dw-win-files");
     // Drag by the title bar (right of the host chip, left of the buttons).
-    Ui::drag(w, QPointF(1000 + 400, 200 + 16), QPointF(1000 + 400 - 250, 200 + 16 + 120));
+    Ui::mouse(w, QEvent::MouseButtonPress, {1400, 216});
+    Ui::mouse(w, QEvent::MouseMove, {1300, 256});
+    auto* frame = ui.frame(w, "dw-win-files");
+    ASSERT_TRUE(frame);
+    EXPECT_EQ(frame->position(), QPointF(900, 240));  // synchronous, before pumping events
+    EXPECT_EQ(frame->property("item").toMap().value("x").toInt(), 1000);
+    ui.desktop->syncNow();  // a backend refresh must not pull the window back
+    EXPECT_EQ(frame->position(), QPointF(900, 240));
+    Ui::mouse(w, QEvent::MouseMove, {1200, 316});
+    EXPECT_EQ(frame->position(), QPointF(800, 300));
+    Ui::mouse(w, QEvent::MouseButtonRelease, {1150, 336});  // last move was coalesced
     spin(30);
     EXPECT_EQ(ui.row("dw-win-files").value("x").toInt(), 750);
     EXPECT_EQ(ui.row("dw-win-files").value("y").toInt(), 320);
