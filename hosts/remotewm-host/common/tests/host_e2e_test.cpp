@@ -166,7 +166,7 @@ protected:
         tunnels.push_back(std::move(*t));
         clients.push_back(std::move(ac));
         AgentClient& ref = *clients.back();
-        EXPECT_TRUE(eventually([&] { return ref.state() == AgentConnectionState::Connected && ref.protocolVersion() == (withFiles ? 4 : 3); }));
+        EXPECT_TRUE(eventually([&] { return ref.state() == AgentConnectionState::Connected && ref.protocolVersion() == ((withFiles || fake.caps.desktopChannel) ? 4 : 3); }));
         return ref;
     }
     std::optional<RemoteWindow> window(AgentClient& c, RemoteWindowId id) {
@@ -208,6 +208,60 @@ protected:
     std::vector<AppEntry> lastApps;
     std::optional<WindowIcon> lastIcon;
 };
+
+TEST_F(HostE2E, NoAudioOrFilesByDefault) {
+    auto& c = connect("laptop", "laptop-1", &sinks.emplace_back());
+    EXPECT_EQ(c.protocolVersion(), 3);
+    EXPECT_FALSE(c.capabilities().desktopChannel);
+    EXPECT_FALSE(c.capabilities().processPlaybackOnly);
+    EXPECT_FALSE(c.sendDesktop({DesktopPacket::Subscribe, DesktopPacket::sound, {}, {}}));
+}
+
+class AppSoundSession : public HostE2E {
+public:
+    AppSoundSession() {
+        fake.caps.desktopChannel = fake.caps.processPlayback = fake.caps.processPlaybackOnly = true;
+    }
+};
+
+TEST_F(AppSoundSession, AppSoundWithoutFileSharingRequiresPermissionAndAnExplicitSource) {
+    using P = DesktopPacket;
+    auto& sink = sinks.emplace_back();
+    auto& c = connect("laptop", "laptop-1", &sink);
+    ASSERT_TRUE(eventually([&] { return c.capabilities().processPlaybackOnly; }));
+    EXPECT_FALSE(c.capabilities().transfer);
+    EXPECT_EQ(c.protocolVersion(), 4);
+    fake.playOnce = fake.appOnce = true;
+    auto received = [&](P::Kind kind, unsigned flags) {
+        return eventually([&] {
+            bool found = false;
+            for (const auto& e : c.drainEvents()) {
+                if (auto p = std::get_if<P>(&e)) {
+                    if (p->kind == P::Playback) { EXPECT_EQ(p->data, std::string(480, 'p')); }
+                    if (p->kind == kind && p->flags == flags) found = true;
+                }
+            }
+            return found;
+        });
+    };
+    ASSERT_TRUE(c.sendDesktop({P::Subscribe, P::sound, {}, {}}));
+    ASSERT_TRUE(received(P::Permissions, 0));
+    fake.sharing = P::sound;
+    ASSERT_TRUE(received(P::Permissions, P::sound));
+    EXPECT_TRUE(fake.appOnce.load());
+    ASSERT_TRUE(c.sendDesktop({P::SelectPlayback, 0, {}, "101"}));
+    ASSERT_TRUE(received(P::Playback, 0));
+    ASSERT_TRUE(c.sendDesktop({P::SelectPlayback, 0, {}, "0"}));
+    ASSERT_TRUE(received(P::PlaybackSelected, 1));
+    EXPECT_TRUE(fake.playOnce.load());
+    ASSERT_TRUE(c.sendDesktop({P::SelectPlayback, 0, {}, "102"}));  // no PID
+    ASSERT_TRUE(received(P::PlaybackSelected, 0));
+    fake.sharing = 0;
+    ASSERT_TRUE(received(P::Permissions, 0));
+    ASSERT_TRUE(c.sendDesktop({P::SelectPlayback, 0, {}, "101"}));
+    ASSERT_TRUE(received(P::PlaybackSelected, 0));
+    EXPECT_TRUE(fake.playOnce.load());
+}
 
 class FileSession : public HostE2E {
 public:

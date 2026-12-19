@@ -123,7 +123,9 @@ Result<KWinState> parseKWinState(std::string_view text) {
             w.role = str(e, "role");
             w.kind = str(e, "kind");
             w.transientFor = str(e, "transientFor");
-            const double pid = num(e, "pid");
+            // Process identifiers may exceed the coordinate limit. Never clamp to a different PID.
+            const auto field = e.find("pid");
+            const auto pid = field != e.end() && field->is_number_unsigned() ? field->get<std::uint64_t>() : 0;
             w.pid = pid > 0 && pid < 4194304 ? static_cast<std::uint32_t>(pid) : 0;
             w.frame = rect(e, "frame");
             w.client = rect(e, "client");

@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "app_playback.h"
 #include "apps.h"
 #include "icons.h"
 #include "remotewm/host/backend.h"
@@ -40,7 +41,10 @@ public:
     KWinBackend();
     ~KWinBackend() override;
     // Connects to KWin (Wayland + D-Bus) and loads the script. False + `error` when KWin is unreachable.
-    bool init(VirtualOutputPolicy policy, std::string& error);
+    bool init(VirtualOutputPolicy policy, std::string& error, bool shareAppAudio = false);
+    std::uint8_t sharingPermissions() const override;
+    std::string pollPlayback(bool) override;
+    std::string pollProcessPlayback(const seamless::RemoteWindow& w, bool& failed) override;
 
     std::string agentName() const override;
     host::BackendCapabilities capabilities() const override;
@@ -111,6 +115,7 @@ private:
 
     std::unique_ptr<kwin::WaylandClient> wl_;
     std::unique_ptr<kwin::PipeWireLoop> pw_;
+    std::unique_ptr<AppPlayback> playback_;
     std::unique_ptr<kwin::KWinBridge> bridge_;
     kwin::WindowIds ids_;
     std::map<seamless::RemoteWindowId, Capture> captures_;
