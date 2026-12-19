@@ -111,7 +111,7 @@ shell to disconnect all agent clients.
 |---|---|
 | Linux | RDP or VNC for a full desktop. The companion and agent add per-window streaming on X11 and KDE Plasma 6 Wayland. |
 | Windows | RDP and RemoteApp where configured. The optional RemoteWM Host adds console capture and per-window streaming. The optional Windows host service adds sign-in and unlock support. |
-| macOS | A native endpoint host is available as an experimental implementation. CI builds and smoke-tests the bundle, and interactive capture and input still need verification on a Mac. |
+| macOS | The native [Mac Host](hosts/remotewm-host/macos/README.md) has been tested on a Mac with the Windows controller. Pairing, reconnecting, live application windows and remote input worked. Application audio has passed synthetic tests. Live listening still needs verification. |
 
 See the [endpoint tiers](docs/adr/0011-endpoint-tiers-agentless-and-remotewm-host.md),
 [Plasma Wayland endpoint guide](docs/adr/0015-kde-plasma-wayland-endpoint.md), and

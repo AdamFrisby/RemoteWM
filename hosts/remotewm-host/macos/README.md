@@ -1,5 +1,11 @@
 # remotewm-host for macOS (experimental)
 
+The signed Host has been tested on a Mac with the native Windows controller. Pairing, reconnecting,
+live per-window video and remote input worked. Updates signed with the same development identity
+retained pairing, Accessibility and Screen & System Audio Recording access in this test.
+Application audio passed synthetic sample and filter checks. Live listening and interaction with
+protected system prompts remain unverified.
+
 Implements `hosts/remotewm-host/common/include/remotewm/host/backend.h` (`HostBackend`) and links the portable core
 (`remotewm::host_core`: `AgentEngine`, `CaptureManager`, `HostCompanionServer`) exactly like `../windows/`. Public APIs
 only (design §31.5). See ADR 0011 for the original design.
