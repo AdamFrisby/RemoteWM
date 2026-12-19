@@ -52,10 +52,10 @@
 #include "worker_control.pb.h"
 
 using namespace remotewm;
-namespace pb = remotewm::v1;
 namespace st = remotewm::stream;
 
 namespace {
+namespace pb = remotewm::v1;
 constexpr const char* kLog = "stream.worker";
 constexpr const char* kWorkerVersion = "0.1.0";
 // Not yet in common.proto (owned by core): the exact patch is in workers/stream/README.md ("Core integration").

@@ -56,6 +56,7 @@ The `remotewm-win64` artifact from the [Windows controller workflow](https://git
 contains the per-user x64 installer, `remotewm-setup.exe`. The unsigned
 installer may trigger a SmartScreen warning. See the [Windows packaging guide](packaging/windows/README.md) and
 [controller build instructions](docs/testing/windows-controller.md).
+Developers can also [build the controller directly on Windows with MSYS2 CLANG64](docs/testing/windows-controller.md#native-windows-developer-build).
 
 ### Connect your first machine
 
