@@ -284,6 +284,68 @@ TEST(MacWindowModel, Classification) {
     EXPECT_EQ(classify(tiny, 7, true).cls, WindowClass::Skip);
 }
 
+struct MacAuxiliaryTest : testing::Test {
+    std::vector<CgWindow> cg{2};
+    std::vector<AxWindowInfo> ax;
+
+    void SetUp() override {
+        cg[0].pid = cg[1].pid = 42;
+        cg[0].onscreen = cg[1].onscreen = true;
+        cg[0].bounds = {5, 10, 66, 20};
+        cg[1].bounds = {0, 0, 700, 500};
+        ax.push_back({cg[1].bounds, "Document", false, true});
+    }
+
+    auto hidden(bool complete = true) const { return auxiliaryWindows(cg, ax, matchAxToCg(ax, cg), complete); }
+};
+
+TEST_F(MacAuxiliaryTest, RequiresCompleteEnumerationAndExactPointSize) {
+    EXPECT_EQ(hidden(), std::vector<std::size_t>{0});
+    EXPECT_TRUE(hidden(false).empty());
+    cg[0].bounds.w = 65;
+    EXPECT_TRUE(hidden().empty());
+    cg[0].bounds = {5, 10, 66, 21};
+    EXPECT_TRUE(hidden().empty());
+    cg[0].bounds = {5, 10, 66, 20};
+    cg[0].layer = kLevelModalPanel;
+    EXPECT_TRUE(hidden().empty());
+    cg[0].layer = kLevelFloating;
+    EXPECT_TRUE(hidden().empty());
+}
+
+TEST_F(MacAuxiliaryTest, PreservesSmallPanelsAndAmbiguousMatches) {
+    ax.push_back({cg[0].bounds, "Panel", false, false});
+    cg.push_back(cg[0]);  // only one can match, but either could be the genuine panel
+    EXPECT_TRUE(hidden().empty());
+    cg.pop_back();
+    ax.back().frame.x += 10;
+    cg[0].name = "Panel";
+    EXPECT_TRUE(hidden().empty());  // even a title-only match protects the panel
+}
+
+TEST_F(MacAuxiliaryTest, RequiresVisibleStandardPeerWithMatchingFrameAndOwner) {
+    cg[1].pid++;
+    EXPECT_TRUE(hidden().empty());
+    cg[1].pid--;
+    cg[1].onscreen = false;
+    EXPECT_TRUE(hidden().empty());
+    cg[1].onscreen = true;
+    cg[1].alpha = 0;
+    EXPECT_TRUE(hidden().empty());
+    cg[1].alpha = 1;
+    ax[0].minimised = true;
+    EXPECT_TRUE(hidden().empty());
+    ax[0].minimised = false;
+    ax[0].standard = false;
+    EXPECT_TRUE(hidden().empty());
+    ax[0].standard = true;
+    cg[1].name = ax[0].title;
+    ax[0].frame.x += 10;
+    EXPECT_TRUE(hidden().empty());
+    ax.clear();
+    EXPECT_TRUE(hidden().empty());
+}
+
 TEST(MacWindowModel, MatchesAxWindowsByFrameAndTitle) {
     std::vector<CgWindow> cg(3);
     cg[0].bounds = {0, 0, 500, 400};

@@ -152,6 +152,7 @@ struct MacBackend::Impl {
         CfPtr focused;
         std::uint64_t refreshedAt = 0, seenAt = 0;
         std::uint32_t cgSignature = 0;
+        bool framesComplete = false;
         bool dirty = true;
         bool observerFailed = false;
         std::uint64_t observerRetryAt = 0;
@@ -291,6 +292,7 @@ struct MacBackend::Impl {
     }
 
     void refreshAx(pid_t pid, AppAx& a, std::uint64_t now) {
+        a.framesComplete = false;
         a.windows.clear();
         a.focused.reset();
         a.refreshedAt = now;
@@ -306,6 +308,7 @@ struct MacBackend::Impl {
                             (__bridge NSString*)kAXTitleAttribute, (__bridge NSString*)kAXMinimizedAttribute,
                             (__bridge NSString*)kAXSubroleAttribute, (__bridge NSString*)kAXModalAttribute,
                             (__bridge NSString*)kAxFullScreen ];
+        bool validFrames = true;
         const CFIndex n = std::min<CFIndex>(CFArrayGetCount(arr), 256);
         for (CFIndex i = 0; i < n; ++i) {
             auto el = static_cast<AXUIElementRef>(const_cast<void*>(CFArrayGetValueAtIndex(arr, i)));
@@ -318,14 +321,19 @@ struct MacBackend::Impl {
             CGPoint p{};
             CGSize s{};
             if (!axPoint(CFArrayGetValueAtIndex(values, 0), p) || !axSize(CFArrayGetValueAtIndex(values, 1), s)) continue;
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(s.width) || !std::isfinite(s.height) ||
+                s.width <= 0 || s.height <= 0) validFrames = false;
             w.info.frame = RectD{p.x, p.y, s.width, s.height};
             w.info.title = cfString(CFArrayGetValueAtIndex(values, 2));
             w.info.minimised = cfBool(CFArrayGetValueAtIndex(values, 3));
             w.subrole = cfString(CFArrayGetValueAtIndex(values, 4));
             w.modal = cfBool(CFArrayGetValueAtIndex(values, 5));
             w.fullscreen = cfBool(CFArrayGetValueAtIndex(values, 6));
+            w.info.standard = !w.modal && w.subrole == toStd((__bridge NSString*)kAXStandardWindowSubrole);
             a.windows.push_back(std::move(w));
         }
+        // Failed reads and the 256-window cap must both disable auxiliary filtering.
+        a.framesComplete = validFrames && a.windows.size() == static_cast<std::size_t>(CFArrayGetCount(arr));
         (void)pid;
     }
 
@@ -665,6 +673,7 @@ DesktopSnapshot MacBackend::snapshot() {
         }
         // AX per process: refreshed when its observer said so, its CG windows changed, or every 2 s.
         std::map<std::size_t, std::pair<pid_t, std::size_t>> axOf;  // CG index -> (pid, AX window index)
+        std::vector<bool> auxiliary(all.size());
         if (axOk) {
             for (auto& [pid, idx] : byPid) {
                 auto& a = d.apps[pid];
@@ -686,6 +695,7 @@ DesktopSnapshot MacBackend::snapshot() {
                 std::vector<AxWindowInfo> infos;
                 for (const auto& w : a.windows) infos.push_back(w.info);
                 const auto match = matchAxToCg(infos, cgs);
+                for (auto k : auxiliaryWindows(cgs, infos, match, a.framesComplete)) auxiliary[idx[k]] = true;
                 for (std::size_t k = 0; k < match.size(); ++k)
                     if (match[k]) axOf[idx[*match[k]]] = {pid, k};
             }
@@ -708,7 +718,7 @@ DesktopSnapshot MacBackend::snapshot() {
         for (int pass = 0; pass < 2; ++pass) {
             for (std::size_t i = 0; i < all.size(); ++i) {
                 const CgWindow& cg = all[i];
-                if (!byPid.contains(cg.pid)) continue;
+                if (auxiliary[i] || !byPid.contains(cg.pid)) continue;
                 auto am = axOf.find(i);
                 const Impl::AxWin* axw = am != axOf.end() ? &d.apps[am->second.first].windows[am->second.second] : nullptr;
                 std::optional<bool> matched;

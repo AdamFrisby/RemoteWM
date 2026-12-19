@@ -127,6 +127,33 @@ std::vector<std::optional<std::size_t>> matchAxToCg(const std::vector<AxWindowIn
     return out;
 }
 
+std::vector<std::size_t> auxiliaryWindows(const std::vector<CgWindow>& cg, const std::vector<AxWindowInfo>& ax,
+                                          const std::vector<std::optional<std::size_t>>& matches, bool complete) {
+    // macOS can expose a separate 66 x 20 point surface alongside each standard window.
+    // A title-only match is insufficient evidence of a visible parent. Check every AX
+    // frame for the small window too, since one-to-one matching can consume duplicates.
+    if (!complete || ax.size() != matches.size()) return {};
+    std::vector<std::size_t> result;
+    for (std::size_t i = 0; i < cg.size(); ++i) {
+        const auto& w = cg[i];
+        if (w.layer != kLevelNormal || !w.onscreen || w.bounds.w != 66 || w.bounds.h != 20) continue;
+        bool hasStandard = false;
+        for (std::size_t j = 0; j < ax.size(); ++j) {
+            if (matches[j] == i || sameFrame(ax[j].frame, w.bounds)) {
+                hasStandard = false;
+                break;
+            }
+            if (!ax[j].standard || ax[j].minimised || !matches[j]) continue;
+            const auto& peer = cg[*matches[j]];
+            if (peer.pid == w.pid && peer.layer == kLevelNormal && peer.onscreen && peer.alpha > 0 &&
+                peer.bounds.w > w.bounds.w && peer.bounds.h > w.bounds.h && sameFrame(ax[j].frame, peer.bounds))
+                hasStandard = true;
+        }
+        if (hasStandard) result.push_back(i);
+    }
+    return result;
+}
+
 std::optional<CgWindow> hitTest(const std::vector<CgWindow>& frontToBack, PointD p, std::int32_t ownPid) {
     for (const CgWindow& w : frontToBack) {
         if (w.pid == ownPid || w.alpha <= 0.01 || !w.onscreen) continue;

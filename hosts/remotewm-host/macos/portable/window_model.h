@@ -89,11 +89,16 @@ struct AxWindowInfo {
     RectD frame;           // AXPosition + AXSize, global points
     std::string title;     // AXTitle
     bool minimised = false;
+    bool standard = false;  // non-modal AXStandardWindow
 };
 // For each AX window of a process (same order as `ax`), the index into `cg` (windows of the same process) it was
 // matched to, or nullopt. Greedy and one-to-one: frame within 1 pt AND equal title, then frame alone, then title
 // alone (minimised windows keep their last frame in both APIs, but be safe).
 std::vector<std::optional<std::size_t>> matchAxToCg(const std::vector<AxWindowInfo>& ax, const std::vector<CgWindow>& cg);
+
+// Per-process CG indices of auxiliary surfaces. Keep every window if AX geometry is incomplete.
+std::vector<std::size_t> auxiliaryWindows(const std::vector<CgWindow>& cg, const std::vector<AxWindowInfo>& ax,
+                                          const std::vector<std::optional<std::size_t>>& matches, bool complete);
 
 // The topmost window at a point (front-to-back list as CGWindowListCopyWindowInfo returns it), ignoring `ownPid`,
 // transparent windows and the menu bar / Dock / status levels. nullopt = the desktop.
