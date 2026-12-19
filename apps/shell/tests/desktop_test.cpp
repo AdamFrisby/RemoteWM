@@ -2061,6 +2061,84 @@ TEST(DesktopUi, OneDesktopSurfacePerDisplayWithTheWindowsAndATaskbar) {
     EXPECT_EQ(shot.size(), QSize(1920 + 1280, 1080));
 }
 
+TEST(DesktopUi, TitleTintPreservesHostIdentityAndHighContrast) {
+    const auto desk = topology({kFullHd});
+    Ui ui(desk);
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    ui.desktop->activate("dw-forge-editor");
+    auto* frame = ui.frame(ui.windows->windowForDisplay(0), "dw-forge-editor");
+    auto* theme = ui.engine.singletonInstance<QObject*>("RemoteWM.Shell", "Theme");
+    ASSERT_TRUE(frame && theme);
+    const auto original = frame->property("titleBg").value<QColor>();
+    const auto host = frame->property("host");
+    theme->setProperty("chromeColours", QVariantMap{{"activeTitle", "#ff0000"}});
+    const auto tint = frame->property("titleBg").value<QColor>();
+    EXPECT_NE(tint, original);
+    EXPECT_GT(tint.red(), tint.blue());
+    EXPECT_EQ(frame->property("host"), host);
+    theme->setProperty("highContrast", true);
+    EXPECT_EQ(frame->property("titleBg").value<QColor>(), original);
+}
+
+TEST(DesktopUi, WallpaperClearsUnderShieldAndTiledInputMapsToSourcePixels) {
+    QTemporaryDir dir;
+    QImage image(16, 16, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    const QString path = dir.filePath("test.png");
+    ASSERT_TRUE(image.save(path));
+    const auto desk = topology({kFullHd});
+    Ui ui(desk);
+    ASSERT_TRUE(ui.settings.setWallpaper(path));
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    auto* w = ui.windows->windowForDisplay(0);
+    auto* wallpaper = Ui::named(w->contentItem(), "desktopWallpaper");
+    ASSERT_TRUE(wallpaper);
+    EXPECT_EQ(wallpaper->property("source").toUrl(), QUrl::fromLocalFile(path));
+    ui.desktop->setDesktopTiled(0, true);
+    spin(80);
+    const auto row = ui.row("dw-forge-editor");
+    ASSERT_LT(row.value("scale").toDouble(), 1);
+    const QPointF mid(row.value("contentX").toInt() + row.value("contentW").toInt() * 0.5,
+                      row.value("contentY").toInt() + row.value("contentH").toInt() * 0.5);
+    Ui::mouse(w, QEvent::MouseButtonPress, mid);
+    Ui::mouse(w, QEvent::MouseButtonRelease, mid);
+    EXPECT_EQ(ui.shell.targetWindowId(), "dw-forge-editor");
+    EXPECT_NEAR(ui.backend.lastPointer().x(), 520, 2);
+    EXPECT_NEAR(ui.backend.lastPointer().y(), 330, 2);
+    ASSERT_TRUE(ui.backend.invokeCommand("security.shield", {{"enabled", true}}));
+    spin(20);
+    EXPECT_TRUE(wallpaper->property("source").toUrl().isEmpty());
+}
+
+TEST(DesktopUi, PeekTemporarilyShowsMinimisedWindowWithoutActivation) {
+    const auto desk = topology({kFullHd});
+    Ui ui(desk);
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    auto* w = ui.windows->windowForDisplay(0);
+    const QString id = "dw-win-files";
+    ui.desktop->minimise(id);
+    ui.desktop->activate("dw-forge-term");
+    auto* target = ui.frame(w, id);
+    auto* active = ui.frame(w, "dw-forge-term");
+    ASSERT_TRUE(target && active);
+    const auto z = target->z();
+    EXPECT_FALSE(target->isVisible());
+    ui.desktop->setPeekId(id);
+    EXPECT_TRUE(target->isVisible());
+    EXPECT_GT(target->z(), active->z());
+    EXPECT_EQ(target->scale(), 1);
+    EXPECT_EQ(ui.backend.windowTier(id), "visible");
+    EXPECT_EQ(ui.shell.targetWindowId(), "dw-forge-term");
+    ui.desktop->setPeekId({});
+    EXPECT_FALSE(target->isVisible());
+    EXPECT_EQ(target->z(), z);
+    EXPECT_EQ(ui.backend.windowTier(id), "hidden");
+    EXPECT_EQ(ui.shell.targetWindowId(), "dw-forge-term");
+}
+
 TEST(DesktopUi, FallbackTaskbarWorksWithoutThePanel) {
     const L::Topology desk = topology({kFullHd});
     Ui ui(desk);

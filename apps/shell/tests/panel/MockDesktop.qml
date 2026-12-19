@@ -4,6 +4,7 @@ import QtQuick
 // Every call is recorded in `calls`; a few calls also update the mock state so the views can be exercised live.
 QtObject {
     id: mock
+    property string peekId: ""
     property string iconBase: ""                 // e.g. "image://mockicon/" in the gallery; "" = no icons
     property var calls: []
     function record(name, args) { calls.push({ name: name, args: args }) }

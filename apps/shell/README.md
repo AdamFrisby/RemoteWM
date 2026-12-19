@@ -90,6 +90,25 @@ environment may reserve these keys. To create a Windows or Linux desktop shortcu
 entry and choose **Create local desktop shortcut**. The shortcut calls the CLI beside the shell using the
 specific machine and catalogue IDs. Connect the machine first. Existing files are left untouched.
 
+Hover over a taskbar button, then move over a thumbnail or list entry to peek at the window at its
+desktop size. Moving away restores the previous view, including minimised windows. The keyboard stays
+with the active app until you click a preview. Taskbar labels use the machine's application catalogue
+when available. Individual previews keep their window titles.
+
+When you are the only controller, a newly opened foreground app or unowned modal dialog on the active
+machine can come forward, including a file manager's image viewer or a portal folder picker. Existing
+windows brought forward on the Host do not redirect your typing. Reconnects import windows quietly.
+When an unrelated window opens on another Host, its taskbar button pulses (or shows a steady highlight with
+reduced motion). A confirmation dialog belonging to the active window can take focus. A background
+dialog signals its parent application instead. A launch from this controller can focus one matching
+application window for 15 seconds, unless you resume typing or select another window first.
+
+Right-click a virtual desktop in the taskbar and select **Automatically tile windows**. You can also
+toggle this for the current desktop under **Settings → General**. Each monitor fills its own work area
+in opening order. The controller fits the app image into its tile without resizing the Host window.
+Dialogs, sticky and always-on-top windows float. Turn off tiling to restore floating placements and
+manual dragging, resizing and snapping. Dedicated whole-machine desktops keep their own layout.
+
 Hover over maximise to choose a snap position. Turn on snap suggestions to choose a second window after
 snapping left or right. Compact controls keep local minimise and move the other actions to the title-bar menu.
 On Windows Hosts that advertise app audio control, this menu can also mute or unmute the window's process

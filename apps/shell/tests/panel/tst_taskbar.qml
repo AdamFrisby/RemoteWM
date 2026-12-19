@@ -338,6 +338,14 @@ Item {
             verify(bar.hoverPopupOpen)
             compare(preview.entry.key, "forge|code")
             compare(preview.windows.map(function (w) { return w.id }), ["w4", "w5", "w6"])
+            var first = need(root, "previewTile-w4"), next = need(root, "previewTile-w5")
+            mouseMove(first, 50, 60)
+            tryCompare(mock, "peekId", "w4")
+            mouseMove(next, 50, 60)
+            tryCompare(mock, "peekId", "w5")
+            compare(args(mock, "activate"), [])
+            mouseMove(t, t.width / 2, t.height / 2)
+            tryCompare(mock, "peekId", "")
             click(need(root, "previewClose-w5"))
             compare(args(mock, "close"), [["w5"]])
             verify(preview.open)                                  // stays open for the other windows
@@ -346,6 +354,7 @@ Item {
             click(need(root, "previewTile-w5"))
             compare(args(mock, "activate"), [["w5"]])
             verify(!preview.open)
+            compare(mock.peekId, "")
         }
         function test_no_preview_for_idle_launcher() {
             var preview = need(root, "taskPreview"), tip = need(root, "tooltip"), t = task("pixel|gimp")

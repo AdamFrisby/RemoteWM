@@ -16,6 +16,7 @@ Item {
 
     readonly property color host: item.hostColor || Theme.idle
     readonly property bool active: item.active === true
+    readonly property bool peeking: desktop.peekId === item.id
     readonly property bool popup: item.popup === true
     readonly property bool compact: desktop.settings.compactChrome === true ||
         (desktop.settings.preferNativeControls && (ep.os === "windows" || ep.windowsHost === true) &&
@@ -34,12 +35,12 @@ Item {
 
     x: framePosition.x - origin.x; y: framePosition.y - origin.y
     width: item.w; height: item.h
-    z: item.z
-    visible: onThisDisplay && (item.visible === true || opacity > 0)
-    opacity: item.visible === true ? 1 : 0
-    scale: item.minimised ? 0.8 : 1
+    z: peeking ? 1000000 : item.z
+    visible: onThisDisplay && (peeking || item.visible === true || opacity > 0)
+    opacity: peeking || item.visible === true ? 1 : 0
+    scale: item.minimised && !peeking ? 0.8 : 1
     transformOrigin: desktop.settings.taskbarPosition === "top" ? Item.Top : Item.Bottom
-    enabled: item.visible === true
+    enabled: item.visible === true && !peeking
     Behavior on opacity { enabled: Theme.motion && !frame.popup && !headless && item.minimised; NumberAnimation { duration: 110 } }
     Behavior on scale { enabled: Theme.motion && !frame.popup && !headless; NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
 
