@@ -547,6 +547,26 @@ TEST(MacCatalogue, IdsCategoriesAndDeduplication) {
 
 // ---- host model -------------------------------------------------------------------------------------------------
 
+TEST(MacHostModel, SetupDistinguishesPendingFromRestart) {
+    EXPECT_EQ(grantState(false, false, false), GrantState::Missing);
+    EXPECT_EQ(grantState(false, false, true), GrantState::Pending);
+    EXPECT_EQ(grantState(true, false, true), GrantState::Restart);
+    EXPECT_EQ(grantState(true, true, false), GrantState::Granted);
+    EXPECT_EQ(grantState(false, true, false), GrantState::Missing);
+    EXPECT_FALSE(ready({true, true}, {true, false}));
+    EXPECT_TRUE(ready({true, true}, {true, true}));
+}
+
+TEST(MacHostModel, RevocationAndCaptureDenialStopWorkImmediately) {
+    const Permissions both{true, true};
+    EXPECT_EQ(usablePermissions(both, {}, false), Permissions{});
+    EXPECT_EQ(usablePermissions(both, both, false), both);
+    EXPECT_EQ(usablePermissions({false, true}, both, false), (Permissions{false, true}));
+    EXPECT_EQ(usablePermissions({true, false}, both, false), (Permissions{true, false}));
+    EXPECT_EQ(usablePermissions(both, both, true), (Permissions{false, true}));
+    EXPECT_FALSE(ready({false, true}, both));
+}
+
 TEST(MacHostModel, StatisticsArithmetic) {
     VmPages vm;
     vm.internal = 1000;

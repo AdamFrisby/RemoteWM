@@ -108,7 +108,7 @@ pid_t frontmostPid() { return NSWorkspace.sharedWorkspace.frontmostApplication.p
 struct MacBackend::Impl {
     MacBackend* self = nullptr;
     pid_t ownPid = ::getpid();
-    Permissions perm;
+    Permissions perm, lastObserved;
     std::unique_ptr<StatusUi> ui;
     MacAppCatalogue catalogue;
     SckCapture capture;
@@ -132,7 +132,7 @@ struct MacBackend::Impl {
     std::uint64_t wakePostedAt = 0;
     std::map<int, bool> registered;  // fd -> write filter registered
     std::vector<id> workspaceTokens;
-    std::uint64_t lastWindowPoll = 0, lastPermPoll = 0, permChangedAt = 0;
+    std::uint64_t lastWindowPoll = 0, lastPermPoll = 0;
     std::uint32_t windowSignature = 0;
 
     // per process
@@ -340,7 +340,7 @@ struct MacBackend::Impl {
 
     // ---- window requests ----
     WinRec* rec(const RemoteWindow& w, std::string& err, bool needAx = true) {
-        if (needAx && !perm.accessibility) {
+        if (needAx && (!perm.accessibility || !AXIsProcessTrusted())) {
             err = kAccessibilityRequired;
             return nullptr;
         }
@@ -442,7 +442,7 @@ MacBackend::~MacBackend() {
 
 bool MacBackend::init(std::string& error) {
     Impl& d = *d_;
-    d.perm = permAtStart_ = currentPermissions();
+    d.lastObserved = d.perm = permAtStart_ = currentPermissions();
     log::info(kLog, "permissions", {{"screen_recording", d.perm.screenRecording}, {"accessibility", d.perm.accessibility}});
     // A private event source: our synthetic events do not merge with the local user's modifier state, and local
     // hardware events are not suppressed after each injected event (the default is 0.25 s).
@@ -501,11 +501,12 @@ bool MacBackend::init(std::string& error) {
 
     StatusUi::Callbacks cb;
     cb.quit = [this] { requestQuit(); };
+    cb.refresh = [this] { d_->lastPermPoll = 0; };
     cb.restart = [this] { requestRestart(); };
     cb.enrolText = [this] { return enrolHandler_ ? enrolHandler_() : std::string(); };
     cb.logFolder = [] { return logDir().string(); };
     d.ui = std::make_unique<StatusUi>(std::move(cb));
-    d.ui->create();
+    d.ui->create(permAtStart_);
     if (!d.perm.screenRecording || !d.perm.accessibility) d.ui->showPermissions();
     return true;
 }
@@ -629,19 +630,21 @@ void MacBackend::wait(std::span<const WaitSocket> sockets, int timeoutMs) {
     if (now >= d.lastPermPoll + kPermissionPollMs) {
         d.lastPermPoll = now;
         Permissions p = currentPermissions();
-        if (d.ui) d.ui->permissionsChanged(p, permAtStart_);
-        d.perm.accessibility = p.accessibility;  // AX works (or stops) right away; capture needs a restart
-        if (!(p == permAtStart_)) {
-            if (d.permChangedAt == 0) d.permChangedAt = now;
-            else if (now >= d.permChangedAt + 1500) {
-                log::info(kLog, "permissions.changed", {{"screen_recording", p.screenRecording}, {"accessibility", p.accessibility}});
-                requestRestart();
-            }
-        } else {
-            d.permChangedAt = 0;
+        const bool denied = d.capture.permissionDenied();
+        if (denied) p.screenRecording = false;
+        const Permissions usable = usablePermissions(p, permAtStart_, denied);
+        if (d.perm.screenRecording && !usable.screenRecording) d.capture.stopAll();
+        if (d.perm.accessibility && !usable.accessibility) {
+            releaseKeys();
+            releaseButtons();
         }
-        if (d.capture.permissionDenied() && permAtStart_.screenRecording)
-            log::warn(kLog, "capture.declined", {{"hint", "Screen Recording permission was revoked or needs re-approval"}});
+        if (d.perm != usable) changed_ = true;
+        d.perm = usable;
+        if (p != d.lastObserved) {
+            log::info(kLog, "permissions.changed", {{"screen_recording", p.screenRecording}, {"accessibility", p.accessibility}});
+            d.lastObserved = p;
+        }
+        if (d.ui) d.ui->permissionsChanged(p, permAtStart_);
         d.catalogue.refresh();
     }
 }
@@ -988,13 +991,14 @@ HostStats MacBackend::hostStats() {
 // ---- capture ------------------------------------------------------------------------------------------------------
 
 std::optional<CapturedWindow> MacBackend::captureWindow(const RemoteWindow& w) {
-    if (!permAtStart_.screenRecording) return std::nullopt;
+    if (!d_->perm.screenRecording || d_->capture.permissionDenied()) return std::nullopt;
     auto it = d_->wins.find(static_cast<std::uint32_t>(w.id));
     if (it == d_->wins.end() || it->second.minimised) return std::nullopt;
     return d_->capture.capture(static_cast<std::uint32_t>(w.id), Size{w.rect.w, w.rect.h}, monotonicMs());
 }
 
 std::optional<CursorImage> MacBackend::cursorImage(std::uint32_t knownSerial) {
+    if (!d_->perm.screenRecording || d_->capture.permissionDenied()) return std::nullopt;
     @autoreleasepool {
         // https://developer.apple.com/documentation/appkit/nscursor/1527062-currentsystemcursor
         NSCursor* c = NSCursor.currentSystemCursor;
@@ -1031,7 +1035,7 @@ std::string MacBackend::pointer(const RemoteWindow& w, const PointerInput& in) {
     std::string err;
     Impl::WinRec* r = d.rec(w, err, false);
     if (!r) return err;
-    if (!permAtStart_.accessibility || !d.perm.accessibility) return kAccessibilityRequired;  // CGEventPost needs it
+    if (!d.perm.accessibility || !AXIsProcessTrusted()) return kAccessibilityRequired;  // CGEventPost needs it
     using A = PointerInput::Action;
     const std::int32_t x = std::clamp(in.x, 0, std::max(0, w.rect.w - 1)), y = std::clamp(in.y, 0, std::max(0, w.rect.h - 1));
     const PointD g = d.mapper.toGlobal(w.rect.x + x, w.rect.y + y);
@@ -1092,7 +1096,7 @@ std::string MacBackend::key(const RemoteWindow& w, const KeyInput& in) {
     std::string err;
     Impl::WinRec* r = d.rec(w, err, false);
     if (!r) return err;
-    if (!permAtStart_.accessibility || !d.perm.accessibility) return kAccessibilityRequired;
+    if (!d.perm.accessibility || !AXIsProcessTrusted()) return kAccessibilityRequired;
     if (!in.down) {
         for (const KeyEvent& e : d.planner.release(in).events) d.postKey(e);
         return {};

@@ -29,6 +29,19 @@ struct Permissions {
     bool accessibility = false;    // AXIsProcessTrusted(): window actions, AX metadata, CGEventPost input
     bool operator==(const Permissions&) const = default;
 };
+// The running engine negotiates capabilities once. A new grant can require a
+// restart, but a revoked permission must stop work in the current process.
+enum class GrantState { Missing, Pending, Restart, Granted };
+constexpr GrantState grantState(bool now, bool startup, bool requested) {
+    if (!now) return requested ? GrantState::Pending : GrantState::Missing;
+    return startup ? GrantState::Granted : GrantState::Restart;
+}
+constexpr bool ready(Permissions now, Permissions startup) {
+    return now.screenRecording && now.accessibility && startup.screenRecording && startup.accessibility;
+}
+constexpr Permissions usablePermissions(Permissions now, Permissions startup, bool captureDenied) {
+    return {now.screenRecording && startup.screenRecording && !captureDenied, now.accessibility && startup.accessibility};
+}
 // hello_ack "reason" texts (BackendCapabilities::captureUnavailable / inputUnavailable).
 std::string captureUnavailableReason(const Permissions& p);
 std::string inputUnavailableReason(const Permissions& p);

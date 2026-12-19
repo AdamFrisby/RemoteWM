@@ -1,8 +1,8 @@
-# remotewm-host for macOS (implemented, UNVERIFIED)
+# remotewm-host for macOS (experimental)
 
 Implements `hosts/remotewm-host/common/include/remotewm/host/backend.h` (`HostBackend`) and links the portable core
 (`remotewm::host_core`: `AgentEngine`, `CaptureManager`, `HostCompanionServer`) exactly like `../windows/`. Public APIs
-only (design §31.5). **It has never been compiled or run**: there is no Mac on the development host (ADR 0011).
+only (design §31.5). See ADR 0011 for the original design.
 The platform-free logic is unit-tested on Linux; everything else is checked by `VERIFY.md` on a real Mac and by the
 manual CI job `.github/workflows/macos-host.yml` (compile + tests only, no GUI session).
 
@@ -14,7 +14,7 @@ manual CI job `.github/workflows/macos-host.yml` (compile + tests only, no GUI s
 | `src/keyboard_layout.*` | `TISInputSource` + `UCKeyTranslate` → `LayoutMap` |
 | `src/app_catalogue.*` | bundle scan, icons, launch by id |
 | `src/status_ui.*` | menu bar status item, on-screen indicator, notifications, permissions window |
-| `src/main.mm` | CLI verbs (same as `remotewm-host.exe`), install / login item, run loop, restart on permission change |
+| `src/main.mm` | CLI verbs (same as `remotewm-host.exe`), install / login item, run loop, user-initiated restart after setup |
 | `bundle/` | `Info.plist.in` (`LSUIElement`, `LSMinimumSystemVersion` 13.0, `NSScreenCaptureUsageDescription`), hardened-runtime entitlements |
 | `build.sh` | configure + build on a Mac (Homebrew deps, deployment target 13.0) |
 | `ci/` | **stopgap** Darwin shim for Linux-only calls in other modules (see "Needed elsewhere") |
@@ -55,9 +55,12 @@ send Super+C (a controller-side mapping, not the agent's).
 | Screen Recording | window pixels, window titles from CoreGraphics, cursor | `per_window_pixels` / `cursor` not offered; hello_ack `reason` starts with `screen_recording_permission_required` |
 | Accessibility | window actions, AX metadata (minimised windows, focus, subrole), `CGEventPost` input | input not offered (`accessibility_permission_required`); window requests answer `accessibility_required` |
 
-The engine reads capabilities once, so remotewm-host restarts itself (`execv`) when the permission state differs from the
-one it started with (Accessibility takes effect immediately; Screen Recording only for a new process — the
-permissions window has a "Restart RemoteWM Host" button). Grants belong to the code signature: see VERIFY.md "Signing".
+The engine negotiates capabilities at startup. The Permissions window refreshes on activation and every two
+seconds. Each missing permission starts with **Request Access**, then offers **Open System Settings**. Use
+**Reveal in Finder** to identify this exact copy. After granting both permissions, use **Restart RemoteWM Host**
+once if needed. The button remains available even if macOS still reports a denial. The Host does not relaunch
+automatically when a switch changes. A revoked permission stops the corresponding functionality.
+See [Signing](VERIFY.md#2-signing-do-this-before-granting-permissions) before updating a local installation.
 
 ## Install, files, CLI
 

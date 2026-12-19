@@ -1,6 +1,6 @@
 # remotewm-host for macOS — first-run verification checklist
 
-Nothing in `hosts/remotewm-host/macos/src` has been compiled or run (no Mac on the development host). Work through this
+Work through this
 list on a real Mac, in order, and record each result (✓ / ✗ + log excerpt) in the commit that fixes what fails. It
 mirrors what was verified for Windows 11 (`git show f9dbabf`): enrolment over the mTLS tunnel, window list, capture
 (PNG evidence), input, window actions, catalogue + launch, stats, awareness UI, install / uninstall.
@@ -55,14 +55,20 @@ entry: remove it with "–" and add the new one). For a stable development ident
 Always start the app through Launch Services (`open ~/Applications/RemoteWM\ Host.app`, the login item, or Finder): when
 the executable is started from Terminal, macOS attributes the permission requests to **Terminal**.
 
-1. The menu bar shows **RemoteWM**. The *RemoteWM Host – permissions* window opens with both permissions "✗ Not granted".
-   Menu: "Permissions… (action needed)".
-2. Click *Request Access* under Accessibility → the system prompt; *Open System Settings* → enable RemoteWM Host.
-   Within ~4 s the log shows `permissions.changed` and `restart.requested`; the app restarts by itself (status item
-   blinks out and back).
-3. Click *Request Access* under Screen Recording → the system prompt (macOS 15: "…would like to record this
-   computer's screen and audio"); enable RemoteWM Host in Settings; macOS offers "Quit & Reopen" — either that or the
-   window's *Restart RemoteWM Host*. After the restart both show "✓ Granted"; the menu says "Permissions…".
+1. Open **RemoteWM → Permissions**. Confirm the displayed location and use **Reveal in Finder** to check the copy.
+2. Click **Request Access** for Accessibility and Screen Recording. Approve each in **Privacy & Security**.
+   On macOS 27 the panes are **Device Control and Data Access** and **Screen & System Audio Recording**.
+   If macOS has already asked, use **Open System Settings** on that row. Verify each change on return or
+   within two seconds. The Host should stay running between grants.
+3. Choose **Restart RemoteWM Host** once when both are approved, even if a cached denial persists. If macOS
+   already performed **Quit & Reopen**, skip a second restart when both permissions are active. Verify the
+   setup window is gone and that **RemoteWM → Permissions** still opens for inspection.
+
+   **If access is still denied after switching from ad-hoc to Apple Development signing**, an enabled
+   switch may belong to the old copy. Use **Reveal in Finder** to identify the running app. In the affected
+   privacy pane only, remove the stale RemoteWM Host entry with **–**, add that exact app with **+**, and
+   enable it. Restart the Host once after both grants are enabled. **Quit & Reopen** counts as that restart.
+
 4. Negative check (before granting, or after revoking with `tccutil reset ScreenCapture <bundle id>`): a controller's
    hello_ack reason contains `screen_recording_permission_required` and frames are not offered; window requests
    answer `accessibility_required` when Accessibility is missing. Log line `permissions` shows the state at start.
