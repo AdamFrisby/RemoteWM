@@ -46,7 +46,8 @@ target_link_libraries(remotewm_kwin PUBLIC remotewm::base remotewm::seamless Pkg
 # Binaries find the protocol library next to them (bin/../lib) or in the build tree.
 set_target_properties(remotewm_kwin PROPERTIES INTERFACE_LINK_OPTIONS "-Wl,-rpath,\$ORIGIN/../lib")
 
-remotewm_add_test(remotewm_kwin_tests SOURCES tests/key_planner_test.cpp tests/window_model_test.cpp DEPS remotewm::kwin)
+remotewm_add_test(remotewm_kwin_tests SOURCES tests/key_planner_test.cpp tests/window_model_test.cpp
+  tests/app_playback_test.cpp DEPS remotewm::kwin)
 
 # Verification tool for a real KWin session (capture to PNG, typing, virtual outputs); never shipped.
 add_executable(remotewm-kwin-probe tools/kwin_probe.cpp)
@@ -59,7 +60,7 @@ if(NOT TARGET Qt6::Gui)
   return()
 endif()
 set(REMOTEWM_AGENT_DIR "${PROJECT_SOURCE_DIR}/tools/seamless-agent")
-add_library(remotewm_wayland_agent_core STATIC agent/kwin_backend.cpp agent/icons.cpp
+add_library(remotewm_wayland_agent_core STATIC agent/kwin_backend.cpp agent/app_playback.cpp agent/icons.cpp
   ${REMOTEWM_AGENT_DIR}/apps.cpp ${REMOTEWM_AGENT_DIR}/image.cpp ${REMOTEWM_AGENT_DIR}/stats.cpp)
 set_target_properties(remotewm_wayland_agent_core PROPERTIES AUTOMOC OFF)
 target_include_directories(remotewm_wayland_agent_core PUBLIC agent ${REMOTEWM_AGENT_DIR})
