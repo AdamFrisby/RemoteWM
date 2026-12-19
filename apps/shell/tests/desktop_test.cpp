@@ -384,6 +384,64 @@ TEST(Desktop, FrameSettingsPersistAcrossModeChanges) {
     EXPECT_EQ(r.desktop->settings().value("preferNativeControls"), false);
 }
 
+TEST(Desktop, TilingReflowsLocallyAndRestoresFloatingFrames) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {1300, 600});
+    r.backend.addDesktopWindow("b", "mac", 12, {700, 600});
+    r.sync();
+    const QRect a = r.frame("a"), b = r.frame("b");
+    ASSERT_FALSE(r.row("a").value("tiled").toBool());
+    r.backend.log.clear();
+    r.desktop->setDesktopTiled(0, true);
+    const int h = 1080 - kBar;
+    EXPECT_EQ(r.frame("a"), QRect(0, 0, 960, h));
+    EXPECT_EQ(r.frame("b"), QRect(960, 0, 960, h));
+    EXPECT_LT(r.row("a").value("scale").toDouble(), 1);
+    r.desktop->activate("a");
+    EXPECT_EQ(r.frame("a"), QRect(0, 0, 960, h));
+    r.backend.addDesktopWindow("c", "forge", 13, {600, 400});
+    r.sync();
+    EXPECT_EQ(r.frame("c"), QRect(0, h / 2, 1920, h / 2));
+    r.desktop->minimise("c");
+    EXPECT_EQ(r.frame("a"), QRect(0, 0, 960, h));
+    r.backend.addDesktopWindow("dlg", "forge", 14, {300, 200}, {{"parentId", "a"}, {"modal", true}});
+    r.sync();
+    EXPECT_FALSE(r.row("dlg").value("tiled").toBool());
+    EXPECT_EQ(r.frame("dlg").center().x(), r.frame("a").center().x());
+    r.desktop->addDesktop();
+    r.desktop->moveWindowToDesktop("b", 1);
+    EXPECT_EQ(r.frame("a"), QRect(0, 0, 1920, h));
+    EXPECT_EQ(r.frame("b"), b);
+    r.desktop->setDesktopTiled(0, false);
+    EXPECT_EQ(r.frame("a"), a);
+    EXPECT_TRUE(r.sizes().isEmpty());
+}
+
+TEST(Desktop, TilingIsPerDisplayAndFollowsTheSavedDesktop) {
+    Rig r(topology({kFullHd, QRect(1920, 0, 900, 1600)}));
+    r.backend.addDesktopWindow("a", "forge", 11, {600, 400});
+    r.backend.addDesktopWindow("b", "forge", 12, {500, 300});
+    r.backend.addDesktopWindow("c", "mac", 13, {500, 300});
+    r.sync();
+    r.desktop->moveWindow("b", 1950, 100);
+    r.desktop->moveWindow("c", 1950, 800);
+    r.desktop->addDesktop();
+    r.desktop->setDesktopTiled(0, true);
+    EXPECT_EQ(r.frame("a"), r.desktop->workArea(0).toRect());
+    EXPECT_EQ(r.frame("b"), QRect(1920, 0, 900, (1600 - kBar) / 2));
+    EXPECT_EQ(r.frame("c").top(), r.frame("b").bottom() + 1);
+    r.desktop->renameDesktop(0, "Build");
+    r.desktop->moveDesktop(0, 1);
+    r.desktop->flushPersistence();
+    r.shell.setMode("tiles");
+    r.shell.setMode("desktop");
+    r.sync();
+    ASSERT_EQ(r.desktop->desktops().size(), 2);
+    EXPECT_FALSE(r.desktop->desktops()[0].toMap().value("tiled").toBool());
+    EXPECT_EQ(r.desktop->desktops()[1].toMap().value("name"), "Build");
+    EXPECT_TRUE(r.desktop->desktops()[1].toMap().value("tiled").toBool());
+}
+
 TEST(Desktop, MovingAFrameIsLocalOnly) {
     Rig r;
     r.backend.addDesktopWindow("a", "forge", 11, {800, 600});

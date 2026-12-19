@@ -45,12 +45,14 @@ struct Window {
     // ADR 0011: the whole remote desktop of an agentless endpoint, filling the work area of its display on that
     // endpoint's own virtual desktop (undecorated, never moved / snapped / resized locally).
     bool fill = false;
+    std::optional<Rect> tile{};  // controller-only override, leaves the floating placement intact
 };
 
 struct VirtualDesktop {
     std::string name;
     std::string
         endpointId{};  // ADR 0011: non-empty = this desktop IS that endpoint's remote desktop (no other windows)
+    bool tiled = false;
     friend bool operator==(const VirtualDesktop&, const VirtualDesktop&) = default;
 };
 
@@ -138,6 +140,8 @@ public:
     bool isRemoteDesktop(int index) const;
     bool removeDesktop(int index);  // its windows move to the neighbour; the last desktop cannot be removed
     bool renameDesktop(int index, std::string name);
+    bool setTiled(int index, bool enabled);
+    void arrangeTiles();
     bool moveDesktop(int from, int to);  // reorder; windows stay on "their" desktop
     // Transients follow. Refused onto an endpoint's remote desktop (it shows one machine's screen), and for a fill
     // window (it lives on its own endpoint desktop).

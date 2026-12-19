@@ -178,6 +178,9 @@ Item {
         }
         function test_pager_menu_rename_and_remove() {
             var menu = need(root, "barMenu")
+            click(need(root, "pagerCell-1"), Qt.RightButton)
+            runMenu(menu, "Automatically tile windows")
+            compare(args(mock, "setDesktopTiled"), [[1, true]])
             click(need(root, "pagerCell-2"), Qt.RightButton)
             verify(menu.open)
             runMenu(menu, "Remove desktop")

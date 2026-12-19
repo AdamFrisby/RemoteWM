@@ -217,6 +217,7 @@ QtObject {
     function addDesktop() { record("addDesktop", []); desktops = desktops.concat([{ index: desktops.length, name: "", windowCount: 0 }]) }
     function removeDesktop(i) { record("removeDesktop", [i]) }
     function renameDesktop(i, name) { record("renameDesktop", [i, name]) }
+    function setDesktopTiled(i, enabled) { record("setDesktopTiled", [i, enabled]) }
     function moveWindowToDesktop(id, i) { record("moveWindowToDesktop", [id, i]) }
 
     property bool followActivation: true

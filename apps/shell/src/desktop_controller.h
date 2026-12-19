@@ -142,6 +142,7 @@ public:
     Q_INVOKABLE void addDesktop();
     Q_INVOKABLE void removeDesktop(int index);
     Q_INVOKABLE void renameDesktop(int index, const QString& name);
+    Q_INVOKABLE void setDesktopTiled(int index, bool enabled);
     Q_INVOKABLE void moveWindowToDesktop(const QString& id, int index);
     // ---- contract: task bar, launcher ----
     Q_INVOKABLE void pin(const QString& endpointId, const QString& appId);

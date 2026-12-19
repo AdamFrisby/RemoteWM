@@ -696,7 +696,9 @@ void DesktopController::syncWindows() {
             const std::string wid = w.id;
             m_model.add(std::move(w));
             m_meta.insert(id, meta);
-            const bool mayApply = D::mayApplyStoredSize(ctx.onlyClient, false);
+            const bool tiled = d.desktop >= 0 && d.desktop < ctx.desktopCount &&
+                               m_model.desktops()[static_cast<std::size_t>(d.desktop)].tiled;
+            const bool mayApply = !tiled && D::mayApplyStoredSize(ctx.onlyClient, false);
             if (d.snap != D::SnapSlot::None) {
                 const D::GeometryRequest req = m_model.snapTo(wid, d.snap, d.display);
                 if (D::Window* placed = m_model.find(wid))
@@ -708,13 +710,13 @@ void DesktopController::syncWindows() {
                     else
                         m_withheld.insert(id, QSize(req.size.w, req.size.h));
                 }
-            } else if (d.requestSize && !d.maximised) {
+            } else if (d.requestSize && !d.maximised && !tiled) {
                 const D::Size outer = m_model.frameMetrics().outer(*d.requestSize);
                 const D::GeometryRequest req = m_model.resizeTo(wid, {d.pos.x, d.pos.y, outer.w, outer.h});
                 if (req.ok && req.resize)
                     sendSize(id, S("resize"), QSize(req.size.w, req.size.h));
                 m_meta[id].normalSize = QSize(req.size.w, req.size.h);
-            } else if (d.sizeWithheld && !d.maximised) {
+            } else if ((d.sizeWithheld || (tiled && d.requestSize)) && !d.maximised) {
                 m_withheld.insert(id, QSize(d.storedSize.w, d.storedSize.h));
             }
             if (d.maximised && !shared.maximised) {
@@ -827,6 +829,7 @@ QVariantMap DesktopController::windowRow(const D::Window& w, int z) const {
                        {S("audioProcess"), src.value(S("audioProcess")).toUInt()},
                        {S("iconUrl"), windowIconUrl(id, endpointId, meta.appId)},
                        {S("desktop"), w.desktop},
+                       {S("tiled"), w.tile.has_value()},
                        {S("minimised"), w.minimised},
                        {S("maximised"), w.shared.maximised},
                        {S("fullscreen"), w.shared.fullscreen},
@@ -982,6 +985,7 @@ void DesktopController::publish() {
         const D::VirtualDesktop& vd = m_model.desktops()[i];
         QVariantMap d{{S("index"), static_cast<int>(i)},
                       {S("name"), qs(vd.name)},
+                      {S("tiled"), vd.tiled},
                       {S("windowCount"), m_model.windowCount(static_cast<int>(i))},
                       {S("remote"), !vd.endpointId.empty()}};
         if (!vd.endpointId.empty()) {
@@ -1107,6 +1111,8 @@ QVariantMap DesktopController::stateDocument() const {
     QVariantList desktops, pinned;
     for (const D::VirtualDesktop& d : m_model.desktops()) {
         QVariantMap m{{S("name"), qs(d.name)}};
+        if (d.tiled)
+            m.insert(S("tiled"), true);
         if (!d.endpointId.empty())
             m.insert(S("endpointId"), qs(d.endpointId));
         desktops.push_back(m);
@@ -1146,7 +1152,7 @@ void DesktopController::loadState() {
         const QString name = v.toMap().value(S("name")).toString().left(64);
         const QString ep = v.toMap().value(S("endpointId")).toString().left(64);
         if (!name.isEmpty() && desktops.size() < static_cast<std::size_t>(D::WindowModel::kMaxDesktops))
-            desktops.push_back({str(name), str(ep)});
+            desktops.push_back({str(name), str(ep), ep.isEmpty() && v.toMap().value(S("tiled")).toBool()});
     }
     m_endpointViews.clear();
     const QVariantMap views = doc.value(S("endpointViews")).toMap();
@@ -1394,7 +1400,7 @@ void DesktopController::moveWindow(const QString& id, qreal x, qreal y) {
 
 void DesktopController::snap(const QString& id, const QString& slotName) {
     const D::Window* w = m_model.find(str(id));
-    if (!w || w->popup)
+    if (!w || w->popup || w->tile)
         return;
     if (slotName == S("maximised")) {
         maximise(id, true);
@@ -1456,7 +1462,7 @@ void DesktopController::setSnapPreview(const QVariantMap& p) {
 
 void DesktopController::beginDrag(const QString& id, qreal px, qreal py) {
     const D::Window* w = m_model.find(str(id));
-    if (!w || w->popup || w->shared.fullscreen)
+    if (!w || w->popup || w->tile || w->shared.fullscreen)
         return;
     m_model.activate(w->id);
     const D::Rect before = m_model.frameRect(*w);
@@ -1550,7 +1556,7 @@ void DesktopController::endDrag(const QString& id, qreal px, qreal py) {
 
 void DesktopController::beginResize(const QString& id, int edges) {
     const D::Window* w = m_model.find(str(id));
-    if (!w || w->popup || w->shared.maximised || w->shared.fullscreen)
+    if (!w || w->popup || w->tile || w->shared.maximised || w->shared.fullscreen)
         return;
     m_model.activate(w->id);
     m_resize = {id, m_model.frameRect(*w), static_cast<unsigned>(edges) & 15u, QSize()};
@@ -1623,6 +1629,13 @@ void DesktopController::removeDesktop(int index) {
     for (const D::Window& w : m_model.windows())
         if (m_meta.value(qs(w.id)).placed)
             m_dirtyPlacements.insert(qs(w.id));
+    scheduleStateSave();
+    publish();
+}
+
+void DesktopController::setDesktopTiled(int index, bool enabled) {
+    if (!m_model.setTiled(index, enabled))
+        return;
     scheduleStateSave();
     publish();
 }
@@ -2193,7 +2206,7 @@ void DesktopController::windowAction(const QString& id, const QString& action, c
         setEndpointView(qs(w->endpointId), arg.toString());
     else if (action == S("endpointDesktop"))
         setEndpointView(arg.toString(), endpointView(arg.toString()) == S("desktop") ? S("off") : S("desktop"));
-    else if (action == S("move") || action == S("resize")) {
+    else if ((action == S("move") || action == S("resize")) && !w->tile) {
         activate(id);
         setKeyboardMode(action);
     }
@@ -2801,7 +2814,7 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
             return false;
         emit windowMenuRequested(win);
     } else if (id == S("desktop.window.move") || id == S("desktop.window.resize")) {
-        if (!needWindow() || w->shared.maximised)
+        if (!needWindow() || w->shared.maximised || w->tile)
             return false;
         activate(win);
         setKeyboardMode(id.endsWith(S("move")) ? S("move") : S("resize"));
@@ -2846,7 +2859,9 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
         if (index < 0 || index >= n || w->popup || w->fill)
             return false;
         const D::Display& to = m_model.displays()[static_cast<std::size_t>(index)];
-        if (w->snap != D::SnapSlot::None) {
+        if (w->tile) {
+            m_model.find(w->id)->display = to.id;
+        } else if (w->snap != D::SnapSlot::None) {
             requestGeometry(win, m_model.snapTo(w->id, w->snap, to.id));
         } else if (w->shared.maximised) {
             m_model.find(w->id)->display = to.id;

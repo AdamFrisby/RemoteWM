@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <utility>
 
 namespace remotewm::desktop {
@@ -226,6 +227,8 @@ Rect WindowModel::frameRect(const Window& w) const {
     }
     if (w.shared.maximised)
         return workArea(w.display);
+    if (w.tile)
+        return *w.tile;
     if (w.snap != SnapSlot::None)
         return snapRect(w.snap, workArea(w.display));
     const Size outer = m_metrics.outer(w.pendingSize ? *w.pendingSize : w.shared.size);
@@ -251,7 +254,7 @@ Presentation WindowModel::presentation(const Window& w) const {
         return p;
     }
     const Rect area = contentRect(w);
-    if (w.fill)
+    if (w.fill || w.tile)
         return fitContent(w.shared.size, area, true);
     if (!w.shared.maximised && !w.shared.fullscreen && w.snap == SnapSlot::None) {
         // A free window shows its pixels 1:1 from the top-left corner; while a local resize is pending the frame
@@ -690,6 +693,46 @@ bool WindowModel::removeDesktop(int index) {
         activateNext();
     }
     return true;
+}
+
+bool WindowModel::setTiled(int index, bool enabled) {
+    if (index < 0 || index >= static_cast<int>(m_desktops.size()) || isRemoteDesktop(index) ||
+        m_desktops[index].tiled == enabled)
+        return false;
+    m_desktops[index].tiled = enabled;
+    return true;
+}
+
+void WindowModel::arrangeTiles() {
+    // Creation order is stable when focus and stacking change. Each display has its own work area.
+    std::map<std::pair<int, int>, std::vector<Window*>> groups;
+    for (auto& w : m_windows) {
+        w.tile.reset();
+        if (w.desktop < 0 || w.desktop >= static_cast<int>(m_desktops.size()) || !m_desktops[w.desktop].tiled ||
+            w.fill || w.popup || !w.parentId.empty() || w.modal || w.minimised || w.sticky || w.alwaysOnTop ||
+            w.shared.maximised || w.shared.fullscreen)
+            continue;
+        groups[{w.desktop, w.display}].push_back(&w);
+    }
+    for (auto& [key, windows] : groups) {
+        const auto area = workArea(key.second);
+        const int count = static_cast<int>(windows.size());
+        const bool portrait = area.h > area.w;
+        const int width = portrait ? area.h : area.w, height = portrait ? area.w : area.h;
+        const int columns = static_cast<int>(std::ceil(std::sqrt(count)));
+        const int rows = (count + columns - 1) / columns;
+        int next = 0;
+        for (int row = 0; row < rows; ++row) {
+            const int n = count / rows + (row < count % rows);
+            const int y = height * row / rows, bottom = height * (row + 1) / rows;
+            for (int col = 0; col < n; ++col) {
+                const int x = width * col / n, right = width * (col + 1) / n;
+                const Rect tile = portrait ? Rect{area.x + y, area.y + x, bottom - y, right - x}
+                                           : Rect{area.x + x, area.y + y, right - x, bottom - y};
+                windows[next++]->tile = tile;
+            }
+        }
+    }
 }
 
 bool WindowModel::renameDesktop(int index, std::string name) {

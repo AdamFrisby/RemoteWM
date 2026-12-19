@@ -262,6 +262,13 @@ FocusScope {
                     Toggle { label: "Global Leader shortcut"; checked: settings.globalLeader; onToggled: settings.globalLeader = !checked }
                     Toggle { label: "Focus tiles on hover"; checked: settings.hoverFocus; onToggled: settings.hoverFocus = !checked }
                     Toggle { label: "Switch windows across desktops"; checked: !!desktop.settings.switcherAllDesktops; onToggled: desktop.setSetting("switcherAllDesktops", !checked) }
+                    Toggle {
+                        readonly property var current: desktop.desktops[desktop.currentDesktop] || ({})
+                        label: "Automatically tile windows on this desktop"
+                        enabled: !current.remote
+                        checked: !!current.tiled
+                        onToggled: desktop.setDesktopTiled(desktop.currentDesktop, !checked)
+                    }
                     Toggle { label: "Allow pasting this computer’s clipboard into remote apps"; checked: settings.localClipboardOffers; onToggled: settings.localClipboardOffers = !checked }
                     Toggle { label: "Performance overlay"; checked: !!desktop.settings.performance; onToggled: desktop.setSetting("performance", !checked) }
                     Toggle { label: "Use nearest-neighbour scaling"; checked: !!desktop.settings.nearestSampling; onToggled: desktop.setSetting("nearestSampling", !checked) }

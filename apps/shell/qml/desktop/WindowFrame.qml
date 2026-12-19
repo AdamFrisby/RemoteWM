@@ -48,7 +48,7 @@ Item {
 
     // ---- shadow (a few translucent layers: no effects needed, works with the software renderer) ----
     Repeater {
-        model: frame.decorated && !frame.maximised && item.snap === "" ? 4 : 0
+        model: frame.decorated && !frame.maximised && !item.tiled && item.snap === "" ? 4 : 0
         Rectangle {
             required property int index
             x: -2 - index * 3; y: 1 - index * 2
@@ -301,7 +301,7 @@ Item {
 
     Timer {
         interval: 420
-        running: maximiseButton.hovered && !frame.maximised
+        running: maximiseButton.hovered && !frame.maximised && !item.tiled
         onTriggered: snapPanel.visible = true
     }
     Timer {
@@ -341,7 +341,7 @@ Item {
         id: gripArea
         property int edges: 0
         property point start
-        visible: frame.decorated && !frame.maximised
+        visible: frame.decorated && !frame.maximised && !item.tiled
         hoverEnabled: true
         cursorShape: edges === 1 || edges === 2 ? Qt.SizeHorCursor : edges === 4 || edges === 8 ? Qt.SizeVerCursor
                    : edges === 5 || edges === 10 ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor

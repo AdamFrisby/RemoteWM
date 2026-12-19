@@ -168,6 +168,7 @@ FocusScope {
         barMenu.popup(item, [
             { type: "header", text: "Desktop " + (index + 1) + (row && row.name ? " · " + row.name : "") },
             { text: "Switch to this desktop", glyph: "→", enabled: index !== d.currentDesktop, run: function () { d.switchDesktop(index) } },
+            { text: "Automatically tile windows", checked: !!row.tiled, enabled: !row.remote, run: function () { d.setDesktopTiled(index, !row.tiled) } },
             { text: "Rename…", glyph: "✎", run: function () { renamePopup.openFor(item, index, row ? row.name || "" : "") } },
             { text: "Add desktop", glyph: "+", run: function () { d.addDesktop() } },
             { type: "separator" },
