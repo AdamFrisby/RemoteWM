@@ -886,6 +886,29 @@ TEST(Desktop, VirtualDesktops) {
     EXPECT_EQ(doc.value("current").toInt(), 1);
 }
 
+TEST(Desktop, OngoingChangesAreSavedBeforeIdle) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {640, 480});
+    r.sync();
+    r.desktop->flushPersistence();
+    r.desktop->setSaveDeadlineMs(60);
+    r.backend.desktopStates.clear();
+    r.backend.placements.clear();
+    for (int i = 0; i < 12; ++i) {
+        r.desktop->renameDesktop(0, QString::number(i));
+        r.desktop->moveWindow("a", 100 + i, 200);
+        spin(10);
+    }
+    EXPECT_FALSE(r.backend.desktopStates.isEmpty());
+    EXPECT_FALSE(r.backend.placements.isEmpty());
+    spin(100);
+    const auto doc = r.backend.desktopStates.value(r.desktop->topologyFingerprint());
+    ASSERT_FALSE(doc.value("desktops").toList().isEmpty());
+    EXPECT_EQ(doc.value("desktops").toList().first().toMap().value("name"), "11");
+    ASSERT_FALSE(r.backend.placements.isEmpty());
+    EXPECT_EQ(r.backend.placements.last().toMap().value("x").toInt(), 111);
+}
+
 TEST(Desktop, PlacementIsRestoredFromHistoryAndSavedOnChange) {
     Rig r(topology({kFullHd}), false);
     const QString ep = FakeBackend::endpointId("forge");

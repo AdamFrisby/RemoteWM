@@ -230,6 +230,10 @@ DesktopController::DesktopController(ShellBackend* backend, WorkspaceController*
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(600);
     connect(&m_saveTimer, &QTimer::timeout, this, &DesktopController::flushPersistence);
+    // Continuous edits can postpone the idle save, but never restart this deadline.
+    m_saveDeadline.setSingleShot(true);
+    m_saveDeadline.setInterval(5000);
+    connect(&m_saveDeadline, &QTimer::timeout, this, &DesktopController::flushPersistence);
     m_resizeTimer.setSingleShot(true);
     m_resizeTimer.setInterval(50);
     connect(&m_resizeTimer, &QTimer::timeout, this, [this] {
@@ -1195,7 +1199,7 @@ void DesktopController::loadState() {
 
 void DesktopController::schedulePlacementSave(const QString& id) {
     m_dirtyPlacements.insert(id);
-    m_saveTimer.start();
+    scheduleSave();
 }
 
 void DesktopController::savePlacement(const QString& id) {
@@ -1242,6 +1246,7 @@ void DesktopController::savePlacement(const QString& id) {
 
 void DesktopController::flushPersistence() {
     m_saveTimer.stop();
+    m_saveDeadline.stop();
     if (!m_storeReady) {  // nothing was read yet: nothing of ours may replace what is stored
         m_dirtyPlacements.clear();
         m_stateDirty = false;

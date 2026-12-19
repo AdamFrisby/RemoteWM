@@ -227,6 +227,7 @@ public:
     QString topologyFingerprint() const { return m_topology; }
     void flushPersistence();  // write pending placement / desktop-state saves now (tests, shutdown)
     void setSaveDelayMs(int ms) { m_saveTimer.setInterval(ms); }
+    void setSaveDeadlineMs(int ms) { m_saveDeadline.setInterval(ms); }
 
 signals:
     void taskbarEntriesChanged();
@@ -289,9 +290,14 @@ private:
     void applyActivation();
     void reportTiers();
     void loadState();
+    void scheduleSave() {
+        m_saveTimer.start();
+        if (!m_saveDeadline.isActive())
+            m_saveDeadline.start();
+    }
     void scheduleStateSave() {
         m_stateDirty = true;
-        m_saveTimer.start();
+        scheduleSave();
     }
     void schedulePlacementSave(const QString& id);
     void savePlacement(const QString& id);
@@ -348,7 +354,7 @@ private:
     std::vector<Binding> m_bindings;
     QString m_overviewFilter, m_assistSource;
     QString m_topology, m_overviewSelection, m_keyboardMode, m_reportedWindow;
-    QTimer m_saveTimer, m_resizeTimer;
+    QTimer m_saveTimer, m_saveDeadline, m_resizeTimer;
     Drag m_drag;
     Resize m_resize;
     QSet<quint32> m_remoteKeys;
