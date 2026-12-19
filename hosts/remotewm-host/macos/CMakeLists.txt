@@ -26,7 +26,7 @@ set(REMOTEWM_MAC_SIGN_IDENTITY "-" CACHE STRING
     "codesign identity for RemoteWM Host.app ('-' = ad-hoc; 'Developer ID Application: ...' for distribution)")
 
 set(_mac_sources
-  src/main.mm src/mac_backend.mm src/sck_capture.mm src/keyboard_layout.mm src/app_catalogue.mm src/status_ui.mm
+  src/main.mm src/mac_backend.mm src/click_target.mm src/sck_capture.mm src/keyboard_layout.mm src/app_catalogue.mm src/status_ui.mm
   src/mac_util.mm)
 set_source_files_properties(${_mac_sources} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_executable(remotewm-host MACOSX_BUNDLE ${_mac_sources})

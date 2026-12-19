@@ -1,4 +1,5 @@
 #import "mac_backend.h"
+#import "click_target.h"
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -1041,9 +1042,13 @@ std::string MacBackend::pointer(const RemoteWindow& w, const PointerInput& in) {
             if (r->el) AXUIElementPerformAction(ax(r->el), kAXRaiseAction);
             d.pumpBriefly(30);
         }
-        // The click lands on whatever is at that point: refuse instead of clicking into another program's window.
-        const auto hit = hitTest(listWindows(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements), g, d.ownPid);
-        if (!hit || hit->pid != r->pid) return "occluded";
+        // Activation can move a window or expose a sheet. Verify the live target before
+        // updating click counts. Never gate drag moves or releases on the new hit.
+        if (!r->popup && frontmostPid() != r->pid) return "focus_failed";
+        const auto hit = r->popup && !r->el ? AxHit::DirectPopup : clickHit(ax(r->el), r->pid, r->bounds, g);
+        if (hit == AxHit::Unverified) return "occluded";
+        const auto stack = listWindows(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements);
+        if (!clickTargetsWindow(stack, g, w.id, r->pid, r->bounds, hit, isShellOverlay)) return "occluded";
     }
     switch (in.action) {
         case A::Move: {

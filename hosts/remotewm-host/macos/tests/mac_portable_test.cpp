@@ -368,15 +368,53 @@ TEST(MacWindowModel, MatchesAxWindowsByFrameAndTitle) {
     EXPECT_FALSE(m[3]);
 }
 
-TEST(MacWindowModel, HitTestSkipsOwnAndInvisibleWindows) {
-    std::vector<CgWindow> list(3);
-    list[0] = CgWindow{1, 7, 25, {0, 0, 2000, 2000}, 1.0, true, "remotewm-host", "indicator"};
-    list[1] = CgWindow{2, 9, 0, {100, 100, 100, 100}, 0.0, true, "Ghost", ""};
-    list[2] = CgWindow{3, 11, 0, {50, 50, 400, 400}, 1.0, true, "TextEdit", "Doc"};
-    auto hit = hitTest(list, {120, 120}, 7);
-    ASSERT_TRUE(hit);
-    EXPECT_EQ(hit->number, 3u);
-    EXPECT_FALSE(hitTest(list, {10, 10}, 7));
+struct MacClickTest : testing::Test {
+    RectD bounds{50, 50, 400, 400};
+    CgWindow target{3, 11, 0, bounds, 1.0, true, "TextEdit", "Doc"};
+    CgWindow dock{1, 7, kLevelDock, {0, 0, 2000, 2000}, 1.0, true, "Dock", ""};
+    CgWindow notification{2, 8, 23, dock.bounds, 1.0, true, "Notification Center", ""};
+
+    bool allowed(std::vector<CgWindow> stack, AxHit hit = AxHit::Exact, PointD point = {120, 120}) const {
+        return clickTargetsWindow(stack, point, target.number, target.pid, bounds, hit,
+                                  [&](const CgWindow& w) { return w.number == dock.number || w.number == notification.number; });
+    }
+};
+
+TEST_F(MacClickTest, RequiresExactWindowBelowEveryOverlay) {
+    EXPECT_TRUE(allowed({notification, dock, target}));
+    EXPECT_FALSE(allowed({notification, dock, target}, AxHit::Unverified));
+    EXPECT_FALSE(allowed({dock, target}, AxHit::DirectPopup));
+    EXPECT_FALSE(allowed({notification, dock}));
+    EXPECT_FALSE(allowed({target}, AxHit::Unverified));
+    EXPECT_FALSE(allowed({target}, AxHit::Exact, {450, 120}));
+    EXPECT_TRUE(allowed({target}, AxHit::DirectPopup));
+    auto moved = target;
+    moved.bounds.x++;
+    EXPECT_FALSE(allowed({dock, moved}));
+    auto reused = target;
+    reused.pid++;
+    EXPECT_FALSE(allowed({reused}));
+}
+
+TEST_F(MacClickTest, RejectsDialogsSiblingsAndOtherAppsEvenWithAnExactAxHit) {
+    auto covering = target;
+    covering.number = 4;
+    EXPECT_FALSE(allowed({notification, covering, target}));
+    covering.layer = kLevelModalPanel;
+    EXPECT_FALSE(allowed({dock, covering, target}));
+    covering.pid++;
+    EXPECT_FALSE(allowed({covering, notification, target}));
+    covering.alpha = 0.005;
+    EXPECT_FALSE(allowed({covering, target}));
+    covering.alpha = 0;
+    EXPECT_TRUE(allowed({covering, target}));
+    covering.alpha = 1;
+    covering.onscreen = false;
+    EXPECT_TRUE(allowed({covering, target}));
+    EXPECT_TRUE(allowed({target, notification}));
+}
+
+TEST(MacWindowModel, WorkAreaTolerance) {
     EXPECT_TRUE(fillsWorkArea({0, 50, 2880, 1750}, {0, 48, 2880, 1752}, 4));
     EXPECT_FALSE(fillsWorkArea({0, 50, 2000, 1750}, {0, 48, 2880, 1752}, 4));
 }

@@ -13,6 +13,7 @@
 // protocol streams, and frame extents are zero. The traffic-light buttons are part of the streamed pixels.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -100,9 +101,12 @@ std::vector<std::optional<std::size_t>> matchAxToCg(const std::vector<AxWindowIn
 std::vector<std::size_t> auxiliaryWindows(const std::vector<CgWindow>& cg, const std::vector<AxWindowInfo>& ax,
                                           const std::vector<std::optional<std::size_t>>& matches, bool complete);
 
-// The topmost window at a point (front-to-back list as CGWindowListCopyWindowInfo returns it), ignoring `ownPid`,
-// transparent windows and the menu bar / Dock / status levels. nullopt = the desktop.
-std::optional<CgWindow> hitTest(const std::vector<CgWindow>& frontToBack, PointD global, std::int32_t ownPid);
+// Only a verified AX hit may pass through a known shell overlay. Unmatched popup
+// surfaces can still receive direct clicks when their own CG window is topmost.
+enum class AxHit { Exact, Unverified, DirectPopup };
+bool clickTargetsWindow(const std::vector<CgWindow>& frontToBack, PointD global, std::uint64_t id,
+                        std::int32_t pid, RectD expected, AxHit hit,
+                        const std::function<bool(const CgWindow&)>& isShellOverlay);
 
 // True when `rect` fills the work area (macOS has no maximised state; a "zoomed" window fills the visible frame).
 bool fillsWorkArea(const seamless::Rect& rect, const seamless::Rect& workArea, std::int32_t tolerance);

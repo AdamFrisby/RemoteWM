@@ -154,13 +154,19 @@ std::vector<std::size_t> auxiliaryWindows(const std::vector<CgWindow>& cg, const
     return result;
 }
 
-std::optional<CgWindow> hitTest(const std::vector<CgWindow>& frontToBack, PointD p, std::int32_t ownPid) {
-    for (const CgWindow& w : frontToBack) {
-        if (w.pid == ownPid || w.alpha <= 0.01 || !w.onscreen) continue;
-        if (w.owner == "Window Server" && w.layer > kLevelStatus) continue;  // invisible system overlays
-        if (p.x >= w.bounds.x && p.y >= w.bounds.y && p.x < w.bounds.x + w.bounds.w && p.y < w.bounds.y + w.bounds.h) return w;
+bool clickTargetsWindow(const std::vector<CgWindow>& frontToBack, PointD p, std::uint64_t id,
+                        std::int32_t pid, RectD expected, AxHit hit,
+                        const std::function<bool(const CgWindow&)>& isShellOverlay) {
+    if (hit == AxHit::Unverified || !id || pid <= 0) return false;
+    for (const auto& w : frontToBack) {
+        if (!w.onscreen || w.alpha <= 0) continue;
+        const auto& b = w.bounds;
+        if (!(p.x >= b.x && p.y >= b.y && p.x < b.x + b.w && p.y < b.y + b.h)) continue;
+        if (w.number == id) return w.pid == pid && b == expected;
+        // Inspect the entire stack down to the target, including siblings and dialogs.
+        if (w.pid == pid || hit != AxHit::Exact || !isShellOverlay(w)) return false;
     }
-    return std::nullopt;
+    return false;
 }
 
 bool fillsWorkArea(const Rect& r, const Rect& wa, std::int32_t tol) {
