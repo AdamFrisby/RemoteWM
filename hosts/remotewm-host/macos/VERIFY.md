@@ -306,3 +306,16 @@ receiver/sender, range scheduler) already builds on POSIX and needs no macOS-spe
 | Date | macOS / hardware | Build | Sections passed | Notes |
 |---|---|---|---|---|
 | | | | | |
+
+## Application audio verification
+
+1. Run the native Mac tests and the host loopback suite. With no stored preference,
+   **Allow Application Audio** should be checked. Verify that subscribing alone starts no stream.
+2. In a test profile, uncheck the menu item. Confirm requests are denied after reconnecting and
+   restarting. Re-enable availability and verify that the controller still needs to select **Listen**.
+3. For an explicitly authorized listening test only, use two test apps playing different synthetic tones.
+   Select **Listen** for a window and check that only its application's tone arrives. Switch between
+   windows of that app and then to the second app. Check for duplicate or stale sound across displays.
+4. Test deselection, source closure, permission revocation, disconnection, a second controller and
+   view-only mode. Confirm that no desktop mix or microphone is transmitted. Stop listening and
+   preserve the original preference.

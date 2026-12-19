@@ -28,6 +28,8 @@ public:
         std::function<void()> quit;
         std::function<void()> restart;
         std::function<void()> refresh;
+        std::function<bool()> audioAllowed;
+        std::function<void(bool)> setAudioAllowed;
         std::function<std::string()> enrolText;  // a fresh one-time code, formatted for display
         std::function<std::string()> logFolder;
     };

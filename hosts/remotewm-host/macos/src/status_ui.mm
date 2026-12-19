@@ -104,6 +104,16 @@ struct StatusUi::Impl {
         [menu addItem:menuItem(@"Show Enrolment Code…", ^{
                   me->showText(@"RemoteWM Host enrolment code", toNs(me->cb.enrolText ? me->cb.enrolText() : std::string()));
               })];
+        const bool allowed = cb.audioAllowed && cb.audioAllowed();
+        NSMenuItem* sound = menuItem(@"Allow Application Audio", ^{
+            if (me->cb.setAudioAllowed) me->cb.setAudioAllowed(!allowed);
+            me->updateItem();
+        });
+        sound.state = allowed ? NSControlStateValueOn : NSControlStateValueOff;
+        sound.enabled = static_cast<bool>(cb.setAudioAllowed);
+        [menu addItem:sound];
+        [menu addItem:menuItem(@"Listen shares sound from all windows of the selected app.", nil)];
+        [menu addItem:NSMenuItem.separatorItem];
         const bool missing = !ready(perm, permAtStart);
         [menu addItem:menuItem(missing ? @"Permissions… (action needed)" : @"Permissions…", ^{ me->showPermissions(); })];
         [menu addItem:menuItem(@"Open Log Folder", ^{
@@ -281,7 +291,7 @@ struct StatusUi::Impl {
             NSString* accessName = @"Accessibility";
             if (@available(macOS 27.0, *)) accessName = @"Device Control and Data Access (Accessibility)";
             NSStackView* ax = permissionRow(accessName, @"Allow paired controllers to type, click and manage windows.", accessRow, false);
-            NSStackView* sr = permissionRow(@"Screen & System Audio Recording", @"Share window contents and titles.", screenRow, true);
+            NSStackView* sr = permissionRow(@"Screen & System Audio Recording", @"Share windows. App sound starts only when the controller selects Listen.", screenRow, true);
             hint = label(@"", 12, false);
             [hint.widthAnchor constraintEqualToConstant:552].active = YES;
             NSURL* url = NSBundle.mainBundle.bundleURL;

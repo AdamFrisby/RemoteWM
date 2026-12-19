@@ -6,6 +6,28 @@ only (design §31.5). See ADR 0011 for the original design.
 The platform-free logic is unit-tested on Linux; everything else is checked by `VERIFY.md` on a real Mac and by the
 manual CI job `.github/workflows/macos-host.yml` (compile + tests only, no GUI session).
 
+## Application audio
+
+**RemoteWM → Allow Application Audio** is checked by default. The checkmark means that a
+controller can request sound. No audio stream starts until the controller selects **Listen**
+on a window. This uses the existing **Screen & System Audio Recording** permission and requires
+one input-enabled controller with Accessibility access.
+
+**Listen** shares the selected application's audio, including its other windows and tabs.
+Sound from separate helper processes may be absent. Deselect the source to stop listening.
+Uncheck **Allow Application Audio** on the Mac to stop playback and block future requests.
+The Host remembers this choice across restarts. An unset preference allows selection, and a
+saved false value stays off. The previous session-only menu wrote no persistent default.
+
+Losing either permission, disconnecting, or adding another controller stops the stream without
+changing the saved choice. A new **Listen** selection is required to start again.
+
+One [ScreenCaptureKit application filter](https://developer.apple.com/videos/play/wwdc2022/10156/?time=341)
+limits playback to the selected owner. The video streams remain silent. The Host never falls back to a
+desktop mix or microphone. The controller must support independent desktop packets and explicit app
+selection. This capability is separate from remote application volume controls. See [VERIFY.md](VERIFY.md)
+for the optional isolation test.
+
 | Path | What |
 |---|---|
 | `portable/` | plain C++, built everywhere, tested on Linux by `remotewm_host_mac_tests` (`tests/`): keysym → virtual key + CGEventFlags, reverse keyboard-layout map with dead keys, `KeyPlanner` (which CGEvents to post for a key), window classification / AX↔CG matching / hit testing, points↔pixels mapping, ScreenCaptureKit damage and crop arithmetic, pointer event types and click counting, app catalogue model, statistics arithmetic, permission texts, command line |
@@ -83,7 +105,7 @@ see below), `~/Library/Logs/RemoteWM Host/remotewm-host.log` (JSON lines, metada
   activation), and posting events with a private `CGEventSource` (`REMOTEWM_HOST_MAC_EVENT_SOURCE=hid` switches).
 - Mixed-DPI multi-display: one scale for the whole desktop; windows on a 1x display are captured at 2x.
 - No per-window `urgent` state (Dock bounce has no public observable), no projection, no wake relay.
-- Protocol v3 only (ADR 0012 v4 transfers: design note in VERIFY.md "Future").
+- Protocol v4 supports application playback independently of file transfers. Protocol v3 remains available for older clients.
 - `launch()` is asynchronous: an app that fails to start is only logged (`launch.failed`).
 - Sheets attached to a window are separate CG windows without an AX window entry: listed as ordinary windows.
 - Several users logged in at once each run their own remotewm-host: give each a different `port` in `config.json`.

@@ -18,6 +18,9 @@
 #include <cstring>
 
 #include "mac_util.h"
+#include "sck_audio.h"
+#include "audio_preference.h"
+#include "remotewm/seamless/desktop_channel.h"
 #include "remotewm/base/log.h"
 #include "status_ui.h"
 
@@ -112,6 +115,8 @@ struct MacBackend::Impl {
     std::unique_ptr<StatusUi> ui;
     MacAppCatalogue catalogue;
     SckCapture capture;
+    SckAudio audio;
+    bool audioAllowed = false;  // saved preference, independent of any live stream
     KeyboardLayout layout;
     KeyPlanner planner;
     ClickTracker clicks;
@@ -423,6 +428,7 @@ MacBackend::MacBackend() : d_(std::make_unique<Impl>()) { d_->self = this; }
 
 MacBackend::~MacBackend() {
     Impl& d = *d_;
+    d.audio.stop();
     d.capture.stopAll();
     CGDisplayRemoveReconfigurationCallback(displayCallback, this);
     for (id t : d.workspaceTokens) [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:t];
@@ -501,6 +507,14 @@ bool MacBackend::init(std::string& error) {
 
     StatusUi::Callbacks cb;
     cb.quit = [this] { requestQuit(); };
+    d.audioAllowed = allowsApplicationAudio([NSUserDefaults.standardUserDefaults objectForKey:kAppAudioPreference]);
+    log::info(kLog, "application_audio", {{"allowed", d.audioAllowed}, {"available", sharingPermissions() != 0}});
+    cb.audioAllowed = [this] { return d_->audioAllowed; };
+    cb.setAudioAllowed = [this](bool allowed) {
+        if (!allowed) d_->audio.stop();
+        d_->audioAllowed = allowed;
+        [NSUserDefaults.standardUserDefaults setBool:allowed forKey:kAppAudioPreference];
+    };
     cb.refresh = [this] { d_->lastPermPoll = 0; };
     cb.restart = [this] { requestRestart(); };
     cb.enrolText = [this] { return enrolHandler_ ? enrolHandler_() : std::string(); };
@@ -543,7 +557,28 @@ BackendCapabilities MacBackend::capabilities() const {
     c.input = p.accessibility;
     c.inputUnavailable = inputUnavailableReason(p);
     c.icons = c.apps = c.stats = true;
+    // Advertise protocol support separately from the local preference.
+    c.desktopChannel = c.processPlayback = c.processPlaybackOnly = p.screenRecording && p.accessibility;
     return c;
+}
+
+std::uint8_t MacBackend::sharingPermissions() const {
+    return d_->audioAllowed && ready(d_->perm, permAtStart_) && !d_->capture.permissionDenied()
+               ? DesktopPacket::sound : 0;
+}
+
+std::string MacBackend::pollPlayback(bool) {
+    d_->audio.stop();  // never share the desktop mix
+    return {};
+}
+
+std::string MacBackend::pollProcessPlayback(const RemoteWindow& w, bool& failed) {
+    const auto id = static_cast<std::uint32_t>(w.id);
+    const auto it = d_->wins.find(id);
+    failed = !sharingPermissions() || !w.pid || id != w.id || it == d_->wins.end() ||
+             it->second.pid == d_->ownPid || it->second.pid != static_cast<pid_t>(w.pid) || it->second.popup;
+    if (failed) { d_->audio.stop(); return {}; }
+    return d_->audio.poll(id, w.pid, failed);
 }
 
 // ---- event loop ---------------------------------------------------------------------------------------------------
@@ -633,6 +668,7 @@ void MacBackend::wait(std::span<const WaitSocket> sockets, int timeoutMs) {
         const bool denied = d.capture.permissionDenied();
         if (denied) p.screenRecording = false;
         const Permissions usable = usablePermissions(p, permAtStart_, denied);
+        if (!usable.screenRecording || !usable.accessibility) d.audio.stop();
         if (d.perm.screenRecording && !usable.screenRecording) d.capture.stopAll();
         if (d.perm.accessibility && !usable.accessibility) {
             releaseKeys();
@@ -1131,6 +1167,8 @@ void MacBackend::releaseButtons() {
 // ---- awareness ----------------------------------------------------------------------------------------------------
 
 void MacBackend::controllersChanged(const std::vector<std::string>& names) {
+    // Discard the old source without changing the local preference.
+    d_->audio.stop();
     if (d_->ui) d_->ui->setControllers(names);
     std::string joined;
     for (const auto& n : names) joined += (joined.empty() ? "" : ", ") + n;

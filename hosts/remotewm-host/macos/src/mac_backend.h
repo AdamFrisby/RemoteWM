@@ -100,6 +100,10 @@ public:
 
     void controllersChanged(const std::vector<std::string>& names) override;
 
+    std::uint8_t sharingPermissions() const override;
+    std::string pollPlayback(bool enabled) override;
+    std::string pollProcessPlayback(const seamless::RemoteWindow& w, bool& failed) override;
+
     // Run-loop callbacks (static trampolines).
     void onPlatformEvent();
     void onWakeSource();
