@@ -80,6 +80,11 @@ Status restrictProtocolWorker() {
                              "umount2", "pivot_root"}) {
         if (rc != 0)
             break;
+#ifdef REMOTEWM_LSAN_TEST_WORKER
+        // The test-only LSan runtime traces its own threads during the exit leak check.
+        if (std::strcmp(name, "ptrace") == 0)
+            continue;
+#endif
         const int syscall = ::seccomp_syscall_resolve_name(name);
         if (syscall >= 0)
             rc = ::seccomp_rule_add(filter, SCMP_ACT_ERRNO(EPERM), syscall, 0);
