@@ -8,8 +8,9 @@
 
 #include "remotewm/base/ids.h"
 #ifdef _WIN32
-#include <shobjidl.h>
 #include <windows.h>
+// Shell COM interfaces rely on the Windows base declarations.
+#include <shobjidl.h>
 #include <wrl/client.h>
 #endif
 

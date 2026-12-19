@@ -2,8 +2,9 @@
 
 #include <array>
 #ifdef _WIN32
-#include <mmsystem.h>
 #include <windows.h>
+// MinGW's multimedia declarations require the Windows base types above.
+#include <mmsystem.h>
 #elif defined(REMOTEWM_SHELL_HAVE_PULSE)
 #include <pulse/pulseaudio.h>
 #endif

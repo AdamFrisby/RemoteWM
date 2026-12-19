@@ -1,8 +1,9 @@
 #pragma once
 
 // Shared with the standalone uninstaller. Never write UserChoice or an extension's default.
-#include <shlobj.h>
 #include <windows.h>
+// Keep the Windows base declarations before the shell interfaces.
+#include <shlobj.h>
 
 #include <string>
 
