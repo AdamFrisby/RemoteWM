@@ -93,13 +93,13 @@ void Core::onDesktopPacket(SessionRt& s, const Packet& packet) {
         s.playbackFailed = !packet.flags;
         if (s.playbackFailed) {
             s.desktopAudio.reset();
-            notify("warning", "The selected sound source is unavailable. Choose another app or desktop sound.", s.endpointKey);
+            notify("warning", "The selected sound source is unavailable. Choose another app.", s.endpointKey);
         }
         publishSession(s);
         return;
     }
     if (packet.kind == Packet::Playback) {
-        if (s.playbackPending || s.playbackFailed) return;
+        if (s.playbackPending || s.playbackFailed || (s.processPlaybackOnly && !s.playbackWindow)) return;
         if (!(s.desktopAllowed & Packet::sound) || s.audio.action() != "play") return;
         if (!s.desktopAudio) {
             s.desktopAudio = std::make_shared<rdp::AudioPlayer>(

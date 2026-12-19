@@ -108,6 +108,7 @@ v1::Session Core::toProto(const SessionRt& s, const ClientState* viewer) const {
     out.set_seamless_multi_input(s.agentMultiInput);
     out.set_desktop_channel(s.desktopChannel);
     out.set_process_playback(s.processPlayback);
+    out.set_process_playback_only(s.processPlaybackOnly);
     out.set_can_receive_microphone(microphoneAllowed(s));
     out.set_web_links_ready(webLinksAllowed(s) && (s.desktopAllowed & 8));
     out.set_microphone_ready((s.desktopAllowed & 4) != 0);

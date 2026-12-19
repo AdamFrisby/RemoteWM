@@ -1829,6 +1829,55 @@ TEST(DesktopUi, ColourSchemesKeepTextAndAccentLegible) {
     }
 }
 
+TEST(DesktopUi, AppOnlyAudioCanBeSelectedWithoutHostMixerControls) {
+    struct AudioDemo : DemoBackend {
+        using DemoBackend::DemoBackend;
+        using DemoBackend::syncEndpoints;
+        QVariantMap selected;
+        bool invokeCommand(const QString& id, const QVariantMap& args) override {
+            if (id != "audio.source") return DemoBackend::invokeCommand(id, args);
+            selected = args;
+            return true;
+        }
+    };
+    const auto desk = topology({kFullHd});
+    DesktopTestUi<AudioDemo> ui(desk);
+    ASSERT_TRUE(ui.windows->start(desk));
+    spin(150);
+    auto* window = ui.windows->windowForDisplay(ui.shell.uiDisplay());
+    ASSERT_TRUE(window);
+    const auto host = ui.row("dw-forge-term").value("endpointId").toString();
+    ASSERT_FALSE(host.isEmpty());
+    auto rows = ui.backend.endpoints()->toList();
+    for (auto& row : rows) {
+        auto ep = row.toMap();
+        if (ep.value("id") != host) continue;
+        ep.insert("state", "Live");
+        ep.insert("audioAction", "play");
+        ep.insert("processPlaybackOnly", true);
+        ep.insert("hostSoundReady", true);
+        row = ep;
+    }
+    ui.backend.syncEndpoints(rows);
+    ASSERT_TRUE(ui.shell.invoke("desktop.settings"));
+    spin(50);
+    auto* panel = Ui::named(window->contentItem(), "desktopSettings");
+    ASSERT_TRUE(panel);
+    panel->setProperty("page", "audio");
+    spin(40);
+    QList<QQuickItem*> buttons;
+    Ui::collect(panel, "PillButton", buttons);
+    ASSERT_TRUE(ui.backend.selected.isEmpty());
+    for (auto* button : buttons) {
+        if (!button->isVisible() || button->property("text").toString() != "Listen") continue;
+        ASSERT_TRUE(QMetaObject::invokeMethod(button, "activated"));
+        EXPECT_EQ(ui.backend.selected.value("endpointId").toString(), host);
+        EXPECT_EQ(ui.row(ui.backend.selected.value("window").toString()).value("endpointId").toString(), host);
+        return;
+    }
+    FAIL() << "Missing app-only source picker";
+}
+
 TEST(DesktopUi, SettingsFiltersAndKeepsKeyboardFocusInside) {
     const auto desk = topology({QRect(0, 0, 900, 600)});
     Ui ui(desk);

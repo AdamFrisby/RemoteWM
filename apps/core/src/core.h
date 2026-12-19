@@ -270,6 +270,7 @@ struct SessionRt {
     bool microphoneSink = false;
     bool webLinks = false;
     bool processPlayback = false, playbackPending = false, playbackFailed = false;
+    bool processPlaybackOnly = false;
     std::uint64_t playbackWindow = 0;
     int desktopSubscription = -1;
     std::string pasteToken;

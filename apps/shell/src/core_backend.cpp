@@ -1334,6 +1334,7 @@ QVariantMap CoreBackend::endpointRow(const v1::Endpoint& e) const {
         {S("webLinksReady"), s && s->web_links_ready()},
         {S("microphoneReady"), s && s->microphone_ready() && s->can_receive_microphone() && Microphone::supported()},
         {S("processPlayback"), s && s->process_playback()},
+        {S("processPlaybackOnly"), s && s->process_playback_only()},
         {S("playbackWindow"), s && s->playback_window() ? QString::number(s->playback_window()) : QString()},
         {S("playbackSourceFailed"), s && s->playback_source_failed()},
         {S("hostSoundReady"), s && s->host_sound_ready()},

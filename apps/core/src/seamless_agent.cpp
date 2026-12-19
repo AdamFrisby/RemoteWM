@@ -680,6 +680,7 @@ void Core::stopAgent(SessionRt& s) {
     s.webLinks = false;
     s.microphoneSink = false;
     s.processPlayback = s.playbackPending = s.playbackFailed = false;
+    s.processPlaybackOnly = false;
     s.playbackWindow = 0;
     s.agentKeysDown.clear();
     s.agentButtons = 0;
@@ -857,6 +858,7 @@ void Core::pollAgent(SessionRt& s) {
             s.webLinks = channel && caps.webLinks;
             s.microphoneSink = channel && caps.microphoneSink;
             s.processPlayback = channel && caps.processPlayback;
+            s.processPlaybackOnly = s.processPlayback && caps.processPlaybackOnly;
             if (s.desktopChannel != channel) {
                 s.desktopChannel = channel;
                 s.audioSent.clear();

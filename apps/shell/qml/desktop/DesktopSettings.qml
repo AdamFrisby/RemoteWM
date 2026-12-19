@@ -403,18 +403,18 @@ FocusScope {
                             Label {
                                 width: parent.width
                                 text: ep.name + "   ·   " + (ep.desktopChannel && ep.audioAction === "play" && !ep.hostSoundReady
-                                    ? "Enable desktop playback in the Host tray" : ep.audioReason || ep.audioAction)
+                                    ? "Allow audio sharing on the Host" : ep.audioReason || ep.audioAction)
                             }
                             Label {
                                 width: parent.width; visible: !!ep.playbackWindow || !!ep.playbackSourceFailed
-                                text: ep.playbackSourceFailed ? "Selected app unavailable · playback paused" : "Listening to a single app and its child processes"
+                                text: ep.playbackSourceFailed ? "Selected app unavailable · playback paused" : "Single app selected"
                                 color: Theme.textDim
                             }
                             Flow {
                                 width: parent.width; spacing: 8
                                 PillButton {
                                     visible: !!ep.playbackWindow || !!ep.playbackSourceFailed
-                                    text: "All desktop sound"
+                                    text: ep.processPlaybackOnly ? "Clear selection" : "All desktop sound"
                                     onActivated: backend.invokeCommand("audio.source", {endpointId: modelData, window: "desktop"})
                                 }
                                 PillButton { text: "−"; Accessible.name: "Lower playback volume"; onActivated: adjust(-5) }
@@ -427,6 +427,38 @@ FocusScope {
                                 PillButton {
                                     text: ep.inAudioMix ? "Remove from mix" : "Add to mix"
                                     onActivated: backend.invokeCommand("audio.mix.toggle", {endpointId: modelData})
+                                }
+                            }
+                            Column {
+                                width: parent.width; spacing: 4
+                                visible: !!ep.processPlaybackOnly && !!ep.hostSoundReady
+                                Label { text: "Choose an app to hear"; font.bold: true }
+                                Repeater {
+                                    model: {
+                                        if (!parent.visible || backend.shielded) return []
+                                        mixer.revision
+                                        const rows = []
+                                        for (let i = 0; i < desktop.windows.count; ++i) {
+                                            const w = desktop.windows.get(i)
+                                            if (w.endpointId === modelData && !w.popup) rows.push(w)
+                                        }
+                                        return rows
+                                    }
+                                    Row {
+                                        required property var modelData
+                                        width: parent.width; spacing: 8
+                                        Label {
+                                            width: parent.width - choose.width - 8
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: modelData.title || modelData.appName
+                                            elide: Text.ElideRight
+                                        }
+                                        PillButton {
+                                            id: choose
+                                            text: ep.playbackWindow === modelData.id.split(":").pop() && !ep.playbackSourceFailed ? "Selected" : "Listen"
+                                            onActivated: backend.invokeCommand("audio.source", {endpointId: modelData.endpointId, window: modelData.id})
+                                        }
+                                    }
                                 }
                             }
                         }
