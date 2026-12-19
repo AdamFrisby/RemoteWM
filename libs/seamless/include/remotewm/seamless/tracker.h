@@ -58,6 +58,7 @@ struct WindowEvent {
     enum class Kind { Added, Changed, Removed } kind = Kind::Added;
     std::uint32_t changed = 0;  // ChangeBits, for Changed
     TrackedWindow tracked;      // new state (last known state for Removed)
+    bool fromSnapshot = false;  // already present when this agent connection was enumerated
 };
 
 class WindowTracker {

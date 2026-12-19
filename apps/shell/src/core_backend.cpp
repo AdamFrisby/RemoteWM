@@ -519,6 +519,7 @@ void CoreBackend::applySnapshot(const v1::Snapshot& snap) {
         for (const auto& w : s.windows()) {
             const std::string key = s.id() + ':' + std::to_string(w.window_id());
             m_windows[key] = w;
+            m_windows[key].set_from_snapshot(true);  // initial subscription, including a shell restart
             syncWindowIcon(key, w);
         }
     }
@@ -795,7 +796,10 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
             const v1::RemoteWindow& w =
                 ev.has_window_added() ? ev.window_added().window() : ev.window_changed().window();
             const std::string key = w.session_id() + ':' + std::to_string(w.window_id());
+            const bool initial = ev.has_window_changed() && m_windows.contains(key) && m_windows.at(key).from_snapshot();
             m_windows[key] = w;
+            if (initial)
+                m_windows[key].set_from_snapshot(true);  // surface updates may precede the first QML rebuild
             syncWindowIcon(key, w);
             scheduleRebuild();
             break;
@@ -1776,6 +1780,7 @@ void CoreBackend::rebuild() {
             {S("volumePercent"), w.has_volume_percent() && w.volume_percent() <= 100 ? int(w.volume_percent()) : -1},
             {S("audioMuted"), w.audio_muted()},
             {S("audioProcess"), w.pid()},
+            {S("fromSnapshot"), w.from_snapshot()},
             {S("wmClass"), Q(w.wm_class()).left(128)},
             {S("instance"), Q(w.wm_instance()).left(128)},
             {S("role"), Q(w.role()).left(128)},

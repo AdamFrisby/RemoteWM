@@ -945,6 +945,7 @@ void Core::pollAgent(SessionRt& s) {
                     });
                 }
                 auto pw = toProtoWindow(w->tracked, s.key);
+                pw.set_from_snapshot(isNew ? w->fromSnapshot : s.windows.at(id).from_snapshot());
                 pw.set_meta_v3(s.agentProtocol >= 3);
                 stampWindow(s, &pw);
                 s.windows[id] = pw;

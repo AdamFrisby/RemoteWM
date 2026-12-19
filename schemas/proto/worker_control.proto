@@ -450,6 +450,7 @@ message RemoteWindow {
   uint32 base_width = 371;          // WM_NORMAL_HINTS base size: accepted sizes are base + n * inc; 0 = unset
   optional uint32 volume_percent = 373; // absent if the process has no local playback session
   bool audio_muted = 374;
+  bool from_snapshot = 375;  // window existed at agent enumeration; not a new-window attention event
   uint32 base_height = 372;         //   (the minimum size then stands in, as ICCCM says)
 }
 

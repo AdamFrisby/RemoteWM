@@ -69,7 +69,10 @@ std::vector<WindowEvent> WindowTracker::applySnapshot(const DesktopSnapshot& sna
         if (w.id != 0)
             raw_.insert_or_assign(w.id, w);
     }
-    return rebuild();
+    auto events = rebuild();
+    for (auto& event : events)
+        event.fromSnapshot = true;
+    return events;
 }
 
 std::vector<WindowEvent> WindowTracker::upsert(const RemoteWindow& window) {
