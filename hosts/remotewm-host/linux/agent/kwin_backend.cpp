@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "remotewm/base/log.h"
+#include "remotewm/seamless/desktop_channel.h"
 #include "stats.h"
 
 namespace remotewm::wayland_agent {
@@ -78,7 +79,7 @@ KWinBackend::~KWinBackend() {
         ::close(wakeFd_);
 }
 
-bool KWinBackend::init(VirtualOutputPolicy policy, std::string& error) {
+bool KWinBackend::init(VirtualOutputPolicy policy, std::string& error, bool shareAppAudio) {
     virtualPolicy_ = policy;
     wakeFd_ = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     wl_ = kwin::WaylandClient::connect("", error);
@@ -95,6 +96,8 @@ bool KWinBackend::init(VirtualOutputPolicy policy, std::string& error) {
     pw_ = kwin::PipeWireLoop::create(pwError);
     if (!pw_)
         log::warn(kLog, "pipewire.unavailable", {{"error", pwError}});
+    else if (shareAppAudio)
+        playback_ = std::make_unique<AppPlayback>(pw_->core());
     bridge_ = kwin::KWinBridge::start(error);
     if (!bridge_)
         return false;
@@ -129,7 +132,29 @@ host::BackendCapabilities KWinBackend::capabilities() const {
     if (!c.input)
         c.inputUnavailable = "KWin does not grant org_kde_kwin_fake_input (desktop file missing)";
     c.icons = c.apps = c.stats = true;
+    c.desktopChannel = c.processPlayback = c.processPlaybackOnly = playback_ && c.input && c.capture;
     return c;
+}
+
+std::uint8_t KWinBackend::sharingPermissions() const {
+    return playback_ && pw_->connected() && bridge_ && bridge_->hasState() && !bridge_->screenLocked() && !quit_
+               ? seamless::DesktopPacket::sound : 0;
+}
+
+std::string KWinBackend::pollPlayback(bool) {
+    // Only the selected application's playback may be shared.
+    if (playback_)
+        playback_->stop();
+    return {};
+}
+
+std::string KWinBackend::pollProcessPlayback(const seamless::RemoteWindow& w, bool& failed) {
+    const auto* current = kwinWindow(w);
+    if (!sharingPermissions() || !w.pid || !current || current->pid != w.pid) {
+        failed = true;
+        return pollPlayback(false);
+    }
+    return playback_->poll(w.pid, failed);
 }
 
 double KWinBackend::scale() const {
@@ -184,6 +209,7 @@ void KWinBackend::wait(std::span<const host::WaitSocket> sockets, int timeoutMs)
         if (bridge_->screenLocked() != wasLocked_) {
             wasLocked_ = bridge_->screenLocked();
             if (wasLocked_) {
+                pollPlayback(false);
                 std::vector<kwin::KeyAction> out;
                 keys_.releaseAll(out);
                 inject(out);
@@ -715,6 +741,7 @@ void KWinBackend::releaseButtons() {
 }
 
 void KWinBackend::controllersChanged(const std::vector<std::string>& names) {
+    pollPlayback(false);
     if (!bridge_)
         return;
     if (names.empty()) {
@@ -725,7 +752,8 @@ void KWinBackend::controllersChanged(const std::vector<std::string>& names) {
     for (const auto& n : names)
         list += (list.empty() ? "" : ", ") + n.substr(0, 64);
     bridge_->notify("RemoteWM: remote control active",
-                    list + (names.size() == 1 ? " is" : " are") + " connected and can see and control this desktop");
+                    list + (names.size() == 1 ? " is" : " are") + " connected and can see and control this desktop" +
+                        (playback_ ? ". Application audio sharing enabled." : ""));
 }
 
 }  // namespace remotewm::wayland_agent
