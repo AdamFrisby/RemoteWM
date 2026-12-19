@@ -1,9 +1,9 @@
 # RemoteWM application windows on Plasma Wayland
 
-Run in a **local terminal as the signed-in Plasma user**. This branch serves the bootstrap script. For a fixed installer version, replace the branch name in the URL with the full Git commit ID.
+Run in a **local terminal as the signed-in Plasma user**. For a fixed installer version, replace `main` with the full Git commit ID.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/AdamFrisby/RemoteWM/deploy/linux-plasma-host/packaging/linux/plasma-host/install.sh | bash
+curl -fsSL https://raw.github.com/AdamFrisby/RemoteWM/main/i | bash
 ```
 
 Review [install.sh](install.sh) before running it. The installer downloads the Linux bundle from a fixed Git commit over HTTPS and checks its SHA-256 before extraction. The checksum protects the payload. Trust in the bootstrap itself comes from the GitHub URL you use.
@@ -37,6 +37,6 @@ systemctl --user disable --now remotewm-companion remotewm-wayland-agent
 
 ## Rebuild and verify
 
-The bundled source revision is `fa6ea07865f3199dd377b6fa20a8c831ce10af42`. Run `./bundle.sh` here on a matching native build host with CMake, Ninja, GCC, pkg-config, protobuf-compiler and development packages for Protobuf, OpenSSL, zlib, seccomp, Qt 6, PipeWire, Wayland, xkbcommon, systemd and nlohmann-json. The archive includes only selected binaries, the replaceable KDE protocol library, licence material and a service template. Publish a new bundle first and update REV and SHA in the installer together.
+The bundled source revision is `fa6ea07865f3199dd377b6fa20a8c831ce10af42`. Run `./bundle.sh` here on a matching native build host with CMake, Ninja, GCC, pkg-config, protobuf-compiler and development packages for Protobuf, OpenSSL, zlib, seccomp, Qt 6, PipeWire, Wayland, xkbcommon, systemd and nlohmann-json. The archive includes only selected binaries, the replaceable KDE protocol library, licence material and a service template. Publish a new bundle first and update REV and SHA in the installer together. Copy install.sh to the repository root as `i` before committing.
 
 Run `python3 test-install.py` on a matching host with runtime dependencies. It uses temporary homes, real binaries and simulated network metadata, user services and dialog. Pass a path to a downloaded installer to test its actual GitHub bundle URL. No live services are started by the test.

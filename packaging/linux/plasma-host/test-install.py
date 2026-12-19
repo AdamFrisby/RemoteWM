@@ -8,6 +8,7 @@ import tempfile
 import sys
 
 here = Path(__file__).resolve().parent
+assert (here.parents[2] / "i").read_bytes() == (here / "install.sh").read_bytes(), "Root installer differs"
 online = len(sys.argv) == 2
 installer = (Path(sys.argv[1]) if online else here / "install.sh").read_bytes()
 with tempfile.TemporaryDirectory() as directory:
