@@ -433,6 +433,7 @@ void CoreBackend::onDisconnected() {
     // Every ring belongs to the connection that delivered it: a restarted core hands out fresh descriptors (and
     // may reuse generations), so nothing mapped now may be mistaken for a duplicate later.
     dropAllSurfaces();
+    m_agentCursor.clear();
     m_windowTiers.clear();
     // Desktop mode: nothing of the lost connection is shown as current.
     const bool hadStats = !m_hostStats.empty();
@@ -555,6 +556,7 @@ void CoreBackend::dropAllSurfaces() {
 }
 
 void CoreBackend::dropSessionSurfaces(const std::string& sessionId) {
+    m_agentCursor.erase(sessionId);
     std::vector<std::string> gone;
     for (const auto& [id, s] : m_surfaces)
         if (s.sessionId == sessionId)
@@ -609,11 +611,18 @@ void CoreBackend::syncSurface(const v1::SurfaceInfo& info, bool removed, remotew
     s.width = source->width();  // the validated ring header, not the announcement, is the source of truth
     s.height = source->height();
     s.source = source;
-    if (s.windowId != 0)  // per-window surface: it uses the agent's session-wide cursor shape (if one was seen)
-        if (auto c = m_agentCursor.find(s.sessionId); c != m_agentCursor.end() && c->second.has_shape())
-            source->setCursorShape(c->second.shape().width(), c->second.shape().height(),
-                                   static_cast<int>(c->second.shape().hotspot_x()),
-                                   static_cast<int>(c->second.shape().hotspot_y()), c->second.shape().bgra());
+    if (s.windowId != 0) {
+        // A window can appear or replace its ring while the session cursor is explicitly hidden.
+        if (auto c = m_agentCursor.find(s.sessionId); c != m_agentCursor.end()) {
+            const auto& cursor = c->second;
+            if (cursor.has_shape())
+                source->setCursorShape(cursor.shape().width(), cursor.shape().height(),
+                                       static_cast<int>(cursor.shape().hotspot_x()),
+                                       static_cast<int>(cursor.shape().hotspot_y()), cursor.shape().bgra());
+            else if (cursor.has_hidden())
+                source->setCursorHidden(cursor.hidden());
+        }
+    }
     // Replaces the previous generation in one step: items re-resolve on sourceChanged and the old mapping goes
     // away with its last reference.
     FrameSourceRegistry::instance()->add(surfaceKey(id), std::move(source));
@@ -756,7 +765,8 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
             // surface of that session, which draw it as their local pointer (docs/performance/latency.md).
             std::vector<remotewm::render::ShmFrameSource*> targets;
             if (c.surface_id().empty()) {
-                m_agentCursor[ev.cursor_changed().session_id()] = c;
+                if (c.has_shape() || c.has_hidden() || c.has_system_default())
+                    m_agentCursor[ev.cursor_changed().session_id()] = c;
                 for (auto& [sid, surf] : m_surfaces)
                     if (surf.source && surf.windowId != 0 && surf.sessionId == ev.cursor_changed().session_id())
                         targets.push_back(surf.source.get());
@@ -768,8 +778,8 @@ void CoreBackend::onEvent(const v1::StateEvent& ev, remotewm::ipc::ReceivedFds& 
                 if (c.has_shape())
                     src.setCursorShape(c.shape().width(), c.shape().height(), static_cast<int>(c.shape().hotspot_x()),
                                        static_cast<int>(c.shape().hotspot_y()), c.shape().bgra());
-                if (c.has_hidden() && c.hidden()) {
-                    src.setCursorHidden(true);
+                if (c.has_hidden() && (c.hidden() || c.surface_id().empty())) {
+                    src.setCursorHidden(c.hidden());
                 } else if (c.has_system_default() && c.system_default()) {
                     src.setCursorDefault();
                     if (c.has_position())

@@ -202,15 +202,21 @@ void RemoteSurfaceItem::setSurfaceId(const QString& id) {
 
 void RemoteSurfaceItem::setFrameSource(std::shared_ptr<IFrameSource> source) {
     m_injected = true;
+    m_cursor = {};
+    m_appliedCursorKey.clear();
     m_source = std::move(source);
     m_sequence = 0;
 #ifdef _WIN32
     m_sharedTexture = {};
 #endif
     pullFrame();
+    applyLocalCursor();
 }
 
 void RemoteSurfaceItem::resolveSource() {
+    // Shape sequence numbers are scoped to a source. A replacement may start at the same sequence.
+    m_cursor = {};
+    m_appliedCursorKey.clear();
     m_source = FrameSourceRegistry::instance()->find(m_surfaceId);
     const bool had = hasFrame();
     m_image = QImage();
@@ -224,6 +230,7 @@ void RemoteSurfaceItem::resolveSource() {
         emit remoteSizeChanged();
     }
     pullFrame();
+    applyLocalCursor();
     refreshGeometry();
     update();
 }
@@ -288,6 +295,13 @@ void RemoteSurfaceItem::setLocalCursor(bool on) {
     applyLocalCursor();
     update();
 }
+void RemoteSurfaceItem::setWindowCursorFallback(bool on) {
+    if (on == m_windowCursorFallback)
+        return;
+    m_windowCursorFallback = on;
+    emit windowCursorFallbackChanged();
+    applyLocalCursor();
+}
 void RemoteSurfaceItem::setCursorTarget(QQuickItem* target) {
     if (target == m_cursorTarget)
         return;
@@ -317,12 +331,12 @@ void RemoteSurfaceItem::applyLocalCursor() {
     const bool shapeOk = m_cursor.known && !m_cursor.hidden && m_cursor.bgra && m_cursor.width > 0 &&
                          m_cursor.height > 0 && m_cursor.width <= 256 && m_cursor.height <= 256;
     QString key;
-    if (!m_cursor.known || m_cursor.hidden)
-        key = QStringLiteral("blank");  // unknown = drawn into the framebuffer by the server; or hidden remotely
+    if (m_cursor.hidden || (!m_cursor.known && !m_windowCursorFallback))
+        key = QStringLiteral("blank");  // desktop streams can already contain the pointer
     else if (!shapeOk)
         key = QStringLiteral("arrow");
     else
-        key = QStringLiteral("shape:%1:%2").arg(m_cursor.shapeSequence).arg(std::lround(scale * 100));
+        key = QStringLiteral("shape:%1:%2:%3").arg(m_cursor.shapeSequence).arg(std::lround(scale * 100)).arg(m_windowCursorFallback);
     if (key == m_appliedCursorKey)
         return;
     m_appliedCursorKey = key;
@@ -331,6 +345,17 @@ void RemoteSurfaceItem::applyLocalCursor() {
     } else if (key == QLatin1String("arrow")) {
         target->setCursor(Qt::ArrowCursor);
     } else {
+        // Check alpha only on a new shape/scale, never on every frame. Transparent pixels are not a hide request.
+        if (m_windowCursorFallback) {
+            const auto bytes = m_cursor.width * m_cursor.height * 4;
+            unsigned i = 3;
+            while (i < bytes && m_cursor.bgra[i] == 0)
+                i += 4;
+            if (i >= bytes) {
+                target->setCursor(Qt::ArrowCursor);
+                return;
+            }
+        }
         QImage img(m_cursor.bgra, static_cast<int>(m_cursor.width), static_cast<int>(m_cursor.height),
                    static_cast<qsizetype>(m_cursor.width) * 4, QImage::Format_ARGB32_Premultiplied);
         int hx = std::clamp<int>(m_cursor.hotspotX, 0, static_cast<int>(m_cursor.width) - 1);

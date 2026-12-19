@@ -217,6 +217,7 @@ Item {
                      : frame.ep.freshness === "blocked" ? RemoteSurface.Blocked : RemoteSurface.Stale
             live: item.live === true
             localCursor: true          // the remote application's cursor shape, drawn locally (zero latency)
+            windowCursorFallback: item.ownSurface === true
             cursorTarget: remotePointer
             Accessible.ignored: true
             MouseArea {
