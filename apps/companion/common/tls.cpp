@@ -370,8 +370,9 @@ Result<Identity> generateIdentity(std::string_view commonName) {
     // OpenSSL 4 exposes the certificate's existing subject as read-only.
     std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(X509_NAME_new(), X509_NAME_free);
     const std::string cn(commonName);
-    if (!name || !X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_UTF8,
-                                             reinterpret_cast<const unsigned char*>(cn.c_str()), -1, -1, 0) ||
+    if (!name ||
+        !X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_UTF8, reinterpret_cast<const unsigned char*>(cn.c_str()),
+                                    -1, -1, 0) ||
         !X509_set_subject_name(cert.get(), name.get()) || !X509_set_issuer_name(cert.get(), name.get()))
         return fail(ErrorCode::Internal, "certificate name setup failed");
     if (X509_sign(cert.get(), key.get(), nullptr) <= 0)
