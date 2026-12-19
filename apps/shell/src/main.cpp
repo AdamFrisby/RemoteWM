@@ -850,14 +850,10 @@ int main(int argc, char** argv) {
     QObject::connect(&shell, &ShellController::fullscreenChanged, &settings,
                      [&settings, &shell] { settings.setFullscreen(shell.fullscreen()); });
     if (cli.isSet(leaderOpt)) {
-        const QKeySequence seq = QKeySequence::fromString(cli.value(leaderOpt), QKeySequence::PortableText);
-        const in::KeyChord chord =
-            seq.count() == 1 ? remotewm::shell::chordFromQt(seq[0].key(), seq[0].keyboardModifiers()) : in::KeyChord{};
-        if (chord.key == in::kNoUsage || ShellController::reservedChord(chord)) {
+        if (!shell.setLeaderSequence(cli.value(leaderOpt))) {
             std::fprintf(stderr, "remotewm-shell: invalid --leader chord\n");
             return 2;
         }
-        shell.setLeaderChord(chord);
     } else if (!settings.leader().isEmpty() && !shell.setLeaderSequence(settings.leader())) {
         std::fprintf(stderr, "remotewm-shell: ignoring the saved Leader '%s' (not a usable key)\n",
                      qPrintable(settings.leader()));
@@ -1066,7 +1062,7 @@ int main(int argc, char** argv) {
             // Not before the user chose a Leader (or finished the setup): the desktop asks to confirm the shortcut,
             // which should not be the very first thing a new user sees.
             const bool chosen = settings.onboardingDone() >= 1 || !settings.leader().isEmpty();
-            if (settings.globalLeader() && chosen)
+            if (settings.globalLeader() && chosen && shell.leaderSequence() != QStringLiteral("Meta"))
                 desktopIntegration.bindGlobalLeader(shell.leaderSequence(),
                                                     QStringLiteral("RemoteWM Leader (command prefix; brings RemoteWM "
                                                                    "to the front when it is in the background)"));

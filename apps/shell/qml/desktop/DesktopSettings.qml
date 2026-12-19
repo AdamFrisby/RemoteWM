@@ -591,7 +591,8 @@ FocusScope {
                         text: "Meta+F11 toggles fullscreen. Ctrl+Alt+Home returns to the host. Choose where Desktop shortcuts go or edit a binding and press Enter."
                         wrapMode: Text.Wrap; color: Theme.textDim; width: body.width
                     }
-                    Toggle { label: "Send a tap of Meta to the guest"; checked: !!desktop.settings.remoteMetaTap; onToggled: desktop.setSetting("remoteMetaTap", !checked) }
+                    Label { visible: shell.leaderSequence === "Meta"; text: "A Meta tap is the Leader. Choose another Leader to restore launcher or guest taps." }
+                    Toggle { visible: shell.leaderSequence !== "Meta"; label: "Send a tap of Meta to the guest"; checked: !!desktop.settings.remoteMetaTap; onToggled: desktop.setSetting("remoteMetaTap", !checked) }
                     Toggle {
                         visible: Qt.platform.os === "windows" && !settings.hostShortcuts
                         label: "Keep Alt+Tab and Alt+Shift+Tab on Windows"

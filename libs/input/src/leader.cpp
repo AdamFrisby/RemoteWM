@@ -103,6 +103,10 @@ bool LeaderStateMachine::isLeaderPress(const KeyEvent& ev) const {
     if (!ev.pressed || ev.usage == kNoUsage || ev.usage != config_.leader.key)
         return false;
     const std::uint32_t own = modifierBitFor(ev.usage);
+    // Physical Meta presses carry ModSuper (normalised state after the press). Only the
+    // shell's completed, unmodified tap may start a Meta Leader, never a forwarded chord.
+    if (own == ModSuper && !config_.leader.mods && (ev.modifiers & ModSuper))
+        return false;
     return ((ev.modifiers & kChordModMask) & ~own) == (config_.leader.mods & ~own);
 }
 
@@ -179,7 +183,7 @@ LeaderOutput LeaderStateMachine::onKey(const KeyEvent& ev, std::uint64_t nowNs) 
     swallowed_.insert(ev.usage);
     if (ev.repeat)
         return out;
-    if (isModifierKey(ev.usage)) {
+    if (isModifierKey(ev.usage) && !isLeaderPress(ev)) {
         ignoredMods_ &= ~modifierBitFor(ev.usage);  // freshly pressed: counts for the binding
         return out;
     }

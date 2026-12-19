@@ -178,7 +178,7 @@ if(WIN32 AND TARGET remotewm_shell_tests)
   # Linux desktop integration (XDG autostart file, D-Bus global Leader, tar bundles) has no Windows equivalent yet
   # (ADR 0016 phase 3).
   set_tests_properties(remotewm_shell_tests PROPERTIES ENVIRONMENT
-    "GTEST_FILTER=-Onboarding.GlobalLeaderActsLikeThePhysicalLeaderIncludingDoubleLeader:Onboarding.StartAtLoginWritesAndRemovesTheAutostartEntry:ProblemReport.*")
+    "GTEST_FILTER=-Onboarding.StartAtLoginWritesAndRemovesTheAutostartEntry:ProblemReport.*")
 endif()
 
 if(REMOTEWM_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET remotewm-core

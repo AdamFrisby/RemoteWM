@@ -264,6 +264,8 @@ private:
         int qtKey = 0, qtModifiers = 0;
     };
     std::optional<DeferredKey> m_pendingMeta;
+    remotewm::input::Usage m_captureMeta = remotewm::input::kNoUsage;
+    bool m_metaTapCandidate = false;
     QSet<quint32> m_reservedKeys;
     bool routeKey(const remotewm::input::KeyEvent& rawEv, int qtKey, int qtModifiers, const QString& text);
     std::vector<DeferredKey> m_deferredMods;  // modifier presses not yet sent: they may start a WM shortcut

@@ -129,6 +129,78 @@ TEST(Onboarding, NewEndpointClipboardFollowsTrustZoneByDefault) {
     EXPECT_EQ(dir("on", "production"), 3);
 }
 
+TEST(Onboarding, MetaCaptureWaitsForReleaseAndPreservesChords) {
+    Rig r;
+    QString captured;
+    QObject::connect(r.shell.get(), &ShellController::chordCaptured,
+                     [&](const QString& seq, const QString&) { captured = seq; });
+    r.shell->beginChordCapture();
+    r.key(in::key::RightGui, true);
+    EXPECT_TRUE(r.shell->capturingChord());
+    r.key(in::key::RightGui, false);
+    EXPECT_EQ(captured, "Meta");
+    r.shell->beginChordCapture();
+    r.key(in::key::LeftGui, true);
+    r.key(in::key::K, true);
+    r.key(in::key::K, false);
+    r.key(in::key::LeftGui, false);
+    EXPECT_EQ(captured, "Meta+K");
+    EXPECT_EQ(r.shell->leaderSequence(), "Ctrl+Space");
+}
+
+TEST(Onboarding, ExtendedFunctionKeysCaptureAndActivate) {
+    for (int i = 0; i < 12; ++i) {
+        Rig r;
+        const QString name = QStringLiteral("F%1").arg(13 + i);
+        SCOPED_TRACE(name.toStdString());
+        QString captured;
+        QObject::connect(r.shell.get(), &ShellController::chordCaptured,
+                         [&](const QString& seq, const QString&) { captured = seq; });
+        r.shell->beginChordCapture();
+        QKeyEvent down(QEvent::KeyPress, Qt::Key_F13 + i, Qt::NoModifier);
+        QKeyEvent up(QEvent::KeyRelease, Qt::Key_F13 + i, Qt::NoModifier);
+        r.shell->handleKey(&down);
+        r.shell->handleKey(&up);
+        ASSERT_EQ(captured, name);
+        ASSERT_TRUE(r.shell->setLeaderSequence(captured));
+        EXPECT_EQ(r.shell->leaderSequence(), name);
+        r.shell->handleKey(&down);
+        r.shell->handleKey(&up);
+        EXPECT_TRUE(r.shell->leaderPending());
+        QKeyEvent pressP(QEvent::KeyPress, Qt::Key_P, Qt::NoModifier);
+        QKeyEvent releaseP(QEvent::KeyRelease, Qt::Key_P, Qt::NoModifier);
+        r.shell->handleKey(&pressP);
+        r.shell->handleKey(&releaseP);
+        EXPECT_TRUE(r.shell->paletteOpen());
+    }
+    Rig r;
+    EXPECT_FALSE(r.shell->setLeaderSequence("F25"));
+}
+
+#ifdef Q_OS_WIN
+TEST(Onboarding, WindowsFunctionVirtualKeysOverrideMissingOrConflictingScans) {
+    for (unsigned i = 0; i < 12; ++i) {
+        for (const unsigned scan : {0u, 0x1eu}) {
+            Rig r;
+            const QString name = QStringLiteral("F%1").arg(13 + i);
+            QString captured;
+            QObject::connect(r.shell.get(), &ShellController::chordCaptured,
+                             [&](const QString& seq, const QString&) { captured = seq; });
+            QKeyEvent down(QEvent::KeyPress, Qt::Key_unknown, Qt::NoModifier, scan, 0x7cu + i, 0);
+            QKeyEvent up(QEvent::KeyRelease, Qt::Key_unknown, Qt::NoModifier, scan, 0x7cu + i, 0);
+            r.shell->beginChordCapture();
+            r.shell->handleKey(&down);
+            r.shell->handleKey(&up);
+            ASSERT_EQ(captured, name);
+            ASSERT_TRUE(r.shell->setLeaderSequence(captured));
+            r.shell->handleKey(&down);
+            r.shell->handleKey(&up);
+            EXPECT_TRUE(r.shell->leaderPending());
+        }
+    }
+}
+#endif
+
 TEST(Onboarding, LeaderSequenceRoundTripsAndRejectsNonKeys) {
     Rig r;
     EXPECT_EQ(r.shell->leaderSequence(), QStringLiteral("Ctrl+Space"));
@@ -191,7 +263,7 @@ TEST(Onboarding, GlobalLeaderActsLikeThePhysicalLeaderIncludingDoubleLeader) {
     auto qtKey = [&](int key, bool press) {
         const in::Usage u = remotewm::shell::qtKeyToUsage(key);
         QKeyEvent ev(press ? QEvent::KeyPress : QEvent::KeyRelease, key, Qt::NoModifier,
-                     in::usageToQtNativeScancodeLinux(u).value_or(0), 0, 0, press ? QStringLiteral("p") : QString());
+                     remotewm::shell::nativeScancodeForUsage(u), 0, 0, press ? QStringLiteral("p") : QString());
         r.shell->handleKey(&ev);
     };
     r.shell->globalLeaderPressed();

@@ -108,6 +108,19 @@ without minimising.
 
 ### Choose where shortcuts go
 
+The default Leader is **Ctrl+Space**. In **First-run setup → Choose your Leader key**, select
+**Tap Windows key** on Windows, or choose **Use another key** and tap Meta. Click **Next** to apply.
+Tap and release either Windows key, then press a command key such as P for the palette.
+Holding Meta with another key keeps the existing shortcut routing. The tap takes precedence over
+the launcher and the guest tap preference until you choose another Leader. A double tap passes
+Meta to the guest. This option works only while RemoteWM has focus and receives system keys.
+The global shortcut preference is retained for other Leaders.
+
+For a programmable keyboard, **Use another key** accepts standard F13 through F24 events.
+Extra buttons labelled G1 through G18 may send macros, ordinary shortcuts or vendor-specific
+events. Check the key shown during setup before choosing **Next**. Windows has no standard
+F25 through F30 virtual keys.
+
 In **Settings → Shortcuts**, click the destination next to any Desktop binding to switch between **RemoteWM**
 and **Guest**. Sending a tap of Meta to the guest is a separate option. Tiles already sends system shortcuts to
 the focused remote when the host allows capture. The Leader stays local in either mode.

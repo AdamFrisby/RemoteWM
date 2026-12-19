@@ -344,6 +344,8 @@ QStringList ShellController::inputDisclosure() const {
 }
 
 QString ShellController::leaderLabel() const {
+    if (leaderChord().key == in::key::LeftGui && !leaderChord().mods)
+        return S("Meta (tap)");
     return remotewm::shell::chordLabel(m_router.leader().config().leader);
 }
 
@@ -541,6 +543,7 @@ void ShellController::setDesktopUiActive(bool active) {
 
 void ShellController::releaseHeldInput() {
     m_pendingMeta.reset();
+    m_captureMeta = in::kNoUsage;
     // Modifiers still held back were never sent: there is nothing to release for them on the remote.
     for (const DeferredKey& d : m_deferredMods)
         m_swallowedMods.insert(d.ev.usage);
@@ -1396,6 +1399,8 @@ void ShellController::tick() {
 
 QString ShellController::leaderSequence() const {
     const in::KeyChord chord = m_router.leader().config().leader;
+    if (chord.key == in::key::LeftGui && !chord.mods)
+        return S("Meta");
     const int key = remotewm::shell::usageToQtKey(chord.key);
     if (key == Qt::Key_unknown)
         return {};
@@ -1409,6 +1414,10 @@ bool ShellController::reservedChord(in::KeyChord chord) {
 }
 
 bool ShellController::setLeaderSequence(const QString& sequence) {
+    if (sequence == S("Meta")) {
+        setLeaderChord({in::key::LeftGui, 0});
+        return true;
+    }
     const QKeySequence seq = QKeySequence::fromString(sequence, QKeySequence::PortableText);
     if (seq.count() != 1)
         return false;
@@ -1423,6 +1432,7 @@ void ShellController::beginChordCapture() {
     if (m_captureChord)
         return;
     m_captureChord = true;
+    m_captureMeta = in::kNoUsage;
     emit uiChanged();
 }
 
@@ -1435,7 +1445,7 @@ void ShellController::cancelChordCapture() {
 }
 
 void ShellController::globalLeaderPressed() {
-    if (m_backend->shielded() || m_captureChord)
+    if (m_backend->shielded() || m_captureChord || leaderSequence() == S("Meta"))
         return;
     // The compositor kept the chord's key events (it delivered the shortcut instead): replay the chord the way a
     // keyboard presses it, modifiers down, key down / up, modifiers up, so the Leader state machine sees the
@@ -1470,7 +1480,7 @@ void ShellController::globalLeaderPressed() {
 }
 
 void ShellController::enterLeader() {
-    if (m_backend->shielded() || m_router.leader().pending())
+    if (m_backend->shielded() || (m_router.leader().pending() && leaderSequence() != S("Meta")))
         return;
     const in::KeyChord chord = m_router.leader().config().leader;
     in::KeyEvent k;
@@ -1530,7 +1540,22 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
         // chord); CapsLock / Hyper count as keys of their own (Caps-as-Hyper). Esc cancels.
         static const QSet<int> modifierKeys{Qt::Key_Control, Qt::Key_Shift,   Qt::Key_Alt,    Qt::Key_Meta,
                                             Qt::Key_AltGr,   Qt::Key_Super_L, Qt::Key_Super_R};
-        if (!rawEv.pressed || modifierKeys.contains(qtKey))
+        if (rawEv.repeat)
+            return true;
+        if (!rawEv.pressed) {
+            if (m_captureMeta != in::kNoUsage && m_captureMeta == rawEv.usage) {
+                m_captureMeta = in::kNoUsage;
+                m_captureChord = false;
+                emit uiChanged();
+                emit chordCaptured(S("Meta"), S("Meta (tap)"));
+            }
+            return true;
+        }
+        m_captureMeta = in::modifierBitFor(rawEv.usage) == in::ModSuper &&
+                                (rawEv.modifiers & in::kChordModMask) == in::ModSuper
+                            ? rawEv.usage
+                            : in::kNoUsage;
+        if (modifierKeys.contains(qtKey) || in::modifierBitFor(rawEv.usage))
             return true;
         m_captureChord = false;
         emit uiChanged();
@@ -1569,6 +1594,8 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
     const bool wm = m_desktop && m_desktopHooks && !m_router.leader().pending() && !shellUiActive() && !m_captured;
     // Delay Meta until the next key distinguishes a shell toggle from a tap or a remote chord.
     if (ownBit == in::ModSuper && rawEv.pressed && !rawEv.repeat) {
+        m_metaTapCandidate = !m_pendingMeta && (rawEv.modifiers & in::kChordModMask) == in::ModSuper &&
+                             leaderChord().key == in::key::LeftGui && !leaderChord().mods;
         m_pendingMeta = DeferredKey{rawEv, qtKey, qtModifiers};
         return true;
     }
@@ -1577,6 +1604,11 @@ bool ShellController::processKey(const in::KeyEvent& rawEv, int qtKey, int qtMod
     if (m_pendingMeta) {
         const auto meta = *m_pendingMeta;
         m_pendingMeta.reset();
+        if (m_metaTapCandidate && !rawEv.pressed && rawEv.usage == meta.ev.usage &&
+            !(rawEv.modifiers & in::kChordModMask)) {
+            enterLeader();
+            return true;
+        }
         if (!wm || !m_desktopHooks->desktopKey(meta.ev, meta.qtKey, meta.qtModifiers))
             routeKey(meta.ev, meta.qtKey, meta.qtModifiers, {});
     }
@@ -1755,6 +1787,10 @@ bool ShellController::eventFilter(QObject* watched, QEvent* event) {
         case QEvent::MouseButtonPress:
         case QEvent::MouseButtonRelease:
         case QEvent::Wheel: {
+            if (event->type() != QEvent::MouseMove) {
+                m_metaTapCandidate = false;
+                m_captureMeta = in::kNoUsage;
+            }
             if (m_desktop && event->type() == QEvent::MouseButtonPress &&
                 window->property("remotewmDisplayIndex").isValid())
                 setUiDisplay(window->property("remotewmDisplayIndex").toInt());

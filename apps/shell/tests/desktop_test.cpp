@@ -547,6 +547,61 @@ TEST(Desktop, AltTabWalksMruOrderAndCommitsWhenAltIsReleased) {
     EXPECT_EQ(r.desktop->activeWindowId(), "c");
 }
 
+TEST(Desktop, MetaLeaderOnlyConsumesAnIsolatedTap) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
+    r.sync();
+    Spy launcher(r.desktop.get(), &DesktopController::launcherRequested);
+    r.desktop->setSetting("remoteMetaTap", true);
+    ASSERT_TRUE(r.shell.setLeaderSequence("Meta"));
+    EXPECT_EQ(r.shell.leaderSequence(), "Meta");
+    r.shell.globalLeaderPressed();
+    EXPECT_FALSE(r.shell.leaderPending());
+    r.key(in::key::LeftGui, true);
+    r.key(in::key::LeftGui, true, true);
+    EXPECT_FALSE(r.shell.leaderPending());
+    r.key(in::key::LeftGui, false);
+    EXPECT_TRUE(r.shell.leaderPending());
+    EXPECT_TRUE(r.keysSent().isEmpty());
+    EXPECT_EQ(launcher.count(), 0);
+    r.tap(in::key::Escape);
+    r.chord({in::key::LeftGui}, in::key::F11);
+    EXPECT_TRUE(r.shell.fullscreen());
+    EXPECT_FALSE(r.shell.leaderPending());
+    r.tap(in::key::RightGui);
+    EXPECT_TRUE(r.shell.leaderPending());
+    QKeyEvent pressP(QEvent::KeyPress, Qt::Key_P, Qt::NoModifier);
+    QKeyEvent releaseP(QEvent::KeyRelease, Qt::Key_P, Qt::NoModifier);
+    r.shell.handleKey(&pressP);
+    r.shell.handleKey(&releaseP);
+    EXPECT_TRUE(r.shell.paletteOpen());
+    EXPECT_EQ(launcher.count(), 0);
+}
+
+TEST(Desktop, MetaLeaderKeepsGuestCombinationsAndGuestPreference) {
+    Rig r;
+    r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
+    r.sync();
+    const auto bindings = r.desktop->keymap();
+    for (int i = 0; i < bindings.size(); ++i)
+        if (bindings[i].toMap().value("keys").toString() == "Meta+D")
+            r.desktop->setRemoteBinding(i, true);
+    r.desktop->setSetting("remoteMetaTap", true);
+    ASSERT_TRUE(r.shell.setLeaderSequence("Meta"));
+    r.chord({in::key::LeftGui}, in::key::D);
+    EXPECT_EQ(r.keysSent().size(), 4);
+    EXPECT_FALSE(r.shell.leaderPending());
+    r.backend.log.clear();
+    r.tap(in::key::LeftGui);
+    r.tap(in::key::LeftGui);
+    EXPECT_FALSE(r.shell.leaderPending());
+    EXPECT_EQ(r.keysSent().size(), 2);
+    r.backend.log.clear();
+    ASSERT_TRUE(r.shell.setLeaderSequence("Ctrl+Space"));
+    r.tap(in::key::LeftGui);
+    EXPECT_EQ(r.keysSent().size(), 2);
+}
+
 TEST(Desktop, GuestBindingsSendBalancedChordsAndResetToShell) {
     Rig r;
     r.backend.addDesktopWindow("a", "forge", 11, {800, 600});
