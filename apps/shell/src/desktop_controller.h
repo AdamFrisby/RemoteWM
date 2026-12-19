@@ -61,6 +61,7 @@ class DesktopController : public QObject, public DesktopHooks {
     // ---- additions to the contract ----
     Q_PROPERTY(bool active READ active NOTIFY activeChanged)  // desktop mode is the current display mode
     Q_PROPERTY(QString activeWindowId READ activeWindowId NOTIFY activeWindowChanged)
+    Q_PROPERTY(QString peekId READ peekId WRITE setPeekId NOTIFY peekChanged)
     // {open, index, mode("windows"|"sameapp"|"apps"), items:[window rows]}
     Q_PROPERTY(QVariantMap switcher READ switcher NOTIFY switcherChanged)
     Q_PROPERTY(QString overviewFilter READ overviewFilter NOTIFY overviewChanged)
@@ -96,6 +97,8 @@ public:
     QVariantMap settings() const { return m_settings; }
     bool active() const { return m_active; }
     QString activeWindowId() const { return QString::fromStdString(m_model.active()); }
+    QString peekId() const { return m_peekId; }
+    void setPeekId(const QString& id);
     QVariantMap switcher() const { return m_switcherState; }
     bool overviewOpen() const { return m_overview; }
     QString overviewFilter() const { return m_overviewFilter; }
@@ -245,6 +248,7 @@ signals:
     void activeChanged();
     void activeWindowChanged();
     void switcherChanged();
+    void peekChanged();
     void overviewChanged();
     void snapPreviewChanged();
     void keyboardModeChanged();
@@ -262,6 +266,7 @@ private:
         QSize normalSize;     // content size while neither maximised nor snapped
         int ordinal = 0;
         bool placed = false;  // a top-level window with placement history (not a popup or a dialog)
+        bool initialUrgency = false;
     };
     struct Binding {
         remotewm::input::KeyChord chord;
@@ -285,7 +290,7 @@ private:
     void syncDisplays();
     void syncWindows();
     void placeNew(remotewm::desktop::Window& w, Meta& meta, const QVariantMap& row, bool explicitApply);
-    void publish();
+    void publish(bool stackOnly = false);
     void publishGeometry(const QString& id);
     QVariantMap windowRow(const remotewm::desktop::Window& w, int z) const;
     void applyActivation();
@@ -315,10 +320,10 @@ private:
     bool applySetting(const QString& key, const QVariant& value);
     void buildKeymap();
     bool onlyClient(const QString& endpointId) const;
-    bool expectsNewWindow(const QString& endpointId) const;
     QString endpointName(const QString& endpointId, const QVariantMap& row) const;
     QString hostColor(const QString& endpointId, const QVariantMap& row) const;
     QString appIconUrl(const QString& endpointId, const QString& appId) const;
+    QString taskbarName(const QString& endpointId, const remotewm::desktop::TaskbarEntry& entry);
     QString windowIconUrl(const QString& id, const QString& endpointId, const QString& appId) const;
     void noteSharedTyping(const QString& windowId);
     QString defaultEndpointView(const QVariantMap& endpoint) const;
@@ -342,11 +347,15 @@ private:
     QHash<QString, QSize> m_withheld;           // stored size not applied: another client is attached
     QHash<QString, bool> m_withheldMaximise;
     QHash<QString, QString> m_tiers;
-    QHash<QString, QElapsedTimer> m_launchedAt, m_typedAt;  // per endpoint: this client's last launch / key
+    QElapsedTimer m_launchFocus;
+    QString m_launchEndpoint, m_launchAppKey;
+    QString m_peekId;
+    QSet<QString> m_pendingAttention;
     QHash<QString, QString> m_sharedWith;  // active window -> the client whose remote focus our activation took
     QHash<QString, QPointer<QQuickItem>> m_contentItems;
     QHash<int, QSizeF> m_surfaceSizes;
     QSet<QString> m_dirtyPlacements, m_sharedNoticeShown, m_appsRequested, m_onlineHosts;
+    QHash<QString, QHash<QString, QString>> m_taskNames;  // endpoint -> normalized catalogue id -> display name
     QHash<QString, QString> m_pinnedIcons;    // "endpoint|appId" -> iconUrl
     QHash<QString, QString> m_endpointViews;  // explicit choice per endpoint: desktop | window | off (this topology)
     QHash<QString, QSize> m_rdResizeSent;     // last dynamic-resolution request per remote desktop window

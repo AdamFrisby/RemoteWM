@@ -28,8 +28,9 @@ Item {
     }
     readonly property string title: {
         if (!entry) return ""
+        if (entry.name && entry.name !== "Unknown") return entry.name
         if (windowCount === 1 && windows.length === 1 && windows[0].title) return windows[0].title
-        return entry.name || entry.appKey || ""
+        return entry.appKey || ""
     }
     readonly property int iconSize: Math.max(16, Math.min(32, Math.round(height * 0.5 / 2) * 2))
     signal primary()

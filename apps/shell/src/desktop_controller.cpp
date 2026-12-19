@@ -297,9 +297,10 @@ DesktopController::DesktopController(ShellBackend* backend, WorkspaceController*
         syncNow();
     });
     connect(backend, &ShellBackend::appsChanged, this, [this](const QString& endpointId) {
+        m_taskNames.remove(endpointId);
         emit appsChanged(endpointId);
         if (m_active)
-            publish();  // pinned entries pick up their catalogue icons
+            publish();  // refresh labels and icons even when no window changed
     });
     connect(workspace, &WorkspaceController::topologyApplied, this, [this] {
         if (m_active) {
@@ -348,6 +349,8 @@ void DesktopController::setActive(bool active) {
         for (const D::Window& w : std::vector<D::Window>(m_model.windows()))
             m_model.remove(w.id);
         m_meta.clear();
+        m_pendingAttention.clear();
+        setPeekId({});
         m_backendRows.clear();
         m_reconnecting.clear();
         m_withheld.clear();
@@ -367,6 +370,7 @@ void DesktopController::setActive(bool active) {
     m_active = true;
     m_storeReady = m_backend->desktopStoreReady();
     m_initialSync = true;
+    m_launchFocus.invalidate();
     m_cascade = 0;
     m_topology.clear();
     syncDisplays();
@@ -471,16 +475,6 @@ QVariantMap DesktopController::frameMetrics() const {
 
 // ---------------- backend rows -> window model ----------------
 
-bool DesktopController::expectsNewWindow(const QString& endpointId) const {
-    if (onlyClient(endpointId))
-        return true;
-    const auto recent = [&](const QHash<QString, QElapsedTimer>& at, qint64 ms) {
-        const auto it = at.constFind(endpointId);
-        return it != at.constEnd() && it->isValid() && it->elapsed() < ms;
-    };
-    return recent(m_launchedAt, 15000) || recent(m_typedAt, 5000);
-}
-
 bool DesktopController::onlyClient(const QString& endpointId) const {
     for (const QVariant& v : m_backend->presence(endpointId))
         if (!v.toMap().value(S("self")).toBool())
@@ -520,16 +514,32 @@ void DesktopController::syncWindows() {
     for (const QVariantMap& r : rows)
         byId.insert(r.value(S("id")).toString(), r);
     // The parent of a row: an explicit row id, or the transient-for window number on the same endpoint.
+    const QString activeBeforeSync = activeId();
     const auto parentOf = [&](const QVariantMap& r) -> QString {
+        const auto sameHost = [&](const QString& id) {
+            return id != r.value(S("id")).toString() && byId.contains(id) &&
+                   byId.value(id).value(S("endpointId")) == r.value(S("endpointId"));
+        };
         const QString p = r.value(S("parentId")).toString();
         if (!p.isEmpty())
-            return byId.contains(p) ? p : QString();
+            return sameHost(p) ? p : QString();
         const QVariant t = r.value(S("transientFor"));
         if (t.typeId() == QMetaType::QString && byId.contains(t.toString()))
-            return t.toString();
+            return sameHost(t.toString()) ? t.toString() : QString();
         const quint64 n = t.toULongLong();
-        if (n == 0)
+        if (n == 0) {
+            // The Host PID is exposed as audioProcess. Only infer ownership for an otherwise
+            // unowned modal from the same session, never for a regular window or an unknown PID.
+            const auto pid = r.value(S("audioProcess")).toUInt();
+            if (pid && r.value(S("modal")).toBool() && sameHost(activeBeforeSync) &&
+                (t.toString().isEmpty() || t.toString() == S("0"))) {
+                const auto owner = byId.value(activeBeforeSync);
+                if (owner.value(S("audioProcess")).toUInt() == pid &&
+                    !r.value(S("sessionId")).toString().isEmpty() && owner.value(S("sessionId")) == r.value(S("sessionId")))
+                    return activeBeforeSync;
+            }
             return {};
+        }
         for (const QVariantMap& o : rows)
             if (o.value(S("windowId")).toULongLong() == n && o.value(S("endpointId")) == r.value(S("endpointId")) &&
                 o.value(S("id")) != r.value(S("id")))
@@ -566,8 +576,17 @@ void DesktopController::syncWindows() {
             const int wantPass = parent.isEmpty() ? 0 : popup ? 2 : 1;
             if (id.isEmpty() || wantPass != pass)
                 continue;
-            const D::SharedState shared = sharedOf(r);
+            D::SharedState shared = sharedOf(r);
+            const bool initial = r.value(S("fromSnapshot")).toBool();
             if (D::Window* existing = m_model.find(str(id))) {
+                auto& previous = m_meta[id];
+                if (initial && m_reconnecting.contains(id)) {
+                    m_pendingAttention.remove(id);
+                    previous.initialUrgency = shared.urgent;
+                }
+                previous.initialUrgency = previous.initialUrgency && shared.urgent;
+                if (previous.initialUrgency)
+                    shared.urgent = false;
                 m_model.updateShared(existing->id, shared);
                 if (r.value(S("remoteDesktop")).toBool())
                     applyEndpointView(existing, r);
@@ -576,6 +595,9 @@ void DesktopController::syncWindows() {
                                              r.value(S("ry")).toInt() - byId[parent].value(S("ry")).toInt()};
                 Meta& meta = m_meta[id];
                 existing->modal = r.value(S("modal")).toBool();
+                const QString app = r.value(S("app")).toString().trimmed();
+                if (!app.isEmpty() && !r.value(S("remoteDesktop")).toBool())
+                    meta.appName = app.left(64);
                 const auto appId = r.value(S("desktopFile")).toString().left(128);
                 if (!appId.isEmpty() && appId != meta.appId) {
                     meta.appId = appId;
@@ -620,6 +642,9 @@ void DesktopController::syncWindows() {
             w.modal = r.value(S("modal")).toBool();
             Meta meta;
             meta.endpointId = r.value(S("endpointId")).toString();
+            meta.initialUrgency = initial && shared.urgent;
+            if (meta.initialUrgency)
+                w.shared.urgent = false;
             meta.appId = r.value(S("desktopFile")).toString().left(128);
             meta.appKey = qs(D::makeAppKey(str(meta.appId), str(r.value(S("wmClass")).toString()),
                                            str(r.value(S("instance")).toString()), str(r.value(S("app")).toString())));
@@ -645,7 +670,9 @@ void DesktopController::syncWindows() {
                 w.sticky = p->sticky;
                 w.display = p->display;
                 const bool parentActive = m_model.active() == p->id;
-                m_model.add(std::move(w), parentActive && !m_initialSync);
+                if (!parentActive && !m_initialSync && !initial && w.modal)
+                    m_pendingAttention.insert(id);
+                m_model.add(std::move(w), parentActive && !m_initialSync && !initial);
                 m_meta.insert(id, meta);
                 continue;
             }
@@ -761,6 +788,7 @@ void DesktopController::syncWindows() {
         m_reconnecting.remove(id);
         m_switcher.windowRemoved(w.id);
         m_model.remove(w.id);
+        m_pendingAttention.remove(id);
         m_meta.remove(id);
         m_backendRows.remove(id);
         m_withheld.remove(id);
@@ -773,11 +801,11 @@ void DesktopController::syncWindows() {
     }
     if (m_switcher.active() || !m_switcherState.isEmpty())
         updateSwitcherState();
-    // Focus: a window that appears while the desktop is in use takes it (the user asked for it); at start-up the
-    // topmost window does, unless another client is working in it.
+    // Only startup follows the initial stack. Later snapshots are imports, not launches.
     if (m_initialSync) {
         if (!rows.isEmpty()) {
             m_initialSync = false;
+            m_launchFocus.invalidate();
             const std::vector<D::WindowId> stack = m_model.stacking(m_model.currentDesktop());
             for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
                 const D::Window* w = m_model.find(*it);
@@ -788,12 +816,34 @@ void DesktopController::syncWindows() {
             }
         }
     } else {
+        const auto source = byId.value(activeBeforeSync);
+        const auto session = source.value(S("sessionId")).toString();
         for (const QString& id : fresh) {
             const D::Window* w = m_model.find(str(id));
-            // …when it is this client's window to take: with several clients on the endpoint, the one that
-            // launched it or is typing there gets the focus; the others only see it appear.
-            if (w && m_model.visible(*w) && expectsNewWindow(qs(w->endpointId)))
+            if (!w || !m_model.visible(*w))
+                continue;
+            const bool initial = byId.value(id).value(S("fromSnapshot")).toBool();
+            const bool requested = !initial && m_launchFocus.isValid() && m_launchFocus.elapsed() < 15000 &&
+                                   qs(w->endpointId) == m_launchEndpoint && qs(w->appKey) == m_launchAppKey;
+            if (requested)
+                m_launchFocus.invalidate();
+            // A portal picker or file viewer may run in another process without
+            // a transient parent. Follow new foreground windows on the active
+            // session only, never an existing window's later Host restack.
+            const auto row = byId.value(id);
+            const bool foreground = !initial && !session.isEmpty() && !m_backend->shielded() &&
+                !m_panelActive && !m_overview && !m_switcher.active() &&
+                source.value(S("endpointId")) == row.value(S("endpointId")) &&
+                row.value(S("sessionId")).toString() == session &&
+                (row.value(S("remoteFocused")).toBool() || w->modal) &&
+                onlyClient(qs(w->endpointId));
+            if ((requested || foreground) && !w->shared.focusedByOther)
                 m_model.activate(w->id);
+            else if (!m_model.active().empty()) {
+                if (!initial)
+                    m_pendingAttention.insert(id);
+                m_model.raise(m_model.active());  // adding a window appends it above the current one
+            }
         }
     }
     emit layoutPendingChanged();
@@ -919,42 +969,95 @@ void DesktopController::publishGeometry(const QString& id) {
             update(window);
 }
 
-void DesktopController::publish() {
+QString DesktopController::taskbarName(const QString& endpointId, const D::TaskbarEntry& entry) {
+    const QString key = qs(entry.appKey);
+    QString name = qs(entry.name).trimmed();
+    if (key == S("remotewm-remote-desktop"))
+        return name;
+
+    // Use only the catalogue on this machine. A window class can match a desktop file before its
+    // launch id arrives. The lookup is for display only and must never supply an id for launching.
+    if (!m_taskNames.contains(endpointId)) {
+        QHash<QString, QString> names;
+        for (const auto& v : m_backend->apps(endpointId)) {
+            const auto app = v.toMap();
+            const auto id = app.value(S("id")).toString().trimmed();
+            const auto label = app.value(S("name")).toString().trimmed();
+            if (!id.isEmpty() && !label.isEmpty())
+                names.insert(qs(D::Taskbar::appKeyForAppId(str(id))), label);
+        }
+        m_taskNames.insert(endpointId, std::move(names));
+    }
+    const auto& names = m_taskNames[endpointId];
+    const auto label = names.value(key);
+    if (!label.isEmpty())
+        return label;
+    if (name.isEmpty())
+        name = key;
+    if (name.endsWith(S(".desktop"), Qt::CaseInsensitive))
+        name.chop(8);
+    // Without a catalogue, shorten reverse-DNS identifiers but keep ordinary names like Visual Studio Code.
+    static const QRegularExpression bundle(S(R"(^(?:[A-Za-z0-9_-]+\.){2,}([A-Za-z][A-Za-z0-9_-]*)$)"));
+    const auto match = bundle.match(name);
+    if (match.hasMatch()) {
+        const auto leaf = match.captured(1);
+        return leaf.left(1).toUpper() + leaf.mid(1);
+    }
+    return name;
+}
+
+void DesktopController::publish(bool stackOnly) {
     if (!m_active)
         return;
+    if (!stackOnly) m_model.arrangeTiles();
+    if (!m_peekId.isEmpty() && !m_model.find(str(m_peekId)))
+        setPeekId({});
+    // A dialog has no task button of its own. Attribute its focus and attention to its root.
+    const auto taskOwner = [this](const D::Window* w) {
+        for (size_t depth = 0; w && !w->parentId.empty() && depth < m_model.windows().size(); ++depth) {
+            const auto* parent = m_model.find(w->parentId);
+            if (!parent)
+                break;
+            w = parent;
+        }
+        return w ? w->id : D::WindowId{};
+    };
+    m_pendingAttention.remove(activeId());
+    QSet<QString> attention;
+    for (const auto& w : m_model.windows())
+        if (!w.popup && (w.shared.urgent || m_pendingAttention.contains(qs(w.id))))
+            attention.insert(qs(taskOwner(&w)));
     const std::vector<D::WindowId> stack = m_model.stacking();
     QHash<QString, int> z;
     for (std::size_t i = 0; i < stack.size(); ++i)
         z.insert(qs(stack[i]), static_cast<int>(i) + 1);
+    const bool raised = stackOnly && m_rows.syncStack(z, activeId());
     QVariantList rows;
     std::vector<D::TaskbarWindow> running;
     for (const D::Window& w : m_model.windows()) {
         const QString id = qs(w.id);
-        rows.push_back(windowRow(w, z.value(id)));
+        if (!raised) rows.push_back(windowRow(w, z.value(id)));
         if (w.popup || (!w.parentId.empty() && m_model.find(w.parentId)))
             continue;
         const Meta meta = m_meta.value(id);
-        // The catalogue supplies the icon of a window that has none: ask for it once per host.
-        if (!meta.appId.isEmpty() && !m_appsRequested.contains(meta.endpointId) &&
-            m_backend->windowIconUrl(id).isEmpty() && m_backend->apps(meta.endpointId).isEmpty()) {
-            m_appsRequested.insert(meta.endpointId);
-            m_backend->requestApps(meta.endpointId);
-        }
         D::TaskbarWindow t;
         t.id = w.id;
         t.endpointId = w.endpointId;
         t.appKey = w.appKey;
         t.appId = str(meta.appId);
         t.appName = str(meta.appName);
-        t.urgent = w.shared.urgent;
+        t.urgent = attention.contains(id);
         running.push_back(std::move(t));
     }
-    m_rows.sync(rows);
+    if (!raised) m_rows.sync(rows);
 
     m_taskbar.setGrouped(m_settings.value(S("groupTaskbar")).toBool());
     QVariantList entries;
-    for (const D::TaskbarEntry& e : m_taskbar.update(running, m_model.active())) {
+    for (const D::TaskbarEntry& e : m_taskbar.update(running, taskOwner(m_model.find(m_model.active())))) {
         const QString endpointId = qs(e.endpointId);
+        // Even windows with their own icon need the host's application names.
+        if (!e.appId.empty() || e.appKey.find('.') != std::string::npos)
+            apps(endpointId);
         QStringList ids;
         for (const D::WindowId& id : e.windowIds)
             ids << qs(id);
@@ -967,7 +1070,7 @@ void DesktopController::publish() {
                                       {S("hostColor"), hostColor(endpointId, first)},
                                       {S("appKey"), qs(e.appKey)},
                                       {S("appId"), qs(e.appId)},
-                                      {S("name"), qs(e.name)},
+                                      {S("name"), taskbarName(endpointId, e)},
                                       {S("iconUrl"), icon},
                                       {S("pinned"), e.pinned},
                                       {S("running"), e.running},
@@ -1045,6 +1148,17 @@ void DesktopController::applyActivation() {
     }
 }
 
+void DesktopController::setPeekId(const QString& id) {
+    const auto* w = m_model.find(str(id));
+    const QString next = m_active && w && !w->popup ? id : QString();
+    if (next == m_peekId)
+        return;
+    m_peekId = next;
+    emit peekChanged();
+    if (m_active)
+        reportTiers();
+}
+
 void DesktopController::reportTiers() {
     // Walk front to back. Only opaque content can obscure another window. Keep preview
     // sources live during Overview and switching, and never pause a partly exposed frame.
@@ -1092,7 +1206,9 @@ void DesktopController::reportTiers() {
         if (m_backendRows.value(id).value(S("pixelSource")).toString() != S("surface"))
             continue;
         QString tier = S("visible");
-        if (!m_model.visible(w))
+        if (id == m_peekId && w.id != m_model.active())
+            tier = S("visible");
+        else if (!m_model.visible(w))
             tier = S("hidden");
         else if (w.id == m_model.active() || (w.popup && w.parentId == m_model.active()))
             tier = S("focused");
@@ -1291,7 +1407,12 @@ void DesktopController::requestGeometry(const QString& id, const D::GeometryRequ
 }
 
 void DesktopController::activate(const QString& id) {
-    if (!m_active || !m_model.activate(str(id)).ok)
+    m_launchFocus.invalidate();
+    if (!m_active)
+        return;
+    const bool ordinary = !m_overview && !m_model.showingDesktop();
+    const auto result = m_model.activate(str(id));
+    if (!result.ok)
         return;
     if (m_overview) {
         m_assistSource.clear();
@@ -1299,7 +1420,7 @@ void DesktopController::activate(const QString& id) {
         emit overviewChanged();
         updateDesktopUi();
     }
-    publish();
+    publish(ordinary && !result.switchedDesktop && !result.unminimised);
 }
 
 void DesktopController::restore(const QString& id) {
@@ -1947,8 +2068,10 @@ bool DesktopController::createShortcut(const QString& endpointId, const QString&
 void DesktopController::launch(const QString& endpointId, const QString& appId) {
     if (endpointId.isEmpty() || appId.isEmpty())
         return;
+    m_launchEndpoint = endpointId;
+    m_launchAppKey = qs(D::Taskbar::appKeyForAppId(str(appId)));
+    m_launchFocus.start();
     m_backend->launchApp(endpointId, appId);  // by catalogue id only
-    m_launchedAt[endpointId].start();         // its window is ours to focus when it appears
     QVariantMap entry{
         {S("endpointId"), endpointId}, {S("appId"), appId}, {S("name"), appId}, {S("iconUrl"), QString()}};
     for (const QVariant& v : m_backend->apps(endpointId))
@@ -2899,7 +3022,7 @@ bool DesktopController::desktopCommand(const QString& id, const QVariantMap& arg
 void DesktopController::noteSharedTyping(const QString& windowId) {
     // ADR 0010 decision 4: typing into a window another client is focused on is allowed, and said once.
     const QVariantMap row = m_backendRows.value(windowId);
-    m_typedAt[row.value(S("endpointId")).toString()].start();
+    m_launchFocus.invalidate();  // the user has resumed typing before a launch completed
     const bool other = row.value(S("focusedByOther")).toBool();
     if ((!other && !m_sharedWith.contains(windowId)) || m_sharedNoticeShown.contains(windowId))
         return;

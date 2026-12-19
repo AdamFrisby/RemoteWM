@@ -391,7 +391,13 @@ Item {
             verify(konsole.active)
             verify(!ff.active)
             mock.patchWindow("w3", { title: "vim panel.qml" })
-            compare(konsole.title, "vim panel.qml")
+            compare(konsole.title, "Konsole")
+            compare(konsole.windows[0].title, "vim panel.qml")
+            mock.taskbarEntries = mock.taskbarEntries.map(function (entry) {
+                return entry.key === "atlas|konsole" ? Object.assign({}, entry, { name: "Terminal Emulator" }) : entry
+            })
+            compare(task("atlas|konsole"), konsole)
+            compare(konsole.title, "Terminal Emulator")
             // A new entry appears, an old one goes.
             var list = mock.taskbarEntries.filter(function (e) { return e.key !== "forge|dolphin" })
             list.push(mock.entry("pixel", mock.cPixel, "krita", "krita.desktop", "Krita", false, []))
