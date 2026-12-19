@@ -5,6 +5,16 @@ import QtQuick
 QtObject {
     property bool light: false
     property string accent: "amber"
+    property var chromeColours: ({})
+    // Keep the selected hue within the current scheme's surface range for readable controls.
+    function chrome(area: string, fallback: color): color {
+        if (highContrast || !chromeColours[area]) return fallback
+        return surfaceTint(chromeColours[area])
+    }
+    function surfaceTint(c: color): color {
+        const level = light ? 0.87 + 0.12 * c.hslLightness : 0.045 + 0.135 * c.hslLightness
+        return Qt.hsla(Math.max(0, c.hslHue), Math.min(0.82, c.hslSaturation), level, 1)
+    }
     readonly property SystemPalette systemColours: SystemPalette {}
     // Endpoint colours are chosen independently of this palette. Use the higher-contrast foreground.
     function linear(channel) {

@@ -226,7 +226,7 @@ FocusScope {
     }
 
     // ---- Visuals ----
-    Rectangle { anchors.fill: parent; color: Theme.alpha(Theme.surface0, 0.97) }
+    Rectangle { anchors.fill: parent; color: Theme.alpha(Theme.chrome("taskbar", Theme.surface0), 0.97) }
     Rectangle { width: parent.width; height: 1; y: bar.position === "top" ? parent.height - 1 : 0; color: Theme.line }
     Item { id: menuAnchor; width: 1; height: bar.height }
     MouseArea {

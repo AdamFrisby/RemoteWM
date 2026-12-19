@@ -351,7 +351,7 @@ FocusScope {
         x: 8
         y: menu.position === "top" ? menu.barH + 8 : menu.height - menu.barH - 8 - height
         radius: Theme.radiusLg
-        color: Theme.surface1
+        color: Theme.chrome("launcher", Theme.surface1)
         border.width: 1; border.color: Theme.lineStrong
         opacity: menu.open ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Theme.animFast } }

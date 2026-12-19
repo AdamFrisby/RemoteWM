@@ -161,7 +161,7 @@ Item {
         Text {
             id: titleText
             width: parent.width
-            text: task.title; elide: Text.ElideRight
+            text: task.title; textFormat: Text.PlainText; elide: Text.ElideRight
             color: task.active ? Theme.text : task.allMinimised ? Theme.textDim : Theme.text
             font.family: Theme.sans; font.pixelSize: Theme.fSm; font.bold: task.active
         }

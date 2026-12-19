@@ -2,7 +2,10 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
+#include <QColorDialog>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
@@ -25,6 +28,30 @@ bool validAccent(const QString& accent) {
            accent == S("system");
 }
 constexpr qint64 kMaxFile = 4 * 1024 * 1024;
+QVariantMap validChromeColours(const QVariantMap& input) {
+    QVariantMap result;
+    for (const auto& key : {S("activeTitle"), S("inactiveTitle"), S("taskbar"), S("launcher")}) {
+        const auto hex = input.value(key).toString();
+        const QColor colour(hex);
+        if (hex.size() == 7 && hex.startsWith('#') && colour.isValid())
+            result.insert(key, colour.name());
+    }
+    return result;
+}
+QUrl wallpaperUrl(const QString& path) {
+    const QString local = QDir::fromNativeSeparators(path);
+    if (local.isEmpty() || local.startsWith(S("//")) || local.startsWith(QLatin1Char(':')) ||
+        !QDir::isAbsolutePath(local) || !QFileInfo(local).isFile())
+        return {};
+    QImageReader reader(local);
+    const auto format = reader.format();
+    if (format != "png" && format != "jpeg" && format != "bmp")
+        return {};
+    const auto size = reader.size();
+    if (size.isEmpty() || qint64(size.width()) * size.height() > 64000000)
+        return {};
+    return QUrl::fromLocalFile(local);
+}
 }  // namespace
 
 ShellSettings::ShellSettings(const QString& path, QObject* parent) : QObject(parent), m_path(path) {
@@ -80,6 +107,9 @@ void ShellSettings::load() {
     if (validAccent(accent))
         m_accent = accent;
     m_matchAppTheme = appearance.value(S("match_app_theme")).toBool();
+    m_chromeColours = validChromeColours(appearance.value(S("chrome_colours")).toObject().toVariantMap());
+    m_wallpaper = wallpaperUrl(appearance.value(S("wallpaper")).toString());
+    m_wallpaperFit = appearance.value(S("wallpaper_fit")).toBool();
     const auto display = root.value(S("display")).toObject();
     m_fullscreen = display.value(S("fullscreen")).toBool();
     m_immersive = display.value(S("immersive")).toBool();
@@ -122,6 +152,9 @@ void ShellSettings::save() const {
                      {S("onboarding"), QJsonObject{{S("done_version"), m_onboardingDone}}},
                      {S("desktop"), QJsonObject{{S("tray_icon"), m_trayIcon}}}};
     root.insert(S("appearance"), QJsonObject{{S("scheme"), m_colourScheme}, {S("accent"), m_accent},
+                                             {S("wallpaper"), m_wallpaper.toLocalFile()},
+                                             {S("chrome_colours"), QJsonObject::fromVariantMap(m_chromeColours)},
+                                             {S("wallpaper_fit"), m_wallpaperFit},
                                              {S("match_app_theme"), m_matchAppTheme}});
     root.insert(S("display"), QJsonObject{{S("mode"), m_displayMode}, {S("fullscreen"), m_fullscreen},
                                           {S("immersive"), m_immersive}});
@@ -146,6 +179,7 @@ REMOTEWM_SETTER(setImmersive, m_immersive, bool)
 REMOTEWM_SETTER(setHostAltTab, m_hostAltTab, bool)
 REMOTEWM_SETTER(setHostShortcuts, m_hostShortcuts, bool)
 REMOTEWM_SETTER(setMatchAppTheme, m_matchAppTheme, bool)
+REMOTEWM_SETTER(setWallpaperFit, m_wallpaperFit, bool)
 REMOTEWM_SETTER(setHighContrast, m_highContrast, bool)
 void ShellSettings::setDisplayMode(const QString& mode) {
     if ((mode != S("desktop") && mode != S("tiles")) || mode == m_displayMode)
@@ -164,6 +198,50 @@ REMOTEWM_SETTER(setGlobalLeader, m_globalLeader, bool)
 REMOTEWM_SETTER(setTrayIcon, m_trayIcon, bool)
 REMOTEWM_SETTER(setOnboardingDone, m_onboardingDone, int)
 #undef REMOTEWM_SETTER
+
+void ShellSettings::setChromeColours(const QVariantMap& colours) {
+    const auto clean = validChromeColours(colours);
+    if (clean == m_chromeColours)
+        return;
+    m_chromeColours = clean;
+    save();
+    emit changed();
+}
+
+void ShellSettings::chooseChromeColour(const QString& area) {
+    auto colours = m_chromeColours;
+    const auto chosen = QColorDialog::getColor(QColor(colours.value(area, S("#376bb0")).toString()),
+                                               nullptr, S("Choose a tint for RemoteWM"));
+    if (chosen.isValid()) {
+        colours.insert(area, chosen.name());
+        setChromeColours(colours);
+    }
+}
+
+void ShellSettings::resetChromeColour(const QString& area) {
+    auto colours = m_chromeColours;
+    colours.remove(area);
+    setChromeColours(colours);
+}
+
+bool ShellSettings::setWallpaper(const QString& localPath) {
+    const auto url = wallpaperUrl(localPath);
+    if (!localPath.isEmpty() && url.isEmpty())
+        return false;
+    if (m_wallpaper != url) {
+        m_wallpaper = url;
+        save();
+        emit changed();
+    }
+    return true;
+}
+
+bool ShellSettings::chooseWallpaper() {
+    const auto path = QFileDialog::getOpenFileName(nullptr, S("Choose desktop wallpaper"),
+                                                   QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+                                                   S("Images (*.png *.jpg *.jpeg *.bmp)"));
+    return path.isEmpty() || setWallpaper(path);
+}
 
 void ShellSettings::setColourScheme(const QString& scheme) {
     if (!validScheme(scheme) || scheme == m_colourScheme)

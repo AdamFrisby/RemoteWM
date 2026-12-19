@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -77,6 +78,48 @@ TEST(ShellSettings, ThemeSharingIsOptInAndPaletteNamesAreValidated) {
     EXPECT_TRUE(restored.matchAppTheme());
     EXPECT_EQ(restored.colourScheme(), "system");
     EXPECT_EQ(restored.accent(), "teal");
+}
+
+TEST(ShellSettings, ChromeColoursValidateAndResetIndependently) {
+    QTemporaryDir dir;
+    const auto path = dir.filePath("shell.json");
+    ShellSettings settings(path);
+    settings.setChromeColours({{"activeTitle", "#ABCDEF"}, {"taskbar", "#118855"}, {"launcher", "invalid"},
+                               {"unused", "#444444"}, {"inactiveTitle", "#00ffffff"}});
+    ShellSettings restored(path);
+    EXPECT_EQ(restored.chromeColours().size(), 2);
+    EXPECT_EQ(restored.chromeColours().value("activeTitle").toString(), "#abcdef");
+    restored.resetChromeColour("activeTitle");
+    EXPECT_EQ(ShellSettings(path).chromeColours().value("taskbar").toString(), "#118855");
+    restored.setChromeColours({});
+    EXPECT_TRUE(ShellSettings(path).chromeColours().isEmpty());
+}
+
+TEST(ShellSettings, WallpaperIsLocalValidatedAndResettable) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto path = dir.filePath("shell.json");
+    const auto imagePath = dir.filePath("blue #1.png");
+    QImage image(16, 9, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    ASSERT_TRUE(image.save(imagePath));
+    ShellSettings settings(path);
+    EXPECT_TRUE(settings.wallpaper().isEmpty());
+    EXPECT_FALSE(settings.wallpaperFit());
+    ASSERT_TRUE(settings.setWallpaper(imagePath));
+    settings.setWallpaperFit(true);
+    EXPECT_FALSE(settings.setWallpaper("https://example.invalid/wallpaper.png"));
+    EXPECT_FALSE(settings.setWallpaper("//example.invalid/share/image.png"));
+    EXPECT_FALSE(settings.setWallpaper(path));
+    EXPECT_EQ(settings.wallpaper().toLocalFile(), imagePath);
+    ShellSettings restored(path);
+    EXPECT_EQ(restored.wallpaper().toLocalFile(), imagePath);
+    EXPECT_TRUE(restored.wallpaperFit());
+    restored.clearWallpaper();
+    EXPECT_TRUE(ShellSettings(path).wallpaper().isEmpty());
+    ASSERT_TRUE(restored.setWallpaper(imagePath));
+    ASSERT_TRUE(QFile::remove(imagePath));
+    EXPECT_TRUE(ShellSettings(path).wallpaper().isEmpty());
 }
 
 TEST(ShellSettings, DisplayAndHostPreferencesSurviveRestart) {

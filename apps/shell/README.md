@@ -73,6 +73,12 @@ Open **Settings** on the taskbar or search the command palette for the following
 | Clipboard history | Search up to 32 recent remote offers by machine, format, zone or time. The list omits sensitive offers, retains no text and clears on shield or disconnect. **Copy here** asks the broker for that exact item. Expired offers can no longer be fetched. |
 | Performance overlay | Show the focused window's age since the last local frame update and its stream tier. Render p95 and presentation counts cover all surfaces. Workers provide decode, drop, bandwidth and latency counters when available. Native stream also supplies the codec and latest frame intervals. |
 
+In **Settings → Appearance → Desktop wallpaper**, choose a local PNG, JPEG or BMP (up to 64 megapixels).
+**Fill** crops to each display and **Fit** shows the entire picture. **Restore default** brings back
+the theme background. The controller remembers the file location in its own preferences, so keep the
+image in place. This applies to all RemoteWM desktops on this computer and leaves each operating
+system's wallpaper alone.
+
 **Machines** shows connection details, identity review, wake and retry actions. A short reconnect keeps
 window positions for up to 30 seconds when the same window IDs return. The old surfaces and input targets
 are detached while the connection is down. For a locked machine, the sign-in action needs a native

@@ -7,6 +7,8 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QUrl>
+#include <QVariantMap>
 #include <optional>
 
 #include "remotewm/layout/solver.h"
@@ -18,6 +20,9 @@ class ShellSettings : public QObject {
     Q_PROPERTY(bool immersive READ immersive WRITE setImmersive NOTIFY changed)
     Q_PROPERTY(QString colourScheme READ colourScheme WRITE setColourScheme NOTIFY changed)
     Q_PROPERTY(QString accent READ accent WRITE setAccent NOTIFY changed)
+    Q_PROPERTY(QUrl wallpaper READ wallpaper NOTIFY changed)
+    Q_PROPERTY(QVariantMap chromeColours READ chromeColours WRITE setChromeColours NOTIFY changed)
+    Q_PROPERTY(bool wallpaperFit READ wallpaperFit WRITE setWallpaperFit NOTIFY changed)
     Q_PROPERTY(bool matchAppTheme READ matchAppTheme WRITE setMatchAppTheme NOTIFY changed)
     Q_PROPERTY(bool highContrast READ highContrast WRITE setHighContrast NOTIFY changed)
     Q_PROPERTY(bool reducedMotion READ reducedMotion WRITE setReducedMotion NOTIFY changed)
@@ -46,6 +51,16 @@ public:
     void setColourScheme(const QString& scheme);
     QString accent() const { return m_accent; }
     void setAccent(const QString& accent);
+    QUrl wallpaper() const { return m_wallpaper; }
+    QVariantMap chromeColours() const { return m_chromeColours; }
+    void setChromeColours(const QVariantMap& colours);
+    Q_INVOKABLE void chooseChromeColour(const QString& area);
+    Q_INVOKABLE void resetChromeColour(const QString& area);
+    bool wallpaperFit() const { return m_wallpaperFit; }
+    void setWallpaperFit(bool fit);
+    bool setWallpaper(const QString& localPath);
+    Q_INVOKABLE bool chooseWallpaper();
+    Q_INVOKABLE void clearWallpaper() { setWallpaper({}); }
     bool matchAppTheme() const { return m_matchAppTheme; }
     void setMatchAppTheme(bool enabled);
     bool highContrast() const { return m_highContrast; }
@@ -122,6 +137,9 @@ private:
          m_swapCommandCtrl = true, m_followRemote = false, m_localClipboardOffers = true;
     QString m_colourScheme = QStringLiteral("dark"), m_accent = QStringLiteral("amber");
     bool m_matchAppTheme = false;
+    QUrl m_wallpaper;
+    QVariantMap m_chromeColours;
+    bool m_wallpaperFit = false;
     double m_textScale = 1.0;
     bool m_fullscreen = false, m_immersive = false, m_hostShortcuts = false, m_hostAltTab = false;
     QString m_displayMode;

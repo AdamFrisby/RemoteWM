@@ -27,7 +27,8 @@ Item {
     readonly property bool onThisDisplay: x < surfaceSize.width && y < surfaceSize.height && x + width > 0 && y + height > 0
     // Chrome colours: the host colour carries focus; an inactive frame keeps a muted version of it.
     readonly property color edge: Theme.highContrast && active ? Theme.focusMarker : active ? host : Qt.tint(Theme.surface3, Theme.alpha(host, 0.42))
-    readonly property color titleBg: active ? Qt.tint(Theme.surface2, Theme.alpha(host, 0.30)) : Qt.tint(Theme.surface1, Theme.alpha(host, 0.10))
+    readonly property color titleBg: active ? Theme.chrome("activeTitle", Qt.tint(Theme.surface2, Theme.alpha(host, 0.30)))
+                                            : Theme.chrome("inactiveTitle", Qt.tint(Theme.surface1, Theme.alpha(host, 0.10)))
     readonly property color letterbox: Qt.tint(Theme.surface0, Theme.alpha(host, 0.22))
 
     x: item.x - origin.x; y: item.y - origin.y

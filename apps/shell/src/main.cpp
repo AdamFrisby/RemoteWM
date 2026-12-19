@@ -929,6 +929,7 @@ int main(int argc, char** argv) {
                 core->setLaunchLightTheme(settings.matchAppTheme() ? std::optional<bool>(light) : std::nullopt);
             theme->setProperty("light", light);
             theme->setProperty("accent", settings.accent());
+            theme->setProperty("chromeColours", settings.chromeColours());
             theme->setProperty("highContrast", settings.highContrast());
             theme->setProperty("reducedMotion", settings.reducedMotion());
             theme->setProperty("textScale", settings.textScale());

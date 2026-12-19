@@ -8,7 +8,7 @@ Rectangle {
     signal startClicked()
     readonly property bool popupOpen: false
     function closePopups() {}
-    color: Theme.alpha(Theme.surface1, 0.98)
+    color: Theme.alpha(Theme.chrome("taskbar", Theme.surface1), 0.98)
     Rectangle { width: parent.width; height: 1; color: Theme.line; y: desktop.settings.taskbarPosition === "top" ? parent.height - 1 : 0 }
     Accessible.role: Accessible.ToolBar
     Accessible.name: "Task bar"

@@ -39,9 +39,9 @@ FocusScope {
     readonly property string machineIds: page === "machines" || page === "audio"
         ? Object.keys(backend.endpointsById).sort().join("|") : ""
     readonly property var pages: [
-        ["settings", "General", "startup login fullscreen immersive host leader focus performance scaling snap setup open with files links browser associations clipboard paste connection"],
+        ["settings", "General", "startup login fullscreen immersive host leader focus performance scaling snap tile tiling virtual desktop setup open with files links browser associations clipboard paste connection"],
         ["machines", "Machines", "connection troubleshoot retry sign in wake host identity add edit"],
-        ["appearance", "Appearance", "theme light dark system accent colour color guest gtk motion contrast labels native controls taskbar position auto-hide text size larger smaller font"],
+        ["appearance", "Appearance", "theme wallpaper background picture image fit fill light dark system accent colour color guest gtk motion contrast labels native controls taskbar position auto-hide text size larger smaller font"],
         ["shortcuts", "Shortcuts", "keyboard bindings keys guest target host remote meta routing"],
         ["sessions", "Sessions and rules", "save restore windows startup launch layout"],
         ["notifications", "Notifications", "history notices"],
@@ -554,6 +554,64 @@ FocusScope {
                                 onActivated: settings.accent = name
                             }
                         }
+                    }
+                    Label { text: "Window and panel colours"; font.bold: true; topPadding: 10 }
+                    Label {
+                        text: settings.highContrast ? "High contrast temporarily overrides custom tints."
+                            : "Pick a palette or change individual tints. Brightness adjusts to your light or dark scheme."
+                        color: Theme.textDim; width: body.width; wrapMode: Text.Wrap
+                    }
+                    Flow {
+                        width: body.width; spacing: 6
+                        Repeater {
+                            model: [
+                                ["Ocean", "#2270bc", "#61748e", "#14547c", "#168783"],
+                                ["Forest", "#439463", "#5f776a", "#25553d", "#648244"],
+                                ["Dusk", "#a257da", "#776289", "#563482", "#c65572"],
+                                ["Graphite", "#929292", "#444444", "#222222", "#555555"]
+                            ]
+                            PillButton {
+                                required property var modelData
+                                text: modelData[0]
+                                onActivated: settings.chromeColours = ({ activeTitle: modelData[1], inactiveTitle: modelData[2],
+                                                                        taskbar: modelData[3], launcher: modelData[4] })
+                            }
+                        }
+                        PillButton { text: "Reset tints"; onActivated: settings.chromeColours = ({}) }
+                    }
+                    Repeater {
+                        model: [["activeTitle", "Active title bar"], ["inactiveTitle", "Inactive title bar"],
+                                ["taskbar", "Taskbar"], ["launcher", "Start menu"]]
+                        Flow {
+                            id: part
+                            required property var modelData
+                            readonly property string area: modelData[0]
+                            readonly property string tint: settings.chromeColours[area] || ""
+                            width: body.width; spacing: 8
+                            Rectangle {
+                                width: 28; height: 28; radius: 5
+                                color: part.tint || Theme.surface1
+                                border.width: 1; border.color: Theme.lineStrong
+                            }
+                            PillButton { text: part.modelData[1] + "…"; onActivated: settings.chooseChromeColour(part.area) }
+                            PillButton { visible: part.tint !== ""; text: "Reset"; onActivated: settings.resetChromeColour(part.area) }
+                        }
+                    }
+                    Label { text: "Desktop wallpaper"; font.bold: true; topPadding: 10 }
+                    Flow {
+                        width: body.width; spacing: 6
+                        readonly property bool custom: settings.wallpaper.toString() !== ""
+                        PillButton {
+                            text: "Choose image…"
+                            onActivated: panel.message = settings.chooseWallpaper() ? "" : "Choose a local PNG, JPEG or BMP image up to 64 megapixels."
+                        }
+                        PillButton { visible: parent.custom; text: (settings.wallpaperFit ? "" : "✓  ") + "Fill"; onActivated: settings.wallpaperFit = false }
+                        PillButton { visible: parent.custom; text: (settings.wallpaperFit ? "✓  " : "") + "Fit"; onActivated: settings.wallpaperFit = true }
+                        PillButton { visible: parent.custom; text: "Restore default"; onActivated: { settings.clearWallpaper(); panel.message = "" } }
+                    }
+                    Label {
+                        text: "Applies to all RemoteWM desktops on this computer. Fill crops the edges. Fit shows the whole image."
+                        color: Theme.textDim; width: body.width; wrapMode: Text.Wrap; bottomPadding: 8
                     }
                     Toggle {
                         label: "Match new Linux apps to the shell’s light or dark mode"
